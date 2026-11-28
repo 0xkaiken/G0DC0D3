@@ -14,6 +14,18 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, send, ru
   }
   if (req.method === 'GET' && url.pathname === '/api/overseer') { send(res, 200, runtime.getOverseer()); return true; }
   if (req.method === 'PATCH' && url.pathname === '/api/overseer') { send(res, 200, runtime.updateOverseer(await readBody(req))); return true; }
+  if (req.method === 'GET' && url.pathname === '/api/overwatch') { send(res, 200, runtime.getOverwatch()); return true; }
+  if (req.method === 'PATCH' && url.pathname === '/api/overwatch') { send(res, 200, runtime.updateOverwatch(await readBody(req))); return true; }
+  if (req.method === 'POST' && url.pathname === '/api/overwatch/sweep') {
+    await readBody(req).catch(() => ({}));
+    send(res, 200, await runtime.runOverwatchSweepNow({ trigger: 'manual' }));
+    return true;
+  }
+  if (req.method === 'DELETE' && url.pathname === '/api/overwatch/alerts') {
+    const body = await readBody(req).catch(() => ({}));
+    send(res, 200, runtime.clearOverwatchAlerts({ includeHistory: Boolean(body?.includeHistory) }));
+    return true;
+  }
   if (req.method === 'GET' && url.pathname === '/api/router') { send(res, 200, await runtime.getRouterState()); return true; }
   if (req.method === 'PATCH' && url.pathname === '/api/router') {
     runtime.updateRouterSettings(await readBody(req));

@@ -1782,6 +1782,15 @@ async function executeSlashCommand(raw) {
     openSettings('import');
     return { handled: true };
   }
+  if (cmd === '/overwatch' || cmd === '/sweep') {
+    clearInput();
+    if (cmd === '/sweep' || /^sweep|now|run/i.test(arg)) {
+      await runOverwatchSweepAction({ openSettingsAfter: true });
+    } else {
+      openSettings('overwatch');
+    }
+    return { handled: true };
+  }
   if (cmd === '/schedules' || cmd === '/schedule' || cmd === '/cron' || cmd === '/crons') {
     clearInput();
     openSettings('schedules');
@@ -3020,14 +3029,92 @@ function priceBadgeClass(billing) {
 
 let overseerData = null;
 let overseerBusy = false;
+let overwatchData = null;
+let overwatchBusy = false;
 
 async function loadOverseer() {
   try {
-    overseerData = await api('/api/overseer');
-    state.overseer = overseerData;
+    const [os, ow] = await Promise.all([api('/api/overseer'), api('/api/overwatch').catch(() => null)]);
+    overseerData = os;
+    state.overseer = os;
+    if (ow) { overwatchData = ow; state.overwatch = ow; }
     renderOverseerSection();
     renderOverseerEdge();
   } catch {}
+}
+
+async function loadOverwatch() {
+  try {
+    overwatchData = await api('/api/overwatch');
+    state.overwatch = overwatchData;
+    renderOverseerSection();
+    renderOverseerEdge();
+  } catch {}
+}
+
+async function updateOverwatchSettings(patch) {
+  if (overwatchBusy) return;
+  overwatchBusy = true;
+  renderOverseerSection();
+  renderOverseerEdge();
+  try {
+    overwatchData = await api('/api/overwatch', { method: 'PATCH', body: JSON.stringify(patch) });
+    state.overwatch = overwatchData;
+    const modeLabel = overwatchData.settings?.mode === 'active'
+      ? 'Active Monitor'
+      : overwatchData.settings?.mode === 'scheduled'
+        ? `Scheduled (${overwatchData.scheduleLabel || 'Daily'})`
+        : 'Off';
+    toast(`Overwatch updated: ${modeLabel}.`);
+  } catch (error) {
+    toast(error.message || 'Could not update Overwatch settings.');
+  } finally {
+    overwatchBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+  }
+}
+
+async function runOverwatchSweepAction({ openSettingsAfter = false } = {}) {
+  if (overwatchBusy) return;
+  overwatchBusy = true;
+  renderOverseerSection();
+  renderOverseerEdge();
+  try {
+    const res = await api('/api/overwatch/sweep', { method: 'POST', body: '{}' });
+    if (res.overwatch) {
+      overwatchData = res.overwatch;
+      state.overwatch = res.overwatch;
+    }
+    const r = res.report;
+    const statusWord = r?.status === 'all_clear' ? 'All Clear ✓' : (r?.status || 'done').toUpperCase();
+    toast(`Overwatch Sweep (${statusWord}): ${r?.headline || 'Completed.'}`);
+    if (openSettingsAfter) openSettings('overwatch');
+  } catch (error) {
+    toast(error.message || 'Overwatch sweep failed.');
+  } finally {
+    overwatchBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+  }
+}
+
+async function clearOverwatchAlertsAction(includeHistory = false) {
+  if (overwatchBusy) return;
+  overwatchBusy = true;
+  renderOverseerSection();
+  renderOverseerEdge();
+  try {
+    overwatchData = await api('/api/overwatch/alerts', { method: 'DELETE', body: JSON.stringify({ includeHistory }) });
+    state.overwatch = overwatchData;
+    toast(includeHistory ? 'Cleared Overwatch alerts and sweep history.' : 'Cleared active Overwatch alerts.');
+  } catch (error) {
+    toast(error.message || 'Could not clear Overwatch alerts.');
+  } finally {
+    overwatchBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+  }
 }
 
 async function updateOverseerSettings(patch) {
@@ -3150,6 +3237,18 @@ function renderOverseerEdge() {
       <label class="check-setting"><input type="checkbox" id="overseer-pop-coach" ${s.autoCoachLongRuns ? 'checked' : ''} ${overseerBusy || !s.providerId ? 'disabled' : ''}> Mid-run long-task trajectory coaching</label>
     </div>
     ${showConsult ? `<button type="button" class="button button-secondary overseer-consult-btn" data-overseer-consult-now ${overseerBusy ? 'disabled' : ''}>${overseerBusy ? '✦ Consulting Overseer…' : '✦ Consult Overseer on Current Task'}</button>` : ''}
+    ${(() => {
+      const ow = overwatchData || state.overwatch;
+      const owMode = ow?.settings?.mode || 'off';
+      const owAlerts = Number(ow?.alertCount || 0);
+      const owLast = ow?.lastReport;
+      const owLabel = owMode === 'active' ? 'Active' : owMode === 'scheduled' ? 'Scheduled' : 'Off';
+      const owTone = owAlerts > 0 || owLast?.status === 'critical' ? 'svc-blocked' : owMode !== 'off' ? 'svc-connected' : 'svc-muted';
+      return `<div class="overseer-pop-overwatch">
+        <div class="overseer-pop-status"><span class="svc-dot ${owTone}" aria-hidden="true"></span><span><strong>Overwatch</strong> · ${escapeHTML(owLabel)}${owAlerts > 0 ? ` (${owAlerts} alert${owAlerts === 1 ? '' : 's'})` : owLast?.status === 'all_clear' ? ' · Clean' : ''}</span></div>
+        <button type="button" class="button button-secondary svc-action-btn" data-overwatch-sweep-now ${overwatchBusy ? 'disabled' : ''}>${overwatchBusy ? 'Sweeping…' : 'Sweep now'}</button>
+      </div>`;
+    })()}
     <div class="overseer-pop-foot">
       <span class="field-help">${patternCount} learned 0ms ${patternCount === 1 ? 'pattern' : 'patterns'} · ${stratCount} ${stratCount === 1 ? 'bandit' : 'bandits'}</span>
       <div class="overseer-pop-foot-actions">
@@ -3180,6 +3279,127 @@ function toggleOverseerPopover(force) {
     renderOverseerEdge();
     void loadOverseer();
   }
+}
+
+function renderOverwatchPanelHtml() {
+  const ow = overwatchData || state.overwatch;
+  const s = ow?.settings || { mode: 'off', schedule: '0 9 * * *', useOverseerLlm: true, scanLaunchAgents: true, pauseOnCritical: false, notifyOnFindings: true };
+  const modes = Array.isArray(ow?.modes) && ow.modes.length ? ow.modes : [
+    { id: 'off', label: 'Off', description: 'Security sweeps paused. You can still run an on-demand sweep anytime.' },
+    { id: 'scheduled', label: 'Scheduled', description: 'Runs an automatic read-only security sweep on your schedule (default: daily).' },
+    { id: 'active', label: 'Active Monitor', description: 'Watches live tool calls, writes, downloads & memory saves in real time + runs scheduled sweeps.' },
+  ];
+  const presets = Array.isArray(ow?.presets) && ow.presets.length ? ow.presets : [
+    { id: 'daily_9am', label: 'Daily (9:00 AM)', expression: '0 9 * * *' },
+    { id: 'daily_midnight', label: 'Daily (Midnight)', expression: '0 0 * * *' },
+    { id: 'every_6h', label: 'Every 6 hours', expression: '0 */6 * * *' },
+    { id: 'hourly', label: 'Hourly', expression: '0 * * * *' },
+    { id: 'weekly_mon', label: 'Weekly (Mon 9 AM)', expression: '0 9 * * 1' },
+  ];
+  const curModeDesc = modes.find(m => m.id === s.mode)?.description || '';
+  const alertCount = Number(ow?.alertCount || 0);
+  const last = ow?.lastReport || null;
+  const activeAlerts = Array.isArray(ow?.activeAlerts) ? ow.activeAlerts : [];
+  const nextLabel = ow?.nextSweepAt ? new Date(ow.nextSweepAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  const pillCls = alertCount > 0 || last?.status === 'critical'
+    ? 'svc-blocked'
+    : s.mode !== 'off' ? 'svc-connected' : '';
+  const pillText = s.mode === 'active'
+    ? `Active Monitor${alertCount > 0 ? ` · ${alertCount} alert${alertCount === 1 ? '' : 's'}` : ''}`
+    : s.mode === 'scheduled'
+      ? `Scheduled · ${ow?.scheduleLabel || 'Daily'}`
+      : 'Off';
+
+  const scheduleOpts = presets.map(p => `<option value="${escapeHTML(p.expression)}" ${p.expression === s.schedule ? 'selected' : ''}>${escapeHTML(p.label)}</option>`).join('');
+  const hasCustomSched = !presets.some(p => p.expression === s.schedule);
+
+  let reportHtml = '';
+  if (last) {
+    const tone = last.status === 'all_clear' ? 'is-clear' : last.status === 'advisory' ? 'is-advisory' : last.status === 'warning' ? 'is-warning' : 'is-critical';
+    const badgeLabel = last.status === 'all_clear' ? '✓ All Clear' : last.status === 'advisory' ? '◈ Advisory' : last.status === 'warning' ? '⚠ Warning' : '✕ Critical';
+    const c = last.counts || {};
+    const stats = [
+      `${c.tasksAudited || 0} tasks`,
+      `${c.eventsAudited || 0} events`,
+      `${c.memoriesAudited || 0} memories`,
+      `${c.filesScanned || 0} files`,
+      `${c.persistenceChecked || 0} hooks/agents`,
+    ].join(' · ');
+    const findings = Array.isArray(last.findings) ? last.findings : [];
+    const actions = Array.isArray(last.recommendedActions) ? last.recommendedActions : [];
+    const findingsHtml = findings.length
+      ? `<div class="overwatch-findings">${findings.slice(0, 12).map(f => `<div class="overwatch-finding-row sev-${escapeHTML(f.severity || 'medium')}">
+          <span class="overwatch-sev">${escapeHTML((f.severity || 'info').toUpperCase())}</span>
+          <div class="overwatch-finding-copy">
+            <strong>${escapeHTML(f.title)}</strong>
+            <span>${escapeHTML(f.detail || '')}${f.path ? ` · <code>${escapeHTML(f.path)}</code>` : ''}</span>
+          </div>
+        </div>`).join('')}</div>`
+      : '';
+    const actionsHtml = actions.length
+      ? `<ul class="overwatch-actions-list">${actions.map(a => `<li>${escapeHTML(a)}</li>`).join('')}</ul>`
+      : '';
+    const ranWhen = last.ranAt ? new Date(last.ranAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+    reportHtml = `<div class="overwatch-verdict ${tone}" role="status">
+      <div class="overwatch-verdict-head">
+        <span class="overwatch-verdict-badge">${escapeHTML(badgeLabel)}</span>
+        <strong>${escapeHTML(last.headline || 'Security sweep completed')}</strong>
+        <span class="overwatch-verdict-time">${escapeHTML(ranWhen)}${last.overseerReview?.providerId ? ` · Triaged by ${escapeHTML(last.overseerReview.providerId)}` : ''}</span>
+      </div>
+      <p class="overwatch-verdict-summary">${escapeHTML(last.summary || '')}</p>
+      <p class="overwatch-verdict-stats">${escapeHTML(stats)} · ${escapeHTML(String(last.durationMs || 0))}ms</p>
+      ${actionsHtml}${findingsHtml}
+    </div>`;
+  }
+
+  const liveAlertsHtml = activeAlerts.length
+    ? `<div class="overwatch-live-alerts">
+        <div class="overwatch-live-head">
+          <span class="service-group-label">Live Active Monitor Alerts (${activeAlerts.length})</span>
+          <button type="button" class="button button-quiet svc-action-btn" data-overwatch-clear-alerts ${overwatchBusy ? 'disabled' : ''}>Dismiss alerts</button>
+        </div>
+        <div class="overwatch-findings">${activeAlerts.slice(0, 6).map(a => `<div class="overwatch-finding-row sev-${escapeHTML(a.severity || 'high')}">
+          <span class="overwatch-sev">${escapeHTML((a.severity || 'high').toUpperCase())}</span>
+          <div class="overwatch-finding-copy"><strong>${escapeHTML(a.title)}</strong><span>${escapeHTML(a.detail || '')}</span></div>
+        </div>`).join('')}</div>
+      </div>`
+    : '';
+
+  return `<div id="overwatch-panel" class="overwatch-panel">
+    <div class="overseer-head">
+      <div>
+        <h4>Overwatch Security Sweep <span class="acp-proto-badge">Local Guard</span></h4>
+        <p class="field-help">Audits agent tool traces, prompt injections, memory poisoning, dropped executables/malware hooks, Git hooks, and recent LaunchAgents — 100% read-only on your machine.</p>
+      </div>
+      <div class="overseer-head-actions">
+        <span class="svc-status-pill ${pillCls}">${escapeHTML(pillText)}</span>
+        <button type="button" class="button button-primary svc-action-btn" data-overwatch-sweep-now ${overwatchBusy ? 'disabled' : ''}>${overwatchBusy ? 'Sweeping…' : 'Run sweep now'}</button>
+      </div>
+    </div>
+    <div class="overseer-posture-wrap">
+      <span class="overseer-posture-label">Overwatch Mode</span>
+      <div class="overseer-posture-row" role="group" aria-label="Overwatch security sweep mode">
+        ${modes.map(m => `<button type="button" class="overseer-posture-btn ${m.id === s.mode ? 'active' : ''}" data-overwatch-mode="${escapeHTML(m.id)}" aria-pressed="${m.id === s.mode ? 'true' : 'false'}" ${overwatchBusy ? 'disabled' : ''}>${escapeHTML(m.label)}</button>`).join('')}
+      </div>
+      <p class="field-help overseer-posture-help">${escapeHTML(curModeDesc)}${nextLabel ? ` Next automatic sweep: ${escapeHTML(nextLabel)}.` : ''}</p>
+    </div>
+    <div class="overwatch-controls-row">
+      <label class="overseer-select-label">
+        <span>Sweep schedule</span>
+        <select id="overwatch-schedule-select" aria-label="Overwatch sweep schedule" ${overwatchBusy || s.mode === 'off' ? 'disabled' : ''}>
+          ${scheduleOpts}
+          ${hasCustomSched ? `<option value="${escapeHTML(s.schedule)}" selected>Custom (${escapeHTML(s.schedule)})</option>` : ''}
+        </select>
+      </label>
+      <div class="overwatch-toggles">
+        <label class="check-setting"><input type="checkbox" id="overwatch-llm-toggle" ${s.useOverseerLlm !== false ? 'checked' : ''} ${overwatchBusy ? 'disabled' : ''}> Use Overseer model for deep forensic triage</label>
+        <label class="check-setting"><input type="checkbox" id="overwatch-launch-toggle" ${s.scanLaunchAgents !== false ? 'checked' : ''} ${overwatchBusy ? 'disabled' : ''}> Audit Git hooks &amp; recent LaunchAgents</label>
+        <label class="check-setting"><input type="checkbox" id="overwatch-pause-toggle" ${s.pauseOnCritical ? 'checked' : ''} ${overwatchBusy || s.mode !== 'active' ? 'disabled' : ''}> Auto-pause active task on critical threat</label>
+      </div>
+    </div>
+    ${liveAlertsHtml}
+    ${reportHtml}
+  </div>`;
 }
 
 function renderOverseerSection() {
@@ -3271,6 +3491,7 @@ function renderOverseerSection() {
         </div>
       </div>
     </div>
+    ${renderOverwatchPanelHtml()}
     ${learnedHtml}${patternsHtml}`;
   if (container.dataset.lastHtml === nextSectionHtml) return;
   const focusedEl = document.activeElement;
@@ -6400,6 +6621,8 @@ function renderCommands() {
     { kind: 'action', title: 'System Prompts & Tool Schemas', detail: 'Inspect and edit every system prompt & JSON tool schema (/system)', keywords: 'system prompt tool schema transparency edit override /system /schemas', run: () => openSettings('system', { subtab: 'prompts' }) },
     { kind: 'action', title: 'Prefills & Message Shaping', detail: 'Experiment with system/user conditioning and assistant/reasoning prefills (/prefill)', keywords: 'prefill shaping conditioning think reasoning steering lab /prefill /inject', run: () => openSettings('system', { subtab: 'lab' }) },
     { kind: 'action', title: 'Open Overseer Quick Controls', detail: 'Toggle Overseer auto-recovery & soft-refusal judge', keywords: 'overseer judge refusal unblock recovery', run: () => toggleOverseerPopover(true) },
+    { kind: 'action', title: 'Overseer Overwatch Security Sweep (/overwatch)', detail: 'Configure Off / Scheduled Daily / Active Monitor security sweeps', keywords: 'overwatch security sweep malware injection monitor audit overseer /overwatch', run: () => openSettings('overwatch') },
+    { kind: 'action', title: 'Run Overwatch Security Sweep Now (/sweep)', detail: 'Audit agent traces, memories, workspaces, hooks & LaunchAgents right now', keywords: 'overwatch security sweep scan malware injection audit now /sweep', run: () => runOverwatchSweepAction({ openSettingsAfter: true }) },
     { kind: 'action', title: 'Choose Theme…', detail: 'Switch between 10 dark & light workspace themes (/theme)', keywords: 'theme skin appearance dark light color /theme', run: () => window.G0DThemes?.togglePopover?.(true) },
     { kind: 'action', title: 'Hardened Security Mode (Red Team / Bounty)', detail: 'Strict ZDR + secret scrubbing + Ask Shell gate + Ephemeral Burn Bag', keywords: 'hardened security red team bounty opsec zdr privacy', run: () => { openSettings('privacy'); } },
     { kind: 'action', title: 'Open Privacy & ZDR Shield', detail: 'Zero telemetry, Hardened/Lockdown, Target Scope & Burn Bag (/privacy)', keywords: 'privacy zdr zero telemetry airgap lockdown local only audit burn scope /privacy /zdr', run: () => openSettings('privacy') },
@@ -9113,6 +9336,22 @@ $('#overseer-section')?.addEventListener('change', event => {
   }
   if (event.target?.id === 'overseer-coach-toggle') {
     updateOverseerSettings({ autoCoachLongRuns: event.target.checked });
+    return;
+  }
+  if (event.target?.id === 'overwatch-schedule-select') {
+    updateOverwatchSettings({ schedule: event.target.value });
+    return;
+  }
+  if (event.target?.id === 'overwatch-llm-toggle') {
+    updateOverwatchSettings({ useOverseerLlm: event.target.checked });
+    return;
+  }
+  if (event.target?.id === 'overwatch-launch-toggle') {
+    updateOverwatchSettings({ scanLaunchAgents: event.target.checked });
+    return;
+  }
+  if (event.target?.id === 'overwatch-pause-toggle') {
+    updateOverwatchSettings({ pauseOnCritical: event.target.checked });
   }
 });
 $('#overseer-section')?.addEventListener('input', event => {
@@ -9123,6 +9362,10 @@ $('#overseer-section')?.addEventListener('input', event => {
 $('#overseer-section')?.addEventListener('click', event => {
   const postureBtn = event.target.closest('[data-overseer-posture]');
   if (postureBtn) { updateOverseerSettings({ posture: postureBtn.dataset.overseerPosture }); return; }
+  const owModeBtn = event.target.closest('[data-overwatch-mode]');
+  if (owModeBtn) { updateOverwatchSettings({ mode: owModeBtn.dataset.overwatchMode }); return; }
+  if (event.target.closest('[data-overwatch-sweep-now]')) { runOverwatchSweepAction(); return; }
+  if (event.target.closest('[data-overwatch-clear-alerts]')) { clearOverwatchAlertsAction(false); return; }
   if (event.target.closest('[data-save-overseer-directives]')) {
     const val = overseerDirectivesDraft ?? $('#overseer-custom-instructions')?.value ?? '';
     updateOverseerSettings({ customInstructions: val });
@@ -9974,6 +10217,10 @@ $('#overseer-popover')?.addEventListener('click', async event => {
     } catch (error) { toast(error.message); }
     return;
   }
+  if (event.target.closest('[data-overwatch-sweep-now]')) {
+    await runOverwatchSweepAction();
+    return;
+  }
   if (event.target.closest('[data-overseer-pop-settings]')) {
     toggleOverseerPopover(false);
     openSettings('autonomy', { scrollTo: '#overseer-section' });
@@ -10096,6 +10343,8 @@ window.toast = toast;
     { cmd: '/fork', hint: 'Fork this conversation into a new task (/fork [title])' },
     { cmd: '/export', hint: 'Copy Markdown transcript to clipboard' },
     { cmd: '/import', hint: 'Migrate chat history from Claude Code, Codex, Antigravity, Gemini or exports' },
+    { cmd: '/overwatch', hint: 'Configure Overseer Overwatch security sweeps (Off / Daily / Active)' },
+    { cmd: '/sweep', hint: 'Run an immediate Overseer Overwatch security sweep' },
     { cmd: '/remember', hint: 'Save a note to persistent memory (/remember <note>)' },
     { cmd: '/memory', hint: 'Search or manage persistent memory (/memory [query])' },
     { cmd: '/skill', hint: 'Save reusable skill (/skill save <name> <instructions>)' },

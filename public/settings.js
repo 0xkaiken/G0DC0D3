@@ -35,6 +35,7 @@ const SETTINGS_TAB_ALIASES = Object.freeze({
   notifications: { pane: 'general', scrollTo: '#settings-section-notifications' },
   shortcuts: { pane: 'general', scrollTo: '#settings-section-shortcuts' },
   hypertuner: { pane: 'autonomy', scrollTo: '#autotune-card' },
+  overwatch: { pane: 'autonomy', scrollTo: '#overwatch-panel' },
   recovery: { pane: 'autonomy', scrollTo: '#settings-section-recovery' },
   prompts: { pane: 'memory', scrollTo: '#settings-section-prompts' },
   migrate: { pane: 'import' },
@@ -1947,6 +1948,7 @@ async function selectSettingsPane(pane, options = {}) {
       loadAutoTuneSettings(),
       typeof loadModelGroups === 'function' ? loadModelGroups() : Promise.resolve(),
       typeof loadOverseer === 'function' ? loadOverseer() : Promise.resolve(),
+      typeof loadOverwatch === 'function' ? loadOverwatch() : Promise.resolve(),
       typeof loadUltraRouter === 'function' ? loadUltraRouter() : Promise.resolve(),
       loadVeniceCatalog(),
     ]);

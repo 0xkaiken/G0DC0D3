@@ -46,6 +46,18 @@ import {
   coachTrajectory
 } from './overseer.mjs';
 import {
+  DEFAULT_OVERWATCH_SETTINGS,
+  OVERWATCH_MODES,
+  OVERWATCH_SCHEDULE_PRESETS,
+  MAX_HISTORY_REPORTS,
+  MAX_ACTIVE_ALERTS,
+  normalizeOverwatchSettings,
+  inspectLiveToolEvent,
+  runOverwatchSweep,
+  computeNextOverwatchRun,
+  describeOverwatchSchedule,
+} from './overwatch.mjs';
+import {
   createSubagentSession,
   driveSubagentSession,
   adoptSubagentWorktree,
@@ -721,7 +733,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
 }
 
 export class Runtime {
-  constructor({ dataDir, providers = new Map(), evaluator, faultInjector, catalog, outboundSecrets = environmentSecrets, startScheduler = false, schedulerTickMs = 15000 } = {}) {
+  constructor({ dataDir, providers = new Map(), evaluator, faultInjector, catalog, outboundSecrets = environmentSecrets, overwatchHomeDir, startScheduler = false, schedulerTickMs = 15000 } = {}) {
     this.outboundSecrets = outboundSecrets;
     if (!dataDir) throw new Error('dataDir is required');
     this.store = new Store(dataDir);
@@ -767,6 +779,15 @@ export class Runtime {
       onTrigger: (job, run) => this._executeScheduledJob(job, run),
     });
     if (startScheduler) this.cron.start();
+    this._overwatchHomeDir = overwatchHomeDir || null;
+    this._overwatchSweepRunning = false;
+    this._overwatchTimer = null;
+    if (startScheduler) {
+      this._overwatchTimer = setInterval(() => {
+        this.checkScheduledOverwatchTick().catch(() => {});
+      }, Math.max(5000, Math.min(60000, Number(schedulerTickMs) || 15000)));
+      this._overwatchTimer.unref?.();
+    }
   }
   subscribeStream(taskId, callback) {
     if (!this._streamSubs.has(taskId)) this._streamSubs.set(taskId, new Set());
@@ -2684,6 +2705,12 @@ export class Runtime {
             }
             this._emitStream(id, { type: 'tool.completed', name: call.name, callId: call.id, ok: result?.ok ?? false, path: result?.path });
             startedToolStream = false;
+            const owHits = this._checkActiveOverwatch(permTask, call.name, call.args, result, result?.ok !== false);
+            if (owHits.pauseTask) {
+              failure = { code: 'OVERWATCH_CRITICAL_BLOCK', message: `Overwatch Active Monitor paused task: ${owHits.criticalFinding.title}` };
+              softBatchErrorsOnly = false;
+              break;
+            }
             const priorHash = targetPath ? observedHashes.get(targetPath) : undefined;
             const changedFile = result?.ok === true && (
               call.name === 'repo.delete' || call.name === 'repo.move'
@@ -4678,6 +4705,123 @@ export class Runtime {
     this.store.setLocalState('overseerSettings', next);
     return this.getOverseer();
   }
+  getOverwatch() {
+    const stored = this.store.getLocalState('overwatchSettings', DEFAULT_OVERWATCH_SETTINGS);
+    let settings;
+    try { settings = normalizeOverwatchSettings(stored || DEFAULT_OVERWATCH_SETTINGS); }
+    catch { settings = { ...DEFAULT_OVERWATCH_SETTINGS }; }
+    const history = this.store.getLocalState('overwatchHistory', []);
+    const alerts = this.store.getLocalState('overwatchAlerts', []);
+    let nextSweepAt = this.store.getLocalState('overwatchNextRunAt', null);
+    if (settings.mode === 'off') {
+      nextSweepAt = null;
+    } else if (!nextSweepAt || !Number.isFinite(Date.parse(nextSweepAt))) {
+      nextSweepAt = computeNextOverwatchRun(settings);
+      if (nextSweepAt && !this.getPrivacy().settings.ephemeralSession) {
+        this.store.setLocalState('overwatchNextRunAt', nextSweepAt);
+      }
+    }
+    const cleanHistory = Array.isArray(history) ? history : [];
+    const cleanAlerts = Array.isArray(alerts) ? alerts : [];
+    const lastReport = cleanHistory[0] || null;
+    return {
+      settings,
+      modes: OVERWATCH_MODES,
+      presets: OVERWATCH_SCHEDULE_PRESETS,
+      scheduleLabel: describeOverwatchSchedule(settings.schedule),
+      nextSweepAt,
+      running: Boolean(this._overwatchSweepRunning),
+      lastReport,
+      history: cleanHistory.slice(0, 10),
+      activeAlerts: cleanAlerts.slice(0, 25),
+      alertCount: cleanAlerts.length,
+    };
+  }
+  updateOverwatch(patch = {}) {
+    const current = this.getOverwatch().settings;
+    const next = normalizeOverwatchSettings(patch, current);
+    this.store.setLocalState('overwatchSettings', next);
+    const nextSweepAt = computeNextOverwatchRun(next);
+    this.store.setLocalState('overwatchNextRunAt', nextSweepAt);
+    return this.getOverwatch();
+  }
+  clearOverwatchAlerts({ includeHistory = false } = {}) {
+    this.store.setLocalState('overwatchAlerts', []);
+    if (includeHistory) this.store.setLocalState('overwatchHistory', []);
+    return this.getOverwatch();
+  }
+  _checkActiveOverwatch(task, toolName, args, result, ok) {
+    try {
+      const stored = this.store.getLocalState('overwatchSettings', DEFAULT_OVERWATCH_SETTINGS);
+      const settings = normalizeOverwatchSettings(stored || DEFAULT_OVERWATCH_SETTINGS);
+      if (settings.mode !== 'active') return { findings: [], pauseTask: false };
+      const findings = inspectLiveToolEvent({ task, toolName, args, result, ok });
+      if (!findings.length) return { findings: [], pauseTask: false };
+      if (!this.getPrivacy().settings.ephemeralSession) {
+        const existing = this.store.getLocalState('overwatchAlerts', []);
+        const next = [...findings, ...(Array.isArray(existing) ? existing : [])].slice(0, MAX_ACTIVE_ALERTS);
+        this.store.setLocalState('overwatchAlerts', next);
+      }
+      if (task?.id) {
+        this.store.appendEvent(task.id, 'overwatch.alert', {
+          count: findings.length,
+          highestSeverity: findings[0].severity,
+          findings: findings.slice(0, 5),
+        });
+      }
+      const criticalFinding = findings.find(f => f.severity === 'critical') || null;
+      return {
+        findings,
+        criticalFinding,
+        pauseTask: Boolean(settings.pauseOnCritical && criticalFinding),
+      };
+    } catch {
+      return { findings: [], pauseTask: false };
+    }
+  }
+  async runOverwatchSweepNow({ trigger = 'manual', signal } = {}) {
+    if (this._overwatchSweepRunning) {
+      throw fault('OVERWATCH_BUSY', 'An Overwatch security sweep is already running.');
+    }
+    this._overwatchSweepRunning = true;
+    try {
+      const { settings } = this.getOverwatch();
+      const { privacy, onOutbound, extraSecrets } = this.outboundOptions();
+      const overseer = settings.useOverseerLlm ? this._resolveOverseer() : null;
+      const report = await runOverwatchSweep({
+        store: this.store,
+        runtime: this,
+        dataDir: this.dataDir,
+        ...(this._overwatchHomeDir ? { homeDir: this._overwatchHomeDir } : {}),
+        settings,
+        overseer,
+        trigger,
+        privacy,
+        onOutbound,
+        extraSecrets,
+        signal,
+      });
+      if (!privacy.ephemeralSession) {
+        const prev = this.store.getLocalState('overwatchHistory', []);
+        const nextHistory = [report, ...(Array.isArray(prev) ? prev : [])].slice(0, MAX_HISTORY_REPORTS);
+        this.store.setLocalState('overwatchHistory', nextHistory);
+        if (settings.mode !== 'off') {
+          this.store.setLocalState('overwatchNextRunAt', computeNextOverwatchRun(settings));
+        }
+      }
+      return { ok: true, report, overwatch: this.getOverwatch() };
+    } finally {
+      this._overwatchSweepRunning = false;
+    }
+  }
+  async checkScheduledOverwatchTick(now = new Date()) {
+    if (this.closed || this._overwatchSweepRunning) return null;
+    const ow = this.getOverwatch();
+    if (ow.settings.mode === 'off' || !ow.nextSweepAt) return null;
+    const dueMs = Date.parse(ow.nextSweepAt);
+    if (!Number.isFinite(dueMs) || now.getTime() < dueMs) return null;
+    return await this.runOverwatchSweepNow({ trigger: 'scheduled' });
+  }
   _resolveOverseer() {
     const stored = this.store.getLocalState('overseerSettings', DEFAULT_OVERSEER_SETTINGS);
     let settings;
@@ -5928,6 +6072,7 @@ export class Runtime {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
     this.cron?.stop();
+    if (this._overwatchTimer) { clearInterval(this._overwatchTimer); this._overwatchTimer = null; }
     this.closePromise = (async () => {
       try {
         await this.crew.close();

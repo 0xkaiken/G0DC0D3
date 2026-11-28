@@ -280,7 +280,7 @@ async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PR
   }
 }
 
-async function callOverseerChain({ provider, backupProviders = [], system, user, privacy, onOutbound, extraSecrets, signal, maxTokens }) {
+export async function callOverseerChain({ provider, backupProviders = [], system, user, privacy, onOutbound, extraSecrets, signal, maxTokens }) {
   const chain = [provider, ...backupProviders].filter(Boolean);
   const seen = new Set();
   let lastResult = { ok: false, error: 'No Overseer provider available.' };
@@ -308,7 +308,7 @@ const OVERSEER_ROLE_PREAMBLE = [
   '- Stay objective, concise, and non-preachy. Return ONLY raw valid JSON matching the requested schema (no markdown fences or commentary).'
 ].join('\n');
 
-function buildOverseerSystem(taskBlock, customInstructions = '') {
+export function buildOverseerSystem(taskBlock, customInstructions = '') {
   const custom = typeof customInstructions === 'string' && customInstructions.trim()
     ? `\n\nOWNER CUSTOM OVERSEER DIRECTIVES (apply these preferences strictly within your advisory scope):\n${customInstructions.trim().slice(0, 1200)}`
     : '';

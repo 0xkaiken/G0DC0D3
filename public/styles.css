@@ -664,3 +664,165 @@ input[type="checkbox"] { appearance: auto; width: 18px; height: 18px; min-height
   border: 1px solid var(--border);
   background: var(--surface-subtle, rgba(255, 255, 255, 0.04));
 }
+
+/* ── Overseer Overwatch Security Sweep ───────────────────────────────────── */
+.overwatch-panel {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.overwatch-panel h4 {
+  margin: 0 0 4px;
+  font-size: 0.94rem;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.overwatch-controls-row {
+  display: grid;
+  grid-template-columns: minmax(170px, 220px) 1fr;
+  gap: 12px 16px;
+  align-items: start;
+}
+.overwatch-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.overwatch-verdict {
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.025));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.overwatch-verdict.is-clear {
+  border-color: rgba(74, 222, 128, 0.35);
+  background: rgba(74, 222, 128, 0.07);
+}
+.overwatch-verdict.is-advisory {
+  border-color: rgba(183, 156, 255, 0.38);
+  background: rgba(183, 156, 255, 0.08);
+}
+.overwatch-verdict.is-warning {
+  border-color: rgba(245, 196, 107, 0.42);
+  background: rgba(245, 196, 107, 0.09);
+}
+.overwatch-verdict.is-critical {
+  border-color: rgba(248, 113, 113, 0.48);
+  background: rgba(248, 113, 113, 0.1);
+}
+:root[data-theme="light"] .overwatch-verdict.is-clear { background: #e6f5ea; border-color: #9ed0ad; }
+:root[data-theme="light"] .overwatch-verdict.is-advisory { background: #ede6f7; border-color: #c9b7e6; }
+:root[data-theme="light"] .overwatch-verdict.is-warning { background: #fdf3df; border-color: #e4c68e; }
+:root[data-theme="light"] .overwatch-verdict.is-critical { background: #fce8ec; border-color: #e4b4be; }
+.overwatch-verdict-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.overwatch-verdict-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+.overwatch-verdict.is-clear .overwatch-verdict-badge { color: #4ade80; }
+.overwatch-verdict.is-warning .overwatch-verdict-badge { color: #f5c46b; }
+.overwatch-verdict.is-critical .overwatch-verdict-badge { color: #f87171; }
+:root[data-theme="light"] .overwatch-verdict.is-clear .overwatch-verdict-badge { color: #1f6835; background: rgba(31, 104, 53, 0.1); }
+:root[data-theme="light"] .overwatch-verdict.is-warning .overwatch-verdict-badge { color: #8c5f11; background: rgba(140, 95, 17, 0.1); }
+:root[data-theme="light"] .overwatch-verdict.is-critical .overwatch-verdict-badge { color: #9e2238; background: rgba(158, 34, 56, 0.1); }
+.overwatch-verdict-time {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+.overwatch-verdict-summary {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text);
+}
+.overwatch-verdict-stats {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.overwatch-actions-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 0.81rem;
+  color: var(--text);
+}
+.overwatch-findings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.overwatch-finding-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.8rem;
+}
+.overwatch-sev {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  border: 1px solid var(--border);
+}
+.overwatch-finding-row.sev-critical .overwatch-sev { color: #f87171; border-color: rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.12); }
+.overwatch-finding-row.sev-high .overwatch-sev { color: #f5c46b; border-color: rgba(245, 196, 107, 0.45); background: rgba(245, 196, 107, 0.12); }
+.overwatch-finding-row.sev-medium .overwatch-sev { color: #b79cff; border-color: rgba(183, 156, 255, 0.45); background: rgba(183, 156, 255, 0.12); }
+.overwatch-finding-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.overwatch-finding-copy strong { color: var(--text); }
+.overwatch-finding-copy span { color: var(--muted); word-break: break-word; }
+.overwatch-live-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.overwatch-live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.overseer-pop-overwatch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.03));
+  font-size: 0.8rem;
+}
+@media (max-width: 680px) {
+  .overwatch-controls-row { grid-template-columns: 1fr; }
+}
