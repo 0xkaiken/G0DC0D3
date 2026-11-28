@@ -144,6 +144,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   try {benchmark={status:'completed',report:JSON.parse(await fs.readFile(benchmarkFile,'utf8'))};}catch{}
   let closing=false, closePromise, sessionReady = !auth;
   const sseClients = new Set();
+  const activeRaceTimers = new Set();
   const run = id => { runtime.run(id).catch(error=>process.stderr.write(`Task ${id}: ${redact(String(error?.message || error))}\n`)); };
   const server=http.createServer(async(req,res)=>{
     res.setHeader('X-Content-Type-Options','nosniff');
@@ -323,15 +324,14 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           if (!cleanMission) throw Object.assign(new Error('Conclave mission prompt is required.'), { code: 'INVALID_CONCLAVE', status: 400 });
           const requestedIds = Array.isArray(body.providerIds) && body.providerIds.length
             ? body.providerIds
-            : [...providers.values()].filter(p => p.available !== false && p.kind !== 'scripted').map(p => p.id);
-          const fallbackIds = requestedIds.length ? requestedIds : [...providers.values()].filter(p => p.available !== false).map(p => p.id);
-          if (!fallbackIds.length) throw Object.assign(new Error('Connect at least one AI provider in Settings → Models before launching a Conclave.'), { code: 'NO_PROVIDER', status: 400 });
-          await loadSelected(fallbackIds);
-          const title = (body.formationName ? `${body.formationName}: ` : '✦ Conclave: ') + (cleanMission.slice(0, 56) || 'Multi-Agent Mission');
+            : [...runtime._privacyFilteredProviders().values()].filter(p => p.available !== false && !p.closed && p.kind !== 'scripted').map(p => p.id);
+          if (!requestedIds.length) throw Object.assign(new Error('Connect at least one AI provider in Settings → Models before launching a Conclave.'), { code: 'NO_PROVIDER', status: 400 });
+          await loadSelected(requestedIds);
+          const title = ((body.formationName ? `${body.formationName}: ` : '✦ Conclave: ') + (cleanMission.slice(0, 56) || 'Multi-Agent Mission')).slice(0, 200);
           const created = await createConversationTask(runtime, dataDir, {
             title,
             objective: `✦ Conclave (${body.mode || 'parallel'}): ${cleanMission}`,
-            providerIds: fallbackIds.slice(0, 6),
+            providerIds: requestedIds.slice(0, 6),
           });
           taskId = created.id;
           recordUserMessage = false;
@@ -846,9 +846,14 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         for (const t of tasks) run(t.id);
         const terminalStatuses = new Set(['completed', 'failed', 'cancelled']);
+        const watchDeadline = Date.now() + 2 * 60 * 60 * 1000;
         const watchRace = async () => {
-          while(!closing && !runtime.closed) {
-            await new Promise(r => { const t = setTimeout(r, 5000); t.unref?.(); });
+          while(!closing && !runtime.closed && Date.now() < watchDeadline) {
+            await new Promise(r => {
+              const t = setTimeout(() => { activeRaceTimers.delete(t); r(); }, 5000);
+              t.unref?.();
+              activeRaceTimers.add(t);
+            });
             if(closing || runtime.closed) return;
             const states = tasks.map(t => { try { return runtime.getTask(t.id); } catch { return { id: t.id, status: 'cancelled' }; } });
             const winner = states.find(t => t.status === 'completed');
@@ -891,13 +896,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache','connection':'keep-alive','x-accel-buffering':'no'});
         res.write(':ok\n\n');
         let cleaned = false;
-        const safeWrite = chunk => {
-          if (cleaned || res.writableEnded || res.destroyed) return;
-          try { res.write(chunk); } catch { cleanup(); }
-        };
-        const heartbeat = setInterval(() => safeWrite(':heartbeat\n\n'), 15000);
-        heartbeat.unref?.();
-        const unsub = runtime.subscribeStream(taskId, event => safeWrite(`data: ${JSON.stringify(event)}\n\n`));
+        let heartbeat = null;
+        let unsub = () => {};
         const client = {
           taskId,
           close() {
@@ -908,8 +908,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         const cleanup = () => {
           if (cleaned) return;
           cleaned = true;
-          clearInterval(heartbeat);
-          unsub();
+          if (heartbeat) clearInterval(heartbeat);
+          try { unsub(); } catch {}
           sseClients.delete(client);
           let hasOther = false;
           for (const c of sseClients) {
@@ -919,10 +919,18 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             runtime.broker.browser.setScreencastWatching(taskId, false).catch(() => {});
           }
         };
+        const safeWrite = chunk => {
+          if (cleaned || res.writableEnded || res.destroyed) return;
+          try { res.write(chunk); } catch { cleanup(); }
+        };
         sseClients.add(client);
         req.on('close', cleanup);
         res.on('close', cleanup);
         res.on('error', cleanup);
+        heartbeat = setInterval(() => safeWrite(':heartbeat\n\n'), 15000);
+        heartbeat.unref?.();
+        unsub = runtime.subscribeStream(taskId, event => safeWrite(`data: ${JSON.stringify(event)}\n\n`));
+        if (cleaned || req.destroyed || res.destroyed || res.writableEnded) cleanup();
         return;
       }
       const conclaveMatch = url.pathname.match(/^\/api\/tasks\/([^/]+)\/conclave(?:\/(steer|run))?$/);
@@ -1115,6 +1123,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         if(req.method==='POST'&&action==='fork'){
           const body=await readBody(req);
+          const srcTask = runtime.getTask(id);
+          await loadSelected([...(srcTask.providers || []), ...(srcTask.answerRace?.models || [])]);
           const forked=await runtime.forkTask(id,{title:body.title,fromHash:body.fromHash});
           return send(res,201,{task:publicTask(forked,runtime)});
         }
@@ -1153,12 +1163,21 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             const diff=fileDiff(liveTask.initialSnapshot.files,snapshot.files);
             if(!diff.find(d=>d.path===filePath))throw Object.assign(new Error('File not in diff.'),{status:404});
             const wsFile=await scopedPath(liveTask.workspace,filePath,{writing:true});
+            let fileMode = 0o600;
+            try {
+              const st = await fs.lstat(wsFile);
+              if (st.isFile()) fileMode = st.mode & 0o777;
+            } catch {}
             await fs.mkdir(path.dirname(wsFile),{recursive:true});
             const tmpFile = path.join(path.dirname(wsFile), `.g0d-write-${randomUUID()}`);
             let renamed = false;
             try {
-              const handle = await fs.open(tmpFile, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600);
-              try { await handle.writeFile(content, 'utf8'); await handle.sync(); } finally { await handle.close(); }
+              const handle = await fs.open(tmpFile, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), fileMode);
+              try {
+                await handle.writeFile(content, 'utf8');
+                await handle.chmod(fileMode);
+                await handle.sync();
+              } finally { await handle.close(); }
               const verifiedWsFile = await scopedPath(liveTask.workspace, filePath, { writing: true });
               await fs.rename(tmpFile, verifiedWsFile);
               renamed = true;
@@ -1272,6 +1291,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         if(req.method==='POST'&&action==='report-refusal') {
           const body=await readBody(req);
           runtime.crew.assertIdle(id);
+          const curTask = runtime.getTask(id);
+          await loadSelected([...(curTask.providers || []), ...(curTask.answerRace?.models || [])]);
           const task=await runtime.reportRefusal(id,body);
           if(task.status==='queued')run(id);
           return send(res,200,{task:publicTask(runtime.getTask(id),runtime)});
@@ -1348,6 +1369,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
     close(){
       if(closePromise)return closePromise;
       closing=true;
+      for (const t of activeRaceTimers) clearTimeout(t);
+      activeRaceTimers.clear();
       for (const client of [...sseClients]) client.close();
       server.closeIdleConnections();
       server.closeAllConnections?.();

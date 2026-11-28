@@ -58,10 +58,39 @@ function sanitizeRefError(cause) {
   return error;
 }
 
+const secretRefCounts = new WeakMap();
+
+function retainReferenceSecret(secrets, secret) {
+  if (!(secrets instanceof Set) || !secret) return;
+  let counts = secretRefCounts.get(secrets);
+  if (!counts) {
+    counts = new Map();
+    secretRefCounts.set(secrets, counts);
+  }
+  counts.set(secret, (counts.get(secret) || 0) + 1);
+  secrets.add(secret);
+}
+
+function releaseReferenceSecret(secrets, secret) {
+  if (!(secrets instanceof Set) || !secret) return;
+  const counts = secretRefCounts.get(secrets);
+  if (!counts) {
+    secrets.delete(secret);
+    return;
+  }
+  const next = (counts.get(secret) || 0) - 1;
+  if (next <= 0) {
+    counts.delete(secret);
+    secrets.delete(secret);
+  } else {
+    counts.set(secret, next);
+  }
+}
+
 function referenceProvider(profile, definition, key, secrets = null) {
   try {
     const provider = new HttpProvider({ id: profile.id, label: `${definition.label} · ${profile.model}`, protocol: 'openai-chat', baseUrl: definition.endpoint, model: profile.model, credential: key, timeoutMs: 180000, maxOutputTokens: 16000, maxOutputTokensCeiling: 64000 });
-    if (secrets instanceof Set && key) secrets.add(key);
+    retainReferenceSecret(secrets, key);
     const close = provider.close.bind(provider);
     const wrapMethod = (methodName, { returnErrorOnClosed = true } = {}) => {
       if (typeof provider[methodName] !== 'function') return;
@@ -94,7 +123,7 @@ function referenceProvider(profile, definition, key, secrets = null) {
       const k = key;
       close();
       key = null;
-      if (secrets instanceof Set && k) secrets.delete(k);
+      releaseReferenceSecret(secrets, k);
     };
     return provider;
   } catch { throw invalid(); }

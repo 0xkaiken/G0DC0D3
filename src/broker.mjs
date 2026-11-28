@@ -466,6 +466,9 @@ export class Broker {
       return this.store.searchEvents(taskId, call.args);
     }
     if (call.name === 'memory.search') {
+      if (outbound?.privacy?.ephemeralSession) {
+        return { ok: false, error: { code: 'EPHEMERAL_SESSION', message: 'Ephemeral / Burn Bag mode is active — cross-session memory search is paused.' } };
+      }
       const requestedScope = call.args.scope || 'all';
       const projectScope = `project:${task.sourcePath || task.workspace}`;
       const scope = requestedScope === 'global' ? 'global' : projectScope;

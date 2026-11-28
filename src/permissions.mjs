@@ -239,9 +239,36 @@ function normalizeShellForDeny(command) {
 
 const SHELL_WRAPPERS = new Set(['env', 'command', 'exec', 'nohup', 'time', 'nice', 'builtin']);
 
+function stripUnmatchedWrappers(token) {
+  let t = token;
+  while (t.startsWith('(') || t.startsWith('{')) {
+    const open = t[0];
+    const close = open === '(' ? ')' : '}';
+    let opens = 0, closes = 0;
+    for (const ch of t) {
+      if (ch === open) opens += 1;
+      else if (ch === close) closes += 1;
+    }
+    if (opens > closes) t = t.slice(1);
+    else break;
+  }
+  while (t.endsWith(')') || t.endsWith('}')) {
+    const close = t[t.length - 1];
+    const open = close === ')' ? '(' : '{';
+    let opens = 0, closes = 0;
+    for (const ch of t) {
+      if (ch === open) opens += 1;
+      else if (ch === close) closes += 1;
+    }
+    if (closes > opens) t = t.slice(0, -1);
+    else break;
+  }
+  return t;
+}
+
 function unwrapShellSegmentTokens(rawTokens) {
   const tokens = rawTokens
-    .map(t => t.replace(/^[({]+/, '').replace(/[)}]+$/, ''))
+    .map(stripUnmatchedWrappers)
     .filter(Boolean);
   let i = 0;
   while (i < tokens.length) {
@@ -273,8 +300,9 @@ function unwrapShellSegmentTokens(rawTokens) {
 
 function normalizeRmTarget(target) {
   let t = String(target || '').trim().replace(/\/+/g, '/');
-  while (t.length > 1 && t.endsWith('/.')) t = t.slice(0, -2) || '/';
-  if (t.length > 1 && t.endsWith('/')) t = t.slice(0, -1);
+  while (t.length > 1 && (t.endsWith('/.') || t.endsWith('/'))) {
+    t = t.endsWith('/.') ? (t.slice(0, -2) || '/') : t.slice(0, -1);
+  }
   return t;
 }
 

@@ -862,6 +862,12 @@
     syncTask,
     ingestStreamEvent,
     loadStatus,
+    setScreencast,
+    resync(taskId = currentTaskId) {
+      if (!taskId || !isOpenState) return;
+      setScreencast(taskId, true);
+      loadStatus(taskId);
+    },
     setWindowMode,
     toggleWindowMode,
     setTakeover,

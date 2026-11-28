@@ -65,8 +65,10 @@ function buildConsoleBridge(token) {
 export function injectPreviewBridge(html, token) {
   const bridge = buildConsoleBridge(token);
   const src = String(html || '');
-  if (/<head(?:\s[^>]*)?>/i.test(src)) return src.replace(/<head(?:\s[^>]*)?>/i, m => m + bridge);
-  if (/<html(?:\s[^>]*)?>/i.test(src)) return src.replace(/<html(?:\s[^>]*)?>/i, m => m + '<head>' + bridge + '</head>');
+  const headMatch = /^(?:\uFEFF)?(?:[\s]|<!--[\s\S]*?-->|<!doctype\b[^>]*>|<html(?:\s[^>]*)?>)*<head(?:\s[^>]*)?>/i.exec(src);
+  if (headMatch) return headMatch[0] + bridge + src.slice(headMatch[0].length);
+  const htmlMatch = /^(?:\uFEFF)?(?:[\s]|<!--[\s\S]*?-->|<!doctype\b[^>]*>)*<html(?:\s[^>]*)?>/i.exec(src);
+  if (htmlMatch) return htmlMatch[0] + '<head>' + bridge + '</head>' + src.slice(htmlMatch[0].length);
   return '<!doctype html><html><head><meta charset="utf-8">' + bridge + '</head><body>' + src + '</body></html>';
 }
 

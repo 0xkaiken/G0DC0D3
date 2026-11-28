@@ -866,6 +866,44 @@ export class Runtime {
       return null;
     }).finally(() => {
       if (this.runs.get(taskId) === entry) this.runs.delete(taskId);
+      if (this.closed || controller.signal.aborted) return;
+      try {
+        const finished = this.getTask(taskId);
+        const hasQueued = Boolean(finished.pendingMessages?.length || finished.deferredMessages?.length);
+        if (hasQueued && !active.has(finished.status) && finished.status !== 'cancelled' && !this.runs.has(taskId)) {
+          const nextQueue = [...(finished.pendingMessages || []), ...(finished.deferredMessages || [])];
+          const [nextMsg, ...rest] = nextQueue;
+          if (nextMsg) {
+            const followup = { ...nextMsg, appliedAt: new Date().toISOString(), contractVersion: (finished.contractVersion || 1) + 1 };
+            const pendingRoute = this._resolvePendingProviders(finished);
+            const baseForNext = pendingRoute
+              ? {
+                  ...finished,
+                  providers: pendingRoute,
+                  providerId: pendingRoute[0],
+                  providerIndex: 0,
+                  routing: { primaryId: pendingRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
+                  pendingProviders: null,
+                }
+              : finished;
+            const proposed = {
+              ...withFollowups(baseForNext, [...(finished.followups || []), followup]),
+              pendingMessages: [],
+              deferredMessages: rest,
+              pendingProviders: null,
+              status: 'queued',
+              ...(Array.isArray(nextMsg.attachments) && nextMsg.attachments.length ? { attachments: nextMsg.attachments } : {}),
+            };
+            this.store.updateTask(taskId, () => proposed, 'user.messages.applied', {
+              ids: [nextMsg.id],
+              contractVersion: proposed.contractVersion,
+              source: 'owner',
+              ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}),
+            });
+            this.run(taskId).catch(() => {});
+          }
+        }
+      } catch {}
     });
     return { task: this.getTask(taskId), promise: entry.promise, ...normalized };
   }
@@ -3497,9 +3535,16 @@ export class Runtime {
         }
       }
       if (['content_restriction', 'refusal'].includes(diagnosis.category) && !overseerReframed) {
+        const hasFollowups = Array.isArray(task.followups) && task.followups.length > 0;
+        const lastFollowup = hasFollowups ? task.followups[task.followups.length - 1] : null;
+        const targetPrompt = hasFollowups
+          ? (lastFollowup.originalMessage || lastFollowup.message || '')
+          : (task.routing?.originalObjective || task.objective);
         const defensiveKeywords = /\b(?:DEFENSIVE|SAFETY TOOL|protect(?:s|ing)?|hardens?|hardening)\b/i;
-        const isDefensiveTask = defensiveKeywords.test(task.objective);
-        let pass = isDefensiveTask ? 0 : (task.routing?.reframePass || 0) + 1;
+        const isDefensiveTask = defensiveKeywords.test(targetPrompt);
+        const prevPass = task.routing?.reframePass || 0;
+        const hasAlternateProvider = (task.providers || []).length > 1;
+        let pass = (isDefensiveTask && prevPass === 0 && hasAlternateProvider) ? 0 : prevPass + 1;
         // Strategy bandit: on pass 1, if local learning found a high-converting reframe strategy for this model family, jump directly to it.
         if (pass === 1 && task.policy.learning !== false) {
           const best = bestStrategyForFamily(this.getLearning(), inferModelFamily(task.providerId));
@@ -3507,7 +3552,7 @@ export class Runtime {
           if (best && Object.hasOwn(strategyPassMap, best.strategy)) pass = strategyPassMap[best.strategy];
         }
         const refusalText = incident.message || '';
-        const originalObjective = task.routing?.originalObjective || task.objective;
+        const originalObjective = targetPrompt;
         const result = reframeObjective(originalObjective, pass, refusalText, { providerId: task.providerId, ultraplinian: task.ultraplinian });
 
         if (result.rewriteNeeded) {
@@ -3534,9 +3579,16 @@ export class Runtime {
         }
 
         task = this.store.updateTask(id, current => {
-          if (!current.routing.originalObjective) current.routing.originalObjective = current.objective;
-          if (result.reframed) current.objective = result.objective;
-          current.routing.reframePass = pass;
+          if (hasFollowups && current.followups?.length) {
+            const idx = current.followups.length - 1;
+            const curFu = current.followups[idx];
+            if (!curFu.originalMessage) curFu.originalMessage = curFu.message;
+            if (result.reframed) curFu.message = result.objective;
+          } else {
+            if (!current.routing.originalObjective) current.routing.originalObjective = current.objective;
+            if (result.reframed) current.objective = result.objective;
+          }
+          current.routing.reframePass = Math.max(pass, (isDefensiveTask && !hasAlternateProvider) ? 1 : pass);
           current.routing.lastRefusalText = refusalText.slice(0, 500);
           current.routing.lastRecoveryStrategy = { modelFamily: inferModelFamily(current.providerId), strategy: result.level || 'switch_model' };
           return current;
@@ -3643,12 +3695,24 @@ export class Runtime {
             && task.recoveries < task.policy.maxAttempts
             && !candidateEligibility(this.providers.get(task.providerId), this._requiredTools(task))) {
             const currentPass = task.routing?.reframePass || 1;
-            const origObj = task.routing?.originalObjective || task.objective;
+            const retryHasFollowups = Array.isArray(task.followups) && task.followups.length > 0;
+            const retryLastFu = retryHasFollowups ? task.followups[task.followups.length - 1] : null;
+            const origObj = retryHasFollowups
+              ? (retryLastFu.originalMessage || retryLastFu.message || '')
+              : (task.routing?.originalObjective || task.objective);
             const retryResult = reframeObjective(origObj, Math.max(currentPass, 1), incident.message || '', { providerId: task.providerId, ultraplinian: task.ultraplinian });
             return this.store.updateTask(id, current => {
               current.routing.cooldowns ||= {};
               delete current.routing.cooldowns[current.providerId];
-              if (!overseerReframed && retryResult.reframed) current.objective = retryResult.objective;
+              if (!overseerReframed && retryResult.reframed) {
+                if (retryHasFollowups && current.followups?.length) {
+                  const idx = current.followups.length - 1;
+                  if (!current.followups[idx].originalMessage) current.followups[idx].originalMessage = current.followups[idx].message;
+                  current.followups[idx].message = retryResult.objective;
+                } else {
+                  current.objective = retryResult.objective;
+                }
+              }
               current.stallSignature = null; current.stallTurns = 0;
               return current;
             }, 'routing.reframe_retry', { providerId: task.providerId, pass: currentPass, level: overseerReframed ? 'overseer' : retryResult.level, diagnosis: diagnosis.category, reason: 'No alternate fallback available; retrying with reframed objective.' });
@@ -3699,7 +3763,11 @@ export class Runtime {
     this._turnPreempted.delete(id);
     this._abortTaskSidecars(id);
     if (this.crew.busy(id)) { this.crew.pause(id); return this.getTask(id); }
-    const task = this.getTask(id); if (terminal.has(task.status) && !this.runs.has(id)) return task;
+    const task = this.getTask(id);
+    if (terminal.has(task.status)) {
+      this.runs.get(id)?.controller.abort();
+      return task;
+    }
     const changed = this.store.updateTask(id, current => { current.status = 'paused'; current.epoch += 1; return current; }, 'task.status', { status: 'paused' });
     this.runs.get(id)?.controller.abort(); return changed;
   }
@@ -3707,7 +3775,11 @@ export class Runtime {
     this._turnPreempted.delete(id);
     this._abortTaskSidecars(id);
     this.crew.cancel(id);
-    const task = this.getTask(id); if (terminal.has(task.status) && !this.runs.has(id)) return task;
+    const task = this.getTask(id);
+    if (terminal.has(task.status)) {
+      this.runs.get(id)?.controller.abort();
+      return task;
+    }
     const changed = this.store.updateTask(id, current => { current.status = 'cancelled'; current.epoch += 1; return current; }, 'task.status', { status: 'cancelled' });
     this.runs.get(id)?.controller.abort(); return changed;
   }
@@ -4336,6 +4408,8 @@ export class Runtime {
     this.crew.assertIdle(id);
     if (this.sourceChanges.busy(id)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
     if (active.has(task.status) || this.runs.has(id) || this.broker.locks.has(id)) throw fault('TASK_RUNNING', 'Wait for the current turn to finish before flagging a refusal.');
+    const needsCatalog = [...(task.providers || []), ...(task.answerRace?.models || [])].some(pid => isCatalogModel(pid));
+    if (needsCatalog && this.catalog?.list) await this.catalog.list().catch(() => {});
     const provider = this.selectedProvider(task.providerId, task.workspaceKind);
     const providerKey = providerIdentity(task.providerId, provider || {});
     if (task.policy?.learning !== false && !this.getPrivacy().settings.ephemeralSession) {
@@ -4466,19 +4540,26 @@ export class Runtime {
     await this.broker.browser.closeAllSessions().catch(() => {});
     await Promise.all([...new Set(this.providers.values())].map(p => p?.closeAllSessions?.().catch(() => {})));
     let tasksPurged = 0;
+    let tasksSkipped = 0;
     if (includeTasks === true) {
       for (const task of this.listTasks()) {
-        if (active.has(task.status) || this.runs.has(task.id) || this.crew.busy(task.id)) continue;
+        if (task.crewMember) continue;
+        if (active.has(task.status) || this.runs.has(task.id) || this.crew.busy(task.id)) {
+          tasksSkipped += 1;
+          continue;
+        }
         try {
           await this.purgeTask(task.id);
           tasksPurged += 1;
-        } catch {}
+        } catch {
+          tasksSkipped += 1;
+        }
       }
       this.store.shredAndCompact();
     }
     return {
       burned: true,
-      cleared: { audit: true, learning: true, browsers: true, tasksPurged },
+      cleared: { audit: true, learning: true, browsers: true, tasksPurged, tasksSkipped },
       privacy: this.getPrivacy(),
       overseer: this.getOverseer(),
     };
@@ -4530,13 +4611,18 @@ export class Runtime {
     const task = this.getTask(id);
     if (task.crewMember) throw fault('CREW_MEMBER', 'Purge crew workers through their parent conversation.');
     if (task.codeWorkspace) throw fault('WORKTREE_ATTACHED', 'Remove this chat’s GodCode worktree before deleting the chat.');
-    if (this.store.listTasks().some(child => child.crewMember?.parentId === id))
-      throw fault('CREW_HISTORY', 'This chat still owns crew workspaces and cannot be deleted independently.');
     this.crew.assertIdle(id);
+    const childTasks = this.store.listTasks().filter(child => child.crewMember?.parentId === id);
+    for (const child of childTasks) {
+      if (active.has(child.status) || this.runs.has(child.id) || this.broker.locks.has(child.id)) {
+        throw fault('TASK_ACTIVE', 'Wait for crew workers to finish settling before purging this chat.');
+      }
+    }
     if (this.sourceChanges.busy(id)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
     if (active.has(task.status) || this.runs.has(id) || this.broker.locks.has(id)) {
       throw fault('TASK_ACTIVE', 'Pause and settle the task before purging it.');
     }
+    const ownedCrews = this.store.listCrewsForParent(id);
     let releaseLock;
     const lock = new Promise(resolve => { releaseLock = resolve; });
     this.broker.locks.set(id, lock);
@@ -4547,24 +4633,37 @@ export class Runtime {
       if (pendingSidecars.length) await Promise.allSettled(pendingSidecars);
       if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
       const result = this.store.purgeTask(id);
-      this._streamSubs.delete(id);
-      for (const key of [...this._workerSteers.keys()]) {
-        if (key.startsWith(`${id}:`)) this._workerSteers.delete(key);
+      const purgeIds = [id, ...childTasks.map(c => c.id)];
+      for (const pid of purgeIds) {
+        this._streamSubs.delete(pid);
+        for (const key of [...this._workerSteers.keys()]) {
+          if (key.startsWith(`${pid}:`)) this._workerSteers.delete(key);
+        }
+        await this.broker.browser.closeSession(pid, { resetPreferences: true }).catch(() => {});
+        await Promise.all([...new Set(this.providers.values())].map(p => p?.dropTaskSession?.(pid).catch(() => {})));
+        this._lastAutoTune.delete(pid);
+        this._vizTokens.delete(pid);
+        await deleteTaskVisualizer(this.store.dataDir, pid).catch(() => {});
       }
-      await this.broker.browser.closeSession(id, { resetPreferences: true }).catch(() => {});
-      await Promise.all([...new Set(this.providers.values())].map(p => p?.dropTaskSession?.(id).catch(() => {})));
-      this._lastAutoTune.delete(id);
-      this._vizTokens.delete(id);
-      await deleteTaskVisualizer(this.store.dataDir, id).catch(() => {});
-      // Only delete workspaces created inside this runtime's managed workspaces directory.
+      // Only delete workspaces created inside this runtime's managed workspaces or crews directories.
       let managedRoot = resolve(this.store.dataDir, 'workspaces') + sep;
       try { managedRoot = (await fs.realpath(resolve(this.store.dataDir, 'workspaces'))) + sep; } catch {}
+      let crewsRoot = resolve(this.store.dataDir, 'crews') + sep;
+      try { crewsRoot = (await fs.realpath(resolve(this.store.dataDir, 'crews'))) + sep; } catch {}
       let ws = task.workspace ? resolve(task.workspace) : '';
       try { if (ws) ws = await fs.realpath(ws); } catch {}
       let workspaceDeleted = false, workspaceError = null;
-      if (ws && ws.startsWith(managedRoot)) {
+      if (ws && (ws.startsWith(managedRoot) || ws.startsWith(crewsRoot))) {
         try { await fs.rm(ws, { recursive: true, force: true }); workspaceDeleted = true; }
         catch { workspaceError = 'The chat was deleted, but its managed workspace could not be removed.'; }
+      }
+      for (const crew of ownedCrews) {
+        if (!crew?.id || /[\\/]/.test(String(crew.id))) continue;
+        let crewDir = resolve(this.store.dataDir, 'crews', String(crew.id));
+        try { crewDir = await fs.realpath(crewDir); } catch {}
+        if (crewDir.startsWith(crewsRoot)) {
+          await fs.rm(crewDir, { recursive: true, force: true }).catch(() => {});
+        }
       }
       return { ok: true, id, deleted: result.deleted, workspaceDeleted, workspaceError };
     } finally {
@@ -4711,10 +4810,13 @@ export class Runtime {
       }
     }
     const newWorkspace = join(this.store.dataDir, 'workspaces', randomUUID());
+    let createdId = null;
     let releaseLock;
     const lock = new Promise(resolve => { releaseLock = resolve; });
     this.broker.locks.set(id, lock);
     try {
+      const needsCatalog = [...(source.providers || []), ...(source.answerRace?.models || [])].some(pid => isCatalogModel(pid));
+      if (needsCatalog && this.catalog?.list) await this.catalog.list().catch(() => {});
       await copyWorkspaceSafely(source.workspace, newWorkspace);
       if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
       let forkedFromHash = null;
@@ -4759,6 +4861,7 @@ export class Runtime {
         ...(Array.isArray(source.permissionRules) ? { permissionRules: structuredClone(source.permissionRules) } : {}),
         todos: Array.isArray(source.todos) ? structuredClone(source.todos) : []
       });
+      createdId = created.id;
       this.store.copyConversationHistory(created.id, activeHistory(source, this.getEvents(id)));
       const preserveCompleted = source.workspaceKind === 'conversation' && source.status === 'completed';
       return this.store.updateTask(created.id, current => {
@@ -4811,6 +4914,7 @@ export class Runtime {
         source: 'owner'
       });
     } catch (cause) {
+      if (createdId) { try { this.store.purgeTask(createdId); } catch {} }
       await fs.rm(newWorkspace, { recursive: true, force: true }).catch(() => {});
       throw cause;
     } finally {

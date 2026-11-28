@@ -601,7 +601,14 @@ class CdpSession {
         this._pushConsole('warn', `Blocked secondary browser tab/popup: ${String(info.url || 'about:blank').slice(0, 160)}`);
         this.send('Target.closeTarget', { targetId: info.targetId }, 3000).catch(() => {});
       } else if (childSessionId) {
-        this.send('Runtime.runIfWaitingForDebugger', {}, 3000, childSessionId).catch(() => {});
+        void (async () => {
+          try {
+            await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, 3000, childSessionId).catch(() => {});
+            await this.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, 3000, childSessionId).catch(() => {});
+          } finally {
+            await this.send('Runtime.runIfWaitingForDebugger', {}, 3000, childSessionId).catch(() => {});
+          }
+        })();
       }
     } else if (msg.method === 'Target.targetCreated') {
       const info = msg.params?.targetInfo;
@@ -610,7 +617,7 @@ class CdpSession {
         this.send('Target.closeTarget', { targetId: info.targetId }, 3000).catch(() => {});
       }
     } else if (msg.method === 'Fetch.requestPaused') {
-      void this._handleFetchPaused(msg.params);
+      void this._handleFetchPaused(msg.params, msg.sessionId || null);
     } else if (msg.method === 'Network.responseReceived') {
       const resp = msg.params?.response;
       const status = Number(resp?.status || 0);
@@ -673,11 +680,11 @@ class CdpSession {
     }
   }
 
-  async _handleFetchPaused(params) {
+  async _handleFetchPaused(params, sessionId = null) {
     const requestId = params?.requestId;
     if (!requestId) return;
     const reqUrl = String(params?.request?.url || '');
-    const isMainFrameDoc = params?.resourceType === 'Document' && (!this.mainFrameId || params?.frameId === this.mainFrameId);
+    const isMainFrameDoc = !sessionId && params?.resourceType === 'Document' && (!this.mainFrameId || params?.frameId === this.mainFrameId);
     let allowed = true;
     let blockedErr = null;
     if (/^https?:/i.test(reqUrl)) {
@@ -723,11 +730,11 @@ class CdpSession {
       blockedErr = fault('BROWSER_URL_DENIED', `Blocked restricted browser URL scheme: ${reqUrl.slice(0, 120)}`);
     }
     if (allowed) {
-      this.send('Fetch.continueRequest', { requestId }, 3000).catch(() => {});
+      this.send('Fetch.continueRequest', { requestId }, 3000, sessionId).catch(() => {});
     } else {
       if (isMainFrameDoc) this.lastBlockedNavError = blockedErr;
       this._pushConsole('warn', `Blocked browser request to restricted URL: ${reqUrl.slice(0, 180)}`);
-      this.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, 3000).catch(() => {});
+      this.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, 3000, sessionId).catch(() => {});
     }
   }
 

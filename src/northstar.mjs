@@ -994,10 +994,14 @@ export class NorthStarManager {
         if (run.guardrailCommand) {
           const gr = await runShellCommand(run.guardrailCommand, run.worktreePath, evalExecOpts());
           if (signal.aborted) { await this._resetToSha(run.worktreePath, run.championSha, cfgRoot).catch(() => {}); break; }
-          if (gr.exitCode !== 0 || gr.timedOut) {
+          if (gr.isolationError || gr.exitCode !== 0 || gr.timedOut) {
             guardrailOk = false;
             status = 'guardrail_failed';
-            note = gr.timedOut ? 'Guardrail command timed out.' : `Guardrail exited ${gr.exitCode}: ${(gr.stderr || gr.stdout).trim().slice(-200)}`;
+            note = gr.isolationError
+              ? `Guardrail blocked (fail-closed sandbox): ${String(gr.stderr || '').trim().slice(0, 200)}`
+              : gr.timedOut
+                ? 'Guardrail command timed out.'
+                : `Guardrail exited ${gr.exitCode}: ${(gr.stderr || gr.stdout).trim().slice(-200)}`;
             await this._resetToSha(run.worktreePath, run.championSha, cfgRoot);
           }
         }
@@ -1009,9 +1013,13 @@ export class NorthStarManager {
             metricPattern: run.metricPattern,
             exitCode: ev.exitCode,
           });
-          if (ev.timedOut || !Number.isFinite(score)) {
+          if (ev.isolationError || ev.timedOut || !Number.isFinite(score)) {
             status = ev.timedOut ? 'timeout' : 'eval_error';
-            note = ev.timedOut ? 'Eval command timed out.' : `No numeric metric parsed (exit ${ev.exitCode}).`;
+            note = ev.isolationError
+              ? `Eval blocked (fail-closed sandbox): ${String(ev.stderr || '').trim().slice(0, 200)}`
+              : ev.timedOut
+                ? 'Eval command timed out.'
+                : `No numeric metric parsed (exit ${ev.exitCode}).`;
             await this._resetToSha(run.worktreePath, run.championSha, cfgRoot);
           } else {
             delta = score - run.bestScore;
@@ -1037,7 +1045,7 @@ export class NorthStarManager {
             } else {
               status = 'reverted';
               note = `Score ${score} did not beat champion ${run.bestScore}.`;
-              await this._resetToSha(run.worktreePath, run.championSha);
+              await this._resetToSha(run.worktreePath, run.championSha, cfgRoot);
             }
           }
         }

@@ -1639,7 +1639,12 @@ async function executeSlashCommand(raw) {
     return { handled: true };
   }
   if (cmd === '/undo') {
-    if (!task) { composerErrors.set(key, 'Select a task before running /undo.'); renderComposer(); return { handled: true }; }
+    if (!task) { composerErrors.set(key, 'Select a conversation or task before running /undo.'); renderComposer(); return { handled: true }; }
+    if (task.workspaceKind === 'conversation') {
+      clearInput();
+      openLatestChatEdit();
+      return { handled: true };
+    }
     const steps = arg ? Number(arg) : 1;
     if (!Number.isInteger(steps) || steps < 1 || steps > 50) {
       composerErrors.set(key, 'Usage: /undo [steps] where steps is an integer from 1 to 50.');
@@ -2200,13 +2205,32 @@ function newConversation() {
 
 function composeOutgoingMessage(message) {
   if (!composerFileAttachments.length) return message;
-  let budget = 80000;
-  const blocks = composerFileAttachments.map(f => {
-    const body = f.content.length > budget ? f.content.slice(0, Math.max(0, budget)) + '\n[…truncated to fit message budget…]' : f.content;
-    budget = Math.max(0, budget - body.length);
-    return `<attached_file name="${f.name}"${f.meta ? ` info="${f.meta}"` : ''}>\n${body}\n</attached_file>`;
-  }).join('\n\n');
-  return message ? `${message}\n\n${blocks}` : blocks;
+  const maxTotal = 99500;
+  const baseLen = message ? message.length + 2 : 0;
+  let budget = Math.max(0, maxTotal - baseLen);
+  const blocks = [];
+  for (const f of composerFileAttachments) {
+    const header = `<attached_file name="${f.name}"${f.meta ? ` info="${f.meta}"` : ''}>\n`;
+    const footer = '\n</attached_file>';
+    const sep = blocks.length ? 2 : 0;
+    const overhead = sep + header.length + footer.length;
+    if (budget <= overhead) break;
+    const avail = budget - overhead;
+    const truncTag = '\n[…truncated to fit message budget…]';
+    let body;
+    if (f.content.length <= avail) {
+      body = f.content;
+    } else if (avail > truncTag.length) {
+      body = f.content.slice(0, avail - truncTag.length) + truncTag;
+    } else {
+      body = f.content.slice(0, avail);
+    }
+    blocks.push(`${header}${body}${footer}`);
+    budget = Math.max(0, budget - overhead - body.length);
+  }
+  if (!blocks.length) return message;
+  const joined = blocks.join('\n\n');
+  return message ? `${message}\n\n${joined}` : joined;
 }
 
 async function submitMessage(event) {
@@ -2230,12 +2254,6 @@ async function submitMessage(event) {
     $('#prompt-revision').open=true;
     $('#prompt-request').value=editCommand[2];
     $('#prompt-propose').click();
-    return;
-  }
-  if (message === '/undo' && selectedData?.task?.workspaceKind === 'conversation') {
-    saveComposerDraft(key, '');
-    $('#composer-input').value = ''; resizeComposer(); renderComposer();
-    openLatestChatEdit();
     return;
   }
   const slashResult = await executeSlashCommand(raw);
@@ -4116,7 +4134,9 @@ function conversationMessage({ role, text, time, provider, key, raw, outcome, th
   const scoreOutcomes = Array.isArray(score?.outcomes) && !score.grades?.length
     ? score.outcomes.map(o => `<div><strong>${escapeHTML(providerById(o.providerId)?.label || o.providerId)}</strong> <small>${escapeHTML(o.status || 'unknown')} · ${escapeHTML(duration(o.durationMs))}</small></div>`).join('')
     : '';
-  const scorecard = score ? `<details class="race-scorecard" data-disclosure="${escapeHTML(scoreKey)}" ${openDetails.has(scoreKey)?'open':''}><summary>${scoreTitle}</summary>${score.note ? `<p>${escapeHTML(score.note)}</p>` : `<p>Tastemaker Judge · ${escapeHTML(providerById(score.judgeId)?.label || score.judgeId)}</p>`}${(score.grades || []).map(g=>`<div class="scorecard-contender-row"><div class="scorecard-contender-top"><strong>${escapeHTML(providerById(g.providerId)?.label || g.providerId)} · ${escapeHTML(g.total)}/15${g.providerId===score.winnerId?' · ♛ winner':''}</strong><button type="button" class="button button-quiet race-crown-inline" data-inline-crown="${escapeHTML(g.providerId)}" data-inline-race-id="${escapeHTML(score.raceId || '')}" title="Crown this answer as your pick (+local Elo)">👑 Crown</button></div><small>Fidelity ${escapeHTML(g.fidelity)} · Completeness ${escapeHTML(g.completeness)} · Clarity ${escapeHTML(g.clarity)}</small><p>${escapeHTML(g.reason)}</p></div>`).join('')}${scoreOutcomes}</details>` : '';
+  const crownedByRace = selectedData?.task?.crownedRaces || {};
+  const crownedForThisRace = score?.raceId ? (crownedByRace[score.raceId]?.winnerId || score.crownedWinnerId || null) : (score?.crownedWinnerId || null);
+  const scorecard = score ? `<details class="race-scorecard" data-disclosure="${escapeHTML(scoreKey)}" ${openDetails.has(scoreKey)?'open':''}><summary>${scoreTitle}</summary>${score.note ? `<p>${escapeHTML(score.note)}</p>` : `<p>Tastemaker Judge · ${escapeHTML(providerById(score.judgeId)?.label || score.judgeId)}</p>`}${(score.grades || []).map(g=>{ const isCrowned = crownedForThisRace === g.providerId; return `<div class="scorecard-contender-row"><div class="scorecard-contender-top"><strong>${escapeHTML(providerById(g.providerId)?.label || g.providerId)} · ${escapeHTML(g.total)}/15${g.providerId===score.winnerId?' · ♛ winner':''}</strong><button type="button" class="button button-quiet race-crown-inline" data-inline-crown="${escapeHTML(g.providerId)}" data-inline-race-id="${escapeHTML(score.raceId || '')}"${isCrowned ? ' disabled' : ''} title="Crown this answer as your pick (+local Elo)">${isCrowned ? '👑 Crowned' : '👑 Crown'}</button></div><small>Fidelity ${escapeHTML(g.fidelity)} · Completeness ${escapeHTML(g.completeness)} · Clarity ${escapeHTML(g.clarity)}</small><p>${escapeHTML(g.reason)}</p></div>`; }).join('')}${scoreOutcomes}</details>` : '';
   const copyBtn = text ? `<button type="button" class="copy-response" data-copy-text="${escapeHTML(text)}" title="${role === 'user' ? 'Copy message' : 'Copy response'}" aria-label="${role === 'user' ? 'Copy message' : 'Copy response'}"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6" y="6" width="10" height="11" rx="2"/><path d="M12 6V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg></button>` : '';
   const regenBtn = role === 'assistant' && Boolean(raw?.__isLatestRegeneratable)
     ? `<button type="button" class="copy-response regenerate-response" data-regenerate-last title="Regenerate response" aria-label="Regenerate response"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 10a5.5 5.5 0 1 1-1.6-3.9M15.5 4.5v3h-3"/></svg></button>`
@@ -5760,6 +5780,11 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
         try { iframe?.contentWindow?.postMessage({ type: 'g0d-preview-inspect-mode', token: session.token, enabled: artifactDockState.inspectMode }, '*'); } catch {}
       }
     };
+    iframe?.addEventListener('load', () => {
+      if (artifactDockState.open && artifactDockState.session === session && artifactDockState.inspectMode) {
+        try { iframe.contentWindow?.postMessage({ type: 'g0d-preview-inspect-mode', token: session.token, enabled: true }, '*'); } catch {}
+      }
+    });
 
     const renderConsole = () => {
       if (countEl) countEl.textContent = String(artifactDockState.logs.length);
@@ -6769,6 +6794,19 @@ function manageStream(task) {
     try {
       const source = new EventSource(`/api/tasks/${encodeURIComponent(task.id)}/stream`);
       streamSource = source;
+      let hadStreamError = false;
+      source.onopen = () => {
+        if (streamSource !== source || streamTaskId !== task.id) return;
+        if (!hadStreamError) return;
+        hadStreamError = false;
+        streamText = '';
+        streamThinking = '';
+        streamToolName = '';
+        updateLiveStreamSlot();
+        refresh();
+        if (window.G0DBrowserLive?.isOpen?.()) window.G0DBrowserLive.resync?.(task.id);
+        if (window.G0DConclave?.isOpen?.()) window.G0DConclave.loadSnapshot?.(task.id);
+      };
       source.onmessage = (event) => {
         if (streamSource !== source || streamTaskId !== task.id) return;
         try {
@@ -6843,7 +6881,7 @@ function manageStream(task) {
             setTimeout(refresh, 150);
           } else if (delta.type === 'browser.frame' || delta.type === 'browser.activity' || delta.type === 'browser.status' || delta.type === 'browser.closed') {
             window.G0DBrowserLive?.ingestStreamEvent(delta);
-          } else if (delta.type === 'subagent.started' || delta.type === 'subagent.progress' || delta.type === 'subagent.completed' || delta.type === 'conclave.update' || delta.type === 'conclave.steered' || delta.type === 'race.dispatched' || delta.type === 'race.result' || delta.type === 'race.completed') {
+          } else if (delta.type === 'subagent.started' || delta.type === 'subagent.progress' || delta.type === 'subagent.completed' || delta.type === 'conclave.update' || delta.type === 'conclave.steered' || delta.type === 'race.dispatched' || delta.type === 'race.result' || delta.type === 'race.completed' || delta.type === 'race.crowned') {
             window.G0DConclave?.ingestStreamEvent(delta);
             if (delta.type === 'race.completed') {
               const winnerId = delta.scorecard?.winnerId || delta.winner || '';
@@ -6872,6 +6910,7 @@ function manageStream(task) {
       source.onerror = () => {
         if (streamSource !== source) return;
         if (source.readyState === EventSource.CLOSED) disconnectStream();
+        else hadStreamError = true;
       };
     } catch { disconnectStream(); }
   } else if (!shouldStream) {
@@ -7660,11 +7699,14 @@ document.addEventListener('click', (event) => {
       method: 'POST',
       body: JSON.stringify({ winnerId, raceId })
     }).then(res => {
+      const inlineTaskId = selectedData.task.id;
       const lbl = providerById(winnerId)?.label || winnerId;
       const d = res.delta >= 0 ? `+${res.delta}` : String(res.delta);
       toast(`👑 Crowned ${lbl} (${d} Elo → ${res.eloAfter} · ${res.tier?.label || 'Ranked'})`);
       inlineCrown.textContent = `👑 Crowned (${d})`;
       window.G0DConclave?.loadLeaderboard?.();
+      window.G0DConclave?.loadSnapshot?.(inlineTaskId);
+      if (res.task && selectedData?.task?.id === inlineTaskId) selectedData.task = res.task;
     }).catch(err => {
       toast(err.message || 'Could not crown contender.');
       inlineCrown.disabled = false;
@@ -9507,10 +9549,33 @@ $('#sidebar-backdrop').addEventListener('click', () => {
   if (document.body.classList.contains('inspector-open')) setInspector(false, true);
   else setSidebar(false);
 });
+const modalDialogStack = [];
+if (typeof HTMLDialogElement !== 'undefined' && HTMLDialogElement.prototype?.showModal) {
+  const origShowModal = HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal = function trackedShowModal(...args) {
+    const idx = modalDialogStack.indexOf(this);
+    if (idx >= 0) modalDialogStack.splice(idx, 1);
+    modalDialogStack.push(this);
+    return origShowModal.apply(this, args);
+  };
+}
+document.addEventListener('close', (event) => {
+  const idx = modalDialogStack.indexOf(event.target);
+  if (idx >= 0) modalDialogStack.splice(idx, 1);
+}, true);
+
 document.addEventListener('keydown', (event) => {
-  const openModalDialog = event.target?.closest?.('dialog[open]:not(#code-dock dialog)') || $$('dialog[open]:not(#code-dock dialog)').at(-1);
+  let openModalDialog = event.target?.closest?.('dialog[open]:not(#code-dock dialog)');
+  if (!openModalDialog) {
+    for (let i = modalDialogStack.length - 1; i >= 0; i -= 1) {
+      const dlg = modalDialogStack[i];
+      if (dlg?.isConnected && dlg.open && !dlg.closest('#code-dock')) { openModalDialog = dlg; break; }
+    }
+  }
+  if (!openModalDialog) openModalDialog = $$('dialog[open]:not(#code-dock dialog)').at(-1);
   if (openModalDialog && event.key === 'Escape' && !event.isComposing) {
     event.preventDefault();
+    event.stopPropagation();
     openModalDialog.close();
     return;
   }
@@ -9585,55 +9650,67 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (event.key !== 'Escape') return;
+  const consumeEsc = () => {
+    lastDialogCloseAt = Date.now();
+    event.preventDefault();
+    event.stopPropagation();
+  };
   if (!$('#overseer-popover')?.classList.contains('hidden')) {
     toggleOverseerPopover(false);
     $('#overseer-toggle')?.focus();
-    event.preventDefault();
+    consumeEsc();
     return;
   }
   if (!$('#theme-popover')?.classList.contains('hidden')) {
     window.G0DThemes?.togglePopover?.(false);
     $('#theme-toggle')?.focus();
-    event.preventDefault();
+    consumeEsc();
     return;
   }
   if ($('#conclave-dock')?.classList.contains('is-expanded')) {
     $('#conclave-expand')?.click();
-    event.preventDefault();
+    consumeEsc();
     return;
   }
   if ($('#browser-dock')?.classList.contains('is-expanded')) {
     $('#bl-expand')?.click();
-    event.preventDefault();
+    consumeEsc();
     return;
   }
   if ($('#visualizer-dock')?.classList.contains('is-expanded')) {
     $('#viz-expand-btn')?.click();
-    event.preventDefault();
+    consumeEsc();
     return;
   }
   if ($('#composer-shell')?.classList.contains('composer-options-open')) {
     setComposerOptionsOpen(false);
     $('#composer-options-toggle')?.focus();
-    event.preventDefault();
+    consumeEsc();
     return;
   }
   const taskMenu = $('.task-more[open]');
-  if(taskMenu){taskMenu.open=false;$('summary',taskMenu)?.focus();event.preventDefault();return;}
-  if (document.body.classList.contains('inspector-open')) { setInspector(false, true); event.preventDefault(); return; }
-  if (narrowLayout.matches && document.body.classList.contains('sidebar-open')) { setSidebar(false); $('#sidebar-toggle').focus(); event.preventDefault(); return; }
+  if(taskMenu){taskMenu.open=false;$('summary',taskMenu)?.focus();consumeEsc();return;}
+  if (document.body.classList.contains('inspector-open')) { setInspector(false, true); consumeEsc(); return; }
+  if (narrowLayout.matches && document.body.classList.contains('sidebar-open')) { setSidebar(false); $('#sidebar-toggle').focus(); consumeEsc(); return; }
   const zoomOverlay = $('.preview-overlay');
-  if (zoomOverlay) { zoomOverlay.remove(); event.preventDefault(); return; }
+  if (zoomOverlay) { zoomOverlay.remove(); consumeEsc(); return; }
   if (artifactDockState.open) {
     if (!artifactDockState.inspectMode && !artifactDockState.fullscreen) {
       closeArtifactDock({ recordDismiss: true });
+      consumeEsc();
+    } else {
+      event.preventDefault();
     }
-    event.preventDefault();
     return;
   }
-  if (window.G0DVisualizer?.isOpen?.()) { window.G0DVisualizer.close(); event.preventDefault(); return; }
-  if (window.G0DConclave?.isOpen?.()) { window.G0DConclave.close(); event.preventDefault(); return; }
-  if (window.G0DBrowserLive?.isOpen?.()) { window.G0DBrowserLive.close(); event.preventDefault(); return; }
+  if (window.G0DVisualizer?.isOpen?.()) { window.G0DVisualizer.close(); consumeEsc(); return; }
+  if (window.G0DConclave?.isOpen?.()) {
+    if (!window.G0DConclave.handleEscape?.()) window.G0DConclave.close();
+    consumeEsc();
+    return;
+  }
+  if (window.G0DBrowserLive?.isOpen?.()) { window.G0DBrowserLive.close(); consumeEsc(); return; }
+  if (document.body.classList.contains('code-open')) { window.closeChatCode?.(); consumeEsc(); return; }
   const activeTaskNow = selectedData?.task?.id === selectedId ? selectedData.task : null;
   if (activeTaskNow && ACTIVE.has(activeTaskNow.status) && !$('#composer-input')?.value?.trim()) {
     event.preventDefault();

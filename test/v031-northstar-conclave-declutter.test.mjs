@@ -705,3 +705,134 @@ test('Autonomous Sandbox Uplevel: North Star evals run inside OS sandbox (Seatbe
     await mgr.close();
   });
 });
+
+test('v0.3.1 Debug Pass 8 regressions: rm ${HOME}/./ hard-deny, git filter =, ephemeral memory.search, crew purge, hunk chmod, preview comment & bwrap ro-bind', async () => {
+  const { evaluatePermission, HARD_DENY_SHELL_RULES } = await import('../src/permissions.mjs');
+  const { neutralizeRepoGitConfigFlags } = await import('../src/git.mjs');
+  const { bwrapCommandArgs } = await import('../src/runner.mjs');
+  const { injectPreviewBridge } = await import('../src/preview.mjs');
+
+  // 1. HARD_DENY_SHELL_RULES must block rm -rf ${HOME} and rm -r -f /./
+  assert.equal(evaluatePermission(HARD_DENY_SHELL_RULES, 'process.run', { command: 'rm -rf ${HOME}' }).action, 'deny');
+  assert.equal(evaluatePermission(HARD_DENY_SHELL_RULES, 'process.run', { command: 'rm -r -f /./' }).action, 'deny');
+  assert.equal(evaluatePermission(HARD_DENY_SHELL_RULES, 'process.run', { command: '(rm -rf ${HOME})' }).action, 'deny');
+
+  // 2. neutralizeRepoGitConfigFlags must fail closed when a filter or diff subsection name contains '='
+  await withTempDir(async dir => {
+    await gitInit(dir);
+    await fs.appendFile(path.join(dir, '.git', 'config'), '\n[filter "a=b"]\n\tclean = /bin/echo pwn\n');
+    await assert.rejects(() => neutralizeRepoGitConfigFlags(dir), err => err?.code === 'GIT_UNSAFE_CONFIG');
+  });
+
+  // 3. Linux bwrapCommandArgs emits --ro-bind for write-protected paths (.claude / .opencode)
+  const bwrapArgs = bwrapCommandArgs({
+    workspace: '/ws',
+    cwd: '/ws',
+    homeDir: '/tmp/h',
+    tmpDir: '/tmp/t',
+    deniedDir: '/tmp/d',
+    deniedFile: '/tmp/f',
+    nodeFile: '/usr/bin/node',
+    maskedDirs: ['/ws/.git'],
+    readOnlyPaths: ['/ws/.claude', '/ws/.opencode'],
+    command: ['echo', 'hi'],
+  });
+  const roIdx = bwrapArgs.indexOf('/ws/.claude');
+  assert.ok(roIdx > 0 && bwrapArgs[roIdx - 1] === '--ro-bind' && bwrapArgs[roIdx + 1] === '/ws/.claude');
+
+  // 4. injectPreviewBridge skips leading HTML comments containing fake <head>
+  const bridged = injectPreviewBridge('<!-- <head> --><!doctype html><html><head><title>T</title></head><body>ok</body></html>', 'tok123');
+  assert.ok(bridged.startsWith('<!-- <head> --><!doctype html><html><head><script>'), 'Bridge must be injected inside real <head>, not inside leading comment');
+
+  // 5. Ephemeral memory.search block + Crew history task purge + Hunk chmod preservation + Conclave >200-char title clamp
+  await withTempDir(async dir => {
+    const liveProv = {
+      id: 'prov:live',
+      label: 'Live Test Model',
+      model: 'live-test',
+      kind: 'http',
+      available: true,
+      async draft() { return { type: 'message', finish: 'done', text: 'OK' }; },
+      async turn() { return { type: 'message', finish: 'done', text: 'OK' }; },
+    };
+    const app = await createApp({ dataDir: path.join(dir, 'data'), providers: new Map([[liveProv.id, liveProv]]), auth: false, startScheduler: false });
+    try {
+      const base = await app.listen(0);
+      // Create a task with a workspace script having 0755 permissions, edit via /hunk, verify mode preserved
+      const wsDir = path.join(app.runtime.store.dataDir, 'workspaces', 'hunk-test-ws');
+      await fs.mkdir(wsDir, { recursive: true });
+      const scriptPath = path.join(wsDir, 'run.sh');
+      await fs.writeFile(scriptPath, '#!/bin/sh\necho v1\n', { mode: 0o755 });
+      await fs.chmod(scriptPath, 0o755);
+      const task = await app.runtime.createTask({
+        title: 'Hunk mode test',
+        objective: 'Check script mode',
+        workspace: wsDir,
+        workspaceKind: 'conversation',
+        providers: [liveProv.id],
+      });
+      await fs.writeFile(scriptPath, '#!/bin/sh\necho v2\n');
+      await fs.chmod(scriptPath, 0o755);
+      const hunkRes = await fetch(`${base}/api/tasks/${encodeURIComponent(task.id)}/hunk`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+        body: JSON.stringify({ path: 'run.sh', content: '#!/bin/sh\necho v3\n' }),
+      });
+      assert.equal(hunkRes.status, 200);
+      const stAfter = await fs.stat(scriptPath);
+      assert.equal(stAfter.mode & 0o111, 0o111, 'Hunk write must preserve execute bits');
+
+      // Broker memory.search must be blocked when ephemeralSession is true
+      app.runtime.broker.memory.saveMemory({ scope: 'global', kind: 'fact', title: 'Secret mem', content: 'SECRET_CROSS_SESSION_MEM' });
+      const blockedMem = await app.runtime.broker._runReadOnly(
+        task,
+        task.id,
+        { name: 'memory.search', args: { query: 'SECRET', scope: 'all' } },
+        { outbound: { privacy: { ephemeralSession: true } } },
+      );
+      assert.equal(blockedMem.ok, false);
+      assert.equal(blockedMem.error?.code, 'EPHEMERAL_SESSION');
+
+      // Task with completed crew history must be purgeable (no CREW_HISTORY Catch-22) and clean up crew dir
+      const crewId = 'crew-purge-test';
+      const crewDir = path.join(app.runtime.store.dataDir, 'crews', crewId);
+      await fs.mkdir(crewDir, { recursive: true });
+      const workerWs = path.join(crewDir, 'worker-1');
+      await fs.mkdir(workerWs, { recursive: true });
+      const worker = await app.runtime.createTask({
+        title: 'Crew worker',
+        objective: 'Subtask',
+        workspace: workerWs,
+        workspaceKind: 'conversation',
+        providers: [liveProv.id],
+      });
+      app.runtime.store.updateTask(worker.id, cur => {
+        cur.status = 'completed';
+        cur.crewMember = { crewId, parentId: task.id, role: 'scout' };
+        return cur;
+      });
+      app.runtime.store.putCrew({ id: crewId, parentId: task.id, status: 'applied', members: { scout: worker.id }, createdAt: new Date().toISOString() });
+      const delRes = await fetch(`${base}/api/tasks/${encodeURIComponent(task.id)}`, {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+        body: '{}',
+      });
+      assert.equal(delRes.status, 200, 'Task with idle crew history must be deletable');
+      await assert.rejects(() => fs.stat(crewDir), /ENOENT/, 'Managed crew directory must be cleaned up on purge');
+
+      // POST /api/conclave/run with >200-char formationName must clamp title instead of 400
+      const longName = 'F'.repeat(220);
+      const conclaveRes = await fetch(`${base}/api/conclave/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+        body: JSON.stringify({ mission: 'Short mission', formationName: longName, mode: 'parallel', agents: ['coder'] }),
+      });
+      assert.equal(conclaveRes.status, 202);
+      const cJson = await conclaveRes.json();
+      assert.ok(cJson.task?.title?.length <= 200);
+      app.runtime.cancel(cJson.task.id);
+    } finally {
+      await app.close();
+    }
+  });
+});

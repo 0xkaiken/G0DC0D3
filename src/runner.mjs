@@ -112,6 +112,7 @@ export function bwrapCommandArgs({
   resolvConfRealPath = null,
   maskedDirs = [],
   maskedFiles = [],
+  readOnlyPaths = [],
   env = {},
   network = false,
   command,
@@ -182,6 +183,10 @@ export function bwrapCommandArgs({
   }
   for (const file of maskedFiles) {
     if (deniedFile) args.push('--ro-bind', deniedFile, file);
+  }
+  // Bind write-protected workspace entries (.claude, .opencode) read-only so tracked files remain readable while writes return EROFS.
+  for (const roPath of readOnlyPaths) {
+    if (roPath) args.push('--ro-bind', roPath, roPath);
   }
 
   // Remount the root tmpfs read-only so auto-created ancestor dirs (e.g. /tmp/...) outside workspace/homeDir/tmpDir return EROFS.
@@ -530,6 +535,34 @@ export async function runReadOnlyWorker(entry, modules, input, { signal, timeout
   });
 }
 
+const linuxPlaceholderRefcounts = new Map();
+
+async function acquireLinuxPlaceholder(candidate) {
+  const existing = linuxPlaceholderRefcounts.get(candidate) || 0;
+  if (existing > 0) {
+    linuxPlaceholderRefcounts.set(candidate, existing + 1);
+    return true;
+  }
+  try {
+    await fs.mkdir(candidate, { mode: 0o000 });
+    linuxPlaceholderRefcounts.set(candidate, 1);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function releaseLinuxPlaceholder(candidate) {
+  const count = linuxPlaceholderRefcounts.get(candidate) || 0;
+  if (count > 1) {
+    linuxPlaceholderRefcounts.set(candidate, count - 1);
+    return;
+  }
+  linuxPlaceholderRefcounts.delete(candidate);
+  await fs.chmod(candidate, 0o700).catch(() => {});
+  await fs.rmdir(candidate).catch(() => {});
+}
+
 /** No host fallback: unsupported or denied isolation is an explicit failure. */
 export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, { signal, onOutput, extraEnv = null, maxTimeoutOverrideMs = null } = {}) {
   const effectiveMaxTimeoutMs = Number.isInteger(maxTimeoutOverrideMs) && maxTimeoutOverrideMs >= RUNNER_LIMITS.maxTimeoutMs && maxTimeoutOverrideMs <= 3_600_000
@@ -570,9 +603,9 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       await fs.writeFile(deniedFile, '', { mode: 0o000 });
       await fs.chmod(deniedDir, 0o000);
       await fs.chmod(deniedFile, 0o000);
-      const maskedDirs = [], maskedFiles = [], createdPlaceholders = [];
+      const maskedDirs = [], maskedFiles = [], readOnlyPaths = [], heldPlaceholders = [];
       try {
-      for (const name of ['.git', '.g0dc0d3', '.claude', '.opencode']) {
+      for (const name of ['.git', '.g0dc0d3']) {
         const candidate = path.join(root, name);
         try {
           const st = await fs.lstat(candidate);
@@ -584,11 +617,36 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         } catch (err) {
           if (err?.code === 'SYMLINK_DENIED') throw err;
           if (err?.code === 'ENOENT') {
-            try {
-              await fs.mkdir(candidate, { mode: 0o000 });
-              createdPlaceholders.push(candidate);
+            if (await acquireLinuxPlaceholder(candidate)) {
+              heldPlaceholders.push(candidate);
               maskedDirs.push(candidate);
-            } catch {}
+            }
+          }
+        }
+      }
+      for (const name of ['.claude', '.opencode']) {
+        const candidate = path.join(root, name);
+        if (linuxPlaceholderRefcounts.has(candidate)) {
+          if (await acquireLinuxPlaceholder(candidate)) {
+            heldPlaceholders.push(candidate);
+            maskedDirs.push(candidate);
+          }
+          continue;
+        }
+        try {
+          const st = await fs.lstat(candidate);
+          if (st.isSymbolicLink()) {
+            // Symlink at .claude/.opencode: do not follow it; keep it unmodifiable by mounting deniedFile over the link itself.
+            maskedFiles.push(candidate);
+          } else {
+            readOnlyPaths.push(candidate);
+          }
+        } catch (err) {
+          if (err?.code === 'ENOENT') {
+            if (await acquireLinuxPlaceholder(candidate)) {
+              heldPlaceholders.push(candidate);
+              maskedDirs.push(candidate);
+            }
           }
         }
       }
@@ -602,7 +660,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       }
       const common = {
         workspace: root, cwd: directory, scratch, homeDir: home, tmpDir: temporary, deniedDir, deniedFile,
-        ...runtime, runtimeFileEntries, toolchainRoots, systemEntries, resolvConfRealPath, maskedDirs, maskedFiles,
+        ...runtime, runtimeFileEntries, toolchainRoots, systemEntries, resolvConfRealPath, maskedDirs, maskedFiles, readOnlyPaths,
         env, network: grant.network,
       };
       // Real launch probe: fails closed if user namespaces / AppArmor deny bwrap entry.
@@ -619,9 +677,8 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       const result = await spawnBounded(bwrap, runArgs, { cwd: directory, env, timeoutMs: Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs), signal, onOutput, sampleDescendants: false });
       return { ...result, executionBoundary: 'linux-bwrap', network: grant.network, lifecycleBoundary: 'linux-pid-namespace-die-with-parent' };
       } finally {
-        for (const ph of createdPlaceholders) {
-          await fs.chmod(ph, 0o700).catch(() => {});
-          await fs.rmdir(ph).catch(() => {});
+        for (const ph of heldPlaceholders) {
+          await releaseLinuxPlaceholder(ph);
         }
       }
     }

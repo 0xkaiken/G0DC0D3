@@ -11,7 +11,9 @@
   let selectedExps = [];
   let pollTimer = null;
   let formExpanded = false;
-  let draftGoal = '';
+  let pendingGoalPrefill = null;
+  let createSubmitting = false;
+  let createFeedback = '';
   const diffByRun = new Map();
 
   function captureUiDrafts(anchor) {
@@ -33,22 +35,26 @@
       const el = document.getElementById(fid);
       if (el) values[fid] = el.value;
     }
-    const keepAwakeEl = document.getElementById('ns-keep-awake');
-    const keepAwakeChecked = keepAwakeEl ? keepAwakeEl.checked : null;
+    const checkboxIds = ['ns-keep-awake', 'ns-sandbox-eval', 'ns-eval-network'];
+    const checks = {};
+    for (const cid of checkboxIds) {
+      const el = document.getElementById(cid);
+      if (el) checks[cid] = Boolean(el.checked);
+    }
     const advDetailsOpen = Boolean(anchor.querySelector('#ns-create-form details.settings-disclosure')?.open);
-    return { focusInfo, values, keepAwakeChecked, advDetailsOpen };
+    return { focusInfo, values, checks, advDetailsOpen };
   }
 
   function restoreUiDrafts(anchor, snap) {
     if (!anchor || !snap) return;
     for (const [fid, val] of Object.entries(snap.values || {})) {
-      if (fid === 'ns-goal' && draftGoal && !val) continue;
+      if (fid === 'ns-goal' && pendingGoalPrefill !== null) continue;
       const el = document.getElementById(fid);
       if (el && val !== undefined && el.value !== val) el.value = val;
     }
-    if (snap.keepAwakeChecked !== null) {
-      const keepAwakeEl = document.getElementById('ns-keep-awake');
-      if (keepAwakeEl) keepAwakeEl.checked = snap.keepAwakeChecked;
+    for (const [cid, checked] of Object.entries(snap.checks || {})) {
+      const el = document.getElementById(cid);
+      if (el) el.checked = Boolean(checked);
     }
     if (snap.advDetailsOpen) {
       const det = anchor.querySelector('#ns-create-form details.settings-disclosure');
@@ -200,7 +206,7 @@
             <h4>★ North Star AutoResearch (Multi-Hour / Multi-Day Hill Climbs)</h4>
             <p>Git-atomic keep-or-revert optimization with fresh context per iteration, dead-end graveyard, plateau escalation &amp; crash-proof resume.</p>
           </div>
-          <button type="button" class="button button-primary" id="ns-toggle-new">${formExpanded ? 'Hide Launcher' : '+ New North Star'}</button>
+          ${runs.length ? `<button type="button" class="button button-primary" id="ns-toggle-new">${formExpanded ? 'Hide Launcher' : '+ New North Star'}</button>` : ''}
         </div>
         ${runsListHtml}
         ${activeCardHtml}
@@ -208,7 +214,7 @@
           <div class="clp-templates">${tplChips}</div>
           <div class="ns-step-grid">
             <label class="field-label">1. North Star Goal
-              <textarea id="ns-goal" rows="2" placeholder="e.g. Minimize p50 benchmark latency in src/parser.mjs while keeping npm test green…" required>${esc(draftGoal)}</textarea>
+              <textarea id="ns-goal" rows="2" placeholder="e.g. Minimize p50 benchmark latency in src/parser.mjs while keeping npm test green…" required>${esc(pendingGoalPrefill ?? '')}</textarea>
             </label>
             <div class="two-fields">
               <label class="field-label">Repository Path
@@ -252,14 +258,19 @@
               <div class="setting-row"><label for="ns-keep-awake">Keep Mac awake while running (<code>caffeinate -i</code>)<small>Prevents macOS idle sleep during overnight or multi-day runs.</small></label><input type="checkbox" role="switch" class="toggle" id="ns-keep-awake" checked></div>
             </details>
             <div class="ns-form-actions">
-              <button type="submit" class="button button-primary" id="ns-launch-btn">★ Launch North Star Run →</button>
-              <span class="field-help" id="ns-form-feedback" role="status"></span>
+              <button type="submit" class="button button-primary" id="ns-launch-btn"${createSubmitting ? ' disabled' : ''}>★ Launch North Star Run →</button>
+              <span class="field-help" id="ns-form-feedback" role="status">${esc(createFeedback)}</span>
             </div>
           </div>
         </form>
       </section>
     `;
     restoreUiDrafts(anchor, draftSnap);
+    if (pendingGoalPrefill !== null) {
+      const goalEl = document.getElementById('ns-goal');
+      if (goalEl) goalEl.value = pendingGoalPrefill;
+      pendingGoalPrefill = null;
+    }
   }
 
   document.addEventListener('click', async event => {
@@ -337,10 +348,16 @@
   document.addEventListener('submit', async event => {
     if (event.target?.id === 'ns-create-form') {
       event.preventDefault();
-      const fb = document.getElementById('ns-form-feedback');
-      const btn = document.getElementById('ns-launch-btn');
-      if (btn) btn.disabled = true;
-      if (fb) fb.textContent = 'Creating isolated git worktree & measuring baseline…';
+      if (createSubmitting) return;
+      createSubmitting = true;
+      createFeedback = 'Creating isolated git worktree & measuring baseline…';
+      const syncSubmitUi = () => {
+        const curBtn = document.getElementById('ns-launch-btn');
+        const curFb = document.getElementById('ns-form-feedback');
+        if (curBtn) curBtn.disabled = createSubmitting;
+        if (curFb) curFb.textContent = createFeedback;
+      };
+      syncSubmitUi();
       try {
         const payload = {
           goal: document.getElementById('ns-goal')?.value || '',
@@ -363,14 +380,16 @@
         const res = await req('/api/northstar', { method: 'POST', body: JSON.stringify(payload) });
         selectedRunId = res.run?.id || null;
         formExpanded = false;
-        draftGoal = '';
+        pendingGoalPrefill = null;
+        createFeedback = '';
         window.toast?.(`★ North Star "${res.run?.name}" launched in isolated worktree!`);
         await refresh();
       } catch (err) {
-        if (fb) fb.textContent = err.message || 'Failed to launch run.';
+        createFeedback = err.message || 'Failed to launch run.';
         window.toast?.(err.message || 'Failed to launch North Star run.');
       } finally {
-        if (btn) btn.disabled = false;
+        createSubmitting = false;
+        syncSubmitUi();
       }
       return;
     }
@@ -395,7 +414,7 @@
     refresh,
     openLauncher(prefillGoal = '') {
       formExpanded = true;
-      if (prefillGoal) draftGoal = prefillGoal;
+      if (prefillGoal) pendingGoalPrefill = prefillGoal;
       if (typeof window.openSettings === 'function') {
         window.openSettings('schedules').then(() => {
           refresh().then(() => {

@@ -329,8 +329,13 @@
       if (e.target.closest('#conclave-replay-toggle')) { toggleReplay(); return; }
       if (e.target.closest('[data-conclave-blind-toggle]')) {
         blindMode = !blindMode;
-        if (!blindMode && data?.arena?.raceId) blindRevealedRaces.add(raceStateKey(currentTaskId, data.arena.raceId));
+        if (data?.arena?.raceId) {
+          const rKey = raceStateKey(currentTaskId, data.arena.raceId);
+          if (blindMode) blindRevealedRaces.delete(rKey);
+          else blindRevealedRaces.add(rKey);
+        }
         renderCards();
+        if (activeLens === 'stage') drawStage();
         return;
       }
       const crownBtn = e.target.closest('[data-conclave-crown]');
@@ -422,6 +427,8 @@
           builderDraft.harnessId = null;
           builderDraft.harnessCommand = '';
         }
+        const customWrap = document.getElementById('pb-custom-cmd-wrap');
+        if (customWrap) customWrap.classList.toggle('hidden', builderDraft.engineType !== 'custom_cli');
         refreshBuilderStats();
         return;
       }
@@ -432,6 +439,11 @@
     });
 
     dock.addEventListener('input', (e) => {
+      if (builderOpen && builderDraft) {
+        if (e.target.id === 'pb-name') { builderDraft.name = e.target.value; return; }
+        if (e.target.id === 'pb-custom-cmd') { builderDraft.harnessCommand = e.target.value; return; }
+        if (e.target.id === 'pb-instructions') { builderDraft.instructions = e.target.value; return; }
+      }
       if (e.target.id === 'conclave-mission-input') {
         launchMission = e.target.value;
         if (!launchMission.trim()) {
@@ -1166,8 +1178,12 @@
       if (autoSend && typeof window.launchBlindRace === 'function') {
         const btn = document.getElementById('conclave-launch-btn');
         if (btn) { btn.disabled = true; btn.textContent = '⚔ Launching race…'; }
-        const launched = await window.launchBlindRace(mission);
-        if (btn) { btn.disabled = false; btn.textContent = '✦ Launch Conclave →'; }
+        let launched = false;
+        try {
+          launched = await window.launchBlindRace(mission);
+        } finally {
+          if (btn) { btn.disabled = false; btn.textContent = '✦ Launch Conclave →'; }
+        }
         if (!launched) return;
         if (isExpanded) toggleExpand();
         forceShowLaunchpad = false;
@@ -1206,8 +1222,12 @@
     if (autoSend && typeof window.launchNativeConclave === 'function') {
       const btn = document.getElementById('conclave-launch-btn');
       if (btn) { btn.disabled = true; btn.textContent = '✦ Convening council…'; }
-      const launched = await window.launchNativeConclave({ mission, agents: slugs, mode: chosenMode });
-      if (btn) { btn.disabled = false; btn.textContent = '✦ Launch Conclave →'; }
+      let launched = false;
+      try {
+        launched = await window.launchNativeConclave({ mission, agents: slugs, mode: chosenMode });
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '✦ Launch Conclave →'; }
+      }
       if (!launched) return;
       if (isExpanded) toggleExpand();
       forceShowLaunchpad = false;
@@ -2140,6 +2160,8 @@
   function drawArenaRace(ctx, w, h, pal, arena) {
     const contenders = (arena.contenders || []).slice(0, 4);
     const n = Math.max(2, contenders.length);
+    const rKey = raceStateKey(currentTaskId, arena.raceId);
+    const hideNames = blindMode && !blindRevealedRaces.has(rKey);
     const leftX = 26;
     const judgeX = w - 80;
     const trackW = Math.max(130, judgeX - leftX - 46);
@@ -2183,7 +2205,8 @@
       ctx.fillStyle = pal.text;
       ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.textAlign = 'left';
-      ctx.fillText(`${c.isWinner ? '♛ ' : ''}${c.slot} · ${c.label}`, leftX, ly - 11);
+      const displayLabel = hideNames ? `Contender ${c.slot}` : `${c.slot} · ${c.label}`;
+      ctx.fillText(`${c.isWinner ? '♛ ' : ''}${displayLabel}`, leftX, ly - 11);
 
       // Duration / Score right-aligned
       ctx.fillStyle = c.isWinner ? pal.gold : pal.muted;
@@ -2288,7 +2311,7 @@
     if (arena.judge?.label) {
       ctx.fillStyle = pal.muted;
       ctx.font = '500 9.5px -apple-system, BlinkMacSystemFont, sans-serif';
-      ctx.fillText(shortModel(arena.judge.label).slice(0, 14), judgeX, jy + 46);
+      ctx.fillText(hideNames ? 'Blind Judge' : shortModel(arena.judge.label).slice(0, 14), judgeX, jy + 46);
     }
 
     // Verdict / live phase banner neatly anchored below all lanes
@@ -2674,7 +2697,8 @@
     syncDraftTextFieldsFromDom();
     const arch = (rosterData.archetypes || []).find(a => a.id === archetypeId);
     if (!arch) return;
-    builderDraft.name = builderDraft.name || arch.name;
+    const isArchetypeName = (rosterData.archetypes || []).some(a => a.name === builderDraft.name);
+    if (!builderDraft.name || isArchetypeName) builderDraft.name = arch.name;
     builderDraft.sigil = arch.sigil;
     builderDraft.primarySpecialty = arch.primarySpecialty;
     builderDraft.secondarySpecialty = arch.secondarySpecialty;
@@ -2685,8 +2709,10 @@
     refreshBuilderStats();
   }
 
+  let builderStatsSeq = 0;
   async function refreshBuilderStats() {
     if (!builderDraft) return;
+    const seq = ++builderStatsSeq;
     try {
       const res = await fetch('/api/conclave/stats/preview', {
         method: 'POST',
@@ -2698,8 +2724,9 @@
           secondarySpecialty: builderDraft.secondarySpecialty,
         }),
       });
-      if (!res.ok) return;
+      if (!res.ok || seq !== builderStatsSeq || !builderOpen || !builderDraft) return;
       const json = await res.json();
+      if (seq !== builderStatsSeq || !builderOpen || !builderDraft) return;
       builderStats = json.stats || builderStats;
       builderBestEngine = json.bestEngine || null;
       updateBuilderStatsDom();
@@ -3183,18 +3210,27 @@
     );
   }
 
+  let leaderboardSeq = 0;
   async function loadLeaderboard() {
+    const seq = ++leaderboardSeq;
     const el = document.getElementById('conclave-view-ranks');
     if (el && !leaderboardData) {
+      delete el.dataset.lastHtml;
       el.innerHTML = '<div class="conclave-empty-cards"><p>Loading local Elo leaderboard…</p></div>';
     }
     try {
       const res = await fetch('/api/conclave/leaderboard', { headers: { 'x-g0d-request': '1' } });
       if (!res.ok) throw new Error('Could not load leaderboard.');
-      leaderboardData = await res.json();
+      const next = await res.json();
+      if (seq !== leaderboardSeq) return;
+      leaderboardData = next;
       renderRanksView();
     } catch (err) {
-      if (el) el.innerHTML = `<div class="conclave-empty-cards"><p>${esc(err.message || 'Leaderboard unavailable.')}</p></div>`;
+      if (seq !== leaderboardSeq) return;
+      if (el) {
+        delete el.dataset.lastHtml;
+        el.innerHTML = `<div class="conclave-empty-cards"><p>${esc(err.message || 'Leaderboard unavailable.')}</p><button type="button" class="button button-quiet" id="conclave-ranks-refresh">Retry</button></div>`;
+      }
     }
   }
 
@@ -3237,9 +3273,29 @@
     }
   }
 
+  function handleEscape() {
+    if (!isOpenState) return false;
+    if (forceShowLaunchpad) {
+      forceShowLaunchpad = false;
+      renderAll();
+      return true;
+    }
+    if (builderOpen) {
+      builderOpen = false;
+      renderRosterView();
+      return true;
+    }
+    if (selectedWorkerId) {
+      selectWorker(null);
+      return true;
+    }
+    return false;
+  }
+
   window.G0DConclave = {
     open,
     close,
+    handleEscape,
     toggle,
     setLens,
     syncTask,

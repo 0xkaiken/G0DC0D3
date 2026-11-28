@@ -46,8 +46,9 @@
       '#tree-open-form button',
       '#tree-new-names',
     ]) {
-      const el = document.querySelector(selector);
-      if (el) el.disabled = !!locked;
+      for (const el of document.querySelectorAll(selector)) {
+        el.disabled = !!locked;
+      }
     }
     const candidate = project?.candidates.find((c) => c.id === get('tree-candidates').value);
     get('tree-stop-waiting').hidden = !(project?.building && project.candidates.some(c => c.patch) && project.candidates.some(c => !c.patch && !c.error));

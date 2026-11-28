@@ -7,6 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { Runtime } from './runtime.mjs';
 import { evaluateTask } from './evaluator.mjs';
 import { environmentProviders } from './providers.mjs';
+import { environmentSecrets } from './privacy.mjs';
+import { loadProviderReferences } from './provider-references.mjs';
+import { createProviderSettings, linuxSecretToolKeychain } from './provider-settings.mjs';
+import { createLocalProviderManager } from './local-providers.mjs';
+import { createVeniceCatalog } from './venice-catalog.mjs';
 import { createScriptedProviders } from '../bench/scripted.mjs';
 import { fixtures } from '../fixtures/index.mjs';
 import { createConversationTask, createFixtureTask, createImportedTask, fileDiff } from './workspaces.mjs';
@@ -287,7 +292,20 @@ else if (command === 'bench') {
     }
   } catch {}
   const providers = new Map([...createScriptedProviders(), ...environmentProviders()]);
-  const runtime = new Runtime({ dataDir, providers, evaluator: evaluateTask });
+  const referenceSecrets = new Set();
+  await loadProviderReferences({ dataDir, providers, secrets: referenceSecrets }).catch(() => {});
+  const cliKeychain = process.platform === 'linux' ? linuxSecretToolKeychain(dataDir) : undefined;
+  const providerSettings = await createProviderSettings(providers, cliKeychain, { dataDir }).catch(() => null);
+  const localProviders = await createLocalProviderManager({ dataDir, providers }).catch(() => null);
+  const allSecrets = () => [
+    ...environmentSecrets(),
+    ...referenceSecrets,
+    ...(providerSettings?.secrets || []),
+    ...(localProviders?.secrets?.() || []),
+  ];
+  let runtime = null;
+  const catalog = createVeniceCatalog(providers, undefined, () => runtime?.getPrivacy?.().settings || {});
+  runtime = new Runtime({ dataDir, providers, evaluator: evaluateTask, catalog, outboundSecrets: allSecrets });
   try {
     if (command === 'chat') {
       await runChat(runtime, providers);

@@ -61,9 +61,15 @@ export async function neutralizeRepoGitConfigFlags(repoRoot) {
     if (dm && dm[1]) diffNames.add(dm[1]);
   }
   for (const name of filterNames) {
+    if (/[=\r\n\0]/.test(name)) {
+      throw Object.assign(new Error('Repository git config contains an un-neutralizable filter subsection name.'), { code: 'GIT_UNSAFE_CONFIG' });
+    }
     extra.push('-c', `filter.${name}.clean=`, '-c', `filter.${name}.smudge=`, '-c', `filter.${name}.process=`, '-c', `filter.${name}.required=false`);
   }
   for (const name of diffNames) {
+    if (/[=\r\n\0]/.test(name)) {
+      throw Object.assign(new Error('Repository git config contains an un-neutralizable diff subsection name.'), { code: 'GIT_UNSAFE_CONFIG' });
+    }
     extra.push('-c', `diff.${name}.textconv=`, '-c', `diff.${name}.command=`);
   }
   return extra;
