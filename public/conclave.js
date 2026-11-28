@@ -1038,6 +1038,7 @@
     if (!badge) return;
     const active = data?.stats?.activeWorkers || 0;
     const total = data?.stats?.totalWorkers || (data?.arena?.contenders?.length || 0);
+    btn.classList.toggle('is-active-swarm', active > 0);
     if (active > 0) {
       badge.textContent = String(active);
       badge.className = 'conclave-btn-count is-live';
@@ -1048,6 +1049,7 @@
       badge.textContent = '';
       badge.className = 'conclave-btn-count hidden';
     }
+    window.G0DApp?.syncEnginePresence?.();
   }
 
   function recommendTeam(rawMission = '') {

@@ -1336,6 +1336,9 @@
     };
   }
 
+  let targetActivity = 0;
+  let smoothActivity = 0;
+
   function startEngine(id) {
     stopEngine();
     const theme = byId.get(id);
@@ -1356,6 +1359,7 @@
     if (reducedMotion.matches || motionPaused) return;
 
     let last = performance.now();
+    let simTime = 1.2;
     const loop = now => {
       rafId = requestAnimationFrame(loop);
       if (document.hidden) { last = now; return; }
@@ -1363,7 +1367,12 @@
       // Pace psychedelic & hacker smoothly around ~30fps to stay feather-light on laptops
       if ((id === 'psychedelic' || id === 'hacker') && now - last < 30) return;
       last = now;
-      engine.step(dt, now / 1000);
+      // Smoothly modulate animation tempo with live engine activity (calm at idle, energised while streaming/racing)
+      smoothActivity += (targetActivity - smoothActivity) * Math.min(1, dt * 3.5);
+      const speed = 1 + smoothActivity * 0.9;
+      const stepDt = dt * speed;
+      simTime += stepDt;
+      engine.step(stepDt, simTime);
     };
     rafId = requestAnimationFrame(loop);
   }
@@ -1528,6 +1537,13 @@
       const theme = byId.get(activeId);
       document.documentElement.dataset.themeMotion = (reducedMotion.matches || motionPaused) ? 'paused' : 'live';
       if (theme?.animated) startEngine(theme.id);
+    },
+    setActivityLevel(level) {
+      const n = Number(level);
+      targetActivity = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+    },
+    getActivityLevel() {
+      return targetActivity;
     },
     matchByQuery(q) {
       const s = String(q || '').trim().toLowerCase();

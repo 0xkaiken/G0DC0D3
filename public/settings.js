@@ -1070,7 +1070,39 @@ let settingsPane = 'general';
 let globalPermissionsState = { rules: [], presets: {}, defaultSafePreset: [] };
 let memorySearchTimer = null;
 const settingsCheckDrafts = new Map();
-const settingsFeedback = (text, error = false) => { setText('#settings-feedback', text); $('#settings-feedback').classList.toggle('error', error); };
+let settingsSubTimer = null;
+const SETTINGS_SUB_DEFAULT = 'Changes save automatically on this device.';
+const settingsFeedback = (text, error = false) => {
+  setText('#settings-feedback', text);
+  $('#settings-feedback')?.classList.toggle('error', error);
+  const sub = $('#settings-dialog .settings-header-sub');
+  if (!sub) return;
+  const msg = String(text || '').trim();
+  const isNeutral = !msg || msg === 'Changes save automatically.' || msg === SETTINGS_SUB_DEFAULT || /…$/.test(msg);
+  clearTimeout(settingsSubTimer);
+  if (isNeutral) {
+    sub.classList.remove('is-saved', 'is-error');
+    sub.textContent = SETTINGS_SUB_DEFAULT;
+    return;
+  }
+  if (error) {
+    sub.classList.remove('is-saved');
+    sub.classList.add('is-error');
+    sub.textContent = msg;
+    settingsSubTimer = setTimeout(() => {
+      sub.classList.remove('is-error');
+      sub.textContent = SETTINGS_SUB_DEFAULT;
+    }, 2800);
+    return;
+  }
+  sub.classList.remove('is-error');
+  sub.classList.add('is-saved');
+  sub.textContent = `Saved ✓ · ${msg.replace(/\.$/, '')}`;
+  settingsSubTimer = setTimeout(() => {
+    sub.classList.remove('is-saved');
+    sub.textContent = SETTINGS_SUB_DEFAULT;
+  }, 1800);
+};
 window.settingsFeedback = settingsFeedback;
 const settingsTask = () => settingsTaskId && selectedData?.task?.id === settingsTaskId ? selectedData.task : null;
 

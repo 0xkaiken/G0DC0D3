@@ -47,6 +47,8 @@ let streamThinking = '';
 let streamThinkingExpanded = false;
 let streamToolName = '';
 let streamTurnStartedAt = 0;
+let streamTextStartedAt = 0;
+let godmodeSurgeTimer = null;
 let liveElapsedTimer = null;
 const tabScrollPositions = new Map();
 let overseerDirectivesDraft = null;
@@ -4054,7 +4056,11 @@ function eventDescription(event) {
     'tool.failed': (() => { const s = humanizeToolStep({ type: 'tool.failed', data }); return [s.verb, '!', 'error', s.target || data.error?.message || data.message || '']; })(),
     'autotune.selected': ['HyperTuner', '◈', 'info', `${data.profileLabel || data.profileId || 'Focused'}${data.applied?.temperature !== undefined ? ` (T=${data.applied.temperature})` : ''} · ${data.domain || 'general'} · ${data.winRatePct ?? 0}%`],
     'recovery.started': ['Recovery initiated', '↻', 'warning', data.incident?.message ?? data.reason ?? data.diagnosis ?? data.strategy ?? data.message ?? 'Resuming G0DM0D3 recovery.'],
-    'routing.retry_scheduled': ['Retry scheduled', '↻', 'warning', `Attempt ${data.retry} of ${data.maxRetries}. Waiting until ${new Date(data.retryAt).toLocaleTimeString()}.`],
+    'routing.retry_scheduled': ['Retry scheduled', '↻', 'warning', [
+      (Number.isFinite(Number(data.retry)) && Number.isFinite(Number(data.maxRetries))) ? `Attempt ${data.retry} of ${data.maxRetries}.` : '',
+      data.reason ? String(data.reason) : '',
+      Number.isFinite(Number(data.retryAt)) ? `Waiting until ${new Date(data.retryAt).toLocaleTimeString()}.` : '',
+    ].filter(Boolean).join(' ')],
     'routing.profile_changed': ['Output allowance adjusted', '↻', 'warning', `${data.before?.maxOutputTokens} → ${data.requestProfile?.maxOutputTokens} tokens.`],
     'routing.auto_continued': ['Auto-continued seamlessly', '↻', 'info', data.reason || `Continued output (part ${(data.hop || 1) + 1}).`],
     'routing.strategy_changed': ['Trying another approach', '↻', 'warning', data.strategy || ''],
@@ -6537,6 +6543,9 @@ function renderSelected(data, force = false, opts = {}) {
   const previous = selectedData?.task;
   if (previous?.id === task.id && (Number(task.version) < Number(previous.version) || (Number(task.version) === Number(previous.version) && Number(task.eventSeq) < Number(previous.eventSeq)))) return;
   if (previous?.id === task.id) {
+    const enteredRecovery = task.status === 'recovering' && previous.status !== 'recovering';
+    const bumpedRecovery = Number(task.recoveries || 0) > Number(previous.recoveries || 0);
+    if (enteredRecovery || bumpedRecovery) triggerGodmodeSurge();
     if (!previous.pendingApproval && task.pendingApproval && task.status !== 'cancelled') {
       const tool = task.pendingApproval?.tool ? ` (${task.pendingApproval.tool})` : '';
       window.G0DAlerts?.notifyEvent('approval', {
@@ -6677,6 +6686,58 @@ function formatLiveThinkingMeta(thinkingText, isActivelyThinking, isOpen) {
   return size;
 }
 
+function formatStreamVelocity() {
+  if (!streamText) return '';
+  const started = streamTextStartedAt || streamTurnStartedAt || Date.now();
+  const elapsedSec = Math.max(0.1, (Date.now() - started) / 1000);
+  if (streamText.length < 16 || elapsedSec < 0.35) return 'Streaming…';
+  const estTokens = Math.max(1, Math.round(streamText.length / 4));
+  const rate = Math.max(1, Math.round(estTokens / elapsedSec));
+  return `Streaming · ~${rate} tok/s · ${elapsedSec.toFixed(1)}s`;
+}
+
+function triggerGodmodeSurge() {
+  if (document.documentElement.dataset.themeMotion === 'paused') return;
+  document.body.classList.remove('godmode-surge');
+  void document.body.offsetWidth;
+  document.body.classList.add('godmode-surge');
+  clearTimeout(godmodeSurgeTimer);
+  godmodeSurgeTimer = setTimeout(() => {
+    document.body.classList.remove('godmode-surge');
+  }, 980);
+}
+
+function syncEnginePresence(task = selectedData?.task || null) {
+  let phase = 'idle';
+  let activity = 0;
+  const swarmLive = Boolean($('#conclave-toggle-btn')?.classList.contains('is-active-swarm'));
+  if (task?.pendingApproval && task.status !== 'cancelled') {
+    phase = 'approval';
+    activity = 0.25;
+  } else if (task?.status === 'recovering') {
+    phase = 'recovering';
+    activity = 0.95;
+  } else if (swarmLive) {
+    phase = 'swarm';
+    activity = 0.85;
+  } else if (task && ACTIVE.has(task.status)) {
+    if (streamToolName) {
+      phase = 'tool';
+      activity = 0.68;
+    } else if (streamText) {
+      phase = 'streaming';
+      activity = 0.74;
+    } else {
+      phase = 'thinking';
+      activity = 0.48;
+    }
+  }
+  if (document.body.dataset.enginePhase !== phase) {
+    document.body.dataset.enginePhase = phase;
+  }
+  window.G0DThemes?.setActivityLevel?.(activity);
+}
+
 function buildStreamPreviewHtml(openDetails = null) {
   if (!streamText && !streamThinking) return '';
   const liveKey = `thinking-live-${streamTaskId || 'active'}`;
@@ -6686,7 +6747,11 @@ function buildStreamPreviewHtml(openDetails = null) {
     ? `<details class="thinking-block thinking-live${isActivelyThinking ? ' is-streaming' : ''}" data-disclosure="${escapeHTML(liveKey)}" ${isOpen ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span class="thinking-label">${isActivelyThinking ? 'Reasoning' : 'Thought'}</span>${isActivelyThinking ? '<span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>' : ''}<span class="thinking-meta">${escapeHTML(formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen))}</span></summary><pre class="thinking-body stream-thinking-body" tabindex="0" role="region" aria-label="Live model reasoning">${escapeHTML(streamThinking)}</pre></details>`
     : '';
   const textPart = streamText ? renderStreamTextMarkup(streamText) : '';
-  return `<div class="stream-preview"><div class="message message-assistant"><div class="message-avatar" aria-hidden="true"></div><div class="message-main">${thinkingPart}${textPart}</div></div></div>`;
+  const paceLabel = streamText ? formatStreamVelocity() : '';
+  const footPart = paceLabel
+    ? `<div class="stream-live-foot"><span class="stream-live-dot" aria-hidden="true"></span><span class="stream-live-rate">${escapeHTML(paceLabel)}</span></div>`
+    : '';
+  return `<div class="stream-preview"><div class="message message-assistant"><div class="message-avatar" aria-hidden="true"></div><div class="message-main">${thinkingPart}${textPart}${footPart}</div></div></div>`;
 }
 
 function updateLiveStreamSlot() {
@@ -6750,6 +6815,8 @@ function updateLiveStreamSlot() {
       }
       if (streamBody && nearInnerBody) streamBody.scrollTop = streamBody.scrollHeight;
     }
+    const rateEl = $('.stream-live-rate', slot);
+    if (rateEl && streamText) rateEl.textContent = formatStreamVelocity();
   }
   if (scroller && wasNearBottom) {
     scroller.scrollTop = scroller.scrollHeight;
@@ -6781,9 +6848,11 @@ function manageStream(task) {
     streamText = '';
     streamThinking = '';
     streamToolName = '';
+    streamTextStartedAt = 0;
     const slot = $('#stream-slot');
     if (slot) slot.innerHTML = '';
   }
+  syncEnginePresence(task);
   if (shouldStream && streamTaskId !== task.id) {
     disconnectStream();
     streamTaskId = task.id;
@@ -6791,6 +6860,8 @@ function manageStream(task) {
     streamThinking = '';
     streamThinkingExpanded = Boolean(qolPrefs.expandThinking);
     streamTurnStartedAt = Date.now();
+    streamTextStartedAt = 0;
+    syncEnginePresence(task);
     try {
       const source = new EventSource(`/api/tasks/${encodeURIComponent(task.id)}/stream`);
       streamSource = source;
@@ -6802,7 +6873,9 @@ function manageStream(task) {
         streamText = '';
         streamThinking = '';
         streamToolName = '';
+        streamTextStartedAt = 0;
         updateLiveStreamSlot();
+        syncEnginePresence(selectedData?.task || task);
         refresh();
         if (window.G0DBrowserLive?.isOpen?.()) window.G0DBrowserLive.resync?.(task.id);
         if (window.G0DConclave?.isOpen?.()) window.G0DConclave.loadSnapshot?.(task.id);
@@ -6817,6 +6890,7 @@ function manageStream(task) {
             streamThinkingExpanded = Boolean(qolPrefs.expandThinking);
             streamToolName = '';
             streamTurnStartedAt = Date.now();
+            streamTextStartedAt = 0;
             const elapsedEl = $('.live-work-elapsed[data-turn-started]');
             if (elapsedEl) {
               elapsedEl.dataset.turnStarted = String(streamTurnStartedAt);
@@ -6825,6 +6899,7 @@ function manageStream(task) {
             const ticker0 = $('#live-rail-thought');
             if (ticker0) { ticker0.textContent = ''; ticker0.classList.add('hidden'); }
             updateLiveStreamSlot();
+            syncEnginePresence(selectedData?.task || task);
           } else if (delta.type === 'thinking' && delta.text) {
             streamThinking += delta.text;
             streamToolName = '';
@@ -6835,17 +6910,22 @@ function manageStream(task) {
               ticker.classList.toggle('hidden', !snippet);
             }
             updateLiveStreamSlot();
+            syncEnginePresence(selectedData?.task || task);
           } else if (delta.type === 'text' && delta.text) {
+            if (!streamText) streamTextStartedAt = Date.now();
             streamText += delta.text;
             streamToolName = '';
             updateLiveStreamSlot();
+            syncEnginePresence(selectedData?.task || task);
           } else if (delta.type === 'tool.start') {
             streamToolName = delta.name || '';
             streamText = '';
             streamThinking = '';
+            streamTextStartedAt = 0;
             const ticker1 = $('#live-rail-thought');
             if (ticker1) { ticker1.textContent = ''; ticker1.classList.add('hidden'); }
             updateLiveStreamSlot();
+            syncEnginePresence(selectedData?.task || task);
             const phaseEl = $('.activity-phase-text') || $('.activity-label');
             if (phaseEl) phaseEl.textContent = toolPhaseLabel(delta.name, delta.args).replace(/…$/, '');
           } else if (delta.type === 'command.chunk' && delta.text) {
@@ -6870,6 +6950,7 @@ function manageStream(task) {
             window.G0DVisualizer?.onReadyEvent(task.id, delta);
           } else if (delta.type === 'tool.completed') {
             streamToolName = '';
+            syncEnginePresence(selectedData?.task || task);
             window.G0DVisualizer?.scheduleTelemetryPush(task.id);
             const phaseEl = $('.activity-phase-text') || $('.activity-label');
             if (phaseEl) phaseEl.textContent = 'Thinking';
@@ -6925,9 +7006,11 @@ function disconnectStream() {
   streamThinkingExpanded = false;
   streamToolName = '';
   streamTurnStartedAt = 0;
+  streamTextStartedAt = 0;
   syncLiveElapsedTimer(false);
   const slot = $('#stream-slot');
   if (slot) slot.innerHTML = '';
+  syncEnginePresence(null);
 }
 window.syncActiveTaskStream = () => manageStream(selectedData?.task || null);
 
@@ -6949,6 +7032,7 @@ function renderEmpty() {
   setText('#workspace-path', 'Select a task.');
   $('#workspace-path').removeAttribute('title');
   renderComposer();
+  syncEnginePresence(null);
 }
 
 async function selectTask(id) {
@@ -10978,6 +11062,8 @@ window.G0DApp = Object.freeze({
   getSelectedId: () => selectedId,
   getSelectedData: () => selectedData,
   getPendingProject: () => pendingProject,
+  syncEnginePresence,
+  triggerGodmodeSurge,
   escapeHTML,
   toast,
   refresh,

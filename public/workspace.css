@@ -10021,3 +10021,373 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
 .three-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .ns-budget-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .ns-form-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * Living UI Polish Pass — kinetic feedback, reactive presence, zero bloat
+ * Strictly honors prefers-reduced-motion & data-theme-motion="paused".
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+/* 1. Sliding glass pill on GODMODƎ | GODCODƎ mode switcher */
+.mode-switcher {
+  position: relative;
+  isolation: isolate;
+}
+.mode-switcher::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc(50% - 3px);
+  border-radius: 5px;
+  background: var(--panel-raised);
+  border: 1px solid rgba(255, 255, 255, .11);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .3);
+  transform: translateX(0);
+  transition:
+    transform .24s cubic-bezier(.22, 1, .36, 1),
+    border-color .22s ease,
+    box-shadow .22s ease,
+    background-color .22s ease;
+  pointer-events: none;
+  z-index: 0;
+}
+body[data-app-mode="godcode"] .mode-switcher::before {
+  transform: translateX(calc(100% + 2px));
+  border-color: rgba(193, 175, 255, .38);
+  box-shadow: 0 1px 6px rgba(139, 92, 246, .22);
+}
+.mode-switch-tab {
+  position: relative;
+  z-index: 1;
+}
+.mode-switch-tab.active,
+.mode-switch-tab[data-app-mode="godcode"].active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+:root[data-theme-skin="light"] .mode-switcher::before {
+  background: #ffffff;
+  border-color: #d6d1df;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .09);
+}
+:root[data-theme-skin="light"] body[data-app-mode="godcode"] .mode-switcher::before {
+  border-color: #b79ee6;
+  box-shadow: 0 1px 4px rgba(124, 92, 191, .16);
+}
+:root[data-theme-skin="light"] .mode-switch-tab.active,
+:root[data-theme-skin="light"] .mode-switch-tab[data-app-mode="godcode"].active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Smooth workspace tab underline glide */
+.workspace-tab::after {
+  transition: transform .22s cubic-bezier(.22, 1, .36, 1), background-color .18s ease;
+}
+
+/* 2. Living Composer Aura — breathes subtly with live engine phase */
+.composer-form {
+  position: relative;
+  overflow: hidden;
+}
+.composer-form::after {
+  content: "";
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  top: 0;
+  height: 1.5px;
+  border-radius: 999px;
+  opacity: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, var(--violet) 32%, var(--signal) 50%, var(--violet) 68%, transparent 100%);
+  background-size: 220% 100%;
+  transition: opacity .32s ease;
+}
+body[data-engine-phase="thinking"] .composer-form {
+  border-color: color-mix(in srgb, var(--violet) 46%, var(--control-line));
+  animation: composerBreathViolet 2.8s ease-in-out infinite;
+}
+body[data-engine-phase="thinking"] .composer-form::after {
+  opacity: .72;
+  animation: composerHairlineFlow 2.6s linear infinite;
+}
+body[data-engine-phase="streaming"] .composer-form {
+  border-color: color-mix(in srgb, var(--violet) 60%, var(--signal));
+  animation: composerBreathStream 2s ease-in-out infinite;
+}
+body[data-engine-phase="streaming"] .composer-form::after {
+  opacity: .92;
+  animation: composerHairlineFlow 1.75s linear infinite;
+}
+body[data-engine-phase="tool"] .composer-form {
+  border-color: color-mix(in srgb, var(--signal) 54%, var(--control-line));
+  animation: composerBreathTool 2.4s ease-in-out infinite;
+}
+body[data-engine-phase="tool"] .composer-form::after {
+  opacity: .78;
+  background: linear-gradient(90deg, transparent 0%, var(--signal) 35%, var(--lime, #a8d9b2) 55%, var(--signal) 75%, transparent 100%);
+  background-size: 220% 100%;
+  animation: composerHairlineFlow 2.1s linear infinite;
+}
+body[data-engine-phase="recovering"] .composer-form {
+  border-color: rgba(255, 138, 76, .68);
+  animation: composerBreathRecover 1.5s ease-in-out infinite;
+}
+body[data-engine-phase="recovering"] .composer-form::after {
+  opacity: .96;
+  background: linear-gradient(90deg, transparent 0%, #ff6b35 28%, #ffe49e 50%, #ff6b35 72%, transparent 100%);
+  background-size: 220% 100%;
+  animation: composerHairlineFlow 1.25s linear infinite;
+}
+body[data-engine-phase="approval"] .composer-form {
+  border-color: rgba(232, 202, 152, .56);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .05),
+    0 0 0 2px rgba(232, 202, 152, .12),
+    0 12px 30px rgba(0, 0, 0, .2);
+}
+body[data-engine-phase="swarm"] .composer-form {
+  border-color: color-mix(in srgb, var(--violet) 58%, #38bdf8);
+  animation: composerBreathViolet 2.2s ease-in-out infinite;
+}
+body[data-engine-phase="swarm"] .composer-form::after {
+  opacity: .85;
+  background: linear-gradient(90deg, transparent 0%, var(--violet) 30%, #7dd3fc 50%, var(--violet) 70%, transparent 100%);
+  background-size: 220% 100%;
+  animation: composerHairlineFlow 1.9s linear infinite;
+}
+@keyframes composerHairlineFlow {
+  0% { background-position: 100% 0; }
+  100% { background-position: -120% 0; }
+}
+@keyframes composerBreathViolet {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .04),
+      0 0 0 1px color-mix(in srgb, var(--violet) 12%, transparent),
+      0 12px 30px rgba(0, 0, 0, .2);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .06),
+      0 0 0 3px color-mix(in srgb, var(--violet) 18%, transparent),
+      0 14px 36px color-mix(in srgb, var(--violet) 14%, rgba(0, 0, 0, .24));
+  }
+}
+@keyframes composerBreathStream {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .05),
+      0 0 0 1.5px color-mix(in srgb, var(--violet) 16%, transparent),
+      0 12px 32px rgba(0, 0, 0, .22);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .07),
+      0 0 0 3.5px color-mix(in srgb, var(--violet) 22%, transparent),
+      0 16px 38px color-mix(in srgb, var(--violet) 18%, rgba(0, 0, 0, .26));
+  }
+}
+@keyframes composerBreathTool {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .04),
+      0 0 0 1px color-mix(in srgb, var(--signal) 12%, transparent),
+      0 12px 30px rgba(0, 0, 0, .2);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .06),
+      0 0 0 3px color-mix(in srgb, var(--signal) 17%, transparent),
+      0 14px 34px rgba(0, 0, 0, .24);
+  }
+}
+@keyframes composerBreathRecover {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 228, 158, .12),
+      0 0 0 2px rgba(255, 120, 70, .18),
+      0 14px 34px rgba(0, 0, 0, .24);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 228, 158, .22),
+      0 0 0 4px rgba(255, 120, 70, .28),
+      0 16px 40px rgba(255, 107, 53, .2);
+  }
+}
+
+/* 3. GODMODƎ Failover Surge — brief molten sweep across header & composer */
+.app-header::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  opacity: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, #ff6b35 28%, #ffe49e 50%, #ff6b35 72%, transparent 100%);
+  transform: translateX(-100%);
+}
+body.godmode-surge .app-header::after {
+  animation: godmodeSurgeSweep .92s cubic-bezier(.22, 1, .36, 1) forwards;
+}
+@keyframes godmodeSurgeSweep {
+  0% { opacity: 0; transform: translateX(-100%); }
+  18% { opacity: 1; }
+  82% { opacity: .92; }
+  100% { opacity: 0; transform: translateX(100%); }
+}
+
+/* 4. Enhanced Streaming Caret + Live Token Velocity Footer */
+.stream-cursor {
+  width: 2.5px;
+  border-radius: 2px;
+  box-shadow: 0 0 8px color-mix(in srgb, var(--violet) 72%, transparent);
+}
+.stream-live-foot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font: 500 .7rem/1.2 var(--mono);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  opacity: .86;
+}
+.stream-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--violet);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--violet) 65%, transparent);
+  animation: liveDotBeat 1.4s ease-out infinite;
+}
+@keyframes liveDotBeat {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--violet) 65%, transparent); opacity: 1; }
+  70% { box-shadow: 0 0 0 5px transparent; opacity: .78; }
+  100% { box-shadow: 0 0 0 0 transparent; opacity: 1; }
+}
+
+/* 5. Kinetic Spring Entrances for modals, popovers & banners */
+dialog[open] {
+  animation: modalSpringIn .2s cubic-bezier(.22, 1, .36, 1);
+}
+@keyframes modalSpringIn {
+  from { opacity: 0; transform: translateY(7px) scale(.984); }
+  to { opacity: 1; transform: none; }
+}
+.theme-popover:not(.hidden),
+.ultra-popover:not(.hidden) {
+  animation: popoverSpringIn .16s cubic-bezier(.22, 1, .36, 1);
+  transform-origin: top center;
+}
+@keyframes popoverSpringIn {
+  from { opacity: 0; transform: translateY(5px) scale(.98); }
+  to { opacity: 1; transform: none; }
+}
+.approval-banner:not(.hidden),
+.plan-ready-banner:not(.hidden) {
+  animation: bannerSpringIn .2s cubic-bezier(.22, 1, .36, 1);
+}
+@keyframes bannerSpringIn {
+  from { opacity: 0; transform: translateY(6px) scale(.99); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Jump-to-latest live pulse dot when scrolled up during active output */
+body[data-engine-phase="streaming"] .jump-latest:not(.hidden)::before,
+body[data-engine-phase="thinking"] .jump-latest:not(.hidden)::before,
+body[data-engine-phase="tool"] .jump-latest:not(.hidden)::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--violet);
+  vertical-align: middle;
+  animation: liveDotBeat 1.4s ease-out infinite;
+}
+
+/* 6. Living Sidebar Heartbeat & Conclave Swarm Pulse */
+.task-item .status-dot {
+  position: relative;
+}
+.task-item .status-dot.running::after,
+.task-item .status-dot.recovering::after,
+.task-item .status-dot.verifying::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--violet) 72%, transparent);
+  animation: sidebarHeartbeat 1.9s cubic-bezier(.22, 1, .36, 1) infinite;
+  pointer-events: none;
+}
+.task-item .status-dot.recovering::after {
+  border-color: rgba(255, 138, 76, .8);
+}
+@keyframes sidebarHeartbeat {
+  0% { transform: scale(.85); opacity: .9; }
+  75%, 100% { transform: scale(1.95); opacity: 0; }
+}
+.task-item-row:has(.status-dot.running, .status-dot.recovering, .status-dot.verifying) .task-item {
+  border-left: 2px solid color-mix(in srgb, var(--violet) 55%, transparent);
+}
+.header-conclave-btn.is-active-swarm {
+  border-color: color-mix(in srgb, var(--violet) 58%, var(--line));
+  background: color-mix(in srgb, var(--violet) 10%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--violet) 18%, transparent);
+}
+.header-conclave-btn.is-active-swarm .conclave-btn-sigil {
+  animation: conclaveSigilPulse 2.2s ease-in-out infinite;
+}
+@keyframes conclaveSigilPulse {
+  0%, 100% { transform: scale(1); filter: drop-shadow(0 0 0 transparent); }
+  50% { transform: scale(1.16); filter: drop-shadow(0 0 6px color-mix(in srgb, var(--violet) 75%, transparent)); }
+}
+
+/* 7. Settings Header "Saved ✓" micro-feedback morph */
+.settings-header-sub {
+  transition: color .2s ease, opacity .2s ease;
+}
+.settings-header-sub.is-saved {
+  color: var(--lime, #4ade80);
+  font-weight: 500;
+}
+.settings-header-sub.is-error {
+  color: var(--red, #ffb3bd);
+}
+
+/* Respect both OS reduced-motion and the in-app "Pause animated backdrops" switch */
+@media (prefers-reduced-motion: reduce) {
+  .mode-switcher::before,
+  .workspace-tab::after,
+  .composer-form::after,
+  .settings-header-sub { transition: none; }
+  body[data-engine-phase] .composer-form,
+  body[data-engine-phase] .composer-form::after,
+  body.godmode-surge .app-header::after,
+  .stream-live-dot,
+  dialog[open],
+  .theme-popover:not(.hidden),
+  .ultra-popover:not(.hidden),
+  .approval-banner:not(.hidden),
+  .plan-ready-banner:not(.hidden),
+  .jump-latest:not(.hidden)::before,
+  .task-item .status-dot::after,
+  .header-conclave-btn.is-active-swarm .conclave-btn-sigil { animation: none !important; }
+}
+:root[data-theme-motion="paused"] body[data-engine-phase] .composer-form,
+:root[data-theme-motion="paused"] body[data-engine-phase] .composer-form::after,
+:root[data-theme-motion="paused"] body.godmode-surge .app-header::after,
+:root[data-theme-motion="paused"] .task-item .status-dot::after,
+:root[data-theme-motion="paused"] .header-conclave-btn.is-active-swarm .conclave-btn-sigil {
+  animation: none !important;
+}
