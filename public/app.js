@@ -511,20 +511,23 @@ function setComposerOptionsOpen(open) {
 function syncAdaptiveCompactUI() {
   const shell = $('#composer-shell');
   if (shell) {
-    const w = shell.getBoundingClientRect().width;
-    const widthThreshold = appMode === 'godcode' ? 760 : 640;
-    const manuallySquished = manualComposerHeight !== null && manualComposerHeight <= 72;
-    const opts = $('#composer-options');
-    const overflows = Boolean(opts && !shell.classList.contains('composer-compact') && opts.scrollWidth > opts.clientWidth + 2);
-    const isCompact = (w > 0 && w < widthThreshold) || manuallySquished || overflows;
+    const w = Math.round(shell.getBoundingClientRect().width);
     const wasCompact = shell.classList.contains('composer-compact');
-    shell.classList.toggle('composer-compact', isCompact);
-    if (wasCompact && !isCompact) setComposerOptionsOpen(false);
+    const enterThreshold = appMode === 'godcode' ? 680 : 540;
+    const exitThreshold = enterThreshold + 24;
+    const manuallySquished = manualComposerHeight !== null && manualComposerHeight <= 72;
+    const isCompact = manuallySquished || (w > 0 && (wasCompact ? w < exitThreshold : w < enterThreshold));
+    if (isCompact !== wasCompact) {
+      shell.classList.toggle('composer-compact', isCompact);
+      if (wasCompact && !isCompact) setComposerOptionsOpen(false);
+    }
   }
   const ws = $('#task-workspace');
   if (ws) {
-    const wsW = ws.getBoundingClientRect().width;
-    ws.classList.toggle('workspace-compact', wsW > 0 && wsW < 540);
+    const wsW = Math.round(ws.getBoundingClientRect().width);
+    const wasWsCompact = ws.classList.contains('workspace-compact');
+    const nextWsCompact = wsW > 0 && (wasWsCompact ? wsW < 564 : wsW < 540);
+    if (nextWsCompact !== wasWsCompact) ws.classList.toggle('workspace-compact', nextWsCompact);
   }
 }
 
