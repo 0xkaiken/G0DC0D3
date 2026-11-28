@@ -662,7 +662,7 @@ export class HttpProvider {
       : choice;
     const rawTools = choice.supportsFunctionCalling && Array.isArray(context.tools) && context.tools.length
       ? context.tools.filter(t => (context.task?.execution?.enabled === true || t.name !== 'process.run')
-        && !(effort === 'fast' && context.task?.workspaceKind === 'conversation' && !context.task?.sourcePath && (t.name === 'task.todo' || t.name === 'agent.spawn')))
+        && !(effort === 'fast' && context.task?.workspaceKind === 'conversation' && !context.task?.sourcePath && (t.name === 'task.todo' || t.name === 'agent.spawn' || t.name === 'agent.message' || t.name === 'agent.wait' || t.name === 'agent.adopt')))
       : null;
     const tools = rawTools?.length ? rawTools : null;
     const aliases = tools ? toolAliases(tools) : null;

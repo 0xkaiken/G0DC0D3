@@ -206,7 +206,10 @@ export function toolTarget(toolName, args = {}) {
   if (toolName === 'browser.open') return String(args.url || '');
   if (toolName === 'browser.act') return `${args.action || ''}${args.ref ? ` ${args.ref}` : args.selector ? ` ${args.selector}` : ''}`.trim();
   if (toolName === 'browser.eval') return String(args.expression || '');
-  if (toolName === 'agent.spawn') return `${args.role || 'explore'}: ${String(args.prompt || '')}`;
+  if (toolName === 'agent.spawn') return `${args.role || 'explore'}${args.mode === 'worktree' ? ' [worktree]' : ''}: ${String(args.prompt || '')}`;
+  if (toolName === 'agent.message') return `${args.workerId || ''}: ${String(args.message || '')}`;
+  if (toolName === 'agent.wait') return Array.isArray(args.workerIds) ? args.workerIds.join(', ') : 'all';
+  if (toolName === 'agent.adopt') return `${args.workerId || ''}${Array.isArray(args.paths) && args.paths.length ? ` (${args.paths.join(', ')})` : ''}`;
   if (toolName === 'memory.save') return String(args.title || '');
   if (toolName === 'memory.delete') return String(args.id || '');
   if (toolName === 'memory.search' || toolName === 'task.history') return String(args.query || '');

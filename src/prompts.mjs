@@ -202,7 +202,7 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, transparenc
   }
   if (set.has('agent.spawn')) {
     lines.push(
-      '- Specialist Subagents (agent.spawn): delegate broad read-only codebase exploration ("explore"), adversarial bug/security audits ("reviewer"), or unconstrained technical research ("uncensored") to keep your main context clean.'
+      '- Specialist Subagents & Parallel Worktrees (agent.spawn / agent.message / agent.wait / agent.adopt): delegate read-only exploration ("explore"), adversarial review ("reviewer"), or unconstrained research ("uncensored") in mode="read_only", OR launch isolated coding builders in mode="worktree" (each gets its own writable workspace copy + sandboxed shell, up to 24 turns, with automatic model failover). Set background=true to run multiple workers asynchronously while you keep working, use agent.wait to collect results/diffs, agent.message to steer or resume a worker with full context, and agent.adopt to safely merge verified edits into the main workspace.'
     );
   }
   if (set.has('memory.search') || set.has('memory.save')) {

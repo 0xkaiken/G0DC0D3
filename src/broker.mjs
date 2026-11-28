@@ -21,7 +21,7 @@ const excluded = new Set(['.git', '.g0dc0d3', '.claude', '.opencode', 'node_modu
 const error = (code, message) => Object.assign(new Error(message), { code });
 const activeStates = new Set(['running', 'recovering', 'verifying']);
 export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot']);
-export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'agent.spawn', 'browser.open', 'browser.close']);
+export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
 const challengerTools = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'task.history']);
 const mutatingFileOps = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
 export const conversationWithoutChecks = task => task?.workspaceKind === 'conversation' && !task.fixtureId && !task.sourcePath && !task.checks?.length;
@@ -837,8 +837,8 @@ export class Broker {
         result = res?.ok ? { ...res, untrustedExternalContent: true } : res;
       } else if (call.name === 'browser.close') {
         result = await this.browser.closeSession(taskId);
-      } else if (call.name === 'agent.spawn') {
-        result = { ok: false, error: { code: 'SUBAGENT_RUNTIME_REQUIRED', message: 'agent.spawn requires an active Runtime controller.' } };
+      } else if (call.name === 'agent.spawn' || call.name === 'agent.message' || call.name === 'agent.wait' || call.name === 'agent.adopt') {
+        result = { ok: false, error: { code: 'SUBAGENT_RUNTIME_REQUIRED', message: `${call.name} requires an active Runtime controller.` } };
       } else if (unavailableCheck) {
         const snapshot = await snapshotWorkspace(task.workspace, { expectedRoot: task.workspace });
         result = { status: 'unknown', code: 'NO_CONFIGURED_CHECKS', snapshotHash: snapshot.snapshotHash, checks: [{ name: 'conversation', status: 'unknown', detail: 'No owner checks are configured. No evaluator or command ran. Answer the request directly; artifacts still require owner review.' }] };

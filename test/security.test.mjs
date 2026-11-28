@@ -160,6 +160,9 @@ test('every registered tool returns valid evidence on a disposable Git project',
     assert.equal((await call('browser.eval', { expression: '1 + 1' })).error.code, 'BROWSER_NOT_OPEN');
     assert.equal((await call('browser.close')).closed, false);
     assert.equal((await call('agent.spawn', { role: 'explore', prompt: 'List files' })).error.code, 'SUBAGENT_RUNTIME_REQUIRED');
+    assert.equal((await call('agent.message', { workerId: 'w1', message: 'Check tests' })).error.code, 'SUBAGENT_RUNTIME_REQUIRED');
+    assert.equal((await call('agent.wait', { workerIds: ['w1'], timeoutMs: 0 })).error.code, 'SUBAGENT_RUNTIME_REQUIRED');
+    assert.equal((await call('agent.adopt', { workerId: 'w1' })).error.code, 'SUBAGENT_RUNTIME_REQUIRED');
     assert.deepEqual([...covered].sort(), TOOLS.map(x => x.name).sort());
   } finally {
     store.close();

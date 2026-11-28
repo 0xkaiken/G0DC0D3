@@ -45,7 +45,12 @@ import {
   auditCompletion,
   coachTrajectory
 } from './overseer.mjs';
-import { runSpecialistSubagent } from './subagents.mjs';
+import {
+  createSubagentSession,
+  driveSubagentSession,
+  adoptSubagentWorktree,
+  cleanupSubagentWorktree,
+} from './subagents.mjs';
 import {
   DEFAULT_TRANSPARENCY_CONFIG,
   normalizeTransparencyConfig,
@@ -602,7 +607,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   }
   const effort = normalizeEffort(task.effort);
   const rawAdvertisedTools = taskTools(task)
-    .filter(t => !(effort === 'fast' && task.workspaceKind === 'conversation' && !task.sourcePath && (t.name === 'task.todo' || t.name === 'agent.spawn')))
+    .filter(t => !(effort === 'fast' && task.workspaceKind === 'conversation' && !task.sourcePath && (t.name === 'task.todo' || t.name === 'agent.spawn' || t.name === 'agent.message' || t.name === 'agent.wait' || t.name === 'agent.adopt')))
     .map(({ name, description, parameters }) => ({ name, description, parameters }));
   const effectiveTransparency = !task.fixtureId ? transparency : null;
   const advertisedTools = applyToolOverrides(rawAdvertisedTools, effectiveTransparency);
@@ -727,6 +732,7 @@ export class Runtime {
     this.crew = new CrewController(this);
     this.outboundAudit = new OutboundAuditLog({ maxEntries: 100 });
     this.activeSubagents = new Map();
+    this._subagentSessions = new Map(); // taskId -> Map<workerId, session>
     this._workerSteers = new Map();
     this._liveTurn = new Map();
     this._conclaveRuns = new Map();
@@ -907,56 +913,298 @@ export class Runtime {
     });
     return { task: this.getTask(taskId), promise: entry.promise, ...normalized };
   }
+  _abortTaskSubagents(taskId) {
+    const sessions = this._subagentSessions.get(taskId);
+    if (!sessions) return;
+    for (const s of sessions.values()) {
+      try { s.controller?.abort(); } catch {}
+    }
+  }
+  async _cleanupTaskSubagents(taskId) {
+    this._abortTaskSubagents(taskId);
+    const sessions = this._subagentSessions.get(taskId);
+    if (sessions) {
+      await Promise.allSettled([...sessions.values()].map(s => s.promise).filter(Boolean));
+      await Promise.allSettled([...sessions.values()].map(s => cleanupSubagentWorktree(s)));
+      this._subagentSessions.delete(taskId);
+    }
+    const cleanId = String(taskId || '').replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 64);
+    if (cleanId) {
+      const subDir = resolve(this.store.dataDir, 'subagents', cleanId);
+      const subRoot = resolve(this.store.dataDir, 'subagents') + sep;
+      if (subDir.startsWith(subRoot)) {
+        await fs.rm(subDir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  }
   async _executeAgentSpawn(id, epoch, call, signal) {
     validateTool('agent.spawn', call.args || {});
+    const parentTask = this.getTask(id);
+    const mode = call.args?.mode === 'worktree' ? 'worktree' : 'read_only';
+    const background = Boolean(call.args?.background);
+    if (mode === 'worktree' && parentTask.planMode === true) {
+      return { ok: false, error: { code: 'PLAN_MODE_READ_ONLY', message: 'Worktree builder subagents are blocked in read-only Plan Mode. Switch to Build Mode or use mode="read_only".' } };
+    }
     const workerId = String(call.id || `sub-${Date.now().toString(36)}`);
     const role = String(call.args?.role || 'explore').trim() || 'explore';
     const promptPreview = String(call.args?.prompt || '').slice(0, 400);
     const startedAt = new Date().toISOString();
-    let activeMap = this.activeSubagents.get(id);
-    if (!activeMap) { activeMap = new Map(); this.activeSubagents.set(id, activeMap); }
-    const initialState = {
-      workerId, callId: call.id, kind: 'subagent', role, prompt: promptPreview,
-      status: 'thinking', providerId: null, modelLabel: null, tool: '', target: '',
-      files: [], tools: [], streamTail: '', calls: 0, startedAt, durationMs: 0
-    };
-    activeMap.set(workerId, initialState);
-    this.store.appendEvent(id, 'subagent.started', { workerId, callId: call.id, role, prompt: promptPreview, startedAt });
-    this._emitStream(id, { type: 'subagent.started', worker: initialState });
-    let finished = false;
+
+    let session;
     try {
-      const result = await runSpecialistSubagent({
+      session = await createSubagentSession({
         runtime: this,
-        parentTask: this.getTask(id),
+        parentTask,
         role,
         prompt: call.args?.prompt || '',
         modelHint: call.args?.model,
+        mode,
         workerId,
-        signal,
+      });
+    } catch (err) {
+      return { ok: false, error: { code: err?.code || 'SUBAGENT_ERROR', message: err?.message || 'Failed to initialize subagent session.' } };
+    }
+
+    let taskSessions = this._subagentSessions.get(id);
+    if (!taskSessions) { taskSessions = new Map(); this._subagentSessions.set(id, taskSessions); }
+    taskSessions.set(workerId, session);
+
+    let activeMap = this.activeSubagents.get(id);
+    if (!activeMap) { activeMap = new Map(); this.activeSubagents.set(id, activeMap); }
+    const initialState = {
+      workerId, callId: call.id, kind: 'subagent', role: session.role, mode, prompt: promptPreview,
+      status: 'thinking', providerId: session.providerId, modelLabel: session.modelLabel, tool: '', target: '',
+      files: [], tools: [], streamTail: '', calls: 0, startedAt, durationMs: 0, background,
+    };
+    activeMap.set(workerId, initialState);
+    this.store.appendEvent(id, 'subagent.started', { workerId, callId: call.id, role: session.role, mode, background, prompt: promptPreview, startedAt });
+    this._emitStream(id, { type: 'subagent.started', worker: initialState });
+
+    const runDriver = (driveSignal) => {
+      let finished = false;
+      const p = driveSubagentSession(session, {
+        runtime: this,
+        parentTask,
+        maxTurns: call.args?.maxTurns ?? null,
+        signal: driveSignal,
         onProgress: (prog) => {
           if (finished) return;
-          const merged = { ...initialState, ...prog, kind: 'subagent', callId: call.id, prompt: promptPreview };
+          const merged = { ...initialState, ...prog, kind: 'subagent', callId: call.id, prompt: promptPreview, mode };
           activeMap.set(workerId, merged);
           this._emitStream(id, { type: 'subagent.progress', worker: merged });
         }
+      }).then(result => {
+        if (!this.closed) {
+          try {
+            this.store.appendEvent(id, 'subagent.completed', { workerId, callId: call.id, ...result });
+            this.recordConclaveAgentRun(result?.role || role, { ok: Boolean(result?.ok), durationMs: result?.durationMs || 0 });
+            this._emitStream(id, { type: 'subagent.completed', worker: { ...initialState, ...result, status: result?.ok ? 'completed' : 'failed' } });
+          } catch {}
+        }
+        return result;
+      }).catch(err => {
+        const fail = { ok: false, workerId, role: session.role, mode, status: 'failed', providerId: session.providerId, calls: session.totalCalls, durationMs: Date.now() - session.startedMs, summary: '', error: { code: err?.code || 'SUBAGENT_ERROR', message: err?.message || 'Subagent failed.' } };
+        session.status = 'failed';
+        session.lastResult = fail;
+        return fail;
+      }).finally(() => {
+        finished = true;
+        activeMap.delete(workerId);
+        if (activeMap.size === 0) this.activeSubagents.delete(id);
+        this._workerSteers.delete(`${id}:${workerId}`);
       });
+      session.promise = p;
+      return p;
+    };
+
+    if (background) {
+      // Launch asynchronously: tied to session.controller (aborted on pause/cancel/purge/close), NOT the parent's current turn signal.
+      runDriver(session.controller.signal);
+      const result = {
+        ok: true,
+        workerId,
+        role: session.role,
+        mode,
+        status: 'running',
+        background: true,
+        providerId: session.providerId || 'auto',
+        summary: `Launched ${session.role} (${mode}) in background as workerId="${workerId}". Continue working or call agent.wait / agent.message.`,
+      };
       const opId = `${id}:${call.id}`;
       const nowIso = new Date().toISOString();
       this.store.putOperation({
         id: opId, taskId: id, callId: call.id, name: call.name, args: call.args,
         argsHash: sha256(stableJson(call.args || {})), epoch,
-        status: result?.ok ? 'succeeded' : 'failed', result, createdAt: nowIso, updatedAt: nowIso
-      }, 'tool.completed', { operationId: opId, name: call.name, status: result?.ok ? 'succeeded' : 'failed', result });
-      this.store.appendEvent(id, 'subagent.completed', { workerId, callId: call.id, ...result });
-      this.recordConclaveAgentRun(result?.role || role, { ok: Boolean(result?.ok), durationMs: result?.durationMs || 0 });
-      this._emitStream(id, { type: 'subagent.completed', worker: { ...initialState, ...result, status: result?.ok ? 'completed' : 'failed' } });
+        status: 'succeeded', result, createdAt: nowIso, updatedAt: nowIso
+      }, 'tool.completed', { operationId: opId, name: call.name, status: 'succeeded', result });
+      return result;
+    }
+
+    const result = await runDriver(signal);
+    const opId = `${id}:${call.id}`;
+    const nowIso = new Date().toISOString();
+    this.store.putOperation({
+      id: opId, taskId: id, callId: call.id, name: call.name, args: call.args,
+      argsHash: sha256(stableJson(call.args || {})), epoch,
+      status: result?.ok ? 'succeeded' : 'failed', result, createdAt: nowIso, updatedAt: nowIso
+    }, 'tool.completed', { operationId: opId, name: call.name, status: result?.ok ? 'succeeded' : 'failed', result });
+    return result;
+  }
+  async _executeAgentMessage(id, epoch, call, signal) {
+    validateTool('agent.message', call.args || {});
+    const workerId = String(call.args.workerId || '').trim();
+    const message = String(call.args.message || '').trim();
+    const session = this._subagentSessions.get(id)?.get(workerId);
+    if (!session) {
+      const result = { ok: false, error: { code: 'SUBAGENT_NOT_FOUND', message: `No subagent session found with workerId "${workerId}".` } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    if (session.status === 'running') {
+      session.steerQueue.push(message);
+      const result = {
+        ok: true,
+        workerId,
+        role: session.role,
+        mode: session.mode,
+        status: 'running',
+        delivered: 'steered',
+        providerId: session.providerId || 'auto',
+        calls: session.totalCalls,
+        durationMs: Date.now() - session.startedMs,
+        summary: `Delivered live steering message to running worker "${workerId}".`,
+      };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    // Resume an idle/completed subagent in-place with its full preserved history & worktree!
+    const parentTask = this.getTask(id);
+    let activeMap = this.activeSubagents.get(id);
+    if (!activeMap) { activeMap = new Map(); this.activeSubagents.set(id, activeMap); }
+    session.controller = new AbortController();
+    let finished = false;
+    const resumeState = {
+      workerId, callId: call.id, kind: 'subagent', role: session.role, mode: session.mode,
+      prompt: message.slice(0, 400), status: 'thinking', providerId: session.providerId, modelLabel: session.modelLabel,
+      tool: '', target: '', files: [...session.filesTouched], tools: session.toolsUsed, streamTail: '', calls: session.totalCalls,
+      startedAt: session.startedAt, durationMs: Date.now() - session.startedMs,
+    };
+    activeMap.set(workerId, resumeState);
+    this._emitStream(id, { type: 'subagent.progress', worker: resumeState });
+    try {
+      const p = driveSubagentSession(session, {
+        runtime: this,
+        parentTask,
+        followUpMessage: message,
+        maxTurns: call.args?.maxTurns ?? null,
+        signal,
+        onProgress: (prog) => {
+          if (finished) return;
+          const merged = { ...resumeState, ...prog, kind: 'subagent', callId: call.id, mode: session.mode };
+          activeMap.set(workerId, merged);
+          this._emitStream(id, { type: 'subagent.progress', worker: merged });
+        }
+      });
+      session.promise = p;
+      const res = await p;
+      const result = res?.ok ? { ...res, delivered: 'resumed' } : res;
+      this._recordSubagentOp(id, epoch, call, result);
+      this.store.appendEvent(id, 'subagent.completed', { workerId, callId: call.id, resumed: true, ...result });
+      this._emitStream(id, { type: 'subagent.completed', worker: { ...resumeState, ...result, status: result?.ok ? 'completed' : 'failed' } });
       return result;
     } finally {
       finished = true;
       activeMap.delete(workerId);
       if (activeMap.size === 0) this.activeSubagents.delete(id);
-      this._workerSteers.delete(`${id}:${workerId}`);
     }
+  }
+  async _executeAgentWait(id, epoch, call, signal) {
+    validateTool('agent.wait', call.args || {});
+    const taskSessions = this._subagentSessions.get(id);
+    const requestedIds = Array.isArray(call.args?.workerIds) && call.args.workerIds.length
+      ? call.args.workerIds
+      : (taskSessions ? [...taskSessions.keys()] : []);
+    const timeoutMs = Number.isInteger(call.args?.timeoutMs) ? call.args.timeoutMs : 60000;
+    const targets = requestedIds.map(wid => ({ wid, session: taskSessions?.get(wid) || null }));
+    const pendingPromises = targets
+      .map(t => t.session)
+      .filter(s => s && s.status === 'running' && s.promise)
+      .map(s => s.promise);
+    if (pendingPromises.length && timeoutMs > 0) {
+      const waitAll = Promise.allSettled(pendingPromises);
+      let timer = null;
+      const timeoutRace = new Promise(resolve => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      });
+      const abortRace = signal
+        ? new Promise(resolve => {
+            if (signal.aborted) return resolve();
+            signal.addEventListener('abort', resolve, { once: true });
+          })
+        : new Promise(() => {});
+      await Promise.race([waitAll, timeoutRace, abortRace]);
+      if (timer) clearTimeout(timer);
+    }
+    const workers = targets.map(({ wid, session }) => {
+      if (!session) return { workerId: wid, role: 'unknown', mode: 'read_only', status: 'not_found', providerId: null, calls: 0, durationMs: 0, summary: 'Worker not found.', filesChanged: [], diffStat: '', diffPreview: '' };
+      const lr = session.lastResult || {};
+      return {
+        workerId: session.workerId,
+        role: session.role,
+        mode: session.mode,
+        status: session.status,
+        providerId: session.providerId || null,
+        calls: session.totalCalls,
+        durationMs: Date.now() - session.startedMs,
+        summary: session.summary || lr.summary || (session.status === 'running' ? 'Still running…' : ''),
+        filesChanged: Array.isArray(lr.filesChanged) ? lr.filesChanged : [],
+        diffStat: lr.diffStat || '',
+        diffPreview: lr.diffPreview || '',
+      };
+    });
+    const allSettled = workers.every(w => w.status !== 'running');
+    const result = { ok: true, allSettled, workers };
+    this._recordSubagentOp(id, epoch, call, result);
+    return result;
+  }
+  async _executeAgentAdopt(id, epoch, call, signal) {
+    validateTool('agent.adopt', call.args || {});
+    const parentTask = this.getTask(id);
+    if (parentTask.planMode === true) {
+      const result = { ok: false, error: { code: 'PLAN_MODE_READ_ONLY', message: 'Cannot adopt worktree changes in read-only Plan Mode.' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    const workerId = String(call.args.workerId || '').trim();
+    const session = this._subagentSessions.get(id)?.get(workerId);
+    if (!session) {
+      const result = { ok: false, error: { code: 'SUBAGENT_NOT_FOUND', message: `No subagent session found with workerId "${workerId}".` } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    const result = await adoptSubagentWorktree({
+      runtime: this,
+      parentTask,
+      session,
+      paths: call.args?.paths || null,
+      signal,
+    });
+    this._recordSubagentOp(id, epoch, call, result);
+    if (result?.ok) {
+      this.store.appendEvent(id, 'subagent.adopted', { workerId, appliedPaths: result.appliedPaths, deletedPaths: result.deletedPaths, skippedPaths: result.skippedPaths });
+      this._emitStream(id, { type: 'conclave.update', kind: 'adopted', workerId, appliedPaths: result.appliedPaths, deletedPaths: result.deletedPaths });
+    }
+    return result;
+  }
+  _recordSubagentOp(id, epoch, call, result) {
+    const opId = `${id}:${call.id}`;
+    const nowIso = new Date().toISOString();
+    this.store.putOperation({
+      id: opId, taskId: id, callId: call.id, name: call.name, args: call.args,
+      argsHash: sha256(stableJson(call.args || {})), epoch,
+      status: result?.ok ? 'succeeded' : 'failed', result, createdAt: nowIso, updatedAt: nowIso
+    }, 'tool.completed', { operationId: opId, name: call.name, status: result?.ok ? 'succeeded' : 'failed', result });
   }
   getConclaveState(taskId) {
     const task = this.getTask(taskId);
@@ -2395,6 +2643,15 @@ export class Runtime {
             let result;
             if (call.name === 'agent.spawn') {
               result = await this._executeAgentSpawn(id, epoch, call, controller.signal);
+            } else if (call.name === 'agent.message') {
+              result = await this._executeAgentMessage(id, epoch, call, controller.signal);
+            } else if (call.name === 'agent.wait') {
+              result = await this._executeAgentWait(id, epoch, call, controller.signal);
+            } else if (call.name === 'agent.adopt') {
+              result = await this._executeAgentAdopt(id, epoch, call, controller.signal);
+              if (result?.ok && ((result.appliedPaths?.length || 0) > 0 || (result.deletedPaths?.length || 0) > 0)) {
+                writes = true;
+              }
             } else {
               const onOutput = call.name === 'process.run'
                 ? (stream, text) => this._emitStream(id, { type: 'command.chunk', callId: call.id, command: String(call.args?.command || '').slice(0, 200), stream, text })
@@ -2473,7 +2730,7 @@ export class Runtime {
           if (!this._current(id, epoch, controller.signal)) break;
           const signature = sha256(stableJson([snapshot.snapshotHash, response.calls.map(({ name, args }) => ({ name, args }))]));
           const productiveNoWrite = response.calls.some(c => [
-            'process.run', 'check.run', 'agent.spawn', 'task.todo', 'git.commit',
+            'process.run', 'check.run', 'agent.spawn', 'agent.message', 'agent.wait', 'agent.adopt', 'task.todo', 'git.commit',
             'browser.open', 'browser.act', 'browser.eval', 'browser.snapshot', 'browser.screenshot', 'browser.close',
             'web.search', 'web.fetch', 'memory.save'
           ].includes(c.name));
@@ -2939,7 +3196,7 @@ export class Runtime {
         if (this.getTask(id).pendingMessages?.length) continue;
         const readOnly = this.getOperations(id).every(operation => {
           if (!['succeeded', 'failed'].includes(operation.status)) return false;
-          if (READ_ONLY_TOOLS.has(operation.name) || ['task.todo', 'memory.save', 'memory.delete', 'agent.spawn', 'browser.open', 'browser.act', 'browser.eval', 'browser.close'].includes(operation.name)) return true;
+          if (READ_ONLY_TOOLS.has(operation.name) || ['task.todo', 'memory.save', 'memory.delete', 'agent.spawn', 'agent.message', 'agent.wait', 'agent.adopt', 'browser.open', 'browser.act', 'browser.eval', 'browser.close'].includes(operation.name)) return true;
           // Includes legacy no-check observations. Unknown check metadata is
           // not verification credit and cannot excuse command or write effects.
           const result = operation.result;
@@ -3762,6 +4019,7 @@ export class Runtime {
     // resuming the same crew can continue its original budget and deadline.
     this._turnPreempted.delete(id);
     this._abortTaskSidecars(id);
+    this._abortTaskSubagents(id);
     if (this.crew.busy(id)) { this.crew.pause(id); return this.getTask(id); }
     const task = this.getTask(id);
     if (terminal.has(task.status)) {
@@ -3774,6 +4032,7 @@ export class Runtime {
   cancel(id) {
     this._turnPreempted.delete(id);
     this._abortTaskSidecars(id);
+    this._abortTaskSubagents(id);
     this.crew.cancel(id);
     const task = this.getTask(id);
     if (terminal.has(task.status)) {
@@ -4530,6 +4789,9 @@ export class Runtime {
     for (const id of new Set([...this._sidecars.keys(), ...this._vizAborts.keys()])) {
       this._abortTaskSidecars(id);
     }
+    for (const id of [...this._subagentSessions.keys()]) {
+      await this._cleanupTaskSubagents(id).catch(() => {});
+    }
     this.outboundAudit.clear();
     this.resetLearning();
     this.resetAutoTune();
@@ -4629,6 +4891,7 @@ export class Runtime {
     try {
       this._turnPreempted.delete(id);
       this._abortTaskSidecars(id);
+      await this._cleanupTaskSubagents(id).catch(() => {});
       const pendingSidecars = [...(this._sidecars.get(id) || [])].map(e => e.promise).filter(Boolean);
       if (pendingSidecars.length) await Promise.allSettled(pendingSidecars);
       if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
@@ -5625,6 +5888,7 @@ export class Runtime {
       try {
         await this.crew.close();
         for (const id of [...this._sidecars.keys(), ...this._vizAborts.keys()]) this._abortTaskSidecars(id);
+        for (const id of [...this._subagentSessions.keys()]) await this._cleanupTaskSubagents(id).catch(() => {});
         for (const id of this.runs.keys()) this.pause(id);
         await this.broker.close();
         await Promise.allSettled([...this.runs.values()].map(entry => entry.promise));
