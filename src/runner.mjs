@@ -262,10 +262,13 @@ export function sandboxProfile({ workspace, scratch, homeDir = null, tmpDir = nu
   const ancestors = new Set(); for (const root of [...readRoots, nodeFile, ...runtimeFiles]) { let part = path.dirname(root); while (part !== path.dirname(part)) { ancestors.add(part); part = path.dirname(part); } }
   const writeRoots = homeDir && tmpDir ? [workspace, homeDir, tmpDir] : [workspace, scratch];
   const wsEsc = sbRegexEscape(workspace.replace(/\/+$/, ''));
-  // Case-insensitive SBPL regexes block .git / .g0dc0d3 AND uppercase variants (.GIT, .G0DC0D3) on case-insensitive APFS.
+  // Case-insensitive SBPL regexes block .git / .g0dc0d3 AND uppercase variants (.GIT, .G0DC0D3) on case-insensitive APFS,
+  // and block writes into .claude / .opencode so sandboxed commands cannot plant workspace skills or agents.
   const gitCaseRegex = `^${wsEsc}/\\.[gG][iI][tT](/|$)`;
   const g0dCaseRegex = `^${wsEsc}/\\.[gG]0[dD][cC]0[dD]3(/|$)`;
-  return `(version 1)\n(deny default)\n(allow process-exec process-fork)\n(allow signal (target self))\n(allow sysctl-read)\n(allow mach-lookup (global-name "com.apple.system.logger"))\n(allow file-read-metadata ${[...ancestors].map(root => `(literal ${sbQuote(root)})`).join(' ')})\n(allow file-read* file-map-executable ${[nodeFile, ...runtimeFiles].map(file => `(literal ${sbQuote(file)})`).join(' ')} ${readRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')})\n(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") (literal "/private/var/select/sh") (literal "/private/etc/localtime") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf"))\n(allow file-write* ${writeRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')} (literal "/dev/null"))\n(deny file-read* file-write* (subpath ${sbQuote(path.join(workspace, '.git'))}) (subpath ${sbQuote(path.join(workspace, '.g0dc0d3'))}) (regex #${sbQuote(gitCaseRegex)}) (regex #${sbQuote(g0dCaseRegex)}))\n${network ? '(allow network*)' : '(deny network*)'}\n`;
+  const claudeCaseRegex = `^${wsEsc}/\\.[cC][lL][aA][uU][dD][eE](/|$)`;
+  const opencodeCaseRegex = `^${wsEsc}/\\.[oO][pP][eE][nN][cC][oO][dD][eE](/|$)`;
+  return `(version 1)\n(deny default)\n(allow process-exec process-fork)\n(allow signal (target self))\n(allow sysctl-read)\n(allow mach-lookup (global-name "com.apple.system.logger"))\n(allow file-read-metadata ${[...ancestors].map(root => `(literal ${sbQuote(root)})`).join(' ')})\n(allow file-read* file-map-executable ${[nodeFile, ...runtimeFiles].map(file => `(literal ${sbQuote(file)})`).join(' ')} ${readRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')})\n(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") (literal "/private/var/select/sh") (literal "/private/etc/localtime") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf"))\n(allow file-write* ${writeRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')} (literal "/dev/null"))\n(deny file-read* file-write* (subpath ${sbQuote(path.join(workspace, '.git'))}) (subpath ${sbQuote(path.join(workspace, '.g0dc0d3'))}) (regex #${sbQuote(gitCaseRegex)}) (regex #${sbQuote(g0dCaseRegex)}))\n(deny file-write* (subpath ${sbQuote(path.join(workspace, '.claude'))}) (subpath ${sbQuote(path.join(workspace, '.opencode'))}) (regex #${sbQuote(claudeCaseRegex)}) (regex #${sbQuote(opencodeCaseRegex)}))\n${network ? '(allow network*)' : '(deny network*)'}\n`;
 }
 
 /** Grant the exact executable and the verified npm package, never its install
@@ -292,11 +295,14 @@ export async function nodeRuntimePaths(executable = process.execPath) {
   return { nodeFile, npmRoot, runtimeFiles };
 }
 
-export function validateExecution(value = {}) {
+export function validateExecution(value = {}, { maxTimeoutMs = RUNNER_LIMITS.maxTimeoutMs } = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['enabled', 'network', 'timeoutMs'].includes(key))) throw fault('INVALID_EXECUTION', 'Execution settings contain unsupported fields.');
   if (value.enabled !== undefined && typeof value.enabled !== 'boolean' || value.network !== undefined && typeof value.network !== 'boolean') throw fault('INVALID_EXECUTION', 'Execution grants must be booleans.');
+  const limit = Number.isInteger(maxTimeoutMs) && maxTimeoutMs >= RUNNER_LIMITS.maxTimeoutMs && maxTimeoutMs <= 3_600_000
+    ? maxTimeoutMs
+    : RUNNER_LIMITS.maxTimeoutMs;
   const timeoutMs = value.timeoutMs ?? RUNNER_LIMITS.defaultTimeoutMs;
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > RUNNER_LIMITS.maxTimeoutMs) throw fault('INVALID_EXECUTION', `Execution timeout must be 100–${RUNNER_LIMITS.maxTimeoutMs} ms.`);
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > limit) throw fault('INVALID_EXECUTION', `Execution timeout must be 100–${limit} ms.`);
   return { enabled: value.enabled === true, network: value.network === true, timeoutMs };
 }
 export function validateChecks(checks = []) {
@@ -525,12 +531,15 @@ export async function runReadOnlyWorker(entry, modules, input, { signal, timeout
 }
 
 /** No host fallback: unsupported or denied isolation is an explicit failure. */
-export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, { signal, onOutput, extraEnv = null } = {}) {
-  const grant = validateExecution(task.execution);
+export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, { signal, onOutput, extraEnv = null, maxTimeoutOverrideMs = null } = {}) {
+  const effectiveMaxTimeoutMs = Number.isInteger(maxTimeoutOverrideMs) && maxTimeoutOverrideMs >= RUNNER_LIMITS.maxTimeoutMs && maxTimeoutOverrideMs <= 3_600_000
+    ? maxTimeoutOverrideMs
+    : RUNNER_LIMITS.maxTimeoutMs;
+  const grant = validateExecution(task.execution, { maxTimeoutMs: effectiveMaxTimeoutMs });
   if (!grant.enabled) throw fault('EXECUTION_DENIED', 'The owner has not enabled command execution for this task.');
   if (!isSandboxSupportedPlatform()) throw fault('ISOLATION_UNAVAILABLE', 'Command execution requires macOS Seatbelt or Linux bubblewrap (bwrap); disabled on this platform.');
   if (typeof command !== 'string' || !command.trim() || command.includes('\0') || command.length > RUNNER_LIMITS.maxCommandChars) throw fault('INVALID_TOOL', 'Command must be nonempty and at most 16000 characters.');
-  if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > RUNNER_LIMITS.maxTimeoutMs)) throw fault('INVALID_TOOL', 'Command timeout is outside the runner limits.');
+  if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > effectiveMaxTimeoutMs)) throw fault('INVALID_TOOL', 'Command timeout is outside the runner limits.');
   if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
   const { root, cwd: directory } = await resolveDirectory(task.workspace, cwd);
   const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0dc0d3-run-')));
@@ -563,7 +572,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       await fs.chmod(deniedFile, 0o000);
       const maskedDirs = [], maskedFiles = [], createdPlaceholders = [];
       try {
-      for (const name of ['.git', '.g0dc0d3']) {
+      for (const name of ['.git', '.g0dc0d3', '.claude', '.opencode']) {
         const candidate = path.join(root, name);
         try {
           const st = await fs.lstat(candidate);

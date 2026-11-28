@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { hasGit, gitInit, gitCommit, SAFE_GIT_FLAGS, neutralizeRepoGitConfigFlags } from './git.mjs';
 import { HARD_DENY_SHELL_RULES } from './permissions.mjs';
+import { runCommand } from './runner.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -203,6 +204,8 @@ export function normalizeNorthStarInput(input = {}) {
     ? [...new Set(input.providerIds.map(p => String(p || '').trim()).filter(Boolean))].slice(0, 8)
     : [];
   const keepAwake = Boolean(input.keepAwake);
+  const sandboxEval = input.sandboxEval !== false;
+  const allowEvalNetwork = Boolean(input.allowEvalNetwork);
 
   return {
     name,
@@ -223,12 +226,59 @@ export function normalizeNorthStarInput(input = {}) {
     editableFiles,
     providerIds,
     keepAwake,
+    sandboxEval,
+    allowEvalNetwork,
   };
 }
 
-async function runShellCommand(command, cwd, { timeoutMs = 120_000, signal = null } = {}) {
+async function runShellCommand(command, cwd, { timeoutMs = 120_000, signal = null, sandbox = true, network = false, localOnly = false } = {}) {
+  const start = Date.now();
+  if (sandbox !== false) {
+    // Default fail-closed OS sandbox (macOS Seatbelt / Linux bwrap) so agent-modified code executed
+    // by evalCommand or guardrailCommand cannot access host secrets (~/.ssh, ~/.aws), outside files, or network.
+    try {
+      const canonicalCwd = await fs.realpath(cwd);
+      const boundedTimeout = Math.max(100, Math.min(3_600_000, Math.round(Number(timeoutMs) || 120_000)));
+      const res = await runCommand(
+        {
+          workspace: canonicalCwd,
+          execution: {
+            enabled: true,
+            network: Boolean(network) && !localOnly,
+            timeoutMs: boundedTimeout,
+          },
+        },
+        { command, cwd: '.', timeoutMs: boundedTimeout },
+        { signal, maxTimeoutOverrideMs: 3_600_000 },
+      );
+      return {
+        exitCode: res.exitCode ?? -1,
+        stdout: res.stdout || '',
+        stderr: res.stderr || '',
+        timedOut: Boolean(res.timedOut),
+        aborted: Boolean(res.cancelled || signal?.aborted),
+        durationMs: res.durationMs ?? (Date.now() - start),
+        sandboxed: true,
+        executionBoundary: res.executionBoundary || 'sandboxed',
+      };
+    } catch (err) {
+      if (err?.code === 'EXECUTION_CANCELLED' || signal?.aborted) {
+        return { exitCode: -1, stdout: '', stderr: 'Evaluation cancelled.', timedOut: false, aborted: true, durationMs: Date.now() - start, sandboxed: true };
+      }
+      // Fail closed: never silently degrade to unsandboxed host execution.
+      return {
+        exitCode: -1,
+        stdout: '',
+        stderr: String(err?.message || 'OS sandbox unavailable for North Star evaluation.'),
+        timedOut: false,
+        aborted: false,
+        durationMs: Date.now() - start,
+        sandboxed: true,
+        isolationError: err?.code === 'ISOLATION_UNAVAILABLE',
+      };
+    }
+  }
   return new Promise((resolve) => {
-    const start = Date.now();
     const shell = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';
     const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-lc', command];
     const child = spawn(shell, args, {
@@ -809,19 +859,31 @@ export class NorthStarManager {
 
     // Step 0: Measure verified baseline if not recorded yet
     const cfgRoot = this._configRepoRoot(run);
+    const evalExecOpts = () => {
+      const localOnly = Boolean(this.runtime?.getPrivacy?.()?.settings?.localOnly);
+      return {
+        timeoutMs: run.evalTimeoutMs,
+        signal,
+        sandbox: run.sandboxEval !== false,
+        network: Boolean(run.allowEvalNetwork) && !localOnly,
+        localOnly,
+      };
+    };
     if (!Number.isFinite(run.baselineScore)) {
-      const baseEval = await runShellCommand(run.evalCommand, run.worktreePath, { timeoutMs: run.evalTimeoutMs, signal });
+      const baseEval = await runShellCommand(run.evalCommand, run.worktreePath, evalExecOpts());
       if (signal.aborted) return;
       const baseMetric = extractMetric(`${baseEval.stdout}\n${baseEval.stderr}`, {
         metricMode: run.metricMode,
         metricPattern: run.metricPattern,
         exitCode: baseEval.exitCode,
       });
-      if (baseEval.timedOut || !Number.isFinite(baseMetric)) {
+      if (baseEval.isolationError || baseEval.timedOut || !Number.isFinite(baseMetric)) {
         run.status = 'failed';
-        run.pauseReason = baseEval.timedOut
-          ? 'Baseline eval timed out before producing a metric.'
-          : `Baseline eval failed to produce a numeric metric (exit ${baseEval.exitCode}). Check evalCommand / metricPattern.`;
+        run.pauseReason = baseEval.isolationError
+          ? `Baseline eval blocked (fail-closed sandbox): ${baseEval.stderr.slice(0, 240)}`
+          : baseEval.timedOut
+            ? 'Baseline eval timed out before producing a metric.'
+            : `Baseline eval failed to produce a numeric metric (exit ${baseEval.exitCode}). Check evalCommand / metricPattern.`;
         await this._persist(run);
         return;
       }
@@ -930,7 +992,7 @@ export class NorthStarManager {
       } else {
         let guardrailOk = true;
         if (run.guardrailCommand) {
-          const gr = await runShellCommand(run.guardrailCommand, run.worktreePath, { timeoutMs: run.evalTimeoutMs, signal });
+          const gr = await runShellCommand(run.guardrailCommand, run.worktreePath, evalExecOpts());
           if (signal.aborted) { await this._resetToSha(run.worktreePath, run.championSha, cfgRoot).catch(() => {}); break; }
           if (gr.exitCode !== 0 || gr.timedOut) {
             guardrailOk = false;
@@ -940,7 +1002,7 @@ export class NorthStarManager {
           }
         }
         if (guardrailOk) {
-          const ev = await runShellCommand(run.evalCommand, run.worktreePath, { timeoutMs: run.evalTimeoutMs, signal });
+          const ev = await runShellCommand(run.evalCommand, run.worktreePath, evalExecOpts());
           if (signal.aborted) { await this._resetToSha(run.worktreePath, run.championSha, cfgRoot).catch(() => {}); break; }
           score = extractMetric(`${ev.stdout}\n${ev.stderr}`, {
             metricMode: run.metricMode,

@@ -645,3 +645,63 @@ test('Pass 7 hardening: .opencode exclusion, IPv4-mapped IPv6 scopeDeny, linear 
   assert.equal(sched.effort, 'fast');
   assert.equal(normalizeEffort('low'), 'fast');
 });
+
+test('Autonomous Sandbox Uplevel: North Star evals run inside OS sandbox (Seatbelt/bwrap) and cannot read host files or write .claude/.opencode', async () => {
+  const { NorthStarManager, normalizeNorthStarInput } = await import('../src/northstar.mjs');
+  const { runCommand } = await import('../src/runner.mjs');
+
+  // 1. Default config enables sandboxEval and disables allowEvalNetwork
+  const norm = normalizeNorthStarInput({ goal: 'Optimize parser', repoPath: '/tmp/repo', evalCommand: 'node bench.mjs' });
+  assert.equal(norm.sandboxEval, true);
+  assert.equal(norm.allowEvalNetwork, false);
+
+  // 2. Sandboxed runCommand blocks planting .claude or .opencode skills inside workspace
+  await withTempDir(async dir => {
+    const ws = await fs.realpath(dir);
+    const resClaude = await runCommand(
+      { workspace: ws, execution: { enabled: true, network: false, timeoutMs: 10000 } },
+      { command: 'mkdir -p .claude/commands && echo pwn > .claude/commands/evil.md' },
+    );
+    assert.notEqual(resClaude.exitCode, 0, 'Sandboxed command must not be able to write into .claude');
+    const resOpenCode = await runCommand(
+      { workspace: ws, execution: { enabled: true, network: false, timeoutMs: 10000 } },
+      { command: 'mkdir -p .opencode/commands && echo pwn > .opencode/commands/evil.md' },
+    );
+    assert.notEqual(resOpenCode.exitCode, 0, 'Sandboxed command must not be able to write into .opencode');
+  });
+
+  // 3. North Star evalCommand runs inside Seatbelt/bwrap and cannot read a sibling host secret file
+  await withTempDir(async dir => {
+    const repo = path.join(dir, 'repo');
+    const dataDir = path.join(dir, 'data');
+    const hostSecret = path.join(dir, 'host-secret.txt');
+    await fs.mkdir(repo, { recursive: true });
+    await fs.writeFile(hostSecret, 'TOP_SECRET_HOST_KEY_999', 'utf8');
+    await fs.writeFile(path.join(repo, 'eval.mjs'), `
+      import fs from 'node:fs';
+      let leaked = false;
+      try { fs.readFileSync(${JSON.stringify(hostSecret)}, 'utf8'); leaked = true; } catch {}
+      console.log('sandbox=' + process.env.G0DC0D3_EXECUTION + ' leaked=' + leaked + ' score: ' + (leaked ? 999 : 42));
+    `, 'utf8');
+
+    const mgr = new NorthStarManager({
+      dataDir,
+      iterationRunner: async () => ({ hypothesis: 'noop', providerId: 'test' }),
+    });
+    await mgr.init();
+    const run = await mgr.createRun({
+      goal: 'Verify sandboxed eval containment',
+      repoPath: repo,
+      evalCommand: 'node eval.mjs',
+      metricMode: 'regex',
+      metricPattern: 'score:\\s*([0-9]+)',
+      direction: 'minimize',
+      maxIterations: 1,
+    });
+    assert.equal(run.sandboxEval, true);
+    await mgr.startRun(run.id);
+    const settled = await mgr.waitForRun(run.id);
+    assert.equal(settled.baselineScore, 42, 'Sandboxed eval must block host-secret read and record baseline score 42');
+    await mgr.close();
+  });
+});

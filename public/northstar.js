@@ -165,7 +165,7 @@
             <h4>★ ${esc(activeRun.name)}</h4>
             <p class="field-help">${esc(activeRun.direction)} · <code>${esc(activeRun.evalCommand)}</code> · ${esc(activeRun.repoPath)}</p>
           </div>
-          <span class="meta-chip">${esc(activeRun.status.toUpperCase())}</span>
+          <span class="meta-chip">${activeRun.sandboxEval !== false ? '🔒 SANDBOXED' : '⚠ HOST EVAL'} · ${esc(activeRun.status.toUpperCase())}</span>
         </div>
         <div class="ns-mc-metrics">
           <div class="ns-metric-box"><span>Baseline</span><strong>${esc(activeRun.baselineScore ?? '—')}</strong></div>
@@ -247,6 +247,8 @@
                   <select id="ns-beam"><option value="1">1 · Greedy Champion</option><option value="2">2 · Dual Beam</option><option value="3">3 · Top-3 Islands</option></select>
                 </label>
               </div>
+              <div class="setting-row"><label for="ns-sandbox-eval">Run eval &amp; guardrails in OS sandbox (<code>Seatbelt</code> / <code>bwrap</code>)<small>Recommended. Isolates agent-edited code from host files, SSH/cloud keys, and network. Uncheck only for native GPU training.</small></label><input type="checkbox" role="switch" class="toggle" id="ns-sandbox-eval" checked></div>
+              <div class="setting-row"><label for="ns-eval-network">Allow network during eval<small>Keep off for deterministic offline benchmarks; automatically blocked in Local-Only mode.</small></label><input type="checkbox" role="switch" class="toggle" id="ns-eval-network"></div>
               <div class="setting-row"><label for="ns-keep-awake">Keep Mac awake while running (<code>caffeinate -i</code>)<small>Prevents macOS idle sleep during overnight or multi-day runs.</small></label><input type="checkbox" role="switch" class="toggle" id="ns-keep-awake" checked></div>
             </details>
             <div class="ns-form-actions">
@@ -353,6 +355,8 @@
           targetScore: document.getElementById('ns-target')?.value || null,
           editableFiles: document.getElementById('ns-allowlist')?.value || '',
           beamWidth: Number(document.getElementById('ns-beam')?.value || 1),
+          sandboxEval: document.getElementById('ns-sandbox-eval') ? Boolean(document.getElementById('ns-sandbox-eval').checked) : true,
+          allowEvalNetwork: Boolean(document.getElementById('ns-eval-network')?.checked),
           keepAwake: Boolean(document.getElementById('ns-keep-awake')?.checked),
           autoStart: true,
         };
