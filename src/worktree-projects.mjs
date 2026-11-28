@@ -106,7 +106,7 @@ export class WorktreeProjects {
   }
   save(project, event, detail = {}) {
     const write = () => this.db.prepare('INSERT OR REPLACE INTO desktop_worktrees VALUES (?, ?)').run(project.id, JSON.stringify(project));
-    if (!event || !project.chatId) { write(); return; }
+    if (!event || !project.chatId || !this.store.getTask(project.chatId)) { write(); return; }
     this.store.updateTask(project.chatId, task => {
       if (task.codeWorkspace && task.codeWorkspace.id !== project.id) throw conflict('This chat already has a repository.');
       write();
@@ -127,7 +127,8 @@ export class WorktreeProjects {
     }, 'code.intent', { id: messageId, message: message.trim() });
   }
   chatMessages(chatId) {
-    const task = this.store.requireTask(chatId);
+    const task = this.store.getTask(chatId);
+    if (!task) return undefined;
     const turns = (task.followups || []).map(item => ({ role: 'user', text: item.message, time: item.appliedAt || item.createdAt }));
     for (const event of activeHistory(task, this.store.getEvents(chatId)).slice(-200)) {
       const reply = event.data?.response;
@@ -328,7 +329,7 @@ export class WorktreeProjects {
         throw conflict('The request changed since preview. Review the updated inputs before sending.');
       project.review = {
         buildId: randomUUID(), objective: input.objective, inputs, providerIds: request.providerIds, parameters: input.parameters,
-        intentId: project.chatId ? this.store.requireTask(project.chatId).codeIntent?.id : undefined,
+        intentId: project.chatId ? this.store.getTask(project.chatId)?.codeIntent?.id : undefined,
         base: (await git(project.root, ['rev-parse', 'HEAD'])).trim(), fingerprint: preview.fingerprint,
       };
       project.candidates = models.map(model => ({ id: randomUUID(), providerId: model.id, provider: model.label || model.id }));

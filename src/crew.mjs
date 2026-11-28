@@ -347,7 +347,7 @@ export class CrewController {
     crew = this._live(id, signal);
     if ((await snapshot(crew.originalWorkspace)).snapshotHash !== crew.baseSnapshot.snapshotHash) throw fault('CREW_STALE_PARENT', 'Parent files changed during crew work.');
     this._live(id, signal);
-    if (this.runtime.getTask(crew.parentId).policy.learning !== false) {
+    if (this.runtime.getTask(crew.parentId).policy.learning !== false && this.runtime.getPrivacy?.()?.settings?.ephemeralSession !== true) {
       const finalSolver = this.runtime.getTask(solver.id), observations = [];
       for (const [providerId, contribution] of Object.entries(finalSolver.routing?.contributions || {})) {
         const provider = this.runtime.providers.get(providerId);

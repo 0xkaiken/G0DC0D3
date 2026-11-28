@@ -82,11 +82,11 @@ function renderDocumentPreview(pane, name, source) {
     frame.sandbox = '';
     frame.title = 'Preview of ' + name;
     const cspMeta = '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; img-src data:">';
-    frame.srcdoc = /<head\b[^>]*>/i.test(text)
-      ? text.replace(/<head\b[^>]*>/i, match => match + cspMeta)
-      : /^\s*<!doctype\b[^>]*>/i.test(text)
-        ? text.replace(/^\s*<!doctype\b[^>]*>/i, match => match + cspMeta)
-        : cspMeta + text;
+    // Walk only past leading BOM/whitespace/comments/doctype/<html>/<head> so comments like <!-- <head> --> cannot neutralize CSP.
+    frame.srcdoc = text.replace(
+      /^\uFEFF?(?:(?:\s|<!--[\s\S]*?-->)*(?:<!doctype\b[^>]*>))?(?:(?:\s|<!--[\s\S]*?-->)*<html\b[^>]*>)?(?:(?:\s|<!--[\s\S]*?-->)*<head\b[^>]*>)?/i,
+      match => match + cspMeta,
+    );
     pane.replaceChildren(frame);
   } else {
     const pre = document.createElement('pre');

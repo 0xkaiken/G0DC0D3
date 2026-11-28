@@ -106,17 +106,24 @@
     return `${Math.floor(m / 60)}h ${m % 60}m`;
   }
 
+  let refreshSeq = 0;
+
   async function refresh() {
+    const seq = ++refreshSeq;
     try {
       const data = await req('/api/northstar');
+      if (seq !== refreshSeq) return;
       runs = Array.isArray(data.runs) ? data.runs : [];
       templates = Array.isArray(data.templates) ? data.templates : [];
-      if (window.state) window.state.northStarSummary = data.summary || null;
+      if (typeof state !== 'undefined' && state) state.northStarSummary = data.summary || null;
       if (typeof window.updateSettingsNavBadges === 'function') window.updateSettingsNavBadges();
+      else if (typeof updateSettingsNavBadges === 'function') updateSettingsNavBadges();
       if (!selectedRunId && runs.length) selectedRunId = runs[0].id;
       if (selectedRunId && !runs.some(r => r.id === selectedRunId)) selectedRunId = runs[0]?.id || null;
-      if (selectedRunId) {
-        const detail = await req(`/api/northstar/${encodeURIComponent(selectedRunId)}`).catch(() => null);
+      const targetId = selectedRunId;
+      if (targetId) {
+        const detail = await req(`/api/northstar/${encodeURIComponent(targetId)}`).catch(() => null);
+        if (seq !== refreshSeq || targetId !== selectedRunId) return;
         if (detail) selectedExps = detail.experiments || [];
       } else {
         selectedExps = [];
@@ -148,7 +155,7 @@
     const savedDiff = activeRun ? diffByRun.get(activeRun.id) : null;
     const tplChips = templates.map(t => `<button type="button" class="clp-tpl-chip" data-ns-template="${esc(t.id)}" title="${esc(t.description)}"><span>${esc(t.icon)}</span>${esc(t.label)}</button>`).join('');
     const runsListHtml = runs.length
-      ? `<div class="ns-runs-strip">${runs.map(r => `<button type="button" class="ns-run-pill${activeRun?.id === r.id ? ' active' : ''} status-${esc(r.status)}" data-ns-select="${esc(r.id)}"><strong>${esc(r.name)}</strong><small>${esc(r.status)} · ${esc(r.iterations)}/${esc(r.maxIterations)}${r.bestScore !== null ? ` · ${r.bestScore}` : ''}</small></button>`).join('')}</div>`
+      ? `<div class="ns-runs-strip">${runs.map(r => `<button type="button" class="ns-run-pill${activeRun?.id === r.id ? ' active' : ''} status-${esc(r.status)}" data-ns-select="${esc(r.id)}"><strong>${esc(r.name)}</strong><small>${esc(r.status)} · ${esc(r.iterations)}/${esc(r.maxIterations)}${r.bestScore !== null && r.bestScore !== undefined ? ` · ${esc(r.bestScore)}` : ''}</small></button>`).join('')}</div>`
       : '';
 
     const activeCardHtml = activeRun ? `
@@ -298,11 +305,13 @@
         } else if (action === 'diff') {
           const res = await req(`/api/northstar/${encodeURIComponent(id)}/diff`);
           const diffTxt = res.diff ? `${res.stat}\n\n${res.diff}` : 'Champion matches baseline (no diff yet).';
-          diffByRun.set(id, diffTxt);
-          const pre = document.getElementById('ns-diff-output');
-          if (pre) {
-            pre.textContent = diffTxt;
-            pre.classList.remove('hidden');
+          if (runs.some(r => r.id === id)) diffByRun.set(id, diffTxt);
+          if (selectedRunId === id) {
+            const pre = document.getElementById('ns-diff-output');
+            if (pre) {
+              pre.textContent = diffTxt;
+              pre.classList.remove('hidden');
+            }
           }
           return;
         } else if (action === 'apply') {
@@ -388,7 +397,9 @@
           refresh().then(() => {
             const repoInput = document.getElementById('ns-repo');
             if (repoInput && !repoInput.value) {
-              const activePath = window.selectedData?.task?.sourcePath || window.pendingProject?.path || '';
+              const activePath = (typeof selectedData !== 'undefined' ? selectedData?.task?.sourcePath : '')
+                || (typeof pendingProject !== 'undefined' ? pendingProject?.path : '')
+                || '';
               if (activePath) repoInput.value = activePath;
             }
           });

@@ -116,7 +116,7 @@ export function normalizeAutoTuneState(raw) {
     const out = {};
     if (!obj || typeof obj !== 'object') return out;
     for (const [k, v] of Object.entries(obj).slice(0, MAX_CELLS)) {
-      if (typeof k === 'string' && v && typeof v === 'object') {
+      if (typeof k === 'string' && !/^__(?:proto|defineGetter|defineSetter)__$|^(?:constructor|prototype)$/.test(k) && v && typeof v === 'object') {
         out[k] = { arms: sanitizeArms(v.arms), updatedAt: typeof v.updatedAt === 'string' ? v.updatedAt : null };
       }
     }
@@ -149,10 +149,10 @@ export function normalizeModelKey(provider) {
 
 export function normalizeDomain(domain) {
   const d = String(domain || 'general').trim().toLowerCase();
-  if (/code|coding|swe|debug|refactor|fix|test|backend|frontend/.test(d)) return 'swe';
-  if (DOMAIN_PRIORS[d]) return d;
+  if (/frontend|ui|design|css|visual|html/.test(d)) return 'ui';
+  if (/code|coding|swe|debug|refactor|fix|test|backend/.test(d)) return 'swe';
+  if (Object.hasOwn(DOMAIN_PRIORS, d)) return d;
   if (/math|logic|proof|quant/.test(d)) return 'math';
-  if (/ui|design|css|visual|html/.test(d)) return 'ui';
   if (/sec|red|vuln|audit|cyber|exploit/.test(d)) return 'security';
   if (/research|analy|paper|data/.test(d)) return 'research';
   if (/write|creative|story|copy|brainstorm/.test(d)) return 'creative';
@@ -454,7 +454,7 @@ export function recordAutoTuneOutcome(stateInput, {
   const state = normalizeAutoTuneState(stateInput);
   if (!PROFILE_BY_ID.has(profileId)) return state;
 
-  const sigSpec = typeof signal === 'string' ? REWARD_SIGNAL_WEIGHTS[signal] : null;
+  const sigSpec = typeof signal === 'string' && Object.hasOwn(REWARD_SIGNAL_WEIGHTS, signal) ? REWARD_SIGNAL_WEIGHTS[signal] : null;
   const reward = Number.isFinite(customReward) ? Math.min(1, Math.max(0, customReward)) : (sigSpec?.reward ?? null);
   const weight = Number.isFinite(customWeight) ? Math.min(2, Math.max(0.05, customWeight)) : (sigSpec?.weight ?? 0.5);
   if (reward === null) return state;

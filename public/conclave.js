@@ -108,7 +108,7 @@
 
   function playTactileCue(kind = 'completed') {
     try {
-      const cfg = window.G0DAlerts?.getSettings?.();
+      const cfg = window.G0DAlerts?.get?.();
       if (cfg && cfg.soundsEnabled && !cfg.muted) {
         window.G0DAlerts.playSound(kind, { force: false });
       }
@@ -378,8 +378,8 @@
       if (approveBtn) { resolveApprovalFromConclave(approveBtn.dataset.conclaveApprove); return; }
       if (e.target.closest('#roster-forge-new')) { openBuilder(null); return; }
       if (e.target.closest('#roster-deploy-squad')) { deploySelectedSquad(); return; }
-      if (e.target.closest('#roster-save-formation-toggle')) { formationFormOpen = !formationFormOpen; renderRosterView(); return; }
-      if (e.target.closest('#rf-cancel')) { formationFormOpen = false; renderRosterView(); return; }
+      if (e.target.closest('#roster-save-formation-toggle')) { if (builderOpen && builderDraft) syncDraftTextFieldsFromDom(); formationFormOpen = !formationFormOpen; renderRosterView(); return; }
+      if (e.target.closest('#rf-cancel')) { if (builderOpen && builderDraft) syncDraftTextFieldsFromDom(); formationFormOpen = false; renderRosterView(); return; }
       const harnessChip = e.target.closest('[data-roster-harness]');
       if (harnessChip) { openBuilderForHarness(harnessChip.dataset.rosterHarness); return; }
       const archBtn = e.target.closest('[data-pb-archetype]');
@@ -519,17 +519,20 @@
         if (typeof window.toast === 'function') window.toast(`Steered ${selectedWorkerId} (demo).`);
         return;
       }
-      if (!currentTaskId) return;
+      const taskId = currentTaskId;
+      if (!taskId) return;
       try {
-        const res = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/conclave/steer`, {
+        const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/conclave/steer`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
           body: JSON.stringify({ workerId: selectedWorkerId, message: msg }),
         });
         const json = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(json.error || 'Failed to steer worker.');
-        input.value = '';
-        if (json.conclave) { data = json.conclave; renderAll(); }
+        if (taskId === currentTaskId && !demoMode) {
+          input.value = '';
+          if (json.conclave) { data = json.conclave; renderAll(); }
+        }
         if (typeof window.toast === 'function') {
           window.toast(json.target === 'note'
             ? `Recorded note for ${selectedWorkerId} (worker is no longer active).`
@@ -733,6 +736,7 @@
 
   function startDemo(initialTick = 1) {
     stopDemo();
+    fetchToken += 1;
     demoMode = true;
     replayPlaying = false;
     replayProgress = 100;
@@ -1181,7 +1185,7 @@
           body: JSON.stringify({ mode: 'auto_arena' }),
         });
         const rJson = await res.json().catch(() => null);
-        if (window.state) window.state.router = rJson?.settings || { ...(window.state.router || {}), mode: 'auto_arena' };
+        if (typeof state !== 'undefined' && state) state.router = rJson?.settings || { ...(state.router || {}), mode: 'auto_arena' };
       } catch {}
       const composer = document.getElementById('composer-input');
       if (composer) {
@@ -1501,7 +1505,7 @@
         const isWinner = effectiveWinner ? c.providerId === effectiveWinner : Boolean(c.isWinner);
         const isCrowned = crownedId && c.providerId === crownedId;
         const displayName = hideNames ? `Contender ${c.slot}` : c.label;
-        const canCrown = Boolean(currentTaskId && c.providerId && (c.status === 'completed' || c.grade));
+        const canCrown = Boolean(!demoMode && currentTaskId && c.providerId && (c.status === 'completed' || c.grade));
         return `<article class="conclave-card ${isWinner ? 'is-winner' : ''}">
           <header class="conclave-card-head">
             <span class="conclave-role-chip">Contender ${esc(c.slot)}</span>
@@ -2410,8 +2414,10 @@
     const token = ++fetchToken;
     try {
       const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/conclave`);
-      if (!res.ok || token !== fetchToken) return;
-      data = await res.json();
+      if (!res.ok || token !== fetchToken || taskId !== currentTaskId || demoMode) return;
+      const next = await res.json();
+      if (token !== fetchToken || taskId !== currentTaskId || demoMode) return;
+      data = next;
       if (data?.arena?.raceId && data.arena.crownedWinnerId) {
         crownedByRace.set(raceStateKey(taskId, data.arena.raceId), data.arena.crownedWinnerId);
       }
@@ -2428,6 +2434,7 @@
   function syncTask(task) {
     const nextId = task?.id || null;
     if (nextId !== currentTaskId) {
+      fetchToken += 1;
       currentTaskId = nextId;
       selectedWorkerId = null;
       forceShowLaunchpad = false;
@@ -2952,8 +2959,6 @@
     const archetypes = rosterData.archetypes || [];
     const domainOpts = (selected) => domains.map(d => `<option value="${esc(d.id)}" ${d.id === selected ? 'selected' : ''}>${esc(d.shortLabel)}</option>`).join('');
 
-    if (builderOpen && builderDraft) syncDraftTextFieldsFromDom();
-
     const currentEngineVal = builderDraft
       ? (builderDraft.engineType === 'custom_cli' ? 'custom_cli' : builderDraft.engineType === 'harness' && builderDraft.harnessId ? `harness::${builderDraft.harnessId}` : builderDraft.providerId ? `api::${builderDraft.providerId}` : '')
       : '';
@@ -3127,27 +3132,28 @@
   }
 
   async function crownContender(providerId, raceId = null) {
-    if (!currentTaskId || !providerId) return;
+    const taskId = currentTaskId;
+    if (demoMode || !taskId || !providerId) return;
     try {
-      const res = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/race-crown`, {
+      const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/race-crown`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
         body: JSON.stringify({ winnerId: providerId, raceId }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Could not crown contender.');
-      const rKey = raceStateKey(currentTaskId, json.raceId || raceId || '');
+      const rKey = raceStateKey(taskId, json.raceId || raceId || '');
       if (json.raceId || raceId) {
         crownedByRace.set(rKey, providerId);
         blindRevealedRaces.add(rKey);
       }
       playTactileCue('conclave');
       const deltaTxt = json.delta >= 0 ? `+${json.delta}` : String(json.delta);
-      const label = (data?.arena?.contenders || []).find(c => c.providerId === providerId)?.label || providerId;
+      const label = (taskId === currentTaskId ? (data?.arena?.contenders || []).find(c => c.providerId === providerId)?.label : null) || providerId;
       if (typeof window.toast === 'function') {
         window.toast(`👑 Crowned ${label} (${deltaTxt} Elo → ${json.eloAfter} · ${json.tier?.label || 'Ranked'})`);
       }
-      renderCards();
+      if (taskId === currentTaskId && !demoMode) renderCards();
       loadLeaderboard();
     } catch (err) {
       if (typeof window.toast === 'function') window.toast(err.message || 'Crown failed.');

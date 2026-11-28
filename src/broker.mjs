@@ -830,7 +830,7 @@ export class Broker {
         result = res?.ok ? { ...res, untrustedExternalContent: true } : res;
       } else if (call.name === 'browser.eval') {
         this.assertCurrent(taskId, epoch, signal);
-        const res = await this.browser.evaluate(taskId, call.args, { signal });
+        const res = await this.browser.evaluate(taskId, call.args, outbound || {}, { signal });
         result = res?.ok ? { ...res, untrustedExternalContent: true } : res;
       } else if (call.name === 'browser.close') {
         result = await this.browser.closeSession(taskId);

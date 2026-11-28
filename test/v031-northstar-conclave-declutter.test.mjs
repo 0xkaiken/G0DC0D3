@@ -534,3 +534,59 @@ test('Pass 5 hardening: prototype guards, sampling sanitization, Venice metadata
     err => /SCOPE_DENIED/i.test(String(err?.code || '')) || /denylist/i.test(String(err?.message || ''))
   );
 });
+
+test('Pass 6 hardening: shell evasion hard-deny, shared-object privacy redaction, HyperTuner frontend_ui, North Star metrics, and cron preset guard', async () => {
+  const { evaluatePermission, HARD_DENY_SHELL_RULES } = await import('../src/permissions.mjs');
+  const { redactOutboundValue, redactDiagnostics } = await import('../src/privacy.mjs');
+  const { normalizeDomain, normalizeAutoTuneState } = await import('../src/autotune.mjs');
+  const { extractMetric } = await import('../src/northstar.mjs');
+  const { normalizeScheduledJobInput } = await import('../src/cron.mjs');
+
+  // 1. matchSemanticHardDeny blocks env assignments, wrappers, subshells, and redundant slashes
+  for (const cmd of [
+    'A=1 rm -r -f /',
+    'env -i rm -rf /',
+    '(rm --recursive --force /)',
+    'rm -r -f //',
+    'nice -n 5 sudo cat /etc/shadow',
+    'A=1 git push origin +main',
+  ]) {
+    const v = evaluatePermission(HARD_DENY_SHELL_RULES, 'process.run', { command: cmd });
+    assert.equal(v.action, 'deny', `Expected hard-deny for evasion command: ${cmd}`);
+  }
+
+  // 2. redactOutboundValue & redactDiagnostics preserve shared non-circular references while still guarding true cycles
+  const shared = { label: 'shared-meta', secret: 'sk-ant-api03-secretvalue1234567890' };
+  const payload = { first: shared, second: shared };
+  const redOut = redactOutboundValue(payload, []);
+  assert.equal(redOut.value.first.label, 'shared-meta');
+  assert.equal(redOut.value.second.label, 'shared-meta', 'Shared non-circular object must not become [circular]');
+  assert.notEqual(redOut.value.second, '[circular]');
+  const redDiag = redactDiagnostics(payload, []);
+  assert.equal(redDiag.first.label, 'shared-meta');
+  assert.equal(redDiag.second.label, 'shared-meta');
+
+  // 3. HyperTuner routes frontend_ui to ui (not swe) and blocks prototype keys
+  assert.equal(normalizeDomain('frontend_ui'), 'ui');
+  assert.equal(normalizeDomain('constructor'), 'general');
+  const cleanAt = normalizeAutoTuneState(JSON.parse('{"cells":{"__proto__":{"arms":{}},"m:ui":{"arms":{}}}}'));
+  assert.equal(Object.hasOwn(cleanAt.cells, '__proto__'), false);
+
+  // 4. North Star extractMetric does not coerce null/false/"" to 0 and respects exitCode
+  assert.equal(extractMetric('{"val_loss": null}', { metricMode: 'json', metricPattern: 'val_loss' }), null);
+  assert.equal(extractMetric('{"val_loss": ""}', { metricMode: 'json', metricPattern: 'val_loss' }), null);
+  assert.equal(extractMetric('{"val_loss": false}', { metricMode: 'json', metricPattern: 'val_loss' }), null);
+  assert.equal(extractMetric('{"val_loss": 0.42}', { metricMode: 'json', metricPattern: 'val_loss' }), 0.42);
+  assert.equal(extractMetric('', { metricMode: 'exit_code', exitCode: 1 }), 0);
+  assert.equal(extractMetric('', { metricMode: 'exit_code', exitCode: 0 }), 1);
+
+  // 5. Cron normalizeScheduledJobInput blocks prototype property lookup on permissionPreset
+  const job = normalizeScheduledJobInput({
+    name: 'Test Job',
+    prompt: 'Check status',
+    kind: 'cron',
+    expression: '0 9 * * *',
+    permissionPreset: '__proto__',
+  });
+  assert.equal(job.permissionPreset, 'safe');
+});

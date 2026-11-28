@@ -582,7 +582,8 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         process.standardError = runtimeLog
         process.terminationHandler = { [weak self] process in
             DispatchQueue.main.async {
-                guard let self = self, !self.quitting else { return }
+                guard let self = self, !self.quitting, self.runtimeProcess === process else { return }
+                self.runtimeProcess = nil
                 self.connectionEpoch += 1
                 self.runtimeStdinPipe = nil
                 self.showError("The local runtime stopped", "Exit status \(process.terminationStatus). Its diagnostic log is at \(log.path). Retry to restart from the saved task state.")
@@ -690,6 +691,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             webView.isHidden = false
             self.webViewReady = true
             self.emit("godcode-app-focus", ["focused": NSApp.isActive])
+            self.handleAlertMessage(action: "permissionStatus", body: [:])
             if let pending = self.pendingFocusDetail {
                 self.pendingFocusDetail = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in

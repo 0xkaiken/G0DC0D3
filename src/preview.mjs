@@ -219,14 +219,16 @@ export function createPreviewRegistry(runtime) {
       return;
     }
     // Workspace preview: verify backing task still exists (revokes automatically on purgeTask/Burn Bag).
+    let liveTask;
     try {
-      runtime.getTask(record.taskId);
+      liveTask = runtime.getTask(record.taskId);
     } catch {
       sessions.delete(token);
       res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
       res.end('Preview session expired or task removed.');
       return;
     }
+    const activeWorkspace = liveTask?.workspace || record.workspace;
     let relPath;
     try {
       relPath = rawRelPath ? rawRelPath.split('/').map(decodeURIComponent).join('/') : record.entry;
@@ -245,7 +247,7 @@ export function createPreviewRegistry(runtime) {
     let target;
     try {
       const readFileSafe = async () => {
-        const resolved = await scopedPath(record.workspace, relPath, { withStat: true });
+        const resolved = await scopedPath(activeWorkspace, relPath, { withStat: true });
         target = resolved.target;
         return readBoundedFile(target, MAX_PREVIEW_FILE_BYTES, 'PREVIEW_SIZE', { expectedIdentity: resolved.stat });
       };
@@ -274,5 +276,9 @@ export function createPreviewRegistry(runtime) {
     }
   }
 
-  return { createSession, serve, revokeTask };
+  function revokeAll() {
+    sessions.clear();
+  }
+
+  return { createSession, serve, revokeTask, revokeAll };
 }

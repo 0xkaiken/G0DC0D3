@@ -237,12 +237,53 @@ function normalizeShellForDeny(command) {
     .toLowerCase();
 }
 
+const SHELL_WRAPPERS = new Set(['env', 'command', 'exec', 'nohup', 'time', 'nice', 'builtin']);
+
+function unwrapShellSegmentTokens(rawTokens) {
+  const tokens = rawTokens
+    .map(t => t.replace(/^[({]+/, '').replace(/[)}]+$/, ''))
+    .filter(Boolean);
+  let i = 0;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (/^[a-z_][a-z0-9_]*=/.test(tok)) { i += 1; continue; }
+    const base = tok.split('/').pop();
+    if (SHELL_WRAPPERS.has(base)) {
+      i += 1;
+      while (i < tokens.length) {
+        const arg = tokens[i];
+        if (arg === '--') { i += 1; break; }
+        if (/^[a-z_][a-z0-9_]*=/.test(arg)) { i += 1; continue; }
+        if (arg.startsWith('-')) {
+          i += 1;
+          if ((base === 'env' && (arg === '-u' || arg === '-c' || arg === '-s'))
+            || (base === 'nice' && arg === '-n')) {
+            if (i < tokens.length) i += 1;
+          }
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    break;
+  }
+  return tokens.slice(i);
+}
+
+function normalizeRmTarget(target) {
+  let t = String(target || '').trim().replace(/\/+/g, '/');
+  while (t.length > 1 && t.endsWith('/.')) t = t.slice(0, -2) || '/';
+  if (t.length > 1 && t.endsWith('/')) t = t.slice(0, -1);
+  return t;
+}
+
 function matchSemanticHardDeny(command) {
   const norm = normalizeShellForDeny(command);
   if (!norm) return null;
   const segments = norm.split(/(?:&&|\|\||[;\n|])+/).map(s => s.trim()).filter(Boolean);
   for (const seg of segments) {
-    const tokens = seg.split(' ').filter(Boolean);
+    const tokens = unwrapShellSegmentTokens(seg.split(' ').filter(Boolean));
     if (!tokens.length) continue;
     const cmd = tokens[0].split('/').pop();
     if (cmd === 'sudo') return 'Block privilege escalation via sudo';
@@ -259,7 +300,7 @@ function matchSemanticHardDeny(command) {
           if (tok.includes('r') || tok.includes('R')) hasR = true;
           if (tok.includes('f')) hasF = true;
         } else {
-          targets.push(tok);
+          targets.push(normalizeRmTarget(tok));
         }
       }
       if (hasR && hasF && targets.some(t => t === '/' || t === '/*' || t === '~' || t.startsWith('~/') || t === '$home' || t.startsWith('$home/') || t === '${home}' || t.startsWith('${home}/'))) {

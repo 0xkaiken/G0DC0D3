@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { hasGit, gitInit, gitCommit, SAFE_GIT_FLAGS, neutralizeRepoGitConfigFlags } from './git.mjs';
-import { PERMISSION_PRESETS } from './permissions.mjs';
+import { HARD_DENY_SHELL_RULES } from './permissions.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -91,8 +91,14 @@ function parseJsonPath(obj, dotPath) {
     if (cur == null || typeof cur !== 'object' || !Object.prototype.hasOwnProperty.call(cur, key)) return null;
     cur = cur[key];
   }
-  const n = Number(cur);
-  return Number.isFinite(n) ? n : null;
+  if (typeof cur === 'number') return Number.isFinite(cur) ? cur : null;
+  if (typeof cur === 'string') {
+    const trimmed = cur.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 }
 
 export function extractMetric(output, { metricMode = 'regex', metricPattern = '', exitCode = 0 } = {}) {
@@ -129,8 +135,11 @@ export function extractMetric(output, { metricMode = 'regex', metricPattern = ''
   let m;
   while ((m = re.exec(text)) !== null) {
     const rawNum = m[1] !== undefined ? m[1] : m[0];
-    const n = Number(String(rawNum).replace(/,/g, ''));
-    if (Number.isFinite(n)) lastVal = n;
+    const cleaned = String(rawNum).replace(/,/g, '').trim();
+    if (cleaned !== '') {
+      const n = Number(cleaned);
+      if (Number.isFinite(n)) lastVal = n;
+    }
     if (m.index === re.lastIndex) re.lastIndex++;
   }
   return lastVal;
@@ -225,28 +234,43 @@ async function runShellCommand(command, cwd, { timeoutMs = 120_000, signal = nul
     const child = spawn(shell, args, {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
       env: { ...process.env, CI: '1', DO_NOT_TRACK: '1', OTEL_SDK_DISABLED: '1' },
     });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
     let aborted = false;
+    let killTimer = null;
     const cap = 64 * 1024;
     const appendCap = (buf, chunk) => {
       const next = buf + chunk.toString('utf8');
       return next.length > cap ? next.slice(-cap) : next;
     };
+    const killGroup = sig => {
+      try {
+        if (process.platform !== 'win32' && Number.isInteger(child.pid)) {
+          process.kill(-child.pid, sig);
+          return;
+        }
+      } catch {}
+      try { child.kill(sig); } catch {}
+    };
     child.stdout.on('data', d => { stdout = appendCap(stdout, d); });
     child.stderr.on('data', d => { stderr = appendCap(stderr, d); });
     const timer = setTimeout(() => {
       timedOut = true;
-      try { child.kill('SIGTERM'); } catch {}
-      setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 2500).unref();
+      killGroup('SIGTERM');
+      clearTimeout(killTimer);
+      killTimer = setTimeout(() => killGroup('SIGKILL'), 2500);
+      killTimer.unref();
     }, timeoutMs);
     const onAbort = () => {
       aborted = true;
-      try { child.kill('SIGTERM'); } catch {}
-      setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 1000).unref();
+      killGroup('SIGTERM');
+      clearTimeout(killTimer);
+      killTimer = setTimeout(() => killGroup('SIGKILL'), 1000);
+      killTimer.unref();
     };
     if (signal) {
       if (signal.aborted) onAbort();
@@ -254,18 +278,20 @@ async function runShellCommand(command, cwd, { timeoutMs = 120_000, signal = nul
     }
     child.on('error', err => {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       if (signal) signal.removeEventListener('abort', onAbort);
       resolve({ exitCode: -1, stdout, stderr: `${stderr}\n${err.message}`.trim(), timedOut, aborted, durationMs: Date.now() - start });
     });
     child.on('close', code => {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       if (signal) signal.removeEventListener('abort', onAbort);
       resolve({ exitCode: code ?? -1, stdout, stderr, timedOut, aborted, durationMs: Date.now() - start });
     });
   });
 }
 
-async function gitExec(args, cwd, { configRepoRoot = cwd } = {}) {
+async function gitExec(args, cwd, { configRepoRoot = cwd, trim = true } = {}) {
   const extraFlags = configRepoRoot ? await neutralizeRepoGitConfigFlags(configRepoRoot) : [];
   const { stdout } = await execFileAsync('git', [...SAFE_GIT_FLAGS, ...extraFlags, ...args], {
     cwd,
@@ -281,13 +307,13 @@ async function gitExec(args, cwd, { configRepoRoot = cwd } = {}) {
       GIT_COMMITTER_EMAIL: 'northstar@g0dc0d3.local',
     },
   });
-  return stdout.trim();
+  return trim ? stdout.trim() : stdout;
 }
 
-async function gitWorktreeCommit(cwd, message) {
-  await gitExec(['add', '-A'], cwd);
-  await gitExec(['commit', '-q', '-m', message], cwd);
-  return gitExec(['rev-parse', 'HEAD'], cwd);
+async function gitWorktreeCommit(cwd, message, configRepoRoot = cwd) {
+  await gitExec(['add', '-A'], cwd, { configRepoRoot });
+  await gitExec(['commit', '-q', '-m', message], cwd, { configRepoRoot });
+  return gitExec(['rev-parse', 'HEAD'], cwd, { configRepoRoot });
 }
 
 function fileMatchesAllowlist(relPath, allowlist) {
@@ -367,7 +393,7 @@ export class NorthStarManager {
     run.updatedAt = new Date().toISOString();
     const dir = this._runDir(run.id);
     await fs.mkdir(dir, { recursive: true });
-    const tmp = `${this._statePath(run.id)}.tmp-${process.pid}-${Date.now()}`;
+    const tmp = `${this._statePath(run.id)}.tmp-${process.pid}-${randomUUID()}`;
     await fs.writeFile(tmp, JSON.stringify(run, null, 2) + '\n', { mode: 0o600 });
     await fs.rename(tmp, this._statePath(run.id));
   }
@@ -678,24 +704,30 @@ export class NorthStarManager {
     }
   }
 
-  async _resetToSha(worktreePath, sha) {
-    await gitExec(['reset', '--hard', sha], worktreePath);
-    await gitExec(['clean', '-fd'], worktreePath);
+  _configRepoRoot(run) {
+    return run?.isGitWorktree ? run.repoPath : run?.worktreePath;
   }
 
-  async _changedFiles(worktreePath) {
-    const { stdout } = await execFileAsync('git', ['status', '--porcelain', '-uall'], { cwd: worktreePath, maxBuffer: 8 * 1024 * 1024 });
-    const raw = stdout.replace(/[\r\n]+$/, '');
+  async _resetToSha(worktreePath, sha, configRepoRoot = worktreePath) {
+    await gitExec(['reset', '--hard', sha], worktreePath, { configRepoRoot });
+    await gitExec(['clean', '-fd'], worktreePath, { configRepoRoot });
+  }
+
+  async _changedFiles(worktreePath, configRepoRoot = worktreePath) {
+    const raw = await gitExec(['-c', 'core.quotepath=false', 'status', '--porcelain', '-z', '-uall'], worktreePath, { configRepoRoot, trim: false });
     if (!raw) return [];
+    const tokens = raw.split('\0');
     const out = [];
-    for (const line of raw.split(/\r?\n/)) {
-      if (line.length < 4) continue;
-      const body = line.slice(3).trim();
-      // Handle rename lines: "old -> new" — check both paths for scope enforcement!
-      if (body.includes(' -> ')) {
-        for (const part of body.split(' -> ')) out.push(part.trim().replace(/^"|"$/g, ''));
-      } else {
-        out.push(body.replace(/^"|"$/g, ''));
+    for (let i = 0; i < tokens.length; i++) {
+      const entry = tokens[i];
+      if (!entry || entry.length < 4) continue;
+      const status = entry.slice(0, 2);
+      const filePath = entry.slice(3);
+      if (filePath) out.push(filePath);
+      if (status.includes('R') || status.includes('C')) {
+        const origPath = tokens[i + 1];
+        if (origPath) out.push(origPath);
+        i += 1;
       }
     }
     return [...new Set(out.filter(Boolean))];
@@ -745,7 +777,7 @@ export class NorthStarManager {
       providers,
       policy: { mode: 'adaptive', maxAttempts: 4, maxCalls: 24, learning: true },
       execution: { enabled: true, network: false },
-      permissionRules: [...(PERMISSION_PRESETS.autonomous || [])],
+      permissionRules: [...HARD_DENY_SHELL_RULES],
     });
     const onAbort = () => { try { this.runtime.cancel(task.id); } catch {} };
     signal.addEventListener('abort', onAbort, { once: true });
@@ -776,13 +808,20 @@ export class NorthStarManager {
     const experiments = await this.getExperiments(id, 500);
 
     // Step 0: Measure verified baseline if not recorded yet
+    const cfgRoot = this._configRepoRoot(run);
     if (!Number.isFinite(run.baselineScore)) {
       const baseEval = await runShellCommand(run.evalCommand, run.worktreePath, { timeoutMs: run.evalTimeoutMs, signal });
       if (signal.aborted) return;
-      const baseMetric = extractMetric(`${baseEval.stdout}\n${baseEval.stderr}`, run);
-      if (!Number.isFinite(baseMetric)) {
+      const baseMetric = extractMetric(`${baseEval.stdout}\n${baseEval.stderr}`, {
+        metricMode: run.metricMode,
+        metricPattern: run.metricPattern,
+        exitCode: baseEval.exitCode,
+      });
+      if (baseEval.timedOut || !Number.isFinite(baseMetric)) {
         run.status = 'failed';
-        run.pauseReason = `Baseline eval failed to produce a numeric metric (exit ${baseEval.exitCode}). Check evalCommand / metricPattern.`;
+        run.pauseReason = baseEval.timedOut
+          ? 'Baseline eval timed out before producing a metric.'
+          : `Baseline eval failed to produce a numeric metric (exit ${baseEval.exitCode}). Check evalCommand / metricPattern.`;
         await this._persist(run);
         return;
       }
@@ -818,7 +857,7 @@ export class NorthStarManager {
         const alt = run.champions[run.iterations % Math.min(run.beamWidth, run.champions.length)];
         if (alt?.sha) baseChampionSha = alt.sha;
       }
-      await this._resetToSha(run.worktreePath, baseChampionSha);
+      await this._resetToSha(run.worktreePath, baseChampionSha, cfgRoot);
 
       const steeringNotes = [...(run.steeringQueue || [])];
       if (steeringNotes.length) {
@@ -829,7 +868,7 @@ export class NorthStarManager {
       const activeStage = STRATEGY_STAGES[Math.min(STRATEGY_STAGES.length - 1, run.strategyStage || 0)];
       const providers = this._resolveProvidersForIteration(run);
       const diffStat = run.championSha !== run.baselineSha
-        ? await gitExec(['diff', '--stat', `${run.baselineSha}..${run.championSha}`], run.worktreePath).catch(() => '')
+        ? await gitExec(['diff', '--stat', `${run.baselineSha}..${run.championSha}`], run.worktreePath, { configRepoRoot: cfgRoot }).catch(() => '')
         : '';
       const prompt = this._buildIterationPrompt(run, experiments, steeringNotes, activeStage, diffStat);
       const iterNum = run.iterations + 1;
@@ -842,7 +881,7 @@ export class NorthStarManager {
           : await this._runDefaultIteration(run, prompt, providers, signal);
       } catch (err) {
         if (signal.aborted) break;
-        await this._resetToSha(run.worktreePath, run.championSha);
+        await this._resetToSha(run.worktreePath, run.championSha, cfgRoot);
         run.iterations = iterNum;
         run.revertedCount += 1;
         run.plateauCount += 1;
@@ -855,13 +894,13 @@ export class NorthStarManager {
         continue;
       }
       if (signal.aborted) {
-        await this._resetToSha(run.worktreePath, run.championSha).catch(() => {});
+        await this._resetToSha(run.worktreePath, run.championSha, cfgRoot).catch(() => {});
         break;
       }
 
       const hypothesis = String(iterResult?.hypothesis || `Experiment #${iterNum}`).trim().slice(0, 260);
       const usedProvider = iterResult?.providerId || providers[0] || 'agent';
-      const changed = await this._changedFiles(run.worktreePath);
+      const changed = await this._changedFiles(run.worktreePath, cfgRoot);
 
       let status = 'reverted';
       let score = null;
@@ -882,37 +921,41 @@ export class NorthStarManager {
       } else if (symlinkHits.length) {
         status = 'scope_violation';
         note = `Symlink creation is blocked in North Star worktrees: ${symlinkHits.slice(0, 4).join(', ')}`;
-        await this._resetToSha(run.worktreePath, run.championSha);
+        await this._resetToSha(run.worktreePath, run.championSha, cfgRoot);
       } else if (run.editableFiles.length && changed.some(f => !fileMatchesAllowlist(f, run.editableFiles))) {
         const bad = changed.filter(f => !fileMatchesAllowlist(f, run.editableFiles));
         status = 'scope_violation';
         note = `Modified locked file(s): ${bad.slice(0, 4).join(', ')}`;
-        await this._resetToSha(run.worktreePath, run.championSha);
+        await this._resetToSha(run.worktreePath, run.championSha, cfgRoot);
       } else {
         let guardrailOk = true;
         if (run.guardrailCommand) {
           const gr = await runShellCommand(run.guardrailCommand, run.worktreePath, { timeoutMs: run.evalTimeoutMs, signal });
-          if (signal.aborted) { await this._resetToSha(run.worktreePath, run.championSha).catch(() => {}); break; }
+          if (signal.aborted) { await this._resetToSha(run.worktreePath, run.championSha, cfgRoot).catch(() => {}); break; }
           if (gr.exitCode !== 0 || gr.timedOut) {
             guardrailOk = false;
             status = 'guardrail_failed';
             note = gr.timedOut ? 'Guardrail command timed out.' : `Guardrail exited ${gr.exitCode}: ${(gr.stderr || gr.stdout).trim().slice(-200)}`;
-            await this._resetToSha(run.worktreePath, run.championSha);
+            await this._resetToSha(run.worktreePath, run.championSha, cfgRoot);
           }
         }
         if (guardrailOk) {
           const ev = await runShellCommand(run.evalCommand, run.worktreePath, { timeoutMs: run.evalTimeoutMs, signal });
-          if (signal.aborted) { await this._resetToSha(run.worktreePath, run.championSha).catch(() => {}); break; }
-          score = extractMetric(`${ev.stdout}\n${ev.stderr}`, run);
+          if (signal.aborted) { await this._resetToSha(run.worktreePath, run.championSha, cfgRoot).catch(() => {}); break; }
+          score = extractMetric(`${ev.stdout}\n${ev.stderr}`, {
+            metricMode: run.metricMode,
+            metricPattern: run.metricPattern,
+            exitCode: ev.exitCode,
+          });
           if (ev.timedOut || !Number.isFinite(score)) {
             status = ev.timedOut ? 'timeout' : 'eval_error';
             note = ev.timedOut ? 'Eval command timed out.' : `No numeric metric parsed (exit ${ev.exitCode}).`;
-            await this._resetToSha(run.worktreePath, run.championSha);
+            await this._resetToSha(run.worktreePath, run.championSha, cfgRoot);
           } else {
             delta = score - run.bestScore;
             if (isStrictlyBetter(score, run.bestScore, run.direction)) {
               const commitMsg = `northstar(exp-${String(iterNum).padStart(3, '0')}): ${score} (${delta >= 0 ? '+' : ''}${delta.toFixed(4)})`;
-              commitSha = await gitWorktreeCommit(run.worktreePath, commitMsg);
+              commitSha = await gitWorktreeCommit(run.worktreePath, commitMsg, cfgRoot);
               run.championSha = commitSha;
               run.bestScore = score;
               run.keptCount += 1;

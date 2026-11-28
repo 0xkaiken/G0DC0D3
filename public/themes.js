@@ -1488,8 +1488,8 @@
       const card = event.target.closest('[data-select-theme]');
       if (card) {
         const chosen = apply(card.dataset.selectTheme, { persist: true, notify: true });
-        if (typeof window.settingsFeedback === 'function' && document.getElementById('settings-dialog')?.open) {
-          window.settingsFeedback(`Theme switched to ${chosen.name}.`);
+        if (typeof settingsFeedback === 'function' && document.getElementById('settings-dialog')?.open) {
+          settingsFeedback(`Theme switched to ${chosen.name}.`);
         }
         if (card.closest('#theme-popover')) togglePopover(false);
         return;

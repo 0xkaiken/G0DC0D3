@@ -697,7 +697,11 @@
         body: '{}',
       });
       if (taskId !== currentTaskId) return;
-      if (res.ok) statusData = await res.json();
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || 'Could not close browser session.');
+      }
+      statusData = await res.json();
       frameLoadGen++;
       frameInFlight = false;
       pendingFrameUrl = null;
@@ -710,7 +714,9 @@
       if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
       renderUI();
       if (typeof window.toast === 'function') window.toast('Contained browser session closed.');
-    } catch {}
+    } catch (err) {
+      if (typeof window.toast === 'function') window.toast(err?.message || 'Could not close browser session.');
+    }
   }
 
   function toggleExpand() {

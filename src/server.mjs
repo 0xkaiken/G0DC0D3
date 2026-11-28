@@ -342,6 +342,9 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         return send(res,200,await runtime.getRouterState());
       }
       if(req.method==='POST' && url.pathname==='/api/models/feedback') {
+        if (runtime.getPrivacy().settings.ephemeralSession === true) {
+          return send(res, 403, { error: 'Ephemeral / Burn Bag mode is active — cross-session model feedback persistence is paused.', code: 'EPHEMERAL_SESSION' });
+        }
         const body = await readBody(req);
         const pref = runtime.setModelPreference(body.providerId, body.signal, body.domain || null);
         return send(res,200,{...pref,groups:runtime.getModelGroups({catalog:modelCatalog}),overseer:runtime.getOverseer(),router:runtime.getRouterSettings()});
@@ -370,6 +373,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if(req.method==='DELETE' && url.pathname==='/api/privacy/audit'){await readBody(req);return send(res,200,runtime.clearOutboundAudit());}
       if(req.method==='POST' && url.pathname==='/api/privacy/burn') {
         const body = await readBody(req);
+        previews.revokeAll();
         if (body?.includeTasks) {
           for (const client of [...sseClients]) client.close();
         }
@@ -1281,6 +1285,9 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       if(req.method==='GET'&&url.pathname==='/api/bench')return send(res,200,benchmark);
       if(req.method==='POST'&&url.pathname==='/api/bench') {
+        if (runtime.getPrivacy().settings.ephemeralSession === true) {
+          return send(res, 403, { error: 'Ephemeral / Burn Bag mode is active — persistent benchmark runs are paused.', code: 'EPHEMERAL_SESSION' });
+        }
         await readBody(req);
         if(benchmark.status==='running')return send(res,409,{error:'Benchmark already running'});
         benchmark={status:'running',report:null,progress:null,startedAt:new Date().toISOString()};

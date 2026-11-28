@@ -500,8 +500,12 @@ export function redactOutboundValue(value, secrets = environmentSecrets()) {
     if (item && typeof item === 'object') {
       if (seen.has(item)) return '[circular]';
       seen.add(item);
-      if (Array.isArray(item)) return item.map(walk);
-      return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, walk(child)]));
+      try {
+        if (Array.isArray(item)) return item.map(walk);
+        return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, walk(child)]));
+      } finally {
+        seen.delete(item);
+      }
     }
     return item;
   }
@@ -557,8 +561,12 @@ export function redactDiagnostics(value, secrets = environmentSecrets(), seen = 
   if (value && typeof value === 'object') {
     if (seen.has(value)) return '[circular]';
     seen.add(value);
-    if (Array.isArray(value)) return value.map(item => redactDiagnostics(item, sorted, seen));
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, /^(?:api[_-]?key|access[_-]?token|authorization|password|secret)$/i.test(key) ? '[redacted credential]' : redactDiagnostics(item, sorted, seen)]));
+    try {
+      if (Array.isArray(value)) return value.map(item => redactDiagnostics(item, sorted, seen));
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, /^(?:api[_-]?key|access[_-]?token|authorization|password|secret)$/i.test(key) ? '[redacted credential]' : redactDiagnostics(item, sorted, seen)]));
+    } finally {
+      seen.delete(value);
+    }
   }
   return value;
 }

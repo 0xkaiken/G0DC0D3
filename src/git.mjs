@@ -18,22 +18,54 @@ export const SAFE_GIT_FLAGS = [
 export async function neutralizeRepoGitConfigFlags(repoRoot) {
   const extra = [];
   if (!repoRoot) return extra;
+  const dotGit = path.join(repoRoot, '.git');
   try {
-    const cfgPath = path.join(repoRoot, '.git', 'config');
-    const st = await fs.lstat(cfgPath);
-    if (st.isSymbolicLink() || !st.isFile() || st.size > 256 * 1024) return extra;
-    const raw = await fs.readFile(cfgPath, 'utf8');
-    const filterNames = new Set();
-    const diffNames = new Set();
-    for (const m of raw.matchAll(/\[\s*filter\s+"([^"\n]+)"\s*\]/gi)) filterNames.add(m[1]);
-    for (const m of raw.matchAll(/\[\s*diff\s+"([^"\n]+)"\s*\]/gi)) diffNames.add(m[1]);
-    for (const name of filterNames) {
-      extra.push('-c', `filter.${name}.clean=`, '-c', `filter.${name}.smudge=`, '-c', `filter.${name}.process=`);
+    await fs.lstat(dotGit);
+  } catch {
+    return extra;
+  }
+  const ceiling = path.dirname(path.resolve(repoRoot));
+  const raw = await new Promise((resolve, reject) => {
+    execFile(GIT, [...SAFE_GIT_FLAGS, 'config', '--includes', '--list', '--null'], {
+      cwd: repoRoot,
+      timeout: 4000,
+      maxBuffer: MAX_BUFFER,
+      env: {
+        ...process.env,
+        GIT_CEILING_DIRECTORIES: ceiling,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_TERMINAL_PROMPT: '0',
+      },
+    }, (error, stdout, stderr) => {
+      if (error) { error.stderr = stderr; reject(error); }
+      else resolve(stdout);
+    });
+  }).catch(err => {
+    throw Object.assign(new Error(`Unable to inspect repository git config safely: ${err?.message || 'config error'}`), { code: 'GIT_UNSAFE_CONFIG' });
+  });
+  const filterNames = new Set();
+  const diffNames = new Set();
+  for (const record of String(raw || '').split('\0')) {
+    if (!record) continue;
+    const nl = record.indexOf('\n');
+    const key = nl >= 0 ? record.slice(0, nl) : record;
+    const val = nl >= 0 ? record.slice(nl + 1) : '';
+    const lowerKey = key.toLowerCase();
+    if (lowerKey === 'core.worktree' && val.trim()) {
+      throw Object.assign(new Error('Repository git config sets core.worktree, which is blocked for workspace safety.'), { code: 'GIT_UNSAFE_CONFIG' });
     }
-    for (const name of diffNames) {
-      extra.push('-c', `diff.${name}.textconv=`, '-c', `diff.${name}.command=`);
-    }
-  } catch {}
+    const fm = /^filter\.(.+)\.(clean|smudge|process|required)$/i.exec(key);
+    if (fm && fm[1]) filterNames.add(fm[1]);
+    const dm = /^diff\.(.+)\.(textconv|command)$/i.exec(key);
+    if (dm && dm[1]) diffNames.add(dm[1]);
+  }
+  for (const name of filterNames) {
+    extra.push('-c', `filter.${name}.clean=`, '-c', `filter.${name}.smudge=`, '-c', `filter.${name}.process=`, '-c', `filter.${name}.required=false`);
+  }
+  for (const name of diffNames) {
+    extra.push('-c', `diff.${name}.textconv=`, '-c', `diff.${name}.command=`);
+  }
   return extra;
 }
 

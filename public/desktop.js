@@ -565,9 +565,11 @@
   };
   get('tree-apply').onclick = () =>
     act(async () => {
+      const updated = await post(route('apply'), { candidateId: get('tree-candidates').value });
       project = {
         ...project,
-        ...(await post(route('apply'), { candidateId: get('tree-candidates').value })),
+        ...updated,
+        lastCheck: updated.lastCheck ?? null,
       };
       const added = (project.createdFiles || []).filter(name => newPaths().includes(name));
       if (added.length) {

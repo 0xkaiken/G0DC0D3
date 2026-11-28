@@ -353,7 +353,7 @@ export function normalizeScheduledJobInput(input = {}, existing = null, now = ne
   const effort = VALID_EFFORTS.has(effortRaw) ? effortRaw : 'medium';
 
   const presetRaw = String(input.permissionPreset ?? existing?.permissionPreset ?? 'safe').trim().toLowerCase();
-  const permissionPreset = PERMISSION_PRESET_CANONICAL[presetRaw] || 'safe';
+  const permissionPreset = Object.hasOwn(PERMISSION_PRESET_CANONICAL, presetRaw) ? PERMISSION_PRESET_CANONICAL[presetRaw] : 'safe';
 
   const overlapRaw = String(input.overlapPolicy ?? existing?.overlapPolicy ?? 'skip').toLowerCase();
   const overlapPolicy = VALID_OVERLAP.has(overlapRaw) ? overlapRaw : 'skip';
@@ -569,6 +569,7 @@ export class CronScheduler {
       this._timer = null;
     }
     this._queued.clear();
+    this._queuedOnce?.clear();
   }
 
   async close() {
@@ -650,6 +651,7 @@ export class CronScheduler {
     const current = this.store.getScheduledJob(id);
     if (!current) throw Object.assign(new Error('Scheduled job not found.'), { code: 'SCHEDULE_NOT_FOUND', status: 404 });
     this._queued.delete(id);
+    this._queuedOnce?.delete(id);
     this.store.deleteScheduledJob(id);
     this.onChange?.('deleted', current);
     return { deleted: true, id };
@@ -834,7 +836,8 @@ export class CronScheduler {
         const wasQueuedOnce = Boolean(this._queuedOnce?.delete(job.id));
         try {
           const queuedJob = this.store.getScheduledJob(job.id);
-          if (queuedJob && (queuedJob.enabled || wasQueuedOnce)) {
+          const hitMax = Boolean(queuedJob?.maxRuns && (queuedJob.runCount || 0) >= queuedJob.maxRuns);
+          if (queuedJob && !hitMax && (queuedJob.enabled || wasQueuedOnce)) {
             this._dispatch(queuedJob, 'queued').promise.catch(() => {});
           }
         } catch {}

@@ -386,7 +386,12 @@ export function createAcpPermissionHandler({
     const fileTools = ['repo.read', 'repo.write', 'repo.delete', 'repo.move', 'repo.search'];
     const extractedPaths = extractAcpPaths(toolCall);
     const resolvedRels = [];
-    if (workspace && fileTools.includes(mappedTool)) {
+    if (fileTools.includes(mappedTool)) {
+      if (!workspace) {
+        const outcome = selectPermissionOption(options, false);
+        onPermissionDecision?.({ allowed: false, reason: 'workspace_missing_denied', tool: mappedTool, toolCall });
+        return { outcome };
+      }
       if (!extractedPaths.length) {
         const outcome = selectPermissionOption(options, false);
         onPermissionDecision?.({ allowed: false, reason: 'missing_target_path_denied', tool: mappedTool, toolCall });
@@ -409,7 +414,8 @@ export function createAcpPermissionHandler({
           if (rel !== '.') {
             const abs = path.join(canonicalWs, rel);
             const real = await fs.realpath(abs).catch(() => null);
-            if (!real || (real !== canonicalWs && !real.startsWith(canonicalWs + path.sep))) {
+            const realRel = real ? path.relative(canonicalWs, real).split(path.sep).join('/') : '';
+            if (!real || (real !== canonicalWs && !real.startsWith(canonicalWs + path.sep)) || hasProtectedSegment(realRel)) {
               const outcome = selectPermissionOption(options, false);
               onPermissionDecision?.({ allowed: false, reason: 'search_boundary_denied', tool: mappedTool, targetPath, toolCall });
               return { outcome };
@@ -439,6 +445,23 @@ export function createAcpPermissionHandler({
       const baseCmd = String(args.command || args.CommandLine || toolCall.title || '').trim();
       const extraArgs = Array.isArray(args.args) ? args.args : Array.isArray(args.argv) ? args.argv : [];
       const combined = extraArgs.length ? `${baseCmd} ${extraArgs.map(a => String(a)).join(' ')}` : baseCmd;
+      if (!combined) {
+        const outcome = selectPermissionOption(options, false);
+        onPermissionDecision?.({ allowed: false, reason: 'empty_command_denied', tool: mappedTool, toolCall });
+        return { outcome };
+      }
+      const rawCwd = args.cwd || args.workingDirectory || args.workdir || '';
+      if (rawCwd) {
+        const canonicalWs = workspace ? await fs.realpath(workspace).catch(() => null) : null;
+        const relCwd = canonicalWs ? (resolveWorkspaceRelative(canonicalWs, rawCwd) || resolveWorkspaceRelative(workspace, rawCwd)) : null;
+        const realCwd = (canonicalWs && relCwd) ? await fs.realpath(path.join(canonicalWs, relCwd === '.' ? '' : relCwd)).catch(() => null) : null;
+        const realCwdRel = (canonicalWs && realCwd) ? path.relative(canonicalWs, realCwd).split(path.sep).join('/') : '';
+        if (!canonicalWs || !relCwd || hasProtectedSegment(relCwd) || !realCwd || (realCwd !== canonicalWs && !realCwd.startsWith(canonicalWs + path.sep)) || hasProtectedSegment(realCwdRel)) {
+          const outcome = selectPermissionOption(options, false);
+          onPermissionDecision?.({ allowed: false, reason: 'cwd_boundary_denied', tool: mappedTool, toolCall });
+          return { outcome };
+        }
+      }
       const vCombined = evaluatePermission(rules, 'process.run', { command: combined });
       const vHardDeny = evaluatePermission(HARD_DENY_SHELL_RULES, 'process.run', { command: combined });
       verdict = vHardDeny.action === 'deny' ? vHardDeny : vCombined;
@@ -535,6 +558,13 @@ export function createAcpSandboxHandlers({
       const buf = await readBoundedFile(inspected.target, MAX_WRITE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
       let text = buf.toString('utf8');
       if (text.includes('\0')) throw Object.assign(new Error('Binary files cannot be read as UTF-8 text.'), { code: -32002 });
+      // Redact full text BEFORE line slicing (preserving line counts for multiline PEM keys) so partial line reads cannot bypass secret patterns.
+      if (shouldRedact) {
+        text = text.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, match => (
+          match.split('\n').map(() => '[redacted secret]').join('\n')
+        ));
+        text = redactOutboundText(text, secrets).text;
+      }
       const startLine = Number.isInteger(params.line) && params.line >= 1 ? params.line : null;
       const limit = Number.isInteger(params.limit) && params.limit >= 1 ? params.limit : null;
       if (startLine !== null || limit !== null) {
@@ -543,7 +573,6 @@ export function createAcpSandboxHandlers({
         const to = limit !== null ? from + limit : lines.length;
         text = lines.slice(from, to).join('\n');
       }
-      if (shouldRedact) text = redactOutboundText(text, secrets).text;
       return { content: text };
     },
 
@@ -656,7 +685,7 @@ export function createAcpSandboxHandlers({
         workspace: canonicalWs,
         execution: {
           enabled: true,
-          network: Boolean(execution.network),
+          network: Boolean(execution.network) && !privacy?.localOnly,
           timeoutMs: Number(execution.timeoutMs) || 30000,
         },
       };
@@ -827,6 +856,7 @@ export class AcpClient {
   async start(signal = null) {
     if (this.isAlive() && this.initResult) return this.initResult;
     if (this.closed) throw Object.assign(new Error('ACP client is closed.'), { code: 'PROVIDER_CLOSED', retryable: false });
+    if (this.exitError) throw this.exitError;
     if (signal?.aborted) throw Object.assign(new Error('ACP startup cancelled.'), { code: 'cancelled', retryable: false });
     if (this._startPromise) return this._startPromise;
 
@@ -855,6 +885,7 @@ export class AcpClient {
           retryable: false,
         });
         this.exitError = wrapped;
+        this._startPromise = null;
         this.sandboxHandlers?.cleanupTerminals?.();
         this.sessionListeners.clear();
         this.activePrompts.clear();
@@ -866,6 +897,7 @@ export class AcpClient {
           ? Object.assign(new Error('ACP client closed.'), { code: 'PROVIDER_CLOSED', retryable: false })
           : classifyAcpError(`ACP harness exited unexpectedly (code=${code}, signal=${sig || 'none'})`, this.stderrBuf);
         this.exitError = err;
+        this._startPromise = null;
         this.sandboxHandlers?.cleanupTerminals?.();
         this.sessionListeners.clear();
         this.activePrompts.clear();
