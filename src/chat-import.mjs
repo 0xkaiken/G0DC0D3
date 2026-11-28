@@ -1,4 +1,4 @@
-import { createReadStream, promises as fs } from 'node:fs';
+import { constants as fsConstants, createReadStream, promises as fs } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
@@ -90,19 +90,62 @@ function cleanText(text, maxChars = MAX_ASSISTANT_CHARS) {
   return trimmed.length > maxChars ? `${trimmed.slice(0, maxChars - 24).trimEnd()}\n…[truncated on import]` : trimmed;
 }
 
+const TITLE_UNSAFE_CHARS_RE = /[\x00-\x1f\x7f\u202A-\u202E\u2066-\u2069]/g;
+
+function sanitizeTitleText(raw) {
+  return String(raw || '').replace(TITLE_UNSAFE_CHARS_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function stripTagBlocks(text, tags, maxInputChars = 128000) {
+  let out = String(text || '');
+  if (!out) return '';
+  if (out.length > maxInputChars) out = out.slice(0, maxInputChars);
+  for (const tag of tags) {
+    const openNeedle = `<${tag}`.toLowerCase();
+    const closeNeedle = `</${tag}>`.toLowerCase();
+    let lower = out.toLowerCase();
+    let searchFrom = 0;
+    let res = '';
+    let changed = false;
+    while (true) {
+      const start = lower.indexOf(openNeedle, searchFrom);
+      if (start < 0) break;
+      const afterOpen = start + openNeedle.length;
+      const nextCh = lower[afterOpen];
+      if (nextCh && nextCh !== '>' && nextCh !== ' ' && nextCh !== '\t' && nextCh !== '\n' && nextCh !== '\r') {
+        res += out.slice(searchFrom, afterOpen);
+        searchFrom = afterOpen;
+        continue;
+      }
+      const openEnd = lower.indexOf('>', afterOpen);
+      if (openEnd < 0) break;
+      const closeIdx = lower.indexOf(closeNeedle, openEnd + 1);
+      if (closeIdx < 0) break;
+      res += out.slice(searchFrom, start);
+      searchFrom = closeIdx + closeNeedle.length;
+      changed = true;
+    }
+    if (changed) {
+      res += out.slice(searchFrom);
+      out = res;
+    }
+  }
+  return out;
+}
+
 function deriveTitle(explicitTitle, messages, fallback = 'Imported conversation') {
   const cleanExplicit = typeof explicitTitle === 'string'
-    ? explicitTitle.replace(/\s+/g, ' ').trim()
+    ? sanitizeTitleText(explicitTitle)
     : '';
   if (cleanExplicit && cleanExplicit.length >= 2 && !/^new chat$/i.test(cleanExplicit)) {
     return cleanExplicit.slice(0, 140);
   }
   const firstUser = messages.find(m => m.role === 'user' && m.text)?.text || messages[0]?.text || '';
-  const firstLine = firstUser
-    .replace(/^#+\s*/gm, '')
-    .replace(/```[\s\S]*?```/g, '[code]')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const firstLine = sanitizeTitleText(
+    firstUser
+      .replace(/^#+\s*/gm, '')
+      .replace(/```[\s\S]*?```/g, '[code]')
+  );
   if (!firstLine) return fallback;
   return firstLine.length > 78 ? `${firstLine.slice(0, 75).trimEnd()}…` : firstLine;
 }
@@ -182,11 +225,13 @@ function decodeClaudeProjectDir(dirName) {
   return dirName;
 }
 
+const CLAUDE_WRAPPER_TAGS = ['local-command-caveat', 'command-name', 'command-message', 'local-command-stdout', 'system-reminder'];
+
 function isClaudeSystemWrapper(text) {
   const t = text.trim();
   if (!t) return true;
   if (/^<(?:local-command-caveat|command-name|command-message|local-command-stdout|system-reminder)\b/i.test(t)
-    && !t.replace(/<(?:local-command-caveat|command-name|command-message|local-command-stdout|system-reminder)[\s\S]*?<\/(?:local-command-caveat|command-name|command-message|local-command-stdout|system-reminder)>/gi, '').trim()) {
+    && !stripTagBlocks(t, CLAUDE_WRAPPER_TAGS).trim()) {
     return true;
   }
   return false;
@@ -267,18 +312,13 @@ export function parseClaudeJsonl(rawText, meta = {}) {
   };
 }
 
+const CODEX_WRAPPER_TAGS = ['environment_context', 'permissions instructions', 'collaboration_mode', 'INSTRUCTIONS', 'user_instructions', 'turn_aborted'];
+
 function stripCodexUserWrapper(text) {
-  let out = String(text || '').trim();
+  const out = String(text || '').trim();
   if (!out) return '';
-  // Strip pure Codex system-context tags injected as user messages
-  const stripped = out
-    .replace(/<environment_context>[\s\S]*?<\/environment_context>/gi, '')
-    .replace(/<permissions instructions>[\s\S]*?<\/permissions instructions>/gi, '')
-    .replace(/<collaboration_mode>[\s\S]*?<\/collaboration_mode>/gi, '')
-    .replace(/<INSTRUCTIONS>[\s\S]*?<\/INSTRUCTIONS>/gi, '')
-    .replace(/<user_instructions>[\s\S]*?<\/user_instructions>/gi, '')
-    .replace(/<turn_aborted>[\s\S]*?<\/turn_aborted>/gi, '')
-    .trim();
+  // Strip pure Codex system-context tags injected as user messages (linear-time, ReDoS-safe)
+  const stripped = stripTagBlocks(out, CODEX_WRAPPER_TAGS).trim();
   if (!stripped) return '';
   if (/^(?:#+\s*)?AGENTS\.md instructions\b/i.test(stripped)) return '';
   return stripped;
@@ -370,14 +410,16 @@ export function parseCodexJsonl(rawText, meta = {}) {
 function cleanAntigravityUserInput(text) {
   let out = String(text || '').trim();
   if (!out) return '';
-  const reqMatch = out.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
-  if (reqMatch && reqMatch[1].trim()) {
-    out = reqMatch[1].trim();
+  const lower = out.toLowerCase();
+  const reqOpen = lower.indexOf('<user_request>');
+  if (reqOpen >= 0) {
+    const reqClose = lower.indexOf('</user_request>', reqOpen + 14);
+    if (reqClose > reqOpen + 14) {
+      const inner = out.slice(reqOpen + 14, reqClose).trim();
+      if (inner) out = inner;
+    }
   }
-  out = out
-    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '')
-    .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, '')
-    .trim();
+  out = stripTagBlocks(out, ['ADDITIONAL_METADATA', 'CONTEXT_SUMMARY']).trim();
   return out;
 }
 
@@ -772,7 +814,9 @@ export function parseUploadedExport(rawText, filename = 'export.json') {
     } catch {}
   }
   if (looksJsonl) {
-    const baseId = path.basename(filename || '', path.extname(filename || '')) || sha16(text.slice(0, 512));
+    const stem = path.basename(filename || '', path.extname(filename || '')).replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 40);
+    const contentHash = sha16(`${filename || ''}:${text.length}:${text.slice(0, 1024)}:${text.slice(-512)}`);
+    const baseId = stem ? `${stem}-${contentHash}` : contentHash;
     const ordered = [
       [scoreAgy, () => parseAntigravityJsonl(text, { sourceId: baseId })],
       [scoreCodex, () => parseCodexJsonl(text, { sourceId: baseId })],
@@ -793,16 +837,20 @@ export function parseUploadedExport(rawText, filename = 'export.json') {
   return [];
 }
 
+const MAX_JSONL_LINE_BYTES = 2 * 1024 * 1024;
+
 async function readFileBounded(filePath, maxBytes = MAX_PREVIEW_BYTES, { maxAllowedBytes = MAX_SCAN_FILE_BYTES } = {}) {
-  const st = await fs.stat(filePath);
-  if (!st.isFile() || st.size === 0 || st.size > maxAllowedBytes) return { text: '', size: st.size, mtimeMs: st.mtimeMs, skipped: true };
-  if (st.size <= maxBytes) {
-    const text = await fs.readFile(filePath, 'utf8');
-    return { text, size: st.size, mtimeMs: st.mtimeMs, skipped: false };
-  }
-  // Read head + tail for very large transcripts so we capture metadata + recent turns cleanly
-  const fh = await fs.open(filePath, 'r');
+  let fh = null;
   try {
+    fh = await fs.open(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+    const st = await fh.stat();
+    if (!st.isFile() || st.size === 0 || st.size > maxAllowedBytes) return { text: '', size: st.size, mtimeMs: st.mtimeMs, skipped: true };
+    if (st.size <= maxBytes) {
+      const buf = Buffer.allocUnsafe(st.size);
+      const { bytesRead } = await fh.read(buf, 0, st.size, 0);
+      return { text: buf.subarray(0, bytesRead).toString('utf8'), size: st.size, mtimeMs: st.mtimeMs, skipped: false };
+    }
+    // Read head + tail for very large transcripts so we capture metadata + recent turns cleanly
     const headLen = Math.min(256 * 1024, Math.floor(maxBytes / 4));
     const tailLen = maxBytes - headLen;
     const headBuf = Buffer.allocUnsafe(headLen);
@@ -815,46 +863,86 @@ async function readFileBounded(filePath, maxBytes = MAX_PREVIEW_BYTES, { maxAllo
     const cleanTail = firstNewline >= 0 ? tailStr.slice(firstNewline + 1) : tailStr;
     return { text: `${headStr}\n${cleanTail}`, size: st.size, mtimeMs: st.mtimeMs, skipped: false, partial: true };
   } finally {
-    await fh.close();
+    await fh?.close().catch(() => {});
   }
 }
 
 async function readFilteredJsonlStream(filePath, harness, maxKeepBytes = 24 * 1024 * 1024) {
   const kept = [];
   let keptBytes = 0;
-  const stream = createReadStream(filePath, { encoding: 'utf8', highWaterMark: 128 * 1024 });
-  const rl = createInterface({ input: stream, crlfDelay: Infinity });
+  const fh = await fs.open(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+  const st = await fh.stat();
+  if (!st.isFile() || st.size === 0 || st.size > MAX_SCAN_FILE_BYTES) {
+    await fh.close().catch(() => {});
+    return '';
+  }
+  const stream = createReadStream(null, { fd: fh.fd, autoClose: true, highWaterMark: 128 * 1024 });
+  const pushLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    let keep = false;
+    if (harness === 'antigravity') {
+      keep = line.includes('"USER_INPUT"') || line.includes('"PLANNER_RESPONSE"');
+    } else if (harness === 'codex') {
+      keep = line.includes('"session_meta"') || line.includes('"turn_context"') || line.includes('"event_msg"')
+        || (line.includes('"response_item"') && line.includes('"message"'));
+    } else if (harness === 'claude') {
+      keep = line.includes('"type":"user"') || line.includes('"type": "user"')
+        || line.includes('"type":"assistant"') || line.includes('"type": "assistant"')
+        || line.includes('"custom-title"') || line.includes('"type":"summary"') || line.includes('"type": "summary"');
+    } else {
+      keep = true;
+    }
+    if (!keep) return;
+    const lineBytes = Buffer.byteLength(line, 'utf8') + 1;
+    const pinnedBytes = kept.slice(0, 2).reduce((sum, l) => sum + Buffer.byteLength(l, 'utf8') + 1, 0);
+    if (pinnedBytes + lineBytes > maxKeepBytes) return;
+    while (kept.length > 2 && keptBytes + lineBytes > maxKeepBytes) {
+      const dropped = kept.splice(2, 1)[0];
+      keptBytes -= Buffer.byteLength(dropped, 'utf8') + 1;
+    }
+    if (keptBytes + lineBytes > maxKeepBytes) return;
+    kept.push(line);
+    keptBytes += lineBytes;
+  };
+  let carry = Buffer.alloc(0);
+  let skippingOversized = false;
   try {
-    for await (const rawLine of rl) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      let keep = false;
-      if (harness === 'antigravity') {
-        keep = line.includes('"USER_INPUT"') || line.includes('"PLANNER_RESPONSE"');
-      } else if (harness === 'codex') {
-        keep = line.includes('"session_meta"') || line.includes('"turn_context"') || line.includes('"event_msg"')
-          || (line.includes('"response_item"') && line.includes('"message"'));
-      } else if (harness === 'claude') {
-        keep = line.includes('"type":"user"') || line.includes('"type": "user"')
-          || line.includes('"type":"assistant"') || line.includes('"type": "assistant"')
-          || line.includes('"custom-title"') || line.includes('"type":"summary"') || line.includes('"type": "summary"');
-      } else {
-        keep = true;
+    for await (const chunk of stream) {
+      let buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      let offset = 0;
+      while (offset < buf.length) {
+        const nl = buf.indexOf(0x0a, offset);
+        if (skippingOversized) {
+          if (nl < 0) { offset = buf.length; break; }
+          skippingOversized = false;
+          carry = Buffer.alloc(0);
+          offset = nl + 1;
+          continue;
+        }
+        if (nl < 0) {
+          const rem = buf.subarray(offset);
+          if (carry.length + rem.length > MAX_JSONL_LINE_BYTES) {
+            carry = Buffer.alloc(0);
+            skippingOversized = true;
+          } else {
+            carry = carry.length ? Buffer.concat([carry, rem]) : Buffer.from(rem);
+          }
+          break;
+        }
+        const slice = buf.subarray(offset, nl);
+        if (carry.length + slice.length <= MAX_JSONL_LINE_BYTES) {
+          const full = carry.length ? Buffer.concat([carry, slice]) : slice;
+          pushLine(full.toString('utf8'));
+        }
+        carry = Buffer.alloc(0);
+        offset = nl + 1;
       }
-      if (!keep) continue;
-      const lineBytes = Buffer.byteLength(line, 'utf8') + 1;
-      const pinnedBytes = kept.slice(0, 2).reduce((sum, l) => sum + Buffer.byteLength(l, 'utf8') + 1, 0);
-      if (pinnedBytes + lineBytes > maxKeepBytes) continue;
-      while (kept.length > 2 && keptBytes + lineBytes > maxKeepBytes) {
-        const dropped = kept.splice(2, 1)[0];
-        keptBytes -= Buffer.byteLength(dropped, 'utf8') + 1;
-      }
-      if (keptBytes + lineBytes > maxKeepBytes) continue;
-      kept.push(line);
-      keptBytes += lineBytes;
+    }
+    if (!skippingOversized && carry.length > 0 && carry.length <= MAX_JSONL_LINE_BYTES) {
+      pushLine(carry.toString('utf8'));
     }
   } finally {
-    rl.close();
     stream.destroy();
   }
   return kept.join('\n');
@@ -862,6 +950,14 @@ async function readFilteredJsonlStream(filePath, harness, maxKeepBytes = 24 * 10
 
 async function collectFiles(dir, matchFn, { maxDepth = 4, limit = 400 } = {}) {
   const results = [];
+  let rootReal;
+  try {
+    const lst = await fs.lstat(dir);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) return results;
+    rootReal = await fs.realpath(dir);
+  } catch {
+    return results;
+  }
   async function walk(current, depth) {
     if (depth > maxDepth || results.length >= MAX_COLLECT_SCAN_FILES) return;
     let entries;
@@ -877,9 +973,10 @@ async function collectFiles(dir, matchFn, { maxDepth = 4, limit = 400 } = {}) {
       } else if (entry.isFile() && matchFn(entry.name, full)) {
         try {
           const st = await fs.lstat(full);
-          if (!st.isSymbolicLink() && st.isFile() && st.size > 0 && st.size <= MAX_SCAN_FILE_BYTES) {
-            results.push({ path: full, mtimeMs: st.mtimeMs, size: st.size });
-          }
+          if (st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > MAX_SCAN_FILE_BYTES) continue;
+          const rp = await fs.realpath(full);
+          if (rp !== rootReal && !rp.startsWith(rootReal + path.sep)) continue;
+          results.push({ path: full, mtimeMs: st.mtimeMs, size: st.size });
         } catch {}
       }
     }
@@ -1114,6 +1211,9 @@ function selectDefaultLiveProviders(runtime) {
 }
 
 export async function importNormalizedChat({ runtime, store, dataDir, chat, options = {} }) {
+  if (runtime?.getPrivacy?.()?.settings?.ephemeralSession === true) {
+    throw Object.assign(new Error('Ephemeral / Burn Bag mode is active — persistent chat history imports are paused.'), { status: 403, code: 'EPHEMERAL_SESSION' });
+  }
   if (!chat || !Array.isArray(chat.messages) || !chat.messages.length) {
     throw Object.assign(new Error('No importable messages found in conversation.'), { status: 400, code: 'EMPTY_IMPORT' });
   }
@@ -1229,7 +1329,7 @@ export async function importNormalizedChat({ runtime, store, dataDir, chat, opti
 
   const task = {
     id: taskId,
-    title: String(chat.title || deriveTitle('', allMessages)).slice(0, 200),
+    title: sanitizeTitleText(chat.title || deriveTitle('', allMessages)).slice(0, 200) || 'Imported conversation',
     objective,
     constraints: [
       'No project is attached. Workspace tools can access only this conversation\'s isolated working folder.',
@@ -1355,6 +1455,7 @@ export async function importDiscoveredSessions({ runtime, store, dataDir, homeDi
   let totalMemories = 0;
 
   for (const token of wanted) {
+    if (runtime?.getPrivacy?.()?.settings?.ephemeralSession === true) break;
     const cand = byToken.get(token);
     if (!cand) {
       failedCount += 1;

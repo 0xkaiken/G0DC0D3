@@ -121,14 +121,15 @@ const RecoveryUI = (() => {
     if (preferred?.startsWith('venice-catalog:')) {
       if (!veniceConnectionId) return [];
       if (backup?.primary === preferred && backup.id === null) return [preferred];
-      if (backup?.primary === preferred && backup.id?.startsWith('venice-catalog:') && backup.id !== preferred
-        && (!models.length || models.some(model => model.id === backup.id))) return [preferred, backup.id];
+      const explicitBackup = (backup?.primary === preferred && backup.id?.startsWith('venice-catalog:') && backup.id !== preferred
+        && (!models.length || models.some(model => model.id === backup.id))) ? backup.id : null;
       if (godmodeWaterfall) {
         const stack = buildGodmodeLiberatedStack(connected, veniceConnectionId, models, 6)
           .filter(id => id.startsWith('venice-catalog:'));
-        const ordered = [preferred, ...stack.filter(id => id !== preferred)];
+        const ordered = [...new Set([preferred, ...(explicitBackup ? [explicitBackup] : []), ...stack])];
         if (ordered.length >= 2) return ordered.slice(0, 6);
       }
+      if (explicitBackup) return [preferred, explicitBackup];
       const automatic = recommendedBackup(models, preferred);
       return automatic ? [preferred, automatic] : [preferred];
     }

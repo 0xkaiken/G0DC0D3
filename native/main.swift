@@ -147,7 +147,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(withTitle: "Actual Size", action: #selector(zoomReset), keyEquivalent: "0")
-        viewMenu.addItem(withTitle: "Zoom In", action: #selector(zoomIn), keyEquivalent: "+")
+        viewMenu.addItem(withTitle: "Zoom In", action: #selector(zoomIn), keyEquivalent: "=")
         viewMenu.addItem(withTitle: "Zoom Out", action: #selector(zoomOut), keyEquivalent: "-")
         viewMenu.addItem(.separator())
         let fsItem = viewMenu.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
@@ -894,7 +894,14 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         panel.message = isBackup ? "This backup contains original and applied source text for recovery. Choose where to save it." : isPatch ? "Review this patch before applying it to a project. Choose where to save it." : "This ledger can contain source code and tool results. Choose where to save it."
         panel.nameFieldStringValue = safeFilename
         panel.canCreateDirectories = true
-        panel.beginSheetModal(for: window) { result in completionHandler(result == .OK ? panel.url : nil) }
+        panel.beginSheetModal(for: window) { result in
+            guard result == .OK, let dest = panel.url else { completionHandler(nil); return }
+            if FileManager.default.fileExists(atPath: dest.path) {
+                do { try FileManager.default.removeItem(at: dest) }
+                catch { completionHandler(nil); return }
+            }
+            completionHandler(dest)
+        }
     }
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         let ns = error as NSError
@@ -929,7 +936,16 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     }
     @objc private func openBrowser() {
         do { NSWorkspace.shared.open(try launchURL()) }
-        catch { showError("The local session could not be opened", error.localizedDescription) }
+        catch {
+            if webViewReady {
+                let alert = NSAlert()
+                alert.messageText = "The local session could not be opened"
+                alert.informativeText = error.localizedDescription
+                alert.beginSheetModal(for: window)
+            } else {
+                showError("The local session could not be opened", error.localizedDescription)
+            }
+        }
     }
     @objc private func showAbout() {
         showWindow()

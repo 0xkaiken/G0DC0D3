@@ -8,6 +8,8 @@ xcrun swiftc -swift-version 5 -O -target "$(uname -m)-apple-macosx12.0" -module-
 mkdir -p "$app/Contents/Resources/Fonts"
 cp public/brand-wordmark.ttf public/brand-wordmark-LICENSE.txt "$app/Contents/Resources/Fonts/"
 cp native/Info.plist "$app/Contents/Info.plist"
+version="$(node -p "require('./package.json').version" 2>/dev/null || echo '0.3.2')"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist" >/dev/null 2>&1 || true
 cp native/G0DC0D3.icns "$app/Contents/Resources/GodModeIcon.icns"
 cp LICENSE THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
 plutil -lint "$app/Contents/Info.plist"

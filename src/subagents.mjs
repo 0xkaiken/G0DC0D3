@@ -914,7 +914,10 @@ export async function driveSubagentSession(session, {
     }
 
     session.seq += 1;
-    session.history.push({ id: session.seq, seq: session.seq, type: 'model.response', time: new Date().toISOString(), data: { providerId: session.providerId, response: res } });
+    const storedRes = res && typeof res === 'object' && Object.hasOwn(res, 'thinking')
+      ? (({ thinking: _omit, ...rest }) => rest)(res)
+      : res;
+    session.history.push({ id: session.seq, seq: session.seq, type: 'model.response', time: new Date().toISOString(), data: { providerId: session.providerId, response: storedRes } });
 
     if (res?.type === 'tool' && Array.isArray(res.calls) && res.calls.length && step < boundTurns - 1) {
       const batch = res.calls.slice(0, 6);
@@ -1001,6 +1004,9 @@ export async function driveSubagentSession(session, {
 
     finalSummary = String(res?.text || '').trim();
     if (finalSummary) streamTail = finalSummary.slice(-600);
+    if (step < boundTurns - 1 && (session.steerQueue.length > 0 || runtime.peekWorkerSteer?.(parentTask.id, wId))) {
+      continue;
+    }
     break;
   }
 

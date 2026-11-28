@@ -654,6 +654,9 @@ export function createAcpSandboxHandlers({
         throw Object.assign(new Error('Terminal cwd is outside the scoped workspace.'), { code: -32001 });
       }
       pruneTrackedTerminals();
+      if (activeTerminalCount() >= MAX_ACTIVE_TERMINALS) {
+        throw Object.assign(new Error(`Too many active terminals (max ${MAX_ACTIVE_TERMINALS}).`), { code: -32003 });
+      }
       if (terminals.size >= MAX_TRACKED_TERMINALS) {
         throw Object.assign(new Error(`Terminal retention limit reached (max ${MAX_TRACKED_TERMINALS}).`), { code: -32003 });
       }

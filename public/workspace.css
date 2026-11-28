@@ -4377,12 +4377,15 @@ body.is-resizing-panel-h iframe { pointer-events: none; }
   body.artifact-open .app-shell {
     grid-template-columns: minmax(280px, 1fr) 8px clamp(320px, var(--artifact-width, 52%), 72vw);
   }
-  body.artifact-open .sidebar { display: none; }
+  body.artifact-open:not(.sidebar-open) .sidebar { display: none; }
   body.artifact-open :is(.app-header, .workspace) { grid-column: 1; }
   body.artifact-open .artifact-splitter { grid-column: 2; }
   body.artifact-open .artifact-dock { grid-column: 3; }
 }
 @media (max-width: 720px) {
+  body.artifact-open .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
   body.artifact-open .artifact-dock {
     position: fixed;
     inset: 0;

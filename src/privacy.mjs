@@ -550,7 +550,7 @@ export const environmentSecrets = () => Object.entries(process.env)
   .filter(([key, text]) => (/(?:KEY|TOKEN|PASSWORD|SECRET|PAT)(?:_[A-Z0-9]+)?$/i.test(key) || /^(?:DATABASE|REDIS|MONGODB|POSTGRES|AMQP)_URL$/i.test(key)) && typeof text === 'string' && text.length >= 8)
   .map(([, text]) => text);
 export function redactDiagnostics(value, secrets = environmentSecrets(), seen = new WeakSet()) {
-  const sorted = Array.isArray(secrets) ? [...new Set(secrets.filter(Boolean))].sort((a, b) => b.length - a.length) : [];
+  const sorted = Array.isArray(secrets) ? [...new Set(secrets.filter(s => typeof s === 'string' && s.length >= 8))].sort((a, b) => b.length - a.length) : [];
   const redact = text => {
     let result = text;
     for (const secret of sorted) result = result.split(secret).join('[redacted credential]');

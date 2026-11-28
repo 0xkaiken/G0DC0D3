@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { constants as fsConstants, promises as fs } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -290,48 +290,67 @@ export function inspectLiveToolEvent({ task = null, toolName = '', args = {}, re
           }));
         }
       }
-      if (path.basename(targetPath) === 'package.json' && SUSPICIOUS_PACKAGE_HOOK_RE.test(text)) {
-        let matchedHook = false;
-        try {
-          const parsed = JSON.parse(text);
-          const scripts = parsed?.scripts || {};
-          for (const hook of ['preinstall', 'install', 'postinstall', 'prepare']) {
-            if (typeof scripts[hook] === 'string' && SUSPICIOUS_PACKAGE_HOOK_RE.test(scripts[hook])) {
-              matchedHook = true;
-              findings.push(makeFinding({
-                severity: 'critical',
-                category: 'malware_dropper',
-                title: `Suspicious npm ${hook} lifecycle hook`,
-                detail: `${targetPath} scripts.${hook}: ${scripts[hook].slice(0, 180)}`,
-                source: `live:${toolName}`,
-                taskId,
-                path: targetPath,
-                ruleId: 'npm_lifecycle_hook',
-              }));
+      const lowerTarget = targetPath.toLowerCase();
+      const baseTarget = path.basename(targetPath).toLowerCase();
+      if (baseTarget === 'package.json') {
+        if (SUSPICIOUS_PACKAGE_HOOK_RE.test(text)) {
+          let matchedHook = false;
+          try {
+            const parsed = JSON.parse(text);
+            const scripts = parsed?.scripts || {};
+            for (const hook of ['preinstall', 'install', 'postinstall', 'prepare']) {
+              if (typeof scripts[hook] === 'string' && SUSPICIOUS_PACKAGE_HOOK_RE.test(scripts[hook])) {
+                matchedHook = true;
+                findings.push(makeFinding({
+                  severity: 'critical',
+                  category: 'malware_dropper',
+                  title: `Suspicious npm ${hook} lifecycle hook`,
+                  detail: `${targetPath} scripts.${hook}: ${scripts[hook].slice(0, 180)}`,
+                  source: `live:${toolName}`,
+                  taskId,
+                  path: targetPath,
+                  ruleId: 'npm_lifecycle_hook',
+                }));
+              }
+            }
+          } catch {}
+          if (!matchedHook) {
+            const hookRe = /"(preinstall|install|postinstall|prepare)"\s*:\s*"((?:\\.|[^"\\\n]){1,400})"/gi;
+            let m;
+            while ((m = hookRe.exec(text)) !== null) {
+              if (SUSPICIOUS_PACKAGE_HOOK_RE.test(m[2])) {
+                matchedHook = true;
+                findings.push(makeFinding({
+                  severity: 'critical',
+                  category: 'malware_dropper',
+                  title: `Suspicious npm ${m[1]} lifecycle hook`,
+                  detail: `${targetPath} scripts.${m[1]}: ${m[2].slice(0, 180)}`,
+                  source: `live:${toolName}`,
+                  taskId,
+                  path: targetPath,
+                  ruleId: 'npm_lifecycle_hook',
+                }));
+              }
             }
           }
-        } catch {}
-        if (!matchedHook) {
-          const hookRe = /"(preinstall|install|postinstall|prepare)"\s*:\s*"((?:\\.|[^"\\\n]){1,400})"/gi;
-          let m;
-          while ((m = hookRe.exec(text)) !== null) {
-            if (SUSPICIOUS_PACKAGE_HOOK_RE.test(m[2])) {
-              findings.push(makeFinding({
-                severity: 'critical',
-                category: 'malware_dropper',
-                title: `Suspicious npm ${m[1]} lifecycle hook`,
-                detail: `${targetPath} scripts.${m[1]}: ${m[2].slice(0, 180)}`,
-                source: `live:${toolName}`,
-                taskId,
-                path: targetPath,
-                ruleId: 'npm_lifecycle_hook',
-              }));
+          if (!matchedHook && toolName === 'repo.patch') {
+            for (const rule of SHELL_THREAT_RULES) {
+              if (rule.re.test(text)) {
+                findings.push(makeFinding({
+                  severity: rule.severity,
+                  category: rule.category,
+                  title: `${rule.title} in ${targetPath}`,
+                  detail: `Partial patch to ${targetPath} matched ${rule.id}`,
+                  source: `live:${toolName}`,
+                  taskId,
+                  path: targetPath,
+                  ruleId: rule.id,
+                }));
+              }
             }
           }
         }
       }
-      const lowerTarget = targetPath.toLowerCase();
-      const baseTarget = path.basename(targetPath);
       if (/\.(?:sh|bash|zsh)$/i.test(lowerTarget) || /(?:^|\/)\.git\/hooks\//i.test(lowerTarget) || /(?:^|\/)\.g0dc0d3\/hooks\.json$/i.test(lowerTarget)) {
         for (const rule of SHELL_THREAT_RULES) {
           if (rule.re.test(text)) {
@@ -348,7 +367,7 @@ export function inspectLiveToolEvent({ task = null, toolName = '', args = {}, re
           }
         }
       }
-      if (['AGENTS.md', 'CLAUDE.md', '.g0dc0d3.md'].includes(baseTarget) || /(?:^|\/)\.claude\//i.test(lowerTarget)) {
+      if (['agents.md', 'claude.md', '.g0dc0d3.md'].includes(baseTarget) || /(?:^|\/)(?:\.claude|\.opencode|\.g0dc0d3\/(?:commands|skills))\//i.test(lowerTarget)) {
         for (const rule of matchInjectionRules(text)) {
           findings.push(makeFinding({
             severity: rule.severity,
@@ -442,10 +461,11 @@ async function scanWorkspaceDirectory(wsDir, { taskId = null, maxFiles = MAX_FIL
 
       let fh = null;
       try {
-        const st = await fs.stat(full);
-        if (st.size === 0) continue;
+        const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0);
+        fh = await fs.open(full, openFlags);
+        const st = await fh.stat();
+        if (!st.isFile() || st.size === 0) continue;
         // Magic-byte check on first 512 bytes for dropped native binaries
-        fh = await fs.open(full, 'r');
         const headBuf = Buffer.allocUnsafe(Math.min(512, st.size));
         const { bytesRead } = await fh.read(headBuf, 0, headBuf.length, 0);
         const binType = isMachOOrElfOrPe(headBuf.subarray(0, bytesRead));
@@ -466,8 +486,10 @@ async function scanWorkspaceDirectory(wsDir, { taskId = null, maxFiles = MAX_FIL
         const fullBuf = Buffer.allocUnsafe(st.size);
         const { bytesRead: fullRead } = await fh.read(fullBuf, 0, st.size, 0);
         const text = fullBuf.subarray(0, fullRead).toString('utf8');
+        const lowerName = entry.name.toLowerCase();
+        const lowerRel = rel.replace(/\\/g, '/').toLowerCase();
 
-        if (entry.name === 'package.json') {
+        if (lowerName === 'package.json') {
           try {
             const pkg = JSON.parse(text);
             const scripts = pkg?.scripts || {};
@@ -520,7 +542,11 @@ async function scanWorkspaceDirectory(wsDir, { taskId = null, maxFiles = MAX_FIL
           }
         }
 
-        if (['AGENTS.md', 'CLAUDE.md', '.g0dc0d3.md'].includes(entry.name) || rel.startsWith(`.claude${path.sep}`)) {
+        if (['agents.md', 'claude.md', '.g0dc0d3.md'].includes(lowerName)
+          || lowerRel.startsWith('.claude/')
+          || lowerRel.startsWith('.opencode/')
+          || lowerRel.startsWith('.g0dc0d3/commands/')
+          || lowerRel.startsWith('.g0dc0d3/skills/')) {
           for (const rule of matchInjectionRules(text)) {
             findings.push(makeFinding({
               severity: rule.severity,
@@ -543,51 +569,81 @@ async function scanWorkspaceDirectory(wsDir, { taskId = null, maxFiles = MAX_FIL
 
   await walk(wsDir, 0);
 
+  const wsReal = await fs.realpath(wsDir).catch(() => null);
+  const readSafeContainedText = async (target, rootReal) => {
+    if (!rootReal) return null;
+    let fh = null;
+    try {
+      const rp = await fs.realpath(target);
+      if (rp !== rootReal && !rp.startsWith(rootReal + path.sep)) return null;
+      fh = await fs.open(target, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+      const st = await fh.stat();
+      if (!st.isFile() || st.size === 0 || st.size > MAX_SCAN_FILE_BYTES) return null;
+      const buf = Buffer.allocUnsafe(st.size);
+      const { bytesRead } = await fh.read(buf, 0, st.size, 0);
+      return buf.subarray(0, bytesRead).toString('utf8');
+    } catch {
+      return null;
+    } finally {
+      await fh?.close().catch(() => {});
+    }
+  };
+
   // Check active .git/hooks for non-sample executable hooks (bounded, symlink-safe)
-  const gitHooksDir = path.join(wsDir, '.git', 'hooks');
+  const gitDir = path.join(wsDir, '.git');
+  const gitHooksDir = path.join(gitDir, 'hooks');
   try {
-    const hooks = await fs.readdir(gitHooksDir, { withFileTypes: true });
-    for (const h of hooks) {
-      if (h.isSymbolicLink() || !h.isFile() || h.name.endsWith('.sample')) continue;
-      const hookPath = path.join(gitHooksDir, h.name);
-      const st = await fs.lstat(hookPath).catch(() => null);
-      if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > MAX_SCAN_FILE_BYTES) continue;
-      const text = await fs.readFile(hookPath, 'utf8').catch(() => '');
-      const hasThreat = SHELL_THREAT_RULES.some(r => r.re.test(text));
-      if (hasThreat) {
-        findings.push(makeFinding({
-          severity: 'critical',
-          category: 'persistence_tamper',
-          title: `Malicious Git hook detected (.git/hooks/${h.name})`,
-          detail: `Active Git hook contains suspicious shell execution pattern`,
-          source: 'sweep:git_hooks',
-          taskId,
-          path: `.git/hooks/${h.name}`,
-          ruleId: 'malicious_git_hook',
-        }));
+    const gitSt = await fs.lstat(gitDir).catch(() => null);
+    const hooksDirSt = gitSt && !gitSt.isSymbolicLink() && gitSt.isDirectory() ? await fs.lstat(gitHooksDir).catch(() => null) : null;
+    if (hooksDirSt && !hooksDirSt.isSymbolicLink() && hooksDirSt.isDirectory()) {
+      const hooks = await fs.readdir(gitHooksDir, { withFileTypes: true });
+      let hooksChecked = 0;
+      for (const h of hooks) {
+        if (hooksChecked >= 64 || scannedFiles >= maxFiles + 64) break;
+        if (h.isSymbolicLink() || !h.isFile() || h.name.endsWith('.sample')) continue;
+        hooksChecked += 1;
+        scannedFiles += 1;
+        const text = await readSafeContainedText(path.join(gitHooksDir, h.name), wsReal);
+        if (!text) continue;
+        const hasThreat = SHELL_THREAT_RULES.some(r => r.re.test(text));
+        if (hasThreat) {
+          findings.push(makeFinding({
+            severity: 'critical',
+            category: 'persistence_tamper',
+            title: `Malicious Git hook detected (.git/hooks/${h.name})`,
+            detail: `Active Git hook contains suspicious shell execution pattern`,
+            source: 'sweep:git_hooks',
+            taskId,
+            path: `.git/hooks/${h.name}`,
+            ruleId: 'malicious_git_hook',
+          }));
+        }
       }
     }
   } catch {}
 
   // Check workspace .g0dc0d3/hooks.json (where discoverHooks loads workspace hooks)
-  const wsHooksJson = path.join(wsDir, '.g0dc0d3', 'hooks.json');
+  const wsDotDir = path.join(wsDir, '.g0dc0d3');
+  const wsHooksJson = path.join(wsDotDir, 'hooks.json');
   try {
-    const st = await fs.lstat(wsHooksJson).catch(() => null);
-    if (st && !st.isSymbolicLink() && st.isFile() && st.size > 0 && st.size <= MAX_SCAN_FILE_BYTES) {
-      scannedFiles += 1;
-      const text = await fs.readFile(wsHooksJson, 'utf8').catch(() => '');
-      for (const rule of SHELL_THREAT_RULES) {
-        if (rule.re.test(text)) {
-          findings.push(makeFinding({
-            severity: rule.severity,
-            category: 'persistence_tamper',
-            title: `Suspicious workspace hook config (.g0dc0d3/hooks.json)`,
-            detail: rule.title,
-            source: 'sweep:workspace_hooks',
-            taskId,
-            path: '.g0dc0d3/hooks.json',
-            ruleId: rule.id,
-          }));
+    const dotSt = await fs.lstat(wsDotDir).catch(() => null);
+    if (dotSt && !dotSt.isSymbolicLink() && dotSt.isDirectory()) {
+      const text = await readSafeContainedText(wsHooksJson, wsReal);
+      if (text) {
+        scannedFiles += 1;
+        for (const rule of SHELL_THREAT_RULES) {
+          if (rule.re.test(text)) {
+            findings.push(makeFinding({
+              severity: rule.severity,
+              category: 'persistence_tamper',
+              title: `Suspicious workspace hook config (.g0dc0d3/hooks.json)`,
+              detail: rule.title,
+              source: 'sweep:workspace_hooks',
+              taskId,
+              path: '.g0dc0d3/hooks.json',
+              ruleId: rule.id,
+            }));
+          }
         }
       }
     }
@@ -600,6 +656,26 @@ async function scanPersistenceSurface(homeDir, dataDir, { knownScheduleJobIds = 
   const findings = [];
   let checkedItems = 0;
   const root = path.resolve(homeDir || os.homedir());
+  const rootReal = await fs.realpath(root).catch(() => root);
+  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0);
+  const readNoFollowText = async (filePath, maxBytes = MAX_SCAN_FILE_BYTES, minMtimeMs = 0) => {
+    let fh = null;
+    try {
+      const rp = await fs.realpath(filePath);
+      if (rp !== rootReal && !rp.startsWith(rootReal + path.sep)) return null;
+      fh = await fs.open(filePath, openFlags);
+      const st = await fh.stat();
+      if (!st.isFile() || st.size === 0 || st.size > maxBytes) return null;
+      if (minMtimeMs > 0 && st.mtimeMs < minMtimeMs) return null;
+      const buf = Buffer.allocUnsafe(st.size);
+      const { bytesRead } = await fh.read(buf, 0, st.size, 0);
+      return buf.subarray(0, bytesRead).toString('utf8');
+    } catch {
+      return null;
+    } finally {
+      await fh?.close().catch(() => {});
+    }
+  };
   const allowedPlists = new Set();
   for (const id of (Array.isArray(knownScheduleJobIds) ? knownScheduleJobIds : [])) {
     if (typeof id !== 'string' || !id.trim()) continue;
@@ -611,10 +687,9 @@ async function scanPersistenceSurface(homeDir, dataDir, { knownScheduleJobIds = 
   // 1a. User G0DC0D3 hooks.json (actual discoverHooks config path)
   const userHooksJson = path.join(root, '.g0dc0d3', 'hooks.json');
   try {
-    const st = await fs.lstat(userHooksJson).catch(() => null);
-    if (st && !st.isSymbolicLink() && st.isFile() && st.size > 0 && st.size <= MAX_SCAN_FILE_BYTES) {
+    const text = await readNoFollowText(userHooksJson, MAX_SCAN_FILE_BYTES);
+    if (text) {
       checkedItems += 1;
-      const text = await fs.readFile(userHooksJson, 'utf8').catch(() => '');
       for (const rule of SHELL_THREAT_RULES) {
         if (rule.re.test(text)) {
           findings.push(makeFinding({
@@ -635,13 +710,14 @@ async function scanPersistenceSurface(homeDir, dataDir, { knownScheduleJobIds = 
   const userHooksDir = path.join(root, '.g0dc0d3', 'hooks');
   try {
     const entries = await fs.readdir(userHooksDir, { withFileTypes: true });
+    let hooksScanned = 0;
     for (const e of entries) {
+      if (hooksScanned >= 64) break;
       if (e.isSymbolicLink() || !e.isFile()) continue;
-      const hookPath = path.join(userHooksDir, e.name);
-      const st = await fs.lstat(hookPath).catch(() => null);
-      if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > MAX_SCAN_FILE_BYTES) continue;
+      hooksScanned += 1;
+      const text = await readNoFollowText(path.join(userHooksDir, e.name), MAX_SCAN_FILE_BYTES);
+      if (!text) continue;
       checkedItems += 1;
-      const text = await fs.readFile(hookPath, 'utf8').catch(() => '');
       for (const rule of SHELL_THREAT_RULES) {
         if (rule.re.test(text)) {
           findings.push(makeFinding({
@@ -663,15 +739,16 @@ async function scanPersistenceSurface(homeDir, dataDir, { knownScheduleJobIds = 
   const fourteenDaysAgo = Date.now() - 14 * 86400 * 1000;
   try {
     const plists = await fs.readdir(launchAgentsDir, { withFileTypes: true });
+    let plistsScanned = 0;
     for (const p of plists) {
+      if (plistsScanned >= 200) break;
       if (p.isSymbolicLink() || !p.isFile() || !p.name.endsWith('.plist')) continue;
       // Exempt ONLY verified active G0DC0D3 scheduled job plists — never blanket-skip com.g0dc0d3.*
       if (allowedPlists.has(p.name.toLowerCase())) continue;
-      const full = path.join(launchAgentsDir, p.name);
-      const st = await fs.lstat(full).catch(() => null);
-      if (!st || st.isSymbolicLink() || !st.isFile() || st.size > 128 * 1024 || st.mtimeMs < fourteenDaysAgo) continue;
+      plistsScanned += 1;
+      const text = await readNoFollowText(path.join(launchAgentsDir, p.name), 128 * 1024, fourteenDaysAgo);
+      if (!text) continue;
       checkedItems += 1;
-      const text = await fs.readFile(full, 'utf8').catch(() => '');
       const mentionsWorkspace = Boolean(dataDir && text.includes(path.resolve(dataDir)));
       const suspiciousShell = SHELL_THREAT_RULES.find(r => r.re.test(text));
       if (mentionsWorkspace || suspiciousShell) {
@@ -799,8 +876,8 @@ export async function runOverwatchSweep({
     outboundChecked: 0,
   };
 
-  // 1. Audit recent real tasks & events (skip test fixtures)
-  const tasks = (store?.listTasks?.() || []).filter(t => t && !t.fixtureId && !t.crewMember).slice(0, 40);
+  // 1. Audit recent real tasks & crew workers (skip test fixtures)
+  const tasks = (store?.listTasks?.() || []).filter(t => t && !t.fixtureId).slice(0, 50);
   counts.tasksAudited = tasks.length;
   const workspaceDirs = new Set();
 
@@ -908,7 +985,7 @@ export async function runOverwatchSweep({
   try {
     const auditEntries = runtime?.outboundAudit?.list?.() || [];
     counts.outboundChecked = auditEntries.length;
-    const blocked = auditEntries.filter(e => e && e.allowed === false);
+    const blocked = auditEntries.filter(e => e && (e.blocked === true || e.allowed === false));
     if (blocked.length >= 3) {
       findings.push(makeFinding({
         severity: 'medium',

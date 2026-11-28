@@ -121,7 +121,7 @@ export function createPreviewRegistry(runtime) {
       let totalBytes = 0;
       for (const [rawKey, rawVal] of Object.entries(files).slice(0, 24)) {
         if (typeof rawVal !== 'string') continue;
-        const cleanKey = String(rawKey || '').replace(/^\/+/, '').replace(/\\/g, '/');
+        const cleanKey = String(rawKey || '').replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '');
         if (!cleanKey || cleanKey.includes('..') || cleanKey.startsWith('.git') || cleanKey.startsWith('.g0dc0d3') || /[\x00-\x1f\x7f]/.test(cleanKey)) continue;
         const size = Buffer.byteLength(rawVal);
         totalBytes += size;
@@ -134,8 +134,9 @@ export function createPreviewRegistry(runtime) {
         throw Object.assign(new Error('Provide at least one file in the preview bundle.'), { status: 400, code: 'INVALID_PREVIEW' });
       }
       const keys = [...map.keys()];
-      const chosen = (typeof entry === 'string' && map.has(entry.replace(/^\/+/, '')))
-        ? entry.replace(/^\/+/, '')
+      const cleanEntry = typeof entry === 'string' ? entry.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '') : '';
+      const chosen = (cleanEntry && map.has(cleanEntry))
+        ? cleanEntry
         : (keys.find(k => /^index\.html?$/i.test(k)) || keys.find(k => /\.(?:html?|svg)$/i.test(k)) || keys[0]);
       remember(token, { kind: 'bundle', files: map, entry: chosen, createdAt: Date.now() });
       const encodedPath = chosen.split('/').map(encodeURIComponent).join('/');

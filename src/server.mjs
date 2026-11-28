@@ -108,6 +108,13 @@ async function readBody(req, maxBytes = 65536) {
   try {const value=JSON.parse(text||'{}');if(!value||typeof value!=='object'||Array.isArray(value))throw new Error();return value;}
   catch {throw Object.assign(new Error('Expected a JSON object'),{status:400});}
 }
+async function readOptionalBody(req, maxBytes = 65536) {
+  const ct = req.headers['content-type'];
+  const cl = req.headers['content-length'];
+  if (!ct && (cl === undefined || cl === '0') && !req.headers['transfer-encoding']) return {};
+  if (cl === '0' && (!ct || ct.startsWith('application/json'))) return {};
+  return readBody(req, maxBytes);
+}
 
 export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(projectDir,'.g0dc0d3'),providers,evaluator=evaluateTask,auth=true,keychain,fetchCatalog,fetchOpenRouterCatalog,fetchProviderCatalog,fetchLocal,cliDiscovery={},importHomeDir,overwatchHomeDir,startScheduler=true,schedulerTickMs=15000}={}) {
   dataDir=path.resolve(dataDir);
@@ -240,7 +247,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         if(req.method==='POST' && action==='stop-waiting') return send(res,200,worktrees.stopWaiting(id,(await readBody(req)).buildId));
         if(req.method==='POST' && action==='apply') return send(res,200,await worktrees.apply(id,(await readBody(req)).candidateId));
         if(req.method==='POST' && action==='remove') {
-          const body = req.headers['content-length'] === '0' ? {} : await readBody(req).catch(() => ({}));
+          const body = await readOptionalBody(req);
           return send(res,200,await worktrees.remove(id, { force: Boolean(body?.force) }));
         }
         if(req.method==='POST' && action==='check') return send(res,200,await worktrees.check(id,await readBody(req)));
@@ -269,7 +276,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       });
       }
       const routeCtx = {
-        req, res, url, readBody, send,
+        req, res, url, readBody, readOptionalBody, send,
         runtime, northStar, providers, providerSettings, localProviders,
         cliConnections, modelCatalog, catalog, serviceStatus, setup, cliDiscovery,
         dataDir, importHomeDir, loadSelected, publicTask, previews, sseClients,
@@ -316,13 +323,13 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
               body.answerRace = { models: raceContenders, judge: decision.judgeId };
               const leadIsCat = isCatalogModel(raceContenders[0]);
               const compat = decision.waterfallIds.filter(id => isCatalogModel(id) === leadIsCat);
-              body.providerIds = leadIsCat ? compat.slice(0, 2) : compat.slice(0, 8);
+              body.providerIds = leadIsCat ? compat.slice(0, 6) : compat.slice(0, 8);
               if (!body.providerIds.length) body.providerIds = [raceContenders[0]];
             } else {
               // Ensure homogeneous route compatibility (catalog models stay with catalog models; connected providers stay with connected providers)
               const primaryIsCat = isCatalogModel(decision.selectedId);
               const compatible = decision.waterfallIds.filter(id => isCatalogModel(id) === primaryIsCat);
-              if (compatible.length) body.providerIds = primaryIsCat ? compatible.slice(0, 2) : compatible.slice(0, 8);
+              if (compatible.length) body.providerIds = primaryIsCat ? compatible.slice(0, 6) : compatible.slice(0, 8);
             }
           }
         }
@@ -610,7 +617,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, status);
         }
         if (req.method === 'POST' && sub === 'close') {
-          await readBody(req).catch(() => ({}));
+          await readOptionalBody(req);
           await runtime.broker.browser.closeSession(taskId);
           return send(res, 200, runtime.broker.browser.getStatus(taskId));
         }
@@ -695,14 +702,21 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,200,{task:publicTask(runtime.renameTask(id,body.title),runtime)});
         }
         if(req.method==='POST'&&action==='retitle'){
-          const body=await readBody(req).catch(()=>({}));
-          const result=await runtime.autoTitleTask(id,{force:body.force!==false});
-          return send(res,200,{ok:Boolean(result.ok),title:result.title||null,source:result.source||null,providerId:result.providerId||null,task:publicTask(result.task||runtime.getTask(id),runtime)});
+          const body=await readOptionalBody(req);
+          const reqAbort = new AbortController();
+          const onClose = () => { if (!res.writableEnded) reqAbort.abort(); };
+          res.on('close', onClose);
+          try {
+            const result=await runtime.autoTitleTask(id,{force:body.force!==false,signal:reqAbort.signal});
+            return send(res,200,{ok:Boolean(result.ok),skipped:Boolean(result.skipped),busy:Boolean(result.busy),reason:result.reason||null,title:result.title||null,source:result.source||null,providerId:result.providerId||null,task:publicTask(result.task||runtime.getTask(id),runtime)});
+          } finally {
+            res.off('close', onClose);
+          }
         }
         if(req.method==='POST'&&action==='fork'){
           const body=await readBody(req);
           const srcTask = runtime.getTask(id);
-          await loadSelected([...(srcTask.providers || []), ...(srcTask.answerRace?.models || [])]);
+          await loadSelected([...(srcTask.providers || []), ...(srcTask.answerRace?.models || []), ...(srcTask.answerRace?.judge ? [srcTask.answerRace.judge] : [])]);
           const forked=await runtime.forkTask(id,{title:body.title,fromHash:body.fromHash});
           return send(res,201,{task:publicTask(forked,runtime)});
         }
@@ -792,7 +806,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         if(req.method==='PATCH'&&action==='policy')return send(res,200,{task:publicTask(runtime.updatePolicy(id,await readBody(req)),runtime)});
         if(req.method==='POST'&&action==='visualize') {
-          const body = await readBody(req).catch(() => ({}));
+          const body = await readOptionalBody(req);
           const instruction = typeof body?.instruction === 'string' ? body.instruction.slice(0, 600) : '';
           return send(res, 200, await runtime.generateVisualizer(id, { instruction }));
         }

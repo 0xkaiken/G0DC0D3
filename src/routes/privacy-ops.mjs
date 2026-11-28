@@ -2,7 +2,7 @@ import { PERMISSION_PRESETS } from '../permissions.mjs';
 import { discoverHooks } from '../hooks.mjs';
 import { discoverSkills, saveUserSkill, deleteUserSkill } from '../skills.mjs';
 
-export async function handlePrivacyOpsRoutes({ req, res, url, readBody, send, runtime, dataDir, modelCatalog, previews, sseClients }) {
+export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOptionalBody = readBody, send, runtime, dataDir, modelCatalog, previews, sseClients }) {
   const isEphemeral = () => runtime.getPrivacy().settings.ephemeralSession === true;
 
   if (req.method === 'GET' && url.pathname === '/api/browser/settings') { send(res, 200, await runtime.getBrowserInfo()); return true; }
@@ -17,19 +17,19 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, send, ru
   if (req.method === 'GET' && url.pathname === '/api/overwatch') { send(res, 200, runtime.getOverwatch()); return true; }
   if (req.method === 'PATCH' && url.pathname === '/api/overwatch') { send(res, 200, runtime.updateOverwatch(await readBody(req))); return true; }
   if (req.method === 'POST' && url.pathname === '/api/overwatch/sweep') {
-    await readBody(req).catch(() => ({}));
+    await readOptionalBody(req);
     send(res, 200, await runtime.runOverwatchSweepNow({ trigger: 'manual' }));
     return true;
   }
   if (req.method === 'DELETE' && url.pathname === '/api/overwatch/alerts') {
-    const body = await readBody(req).catch(() => ({}));
+    const body = await readOptionalBody(req);
     send(res, 200, runtime.clearOverwatchAlerts({ includeHistory: Boolean(body?.includeHistory) }));
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/advisor') { send(res, 200, runtime.getAdvisor()); return true; }
   if (req.method === 'PATCH' && url.pathname === '/api/advisor') { send(res, 200, runtime.updateAdvisor(await readBody(req))); return true; }
   if (req.method === 'POST' && url.pathname === '/api/advisor/analyze') {
-    const body = await readBody(req).catch(() => ({}));
+    const body = await readOptionalBody(req);
     send(res, 200, await runtime.analyzeAdvisorNow({ focusTaskId: body?.taskId || null, trigger: 'manual' }));
     return true;
   }
@@ -51,7 +51,7 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, send, ru
   }
   if (req.method === 'POST' && url.pathname === '/api/router/preview') { send(res, 200, await runtime.previewUltraRoute(await readBody(req))); return true; }
   if (req.method === 'DELETE' && url.pathname === '/api/router/reset') {
-    await readBody(req).catch(() => ({}));
+    await readOptionalBody(req);
     runtime.resetRouter();
     send(res, 200, await runtime.getRouterState());
     return true;
@@ -66,7 +66,7 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, send, ru
     return true;
   }
   if (req.method === 'DELETE' && (url.pathname === '/api/autotune' || url.pathname === '/api/hypertuner')) {
-    await readBody(req).catch(() => ({}));
+    await readOptionalBody(req);
     send(res, 200, runtime.resetAutoTune());
     return true;
   }

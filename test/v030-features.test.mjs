@@ -69,11 +69,11 @@ async function mkTempDir(prefix) {
 test('v0.3.0 version centralization, CLI --version, and packaged bench manifest guard', async () => {
   const pkg = JSON.parse(await fs.readFile(path.resolve('package.json'), 'utf8'));
   assert.equal(APP_VERSION, pkg.version);
-  assert.equal(APP_VERSION, '0.3.0');
+  assert.match(APP_VERSION, /^0\.3\.\d+$/);
 
   const cliRes = spawnSync(process.execPath, [path.resolve('src/cli.mjs'), '--version'], { encoding: 'utf8' });
   assert.equal(cliRes.status, 0);
-  assert.match(cliRes.stdout, /g0d[mc]0d3\s+0\.3\.0/i);
+  assert.ok(cliRes.stdout.includes(APP_VERSION), `Expected CLI --version output to include ${APP_VERSION}, got: ${cliRes.stdout}`);
 
   // implementationManifest() must never throw ENOENT even if a packaged runtime lacks scripts/
   const manifest = await implementationManifest();
@@ -341,9 +341,9 @@ test('Instant Steer preemption & Parallel sidecar interjection + HTTP v0.3.0 end
   const hdrs = { 'content-type': 'application/json', 'x-g0d-request': '1' };
 
   try {
-    // 1. /api/health exposes APP_VERSION 0.3.0 and acp: true
+    // 1. /api/health exposes APP_VERSION and acp: true
     const health = (await dispatch(app, { url: '/api/health' })).json;
-    assert.equal(health.version, '0.3.0');
+    assert.equal(health.version, APP_VERSION);
     assert.equal(health.acp, true);
 
     // 2. /api/autotune + /api/hypertuner alias GET / PATCH / DELETE

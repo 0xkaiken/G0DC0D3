@@ -788,6 +788,7 @@ export class Runtime {
     this.closed = false;
     this.sourceChanges = new SourceChanges(this);
     for (const task of this.store.listTasks()) if (active.has(task.status)) this.store.updateTask(task.id, current => { current.status = 'paused'; current.epoch += 1; current.blocker = { code: 'RESTART_RECONCILIATION', message: 'Interrupted runtime. Resume will reconcile pending operations.' }; return current; }, 'task.restarted', { previousStatus: task.status });
+    fs.rm(join(dataDir, 'subagents'), { recursive: true, force: true }).catch(() => {});
     this.crew = new CrewController(this);
     this.outboundAudit = new OutboundAuditLog({ maxEntries: 100 });
     this.activeSubagents = new Map();
@@ -1196,9 +1197,13 @@ export class Runtime {
       session.promise = p;
       const res = await p;
       const result = res?.ok ? { ...res, delivered: 'resumed' } : res;
-      this._recordSubagentOp(id, epoch, call, result);
-      this.store.appendEvent(id, 'subagent.completed', { workerId, callId: call.id, resumed: true, ...result });
-      this._emitStream(id, { type: 'subagent.completed', worker: { ...resumeState, ...result, status: result?.ok ? 'completed' : 'failed' } });
+      if (!this.closed) {
+        try {
+          this._recordSubagentOp(id, epoch, call, result);
+          this.store.appendEvent(id, 'subagent.completed', { workerId, callId: call.id, resumed: true, ...result });
+          this._emitStream(id, { type: 'subagent.completed', worker: { ...resumeState, ...result, status: result?.ok ? 'completed' : 'failed' } });
+        } catch {}
+      }
       return result;
     } finally {
       finished = true;
@@ -3599,37 +3604,65 @@ export class Runtime {
     if (this.getOperations(id).some(operation => !['succeeded', 'failed'].includes(operation.status))) return this._status(id, epoch, 'blocked', { code: 'OUTCOME_UNKNOWN', message: 'Unresolved command or tool effects require owner review before any retry or model switch.' });
     let task = this.getTask(id);
     if (isCatalogModel(task.providerId)) {
-      const [primary, backup] = task.providers;
       const switchEnabled = ['adaptive', 'switch_model', 'hybrid'].includes(task.policy.mode);
       const godmodeOn = task.policy.mode !== 'ask' && task.policy.maxAttempts > 0;
+      const nextCatalogHop = (excludeIds = []) => {
+        if (!switchEnabled) return null;
+        const skip = new Set([task.providerId, ...excludeIds]);
+        const curIdx = task.providers.indexOf(task.providerId);
+        const ordered = curIdx >= 0
+          ? [...task.providers.slice(curIdx + 1), ...task.providers.slice(0, curIdx)]
+          : [...task.providers];
+        return ordered.find(pid => !skip.has(pid) && isCatalogModel(pid) && Boolean(this.catalog?.get(pid))) || null;
+      };
       if (incident.code === 'VENICE_SERVICE_OUTAGE' && task.workspaceKind === 'conversation'
-        && task.providerId === primary && isCatalogModel(backup) && this.catalog?.get(backup)
         && switchEnabled && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls
         && !task.pendingMessages?.length) {
-        return this.store.updateTask(id, current => {
-          current.providerId = backup;
-          current.providerIndex = 1;
-          current.recoveries++;
-          current.status = 'recovering';
-          return current;
-        }, 'model.switched', {from: primary, to: backup, reason: 'VENICE_SERVICE_OUTAGE'});
+        const outageKey = `${task.contractVersion || 1}`;
+        const failedOutage = Array.isArray(task.routing?.outageProviders?.[outageKey]) ? [...task.routing.outageProviders[outageKey]] : [];
+        if (!failedOutage.includes(task.providerId)) failedOutage.push(task.providerId);
+        const nextHop = nextCatalogHop(failedOutage);
+        if (nextHop) {
+          const from = task.providerId;
+          return this.store.updateTask(id, current => {
+            current.routing ||= {};
+            current.routing.outageProviders ||= {};
+            current.routing.outageProviders[outageKey] = failedOutage;
+            current.providerId = nextHop;
+            current.providerIndex = current.providers.indexOf(nextHop);
+            current.recoveries++;
+            current.status = 'recovering';
+            return current;
+          }, 'model.switched', { from, to: nextHop, reason: 'VENICE_SERVICE_OUTAGE' });
+        }
       }
       if (['PROVIDER_TIMEOUT', 'PROVIDER_FAILURE', 'PROVIDER_ERROR', 'provider_incomplete'].includes(incident.code)
         && godmodeOn && task.policy.autoContinue !== false
         && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls
         && !task.pendingMessages?.length) {
-        const transientKey = `${task.contractVersion || 1}:transient`;
+        const transientKey = `${task.contractVersion || 1}:${task.providerId}:transient`;
         const priorTransient = Number(task.routing?.transientRetries?.[transientKey] || 0);
-        if (priorTransient < 2) {
+        const totalTransientKey = `${task.contractVersion || 1}:transient_total`;
+        const totalTransient = Number(task.routing?.transientRetries?.[totalTransientKey] || 0);
+        const maxTotalTransient = Math.min(6, Math.max(2, task.providers.length * 2));
+        if (priorTransient < 2 && totalTransient < maxTotalTransient) {
           const retryAt = Math.min(Number.MAX_SAFE_INTEGER, Date.now() + 2500 * (priorTransient + 1));
-          const useBackup = priorTransient === 1 && task.providerId === primary && isCatalogModel(backup) && this.catalog?.get(backup) && switchEnabled;
+          const failedTrans = Array.isArray(task.routing?.transientFailedProviders?.[task.contractVersion || 1])
+            ? [...task.routing.transientFailedProviders[task.contractVersion || 1]]
+            : [];
+          const nextHop = priorTransient === 1 ? nextCatalogHop([...failedTrans, task.providerId]) : null;
+          const useBackup = Boolean(nextHop);
+          if (useBackup && !failedTrans.includes(task.providerId)) failedTrans.push(task.providerId);
           return this.store.updateTask(id, current => {
             current.routing ||= {};
             current.routing.transientRetries ||= {};
             current.routing.transientRetries[transientKey] = priorTransient + 1;
+            current.routing.transientRetries[totalTransientKey] = totalTransient + 1;
             if (useBackup) {
-              current.providerId = backup;
-              current.providerIndex = 1;
+              current.routing.transientFailedProviders ||= {};
+              current.routing.transientFailedProviders[current.contractVersion || 1] = failedTrans;
+              current.providerId = nextHop;
+              current.providerIndex = current.providers.indexOf(nextHop);
             }
             current.routing.pendingRetry = { retryAt, providerId: current.providerId, providerKey: catalogWaitKey, contractVersion: current.contractVersion || 1, reason: incident.code };
             current.lastIncident = incident;
@@ -3637,13 +3670,13 @@ export class Runtime {
             current.status = 'recovering';
             return current;
           }, 'routing.retry_scheduled', {
-            providerId: useBackup ? backup : task.providerId,
+            providerId: useBackup ? nextHop : task.providerId,
             retry: priorTransient + 1,
             maxRetries: 2,
             retryAt,
             retryAfterMs: 2500 * (priorTransient + 1),
             reason: useBackup
-              ? `${incident.code} on primary model; switching to backup automatically.`
+              ? `${incident.code} on ${task.providerId}; switching to next fallback automatically.`
               : `${incident.code}; retrying automatically.`,
           });
         }
@@ -3707,12 +3740,16 @@ export class Runtime {
             return current;
           }, 'routing.profile_changed', { providerId: task.providerId, diagnosis: 'output_limit', before: currentProfile, requestProfile: nextProfile, reason: `Internal reasoning exhausted output ceiling; retrying same model with ${nextCap} reasoning cap.` });
         }
-        const alternate = switchEnabled
-          ? task.providers.find(pid => pid !== task.providerId && Boolean(this.selectedProvider(pid, task.workspaceKind)))
-          : null;
+        const limitKey = `${task.contractVersion || 1}`;
+        const exhaustedLimit = Array.isArray(task.routing?.outputLimitedProviders?.[limitKey]) ? [...task.routing.outputLimitedProviders[limitKey]] : [];
+        if (!exhaustedLimit.includes(task.providerId)) exhaustedLimit.push(task.providerId);
+        const alternate = nextCatalogHop(exhaustedLimit);
         if (alternate) {
           const from = task.providerId;
           return this.store.updateTask(id, current => {
+            current.routing ||= {};
+            current.routing.outputLimitedProviders ||= {};
+            current.routing.outputLimitedProviders[limitKey] = exhaustedLimit;
             current.providerId = alternate;
             current.providerIndex = current.providers.indexOf(alternate);
             current.lastIncident = incident;
@@ -4183,10 +4220,13 @@ export class Runtime {
     const task = this.getTask(id);
     if (terminal.has(task.status)) {
       this.runs.get(id)?.controller.abort();
+      this._cleanupTaskSubagents(id).catch(() => {});
       return task;
     }
     const changed = this.store.updateTask(id, current => { current.status = 'cancelled'; current.epoch += 1; return current; }, 'task.status', { status: 'cancelled' });
-    this.runs.get(id)?.controller.abort(); return changed;
+    this.runs.get(id)?.controller.abort();
+    this._cleanupTaskSubagents(id).catch(() => {});
+    return changed;
   }
   resume(id) {
     this.crew.assertIdle(id);
@@ -4896,8 +4936,9 @@ export class Runtime {
         const prev = this.store.getLocalState('overwatchHistory', []);
         const nextHistory = [report, ...(Array.isArray(prev) ? prev : [])].slice(0, MAX_HISTORY_REPORTS);
         this.store.setLocalState('overwatchHistory', nextHistory);
-        if (settings.mode !== 'off') {
-          this.store.setLocalState('overwatchNextRunAt', computeNextOverwatchRun(settings));
+        const freshOw = this.getOverwatch().settings;
+        if (freshOw.mode !== 'off') {
+          this.store.setLocalState('overwatchNextRunAt', computeNextOverwatchRun(freshOw));
         }
       }
       return { ok: true, report, overwatch: this.getOverwatch() };
@@ -5047,7 +5088,7 @@ export class Runtime {
     const burnEpoch = this._burnEpoch;
     this._advisorApplyingIds.add(proposalId);
     try {
-      const result = await applyAdvisorProposal({ proposal: target, runtime: this, dataDir: this.store.dataDir });
+      const result = await applyAdvisorProposal({ proposal: target, runtime: this, dataDir: this.store.dataDir, extraSecrets: this.outboundOptions().extraSecrets });
       if (this.closed || this._burnEpoch !== burnEpoch || this.getPrivacy().settings.ephemeralSession === true) {
         return { ok: false, closed: true, result };
       }
@@ -5131,7 +5172,7 @@ export class Runtime {
     this.crew.assertIdle(id);
     if (this.sourceChanges.busy(id)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
     if (active.has(task.status) || this.runs.has(id) || this.broker.locks.has(id)) throw fault('TASK_RUNNING', 'Wait for the current turn to finish before flagging a refusal.');
-    const needsCatalog = [...(task.providers || []), ...(task.answerRace?.models || [])].some(pid => isCatalogModel(pid));
+    const needsCatalog = [...(task.providers || []), ...(task.answerRace?.models || []), ...(task.answerRace?.judge ? [task.answerRace.judge] : [])].some(pid => isCatalogModel(pid));
     if (needsCatalog && this.catalog?.list) await this.catalog.list().catch(() => {});
     const provider = this.selectedProvider(task.providerId, task.workspaceKind);
     const providerKey = providerIdentity(task.providerId, provider || {});
@@ -5535,6 +5576,9 @@ export class Runtime {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const task = this.getTask(id);
     if (!task || task.fixtureId || task.crewMember) return { ok: false, skipped: true, task };
+    if (this.getPrivacy().settings.ephemeralSession === true) {
+      return { ok: false, skipped: true, reason: 'ephemeral', title: task.title, task };
+    }
     if (!force && (task.titleSource === 'owner' || task.titleSource === 'ai')) {
       return { ok: true, skipped: true, title: task.title, source: task.titleSource, task };
     }
@@ -5550,14 +5594,19 @@ export class Runtime {
     }
     this._retitlingTasks.add(id);
     this._bgSweepControllers.add(ctrl);
+    const taskAborts = this._vizAborts?.get(id) || new Set();
+    taskAborts.add(ctrl);
+    if (this._vizAborts) this._vizAborts.set(id, taskAborts);
     try {
       const events = this.getRecentEvents(id, 24);
       const gen = await generateWittyChatTitle({ runtime: this, task, events, signal: ctrl.signal });
-      if (this.closed || ctrl.signal.aborted || this._burnEpoch !== burnEpoch) return { ok: false, closed: true };
-      const nextTitle = gen?.title ? String(gen.title).trim().slice(0, 140) : '';
-      if (!nextTitle) return { ok: false, task: this.getTask(id) };
+      if (this.closed || ctrl.signal.aborted || this._burnEpoch !== burnEpoch || this.getPrivacy().settings.ephemeralSession === true) {
+        return { ok: false, closed: true };
+      }
       let current;
       try { current = this.getTask(id); } catch { return { ok: false, deleted: true }; }
+      const nextTitle = gen?.title ? String(gen.title).trim().slice(0, 140) : '';
+      if (!nextTitle) return { ok: false, task: current };
       if (!force && current.titleSource === 'owner') {
         return { ok: true, skipped: true, title: current.title, source: 'owner', task: current };
       }
@@ -5574,6 +5623,8 @@ export class Runtime {
       return { ok: true, title: updated.title, source: nextSource, providerId: gen.providerId || null, task: updated };
     } finally {
       this._bgSweepControllers.delete(ctrl);
+      taskAborts.delete(ctrl);
+      if (this._vizAborts && taskAborts.size === 0) this._vizAborts.delete(id);
       if (signal) signal.removeEventListener('abort', onAbort);
       this._retitlingTasks.delete(id);
     }
@@ -5609,7 +5660,7 @@ export class Runtime {
     const lock = new Promise(resolve => { releaseLock = resolve; });
     this.broker.locks.set(id, lock);
     try {
-      const needsCatalog = [...(source.providers || []), ...(source.answerRace?.models || [])].some(pid => isCatalogModel(pid));
+      const needsCatalog = [...(source.providers || []), ...(source.answerRace?.models || []), ...(source.answerRace?.judge ? [source.answerRace.judge] : [])].some(pid => isCatalogModel(pid));
       if (needsCatalog && this.catalog?.list) await this.catalog.list().catch(() => {});
       await copyWorkspaceSafely(source.workspace, newWorkspace);
       if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
@@ -5635,6 +5686,11 @@ export class Runtime {
         ok: e.data?.result?.ok !== false && e.data?.status !== 'failed'
       }));
       const ensuredSource = this._ensureLiveProviderTask(source);
+      const liveSourceProviders = (ensuredSource.providers || []).filter(pid => {
+        const p = this.selectedProvider(pid, source.workspaceKind);
+        return Boolean(p && p.available !== false && !p.closed);
+      });
+      const forkProviders = liveSourceProviders.length ? liveSourceProviders : [...(ensuredSource.providers || [])];
       const forkTitle = (typeof title === 'string' && title.trim()) ? title.trim() : `${source.title} (fork)`.slice(0, 200);
       const created = await this.createTask({
         title: forkTitle,
@@ -5642,7 +5698,7 @@ export class Runtime {
         constraints: structuredClone(source.constraints || []),
         workspace: newWorkspace,
         workspaceKind: source.workspaceKind,
-        providers: [...(ensuredSource.providers || [])],
+        providers: forkProviders,
         policy: structuredClone(source.policy),
         execution: structuredClone(source.execution),
         checks: structuredClone(source.checks || []),
@@ -6321,6 +6377,14 @@ export class Runtime {
   async _executeScheduledJob(job, run) {
     if (this.closed) return { status: 'cancelled', error: 'Runtime is closing.' };
     const privacy = this.getPrivacy().settings;
+    if (privacy.ephemeralSession === true) {
+      return {
+        status: 'blocked',
+        error: privacy.localOnly
+          ? 'Airgap Lockdown & Ephemeral / Burn Bag mode are active — scheduled persistent runs are paused.'
+          : 'Ephemeral / Burn Bag mode is active — scheduled persistent runs are paused.',
+      };
+    }
     const filtered = this._privacyFilteredProviders();
     const isLive = p => p && p.kind && p.kind !== 'scripted' && p.available !== false && !p.closed;
 

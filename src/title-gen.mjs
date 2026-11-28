@@ -48,7 +48,7 @@ export function cleanInstantTitle(rawText = '', fallback = 'New conversation') {
   return s || fallback;
 }
 
-export function sanitizeGeneratedTitle(raw = '') {
+export function sanitizeGeneratedTitle(raw = '', extraSecrets = []) {
   const firstLine = String(raw || '').replace(/\0/g, '').split(/\r?\n/).map(l => l.trim()).find(Boolean) || '';
   let s = firstLine.replace(/\s+/g, ' ').trim();
   for (let i = 0; i < 4; i += 1) {
@@ -62,8 +62,8 @@ export function sanitizeGeneratedTitle(raw = '') {
   }
   if (!s || s.length < 3 || s.length > 72) return null;
   if (/^(?:untitled|new\s+chat|new\s+conversation|conversation|chat)$/i.test(s)) return null;
-  const red = redactOutboundText(s, []);
-  if (red.redactedCount > 0 || red.text !== s) return null;
+  const red = redactOutboundText(s, Array.isArray(extraSecrets) ? extraSecrets : []);
+  if (red.count > 0 || red.text !== s) return null;
   return s;
 }
 
@@ -78,36 +78,51 @@ function selectFastTitleProviders(runtime, task, privacy) {
     candidates.push(p);
   };
 
-  // 1. Prefer fast/flash/mini/local HTTP providers first (0.5–1.5s, tiny token cost)
   const all = [...(runtime?.providers?.values?.() || [])];
-  const fastRanked = all
-    .filter(p => p && p.kind === 'http' && p.available !== false && !p.closed && checkProviderPrivacyAllowed(p, privacy).allowed)
-    .sort((a, b) => {
-      const score = (p) => {
-        const hay = `${p.id} ${p.model || ''} ${p.label || ''}`.toLowerCase();
-        if (p.tier === 'local') return 100;
-        if (/flash|mini|haiku|nano|fast|lite|turbo|small/.test(hay)) return 90;
-        if (/sonnet|gemini-4|gpt-5|deepseek|glm|qwen/.test(hay)) return 70;
-        return 50;
-      };
-      return score(b) - score(a);
-    });
-  for (const p of fastRanked.slice(0, 2)) add(p);
 
-  // 2. Active task provider (including Venice catalog directChat models!)
-  if (task?.providerId) {
+  // 1. Zero-egress local HTTP providers first
+  const localHttp = all.filter(p => p && p.kind === 'http' && p.tier === 'local' && p.available !== false && !p.closed && checkProviderPrivacyAllowed(p, privacy).allowed);
+  for (const p of localHttp.slice(0, 1)) add(p);
+
+  // 2. Active task provider & its route peers (keeps Venice ZDR chats on Venice instead of leaking to unrelated clouds)
+  const taskRouteIds = [task?.providerId, ...(Array.isArray(task?.providers) ? task.providers : [])].filter(Boolean);
+  for (const pid of taskRouteIds.slice(0, 3)) {
     try {
-      const active = runtime.selectedProvider?.(task.providerId, task.workspaceKind);
-      add(active);
+      const active = runtime.selectedProvider?.(pid, task.workspaceKind);
+      if (active && (active.kind === 'http' || active.directChat)) add(active);
     } catch {}
   }
 
-  // 3. Configured Overseer (often already a snappy model)
-  const ov = runtime?._resolveOverseer?.();
-  if (ov?.provider) add(ov.provider);
+  // 3. Fast/flash/mini HTTP providers if we still need fallbacks (e.g. imported chats with no provider)
+  if (candidates.length < 2) {
+    const fastRanked = all
+      .filter(p => p && p.kind === 'http' && p.available !== false && !p.closed && checkProviderPrivacyAllowed(p, privacy).allowed)
+      .sort((a, b) => {
+        const score = (p) => {
+          const hay = `${p.id} ${p.model || ''} ${p.label || ''}`.toLowerCase();
+          if (p.tier === 'local') return 100;
+          if (/flash|mini|haiku|nano|fast|lite|turbo|small/.test(hay)) return 90;
+          if (/sonnet|gemini-4|gpt-5|deepseek|glm|qwen/.test(hay)) return 70;
+          return 50;
+        };
+        return score(b) - score(a);
+      });
+    for (const p of fastRanked.slice(0, 2)) add(p);
+  }
 
-  // 4. Any other eligible live provider (including local CLI/ACP if nothing else)
-  for (const p of all) add(p);
+  // 4. Configured Overseer (if HTTP)
+  if (candidates.length < 2) {
+    const ov = runtime?._resolveOverseer?.();
+    if (ov?.provider && (ov.provider.kind === 'http' || ov.provider.directChat)) add(ov.provider);
+  }
+
+  // 5. Fallback to local CLI/ACP ONLY when zero HTTP/catalog candidates exist
+  if (!candidates.length) {
+    for (const pid of taskRouteIds.slice(0, 1)) {
+      try { add(runtime.selectedProvider?.(pid, task.workspaceKind)); } catch {}
+    }
+    for (const p of all) add(p);
+  }
 
   return candidates.slice(0, 3);
 }
@@ -117,21 +132,32 @@ export async function generateWittyChatTitle({
   task,
   events = [],
   signal = null,
+  timeoutMs = 12000,
 } = {}) {
   if (!runtime || !task) return { ok: false, reason: 'missing_task' };
   const { privacy, onOutbound, extraSecrets } = runtime.outboundOptions
     ? runtime.outboundOptions()
     : { privacy: DEFAULT_PRIVACY_SETTINGS, onOutbound: undefined, extraSecrets: [] };
 
+  const rawObjective = task.routing?.originalObjective || task.objective || task.title || '';
   const providers = selectFastTitleProviders(runtime, task, privacy);
   if (!providers.length) {
-    const instant = cleanInstantTitle(task.objective || task.title);
+    const instant = cleanInstantTitle(rawObjective);
     return { ok: true, title: instant, source: 'heuristic', providerId: null };
   }
 
-  const firstReply = (Array.isArray(events) ? events : [])
-    .find(e => e && e.type === 'model.response' && !e.data?.superseded && e.data?.response?.type === 'message' && typeof e.data.response.text === 'string');
-  const objectiveClean = redactOutboundText(String(task.objective || '').slice(0, 900), extraSecrets).text;
+  const validReplies = (Array.isArray(events) ? events : []).filter(e =>
+    e && e.type === 'model.response'
+    && !e.data?.superseded
+    && !e.data?.declined
+    && e.data?.replyOutcome?.kind !== 'declined'
+    && e.data?.response?.type === 'message'
+    && e.data?.response?.finish !== 'refusal'
+    && typeof e.data?.response?.text === 'string'
+    && e.data.response.text.trim()
+  );
+  const firstReply = validReplies.at(-1) || null;
+  const objectiveClean = redactOutboundText(String(rawObjective).slice(0, 900), extraSecrets).text;
   const replySnippet = firstReply
     ? redactOutboundText(String(firstReply.data.response.text || '').slice(0, 500), extraSecrets).text
     : '';
@@ -147,6 +173,11 @@ export async function generateWittyChatTitle({
     ...(task.sourcePath ? { project: String(task.sourcePath).split(/[\\/]/).filter(Boolean).at(-1) } : {}),
   });
 
+  const timed = AbortSignal.timeout(Math.max(2000, Number(timeoutMs) || 12000));
+  const combinedSignal = (signal && typeof signal === 'object' && 'aborted' in signal)
+    ? AbortSignal.any([signal, timed])
+    : timed;
+
   const res = await callOverseerChain({
     provider: providers[0],
     backupProviders: providers.slice(1),
@@ -155,11 +186,11 @@ export async function generateWittyChatTitle({
     privacy,
     onOutbound,
     extraSecrets,
-    signal,
+    signal: combinedSignal,
     maxTokens: 120,
   });
 
-  const candidateTitle = sanitizeGeneratedTitle(res?.json?.title || res?.raw || '');
+  const candidateTitle = sanitizeGeneratedTitle(res?.json?.title || res?.text || '', extraSecrets);
   if (res?.ok && candidateTitle) {
     return {
       ok: true,
@@ -169,6 +200,6 @@ export async function generateWittyChatTitle({
     };
   }
 
-  const instant = cleanInstantTitle(task.objective || task.title);
+  const instant = cleanInstantTitle(rawObjective);
   return { ok: true, title: instant, source: 'heuristic', providerId: null };
 }

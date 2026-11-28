@@ -357,8 +357,9 @@ export class MemoryStore {
     if (typeof content !== 'string' || !content.trim() || content.trim().length > 4000 || content.includes('\0')) {
       throw error('INVALID_MEMORY', 'Memory content must be 1–4000 characters without NUL bytes.');
     }
+    const rawTags = normalizeTags(tags);
     if (checkAdmission) {
-      const verdict = detectMemoryPoisoning(title, content);
+      const verdict = detectMemoryPoisoning(title, `${content}\n${rawTags.join(' ')}`);
       if (verdict.blocked) throw error('MEMORY_ADMISSION_BLOCKED', verdict.reason);
     }
 
@@ -366,7 +367,7 @@ export class MemoryStore {
     const cleanTitle = redactOutboundText(title.trim(), secrets).text;
     const cleanContent = redactOutboundText(content.trim(), secrets).text;
     const cleanScope = normalizeMemoryScope(scope);
-    const cleanTags = normalizeTags(tags);
+    const cleanTags = normalizeTags(rawTags.map(t => redactOutboundText(t, secrets).text));
     const cleanKind = normalizeMemoryKind(kind);
     const cleanImportance = normalizeImportance(importance, cleanKind);
     const cleanConfidence = Number.isFinite(Number(confidence)) ? Math.max(0.1, Math.min(1, Number(confidence))) : 0.85;

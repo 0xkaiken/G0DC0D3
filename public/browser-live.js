@@ -139,7 +139,14 @@
     canvasEl?.addEventListener('keydown', (e) => {
       if (!statusData?.active || !statusData?.takeover || !currentTaskId) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (['Enter', 'Tab', 'Backspace', 'Escape'].includes(e.key)) {
+      if (e.key === 'Tab' && e.shiftKey) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        document.getElementById('bl-resume-agent')?.focus();
+        return;
+      }
+      if (['Enter', 'Tab', 'Backspace'].includes(e.key)) {
         e.preventDefault();
         e.stopPropagation();
         sendInteraction({ kind: 'key', key: e.key });

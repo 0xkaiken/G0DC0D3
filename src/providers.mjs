@@ -361,7 +361,17 @@ export function catalogMessages(context, { enableTools = false, aliases = null }
       if (callId) toolResultsByCallId.set(callId, toolPayload);
     }
   }
-  const turns = (context.task.followups || []).map(item => ({ role: 'user', content: item.message, time: item.appliedAt || item.createdAt, seq:anchors.get(item.id) }));
+  const compactedBeforeSeq = Number(context.task.workingSummary?.compactedBeforeSeq || 0);
+  const allFollowups = Array.isArray(context.task.followups) ? context.task.followups : [];
+  const activeFollowups = compactedBeforeSeq > 0
+    ? allFollowups.filter((item, idx) => {
+        const seq = anchors.get(item.id);
+        if (Number.isInteger(seq)) return seq > compactedBeforeSeq;
+        // Keep the latest unanchored follow-up (e.g. just added) and drop already-folded historical follow-ups
+        return idx === allFollowups.length - 1 && anchors.size === 0;
+      })
+    : allFollowups;
+  const turns = activeFollowups.map(item => ({ role: 'user', content: item.message, time: item.appliedAt || item.createdAt, seq: anchors.get(item.id) }));
   const overseerRefusedSeqs = new Set();
   for (let i = 0; i < context.history.length; i++) {
     const ev = context.history[i];
@@ -591,9 +601,21 @@ export class HttpProvider {
     const reqSignal = (signal && typeof signal === 'object' && 'aborted' in signal) ? AbortSignal.any([signal, reqTimeout]) : reqTimeout;
 
     if (this.protocol === 'anthropic') {
+      const anthMessages = [];
+      for (const m of rest) {
+        const content = typeof m.content === 'string' ? m.content.trim() : '';
+        if (!content) continue;
+        if (!anthMessages.length && m.role !== 'user') continue;
+        const prev = anthMessages.at(-1);
+        if (prev && prev.role === m.role) prev.content = `${prev.content}\n\n${content}`;
+        else anthMessages.push({ role: m.role, content });
+      }
+      if (!anthMessages.length || anthMessages.at(-1).role !== 'user') {
+        anthMessages.push({ role: 'user', content: 'Continue.' });
+      }
       const headers = { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', ...this.headers };
       if (key) headers['x-api-key'] = key;
-      const body = sanitizeSamplingParams(this.model, this.protocol, { model: this.model, max_tokens: bound, ...(sys ? { system: sys } : {}), messages: rest });
+      const body = sanitizeSamplingParams(this.model, this.protocol, { model: this.model, max_tokens: bound, ...(sys ? { system: sys } : {}), messages: anthMessages });
       const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
       opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
       const res = await fetch(this.baseUrl + '/messages', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });

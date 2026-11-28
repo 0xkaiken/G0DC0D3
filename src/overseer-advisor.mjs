@@ -198,13 +198,13 @@ export function collectAdvisorSignals({ store, runtime = null, focusTaskId = nul
   };
 }
 
-function buildDeterministicProposals(signals, settings) {
+function buildDeterministicProposals(signals, settings, extraSecrets = []) {
   const proposals = [];
 
   // 1. Repeated user corrections -> Memory 3.0 preference or Prompt customAppend rule
   if (signals.corrections.length >= 2 && settings.allowPromptProposals !== false) {
     const safeCorrections = signals.corrections
-      .map(c => ({ ...c, text: redactOutboundText(c.text).text.replace(/\0/g, '').trim() }))
+      .map(c => ({ ...c, text: redactOutboundText(c.text, extraSecrets).text.replace(/\0/g, '').trim() }))
       .filter(c => c.text && !detectMemoryPoisoning('', c.text).blocked);
     if (safeCorrections.length >= 2) {
       const bullets = safeCorrections.slice(0, 3).map(c => `- ${c.text}`).join('\n');
@@ -228,7 +228,7 @@ function buildDeterministicProposals(signals, settings) {
   // 2. Repeated workflow prompt -> Reusable /skill
   if (signals.repeatedWorkflows.length > 0 && settings.allowSkillProposals !== false) {
     const wf = signals.repeatedWorkflows[0];
-    const cleanSample = redactOutboundText(wf.sample).text.replace(/\0/g, '').trim();
+    const cleanSample = redactOutboundText(wf.sample, extraSecrets).text.replace(/\0/g, '').trim();
     if (cleanSample && !detectMemoryPoisoning(wf.prefix, cleanSample).blocked) {
       const slug = wf.prefix.replace(/[^a-z0-9]+/g, '-').replace(/^[_-]+|[_-]+$/g, '').slice(0, 28) || 'saved-workflow';
       proposals.push({
@@ -252,18 +252,24 @@ function buildDeterministicProposals(signals, settings) {
   if (signals.topToolErrors.length > 0) {
     const top = signals.topToolErrors[0];
     if (top.count >= 3 && settings.allowPromptProposals !== false) {
-      proposals.push({
-        kind: 'prompt_patch',
-        impact: 'high',
-        title: `Add guardrail for recurring ${top.key} errors`,
-        rationale: `${top.key} failed ${top.count} times across recent sessions. Appending a concise pre-call check to your Global System Appendix cuts wasted retries.`,
-        evidence: `${top.count}× ${top.key} failures in recent tool traces`,
-        action: {
-          type: 'append_prompt',
-          target: 'customAppend',
-          appendText: `Before calling ${top.key.split(':')[0]}, double-check exact arguments and current file/state hashes to prevent ${top.key.split(':')[1] || 'tool'} errors.`,
-        },
-      });
+      const appendText = redactOutboundText(
+        `Before calling ${top.key.split(':')[0]}, double-check exact arguments and current file/state hashes to prevent ${top.key.split(':')[1] || 'tool'} errors.`,
+        extraSecrets
+      ).text.replace(/\0/g, '').trim();
+      if (appendText && !detectMemoryPoisoning('', appendText).blocked) {
+        proposals.push({
+          kind: 'prompt_patch',
+          impact: 'high',
+          title: `Add guardrail for recurring ${top.key} errors`,
+          rationale: `${top.key} failed ${top.count} times across recent sessions. Appending a concise pre-call check to your Global System Appendix cuts wasted retries.`,
+          evidence: `${top.count}× ${top.key} failures in recent tool traces`,
+          action: {
+            type: 'append_prompt',
+            target: 'customAppend',
+            appendText,
+          },
+        });
+      }
     }
   }
 
@@ -303,7 +309,7 @@ function buildDeterministicProposals(signals, settings) {
   return proposals;
 }
 
-function sanitizeLlmProposals(rawList, settings) {
+function sanitizeLlmProposals(rawList, settings, extraSecrets = []) {
   if (!Array.isArray(rawList)) return [];
   const out = [];
   for (const item of rawList.slice(0, 5)) {
@@ -312,14 +318,14 @@ function sanitizeLlmProposals(rawList, settings) {
     if (kind === 'prompt_patch' && settings.allowPromptProposals === false) continue;
     if (kind === 'skill_create' && settings.allowSkillProposals === false) continue;
     if (kind === 'framework_idea' && settings.allowFrameworkProposals === false) continue;
-    const title = String(item.title || '').trim().slice(0, 120);
-    const rationale = String(item.rationale || '').trim().slice(0, 360);
+    const title = redactOutboundText(String(item.title || '').replace(/[\0\r\n]+/g, ' ').trim(), extraSecrets).text.slice(0, 120);
+    const rationale = redactOutboundText(String(item.rationale || '').replace(/\0/g, '').trim(), extraSecrets).text.slice(0, 360);
     if (!title || !rationale) continue;
     const impact = VALID_IMPACTS.has(item.impact) ? item.impact : 'medium';
-    const evidence = String(item.evidence || 'Synthesized from recent local telemetry').trim().slice(0, 200);
+    const evidence = redactOutboundText(String(item.evidence || 'Synthesized from recent local telemetry').replace(/\0/g, '').trim(), extraSecrets).text.slice(0, 200);
     let action = null;
     if (kind === 'prompt_patch' && typeof item.appendText === 'string' && item.appendText.trim()) {
-      const cleanAppend = redactOutboundText(item.appendText.trim()).text.slice(0, 600);
+      const cleanAppend = redactOutboundText(item.appendText.replace(/\0/g, '').trim(), extraSecrets).text.slice(0, 600);
       if (detectMemoryPoisoning(title, cleanAppend).blocked) continue;
       action = {
         type: 'append_prompt',
@@ -328,8 +334,8 @@ function sanitizeLlmProposals(rawList, settings) {
       };
     } else if (kind === 'skill_create' && typeof item.skillName === 'string' && typeof item.skillBody === 'string' && item.skillBody.trim()) {
       const slug = item.skillName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[_-]+|[_-]+$/g, '').slice(0, 36) || 'advisor-skill';
-      const cleanDesc = redactOutboundText(String(item.skillDescription || title).replace(/[\0\r\n]+/g, ' ').trim()).text.slice(0, 160);
-      const cleanBody = redactOutboundText(item.skillBody.trim()).text.slice(0, 2000);
+      const cleanDesc = redactOutboundText(String(item.skillDescription || title).replace(/[\0\r\n]+/g, ' ').trim(), extraSecrets).text.slice(0, 160);
+      const cleanBody = redactOutboundText(item.skillBody.replace(/\0/g, '').trim(), extraSecrets).text.slice(0, 2000);
       if (detectMemoryPoisoning(cleanDesc, cleanBody).blocked) continue;
       action = {
         type: 'save_skill',
@@ -339,8 +345,8 @@ function sanitizeLlmProposals(rawList, settings) {
         body: cleanBody,
       };
     } else if (kind === 'memory_rule' && typeof item.memoryContent === 'string' && item.memoryContent.trim()) {
-      const cleanMemTitle = redactOutboundText(String(item.memoryTitle || title).replace(/[\0\r\n]+/g, ' ').trim()).text.slice(0, 100);
-      const cleanMemBody = redactOutboundText(item.memoryContent.replace(/\0/g, '').trim()).text.slice(0, 800);
+      const cleanMemTitle = redactOutboundText(String(item.memoryTitle || title).replace(/[\0\r\n]+/g, ' ').trim(), extraSecrets).text.slice(0, 100);
+      const cleanMemBody = redactOutboundText(item.memoryContent.replace(/\0/g, '').trim(), extraSecrets).text.slice(0, 800);
       if (!cleanMemTitle || !cleanMemBody || detectMemoryPoisoning(cleanMemTitle, cleanMemBody).blocked) continue;
       action = {
         type: 'save_memory',
@@ -353,7 +359,7 @@ function sanitizeLlmProposals(rawList, settings) {
       action = {
         type: 'framework_spec',
         target: 'framework',
-        spec: redactOutboundText(String(item.spec || `${title}\n\n${rationale}`).trim()).text.slice(0, 1200),
+        spec: redactOutboundText(String(item.spec || `${title}\n\n${rationale}`).replace(/\0/g, '').trim(), extraSecrets).text.slice(0, 1200),
       };
     }
     if (!action) continue;
@@ -395,7 +401,7 @@ async function synthesizeLlmProposals({ overseer, signals, settings, customInstr
   return {
     providerId: res.providerId || overseer.provider.id,
     headline: typeof res.json.headline === 'string' && res.json.headline.trim() ? res.json.headline.trim().slice(0, 140) : null,
-    proposals: sanitizeLlmProposals(res.json.proposals, settings),
+    proposals: sanitizeLlmProposals(res.json.proposals, settings, extraSecrets),
   };
 }
 
@@ -415,7 +421,7 @@ export async function runAdvisorAnalysis({
 } = {}) {
   const startedAt = Date.now();
   const signals = collectAdvisorSignals({ store, runtime, focusTaskId });
-  const detProposals = buildDeterministicProposals(signals, settings);
+  const detProposals = buildDeterministicProposals(signals, settings, extraSecrets);
 
   let llmResult = null;
   if (settings.useOverseerLlm !== false && overseer?.provider && (signals.sampledTasks > 0 || trigger === 'manual')) {
@@ -500,18 +506,19 @@ async function resolveNonCollidingSkillSlug(dataDir, rawSlug) {
   return `${base.slice(0, 36)}-${randomUUID().slice(0, 4)}`;
 }
 
-export async function applyAdvisorProposal({ proposal, runtime, dataDir }) {
+export async function applyAdvisorProposal({ proposal, runtime, dataDir, extraSecrets = null }) {
   if (!proposal || !proposal.action) {
     throw Object.assign(new Error('Proposal has no executable action.'), { status: 400, code: 'INVALID_PROPOSAL' });
   }
+  const secrets = Array.isArray(extraSecrets) ? extraSecrets : (runtime?.outboundOptions?.().extraSecrets || []);
   const act = proposal.action;
 
   if (act.type === 'append_prompt') {
     const current = runtime.getTransparencyConfig?.() || {};
     const existing = String(current.prompts?.customAppend || '').trim();
-    const rawAddition = String(act.appendText || '').trim();
+    const rawAddition = String(act.appendText || '').replace(/\0/g, '').trim();
     if (!rawAddition) throw Object.assign(new Error('Prompt addition is empty.'), { status: 400, code: 'INVALID_PROPOSAL' });
-    const addition = redactOutboundText(rawAddition).text.trim();
+    const addition = redactOutboundText(rawAddition, secrets).text.trim();
     if (detectMemoryPoisoning(proposal.title || '', addition).blocked) {
       throw Object.assign(new Error('Refused to append prompt text matching injection/exfiltration signatures.'), { status: 400, code: 'ADVISOR_UNSAFE_CONTENT' });
     }
@@ -524,8 +531,8 @@ export async function applyAdvisorProposal({ proposal, runtime, dataDir }) {
   }
 
   if (act.type === 'save_skill') {
-    const cleanDescription = redactOutboundText(String(act.description || proposal.title || '').replace(/[\0\r\n]+/g, ' ').trim()).text.slice(0, 160);
-    const cleanBody = redactOutboundText(String(act.body || '').replace(/\0/g, '').trim()).text;
+    const cleanDescription = redactOutboundText(String(act.description || proposal.title || '').replace(/[\0\r\n]+/g, ' ').trim(), secrets).text.slice(0, 160);
+    const cleanBody = redactOutboundText(String(act.body || '').replace(/\0/g, '').trim(), secrets).text;
     if (!cleanBody) throw Object.assign(new Error('Skill body is empty.'), { status: 400, code: 'INVALID_PROPOSAL' });
     if (detectMemoryPoisoning(cleanDescription, cleanBody).blocked) {
       throw Object.assign(new Error('Refused to create skill matching injection/exfiltration signatures.'), { status: 400, code: 'ADVISOR_UNSAFE_CONTENT' });
@@ -541,8 +548,8 @@ export async function applyAdvisorProposal({ proposal, runtime, dataDir }) {
   }
 
   if (act.type === 'save_memory') {
-    const cleanTitle = redactOutboundText(String(act.title || proposal.title || '').replace(/[\0\r\n]+/g, ' ').trim()).text.slice(0, 100);
-    const cleanContent = redactOutboundText(String(act.content || '').replace(/\0/g, '').trim()).text.slice(0, 4000);
+    const cleanTitle = redactOutboundText(String(act.title || proposal.title || '').replace(/[\0\r\n]+/g, ' ').trim(), secrets).text.slice(0, 100);
+    const cleanContent = redactOutboundText(String(act.content || '').replace(/\0/g, '').trim(), secrets).text.slice(0, 4000);
     if (!cleanTitle || !cleanContent) throw Object.assign(new Error('Memory content is empty.'), { status: 400, code: 'INVALID_PROPOSAL' });
     if (detectMemoryPoisoning(cleanTitle, cleanContent).blocked) {
       throw Object.assign(new Error('Refused to save memory matching injection/exfiltration signatures.'), { status: 400, code: 'ADVISOR_UNSAFE_CONTENT' });
@@ -560,6 +567,10 @@ export async function applyAdvisorProposal({ proposal, runtime, dataDir }) {
   }
 
   if (act.type === 'update_overwatch') {
+    const cur = runtime.getOverwatch?.()?.settings;
+    if (cur?.mode === 'active') {
+      return { applied: true, detail: 'Overwatch is already in Active Monitor mode (kept stricter setting).' };
+    }
     runtime.updateOverwatch(act.patch || { mode: 'scheduled', schedule: '0 9 * * *' });
     return { applied: true, detail: 'Updated Overseer Overwatch schedule.' };
   }

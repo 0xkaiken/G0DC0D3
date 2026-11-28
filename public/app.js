@@ -512,9 +512,11 @@ function syncAdaptiveCompactUI() {
   const shell = $('#composer-shell');
   if (shell) {
     const w = shell.getBoundingClientRect().width;
-    const widthThreshold = appMode === 'godcode' ? 620 : 520;
+    const widthThreshold = appMode === 'godcode' ? 760 : 640;
     const manuallySquished = manualComposerHeight !== null && manualComposerHeight <= 72;
-    const isCompact = (w > 0 && w < widthThreshold) || manuallySquished;
+    const opts = $('#composer-options');
+    const overflows = Boolean(opts && !shell.classList.contains('composer-compact') && opts.scrollWidth > opts.clientWidth + 2);
+    const isCompact = (w > 0 && w < widthThreshold) || manuallySquished || overflows;
     const wasCompact = shell.classList.contains('composer-compact');
     shell.classList.toggle('composer-compact', isCompact);
     if (wasCompact && !isCompact) setComposerOptionsOpen(false);
@@ -1143,8 +1145,12 @@ async function renameTaskAction(task, nextTitle) {
   }
 }
 
+const retitlingTasks = new Set();
+
 async function retitleTaskAction(task) {
-  if (!task) return null;
+  if (!task || task.fixtureId || retitlingTasks.has(task.id)) return null;
+  retitlingTasks.add(task.id);
+  renderTasks(true);
   toast('Conjuring a sharper title…');
   try {
     const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/retitle`, {
@@ -1152,12 +1158,16 @@ async function retitleTaskAction(task) {
       body: JSON.stringify({ force: true }),
     });
     const updated = res.task;
+    if (!res.ok) {
+      toast(res.reason === 'ephemeral' ? 'Auto-titling is paused in Ephemeral / Burn Bag mode.' : res.busy ? 'Already generating a title…' : 'Could not auto-title this conversation.');
+      return null;
+    }
     if (updated) {
       const idx = state.tasks.findIndex(t => t.id === updated.id);
       if (idx >= 0) state.tasks[idx] = { ...state.tasks[idx], title: updated.title, titleSource: updated.titleSource, updatedAt: updated.updatedAt };
       if (selectedData?.task?.id === updated.id) {
         selectedData.task = updated;
-        setText('#selected-title', updated.title);
+        if (!$('#selected-title .inline-rename-input')) setText('#selected-title', updated.title);
         setText('#workspace-subcontext', updated.title);
       }
       renderTasks(true);
@@ -1167,6 +1177,9 @@ async function retitleTaskAction(task) {
   } catch (error) {
     toast(error.message || 'Could not auto-title conversation.');
     return null;
+  } finally {
+    retitlingTasks.delete(task.id);
+    renderTasks(true);
   }
 }
 
@@ -2236,6 +2249,7 @@ function chooseTab(name) {
 
 function newConversation() {
   window.closeChatCode?.();
+  if (document.body.classList.contains('inspector-open')) setInspector(false);
   lastDetectedArtifact = null;
   closeArtifactDock({ recordDismiss: false });
   composerAutocompleteState.hide?.();
@@ -4344,7 +4358,8 @@ function renderTasks(force = false) {
   const deleteSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 6h10M8 6V4h4v2M6.5 6l.7 10h5.6l.7-10"/></svg>';
   $('#task-list').innerHTML = tasks.length ? [...groups.values()].map(group => `<section class="task-project-group">${showGroupHeadings ? `<h3 class="task-project-heading" title="${escapeHTML(group.label)}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5l2 2h7v9H3z"/></svg><span>${escapeHTML(group.label)}</span></h3>` : ''}${group.tasks.map(task => {
     const busy = ACTIVE.has(task.status) || task.draining;
-    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}" data-task-row="${escapeHTML(task.id)}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${escapeHTML(task.id)}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${escapeHTML(task.title || 'Untitled task')} — ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${escapeHTML(task.title || 'Untitled task')}</span>${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pip" title="Approval required">!</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action task-row-retitle" data-retitle-task="${escapeHTML(task.id)}" title="Auto-title with flair (/retitle)" aria-label="Auto-title ${escapeHTML(task.title || 'conversation')}">${retitleSvg}</button><button type="button" class="icon-button task-row-action" data-rename-task="${escapeHTML(task.id)}" title="Rename conversation" aria-label="Rename ${escapeHTML(task.title || 'conversation')}">${renameSvg}</button>${!busy ? `<button type="button" class="icon-button task-row-action task-row-delete" data-delete-task="${escapeHTML(task.id)}" title="Delete conversation" aria-label="Delete ${escapeHTML(task.title || 'conversation')}">${deleteSvg}</button>` : ''}</span></div>`;
+    const isRetitling = retitlingTasks.has(task.id);
+    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}" data-task-row="${escapeHTML(task.id)}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${escapeHTML(task.id)}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${escapeHTML(task.title || 'Untitled task')} — ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${escapeHTML(task.title || 'Untitled task')}</span>${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pip" title="Approval required">!</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions">${!task.fixtureId ? `<button type="button" class="icon-button task-row-action task-row-retitle" data-retitle-task="${escapeHTML(task.id)}" ${isRetitling ? 'disabled' : ''} title="${isRetitling ? 'Generating title…' : 'Auto-title with flair (/retitle)'}" aria-label="Auto-title ${escapeHTML(task.title || 'conversation')}">${retitleSvg}</button>` : ''}<button type="button" class="icon-button task-row-action" data-rename-task="${escapeHTML(task.id)}" title="Rename conversation" aria-label="Rename ${escapeHTML(task.title || 'conversation')}">${renameSvg}</button>${!busy ? `<button type="button" class="icon-button task-row-action task-row-delete" data-delete-task="${escapeHTML(task.id)}" title="Delete conversation" aria-label="Delete ${escapeHTML(task.title || 'conversation')}">${deleteSvg}</button>` : ''}</span></div>`;
   }).join('')}</section>`).join('') : `<p class="sidebar-empty">${query ? 'No matching conversations.' : 'Your conversations will appear here.'}</p>`;
 }
 
@@ -7663,7 +7678,13 @@ async function refresh() {
     updateHeaderServicesBadge();
     if (!servicesLoadedOnce && !servicesBusy) loadServices();
     setVisible('#global-error', false);
-    setText('#version-label', data.version ? `v${data.version}` : 'MVP');
+    const verStr = data.version ? `v${data.version}` : 'MVP';
+    setText('#version-label', verStr);
+    const aboutBtn = $('#about-open');
+    if (aboutBtn && data.version) {
+      aboutBtn.title = `About G0DM0D3 (${verStr})`;
+      aboutBtn.setAttribute('aria-label', `About G0DM0D3 (${verStr})`);
+    }
     renderTasks();
     renderFixtures();
     if (!selectedId && state.tasks.length && !welcomeRequested) {
@@ -7904,8 +7925,11 @@ async function saveRoute(event, catalogRoute) {
   if (!selectedId || routeTaskId !== selectedId || routeBusy || isCrewBusy()) return;
   const taskId = selectedId;
   const preferred = $('#route-preferred').value;
-  const primaryChanged = preferred !== taskProviders(selectedData.task)[0];
-  const providerIds = catalogId(preferred) ? catalogRoute || [preferred] : primaryChanged ? [preferred] : orderedProviders([...new Set([...$$('#route-options input:checked').map(input => input.value), preferred])].filter(Boolean), preferred);
+  const existingRoute = taskProviders(selectedData.task);
+  const primaryChanged = preferred !== existingRoute[0];
+  const providerIds = catalogId(preferred)
+    ? (catalogRoute || (existingRoute[0] === preferred ? existingRoute.filter(catalogId) : [preferred]))
+    : primaryChanged ? [preferred] : orderedProviders([...new Set([...$$('#route-options input:checked').map(input => input.value), preferred])].filter(Boolean), preferred);
   if (!providerIds.length) { setText('#route-feedback', 'Select at least one configured provider.'); $('#route-feedback').classList.add('error'); return; }
   const focus = document.activeElement?.closest('#route-form input');
   const focusKey = focus ? {name:focus.name,value:focus.value} : null;
@@ -8839,14 +8863,24 @@ function closeUltraPopover() {
   lastDialogCloseAt = Date.now();
 }
 
+function resolveAnchorRect(btn) {
+  const rect = btn?.getBoundingClientRect?.();
+  if (rect && (rect.width > 0 || rect.height > 0)) return rect;
+  const toggleRect = $('#composer-options-toggle')?.getBoundingClientRect?.();
+  if (toggleRect && (toggleRect.width > 0 || toggleRect.height > 0)) return toggleRect;
+  const formRect = $('#composer-form')?.getBoundingClientRect?.();
+  if (formRect && (formRect.width > 0 || formRect.height > 0)) return formRect;
+  return { left: 16, top: Math.max(180, window.innerHeight - 120), width: 100, height: 32 };
+}
+
 function positionUltraPopover() {
   const pop = $('#ultra-popover');
   const btn = $('#composer-race');
   if (!pop || !btn || pop.classList.contains('hidden')) return;
-  const rect = btn.getBoundingClientRect();
+  const rect = resolveAnchorRect(btn);
   const popW = Math.min(368, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
-  const bottom = Math.max(12, window.innerHeight - rect.top + 8);
+  const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
   pop.style.left = `${Math.round(left)}px`;
   pop.style.bottom = `${Math.round(bottom)}px`;
 }
@@ -9038,10 +9072,10 @@ function positionEffortPopover() {
   const pop = $('#effort-popover');
   const btn = $('#composer-effort');
   if (!pop || !btn || pop.classList.contains('hidden')) return;
-  const rect = btn.getBoundingClientRect();
+  const rect = resolveAnchorRect(btn);
   const popW = Math.min(320, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
-  const bottom = Math.max(12, window.innerHeight - rect.top + 8);
+  const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
   pop.style.left = `${Math.round(left)}px`;
   pop.style.bottom = `${Math.round(bottom)}px`;
 }
@@ -9296,10 +9330,10 @@ function positionProjectPopover() {
   const pop = $('#project-popover');
   const btn = $('#composer-project');
   if (!pop || !btn || pop.classList.contains('hidden')) return;
-  const rect = btn.getBoundingClientRect();
+  const rect = resolveAnchorRect(btn);
   const popW = Math.min(400, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
-  const bottom = Math.max(12, window.innerHeight - rect.top + 8);
+  const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
   pop.style.left = `${Math.round(left)}px`;
   pop.style.bottom = `${Math.round(bottom)}px`;
 }
@@ -11185,21 +11219,36 @@ async function selectModel(id, {scope = pickerScope, backup} = {}) {
   const lock = modelSelectionLock(task);
   if (lock) throw new Error(lock);
   const previous = task ? taskProviders(task) : newConversationProviders();
-  let fallbacks = backup === undefined ? previous.slice(1).filter(other => other !== id && catalogId(other) === catalogId(id)) : backup ? [backup] : [];
-  if (catalogId(id) && backup === undefined && id !== previous[0]) {
-    const savedForPrimary = preferredVeniceBackup?.primary === id ? preferredVeniceBackup.id : undefined;
-    const automatic = savedForPrimary !== undefined ? savedForPrimary : RecoveryUI.recommendedBackup(veniceCatalog.models, id);
-    fallbacks = automatic && automatic !== id ? [automatic] : [];
+  const pol = task ? RecoveryUI.policy(task) : RecoveryUI.policy(null);
+  const godmodeOn = pol.mode !== 'ask' && (pol.maxAttempts || 0) > 0;
+  let fallbacks = backup === undefined
+    ? previous.slice(1).filter(other => other !== id && catalogId(other) === catalogId(id))
+    : backup
+      ? (catalogId(id) && godmodeOn
+          ? [...new Set([backup, ...previous.slice(1).filter(other => other !== id && other !== backup && catalogId(other))])].slice(0, 5)
+          : [backup])
+      : [];
+  if (catalogId(id) && backup === undefined) {
+    if (godmodeOn) {
+      const stack = (RecoveryUI.buildGodmodeLiberatedStack?.(liveProviders(), state.veniceConnectionId, veniceCatalog.models, 6) || [])
+        .filter(other => catalogId(other) && other !== id);
+      const savedForPrimary = preferredVeniceBackup?.primary === id ? preferredVeniceBackup.id : undefined;
+      if (savedForPrimary === null) fallbacks = [];
+      else fallbacks = [...new Set([...(savedForPrimary ? [savedForPrimary] : []), ...stack, ...fallbacks])].filter(other => other !== id && catalogId(other)).slice(0, 5);
+    } else if (id !== previous[0]) {
+      const savedForPrimary = preferredVeniceBackup?.primary === id ? preferredVeniceBackup.id : undefined;
+      const automatic = savedForPrimary !== undefined ? savedForPrimary : RecoveryUI.recommendedBackup(veniceCatalog.models, id);
+      fallbacks = automatic && automatic !== id ? [automatic] : [];
+    }
   } else if (!catalogId(id) && backup === undefined) {
-    const pol = task ? RecoveryUI.policy(task) : RecoveryUI.policy(null);
-    if (pol.mode !== 'ask' && (pol.maxAttempts || 0) > 0 && Array.isArray(state.modelGroups)) {
+    if (godmodeOn && Array.isArray(state.modelGroups)) {
       const allGroup = state.modelGroups.find(g => g.id === 'all-smartest');
       if (allGroup?.providerIds?.length) {
         fallbacks = [...new Set([...fallbacks, ...allGroup.providerIds])].filter(other => other !== id && !catalogId(other));
       }
     }
   }
-  const providerIds = [id, ...fallbacks.filter(other => other !== id)].slice(0, 10);
+  const providerIds = [id, ...fallbacks.filter(other => other !== id)].slice(0, catalogId(id) ? 6 : 10);
   routeBusy = true;
   renderModelPicker();
   try {

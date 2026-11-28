@@ -125,6 +125,7 @@ export async function handleImportRoutes({ req, res, url, readBody, send, runtim
     let totalMemories = 0;
 
     for (const chat of targets.slice(0, 200)) {
+      if (isEphemeral()) break;
       try {
         const r = await importNormalizedChat({
           runtime,

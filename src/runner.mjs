@@ -536,31 +536,51 @@ export async function runReadOnlyWorker(entry, modules, input, { signal, timeout
 }
 
 const linuxPlaceholderRefcounts = new Map();
+const linuxPlaceholderLocks = new Map();
 
-async function acquireLinuxPlaceholder(candidate) {
-  const existing = linuxPlaceholderRefcounts.get(candidate) || 0;
-  if (existing > 0) {
-    linuxPlaceholderRefcounts.set(candidate, existing + 1);
-    return true;
-  }
+async function withLinuxPlaceholderLock(candidate, fn) {
+  const prev = linuxPlaceholderLocks.get(candidate) || Promise.resolve();
+  let release;
+  const next = new Promise(resolve => { release = resolve; });
+  const tail = prev.then(() => next);
+  linuxPlaceholderLocks.set(candidate, tail);
+  await prev;
   try {
-    await fs.mkdir(candidate, { mode: 0o000 });
-    linuxPlaceholderRefcounts.set(candidate, 1);
-    return true;
-  } catch {
-    return false;
+    return await fn();
+  } finally {
+    release();
+    if (linuxPlaceholderLocks.get(candidate) === tail) linuxPlaceholderLocks.delete(candidate);
   }
 }
 
+async function acquireLinuxPlaceholder(candidate) {
+  return withLinuxPlaceholderLock(candidate, async () => {
+    const existing = linuxPlaceholderRefcounts.get(candidate) || 0;
+    if (existing > 0) {
+      linuxPlaceholderRefcounts.set(candidate, existing + 1);
+      return true;
+    }
+    try {
+      await fs.mkdir(candidate, { mode: 0o000 });
+      linuxPlaceholderRefcounts.set(candidate, 1);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
 async function releaseLinuxPlaceholder(candidate) {
-  const count = linuxPlaceholderRefcounts.get(candidate) || 0;
-  if (count > 1) {
-    linuxPlaceholderRefcounts.set(candidate, count - 1);
-    return;
-  }
-  linuxPlaceholderRefcounts.delete(candidate);
-  await fs.chmod(candidate, 0o700).catch(() => {});
-  await fs.rmdir(candidate).catch(() => {});
+  return withLinuxPlaceholderLock(candidate, async () => {
+    const count = linuxPlaceholderRefcounts.get(candidate) || 0;
+    if (count > 1) {
+      linuxPlaceholderRefcounts.set(candidate, count - 1);
+      return;
+    }
+    linuxPlaceholderRefcounts.delete(candidate);
+    await fs.chmod(candidate, 0o700).catch(() => {});
+    await fs.rmdir(candidate).catch(() => {});
+  });
 }
 
 /** No host fallback: unsupported or denied isolation is an explicit failure. */
@@ -607,6 +627,13 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       try {
       for (const name of ['.git', '.g0dc0d3']) {
         const candidate = path.join(root, name);
+        if (linuxPlaceholderRefcounts.has(candidate) || linuxPlaceholderLocks.has(candidate)) {
+          if (await acquireLinuxPlaceholder(candidate)) {
+            heldPlaceholders.push(candidate);
+            maskedDirs.push(candidate);
+            continue;
+          }
+        }
         try {
           const st = await fs.lstat(candidate);
           if (st.isSymbolicLink()) {
@@ -620,18 +647,20 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
             if (await acquireLinuxPlaceholder(candidate)) {
               heldPlaceholders.push(candidate);
               maskedDirs.push(candidate);
+            } else {
+              throw fault('ISOLATION_UNAVAILABLE', `Unable to mask protected workspace path ${name}.`);
             }
           }
         }
       }
       for (const name of ['.claude', '.opencode']) {
         const candidate = path.join(root, name);
-        if (linuxPlaceholderRefcounts.has(candidate)) {
+        if (linuxPlaceholderRefcounts.has(candidate) || linuxPlaceholderLocks.has(candidate)) {
           if (await acquireLinuxPlaceholder(candidate)) {
             heldPlaceholders.push(candidate);
             maskedDirs.push(candidate);
+            continue;
           }
-          continue;
         }
         try {
           const st = await fs.lstat(candidate);

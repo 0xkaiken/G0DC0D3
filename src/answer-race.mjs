@@ -150,7 +150,10 @@ export async function runAnswerRace(runtime, task, epoch, signal) {
     try { runtime.store.recordDomainOutcome?.({ domain: raceDomain, ...payload }); } catch {}
   };
   const transparency = typeof runtime.getTransparencyConfig === 'function' ? runtime.getTransparencyConfig() : null;
-  const history = catalogMessages({task,history:runtime.getRecentEvents(id,200),memories:runtime._memoriesForTask?.(task) || [],transparency});
+  const rawHistory = runtime.getRecentEvents(id, 200);
+  const compactedBeforeSeq = Number(task.workingSummary?.compactedBeforeSeq || 0);
+  const filteredHistory = compactedBeforeSeq > 0 ? rawHistory.filter(e => Number(e?.seq || 0) > compactedBeforeSeq) : rawHistory;
+  const history = catalogMessages({task,history:filteredHistory,memories:runtime._memoriesForTask?.(task) || [],transparency});
   const wantsPreview = promptWantsLivePreview(task);
   const customPreviewConfigured = Boolean(transparency?.prompts && Object.hasOwn(transparency.prompts, 'livePreviewHint'));
   const editorial = wantsPreview && !customPreviewConfigured && !(history[0]?.content || '').includes('Live Preview Canvas')

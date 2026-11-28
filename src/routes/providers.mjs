@@ -7,7 +7,7 @@ import { classifyModel, MODEL_SORT_MODES } from '../model-groups.mjs';
 import { discoverAcpHarnesses } from '../acp-client.mjs';
 
 export async function handleProviderRoutes({
-  req, res, url, readBody, send,
+  req, res, url, readBody, readOptionalBody = readBody, send,
   runtime, providers, providerSettings, localProviders,
   cliConnections, modelCatalog, catalog, serviceStatus, setup, cliDiscovery,
 }) {
@@ -140,7 +140,7 @@ export async function handleProviderRoutes({
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/updates/check') {
-    await readBody(req).catch(() => ({}));
+    await readOptionalBody(req);
     const result = await checkForUpdates({ currentVersion: APP_VERSION, privacy: runtime.getPrivacy().settings });
     send(res, 200, result);
     return true;
