@@ -40,12 +40,16 @@ jobs:
 
       - name: Syntax check all runtime, frontend, bench, and script modules
         run: |
-          for f in src/*.mjs public/*.js bench/*.mjs scripts/*.mjs; do
+          for f in src/*.mjs src/routes/*.mjs public/*.js bench/*.mjs scripts/*.mjs; do
             node --check "$f"
           done
+          sh -n scripts/build-macos.sh scripts/package-macos.sh scripts/package-linux.sh
 
       - name: Run full test suite
         run: npm test
+
+      - name: Run E2E smoke suite
+        run: npm run smoke
 
       - name: Run self-optimization & overseer benchmark
         run: npm run bench:self-opt

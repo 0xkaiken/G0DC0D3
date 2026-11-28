@@ -10954,3 +10954,14 @@ window.G0DVisualizer = (function initG0DVisualizer() {
 
   return { open, close, toggle, generate, scheduleTelemetryPush, onReadyEvent, onTaskChanged, isOpen: () => isOpen };
 })();
+
+window.G0DApp = Object.freeze({
+  getState: () => state,
+  getSelectedId: () => selectedId,
+  getSelectedData: () => selectedData,
+  getPendingProject: () => pendingProject,
+  escapeHTML,
+  toast,
+  refresh,
+  api,
+});

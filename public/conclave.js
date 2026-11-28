@@ -1201,7 +1201,8 @@
           body: JSON.stringify({ mode: 'auto_arena' }),
         });
         const rJson = await res.json().catch(() => null);
-        if (typeof state !== 'undefined' && state) state.router = rJson?.settings || { ...(state.router || {}), mode: 'auto_arena' };
+        const appState = window.G0DApp?.getState?.() || (typeof state !== 'undefined' ? state : null);
+        if (appState) appState.router = rJson?.settings || { ...(appState.router || {}), mode: 'auto_arena' };
       } catch {}
       const composer = document.getElementById('composer-input');
       if (composer) {

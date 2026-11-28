@@ -14,61 +14,102 @@
   let pendingGoalPrefill = null;
   let createSubmitting = false;
   let createFeedback = '';
+  let lastTemplatesKey = '';
   const diffByRun = new Map();
 
-  function captureUiDrafts(anchor) {
-    if (!anchor) return null;
+  function captureSteerDraft(liveRegion) {
+    if (!liveRegion) return null;
+    const steerEl = liveRegion.querySelector('#ns-steer-input');
+    if (!steerEl) return null;
     const active = document.activeElement;
-    const focusInfo = active && anchor.contains(active) && active.id
-      ? {
-          id: active.id,
-          start: typeof active.selectionStart === 'number' ? active.selectionStart : null,
-          end: typeof active.selectionEnd === 'number' ? active.selectionEnd : null,
-        }
-      : null;
-    const fieldIds = [
-      'ns-goal', 'ns-repo', 'ns-eval-cmd', 'ns-metric-pattern', 'ns-direction',
-      'ns-hours', 'ns-iters', 'ns-guardrail', 'ns-target', 'ns-allowlist', 'ns-beam', 'ns-steer-input',
-    ];
-    const values = {};
-    for (const fid of fieldIds) {
-      const el = document.getElementById(fid);
-      if (el) values[fid] = el.value;
-    }
-    const checkboxIds = ['ns-keep-awake', 'ns-sandbox-eval', 'ns-eval-network'];
-    const checks = {};
-    for (const cid of checkboxIds) {
-      const el = document.getElementById(cid);
-      if (el) checks[cid] = Boolean(el.checked);
-    }
-    const advDetailsOpen = Boolean(anchor.querySelector('#ns-create-form details.settings-disclosure')?.open);
-    return { focusInfo, values, checks, advDetailsOpen };
+    return {
+      value: steerEl.value,
+      focused: active === steerEl,
+      start: typeof steerEl.selectionStart === 'number' ? steerEl.selectionStart : null,
+      end: typeof steerEl.selectionEnd === 'number' ? steerEl.selectionEnd : null,
+    };
   }
 
-  function restoreUiDrafts(anchor, snap) {
-    if (!anchor || !snap) return;
-    for (const [fid, val] of Object.entries(snap.values || {})) {
-      if (fid === 'ns-goal' && pendingGoalPrefill !== null) continue;
-      const el = document.getElementById(fid);
-      if (el && val !== undefined && el.value !== val) el.value = val;
-    }
-    for (const [cid, checked] of Object.entries(snap.checks || {})) {
-      const el = document.getElementById(cid);
-      if (el) el.checked = Boolean(checked);
-    }
-    if (snap.advDetailsOpen) {
-      const det = anchor.querySelector('#ns-create-form details.settings-disclosure');
-      if (det) det.open = true;
-    }
-    if (snap.focusInfo?.id) {
-      const el = document.getElementById(snap.focusInfo.id);
-      if (el && typeof el.focus === 'function') {
-        el.focus({ preventScroll: true });
-        if (snap.focusInfo.start !== null && typeof el.setSelectionRange === 'function') {
-          try { el.setSelectionRange(snap.focusInfo.start, snap.focusInfo.end ?? snap.focusInfo.start); } catch {}
-        }
+  function restoreSteerDraft(liveRegion, snap) {
+    if (!liveRegion || !snap) return;
+    const steerEl = liveRegion.querySelector('#ns-steer-input');
+    if (!steerEl) return;
+    if (snap.value && steerEl.value !== snap.value) steerEl.value = snap.value;
+    if (snap.focused) {
+      steerEl.focus({ preventScroll: true });
+      if (snap.start !== null && typeof steerEl.setSelectionRange === 'function') {
+        try { steerEl.setSelectionRange(snap.start, snap.end ?? snap.start); } catch {}
       }
     }
+  }
+
+  function ensureShell(anchor) {
+    if (anchor.querySelector('#northstar-card')) return;
+    anchor.innerHTML = `
+      <section class="settings-card ns-card" id="northstar-card">
+        <div class="settings-card-head">
+          <div>
+            <h4>★ North Star AutoResearch (Multi-Hour / Multi-Day Hill Climbs)</h4>
+            <p>Git-atomic keep-or-revert optimization with fresh context per iteration, dead-end graveyard, plateau escalation &amp; crash-proof resume.</p>
+          </div>
+          <button type="button" class="button button-primary hidden" id="ns-toggle-new">+ New North Star</button>
+        </div>
+        <div id="ns-live-region"></div>
+        <form id="ns-create-form" class="ns-create-form" autocomplete="off">
+          <div class="clp-templates" id="ns-templates-row"></div>
+          <div class="ns-step-grid">
+            <label class="field-label">1. North Star Goal
+              <textarea id="ns-goal" rows="2" placeholder="e.g. Minimize p50 benchmark latency in src/parser.mjs while keeping npm test green…" required></textarea>
+            </label>
+            <div class="two-fields">
+              <label class="field-label">Repository Path
+                <input type="text" id="ns-repo" placeholder="/path/to/your/repo" required>
+              </label>
+              <label class="field-label">2. Eval Command
+                <input type="text" id="ns-eval-cmd" placeholder="e.g. npm run bench or python3 train.py" required>
+              </label>
+            </div>
+            <div class="three-fields">
+              <label class="field-label">Metric Regex / JSON Key
+                <input type="text" id="ns-metric-pattern" placeholder="score:\\s*([0-9.]+)" value="(?:score|ms|val_bpb|loss)\\s*[:=]\\s*([0-9]+(?:\\.[0-9]+)?)">
+              </label>
+              <label class="field-label">Direction
+                <select id="ns-direction"><option value="minimize">Minimize (lower is better)</option><option value="maximize">Maximize (higher is better)</option></select>
+              </label>
+              <label class="field-label">3. Budget (Hours · Iters)
+                <div class="ns-budget-pair"><input type="number" id="ns-hours" min="0.1" max="168" step="0.5" value="8" aria-label="Max hours"><input type="number" id="ns-iters" min="1" max="5000" value="50" aria-label="Max iterations"></div>
+              </label>
+            </div>
+            <details class="settings-disclosure">
+              <summary>Advanced: Guardrail tests, editable file allowlist, beams &amp; keep-awake</summary>
+              <div class="two-fields">
+                <label class="field-label">Guardrail Command (must exit 0)
+                  <input type="text" id="ns-guardrail" placeholder="e.g. npm test">
+                </label>
+                <label class="field-label">Target Score (optional early stop)
+                  <input type="number" id="ns-target" step="any" placeholder="e.g. 0.85">
+                </label>
+              </div>
+              <div class="two-fields">
+                <label class="field-label">Editable Files Allowlist (optional)
+                  <input type="text" id="ns-allowlist" placeholder="e.g. src/parser.mjs, train.py">
+                </label>
+                <label class="field-label">Evolutionary Beam Width (1–3)
+                  <select id="ns-beam"><option value="1">1 · Greedy Champion</option><option value="2">2 · Dual Beam</option><option value="3">3 · Top-3 Islands</option></select>
+                </label>
+              </div>
+              <div class="setting-row"><label for="ns-sandbox-eval">Run eval &amp; guardrails in OS sandbox (<code>Seatbelt</code> / <code>bwrap</code>)<small>Recommended. Isolates agent-edited code from host files, SSH/cloud keys, and network. Uncheck only for native GPU training.</small></label><input type="checkbox" role="switch" class="toggle" id="ns-sandbox-eval" checked></div>
+              <div class="setting-row"><label for="ns-eval-network">Allow network during eval<small>Keep off for deterministic offline benchmarks; automatically blocked in Local-Only mode.</small></label><input type="checkbox" role="switch" class="toggle" id="ns-eval-network"></div>
+              <div class="setting-row"><label for="ns-keep-awake">Keep Mac awake while running (<code>caffeinate -i</code>)<small>Prevents macOS idle sleep during overnight or multi-day runs.</small></label><input type="checkbox" role="switch" class="toggle" id="ns-keep-awake" checked></div>
+            </details>
+            <div class="ns-form-actions">
+              <button type="submit" class="button button-primary" id="ns-launch-btn">★ Launch North Star Run →</button>
+              <span class="field-help" id="ns-form-feedback" role="status"></span>
+            </div>
+          </div>
+        </form>
+      </section>
+    `;
   }
 
   async function req(url, opts = {}) {
@@ -121,7 +162,8 @@
       if (seq !== refreshSeq) return;
       runs = Array.isArray(data.runs) ? data.runs : [];
       templates = Array.isArray(data.templates) ? data.templates : [];
-      if (typeof state !== 'undefined' && state) state.northStarSummary = data.summary || null;
+      const appState = window.G0DApp?.getState?.() || (typeof state !== 'undefined' ? state : null);
+      if (appState) appState.northStarSummary = data.summary || null;
       if (typeof window.updateSettingsNavBadges === 'function') window.updateSettingsNavBadges();
       else if (typeof updateSettingsNavBadges === 'function') updateSettingsNavBadges();
       if (!selectedRunId && runs.length) selectedRunId = runs[0].id;
@@ -156,10 +198,37 @@
   function render() {
     const anchor = document.getElementById('northstar-runs-anchor');
     if (!anchor) return;
-    const draftSnap = captureUiDrafts(anchor);
+    ensureShell(anchor);
+    const liveRegion = document.getElementById('ns-live-region');
+    const toggleBtn = document.getElementById('ns-toggle-new');
+    const createForm = document.getElementById('ns-create-form');
+    const tplRow = document.getElementById('ns-templates-row');
+    const launchBtn = document.getElementById('ns-launch-btn');
+    const feedbackEl = document.getElementById('ns-form-feedback');
+
+    if (toggleBtn) {
+      toggleBtn.classList.toggle('hidden', !runs.length);
+      toggleBtn.textContent = formExpanded ? 'Hide Launcher' : '+ New North Star';
+    }
+    if (createForm) {
+      createForm.classList.toggle('hidden', !(formExpanded || !runs.length));
+    }
+    if (launchBtn) launchBtn.disabled = createSubmitting;
+    if (feedbackEl && feedbackEl.textContent !== createFeedback) feedbackEl.textContent = createFeedback;
+    const tplKey = templates.map(t => t.id).join(',');
+    if (tplRow && tplKey !== lastTemplatesKey) {
+      lastTemplatesKey = tplKey;
+      tplRow.innerHTML = templates.map(t => `<button type="button" class="clp-tpl-chip" data-ns-template="${esc(t.id)}" title="${esc(t.description)}"><span>${esc(t.icon)}</span>${esc(t.label)}</button>`).join('');
+    }
+    if (pendingGoalPrefill !== null) {
+      const goalEl = document.getElementById('ns-goal');
+      if (goalEl) goalEl.value = pendingGoalPrefill;
+      pendingGoalPrefill = null;
+    }
+
+    const steerSnap = captureSteerDraft(liveRegion);
     const activeRun = runs.find(r => r.id === selectedRunId) || runs[0] || null;
     const savedDiff = activeRun ? diffByRun.get(activeRun.id) : null;
-    const tplChips = templates.map(t => `<button type="button" class="clp-tpl-chip" data-ns-template="${esc(t.id)}" title="${esc(t.description)}"><span>${esc(t.icon)}</span>${esc(t.label)}</button>`).join('');
     const runsListHtml = runs.length
       ? `<div class="ns-runs-strip">${runs.map(r => `<button type="button" class="ns-run-pill${activeRun?.id === r.id ? ' active' : ''} status-${esc(r.status)}" data-ns-select="${esc(r.id)}"><strong>${esc(r.name)}</strong><small>${esc(r.status)} · ${esc(r.iterations)}/${esc(r.maxIterations)}${r.bestScore !== null && r.bestScore !== undefined ? ` · ${esc(r.bestScore)}` : ''}</small></button>`).join('')}</div>`
       : '';
@@ -199,77 +268,9 @@
         ${selectedExps.length ? `<div class="ns-exp-tape" aria-label="Experiment tape">${selectedExps.slice(-12).reverse().map(e => `<div class="ns-exp-row status-${esc(e.status)}"><span class="ns-exp-tag">${e.status === 'kept' ? '✓' : e.status === 'reverted' ? '✗' : '⚠'} #${esc(e.iteration)}</span><span class="ns-exp-hyp">${esc(e.hypothesis)}</span><span class="ns-exp-score">${e.score !== null && e.score !== undefined ? esc(e.score) : esc(e.status)}</span></div>`).join('')}</div>` : ''}
       </div>` : '';
 
-    anchor.innerHTML = `
-      <section class="settings-card ns-card" id="northstar-card">
-        <div class="settings-card-head">
-          <div>
-            <h4>★ North Star AutoResearch (Multi-Hour / Multi-Day Hill Climbs)</h4>
-            <p>Git-atomic keep-or-revert optimization with fresh context per iteration, dead-end graveyard, plateau escalation &amp; crash-proof resume.</p>
-          </div>
-          ${runs.length ? `<button type="button" class="button button-primary" id="ns-toggle-new">${formExpanded ? 'Hide Launcher' : '+ New North Star'}</button>` : ''}
-        </div>
-        ${runsListHtml}
-        ${activeCardHtml}
-        <form id="ns-create-form" class="ns-create-form${formExpanded || !runs.length ? '' : ' hidden'}" autocomplete="off">
-          <div class="clp-templates">${tplChips}</div>
-          <div class="ns-step-grid">
-            <label class="field-label">1. North Star Goal
-              <textarea id="ns-goal" rows="2" placeholder="e.g. Minimize p50 benchmark latency in src/parser.mjs while keeping npm test green…" required>${esc(pendingGoalPrefill ?? '')}</textarea>
-            </label>
-            <div class="two-fields">
-              <label class="field-label">Repository Path
-                <input type="text" id="ns-repo" placeholder="/path/to/your/repo" required>
-              </label>
-              <label class="field-label">2. Eval Command
-                <input type="text" id="ns-eval-cmd" placeholder="e.g. npm run bench or python3 train.py" required>
-              </label>
-            </div>
-            <div class="three-fields">
-              <label class="field-label">Metric Regex / JSON Key
-                <input type="text" id="ns-metric-pattern" placeholder="score:\\s*([0-9.]+)" value="(?:score|ms|val_bpb|loss)\\s*[:=]\\s*([0-9]+(?:\\.[0-9]+)?)">
-              </label>
-              <label class="field-label">Direction
-                <select id="ns-direction"><option value="minimize">Minimize (lower is better)</option><option value="maximize">Maximize (higher is better)</option></select>
-              </label>
-              <label class="field-label">3. Budget (Hours · Iters)
-                <div class="ns-budget-pair"><input type="number" id="ns-hours" min="0.1" max="168" step="0.5" value="8" aria-label="Max hours"><input type="number" id="ns-iters" min="1" max="5000" value="50" aria-label="Max iterations"></div>
-              </label>
-            </div>
-            <details class="settings-disclosure">
-              <summary>Advanced: Guardrail tests, editable file allowlist, beams &amp; keep-awake</summary>
-              <div class="two-fields">
-                <label class="field-label">Guardrail Command (must exit 0)
-                  <input type="text" id="ns-guardrail" placeholder="e.g. npm test">
-                </label>
-                <label class="field-label">Target Score (optional early stop)
-                  <input type="number" id="ns-target" step="any" placeholder="e.g. 0.85">
-                </label>
-              </div>
-              <div class="two-fields">
-                <label class="field-label">Editable Files Allowlist (optional)
-                  <input type="text" id="ns-allowlist" placeholder="e.g. src/parser.mjs, train.py">
-                </label>
-                <label class="field-label">Evolutionary Beam Width (1–3)
-                  <select id="ns-beam"><option value="1">1 · Greedy Champion</option><option value="2">2 · Dual Beam</option><option value="3">3 · Top-3 Islands</option></select>
-                </label>
-              </div>
-              <div class="setting-row"><label for="ns-sandbox-eval">Run eval &amp; guardrails in OS sandbox (<code>Seatbelt</code> / <code>bwrap</code>)<small>Recommended. Isolates agent-edited code from host files, SSH/cloud keys, and network. Uncheck only for native GPU training.</small></label><input type="checkbox" role="switch" class="toggle" id="ns-sandbox-eval" checked></div>
-              <div class="setting-row"><label for="ns-eval-network">Allow network during eval<small>Keep off for deterministic offline benchmarks; automatically blocked in Local-Only mode.</small></label><input type="checkbox" role="switch" class="toggle" id="ns-eval-network"></div>
-              <div class="setting-row"><label for="ns-keep-awake">Keep Mac awake while running (<code>caffeinate -i</code>)<small>Prevents macOS idle sleep during overnight or multi-day runs.</small></label><input type="checkbox" role="switch" class="toggle" id="ns-keep-awake" checked></div>
-            </details>
-            <div class="ns-form-actions">
-              <button type="submit" class="button button-primary" id="ns-launch-btn"${createSubmitting ? ' disabled' : ''}>★ Launch North Star Run →</button>
-              <span class="field-help" id="ns-form-feedback" role="status">${esc(createFeedback)}</span>
-            </div>
-          </div>
-        </form>
-      </section>
-    `;
-    restoreUiDrafts(anchor, draftSnap);
-    if (pendingGoalPrefill !== null) {
-      const goalEl = document.getElementById('ns-goal');
-      if (goalEl) goalEl.value = pendingGoalPrefill;
-      pendingGoalPrefill = null;
+    if (liveRegion) {
+      liveRegion.innerHTML = `${runsListHtml}${activeCardHtml}`;
+      restoreSteerDraft(liveRegion, steerSnap);
     }
   }
 
@@ -420,7 +421,9 @@
           refresh().then(() => {
             const repoInput = document.getElementById('ns-repo');
             if (repoInput && !repoInput.value) {
-              const activePath = (typeof selectedData !== 'undefined' ? selectedData?.task?.sourcePath : '')
+              const activePath = window.G0DApp?.getSelectedData?.()?.task?.sourcePath
+                || window.G0DApp?.getPendingProject?.()?.path
+                || (typeof selectedData !== 'undefined' ? selectedData?.task?.sourcePath : '')
                 || (typeof pendingProject !== 'undefined' ? pendingProject?.path : '')
                 || '';
               if (activePath) repoInput.value = activePath;

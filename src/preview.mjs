@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { scopedPath, readBoundedFile } from './broker.mjs';
+import { injectIntoHtmlHead } from './html-utils.mjs';
 
 const MAX_SESSIONS = 32;
 const SESSION_TTL_MS = 60 * 60 * 1000;
@@ -63,13 +64,7 @@ function buildConsoleBridge(token) {
 }
 
 export function injectPreviewBridge(html, token) {
-  const bridge = buildConsoleBridge(token);
-  const src = String(html || '');
-  const headMatch = /^(?:\uFEFF)?(?:[\s]|<!--[\s\S]*?-->|<!doctype\b[^>]*>|<html(?:\s[^>]*)?>)*<head(?:\s[^>]*)?>/i.exec(src);
-  if (headMatch) return headMatch[0] + bridge + src.slice(headMatch[0].length);
-  const htmlMatch = /^(?:\uFEFF)?(?:[\s]|<!--[\s\S]*?-->|<!doctype\b[^>]*>)*<html(?:\s[^>]*)?>/i.exec(src);
-  if (htmlMatch) return htmlMatch[0] + '<head>' + bridge + '</head>' + src.slice(htmlMatch[0].length);
-  return '<!doctype html><html><head><meta charset="utf-8">' + bridge + '</head><body>' + src + '</body></html>';
+  return injectIntoHtmlHead(html, buildConsoleBridge(token));
 }
 
 function wrapSvgAsHtml(svg, title = 'SVG Preview') {
