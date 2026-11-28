@@ -9,6 +9,9 @@ import { applyDomainOutcome, buildConclaveLeaderboard, eloRankTier, emptyLearnin
 import { NorthStarManager, extractMetric, isStrictlyBetter, normalizeNorthStarInput } from '../src/northstar.mjs';
 import { generateTaskVisualizer, readTaskVisualizerHtml } from '../src/visualizer.mjs';
 import { distillSemanticSummary } from '../src/compaction.mjs';
+import { forgeTaskMegaprompt } from '../src/metacognition.mjs';
+import { createModelCatalog } from '../src/model-catalog.mjs';
+import { scoreOverseerSuitability } from '../src/overseer.mjs';
 import { gitInit, gitCommit } from '../src/git.mjs';
 
 async function withTempDir(fn) {
@@ -407,4 +410,58 @@ test('v0.3.1 Debug Pass 3 regressions: visualizer CSP strip & reasoning-locked t
     assert.ok(distilled?.goalAndState === 'All good');
     assert.equal(compactGenSeen?.temperature, undefined, 'Semantic compaction must omit temperature on sampling-locked gpt-5/o3 models');
   });
+});
+
+test('v0.3.1 Debug Pass 4 regressions: Forge locked-temp omit, catalog 12 MiB cap, and liberated Overseer scoring', async () => {
+  let forgeGenSeen = null;
+  const lockedArchitect = {
+    id: 'openai:o3',
+    label: 'OpenAI o3',
+    model: 'o3',
+    kind: 'http',
+    available: true,
+    async draft(_msgs, _sig, _tok, gen) {
+      forgeGenSeen = gen;
+      return {
+        type: 'message',
+        finish: 'done',
+        text: JSON.stringify({
+          intentLock: 'Design zero-copy ring buffer',
+          failureModes: ['ABA wrap bug'],
+          rubric: ['Wrap-around boundary test passes'],
+          executionPlan: 'Define power-of-two capacity invariants first.',
+        }),
+      };
+    },
+  };
+  const forged = await forgeTaskMegaprompt({
+    objective: 'Implement a lock-free SPSC ring buffer with power-of-two capacity and wrap-around boundary tests.',
+    architectProvider: lockedArchitect,
+    targetProvider: lockedArchitect,
+  });
+  assert.equal(forged.tier, 'forged');
+  assert.equal(forgeGenSeen?.temperature, undefined, 'Forge must omit temperature on sampling-locked o3/gpt-5 models');
+
+  // Oversized OpenRouter catalog payload must reject with CATALOG_TOO_LARGE
+  await withTempDir(async dir => {
+    const oversizedFetch = async () => ({
+      ok: true,
+      status: 200,
+      body: new ReadableStream({
+        start(ctrl) {
+          const chunk = Buffer.alloc(1024 * 1024, 65);
+          for (let i = 0; i < 14; i++) ctrl.enqueue(chunk);
+          ctrl.close();
+        },
+      }),
+    });
+    const cat = await createModelCatalog({ dataDir: dir, fetchImpl: oversizedFetch });
+    await assert.rejects(() => cat.refresh(), err => err?.code === 'CATALOG_TOO_LARGE');
+  });
+
+  // Liberated 2026 stack scores as recommended high-agency Overseers
+  const abl = scoreOverseerSuitability({ id: 'venice-catalog:abliteration-abliterated-model-large-v2', model: 'abliteration-abliterated-model-large-v2' });
+  const heretic = scoreOverseerSuitability({ id: 'local:qwen3.8-27b-heretic', model: 'qwen3.8-27b-heretic' });
+  assert.ok(abl.recommended && abl.score >= 95);
+  assert.ok(heretic.recommended && heretic.score >= 90);
 });

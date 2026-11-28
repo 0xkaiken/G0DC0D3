@@ -135,10 +135,13 @@ export function normalizeOverseerSettings(input = {}, base = DEFAULT_OVERSEER_SE
 export function scoreOverseerSuitability(provider) {
   const text = `${provider?.id || ''} ${provider?.model || ''} ${provider?.label || ''}`.toLowerCase();
   if (/neon[-_.]?4|gemini[-_.]?4[-_.]?neon/i.test(text)) return { score: 100, recommended: true, tag: 'Recommended · High-Agency' };
+  if (/abliterat(?:ion|ed)[-_.]?(?:abliterated[-_.]?)?(?:model[-_.]?)?large|glm[-_.]?5[-_.]?3.*(?:uncensored|abliterat|heretic)|deepseek[-_.]?v4.*(?:uncensored|abliterat|heretic)/i.test(text)) {
+    return { score: 98, recommended: true, tag: 'Recommended · Liberated High-Agency' };
+  }
   if (/venice[-_.]?uncensored/i.test(text)) return { score: 97, recommended: true, tag: 'Recommended · High-Agency · Vendor ZDR' };
   if (/hermes[-_.]?4[-_.]?405b/i.test(text)) return { score: 96, recommended: true, tag: 'Recommended · High-Agency 405B' };
   if (/hermes[-_.]?(?:4|3)/i.test(text)) return { score: 92, recommended: true, tag: 'Recommended · High-Agency' };
-  if (/abliterated|uncensored|dolphin|nous/i.test(text)) return { score: 90, recommended: true, tag: 'Recommended · Uncensored' };
+  if (/abliterat|uncensored|heretic|dolphin|nous/i.test(text)) return { score: 91, recommended: true, tag: 'Recommended · Uncensored' };
   if (/deepseek[-_.]?(?:r1|v3|chat)|qwen3[-_.]?(?:235b|coder)|qwen2\.5[-_.]?coder[-_:]?(?:32b|72b)|llama[-_.]?4|glm[-_.]?(?:4\.5|5)|mistral[-_.]?large|devstral/i.test(text)) {
     return { score: 84, recommended: true, tag: 'Open-Weight' };
   }

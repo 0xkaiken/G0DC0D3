@@ -905,7 +905,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
 
     @objc private func retry() { webContentRestarts = 0; connect() }
     @objc private func showWindow() { window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
-    @objc private func openSettingsMenu() { showWindow(); webView.evaluateJavaScript("typeof openSettings==='function'&&openSettings('general')", completionHandler: nil) }
+    @objc private func openSettingsMenu() { showWindow(); guard webViewReady else { return }; webView.evaluateJavaScript("typeof openSettings==='function'&&openSettings('general')", completionHandler: nil) }
     @objc private func checkForUpdatesMenu() {
         showWindow()
         guard webViewReady else {
@@ -917,7 +917,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         }
         webView.evaluateJavaScript("typeof checkForUpdates==='function'&&checkForUpdates({openSettings:true})", completionHandler: nil)
     }
-    @objc private func newChatMenu() { showWindow(); webView.evaluateJavaScript("typeof newConversation==='function'&&newConversation()", completionHandler: nil) }
+    @objc private func newChatMenu() { showWindow(); guard webViewReady else { return }; webView.evaluateJavaScript("typeof newConversation==='function'&&newConversation()", completionHandler: nil) }
     @objc private func zoomIn() { webView.pageZoom = min(2.0, webView.pageZoom + 0.1) }
     @objc private func zoomOut() { webView.pageZoom = max(0.6, webView.pageZoom - 0.1) }
     @objc private func zoomReset() { webView.pageZoom = 1.0 }
@@ -934,7 +934,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         let alert = NSAlert()
         let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0"
         alert.messageText = "G0DM0D3 \(ver)"
-        alert.informativeText = "Local-first AI workspace & GODCODƎ coding harness\n\nNative AppKit/WKWebView client with self-contained Node.js 22 runtime, zero telemetry, zero npm dependencies, macOS Seatbelt command sandboxing, ACP v1 multi-harness coordination, Conclave 2.0, Brain 2.0, Live Browser 2.0, and HyperTuner.\n\nScripted fault checks and live model results are labeled separately."
+        alert.informativeText = "Local-first AI workspace & GODCODƎ coding harness\n\nNative AppKit/WKWebView client with self-contained Node.js 22 runtime, zero telemetry, zero npm dependencies, macOS Seatbelt command sandboxing, ACP v1 multi-harness coordination, Conclave, North Star AutoResearch, Brain 2.0, Live Browser 2.0, and HyperTuner.\n\nScripted fault checks and live model results are labeled separately."
         alert.beginSheetModal(for: window)
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showWindow(); return true }

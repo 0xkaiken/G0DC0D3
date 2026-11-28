@@ -153,8 +153,8 @@ async function runChat(runtime, providers) {
           } else if (cmd === '/undo') {
             if (!task) out('No active task yet.');
             else {
-              const steps = arg ? Number(arg) : 1;
-              const { task: updated, rewind } = await runtime.rewindTask(task.id, steps);
+              const target = arg && /^[0-9a-f]{7,40}$/i.test(arg) ? { hash: arg } : (arg ? Number(arg) : 1);
+              const { task: updated, rewind } = await runtime.rewindTask(task.id, target);
               task = updated;
               out(`Rewound ${rewind.steps} checkpoint(s): ${rewind.fromHash} -> ${rewind.toHash} (${rewind.summary})`);
             }
@@ -312,9 +312,13 @@ else if (command === 'bench') {
       const finalTask = runtime.getTask(task.id);
       process.exitCode = (finalTask.status === 'completed' || (finalTask.planMode && finalTask.blocker?.code === 'PLAN_READY')) ? 0 : 1;
     } else if (command === 'list') print(runtime.listTasks().map(({ initialSnapshot, ...task }) => task));
-    else if (command === 'inspect') print({ task: runtime.getTask(positionals[0]), events: runtime.getEvents(positionals[0]), operations: runtime.getOperations(positionals[0]) });
+    else if (command === 'inspect') {
+      if (!positionals[0]) throw new Error('Provide a task ID: node src/cli.mjs inspect <task-id>');
+      print({ task: runtime.getTask(positionals[0]), events: runtime.getEvents(positionals[0]), operations: runtime.getOperations(positionals[0]) });
+    }
     else if (command === 'resume') {
       const targetId = positionals[0];
+      if (!targetId) throw new Error('Provide a task ID: node src/cli.mjs resume <task-id>');
       const patch = {};
       if (option('calls') !== undefined) patch.maxCalls = Number(option('calls'));
       if (option('recoveries') !== undefined) patch.maxAttempts = Number(option('recoveries'));
@@ -325,6 +329,7 @@ else if (command === 'bench') {
       print(finalTask);
       process.exitCode = (finalTask.status === 'completed' || (finalTask.planMode && finalTask.blocker?.code === 'PLAN_READY')) ? 0 : 1;
     } else if (command === 'verify') {
+      if (!positionals[0]) throw new Error('Provide a task ID: node src/cli.mjs verify <task-id>');
       const evalResult = await evaluateTask(runtime.getTask(positionals[0]));
       print(evalResult);
       process.exitCode = evalResult.status === 'pass' ? 0 : 1;

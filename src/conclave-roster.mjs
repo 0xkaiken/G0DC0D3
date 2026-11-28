@@ -667,6 +667,8 @@ export async function runExternalHarnessSubagent({
     let stderr = '';
     let stdoutBytes = 0;
     let stderrBytes = 0;
+    const stdoutDecoder = new TextDecoder();
+    const stderrDecoder = new TextDecoder();
     let settled = false;
     let killTimer = null;
 
@@ -723,7 +725,7 @@ export async function runExternalHarnessSubagent({
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
       const slice = buf.subarray(0, maxOutputBytes - stdoutBytes);
       stdoutBytes += slice.length;
-      stdout += slice.toString('utf8');
+      stdout += stdoutDecoder.decode(slice, { stream: true });
       if (typeof onProgress === 'function') {
         try { onProgress({ streamTail: stdout.slice(-400), harnessLabel }); } catch {}
       }
@@ -733,7 +735,7 @@ export async function runExternalHarnessSubagent({
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
       const slice = buf.subarray(0, 16384 - stderrBytes);
       stderrBytes += slice.length;
-      stderr += slice.toString('utf8');
+      stderr += stderrDecoder.decode(slice, { stream: true });
     });
 
     child.on('error', (err) => {
@@ -743,6 +745,8 @@ export async function runExternalHarnessSubagent({
 
     child.on('close', (code) => {
       if (killTimer) { clearTimeout(killTimer); killTimer = null; }
+      stdout += stdoutDecoder.decode();
+      stderr += stderrDecoder.decode();
       const durationMs = Date.now() - started;
       const trimmed = stdout.trim();
       if (code === 0 && trimmed) {
