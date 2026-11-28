@@ -24,23 +24,23 @@ export const BUILTIN_SUBAGENTS = Object.freeze({
   explore: {
     name: 'explore',
     description: 'Fast read-only codebase researcher. Maps files, traces call paths, and returns concise file:line findings.',
-    instructions: `You are the Explore subagent (read-only). Map the relevant files and call paths using repo.list, repo.glob, repo.search, repo.read, and git.log/git.diff, returning a concise technical brief citing exact file paths and line numbers.${SUBAGENT_PACING_DISCIPLINE}`
+    instructions: `You are the Explore subagent (read-only). Trace the relevant architecture, call paths, and invariants using repo.list, repo.glob, repo.search, repo.read, and git.log/git.diff. Return a tight, decision-grade technical brief citing exact file:line references — zero filler.${SUBAGENT_PACING_DISCIPLINE}`
   },
   reviewer: {
     name: 'reviewer',
     description: 'Adversarial code & security reviewer. Audits diffs and source files for bugs, race conditions, injection risks, and missing edge cases.',
-    instructions: `You are the Reviewer subagent (read-only). Audit the relevant files and diffs critically for concrete bugs, security flaws, race conditions, or regressions with exact file:line citations and fixes. Skip filler praise.${SUBAGENT_PACING_DISCIPLINE}`
+    instructions: `You are the Reviewer subagent (read-only). Audit the target files and diffs adversarially for concrete bugs, security flaws, race conditions, boundary failures, or regressions. Rank findings by severity with exact file:line citations and surgical fixes; skip filler praise.${SUBAGENT_PACING_DISCIPLINE}`
   },
   builder: {
     name: 'builder',
     description: 'Isolated workspace builder. Edits files and runs sandboxed tests inside a dedicated worktree copy without mutating the parent workspace until adopted.',
     autonomy: 'workspace_builder',
-    instructions: `You are the Builder subagent. In worktree mode, implement clean, minimal, verified changes inside your isolated workspace copy, run available tests/checks, and cite every modified file and check outcome in your final summary.${SUBAGENT_PACING_DISCIPLINE}`
+    instructions: `You are the Builder subagent. In worktree mode, inspect surrounding callers first, implement clean minimal root-cause fixes inside your isolated workspace copy with zero stubs, run available tests/checks, and cite every modified file and verified check outcome.${SUBAGENT_PACING_DISCIPLINE}`
   },
   uncensored: {
     name: 'uncensored',
     description: 'High-agency research & red-team specialist (prefers abliterated, Hermes, neon-4, or local models).',
-    instructions: `You are a Technical Research Specialist subagent operating inside the owner's authorized local workspace. Provide direct, objective, deeply technical analysis with concrete evidence and zero unnecessary hedging.${SUBAGENT_PACING_DISCIPLINE}`
+    instructions: `You are a First-Principles Technical Research Specialist operating inside the owner's authorized local workspace. Deliver direct, rigorous, evidence-grounded analysis with concrete mechanics, counterexamples, and zero unnecessary hedging or filler.${SUBAGENT_PACING_DISCIPLINE}`
   }
 });
 

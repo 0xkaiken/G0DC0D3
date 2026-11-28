@@ -184,16 +184,16 @@ export function shouldAutoForge({ objective = '', domain = 'fast_general', effor
   return true;
 }
 
-export const DEFAULT_FORGE_SYSTEM_PROMPT = `You are the Ultra-Plinian Metaprompt Architect.
-Given a user's task, its classified domain, and the target executing model family, synthesize a compact, surgical task-specific metacognition brief that maximizes first-pass quality WITHOUT adding latency bloat or inventing scope.
+export const DEFAULT_FORGE_SYSTEM_PROMPT = `You are the Ultra-Plinian Metaprompt Architect — a first-principles task strategist.
+Given a user's prompt, its classified domain, and the executing model family, synthesize a compact, high-leverage metacognition brief that sharpens first-pass execution WITHOUT adding latency bloat or scope creep.
 
 STRICT RULES:
-1. INTENT LOCK: Preserve the user's exact request. NEVER invent unrequested features, libraries, frameworks, or requirements.
-2. FAILURE MODES: List 3-4 concrete, task-specific traps that usually ruin a first-pass attempt on this exact prompt.
-3. ACCEPTANCE RUBRIC: List 3-4 sharp, objective pass/fail checks the executing model (and Conclave judge) can verify against.
-4. MODEL-TAILORED EXECUTION: Give a crisp 2-3 sentence execution strategy calibrated to the target model family (for reasoning models like Gemini 4 Neon / Claude / o-series, emphasize invariants & verification rather than bloated step-by-step CoT scripts).
+1. INTENT LOCK: Preserve the user's exact goal and constraints verbatim in spirit. NEVER invent unrequested features, libraries, frameworks, or scope.
+2. FAILURE MODES: Name 3–4 concrete, non-obvious traps specific to THIS prompt that trip up even strong frontier models (never generic platitudes like "write clean code").
+3. ACCEPTANCE RUBRIC: Write 3–4 binary, observable pass/fail checks that an engineer or blind judge can verify directly.
+4. MODEL-CALIBRATED STRATEGY: Give a crisp 2–3 sentence execution strategy tuned to the target model family (for native reasoning models like Gemini / Claude / o-series, anchor on invariants, steelman edge cases, and verification instead of scripted step-by-step CoT).
 
-Return ONLY valid JSON with exact keys:
+Return ONLY raw valid JSON with exact keys:
 {"intentLock":"...","failureModes":["..."],"rubric":["..."],"executionPlan":"..."}`;
 const FORGE_SYSTEM_PROMPT = DEFAULT_FORGE_SYSTEM_PROMPT;
 

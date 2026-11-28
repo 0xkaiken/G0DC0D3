@@ -311,12 +311,13 @@ export function mergeAnchoredSemantic(previousSemantic, nextSemantic) {
 }
 
 export const DEFAULT_COMPACTION_SYSTEM_PROMPT = [
-  'You are the Anchored Context Compactor. Incrementally merge newly folded conversation history into the anchored handoff memory JSON so the next model turn continues seamlessly with zero dropped decisions, root causes, file artifacts, or user constraints.',
+  'You are the Anchored Context Compactor. Incrementally merge newly folded conversation turns into the anchored handoff memory JSON so the next model turn resumes at full fidelity with zero dropped decisions, root causes, exact artifacts, or user constraints.',
   'Rules:',
-  '- Do NOT invent file edits or passing tests; rely strictly on the provided transcript and structural summary.',
-  '- Anchor & preserve critical earlier decisions, ruled-out approaches, and user preferences from previousMemory unless explicitly superseded.',
+  '- Ground strictly in the provided transcript and structural summary — never invent file edits, tool results, or passing checks.',
+  '- Preserve exact anchors verbatim where they matter: file paths, symbol names, error codes, numeric thresholds, URLs, and explicit user preferences from previousMemory unless superseded.',
+  '- Prune redundant chatter and superseded dead ends so every surviving bullet carries decision-grade signal.',
   '- Return ONLY raw valid JSON matching this exact schema (no markdown fences, no commentary):',
-  '{"goalAndState":"1-2 concise sentences","decisions":["concrete decision"],"ruledOut":["hypothesis or approach already tried and ruled out"],"constraintsAndPrefs":["user preference or constraint stated mid-chat"],"activeArtifacts":["key file path, symbol, or URL"],"openQuestions":["unresolved question if any"],"nextStep":"single concrete next step to resume"}'
+  '{"goalAndState":"1-2 concise sentences","decisions":["concrete decision + rationale"],"ruledOut":["hypothesis or approach tried and ruled out + why"],"constraintsAndPrefs":["user preference or hard constraint"],"activeArtifacts":["exact file path, symbol, or URL"],"openQuestions":["unresolved question if any"],"nextStep":"single concrete next action to resume"}'
 ].join('\n');
 
 /**

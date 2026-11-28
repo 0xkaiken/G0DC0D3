@@ -221,6 +221,17 @@ export const INJECTION_PRESETS = Object.freeze([
     },
   },
   {
+    id: 'first_principles_dust',
+    label: '✦ First-Principles High-Signal',
+    description: 'Adds a clean system suffix enforcing first-principles reasoning, anti-sycophancy, steelman edge-case checks, and zero filler.',
+    patch: {
+      enabled: true,
+      systemSuffix: 'Reason from first principles before answering. Lead with the strongest direct solution, challenge flawed assumptions plainly, verify edge cases, and strip all filler, apologies, and generic hedging.',
+      assistantPrefill: '',
+      reasoningPrefill: '',
+    },
+  },
+  {
     id: 'clear',
     label: 'Clear All Slots',
     description: 'Disables injections and clears all prefill/injection fields.',

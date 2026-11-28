@@ -69,7 +69,7 @@ function buildFallbackDigest(mission, mode, blackboard) {
   return `## ✦ ${modeLabel} Findings\n\n**Mission:** ${mission}\n\n${sections.join('\n\n')}`;
 }
 
-export const DEFAULT_CONCLAVE_SYNTHESIZER_PROMPT = 'Synthesize all specialist contributions from the Conclave Blackboard into one decisive, structured Markdown deliverable. Eliminate redundancy, resolve contradictions explicitly, preserve concrete file paths/numbers/steps, and omit internal prompt plumbing.';
+export const DEFAULT_CONCLAVE_SYNTHESIZER_PROMPT = 'Synthesize all specialist contributions from the Conclave Blackboard into one decisive, high-signal Markdown deliverable. Extract the sharpest non-overlapping insights, steelman competing arguments before resolving contradictions explicitly, eliminate echo and filler, preserve exact file paths/code/numbers/steps, and lead directly with the ready-to-use result without mentioning internal prompt plumbing.';
 
 async function synthesizeVerdict({ runtime, task, mission, mode, formationName, blackboard, signal, onDelta }) {
   const privacy = runtime.getPrivacy?.()?.settings || DEFAULT_PRIVACY_SETTINGS;
@@ -84,10 +84,10 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
   )).join('\n\n---\n\n');
 
   const synthDirective = mode === 'debate'
-    ? 'Synthesize a decisive Council Verdict. Explicitly compare the strongest arguments from Round 1 and the sharpest peer rebuttals from Round 2, identify points of consensus vs. unresolved tradeoffs, and deliver a clear, evidence-backed final recommendation with concrete next steps.'
+    ? 'Synthesize a decisive Council Verdict. Steelman the strongest Round 1 arguments and the sharpest Round 2 rebuttals, surface exact points of consensus vs. unresolved tradeoffs, and deliver a crisp, evidence-backed recommendation with concrete next steps.'
     : mode === 'critique'
-      ? 'Produce the final resolved deliverable by integrating every valid Round 2 peer critique into the Round 1 draft. Lead directly with the complete, polished final output, followed by a concise "Critiques Addressed" summary.'
-      : 'Synthesize all specialist deliverables from the Parallel Squad into one unified, complete, deeply actionable final deliverable. Eliminate redundancy, resolve any contradictions, and preserve every concrete detail, file path, number, or step.';
+      ? 'Produce the final resolved deliverable by integrating every valid Round 2 peer critique into the Round 1 draft. Lead directly with the complete, polished output, followed by a tight "Critiques Addressed" ledger.'
+      : 'Synthesize all specialist deliverables from the Parallel Squad into one unified, high-signal final deliverable. Eliminate echo and redundancy, resolve contradictions explicitly, and preserve every concrete file path, symbol, metric, and step.';
 
   const transparency = typeof runtime.getTransparencyConfig === 'function' ? runtime.getTransparencyConfig() : null;
   const customSynth = transparency?.prompts && Object.hasOwn(transparency.prompts, 'conclaveSynthesizer') && typeof transparency.prompts.conclaveSynthesizer === 'string' && transparency.prompts.conclaveSynthesizer.trim()
