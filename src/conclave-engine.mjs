@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { discoverSubagents, runSpecialistSubagent } from './subagents.mjs';
 import { checkProviderPrivacyAllowed, DEFAULT_PRIVACY_SETTINGS } from './privacy.mjs';
+import { detectRefusal } from './routing.mjs';
 
 export const CONCLAVE_MODES = Object.freeze(['parallel', 'critique', 'debate']);
 
@@ -100,21 +101,27 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
   ];
 
   const outbound = typeof runtime.outboundOptions === 'function' ? runtime.outboundOptions() : { privacy };
-  for (const provider of candidates.slice(0, 3)) {
+  for (let idx = 0; idx < Math.min(3, candidates.length); idx++) {
+    const provider = candidates[idx];
     if (signal?.aborted) throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
+    if (idx > 0 && typeof onDelta === 'function') {
+      try { onDelta({ type: 'turn_start' }); } catch {}
+    }
     try {
       let res;
       if (typeof provider.draft === 'function') {
         res = await provider.draft(messages, signal, 6144, {}, { ...outbound, onDelta });
       } else {
         res = await provider.turn({
-          task: { ...task, objective: userPrompt, planMode: false },
+          task: { ...task, objective: `${systemPrompt}\n\n${userPrompt}`, followups: [], planMode: false },
           files: [],
           history: [],
           tools: [],
         }, { signal, ...outbound, onDelta });
       }
-      if (res && res.type === 'message' && typeof res.text === 'string' && res.text.trim()) {
+      if (signal?.aborted) throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
+      const refused = res?.finish === 'refusal' || Boolean(detectRefusal(res));
+      if (!refused && res && res.type === 'message' && typeof res.text === 'string' && res.text.trim()) {
         return { text: res.text.trim(), providerId: provider.id, modelLabel: provider.label || provider.model || provider.id, usage: res.usage || null };
       }
     } catch (err) {
@@ -122,6 +129,7 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
     }
   }
 
+  if (signal?.aborted) throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
   return { text: buildFallbackDigest(mission, mode, blackboard), providerId: candidates[0]?.id || task.providerId || null, modelLabel: candidates[0]?.label || null };
 }
 
@@ -282,7 +290,7 @@ export async function runConclaveSession({
     liveMeta.phase = `Round ${round}/${totalRounds} · ${roundLabel}`;
     runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round, totalRounds, phase: liveMeta.phase, mode });
 
-    const roundEntries = await Promise.all(jobs.map(async (job, idx) => {
+    const settled = await Promise.allSettled(jobs.map(async (job, idx) => {
       const workerId = `c2-r${round}-${job.spec.slug}-${idx + 1}`;
       const wStart = new Date().toISOString();
       const initialState = {
@@ -346,6 +354,10 @@ export async function runConclaveSession({
           durationMs: res?.durationMs || 0,
           createdAt: new Date().toISOString(),
         };
+        const resCode = res?.code || res?.error?.code;
+        if (signal?.aborted || resCode === 'SUBAGENT_CANCELLED' || resCode === 'HARNESS_CANCELLED') {
+          throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
+        }
         blackboard.push(entry);
         runtime.store.appendEvent(taskId, 'subagent.completed', {
           workerId, callId: workerId, round, roundLabel, conclaveRunId, ...res,
@@ -362,6 +374,9 @@ export async function runConclaveSession({
         runtime._workerSteers.delete(`${taskId}:${workerId}`);
       }
     }));
+    const firstRejected = settled.find(r => r.status === 'rejected');
+    if (firstRejected) throw firstRejected.reason;
+    const roundEntries = settled.map(r => r.value);
 
     runtime.store.appendEvent(taskId, 'conclave.round', {
       conclaveRunId,
@@ -461,6 +476,7 @@ export async function runConclaveSession({
       })),
     };
 
+    if (signal?.aborted) throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
     runtime.store.appendEvent(taskId, 'conclave.completed', summaryData);
     runtime.store.appendEvent(taskId, 'model.response', {
       providerId: synth.providerId || task.providerId || null,
@@ -506,5 +522,6 @@ export async function runConclaveSession({
     if (activeMap.size === 0) runtime.activeSubagents.delete(taskId);
     runtime._conclaveRuns.delete(taskId);
     runtime._liveTurn.delete(taskId);
+    try { runtime._promotePendingProviders?.(taskId); } catch {}
   }
 }

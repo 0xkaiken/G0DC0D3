@@ -278,11 +278,13 @@ export async function forgeTaskMegaprompt({
   let rawText = '';
   try {
     if (typeof runner.draft === 'function') {
+      const baseModel = String(runner.model || runner.id || '').toLowerCase().split('/').pop();
+      const samplingLocked = /^(?:o1|o3|o4|gpt-[56])(?:$|[.-])/.test(baseModel);
       const res = await runner.draft(
         [{ role: 'system', content: FORGE_SYSTEM_PROMPT }, { role: 'user', content: userBrief }],
         combinedSignal,
         900,
-        { temperature: 0.2 },
+        samplingLocked ? {} : { temperature: 0.2 },
         outbound
       );
       if (res?.type === 'message' && typeof res.text === 'string') rawText = res.text;

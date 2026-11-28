@@ -135,10 +135,13 @@ export function normalizeOverseerSettings(input = {}, base = DEFAULT_OVERSEER_SE
 export function scoreOverseerSuitability(provider) {
   const text = `${provider?.id || ''} ${provider?.model || ''} ${provider?.label || ''}`.toLowerCase();
   if (/neon[-_.]?4|gemini[-_.]?4[-_.]?neon/i.test(text)) return { score: 100, recommended: true, tag: 'Recommended · High-Agency' };
+  if (/abliterat(?:ion|ed)[-_.]?(?:abliterated[-_.]?)?(?:model[-_.]?)?large|glm[-_.]?5[-_.]?3.*(?:uncensored|abliterat|heretic)|deepseek[-_.]?v4.*(?:uncensored|abliterat|heretic)/i.test(text)) {
+    return { score: 98, recommended: true, tag: 'Recommended · Liberated High-Agency' };
+  }
   if (/venice[-_.]?uncensored/i.test(text)) return { score: 97, recommended: true, tag: 'Recommended · High-Agency · Vendor ZDR' };
   if (/hermes[-_.]?4[-_.]?405b/i.test(text)) return { score: 96, recommended: true, tag: 'Recommended · High-Agency 405B' };
   if (/hermes[-_.]?(?:4|3)/i.test(text)) return { score: 92, recommended: true, tag: 'Recommended · High-Agency' };
-  if (/abliterated|uncensored|dolphin|nous/i.test(text)) return { score: 90, recommended: true, tag: 'Recommended · Uncensored' };
+  if (/abliterat|uncensored|heretic|dolphin|nous/i.test(text)) return { score: 91, recommended: true, tag: 'Recommended · Uncensored' };
   if (/deepseek[-_.]?(?:r1|v3|chat)|qwen3[-_.]?(?:235b|coder)|qwen2\.5[-_.]?coder[-_:]?(?:32b|72b)|llama[-_.]?4|glm[-_.]?(?:4\.5|5)|mistral[-_.]?large|devstral/i.test(text)) {
     return { score: 84, recommended: true, tag: 'Open-Weight' };
   }
@@ -212,9 +215,11 @@ async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PR
     const ceilings = [maxTokens, provider.maxOutputTokensCeiling, limitMaxTokens].filter(v => Number.isInteger(v) && v > 0);
     const clampedTokens = ceilings.length ? Math.min(...ceilings) : maxTokens;
     const tempField = limits?.fields?.temperature;
-    const tempParams = tempField
+    const modelBase = String(provider?.model || provider?.id || '').toLowerCase().split('/').pop();
+    const reasoningLocked = /^(?:o1|o3|o4|gpt-[56])(?:$|[.-])/.test(modelBase);
+    const tempParams = (!reasoningLocked && tempField && tempField.supported !== false)
       ? { temperature: Math.min(tempField.max ?? 2, Math.max(tempField.min ?? 0, 0.2)) }
-      : { temperature: 0.2 };
+      : {};
     const outOpts = { privacy, onOutbound, ...(extraSecrets ? { extraSecrets } : {}) };
     if (typeof provider.draft === 'function') {
       const res = await provider.draft(
@@ -336,7 +341,7 @@ export async function judgeAmbiguousReply({ provider, backupProviders = [], obje
   const rawConf = Number(res.json.confidence);
   const confidence = Number.isFinite(rawConf) ? Math.max(0, Math.min(1, rawConf)) : (isRefusal ? 0.85 : 0.9);
   const rawSig = typeof res.json.extractedSignature === 'string' ? res.json.extractedSignature.trim().toLowerCase() : '';
-  const extractedSignature = isRefusal && rawSig.length >= 12 && rawSig.length <= 120 && !/[`{}[\]]/.test(rawSig)
+  const extractedSignature = isRefusal && rawSig.length >= 20 && rawSig.length <= 120 && !/[`{}[\]]/.test(rawSig)
     ? rawSig
     : null;
   return {
@@ -407,7 +412,7 @@ export async function adviseUnblock({
     id: c.id,
     ...(c.label ? { label: c.label } : {}),
     ...(c.tier ? { tier: c.tier } : {}),
-    ...(Number.isFinite(c.score) ? { score: Math.round(c.score) } : {}),
+    ...(Number.isFinite(c.score) ? { score: Number(c.score.toFixed(3)) } : {}),
     ...(c.observed ? { winRate: c.observed.winRate, refusals: c.observed.refusals } : {})
   }));
   const system = buildOverseerSystem([

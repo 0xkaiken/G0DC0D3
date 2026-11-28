@@ -644,8 +644,33 @@ export async function createModelCatalog({ dataDir, fetchImpl = globalThis.fetch
       await fs.writeFile(tmp, JSON.stringify({ version: 1, updatedAt: timestamp, entries }) + '\n', { mode: 0o600, flag: 'wx' });
       await fs.rename(tmp, filename);
     } finally {
-      await fs.rm(tmp, { force: true });
+      await fs.rm(tmp, { force: true }).catch(() => {});
     }
+  }
+
+  async function readBoundedCatalogJson(response, maxBytes = 12 * 1024 * 1024) {
+    if (response?.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const buf = Buffer.isBuffer(value) ? value : Buffer.from(value);
+          total += buf.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw Object.assign(new Error('OpenRouter catalog response exceeded maximum allowed size.'), { code: 'CATALOG_TOO_LARGE', status: 502 });
+          }
+          chunks.push(buf);
+        }
+        return JSON.parse(Buffer.concat(chunks, total).toString('utf8'));
+      } finally {
+        try { reader.releaseLock(); } catch {}
+      }
+    }
+    return response.json();
   }
 
   async function doRefresh({ privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound } = {}) {
@@ -686,9 +711,10 @@ export async function createModelCatalog({ dataDir, fetchImpl = globalThis.fetch
         signal: controller.signal
       });
       if (!response.ok) {
+        await response.body?.cancel?.().catch(() => {});
         throw Object.assign(new Error(`OpenRouter catalog returned HTTP ${response.status}.`), { code: 'CATALOG_HTTP_ERROR', status: 502 });
       }
-      const payload = await response.json();
+      const payload = await readBoundedCatalogJson(response);
       const rows = Array.isArray(payload?.data) ? payload.data : [];
       const entries = [];
       for (const row of rows) {

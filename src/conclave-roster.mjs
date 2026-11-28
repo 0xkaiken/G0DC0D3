@@ -659,10 +659,16 @@ export async function runExternalHarnessSubagent({
   });
 
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve({ ok: false, code: 'HARNESS_CANCELLED', error: 'External harness subagent cancelled.', harnessLabel, durationMs: Date.now() - started });
+      return;
+    }
     let stdout = '';
     let stderr = '';
     let stdoutBytes = 0;
     let stderrBytes = 0;
+    const stdoutDecoder = new TextDecoder();
+    const stderrDecoder = new TextDecoder();
     let settled = false;
     let killTimer = null;
 
@@ -694,7 +700,6 @@ export async function runExternalHarnessSubagent({
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (killTimer) { clearTimeout(killTimer); killTimer = null; }
       if (signal) signal.removeEventListener('abort', onAbort);
       resolve(res);
     };
@@ -720,7 +725,7 @@ export async function runExternalHarnessSubagent({
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
       const slice = buf.subarray(0, maxOutputBytes - stdoutBytes);
       stdoutBytes += slice.length;
-      stdout += slice.toString('utf8');
+      stdout += stdoutDecoder.decode(slice, { stream: true });
       if (typeof onProgress === 'function') {
         try { onProgress({ streamTail: stdout.slice(-400), harnessLabel }); } catch {}
       }
@@ -730,15 +735,18 @@ export async function runExternalHarnessSubagent({
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
       const slice = buf.subarray(0, 16384 - stderrBytes);
       stderrBytes += slice.length;
-      stderr += slice.toString('utf8');
+      stderr += stderrDecoder.decode(slice, { stream: true });
     });
 
     child.on('error', (err) => {
+      if (killTimer) { clearTimeout(killTimer); killTimer = null; }
       finish({ ok: false, code: 'HARNESS_SPAWN_ERROR', error: err.message || 'Failed to spawn harness CLI.', harnessLabel, durationMs: Date.now() - started });
     });
 
     child.on('close', (code) => {
       if (killTimer) { clearTimeout(killTimer); killTimer = null; }
+      stdout += stdoutDecoder.decode();
+      stderr += stderrDecoder.decode();
       const durationMs = Date.now() - started;
       const trimmed = stdout.trim();
       if (code === 0 && trimmed) {

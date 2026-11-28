@@ -41,29 +41,90 @@ function credentialValue(source, keyName) {
   return match[1] || match[2] || match[3];
 }
 
-function referenceProvider(profile, definition, key) {
+function scrubOutput(value, redactionKey) {
+  if (!redactionKey) return value;
+  if (typeof value === 'string') return value.split(redactionKey).join('[redacted credential]');
+  if (value && typeof value === 'object') {
+    return JSON.parse(JSON.stringify(value).split(redactionKey).join('[redacted credential]'));
+  }
+  return value;
+}
+
+function sanitizeRefError(cause) {
+  const error = new Error('Referenced provider request failed.');
+  error.code = ['tool_protocol', 'provider_configuration', 'cancelled'].includes(cause?.code) ? cause.code : 'PROVIDER_ERROR';
+  if (['TimeoutError', 'AbortError'].includes(cause?.name)) error.name = cause.name;
+  if (typeof cause?.retryable === 'boolean') error.retryable = cause.retryable;
+  return error;
+}
+
+const secretRefCounts = new WeakMap();
+
+function retainReferenceSecret(secrets, secret) {
+  if (!(secrets instanceof Set) || !secret) return;
+  let counts = secretRefCounts.get(secrets);
+  if (!counts) {
+    counts = new Map();
+    secretRefCounts.set(secrets, counts);
+  }
+  counts.set(secret, (counts.get(secret) || 0) + 1);
+  secrets.add(secret);
+}
+
+function releaseReferenceSecret(secrets, secret) {
+  if (!(secrets instanceof Set) || !secret) return;
+  const counts = secretRefCounts.get(secrets);
+  if (!counts) {
+    secrets.delete(secret);
+    return;
+  }
+  const next = (counts.get(secret) || 0) - 1;
+  if (next <= 0) {
+    counts.delete(secret);
+    secrets.delete(secret);
+  } else {
+    counts.set(secret, next);
+  }
+}
+
+function referenceProvider(profile, definition, key, secrets = null) {
   try {
     const provider = new HttpProvider({ id: profile.id, label: `${definition.label} · ${profile.model}`, protocol: 'openai-chat', baseUrl: definition.endpoint, model: profile.model, credential: key, timeoutMs: 180000, maxOutputTokens: 16000, maxOutputTokensCeiling: 64000 });
-    const turn = provider.turn.bind(provider), close = provider.close.bind(provider);
-    provider.turn = async (context, options) => {
-      if (provider.closed) return { type: 'error', code: 'provider_configuration', message: 'Referenced provider is closed.', retryable: false };
-      const redactionKey = key;
-      try {
-        // Also protect successful provider output before the runtime records it.
-        return JSON.parse(JSON.stringify(await turn(context, options)).split(redactionKey).join('[redacted credential]'));
-      } catch (cause) {
-        const error = new Error('Referenced provider request failed.');
-        error.code = ['tool_protocol', 'provider_configuration', 'cancelled'].includes(cause?.code) ? cause.code : 'PROVIDER_ERROR';
-        if (['TimeoutError', 'AbortError'].includes(cause?.name)) error.name = cause.name;
-        if (typeof cause?.retryable === 'boolean') error.retryable = cause.retryable;
-        throw error;
-      }
+    retainReferenceSecret(secrets, key);
+    const close = provider.close.bind(provider);
+    const wrapMethod = (methodName, { returnErrorOnClosed = true } = {}) => {
+      if (typeof provider[methodName] !== 'function') return;
+      const orig = provider[methodName].bind(provider);
+      provider[methodName] = async (...args) => {
+        if (provider.closed || !key) {
+          if (returnErrorOnClosed) return { type: 'error', code: 'provider_configuration', message: 'Referenced provider is closed.', retryable: false };
+          throw Object.assign(new Error('Referenced provider is closed.'), { code: 'provider_configuration', retryable: false });
+        }
+        const redactionKey = key;
+        try {
+          return scrubOutput(await orig(...args), redactionKey);
+        } catch (cause) {
+          throw sanitizeRefError(cause);
+        }
+      };
     };
+    wrapMethod('turn');
+    wrapMethod('continueTurn');
+    wrapMethod('draft');
+    wrapMethod('continueDraft');
+    wrapMethod('plainChat');
+    wrapMethod('catalogChat');
+    wrapMethod('proposePatch', { returnErrorOnClosed: false });
     provider.cloneWithModel = ({ id, label, model }) => {
       if (provider.closed || !key) throw Object.assign(new Error('Referenced provider is closed.'), { status: 400 });
-      return referenceProvider({ id, provider: profile.provider, model }, definition, key);
+      return referenceProvider({ id, provider: profile.provider, model }, definition, key, secrets);
     };
-    provider.close = () => { close(); key = null; };
+    provider.close = () => {
+      const k = key;
+      close();
+      key = null;
+      releaseReferenceSecret(secrets, k);
+    };
     return provider;
   } catch { throw invalid(); }
 }
@@ -73,7 +134,7 @@ function referenceProvider(profile, definition, key) {
  * Returns counts only; credentials, reference paths and parser errors are never
  * returned, persisted or placed in task/model/browser state.
  */
-export async function loadProviderReferences({ dataDir, providers }) {
+export async function loadProviderReferences({ dataDir, providers, secrets = null }) {
   if (typeof dataDir !== 'string' || !(providers instanceof Map)) throw invalid();
   const result = { configured: 0, failed: 0 };
   let config;
@@ -91,7 +152,7 @@ export async function loadProviderReferences({ dataDir, providers }) {
       if (profile.credential.keyName !== definition.keyName) throw invalid();
       const source = await privateFile(profile.credential.file, 256 * 1024);
       const key = credentialValue(source, definition.keyName);
-      providers.set(profile.id, referenceProvider(profile, definition, key));
+      providers.set(profile.id, referenceProvider(profile, definition, key, secrets));
       result.configured++;
     } catch { result.failed++; }
   }

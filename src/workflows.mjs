@@ -98,9 +98,9 @@ export const WORKFLOW_PRESETS = {
 export const WORKFLOW_NAMES = Object.keys(WORKFLOW_PRESETS);
 
 export function resolveWorkflow(name) {
+  if (typeof name !== 'string' || !Object.hasOwn(WORKFLOW_PRESETS, name)) return null;
   const preset = WORKFLOW_PRESETS[name];
-  if (!preset) return null;
-  return { policy: { ...preset.policy }, execution: { ...preset.execution }, persona: preset.persona };
+  return { policy: { ...preset.policy, strategies: [...preset.policy.strategies] }, execution: { ...preset.execution }, persona: preset.persona };
 }
 
 export function listWorkflows() {

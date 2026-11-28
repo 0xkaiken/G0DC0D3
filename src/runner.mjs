@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { StringDecoder } from 'node:string_decoder';
 
 const fault = (code, message) => Object.assign(new Error(message), { code });
 const sbQuote = value => JSON.stringify(value);
@@ -111,6 +112,7 @@ export function bwrapCommandArgs({
   resolvConfRealPath = null,
   maskedDirs = [],
   maskedFiles = [],
+  readOnlyPaths = [],
   env = {},
   network = false,
   command,
@@ -182,6 +184,10 @@ export function bwrapCommandArgs({
   for (const file of maskedFiles) {
     if (deniedFile) args.push('--ro-bind', deniedFile, file);
   }
+  // Bind write-protected workspace entries (.claude, .opencode) read-only so tracked files remain readable while writes return EROFS.
+  for (const roPath of readOnlyPaths) {
+    if (roPath) args.push('--ro-bind', roPath, roPath);
+  }
 
   // Remount the root tmpfs read-only so auto-created ancestor dirs (e.g. /tmp/...) outside workspace/homeDir/tmpDir return EROFS.
   args.push('--remount-ro', '/');
@@ -250,12 +256,24 @@ export function bwrapWorkerArgs({ nodeFile, files = [], systemEntries = [], entr
   return args;
 }
 
+function sbRegexEscape(value) {
+  return String(value).replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+}
+
 /** A deny-by-default Seatbelt profile. Grants contain only canonical task/runtime paths. */
-export function sandboxProfile({ workspace, scratch, nodeFile, npmRoot = null, runtimeFiles = [], toolchainRoots = [], network = false }) {
+export function sandboxProfile({ workspace, scratch, homeDir = null, tmpDir = null, nodeFile, npmRoot = null, runtimeFiles = [], toolchainRoots = [], network = false }) {
   const readRoots = ['/System/Library', '/System/Cryptexes', '/usr/bin', '/usr/lib', '/usr/libexec', '/usr/share', '/bin', '/sbin', '/Library/Apple', ...(npmRoot ? [npmRoot] : []), ...toolchainRoots, workspace, scratch];
   if (typeof nodeFile !== 'string' || !path.isAbsolute(nodeFile)) throw fault('ISOLATION_UNAVAILABLE', 'A canonical Node executable is required.');
   const ancestors = new Set(); for (const root of [...readRoots, nodeFile, ...runtimeFiles]) { let part = path.dirname(root); while (part !== path.dirname(part)) { ancestors.add(part); part = path.dirname(part); } }
-  return `(version 1)\n(deny default)\n(allow process-exec process-fork)\n(allow signal (target self))\n(allow sysctl-read)\n(allow mach-lookup (global-name "com.apple.system.logger"))\n(allow file-read-metadata ${[...ancestors].map(root => `(literal ${sbQuote(root)})`).join(' ')})\n(allow file-read* file-map-executable ${[nodeFile, ...runtimeFiles].map(file => `(literal ${sbQuote(file)})`).join(' ')} ${readRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')})\n(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") (literal "/private/var/select/sh") (literal "/private/etc/localtime") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf"))\n(allow file-write* (subpath ${sbQuote(workspace)}) (subpath ${sbQuote(scratch)}) (literal "/dev/null"))\n(deny file-read* file-write* (subpath ${sbQuote(path.join(workspace, '.git'))}) (subpath ${sbQuote(path.join(workspace, '.g0dc0d3'))}))\n${network ? '(allow network*)' : '(deny network*)'}\n`;
+  const writeRoots = homeDir && tmpDir ? [workspace, homeDir, tmpDir] : [workspace, scratch];
+  const wsEsc = sbRegexEscape(workspace.replace(/\/+$/, ''));
+  // Case-insensitive SBPL regexes block .git / .g0dc0d3 AND uppercase variants (.GIT, .G0DC0D3) on case-insensitive APFS,
+  // and block writes into .claude / .opencode so sandboxed commands cannot plant workspace skills or agents.
+  const gitCaseRegex = `^${wsEsc}/\\.[gG][iI][tT](/|$)`;
+  const g0dCaseRegex = `^${wsEsc}/\\.[gG]0[dD][cC]0[dD]3(/|$)`;
+  const claudeCaseRegex = `^${wsEsc}/\\.[cC][lL][aA][uU][dD][eE](/|$)`;
+  const opencodeCaseRegex = `^${wsEsc}/\\.[oO][pP][eE][nN][cC][oO][dD][eE](/|$)`;
+  return `(version 1)\n(deny default)\n(allow process-exec process-fork)\n(allow signal (target self))\n(allow sysctl-read)\n(allow mach-lookup (global-name "com.apple.system.logger"))\n(allow file-read-metadata ${[...ancestors].map(root => `(literal ${sbQuote(root)})`).join(' ')})\n(allow file-read* file-map-executable ${[nodeFile, ...runtimeFiles].map(file => `(literal ${sbQuote(file)})`).join(' ')} ${readRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')})\n(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") (literal "/private/var/select/sh") (literal "/private/etc/localtime") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf"))\n(allow file-write* ${writeRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')} (literal "/dev/null"))\n(deny file-read* file-write* (subpath ${sbQuote(path.join(workspace, '.git'))}) (subpath ${sbQuote(path.join(workspace, '.g0dc0d3'))}) (regex #${sbQuote(gitCaseRegex)}) (regex #${sbQuote(g0dCaseRegex)}))\n(deny file-write* (subpath ${sbQuote(path.join(workspace, '.claude'))}) (subpath ${sbQuote(path.join(workspace, '.opencode'))}) (regex #${sbQuote(claudeCaseRegex)}) (regex #${sbQuote(opencodeCaseRegex)}))\n${network ? '(allow network*)' : '(deny network*)'}\n`;
 }
 
 /** Grant the exact executable and the verified npm package, never its install
@@ -282,11 +300,14 @@ export async function nodeRuntimePaths(executable = process.execPath) {
   return { nodeFile, npmRoot, runtimeFiles };
 }
 
-export function validateExecution(value = {}) {
+export function validateExecution(value = {}, { maxTimeoutMs = RUNNER_LIMITS.maxTimeoutMs } = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['enabled', 'network', 'timeoutMs'].includes(key))) throw fault('INVALID_EXECUTION', 'Execution settings contain unsupported fields.');
   if (value.enabled !== undefined && typeof value.enabled !== 'boolean' || value.network !== undefined && typeof value.network !== 'boolean') throw fault('INVALID_EXECUTION', 'Execution grants must be booleans.');
+  const limit = Number.isInteger(maxTimeoutMs) && maxTimeoutMs >= RUNNER_LIMITS.maxTimeoutMs && maxTimeoutMs <= 3_600_000
+    ? maxTimeoutMs
+    : RUNNER_LIMITS.maxTimeoutMs;
   const timeoutMs = value.timeoutMs ?? RUNNER_LIMITS.defaultTimeoutMs;
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > RUNNER_LIMITS.maxTimeoutMs) throw fault('INVALID_EXECUTION', `Execution timeout must be 100–${RUNNER_LIMITS.maxTimeoutMs} ms.`);
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > limit) throw fault('INVALID_EXECUTION', `Execution timeout must be 100–${limit} ms.`);
   return { enabled: value.enabled === true, network: value.network === true, timeoutMs };
 }
 export function validateChecks(checks = []) {
@@ -306,6 +327,27 @@ async function resolveDirectory(workspace, relative = '.') {
   const canonical = await fs.realpath(candidate);
   if (canonical !== candidate || !(canonical === root || canonical.startsWith(root + path.sep)) || !(await fs.stat(canonical)).isDirectory()) throw fault('PATH_DENIED', 'Working directory is outside the copied project or traverses a link.');
   return { root, cwd: canonical };
+}
+
+function trimIncompleteTrailingUtf8(buf) {
+  if (!buf.length) return buf;
+  let i = buf.length - 1;
+  while (i >= 0 && i >= buf.length - 4 && (buf[i] & 0xc0) === 0x80) i -= 1;
+  if (i < 0) return buf;
+  const lead = buf[i];
+  let expected = 1;
+  if ((lead & 0x80) === 0) expected = 1;
+  else if ((lead & 0xe0) === 0xc0) expected = 2;
+  else if ((lead & 0xf0) === 0xe0) expected = 3;
+  else if ((lead & 0xf8) === 0xf0) expected = 4;
+  else return buf.subarray(0, i);
+  return (buf.length - i) < expected ? buf.subarray(0, i) : buf;
+}
+
+function skipLeadingUtf8Continuations(buf) {
+  let start = 0;
+  while (start < buf.length && start < 4 && (buf[start] & 0xc0) === 0x80) start += 1;
+  return start > 0 ? buf.subarray(start) : buf;
 }
 
 function boundedStreamBuffer(maxBytes) {
@@ -345,8 +387,10 @@ function boundedStreamBuffer(maxBytes) {
     get truncated() { return truncated; },
     toString() {
       if (!truncated) return Buffer.concat(head).toString('utf8');
-      const dropped = Math.max(0, total - headLen - tail.length);
-      return Buffer.concat(head).toString('utf8') + `\n… [${dropped} bytes omitted] …\n` + tail.toString('utf8');
+      const safeHead = trimIncompleteTrailingUtf8(Buffer.concat(head));
+      const safeTail = skipLeadingUtf8Continuations(tail);
+      const dropped = Math.max(0, total - safeHead.length - safeTail.length);
+      return safeHead.toString('utf8') + `\n… [${dropped} bytes omitted] …\n` + safeTail.toString('utf8');
     }
   };
 }
@@ -362,10 +406,17 @@ async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, inp
     let child, timer, grace, monitor, sampling = false, detachedObserved = false, drainUncertain = false, settled = false, timedOut = false, cancelled = false;
     const stdoutBuf = boundedStreamBuffer(maxOutputBytes);
     const stderrBuf = boundedStreamBuffer(Math.max(16384, Math.floor(maxOutputBytes / 2)));
-    const observed = new Set();
-    const kill = () => { for (const pid of observed) { try { process.kill(pid, 'SIGKILL'); } catch {} } if (child?.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} try { child.kill('SIGKILL'); } catch {} } };
+    const streamDecoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
+    const observed = new Map(); // pid -> lstart string (prevents killing unrelated processes on PID reuse)
+    const kill = () => { for (const pid of observed.keys()) { try { process.kill(pid, 'SIGKILL'); } catch {} } if (child?.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} try { child.kill('SIGKILL'); } catch {} } };
     const finish = (cause, code = null, sig = null) => {
       if (settled) return; settled = true; clearTimeout(timer); clearTimeout(grace); clearInterval(monitor); signal?.removeEventListener('abort', abort); kill();
+      if (typeof onOutput === 'function') {
+        for (const streamName of ['stdout', 'stderr']) {
+          const tail = streamDecoders[streamName].end();
+          if (tail) { try { onOutput(streamName, tail); } catch {} }
+        }
+      }
       if (cause) reject(cause); else resolve({ ok: true, exitCode: code, signal: sig, stdout: stdoutBuf.toString(), stderr: stderrBuf.toString(), timedOut, cancelled, truncated: stdoutBuf.truncated || stderrBuf.truncated, detachedObserved, drainUncertain, durationMs: Date.now() - started });
     };
     const stop = () => { kill(); grace ||= setTimeout(() => { drainUncertain = true; finish(null, null, 'SIGKILL'); }, 1000); };
@@ -377,15 +428,43 @@ async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, inp
     if (psBin) {
       const sample = () => {
         if (sampling || settled || !child.pid) return; sampling = true;
-        const ps = spawn(psBin, ['-axo', 'pid=,ppid=,pgid='], { env: { PATH: '/usr/bin:/bin' }, stdio: ['ignore', 'pipe', 'ignore'] });
+        const ps = spawn(psBin, ['-axo', 'pid=,ppid=,pgid=,lstart='], { env: { PATH: '/usr/bin:/bin' }, stdio: ['ignore', 'pipe', 'ignore'] });
         let listing = ''; ps.stdout.on('data', bytes => { if (listing.length < 1024 * 1024) listing += bytes; });
         ps.on('error', () => { sampling = false; });
         ps.on('close', () => {
           sampling = false; if (settled) return;
-          const rows = listing.trim().split('\n').map(line => line.trim().split(/\s+/).map(Number));
-          const family = new Set([child.pid, ...observed]); let added = true;
-          while (added) { added = false; for (const [pid, ppid] of rows) if (family.has(ppid) && !family.has(pid)) { family.add(pid); observed.add(pid); added = true; } }
-          for (const [pid, , pgid] of rows) if (observed.has(pid) && pgid !== child.pid) { detachedObserved = true; try { process.kill(pid, 'SIGKILL'); } catch {} }
+          const rows = [];
+          const liveByPid = new Map();
+          for (const line of listing.split('\n')) {
+            const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/.exec(line);
+            if (!m) continue;
+            const pid = Number(m[1]), ppid = Number(m[2]), pgid = Number(m[3]), lstart = m[4].trim();
+            rows.push([pid, ppid, pgid, lstart]);
+            liveByPid.set(pid, lstart);
+          }
+          // Prune exited PIDs and any PID whose lstart changed (recycled by the OS to an unrelated process).
+          for (const [pid, prevStart] of [...observed.entries()]) {
+            const curStart = liveByPid.get(pid);
+            if (!curStart || curStart !== prevStart) observed.delete(pid);
+          }
+          const family = new Set([child.pid, ...observed.keys()]); let added = true;
+          while (added) {
+            added = false;
+            for (const [pid, ppid, , lstart] of rows) {
+              if (family.has(ppid) && !family.has(pid)) {
+                family.add(pid);
+                observed.set(pid, lstart);
+                added = true;
+              }
+            }
+          }
+          for (const [pid, , pgid] of rows) {
+            if (observed.has(pid) && pgid !== child.pid) {
+              detachedObserved = true;
+              try { process.kill(pid, 'SIGKILL'); } catch {}
+              observed.delete(pid);
+            }
+          }
         });
       };
       sample(); monitor = setInterval(sample, 25); monitor.unref();
@@ -394,9 +473,11 @@ async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, inp
     const receive = (buf, streamName) => bytes => {
       buf.push(bytes);
       if (typeof onOutput === 'function' && streamedBytes < maxOutputBytes) {
-        const chunk = bytes.subarray(0, Math.min(bytes.length, maxOutputBytes - streamedBytes));
-        streamedBytes += chunk.length;
-        try { onOutput(streamName, chunk.toString('utf8')); } catch {}
+        const remaining = maxOutputBytes - streamedBytes;
+        const capped = bytes.length > remaining ? trimIncompleteTrailingUtf8(bytes.subarray(0, remaining)) : bytes;
+        streamedBytes += bytes.length > remaining ? remaining : capped.length;
+        const decoded = streamDecoders[streamName].write(capped);
+        if (decoded) { try { onOutput(streamName, decoded); } catch {} }
       }
     };
     child.stdout.on('data', receive(stdoutBuf, 'stdout')); child.stderr.on('data', receive(stderrBuf, 'stderr'));
@@ -454,13 +535,44 @@ export async function runReadOnlyWorker(entry, modules, input, { signal, timeout
   });
 }
 
+const linuxPlaceholderRefcounts = new Map();
+
+async function acquireLinuxPlaceholder(candidate) {
+  const existing = linuxPlaceholderRefcounts.get(candidate) || 0;
+  if (existing > 0) {
+    linuxPlaceholderRefcounts.set(candidate, existing + 1);
+    return true;
+  }
+  try {
+    await fs.mkdir(candidate, { mode: 0o000 });
+    linuxPlaceholderRefcounts.set(candidate, 1);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function releaseLinuxPlaceholder(candidate) {
+  const count = linuxPlaceholderRefcounts.get(candidate) || 0;
+  if (count > 1) {
+    linuxPlaceholderRefcounts.set(candidate, count - 1);
+    return;
+  }
+  linuxPlaceholderRefcounts.delete(candidate);
+  await fs.chmod(candidate, 0o700).catch(() => {});
+  await fs.rmdir(candidate).catch(() => {});
+}
+
 /** No host fallback: unsupported or denied isolation is an explicit failure. */
-export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, { signal, onOutput, extraEnv = null } = {}) {
-  const grant = validateExecution(task.execution);
+export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, { signal, onOutput, extraEnv = null, maxTimeoutOverrideMs = null } = {}) {
+  const effectiveMaxTimeoutMs = Number.isInteger(maxTimeoutOverrideMs) && maxTimeoutOverrideMs >= RUNNER_LIMITS.maxTimeoutMs && maxTimeoutOverrideMs <= 3_600_000
+    ? maxTimeoutOverrideMs
+    : RUNNER_LIMITS.maxTimeoutMs;
+  const grant = validateExecution(task.execution, { maxTimeoutMs: effectiveMaxTimeoutMs });
   if (!grant.enabled) throw fault('EXECUTION_DENIED', 'The owner has not enabled command execution for this task.');
   if (!isSandboxSupportedPlatform()) throw fault('ISOLATION_UNAVAILABLE', 'Command execution requires macOS Seatbelt or Linux bubblewrap (bwrap); disabled on this platform.');
   if (typeof command !== 'string' || !command.trim() || command.includes('\0') || command.length > RUNNER_LIMITS.maxCommandChars) throw fault('INVALID_TOOL', 'Command must be nonempty and at most 16000 characters.');
-  if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > RUNNER_LIMITS.maxTimeoutMs)) throw fault('INVALID_TOOL', 'Command timeout is outside the runner limits.');
+  if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > effectiveMaxTimeoutMs)) throw fault('INVALID_TOOL', 'Command timeout is outside the runner limits.');
   if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
   const { root, cwd: directory } = await resolveDirectory(task.workspace, cwd);
   const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0dc0d3-run-')));
@@ -491,14 +603,52 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       await fs.writeFile(deniedFile, '', { mode: 0o000 });
       await fs.chmod(deniedDir, 0o000);
       await fs.chmod(deniedFile, 0o000);
-      const maskedDirs = [], maskedFiles = [];
+      const maskedDirs = [], maskedFiles = [], readOnlyPaths = [], heldPlaceholders = [];
+      try {
       for (const name of ['.git', '.g0dc0d3']) {
         const candidate = path.join(root, name);
         try {
           const st = await fs.lstat(candidate);
+          if (st.isSymbolicLink()) {
+            throw fault('SYMLINK_DENIED', `Protected workspace entry ${name} cannot be a symbolic link.`);
+          }
           if (st.isDirectory()) maskedDirs.push(candidate);
           else maskedFiles.push(candidate);
-        } catch {}
+        } catch (err) {
+          if (err?.code === 'SYMLINK_DENIED') throw err;
+          if (err?.code === 'ENOENT') {
+            if (await acquireLinuxPlaceholder(candidate)) {
+              heldPlaceholders.push(candidate);
+              maskedDirs.push(candidate);
+            }
+          }
+        }
+      }
+      for (const name of ['.claude', '.opencode']) {
+        const candidate = path.join(root, name);
+        if (linuxPlaceholderRefcounts.has(candidate)) {
+          if (await acquireLinuxPlaceholder(candidate)) {
+            heldPlaceholders.push(candidate);
+            maskedDirs.push(candidate);
+          }
+          continue;
+        }
+        try {
+          const st = await fs.lstat(candidate);
+          if (st.isSymbolicLink()) {
+            // Symlink at .claude/.opencode: do not follow it; keep it unmodifiable by mounting deniedFile over the link itself.
+            maskedFiles.push(candidate);
+          } else {
+            readOnlyPaths.push(candidate);
+          }
+        } catch (err) {
+          if (err?.code === 'ENOENT') {
+            if (await acquireLinuxPlaceholder(candidate)) {
+              heldPlaceholders.push(candidate);
+              maskedDirs.push(candidate);
+            }
+          }
+        }
       }
       const [systemEntries, runtimeFileEntries] = await Promise.all([
         inspectHostMountEntries(LINUX_SYSTEM_READ_CANDIDATES),
@@ -510,7 +660,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       }
       const common = {
         workspace: root, cwd: directory, scratch, homeDir: home, tmpDir: temporary, deniedDir, deniedFile,
-        ...runtime, runtimeFileEntries, toolchainRoots, systemEntries, resolvConfRealPath, maskedDirs, maskedFiles,
+        ...runtime, runtimeFileEntries, toolchainRoots, systemEntries, resolvConfRealPath, maskedDirs, maskedFiles, readOnlyPaths,
         env, network: grant.network,
       };
       // Real launch probe: fails closed if user namespaces / AppArmor deny bwrap entry.
@@ -526,9 +676,14 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       const runArgs = bwrapCommandArgs({ ...common, command });
       const result = await spawnBounded(bwrap, runArgs, { cwd: directory, env, timeoutMs: Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs), signal, onOutput, sampleDescendants: false });
       return { ...result, executionBoundary: 'linux-bwrap', network: grant.network, lifecycleBoundary: 'linux-pid-namespace-die-with-parent' };
+      } finally {
+        for (const ph of heldPlaceholders) {
+          await releaseLinuxPlaceholder(ph);
+        }
+      }
     }
 
-    const profile = sandboxProfile({ workspace: root, scratch, ...runtime, toolchainRoots, network: grant.network });
+    const profile = sandboxProfile({ workspace: root, scratch, homeDir: home, tmpDir: temporary, ...runtime, toolchainRoots, network: grant.network });
     const profileFile = path.join(scratch, 'runner.sb'); await fs.writeFile(profileFile, profile, { mode: 0o600 });
     // This is a real launch probe, not binary-existence detection. It fails
     // closed when Seatbelt cannot be entered (including nested sandbox denial).

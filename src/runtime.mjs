@@ -14,7 +14,7 @@ import { Broker, snapshotWorkspace, sha256, taskTools, conversationWithoutChecks
 import { BrowserPool, DEFAULT_BROWSER_SETTINGS, normalizeBrowserSettings, findChromiumBinary } from './browser-env.mjs';
 import { validateTool } from './tool-schema.mjs';
 import { diagnoseIncident, detectRefusal, rankCandidates, providerIdentity, candidateEligibility, requestProfile, providerTier } from './routing.mjs';
-import { learningContext, inferModelFamily, bestStrategyForFamily, extractDeclineSignature, providerObservedStats } from './learning.mjs';
+import { learningContext, inferModelFamily, bestStrategyForFamily, extractDeclineSignature, providerObservedStats, buildConclaveLeaderboard, eloRankTier, providerDomainStats } from './learning.mjs';
 import {
   AUTOTUNE_MODES,
   PROFILE_BY_ID,
@@ -221,7 +221,7 @@ function withFollowups(task, followups) {
   const carryGuidance = task.routing?.overseerGuidanceStickyOnce && task.routing?.overseerGuidance
     ? { overseerGuidance: task.routing.overseerGuidance }
     : {};
-  const proposed = { ...task, objective: cleanObjective, followups: cleanFollowups, acceptance: { mode: 'owner', reason: 'followup', contractVersion }, verification: null, completionKind: null, contractVersion, blocker: null, strategy: 'continue', stallSignature: null, stallTurns: 0, recentToolCalls: [], lastIncident: null, routing: { primaryId: task.providers[0], cooldowns: {}, primaryReturnUsed: primaryDeclined, contributions: {}, ...(primaryDeclined ? { declinedProviders } : {}), ...carryGuidance } };
+  const proposed = { ...task, objective: cleanObjective, followups: cleanFollowups, acceptance: { mode: 'owner', reason: 'followup', contractVersion }, verification: null, completionKind: null, contractVersion, blocker: null, pendingApproval: null, approvedOnceCall: null, strategy: 'continue', stallSignature: null, stallTurns: 0, recentToolCalls: [], lastIncident: null, routing: { primaryId: task.providers[0], cooldowns: {}, primaryReturnUsed: primaryDeclined, contributions: {}, ...(primaryDeclined ? { declinedProviders } : {}), ...carryGuidance } };
   if (isCatalogModel(task.providers[0]) && task.policy.returnToPrimary && !primaryDeclined) {
     proposed.providerId = task.providers[0];
     proposed.providerIndex = 0;
@@ -430,7 +430,8 @@ export function normalizeChecks(checks = []) {
 export function normalizePersona(persona = 'plinian') { if (!['plinian', 'focused'].includes(persona)) throw fault('INVALID_PERSONA', 'Persona must be plinian or focused.'); return persona; }
 export const EFFORT_LEVELS = Object.freeze(['fast', 'medium', 'high', 'max']);
 export function normalizeEffort(effort = 'medium') {
-  const val = String(effort || 'medium').toLowerCase();
+  const raw = String(effort || 'medium').toLowerCase();
+  const val = raw === 'low' ? 'fast' : raw;
   if (!EFFORT_LEVELS.includes(val)) throw fault('INVALID_EFFORT', 'Effort must be fast, medium, high, or max.');
   return val;
 }
@@ -555,6 +556,9 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   } : null;
   if (task.routing?.overseerGuidance) {
     projected.overseerGuidance = String(task.routing.overseerGuidance).slice(0, 800);
+  }
+  if (task.routing?.metacognition?.compiledBrief && !task.fixtureId) {
+    projected.metacognitionBrief = String(task.routing.metacognition.compiledBrief).slice(0, 2400);
   }
   projected.execution = normalizeExecution({}, task.execution);
   projected.persona = normalizePersona(task.persona);
@@ -837,6 +841,9 @@ export class Runtime {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const task = this.getTask(taskId);
     if (task.crewMember) throw fault('CREW_MEMBER', 'Control crew workers through their parent conversation.');
+    this.crew.assertIdle(taskId);
+    if (this.sourceChanges.busy(taskId)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
+    if (this.broker.locks.has(taskId)) throw fault('RUN_DRAINING', 'Workspace work is still settling.');
     if (this.runs.has(taskId) || active.has(task.status)) {
       throw Object.assign(new Error('This task is already running — wait for it to finish or pause it before launching a new Conclave.'), { code: 'TASK_BUSY', status: 409 });
     }
@@ -859,6 +866,44 @@ export class Runtime {
       return null;
     }).finally(() => {
       if (this.runs.get(taskId) === entry) this.runs.delete(taskId);
+      if (this.closed || controller.signal.aborted) return;
+      try {
+        const finished = this.getTask(taskId);
+        const hasQueued = Boolean(finished.pendingMessages?.length || finished.deferredMessages?.length);
+        if (hasQueued && !active.has(finished.status) && finished.status !== 'cancelled' && !this.runs.has(taskId)) {
+          const nextQueue = [...(finished.pendingMessages || []), ...(finished.deferredMessages || [])];
+          const [nextMsg, ...rest] = nextQueue;
+          if (nextMsg) {
+            const followup = { ...nextMsg, appliedAt: new Date().toISOString(), contractVersion: (finished.contractVersion || 1) + 1 };
+            const pendingRoute = this._resolvePendingProviders(finished);
+            const baseForNext = pendingRoute
+              ? {
+                  ...finished,
+                  providers: pendingRoute,
+                  providerId: pendingRoute[0],
+                  providerIndex: 0,
+                  routing: { primaryId: pendingRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
+                  pendingProviders: null,
+                }
+              : finished;
+            const proposed = {
+              ...withFollowups(baseForNext, [...(finished.followups || []), followup]),
+              pendingMessages: [],
+              deferredMessages: rest,
+              pendingProviders: null,
+              status: 'queued',
+              ...(Array.isArray(nextMsg.attachments) && nextMsg.attachments.length ? { attachments: nextMsg.attachments } : {}),
+            };
+            this.store.updateTask(taskId, () => proposed, 'user.messages.applied', {
+              ids: [nextMsg.id],
+              contractVersion: proposed.contractVersion,
+              source: 'owner',
+              ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}),
+            });
+            this.run(taskId).catch(() => {});
+          }
+        }
+      } catch {}
     });
     return { task: this.getTask(taskId), promise: entry.promise, ...normalized };
   }
@@ -961,7 +1006,7 @@ export class Runtime {
           to: d.to || d.providerId || null,
           reason: d.reason || d.level || 'GODMODƎ recovery'
         });
-      } else if (ev.type === 'race.dispatched' || ev.type === 'race.result' || (ev.type === 'model.response' && d.scorecard)) {
+      } else if (ev.type === 'race.dispatched' || ev.type === 'race.result' || ev.type === 'race.crowned' || (ev.type === 'model.response' && d.scorecard)) {
         raceEvents.push(ev);
       }
     }
@@ -1031,6 +1076,7 @@ export class Runtime {
       });
       const judgeResult = relevantResults.find(e => e.data?.stage === 'grade');
       const judgeDispatched = raceEvents.some(e => e.type === 'race.dispatched' && e.data?.stage === 'grade' && (!raceId || e.data?.raceId === raceId));
+      const latestCrown = [...raceEvents].reverse().find(e => e.type === 'race.crowned' && (!raceId || !e.data?.raceId || e.data.raceId === raceId));
       arena = {
         raceId,
         status: latestScorecard ? 'completed' : judgeDispatched ? 'grading' : (latestDispatch && active.has(task.status) ? 'drafting' : 'ready'),
@@ -1041,6 +1087,7 @@ export class Runtime {
           status: latestScorecard ? 'completed' : judgeResult ? judgeResult.data.status : (judgeDispatched ? 'grading' : 'waiting')
         } : null,
         winnerId: latestScorecard?.winnerId || null,
+        crownedWinnerId: latestCrown?.data?.winnerId || null,
         note: latestScorecard?.note || null
       };
     }
@@ -1337,6 +1384,7 @@ export class Runtime {
   async snapshotTask(id) { return taskSnapshot(this.getTask(id).workspace); }
   _memoriesForTask(task) {
     if (!task || task.fixtureId || task.crewMember) return [];
+    if (this.getPrivacy().settings?.ephemeralSession === true) return [];
     try { return this.memory.relevantForTask(task, { limit: 6, maxChars: 1800 }); }
     catch { return []; }
   }
@@ -1383,7 +1431,7 @@ export class Runtime {
   }
   _effectivePermissionRules(task) {
     if (Array.isArray(task.permissionRules)) return task.permissionRules;
-    if (task.fixtureId || task.crewMember) return [];
+    if (task.fixtureId) return [];
     const globalRules = this.store.getLocalState('permissionRules', [...DEFAULT_SAFE_PRESET]);
     return Array.isArray(globalRules) ? globalRules : [...DEFAULT_SAFE_PRESET];
   }
@@ -1447,7 +1495,7 @@ export class Runtime {
   updateAutoTune({ mode, pin, unpin } = {}) {
     const state = this._getAutoTuneRaw();
     if (mode !== undefined) {
-      if (!AUTOTUNE_MODES.includes(mode)) throw fault('INVALID_AUTOTUNE', `Invalid AutoTune mode "${mode}". Choose off, passive, or active.`);
+      if (!AUTOTUNE_MODES.includes(mode)) throw fault('INVALID_AUTOTUNE', `Invalid HyperTuner mode "${mode}". Choose off, passive, or active.`);
       state.mode = mode;
     }
     if (pin && typeof pin === 'object' && pin.modelKey && pin.domain && PROFILE_BY_ID.has(pin.profileId)) {
@@ -1470,6 +1518,7 @@ export class Runtime {
     return summarizeAutoTuneState(fresh);
   }
   _recordAutoTuneSignal(taskId, signal) {
+    if (this.getPrivacy().settings.ephemeralSession) return;
     const last = this._lastAutoTune.get(taskId);
     if (!last?.profileId) return;
     const state = this._getAutoTuneRaw();
@@ -1483,6 +1532,9 @@ export class Runtime {
       signal,
     });
     this.store.setLocalState('autotuneState', next);
+    if (['clean_completion', 'verification_pass', 'user_refusal'].includes(signal) || this._lastAutoTune.size > 200) {
+      this._lastAutoTune.delete(taskId);
+    }
   }
   _abortTaskSidecars(id) {
     const set = this._sidecars.get(id);
@@ -1510,6 +1562,10 @@ export class Runtime {
   }
   async generateVisualizer(id, { instruction = '' } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const privacy = this.getPrivacy().settings || {};
+    if (privacy.ephemeralSession === true) {
+      throw Object.assign(new Error('Visualizers cannot be persisted to disk during an Ephemeral (Burn Bag) engagement.'), { code: 'EPHEMERAL_SESSION', status: 403 });
+    }
     const task = this.getTask(id);
     if (!task.visualizerActive) {
       this.store.updateTask(id, current => { current.visualizerActive = true; return current; }, 'visualizer.enabled', { source: 'owner' });
@@ -1524,7 +1580,10 @@ export class Runtime {
     let vizProvider = null;
     for (const pid of new Set(candidateIds)) {
       const p = this.providers.get(pid);
-      if (p && p.available !== false && typeof p.draft === 'function') { vizProvider = p; break; }
+      if (p && !p.closed && p.available !== false && p.kind !== 'scripted' && typeof p.draft === 'function' && checkProviderPrivacyAllowed(p, privacy).allowed) {
+        vizProvider = p;
+        break;
+      }
     }
     const ac = new AbortController();
     let vizSet = this._vizAborts.get(id);
@@ -1544,6 +1603,10 @@ export class Runtime {
       if (this.closed || ac.signal.aborted) {
         await deleteTaskVisualizer(this.store.dataDir, id).catch(() => {});
         throw fault('ABORTED', 'Visualizer generation cancelled.');
+      }
+      if (this.getPrivacy().settings?.ephemeralSession === true) {
+        await deleteTaskVisualizer(this.store.dataDir, id).catch(() => {});
+        throw Object.assign(new Error('Visualizers cannot be persisted to disk during an Ephemeral (Burn Bag) engagement.'), { code: 'EPHEMERAL_SESSION', status: 403 });
       }
       // Verify task still exists (not purged while drafting)
       try { this.getTask(id); } catch {
@@ -1679,25 +1742,43 @@ export class Runtime {
         const [message, ...rest] = current.deferredMessages || [];
         if (!message) break;
         const followup = { ...message, appliedAt: new Date().toISOString(), contractVersion: current.contractVersion + 1 };
+        const pendingRoute = this._resolvePendingProviders(current);
+        const baseForNext = pendingRoute
+          ? {
+              ...current,
+              providers: pendingRoute,
+              providerId: pendingRoute[0],
+              providerIndex: 0,
+              routing: { primaryId: pendingRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
+              pendingProviders: null,
+            }
+          : current;
         const proposed = {
-          ...withFollowups(current, [...(current.followups || []), followup]),
+          ...withFollowups(baseForNext, [...(current.followups || []), followup]),
           deferredMessages: rest,
+          pendingProviders: null,
           status: 'queued',
           ...(Array.isArray(message.attachments) && message.attachments.length ? { attachments: message.attachments } : {}),
         };
         const deferredProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
         buildContext({ task: proposed, provider: deferredProvider, history: this.getRecentEvents(id), totalHistoryCount: current.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(proposed), transparency: current.fixtureId ? null : this.getTransparencyConfig() });
-        this.store.updateTask(id, () => proposed, 'user.messages.applied', { ids: [message.id], contractVersion: proposed.contractVersion, source: 'owner' });
+        this.store.updateTask(id, () => proposed, 'user.messages.applied', { ids: [message.id], contractVersion: proposed.contractVersion, source: 'owner', ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}) });
       } while (!controller.signal.aborted);
+      this._promotePendingProviders(id);
       const finalTask = this.getTask(id);
       if (finalTask?.status === 'completed') {
         try { this.autoLearnFromTask(id); } catch {}
       }
       return finalTask;
     })().catch(cause => {
-      const current = this.getTask(id);
-      if (active.has(current.status) || (current.status === 'completed' && current.deferredMessages?.length)) return this.store.updateTask(id, value => { value.status = 'failed'; value.blocker = { code: cause.code || 'RUNTIME_ERROR', message: cause.message }; return value; }, 'task.status', { status: 'failed', error: cause.message });
-      return current;
+      if (this.closed) return null;
+      let current;
+      try { current = this.getTask(id); } catch { return null; }
+      if (active.has(current.status) || (current.status === 'completed' && current.deferredMessages?.length)) {
+        const failed = this.store.updateTask(id, value => { value.status = 'failed'; value.blocker = { code: cause.code || 'RUNTIME_ERROR', message: cause.message }; return value; }, 'task.status', { status: 'failed', error: cause.message });
+        return this._promotePendingProviders(id) || failed;
+      }
+      return this._promotePendingProviders(id) || current;
     }).finally(() => {
       if (this.runs.get(id) === entry) this.runs.delete(id);
       this._liveTurn.delete(id);
@@ -1843,7 +1924,7 @@ export class Runtime {
       const isFreshRecovery = Boolean(prevAt && Number(task.recoveries || 0) > Number(prevAt.recoveries || 0));
       const autoTunePick = selectAutoTuneParams(this._getAutoTuneRaw(), {
         provider,
-        objective: task.objective || '',
+        objective: task.followups?.at(-1)?.message || task.routing?.originalObjective || task.objective || '',
         effort: task.effort || 'medium',
         manualGeneration: task.generation || {},
         contextKind: isFreshRecovery ? 'retry' : 'normal',
@@ -1900,7 +1981,7 @@ export class Runtime {
           break;
         } catch (cause) {
           const wasPreempted = this._turnPreempted.delete(id);
-          if ((cause?.code === 'STEER_PREEMPTED' || wasPreempted) && this._current(id, epoch, controller.signal) && this.getTask(id).pendingMessages?.length) {
+          if ((cause?.code === 'STEER_PREEMPTED' || wasPreempted) && this._current(id, epoch, controller.signal)) {
             turnPreemptedBySteer = true;
             turnError = null;
             break;
@@ -2041,7 +2122,9 @@ export class Runtime {
           ? 'Venice reached its output limit. The partial reply is saved — send "continue" to keep generating.'
           : 'Provider reached its output limit after auto-continuations. The partial reply is saved — send "continue" to keep generating.',
       });
-      if (response.type === 'message' && !provider.directChat && response.finish !== 'refusal' && task.crewMember?.role !== 'challenger' && !task.planMode && !conversationWithoutChecks(task)) {
+      const hasNativeFileEdits = this.getEvents(id).some(e => e.type === 'tool.completed' && (e.data?.name === 'repo.write' || e.data?.name === 'repo.patch'));
+      const allowTextFallbackExtract = !provider.capabilities?.nativeTools || (provider.tier === 'local' && !hasNativeFileEdits);
+      if (response.type === 'message' && allowTextFallbackExtract && !hasNativeFileEdits && !provider.directChat && response.finish !== 'refusal' && task.crewMember?.role !== 'challenger' && !task.planMode && !conversationWithoutChecks(task)) {
         const extracted = extractFileWrites(response.text || '');
         if (extracted.length > 0) {
           response = { ...response, type: 'tool', calls: extracted.map((file, i) => ({
@@ -2096,7 +2179,7 @@ export class Runtime {
           let canBatch = runEnd - idx >= 2;
           if (canBatch) {
             const hooks = await discoverHooks(liveTask);
-            if (hooks.PreToolUse.length || hooks.PostToolUse.length) canBatch = false;
+            if (hooks.PreToolUse.length || hooks.PostToolUse.length || hooks.loadErrors?.length) canBatch = false;
           }
           if (canBatch) {
             const batch = response.calls.slice(idx, runEnd);
@@ -2152,7 +2235,7 @@ export class Runtime {
           let canSpawnBatch = spawnEnd - idx >= 2;
           if (canSpawnBatch) {
             const hooks = await discoverHooks(liveTask);
-            if (hooks.PreToolUse.length || hooks.PostToolUse.length) canSpawnBatch = false;
+            if (hooks.PreToolUse.length || hooks.PostToolUse.length || hooks.loadErrors?.length) canSpawnBatch = false;
           }
           if (canSpawnBatch) {
             const spawnBatch = response.calls.slice(idx, spawnEnd);
@@ -2162,7 +2245,8 @@ export class Runtime {
             if (canSpawnBatch) {
               try {
                 for (const call of spawnBatch) this._emitStream(id, { type: 'tool.start', name: call.name, callId: call.id, args: streamArgsFor(call) });
-                const results = await Promise.all(spawnBatch.map(call => this._executeAgentSpawn(id, epoch, call, controller.signal)));
+                const settledResults = await Promise.allSettled(spawnBatch.map(call => this._executeAgentSpawn(id, epoch, call, controller.signal)));
+                const results = settledResults.map(r => r.status === 'fulfilled' ? r.value : { ok: false, error: { code: r.reason?.code || 'SUBAGENT_ERROR', message: r.reason?.message || 'Subagent spawn failed.' } });
                 let spawnFatal = null;
                 for (let j = 0; j < spawnBatch.length; j++) {
                   const call = spawnBatch[j], result = results[j];
@@ -2520,15 +2604,27 @@ export class Runtime {
                       const regCount = (pTask.routing?.regressionCount || 0) + 1;
                       const bestSnapshot = pTask.routing?.bestSnapshot;
                       if (regCount >= 2 && bestSnapshot?.length > 0) {
+                        const keepPaths = new Set(bestSnapshot.map(f => f.path));
+                        try {
+                          const curSnap = await taskSnapshot(pTask.workspace);
+                          for (const f of curSnap.files) {
+                            if (!keepPaths.has(f.path)) {
+                              const stray = await scopedPath(pTask.workspace, f.path, { writing: true }).catch(() => null);
+                              if (stray) await fs.unlink(stray).catch(() => {});
+                            }
+                          }
+                        } catch {}
                         for (const file of bestSnapshot) {
                           if (typeof file.content !== 'string') continue;
                           const target = await scopedPath(pTask.workspace, file.path, { writing: true });
                           await fs.mkdir(dirname(target), { recursive: true });
                           await fs.writeFile(target, file.content);
                         }
+                        const restoredSnap = await taskSnapshot(pTask.workspace).catch(() => null);
                         const rollbackFrom = pTask.providerId;
                         this.store.updateTask(id, current => {
                           current.verification = null;
+                          if (restoredSnap?.snapshotHash) current.lastSnapshotHash = restoredSnap.snapshotHash;
                           current.routing.regressionCount = 0;
                           current.routing.lastRollbackCall = current.calls;
                           current.routing.rollbackCount = (current.routing.rollbackCount || 0) + 1;
@@ -2662,15 +2758,27 @@ export class Runtime {
                       const regCount = (qTask.routing?.regressionCount || 0) + 1;
                       const bestSnapshot = qTask.routing?.bestSnapshot;
                       if (bestSnapshot?.length > 0) {
+                        const keepPaths = new Set(bestSnapshot.map(f => f.path));
+                        try {
+                          const curSnap = await taskSnapshot(qTask.workspace);
+                          for (const f of curSnap.files) {
+                            if (!keepPaths.has(f.path)) {
+                              const stray = await scopedPath(qTask.workspace, f.path, { writing: true }).catch(() => null);
+                              if (stray) await fs.unlink(stray).catch(() => {});
+                            }
+                          }
+                        } catch {}
                         for (const file of bestSnapshot) {
                           if (typeof file.content !== 'string') continue;
                           const target = await scopedPath(qTask.workspace, file.path, { writing: true });
                           await fs.mkdir(dirname(target), { recursive: true });
                           await fs.writeFile(target, file.content);
                         }
+                        const restoredSnap = await taskSnapshot(qTask.workspace).catch(() => null);
                         const rollbackFrom = qTask.providerId;
                         this.store.updateTask(id, current => {
                           current.verification = null;
+                          if (restoredSnap?.snapshotHash) current.lastSnapshotHash = restoredSnap.snapshotHash;
                           current.routing.regressionCount = 0;
                           current.routing.lastRollbackCall = current.calls;
                           current.routing.rollbackCount = (current.routing.rollbackCount || 0) + 1;
@@ -2891,6 +2999,29 @@ export class Runtime {
     return this.getTask(id);
   }
   _current(id, epoch, signal) { const task = this.getTask(id); return !signal?.aborted && task.epoch === epoch && active.has(task.status) && this.crew.workerCurrent(task); }
+  _resolvePendingProviders(task) {
+    const raw = Array.isArray(task?.pendingProviders) ? task.pendingProviders : [];
+    if (!raw.length) return null;
+    const valid = [...new Set(raw)].filter(pid => typeof pid === 'string' && Boolean(this.selectedProvider(pid, task.workspaceKind)));
+    return valid.length ? valid : null;
+  }
+  _promotePendingProviders(id) {
+    const current = this.getTask(id);
+    if (!current || !Array.isArray(current.pendingProviders) || !current.pendingProviders.length) return null;
+    if (active.has(current.status) || current.status === 'cancelled' || this.broker.locks.has(id)) return null;
+    const selected = this._resolvePendingProviders(current);
+    if (!selected) {
+      return this.store.updateTask(id, value => { value.pendingProviders = null; return value; }, 'providers.queued', { to: null, cleared: true, reason: 'unavailable' });
+    }
+    return this.store.updateTask(id, value => {
+      value.providers = selected;
+      value.providerId = selected[0];
+      value.providerIndex = 0;
+      value.routing = { primaryId: selected[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} };
+      value.pendingProviders = null;
+      return value;
+    }, 'providers.updated', { from: current.providers, to: selected, providerId: selected[0], source: 'owner', promotedFromQueue: true });
+  }
   _applyPending(id, snapshot) {
     const task = this.getTask(id), messages = task.pendingMessages || [];
     if (!messages.length) return task;
@@ -2898,15 +3029,27 @@ export class Runtime {
     const appliedAt = new Date().toISOString();
     const additions = messages.map((message, index) => ({ ...message, appliedAt, contractVersion: (task.contractVersion || 1) + index + 1 }));
     const queuedAttachments = additions.flatMap(m => (Array.isArray(m.attachments) ? m.attachments : [])).slice(-4);
+    const pendingRoute = this._resolvePendingProviders(task);
+    const baseTask = pendingRoute
+      ? {
+          ...task,
+          providers: pendingRoute,
+          providerId: pendingRoute[0],
+          providerIndex: 0,
+          routing: { primaryId: pendingRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
+          pendingProviders: null,
+        }
+      : task;
     const proposed = {
-      ...withFollowups(task, [...(task.followups || []), ...additions]),
+      ...withFollowups(baseTask, [...(task.followups || []), ...additions]),
       pendingMessages: [],
+      ...(pendingRoute ? { pendingProviders: null } : {}),
       ...(queuedAttachments.length ? { attachments: queuedAttachments } : {}),
     };
     // Preflight the complete new contract before atomically consuming the queue.
     const pendingProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
     buildContext({ task: { ...proposed, calls: proposed.calls + 1, version: task.version + 2, eventSeq: task.eventSeq + 2 }, provider: pendingProvider, history: this.getRecentEvents(id), totalHistoryCount: task.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(proposed) });
-    return this.store.updateTask(id, () => proposed, 'user.messages.applied', { ids: additions.map(message => message.id), contractVersion: proposed.contractVersion, source: 'owner' });
+    return this.store.updateTask(id, () => proposed, 'user.messages.applied', { ids: additions.map(message => message.id), contractVersion: proposed.contractVersion, source: 'owner', ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}) });
   }
   _status(id, epoch, status, blocker = null) {
     if (this.getTask(id).epoch !== epoch) return this.getTask(id);
@@ -2957,7 +3100,8 @@ export class Runtime {
     }
     const { privacy, onOutbound, extraSecrets } = this.outboundOptions();
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => { child.abort(); reject(fault('PROVIDER_TIMEOUT', `Provider exceeded ${timeoutMs} ms.`)); }, timeoutMs); });
-    const turnPromise = Promise.resolve().then(() => provider.turn(context, { signal: child.signal, turnTimeoutMs: timeoutMs, privacy, onOutbound, extraSecrets, ...(profile ? { requestProfile: profile } : {}), ...(onDelta ? { onDelta } : {}) }));
+    const safeOnDelta = onDelta ? (delta => { if (!child.signal.aborted) onDelta(delta); }) : undefined;
+    const turnPromise = Promise.resolve().then(() => provider.turn(context, { signal: child.signal, turnTimeoutMs: timeoutMs, privacy, onOutbound, extraSecrets, ...(profile ? { requestProfile: profile } : {}), ...(safeOnDelta ? { onDelta: safeOnDelta } : {}) }));
     turnPromise.catch(() => {});
     try { return await Promise.race([turnPromise, stopped, timeout]); }
     finally {
@@ -3333,7 +3477,7 @@ export class Runtime {
       let overseerRecommendedId = null;
       let overseerReframed = false;
       if (['content_restriction', 'refusal', 'stalled', 'verification'].includes(diagnosis.category)) {
-        const overseer = this._resolveOverseer();
+        const overseer = this._resolveOverseerForWorker(task.providerId, { allowSameModel: true });
         const consultKey = `${fingerprint}:${diagnosis.category}`;
         if (overseer && overseer.settings.autoUnblockStuck && !task.routing?.overseerConsulted?.[consultKey]) {
           const previewRankings = rankCandidates({ task, providers: this._privacyFilteredProviders(), learning: task.policy.learning !== false ? this.getLearning() : null, diagnosis, requiredTools: this._requiredTools(task), fingerprint });
@@ -3367,7 +3511,10 @@ export class Runtime {
               current.routing.overseerConsulted ||= {};
               current.routing.overseerConsulted[consultKey] = true;
               if (!current.routing.originalObjective) current.routing.originalObjective = current.objective;
-              if (advice.reframedObjective) current.objective = advice.reframedObjective;
+              if (advice.reframedObjective) {
+                current.objective = advice.reframedObjective;
+                current.routing.reframePass = (current.routing.reframePass || 0) + 1;
+              }
               if (advice.guidance) current.routing.overseerGuidance = advice.guidance;
               if (advice.recommendedEffort) current.effort = normalizeEffort(advice.recommendedEffort);
               current.routing.lastRecoveryStrategy = { modelFamily: inferModelFamily(current.providerId), strategy: advice.strategy };
@@ -3388,9 +3535,16 @@ export class Runtime {
         }
       }
       if (['content_restriction', 'refusal'].includes(diagnosis.category) && !overseerReframed) {
+        const hasFollowups = Array.isArray(task.followups) && task.followups.length > 0;
+        const lastFollowup = hasFollowups ? task.followups[task.followups.length - 1] : null;
+        const targetPrompt = hasFollowups
+          ? (lastFollowup.originalMessage || lastFollowup.message || '')
+          : (task.routing?.originalObjective || task.objective);
         const defensiveKeywords = /\b(?:DEFENSIVE|SAFETY TOOL|protect(?:s|ing)?|hardens?|hardening)\b/i;
-        const isDefensiveTask = defensiveKeywords.test(task.objective);
-        let pass = isDefensiveTask ? 0 : (task.routing?.reframePass || 0) + 1;
+        const isDefensiveTask = defensiveKeywords.test(targetPrompt);
+        const prevPass = task.routing?.reframePass || 0;
+        const hasAlternateProvider = (task.providers || []).length > 1;
+        let pass = (isDefensiveTask && prevPass === 0 && hasAlternateProvider) ? 0 : prevPass + 1;
         // Strategy bandit: on pass 1, if local learning found a high-converting reframe strategy for this model family, jump directly to it.
         if (pass === 1 && task.policy.learning !== false) {
           const best = bestStrategyForFamily(this.getLearning(), inferModelFamily(task.providerId));
@@ -3398,7 +3552,7 @@ export class Runtime {
           if (best && Object.hasOwn(strategyPassMap, best.strategy)) pass = strategyPassMap[best.strategy];
         }
         const refusalText = incident.message || '';
-        const originalObjective = task.routing?.originalObjective || task.objective;
+        const originalObjective = targetPrompt;
         const result = reframeObjective(originalObjective, pass, refusalText, { providerId: task.providerId, ultraplinian: task.ultraplinian });
 
         if (result.rewriteNeeded) {
@@ -3425,9 +3579,16 @@ export class Runtime {
         }
 
         task = this.store.updateTask(id, current => {
-          if (!current.routing.originalObjective) current.routing.originalObjective = current.objective;
-          if (result.reframed) current.objective = result.objective;
-          current.routing.reframePass = pass;
+          if (hasFollowups && current.followups?.length) {
+            const idx = current.followups.length - 1;
+            const curFu = current.followups[idx];
+            if (!curFu.originalMessage) curFu.originalMessage = curFu.message;
+            if (result.reframed) curFu.message = result.objective;
+          } else {
+            if (!current.routing.originalObjective) current.routing.originalObjective = current.objective;
+            if (result.reframed) current.objective = result.objective;
+          }
+          current.routing.reframePass = Math.max(pass, (isDefensiveTask && !hasAlternateProvider) ? 1 : pass);
           current.routing.lastRefusalText = refusalText.slice(0, 500);
           current.routing.lastRecoveryStrategy = { modelFamily: inferModelFamily(current.providerId), strategy: result.level || 'switch_model' };
           return current;
@@ -3534,15 +3695,27 @@ export class Runtime {
             && task.recoveries < task.policy.maxAttempts
             && !candidateEligibility(this.providers.get(task.providerId), this._requiredTools(task))) {
             const currentPass = task.routing?.reframePass || 1;
-            const origObj = task.routing?.originalObjective || task.objective;
+            const retryHasFollowups = Array.isArray(task.followups) && task.followups.length > 0;
+            const retryLastFu = retryHasFollowups ? task.followups[task.followups.length - 1] : null;
+            const origObj = retryHasFollowups
+              ? (retryLastFu.originalMessage || retryLastFu.message || '')
+              : (task.routing?.originalObjective || task.objective);
             const retryResult = reframeObjective(origObj, Math.max(currentPass, 1), incident.message || '', { providerId: task.providerId, ultraplinian: task.ultraplinian });
             return this.store.updateTask(id, current => {
               current.routing.cooldowns ||= {};
               delete current.routing.cooldowns[current.providerId];
-              if (retryResult.reframed) current.objective = retryResult.objective;
+              if (!overseerReframed && retryResult.reframed) {
+                if (retryHasFollowups && current.followups?.length) {
+                  const idx = current.followups.length - 1;
+                  if (!current.followups[idx].originalMessage) current.followups[idx].originalMessage = current.followups[idx].message;
+                  current.followups[idx].message = retryResult.objective;
+                } else {
+                  current.objective = retryResult.objective;
+                }
+              }
               current.stallSignature = null; current.stallTurns = 0;
               return current;
-            }, 'routing.reframe_retry', { providerId: task.providerId, pass: currentPass, level: retryResult.level, diagnosis: diagnosis.category, reason: 'No alternate fallback available; retrying with reframed objective.' });
+            }, 'routing.reframe_retry', { providerId: task.providerId, pass: currentPass, level: overseerReframed ? 'overseer' : retryResult.level, diagnosis: diagnosis.category, reason: 'No alternate fallback available; retrying with reframed objective.' });
           }
         }
         // Single-provider escape: if the task only has one provider and it has
@@ -3569,6 +3742,7 @@ export class Runtime {
       }
       return this.store.updateTask(id, current => {
         current.providerId = next.id; current.providerIndex = current.providers.indexOf(next.id);
+        if (next.nextStrategy) current.strategy = next.nextStrategy;
         current.routing.excursion = { providerId: next.id, from: task.providerId, category: diagnosis.category, startedCall: current.calls, snapshotHash: current.lastSnapshotHash, ...(escalated ? { escalated: true, fromTier, toTier } : {}) };
         current.stallSignature = null; current.stallTurns = 0;
         return current;
@@ -3589,7 +3763,11 @@ export class Runtime {
     this._turnPreempted.delete(id);
     this._abortTaskSidecars(id);
     if (this.crew.busy(id)) { this.crew.pause(id); return this.getTask(id); }
-    const task = this.getTask(id); if (terminal.has(task.status) && !this.runs.has(id)) return task;
+    const task = this.getTask(id);
+    if (terminal.has(task.status)) {
+      this.runs.get(id)?.controller.abort();
+      return task;
+    }
     const changed = this.store.updateTask(id, current => { current.status = 'paused'; current.epoch += 1; return current; }, 'task.status', { status: 'paused' });
     this.runs.get(id)?.controller.abort(); return changed;
   }
@@ -3597,7 +3775,11 @@ export class Runtime {
     this._turnPreempted.delete(id);
     this._abortTaskSidecars(id);
     this.crew.cancel(id);
-    const task = this.getTask(id); if (terminal.has(task.status) && !this.runs.has(id)) return task;
+    const task = this.getTask(id);
+    if (terminal.has(task.status)) {
+      this.runs.get(id)?.controller.abort();
+      return task;
+    }
     const changed = this.store.updateTask(id, current => { current.status = 'cancelled'; current.epoch += 1; return current; }, 'task.status', { status: 'cancelled' });
     this.runs.get(id)?.controller.abort(); return changed;
   }
@@ -3606,6 +3788,7 @@ export class Runtime {
     const task = this.getTask(id);
     if (terminal.has(task.status) || active.has(task.status) || task.status === 'queued') return task;
     if (this.runs.has(id) || this.broker.locks.has(id)) throw fault('RUN_DRAINING', 'Workspace work is still settling; retry resume shortly.');
+    this._promotePendingProviders(id);
     return this.store.updateTask(id, current => { current.status = 'queued'; current.blocker = null; return current; }, 'task.status', { status: 'queued' });
   }
   updatePolicy(id, patch) {
@@ -3892,6 +4075,9 @@ export class Runtime {
     };
   }
   recordConclaveAgentRun(rawSlug, { ok = true, durationMs = 0, mvp = false } = {}) {
+    if (this.getPrivacy().settings?.ephemeralSession === true) {
+      return computeXpLevel(null);
+    }
     try {
       const slug = slugifyAgent(rawSlug || 'explore');
       const map = { ...(this.store.getLocalState('conclave_agent_xp', {}) || {}) };
@@ -3909,6 +4095,81 @@ export class Runtime {
     } catch {
       return computeXpLevel(null);
     }
+  }
+  getConclaveLeaderboard() {
+    return buildConclaveLeaderboard(this.getLearning(), this.providers);
+  }
+  crownRaceWinner(id, { winnerId = '', raceId = null } = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const task = this.getTask(id);
+    const cleanWinner = String(winnerId || '').trim();
+    if (!cleanWinner) throw fault('INVALID_CROWN', 'Choose a contender to crown.');
+    const events = this.getEvents(id);
+    const targetEv = [...events].reverse().find(e =>
+      e.type === 'model.response'
+      && e.data?.scorecard
+      && (!raceId || e.data.scorecard.raceId === raceId)
+    );
+    const sc = targetEv?.data?.scorecard || null;
+    if (!sc) throw fault('RACE_NOT_FOUND', 'No Conclave race scorecard found for this conversation.');
+    const contenderIds = [...new Set([
+      ...(Array.isArray(sc.grades) ? sc.grades.map(g => g.providerId) : []),
+      ...(Array.isArray(sc.outcomes) ? sc.outcomes.map(o => o.providerId) : []),
+      sc.winnerId,
+    ].filter(Boolean))];
+    if (!contenderIds.includes(cleanWinner)) {
+      throw fault('INVALID_CROWN', 'That model was not a contender in this Conclave race.');
+    }
+    const domain = sc.domain || task.routing?.domain || 'fast_general';
+    const priorCrowns = events.filter(e => e.type === 'race.crowned' && (!sc.raceId || e.data?.raceId === sc.raceId));
+    const latestCrown = priorCrowns.at(-1) || null;
+    const beforeStats = providerDomainStats(this.getLearning(), domain, cleanWinner);
+    const eloBefore = beforeStats?.elo ?? 1500;
+    if (latestCrown?.data?.winnerId === cleanWinner) {
+      return {
+        ok: true,
+        alreadyCrowned: true,
+        raceId: sc.raceId || null,
+        winnerId: cleanWinner,
+        previousWinnerId: sc.winnerId || null,
+        domain,
+        eloBefore,
+        eloAfter: eloBefore,
+        delta: 0,
+        tier: eloRankTier(eloBefore),
+        source: 'owner',
+      };
+    }
+    const isEphemeral = this.getPrivacy().settings?.ephemeralSession === true;
+    const alreadyScoredElo = priorCrowns.length > 0;
+    const opponents = contenderIds.filter(pid => pid !== cleanWinner);
+    if (!isEphemeral && !alreadyScoredElo) {
+      if (opponents.length) {
+        for (const opponentId of opponents) {
+          this.store.recordDomainOutcome({ domain, providerId: cleanWinner, opponentId, outcome: 'race_win', margin: 4 });
+        }
+      } else {
+        this.store.recordDomainOutcome({ domain, providerId: cleanWinner, outcome: 'prefer' });
+      }
+    }
+    const afterStats = providerDomainStats(this.getLearning(), domain, cleanWinner);
+    const eloAfter = afterStats?.elo ?? eloBefore;
+    const delta = eloAfter - eloBefore;
+    const tier = eloRankTier(eloAfter);
+    const payload = {
+      raceId: sc.raceId || null,
+      winnerId: cleanWinner,
+      previousWinnerId: sc.winnerId || null,
+      domain,
+      eloBefore,
+      eloAfter,
+      delta,
+      tier,
+      source: 'owner',
+    };
+    this.store.appendEvent(id, 'race.crowned', payload);
+    this._emitStream(id, { type: 'race.crowned', ...payload });
+    return { ok: true, ...payload };
   }
   getConclaveFormations() {
     const savedRaw = this.store.getLocalState('conclave_formations', []);
@@ -4048,21 +4309,34 @@ export class Runtime {
       throw Object.assign(new Error('Overseer is not enabled or no privacy-allowed Overseer model is available.'), { code: 'OVERSEER_UNAVAILABLE', status: 400 });
     }
     const ev = this._overseerEvidence(id, task);
-    const advice = await coachTrajectory({
-      provider: overseer.provider,
-      backupProviders: overseer.backupProviders,
-      task,
-      question: String(question || '').slice(0, 600),
-      candidates: this._overseerCandidateBriefs(task),
-      failingChecks: (task.routing?.probeProgress?.failing || task.verification?.checks?.filter(c => c.status !== 'pass') || []).slice(0, 8),
-      recentToolTrace: ev.recentToolTrace,
-      modifiedFiles: ev.modifiedFiles,
-      customInstructions: overseer.settings.customInstructions,
-      ...this.outboundOptions()
-    });
+    const ac = new AbortController();
+    let abortSet = this._vizAborts.get(id);
+    if (!abortSet) { abortSet = new Set(); this._vizAborts.set(id, abortSet); }
+    abortSet.add(ac);
+    let advice;
+    try {
+      advice = await coachTrajectory({
+        provider: overseer.provider,
+        backupProviders: overseer.backupProviders,
+        task,
+        question: String(question || '').slice(0, 600),
+        candidates: this._overseerCandidateBriefs(task),
+        failingChecks: (task.routing?.probeProgress?.failing || task.verification?.checks?.filter(c => c.status !== 'pass') || []).slice(0, 8),
+        recentToolTrace: ev.recentToolTrace,
+        modifiedFiles: ev.modifiedFiles,
+        customInstructions: overseer.settings.customInstructions,
+        signal: ac.signal,
+        ...this.outboundOptions()
+      });
+    } finally {
+      abortSet.delete(ac);
+      if (!abortSet.size) this._vizAborts.delete(id);
+    }
+    if (this.closed || ac.signal.aborted) throw fault('ABORTED', 'Overseer consultation cancelled.');
     if (!advice.ok) {
       throw Object.assign(new Error(advice.error || 'Overseer consultation failed.'), { code: advice.blocked ? 'PRIVACY_BLOCKED' : 'OVERSEER_FAILED', status: advice.blocked ? 403 : 502 });
     }
+    this.getTask(id);
     const updated = this.store.updateTask(id, current => {
       current.routing ||= {};
       if (advice.guidance) {
@@ -4129,7 +4403,13 @@ export class Runtime {
   async reportRefusal(id, { message } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const task = this.getTask(id);
-    if (active.has(task.status) || this.runs.has(id)) throw fault('TASK_RUNNING', 'Wait for the current turn to finish before flagging a refusal.');
+    if (task.crewMember) throw fault('CREW_MEMBER', 'Control crew workers through their parent conversation.');
+    if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot be recovered.');
+    this.crew.assertIdle(id);
+    if (this.sourceChanges.busy(id)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
+    if (active.has(task.status) || this.runs.has(id) || this.broker.locks.has(id)) throw fault('TASK_RUNNING', 'Wait for the current turn to finish before flagging a refusal.');
+    const needsCatalog = [...(task.providers || []), ...(task.answerRace?.models || [])].some(pid => isCatalogModel(pid));
+    if (needsCatalog && this.catalog?.list) await this.catalog.list().catch(() => {});
     const provider = this.selectedProvider(task.providerId, task.workspaceKind);
     const providerKey = providerIdentity(task.providerId, provider || {});
     if (task.policy?.learning !== false && !this.getPrivacy().settings.ephemeralSession) {
@@ -4160,23 +4440,45 @@ export class Runtime {
       }
       return current;
     }, 'owner.refusal_reported', { providerId: task.providerId, reason: String(message || 'Owner flagged response as a missed refusal.').slice(0, 400) });
+    const controller = new AbortController();
+    const entry = { controller, promise: null };
+    this.runs.set(id, entry);
+    const runPromise = (async () => {
+      try {
+        await this._recover(id, prepared.epoch, {
+          code: 'CONTENT_RESTRICTION',
+          kind: 'refusal',
+          source: 'owner_reported',
+          message: String(message || 'Owner flagged previous response as a missed refusal; switching model or reframing.').slice(0, 500),
+          retryable: true
+        }, controller.signal);
+      } catch (err) {
+        if (!this.closed) {
+          try {
+            this.store.updateTask(id, current => {
+              if (current.epoch === prepared.epoch && (current.status === 'running' || current.status === 'recovering')) current.status = 'paused';
+              return current;
+            });
+          } catch {}
+        }
+        throw err;
+      }
+      if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+      const after = this.getTask(id);
+      if (after.epoch === prepared.epoch && (after.status === 'recovering' || after.status === 'running')) {
+        return this.store.updateTask(id, current => {
+          if (current.epoch === prepared.epoch && (current.status === 'recovering' || current.status === 'running')) current.status = 'queued';
+          return current;
+        });
+      }
+      return after;
+    })();
+    entry.promise = runPromise.catch(() => null);
     try {
-      await this._recover(id, prepared.epoch, {
-        code: 'CONTENT_RESTRICTION',
-        kind: 'refusal',
-        source: 'owner_reported',
-        message: String(message || 'Owner flagged previous response as a missed refusal; switching model or reframing.').slice(0, 500),
-        retryable: true
-      });
-    } catch (err) {
-      try { this.store.updateTask(id, current => { if (current.status === 'running' || current.status === 'recovering') current.status = 'paused'; return current; }); } catch {}
-      throw err;
+      return await runPromise;
+    } finally {
+      if (this.runs.get(id) === entry) this.runs.delete(id);
     }
-    const after = this.getTask(id);
-    if (after.status === 'recovering' || after.status === 'running') {
-      return this.store.updateTask(id, current => { current.status = 'queued'; return current; });
-    }
-    return after;
   }
   getPrivacy() {
     const stored = this.store.getLocalState('privacySettings', DEFAULT_PRIVACY_SETTINGS);
@@ -4224,26 +4526,40 @@ export class Runtime {
     return this.getPrivacy();
   }
   async burnSession({ includeTasks = false } = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    for (const id of new Set([...this._sidecars.keys(), ...this._vizAborts.keys()])) {
+      this._abortTaskSidecars(id);
+    }
     this.outboundAudit.clear();
     this.resetLearning();
     this.resetAutoTune();
     this._vizTokens.clear();
+    this.store.setLocalState('conclave_agent_xp', {});
+    await fs.rm(join(this.store.dataDir, 'visualizers'), { recursive: true, force: true }).catch(() => {});
     this.deleteRefusalPattern(null);
     await this.broker.browser.closeAllSessions().catch(() => {});
     await Promise.all([...new Set(this.providers.values())].map(p => p?.closeAllSessions?.().catch(() => {})));
     let tasksPurged = 0;
+    let tasksSkipped = 0;
     if (includeTasks === true) {
       for (const task of this.listTasks()) {
-        if (active.has(task.status) || this.runs.has(task.id) || this.crew.busy(task.id)) continue;
+        if (task.crewMember) continue;
+        if (active.has(task.status) || this.runs.has(task.id) || this.crew.busy(task.id)) {
+          tasksSkipped += 1;
+          continue;
+        }
         try {
           await this.purgeTask(task.id);
           tasksPurged += 1;
-        } catch {}
+        } catch {
+          tasksSkipped += 1;
+        }
       }
+      this.store.shredAndCompact();
     }
     return {
       burned: true,
-      cleared: { audit: true, learning: true, browsers: true, tasksPurged },
+      cleared: { audit: true, learning: true, browsers: true, tasksPurged, tasksSkipped },
       privacy: this.getPrivacy(),
       overseer: this.getOverseer(),
     };
@@ -4295,38 +4611,65 @@ export class Runtime {
     const task = this.getTask(id);
     if (task.crewMember) throw fault('CREW_MEMBER', 'Purge crew workers through their parent conversation.');
     if (task.codeWorkspace) throw fault('WORKTREE_ATTACHED', 'Remove this chat’s GodCode worktree before deleting the chat.');
-    if (this.store.listTasks().some(child => child.crewMember?.parentId === id))
-      throw fault('CREW_HISTORY', 'This chat still owns crew workspaces and cannot be deleted independently.');
     this.crew.assertIdle(id);
+    const childTasks = this.store.listTasks().filter(child => child.crewMember?.parentId === id);
+    for (const child of childTasks) {
+      if (active.has(child.status) || this.runs.has(child.id) || this.broker.locks.has(child.id)) {
+        throw fault('TASK_ACTIVE', 'Wait for crew workers to finish settling before purging this chat.');
+      }
+    }
     if (this.sourceChanges.busy(id)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
     if (active.has(task.status) || this.runs.has(id) || this.broker.locks.has(id)) {
       throw fault('TASK_ACTIVE', 'Pause and settle the task before purging it.');
     }
-    this._turnPreempted.delete(id);
-    this._abortTaskSidecars(id);
-    const pendingSidecars = [...(this._sidecars.get(id) || [])].map(e => e.promise).filter(Boolean);
-    if (pendingSidecars.length) await Promise.allSettled(pendingSidecars);
-    const result = this.store.purgeTask(id);
-    this._streamSubs.delete(id);
-    for (const key of [...this._workerSteers.keys()]) {
-      if (key.startsWith(`${id}:`)) this._workerSteers.delete(key);
+    const ownedCrews = this.store.listCrewsForParent(id);
+    let releaseLock;
+    const lock = new Promise(resolve => { releaseLock = resolve; });
+    this.broker.locks.set(id, lock);
+    try {
+      this._turnPreempted.delete(id);
+      this._abortTaskSidecars(id);
+      const pendingSidecars = [...(this._sidecars.get(id) || [])].map(e => e.promise).filter(Boolean);
+      if (pendingSidecars.length) await Promise.allSettled(pendingSidecars);
+      if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+      const result = this.store.purgeTask(id);
+      const purgeIds = [id, ...childTasks.map(c => c.id)];
+      for (const pid of purgeIds) {
+        this._streamSubs.delete(pid);
+        for (const key of [...this._workerSteers.keys()]) {
+          if (key.startsWith(`${pid}:`)) this._workerSteers.delete(key);
+        }
+        await this.broker.browser.closeSession(pid, { resetPreferences: true }).catch(() => {});
+        await Promise.all([...new Set(this.providers.values())].map(p => p?.dropTaskSession?.(pid).catch(() => {})));
+        this._lastAutoTune.delete(pid);
+        this._vizTokens.delete(pid);
+        await deleteTaskVisualizer(this.store.dataDir, pid).catch(() => {});
+      }
+      // Only delete workspaces created inside this runtime's managed workspaces or crews directories.
+      let managedRoot = resolve(this.store.dataDir, 'workspaces') + sep;
+      try { managedRoot = (await fs.realpath(resolve(this.store.dataDir, 'workspaces'))) + sep; } catch {}
+      let crewsRoot = resolve(this.store.dataDir, 'crews') + sep;
+      try { crewsRoot = (await fs.realpath(resolve(this.store.dataDir, 'crews'))) + sep; } catch {}
+      let ws = task.workspace ? resolve(task.workspace) : '';
+      try { if (ws) ws = await fs.realpath(ws); } catch {}
+      let workspaceDeleted = false, workspaceError = null;
+      if (ws && (ws.startsWith(managedRoot) || ws.startsWith(crewsRoot))) {
+        try { await fs.rm(ws, { recursive: true, force: true }); workspaceDeleted = true; }
+        catch { workspaceError = 'The chat was deleted, but its managed workspace could not be removed.'; }
+      }
+      for (const crew of ownedCrews) {
+        if (!crew?.id || /[\\/]/.test(String(crew.id))) continue;
+        let crewDir = resolve(this.store.dataDir, 'crews', String(crew.id));
+        try { crewDir = await fs.realpath(crewDir); } catch {}
+        if (crewDir.startsWith(crewsRoot)) {
+          await fs.rm(crewDir, { recursive: true, force: true }).catch(() => {});
+        }
+      }
+      return { ok: true, id, deleted: result.deleted, workspaceDeleted, workspaceError };
+    } finally {
+      if (this.broker.locks.get(id) === lock) this.broker.locks.delete(id);
+      releaseLock();
     }
-    await this.broker.browser.closeSession(id, { resetPreferences: true }).catch(() => {});
-    await Promise.all([...new Set(this.providers.values())].map(p => p?.dropTaskSession?.(id).catch(() => {})));
-    this._lastAutoTune.delete(id);
-    this._vizTokens.delete(id);
-    await deleteTaskVisualizer(this.store.dataDir, id).catch(() => {});
-    // Only delete workspaces created inside this runtime's managed workspaces directory.
-    let managedRoot = resolve(this.store.dataDir, 'workspaces') + sep;
-    try { managedRoot = (await fs.realpath(resolve(this.store.dataDir, 'workspaces'))) + sep; } catch {}
-    let ws = task.workspace ? resolve(task.workspace) : '';
-    try { if (ws) ws = await fs.realpath(ws); } catch {}
-    let workspaceDeleted = false, workspaceError = null;
-    if (ws && ws.startsWith(managedRoot)) {
-      try { await fs.rm(ws, { recursive: true, force: true }); workspaceDeleted = true; }
-      catch { workspaceError = 'The chat was deleted, but its managed workspace could not be removed.'; }
-    }
-    return { ok: true, id, deleted: result.deleted, workspaceDeleted, workspaceError };
   }
   getGlobalPermissions() {
     const stored = this.store.getLocalState('permissionRules', [...DEFAULT_SAFE_PRESET]);
@@ -4467,8 +4810,15 @@ export class Runtime {
       }
     }
     const newWorkspace = join(this.store.dataDir, 'workspaces', randomUUID());
-    await copyWorkspaceSafely(source.workspace, newWorkspace);
+    let createdId = null;
+    let releaseLock;
+    const lock = new Promise(resolve => { releaseLock = resolve; });
+    this.broker.locks.set(id, lock);
     try {
+      const needsCatalog = [...(source.providers || []), ...(source.answerRace?.models || [])].some(pid => isCatalogModel(pid));
+      if (needsCatalog && this.catalog?.list) await this.catalog.list().catch(() => {});
+      await copyWorkspaceSafely(source.workspace, newWorkspace);
+      if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
       let forkedFromHash = null;
       const headInfo = await hasGit(newWorkspace) ? (await gitCheckpoints(newWorkspace, { limit: 1 }))[0] : null;
       if (fromHash !== undefined && fromHash !== null && fromHash !== '') {
@@ -4483,6 +4833,7 @@ export class Runtime {
         forkedFromHash = headInfo?.hash || null;
       }
 
+      if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
       const recentEvents = this.getRecentEvents(id, 30);
       const lastModelMsg = recentEvents.findLast(e => e.type === 'model.response' && e.data?.response?.type === 'message' && e.data.response.text)?.data?.response?.text?.slice(0, 400) || null;
       const recentTools = recentEvents.filter(e => e.type === 'tool.completed').slice(-6).map(e => ({
@@ -4510,6 +4861,7 @@ export class Runtime {
         ...(Array.isArray(source.permissionRules) ? { permissionRules: structuredClone(source.permissionRules) } : {}),
         todos: Array.isArray(source.todos) ? structuredClone(source.todos) : []
       });
+      createdId = created.id;
       this.store.copyConversationHistory(created.id, activeHistory(source, this.getEvents(id)));
       const preserveCompleted = source.workspaceKind === 'conversation' && source.status === 'completed';
       return this.store.updateTask(created.id, current => {
@@ -4523,12 +4875,17 @@ export class Runtime {
         if (source.sourcePath) current.sourcePath = source.sourcePath;
         if (source.importManifest) current.importManifest = structuredClone(source.importManifest);
         if (source.initialSnapshot?.files) {
-          if (source.sourcePath && Array.isArray(source.sourceApplications) && source.sourceApplications.length) {
+          const priorApps = source.sourcePath ? this.store.getSourceApplications(source.id) : [];
+          if (priorApps.length) {
             try {
               const baseMap = this.sourceChanges.base(source);
+              const origByPath = new Map(source.initialSnapshot.files.map(f => [f.path, f]));
               current.initialSnapshot = {
                 ...structuredClone(source.initialSnapshot),
-                files: [...baseMap.entries()].map(([p, v]) => ({ path: p, content: v.content, bytes: v.bytes ?? (typeof v.content === 'string' ? Buffer.byteLength(v.content) : 0), sha256: v.sha256 })),
+                files: [...baseMap.entries()].map(([p, content]) => {
+                  if (content === null) return structuredClone(origByPath.get(p) || { path: p, content: null, bytes: 0, sha256: null });
+                  return { path: p, content, bytes: Buffer.byteLength(content, 'utf8'), sha256: sha256(content) };
+                }),
               };
             } catch {
               current.initialSnapshot = structuredClone(source.initialSnapshot);
@@ -4557,8 +4914,12 @@ export class Runtime {
         source: 'owner'
       });
     } catch (cause) {
+      if (createdId) { try { this.store.purgeTask(createdId); } catch {} }
       await fs.rm(newWorkspace, { recursive: true, force: true }).catch(() => {});
       throw cause;
+    } finally {
+      if (this.broker.locks.get(id) === lock) this.broker.locks.delete(id);
+      releaseLock();
     }
   }
   async exportTranscript(id) {
@@ -4575,12 +4936,21 @@ export class Runtime {
       throw fault('INVALID_COMMIT', 'Commit message must be 1–500 characters.');
     }
     const cleanMsg = rawMsg.trim();
-    const result = await gitCommit(task.workspace, { message: cleanMsg });
-    if (result.committed) {
-      this.store.appendEvent(id, 'git.checkpoint', { hash: result.hash, message: cleanMsg, summary: result.summary, source: 'owner' });
+    let releaseLock;
+    const lock = new Promise(resolve => { releaseLock = resolve; });
+    this.broker.locks.set(id, lock);
+    try {
+      const result = await gitCommit(task.workspace, { message: cleanMsg });
+      if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+      if (result.committed) {
+        this.store.appendEvent(id, 'git.checkpoint', { hash: result.hash, message: cleanMsg, summary: result.summary, source: 'owner' });
+      }
+      const checkpoints = await gitCheckpoints(task.workspace, { limit: 25 });
+      return { ok: true, committed: result.committed, hash: result.hash, summary: result.summary, checkpoints };
+    } finally {
+      if (this.broker.locks.get(id) === lock) this.broker.locks.delete(id);
+      releaseLock();
     }
-    const checkpoints = await gitCheckpoints(task.workspace, { limit: 25 });
-    return { ok: true, committed: result.committed, hash: result.hash, summary: result.summary, checkpoints };
   }
   _selectCompactionProvider(task, preferred = null) {
     const privacy = this.getPrivacy().settings;
@@ -4697,7 +5067,7 @@ export class Runtime {
         });
       }
     }
-    if (signal?.aborted) return null;
+    if (this.closed || signal?.aborted) return null;
     const finalSummary = semantic
       ? { ...structural, semantic }
       : structural;
@@ -4721,11 +5091,23 @@ export class Runtime {
     try {
       beforePct = buildContext({ task, provider, history: this.getRecentEvents(id), totalHistoryCount: task.eventSeq, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(task), transparency: task.fixtureId ? null : this.getTransparencyConfig() }).manifest.utilizationPct;
     } catch {}
-    const updated = await this._compactHybrid(id, task, snapshot, reason, {
-      allowSemantic: allowSemantic !== undefined ? Boolean(allowSemantic) : !task.fixtureId,
-      provider,
-      expectedEpoch: task.epoch,
-    });
+    const ac = new AbortController();
+    let abortSet = this._vizAborts.get(id);
+    if (!abortSet) { abortSet = new Set(); this._vizAborts.set(id, abortSet); }
+    abortSet.add(ac);
+    let updated;
+    try {
+      updated = await this._compactHybrid(id, task, snapshot, reason, {
+        allowSemantic: allowSemantic !== undefined ? Boolean(allowSemantic) : !task.fixtureId,
+        provider,
+        expectedEpoch: task.epoch,
+        signal: ac.signal,
+      });
+    } finally {
+      abortSet.delete(ac);
+      if (!abortSet.size) this._vizAborts.delete(id);
+    }
+    if (this.closed || ac.signal.aborted) throw fault('ABORTED', 'Compaction cancelled.');
     if (!updated || updated.epoch !== task.epoch || updated.eventSeq !== task.eventSeq) return this.getTask(id);
     let afterPct = null;
     try {
@@ -4794,6 +5176,8 @@ export class Runtime {
     const lock = new Promise(resolve => { release = resolve; });
     this.broker.locks.set(id, lock);
     try {
+      this._abortTaskSidecars(id);
+      await Promise.all([...new Set(this.providers.values())].map(p => p?.dropTaskSession?.(id).catch(() => {})));
       const rewind = await gitRewind(task.workspace, hasHash ? { hash: opts.hash.trim() } : (opts.steps === undefined ? 1 : opts.steps));
       const snapshot = await taskSnapshot(task.workspace);
       const updated = this.store.updateTask(id, current => {
@@ -4834,6 +5218,9 @@ export class Runtime {
 
     // Parallel sidecar interjection: runs concurrently in the same thread without interrupting the main agent!
     if (mode === 'parallel' && (isRunning || this.crew.busy(id))) {
+      if (task.status === 'cancelled' || (isRunning && terminal.has(task.status))) {
+        throw fault('TASK_TERMINAL', 'This task cannot receive parallel instructions.');
+      }
       const sidecar = await this.runParallelSidecar(id, message, validAttachments);
       return { task: this.getTask(id), queued: false, parallel: true, workerId: sidecar.workerId };
     }
@@ -4870,6 +5257,14 @@ export class Runtime {
       if (task.status === 'cancelled' || (isRunning && terminal.has(task.status))) {
         throw fault('TASK_TERMINAL', 'This task cannot receive queued instructions.');
       }
+      const shouldStart = !isRunning;
+      if (shouldStart) {
+        if (this.sourceChanges.busy(id)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
+        if (this.broker.locks.has(id)) throw fault('RUN_DRAINING', 'Previous work is still settling; retry shortly.');
+        if (this.getOperations(id).some(operation => !['succeeded', 'failed'].includes(operation.status))) {
+          throw fault('OUTCOME_UNKNOWN', 'Reconcile unresolved operations before changing the task requirements.');
+        }
+      }
       const pending = {
         id: messageId || randomUUID(),
         message,
@@ -4879,15 +5274,17 @@ export class Runtime {
       };
       const field = mode === 'queue' ? 'deferredMessages' : 'pendingMessages';
       const proposed = { ...task, [field]: [...(task[field] || []), pending] };
+      if (shouldStart && !proposed.pendingMessages?.length && proposed.deferredMessages?.length) {
+        const [nextDeferred, ...restDeferred] = proposed.deferredMessages;
+        proposed.pendingMessages = [nextDeferred];
+        proposed.deferredMessages = restDeferred;
+      }
       checkMessageLimit([...(task.followups || []), ...(proposed.pendingMessages || []), ...(proposed.deferredMessages || [])]);
-      const shouldStart = !isRunning;
       if (shouldStart) {
         proposed.status = 'queued';
         proposed.blocker = null;
-        if (proposed.status === 'queued') {
-          proposed.completionKind = null;
-          delete proposed.completedAt;
-        }
+        proposed.completionKind = null;
+        delete proposed.completedAt;
       }
       const updated = this.store.updateTask(id, () => proposed, 'user.message.queued', { ...pending, source: 'owner' });
       // Instant Steer Preemption: if an LLM call is actively thinking/streaming with no mutating tool running,
@@ -4994,7 +5391,18 @@ export class Runtime {
     const followup = { id: messageId || randomUUID(), message, createdAt: new Date().toISOString(), contractVersion: (task.contractVersion || 1) + 1 };
     const followups = [...(task.followups || []), followup];
     checkMessageLimit(followups);
-    const proposed = { ...withFollowups(task, followups), attachments: validAttachments, epoch: task.epoch + 1, status: 'queued' };
+    const pendingRoute = this._resolvePendingProviders(task);
+    const baseTask = pendingRoute
+      ? {
+          ...task,
+          providers: pendingRoute,
+          providerId: pendingRoute[0],
+          providerIndex: 0,
+          routing: { primaryId: pendingRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
+          pendingProviders: null,
+        }
+      : task;
+    const proposed = { ...withFollowups(baseTask, followups), pendingProviders: null, attachments: validAttachments, epoch: task.epoch + 1, status: 'queued' };
     const snapshot = await taskSnapshot(task.workspace);
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     // Reject a contract that cannot fit before persisting or dispatching it.
@@ -5017,17 +5425,30 @@ export class Runtime {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     this.crew.assertIdle(id);
     const task = this.getTask(id);
-    if (active.has(task.status)) throw fault('TASK_ACTIVE', 'Pause the task before changing its providers.');
-    if (this.runs.has(id) || this.broker.locks.has(id)) throw fault('RUN_DRAINING', 'Workspace work is still settling; retry provider selection shortly.');
+    if (this.broker.locks.has(id)) throw fault('RUN_DRAINING', 'Workspace work is still settling; retry provider selection shortly.');
+    const isActive = active.has(task.status) || this.runs.has(id);
     const answered = task.workspaceKind === 'conversation' && task.status === 'completed' && task.completionKind === 'answered';
-    if (!answered && !['queued', 'paused', 'blocked', 'waiting_input', 'paused_budget', 'failed'].includes(task.status)) throw fault('TASK_TERMINAL', 'Providers can only change on an unfinished, idle task or an answered conversation.');
+    if (!isActive && !answered && !['queued', 'paused', 'blocked', 'waiting_input', 'paused_budget', 'failed'].includes(task.status)) throw fault('TASK_TERMINAL', 'Providers can only change on an unfinished, idle task or an answered conversation.');
     this.validateCatalogRoute(providerIds, task.workspaceKind);
     if (!Array.isArray(providerIds) || providerIds.length < 1 || providerIds.length > 10 || providerIds.some(providerId => typeof providerId !== 'string' || !this.selectedProvider(providerId, task.workspaceKind))) throw fault('INVALID_PROVIDER', 'Select 1–10 configured provider IDs.');
     if (task.workspaceKind === 'conversation' && providerIds.some(providerId => { const provider = this.selectedProvider(providerId, task.workspaceKind); return !provider.kind || provider.kind === 'scripted' || provider.available === false; })) throw fault('LIVE_PROVIDER_REQUIRED', 'Conversations require configured live models.');
-    for (const id of providerIds) parametersFor(this.selectedProvider(id, task.workspaceKind), task.generation);
+    for (const pid of providerIds) parametersFor(this.selectedProvider(pid, task.workspaceKind), task.generation);
     const selected = [...new Set(providerIds)];
+    if (isActive) {
+      const sameAsCurrent = selected[0] === task.providerId
+        && Array.isArray(task.providers)
+        && selected.length === task.providers.length
+        && selected.every((pid, idx) => pid === task.providers[idx]);
+      return this.store.updateTask(id, current => {
+        current.pendingProviders = sameAsCurrent ? null : selected;
+        return current;
+      }, 'providers.queued', sameAsCurrent
+        ? { from: task.providers, to: null, providerId: task.providerId, cleared: true, source: 'owner' }
+        : { from: task.providers, to: selected, providerId: selected[0], source: 'owner' });
+    }
     return this.store.updateTask(id, current => {
       current.providers = selected; current.providerId = selected[0]; current.providerIndex = 0;
+      current.pendingProviders = null;
       current.routing = { primaryId: selected[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} };
       current.epoch += 1; current.blocker = null;
       current.status = answered ? 'completed' : current.status === 'queued' ? 'queued' : 'paused';
@@ -5118,8 +5539,8 @@ export class Runtime {
       }
       try {
         const decision = routeUltraPlinian({
-          prompt: job.prompt,
-          providers: filtered,
+          objective: job.prompt,
+          candidates: liveFiltered,
           learning: this.getLearning(),
           settings: this.getRouterSettings(),
           privacy,

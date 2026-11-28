@@ -137,7 +137,7 @@ Engineering & long-horizon discipline:
 - Prefer surgical repo.patch (single oldText/newText or atomic multi-hunk edits) over full-file repo.write rewrites on existing files. Use repo.delete and repo.move with the current expectedHash when removing or renaming files.
 - Always supply the latest expectedHash when mutating files (null only when creating a new file). Fix any post-edit syntax diagnostics immediately before moving on.
 - Finish completely: never stop halfway with stubs, TODO placeholders, or "you can wire up the rest" notes. Keep driving through every pending checklist item until the full requested system works end-to-end.
-- Verify rigorously: when command execution, contained browser tools, or acceptance checks are available, run narrow targeted checks after edits, fix every failure from a concrete root-cause hypothesis (never repeat the same failed call blindly), then run a final end-to-end verification before returning finish="done".
+- Verify rigorously: before editing, verify every required export name, signature, error contract, encoding/escaping boundary, and immutability or concurrency invariant. When command execution, contained browser tools, or acceptance checks are available, run existing tests plus targeted edge-case checks after edits, fix every failure from a concrete root-cause hypothesis (never repeat the same failed call blindly), clean up any temporary probe artifacts, then run one final verification before returning finish="done".
 - Seamless handoff & pacing: if workingSummary, recoverySummary, overseerGuidance, or todos are present after compaction or a model switch, trust recorded modifiedFiles, todoProgress, userClarifications, failedApproaches, and workingSummary.semantic (decisions, ruledOut, constraintsAndPrefs, nextStep). Resume directly from the first unfinished step without repeating ruled-out dead ends or finished work (older folded turns remain searchable via task.history). Watch task.remainingCalls to converge cleanly within budget.
 - Preserve public interfaces and existing behavior unless the owner objective or ownerFollowups explicitly request changes.
 - Separate directly observed tool/check results from assumptions. Returning finish="done" asks the controller to verify; it is never proof by itself.
@@ -337,7 +337,7 @@ export function taskContextData(context) {
     strategyGuidance: Object.hasOwn(RECOVERY_STRATEGIES, strategy || 'continue') ? RECOVERY_STRATEGIES[strategy || 'continue'] : 'This strategy label has no built-in procedure. Continue from the current evidence while preserving the owner contract.',
     recovery: task.recoverySummary || null,
     ...(task.overseerGuidance ? { overseerGuidance: String(task.overseerGuidance).slice(0, 600) } : {}),
-    ...(task.routing?.metacognition?.compiledBrief && !task.fixtureId ? { metacognitionBrief: String(task.routing.metacognition.compiledBrief).slice(0, 2400) } : {}),
+    ...((task.metacognitionBrief || task.routing?.metacognition?.compiledBrief) && !task.fixtureId ? { metacognitionBrief: String(task.metacognitionBrief || task.routing.metacognition.compiledBrief).slice(0, 2400) } : {}),
     task: { id: task.id, calls: task.calls, recoveries: task.recoveries, remainingCalls: context.remainingCalls,
       contractVersion: task.contractVersion, snapshotHash: context.snapshotHash, workspaceKind: task.workspaceKind || 'project',
       planMode: Boolean(task.planMode),

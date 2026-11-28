@@ -211,7 +211,7 @@ function parseKeySpec(rawKey) {
     else if (m === 'meta' || m === 'cmd' || m === 'command') modifiers |= 4;
     else if (m === 'shift') modifiers |= 8;
   }
-  const base = KEY_MAP[main] || {
+  const base = Object.hasOwn(KEY_MAP, main) ? KEY_MAP[main] : {
     key: main,
     ...(main.length === 1 ? { text: modifiers ? undefined : main, windowsVirtualKeyCode: main.toUpperCase().charCodeAt(0) } : {}),
   };
@@ -353,8 +353,18 @@ const SNAPSHOT_SCRIPT = `(maxChars => {
 })`;
 
 const CONTAINMENT_INIT_SCRIPT = `(() => {
-  // Keep target="_blank" links and window.open() inside the same contained tab so the agent never loses focus.
-  const origOpen = window.open;
+  // Keep links, forms, base targets, and window.open() inside the same contained tab so secondary tabs never bypass CDP Fetch interception.
+  const SAFE_TARGETS = new Set(['', '_self', '_parent', '_top']);
+  const scrubTarget = el => {
+    if (!el || !el.getAttribute) return;
+    const t = String(el.getAttribute('target') || '').trim().toLowerCase();
+    if (t && !SAFE_TARGETS.has(t)) el.removeAttribute('target');
+    const ft = String(el.getAttribute('formtarget') || '').trim().toLowerCase();
+    if (ft && !SAFE_TARGETS.has(ft)) el.removeAttribute('formtarget');
+  };
+  const scrubBaseTargets = () => {
+    try { document.querySelectorAll('base[target]').forEach(scrubTarget); } catch {}
+  };
   window.open = function(url) {
     if (typeof url === 'string' && /^https?:|^\\//i.test(url.trim())) {
       try { location.assign(url); return window; } catch {}
@@ -362,9 +372,24 @@ const CONTAINMENT_INIT_SCRIPT = `(() => {
     return null;
   };
   document.addEventListener('click', ev => {
-    const a = ev.target && ev.target.closest ? ev.target.closest('a[target="_blank"][href]') : null;
-    if (a) a.removeAttribute('target');
+    scrubBaseTargets();
+    const el = ev.target && ev.target.closest ? ev.target.closest('a[href], area[href], button[formtarget], input[formtarget]') : null;
+    if (el) scrubTarget(el);
+    if (el && el.form) scrubTarget(el.form);
   }, true);
+  document.addEventListener('submit', ev => {
+    scrubBaseTargets();
+    if (ev.target) scrubTarget(ev.target);
+    if (ev.submitter) scrubTarget(ev.submitter);
+  }, true);
+  if (typeof HTMLFormElement !== 'undefined' && HTMLFormElement.prototype?.submit) {
+    const origSubmit = HTMLFormElement.prototype.submit;
+    HTMLFormElement.prototype.submit = function() {
+      scrubBaseTargets();
+      scrubTarget(this);
+      return origSubmit.apply(this, arguments);
+    };
+  }
 })();`;
 
 class CdpSession {
@@ -398,6 +423,7 @@ class CdpSession {
     this.activeOutboundOpts = {};
     this.lastBlockedNavError = null;
     this.mainFrameId = null;
+    this.mainTargetId = null;
     this.topLevelIsLoopback = false;
     this.explicitLoopbackNavPending = false;
   }
@@ -451,12 +477,15 @@ class CdpSession {
       });
     });
 
+    this.debugPort = debugPort;
+
     // Discover page target WebSocket on loopback DevTools server
     const targetsRes = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(5000) });
     if (!targetsRes.ok) throw fault('BROWSER_LAUNCH_FAILED', `DevTools target list returned HTTP ${targetsRes.status}.`);
     const targets = await targetsRes.json();
     const pageTarget = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl) || targets.find(t => t.webSocketDebuggerUrl);
     if (!pageTarget?.webSocketDebuggerUrl) throw fault('BROWSER_LAUNCH_FAILED', 'No debuggable browser page target found.');
+    this.mainTargetId = pageTarget.id || null;
 
     await new Promise((resolve, reject) => {
       const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
@@ -487,6 +516,8 @@ class CdpSession {
     await this.send('Network.enable').catch(() => {});
     await this.send('Log.enable').catch(() => {});
     await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }).catch(() => {});
+    await this.send('Target.setDiscoverTargets', { discover: true }).catch(() => {});
+    await this.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }).catch(() => {});
     await this.send('Page.addScriptToEvaluateOnNewDocument', { source: CONTAINMENT_INIT_SCRIPT }).catch(() => {});
     if (this.headless) {
       await this.send('Emulation.setDeviceMetricsOverride', {
@@ -563,8 +594,30 @@ class CdpSession {
         accept: true,
         ...(dlgType === 'prompt' ? { promptText: String(msg.params?.defaultPrompt || '') } : {}),
       }, 3000).catch(() => {});
+    } else if (msg.method === 'Target.attachedToTarget') {
+      const info = msg.params?.targetInfo;
+      const childSessionId = msg.params?.sessionId || null;
+      if (info && info.type === 'page' && info.targetId && this.mainTargetId && info.targetId !== this.mainTargetId) {
+        this._pushConsole('warn', `Blocked secondary browser tab/popup: ${String(info.url || 'about:blank').slice(0, 160)}`);
+        this.send('Target.closeTarget', { targetId: info.targetId }, 3000).catch(() => {});
+      } else if (childSessionId) {
+        void (async () => {
+          try {
+            await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, 3000, childSessionId).catch(() => {});
+            await this.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, 3000, childSessionId).catch(() => {});
+          } finally {
+            await this.send('Runtime.runIfWaitingForDebugger', {}, 3000, childSessionId).catch(() => {});
+          }
+        })();
+      }
+    } else if (msg.method === 'Target.targetCreated') {
+      const info = msg.params?.targetInfo;
+      if (info && info.type === 'page' && info.targetId && this.mainTargetId && info.targetId !== this.mainTargetId) {
+        this._pushConsole('warn', `Blocked secondary browser tab/popup: ${String(info.url || 'about:blank').slice(0, 160)}`);
+        this.send('Target.closeTarget', { targetId: info.targetId }, 3000).catch(() => {});
+      }
     } else if (msg.method === 'Fetch.requestPaused') {
-      void this._handleFetchPaused(msg.params);
+      void this._handleFetchPaused(msg.params, msg.sessionId || null);
     } else if (msg.method === 'Network.responseReceived') {
       const resp = msg.params?.response;
       const status = Number(resp?.status || 0);
@@ -583,6 +636,11 @@ class CdpSession {
       const f = msg.params?.frame;
       if (f && (!f.parentId || f.id === this.mainFrameId) && typeof f.url === 'string' && f.url) {
         this.lastUrl = f.url;
+        let committedLoopback = false;
+        if (/^https?:/i.test(f.url)) {
+          try { committedLoopback = isLoopbackHost(new URL(f.url).hostname); } catch {}
+        }
+        this.topLevelIsLoopback = committedLoopback;
         this._emit({ type: 'browser.status', active: true, screencastActive: this.screencastActive, url: this.lastUrl, title: this.lastTitle });
       }
     } else if (msg.method === 'Page.screencastFrame') {
@@ -622,19 +680,24 @@ class CdpSession {
     }
   }
 
-  async _handleFetchPaused(params) {
+  async _handleFetchPaused(params, sessionId = null) {
     const requestId = params?.requestId;
     if (!requestId) return;
     const reqUrl = String(params?.request?.url || '');
-    const isMainFrameDoc = params?.resourceType === 'Document' && (!this.mainFrameId || params?.frameId === this.mainFrameId);
+    const isMainFrameDoc = !sessionId && params?.resourceType === 'Document' && (!this.mainFrameId || params?.frameId === this.mainFrameId);
     let allowed = true;
     let blockedErr = null;
     if (/^https?:/i.test(reqUrl)) {
       try {
         await assertBrowserUrlDnsAllowed(reqUrl, this.activeOutboundOpts);
-        const reqIsLoopback = isLoopbackHost(new URL(reqUrl).hostname);
+        const parsedReq = new URL(reqUrl);
+        const reqIsLoopback = isLoopbackHost(parsedReq.hostname);
         if (reqIsLoopback) {
-          if (isMainFrameDoc) {
+          const reqPort = Number(parsedReq.port || (parsedReq.protocol === 'https:' ? 443 : 80));
+          if (this.debugPort && reqPort === this.debugPort) {
+            allowed = false;
+            blockedErr = fault('SSRF_BLOCKED', 'Blocked browser request targeting Chromium DevTools debug port.');
+          } else if (isMainFrameDoc) {
             const allowLoopbackNav = this.explicitLoopbackNavPending || this.topLevelIsLoopback;
             if (!allowLoopbackNav) {
               allowed = false;
@@ -667,11 +730,11 @@ class CdpSession {
       blockedErr = fault('BROWSER_URL_DENIED', `Blocked restricted browser URL scheme: ${reqUrl.slice(0, 120)}`);
     }
     if (allowed) {
-      this.send('Fetch.continueRequest', { requestId }, 3000).catch(() => {});
+      this.send('Fetch.continueRequest', { requestId }, 3000, sessionId).catch(() => {});
     } else {
       if (isMainFrameDoc) this.lastBlockedNavError = blockedErr;
       this._pushConsole('warn', `Blocked browser request to restricted URL: ${reqUrl.slice(0, 180)}`);
-      this.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, 3000).catch(() => {});
+      this.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, 3000, sessionId).catch(() => {});
     }
   }
 
@@ -681,7 +744,7 @@ class CdpSession {
     if (this.consoleLogs.length > MAX_CONSOLE_LOG) this.consoleLogs.shift();
   }
 
-  send(method, params = {}, timeoutMs = 15000) {
+  send(method, params = {}, timeoutMs = 15000, sessionId = null) {
     if (this.closed || this.disconnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(fault('BROWSER_CLOSED', 'Contained browser session is closed.'));
     }
@@ -691,8 +754,15 @@ class CdpSession {
         this.pending.delete(id);
         reject(fault('BROWSER_TIMEOUT', `Browser command ${method} timed out after ${timeoutMs}ms.`));
       }, timeoutMs);
+      timer.unref?.();
       this.pending.set(id, { resolve, reject, timer });
-      this.ws.send(JSON.stringify({ id, method, params }));
+      try {
+        this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(fault('BROWSER_CLOSED', err?.message || 'Contained browser socket write failed.'));
+      }
     });
   }
 
@@ -703,11 +773,13 @@ class CdpSession {
 
   async waitForLoad(timeoutMs = 15000) {
     const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
+    while (Date.now() < deadline && !this.closed && !this.disconnected) {
       try {
         const r = await this.send('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true }, 3000);
         if (r?.result?.value === 'complete' || r?.result?.value === 'interactive') return;
-      } catch {}
+      } catch (err) {
+        if (this.closed || this.disconnected || err?.code === 'BROWSER_CLOSED') return;
+      }
       await this.wait(100);
     }
   }
@@ -814,18 +886,33 @@ class CdpSession {
     this.lastBlockedNavError = null;
     const targetIsLoopback = isLoopbackHost(new URL(safeUrl).hostname);
     this.explicitLoopbackNavPending = targetIsLoopback;
-    this.topLevelIsLoopback = targetIsLoopback;
+    if (!targetIsLoopback) this.topLevelIsLoopback = false;
     this.consoleLogs.length = 0;
-    const nav = await this.send('Page.navigate', { url: safeUrl }, 20000);
+    const syncTopLevelLoopbackFromLastUrl = () => {
+      let isLb = false;
+      if (/^https?:/i.test(String(this.lastUrl || ''))) {
+        try { isLb = isLoopbackHost(new URL(this.lastUrl).hostname); } catch {}
+      }
+      this.topLevelIsLoopback = isLb;
+    };
+    let nav;
+    try {
+      nav = await this.send('Page.navigate', { url: safeUrl }, 20000);
+    } catch (err) {
+      this.explicitLoopbackNavPending = false;
+      syncTopLevelLoopbackFromLastUrl();
+      throw err;
+    }
     if (this.lastBlockedNavError) {
       const blocked = this.lastBlockedNavError;
       this.lastBlockedNavError = null;
-      this.topLevelIsLoopback = false;
       this.explicitLoopbackNavPending = false;
+      syncTopLevelLoopbackFromLastUrl();
       throw blocked;
     }
     if (nav?.errorText) {
       this.explicitLoopbackNavPending = false;
+      syncTopLevelLoopbackFromLastUrl();
       throw fault('BROWSER_NAV_FAILED', `Navigation failed: ${nav.errorText}`);
     }
     await this.waitForLoad(15000);
@@ -1043,8 +1130,9 @@ class CdpSession {
     return { ok: true, action, ...snap, screenshotUrl: shot.screenshotUrl, screenshotBytes: shot.bytes };
   }
 
-  async evaluate({ expression }) {
+  async evaluate({ expression }, outboundOpts = null) {
     this.touch();
+    if (outboundOpts && typeof outboundOpts === 'object') this.activeOutboundOpts = outboundOpts;
     const res = await this.send('Runtime.evaluate', {
       expression: String(expression || ''),
       awaitPromise: true,
@@ -1052,6 +1140,20 @@ class CdpSession {
     }, 8000);
     if (res?.exceptionDetails) {
       throw fault('BROWSER_EVAL_ERROR', String(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Evaluation failed').slice(0, 600));
+    }
+    const hrefProbe = await this.send('Runtime.evaluate', { expression: 'location.href', returnByValue: true }, 3000).catch(() => null);
+    const currentUrl = typeof hrefProbe?.result?.value === 'string' ? hrefProbe.result.value : this.lastUrl;
+    if (currentUrl && currentUrl !== 'about:blank') {
+      try {
+        await assertBrowserUrlDnsAllowed(currentUrl, this.activeOutboundOpts);
+        this.lastUrl = currentUrl;
+        this.topLevelIsLoopback = /^https?:/i.test(currentUrl) && isLoopbackHost(new URL(currentUrl).hostname);
+      } catch (err) {
+        this.topLevelIsLoopback = false;
+        this.explicitLoopbackNavPending = false;
+        await this.send('Page.navigate', { url: 'about:blank' }, 5000).catch(() => {});
+        throw err;
+      }
     }
     const val = res?.result?.value;
     const serialized = val === undefined ? 'undefined' : typeof val === 'string' ? val : JSON.stringify(val, null, 2);
@@ -1066,10 +1168,16 @@ class CdpSession {
 
   async close({ preserveProfile = false } = {}) {
     if (this.cleanupPromise) return this.cleanupPromise;
-    await this.stopScreencast().catch(() => {});
+    const stopP = this.stopScreencast().catch(() => {});
     this.closed = true;
     this.disconnected = true;
+    for (const [, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      try { entry.reject(fault('BROWSER_CLOSED', 'Contained browser session closed.')); } catch {}
+    }
+    this.pending.clear();
     this.cleanupPromise = (async () => {
+      await Promise.race([stopP, new Promise(r => setTimeout(r, 800))]);
       try { this.ws?.close(); } catch {}
       this.ws = null;
       const proc = this.proc;
@@ -1124,7 +1232,7 @@ export class BrowserPool {
   _serialize(taskId, fn) {
     const prev = this.transitions.get(taskId) || Promise.resolve();
     const next = prev.catch(() => {}).then(fn);
-    const wrapped = next.finally(() => {
+    const wrapped = next.then(() => {}, () => {}).finally(() => {
       if (this.transitions.get(taskId) === wrapped) this.transitions.delete(taskId);
     });
     this.transitions.set(taskId, wrapped);
@@ -1150,6 +1258,7 @@ export class BrowserPool {
   _reapIdle() {
     const now = Date.now();
     for (const [taskId, session] of this.sessions) {
+      if (this.takeoverGates.get(taskId)?.active) continue;
       if (now - session.lastUsedAt > IDLE_TTL_MS) {
         this.closeSession(taskId).catch(() => {});
       }
@@ -1280,8 +1389,12 @@ export class BrowserPool {
     if (want) {
       if (!existing?.active) {
         let resolve;
-        const promise = new Promise(r => { resolve = r; });
-        this.takeoverGates.set(taskId, { active: true, promise, resolve });
+        let reject;
+        const promise = new Promise((r, j) => { resolve = r; reject = j; });
+        promise.catch(() => {});
+        this.takeoverGates.set(taskId, { active: true, promise, resolve, reject });
+        const sess = this.sessions.get(taskId);
+        if (sess) sess.touch();
       }
     } else if (existing) {
       existing.active = false;
@@ -1403,12 +1516,18 @@ export class BrowserPool {
     const desktop = desktopEval?.result?.value || {};
     const shot = await session.captureScreenshot().catch(() => null);
 
-    // Responsive check at mobile 390x844
-    await session.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }).catch(() => {});
-    await new Promise(r => setTimeout(r, 150));
-    const mobileEval = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 4000);
-    const mobile = mobileEval?.result?.value || {};
-    await session.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }).catch(() => {});
+    // Responsive check at mobile 390x844 (always restore viewport in finally)
+    let mobile = {};
+    try {
+      await session.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }).catch(() => {});
+      await new Promise(r => setTimeout(r, 150));
+      const mobileEval = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 4000);
+      mobile = mobileEval?.result?.value || {};
+    } finally {
+      const vpW = session.viewport?.width || 1280;
+      const vpH = session.viewport?.height || 800;
+      await session.send('Emulation.setDeviceMetricsOverride', { width: vpW, height: vpH, deviceScaleFactor: 1, mobile: false }).catch(() => {});
+    }
 
     const consoleErrors = (session.consoleLogs || []).filter(l => l.level === 'error' || l.level === 'network');
     const checks = [
@@ -1547,16 +1666,17 @@ export class BrowserPool {
 
   async snapshot(taskId, args, { signal = null } = {}) {
     await this._waitIfTakeover(taskId, signal);
-    await this._waitTransition(taskId);
-    const session = this.sessions.get(taskId);
-    if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
-    session.touch();
-    const snap = await session.snapshot(args);
-    return {
-      ok: true,
-      ...snap,
-      ...(session.screenshotSeq ? { screenshotUrl: `/api/tasks/${encodeURIComponent(taskId)}/browser/screenshot?v=${session.screenshotSeq}` } : {}),
-    };
+    return this._serialize(taskId, async () => {
+      const session = this.sessions.get(taskId);
+      if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
+      session.touch();
+      const snap = await session.snapshot(args);
+      return {
+        ok: true,
+        ...snap,
+        ...(session.screenshotSeq ? { screenshotUrl: `/api/tasks/${encodeURIComponent(taskId)}/browser/screenshot?v=${session.screenshotSeq}` } : {}),
+      };
+    });
   }
 
   async act(taskId, args, outboundOpts, { signal = null } = {}) {
@@ -1569,27 +1689,28 @@ export class BrowserPool {
 
   async screenshot(taskId, args, { signal = null } = {}) {
     await this._waitIfTakeover(taskId, signal);
-    await this._waitTransition(taskId);
-    const session = this.sessions.get(taskId);
-    if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
-    session.touch();
-    const shot = await session.captureScreenshot(args);
-    return {
-      ok: true,
-      url: session.lastUrl,
-      title: session.lastTitle,
-      viewport: session.viewport,
-      screenshotUrl: shot.screenshotUrl,
-      bytes: shot.bytes,
-    };
+    return this._serialize(taskId, async () => {
+      const session = this.sessions.get(taskId);
+      if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
+      session.touch();
+      const shot = await session.captureScreenshot(args);
+      return {
+        ok: true,
+        url: session.lastUrl,
+        title: session.lastTitle,
+        viewport: session.viewport,
+        screenshotUrl: shot.screenshotUrl,
+        bytes: shot.bytes,
+      };
+    });
   }
 
-  async evaluate(taskId, args, { signal = null } = {}) {
+  async evaluate(taskId, args, outboundOpts = {}, { signal = null } = {}) {
     await this._waitIfTakeover(taskId, signal);
     await this._waitTransition(taskId);
     const session = this.sessions.get(taskId);
     if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
-    return await session.evaluate(args);
+    return await session.evaluate(args, outboundOpts);
   }
 
   closeSession(taskId, { resetPreferences = false } = {}) {
@@ -1598,7 +1719,7 @@ export class BrowserPool {
       if (gate) {
         gate.active = false;
         this.takeoverGates.delete(taskId);
-        try { gate.resolve?.(); } catch {}
+        try { (gate.reject || gate.resolve)?.(fault('BROWSER_CLOSED', 'Contained browser session closed during Human Takeover.')); } catch {}
       }
       if (resetPreferences) {
         this.sessionVisibleOverrides.delete(taskId);

@@ -3,7 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import zlib from 'node:zlib';
-import { DEFAULT_PRIVACY_SETTINGS, checkTargetScope } from './privacy.mjs';
+import { DEFAULT_PRIVACY_SETTINGS, checkTargetScope, environmentSecrets, redactOutboundText } from './privacy.mjs';
 import { APP_VERSION } from './version.mjs';
 
 const MAX_REDIRECTS = 3;
@@ -57,15 +57,14 @@ export function decodeMappedIpv4(ip) {
   if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
     return groupsToIpv4(g6, g7);
   }
-  // 64:ff9b::/96 (NAT64 well-known)
-  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
-    return groupsToIpv4(g6, g7);
-  }
+  // 64:ff9b::/96 (NAT64 well-known) is blocked unconditionally in isPrivateIp below.
   return null;
 }
 
 export function isPrivateIp(ip) {
   const raw = String(ip || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const groupsPre = parseIpv6Groups(raw);
+  if (groupsPre && groupsPre[0] === 0x0064 && groupsPre[1] === 0xff9b) return true; // NAT64 well-known & local-use
   const mapped = decodeMappedIpv4(raw);
   const cleaned = mapped || raw;
   if (net.isIPv4(cleaned)) {
@@ -84,17 +83,17 @@ export function isPrivateIp(ip) {
     if (a >= 224) return true; // Multicast / reserved
     return false;
   }
-  const groups = parseIpv6Groups(raw);
+  const groups = groupsPre;
   if (groups) {
     const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
     if (groups.every(g => g === 0)) return true; // ::
     if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 1) return true; // ::1
-    if (g0 === 0x0064 && g1 === 0xff9b) return true; // NAT64 well-known & local-use (64:ff9b::/96, 64:ff9b:1::/48)
     if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true; // RFC 6666 discard-only 100::/64
     if (g0 === 0x2002) return true; // RFC 3056 6to4 (embeds arbitrary IPv4)
-    if (g0 === 0x2001 && (g1 === 0x0db8 || g1 === 0x0000)) return true; // Documentation / Teredo
+    if (g0 === 0x2001 && (g1 === 0x0db8 || g1 === 0x0000 || g1 === 0x0002 || (g1 >= 0x0010 && g1 <= 0x002f))) return true; // Documentation / Teredo / Benchmarking / ORCHID
     if ((g0 & 0xfe00) === 0xfc00) return true; // ULA fc00::/7
     if ((g0 & 0xffc0) === 0xfe80) return true; // Link-local fe80::/10
+    if ((g0 & 0xffc0) === 0xfec0) return true; // Deprecated site-local fec0::/10
     if ((g0 & 0xff00) === 0xff00) return true; // Multicast ff00::/8
     return false;
   }
@@ -145,7 +144,9 @@ export async function validateSafePublicUrl(rawUrl, lookup = dns.lookup) {
   }
   if (net.isIP(bareHost)) {
     if (isPrivateIp(bareHost)) throw fault('SSRF_BLOCKED', `Blocked private IP address: ${bareHost}`);
-    Object.defineProperty(parsed, '_validatedAddress', { value: { address: bareHost, family: net.isIP(bareHost) }, enumerable: false });
+    const ipRec = { address: bareHost, family: net.isIP(bareHost) };
+    Object.defineProperty(parsed, '_validatedAddresses', { value: [ipRec], enumerable: false });
+    Object.defineProperty(parsed, '_validatedAddress', { value: ipRec, enumerable: false });
     return parsed;
   }
   let records;
@@ -323,7 +324,25 @@ export async function safeWebFetch({ url, maxChars = DEFAULT_MAX_CHARS } = {}, {
     onOutbound?.({ providerId: 'web.fetch', host: initialParsed.hostname, protocol: initialParsed.protocol.replace(':', ''), zdrClass: 'web-fetch', zdrFlags: ['scope-guard'], secretsRedacted: 0, blocked: true, reason: initialScope.message });
     throw fault(initialScope.code, initialScope.message);
   }
+  const assertResolvedScopeAllowed = (validatedUrl) => {
+    const denyOnly = Array.isArray(privacy?.scopeDeny) && privacy.scopeDeny.length ? { scopeAllow: [], scopeDeny: privacy.scopeDeny } : null;
+    if (!denyOnly) return;
+    const addrs = Array.isArray(validatedUrl?._validatedAddresses)
+      ? validatedUrl._validatedAddresses.map(r => r?.address).filter(Boolean)
+      : (validatedUrl?._validatedAddress?.address ? [validatedUrl._validatedAddress.address] : []);
+    for (const addr of addrs) {
+      const mapped = decodeMappedIpv4(addr);
+      for (const candidate of mapped ? [addr, mapped] : [addr]) {
+        const ipScope = checkTargetScope(candidate, denyOnly);
+        if (!ipScope.allowed) {
+          onOutbound?.({ providerId: 'web.fetch', host: validatedUrl.hostname, protocol: validatedUrl.protocol.replace(':', ''), zdrClass: 'web-fetch', zdrFlags: ['scope-guard', 'dns-ip-deny'], secretsRedacted: 0, blocked: true, reason: ipScope.message });
+          throw fault(ipScope.code, ipScope.message);
+        }
+      }
+    }
+  };
   let currentUrl = await validateSafePublicUrl(initialParsed.href, lookup);
+  assertResolvedScopeAllowed(currentUrl);
   const timeout = AbortSignal.timeout(15000);
   const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const reqHeaders = { 'user-agent': `G0DC0D3/${APP_VERSION} (research-harness)`, 'accept': 'text/markdown, text/plain, text/html, application/json;q=0.9' };
@@ -353,13 +372,15 @@ export async function safeWebFetch({ url, maxChars = DEFAULT_MAX_CHARS } = {}, {
     if ([301, 302, 303, 307, 308].includes(status)) {
       const location = respHeaders.get('location');
       if (!location || hop === MAX_REDIRECTS) throw fault('TOO_MANY_REDIRECTS', 'Redirect limit exceeded.');
-      const nextParsed = new URL(location, currentUrl);
+      let nextParsed;
+      try { nextParsed = new URL(location, currentUrl); } catch { throw fault('INVALID_URL', 'Malformed redirect Location URL.'); }
       const hopScope = checkTargetScope(nextParsed.href, privacy);
       if (!hopScope.allowed) {
         onOutbound?.({ providerId: 'web.fetch', host: nextParsed.hostname, protocol: nextParsed.protocol.replace(':', ''), zdrClass: 'web-fetch', zdrFlags: ['scope-guard'], secretsRedacted: 0, blocked: true, reason: hopScope.message });
         throw fault(hopScope.code, hopScope.message);
       }
       currentUrl = await validateSafePublicUrl(nextParsed.href, lookup);
+      assertResolvedScopeAllowed(currentUrl);
       continue;
     }
     const contentType = String(respHeaders.get('content-type') || 'text/plain').toLowerCase();
@@ -439,12 +460,20 @@ export async function safeWebSearch({ query, limit = 6 } = {}, { privacy = DEFAU
     onOutbound?.({ providerId: 'web.search', host: 'html.duckduckgo.com', protocol: 'https', zdrClass: 'web-search', zdrFlags: [], secretsRedacted: 0, blocked: true, reason: 'Blocked by Local-Only privacy mode.' });
     throw fault('PRIVACY_LOCAL_ONLY', 'Local-only inference is enabled; outbound web.search is blocked.');
   }
-  const endpoint = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`;
+  const scopeCheck = checkTargetScope('https://html.duckduckgo.com/html/', privacy);
+  if (!scopeCheck.allowed) {
+    onOutbound?.({ providerId: 'web.search', host: 'html.duckduckgo.com', protocol: 'https', zdrClass: 'web-search', zdrFlags: ['scope-guard'], secretsRedacted: 0, blocked: true, reason: scopeCheck.message });
+    throw fault(scopeCheck.code, scopeCheck.message);
+  }
+  const redactedQ = privacy?.redactOutboundSecrets !== false ? redactOutboundText(q, environmentSecrets()) : { text: q, count: 0 };
+  const safeQuery = redactedQ.text;
+  const endpoint = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(safeQuery)}`;
   const timeout = AbortSignal.timeout(15000);
   const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  onOutbound?.({ providerId: 'web.search', host: 'html.duckduckgo.com', protocol: 'https', zdrClass: 'web-search', zdrFlags: ['zero-tracking-search'], secretsRedacted: 0, blocked: false });
+  onOutbound?.({ providerId: 'web.search', host: 'html.duckduckgo.com', protocol: 'https', zdrClass: 'web-search', zdrFlags: ['zero-tracking-search'], secretsRedacted: redactedQ.count, blocked: false });
   const res = await fetchImpl(endpoint, {
     method: 'GET',
+    redirect: 'manual',
     signal: combinedSignal,
     headers: { 'user-agent': `G0DC0D3/${APP_VERSION} (research-harness)`, 'accept': 'text/html' }
   });
@@ -456,33 +485,114 @@ export async function safeWebSearch({ query, limit = 6 } = {}, { privacy = DEFAU
 }
 
 function unescapePdfLiteral(str) {
-  return str
-    .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '\r')
-    .replace(/\\t/g, '\t')
-    .replace(/\\\(/g, '(')
-    .replace(/\\\)/g, ')')
-    .replace(/\\\\/g, '\\')
-    .replace(/\\([0-7]{1,3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
+  return str.replace(/\\([nrt()\\]|[0-7]{1,3})/g, (_, tok) => {
+    if (tok === 'n') return '\n';
+    if (tok === 'r') return '\r';
+    if (tok === 't') return '\t';
+    if (tok === '(' || tok === ')' || tok === '\\') return tok;
+    return String.fromCharCode(parseInt(tok, 8));
+  });
+}
+
+function readPdfLiteralString(src, startIdx) {
+  // startIdx points to '('; returns { value, nextIdx } or null if unterminated
+  let i = startIdx + 1;
+  let depth = 1;
+  let raw = '';
+  const len = src.length;
+  while (i < len) {
+    const ch = src[i];
+    if (ch === '\\') {
+      if (i + 1 < len) {
+        raw += ch + src[i + 1];
+        i += 2;
+        continue;
+      }
+      return null;
+    }
+    if (ch === '(') {
+      depth += 1;
+      raw += ch;
+      i += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return { value: unescapePdfLiteral(raw), nextIdx: i + 1 };
+      raw += ch;
+      i += 1;
+    } else {
+      raw += ch;
+      i += 1;
+    }
+  }
+  return null;
+}
+
+function skipWs(src, idx) {
+  let i = idx;
+  const len = src.length;
+  while (i < len) {
+    const c = src.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 0) i += 1;
+    else break;
+  }
+  return i;
 }
 
 function extractTextOps(chunk) {
+  const src = String(chunk || '');
+  const len = src.length;
   const out = [];
-  let m;
-  const re = /\(((?:\\.|[^\\()])*)\)\s*Tj|\[((?:[^\[\]()]|\((?:\\.|[^\\()])*\))*)\]\s*TJ/g;
-  while ((m = re.exec(chunk)) !== null) {
-    if (m[1] !== undefined) {
-      out.push(unescapePdfLiteral(m[1]));
-    } else if (m[2] !== undefined) {
-      let part = '';
-      const sub = /\(((?:\\.|[^\\()])*)\)|(-?\d+(?:\.\d+)?)/g;
-      let sm;
-      while ((sm = sub.exec(m[2])) !== null) {
-        if (sm[1] !== undefined) part += unescapePdfLiteral(sm[1]);
-        else if (Number(sm[2]) < -120) part += ' ';
+  let i = 0;
+  while (i < len) {
+    const ch = src[i];
+    if (ch === '(') {
+      const parsed = readPdfLiteralString(src, i);
+      if (!parsed) break;
+      const afterWs = skipWs(src, parsed.nextIdx);
+      if (src[afterWs] === 'T' && src[afterWs + 1] === 'j' && !/[A-Za-z0-9_]/.test(src[afterWs + 2] || '')) {
+        out.push(parsed.value);
+        i = afterWs + 2;
+      } else {
+        i = parsed.nextIdx;
       }
-      if (part) out.push(part);
+      continue;
     }
+    if (ch === '[') {
+      let j = i + 1;
+      let part = '';
+      let closed = false;
+      while (j < len) {
+        const c = src[j];
+        if (c === '(') {
+          const parsed = readPdfLiteralString(src, j);
+          if (!parsed) { j = len; break; }
+          part += parsed.value;
+          j = parsed.nextIdx;
+        } else if (c === ']') {
+          j += 1;
+          closed = true;
+          break;
+        } else if ((c >= '0' && c <= '9') || c === '-' || c === '.') {
+          let k = j + 1;
+          while (k < len && ((src[k] >= '0' && src[k] <= '9') || src[k] === '.')) k += 1;
+          const num = Number(src.slice(j, k));
+          if (Number.isFinite(num) && num < -120) part += ' ';
+          j = k;
+        } else {
+          j += 1;
+        }
+      }
+      if (!closed) break;
+      const afterWs = skipWs(src, j);
+      if (src[afterWs] === 'T' && src[afterWs + 1] === 'J' && !/[A-Za-z0-9_]/.test(src[afterWs + 2] || '')) {
+        if (part) out.push(part);
+        i = afterWs + 2;
+      } else {
+        i = j;
+      }
+      continue;
+    }
+    i += 1;
   }
   return out.join(' ');
 }
@@ -533,7 +643,13 @@ export function extractPdfText(buffer, maxChars = 48000) {
           decoded = inflated.toString('latin1');
         } catch (err2) {
           if (err2?.code === 'ERR_BUFFER_TOO_LARGE') totalDecompressed += MAX_DECOMPRESSED_STREAM;
-          else decoded = rawSlice.length <= MAX_DECOMPRESSED_STREAM ? rawSlice : null;
+          else if (rawSlice.length <= MAX_DECOMPRESSED_STREAM && totalDecompressed + rawSlice.length <= MAX_TOTAL_DECOMPRESSED) {
+            totalDecompressed += rawSlice.length;
+            decoded = rawSlice;
+          } else {
+            totalDecompressed += Math.min(rawSlice.length, MAX_DECOMPRESSED_STREAM);
+            decoded = null;
+          }
         }
       }
     }
