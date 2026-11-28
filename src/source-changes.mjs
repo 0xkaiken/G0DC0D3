@@ -138,7 +138,7 @@ export class SourceChanges {
     this.assertSettled(task.id, task);
     const content = undo ? file.before : file.after;
     record.createdDirectories ||= {};
-    const expected = { ...file.observed, parents: file.observed.parents.map(parent => ({ ...parent, identity: parent.identity || record.createdDirectories[parent.path] || null })) };
+    const expected = { ...file.observed, parents: file.observed.parents.map(parent => ({ ...parent, identity: parent.identity || (Object.hasOwn(record.createdDirectories, parent.path) ? record.createdDirectories[parent.path] : null) })) };
     let observed = await this.observe(task, file.path);
     if (!same(observed, expected)) throw fail('SOURCE_CONFLICT', `Source changed before writing: ${file.path}`);
     const root = task.sourcePath, target = path.join(root, file.path);
@@ -150,7 +150,7 @@ export class SourceChanges {
       await fs.mkdir(path.join(root, parent.path), { mode: 0o755 });
       const created = await fs.lstat(path.join(root, parent.path));
       if (!created.isDirectory() || created.isSymbolicLink()) throw fail('SOURCE_PATH_DENIED', 'A newly created parent directory was redirected.');
-      record.createdDirectories[parent.path] = identity(created);
+      Object.defineProperty(record.createdDirectories, parent.path, { value: identity(created), enumerable: true, configurable: true, writable: true });
       this.store.putSourceApplication(record);
     }
     const ready = await this.observe(task, file.path);

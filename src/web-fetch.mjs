@@ -144,7 +144,9 @@ export async function validateSafePublicUrl(rawUrl, lookup = dns.lookup) {
   }
   if (net.isIP(bareHost)) {
     if (isPrivateIp(bareHost)) throw fault('SSRF_BLOCKED', `Blocked private IP address: ${bareHost}`);
-    Object.defineProperty(parsed, '_validatedAddress', { value: { address: bareHost, family: net.isIP(bareHost) }, enumerable: false });
+    const ipRec = { address: bareHost, family: net.isIP(bareHost) };
+    Object.defineProperty(parsed, '_validatedAddresses', { value: [ipRec], enumerable: false });
+    Object.defineProperty(parsed, '_validatedAddress', { value: ipRec, enumerable: false });
     return parsed;
   }
   let records;
@@ -327,7 +329,7 @@ export async function safeWebFetch({ url, maxChars = DEFAULT_MAX_CHARS } = {}, {
     if (!denyOnly) return;
     const addrs = Array.isArray(validatedUrl?._validatedAddresses)
       ? validatedUrl._validatedAddresses.map(r => r?.address).filter(Boolean)
-      : (validatedUrl?._validatedAddress ? [validatedUrl._validatedAddress] : []);
+      : (validatedUrl?._validatedAddress?.address ? [validatedUrl._validatedAddress.address] : []);
     for (const addr of addrs) {
       const ipScope = checkTargetScope(addr, denyOnly);
       if (!ipScope.allowed) {

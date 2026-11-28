@@ -3124,7 +3124,9 @@ $('#sched-presets')?.addEventListener('click', event => {
   void refreshSchedulePreview();
 });
 $('#sched-cancel-edit')?.addEventListener('click', resetScheduleForm);
-$('#sched-refresh-btn')?.addEventListener('click', () => void loadSchedulesSettings());
+$('#sched-refresh-btn')?.addEventListener('click', () => {
+  void loadSchedulesSettings().catch(error => settingsFeedback(error.message, true));
+});
 
 $('#sched-form')?.addEventListener('submit', async event => {
   event.preventDefault();

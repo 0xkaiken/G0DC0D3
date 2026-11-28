@@ -11,7 +11,36 @@ export function createVeniceCatalog(providers, fetchCatalog = fetch, privacySett
     try {
       const res = await fetchCatalog(veniceEndpoint + '/models?type=text', { redirect: 'error', signal: AbortSignal.timeout(8000) });
       if (!res.ok) { await res.body?.cancel?.().catch(() => {}); throw new Error(); }
-      const { data } = await res.json();
+      const MAX_VENICE_CATALOG_BYTES = 4 * 1024 * 1024;
+      let parsed;
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const chunks = [];
+        let total = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            total += value.byteLength;
+            if (total > MAX_VENICE_CATALOG_BYTES) {
+              await reader.cancel().catch(() => {});
+              throw new Error();
+            }
+            chunks.push(Buffer.from(value));
+          }
+        } catch (err) {
+          await reader.cancel().catch(() => {});
+          throw err;
+        } finally {
+          try { reader.releaseLock(); } catch {}
+        }
+        parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } else {
+        const raw = typeof res.text === 'function' ? await res.text() : JSON.stringify(await res.json());
+        if (Buffer.byteLength(raw, 'utf8') > MAX_VENICE_CATALOG_BYTES) throw new Error();
+        parsed = JSON.parse(raw);
+      }
+      const { data } = parsed || {};
       if (!Array.isArray(data)) throw new Error();
       const next = new Map();
       for (const entry of data) {
@@ -54,8 +83,10 @@ export function createVeniceCatalog(providers, fetchCatalog = fetch, privacySett
         pending ??= refresh().finally(() => { pending = null; });
         await pending;
       }
-      for (const provider of providers.values()) if (provider.baseUrl === veniceEndpoint && provider.protocol === 'openai-chat')
-        provider.modelMetadata = records.get(prefix + provider.model)?.modelMetadata;
+      for (const provider of providers.values()) if (provider.baseUrl === veniceEndpoint && provider.protocol === 'openai-chat') {
+        const meta = records.get(prefix + provider.model)?.modelMetadata;
+        if (meta) provider.modelMetadata = { ...(provider.modelMetadata || {}), ...meta };
+      }
       return { connected, models: connected ? [...records.values()] : [], warning: connected ? warning : '', fetchedAt, stale: connected && Boolean(warning) };
     },
     get(id) {

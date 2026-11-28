@@ -148,6 +148,9 @@ async function readBoundedText(response, maxBytes = MAX_RELEASE_BYTES) {
       }
       chunks.push(Buffer.from(value));
     }
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    throw err;
   } finally {
     try { reader.releaseLock(); } catch {}
   }
@@ -189,12 +192,23 @@ export async function checkForUpdates({
     );
   }
   if (!response.ok) {
+    await response.body?.cancel?.().catch(() => {});
     const detail = response.status === 403 || response.status === 429
       ? 'GitHub API rate limit reached. Try again later or check github.com/elder-plinius/G0DC0D3/releases.'
       : `GitHub Releases returned HTTP ${response.status}.`;
     throw Object.assign(new Error(detail), { status: 502, code: 'UPDATE_CHECK_HTTP_ERROR' });
   }
-  const rawText = await readBoundedText(response, MAX_RELEASE_BYTES);
+  let rawText;
+  try {
+    rawText = await readBoundedText(response, MAX_RELEASE_BYTES);
+  } catch (error) {
+    if (error?.code === 'UPDATE_RESPONSE_TOO_LARGE') throw error;
+    const isTimeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+    throw Object.assign(
+      new Error(isTimeout ? 'Update check timed out while reading GitHub Releases metadata.' : 'Failed to read GitHub Releases metadata.'),
+      { status: 502, code: isTimeout ? 'UPDATE_CHECK_TIMEOUT' : 'UPDATE_CHECK_FAILED' }
+    );
+  }
   let release;
   try {
     release = JSON.parse(rawText);

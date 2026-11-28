@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { checkProviderPrivacyAllowed, DEFAULT_PRIVACY_SETTINGS } from './privacy.mjs';
 import { evaluatePermission } from './permissions.mjs';
+import { runLifecycleHooks } from './hooks.mjs';
 import { scoreOverseerSuitability } from './overseer.mjs';
 import { buildStarterRoster, runExternalHarnessSubagent } from './conclave-roster.mjs';
 import { TOOLS, validateTool } from './tool-schema.mjs';
@@ -453,12 +454,18 @@ export async function runSpecialistSubagent({ runtime, parentTask, role = 'explo
             transcript.push(`[${tc.name}] denied by permission policy (${perm.action}${perm.reason ? `: ${perm.reason}` : ''})`);
             continue;
           }
+          const preHook = await runLifecycleHooks('PreToolUse', liveParent || parentTask, tc.name, tc.args || {}, { signal });
+          if (preHook.blocked) {
+            transcript.push(`[${tc.name}] blocked by PreToolUse hook: ${preHook.reason || 'denied'}`);
+            continue;
+          }
           lastTool = tc.name;
           lastTarget = String(tc.args?.path || tc.args?.pattern || tc.args?.query || '').slice(0, 120);
           toolsUsed.push(tc.name);
           if (typeof tc.args?.path === 'string' && tc.args.path.trim()) filesTouched.add(tc.args.path.trim());
           emitProgress('tool', { calls, step: step + 1, maxTurns: boundTurns });
           const toolRes = await runtime.broker._runReadOnly(parentTask, parentTask.id, tc, { signal, outbound });
+          await runLifecycleHooks('PostToolUse', liveParent || parentTask, tc.name, tc.args || {}, { signal }).catch(() => {});
           if (Array.isArray(toolRes?.files)) {
             for (const f of toolRes.files.slice(0, 4)) {
               const p = typeof f === 'string' ? f : f?.path;

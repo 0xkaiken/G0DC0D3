@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { StringDecoder } from 'node:string_decoder';
 
 const fault = (code, message) => Object.assign(new Error(message), { code });
 const sbQuote = value => JSON.stringify(value);
@@ -317,6 +318,27 @@ async function resolveDirectory(workspace, relative = '.') {
   return { root, cwd: canonical };
 }
 
+function trimIncompleteTrailingUtf8(buf) {
+  if (!buf.length) return buf;
+  let i = buf.length - 1;
+  while (i >= 0 && i >= buf.length - 4 && (buf[i] & 0xc0) === 0x80) i -= 1;
+  if (i < 0) return buf;
+  const lead = buf[i];
+  let expected = 1;
+  if ((lead & 0x80) === 0) expected = 1;
+  else if ((lead & 0xe0) === 0xc0) expected = 2;
+  else if ((lead & 0xf0) === 0xe0) expected = 3;
+  else if ((lead & 0xf8) === 0xf0) expected = 4;
+  else return buf.subarray(0, i);
+  return (buf.length - i) < expected ? buf.subarray(0, i) : buf;
+}
+
+function skipLeadingUtf8Continuations(buf) {
+  let start = 0;
+  while (start < buf.length && start < 4 && (buf[start] & 0xc0) === 0x80) start += 1;
+  return start > 0 ? buf.subarray(start) : buf;
+}
+
 function boundedStreamBuffer(maxBytes) {
   const headCap = Math.floor(maxBytes * 0.25);
   const tailCap = Math.max(0, maxBytes - headCap);
@@ -354,8 +376,10 @@ function boundedStreamBuffer(maxBytes) {
     get truncated() { return truncated; },
     toString() {
       if (!truncated) return Buffer.concat(head).toString('utf8');
-      const dropped = Math.max(0, total - headLen - tail.length);
-      return Buffer.concat(head).toString('utf8') + `\n… [${dropped} bytes omitted] …\n` + tail.toString('utf8');
+      const safeHead = trimIncompleteTrailingUtf8(Buffer.concat(head));
+      const safeTail = skipLeadingUtf8Continuations(tail);
+      const dropped = Math.max(0, total - safeHead.length - safeTail.length);
+      return safeHead.toString('utf8') + `\n… [${dropped} bytes omitted] …\n` + safeTail.toString('utf8');
     }
   };
 }
@@ -371,10 +395,17 @@ async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, inp
     let child, timer, grace, monitor, sampling = false, detachedObserved = false, drainUncertain = false, settled = false, timedOut = false, cancelled = false;
     const stdoutBuf = boundedStreamBuffer(maxOutputBytes);
     const stderrBuf = boundedStreamBuffer(Math.max(16384, Math.floor(maxOutputBytes / 2)));
+    const streamDecoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
     const observed = new Map(); // pid -> lstart string (prevents killing unrelated processes on PID reuse)
     const kill = () => { for (const pid of observed.keys()) { try { process.kill(pid, 'SIGKILL'); } catch {} } if (child?.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} try { child.kill('SIGKILL'); } catch {} } };
     const finish = (cause, code = null, sig = null) => {
       if (settled) return; settled = true; clearTimeout(timer); clearTimeout(grace); clearInterval(monitor); signal?.removeEventListener('abort', abort); kill();
+      if (typeof onOutput === 'function') {
+        for (const streamName of ['stdout', 'stderr']) {
+          const tail = streamDecoders[streamName].end();
+          if (tail) { try { onOutput(streamName, tail); } catch {} }
+        }
+      }
       if (cause) reject(cause); else resolve({ ok: true, exitCode: code, signal: sig, stdout: stdoutBuf.toString(), stderr: stderrBuf.toString(), timedOut, cancelled, truncated: stdoutBuf.truncated || stderrBuf.truncated, detachedObserved, drainUncertain, durationMs: Date.now() - started });
     };
     const stop = () => { kill(); grace ||= setTimeout(() => { drainUncertain = true; finish(null, null, 'SIGKILL'); }, 1000); };
@@ -431,9 +462,11 @@ async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, inp
     const receive = (buf, streamName) => bytes => {
       buf.push(bytes);
       if (typeof onOutput === 'function' && streamedBytes < maxOutputBytes) {
-        const chunk = bytes.subarray(0, Math.min(bytes.length, maxOutputBytes - streamedBytes));
-        streamedBytes += chunk.length;
-        try { onOutput(streamName, chunk.toString('utf8')); } catch {}
+        const remaining = maxOutputBytes - streamedBytes;
+        const capped = bytes.length > remaining ? trimIncompleteTrailingUtf8(bytes.subarray(0, remaining)) : bytes;
+        streamedBytes += bytes.length > remaining ? remaining : capped.length;
+        const decoded = streamDecoders[streamName].write(capped);
+        if (decoded) { try { onOutput(streamName, decoded); } catch {} }
       }
     };
     child.stdout.on('data', receive(stdoutBuf, 'stdout')); child.stderr.on('data', receive(stderrBuf, 'stderr'));
@@ -529,6 +562,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       await fs.chmod(deniedDir, 0o000);
       await fs.chmod(deniedFile, 0o000);
       const maskedDirs = [], maskedFiles = [], createdPlaceholders = [];
+      try {
       for (const name of ['.git', '.g0dc0d3']) {
         const candidate = path.join(root, name);
         try {
@@ -549,7 +583,6 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
           }
         }
       }
-      try {
       const [systemEntries, runtimeFileEntries] = await Promise.all([
         inspectHostMountEntries(LINUX_SYSTEM_READ_CANDIDATES),
         inspectHostMountEntries(runtime.runtimeFiles),

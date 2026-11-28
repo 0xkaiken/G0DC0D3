@@ -228,10 +228,12 @@ export function removeLearnedRefusalPattern(previous, signature = null) {
   return next;
 }
 
+const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function applyModelPreference(previous, { providerId, signal } = {}) {
   const id = typeof providerId === 'string' ? providerId.trim().slice(0, 200) : '';
-  if (!id || !['pin', 'demote', 'reset'].includes(signal)) {
-    throw Object.assign(new Error('Model preference requires providerId and signal (pin, demote, or reset).'), { code: 'INVALID_MODEL_FEEDBACK', status: 400 });
+  if (!id || FORBIDDEN_PROTO_KEYS.has(id) || !['pin', 'demote', 'reset'].includes(signal)) {
+    throw Object.assign(new Error('Model preference requires a valid providerId and signal (pin, demote, or reset).'), { code: 'INVALID_MODEL_FEEDBACK', status: 400 });
   }
   const next = {
     ...emptyLearning(),
@@ -368,8 +370,12 @@ export function buildConclaveLeaderboard(learning, providers = null) {
 export function providerDomainStats(learning, domain, providerId) {
   const dom = String(domain || '').trim();
   const id = String(providerId || '').trim();
-  if (!dom || !id) return null;
-  const row = learning?.domainElo?.[dom]?.[id];
+  if (!dom || !id || FORBIDDEN_PROTO_KEYS.has(dom) || FORBIDDEN_PROTO_KEYS.has(id)) return null;
+  const domainElo = learning?.domainElo;
+  if (!domainElo || typeof domainElo !== 'object' || !Object.hasOwn(domainElo, dom)) return null;
+  const bucket = domainElo[dom];
+  if (!bucket || typeof bucket !== 'object' || !Object.hasOwn(bucket, id)) return null;
+  const row = bucket[id];
   if (!row || typeof row !== 'object') return null;
   return {
     elo: Number.isFinite(row.elo) ? row.elo : 1500,
@@ -392,7 +398,7 @@ export function providerDomainStats(learning, domain, providerId) {
 export function applyDomainOutcome(previous, { domain, providerId, outcome, opponentId = null, margin = 1 } = {}) {
   const dom = String(domain || '').trim().slice(0, 48);
   const id = String(providerId || '').trim().slice(0, 200);
-  if (!dom || !id || !['win', 'loss', 'refusal', 'race_win', 'prefer', 'demote'].includes(outcome)) {
+  if (!dom || !id || FORBIDDEN_PROTO_KEYS.has(dom) || FORBIDDEN_PROTO_KEYS.has(id) || !['win', 'loss', 'refusal', 'race_win', 'prefer', 'demote'].includes(outcome)) {
     return previous || emptyLearning();
   }
   const next = {
@@ -405,10 +411,11 @@ export function applyDomainOutcome(previous, { domain, providerId, outcome, oppo
     domainElo: { ...(previous?.domainElo || {}) },
     notes: [...(previous?.notes || [])]
   };
-  const bucket = { ...(next.domainElo[dom] || {}) };
+  const existingBucket = Object.hasOwn(next.domainElo, dom) && next.domainElo[dom] && typeof next.domainElo[dom] === 'object' ? next.domainElo[dom] : {};
+  const bucket = { ...existingBucket };
   const now = new Date().toISOString();
   const ensure = key => {
-    const cur = bucket[key];
+    const cur = Object.hasOwn(bucket, key) ? bucket[key] : null;
     return cur && typeof cur === 'object'
       ? { elo: Number.isFinite(cur.elo) ? cur.elo : 1500, wins: cur.wins || 0, losses: cur.losses || 0, refusals: cur.refusals || 0, samples: cur.samples || 0, streak: cur.streak || 0, bestStreak: cur.bestStreak || 0, updatedAt: cur.updatedAt || now }
       : { elo: 1500, wins: 0, losses: 0, refusals: 0, samples: 0, streak: 0, bestStreak: 0, updatedAt: now };
@@ -417,7 +424,7 @@ export function applyDomainOutcome(previous, { domain, providerId, outcome, oppo
   const a = ensure(id);
 
   const oppId = opponentId ? String(opponentId).trim().slice(0, 200) : '';
-  if (outcome === 'race_win' && oppId && oppId !== id) {
+  if (outcome === 'race_win' && oppId && oppId !== id && !FORBIDDEN_PROTO_KEYS.has(oppId)) {
     const b = ensure(oppId);
     const expectedA = 1 / (1 + Math.pow(10, (b.elo - a.elo) / 400));
     const k = Math.min(36, Math.max(18, 22 + Math.min(10, Math.abs(Number(margin) || 1) * 2)));

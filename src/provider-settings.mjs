@@ -374,6 +374,7 @@ export async function createProviderSettings(providers, keychain, { dataDir, fet
           const instances = prepare(provider, key, models);
           if (keychain) await keychain.write(provider, record);
           install(provider, record, instances);
+          applyProfileEnabledState(provider);
           const added = cleaned.map(m => provider + ':' + m.replaceAll('/', '-'));
           return { provider, added, registered: [...instances.keys()], storage: keychain ? 'keychain' : 'session' };
         }
@@ -384,6 +385,7 @@ export async function createProviderSettings(providers, keychain, { dataDir, fet
           for (const [id, instance] of instances) {
             if (!providers.has(id)) providers.set(id, instance);
           }
+          applyProfileEnabledState(provider);
           const added = cleaned.map(m => provider + ':' + m.replaceAll('/', '-'));
           return { provider, added, registered: models.map(m => provider + ':' + m.replaceAll('/', '-')), storage: 'env' };
         }
@@ -403,6 +405,7 @@ export async function createProviderSettings(providers, keychain, { dataDir, fet
             }
             added.push(id);
           }
+          applyProfileEnabledState(provider);
           const allModels = profileModelsFromProviders(provider);
           return { provider, added, registered: allModels.map(m => provider + ':' + m.replaceAll('/', '-')), storage: 'reference' };
         }
@@ -436,6 +439,7 @@ export async function createProviderSettings(providers, keychain, { dataDir, fet
             }
           }
           install(provider, record, instances);
+          applyProfileEnabledState(provider);
           return { provider, removed: [...toRemove], registered: [...instances.keys()], storage: keychain ? 'keychain' : 'session' };
         }
         const existing = profileModelsFromProviders(provider);
@@ -660,9 +664,40 @@ export async function createProviderSettings(providers, keychain, { dataDir, fet
           signal: controller.signal,
         });
         if (!response.ok) {
+          await response.body?.cancel?.().catch(() => {});
           throw new Error(`${profile.label} models endpoint returned HTTP ${response.status}.`);
         }
-        const payload = await response.json();
+        const MAX_DIRECT_CATALOG_BYTES = 4 * 1024 * 1024;
+        let payload;
+        if (response.body && typeof response.body.getReader === 'function') {
+          const reader = response.body.getReader();
+          const chunks = [];
+          let total = 0;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              total += value.byteLength;
+              if (total > MAX_DIRECT_CATALOG_BYTES) {
+                await reader.cancel().catch(() => {});
+                throw new Error(`${profile.label} models response exceeded 4 MiB.`);
+              }
+              chunks.push(Buffer.from(value));
+            }
+          } catch (readErr) {
+            await reader.cancel().catch(() => {});
+            throw readErr;
+          } finally {
+            try { reader.releaseLock(); } catch {}
+          }
+          payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        } else {
+          const rawText = typeof response.text === 'function' ? await response.text() : JSON.stringify(await response.json());
+          if (Buffer.byteLength(rawText, 'utf8') > MAX_DIRECT_CATALOG_BYTES) {
+            throw new Error(`${profile.label} models response exceeded 4 MiB.`);
+          }
+          payload = JSON.parse(rawText);
+        }
         const rows = Array.isArray(payload?.data) ? payload.data : [];
         const fetchedAt = new Date().toISOString();
         catalogCache.set(provider, { rows, fetchedAt, expiresAt: Date.now() + DIRECT_CATALOG_TTL_MS });

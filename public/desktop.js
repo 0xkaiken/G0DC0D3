@@ -350,7 +350,7 @@
         view.intent = chat.codeIntent; view.newIntent = true;
         if (project) get('tree-objective').value = chat.codeIntent.message.replace(/^(?:\/build\b|let[’']?s build this\b)[\s:,.!?…—]*/i, '').trim() || 'Build the change discussed in this chat.';
       }
-      return;
+      return Promise.resolve();
     }
     resetView(true);
     view = { chatId: chat?.id, intent: chat?.codeIntent, newIntent, providerId: chat?.providerId };

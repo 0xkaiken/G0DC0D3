@@ -2161,6 +2161,7 @@ function newConversation() {
   renderTasks(true);
   renderEmpty();
   window.G0DConclave?.syncTask(null);
+  window.G0DBrowserLive?.syncTask?.(null);
   window.G0DVisualizer?.onTaskChanged?.(null);
   loadSkills(null);
   if (narrowLayout.matches) setSidebar(false);
@@ -5832,6 +5833,7 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
           method: 'POST',
           body: JSON.stringify({ url: session.url }),
         }).then(report => {
+          if (openSeq !== artifactOpenSeq || !artifactDockState.open || artifactDockState.session !== session) return;
           const checks = Array.isArray(report.checks) ? report.checks : [];
           for (const c of checks) {
             artifactDockState.logs.push({
@@ -5849,7 +5851,7 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
           if (failed.length) {
             const summary = `Auto-QA found ${failed.length} issue${failed.length === 1 ? '' : 's'} in ${session.entry || label} (${report.score}%):\n${failed.map(f => `- ${f.label}: ${f.detail}`).join('\n')}\nPlease fix these issues cleanly.`;
             const input = $('#composer-input');
-            if (input && !input.value.trim()) {
+            if (selectedId === tId && input && !input.value.trim()) {
               input.value = summary;
               input.dispatchEvent(new Event('input', { bubbles: true }));
             }
@@ -5858,6 +5860,7 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
             toast(`✦ Auto-QA 100% PASSED (${checks.length}/${checks.length} checks clean on Desktop & Mobile)!`);
           }
         }).catch(err => {
+          if (openSeq !== artifactOpenSeq || !artifactDockState.open || artifactDockState.session !== session) return;
           toast(err?.message || 'Auto-QA failed.');
         }).finally(() => {
           qaBtn.disabled = false;
@@ -8972,18 +8975,18 @@ $('#overseer-section')?.addEventListener('click', event => {
   const delBtn = event.target.closest('[data-delete-refusal-pattern]');
   if (delBtn) deleteLearnedPattern(delBtn.dataset.deleteRefusalPattern);
 });
-$('#ultra-router-section')?.addEventListener('click', event => {
+$('#ultra-router-section')?.addEventListener('click', async event => {
   const modeBtn = event.target.closest('[data-router-mode]');
   if (modeBtn) {
     const mode = modeBtn.dataset.routerMode;
+    const modeLabels = { off: 'Off', auto_route: 'Auto-Route', auto_arena: 'Auto-Conclave', manual_arena: 'Custom Conclave' };
     if (mode !== 'manual_arena') {
-      applyUltraCustomArena(null, settingsTask()).catch(() => {});
+      await applyUltraCustomArena(null, settingsTask()).catch(() => {});
       if ($('#race-enabled')) $('#race-enabled').checked = false;
       if (typeof syncRaceControls === 'function') syncRaceControls();
     }
-    updateUltraRouter({ mode }, `Ultra-Plinian mode set to ${mode.replace(/_/g, ' ')}.`).then(() => {
-      if (typeof renderRaceOptions === 'function') renderRaceOptions(settingsTask());
-    });
+    await updateUltraRouter({ mode }, `Ultra-Plinian mode set to ${modeLabels[mode] || mode.replace(/_/g, ' ')}.`);
+    if (typeof renderRaceOptions === 'function') renderRaceOptions(settingsTask());
     return;
   }
   const metaBtn = event.target.closest('[data-router-metacog]');
@@ -9166,7 +9169,7 @@ $('#openrouter-list')?.addEventListener('click', event => {
   const addBtn = event.target.closest('[data-or-add]');
   if (addBtn) { void addProviderModel('openrouter', addBtn.dataset.orAdd).catch(err => toast(err.message)); return; }
   const useBtn = event.target.closest('[data-or-use]');
-  if (useBtn) { void selectModel(useBtn.dataset.orUse).catch(err => toast(err.message)); return; }
+  if (useBtn) { void selectModel(useBtn.dataset.orUse, { scope: settingsTaskId }).catch(err => toast(err.message)); return; }
   const removeBtn = event.target.closest('[data-or-remove]');
   if (removeBtn) { void removeProviderModel('openrouter', removeBtn.dataset.orRemove); }
 });
@@ -9180,7 +9183,7 @@ for (const prov of DIRECT_CATALOG_KEYS) {
     const addBtn = event.target.closest('[data-direct-add]');
     if (addBtn) { void addProviderModel(addBtn.dataset.directProvider || prov, addBtn.dataset.directAdd).catch(err => toast(err.message)); return; }
     const useBtn = event.target.closest('[data-direct-use]');
-    if (useBtn) { void selectModel(useBtn.dataset.directUse).catch(err => toast(err.message)); return; }
+    if (useBtn) { void selectModel(useBtn.dataset.directUse, { scope: settingsTaskId }).catch(err => toast(err.message)); return; }
     const removeBtn = event.target.closest('[data-direct-remove]');
     if (removeBtn) { void removeProviderModel(removeBtn.dataset.directProvider || prov, removeBtn.dataset.directRemove); }
   });

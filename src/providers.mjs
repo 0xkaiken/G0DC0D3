@@ -196,9 +196,53 @@ function outputProfile(requestProfile, initial, maximum) {
 const httpCredentials = new WeakMap();
 const cliEnvironments = new WeakMap();
 
+function hasIncompatibleSamplingParams(model, protocol, body) {
+  if (!body || typeof body !== 'object') return false;
+  const base = String(model || '').toLowerCase().split('/').pop().split(':').pop();
+  if (/^(?:o1|o3|o4|gpt-[56])(?:$|[.-])/.test(base)) {
+    return ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty', 'top_k', 'min_p'].some(k => body[k] !== undefined);
+  }
+  return protocol === 'anthropic' && body.temperature !== undefined && body.top_p !== undefined;
+}
+
+function sanitizeSamplingParams(model, protocol, body) {
+  if (!body || typeof body !== 'object') return body;
+  const base = String(model || '').toLowerCase().split('/').pop().split(':').pop();
+  if (/^(?:o1|o3|o4|gpt-[56])(?:$|[.-])/.test(base)) {
+    for (const k of ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty', 'top_k', 'min_p']) delete body[k];
+  } else if (protocol === 'anthropic' && body.temperature !== undefined && body.top_p !== undefined) {
+    delete body.top_p;
+  }
+  return body;
+}
+
+async function readBoundedTextResponse(response, maxBytes = 8 * 1024 * 1024, label = 'Provider response') {
+  if (!response?.body || typeof response.body[Symbol.asyncIterator] !== 'function') {
+    if (typeof response?.text === 'function') {
+      const txt = await response.text();
+      if (Buffer.byteLength(txt, 'utf8') > maxBytes) {
+        throw Object.assign(new Error(`${label} exceeded ${Math.round(maxBytes / (1024 * 1024))} MiB`), { code: 'tool_protocol' });
+      }
+      return txt;
+    }
+    return '';
+  }
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of response.body) {
+    bytes += chunk.byteLength;
+    if (bytes > maxBytes) {
+      await response.body?.cancel?.().catch(() => {});
+      throw Object.assign(new Error(`${label} exceeded ${Math.round(maxBytes / (1024 * 1024))} MiB`), { code: 'tool_protocol' });
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 export function patchRequestBody(provider, { objective, files, conversation, newFiles, parameters = {} }) {
   const instruction = 'Propose the requested edits to the supplied files. Return a unified Git patch beginning with diff --git, with small context hunks and repository-relative a/ and b/ paths. The developer will review and apply the patch.';
-  return {
+  return sanitizeSamplingParams(provider.model || provider.id, provider.protocol || 'openai-chat', {
     model: provider.model || provider.id,
     ...parameters,
     max_tokens: parameters.max_tokens ?? Math.min(provider.maxOutputTokens, parameterLimits(provider).fields.max_tokens.max),
@@ -206,7 +250,7 @@ export function patchRequestBody(provider, { objective, files, conversation, new
       { role: 'system', content: newFiles?.length ? instruction + ' For each requested new file, use new file mode 100644 and /dev/null as the old file.' : instruction },
       { role: 'user', content: JSON.stringify({ objective, conversation, files, newFiles }) },
     ],
-  };
+  });
 }
 
 // These are observable worktree events. Keep terminal output and the local command out of chat requests.
@@ -477,14 +521,16 @@ export class HttpProvider {
         opts
       );
     }
+    if (this.closed) return { type: 'error', code: 'provider_configuration', message: 'Provider is closed.', retryable: false };
     const privacy = opts.privacy || DEFAULT_PRIVACY_SETTINGS;
     const gate = checkProviderPrivacyAllowed(this, privacy);
     if (!gate.allowed) {
-      opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: gate.code });
-      return { type: 'error', code: gate.code, message: gate.reason };
+      opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: gate.message });
+      return { type: 'error', code: gate.code, message: gate.message };
     }
     const key = httpCredentials.has(this) ? httpCredentials.get(this) : (this.apiKeyEnv ? process.env[this.apiKeyEnv] : undefined);
     if (this.apiKeyEnv && !key) return { type: 'error', code: 'PROVIDER_UNAVAILABLE', message: `Missing ${this.apiKeyEnv}.` };
+    const scrubKey = txt => (key ? String(txt || '').split(key).join('[redacted credential]') : String(txt || ''));
     const shouldRedact = privacy.redactOutboundSecrets !== false && (!gate.posture.localOnly || gate.posture.skipSecretRedaction === false);
     const secretList = shouldRedact ? (opts.extraSecrets || environmentSecrets()) : [];
     let secretsRedacted = 0;
@@ -507,13 +553,19 @@ export class HttpProvider {
     if (this.protocol === 'anthropic') {
       const headers = { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', ...this.headers };
       if (key) headers['x-api-key'] = key;
-      const body = { model: this.model, max_tokens: bound, ...(sys ? { system: sys } : {}), messages: rest };
+      const body = sanitizeSamplingParams(this.model, this.protocol, { model: this.model, max_tokens: bound, ...(sys ? { system: sys } : {}), messages: rest });
       const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
       opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
       const res = await fetch(this.baseUrl + '/messages', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) return { type: 'error', code: res.status === 429 ? 'RATE_LIMIT' : 'PROVIDER_ERROR', httpStatus: res.status, message: data?.error?.message || `Anthropic HTTP ${res.status}` };
-      const text = (data.content || []).filter(b => b?.type === 'text').map(b => b.text).join('').trim();
+      let data = {};
+      try {
+        const raw = await readBoundedTextResponse(res, 8 * 1024 * 1024, 'Anthropic draft response');
+        data = raw ? JSON.parse(raw) : {};
+      } catch (err) {
+        if (err?.code === 'tool_protocol') return { type: 'error', code: 'tool_protocol', message: scrubKey(err.message) };
+      }
+      if (!res.ok) return { type: 'error', code: res.status === 429 ? 'RATE_LIMIT' : 'PROVIDER_ERROR', httpStatus: res.status, message: scrubKey(data?.error?.message || `Anthropic HTTP ${res.status}`).slice(0, 1000) };
+      const text = scrubKey((data.content || []).filter(b => b?.type === 'text').map(b => b.text).join('').trim());
       const finish = data.stop_reason === 'max_tokens' ? 'length' : data.stop_reason === 'refusal' ? 'refusal' : 'done';
       return { type: 'message', text, finish, usage: data.usage || undefined };
     }
@@ -521,19 +573,26 @@ export class HttpProvider {
     if (this.protocol === 'openai-responses') {
       const headers = { 'content-type': 'application/json', ...this.headers };
       if (key) headers.authorization = 'Bearer ' + key;
-      const body = {
+      const body = sanitizeSamplingParams(this.model, this.protocol, {
         model: this.model,
         max_output_tokens: bound,
         ...(sys ? { instructions: sys } : {}),
         input: rest.map(m => ({ role: m.role, content: m.content }))
-      };
+      });
       const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
       opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
       const res = await fetch(this.baseUrl + '/responses', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) return { type: 'error', code: res.status === 429 ? 'RATE_LIMIT' : 'PROVIDER_ERROR', httpStatus: res.status, message: data?.error?.message || `OpenAI Responses HTTP ${res.status}` };
-      const text = (typeof data.output_text === 'string' && data.output_text)
+      let data = {};
+      try {
+        const raw = await readBoundedTextResponse(res, 8 * 1024 * 1024, 'OpenAI Responses draft response');
+        data = raw ? JSON.parse(raw) : {};
+      } catch (err) {
+        if (err?.code === 'tool_protocol') return { type: 'error', code: 'tool_protocol', message: scrubKey(err.message) };
+      }
+      if (!res.ok) return { type: 'error', code: res.status === 429 ? 'RATE_LIMIT' : 'PROVIDER_ERROR', httpStatus: res.status, message: scrubKey(data?.error?.message || `OpenAI Responses HTTP ${res.status}`).slice(0, 1000) };
+      const rawText = (typeof data.output_text === 'string' && data.output_text)
         || (data.output || []).flatMap(item => item?.content || []).filter(c => c?.type === 'output_text' || c?.type === 'text').map(c => c.text).join('').trim();
+      const text = scrubKey(rawText);
       const finish = data.incomplete_details?.reason === 'max_output_tokens' ? 'length' : 'done';
       return { type: 'message', text, finish, usage: data.usage || undefined };
     }
@@ -711,19 +770,19 @@ export class HttpProvider {
       body: JSON.stringify(body),
     });
     // Surgical HTTP 400 fallback:
-    // Pass 1: strip optional hints (reasoning_effort, stream_options, prefill) while KEEPING tools intact.
+    // Pass 1: strip optional hints (reasoning_effort, stream_options, prefill, incompatible sampling params) while KEEPING tools intact.
     // Pass 2: only strip tools if the model still returns HTTP 400.
     let prefillUsed = opts.prefill || null;
     let toolsActiveForParse = activeTools;
     let currentBody = body;
-    if (res.status === 400 && (currentBody.reasoning_effort || currentBody.stream_options || prefillUsed?.rawPrefill)) {
+    if (res.status === 400 && (currentBody.reasoning_effort || currentBody.stream_options || prefillUsed?.rawPrefill || hasIncompatibleSamplingParams(choice.model, choice.protocol || this.protocol, currentBody))) {
       res.body?.cancel?.().catch(() => {});
       let nextMsgs = [...outgoingMessages];
       if (prefillUsed?.rawPrefill && nextMsgs.length && nextMsgs[nextMsgs.length - 1]?.role === 'assistant') {
         nextMsgs = nextMsgs.slice(0, -1);
         prefillUsed = null;
       }
-      const step1 = { ...currentBody, messages: nextMsgs };
+      const step1 = sanitizeSamplingParams(choice.model, choice.protocol || this.protocol, { ...currentBody, messages: nextMsgs });
       delete step1.reasoning_effort;
       delete step1.stream_options;
       currentBody = step1;
@@ -945,15 +1004,21 @@ export class HttpProvider {
     const key = httpCredentials.get(this) ?? (this.apiKeyEnv ? process.env[this.apiKeyEnv] : null);
     const headers = { 'content-type':'application/json', ...this.headers };
     if (key) headers.authorization = 'Bearer ' + key;
+    const timeout = AbortSignal.timeout(this.timeoutMs);
+    const reqSignal = (signal && typeof signal === 'object' && 'aborted' in signal) ? AbortSignal.any([signal, timeout]) : timeout;
     const result = await fetch(this.baseUrl.replace(/\/$/, '') + '/chat/completions', {
-      method:'POST', headers, redirect:'error', signal:AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]),
+      method:'POST', headers, redirect:'error', signal: reqSignal,
       body:JSON.stringify(body),
     });
     if (!result.ok) {
       await result.body?.cancel?.().catch(() => {});
       throw new Error('Model returned HTTP ' + result.status + '. Check model support for the selected parameters.');
     }
-    let message = (await result.json()).choices?.[0]?.message?.content;
+    const rawPatch = await readBoundedTextResponse(result, 8 * 1024 * 1024, 'Patch proposal response');
+    let parsedPatch;
+    try { parsedPatch = JSON.parse(rawPatch); }
+    catch { throw new Error('The model returned invalid JSON for the patch proposal.'); }
+    let message = parsedPatch?.choices?.[0]?.message?.content;
     if (typeof message !== 'string') throw new Error('The model returned no text patch.');
     if (!message.trimStart().startsWith('diff --git ')) {
       const blocks = [...message.matchAll(/^```([^\r\n]*)\r?\n([\s\S]*?)^```[\t ]*\r?$/gm)];
@@ -1059,10 +1124,10 @@ export class HttpProvider {
     const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
-    // Defensive HTTP 400 fallback: if an endpoint rejects injected reasoning_effort / reasoning / stream_options / assistant prefill, retry once cleanly.
-    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.stream_options || prefillMeta?.rawPrefill)) {
+    // Defensive HTTP 400 fallback: if an endpoint rejects injected reasoning_effort / reasoning / stream_options / assistant prefill / incompatible sampling params, retry once cleanly.
+    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.stream_options || prefillMeta?.rawPrefill || hasIncompatibleSamplingParams(this.model, this.protocol, body))) {
       await response.body?.cancel?.().catch(() => {});
-      const retryBody = { ...body };
+      const retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.reasoning_effort;
       delete retryBody.reasoning;
       delete retryBody.stream_options;
@@ -1076,7 +1141,7 @@ export class HttpProvider {
     const MAX_THINKING_CHARS=24000;
     const appendThinking=(cur,chunk)=>cur.length>=MAX_THINKING_CHARS?cur:(cur+chunk).slice(0,MAX_THINKING_CHARS);
     const formatThinking=value=>typeof value==='string'&&value.trim()?{thinking:value.slice(0,MAX_THINKING_CHARS)}:{};
-    if(body.stream&&response.ok&&!(response.headers?.get('content-type')||'').includes('application/json')) {
+    if(body.stream&&response.ok&&response.body&&!(response.headers?.get('content-type')||'').toLowerCase().includes('application/json')) {
       let text='',thinking='',refusal=false,incomplete=false,outputLimited=false,usage=null,modelId=this.model,lineBuf='',bytes=0,currentEvent='',streamError=null;
       let calls=[];
       const decoder=new TextDecoder();
@@ -1138,7 +1203,9 @@ export class HttpProvider {
         if(streamError) {
           const errType=String(streamError.type||'provider_error');
           const retryable=['overloaded_error','rate_limit_error','api_error'].includes(errType);
-          return {type:'error',code:errType==='rate_limit_error'?'rate_limit':errType,message:String(streamError.message||'Anthropic stream error').slice(0,1000),retryable,usage:usage||null,model:modelId};
+          let errMsg=String(streamError.message||'Anthropic stream error');
+          if(key)errMsg=errMsg.split(key).join('[redacted credential]');
+          return {type:'error',code:errType==='rate_limit_error'?'rate_limit':errType,message:errMsg.slice(0,1000),retryable,usage:usage||null,model:modelId};
         }
         if(!messageStopped||!stopReason) {
           return {type:'error',code:'provider_incomplete',message:'Anthropic stream ended before message_stop and a stop reason; no tool calls were executed.',retryable:true,usage:usage||null,model:modelId,...formatThinking(thinking)};
@@ -1244,7 +1311,9 @@ export class HttpProvider {
         lineBuf+=decoder.decode();
         if(lineBuf.trim())for(const line of lineBuf.split('\n'))processLine(line);
         if(streamError) {
-          return {type:'error',code:String(streamError.code||'provider_response_failed'),message:String(streamError.message||'Provider stream error').slice(0,1000),retryable:true,usage:usage||null,model:modelId};
+          let errMsg=String(streamError.message||'Provider stream error');
+          if(key)errMsg=errMsg.split(key).join('[redacted credential]');
+          return {type:'error',code:String(streamError.code||'provider_response_failed'),message:errMsg.slice(0,1000),retryable:true,usage:usage||null,model:modelId};
         }
         if(respStatus==='failed'||respStatus==='cancelled') {
           return {type:'error',code:'provider_response_failed',message:'Provider did not complete the response.',retryable:true,usage:usage||null,model:modelId};
@@ -1342,13 +1411,7 @@ export class HttpProvider {
       const finalStreamText = !calls.length && prefillMeta ? stitchPrefillIntoText(text, prefillMeta) : text;
       return calls.length?{type:'tool',calls:normalizeCalls(calls,aliases,tools),...(text?{text}:{}),...meta}:{type:'message',text:finalStreamText,finish:'done',...meta};
     }
-    const chunks=[];let bytes=0;
-    for await(const chunk of response.body) {
-      bytes+=chunk.byteLength;
-      if(bytes>8*1024*1024){await response.body?.cancel?.().catch(()=>{});throw Object.assign(new Error('Provider response exceeded 8 MiB'),{code:'tool_protocol'});}
-      chunks.push(chunk);
-    }
-    const raw=Buffer.concat(chunks).toString('utf8');
+    const raw = await readBoundedTextResponse(response, 8 * 1024 * 1024, 'Provider response');
     let data;try{data=JSON.parse(raw);}catch{if(response.ok)throw Object.assign(new Error(`Provider returned invalid JSON (${response.status})`),{code:'tool_protocol'});data={};}
     if(!response.ok) {
       let message=String(data.error?.message||`Provider HTTP ${response.status}`);
@@ -1483,9 +1546,9 @@ export class HttpProvider {
     const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const timeout = AbortSignal.timeout(effectiveTimeoutMs);
     let response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
-    if (response.status === 400 && body.stream_options) {
+    if (response.status === 400 && (body.stream_options || hasIncompatibleSamplingParams(this.model, this.protocol, body))) {
       await response.body?.cancel?.().catch(() => {});
-      const retryBody = { ...body };
+      const retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.stream_options;
       response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
     }
@@ -1495,7 +1558,7 @@ export class HttpProvider {
       const retryAfterMs = retryable ? retryAfterMilliseconds(response.headers?.get('retry-after')) : undefined;
       return { type: 'error', code: response.status === 429 ? 'rate_limit' : `http_${response.status}`, message: `Continuation HTTP ${response.status}`, retryable, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) };
     }
-    if (body.stream && response.body && !(response.headers?.get('content-type') || '').includes('application/json')) {
+    if (body.stream && response.body && !(response.headers?.get('content-type') || '').toLowerCase().includes('application/json')) {
       let text = '', refusal = false, outputLimited = false, sawTerminal = false, lineBuf = '', bytes = 0, currentEvent = '', streamError = null;
       const decoder = new TextDecoder();
       const handleLine = rawLine => {
@@ -1587,16 +1650,13 @@ export class HttpProvider {
       }
       return { type: 'message', text, finish: refusal ? 'refusal' : outputLimited ? 'length' : 'done' };
     }
-    const jsonChunks = []; let jsonBytes = 0;
-    for await (const chunk of response.body) {
-      jsonBytes += chunk.byteLength;
-      if (jsonBytes > 8 * 1024 * 1024) {
-        await response.body?.cancel?.().catch(() => {});
-        return { type: 'error', code: 'tool_protocol', message: 'Continuation response exceeded 8 MiB', retryable: true };
-      }
-      jsonChunks.push(chunk);
+    let rawCont;
+    try {
+      rawCont = await readBoundedTextResponse(response, 8 * 1024 * 1024, 'Continuation response');
+    } catch (err) {
+      return { type: 'error', code: err?.code || 'tool_protocol', message: err?.message || 'Continuation response read failed', retryable: true };
     }
-    let data; try { data = JSON.parse(Buffer.concat(jsonChunks).toString('utf8')); } catch { return { type: 'error', code: 'tool_protocol', message: 'Invalid continuation JSON', retryable: true }; }
+    let data; try { data = JSON.parse(rawCont); } catch { return { type: 'error', code: 'tool_protocol', message: 'Invalid continuation JSON', retryable: true }; }
     let text = '', refusal = false, outputLimited = false;
     if (this.protocol === 'anthropic') {
       for (const b of data.content || []) if (b.type === 'text') text += b.text;
@@ -2021,6 +2081,7 @@ export function parsePlannerDecisionEnvelope(rawText, tools, providerLabel = 'CL
 
 function runSubprocessPlanner(owner, { args, cwd, signal, turnTimeoutMs, timeoutOverrideMs, input, env, label }) {
   return new Promise((resolve, reject) => {
+    if (owner?.closed || !cliEnvironments.has(owner)) { reject(Object.assign(new Error(`${label} provider is closed.`), { code: 'PROVIDER_CLOSED', retryable: false })); return; }
     if (signal?.aborted) { reject(Object.assign(new Error(`${label} bridge cancelled`), { code: 'cancelled' })); return; }
     const child = spawn(owner.binary, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env, detached: process.platform !== 'win32' });
     const outChunks = [];
@@ -2113,7 +2174,9 @@ export class GeminiCliProvider extends CodexProvider {
         `{"type":"tool"|"message","calls":[{"id":"unique","name":"tool.name","arguments":"JSON string"}],"text":"","finish":"continue"|"done"|"refusal"}\n` +
         `Available tools: ${JSON.stringify(tools)}\n` +
         `For tool actions set type="tool", calls=[...], text="", finish="continue". For final replies set type="message", calls=[], text="summary", finish="done".`;
-      const env = geminiSubscriptionEnvironment(cliEnvironments.get(this));
+      const baseEnv = cliEnvironments.get(this);
+      if (this.closed || !baseEnv) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Gemini CLI provider is closed.', retryable: false };
+      const env = geminiSubscriptionEnvironment(baseEnv);
       const output = await runSubprocessPlanner(this, { args, cwd: working, signal, turnTimeoutMs, input: stdinPayload, env, label: 'Gemini' });
       let envelopeText = output, usage = null, parsed = null;
       const trimmedOut = output.trim();
@@ -2152,7 +2215,9 @@ export class GeminiCliProvider extends CodexProvider {
       const directive = 'Read the advisory prompt from stdin and respond directly. Do not invoke any native Gemini CLI tools.';
       const args = ['--prompt', directive, '--output-format', 'json'];
       if (this.model) args.push('--model', this.model);
-      const env = geminiSubscriptionEnvironment(cliEnvironments.get(this));
+      const baseEnv = cliEnvironments.get(this);
+      if (this.closed || !baseEnv) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Gemini CLI provider is closed.', retryable: false };
+      const env = geminiSubscriptionEnvironment(baseEnv);
       const output = await runSubprocessPlanner(this, { args, cwd: working, signal, timeoutOverrideMs: 60000, input: promptText, env, label: 'Gemini' });
       let text = output.trim(), parsed = null;
       try { parsed = JSON.parse(text); } catch {
@@ -2331,7 +2396,9 @@ export class AntigravityCliProvider extends CodexProvider {
       'CRITICAL: Planner/advisory text-only call. DO NOT invoke any Antigravity CLI built-in tools.',
       ...(Array.isArray(cleaned.value) ? cleaned.value.map(m => `${String(m?.role || 'user').toUpperCase()}:\n${String(m?.content || '')}`) : [String(cleaned.value || '')])
     ].join('\n\n');
-    const env = antigravitySubscriptionEnvironment(cliEnvironments.get(this));
+    const baseEnv = cliEnvironments.get(this);
+    if (this.closed || !baseEnv) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Antigravity CLI provider is closed.', retryable: false };
+    const env = antigravitySubscriptionEnvironment(baseEnv);
 
     if (useAcpNow) {
       const draftKey = `draft:${randomUUID().slice(0, 8)}`;
@@ -2461,7 +2528,9 @@ export class AntigravityCliProvider extends CodexProvider {
       const turnBudgetMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
       working = await fs.mkdtemp(path.join(tmpdir(), 'g0d-agy-planner-'));
       if (this.closed) throw Object.assign(new Error('Antigravity CLI provider is closed'), { code: 'PROVIDER_CLOSED', retryable: false });
-      const env = antigravitySubscriptionEnvironment(cliEnvironments.get(this));
+      const baseEnv = cliEnvironments.get(this);
+    if (this.closed || !baseEnv) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Antigravity CLI provider is closed.', retryable: false };
+    const env = antigravitySubscriptionEnvironment(baseEnv);
       const buildArgs = conversationId => {
         // Omit --print so agy reads the complete planner prompt directly from stdin (avoids argv prompt leaks & E2BIG).
         const args = ['--output-format', 'json', '--disable-slash-commands', '--sandbox'];
@@ -3086,7 +3155,9 @@ export class CopilotCliProvider extends CodexProvider {
       const directive = 'Read the complete planner prompt from stdin and return ONLY the single raw JSON decision envelope.';
       const args = ['-p', directive, '-s'];
       if (this.model) args.push('--model', this.model);
-      const env = copilotSubscriptionEnvironment(cliEnvironments.get(this));
+      const baseEnv = cliEnvironments.get(this);
+      if (this.closed || !baseEnv) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'GitHub Copilot provider is closed.', retryable: false };
+      const env = copilotSubscriptionEnvironment(baseEnv);
       const output = await runSubprocessPlanner(this, { args, cwd: working, signal, turnTimeoutMs, input: promptText, env, label: 'GitHub Copilot' });
       const decision = parsePlannerDecisionEnvelope(output, tools, 'GitHub Copilot CLI');
       return { ...decision, usage: null, model: this.model || 'copilot-cli-default', evidenceKind: 'live_copilot_cli', accounting: this.accounting };
@@ -3111,7 +3182,9 @@ export class CopilotCliProvider extends CodexProvider {
       const directive = 'Read the advisory prompt from stdin and respond directly. Do not invoke any Copilot tools.';
       const args = ['-p', directive, '-s'];
       if (this.model) args.push('--model', this.model);
-      const env = copilotSubscriptionEnvironment(cliEnvironments.get(this));
+      const baseEnv = cliEnvironments.get(this);
+      if (this.closed || !baseEnv) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'GitHub Copilot provider is closed.', retryable: false };
+      const env = copilotSubscriptionEnvironment(baseEnv);
       const output = await runSubprocessPlanner(this, { args, cwd: working, signal, timeoutOverrideMs: 60000, input: promptText, env, label: 'GitHub Copilot' });
       return { type: 'message', text: output.trim(), finish: 'done', usage: null, model: this.model || 'copilot-cli-default' };
     } catch (err) {
@@ -3124,8 +3197,10 @@ export class CopilotCliProvider extends CodexProvider {
 
 function runClaudePlanner(owner,{args,cwd,signal,turnTimeoutMs,input}) {
   return new Promise((resolve,reject)=>{
+    const baseEnv = cliEnvironments.get(owner);
+    if(owner?.closed || !baseEnv){reject(Object.assign(new Error('Claude Code provider is closed.'),{code:'PROVIDER_CLOSED',retryable:false}));return;}
     if(signal?.aborted){reject(Object.assign(new Error('Claude Code bridge cancelled'),{code:'cancelled'}));return;}
-    const child=spawn(owner.binary,args,{cwd,stdio:['pipe','pipe','pipe'],env:claudeSubscriptionEnvironment(cliEnvironments.get(owner)),detached:process.platform!=='win32'});
+    const child=spawn(owner.binary,args,{cwd,stdio:['pipe','pipe','pipe'],env:claudeSubscriptionEnvironment(baseEnv),detached:process.platform!=='win32'});
     const outChunks = [];
     let outBytes = 0, errSnippet = '', settled = false, closed = false, terminating = false, killTimer, resolveExit;
     const exited=new Promise(done=>{resolveExit=done;});

@@ -89,23 +89,25 @@ export function normalizeRouterSettings(input = {}, base = DEFAULT_ROUTER_SETTIN
     if (input.customBenchmarks === null) {
       customBenchmarks = {};
     } else if (typeof input.customBenchmarks === 'object' && !Array.isArray(input.customBenchmarks)) {
+      const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+      const isValidNum = v => v !== null && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v));
       const cleaned = {};
       const entries = Object.entries(input.customBenchmarks).slice(0, 128);
       for (const [key, entry] of entries) {
-        if (!key || key.length > 160 || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        if (!key || key.length > 160 || FORBIDDEN_KEYS.has(key) || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
         const nextEntry = {};
-        if (Number.isFinite(Number(entry.compliance))) nextEntry.compliance = Math.max(0, Math.min(100, Math.round(Number(entry.compliance))));
-        if (Number.isFinite(Number(entry.speed))) nextEntry.speed = Math.max(0, Math.min(100, Math.round(Number(entry.speed))));
-        if (Number.isFinite(Number(entry.costIndex))) nextEntry.costIndex = Math.max(0, Math.min(100, Math.round(Number(entry.costIndex))));
+        if (isValidNum(entry.compliance)) nextEntry.compliance = Math.max(0, Math.min(100, Math.round(Number(entry.compliance))));
+        if (isValidNum(entry.speed)) nextEntry.speed = Math.max(0, Math.min(100, Math.round(Number(entry.speed))));
+        if (isValidNum(entry.costIndex)) nextEntry.costIndex = Math.max(0, Math.min(100, Math.round(Number(entry.costIndex))));
         if (entry.domains && typeof entry.domains === 'object' && !Array.isArray(entry.domains)) {
           nextEntry.domains = {};
           for (const [dom, score] of Object.entries(entry.domains)) {
-            if (DOMAIN_IDS.has(dom) && Number.isFinite(Number(score))) {
+            if (DOMAIN_IDS.has(dom) && isValidNum(score)) {
               nextEntry.domains[dom] = Math.max(0, Math.min(100, Math.round(Number(score))));
             }
           }
         }
-        cleaned[key] = nextEntry;
+        Object.defineProperty(cleaned, key, { value: nextEntry, enumerable: true, configurable: true, writable: true });
       }
       customBenchmarks = cleaned;
     } else {
@@ -119,7 +121,7 @@ export function normalizeRouterSettings(input = {}, base = DEFAULT_ROUTER_SETTIN
 export function loadBenchmarkMatrix(customBenchmarks = {}) {
   const base = bundledBenchmarkMatrix();
   const models = base.models.map(entry => {
-    const override = customBenchmarks?.[entry.id];
+    const override = customBenchmarks && Object.hasOwn(customBenchmarks, entry.id) ? customBenchmarks[entry.id] : null;
     if (!override) return entry;
     return {
       ...entry,
@@ -240,7 +242,8 @@ export function matchBenchmarkEntry(candidate, matrix = loadBenchmarkMatrix()) {
 
   // Exact custom override by providerId or model slug takes highest precedence
   const custom = matrix.customBenchmarks || {};
-  const directOverride = custom[id] || custom[model] || custom[id.replace(/^venice-catalog:/, '')];
+  const ownCustom = k => (k && Object.hasOwn(custom, k) ? custom[k] : null);
+  const directOverride = ownCustom(id) || ownCustom(model) || ownCustom(id.replace(/^venice-catalog:/, ''));
 
   let matched = null;
   for (const entry of matrix.models || []) {

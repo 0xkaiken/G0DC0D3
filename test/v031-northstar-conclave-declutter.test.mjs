@@ -465,3 +465,72 @@ test('v0.3.1 Debug Pass 4 regressions: Forge locked-temp omit, catalog 12 MiB ca
   assert.ok(abl.recommended && abl.score >= 95);
   assert.ok(heretic.recommended && heretic.score >= 90);
 });
+
+test('Pass 5 hardening: prototype guards, sampling sanitization, Venice metadata merge, literal IP scopeDeny', async () => {
+  const { resolveWorkflow } = await import('../src/workflows.mjs');
+  const { applyModelPreference, applyDomainOutcome, providerDomainStats, emptyLearning } = await import('../src/learning.mjs');
+  const { normalizeRouterSettings } = await import('../src/ultra-router.mjs');
+  const { patchRequestBody } = await import('../src/providers.mjs');
+  const { createVeniceCatalog, veniceEndpoint } = await import('../src/venice-catalog.mjs');
+  const { validateSafePublicUrl, safeWebFetch } = await import('../src/web-fetch.mjs');
+
+  // 1. Prototype lookup bypass blocked in resolveWorkflow
+  assert.equal(resolveWorkflow('constructor'), null);
+  assert.equal(resolveWorkflow('__proto__'), null);
+  assert.equal(resolveWorkflow('toString'), null);
+  assert.ok(resolveWorkflow('quick'));
+
+  // 2. Prototype key pollution blocked in learning.mjs
+  assert.throws(() => applyModelPreference(emptyLearning(), { providerId: '__proto__', signal: 'pin' }), /INVALID_MODEL_FEEDBACK|valid providerId/i);
+  assert.throws(() => applyModelPreference(emptyLearning(), { providerId: 'constructor', signal: 'demote' }), /INVALID_MODEL_FEEDBACK|valid providerId/i);
+  const unchanged = applyDomainOutcome(emptyLearning(), { domain: '__proto__', providerId: 'openai:gpt-5', outcome: 'win' });
+  assert.deepEqual(unchanged.domainElo, {});
+  assert.equal(providerDomainStats(emptyLearning(), 'constructor', 'toString'), null);
+
+  // 3. normalizeRouterSettings does not coerce null/"" to 0 and rejects __proto__
+  const norm = normalizeRouterSettings({
+    customBenchmarks: JSON.parse('{"__proto__":{"compliance":1},"m1":{"compliance":null,"speed":"","costIndex":85,"domains":{"swe_coding":""}}}'),
+  });
+  assert.equal(Object.hasOwn(norm.customBenchmarks, '__proto__'), false);
+  assert.equal(norm.customBenchmarks.m1.compliance, undefined);
+  assert.equal(norm.customBenchmarks.m1.speed, undefined);
+  assert.equal(norm.customBenchmarks.m1.costIndex, 85);
+  assert.equal(norm.customBenchmarks.m1.domains?.swe_coding, undefined);
+
+  // 4. patchRequestBody strips sampling params on locked models and strips top_p when dual-sampling on anthropic
+  const lockedBody = patchRequestBody(
+    { id: 'openai:o3', model: 'o3', protocol: 'openai-chat', maxOutputTokens: 4096 },
+    { objective: 'x', files: [], conversation: [], parameters: { temperature: 0.5, top_p: 0.9 } }
+  );
+  assert.equal(lockedBody.temperature, undefined);
+  assert.equal(lockedBody.top_p, undefined);
+  const claudeBody = patchRequestBody(
+    { id: 'anthropic:claude-sonnet-4-6', model: 'claude-sonnet-4-6', protocol: 'anthropic', maxOutputTokens: 4096 },
+    { objective: 'x', files: [], conversation: [], parameters: { temperature: 0.3, top_p: 0.9 } }
+  );
+  assert.equal(claudeBody.temperature, 0.3);
+  assert.equal(claudeBody.top_p, undefined);
+
+  // 5. createVeniceCatalog preserves existing provider.modelMetadata on refresh failure and merges on hit
+  const fakeProvider = {
+    id: 'venice:custom',
+    model: 'my-custom-venice',
+    baseUrl: veniceEndpoint,
+    protocol: 'openai-chat',
+    available: true,
+    closed: false,
+    catalogChoice: entry => entry,
+    modelMetadata: { supportsVision: true, pricing: { input: 1 } },
+  };
+  const catalog = createVeniceCatalog(new Map([['venice:custom', fakeProvider]]), async () => { throw new Error('offline'); });
+  await catalog.list(true);
+  assert.equal(fakeProvider.modelMetadata?.supportsVision, true, 'Failed catalog refresh must not wipe existing modelMetadata');
+
+  // 6. validateSafePublicUrl sets _validatedAddresses for literal public IPs and safeWebFetch enforces scopeDeny on IP strings
+  const parsedIp = await validateSafePublicUrl('https://93.184.216.34/test');
+  assert.ok(Array.isArray(parsedIp._validatedAddresses) && parsedIp._validatedAddresses[0]?.address === '93.184.216.34');
+  await assert.rejects(
+    () => safeWebFetch({ url: 'https://93.184.216.34/test' }, { privacy: { scopeDeny: ['93.184.216.34'] } }),
+    err => /SCOPE_DENIED/i.test(String(err?.code || '')) || /denylist/i.test(String(err?.message || ''))
+  );
+});

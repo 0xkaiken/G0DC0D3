@@ -1517,6 +1517,10 @@ export class Runtime {
   }
   async generateVisualizer(id, { instruction = '' } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const privacy = this.getPrivacy().settings || {};
+    if (privacy.ephemeralSession === true) {
+      throw Object.assign(new Error('Visualizers cannot be persisted to disk during an Ephemeral (Burn Bag) engagement.'), { code: 'EPHEMERAL_SESSION', status: 403 });
+    }
     const task = this.getTask(id);
     if (!task.visualizerActive) {
       this.store.updateTask(id, current => { current.visualizerActive = true; return current; }, 'visualizer.enabled', { source: 'owner' });
@@ -1531,7 +1535,10 @@ export class Runtime {
     let vizProvider = null;
     for (const pid of new Set(candidateIds)) {
       const p = this.providers.get(pid);
-      if (p && p.available !== false && typeof p.draft === 'function') { vizProvider = p; break; }
+      if (p && !p.closed && p.available !== false && p.kind !== 'scripted' && typeof p.draft === 'function' && checkProviderPrivacyAllowed(p, privacy).allowed) {
+        vizProvider = p;
+        break;
+      }
     }
     const ac = new AbortController();
     let vizSet = this._vizAborts.get(id);
@@ -2121,7 +2128,7 @@ export class Runtime {
           let canBatch = runEnd - idx >= 2;
           if (canBatch) {
             const hooks = await discoverHooks(liveTask);
-            if (hooks.PreToolUse.length || hooks.PostToolUse.length) canBatch = false;
+            if (hooks.PreToolUse.length || hooks.PostToolUse.length || hooks.loadErrors?.length) canBatch = false;
           }
           if (canBatch) {
             const batch = response.calls.slice(idx, runEnd);
@@ -2177,7 +2184,7 @@ export class Runtime {
           let canSpawnBatch = spawnEnd - idx >= 2;
           if (canSpawnBatch) {
             const hooks = await discoverHooks(liveTask);
-            if (hooks.PreToolUse.length || hooks.PostToolUse.length) canSpawnBatch = false;
+            if (hooks.PreToolUse.length || hooks.PostToolUse.length || hooks.loadErrors?.length) canSpawnBatch = false;
           }
           if (canSpawnBatch) {
             const spawnBatch = response.calls.slice(idx, spawnEnd);
@@ -4397,6 +4404,8 @@ export class Runtime {
     this.resetLearning();
     this.resetAutoTune();
     this._vizTokens.clear();
+    this.store.setLocalState('conclave_agent_xp', {});
+    await fs.rm(join(this.store.dataDir, 'visualizers'), { recursive: true, force: true }).catch(() => {});
     this.deleteRefusalPattern(null);
     await this.broker.browser.closeAllSessions().catch(() => {});
     await Promise.all([...new Set(this.providers.values())].map(p => p?.closeAllSessions?.().catch(() => {})));
@@ -4693,12 +4702,17 @@ export class Runtime {
         if (source.sourcePath) current.sourcePath = source.sourcePath;
         if (source.importManifest) current.importManifest = structuredClone(source.importManifest);
         if (source.initialSnapshot?.files) {
-          if (source.sourcePath && Array.isArray(source.sourceApplications) && source.sourceApplications.length) {
+          const priorApps = source.sourcePath ? this.store.getSourceApplications(source.id) : [];
+          if (priorApps.length) {
             try {
               const baseMap = this.sourceChanges.base(source);
+              const origByPath = new Map(source.initialSnapshot.files.map(f => [f.path, f]));
               current.initialSnapshot = {
                 ...structuredClone(source.initialSnapshot),
-                files: [...baseMap.entries()].map(([p, v]) => ({ path: p, content: v.content, bytes: v.bytes ?? (typeof v.content === 'string' ? Buffer.byteLength(v.content) : 0), sha256: v.sha256 })),
+                files: [...baseMap.entries()].map(([p, content]) => {
+                  if (content === null) return structuredClone(origByPath.get(p) || { path: p, content: null, bytes: 0, sha256: null });
+                  return { path: p, content, bytes: Buffer.byteLength(content, 'utf8'), sha256: sha256(content) };
+                }),
               };
             } catch {
               current.initialSnapshot = structuredClone(source.initialSnapshot);
