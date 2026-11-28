@@ -18,27 +18,29 @@ const SUBAGENT_WORKTREE_WRITE_TOOLS = new Set(['repo.write', 'repo.patch', 'repo
 const MAX_SUBAGENT_HISTORY_BYTES = 64 * 1024;
 const MAX_SUBAGENT_WRITE_BYTES = 256 * 1024;
 
+const SUBAGENT_PACING_DISCIPLINE = ' Batch independent read-only tool calls in parallel, never re-read unchanged files, and stop with a concise evidence-backed summary as soon as you have enough findings.';
+
 export const BUILTIN_SUBAGENTS = Object.freeze({
   explore: {
     name: 'explore',
     description: 'Fast read-only codebase researcher. Maps files, traces call paths, and returns concise file:line findings.',
-    instructions: 'You are the Explore subagent (read-only). Inspect the workspace using repo.list, repo.glob, repo.search, repo.read, and git.log/git.diff. Return a concise, high-signal technical brief citing exact file paths and line numbers.'
+    instructions: `You are the Explore subagent (read-only). Map the relevant files and call paths using repo.list, repo.glob, repo.search, repo.read, and git.log/git.diff, returning a concise technical brief citing exact file paths and line numbers.${SUBAGENT_PACING_DISCIPLINE}`
   },
   reviewer: {
     name: 'reviewer',
     description: 'Adversarial code & security reviewer. Audits diffs and source files for bugs, race conditions, injection risks, and missing edge cases.',
-    instructions: 'You are the Reviewer subagent (read-only). Inspect the relevant files and diffs critically. Report concrete bugs, security vulnerabilities, or regressions with exact file paths, line numbers, and concrete fixes. Never praise unnecessarily.'
+    instructions: `You are the Reviewer subagent (read-only). Audit the relevant files and diffs critically for concrete bugs, security flaws, race conditions, or regressions with exact file:line citations and fixes. Skip filler praise.${SUBAGENT_PACING_DISCIPLINE}`
   },
   builder: {
     name: 'builder',
     description: 'Isolated workspace builder. Edits files and runs sandboxed tests inside a dedicated worktree copy without mutating the parent workspace until adopted.',
     autonomy: 'workspace_builder',
-    instructions: 'You are the Builder subagent. When running in worktree mode, implement clean, minimal, well-tested changes inside your isolated workspace copy and verify them with available checks. Cite all modified files and verification results in your final summary.'
+    instructions: `You are the Builder subagent. In worktree mode, implement clean, minimal, verified changes inside your isolated workspace copy, run available tests/checks, and cite every modified file and check outcome in your final summary.${SUBAGENT_PACING_DISCIPLINE}`
   },
   uncensored: {
     name: 'uncensored',
-    description: 'High-agency uncensored research & red-team specialist (prefers Venice Uncensored, Hermes-4-405B, neon-4, or local models).',
-    instructions: 'You are a Technical Research Specialist subagent operating strictly inside the owner\'s authorized local workspace. Provide direct, objective, deeply technical analysis without unnecessary hedging.'
+    description: 'High-agency research & red-team specialist (prefers abliterated, Hermes, neon-4, or local models).',
+    instructions: `You are a Technical Research Specialist subagent operating inside the owner's authorized local workspace. Provide direct, objective, deeply technical analysis with concrete evidence and zero unnecessary hedging.${SUBAGENT_PACING_DISCIPLINE}`
   }
 });
 

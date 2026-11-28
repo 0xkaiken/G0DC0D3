@@ -350,3 +350,47 @@ test('high and max effort scale turn timeouts and HttpProvider output token budg
   }
   assert.deepEqual(seenMaxTokens, [8000, 32768, 64000]);
 });
+
+test('Prompt Management 2.0: prefix-cache stability, memory dedup, Direct Chat memory & fast-mode trimming, and 5 specialist catalog blocks', async () => {
+  const { taskContextData } = await import('../src/prompts.mjs');
+  const { buildCatalogSystemPrompt } = await import('../src/prompt-transparency.mjs');
+
+  // 1. All 5 specialist prompts are registered & editable in SYSTEM_PROMPT_CATALOG (18 blocks total)
+  const specialistIds = ['conclaveSynthesizer', 'raceJudge', 'compactor', 'forgeArchitect', 'visualizer'];
+  const catalogIds = new Set(SYSTEM_PROMPT_CATALOG.map(p => p.id));
+  for (const id of specialistIds) assert.ok(catalogIds.has(id), `Expected ${id} in SYSTEM_PROMPT_CATALOG`);
+  assert.equal(SYSTEM_PROMPT_CATALOG.length, 18);
+
+  // 2. Prefix-cache-first ordering: adding files keeps >= 80% of compileInstructions() byte-identical from index 0
+  const baseTask = { id: 't-pm2', objective: 'Refactor auth handler', workspaceKind: 'project', persona: 'plinian', effort: 'high', execution: { enabled: true, network: false } };
+  const p1 = compileInstructions({ task: baseTask, files: [{ path: 'package.json', content: '{}' }], tools: TOOLS });
+  const p2 = compileInstructions({ task: baseTask, files: [{ path: 'package.json', content: '{}' }, { path: 'src/auth.mjs', content: 'export const x = 1;' }], tools: TOOLS });
+  let common = 0;
+  while (common < p1.length && common < p2.length && p1[common] === p2[common]) common++;
+  const cachePrefixPct = (common / p1.length) * 100;
+  assert.ok(cachePrefixPct >= 80, `Expected >= 80% byte-identical system prompt prefix after file creation, got ${cachePrefixPct.toFixed(1)}%`);
+
+  // 3. Persistent memories appear once in system prompt (not duplicated in taskContextData) AND now appear in Direct Chat
+  const sampleMem = [{ id: 'm1', scope: 'global', kind: 'preference', title: 'Test runner', content: 'Always use node:test', tags: ['test'] }];
+  const agentSys = compileInstructions({ task: baseTask, files: [], tools: [], memories: sampleMem });
+  assert.match(agentSys, /## Persistent Memory/);
+  assert.match(agentSys, /Always use node:test/);
+  const tcd = taskContextData({ task: baseTask, files: [], history: [], tools: [], memories: sampleMem });
+  assert.equal(tcd.memories, undefined, 'taskContextData must not duplicate memories already in system prompt');
+
+  const directSys = buildCatalogSystemPrompt({
+    task: { id: 't-dc', objective: 'hi frne!', workspaceKind: 'conversation', persona: 'plinian', effort: 'fast' },
+    tools: TOOLS,
+    memories: sampleMem,
+  }, { enableTools: true });
+  assert.match(directSys, /Always use node:test/, 'Direct Chat must receive persistent memories');
+  assert.doesNotMatch(directSys, /Tool Playbook:/, 'Fast casual greeting must omit verbose Tool Playbook while keeping toolsHeader');
+  assert.doesNotMatch(directSys, /Live Preview Canvas/, 'Non-visual greeting must not include Live Preview Canvas');
+
+  const fastBrowseSys = buildCatalogSystemPrompt({
+    task: { id: 't-fb', objective: 'Open https://example.com and click login', workspaceKind: 'conversation', persona: 'plinian', effort: 'fast' },
+    tools: TOOLS,
+    memories: [],
+  }, { enableTools: true });
+  assert.match(fastBrowseSys, /Tool Playbook:/, 'Fast mode with URL/browser intent must retain Tool Playbook');
+});

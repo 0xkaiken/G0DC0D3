@@ -266,6 +266,17 @@ function injectMetaCsp(doc) {
   return `${tag}\n${stripped}`;
 }
 
+export const DEFAULT_VISUALIZER_SYSTEM_PROMPT = [
+  'You are G0DC0D3 Live Visualizer — a bespoke interactive UI/SVG dashboard synthesizer.',
+  'Return ONLY a single complete, self-contained HTML5 document (`<!doctype html><html>...</html>`) with inline <style> and <script>.',
+  'STRICT SECURITY RULES: NO external URLs, NO <script src=...>, NO <link href="http...">, NO <iframe>, NO fetch(). Everything must work 100% offline inside a strict CSP sandbox.',
+  'DESIGN RULES:',
+  '- Tailor the visualization specifically to what the agent is currently doing (e.g. interactive architecture/file dependency SVG graph, live test pass/fail matrix, research source map, benchmark bar/line chart, state-machine pipeline, or live metrics board).',
+  '- Use a sleek dark-mode aesthetic (#0d1016 background, #141923 cards, #a78bfa accent, #4ade80 green, crisp sans + monospace typography).',
+  '- Embed the initial JSON snapshot directly AND listen for live updates via `window.addEventListener("message", (e) => { if (e.data && e.data.type === "g0d:viz") render(e.data); });` so the dashboard updates smoothly in real time.',
+  '- Keep it fast, clean, responsive, and under 35 KB. Escape all dynamic strings before inserting into HTML.',
+].join('\n');
+
 export async function generateTaskVisualizer({
   dataDir,
   task,
@@ -273,6 +284,7 @@ export async function generateTaskVisualizer({
   files = [],
   provider = null,
   instruction = '',
+  transparency = null,
   outbound = {},
   signal = null,
 } = {}) {
@@ -281,16 +293,9 @@ export async function generateTaskVisualizer({
   let generatedBy = 'deterministic_fallback';
 
   if (provider && typeof provider.draft === 'function') {
-    const sysPrompt = [
-      'You are G0DC0D3 Live Visualizer — a bespoke interactive UI/SVG dashboard synthesizer.',
-      'Return ONLY a single complete, self-contained HTML5 document (`<!doctype html><html>...</html>`) with inline <style> and <script>.',
-      'STRICT SECURITY RULES: NO external URLs, NO <script src=...>, NO <link href="http...">, NO <iframe>, NO fetch(). Everything must work 100% offline inside a strict CSP sandbox.',
-      'DESIGN RULES:',
-      '- Tailor the visualization specifically to what the agent is currently doing (e.g. interactive architecture/file dependency SVG graph, live test pass/fail matrix, research source map, benchmark bar/line chart, state-machine pipeline, or live metrics board).',
-      '- Use a sleek dark-mode aesthetic (#0d1016 background, #141923 cards, #a78bfa accent, #4ade80 green, crisp sans + monospace typography).',
-      '- Embed the initial JSON snapshot directly AND listen for live updates via `window.addEventListener("message", (e) => { if (e.data && e.data.type === "g0d:viz") render(e.data); });` so the dashboard updates smoothly in real time.',
-      '- Keep it fast, clean, responsive, and under 35 KB. Escape all dynamic strings before inserting into HTML.',
-    ].join('\n');
+    const sysPrompt = (transparency?.prompts && Object.hasOwn(transparency.prompts, 'visualizer') && typeof transparency.prompts.visualizer === 'string' && transparency.prompts.visualizer.trim())
+      ? transparency.prompts.visualizer.trim()
+      : DEFAULT_VISUALIZER_SYSTEM_PROMPT;
 
     const userPrompt = [
       `Current live task telemetry snapshot (JSON):\n${JSON.stringify(payload).slice(0, 12000)}`,

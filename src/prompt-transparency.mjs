@@ -15,8 +15,16 @@ import {
   buildToolPlaybook,
   compileInstructions,
   effortInstructions,
+  formatPersistentMemoryBlock,
+  promptWantsLivePreview,
   resolvePersona,
 } from './prompts.mjs';
+import { DEFAULT_COMPACTION_SYSTEM_PROMPT } from './compaction.mjs';
+import { DEFAULT_FORGE_SYSTEM_PROMPT } from './metacognition.mjs';
+import { DEFAULT_VISUALIZER_SYSTEM_PROMPT } from './visualizer.mjs';
+import { DEFAULT_CONCLAVE_SYNTHESIZER_PROMPT } from './conclave-engine.mjs';
+import { DEFAULT_RACE_JUDGE_PROMPT } from './answer-race.mjs';
+export { promptWantsLivePreview };
 
 const DEFAULT_PLAYBOOK_TOOLS = TOOLS.map(t => t.name);
 
@@ -111,6 +119,41 @@ export const SYSTEM_PROMPT_CATALOG = Object.freeze([
     title: 'Effort · ● Max',
     description: 'Prompt instructions injected when composer Effort is set to Max.',
     defaultValue: () => DEFAULT_EFFORT_PROMPTS.max,
+  },
+  {
+    id: 'conclaveSynthesizer',
+    group: 'Specialists & Engines',
+    title: 'Conclave · Lead Synthesizer',
+    description: 'Synthesizes Parallel Squad, Critique, and Debate blackboard contributions into the final verdict.',
+    defaultValue: () => DEFAULT_CONCLAVE_SYNTHESIZER_PROMPT,
+  },
+  {
+    id: 'raceJudge',
+    group: 'Specialists & Engines',
+    title: 'Ultra-Plinian · Blind Tastemaker Judge',
+    description: 'Scoring rubric and anti-slop rules used by the blind judge to crown Ultra-Plinian winners.',
+    defaultValue: () => DEFAULT_RACE_JUDGE_PROMPT,
+  },
+  {
+    id: 'compactor',
+    group: 'Specialists & Engines',
+    title: 'Compaction 3.0 · Anchored Distiller',
+    description: 'Merges folded conversation turns into anchored JSON handoff memory without losing decisions or constraints.',
+    defaultValue: () => DEFAULT_COMPACTION_SYSTEM_PROMPT,
+  },
+  {
+    id: 'forgeArchitect',
+    group: 'Specialists & Engines',
+    title: 'Metacognition · Forge Architect',
+    description: 'Synthesizes task-specific failure modes, acceptance rubrics, and execution plans.',
+    defaultValue: () => DEFAULT_FORGE_SYSTEM_PROMPT,
+  },
+  {
+    id: 'visualizer',
+    group: 'Specialists & Engines',
+    title: 'Live Sidecar Visualizer',
+    description: 'Generates bespoke offline HTML5/SVG live telemetry dashboards.',
+    defaultValue: () => DEFAULT_VISUALIZER_SYSTEM_PROMPT,
   },
 ]);
 
@@ -420,14 +463,15 @@ export function stitchPrefillIntoText(text, { assistantPrefill = '', stitchPrefi
   return `${assistantPrefill}${text}`;
 }
 
-const VISUAL_PREVIEW_PATTERN = /\b(?:html5?|css|svg|canvas|webgl|three\.?js|web\s*page|webpage|website|landing\s*page|web\s*app|webapp|dashboard|ui\b|ux\b|frontend|front-end|browser\s*game|video\s*game|playable|arcade|tetris|snake|pong|chess|game\b|chart|graph|plot|diagram|mermaid|visualiz\w*|graphic|animation|shader|slide\s*deck|presentation|mockup|prototype|interactive\s+(?:app|demo|sim\w*|tool|page)|preview\s*canvas)\b/i;
+const FAST_TOOL_INTENT_RE = /https?:\/\/|\b(?:browse|website|webpage|url|click|screenshot|localhost|search\s+the\s+web|look\s+up|latest|today|current|repo|file|directory|folder|diff|git|run\s+tests?|terminal|subagent|conclave|memory)\b/i;
 
-export function promptWantsLivePreview(task) {
+function taskNeedsFullPlaybookInFastMode(task) {
   if (!task || typeof task !== 'object') return false;
-  const parts = [task.objective, ...(Array.isArray(task.followups) ? task.followups.map(f => f?.message) : [])]
-    .filter(s => typeof s === 'string' && s.trim());
-  if (!parts.length) return false;
-  return VISUAL_PREVIEW_PATTERN.test(parts.join('\n'));
+  if (task.sourcePath || task.workspaceKind !== 'conversation') return true;
+  const text = [task.objective, ...(Array.isArray(task.followups) ? task.followups.slice(-2).map(f => f?.message) : [])]
+    .filter(s => typeof s === 'string' && s.trim())
+    .join('\n');
+  return FAST_TOOL_INTENT_RE.test(text);
 }
 
 export function buildCatalogSystemPrompt(context, { enableTools = true } = {}) {
@@ -446,13 +490,20 @@ export function buildCatalogSystemPrompt(context, { enableTools = true } = {}) {
     : DEFAULT_CATALOG_TOOLS_HEADER;
 
   let systemContent = [personaText, previewHint].filter(Boolean).join('\n\n');
+  const effort = String(context?.task?.effort || 'medium').toLowerCase();
   if (enableTools && Array.isArray(context?.tools) && context.tools.length) {
     const toolNames = context.tools.map(t => t.name);
-    const playbook = buildToolPlaybook(toolNames, { execEnabled: context.task?.execution?.enabled === true, transparency });
-    systemContent += `${effortInstructions(context.task?.effort, transparency)}${toolsHeader ? `\n\n${toolsHeader}` : ''}${playbook}`;
-  } else if (context?.task?.effort && context.task.effort !== 'medium') {
-    systemContent += effortInstructions(context.task.effort, transparency);
+    const includeFullPlaybook = effort !== 'fast' || taskNeedsFullPlaybookInFastMode(context?.task)
+      || Boolean(transparency?.prompts && Object.hasOwn(transparency.prompts, 'toolPlaybook'));
+    const playbook = includeFullPlaybook
+      ? buildToolPlaybook(toolNames, { execEnabled: context.task?.execution?.enabled === true, transparency })
+      : '';
+    systemContent += `${effortInstructions(effort, transparency)}${toolsHeader ? `\n\n${toolsHeader}` : ''}${playbook}`;
+  } else if (effort && effort !== 'medium') {
+    systemContent += effortInstructions(effort, transparency);
   }
+  const memoryBlock = !context?.task?.fixtureId ? formatPersistentMemoryBlock(context?.memories) : '';
+  if (memoryBlock) systemContent += memoryBlock;
   return applySystemEnvelope(systemContent, transparency);
 }
 

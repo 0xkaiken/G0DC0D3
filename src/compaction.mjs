@@ -310,7 +310,7 @@ export function mergeAnchoredSemantic(previousSemantic, nextSemantic) {
   };
 }
 
-const COMPACTION_SYSTEM_PROMPT = [
+export const DEFAULT_COMPACTION_SYSTEM_PROMPT = [
   'You are the Anchored Context Compactor. Incrementally merge newly folded conversation history into the anchored handoff memory JSON so the next model turn continues seamlessly with zero dropped decisions, root causes, file artifacts, or user constraints.',
   'Rules:',
   '- Do NOT invent file edits or passing tests; rely strictly on the provided transcript and structural summary.',
@@ -330,6 +330,7 @@ export async function distillSemanticSummary({
   foldedEvents = [],
   previousSemantic = null,
   privacy = DEFAULT_PRIVACY_SETTINGS,
+  transparency = null,
   onOutbound,
   extraSecrets,
   signal,
@@ -369,10 +370,13 @@ export async function distillSemanticSummary({
     const tempOpt = (samplingLocked || tempField?.supported === false)
       ? {}
       : { temperature: Math.min(Number.isFinite(tempField?.max) ? tempField.max : 2, Math.max(Number.isFinite(tempField?.min) ? tempField.min : 0, 0.1)) };
+    const compactorSystem = (transparency?.prompts && Object.hasOwn(transparency.prompts, 'compactor') && typeof transparency.prompts.compactor === 'string' && transparency.prompts.compactor.trim())
+      ? transparency.prompts.compactor.trim()
+      : DEFAULT_COMPACTION_SYSTEM_PROMPT;
     const outboundOpts = { privacy, onOutbound, ...(extraSecrets ? { extraSecrets } : {}) };
     if (typeof provider.draft === 'function') {
       const res = await provider.draft(
-        [{ role: 'system', content: COMPACTION_SYSTEM_PROMPT }, { role: 'user', content: userPayload }],
+        [{ role: 'system', content: compactorSystem }, { role: 'user', content: userPayload }],
         controller.signal,
         clampedTokens,
         tempOpt,
@@ -383,7 +387,7 @@ export async function distillSemanticSummary({
     } else if (typeof provider.plainChat === 'function' && provider.protocol === 'openai-chat') {
       const res = await provider.plainChat(
         provider,
-        [{ role: 'system', content: COMPACTION_SYSTEM_PROMPT }, { role: 'user', content: userPayload }],
+        [{ role: 'system', content: compactorSystem }, { role: 'user', content: userPayload }],
         controller.signal,
         { max_tokens: clampedTokens, ...tempOpt },
         outboundOpts
@@ -396,7 +400,7 @@ export async function distillSemanticSummary({
           id: 'context-compactor',
           title: 'Context Compaction',
           workspace: task?.workspace,
-          objective: `${COMPACTION_SYSTEM_PROMPT}\n\n${userPayload}`,
+          objective: `${compactorSystem}\n\n${userPayload}`,
           constraints: ['Return ONLY valid JSON. Do not call tools.'],
           status: 'running',
           calls: 0,

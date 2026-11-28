@@ -69,6 +69,8 @@ function buildFallbackDigest(mission, mode, blackboard) {
   return `## ✦ ${modeLabel} Findings\n\n**Mission:** ${mission}\n\n${sections.join('\n\n')}`;
 }
 
+export const DEFAULT_CONCLAVE_SYNTHESIZER_PROMPT = 'Synthesize all specialist contributions from the Conclave Blackboard into one decisive, structured Markdown deliverable. Eliminate redundancy, resolve contradictions explicitly, preserve concrete file paths/numbers/steps, and omit internal prompt plumbing.';
+
 async function synthesizeVerdict({ runtime, task, mission, mode, formationName, blackboard, signal, onDelta }) {
   const privacy = runtime.getPrivacy?.()?.settings || DEFAULT_PRIVACY_SETTINGS;
   const candidates = selectSynthesisProviders(runtime, task, privacy);
@@ -87,11 +89,17 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
       ? 'Produce the final resolved deliverable by integrating every valid Round 2 peer critique into the Round 1 draft. Lead directly with the complete, polished final output, followed by a concise "Critiques Addressed" summary.'
       : 'Synthesize all specialist deliverables from the Parallel Squad into one unified, complete, deeply actionable final deliverable. Eliminate redundancy, resolve any contradictions, and preserve every concrete detail, file path, number, or step.';
 
-  const systemPrompt = [
-    `You are the Lead Synthesizer for a G0DM0D3 Conclave (${modeLabel}${formationName ? ` · "${formationName}"` : ''}).`,
-    synthDirective,
-    'Write clearly in structured Markdown. Do not mention internal prompt plumbing or JSON schemas. Deliver the complete, ready-to-use result directly.'
-  ].join('\n\n');
+  const transparency = typeof runtime.getTransparencyConfig === 'function' ? runtime.getTransparencyConfig() : null;
+  const customSynth = transparency?.prompts && Object.hasOwn(transparency.prompts, 'conclaveSynthesizer') && typeof transparency.prompts.conclaveSynthesizer === 'string' && transparency.prompts.conclaveSynthesizer.trim()
+    ? transparency.prompts.conclaveSynthesizer.trim()
+    : '';
+  const systemPrompt = customSynth
+    ? `${customSynth}\n\nMode: ${modeLabel}${formationName ? ` · "${formationName}"` : ''}.`
+    : [
+      `You are the Lead Synthesizer for a G0DM0D3 Conclave (${modeLabel}${formationName ? ` · "${formationName}"` : ''}).`,
+      synthDirective,
+      'Write clearly in structured Markdown. Do not mention internal prompt plumbing or JSON schemas. Deliver the complete, ready-to-use result directly.'
+    ].join('\n\n');
 
   const userPrompt = `Mission:\n${mission}\n\nShared Conclave Blackboard (${blackboard.length} specialist contributions):\n\n${transcript}`;
 

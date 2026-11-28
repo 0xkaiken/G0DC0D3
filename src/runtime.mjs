@@ -1868,6 +1868,7 @@ export class Runtime {
         files,
         provider: vizProvider,
         instruction,
+        transparency: this.getTransparencyConfig(),
         outbound: this.outboundOptions(),
         signal: ac.signal,
       });
@@ -4276,6 +4277,7 @@ export class Runtime {
         workspaceKind,
         files,
         attachments,
+        transparency: this.getTransparencyConfig(),
         signal,
         outbound: this.outboundOptions()
       });
@@ -4313,6 +4315,7 @@ export class Runtime {
       architectProvider: architect,
       effort,
       workspaceKind,
+      transparency: this.getTransparencyConfig(),
       outbound: this.outboundOptions()
     });
   }
@@ -5364,6 +5367,7 @@ export class Runtime {
           structuralSummary: structural,
           foldedEvents: newlyFolded.length ? newlyFolded : active.slice(-40),
           previousSemantic: task.workingSummary?.semantic || null,
+          transparency: this.getTransparencyConfig(),
           ...this.outboundOptions(),
           signal,
         });
