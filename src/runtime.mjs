@@ -122,8 +122,11 @@ import { saveUserSkill } from './skills.mjs';
 import { validatePermissionRules, evaluatePermission, derivePatternRule, assessToolRisk, insertTaskAllowRule, DEFAULT_SAFE_PRESET, PERMISSION_PRESETS } from './permissions.mjs';
 import { discoverHooks, runLifecycleHooks } from './hooks.mjs';
 import {
+  AUTO_COMPACT_MIN_CALL_GAP,
+  AUTO_COMPACT_MIN_NEW_SUBSTANTIVE,
   AUTO_COMPACT_UTILIZATION_THRESHOLD,
   COMPACTION_KEEP_TAIL_EVENTS,
+  COMPACTION_SUBSTANTIVE_EVENTS,
   DEFAULT_CONTEXT_BYTE_LIMIT,
   computeCompactionWatermark,
   distillSemanticSummary,
@@ -566,7 +569,51 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     ? task.workingSummary.compactedBeforeSeq
     : 0;
   const size = value => Buffer.byteLength(JSON.stringify(value));
+  const visibleHistory = history.filter(event => !['user.message.queued', 'user.message.removed'].includes(event.type));
+  const followupAnchorSeq = new Map();
+  for (const ev of visibleHistory) {
+    if (!Number.isInteger(ev.seq)) continue;
+    if (ev.type === 'user.message' && ev.data?.id) {
+      followupAnchorSeq.set(ev.data.id, ev.seq);
+    } else if (ev.type === 'user.messages.applied' && Array.isArray(ev.data?.ids)) {
+      for (const fid of ev.data.ids) {
+        if (fid) followupAnchorSeq.set(fid, ev.seq);
+      }
+    }
+  }
   const projected = { ...task };
+  let foldedFollowupCount = 0;
+  if (compactedBeforeSeq > 0 && Array.isArray(projected.followups) && projected.followups.length) {
+    const originalCount = projected.followups.length;
+    const kept = [];
+    for (let i = 0; i < projected.followups.length; i++) {
+      const f = projected.followups[i];
+      const anchor = f?.id ? followupAnchorSeq.get(f.id) : undefined;
+      if (anchor !== undefined) {
+        if (anchor > compactedBeforeSeq) kept.push(f);
+      } else if (f?.source !== 'import') {
+        if (i >= projected.followups.length - 4) kept.push(f);
+      }
+    }
+    if (kept.length === 0 && originalCount > 0) {
+      kept.push(...projected.followups.slice(-2));
+    }
+    foldedFollowupCount = Math.max(0, originalCount - kept.length);
+    projected.followups = kept;
+  }
+  if (!task.fixtureId && Array.isArray(projected.followups) && projected.followups.length > 6 && projected.followups.some(f => f?.source === 'import')) {
+    const importBudget = Math.floor(byteLimit * 0.45);
+    if (size(projected.followups) > importBudget) {
+      const trimmed = [...projected.followups];
+      while (trimmed.length > 6 && size(trimmed) > importBudget) {
+        const importIdx = trimmed.findIndex(f => f?.source === 'import');
+        if (importIdx < 0) break;
+        trimmed.splice(importIdx, 1);
+        foldedFollowupCount += 1;
+      }
+      projected.followups = trimmed;
+    }
+  }
   delete projected.initialSnapshot; delete projected.failures; delete projected.routeFailures;
   delete projected.verification; delete projected.lastIncident;
   delete projected.importManifest;
@@ -607,6 +654,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     bytes: 0,
     utilizationPct: 0,
     ...(compactedBeforeSeq ? { compactedBeforeSeq, compactedEventCount: 0 } : {}),
+    ...(foldedFollowupCount ? { foldedFollowupCount } : {}),
     mandatory: ['objective', 'constraints', 'owner follow-ups', 'current task identity'],
     includedFiles: [],
     omittedFiles: [],
@@ -638,7 +686,6 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   const advertisedTools = applyToolOverrides(rawAdvertisedTools, effectiveTransparency);
   // Keep transparency metadata off `context` until after byte-budgeting since taskContextData() never serializes it.
   const context = { task: projected, history: [], files: files.map(({ path, sha256, bytes }) => ({ path, sha256, bytes, content: null, omitted: true })), tools: advertisedTools, strategy: task.strategy, remainingCalls: task.policy.maxCalls - task.calls, snapshotHash, manifest, learning: learningContext(learning, task.policy.learning !== false), memories: !task.fixtureId && Array.isArray(memories) ? memories : [] };
-  const visibleHistory = history.filter(event => !['user.message.queued', 'user.message.removed'].includes(event.type));
   const hotHistory = compactedBeforeSeq
     ? visibleHistory.filter(event => !Number.isInteger(event.seq) || event.seq > compactedBeforeSeq)
     : visibleHistory;
@@ -2217,8 +2264,18 @@ export class Runtime {
       if (!task.fixtureId && context.manifest.utilizationPct >= Math.round(AUTO_COMPACT_UTILIZATION_THRESHOLD * 100)) {
         const recentAll = this.getRecentEvents(id, 160);
         const prevWatermark = task.workingSummary?.compactedBeforeSeq || 0;
-        const freshSinceWatermark = recentAll.filter(e => Number.isInteger(e.seq) && e.seq > prevWatermark && !['user.message.queued', 'user.message.removed', 'task.compacted'].includes(e.type));
-        if (freshSinceWatermark.length >= COMPACTION_KEEP_TAIL_EVENTS + 4) {
+        const prevCompactedCalls = Number.isInteger(task.workingSummary?.compactedAtCalls)
+          ? task.workingSummary.compactedAtCalls
+          : (Number.isInteger(task.workingSummary?.calls) ? task.workingSummary.calls : -99);
+        const callsSinceCompact = (task.calls || 0) - prevCompactedCalls;
+        const emergencyPressure = context.manifest.utilizationPct >= 92;
+        const freshSinceWatermark = recentAll.filter(e =>
+          Number.isInteger(e.seq) && e.seq > prevWatermark && COMPACTION_SUBSTANTIVE_EVENTS.has(e.type)
+        );
+        if (
+          freshSinceWatermark.length >= COMPACTION_KEEP_TAIL_EVENTS + AUTO_COMPACT_MIN_NEW_SUBSTANTIVE
+          && (emergencyPressure || callsSinceCompact >= AUTO_COMPACT_MIN_CALL_GAP)
+        ) {
           const beforePct = context.manifest.utilizationPct;
           const compactedTask = await this._compactHybrid(id, task, snapshot, 'context_pressure', {
             signal: controller.signal,
@@ -5879,6 +5936,7 @@ export class Runtime {
       compactedBeforeSeq,
       foldedEventCount: prevWatermark > 0 ? (prevSummary?.foldedEventCount || 0) + newlyFolded.length : foldedCount,
       calls: task.calls,
+      compactedAtCalls: task.calls,
       recoveries: task.recoveries,
       providerId: task.providerId,
       snapshotHash: snapshot?.snapshotHash || task.lastSnapshotHash || null,

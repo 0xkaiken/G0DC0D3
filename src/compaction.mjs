@@ -19,6 +19,16 @@ import { parameterLimits } from './conversation-controls.mjs';
 export const DEFAULT_CONTEXT_BYTE_LIMIT = 128 * 1024;
 export const AUTO_COMPACT_UTILIZATION_THRESHOLD = 0.75;
 export const COMPACTION_KEEP_TAIL_EVENTS = 8;
+export const AUTO_COMPACT_MIN_NEW_SUBSTANTIVE = 10;
+export const AUTO_COMPACT_MIN_CALL_GAP = 4;
+export const COMPACTION_SUBSTANTIVE_EVENTS = new Set([
+  'user.message',
+  'user.messages.applied',
+  'model.response',
+  'tool.completed',
+]);
+
+const HIGH_CONTEXT_CLOUD_MODEL_RE = /(gemini-?(?:1\.5|2|3|4)|claude-?(?:3|4|sonnet|opus|haiku)|gpt-?(?:4o|4\.1|5|o[134])|glm-?[45]|deepseek-?(?:v[34]|r1|chat|reasoner)|qwen-?3|grok-?[34]|hermes-?[34]|kimi|minimax|mistral-large|llama-?4|abliterat|heretic)/i;
 
 /**
  * Resolve a safe JSON byte budget for the active provider's real context window.
@@ -32,7 +42,13 @@ export function resolveContextByteLimit(provider, task = null) {
     || provider?.contextWindow
     || 0
   );
-  if (!Number.isFinite(ctxWin) || ctxWin <= 0) return DEFAULT_CONTEXT_BYTE_LIMIT;
+  if (!Number.isFinite(ctxWin) || ctxWin <= 0) {
+    const modelHint = String(provider?.model || provider?.id || '');
+    if (modelHint && HIGH_CONTEXT_CLOUD_MODEL_RE.test(modelHint)) {
+      return 256 * 1024;
+    }
+    return DEFAULT_CONTEXT_BYTE_LIMIT;
+  }
   if (ctxWin <= 16384) return 28 * 1024;
   if (ctxWin <= 32768) return 48 * 1024;
   if (ctxWin <= 65536) return 96 * 1024;

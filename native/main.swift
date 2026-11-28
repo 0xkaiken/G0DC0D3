@@ -173,10 +173,14 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
                           backing: .buffered, defer: false)
         window.title = "G0DM0D3"
         window.minSize = NSSize(width: 760, height: 600)
-        window.appearance = nil
-        window.backgroundColor = NSColor.windowBackgroundColor
+        let defaultDarkBg = NSColor(srgbRed: 0.082, green: 0.082, blue: 0.098, alpha: 1)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = defaultDarkBg
         window.isReleasedWhenClosed = false
-        window.center()
+        if !window.setFrameUsingName("G0DM0D3MainWindow") {
+            window.center()
+        }
+        window.setFrameAutosaveName("G0DM0D3MainWindow")
 
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
@@ -447,7 +451,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
                     let data = data,
                     let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                     json["app"] as? String == "g0dc0d3" {
-                let bundleVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0"
+                let bundleVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.2"
                 let serverVer = json["version"] as? String ?? ""
                 let hasModernApi = json["veniceCatalog"] as? Bool == true && json["authRequired"] as? Bool == true && json["acp"] as? Bool == true
                 if hasModernApi && (serverVer == bundleVer || serverVer.isEmpty) {
@@ -950,7 +954,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     @objc private func showAbout() {
         showWindow()
         let alert = NSAlert()
-        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0"
+        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.2"
         alert.messageText = "G0DM0D3 \(ver)"
         alert.informativeText = "Local-first AI workspace & GODCODƎ coding harness\n\nNative AppKit/WKWebView client with self-contained Node.js 22 runtime, zero telemetry, zero npm dependencies, macOS Seatbelt command sandboxing, ACP v1 multi-harness coordination, Conclave, North Star AutoResearch, Brain 2.0, Live Browser 2.0, and HyperTuner.\n\nScripted fault checks and live model results are labeled separately."
         alert.beginSheetModal(for: window)
