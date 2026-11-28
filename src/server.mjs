@@ -42,6 +42,7 @@ import { handleConclaveRoutes } from './routes/conclave.mjs';
 import { handleScheduleRoutes } from './routes/schedules.mjs';
 import { handlePrivacyOpsRoutes } from './routes/privacy-ops.mjs';
 import { handleProviderRoutes } from './routes/providers.mjs';
+import { handleImportRoutes } from './routes/import.mjs';
 
 const projectDir = fileURLToPath(new URL('../',import.meta.url));
 const publicDir = path.join(projectDir,'public');
@@ -74,8 +75,8 @@ function publicTask(task,runtime) {
   return {...rest,pendingApproval:rest.pendingApproval||null,permissionRules:rest.permissionRules??null,todos:Array.isArray(rest.todos)?rest.todos:[],outcome:outcomeFor(task,runtime),crewBusy:Boolean(runtime?.crew.busy(task.id)),sourceBusy:Boolean(runtime?.sourceChanges.busy(task.id)),draining:!['running','recovering','verifying'].includes(task.status)&&Boolean(runtime?.runs.has(task.id)||runtime?.broker.locks.has(task.id))};
 }
 function taskSummary(task,runtime) {
-  const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,planMode,parentTaskId,version,eventSeq}=task;
-  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,outcome:outcomeFor(task,runtime)};
+  const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,planMode,parentTaskId,version,eventSeq,importedFrom}=task;
+  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,importedFrom:importedFrom||null,outcome:outcomeFor(task,runtime)};
 }
 const DISPLAY_TEXT_KEYS = new Set(['text', 'message', 'thinking']);
 function displayValue(value, depth = 0, key = '') {
@@ -108,7 +109,7 @@ async function readBody(req, maxBytes = 65536) {
   catch {throw Object.assign(new Error('Expected a JSON object'),{status:400});}
 }
 
-export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(projectDir,'.g0dc0d3'),providers,evaluator=evaluateTask,auth=true,keychain,fetchCatalog,fetchOpenRouterCatalog,fetchProviderCatalog,fetchLocal,cliDiscovery={},startScheduler=true,schedulerTickMs=15000}={}) {
+export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(projectDir,'.g0dc0d3'),providers,evaluator=evaluateTask,auth=true,keychain,fetchCatalog,fetchOpenRouterCatalog,fetchProviderCatalog,fetchLocal,cliDiscovery={},importHomeDir,startScheduler=true,schedulerTickMs=15000}={}) {
   dataDir=path.resolve(dataDir);
   const configuredProviders = !providers;
   providers ||= new Map([...createScriptedProviders(),...environmentProviders()]);
@@ -270,13 +271,14 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         req, res, url, readBody, send,
         runtime, northStar, providers, providerSettings, localProviders,
         cliConnections, modelCatalog, catalog, serviceStatus, setup, cliDiscovery,
-        dataDir, loadSelected, publicTask, previews, sseClients,
+        dataDir, importHomeDir, loadSelected, publicTask, previews, sseClients,
       };
       if (await handleConclaveRoutes(routeCtx)) return;
       if (await handleNorthStarRoutes(routeCtx)) return;
       if (await handleScheduleRoutes(routeCtx)) return;
       if (await handlePrivacyOpsRoutes(routeCtx)) return;
       if (await handleProviderRoutes(routeCtx)) return;
+      if (await handleImportRoutes(routeCtx)) return;
       if(req.method==='GET' && url.pathname==='/api/workflows')return send(res,200,{workflows:listWorkflows()});
       if(req.method==='POST' && url.pathname==='/api/preview/session') {
         const body=await readBody(req, 1200 * 1024);

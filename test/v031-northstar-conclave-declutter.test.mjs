@@ -30,12 +30,12 @@ test('v0.3.1 Phase 1 Declutter: 7-tab Settings consolidation, aliases, unified c
     fs.readFile(path.join(repoRoot, 'public', 'app.js'), 'utf8'),
   ]);
 
-  // Exactly 7 top-level Settings panes
+  // Top-level Settings panes (consolidated + Import History)
   const paneIds = [...settingsJs.matchAll(/<section id="settings-pane-([a-z]+)" role="tabpanel"/g)].map(m => m[1]);
-  assert.deepEqual(paneIds, ['general', 'models', 'autonomy', 'tools', 'schedules', 'developer', 'memory']);
+  assert.deepEqual(paneIds, ['general', 'models', 'autonomy', 'tools', 'schedules', 'developer', 'memory', 'import']);
 
   // All legacy aliases resolve cleanly
-  for (const legacy of ['notifications', 'shortcuts', 'hypertuner', 'recovery', 'prompts', 'privacy', 'system', 'advanced']) {
+  for (const legacy of ['notifications', 'shortcuts', 'hypertuner', 'recovery', 'prompts', 'migrate', 'privacy', 'system', 'advanced']) {
     assert.ok(settingsJs.includes(`${legacy}:`), `Legacy Settings alias "${legacy}" must remain mapped`);
   }
 

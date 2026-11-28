@@ -6,6 +6,7 @@ const SETTINGS_ICONS = {
   models: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 12 8l5.5 2-5.5 2-2 5.5L8 12l-5.5-2L8 8z"/></svg>',
   autonomy: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h12"/><circle cx="7.5" cy="6" r="1.8"/><circle cx="13" cy="10" r="1.8"/><circle cx="9" cy="14" r="1.8"/></svg>',
   memory: '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="2.5"/><path d="M10 3.5v2M10 14.5v2"/></svg>',
+  import: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0-3.2-3.2M10 12l3.2-3.2M4 13.5v2A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5v-2"/></svg>',
   schedules: '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.8"/><path d="M10 6.2V10l2.8 1.8"/></svg>',
   tools: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2.5 6 2.8v4.8c0 3.8-2.6 6.3-6 7.4-3.4-1.1-6-3.6-6-7.4V5.3z"/></svg>',
   developer: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6.5 7 3.5 10l3 3M13.5 7l3 3-3 3M11.2 5l-2.4 10"/></svg>',
@@ -18,6 +19,7 @@ const SETTINGS_GROUPS = [
       { id: 'models', label: 'Models', hint: 'API keys, CLI logins, local stacks & catalog', badgeId: 'settings-badge-models' },
       { id: 'autonomy', label: 'Autonomy & Tuning', hint: 'GODMODƎ recovery, routing, Conclave, Overseer & HyperTuner', badgeId: 'settings-badge-autonomy' },
       { id: 'memory', label: 'Instructions & Skills', hint: 'Global rules, memory, /skills & !commands' },
+      { id: 'import', label: 'Import History', hint: 'Migrate chats from Claude Code, Codex, Antigravity, Gemini & exports', badgeId: 'settings-badge-import' },
     ],
   },
   {
@@ -35,6 +37,7 @@ const SETTINGS_TAB_ALIASES = Object.freeze({
   hypertuner: { pane: 'autonomy', scrollTo: '#autotune-card' },
   recovery: { pane: 'autonomy', scrollTo: '#settings-section-recovery' },
   prompts: { pane: 'memory', scrollTo: '#settings-section-prompts' },
+  migrate: { pane: 'import' },
   privacy: { pane: 'tools', scrollTo: '#settings-section-privacy' },
   system: { pane: 'developer', scrollTo: '#settings-section-system' },
   advanced: { pane: 'developer', scrollTo: '#settings-section-advanced' },
@@ -813,6 +816,73 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
           </form>
         </div>
       </div>
+    </section>
+
+    <section id="settings-pane-import" role="tabpanel" aria-labelledby="settings-tab-import" hidden>
+      <header class="settings-pane-head">
+        <h3>Import Chat History</h3>
+        <p>Bring conversations from <strong>Claude Code</strong>, <strong>OpenAI Codex</strong>, <strong>Antigravity</strong>, <strong>Gemini CLI</strong>, or <strong>ChatGPT / Claude.ai</strong> exports directly into your local SQLite vault — read-only on source files, deduplicated automatically, and ready to continue with any model.</p>
+      </header>
+
+      <section class="settings-card import-harness-card" aria-label="Local harness chat history">
+        <div class="settings-card-head import-card-head">
+          <div>
+            <h4>Auto-Discovered Local Harnesses <span class="acp-proto-badge">Read-Only</span></h4>
+            <p>Scans local session folders on this device (<code>~/.claude/projects</code>, <code>~/.codex/sessions</code>, <code>~/.gemini/antigravity/brain</code>, <code>~/.gemini/tmp</code>). Nothing leaves your machine.</p>
+          </div>
+          <button type="button" class="button button-secondary" id="import-rescan-btn">Rescan</button>
+        </div>
+
+        <div class="import-harness-pills" id="import-harness-pills" role="group" aria-label="Filter by source harness">
+          <button type="button" class="import-pill is-active" data-import-harness="">All</button>
+          <button type="button" class="import-pill" data-import-harness="claude">Claude Code</button>
+          <button type="button" class="import-pill" data-import-harness="codex">OpenAI Codex</button>
+          <button type="button" class="import-pill" data-import-harness="antigravity">Antigravity</button>
+          <button type="button" class="import-pill" data-import-harness="gemini">Gemini CLI</button>
+        </div>
+
+        <div class="import-toolbar">
+          <input type="search" id="import-search-input" class="import-search-input" placeholder="Search discovered sessions by title, prompt, project, or model…" aria-label="Search discovered sessions" autocomplete="off" spellcheck="false">
+          <div class="import-select-actions">
+            <button type="button" class="button button-quiet" id="import-select-new">Select new</button>
+            <button type="button" class="button button-quiet" id="import-select-none">Clear</button>
+          </div>
+        </div>
+
+        <div id="import-sessions-list" class="import-sessions-list" role="region" aria-label="Discovered local chat sessions">
+          <p class="field-help">Open this tab or click Rescan to discover local chat sessions…</p>
+        </div>
+
+        <div class="import-commit-bar">
+          <label class="import-opt-check"><input type="checkbox" id="import-extract-memories"><span>Also extract reusable facts into Memory 3.0</span></label>
+          <div class="import-commit-right">
+            <span id="import-selected-count" class="field-help" role="status">0 selected</span>
+            <button type="button" class="button button-primary" id="import-commit-btn" disabled>Import selected</button>
+          </div>
+        </div>
+        <p id="import-feedback" class="form-feedback" role="status"></p>
+      </section>
+
+      <section class="settings-card import-upload-card" aria-label="Import from export file">
+        <div class="settings-card-head">
+          <h4>Import from Export File</h4>
+          <p>Drop or choose a <strong>ChatGPT</strong> or <strong>Claude.ai</strong> <code>conversations.json</code> export, a raw <code>.jsonl</code> transcript (Claude Code / Codex / Antigravity), a G0DM0D3 <code>.json</code> export, or a Markdown transcript (<code>.md</code>).</p>
+        </div>
+        <div id="import-dropzone" class="import-dropzone" tabindex="0" role="button" aria-label="Choose or drop chat export file">
+          <input type="file" id="import-file-input" accept=".json,.jsonl,.md,.txt" hidden>
+          <strong id="import-dropzone-title">Click to choose an export file — or drag &amp; drop here</strong>
+          <small>Processed 100% locally on <code>127.0.0.1</code> (up to 16 MB)</small>
+        </div>
+        <div id="import-upload-preview" class="import-upload-preview hidden" aria-label="Uploaded export preview"></div>
+        <div id="import-upload-actions" class="import-commit-bar hidden">
+          <span id="import-upload-summary" class="field-help" role="status"></span>
+          <div class="import-commit-right">
+            <button type="button" class="button button-quiet" id="import-upload-clear">Clear file</button>
+            <button type="button" class="button button-primary" id="import-upload-commit">Import chats</button>
+          </div>
+        </div>
+        <p id="import-upload-feedback" class="form-feedback" role="status"></p>
+      </section>
     </section>
   </div>
   <footer class="settings-footer"><p class="form-feedback" id="settings-feedback" role="status">Changes save automatically.</p></footer>
@@ -1865,6 +1935,7 @@ async function selectSettingsPane(pane, options = {}) {
     models: 'Connect keys, CLI subscriptions, and local stacks, or search your unified catalog.',
     autonomy: 'GODMODƎ recovery, HyperTuner, Ultra-Plinian routing, Conclave, and Overseer.',
     memory: 'Personal rules, cross-session memory, /skills, and !prompt commands save locally.',
+    import: 'Read-only local discovery across Claude Code, Codex, Antigravity, Gemini CLI, and export files.',
     schedules: 'Scheduled crons and North Star autonomous runs execute locally in your timezone.',
     tools: settingsTask() ? 'Permissions & privacy apply immediately. Save checks after editing.' : 'Zero telemetry. Configure permission gates, ZDR, and airgap rules.',
     developer: 'Wire-level prompt/tool transparency, prefills, backups, and offline diagnostics.',
@@ -1901,6 +1972,7 @@ async function selectSettingsPane(pane, options = {}) {
   }
   if (pane === 'tools') { await Promise.all([loadPermissionsSettings(), loadHooksSettings(), loadBrowserSettings(), loadPrivacySettings()]); }
   if (pane === 'memory') { await Promise.all([loadMemorySettings(options.query), loadSkillsSettings(), loadPromptLibrary().catch(() => {}), loadTransparencySettings().then(renderPersonalInstructionsFromTransparency)]); }
+  if (pane === 'import') { await loadImportDiscovery(); }
   updateSettingsNavBadges();
   if (scrollTarget) {
     const targetEl = $(scrollTarget);
@@ -3389,4 +3461,371 @@ $('#settings-open-shortcuts-modal')?.addEventListener('click', () => {
   $('#settings-dialog')?.close();
   const dlg = $('#shortcuts-dialog');
   if (dlg && !dlg.open) dlg.showModal();
+});
+
+// ── Chat History Import & Migration ───────────────────────────────────────
+let importDiscoveryData = null;
+let importHarnessFilter = '';
+let importSelectedIds = new Set();
+let importDiscoverySeq = 0;
+let importCommitBusy = false;
+let importSearchTimer = null;
+let importUploadState = null;
+
+function formatImportDate(iso) {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffMs = Date.now() - ts;
+  if (diffMs >= 0 && diffMs < 3600 * 1000) {
+    const mins = Math.max(1, Math.round(diffMs / 60000));
+    return `${mins}m ago`;
+  }
+  if (diffMs >= 0 && diffMs < 86400 * 1000) {
+    return `${Math.round(diffMs / 3600000)}h ago`;
+  }
+  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function updateImportSelectionBar() {
+  const countEl = $('#import-selected-count');
+  const commitBtn = $('#import-commit-btn');
+  const n = importSelectedIds.size;
+  if (countEl) countEl.textContent = `${n} selected`;
+  if (commitBtn) {
+    commitBtn.disabled = importCommitBusy || n === 0;
+    commitBtn.textContent = importCommitBusy ? 'Importing…' : (n > 0 ? `Import ${n} chat${n === 1 ? '' : 's'}` : 'Import selected');
+  }
+}
+
+function renderImportSessions() {
+  const listEl = $('#import-sessions-list');
+  const pillsEl = $('#import-harness-pills');
+  if (!listEl) return;
+
+  if (!importDiscoveryData) {
+    listEl.innerHTML = '<p class="field-help">Scanning local harness folders…</p>';
+    updateImportSelectionBar();
+    return;
+  }
+
+  const harnesses = Array.isArray(importDiscoveryData.harnesses) ? importDiscoveryData.harnesses : [];
+  const totalAll = Number(importDiscoveryData.totalDiscovered || 0);
+  const badge = $('#settings-badge-import');
+  if (badge) {
+    badge.textContent = totalAll > 0 ? String(totalAll) : '';
+    badge.classList.toggle('hidden', totalAll === 0);
+  }
+
+  if (pillsEl) {
+    const allActive = !importHarnessFilter;
+    const pillHtml = [
+      `<button type="button" class="import-pill ${allActive ? 'is-active' : ''}" data-import-harness="">All <span class="import-pill-count">${escapeHTML(String(totalAll))}</span></button>`,
+      ...harnesses.map(h => `<button type="button" class="import-pill ${importHarnessFilter === h.id ? 'is-active' : ''}" data-import-harness="${escapeHTML(h.id)}" title="${escapeHTML(h.hint || '')}">${escapeHTML(h.label)} <span class="import-pill-count">${escapeHTML(String(h.count || 0))}</span></button>`),
+    ].join('');
+    pillsEl.innerHTML = pillHtml;
+  }
+
+  const sessions = Array.isArray(importDiscoveryData.sessions) ? importDiscoveryData.sessions : [];
+  if (!sessions.length) {
+    const q = ($('#import-search-input')?.value || '').trim();
+    listEl.innerHTML = q
+      ? `<p class="field-help">No local sessions match “${escapeHTML(q)}”.</p>`
+      : '<p class="field-help">No local sessions found for this harness on this device. You can still drop a ChatGPT, Claude.ai, JSONL, or Markdown export file below.</p>';
+    updateImportSelectionBar();
+    return;
+  }
+
+  listEl.innerHTML = sessions.map(s => {
+    const checked = importSelectedIds.has(s.id);
+    const metaParts = [
+      `${s.messageCount} msg${s.messageCount === 1 ? '' : 's'}`,
+      s.projectLabel ? `📁 ${s.projectLabel}` : '',
+      s.originalModel ? s.originalModel : '',
+      formatImportDate(s.updatedAt),
+    ].filter(Boolean);
+    return `<div class="import-session-row ${s.alreadyImported ? 'is-imported' : ''} ${checked ? 'is-selected' : ''}" data-import-row="${escapeHTML(s.id)}">
+      <label class="import-session-check">
+        <input type="checkbox" class="import-session-cb" data-import-cb="${escapeHTML(s.id)}" ${checked ? 'checked' : ''} ${s.alreadyImported ? 'disabled' : ''}>
+        <span class="import-session-main">
+          <span class="import-session-top">
+            <span class="import-harness-tag tag-${escapeHTML(s.harness)}">${escapeHTML(s.shortLabel || s.harness)}</span>
+            <strong class="import-session-title">${escapeHTML(s.title)}</strong>
+          </span>
+          ${s.preview ? `<span class="import-session-preview">${escapeHTML(s.preview)}</span>` : ''}
+          <span class="import-session-meta">${metaParts.map(p => `<span>${escapeHTML(p)}</span>`).join('')}</span>
+        </span>
+      </label>
+      <div class="import-session-actions">
+        ${s.alreadyImported && s.existingTaskId
+          ? `<span class="import-done-pill">Imported</span><button type="button" class="button button-quiet import-open-btn" data-import-open="${escapeHTML(s.existingTaskId)}">Open ↗</button>`
+          : `<button type="button" class="button button-secondary import-single-btn" data-import-one="${escapeHTML(s.id)}">Import</button>`}
+      </div>
+    </div>`;
+  }).join('');
+  updateImportSelectionBar();
+}
+
+async function loadImportDiscovery({ preserveSelection = false } = {}) {
+  const listEl = $('#import-sessions-list');
+  const rescanBtn = $('#import-rescan-btn');
+  const seq = ++importDiscoverySeq;
+  if (listEl && !importDiscoveryData) listEl.innerHTML = '<p class="field-help">Scanning local harness folders…</p>';
+  if (rescanBtn) { rescanBtn.disabled = true; rescanBtn.textContent = 'Scanning…'; }
+  try {
+    const q = ($('#import-search-input')?.value || '').trim();
+    const params = new URLSearchParams();
+    if (importHarnessFilter) params.set('harness', importHarnessFilter);
+    if (q) params.set('q', q);
+    const data = await api(`/api/import/discover${params.toString() ? `?${params.toString()}` : ''}`);
+    if (seq !== importDiscoverySeq) return;
+    importDiscoveryData = data;
+    if (!preserveSelection) {
+      const validIds = new Set((data.sessions || []).filter(s => !s.alreadyImported).map(s => s.id));
+      for (const id of [...importSelectedIds]) {
+        if (!validIds.has(id)) importSelectedIds.delete(id);
+      }
+    }
+    renderImportSessions();
+  } catch (err) {
+    if (seq !== importDiscoverySeq) return;
+    if (listEl) listEl.innerHTML = `<p class="field-help">Could not scan local harnesses: ${escapeHTML(err?.message || 'error')}</p>`;
+  } finally {
+    if (rescanBtn) { rescanBtn.disabled = false; rescanBtn.textContent = 'Rescan'; }
+  }
+}
+
+async function commitDiscoveredImport(sessionIds) {
+  if (importCommitBusy || !sessionIds.length) return;
+  importCommitBusy = true;
+  updateImportSelectionBar();
+  const fb = $('#import-feedback');
+  if (fb) fb.textContent = `Importing ${sessionIds.length} conversation${sessionIds.length === 1 ? '' : 's'}…`;
+  try {
+    const extractMemories = Boolean($('#import-extract-memories')?.checked);
+    const res = await api('/api/import/sessions', {
+      method: 'POST',
+      body: JSON.stringify({ sessionIds, extractMemories }),
+    });
+    for (const id of sessionIds) importSelectedIds.delete(id);
+    const parts = [];
+    if (res.importedCount) parts.push(`Imported ${res.importedCount} chat${res.importedCount === 1 ? '' : 's'}`);
+    if (res.skippedCount) parts.push(`${res.skippedCount} already imported`);
+    if (res.failedCount) parts.push(`${res.failedCount} failed`);
+    if (res.totalMemories) parts.push(`${res.totalMemories} memories extracted`);
+    const summary = parts.join(' · ') || 'Nothing new to import.';
+    if (fb) fb.textContent = summary;
+    toast(summary);
+    if (typeof refresh === 'function') await refresh();
+    await loadImportDiscovery({ preserveSelection: true });
+    if (sessionIds.length === 1 && res.importedCount === 1 && res.results?.[0]?.taskId && typeof selectTask === 'function') {
+      $('#settings-dialog')?.close();
+      await selectTask(res.results[0].taskId);
+    }
+  } catch (err) {
+    const msg = err?.message || 'Import failed.';
+    if (fb) fb.textContent = msg;
+    toast(msg);
+  } finally {
+    importCommitBusy = false;
+    updateImportSelectionBar();
+  }
+}
+
+function renderUploadPreview() {
+  const previewEl = $('#import-upload-preview');
+  const actionsEl = $('#import-upload-actions');
+  const summaryEl = $('#import-upload-summary');
+  const commitBtn = $('#import-upload-commit');
+  const dropTitle = $('#import-dropzone-title');
+  if (!previewEl || !actionsEl) return;
+
+  if (!importUploadState) {
+    previewEl.classList.add('hidden');
+    previewEl.innerHTML = '';
+    actionsEl.classList.add('hidden');
+    if (dropTitle) dropTitle.textContent = 'Click to choose an export file — or drag & drop here';
+    return;
+  }
+
+  const { filename, sessions, selectedKeys } = importUploadState;
+  if (dropTitle) dropTitle.textContent = `${filename} (${sessions.length} chat${sessions.length === 1 ? '' : 's'} detected)`;
+  previewEl.classList.remove('hidden');
+  actionsEl.classList.remove('hidden');
+  previewEl.innerHTML = sessions.map(s => {
+    const checked = selectedKeys.has(s.importKey);
+    return `<div class="import-session-row ${s.alreadyImported ? 'is-imported' : ''} ${checked ? 'is-selected' : ''}">
+      <label class="import-session-check">
+        <input type="checkbox" data-upload-cb="${escapeHTML(s.importKey)}" ${checked ? 'checked' : ''} ${s.alreadyImported ? 'disabled' : ''}>
+        <span class="import-session-main">
+          <span class="import-session-top">
+            <span class="import-harness-tag tag-${escapeHTML(s.harness)}">${escapeHTML(s.harnessLabel || s.harness)}</span>
+            <strong class="import-session-title">${escapeHTML(s.title)}</strong>
+          </span>
+          ${s.preview ? `<span class="import-session-preview">${escapeHTML(s.preview)}</span>` : ''}
+          <span class="import-session-meta"><span>${escapeHTML(String(s.messageCount))} msgs</span>${s.updatedAt ? `<span>${escapeHTML(formatImportDate(s.updatedAt))}</span>` : ''}</span>
+        </span>
+      </label>
+      <div class="import-session-actions">
+        ${s.alreadyImported && s.existingTaskId
+          ? `<span class="import-done-pill">Imported</span><button type="button" class="button button-quiet import-open-btn" data-import-open="${escapeHTML(s.existingTaskId)}">Open ↗</button>`
+          : ''}
+      </div>
+    </div>`;
+  }).join('');
+
+  const n = selectedKeys.size;
+  if (summaryEl) summaryEl.textContent = `${n} of ${sessions.length} ready to import`;
+  if (commitBtn) {
+    commitBtn.disabled = n === 0 || importCommitBusy;
+    commitBtn.textContent = n > 0 ? `Import ${n} chat${n === 1 ? '' : 's'}` : 'Nothing new to import';
+  }
+}
+
+async function handleImportUploadFile(file) {
+  if (!file) return;
+  const fb = $('#import-upload-feedback');
+  if (file.size > 16 * 1024 * 1024) {
+    if (fb) fb.textContent = 'File exceeds 16 MB upload limit.';
+    return;
+  }
+  if (fb) fb.textContent = `Parsing ${file.name} locally…`;
+  try {
+    const content = await file.text();
+    const res = await api('/api/import/upload', {
+      method: 'POST',
+      body: JSON.stringify({ filename: file.name, content, previewOnly: true }),
+    });
+    const selectedKeys = new Set((res.sessions || []).filter(s => !s.alreadyImported).map(s => s.importKey));
+    importUploadState = { filename: file.name, content, sessions: res.sessions || [], selectedKeys };
+    renderUploadPreview();
+    if (fb) fb.textContent = `Detected ${res.totalFound} conversation${res.totalFound === 1 ? '' : 's'} in ${file.name}.`;
+  } catch (err) {
+    importUploadState = null;
+    renderUploadPreview();
+    if (fb) fb.textContent = err?.message || 'Could not parse export file.';
+  }
+}
+
+$('#import-rescan-btn')?.addEventListener('click', () => void loadImportDiscovery());
+$('#import-search-input')?.addEventListener('input', () => {
+  clearTimeout(importSearchTimer);
+  importSearchTimer = setTimeout(() => void loadImportDiscovery({ preserveSelection: true }), 180);
+});
+$('#import-harness-pills')?.addEventListener('click', (event) => {
+  const btn = event.target.closest('[data-import-harness]');
+  if (!btn) return;
+  importHarnessFilter = btn.dataset.importHarness || '';
+  void loadImportDiscovery({ preserveSelection: true });
+});
+$('#import-select-new')?.addEventListener('click', () => {
+  for (const s of (importDiscoveryData?.sessions || [])) {
+    if (!s.alreadyImported) importSelectedIds.add(s.id);
+  }
+  renderImportSessions();
+});
+$('#import-select-none')?.addEventListener('click', () => {
+  importSelectedIds.clear();
+  renderImportSessions();
+});
+$('#import-commit-btn')?.addEventListener('click', () => {
+  void commitDiscoveredImport([...importSelectedIds]);
+});
+$('#import-sessions-list')?.addEventListener('change', (event) => {
+  const cb = event.target.closest('[data-import-cb]');
+  if (!cb) return;
+  const id = cb.dataset.importCb;
+  if (cb.checked) importSelectedIds.add(id);
+  else importSelectedIds.delete(id);
+  cb.closest('.import-session-row')?.classList.toggle('is-selected', cb.checked);
+  updateImportSelectionBar();
+});
+$('#settings-pane-import')?.addEventListener('click', async (event) => {
+  const openBtn = event.target.closest('[data-import-open]');
+  if (openBtn) {
+    const taskId = openBtn.dataset.importOpen;
+    $('#settings-dialog')?.close();
+    if (taskId && typeof selectTask === 'function') await selectTask(taskId);
+    return;
+  }
+  const oneBtn = event.target.closest('[data-import-one]');
+  if (oneBtn) {
+    void commitDiscoveredImport([oneBtn.dataset.importOne]);
+  }
+});
+$('#import-upload-preview')?.addEventListener('change', (event) => {
+  const cb = event.target.closest('[data-upload-cb]');
+  if (!cb || !importUploadState) return;
+  const key = cb.dataset.uploadCb;
+  if (cb.checked) importUploadState.selectedKeys.add(key);
+  else importUploadState.selectedKeys.delete(key);
+  renderUploadPreview();
+});
+$('#import-upload-clear')?.addEventListener('click', () => {
+  importUploadState = null;
+  if ($('#import-file-input')) $('#import-file-input').value = '';
+  if ($('#import-upload-feedback')) $('#import-upload-feedback').textContent = '';
+  renderUploadPreview();
+});
+$('#import-upload-commit')?.addEventListener('click', async () => {
+  if (!importUploadState || importCommitBusy) return;
+  const selectedKeys = [...importUploadState.selectedKeys];
+  if (!selectedKeys.length) return;
+  importCommitBusy = true;
+  renderUploadPreview();
+  const fb = $('#import-upload-feedback');
+  if (fb) fb.textContent = `Importing ${selectedKeys.length} chat${selectedKeys.length === 1 ? '' : 's'}…`;
+  try {
+    const extractMemories = Boolean($('#import-extract-memories')?.checked);
+    const res = await api('/api/import/upload', {
+      method: 'POST',
+      body: JSON.stringify({
+        filename: importUploadState.filename,
+        content: importUploadState.content,
+        selectedKeys,
+        extractMemories,
+      }),
+    });
+    const summary = `Imported ${res.importedCount} chat${res.importedCount === 1 ? '' : 's'}`
+      + (res.skippedCount ? ` · ${res.skippedCount} skipped` : '')
+      + (res.totalMemories ? ` · ${res.totalMemories} memories` : '');
+    if (fb) fb.textContent = summary;
+    toast(summary);
+    importUploadState = null;
+    if ($('#import-file-input')) $('#import-file-input').value = '';
+    renderUploadPreview();
+    if (typeof refresh === 'function') await refresh();
+    await loadImportDiscovery({ preserveSelection: true });
+    if (selectedKeys.length === 1 && res.importedCount === 1 && res.results?.[0]?.taskId && typeof selectTask === 'function') {
+      $('#settings-dialog')?.close();
+      await selectTask(res.results[0].taskId);
+    }
+  } catch (err) {
+    if (fb) fb.textContent = err?.message || 'Upload import failed.';
+    toast(err?.message || 'Upload import failed.');
+  } finally {
+    importCommitBusy = false;
+    renderUploadPreview();
+  }
+});
+const importDropzone = $('#import-dropzone');
+const importFileInput = $('#import-file-input');
+importDropzone?.addEventListener('click', () => importFileInput?.click());
+importDropzone?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); importFileInput?.click(); }
+});
+importDropzone?.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  importDropzone.classList.add('is-dragover');
+});
+importDropzone?.addEventListener('dragleave', () => importDropzone.classList.remove('is-dragover'));
+importDropzone?.addEventListener('drop', (e) => {
+  e.preventDefault();
+  importDropzone.classList.remove('is-dragover');
+  const file = e.dataTransfer?.files?.[0];
+  if (file) void handleImportUploadFile(file);
+});
+importFileInput?.addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  if (file) void handleImportUploadFile(file);
 });
