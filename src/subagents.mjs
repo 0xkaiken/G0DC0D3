@@ -459,6 +459,11 @@ export async function adoptSubagentWorktree({ runtime, parentTask, session, path
         skippedPaths.push(`${d.path} (hook:${preHook.reason || 'blocked'})`);
         continue;
       }
+      const owAdopt = runtime._checkActiveOverwatch?.(parentTask, 'repo.write', { path: d.path, content: fileEntry.content }, null, true);
+      if (owAdopt?.pauseTask) {
+        skippedPaths.push(`${d.path} (overwatch:${owAdopt.criticalFinding?.title || 'blocked'})`);
+        continue;
+      }
       const srcPath = await scopedPath(session.worktreeDir, d.path);
       let srcMode = 0o600;
       try { srcMode = (await fs.lstat(srcPath)).mode & 0o777; } catch {}
@@ -520,6 +525,7 @@ export async function createSubagentSession({
     providerId: providerChain[0]?.id || null,
     modelLabel: providerChain[0]?.label || providerChain[0]?.model || providerChain[0]?.id || null,
     history: [],
+    followups: [],
     seq: 0,
     filesTouched: new Set(),
     toolsUsed: [],
@@ -577,12 +583,17 @@ export async function driveSubagentSession(session, {
 
   if (followUpMessage) {
     session.seq += 1;
+    const fId = `sa-u-${session.seq}`;
+    const fText = String(followUpMessage).slice(0, 8000);
+    const fNow = new Date().toISOString();
+    session.followups ||= [];
+    session.followups.push({ id: fId, message: fText, createdAt: fNow, appliedAt: fNow });
     session.history.push({
       id: session.seq,
       seq: session.seq,
       type: 'user.message',
-      time: new Date().toISOString(),
-      data: { message: String(followUpMessage).slice(0, 8000) },
+      time: fNow,
+      data: { id: fId, message: fText },
     });
   }
 
@@ -645,6 +656,17 @@ export async function driveSubagentSession(session, {
         session.summary = hRes.output;
         session.providerId = `harness:${spec.harnessId || spec.harnessCommand}`;
         session.modelLabel = hRes.harnessLabel || hLabel;
+        session.seq += 1;
+        session.history.push({
+          id: session.seq,
+          seq: session.seq,
+          type: 'model.response',
+          time: endedAt,
+          data: {
+            providerId: session.providerId,
+            response: { type: 'message', text: String(hRes.output || '').slice(0, 16000), finish: 'done' },
+          },
+        });
         if (typeof onProgress === 'function') {
           try {
             onProgress({
@@ -757,7 +779,12 @@ export async function driveSubagentSession(session, {
     ];
     for (const note of freshSteers) {
       session.seq += 1;
-      session.history.push({ id: session.seq, seq: session.seq, type: 'user.message', time: new Date().toISOString(), data: { message: `[Live steering] ${note}` } });
+      const sId = `sa-u-${session.seq}`;
+      const sText = `[Live steering] ${note}`;
+      const sNow = new Date().toISOString();
+      session.followups ||= [];
+      session.followups.push({ id: sId, message: sText, createdAt: sNow, appliedAt: sNow });
+      session.history.push({ id: session.seq, seq: session.seq, type: 'user.message', time: sNow, data: { id: sId, message: sText } });
     }
 
     if (!reserveCallSlot()) {
@@ -813,7 +840,7 @@ export async function driveSubagentSession(session, {
         calls: session.totalCalls,
         attachments: [],
         constraints: [],
-        followups: [],
+        followups: Array.isArray(session.followups) ? session.followups : [],
         execution: session.mode === 'worktree' && parentTask.execution?.enabled ? parentTask.execution : { enabled: false, network: false },
         policy: { maxCalls: boundTurns, maxAttempts: 1 }
       },
@@ -919,6 +946,12 @@ export async function driveSubagentSession(session, {
           if (preHook.blocked) {
             return { tc, toolRes: { ok: false, error: { code: 'HOOK_BLOCKED', message: `Blocked by PreToolUse hook: ${preHook.reason || 'denied'}` } } };
           }
+          if (['process.run', 'repo.write', 'repo.patch', 'memory.save'].includes(tc.name)) {
+            const owSub = runtime._checkActiveOverwatch?.(liveParent || parentTask, tc.name, tc.args || {}, null, true);
+            if (owSub?.pauseTask) {
+              return { tc, toolRes: { ok: false, error: { code: 'OVERWATCH_CRITICAL_BLOCK', message: `Overwatch Active Monitor blocked subagent ${tc.name}: ${owSub.criticalFinding?.title || 'critical threat'}` } } };
+            }
+          }
           lastTool = tc.name;
           lastTarget = String(tc.args?.path || tc.args?.from || tc.args?.command || tc.args?.pattern || tc.args?.query || '').slice(0, 120);
           session.toolsUsed.push(tc.name);
@@ -960,7 +993,7 @@ export async function driveSubagentSession(session, {
           seq: session.seq,
           type: 'tool.completed',
           time: new Date().toISOString(),
-          data: { callId: tc.id, name: tc.name, args: tc.args, status: toolRes?.ok === false ? 'failed' : 'succeeded', result: boundedRes },
+          data: { operationId: `${parentTask.id}:subagent:${wId}:${tc.id}`, callId: tc.id, name: tc.name, args: tc.args, status: toolRes?.ok === false ? 'failed' : 'succeeded', result: boundedRes },
         });
       }
       continue;

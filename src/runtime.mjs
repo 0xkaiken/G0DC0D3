@@ -1,4 +1,5 @@
 import { runAnswerRace, validateAnswerRace } from './answer-race.mjs';
+import { cleanInstantTitle, generateWittyChatTitle } from './title-gen.mjs';
 import { stitchContinuation } from './providers.mjs';
 import { activeHistory, modelParameters, parametersFor } from './conversation-controls.mjs';
 import { isCatalogModel } from './venice-catalog.mjs';
@@ -665,8 +666,13 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     const name = event.data?.name;
     if (['repo.read', 'repo.search', 'repo.glob', 'task.history', 'web.search', 'web.fetch'].includes(name)) {
       const readPath = name === 'repo.read' ? String(event.data?.result?.path || event.data?.args?.path || '') : '';
-      const isDuplicateRead = Boolean(readPath && seenReadPaths.has(readPath));
-      if (readPath) seenReadPaths.add(readPath);
+      const readRes = event.data?.result;
+      const readArgs = event.data?.args;
+      const readKey = readPath
+        ? `${readPath}#${readRes?.startLine ?? readArgs?.startLine ?? ''}:${readRes?.endLine ?? readArgs?.endLine ?? ''}:${readRes?.offset ?? readArgs?.offset ?? 0}`
+        : '';
+      const isDuplicateRead = Boolean(readKey && seenReadPaths.has(readKey));
+      if (readKey) seenReadPaths.add(readKey);
       const tier = (isDuplicateRead || keptRetrievals >= 6) ? 1 : 0;
       if (tier === 1) maskedToolCount += 1;
       else keptRetrievals += 1;
@@ -732,6 +738,18 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
       if (size(context) <= byteLimit) break;
     }
   }
+  // If an imported multi-turn conversation's historical followups push mandatory context over budget,
+  // trim the oldest imported followups from the projected payload (they remain in SQLite & workingSummary).
+  if (size(context) > byteLimit && Array.isArray(context.task?.followups) && context.task.followups.some(f => f?.source === 'import')) {
+    const trimmed = [...context.task.followups];
+    while (size(context) > byteLimit) {
+      const importIdx = trimmed.findIndex(f => f?.source === 'import');
+      if (importIdx < 0) break;
+      trimmed.splice(importIdx, 1);
+      context.task.followups = trimmed;
+      refreshManifest();
+    }
+  }
   // Account for the manifest's own size field, and never truncate the task contract.
   manifest.bytes = size(context);
   manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
@@ -743,8 +761,9 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
 }
 
 export class Runtime {
-  constructor({ dataDir, providers = new Map(), evaluator, faultInjector, catalog, outboundSecrets = environmentSecrets, overwatchHomeDir, startScheduler = false, schedulerTickMs = 15000 } = {}) {
+  constructor({ dataDir, providers = new Map(), evaluator, faultInjector, catalog, outboundSecrets = environmentSecrets, overwatchHomeDir, startScheduler = false, schedulerTickMs = 15000, autoTitle = Boolean(startScheduler) } = {}) {
     this.outboundSecrets = outboundSecrets;
+    this.autoTitle = Boolean(autoTitle);
     if (!dataDir) throw new Error('dataDir is required');
     this.store = new Store(dataDir);
     this.catalog = catalog;
@@ -796,6 +815,8 @@ export class Runtime {
     this._advisorTasksSinceRun = 0;
     this._advisorApplyingIds = new Set();
     this._bgSweepControllers = new Set();
+    this._burnEpoch = 0;
+    this._retitlingTasks = new Set();
     if (startScheduler) {
       this._overwatchTimer = setInterval(() => {
         this.checkScheduledOverwatchTick().catch(() => {});
@@ -996,9 +1017,15 @@ export class Runtime {
     const mode = call.args?.mode === 'worktree' ? 'worktree' : 'read_only';
     const background = Boolean(call.args?.background);
     if (mode === 'worktree' && parentTask.planMode === true) {
-      return { ok: false, error: { code: 'PLAN_MODE_READ_ONLY', message: 'Worktree builder subagents are blocked in read-only Plan Mode. Switch to Build Mode or use mode="read_only".' } };
+      const result = { ok: false, error: { code: 'PLAN_MODE_READ_ONLY', message: 'Worktree builder subagents are blocked in read-only Plan Mode. Switch to Build Mode or use mode="read_only".' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
     }
-    const workerId = String(call.id || `sub-${Date.now().toString(36)}`);
+    const existingSessions = this._subagentSessions.get(id);
+    let workerId = String(call.id || `sub-${Date.now().toString(36)}`);
+    if (existingSessions?.has(workerId)) {
+      workerId = `${workerId}-${randomUUID().slice(0, 8)}`;
+    }
     const role = String(call.args?.role || 'explore').trim() || 'explore';
     const promptPreview = String(call.args?.prompt || '').slice(0, 400);
     const startedAt = new Date().toISOString();
@@ -1015,7 +1042,9 @@ export class Runtime {
         workerId,
       });
     } catch (err) {
-      return { ok: false, error: { code: err?.code || 'SUBAGENT_ERROR', message: err?.message || 'Failed to initialize subagent session.' } };
+      const result = { ok: false, error: { code: err?.code || 'SUBAGENT_ERROR', message: err?.message || 'Failed to initialize subagent session.' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
     }
 
     let taskSessions = this._subagentSessions.get(id);
@@ -1113,6 +1142,12 @@ export class Runtime {
       this._recordSubagentOp(id, epoch, call, result);
       return result;
     }
+    const parentCheck = this.getTask(id);
+    if (parentCheck?.planMode === true && session.mode === 'worktree') {
+      const result = { ok: false, error: { code: 'PLAN_MODE_READ_ONLY', message: 'Cannot resume or steer a writable worktree subagent while Plan Mode is active. Switch to Build Mode first.' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
     if (session.status === 'running') {
       session.steerQueue.push(message);
       const result = {
@@ -1190,14 +1225,17 @@ export class Runtime {
         timer = setTimeout(resolve, timeoutMs);
         timer.unref?.();
       });
+      let onAbort = null;
       const abortRace = signal
         ? new Promise(resolve => {
             if (signal.aborted) return resolve();
-            signal.addEventListener('abort', resolve, { once: true });
+            onAbort = resolve;
+            signal.addEventListener('abort', onAbort, { once: true });
           })
         : new Promise(() => {});
       await Promise.race([waitAll, timeoutRace, abortRace]);
       if (timer) clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
     }
     const workers = targets.map(({ wid, session }) => {
       if (!session) return { workerId: wid, role: 'unknown', mode: 'read_only', status: 'not_found', providerId: null, calls: 0, durationMs: 0, summary: 'Worker not found.', filesChanged: [], diffStat: '', diffPreview: '' };
@@ -1603,8 +1641,8 @@ export class Runtime {
   }
   validateCatalogRoute(providerIds, workspaceKind) {
     if (!Array.isArray(providerIds) || !providerIds.some(isCatalogModel)) return;
-    if (workspaceKind !== 'conversation' || providerIds.length > 2 || !providerIds.every(isCatalogModel) || new Set(providerIds).size !== providerIds.length)
-      throw fault('INVALID_PROVIDER', 'Choose a Venice catalog model and optionally one distinct Venice outage backup for direct chat.');
+    if (workspaceKind !== 'conversation' || providerIds.length > 6 || !providerIds.every(isCatalogModel) || new Set(providerIds).size !== providerIds.length)
+      throw fault('INVALID_PROVIDER', 'Choose up to 6 distinct Venice catalog models for direct chat and Venice outage backup.');
   }
   async createTask(input = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
@@ -1650,8 +1688,9 @@ export class Runtime {
     const initial = await taskSnapshot(workspace);
     const permissionRules = input.permissionRules !== undefined ? validatePermissionRules(input.permissionRules) : null;
     const now = new Date().toISOString();
+    const explicitTitle = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : '';
     const task = {
-      id: randomUUID(), title: String(input.title || input.objective.slice(0, 70)), objective: input.objective,
+      id: randomUUID(), title: explicitTitle || cleanInstantTitle(input.objective), titleSource: explicitTitle ? 'explicit' : 'auto_draft', objective: input.objective,
       constraints, workspace, status: 'queued', providers: [...new Set(providerIds)], providerId: providerIds[0], providerIndex: 0,
       epoch: 0, step: 0, calls: 0, recoveries: 0, policy: normalizePolicy(input.policy), strategy: 'continue',
       fixtureId: input.fixtureId || null, scenario: input.scenario || null, acceptance: input.acceptance || null,
@@ -2076,6 +2115,7 @@ export class Runtime {
       if (finalTask?.status === 'completed') {
         try { this.autoLearnFromTask(id); } catch {}
         try { this._maybeTriggerAutoAdvisor(id); } catch {}
+        try { this._maybeAutoTitleTask(id); } catch {}
       }
       return finalTask;
     })().catch(cause => {
@@ -2090,6 +2130,7 @@ export class Runtime {
     }).finally(() => {
       if (this.runs.get(id) === entry) this.runs.delete(id);
       this._liveTurn.delete(id);
+      this._abortTaskSubagents(id);
     });
     return entry.promise;
   }
@@ -2512,7 +2553,7 @@ export class Runtime {
                 const call = batch[j], result = results[j];
                 this._emitStream(id, { type: 'tool.completed', name: call.name, callId: call.id, ok: result?.ok ?? false, path: result?.path });
                 this._recordToolCallSig(id, call, sha256(stableJson([call.name, call.args || {}])), false);
-                if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.eval'].includes(call.name)) {
+                if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.act', 'browser.eval'].includes(call.name)) {
                   const owBatch = this._checkActiveOverwatch(liveTask, call.name, call.args, result, result?.ok !== false);
                   if (owBatch.pauseTask && !owBatchPause) owBatchPause = owBatch.criticalFinding;
                 }
@@ -2530,6 +2571,8 @@ export class Runtime {
                 }
               }
               if (owBatchPause) {
+                this._abortTaskSidecars(id);
+                this._abortTaskSubagents(id);
                 return this._status(id, epoch, 'paused', { code: 'OVERWATCH_CRITICAL_BLOCK', message: `Overwatch Active Monitor paused task: ${owBatchPause.title}` });
               }
               if (batchFatal) break;
@@ -2711,6 +2754,8 @@ export class Runtime {
               if (owPre.pauseTask) {
                 const owMsg = `Overwatch Active Monitor blocked & paused task before ${call.name}: ${owPre.criticalFinding.title}`;
                 this._recordInterceptedToolError(id, call, epoch, 'OVERWATCH_CRITICAL_BLOCK', owMsg);
+                this._abortTaskSidecars(id);
+                this._abortTaskSubagents(id);
                 return this._status(id, epoch, 'paused', { code: 'OVERWATCH_CRITICAL_BLOCK', message: owMsg });
               }
             }
@@ -2736,9 +2781,11 @@ export class Runtime {
             }
             this._emitStream(id, { type: 'tool.completed', name: call.name, callId: call.id, ok: result?.ok ?? false, path: result?.path });
             startedToolStream = false;
-            if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.eval'].includes(call.name)) {
+            if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.act', 'browser.eval'].includes(call.name)) {
               const owPost = this._checkActiveOverwatch(permTask, call.name, call.args, result, result?.ok !== false);
               if (owPost.pauseTask) {
+                this._abortTaskSidecars(id);
+                this._abortTaskSubagents(id);
                 return this._status(id, epoch, 'paused', { code: 'OVERWATCH_CRITICAL_BLOCK', message: `Overwatch Active Monitor paused task: ${owPost.criticalFinding.title}` });
               }
             }
@@ -3278,7 +3325,8 @@ export class Runtime {
         if (this.getTask(id).pendingMessages?.length) continue;
         const readOnly = this.getOperations(id).every(operation => {
           if (!['succeeded', 'failed'].includes(operation.status)) return false;
-          if (READ_ONLY_TOOLS.has(operation.name) || ['task.todo', 'memory.save', 'memory.delete', 'agent.spawn', 'agent.message', 'agent.wait', 'agent.adopt', 'browser.open', 'browser.act', 'browser.eval', 'browser.close'].includes(operation.name)) return true;
+          if (READ_ONLY_TOOLS.has(operation.name) || ['task.todo', 'memory.save', 'memory.delete', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.act', 'browser.eval', 'browser.close'].includes(operation.name)) return true;
+          if (operation.name === 'agent.adopt' && !(operation.result?.appliedPaths?.length) && !(operation.result?.deletedPaths?.length)) return true;
           // Includes legacy no-check observations. Unknown check metadata is
           // not verification credit and cannot excuse command or write effects.
           const result = operation.result;
@@ -4786,7 +4834,9 @@ export class Runtime {
       const stored = this.store.getLocalState('overwatchSettings', DEFAULT_OVERWATCH_SETTINGS);
       const settings = normalizeOverwatchSettings(stored || DEFAULT_OVERWATCH_SETTINGS);
       if (settings.mode !== 'active') return { findings: [], pauseTask: false };
-      const findings = inspectLiveToolEvent({ task, toolName, args, result, ok });
+      const sevRank = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
+      const findings = inspectLiveToolEvent({ task, toolName, args, result, ok })
+        .sort((a, b) => (sevRank[b.severity] ?? 0) - (sevRank[a.severity] ?? 0));
       if (!findings.length) return { findings: [], pauseTask: false };
       if (!this.getPrivacy().settings.ephemeralSession) {
         const existing = this.store.getLocalState('overwatchAlerts', []);
@@ -4816,6 +4866,7 @@ export class Runtime {
       throw fault('OVERWATCH_BUSY', 'An Overwatch security sweep is already running.');
     }
     this._overwatchSweepRunning = true;
+    const burnEpoch = this._burnEpoch;
     const ctrl = new AbortController();
     const onAbort = () => ctrl.abort();
     if (signal) {
@@ -4840,8 +4891,8 @@ export class Runtime {
         extraSecrets,
         signal: ctrl.signal,
       });
-      if (this.closed) return { ok: false, closed: true, report };
-      if (!privacy.ephemeralSession) {
+      if (this.closed || ctrl.signal.aborted || this._burnEpoch !== burnEpoch) return { ok: false, closed: true, report };
+      if (!this.getPrivacy().settings.ephemeralSession) {
         const prev = this.store.getLocalState('overwatchHistory', []);
         const nextHistory = [report, ...(Array.isArray(prev) ? prev : [])].slice(0, MAX_HISTORY_REPORTS);
         this.store.setLocalState('overwatchHistory', nextHistory);
@@ -4895,6 +4946,7 @@ export class Runtime {
       throw fault('ADVISOR_BUSY', 'An Overseer Advisor analysis is already running.');
     }
     this._advisorRunning = true;
+    const burnEpoch = this._burnEpoch;
     const ctrl = new AbortController();
     const onAbort = () => ctrl.abort();
     if (signal) {
@@ -4921,8 +4973,9 @@ export class Runtime {
         extraSecrets,
         signal: ctrl.signal,
       });
-      if (this.closed) return { ok: false, closed: true, analysis };
+      if (this.closed || ctrl.signal.aborted || this._burnEpoch !== burnEpoch) return { ok: false, closed: true, analysis };
       this._advisorTasksSinceRun = 0;
+      const isEphemeralNow = this.getPrivacy().settings.ephemeralSession === true;
       // Re-read current state after await so concurrent apply/dismiss actions are never overwritten
       const latestDismissed = new Set(Array.isArray(this.store.getLocalState('advisorDismissed', [])) ? this.store.getLocalState('advisorDismissed', []) : []);
       const latestStored = Array.isArray(this.store.getLocalState('advisorProposals', [])) ? this.store.getLocalState('advisorProposals', []) : [];
@@ -4942,7 +4995,7 @@ export class Runtime {
       }
       const finalProposals = reconciled.slice(0, MAX_PROPOSALS);
       analysis.proposals = finalProposals;
-      if (!privacy.ephemeralSession) {
+      if (!isEphemeralNow) {
         this.store.setLocalState('advisorProposals', finalProposals);
         this.store.setLocalState('advisorLastAnalysis', {
           ranAt: analysis.ranAt,
@@ -4954,7 +5007,7 @@ export class Runtime {
           signalsSummary: analysis.signalsSummary,
         });
       }
-      if (!privacy.ephemeralSession && trigger === 'interject' && focusTaskId && analysis.newCount > 0) {
+      if (!isEphemeralNow && trigger === 'interject' && focusTaskId && analysis.newCount > 0) {
         const top = finalProposals.find(p => p.status === 'open');
         if (top) {
           try {
@@ -4991,10 +5044,13 @@ export class Runtime {
     if (target.status === 'applied') {
       return { ok: true, result: { applied: true, alreadyApplied: true, detail: 'Proposal was already applied.' }, advisor: this.getAdvisor() };
     }
+    const burnEpoch = this._burnEpoch;
     this._advisorApplyingIds.add(proposalId);
     try {
       const result = await applyAdvisorProposal({ proposal: target, runtime: this, dataDir: this.store.dataDir });
-      if (this.closed) return { ok: false, closed: true, result };
+      if (this.closed || this._burnEpoch !== burnEpoch || this.getPrivacy().settings.ephemeralSession === true) {
+        return { ok: false, closed: true, result };
+      }
       const freshProposals = this.store.getLocalState('advisorProposals', []);
       const freshList = Array.isArray(freshProposals) ? [...freshProposals] : [];
       const freshIdx = freshList.findIndex(p => p && p.id === proposalId);
@@ -5194,6 +5250,11 @@ export class Runtime {
   }
   async burnSession({ includeTasks = false } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    this._burnEpoch += 1;
+    for (const ctrl of [...this._bgSweepControllers]) {
+      try { ctrl.abort(); } catch {}
+    }
+    this._bgSweepControllers.clear();
     for (const id of new Set([...this._sidecars.keys(), ...this._vizAborts.keys()])) {
       this._abortTaskSidecars(id);
     }
@@ -5463,11 +5524,68 @@ export class Runtime {
     }
     const clean = title.trim();
     const existing = this.getTask(id);
-    if (existing.title === clean) return existing;
+    if (existing.title === clean && existing.titleSource === 'owner') return existing;
     return this.store.updateTask(id, current => {
       current.title = clean;
+      current.titleSource = 'owner';
       return current;
     }, 'task.renamed', { from: existing.title || '', to: clean, source: 'owner' });
+  }
+  async autoTitleTask(id, { force = false, signal = null } = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const task = this.getTask(id);
+    if (!task || task.fixtureId || task.crewMember) return { ok: false, skipped: true, task };
+    if (!force && (task.titleSource === 'owner' || task.titleSource === 'ai')) {
+      return { ok: true, skipped: true, title: task.title, source: task.titleSource, task };
+    }
+    if (this._retitlingTasks.has(id)) {
+      return { ok: false, skipped: true, busy: true, task };
+    }
+    const burnEpoch = this._burnEpoch;
+    const ctrl = new AbortController();
+    const onAbort = () => ctrl.abort();
+    if (signal) {
+      if (signal.aborted) ctrl.abort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    this._retitlingTasks.add(id);
+    this._bgSweepControllers.add(ctrl);
+    try {
+      const events = this.getRecentEvents(id, 24);
+      const gen = await generateWittyChatTitle({ runtime: this, task, events, signal: ctrl.signal });
+      if (this.closed || ctrl.signal.aborted || this._burnEpoch !== burnEpoch) return { ok: false, closed: true };
+      const nextTitle = gen?.title ? String(gen.title).trim().slice(0, 140) : '';
+      if (!nextTitle) return { ok: false, task: this.getTask(id) };
+      let current;
+      try { current = this.getTask(id); } catch { return { ok: false, deleted: true }; }
+      if (!force && current.titleSource === 'owner') {
+        return { ok: true, skipped: true, title: current.title, source: 'owner', task: current };
+      }
+      const nextSource = gen.source === 'ai' ? 'ai' : 'heuristic';
+      if (current.title === nextTitle && current.titleSource === nextSource) {
+        return { ok: true, title: current.title, source: nextSource, providerId: gen.providerId || null, task: current };
+      }
+      const updated = this.store.updateTask(id, t => {
+        if (!force && t.titleSource === 'owner') return t;
+        t.title = nextTitle;
+        t.titleSource = nextSource;
+        return t;
+      }, 'task.renamed', { from: current.title || '', to: nextTitle, source: nextSource, ...(gen.providerId ? { providerId: gen.providerId } : {}) });
+      return { ok: true, title: updated.title, source: nextSource, providerId: gen.providerId || null, task: updated };
+    } finally {
+      this._bgSweepControllers.delete(ctrl);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      this._retitlingTasks.delete(id);
+    }
+  }
+  _maybeAutoTitleTask(id) {
+    if (!this.autoTitle || this.closed || this._retitlingTasks.has(id)) return;
+    if (this.getPrivacy().settings.ephemeralSession === true) return;
+    let task;
+    try { task = this.getTask(id); } catch { return; }
+    if (!task || task.fixtureId || task.crewMember) return;
+    if (task.titleSource === 'owner' || task.titleSource === 'ai' || task.titleSource === 'explicit') return;
+    this.autoTitleTask(id, { force: false }).catch(() => {});
   }
   async forkTask(id, { title, fromHash } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
@@ -5516,6 +5634,7 @@ export class Runtime {
         name: e.data?.name,
         ok: e.data?.result?.ok !== false && e.data?.status !== 'failed'
       }));
+      const ensuredSource = this._ensureLiveProviderTask(source);
       const forkTitle = (typeof title === 'string' && title.trim()) ? title.trim() : `${source.title} (fork)`.slice(0, 200);
       const created = await this.createTask({
         title: forkTitle,
@@ -5523,7 +5642,7 @@ export class Runtime {
         constraints: structuredClone(source.constraints || []),
         workspace: newWorkspace,
         workspaceKind: source.workspaceKind,
-        providers: [...source.providers],
+        providers: [...(ensuredSource.providers || [])],
         policy: structuredClone(source.policy),
         execution: structuredClone(source.execution),
         checks: structuredClone(source.checks || []),
@@ -6049,8 +6168,9 @@ export class Runtime {
     }, 'conversation.rewound', { messageId, message, previousObjective: task.objective, previousFollowups: task.followups || [], source: 'owner', filesRestored: false });
   }
   _ensureLiveProviderTask(task) {
+    const privacy = this.getPrivacy().settings;
     const existingProvider = task.providerId ? this.selectedProvider(task.providerId, task.workspaceKind) : null;
-    if (existingProvider && existingProvider.available !== false && !existingProvider.closed) return task;
+    if (existingProvider && existingProvider.available !== false && !existingProvider.closed && checkProviderPrivacyAllowed(existingProvider, privacy).allowed) return task;
     const filtered = this._privacyFilteredProviders();
     const liveIds = [];
     for (const [pid, p] of filtered.entries()) {

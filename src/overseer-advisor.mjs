@@ -118,7 +118,7 @@ export function collectAdvisorSignals({ store, runtime = null, focusTaskId = nul
         toolErrorCounts.set(key, (toolErrorCounts.get(key) || 0) + 1);
       } else if (ev.type === 'overseer.judged' && ev.data?.isRefusal) {
         refusals += 1;
-        const pid = task.providerId || 'unknown';
+        const pid = ev.data?.providerId || task.providerId || 'unknown';
         providerRefusalCounts.set(pid, (providerRefusalCounts.get(pid) || 0) + 1);
       } else if (ev.type === 'routing.retry_scheduled') {
         retries += 1;
@@ -203,41 +203,49 @@ function buildDeterministicProposals(signals, settings) {
 
   // 1. Repeated user corrections -> Memory 3.0 preference or Prompt customAppend rule
   if (signals.corrections.length >= 2 && settings.allowPromptProposals !== false) {
-    const bullets = signals.corrections.slice(0, 3).map(c => `- ${c.text}`).join('\n');
-    proposals.push({
-      kind: 'memory_rule',
-      impact: 'high',
-      title: 'Save recurring preferences into persistent Memory 3.0',
-      rationale: `You corrected agents ${signals.corrections.length} times across recent chats (e.g. "${signals.corrections[0].text.slice(0, 90)}"). Saving these as a global preference prevents repeating them.`,
-      evidence: `${signals.corrections.length} user correction follow-ups observed across recent sessions`,
-      action: {
-        type: 'save_memory',
-        target: 'global',
-        title: 'Owner Recurring Style & Workflow Preferences',
-        content: `Derived from recurring owner corrections:\n${bullets}`,
-        tags: ['preference', 'advisor'],
-      },
-    });
+    const safeCorrections = signals.corrections
+      .map(c => ({ ...c, text: redactOutboundText(c.text).text.replace(/\0/g, '').trim() }))
+      .filter(c => c.text && !detectMemoryPoisoning('', c.text).blocked);
+    if (safeCorrections.length >= 2) {
+      const bullets = safeCorrections.slice(0, 3).map(c => `- ${c.text}`).join('\n');
+      proposals.push({
+        kind: 'memory_rule',
+        impact: 'high',
+        title: 'Save recurring preferences into persistent Memory 3.0',
+        rationale: `You corrected agents ${safeCorrections.length} times across recent chats (e.g. "${safeCorrections[0].text.slice(0, 90)}"). Saving these as a global preference prevents repeating them.`,
+        evidence: `${safeCorrections.length} user correction follow-ups observed across recent sessions`,
+        action: {
+          type: 'save_memory',
+          target: 'global',
+          title: 'Owner Recurring Style & Workflow Preferences',
+          content: `Derived from recurring owner corrections:\n${bullets}`,
+          tags: ['preference', 'advisor'],
+        },
+      });
+    }
   }
 
   // 2. Repeated workflow prompt -> Reusable /skill
   if (signals.repeatedWorkflows.length > 0 && settings.allowSkillProposals !== false) {
     const wf = signals.repeatedWorkflows[0];
-    const slug = wf.prefix.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28) || 'saved-workflow';
-    proposals.push({
-      kind: 'skill_create',
-      impact: 'medium',
-      title: `Turn repeated prompt into reusable /${slug} skill`,
-      rationale: `You ran a very similar prompt ${wf.count} times ("${wf.sample.slice(0, 100)}"). Packaging it as a reusable /skill makes it 1-command fast and consistent.`,
-      evidence: `${wf.count} matching prompts starting with "${wf.prefix}"`,
-      action: {
-        type: 'save_skill',
-        target: slug,
-        name: slug,
-        description: `Reusable workflow distilled from ${wf.count} recent tasks`,
-        body: `${wf.sample}\n\nAdditional context: $ARGUMENTS`,
-      },
-    });
+    const cleanSample = redactOutboundText(wf.sample).text.replace(/\0/g, '').trim();
+    if (cleanSample && !detectMemoryPoisoning(wf.prefix, cleanSample).blocked) {
+      const slug = wf.prefix.replace(/[^a-z0-9]+/g, '-').replace(/^[_-]+|[_-]+$/g, '').slice(0, 28) || 'saved-workflow';
+      proposals.push({
+        kind: 'skill_create',
+        impact: 'medium',
+        title: `Turn repeated prompt into reusable /${slug} skill`,
+        rationale: `You ran a very similar prompt ${wf.count} times ("${cleanSample.slice(0, 100)}"). Packaging it as a reusable /skill makes it 1-command fast and consistent.`,
+        evidence: `${wf.count} matching prompts starting with "${wf.prefix}"`,
+        action: {
+          type: 'save_skill',
+          target: slug,
+          name: slug,
+          description: `Reusable workflow distilled from ${wf.count} recent tasks`,
+          body: `${cleanSample}\n\nAdditional context: $ARGUMENTS`,
+        },
+      });
+    }
   }
 
   // 3. Repeated tool errors -> Targeted prompt rule or framework idea
@@ -331,9 +339,9 @@ function sanitizeLlmProposals(rawList, settings) {
         body: cleanBody,
       };
     } else if (kind === 'memory_rule' && typeof item.memoryContent === 'string' && item.memoryContent.trim()) {
-      const cleanMemTitle = redactOutboundText(String(item.memoryTitle || title).trim()).text.slice(0, 100);
-      const cleanMemBody = redactOutboundText(item.memoryContent.trim()).text.slice(0, 800);
-      if (detectMemoryPoisoning(cleanMemTitle, cleanMemBody).blocked) continue;
+      const cleanMemTitle = redactOutboundText(String(item.memoryTitle || title).replace(/[\0\r\n]+/g, ' ').trim()).text.slice(0, 100);
+      const cleanMemBody = redactOutboundText(item.memoryContent.replace(/\0/g, '').trim()).text.slice(0, 800);
+      if (!cleanMemTitle || !cleanMemBody || detectMemoryPoisoning(cleanMemTitle, cleanMemBody).blocked) continue;
       action = {
         type: 'save_memory',
         target: 'global',
@@ -517,7 +525,7 @@ export async function applyAdvisorProposal({ proposal, runtime, dataDir }) {
 
   if (act.type === 'save_skill') {
     const cleanDescription = redactOutboundText(String(act.description || proposal.title || '').replace(/[\0\r\n]+/g, ' ').trim()).text.slice(0, 160);
-    const cleanBody = redactOutboundText(String(act.body || '').trim()).text;
+    const cleanBody = redactOutboundText(String(act.body || '').replace(/\0/g, '').trim()).text;
     if (!cleanBody) throw Object.assign(new Error('Skill body is empty.'), { status: 400, code: 'INVALID_PROPOSAL' });
     if (detectMemoryPoisoning(cleanDescription, cleanBody).blocked) {
       throw Object.assign(new Error('Refused to create skill matching injection/exfiltration signatures.'), { status: 400, code: 'ADVISOR_UNSAFE_CONTENT' });
@@ -533,9 +541,9 @@ export async function applyAdvisorProposal({ proposal, runtime, dataDir }) {
   }
 
   if (act.type === 'save_memory') {
-    const cleanTitle = redactOutboundText(String(act.title || proposal.title || '').trim()).text.slice(0, 100);
-    const cleanContent = redactOutboundText(String(act.content || '').trim()).text;
-    if (!cleanContent) throw Object.assign(new Error('Memory content is empty.'), { status: 400, code: 'INVALID_PROPOSAL' });
+    const cleanTitle = redactOutboundText(String(act.title || proposal.title || '').replace(/[\0\r\n]+/g, ' ').trim()).text.slice(0, 100);
+    const cleanContent = redactOutboundText(String(act.content || '').replace(/\0/g, '').trim()).text.slice(0, 4000);
+    if (!cleanTitle || !cleanContent) throw Object.assign(new Error('Memory content is empty.'), { status: 400, code: 'INVALID_PROPOSAL' });
     if (detectMemoryPoisoning(cleanTitle, cleanContent).blocked) {
       throw Object.assign(new Error('Refused to save memory matching injection/exfiltration signatures.'), { status: 400, code: 'ADVISOR_UNSAFE_CONTENT' });
     }

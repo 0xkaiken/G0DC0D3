@@ -349,10 +349,16 @@ export function catalogMessages(context, { enableTools = false, aliases = null }
     if (event.type === 'user.message' && event.data?.id) anchors.set(event.data.id, event.seq);
     if (event.type === 'user.messages.applied' && Array.isArray(event.data?.ids)) for (const id of event.data.ids) anchors.set(id, event.seq);
     if (event.type === 'conversation.rewound' && event.data?.messageId) anchors.set(event.data.messageId, event.seq);
-    if (enableTools && event.type === 'tool.completed' && event.data?.operationId) {
-      const opId = String(event.data.operationId);
-      const callId = taskIdPrefix && opId.startsWith(taskIdPrefix) ? opId.slice(taskIdPrefix.length) : opId.slice(opId.indexOf(':') + 1);
-      if (callId) toolResultsByCallId.set(callId, event.data.result ?? { ok: event.data.status !== 'failed' });
+    if (enableTools && event.type === 'tool.completed' && (event.data?.operationId || event.data?.callId)) {
+      const opId = event.data?.operationId ? String(event.data.operationId) : '';
+      const callId = opId
+        ? (taskIdPrefix && opId.startsWith(taskIdPrefix) ? opId.slice(taskIdPrefix.length) : opId.slice(opId.indexOf(':') + 1))
+        : String(event.data.callId || '');
+      const toolPayload = event.data.result
+        ?? (event.data.maskedSummary
+          ? { ok: event.data.ok !== false && event.data.status !== 'failed', maskedSummary: event.data.maskedSummary }
+          : { ok: event.data.ok !== false && event.data.status !== 'failed' });
+      if (callId) toolResultsByCallId.set(callId, toolPayload);
     }
   }
   const turns = (context.task.followups || []).map(item => ({ role: 'user', content: item.message, time: item.appliedAt || item.createdAt, seq:anchors.get(item.id) }));

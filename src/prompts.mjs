@@ -208,7 +208,9 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, transparenc
   }
   if (set.has('agent.spawn')) {
     lines.push(
-      '- Subagents (agent.spawn / agent.message / agent.wait / agent.adopt): spawn read_only specialists ("explore", "reviewer") or isolated writable mode="worktree" builders (background=true for parallel work; wait, steer/resume via agent.message, merge via agent.adopt).'
+      set.has('agent.adopt')
+        ? '- Subagents (agent.spawn / agent.message / agent.wait / agent.adopt): spawn read_only specialists ("explore", "reviewer") or isolated writable mode="worktree" builders (background=true for parallel work; wait, steer/resume via agent.message, merge via agent.adopt).'
+        : '- Subagents (agent.spawn / agent.message / agent.wait): spawn read_only specialists ("explore", "reviewer") for parallel research and review (steer/resume via agent.message; write-capable worktree builders require Build Mode).'
     );
   }
   if (set.has('memory.search') || set.has('memory.save')) {

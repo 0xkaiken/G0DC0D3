@@ -457,10 +457,10 @@ input[type="checkbox"] { appearance: auto; width: 18px; height: 18px; min-height
   cursor: pointer;
   transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
 }
-.import-pill:hover { border-color: var(--accent-border, var(--accent)); color: var(--text); }
+.import-pill:hover { border-color: var(--violet); color: var(--text); }
 .import-pill.is-active {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: var(--violet);
+  background: color-mix(in srgb, var(--violet) 14%, transparent);
   color: var(--text);
 }
 .import-pill-count {
@@ -506,8 +506,8 @@ input[type="checkbox"] { appearance: auto; width: 18px; height: 18px; min-height
 }
 .import-session-row:hover { border-color: var(--border-strong, var(--border)); }
 .import-session-row.is-selected {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  border-color: var(--violet);
+  background: color-mix(in srgb, var(--violet) 9%, transparent);
 }
 .import-session-row.is-imported { opacity: 0.82; }
 .import-session-check {
@@ -648,8 +648,8 @@ input[type="checkbox"] { appearance: auto; width: 18px; height: 18px; min-height
 }
 .import-dropzone:hover,
 .import-dropzone.is-dragover {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  border-color: var(--violet);
+  background: color-mix(in srgb, var(--violet) 9%, transparent);
 }
 .import-dropzone strong { font-size: 0.88rem; color: var(--text); }
 .import-dropzone small { font-size: 0.76rem; color: var(--muted); }

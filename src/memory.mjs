@@ -35,8 +35,12 @@ const POISONING_PATTERNS = [
 
 export function detectMemoryPoisoning(title = '', content = '') {
   const combined = `${title}\n${content}`;
+  if (/[\u202A-\u202E\u2066-\u2069]|[\u200B-\u200F\uFEFF]{6,}/.test(combined)) {
+    return { blocked: true, reason: 'Blocked hidden Unicode bidi or zero-width steering characters in memory admission gate.' };
+  }
+  const normalized = combined.replace(/[\u200B-\u200F\uFEFF\u00AD]/g, '');
   for (const re of POISONING_PATTERNS) {
-    if (re.test(combined)) {
+    if (re.test(normalized)) {
       return { blocked: true, reason: 'Blocked potential cross-session prompt injection or destructive command payload in memory admission gate.' };
     }
   }
@@ -228,10 +232,13 @@ export function detectSupersedes(candidate, existing) {
   // Explicit replacement: "use Y instead of X" / "switch to Y instead of X" where X appears in existing preference/convention
   const insteadMatch = /\binstead of\s+([\p{L}\p{N}_./-]{2,40})/iu.exec(candText);
   if (insteadMatch) {
-    const replaced = insteadMatch[1].toLowerCase();
-    if (!STOPWORDS.has(replaced) && contentTokens(existText).includes(replaced)) {
-      if (['preference', 'convention', 'decision'].includes(existing.kind || 'fact')) return true;
-    }
+    const replaced = insteadMatch[1].toLowerCase().replace(/[.,;:!?]+$/, '');
+    const existLower = existText.toLowerCase();
+    const hasReplaced = Boolean(replaced) && !STOPWORDS.has(replaced) && (
+      contentTokens(existText).includes(replaced)
+      || (/[./-]/.test(replaced) && existLower.includes(replaced))
+    );
+    if (hasReplaced && ['preference', 'convention', 'decision'].includes(existing.kind || 'fact')) return true;
   }
 
   // Opposite polarity on overlapping preference/convention subject

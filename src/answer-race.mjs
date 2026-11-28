@@ -80,10 +80,11 @@ async function findUncensoredCatalogFallback(runtime, excludeIds = [], privacy =
     'venice-catalog:deepseek-v4-1-flash-1017-uncensored',
     'venice-catalog:deepseek-v4-1-flash-uncensored',
     'venice-catalog:abliteration-abliterated-model-large-v2',
+    'venice-catalog:abliteration-abliterated-model-large-flash',
+    'venice-catalog:qwen-3-8-27b-heretic',
     'venice-catalog:qwen-3-6-plus',
     'venice-catalog:venice-uncensored-1-2',
     'venice-catalog:venice-uncensored',
-    'venice-catalog:abliteration-abliterated-model-large-flash',
     'venice-catalog:gemma-4-uncensored'
   ];
   for (const id of preferred) {
@@ -151,7 +152,8 @@ export async function runAnswerRace(runtime, task, epoch, signal) {
   const transparency = typeof runtime.getTransparencyConfig === 'function' ? runtime.getTransparencyConfig() : null;
   const history = catalogMessages({task,history:runtime.getRecentEvents(id,200),memories:runtime._memoriesForTask?.(task) || [],transparency});
   const wantsPreview = promptWantsLivePreview(task);
-  const editorial = wantsPreview && !(history[0]?.content || '').includes('Live Preview Canvas')
+  const customPreviewConfigured = Boolean(transparency?.prompts && Object.hasOwn(transparency.prompts, 'livePreviewHint'));
+  const editorial = wantsPreview && !customPreviewConfigured && !(history[0]?.content || '').includes('Live Preview Canvas')
     ? `${editorialBase} ${DEFAULT_LIVE_PREVIEW_HINT}`
     : editorialBase;
   const sysBase = history[0]?.content ? `${history[0].content}\n${editorial}` : editorial;

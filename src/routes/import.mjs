@@ -103,9 +103,19 @@ export async function handleImportRoutes({ req, res, url, readBody, send, runtim
       return true;
     }
 
-    const selectedSet = Array.isArray(body.selectedKeys) && body.selectedKeys.length
-      ? new Set(body.selectedKeys.filter(k => typeof k === 'string'))
-      : null;
+    let selectedSet = null;
+    if (body.selectedKeys !== undefined) {
+      if (!Array.isArray(body.selectedKeys)) {
+        send(res, 400, { error: 'selectedKeys must be an array of import keys.', code: 'INVALID_IMPORT' });
+        return true;
+      }
+      const cleanKeys = body.selectedKeys.filter(k => typeof k === 'string' && k.trim());
+      if (!cleanKeys.length) {
+        send(res, 400, { error: 'Select at least one conversation to import.', code: 'NO_SESSIONS_SELECTED' });
+        return true;
+      }
+      selectedSet = new Set(cleanKeys);
+    }
     const targets = selectedSet ? parsedChats.filter(c => selectedSet.has(c.importKey)) : parsedChats;
 
     const results = [];

@@ -648,20 +648,31 @@ export function parseMarkdownTranscript(rawText, filename = 'transcript.md') {
     buffer = [];
   };
 
+  let inFence = false;
+  let fenceChar = '';
   for (const line of lines) {
-    const h1 = !title && line.match(/^#\s+(.+)$/);
-    if (h1 && !/^#\s*(?:user|human|you|assistant|claude|codex|gpt|gemini|model)\b/i.test(line)) {
-      title = h1[1].trim();
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      if (!inFence) { inFence = true; fenceChar = fenceMatch[1][0]; }
+      else if (fenceMatch[1][0] === fenceChar) { inFence = false; fenceChar = ''; }
+      if (currentRole) buffer.push(line);
       continue;
     }
-    const heading = line.match(/^#{2,4}\s*\[?(User|Human|You|Assistant|Claude|Codex|ChatGPT|GPT|Gemini|Antigravity|Model)(?:\s*[·:\-\]]|$)/i)
-      || line.match(/^\*\*(User|Human|You|Assistant|Claude|Codex|ChatGPT|GPT|Gemini|Model)\*\*\s*:\s*(.*)$/i);
-    if (heading) {
-      flush();
-      const who = heading[1].toLowerCase();
-      currentRole = ['user', 'human', 'you'].includes(who) ? 'user' : 'assistant';
-      if (heading[2] && heading[2].trim()) buffer.push(heading[2].trim());
-      continue;
+    if (!inFence) {
+      const h1 = !title && line.match(/^#\s+(.+)$/);
+      if (h1 && !/^#\s*(?:user|human|you|assistant|claude|codex|gpt|gemini|model)\b/i.test(line)) {
+        title = h1[1].trim();
+        continue;
+      }
+      const heading = line.match(/^#{2,4}\s*\[?(User|Human|You|Assistant|Claude|Codex|ChatGPT|GPT|Gemini|Antigravity|Model)(?:\]|\s*[·:\-])?\s*(.*)$/i)
+        || line.match(/^\*\*(User|Human|You|Assistant|Claude|Codex|ChatGPT|GPT|Gemini|Model)\*\*\s*:\s*(.*)$/i);
+      if (heading) {
+        flush();
+        const who = heading[1].toLowerCase();
+        currentRole = ['user', 'human', 'you'].includes(who) ? 'user' : 'assistant';
+        if (heading[2] && heading[2].trim()) buffer.push(heading[2].trim());
+        continue;
+      }
     }
     if (currentRole) buffer.push(line);
   }
@@ -821,23 +832,24 @@ async function readFilteredJsonlStream(filePath, harness, maxKeepBytes = 24 * 10
       if (harness === 'antigravity') {
         keep = line.includes('"USER_INPUT"') || line.includes('"PLANNER_RESPONSE"');
       } else if (harness === 'codex') {
-        keep = line.includes('"session_meta"') || line.includes('"turn_context"') || line.includes('"event_msg"') || line.includes('"response_item"');
+        keep = line.includes('"session_meta"') || line.includes('"turn_context"') || line.includes('"event_msg"')
+          || (line.includes('"response_item"') && line.includes('"message"'));
       } else if (harness === 'claude') {
         keep = line.includes('"type":"user"') || line.includes('"type": "user"')
-          || line.includes('"type":"assistant"') || line.includes('"type": "assistant"');
+          || line.includes('"type":"assistant"') || line.includes('"type": "assistant"')
+          || line.includes('"custom-title"') || line.includes('"type":"summary"') || line.includes('"type": "summary"');
       } else {
         keep = true;
       }
       if (!keep) continue;
       const lineBytes = Buffer.byteLength(line, 'utf8') + 1;
-      if (keptBytes + lineBytes > maxKeepBytes) {
-        // Keep the initial metadata/first user turn + slide the remaining window so recent turns are never lost
-        if (kept.length > 4) {
-          const dropped = kept.splice(2, 1)[0];
-          keptBytes -= Buffer.byteLength(dropped, 'utf8') + 1;
-        }
-        if (keptBytes + lineBytes > maxKeepBytes) continue;
+      const pinnedBytes = kept.slice(0, 2).reduce((sum, l) => sum + Buffer.byteLength(l, 'utf8') + 1, 0);
+      if (pinnedBytes + lineBytes > maxKeepBytes) continue;
+      while (kept.length > 2 && keptBytes + lineBytes > maxKeepBytes) {
+        const dropped = kept.splice(2, 1)[0];
+        keptBytes -= Buffer.byteLength(dropped, 'utf8') + 1;
       }
+      if (keptBytes + lineBytes > maxKeepBytes) continue;
       kept.push(line);
       keptBytes += lineBytes;
     }
@@ -1090,9 +1102,12 @@ export async function discoverHarnessChats({ homeDir = os.homedir(), store = nul
 
 function selectDefaultLiveProviders(runtime) {
   if (!runtime || !runtime.providers) return [];
+  const pool = typeof runtime._privacyFilteredProviders === 'function'
+    ? runtime._privacyFilteredProviders()
+    : runtime.providers;
   const live = [];
-  for (const [id, provider] of runtime.providers.entries()) {
-    if (!provider || provider.kind === 'scripted' || provider.available === false) continue;
+  for (const [id, provider] of pool.entries()) {
+    if (!provider || provider.kind === 'scripted' || provider.available === false || provider.closed) continue;
     live.push(id);
   }
   return live.slice(0, 4);

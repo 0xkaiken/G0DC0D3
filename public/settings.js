@@ -1144,13 +1144,13 @@ let memorySearchTimer = null;
 const settingsCheckDrafts = new Map();
 let settingsSubTimer = null;
 const SETTINGS_SUB_DEFAULT = 'Changes save automatically on this device.';
-const settingsFeedback = (text, error = false) => {
+const settingsFeedback = (text, error = false, { neutral = false } = {}) => {
   setText('#settings-feedback', text);
   $('#settings-feedback')?.classList.toggle('error', error);
   const sub = $('#settings-dialog .settings-header-sub');
   if (!sub) return;
   const msg = String(text || '').trim();
-  const isNeutral = !msg || msg === 'Changes save automatically.' || msg === SETTINGS_SUB_DEFAULT || /…$/.test(msg);
+  const isNeutral = neutral || !msg || msg === 'Changes save automatically.' || msg === SETTINGS_SUB_DEFAULT || /…$/.test(msg);
   clearTimeout(settingsSubTimer);
   if (isNeutral) {
     sub.classList.remove('is-saved', 'is-error');
@@ -1942,7 +1942,7 @@ async function selectSettingsPane(pane, options = {}) {
     tools: settingsTask() ? 'Permissions & privacy apply immediately. Save checks after editing.' : 'Zero telemetry. Configure permission gates, ZDR, and airgap rules.',
     developer: 'Wire-level prompt/tool transparency, prefills, backups, and offline diagnostics.',
   };
-  settingsFeedback(feedback[pane] || 'Changes save automatically.');
+  settingsFeedback(feedback[pane] || 'Changes save automatically.', false, { neutral: true });
   if (pane === 'general') { window.G0DAlerts?.refreshNativePermission?.(); renderAlertsSettings(); }
   if (pane === 'autonomy') {
     await Promise.all([
@@ -3509,6 +3509,7 @@ function updateImportSelectionBar() {
 function updateUploadSelectionBar() {
   const summaryEl = $('#import-upload-summary');
   const commitBtn = $('#import-upload-commit');
+  const clearBtn = $('#import-upload-clear');
   if (!importUploadState) return;
   const n = importUploadState.selectedKeys.size;
   const total = importUploadState.sessions.length;
@@ -3517,6 +3518,7 @@ function updateUploadSelectionBar() {
     commitBtn.disabled = n === 0 || importCommitBusy;
     commitBtn.textContent = importCommitBusy ? 'Importing…' : (n > 0 ? `Import ${n} chat${n === 1 ? '' : 's'}` : 'Nothing new to import');
   }
+  if (clearBtn) clearBtn.disabled = importCommitBusy;
 }
 
 function renderImportSessions() {
@@ -3701,7 +3703,7 @@ function renderUploadPreview() {
 }
 
 async function handleImportUploadFile(file) {
-  if (!file) return;
+  if (!file || importCommitBusy) return;
   const seq = ++importUploadSeq;
   const fb = $('#import-upload-feedback');
   if (file.size > 16 * 1024 * 1024) {
@@ -3786,6 +3788,7 @@ $('#import-upload-preview')?.addEventListener('change', (event) => {
   updateUploadSelectionBar();
 });
 $('#import-upload-clear')?.addEventListener('click', () => {
+  if (importCommitBusy) return;
   importUploadSeq += 1;
   importUploadState = null;
   if ($('#import-file-input')) $('#import-file-input').value = '';
@@ -3796,6 +3799,7 @@ $('#import-upload-commit')?.addEventListener('click', async () => {
   if (!importUploadState || importCommitBusy) return;
   const selectedKeys = [...importUploadState.selectedKeys];
   if (!selectedKeys.length) return;
+  const uploadSnapshot = importUploadState;
   importCommitBusy = true;
   updateImportSelectionBar();
   const fb = $('#import-upload-feedback');
@@ -3805,20 +3809,25 @@ $('#import-upload-commit')?.addEventListener('click', async () => {
     const res = await api('/api/import/upload', {
       method: 'POST',
       body: JSON.stringify({
-        filename: importUploadState.filename,
-        content: importUploadState.content,
+        filename: uploadSnapshot.filename,
+        content: uploadSnapshot.content,
         selectedKeys,
         extractMemories,
       }),
     });
-    const summary = `Imported ${res.importedCount} chat${res.importedCount === 1 ? '' : 's'}`
-      + (res.skippedCount ? ` · ${res.skippedCount} skipped` : '')
-      + (res.totalMemories ? ` · ${res.totalMemories} memories` : '');
+    const parts = [];
+    if (res.importedCount) parts.push(`Imported ${res.importedCount} chat${res.importedCount === 1 ? '' : 's'}`);
+    if (res.skippedCount) parts.push(`${res.skippedCount} skipped`);
+    if (res.failedCount) parts.push(`${res.failedCount} failed`);
+    if (res.totalMemories) parts.push(`${res.totalMemories} memories`);
+    const summary = parts.join(' · ') || 'Nothing new to import.';
     if (fb) fb.textContent = summary;
     toast(summary);
-    importUploadState = null;
-    if ($('#import-file-input')) $('#import-file-input').value = '';
-    renderUploadPreview();
+    if (importUploadState === uploadSnapshot && !(res.importedCount === 0 && res.failedCount > 0)) {
+      importUploadState = null;
+      if ($('#import-file-input')) $('#import-file-input').value = '';
+      renderUploadPreview();
+    }
     if (typeof refresh === 'function') await refresh();
     await loadImportDiscovery({ preserveSelection: true });
     if (selectedKeys.length === 1 && res.importedCount === 1 && res.results?.[0]?.taskId && typeof selectTask === 'function') {
@@ -3836,22 +3845,27 @@ $('#import-upload-commit')?.addEventListener('click', async () => {
 });
 const importDropzone = $('#import-dropzone');
 const importFileInput = $('#import-file-input');
-importDropzone?.addEventListener('click', () => importFileInput?.click());
+importDropzone?.addEventListener('click', (e) => {
+  if (e.target === importFileInput || importCommitBusy) return;
+  importFileInput?.click();
+});
 importDropzone?.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); importFileInput?.click(); }
+  if ((e.key === 'Enter' || e.key === ' ') && !importCommitBusy) { e.preventDefault(); importFileInput?.click(); }
 });
 importDropzone?.addEventListener('dragover', (e) => {
   e.preventDefault();
-  importDropzone.classList.add('is-dragover');
+  if (!importCommitBusy) importDropzone.classList.add('is-dragover');
 });
 importDropzone?.addEventListener('dragleave', () => importDropzone.classList.remove('is-dragover'));
 importDropzone?.addEventListener('drop', (e) => {
   e.preventDefault();
   importDropzone.classList.remove('is-dragover');
+  if (importCommitBusy) return;
   const file = e.dataTransfer?.files?.[0];
   if (file) void handleImportUploadFile(file);
 });
 importFileInput?.addEventListener('change', (e) => {
+  if (importCommitBusy) return;
   const file = e.target.files?.[0];
   if (file) void handleImportUploadFile(file);
 });

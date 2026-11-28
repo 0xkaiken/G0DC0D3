@@ -123,6 +123,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   const modelCatalog = await createModelCatalog({dataDir, ...(fetchOpenRouterCatalog ? { fetchImpl: fetchOpenRouterCatalog } : {})});
   const catalog = createVeniceCatalog(providers, fetchCatalog, () => runtime.getPrivacy().settings);
   const runtime = new Runtime({dataDir,providers,evaluator,catalog,startScheduler,schedulerTickMs,overwatchHomeDir,
+    autoTitle: Boolean(startScheduler && configuredProviders),
     outboundSecrets: allSecrets});
   const serviceStatus = createServiceStatus({providers,cliConnections,getPrivacy:()=>runtime.getPrivacy().settings});
   const promptCommands = createPromptCommands(runtime.store);
@@ -614,7 +615,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, runtime.broker.browser.getStatus(taskId));
         }
       }
-      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|fork|transcript|commit|title))?$/);
+      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|fork|transcript|commit|title|retitle))?$/);
       if(match) {
         const [,id,action]=match;
         if(mutation&&runtime.getTask(id).crewMember)throw Object.assign(new Error('Control crew workers through their parent conversation.'),{code:'CREW_MEMBER'});
@@ -692,6 +693,11 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const body=await readBody(req);
           if(Object.keys(body).some(k=>k!=='title'))throw Object.assign(new Error('Only title is accepted.'),{status:400});
           return send(res,200,{task:publicTask(runtime.renameTask(id,body.title),runtime)});
+        }
+        if(req.method==='POST'&&action==='retitle'){
+          const body=await readBody(req).catch(()=>({}));
+          const result=await runtime.autoTitleTask(id,{force:body.force!==false});
+          return send(res,200,{ok:Boolean(result.ok),title:result.title||null,source:result.source||null,providerId:result.providerId||null,task:publicTask(result.task||runtime.getTask(id),runtime)});
         }
         if(req.method==='POST'&&action==='fork'){
           const body=await readBody(req);

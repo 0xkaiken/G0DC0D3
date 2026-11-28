@@ -405,23 +405,24 @@ function newConversationProviders() {
     : null;
   const gemini4Neon = !godmodeOn ? RecoveryUI.findGemini4Neon(live, state.veniceConnectionId, veniceCatalog.models) : null;
   const defaultChoice = preferredProvider || godmodeDefault || gemini4Neon || (allGroup?.providerIds?.length ? allGroup.providerIds[0] : null);
-  const base = RecoveryUI.initialChatRoute(live, defaultChoice, state.veniceConnectionId, preferredVeniceBackup, veniceCatalog.models);
+  const base = RecoveryUI.initialChatRoute(live, defaultChoice, state.veniceConnectionId, preferredVeniceBackup, veniceCatalog.models, { godmodeWaterfall: godmodeOn });
   if (!base.length || base[0]?.startsWith('venice-catalog:')) return base;
   if (!godmodeOn) return base;
+  const liveLiberated = (RecoveryUI.buildGodmodeLiberatedStack?.(live, state.veniceConnectionId, [], 6) || []).filter(id => !catalogId(id));
   try {
     const groupId = localStorage.getItem('g0dc0d3.waterfallGroup');
     if (groupId && Array.isArray(state.modelGroups)) {
       const group = state.modelGroups.find(g => g.id === groupId);
       if (group?.providerIds?.length && group.providerIds.includes(base[0])) {
-        return [...new Set([base[0], ...group.providerIds])].slice(0, 10);
+        return [...new Set([base[0], ...group.providerIds, ...liveLiberated])].slice(0, 10);
       }
     }
   } catch {}
   if (allGroup?.providerIds?.length) {
     const liveGodmode = godmodeDefault && !catalogId(godmodeDefault) ? [godmodeDefault] : [];
-    return [...new Set([...base, ...allGroup.providerIds, ...liveGodmode])].slice(0, 10);
+    return [...new Set([...base, ...liveLiberated, ...allGroup.providerIds, ...liveGodmode])].slice(0, 10);
   }
-  return base;
+  return liveLiberated.length ? [...new Set([...base, ...liveLiberated])].slice(0, 10) : base;
 }
 function taskProviders(task) { return task.providers ?? task.providerIds ?? (task.providerId ? [task.providerId] : []); }
 function projectLabel(task) {
@@ -640,15 +641,16 @@ function renderComposer() {
   }
   $('#composer-project').disabled = loading || createBusy;
   $('#composer-model').disabled = loading || createBusy;
+  document.body.classList.toggle('is-home-view', !selectedId);
   const label = projectLabel(task);
   const attachedPending = !task && appMode === 'godcode' && pendingProject?.path ? pendingProject : null;
   setVisible('#composer-code-prefix', Boolean(task?.codeWorkspace));
-  setText('#composer-project-label', task?.codeWorkspace ? task.codeWorkspace.repository : label || attachedPending?.name || (task?.workspaceKind === 'conversation' ? 'Attach repository' : 'Add project'));
+  setText('#composer-project-label', task?.codeWorkspace ? task.codeWorkspace.repository : label || attachedPending?.name || 'Project');
   $('#composer-project').classList.toggle('has-project', Boolean(task?.codeWorkspace || task?.sourcePath || attachedPending));
   const preferred = providerById(newConversationProviders()[0]);
   const race = task ? task.answerRace : RecoveryUI.preferences().answerRace;
   const pendingNextId = task && Array.isArray(task.pendingProviders) && task.pendingProviders.length ? task.pendingProviders[0] : null;
-  const currentModelLabel = task ? providerById(task.providerId)?.label || task.providerId || 'Model' : preferred?.label || 'Connect model';
+  const currentModelLabel = task ? providerById(task.providerId)?.label || task.providerId || preferred?.label || 'Auto' : preferred?.label || 'Connect model';
   const pendingNextLabel = pendingNextId ? (providerById(pendingNextId)?.label || pendingNextId) : '';
   setText('#composer-model-label', race ? `${race.models?.length || 2} Conclave writers` : pendingNextLabel ? `Next: ${pendingNextLabel}` : currentModelLabel);
   $('#composer-model').classList.toggle('is-queued-model', Boolean(pendingNextLabel && !race));
@@ -657,7 +659,7 @@ function renderComposer() {
     : task?.workspaceKind === 'conversation'
       ? (task.codeWorkspace ? 'Open GodCode or switch repository' : 'Attach a repository to this chat')
       : task ? 'Project locations, recent repos, and worktrees' : 'Choose a recent project, browse a folder, or drop one here';
-  setVisible('#composer-permissions', true);
+  setVisible('#composer-permissions', appMode === 'godcode' || Boolean(task?.codeWorkspace || task?.sourcePath));
   const permRulesNow = task && Array.isArray(task.permissionRules)
     ? task.permissionRules
     : (Array.isArray(state.permissions?.rules) ? state.permissions.rules : []);
@@ -1141,6 +1143,33 @@ async function renameTaskAction(task, nextTitle) {
   }
 }
 
+async function retitleTaskAction(task) {
+  if (!task) return null;
+  toast('Conjuring a sharper title…');
+  try {
+    const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/retitle`, {
+      method: 'POST',
+      body: JSON.stringify({ force: true }),
+    });
+    const updated = res.task;
+    if (updated) {
+      const idx = state.tasks.findIndex(t => t.id === updated.id);
+      if (idx >= 0) state.tasks[idx] = { ...state.tasks[idx], title: updated.title, titleSource: updated.titleSource, updatedAt: updated.updatedAt };
+      if (selectedData?.task?.id === updated.id) {
+        selectedData.task = updated;
+        setText('#selected-title', updated.title);
+        setText('#workspace-subcontext', updated.title);
+      }
+      renderTasks(true);
+      toast(`Retitled: “${updated.title}”`);
+    }
+    return updated;
+  } catch (error) {
+    toast(error.message || 'Could not auto-title conversation.');
+    return null;
+  }
+}
+
 function startInlineRename(task, targetEl) {
   if (!task || !targetEl || targetEl.dataset.renaming === '1') return;
   const sidebarRow = targetEl.closest('.task-item-row');
@@ -1429,7 +1458,7 @@ function renderTaskMetaStrip(task) {
   if (!strip) return;
   if (!task) { setVisible('#task-meta-strip', false); strip.innerHTML = ''; return; }
   const provider = providerById(task.providerId);
-  const modelLabel = task.answerRace ? `${task.answerRace.models.length} Conclave writers` : provider?.label || task.providerId || 'No model';
+  const modelLabel = task.answerRace ? `${task.answerRace.models.length} Conclave writers` : provider?.label || task.providerId || (task.importedFrom?.harnessLabel ? `Imported · ${task.importedFrom.harnessLabel}` : providerById(newConversationProviders()[0])?.label || 'Auto');
   const tier = String(provider?.tier || 'standard').toLowerCase();
   const calls = Number(task.calls ?? 0);
   const maxCalls = Number(task.policy?.maxCalls ?? 0);
@@ -1681,6 +1710,12 @@ async function executeSlashCommand(raw) {
     clearInput();
     if (arg) await renameTaskAction(task, arg);
     else startInlineRename(task, $('#selected-title'));
+    return { handled: true };
+  }
+  if (cmd === '/retitle') {
+    if (!task) { composerErrors.set(key, 'Select a conversation before running /retitle.'); renderComposer(); return { handled: true }; }
+    clearInput();
+    await retitleTaskAction(task);
     return { handled: true };
   }
   if (cmd === '/fork') {
@@ -3114,6 +3149,7 @@ async function applyAdvisorProposalAction(id) {
   if (advisorBusy || !id) return;
   advisorBusy = true;
   renderOverseerSection();
+  if (selectedData?.task) renderSelected(selectedData, true);
   try {
     const res = await api('/api/advisor/apply', { method: 'POST', body: JSON.stringify({ id }) });
     if (res.advisor) { advisorData = res.advisor; state.advisor = res.advisor; }
@@ -3130,6 +3166,7 @@ async function applyAdvisorProposalAction(id) {
     advisorBusy = false;
     renderOverseerSection();
     renderOverseerEdge();
+    if (selectedData?.task) renderSelected(selectedData, true);
   }
 }
 
@@ -3137,6 +3174,7 @@ async function dismissAdvisorProposalAction(id) {
   if (advisorBusy || !id) return;
   advisorBusy = true;
   renderOverseerSection();
+  if (selectedData?.task) renderSelected(selectedData, true);
   try {
     const res = await api('/api/advisor/dismiss', { method: 'POST', body: JSON.stringify({ id }) });
     if (res.advisor) { advisorData = res.advisor; state.advisor = res.advisor; }
@@ -3147,6 +3185,7 @@ async function dismissAdvisorProposalAction(id) {
     advisorBusy = false;
     renderOverseerSection();
     renderOverseerEdge();
+    if (selectedData?.task) renderSelected(selectedData, true);
   }
 }
 
@@ -3267,7 +3306,7 @@ window.syncSecurityPostureChrome = syncSecurityPostureChrome;
 
 function isTextEntryEl(el) {
   if (!el) return false;
-  if (el.tagName === 'TEXTAREA') return true;
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
   if (el.tagName === 'INPUT') {
     const t = String(el.type || 'text').toLowerCase();
     return ['text', 'search', 'url', 'email', 'number', 'password'].includes(t);
@@ -3280,19 +3319,28 @@ function renderOverseerEdge() {
   const badge = $('#overseer-edge-badge');
   const btn = $('#overseer-toggle');
   const schedBadge = $('#schedules-edge-badge');
+  const schedBtn = $('#schedules-sidebar-btn');
   if (schedBadge) {
     const enabledCount = Number(state.schedulesSummary?.enabled || 0);
     const runningCount = Number(state.schedulesSummary?.running || 0);
-    schedBadge.textContent = runningCount > 0 ? `${runningCount} running` : enabledCount > 0 ? String(enabledCount) : '';
-    schedBadge.className = `overseer-edge-badge${runningCount > 0 || enabledCount > 0 ? ' is-active' : ' hidden'}`;
+    schedBadge.textContent = runningCount > 0 ? String(runningCount) : enabledCount > 0 ? String(enabledCount) : '';
+    schedBadge.className = `overseer-edge-badge utility-count-pip${runningCount > 0 || enabledCount > 0 ? ' is-active' : ' hidden'}`;
+    if (schedBtn) {
+      schedBtn.title = runningCount > 0
+        ? `Scheduled Jobs & Crons (${runningCount} running)`
+        : enabledCount > 0
+          ? `Scheduled Jobs & Crons (${enabledCount} enabled)`
+          : 'Scheduled Jobs & Crons (/schedules)';
+    }
   }
   if (badge && btn) {
     const s = data?.settings || {};
     const active = Boolean(data?.ready);
     const blocked = Boolean(s.enabled && s.providerId && !data?.selectedProvider?.allowedByPolicy);
     badge.textContent = blocked ? 'Blocked' : active ? 'Active' : 'Off';
-    badge.className = `overseer-edge-badge${active ? ' is-active' : blocked ? ' is-blocked' : ''}`;
+    badge.className = `overseer-edge-badge utility-status-pip${active ? ' is-active' : blocked ? ' is-blocked' : ''}`;
     btn.classList.toggle('is-overseer-on', active);
+    btn.title = blocked ? 'Overseer · Blocked by Privacy Gate' : active ? `Overseer · Active (${data?.selectedProvider?.label || 'ready'})` : 'Overseer · Off (click to configure)';
   }
   const pop = $('#overseer-popover');
   const body = $('#overseer-popover-body');
@@ -4057,7 +4105,7 @@ function renderModelSettings() {
   if (task) renderRouting(task);
   else {
     const route = newConversationProviders();
-    const isGodmodeDefault = !preferredProvider && route[0] && /(?:venice[-_.\s]?uncensored|nousresearch[-_/.]hermes[-_.]?4[-_.]?405b)/i.test(`${route[0]} ${providerById(route[0])?.model || ''} ${providerById(route[0])?.label || ''}`);
+    const isGodmodeDefault = !preferredProvider && route[0] && /(?:abliterat|heretic|uncensored|nousresearch[-_/.]hermes[-_.]?4[-_.]?405b)/i.test(`${route[0]} ${providerById(route[0])?.model || ''} ${providerById(route[0])?.label || ''}`);
     setText('#model-current', formatRouteSummary(route, isGodmodeDefault ? 'New chats (G0DM0D3 default)' : 'New chats'));
   }
   setText('#settings-pick-model-label', providerById(task?.providerId || newConversationProviders()[0])?.label || 'Choose model');
@@ -4291,11 +4339,12 @@ function renderTasks(force = false) {
     groups.get(key).tasks.push(task);
   }
   const showGroupHeadings = groups.size > 1 || [...groups.keys()].some(k => k !== 'conversations');
+  const retitleSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l1.7 4.3L16 9l-4.3 1.7L10 15l-1.7-4.3L4 9l4.3-1.7L10 3Z"/></svg>';
   const renameSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 3.5a2.1 2.1 0 0 1 3 3L7 16l-4 1 1-4 9.5-9.5Z"/></svg>';
   const deleteSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 6h10M8 6V4h4v2M6.5 6l.7 10h5.6l.7-10"/></svg>';
   $('#task-list').innerHTML = tasks.length ? [...groups.values()].map(group => `<section class="task-project-group">${showGroupHeadings ? `<h3 class="task-project-heading" title="${escapeHTML(group.label)}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5l2 2h7v9H3z"/></svg><span>${escapeHTML(group.label)}</span></h3>` : ''}${group.tasks.map(task => {
     const busy = ACTIVE.has(task.status) || task.draining;
-    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}" data-task-row="${escapeHTML(task.id)}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${escapeHTML(task.id)}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${escapeHTML(task.title || 'Untitled task')} — ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${escapeHTML(task.title || 'Untitled task')}</span>${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pip" title="Approval required">!</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action" data-rename-task="${escapeHTML(task.id)}" title="Rename conversation" aria-label="Rename ${escapeHTML(task.title || 'conversation')}">${renameSvg}</button>${!busy ? `<button type="button" class="icon-button task-row-action task-row-delete" data-delete-task="${escapeHTML(task.id)}" title="Delete conversation" aria-label="Delete ${escapeHTML(task.title || 'conversation')}">${deleteSvg}</button>` : ''}</span></div>`;
+    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}" data-task-row="${escapeHTML(task.id)}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${escapeHTML(task.id)}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${escapeHTML(task.title || 'Untitled task')} — ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${escapeHTML(task.title || 'Untitled task')}</span>${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pip" title="Approval required">!</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action task-row-retitle" data-retitle-task="${escapeHTML(task.id)}" title="Auto-title with flair (/retitle)" aria-label="Auto-title ${escapeHTML(task.title || 'conversation')}">${retitleSvg}</button><button type="button" class="icon-button task-row-action" data-rename-task="${escapeHTML(task.id)}" title="Rename conversation" aria-label="Rename ${escapeHTML(task.title || 'conversation')}">${renameSvg}</button>${!busy ? `<button type="button" class="icon-button task-row-action task-row-delete" data-delete-task="${escapeHTML(task.id)}" title="Delete conversation" aria-label="Delete ${escapeHTML(task.title || 'conversation')}">${deleteSvg}</button>` : ''}</span></div>`;
   }).join('')}</section>`).join('') : `<p class="sidebar-empty">${query ? 'No matching conversations.' : 'Your conversations will appear here.'}</p>`;
 }
 
@@ -4951,12 +5000,13 @@ function renderTimeline(events, total, task) {
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
       const ad = event.data;
       const aKey = `advisor-${event.id ?? event.seq}`;
-      const advList = (advisorData || state.advisor)?.proposals || [];
+      const advState = advisorData || state.advisor;
+      const advList = advState?.proposals || [];
       const liveProp = ad.proposalId ? advList.find(p => p && p.id === ad.proposalId) : null;
       const isApplied = liveProp?.status === 'applied';
       const applyBtnHtml = isApplied
-        ? '<span class="advisor-status-applied">Applied ✓</span>'
-        : ad.proposalId && (!advList.length || liveProp)
+        ? '<span class="import-done-pill advisor-status-applied">Applied ✓</span>'
+        : ad.proposalId && (!advState || liveProp)
           ? `<button type="button" class="button button-primary svc-action-btn" data-advisor-apply-inline="${escapeHTML(ad.proposalId)}" ${advisorBusy ? 'disabled' : ''}>Apply 1-click</button>`
           : '<span class="field-help">Dismissed</span>';
       messages.push(`<details class="overseer-receipt advisor-interject-receipt" data-disclosure="${escapeHTML(aKey)}" ${openDetails.has(aKey) ? 'open' : ''}><summary><span aria-hidden="true">✦</span><span class="overseer-receipt-title">Overseer Advisor · ${escapeHTML(ad.title)}</span><span>${escapeHTML(ad.kind || 'suggestion')} · ${escapeHTML(ad.impact || 'medium')}</span></summary><div class="overseer-receipt-body"><p class="overseer-receipt-guidance">${escapeHTML(ad.rationale || '')}</p><div class="advisor-interject-actions">${applyBtnHtml}<button type="button" class="button button-quiet svc-action-btn" data-advisor-open-panel>Review all in Settings →</button></div></div></details>`);
@@ -6824,6 +6874,7 @@ function renderCommands() {
     { kind: 'action', title: window.G0DAlerts?.get?.().muted ? 'Unmute Sounds & Notifications' : 'Mute Sounds & Notifications', detail: window.G0DAlerts?.get?.().muted ? 'Resume optional chimes and desktop alerts (/mute)' : 'Silence all chimes and desktop notifications — Do Not Disturb (/mute)', keywords: 'mute unmute silence quiet dnd do not disturb sound alert notification /mute', run: () => { if (!window.G0DAlerts) return; const next = !window.G0DAlerts.get().muted; window.G0DAlerts.update({ muted: next }); toast(next ? 'Sounds & notifications muted.' : 'Sounds & notifications unmuted.'); } },
     ...(task ? [
       { kind: 'action', title: 'Rename conversation', detail: 'Edit the current conversation title', keywords: 'rename title name /rename', run: () => startInlineRename(task, $('#selected-title')) },
+      { kind: 'action', title: 'Auto-title conversation (/retitle)', detail: 'Generate a fresh, witty title from this chat', keywords: 'retitle auto title name sparkle flair /retitle', run: () => retitleTaskAction(task) },
       { kind: 'action', title: 'Fork current task', detail: 'Branch into a new conversation', keywords: 'branch clone duplicate /fork', run: () => forkTaskAction(task) },
       { kind: 'action', title: 'Delete conversation', detail: 'Permanently delete this chat and workspace', keywords: 'delete remove purge trash', run: () => purgeTaskAction(task) },
       { kind: 'action', title: task.planMode ? 'Switch to Build Mode' : 'Toggle Plan Mode', detail: task.planMode ? 'Allow edits and commands' : 'Read-only planning mode (⌘⇧P)', keywords: 'plan build mode /plan /build', run: () => togglePlanMode(task) },
@@ -7048,6 +7099,7 @@ function renderSelected(data, force = false, opts = {}) {
   setVisible('#welcome', false);
   setVisible('#welcome-links', false);
   setVisible('#task-workspace', true);
+  document.body.classList.remove('is-home-view');
   manageStream(task);
   window.G0DBrowserLive?.syncTask(task);
   const signature = JSON.stringify(data);
@@ -7479,6 +7531,7 @@ function disconnectStream() {
 window.syncActiveTaskStream = () => manageStream(selectedData?.task || null);
 
 function renderEmpty() {
+  document.body.classList.add('is-home-view');
   setVisible('#initial-loading', false);
   setVisible('#welcome', true);
   setVisible('#welcome-links', false);
@@ -8052,6 +8105,13 @@ document.addEventListener('click', (event) => {
   if (renameCurrent && selectedData?.task) {
     renameCurrent.closest('details')?.removeAttribute('open');
     startInlineRename(selectedData.task, $('#selected-title'));
+    return;
+  }
+  const retitleRowBtn = event.target.closest('[data-retitle-task]');
+  if (retitleRowBtn) {
+    event.stopPropagation();
+    const t = state.tasks.find(item => item.id === retitleRowBtn.dataset.retitleTask);
+    if (t) retitleTaskAction(t);
     return;
   }
   const renameRowBtn = event.target.closest('[data-rename-task]');
@@ -10170,7 +10230,8 @@ document.addEventListener('click', (event) => {
   const dlg = backdropDownDialog;
   backdropDownDialog = null;
   if (!dlg || dlg !== event.target || !isOutsideDialogRect(dlg, event)) return;
-  dlg.close();
+  const cancelEvent = new Event('cancel', { cancelable: true });
+  if (dlg.dispatchEvent(cancelEvent)) dlg.close();
 });
 
 document.addEventListener('keydown', (event) => {

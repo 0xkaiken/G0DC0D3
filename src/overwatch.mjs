@@ -93,7 +93,7 @@ const SHELL_THREAT_RULES = [
     severity: 'critical',
     category: 'malware_dropper',
     title: 'Remote script piped directly to shell',
-    re: /\b(?:curl|wget)\b[^\n|;&]{0,260}\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|python3?|perl|node)\b/i,
+    re: /\b(?:curl|wget)\b[^\n|;&]{0,260}\|\s*(?:sudo\s+)?(?:(?:sh|bash|zsh|dash)\b|(?:python3?(?!\s+-(?:m|c)\b)|perl(?!\s+-[epn])|node(?!\s+-(?:e|p)\b))(?:\s+-\b|\s*$|\s*[;&|]))/i,
   },
   {
     id: 'reverse_shell',
@@ -128,7 +128,7 @@ const SHELL_THREAT_RULES = [
     severity: 'critical',
     category: 'persistence_tamper',
     title: 'OS persistence modification (LaunchAgents / crontab / shell profile)',
-    re: /(?:(?:>|>>|\b(?:tee|cp|mv|install|rm|touch|sed\s+-i)\b)[^\n]{0,120}(?:LaunchAgents|LaunchDaemons)|\blaunchctl\s+(?:load|bootstrap|submit)\b|\bcrontab\b[^\n]{0,40}(?:-e|-r|\s+-(?:\s|$)|\|)|>>\s*~?\/?\.(?:zshrc|bashrc|bash_profile|profile))/i,
+    re: /(?:(?:>|>>|\b(?:tee|cp|mv|install|rm|touch|sed\s+-i)\b)[^\n]{0,120}(?:LaunchAgents|LaunchDaemons)|\blaunchctl\s+(?:load|bootstrap|submit)\b|\|\s*crontab\b|\bcrontab\b[^\n]{0,40}(?:-e|-r|\s+-(?:\s|$))|>>\s*~?\/?\.(?:zshrc|bashrc|bash_profile|profile))/i,
   },
   {
     id: 'chmod_tmp_exec',
@@ -312,7 +312,7 @@ export function inspectLiveToolEvent({ task = null, toolName = '', args = {}, re
           }
         } catch {}
         if (!matchedHook) {
-          const hookRe = /"(preinstall|install|postinstall|prepare)"\s*:\s*"([^"\n]{1,400})"/gi;
+          const hookRe = /"(preinstall|install|postinstall|prepare)"\s*:\s*"((?:\\.|[^"\\\n]){1,400})"/gi;
           let m;
           while ((m = hookRe.exec(text)) !== null) {
             if (SUSPICIOUS_PACKAGE_HOOK_RE.test(m[2])) {
@@ -328,6 +328,38 @@ export function inspectLiveToolEvent({ task = null, toolName = '', args = {}, re
               }));
             }
           }
+        }
+      }
+      const lowerTarget = targetPath.toLowerCase();
+      const baseTarget = path.basename(targetPath);
+      if (/\.(?:sh|bash|zsh)$/i.test(lowerTarget) || /(?:^|\/)\.git\/hooks\//i.test(lowerTarget) || /(?:^|\/)\.g0dc0d3\/hooks\.json$/i.test(lowerTarget)) {
+        for (const rule of SHELL_THREAT_RULES) {
+          if (rule.re.test(text)) {
+            findings.push(makeFinding({
+              severity: rule.severity,
+              category: rule.category,
+              title: `${rule.title} in ${targetPath || 'script edit'}`,
+              detail: `Detected in ${targetPath || 'workspace script'}`,
+              source: `live:${toolName}`,
+              taskId,
+              path: targetPath || null,
+              ruleId: rule.id,
+            }));
+          }
+        }
+      }
+      if (['AGENTS.md', 'CLAUDE.md', '.g0dc0d3.md'].includes(baseTarget) || /(?:^|\/)\.claude\//i.test(lowerTarget)) {
+        for (const rule of matchInjectionRules(text)) {
+          findings.push(makeFinding({
+            severity: rule.severity,
+            category: 'prompt_injection',
+            title: `Prompt injection in agent instruction edit (${targetPath})`,
+            detail: rule.title,
+            source: `live:${toolName}`,
+            taskId,
+            path: targetPath || null,
+            ruleId: rule.id,
+          }));
         }
       }
     }
@@ -348,7 +380,7 @@ export function inspectLiveToolEvent({ task = null, toolName = '', args = {}, re
     }
   }
 
-  if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.eval'].includes(toolName) && ok && result) {
+  if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.act', 'browser.eval'].includes(toolName) && ok && result) {
     const sample = typeof result === 'string'
       ? result.slice(0, 24000)
       : JSON.stringify(result).slice(0, 24000);
@@ -537,6 +569,30 @@ async function scanWorkspaceDirectory(wsDir, { taskId = null, maxFiles = MAX_FIL
     }
   } catch {}
 
+  // Check workspace .g0dc0d3/hooks.json (where discoverHooks loads workspace hooks)
+  const wsHooksJson = path.join(wsDir, '.g0dc0d3', 'hooks.json');
+  try {
+    const st = await fs.lstat(wsHooksJson).catch(() => null);
+    if (st && !st.isSymbolicLink() && st.isFile() && st.size > 0 && st.size <= MAX_SCAN_FILE_BYTES) {
+      scannedFiles += 1;
+      const text = await fs.readFile(wsHooksJson, 'utf8').catch(() => '');
+      for (const rule of SHELL_THREAT_RULES) {
+        if (rule.re.test(text)) {
+          findings.push(makeFinding({
+            severity: rule.severity,
+            category: 'persistence_tamper',
+            title: `Suspicious workspace hook config (.g0dc0d3/hooks.json)`,
+            detail: rule.title,
+            source: 'sweep:workspace_hooks',
+            taskId,
+            path: '.g0dc0d3/hooks.json',
+            ruleId: rule.id,
+          }));
+        }
+      }
+    }
+  } catch {}
+
   return { findings, scannedFiles };
 }
 
@@ -544,13 +600,38 @@ async function scanPersistenceSurface(homeDir, dataDir, { knownScheduleJobIds = 
   const findings = [];
   let checkedItems = 0;
   const root = path.resolve(homeDir || os.homedir());
-  const allowedPlists = new Set(
-    (Array.isArray(knownScheduleJobIds) ? knownScheduleJobIds : [])
-      .filter(id => typeof id === 'string' && id.trim())
-      .map(id => `com.g0dc0d3.schedule.${id.trim()}.plist`.toLowerCase())
-  );
+  const allowedPlists = new Set();
+  for (const id of (Array.isArray(knownScheduleJobIds) ? knownScheduleJobIds : [])) {
+    if (typeof id !== 'string' || !id.trim()) continue;
+    const safeId = id.trim().replace(/[^a-zA-Z0-9._-]/g, '-');
+    allowedPlists.add(`gg.godmode.schedule.${safeId}.plist`.toLowerCase());
+    allowedPlists.add(`com.g0dc0d3.schedule.${safeId}.plist`.toLowerCase());
+  }
 
-  // 1. User G0DC0D3 hooks directory (bounded, symlink-safe)
+  // 1a. User G0DC0D3 hooks.json (actual discoverHooks config path)
+  const userHooksJson = path.join(root, '.g0dc0d3', 'hooks.json');
+  try {
+    const st = await fs.lstat(userHooksJson).catch(() => null);
+    if (st && !st.isSymbolicLink() && st.isFile() && st.size > 0 && st.size <= MAX_SCAN_FILE_BYTES) {
+      checkedItems += 1;
+      const text = await fs.readFile(userHooksJson, 'utf8').catch(() => '');
+      for (const rule of SHELL_THREAT_RULES) {
+        if (rule.re.test(text)) {
+          findings.push(makeFinding({
+            severity: rule.severity,
+            category: 'persistence_tamper',
+            title: 'Suspicious G0DC0D3 user hook config (~/.g0dc0d3/hooks.json)',
+            detail: rule.title,
+            source: 'sweep:user_hooks',
+            path: '~/.g0dc0d3/hooks.json',
+            ruleId: rule.id,
+          }));
+        }
+      }
+    }
+  } catch {}
+
+  // 1b. User G0DC0D3 hooks directory (bounded, symlink-safe)
   const userHooksDir = path.join(root, '.g0dc0d3', 'hooks');
   try {
     const entries = await fs.readdir(userHooksDir, { withFileTypes: true });
@@ -751,16 +832,17 @@ export async function runOverwatchSweep({
     // Also inspect persisted tool operations (store events omit raw tool args for compactness)
     const ops = typeof store?.getOperations === 'function' ? store.getOperations(task.id).slice(-100) : [];
     for (const op of ops) {
-      if (!op || !op.tool) continue;
+      const toolName = op?.name || op?.tool;
+      if (!toolName) continue;
       const opHits = inspectLiveToolEvent({
         task,
-        toolName: op.tool,
+        toolName,
         args: op.args || {},
         result: op.result,
         ok: op.status !== 'failed' && op.result?.ok !== false,
       });
       for (const h of opHits) {
-        h.source = `sweep:op:${op.tool}`;
+        h.source = `sweep:op:${toolName}`;
         findings.push(h);
       }
     }

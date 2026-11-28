@@ -265,8 +265,11 @@ export function maskToolObservation(event) {
   return {
     ...event,
     data: {
+      ...(event.data.operationId ? { operationId: event.data.operationId } : {}),
+      ...(event.data.callId ? { callId: event.data.callId } : {}),
       name,
       ok,
+      status: ok ? 'succeeded' : 'failed',
       ...(target ? { target } : {}),
       ...(errCode ? { errorCode: errCode } : {}),
       maskedSummary: stub,
@@ -286,7 +289,8 @@ export function mergeAnchoredSemantic(previousSemantic, nextSemantic) {
   if (!previousSemantic) return nextSemantic;
   if (!nextSemantic) return previousSemantic;
   const mergeLists = (prevArr, nextArr, maxItems, maxChars = 220) => {
-    const merged = sanitizeStringList([...(Array.isArray(prevArr) ? prevArr : []), ...(Array.isArray(nextArr) ? nextArr : [])], maxItems + 4, maxChars);
+    const combined = [...(Array.isArray(prevArr) ? prevArr : []), ...(Array.isArray(nextArr) ? nextArr : [])];
+    const merged = sanitizeStringList(combined, Math.max(maxItems, combined.length), maxChars);
     return merged.slice(-maxItems);
   };
   const decisions = mergeLists(previousSemantic.decisions, nextSemantic.decisions, 10);
