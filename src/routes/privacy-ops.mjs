@@ -26,6 +26,23 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, send, ru
     send(res, 200, runtime.clearOverwatchAlerts({ includeHistory: Boolean(body?.includeHistory) }));
     return true;
   }
+  if (req.method === 'GET' && url.pathname === '/api/advisor') { send(res, 200, runtime.getAdvisor()); return true; }
+  if (req.method === 'PATCH' && url.pathname === '/api/advisor') { send(res, 200, runtime.updateAdvisor(await readBody(req))); return true; }
+  if (req.method === 'POST' && url.pathname === '/api/advisor/analyze') {
+    const body = await readBody(req).catch(() => ({}));
+    send(res, 200, await runtime.analyzeAdvisorNow({ focusTaskId: body?.taskId || null, trigger: 'manual' }));
+    return true;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/advisor/apply') {
+    const body = await readBody(req);
+    send(res, 200, await runtime.applyAdvisorProposalById(body.id));
+    return true;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/advisor/dismiss') {
+    const body = await readBody(req);
+    send(res, 200, runtime.dismissAdvisorProposalById(body.id));
+    return true;
+  }
   if (req.method === 'GET' && url.pathname === '/api/router') { send(res, 200, await runtime.getRouterState()); return true; }
   if (req.method === 'PATCH' && url.pathname === '/api/router') {
     runtime.updateRouterSettings(await readBody(req));

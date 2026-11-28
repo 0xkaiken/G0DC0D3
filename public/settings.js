@@ -36,6 +36,7 @@ const SETTINGS_TAB_ALIASES = Object.freeze({
   shortcuts: { pane: 'general', scrollTo: '#settings-section-shortcuts' },
   hypertuner: { pane: 'autonomy', scrollTo: '#autotune-card' },
   overwatch: { pane: 'autonomy', scrollTo: '#overwatch-panel' },
+  advisor: { pane: 'autonomy', scrollTo: '#advisor-panel' },
   recovery: { pane: 'autonomy', scrollTo: '#settings-section-recovery' },
   prompts: { pane: 'memory', scrollTo: '#settings-section-prompts' },
   migrate: { pane: 'import' },
@@ -1949,6 +1950,7 @@ async function selectSettingsPane(pane, options = {}) {
       typeof loadModelGroups === 'function' ? loadModelGroups() : Promise.resolve(),
       typeof loadOverseer === 'function' ? loadOverseer() : Promise.resolve(),
       typeof loadOverwatch === 'function' ? loadOverwatch() : Promise.resolve(),
+      typeof loadAdvisor === 'function' ? loadAdvisor() : Promise.resolve(),
       typeof loadUltraRouter === 'function' ? loadUltraRouter() : Promise.resolve(),
       loadVeniceCatalog(),
     ]);

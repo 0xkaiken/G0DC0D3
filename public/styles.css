@@ -826,3 +826,94 @@ input[type="checkbox"] { appearance: auto; width: 18px; height: 18px; min-height
 @media (max-width: 680px) {
   .overwatch-controls-row { grid-template-columns: 1fr; }
 }
+
+/* ── Overseer Advisor Self-Improvement Proposals ─────────────────────────── */
+.advisor-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.advisor-proposals-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.advisor-proposal-card {
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.025));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.advisor-proposal-card.is-applied {
+  opacity: 0.72;
+  border-color: rgba(74, 222, 128, 0.35);
+}
+.advisor-proposal-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.advisor-kind-tag {
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+.advisor-kind-tag.kind-prompt_patch { color: #b79cff; border-color: rgba(183, 156, 255, 0.45); background: rgba(183, 156, 255, 0.12); }
+.advisor-kind-tag.kind-skill_create { color: #4ade80; border-color: rgba(74, 222, 128, 0.4); background: rgba(74, 222, 128, 0.11); }
+.advisor-kind-tag.kind-memory_rule { color: #38bdf8; border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.11); }
+.advisor-kind-tag.kind-framework_idea,
+.advisor-kind-tag.kind-routing_tune { color: #f5c46b; border-color: rgba(245, 196, 107, 0.45); background: rgba(245, 196, 107, 0.11); }
+:root[data-theme="light"] .advisor-kind-tag.kind-prompt_patch { color: #54378c; background: #ede6f7; border-color: #c9b7e6; }
+:root[data-theme="light"] .advisor-kind-tag.kind-skill_create { color: #1f6835; background: #dff2e4; border-color: #a6d6b4; }
+:root[data-theme="light"] .advisor-kind-tag.kind-memory_rule { color: #0b5a7d; background: #e1f3fc; border-color: #9ecce4; }
+:root[data-theme="light"] .advisor-kind-tag.kind-framework_idea,
+:root[data-theme="light"] .advisor-kind-tag.kind-routing_tune { color: #8c5f11; background: #fbf0da; border-color: #e4c68e; }
+.advisor-proposal-title {
+  font-size: 0.86rem;
+  color: var(--text);
+  flex: 1;
+  min-width: 140px;
+}
+.advisor-impact-pill {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.advisor-proposal-rationale {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.advisor-proposal-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+.advisor-proposal-evidence {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+.advisor-proposal-actions,
+.advisor-interject-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.advisor-interject-actions { margin-top: 8px; }
+.advisor-empty-note { margin: 0; }

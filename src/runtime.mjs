@@ -58,6 +58,15 @@ import {
   describeOverwatchSchedule,
 } from './overwatch.mjs';
 import {
+  DEFAULT_ADVISOR_SETTINGS,
+  ADVISOR_MODES,
+  MAX_PROPOSALS,
+  MAX_DISMISSED,
+  normalizeAdvisorSettings,
+  runAdvisorAnalysis,
+  applyAdvisorProposal,
+} from './overseer-advisor.mjs';
+import {
   createSubagentSession,
   driveSubagentSession,
   adoptSubagentWorktree,
@@ -782,6 +791,8 @@ export class Runtime {
     this._overwatchHomeDir = overwatchHomeDir || null;
     this._overwatchSweepRunning = false;
     this._overwatchTimer = null;
+    this._advisorRunning = false;
+    this._advisorTasksSinceRun = 0;
     if (startScheduler) {
       this._overwatchTimer = setInterval(() => {
         this.checkScheduledOverwatchTick().catch(() => {});
@@ -2061,6 +2072,7 @@ export class Runtime {
       const finalTask = this.getTask(id);
       if (finalTask?.status === 'completed') {
         try { this.autoLearnFromTask(id); } catch {}
+        try { this._maybeTriggerAutoAdvisor(id); } catch {}
       }
       return finalTask;
     })().catch(cause => {
@@ -4791,7 +4803,7 @@ export class Runtime {
       const report = await runOverwatchSweep({
         store: this.store,
         runtime: this,
-        dataDir: this.dataDir,
+        dataDir: this.store.dataDir,
         ...(this._overwatchHomeDir ? { homeDir: this._overwatchHomeDir } : {}),
         settings,
         overseer,
@@ -4821,6 +4833,133 @@ export class Runtime {
     const dueMs = Date.parse(ow.nextSweepAt);
     if (!Number.isFinite(dueMs) || now.getTime() < dueMs) return null;
     return await this.runOverwatchSweepNow({ trigger: 'scheduled' });
+  }
+  getAdvisor() {
+    const stored = this.store.getLocalState('advisorSettings', DEFAULT_ADVISOR_SETTINGS);
+    let settings;
+    try { settings = normalizeAdvisorSettings(stored || DEFAULT_ADVISOR_SETTINGS); }
+    catch { settings = { ...DEFAULT_ADVISOR_SETTINGS }; }
+    const rawProposals = this.store.getLocalState('advisorProposals', []);
+    const proposals = Array.isArray(rawProposals) ? rawProposals.slice(0, MAX_PROPOSALS) : [];
+    const lastAnalysis = this.store.getLocalState('advisorLastAnalysis', null);
+    const openProposals = proposals.filter(p => p && p.status === 'open');
+    return {
+      settings,
+      modes: ADVISOR_MODES,
+      running: Boolean(this._advisorRunning),
+      openCount: openProposals.length,
+      lastAnalysis,
+      proposals,
+    };
+  }
+  updateAdvisor(patch = {}) {
+    const current = this.getAdvisor().settings;
+    const next = normalizeAdvisorSettings(patch, current);
+    this.store.setLocalState('advisorSettings', next);
+    return this.getAdvisor();
+  }
+  async analyzeAdvisorNow({ focusTaskId = null, trigger = 'manual', signal } = {}) {
+    if (this._advisorRunning) {
+      throw fault('ADVISOR_BUSY', 'An Overseer Advisor analysis is already running.');
+    }
+    this._advisorRunning = true;
+    try {
+      const { settings, proposals: existingProposals } = this.getAdvisor();
+      const dismissedKeys = this.store.getLocalState('advisorDismissed', []);
+      const { privacy, onOutbound, extraSecrets } = this.outboundOptions();
+      const overseer = settings.useOverseerLlm ? this._resolveOverseer() : null;
+      const analysis = await runAdvisorAnalysis({
+        store: this.store,
+        runtime: this,
+        settings,
+        overseer,
+        dismissedKeys: Array.isArray(dismissedKeys) ? dismissedKeys : [],
+        existingProposals,
+        focusTaskId,
+        trigger,
+        privacy,
+        onOutbound,
+        extraSecrets,
+        signal,
+      });
+      this._advisorTasksSinceRun = 0;
+      if (!privacy.ephemeralSession) {
+        this.store.setLocalState('advisorProposals', analysis.proposals);
+        this.store.setLocalState('advisorLastAnalysis', {
+          ranAt: analysis.ranAt,
+          trigger: analysis.trigger,
+          durationMs: analysis.durationMs,
+          providerId: analysis.providerId,
+          headline: analysis.headline,
+          newCount: analysis.newCount,
+          signalsSummary: analysis.signalsSummary,
+        });
+      }
+      if (trigger === 'interject' && focusTaskId && analysis.newCount > 0) {
+        const top = analysis.proposals.find(p => p.status === 'open');
+        if (top) {
+          try {
+            this.store.appendEvent(focusTaskId, 'advisor.interjection', {
+              proposalId: top.id,
+              kind: top.kind,
+              impact: top.impact,
+              title: top.title,
+              rationale: top.rationale,
+            });
+          } catch {}
+        }
+      }
+      return { ok: true, analysis, advisor: this.getAdvisor() };
+    } finally {
+      this._advisorRunning = false;
+    }
+  }
+  async applyAdvisorProposalById(proposalId) {
+    if (this.getPrivacy().settings.ephemeralSession === true) {
+      throw Object.assign(new Error('Ephemeral / Burn Bag mode is active — applying persistent Advisor changes is paused.'), { status: 403, code: 'EPHEMERAL_SESSION' });
+    }
+    const proposals = this.store.getLocalState('advisorProposals', []);
+    const list = Array.isArray(proposals) ? [...proposals] : [];
+    const idx = list.findIndex(p => p && p.id === proposalId);
+    if (idx < 0) throw Object.assign(new Error('Advisor proposal not found.'), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+    const target = list[idx];
+    const result = await applyAdvisorProposal({ proposal: target, runtime: this, dataDir: this.store.dataDir });
+    list[idx] = { ...target, status: 'applied', appliedAt: new Date().toISOString() };
+    this.store.setLocalState('advisorProposals', list);
+    return { ok: true, result, advisor: this.getAdvisor() };
+  }
+  dismissAdvisorProposalById(proposalId) {
+    const proposals = this.store.getLocalState('advisorProposals', []);
+    const list = Array.isArray(proposals) ? [...proposals] : [];
+    const idx = list.findIndex(p => p && p.id === proposalId);
+    if (idx < 0) throw Object.assign(new Error('Advisor proposal not found.'), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+    const target = list[idx];
+    const dismissed = this.store.getLocalState('advisorDismissed', []);
+    const nextDismissed = [...new Set([target.fingerprint, ...(Array.isArray(dismissed) ? dismissed : [])].filter(Boolean))].slice(0, MAX_DISMISSED);
+    this.store.setLocalState('advisorDismissed', nextDismissed);
+    list.splice(idx, 1);
+    this.store.setLocalState('advisorProposals', list);
+    return { ok: true, advisor: this.getAdvisor() };
+  }
+  _maybeTriggerAutoAdvisor(taskId) {
+    if (this.closed || this._advisorRunning) return;
+    const { settings } = this.getAdvisor();
+    if (settings.mode === 'off') return;
+    const task = this.store.getTask(taskId);
+    if (!task || task.fixtureId || task.crewMember) return;
+    this._advisorTasksSinceRun += 1;
+    if (settings.mode === 'interject') {
+      const events = this.store.getRecentEvents(taskId, 60);
+      const toolErrors = events.filter(e => e.type === 'tool.completed' && (e.data?.result?.ok === false || e.data?.status === 'failed')).length;
+      const hadFriction = Number(task.recoveries || 0) >= 1 || toolErrors >= 2 || (task.followups || []).length >= 2;
+      if (hadFriction) {
+        this.analyzeAdvisorNow({ focusTaskId: taskId, trigger: 'interject' }).catch(() => {});
+        return;
+      }
+    }
+    if (this._advisorTasksSinceRun >= (settings.minTasksBetweenAutoRuns || 3)) {
+      this.analyzeAdvisorNow({ focusTaskId: taskId, trigger: 'digest' }).catch(() => {});
+    }
   }
   _resolveOverseer() {
     const stored = this.store.getLocalState('overseerSettings', DEFAULT_OVERSEER_SETTINGS);

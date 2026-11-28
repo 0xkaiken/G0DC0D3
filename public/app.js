@@ -1791,6 +1791,15 @@ async function executeSlashCommand(raw) {
     }
     return { handled: true };
   }
+  if (cmd === '/advise' || cmd === '/advisor') {
+    clearInput();
+    if (/^now|run|analyze/i.test(arg)) {
+      await runAdvisorAnalyzeAction({ openSettingsAfter: true });
+    } else {
+      openSettings('advisor');
+    }
+    return { handled: true };
+  }
   if (cmd === '/schedules' || cmd === '/schedule' || cmd === '/cron' || cmd === '/crons') {
     clearInput();
     openSettings('schedules');
@@ -3031,16 +3040,114 @@ let overseerData = null;
 let overseerBusy = false;
 let overwatchData = null;
 let overwatchBusy = false;
+let advisorData = null;
+let advisorBusy = false;
 
 async function loadOverseer() {
   try {
-    const [os, ow] = await Promise.all([api('/api/overseer'), api('/api/overwatch').catch(() => null)]);
+    const [os, ow, adv] = await Promise.all([
+      api('/api/overseer'),
+      api('/api/overwatch').catch(() => null),
+      api('/api/advisor').catch(() => null),
+    ]);
     overseerData = os;
     state.overseer = os;
     if (ow) { overwatchData = ow; state.overwatch = ow; }
+    if (adv) { advisorData = adv; state.advisor = adv; }
     renderOverseerSection();
     renderOverseerEdge();
   } catch {}
+}
+
+async function loadAdvisor() {
+  try {
+    advisorData = await api('/api/advisor');
+    state.advisor = advisorData;
+    renderOverseerSection();
+    renderOverseerEdge();
+  } catch {}
+}
+
+async function updateAdvisorSettings(patch) {
+  if (advisorBusy) return;
+  advisorBusy = true;
+  renderOverseerSection();
+  renderOverseerEdge();
+  try {
+    advisorData = await api('/api/advisor', { method: 'PATCH', body: JSON.stringify(patch) });
+    state.advisor = advisorData;
+    const lbl = advisorData.settings?.mode === 'interject'
+      ? 'Proactive Interject'
+      : advisorData.settings?.mode === 'digest'
+        ? 'Quiet Digest'
+        : 'Off';
+    toast(`Overseer Advisor: ${lbl}.`);
+  } catch (error) {
+    toast(error.message || 'Could not update Advisor settings.');
+  } finally {
+    advisorBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+  }
+}
+
+async function runAdvisorAnalyzeAction({ openSettingsAfter = false } = {}) {
+  if (advisorBusy) return;
+  advisorBusy = true;
+  renderOverseerSection();
+  renderOverseerEdge();
+  try {
+    const res = await api('/api/advisor/analyze', { method: 'POST', body: JSON.stringify({ taskId: selectedId || null }) });
+    if (res.advisor) { advisorData = res.advisor; state.advisor = res.advisor; }
+    toast(`Advisor: ${res.analysis?.headline || 'Analysis finished.'}`);
+    if (openSettingsAfter) openSettings('advisor');
+  } catch (error) {
+    toast(error.message || 'Advisor analysis failed.');
+  } finally {
+    advisorBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+  }
+}
+
+async function applyAdvisorProposalAction(id) {
+  if (advisorBusy || !id) return;
+  advisorBusy = true;
+  renderOverseerSection();
+  try {
+    const res = await api('/api/advisor/apply', { method: 'POST', body: JSON.stringify({ id }) });
+    if (res.advisor) { advisorData = res.advisor; state.advisor = res.advisor; }
+    if (res.result?.kind === 'framework_spec' && res.result?.spec) {
+      try { await navigator.clipboard.writeText(res.result.spec); toast('Framework spec copied to clipboard — paste into GODCODƎ to build it!'); }
+      catch { toast(res.result.detail || 'Framework brief ready.'); }
+    } else {
+      toast(res.result?.detail || 'Improvement applied.');
+    }
+    if (typeof refresh === 'function') await refresh().catch(() => {});
+  } catch (error) {
+    toast(error.message || 'Could not apply suggestion.');
+  } finally {
+    advisorBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+  }
+}
+
+async function dismissAdvisorProposalAction(id) {
+  if (advisorBusy || !id) return;
+  advisorBusy = true;
+  renderOverseerSection();
+  try {
+    const res = await api('/api/advisor/dismiss', { method: 'POST', body: JSON.stringify({ id }) });
+    if (res.advisor) { advisorData = res.advisor; state.advisor = res.advisor; }
+    toast('Suggestion dismissed (will not repeat).');
+  } catch (error) {
+    toast(error.message || 'Could not dismiss suggestion.');
+  } finally {
+    advisorBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+  }
 }
 
 async function loadOverwatch() {
@@ -3247,7 +3354,17 @@ function renderOverseerEdge() {
       return `<div class="overseer-pop-overwatch">
         <div class="overseer-pop-status"><span class="svc-dot ${owTone}" aria-hidden="true"></span><span><strong>Overwatch</strong> · ${escapeHTML(owLabel)}${owAlerts > 0 ? ` (${owAlerts} alert${owAlerts === 1 ? '' : 's'})` : owLast?.status === 'all_clear' ? ' · Clean' : ''}</span></div>
         <button type="button" class="button button-secondary svc-action-btn" data-overwatch-sweep-now ${overwatchBusy ? 'disabled' : ''}>${overwatchBusy ? 'Sweeping…' : 'Sweep now'}</button>
-      </div>`;
+      </div>
+      ${(() => {
+        const adv = advisorData || state.advisor;
+        const advMode = adv?.settings?.mode || 'off';
+        const advOpen = Number(adv?.openCount || 0);
+        const advLabel = advMode === 'interject' ? 'Proactive' : advMode === 'digest' ? 'Digest' : 'Off';
+        return `<div class="overseer-pop-overwatch">
+          <div class="overseer-pop-status"><span class="svc-dot ${advOpen > 0 || advMode !== 'off' ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span><span><strong>Advisor</strong> · ${escapeHTML(advLabel)}${advOpen > 0 ? ` (${advOpen} idea${advOpen === 1 ? '' : 's'})` : ''}</span></div>
+          <button type="button" class="button button-secondary svc-action-btn" data-advisor-analyze-now ${advisorBusy ? 'disabled' : ''}>${advisorBusy ? 'Analyzing…' : 'Advise'}</button>
+        </div>`;
+      })()}`;
     })()}
     <div class="overseer-pop-foot">
       <span class="field-help">${patternCount} learned 0ms ${patternCount === 1 ? 'pattern' : 'patterns'} · ${stratCount} ${stratCount === 1 ? 'bandit' : 'bandits'}</span>
@@ -3402,6 +3519,92 @@ function renderOverwatchPanelHtml() {
   </div>`;
 }
 
+function renderAdvisorPanelHtml() {
+  const adv = advisorData || state.advisor;
+  const s = adv?.settings || { mode: 'off', useOverseerLlm: true, allowPromptProposals: true, allowSkillProposals: true, allowFrameworkProposals: true };
+  const modes = Array.isArray(adv?.modes) && adv.modes.length ? adv.modes : [
+    { id: 'off', label: 'Off', description: 'No automatic suggestions. You can still click Analyze anytime.' },
+    { id: 'digest', label: 'Quiet Digest', description: 'Silently spots prompt, skill, and workflow upgrades in the background without interrupting.' },
+    { id: 'interject', label: 'Proactive Interject', description: 'Surfaces a non-blocking suggestion when a task hits repeated friction, retries, or recurring corrections.' },
+  ];
+  const curDesc = modes.find(m => m.id === s.mode)?.description || '';
+  const proposals = Array.isArray(adv?.proposals) ? adv.proposals : [];
+  const openCount = Number(adv?.openCount || proposals.filter(p => p.status === 'open').length);
+  const last = adv?.lastAnalysis || null;
+  const pillCls = openCount > 0 ? 'svc-connected' : s.mode !== 'off' ? 'svc-connected' : '';
+  const pillText = s.mode === 'interject'
+    ? `Proactive${openCount > 0 ? ` · ${openCount} idea${openCount === 1 ? '' : 's'}` : ''}`
+    : s.mode === 'digest'
+      ? `Digest${openCount > 0 ? ` · ${openCount} idea${openCount === 1 ? '' : 's'}` : ''}`
+      : (openCount > 0 ? `${openCount} idea${openCount === 1 ? '' : 's'}` : 'Off');
+
+  const kindLabels = {
+    prompt_patch: 'Prompt',
+    skill_create: '/Skill',
+    memory_rule: 'Memory',
+    routing_tune: 'Config',
+    framework_idea: 'Framework',
+  };
+  const applyLabels = {
+    prompt_patch: 'Apply to prompt',
+    skill_create: 'Save /skill',
+    memory_rule: 'Save to Memory',
+    routing_tune: 'Apply setting',
+    framework_idea: 'Copy brief',
+  };
+
+  const cardsHtml = proposals.length
+    ? `<div class="advisor-proposals-list">${proposals.slice(0, 8).map(p => {
+        const applied = p.status === 'applied';
+        const kindTag = kindLabels[p.kind] || p.kind || 'Idea';
+        const btnLabel = applyLabels[p.kind] || 'Apply';
+        return `<div class="advisor-proposal-card ${applied ? 'is-applied' : ''} impact-${escapeHTML(p.impact || 'medium')}">
+          <div class="advisor-proposal-top">
+            <span class="advisor-kind-tag kind-${escapeHTML(p.kind || 'framework_idea')}">${escapeHTML(kindTag)}</span>
+            <strong class="advisor-proposal-title">${escapeHTML(p.title)}</strong>
+            <span class="advisor-impact-pill">${escapeHTML(p.impact || 'medium')}</span>
+          </div>
+          <p class="advisor-proposal-rationale">${escapeHTML(p.rationale)}</p>
+          <div class="advisor-proposal-foot">
+            <span class="advisor-proposal-evidence">${escapeHTML(p.evidence || '')}</span>
+            <div class="advisor-proposal-actions">
+              ${applied
+                ? '<span class="import-done-pill">Applied ✓</span>'
+                : `<button type="button" class="button button-primary svc-action-btn" data-advisor-apply="${escapeHTML(p.id)}" ${advisorBusy ? 'disabled' : ''}>${escapeHTML(btnLabel)}</button>
+                   <button type="button" class="button button-quiet svc-action-btn" data-advisor-dismiss="${escapeHTML(p.id)}" ${advisorBusy ? 'disabled' : ''}>Dismiss</button>`}
+            </div>
+          </div>
+        </div>`;
+      }).join('')}</div>`
+    : (last ? `<p class="field-help advisor-empty-note">✓ ${escapeHTML(last.headline || 'No open suggestions right now.')}</p>` : '');
+
+  return `<div id="advisor-panel" class="overwatch-panel advisor-panel">
+    <div class="overseer-head">
+      <div>
+        <h4>Overseer Advisor <span class="acp-proto-badge">Self-Improve</span></h4>
+        <p class="field-help">Spots opportunities to sharpen your prompts, turn repeated tasks into <code>/skills</code>, save recurring corrections into Memory 3.0, or draft G0DM0D3 framework improvements — with 1-click Apply.</p>
+      </div>
+      <div class="overseer-head-actions">
+        <span class="svc-status-pill ${pillCls}">${escapeHTML(pillText)}</span>
+        <button type="button" class="button button-secondary svc-action-btn" data-advisor-analyze-now ${advisorBusy ? 'disabled' : ''}>${advisorBusy ? 'Analyzing…' : 'Analyze now'}</button>
+      </div>
+    </div>
+    <div class="overseer-posture-wrap">
+      <span class="overseer-posture-label">Advisor Interjection Mode</span>
+      <div class="overseer-posture-row" role="group" aria-label="Overseer Advisor mode">
+        ${modes.map(m => `<button type="button" class="overseer-posture-btn ${m.id === s.mode ? 'active' : ''}" data-advisor-mode="${escapeHTML(m.id)}" aria-pressed="${m.id === s.mode ? 'true' : 'false'}" ${advisorBusy ? 'disabled' : ''}>${escapeHTML(m.label)}</button>`).join('')}
+      </div>
+      <p class="field-help overseer-posture-help">${escapeHTML(curDesc)}</p>
+    </div>
+    <div class="advisor-toggles">
+      <label class="check-setting"><input type="checkbox" id="advisor-prompts-toggle" ${s.allowPromptProposals !== false ? 'checked' : ''} ${advisorBusy ? 'disabled' : ''}> Suggest prompt &amp; Memory 3.0 upgrades</label>
+      <label class="check-setting"><input type="checkbox" id="advisor-skills-toggle" ${s.allowSkillProposals !== false ? 'checked' : ''} ${advisorBusy ? 'disabled' : ''}> Draft reusable <code>/skills</code> from repeated workflows</label>
+      <label class="check-setting"><input type="checkbox" id="advisor-framework-toggle" ${s.allowFrameworkProposals !== false ? 'checked' : ''} ${advisorBusy ? 'disabled' : ''}> Propose G0DM0D3 framework &amp; tool improvements</label>
+    </div>
+    ${cardsHtml}
+  </div>`;
+}
+
 function renderOverseerSection() {
   const container = $('#overseer-section');
   if (!container) return;
@@ -3492,6 +3695,7 @@ function renderOverseerSection() {
       </div>
     </div>
     ${renderOverwatchPanelHtml()}
+    ${renderAdvisorPanelHtml()}
     ${learnedHtml}${patternsHtml}`;
   if (container.dataset.lastHtml === nextSectionHtml) return;
   const focusedEl = document.activeElement;
@@ -4727,6 +4931,11 @@ function renderTimeline(events, total, task) {
       const sa = event.data;
       const key = `subagent-${event.id ?? event.seq}`;
       messages.push(`<details class="subagent-card" data-disclosure="${escapeHTML(key)}" ${openDetails.has(key) ? 'open' : ''}><summary class="subagent-card-summary"><span class="subagent-badge">${escapeHTML(sa.role || 'explore')}</span><span class="subagent-provider">${escapeHTML(providerById(sa.providerId)?.label || sa.providerId || 'model')}</span><span class="subagent-meta">${escapeHTML(`${sa.calls || 1} call${sa.calls === 1 ? '' : 's'} · ${duration(sa.durationMs || 0)}`)}</span></summary><div class="subagent-card-body">${formatMessageBody(sa.summary, true)}</div></details>`);
+    } else if (event.type === 'advisor.interjection' && event.data?.title) {
+      flush();
+      const ad = event.data;
+      const aKey = `advisor-${event.id ?? event.seq}`;
+      messages.push(`<details class="overseer-receipt advisor-interject-receipt" data-disclosure="${escapeHTML(aKey)}" ${openDetails.has(aKey) ? 'open' : ''}><summary><span aria-hidden="true">✦</span><span class="overseer-receipt-title">Overseer Advisor · ${escapeHTML(ad.title)}</span><span>${escapeHTML(ad.kind || 'suggestion')} · ${escapeHTML(ad.impact || 'medium')}</span></summary><div class="overseer-receipt-body"><p class="overseer-receipt-guidance">${escapeHTML(ad.rationale || '')}</p><div class="advisor-interject-actions"><button type="button" class="button button-primary svc-action-btn" data-advisor-apply-inline="${escapeHTML(ad.proposalId || '')}">Apply 1-click</button><button type="button" class="button button-quiet svc-action-btn" data-advisor-open-panel>Review all in Settings →</button></div></div></details>`);
     } else if (['overseer.advised', 'overseer.audited', 'overseer.coached'].includes(event.type)) {
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
@@ -6623,6 +6832,7 @@ function renderCommands() {
     { kind: 'action', title: 'Open Overseer Quick Controls', detail: 'Toggle Overseer auto-recovery & soft-refusal judge', keywords: 'overseer judge refusal unblock recovery', run: () => toggleOverseerPopover(true) },
     { kind: 'action', title: 'Overseer Overwatch Security Sweep (/overwatch)', detail: 'Configure Off / Scheduled Daily / Active Monitor security sweeps', keywords: 'overwatch security sweep malware injection monitor audit overseer /overwatch', run: () => openSettings('overwatch') },
     { kind: 'action', title: 'Run Overwatch Security Sweep Now (/sweep)', detail: 'Audit agent traces, memories, workspaces, hooks & LaunchAgents right now', keywords: 'overwatch security sweep scan malware injection audit now /sweep', run: () => runOverwatchSweepAction({ openSettingsAfter: true }) },
+    { kind: 'action', title: 'Overseer Advisor · Improvement Suggestions (/advise)', detail: 'Review or enable proactive prompt, /skill, Memory 3.0 & framework upgrade proposals', keywords: 'advisor advise interject suggest improve prompt skill memory framework overseer /advise', run: () => openSettings('advisor') },
     { kind: 'action', title: 'Choose Theme…', detail: 'Switch between 10 dark & light workspace themes (/theme)', keywords: 'theme skin appearance dark light color /theme', run: () => window.G0DThemes?.togglePopover?.(true) },
     { kind: 'action', title: 'Hardened Security Mode (Red Team / Bounty)', detail: 'Strict ZDR + secret scrubbing + Ask Shell gate + Ephemeral Burn Bag', keywords: 'hardened security red team bounty opsec zdr privacy', run: () => { openSettings('privacy'); } },
     { kind: 'action', title: 'Open Privacy & ZDR Shield', detail: 'Zero telemetry, Hardened/Lockdown, Target Scope & Burn Bag (/privacy)', keywords: 'privacy zdr zero telemetry airgap lockdown local only audit burn scope /privacy /zdr', run: () => openSettings('privacy') },
@@ -9352,6 +9562,18 @@ $('#overseer-section')?.addEventListener('change', event => {
   }
   if (event.target?.id === 'overwatch-pause-toggle') {
     updateOverwatchSettings({ pauseOnCritical: event.target.checked });
+    return;
+  }
+  if (event.target?.id === 'advisor-prompts-toggle') {
+    updateAdvisorSettings({ allowPromptProposals: event.target.checked });
+    return;
+  }
+  if (event.target?.id === 'advisor-skills-toggle') {
+    updateAdvisorSettings({ allowSkillProposals: event.target.checked });
+    return;
+  }
+  if (event.target?.id === 'advisor-framework-toggle') {
+    updateAdvisorSettings({ allowFrameworkProposals: event.target.checked });
   }
 });
 $('#overseer-section')?.addEventListener('input', event => {
@@ -9366,6 +9588,13 @@ $('#overseer-section')?.addEventListener('click', event => {
   if (owModeBtn) { updateOverwatchSettings({ mode: owModeBtn.dataset.overwatchMode }); return; }
   if (event.target.closest('[data-overwatch-sweep-now]')) { runOverwatchSweepAction(); return; }
   if (event.target.closest('[data-overwatch-clear-alerts]')) { clearOverwatchAlertsAction(false); return; }
+  const advModeBtn = event.target.closest('[data-advisor-mode]');
+  if (advModeBtn) { updateAdvisorSettings({ mode: advModeBtn.dataset.advisorMode }); return; }
+  if (event.target.closest('[data-advisor-analyze-now]')) { runAdvisorAnalyzeAction(); return; }
+  const advApply = event.target.closest('[data-advisor-apply]');
+  if (advApply) { applyAdvisorProposalAction(advApply.dataset.advisorApply); return; }
+  const advDismiss = event.target.closest('[data-advisor-dismiss]');
+  if (advDismiss) { dismissAdvisorProposalAction(advDismiss.dataset.advisorDismiss); return; }
   if (event.target.closest('[data-save-overseer-directives]')) {
     const val = overseerDirectivesDraft ?? $('#overseer-custom-instructions')?.value ?? '';
     updateOverseerSettings({ customInstructions: val });
@@ -10221,6 +10450,10 @@ $('#overseer-popover')?.addEventListener('click', async event => {
     await runOverwatchSweepAction();
     return;
   }
+  if (event.target.closest('[data-advisor-analyze-now]')) {
+    await runAdvisorAnalyzeAction({ openSettingsAfter: true });
+    return;
+  }
   if (event.target.closest('[data-overseer-pop-settings]')) {
     toggleOverseerPopover(false);
     openSettings('autonomy', { scrollTo: '#overseer-section' });
@@ -10242,6 +10475,11 @@ $('#overseer-popover')?.addEventListener('change', event => {
   } else if (t.id === 'overseer-pop-coach') {
     updateOverseerSettings({ autoCoachLongRuns: t.checked });
   }
+});
+$('#panel-timeline')?.addEventListener('click', (event) => {
+  const inlineApply = event.target.closest('[data-advisor-apply-inline]');
+  if (inlineApply) { applyAdvisorProposalAction(inlineApply.dataset.advisorApplyInline); return; }
+  if (event.target.closest('[data-advisor-open-panel]')) { openSettings('advisor'); }
 });
 const flushPendingOverseerHtml = (el) => {
   if (!el?.dataset?.pendingHtml || overseerBusy) return;
@@ -10345,6 +10583,7 @@ window.toast = toast;
     { cmd: '/import', hint: 'Migrate chat history from Claude Code, Codex, Antigravity, Gemini or exports' },
     { cmd: '/overwatch', hint: 'Configure Overseer Overwatch security sweeps (Off / Daily / Active)' },
     { cmd: '/sweep', hint: 'Run an immediate Overseer Overwatch security sweep' },
+    { cmd: '/advise', hint: 'Overseer Advisor — review or generate prompt, /skill & framework upgrades' },
     { cmd: '/remember', hint: 'Save a note to persistent memory (/remember <note>)' },
     { cmd: '/memory', hint: 'Search or manage persistent memory (/memory [query])' },
     { cmd: '/skill', hint: 'Save reusable skill (/skill save <name> <instructions>)' },
