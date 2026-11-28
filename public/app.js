@@ -9564,6 +9564,24 @@ document.addEventListener('close', (event) => {
   if (idx >= 0) modalDialogStack.splice(idx, 1);
 }, true);
 
+let backdropDownDialog = null;
+const isOutsideDialogRect = (dlg, event) => {
+  if (!dlg || dlg.tagName !== 'DIALOG' || !dlg.open || event.target !== dlg) return false;
+  if (dlg.closest('#code-dock') || dlg.dataset.backdropDismiss === 'false') return false;
+  const rect = dlg.getBoundingClientRect();
+  if (!rect.width && !rect.height) return false;
+  return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+};
+document.addEventListener('pointerdown', (event) => {
+  backdropDownDialog = isOutsideDialogRect(event.target, event) ? event.target : null;
+}, true);
+document.addEventListener('click', (event) => {
+  const dlg = backdropDownDialog;
+  backdropDownDialog = null;
+  if (!dlg || dlg !== event.target || !isOutsideDialogRect(dlg, event)) return;
+  dlg.close();
+});
+
 document.addEventListener('keydown', (event) => {
   let openModalDialog = event.target?.closest?.('dialog[open]:not(#code-dock dialog)');
   if (!openModalDialog) {
