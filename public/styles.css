@@ -793,6 +793,9 @@ input[type="checkbox"] { appearance: auto; width: 18px; height: 18px; min-height
 .overwatch-finding-row.sev-critical .overwatch-sev { color: #f87171; border-color: rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.12); }
 .overwatch-finding-row.sev-high .overwatch-sev { color: #f5c46b; border-color: rgba(245, 196, 107, 0.45); background: rgba(245, 196, 107, 0.12); }
 .overwatch-finding-row.sev-medium .overwatch-sev { color: #b79cff; border-color: rgba(183, 156, 255, 0.45); background: rgba(183, 156, 255, 0.12); }
+:root[data-theme="light"] .overwatch-finding-row.sev-critical .overwatch-sev { color: #b91c1c; border-color: rgba(185, 28, 28, 0.35); background: rgba(220, 38, 38, 0.1); }
+:root[data-theme="light"] .overwatch-finding-row.sev-high .overwatch-sev { color: #92400e; border-color: rgba(180, 83, 9, 0.35); background: rgba(217, 119, 6, 0.12); }
+:root[data-theme="light"] .overwatch-finding-row.sev-medium .overwatch-sev { color: #5b21b6; border-color: rgba(109, 40, 217, 0.32); background: rgba(124, 58, 237, 0.1); }
 .overwatch-finding-copy {
   display: flex;
   flex-direction: column;

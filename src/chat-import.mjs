@@ -1,4 +1,5 @@
-import { promises as fs } from 'node:fs';
+import { createReadStream, promises as fs } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -55,9 +56,12 @@ export const HARNESS_META = Object.freeze({
   },
 });
 
-const MAX_SCAN_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_SCAN_FILE_BYTES = 256 * 1024 * 1024;
+const MAX_JSON_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_PREVIEW_BYTES = 4 * 1024 * 1024;
 const MAX_DISCOVERED_PER_HARNESS = 120;
+const MAX_COLLECT_SCAN_FILES = 2000;
+const MAX_BATCH_IMPORT_SESSIONS = 200;
 const MAX_TURNS_PER_IMPORT = 160;
 const MAX_OBJECTIVE_CHARS = 28000;
 const MAX_FOLLOWUP_CHARS = 11500;
@@ -105,6 +109,10 @@ function deriveTitle(explicitTitle, messages, fallback = 'Imported conversation'
 
 function extractTextParts(content, { includeThinking = false } = {}) {
   if (typeof content === 'string') return { text: content.trim(), thinking: '' };
+  if (content && typeof content === 'object' && !Array.isArray(content)) {
+    const val = typeof content.text === 'string' ? content.text : typeof content.content === 'string' ? content.content : typeof content.value === 'string' ? content.value : '';
+    return { text: val.trim(), thinking: '' };
+  }
   if (!Array.isArray(content)) return { text: '', thinking: '' };
   const textParts = [];
   const thinkParts = [];
@@ -188,11 +196,12 @@ export function parseClaudeJsonl(rawText, meta = {}) {
   const lines = String(rawText || '').split('\n');
   const rawMessages = [];
   let title = '';
-  let sessionId = meta.sourceId || '';
+  let sessionId = '';
   let cwd = null;
   let model = null;
   let startedAt = null;
   let updatedAt = null;
+  let pendingThinking = '';
 
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -218,6 +227,7 @@ export function parseClaudeJsonl(rawText, meta = {}) {
     }
 
     if (obj.type === 'user' && obj.message) {
+      pendingThinking = '';
       const { text } = extractTextParts(obj.message.content);
       if (text && !isClaudeSystemWrapper(text)) {
         rawMessages.push({ role: 'user', text, time: ts });
@@ -230,15 +240,19 @@ export function parseClaudeJsonl(rawText, meta = {}) {
         model = obj.message.model;
       }
       const { text, thinking } = extractTextParts(obj.message.content, { includeThinking: true });
-      if (text) {
-        rawMessages.push({ role: 'assistant', text, thinking, time: ts, model: obj.message.model || model });
+      if (thinking && !text) {
+        pendingThinking = pendingThinking ? `${pendingThinking}\n\n${thinking}` : thinking;
+      } else if (text) {
+        const mergedThinking = [pendingThinking, thinking].filter(Boolean).join('\n\n');
+        pendingThinking = '';
+        rawMessages.push({ role: 'assistant', text, thinking: mergedThinking, time: ts, model: obj.message.model || model });
       }
     }
   }
 
   const messages = mergeConsecutiveTurns(rawMessages);
-  if (!messages.length) return null;
-  const resolvedId = sessionId || sha16(meta.sourcePath || rawText.slice(0, 512));
+  if (!messages.length || !messages.some(m => m.role === 'user')) return null;
+  const resolvedId = sessionId || meta.sourceId || sha16(meta.sourcePath || rawText.slice(0, 512));
   return {
     harness: 'claude',
     harnessLabel: HARNESS_META.claude.label,
@@ -262,18 +276,19 @@ function stripCodexUserWrapper(text) {
     .replace(/<permissions instructions>[\s\S]*?<\/permissions instructions>/gi, '')
     .replace(/<collaboration_mode>[\s\S]*?<\/collaboration_mode>/gi, '')
     .replace(/<INSTRUCTIONS>[\s\S]*?<\/INSTRUCTIONS>/gi, '')
+    .replace(/<user_instructions>[\s\S]*?<\/user_instructions>/gi, '')
     .replace(/<turn_aborted>[\s\S]*?<\/turn_aborted>/gi, '')
     .trim();
   if (!stripped) return '';
-  if (/^#\s*AGENTS\.md instructions for\b/i.test(stripped)) return '';
+  if (/^(?:#+\s*)?AGENTS\.md instructions\b/i.test(stripped)) return '';
   return stripped;
 }
 
 export function parseCodexJsonl(rawText, meta = {}) {
   const lines = String(rawText || '').split('\n');
   const rawMessages = [];
-  let sessionId = meta.sourceId || '';
-  let cwd = meta.sourceCwd || null;
+  let sessionId = '';
+  let cwd = null;
   let model = null;
   let startedAt = null;
   let updatedAt = null;
@@ -336,15 +351,15 @@ export function parseCodexJsonl(rawText, meta = {}) {
   for (const m of chosen) rawMessages.push(m);
 
   const messages = mergeConsecutiveTurns(rawMessages);
-  if (!messages.length) return null;
-  const resolvedId = sessionId || sha16(meta.sourcePath || rawText.slice(0, 512));
+  if (!messages.length || !messages.some(m => m.role === 'user')) return null;
+  const resolvedId = sessionId || meta.sourceId || sha16(meta.sourcePath || rawText.slice(0, 512));
   return {
     harness: 'codex',
     harnessLabel: HARNESS_META.codex.label,
     sourceId: resolvedId,
     importKey: `codex:${resolvedId}`,
     title: deriveTitle('', messages, 'Codex session'),
-    sourceCwd: cwd,
+    sourceCwd: cwd || meta.sourceCwd || null,
     originalModel: model,
     startedAt: startedAt || meta.mtimeIso || new Date().toISOString(),
     updatedAt: updatedAt || meta.mtimeIso || startedAt || new Date().toISOString(),
@@ -386,13 +401,15 @@ export function parseAntigravityJsonl(rawText, meta = {}) {
 
     const type = String(obj.type || '').toUpperCase();
     if (type === 'USER_INPUT') {
-      const cleaned = cleanAntigravityUserInput(typeof obj.content === 'string' ? obj.content : '');
+      const rawContent = typeof obj.content === 'string' ? obj.content : extractTextParts(obj.content).text;
+      const cleaned = cleanAntigravityUserInput(rawContent);
       if (cleaned) rawMessages.push({ role: 'user', text: cleaned, time: ts });
       continue;
     }
     if (type === 'PLANNER_RESPONSE') {
       if (typeof obj.model === 'string' && obj.model) model = obj.model;
-      const content = typeof obj.content === 'string' ? obj.content.trim() : '';
+      const rawResp = typeof obj.content === 'string' ? obj.content : extractTextParts(obj.content).text;
+      const content = rawResp.trim();
       const thinking = typeof obj.thinking === 'string' ? obj.thinking.trim() : '';
       if (content) {
         rawMessages.push({ role: 'assistant', text: content, thinking, time: ts, model: obj.model || model });
@@ -401,7 +418,8 @@ export function parseAntigravityJsonl(rawText, meta = {}) {
   }
 
   const messages = mergeConsecutiveTurns(rawMessages);
-  if (!messages.length) return null;
+  // Skip internal subagent brain directories that never had an interactive USER_INPUT
+  if (!messages.length || !messages.some(m => m.role === 'user')) return null;
   const resolvedId = meta.sourceId || sha16(meta.sourcePath || rawText.slice(0, 512));
   return {
     harness: 'antigravity',
@@ -544,19 +562,50 @@ function parseClaudeWebConversation(conv) {
   };
 }
 
+function isSeqExcluded(seq, exclusions) {
+  if (!Number.isFinite(seq) || !Array.isArray(exclusions) || !exclusions.length) return false;
+  for (const range of exclusions) {
+    if (Array.isArray(range) && range.length >= 2 && seq >= Number(range[0]) && seq <= Number(range[1])) return true;
+  }
+  return false;
+}
+
 function parseG0dExport(obj) {
   if (!obj || typeof obj !== 'object' || !obj.task || !Array.isArray(obj.events)) return null;
   const task = obj.task;
+  const exclusions = Array.isArray(task.historyExclusions) ? task.historyExclusions : [];
   const rawMessages = [];
   if (typeof task.objective === 'string' && task.objective.trim()) {
     rawMessages.push({ role: 'user', text: task.objective.trim(), time: toIso(task.createdAt) });
   }
   const followupById = new Map((Array.isArray(task.followups) ? task.followups : []).map(f => [f.id, f]));
+  const seenFollowupIds = new Set();
   for (const ev of obj.events) {
     if (!ev || typeof ev !== 'object') continue;
+    if (isSeqExcluded(ev.seq, exclusions)) continue;
     if (ev.type === 'user.message') {
-      const msg = followupById.get(ev.data?.id)?.message || ev.data?.message;
+      const fid = ev.data?.id;
+      if (fid && seenFollowupIds.has(fid)) continue;
+      if (fid) seenFollowupIds.add(fid);
+      const msg = followupById.get(fid)?.message || ev.data?.message;
       if (typeof msg === 'string' && msg.trim()) rawMessages.push({ role: 'user', text: msg.trim(), time: toIso(ev.time) });
+    } else if (ev.type === 'user.messages.applied') {
+      const ids = Array.isArray(ev.data?.ids) ? ev.data.ids : [];
+      const msgs = Array.isArray(ev.data?.messages) ? ev.data.messages : [];
+      if (ids.length) {
+        for (let i = 0; i < ids.length; i++) {
+          const fid = ids[i];
+          if (fid && seenFollowupIds.has(fid)) continue;
+          if (fid) seenFollowupIds.add(fid);
+          const msg = followupById.get(fid)?.message || (typeof msgs[i] === 'string' ? msgs[i] : msgs[i]?.message);
+          if (typeof msg === 'string' && msg.trim()) rawMessages.push({ role: 'user', text: msg.trim(), time: toIso(ev.time) });
+        }
+      } else {
+        for (const item of msgs) {
+          const msg = typeof item === 'string' ? item : item?.message;
+          if (typeof msg === 'string' && msg.trim()) rawMessages.push({ role: 'user', text: msg.trim(), time: toIso(ev.time) });
+        }
+      }
     } else if (ev.type === 'model.response' && !ev.data?.superseded && ev.data?.response?.type === 'message' && typeof ev.data.response.text === 'string') {
       rawMessages.push({
         role: 'assistant',
@@ -733,9 +782,9 @@ export function parseUploadedExport(rawText, filename = 'export.json') {
   return [];
 }
 
-async function readFileBounded(filePath, maxBytes = MAX_PREVIEW_BYTES) {
+async function readFileBounded(filePath, maxBytes = MAX_PREVIEW_BYTES, { maxAllowedBytes = MAX_SCAN_FILE_BYTES } = {}) {
   const st = await fs.stat(filePath);
-  if (!st.isFile() || st.size === 0 || st.size > MAX_SCAN_FILE_BYTES) return { text: '', size: st.size, mtimeMs: st.mtimeMs, skipped: true };
+  if (!st.isFile() || st.size === 0 || st.size > maxAllowedBytes) return { text: '', size: st.size, mtimeMs: st.mtimeMs, skipped: true };
   if (st.size <= maxBytes) {
     const text = await fs.readFile(filePath, 'utf8');
     return { text, size: st.size, mtimeMs: st.mtimeMs, skipped: false };
@@ -759,23 +808,64 @@ async function readFileBounded(filePath, maxBytes = MAX_PREVIEW_BYTES) {
   }
 }
 
+async function readFilteredJsonlStream(filePath, harness, maxKeepBytes = 24 * 1024 * 1024) {
+  const kept = [];
+  let keptBytes = 0;
+  const stream = createReadStream(filePath, { encoding: 'utf8', highWaterMark: 128 * 1024 });
+  const rl = createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const rawLine of rl) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      let keep = false;
+      if (harness === 'antigravity') {
+        keep = line.includes('"USER_INPUT"') || line.includes('"PLANNER_RESPONSE"');
+      } else if (harness === 'codex') {
+        keep = line.includes('"session_meta"') || line.includes('"turn_context"') || line.includes('"event_msg"') || line.includes('"response_item"');
+      } else if (harness === 'claude') {
+        keep = line.includes('"type":"user"') || line.includes('"type": "user"')
+          || line.includes('"type":"assistant"') || line.includes('"type": "assistant"');
+      } else {
+        keep = true;
+      }
+      if (!keep) continue;
+      const lineBytes = Buffer.byteLength(line, 'utf8') + 1;
+      if (keptBytes + lineBytes > maxKeepBytes) {
+        // Keep the initial metadata/first user turn + slide the remaining window so recent turns are never lost
+        if (kept.length > 4) {
+          const dropped = kept.splice(2, 1)[0];
+          keptBytes -= Buffer.byteLength(dropped, 'utf8') + 1;
+        }
+        if (keptBytes + lineBytes > maxKeepBytes) continue;
+      }
+      kept.push(line);
+      keptBytes += lineBytes;
+    }
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+  return kept.join('\n');
+}
+
 async function collectFiles(dir, matchFn, { maxDepth = 4, limit = 400 } = {}) {
   const results = [];
   async function walk(current, depth) {
-    if (depth > maxDepth || results.length >= limit) return;
+    if (depth > maxDepth || results.length >= MAX_COLLECT_SCAN_FILES) return;
     let entries;
     try { entries = await fs.readdir(current, { withFileTypes: true }); }
     catch { return; }
     for (const entry of entries) {
-      if (results.length >= limit) break;
+      if (results.length >= MAX_COLLECT_SCAN_FILES) break;
+      if (entry.isSymbolicLink()) continue;
       const full = path.join(current, entry.name);
       if (entry.isDirectory()) {
         if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'subagents') continue;
         await walk(full, depth + 1);
       } else if (entry.isFile() && matchFn(entry.name, full)) {
         try {
-          const st = await fs.stat(full);
-          if (st.size > 0 && st.size <= MAX_SCAN_FILE_BYTES) {
+          const st = await fs.lstat(full);
+          if (!st.isSymbolicLink() && st.isFile() && st.size > 0 && st.size <= MAX_SCAN_FILE_BYTES) {
             results.push({ path: full, mtimeMs: st.mtimeMs, size: st.size });
           }
         } catch {}
@@ -784,7 +874,7 @@ async function collectFiles(dir, matchFn, { maxDepth = 4, limit = 400 } = {}) {
   }
   await walk(dir, 0);
   results.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return results;
+  return results.slice(0, limit);
 }
 
 async function scanHarnessFiles(homeDir, harnessFilter = null) {
@@ -829,22 +919,27 @@ async function scanHarnessFiles(homeDir, harnessFilter = null) {
 
   if (!harnessFilter || harnessFilter === 'antigravity') {
     const agyBrain = path.join(root, '.gemini', 'antigravity', 'brain');
+    let agyBrainReal = null;
+    try { agyBrainReal = await fs.realpath(agyBrain); } catch {}
     let convDirs = [];
-    try { convDirs = await fs.readdir(agyBrain, { withFileTypes: true }); } catch {}
+    if (agyBrainReal) {
+      try { convDirs = await fs.readdir(agyBrainReal, { withFileTypes: true }); } catch {}
+    }
     const agyEntries = [];
     for (const entry of convDirs) {
-      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      if (entry.isSymbolicLink() || !entry.isDirectory() || entry.name.startsWith('.')) continue;
       const convId = entry.name;
-      const compactPath = path.join(agyBrain, convId, '.system_generated', 'logs', 'transcript.jsonl');
-      const fullPath = path.join(agyBrain, convId, '.system_generated', 'logs', 'transcript_full.jsonl');
+      const compactPath = path.join(agyBrainReal, convId, '.system_generated', 'logs', 'transcript.jsonl');
+      const fullPath = path.join(agyBrainReal, convId, '.system_generated', 'logs', 'transcript_full.jsonl');
       let chosen = null;
       for (const p of [compactPath, fullPath]) {
         try {
-          const st = await fs.stat(p);
-          if (st.isFile() && st.size > 0 && st.size <= MAX_SCAN_FILE_BYTES) {
-            chosen = { path: p, mtimeMs: st.mtimeMs, size: st.size };
-            break;
-          }
+          const lst = await fs.lstat(p);
+          if (lst.isSymbolicLink() || !lst.isFile() || lst.size <= 0 || lst.size > MAX_SCAN_FILE_BYTES) continue;
+          const rp = await fs.realpath(p);
+          if (!rp.startsWith(`${agyBrainReal}${path.sep}`)) continue;
+          chosen = { path: rp, mtimeMs: lst.mtimeMs, size: lst.size };
+          break;
         } catch {}
       }
       if (chosen) {
@@ -866,6 +961,7 @@ async function scanHarnessFiles(homeDir, harnessFilter = null) {
     const geminiDir = path.join(root, '.gemini', 'tmp');
     const files = await collectFiles(geminiDir, (name, full) => name.startsWith('session-') && name.endsWith('.json') && full.includes(`${path.sep}chats${path.sep}`), { maxDepth: 3, limit: MAX_DISCOVERED_PER_HARNESS });
     for (const f of files) {
+      if (f.size > MAX_JSON_FILE_BYTES) continue;
       candidates.push({
         harness: 'gemini',
         filePath: f.path,
@@ -881,19 +977,30 @@ async function scanHarnessFiles(homeDir, harnessFilter = null) {
   return candidates;
 }
 
-async function parseCandidateFile(cand, maxBytes = MAX_PREVIEW_BYTES) {
-  const { text, skipped } = await readFileBounded(cand.filePath, maxBytes);
-  if (skipped || !text) return null;
+async function parseCandidateFile(cand, maxBytes = MAX_PREVIEW_BYTES, { fullStream = false } = {}) {
   const meta = {
     sourceId: cand.sourceId,
     sourcePath: cand.filePath,
     sourceCwd: cand.sourceCwd,
     mtimeIso: new Date(cand.mtimeMs).toISOString(),
   };
+  if (cand.harness === 'gemini') {
+    const { text, skipped } = await readFileBounded(cand.filePath, MAX_JSON_FILE_BYTES, { maxAllowedBytes: MAX_JSON_FILE_BYTES });
+    if (skipped || !text) return null;
+    return parseGeminiJson(text, meta);
+  }
+  let text = '';
+  if (fullStream && cand.size > MAX_PREVIEW_BYTES) {
+    text = await readFilteredJsonlStream(cand.filePath, cand.harness);
+  } else {
+    const read = await readFileBounded(cand.filePath, maxBytes);
+    if (read.skipped || !read.text) return null;
+    text = read.text;
+  }
+  if (!text) return null;
   if (cand.harness === 'claude') return parseClaudeJsonl(text, meta);
   if (cand.harness === 'codex') return parseCodexJsonl(text, meta);
   if (cand.harness === 'antigravity') return parseAntigravityJsonl(text, meta);
-  if (cand.harness === 'gemini') return parseGeminiJson(text, meta);
   return null;
 }
 
@@ -1014,18 +1121,32 @@ export async function importNormalizedChat({ runtime, store, dataDir, chat, opti
     });
   }
 
-  // Fold overflow turns cleanly into workingSummary if session exceeds MAX_TURNS_PER_IMPORT
+  // Fold overflow turns cleanly into structured workingSummary if session exceeds MAX_TURNS_PER_IMPORT
   let workingSummary = null;
   if (allMessages.length > MAX_TURNS_PER_IMPORT) {
     const keepHead = allMessages.slice(0, 2);
     const overflow = allMessages.slice(2, allMessages.length - (MAX_TURNS_PER_IMPORT - 2));
     const keepTail = allMessages.slice(allMessages.length - (MAX_TURNS_PER_IMPORT - 2));
-    const highlights = overflow
+    const userHighlights = overflow
       .filter(m => m.role === 'user')
       .slice(0, 12)
-      .map(m => `- ${m.text.replace(/\s+/g, ' ').slice(0, 180)}`)
-      .join('\n');
-    workingSummary = `Imported from ${chat.harnessLabel || chat.harness} (${allMessages.length} total turns; ${overflow.length} earlier middle turns condensed).\nEarlier user prompts:\n${highlights}`;
+      .map(m => m.text.replace(/\s+/g, ' ').trim().slice(0, 180))
+      .filter(Boolean);
+    const summaryNote = `Imported from ${chat.harnessLabel || chat.harness} (${allMessages.length} total turns; ${overflow.length} earlier middle turns condensed).`;
+    workingSummary = {
+      note: summaryNote,
+      modifiedFiles: [],
+      compactedBeforeSeq: 0,
+      semantic: {
+        goalAndState: summaryNote,
+        decisions: userHighlights.slice(0, 8),
+        ruledOut: [],
+        constraintsAndPrefs: [],
+        activeArtifacts: [],
+        openQuestions: [],
+        nextStep: 'Continue conversation from latest imported turn.',
+      },
+    };
     allMessages = [...keepHead, ...keepTail];
   }
 
@@ -1113,7 +1234,9 @@ export async function importNormalizedChat({ runtime, store, dataDir, chat, opti
       mode: 'adaptive',
       maxAttempts: 6,
       maxCalls: 80,
+      maxNoProgressTurns: 3,
       requestTimeoutMs: 600000,
+      strategies: ['continue', 'decompose', 'reproduce-first', 'alternate-approach'],
       learning: true,
     },
     strategy: 'continue',
@@ -1126,7 +1249,7 @@ export async function importNormalizedChat({ runtime, store, dataDir, chat, opti
     updatedAt,
     version: 1,
     eventSeq: 0,
-    initialSnapshot: { hash: sha16(taskId), files: [] },
+    initialSnapshot: { snapshotHash: sha16(taskId), files: [] },
     failures: {},
     contractVersion,
     followups,
@@ -1196,10 +1319,14 @@ export async function importNormalizedChat({ runtime, store, dataDir, chat, opti
 }
 
 export async function importDiscoveredSessions({ runtime, store, dataDir, homeDir = os.homedir(), sessionIds = [], options = {} }) {
-  const wanted = new Set(Array.isArray(sessionIds) ? sessionIds.filter(id => typeof id === 'string' && id.trim()) : []);
-  if (!wanted.size) {
+  const uniqueIds = [...new Set(Array.isArray(sessionIds) ? sessionIds.filter(id => typeof id === 'string' && id.trim()) : [])];
+  if (!uniqueIds.length) {
     throw Object.assign(new Error('Select at least one session to import.'), { status: 400, code: 'NO_SESSIONS_SELECTED' });
   }
+  if (uniqueIds.length > MAX_BATCH_IMPORT_SESSIONS) {
+    throw Object.assign(new Error(`Too many sessions selected at once (max ${MAX_BATCH_IMPORT_SESSIONS}).`), { status: 400, code: 'TOO_MANY_SESSIONS' });
+  }
+  const wanted = new Set(uniqueIds);
   const candidates = await scanHarnessFiles(homeDir, null);
   const byToken = new Map();
   for (const cand of candidates) {
@@ -1220,7 +1347,7 @@ export async function importDiscoveredSessions({ runtime, store, dataDir, homeDi
       continue;
     }
     try {
-      const parsed = await parseCandidateFile(cand, MAX_SCAN_FILE_BYTES);
+      const parsed = await parseCandidateFile(cand, MAX_PREVIEW_BYTES, { fullStream: true });
       if (!parsed) {
         failedCount += 1;
         results.push({ id: token, status: 'failed', error: 'No readable user/assistant messages found.' });

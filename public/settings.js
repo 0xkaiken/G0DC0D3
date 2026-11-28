@@ -2351,9 +2351,10 @@ $('#privacy-burn-btn')?.addEventListener('click', async () => {
     if (res.overseer && typeof overseerData !== 'undefined') {
       overseerData = res.overseer;
       state.overseer = res.overseer;
-      if (typeof renderOverseerSection === 'function') renderOverseerSection();
-      if (typeof renderOverseerEdge === 'function') renderOverseerEdge();
     }
+    if (typeof refresh === 'function') await refresh().catch(() => {});
+    if (typeof renderOverseerSection === 'function') renderOverseerSection();
+    if (typeof renderOverseerEdge === 'function') renderOverseerEdge();
     settingsFeedback('Session burned: cleared outbound audit, local learning, refusal patterns & ephemeral browsers.');
     toast('Session burned cleanly.');
   } catch (error) {
@@ -3472,6 +3473,7 @@ let importDiscoveryData = null;
 let importHarnessFilter = '';
 let importSelectedIds = new Set();
 let importDiscoverySeq = 0;
+let importUploadSeq = 0;
 let importCommitBusy = false;
 let importSearchTimer = null;
 let importUploadState = null;
@@ -3499,6 +3501,21 @@ function updateImportSelectionBar() {
   if (commitBtn) {
     commitBtn.disabled = importCommitBusy || n === 0;
     commitBtn.textContent = importCommitBusy ? 'Importing…' : (n > 0 ? `Import ${n} chat${n === 1 ? '' : 's'}` : 'Import selected');
+  }
+  $$('#import-sessions-list [data-import-one]').forEach(btn => { btn.disabled = importCommitBusy; });
+  updateUploadSelectionBar();
+}
+
+function updateUploadSelectionBar() {
+  const summaryEl = $('#import-upload-summary');
+  const commitBtn = $('#import-upload-commit');
+  if (!importUploadState) return;
+  const n = importUploadState.selectedKeys.size;
+  const total = importUploadState.sessions.length;
+  if (summaryEl) summaryEl.textContent = `${n} of ${total} ready to import`;
+  if (commitBtn) {
+    commitBtn.disabled = n === 0 || importCommitBusy;
+    commitBtn.textContent = importCommitBusy ? 'Importing…' : (n > 0 ? `Import ${n} chat${n === 1 ? '' : 's'}` : 'Nothing new to import');
   }
 }
 
@@ -3563,7 +3580,7 @@ function renderImportSessions() {
       <div class="import-session-actions">
         ${s.alreadyImported && s.existingTaskId
           ? `<span class="import-done-pill">Imported</span><button type="button" class="button button-quiet import-open-btn" data-import-open="${escapeHTML(s.existingTaskId)}">Open ↗</button>`
-          : `<button type="button" class="button button-secondary import-single-btn" data-import-one="${escapeHTML(s.id)}">Import</button>`}
+          : `<button type="button" class="button button-secondary import-single-btn" data-import-one="${escapeHTML(s.id)}" ${importCommitBusy ? 'disabled' : ''}>Import</button>`}
       </div>
     </div>`;
   }).join('');
@@ -3584,6 +3601,8 @@ async function loadImportDiscovery({ preserveSelection = false } = {}) {
     const data = await api(`/api/import/discover${params.toString() ? `?${params.toString()}` : ''}`);
     if (seq !== importDiscoverySeq) return;
     importDiscoveryData = data;
+    const alreadyIds = new Set((data.sessions || []).filter(s => s.alreadyImported).map(s => s.id));
+    for (const id of alreadyIds) importSelectedIds.delete(id);
     if (!preserveSelection) {
       const validIds = new Set((data.sessions || []).filter(s => !s.alreadyImported).map(s => s.id));
       for (const id of [...importSelectedIds]) {
@@ -3595,7 +3614,7 @@ async function loadImportDiscovery({ preserveSelection = false } = {}) {
     if (seq !== importDiscoverySeq) return;
     if (listEl) listEl.innerHTML = `<p class="field-help">Could not scan local harnesses: ${escapeHTML(err?.message || 'error')}</p>`;
   } finally {
-    if (rescanBtn) { rescanBtn.disabled = false; rescanBtn.textContent = 'Rescan'; }
+    if (seq === importDiscoverySeq && rescanBtn) { rescanBtn.disabled = false; rescanBtn.textContent = 'Rescan'; }
   }
 }
 
@@ -3678,19 +3697,16 @@ function renderUploadPreview() {
     </div>`;
   }).join('');
 
-  const n = selectedKeys.size;
-  if (summaryEl) summaryEl.textContent = `${n} of ${sessions.length} ready to import`;
-  if (commitBtn) {
-    commitBtn.disabled = n === 0 || importCommitBusy;
-    commitBtn.textContent = n > 0 ? `Import ${n} chat${n === 1 ? '' : 's'}` : 'Nothing new to import';
-  }
+  updateUploadSelectionBar();
 }
 
 async function handleImportUploadFile(file) {
   if (!file) return;
+  const seq = ++importUploadSeq;
   const fb = $('#import-upload-feedback');
   if (file.size > 16 * 1024 * 1024) {
     if (fb) fb.textContent = 'File exceeds 16 MB upload limit.';
+    if ($('#import-file-input')) $('#import-file-input').value = '';
     return;
   }
   if (fb) fb.textContent = `Parsing ${file.name} locally…`;
@@ -3700,12 +3716,15 @@ async function handleImportUploadFile(file) {
       method: 'POST',
       body: JSON.stringify({ filename: file.name, content, previewOnly: true }),
     });
+    if (seq !== importUploadSeq) return;
     const selectedKeys = new Set((res.sessions || []).filter(s => !s.alreadyImported).map(s => s.importKey));
     importUploadState = { filename: file.name, content, sessions: res.sessions || [], selectedKeys };
     renderUploadPreview();
     if (fb) fb.textContent = `Detected ${res.totalFound} conversation${res.totalFound === 1 ? '' : 's'} in ${file.name}.`;
   } catch (err) {
+    if (seq !== importUploadSeq) return;
     importUploadState = null;
+    if ($('#import-file-input')) $('#import-file-input').value = '';
     renderUploadPreview();
     if (fb) fb.textContent = err?.message || 'Could not parse export file.';
   }
@@ -3763,9 +3782,11 @@ $('#import-upload-preview')?.addEventListener('change', (event) => {
   const key = cb.dataset.uploadCb;
   if (cb.checked) importUploadState.selectedKeys.add(key);
   else importUploadState.selectedKeys.delete(key);
-  renderUploadPreview();
+  cb.closest('.import-session-row')?.classList.toggle('is-selected', cb.checked);
+  updateUploadSelectionBar();
 });
 $('#import-upload-clear')?.addEventListener('click', () => {
+  importUploadSeq += 1;
   importUploadState = null;
   if ($('#import-file-input')) $('#import-file-input').value = '';
   if ($('#import-upload-feedback')) $('#import-upload-feedback').textContent = '';
@@ -3776,7 +3797,7 @@ $('#import-upload-commit')?.addEventListener('click', async () => {
   const selectedKeys = [...importUploadState.selectedKeys];
   if (!selectedKeys.length) return;
   importCommitBusy = true;
-  renderUploadPreview();
+  updateImportSelectionBar();
   const fb = $('#import-upload-feedback');
   if (fb) fb.textContent = `Importing ${selectedKeys.length} chat${selectedKeys.length === 1 ? '' : 's'}…`;
   try {
@@ -3809,6 +3830,7 @@ $('#import-upload-commit')?.addEventListener('click', async () => {
     toast(err?.message || 'Upload import failed.');
   } finally {
     importCommitBusy = false;
+    updateImportSelectionBar();
     renderUploadPreview();
   }
 });

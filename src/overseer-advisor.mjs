@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import { buildOverseerSystem, callOverseerChain } from './overseer.mjs';
-import { DEFAULT_PRIVACY_SETTINGS } from './privacy.mjs';
+import { detectMemoryPoisoning } from './memory.mjs';
+import { DEFAULT_PRIVACY_SETTINGS, redactOutboundText } from './privacy.mjs';
 import { saveUserSkill } from './skills.mjs';
 
 /**
@@ -89,7 +92,7 @@ const CORRECTION_SIGNAL_RE = /\b(?:no,?\s+(?:don'?t|do not|never|stop)|actually,
  * memories, HyperTuner, and privacy/overwatch posture.
  */
 export function collectAdvisorSignals({ store, runtime = null, focusTaskId = null } = {}) {
-  const allTasks = (store?.listTasks?.() || []).filter(t => t && !t.fixtureId && !t.crewMember);
+  const allTasks = (store?.listTasks?.() || []).filter(t => t && !t.fixtureId && !t.crewMember && !t.importedFrom);
   const recentTasks = allTasks.slice(0, 25);
   const focusTask = focusTaskId ? allTasks.find(t => t.id === focusTaskId) || null : null;
 
@@ -308,33 +311,41 @@ function sanitizeLlmProposals(rawList, settings) {
     const evidence = String(item.evidence || 'Synthesized from recent local telemetry').trim().slice(0, 200);
     let action = null;
     if (kind === 'prompt_patch' && typeof item.appendText === 'string' && item.appendText.trim()) {
+      const cleanAppend = redactOutboundText(item.appendText.trim()).text.slice(0, 600);
+      if (detectMemoryPoisoning(title, cleanAppend).blocked) continue;
       action = {
         type: 'append_prompt',
         target: 'customAppend',
-        appendText: item.appendText.trim().slice(0, 600),
+        appendText: cleanAppend,
       };
     } else if (kind === 'skill_create' && typeof item.skillName === 'string' && typeof item.skillBody === 'string' && item.skillBody.trim()) {
-      const slug = item.skillName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-|-$/g, '').slice(0, 36) || 'advisor-skill';
+      const slug = item.skillName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[_-]+|[_-]+$/g, '').slice(0, 36) || 'advisor-skill';
+      const cleanDesc = redactOutboundText(String(item.skillDescription || title).replace(/[\0\r\n]+/g, ' ').trim()).text.slice(0, 160);
+      const cleanBody = redactOutboundText(item.skillBody.trim()).text.slice(0, 2000);
+      if (detectMemoryPoisoning(cleanDesc, cleanBody).blocked) continue;
       action = {
         type: 'save_skill',
         target: slug,
         name: slug,
-        description: String(item.skillDescription || title).slice(0, 160),
-        body: item.skillBody.trim().slice(0, 2000),
+        description: cleanDesc,
+        body: cleanBody,
       };
     } else if (kind === 'memory_rule' && typeof item.memoryContent === 'string' && item.memoryContent.trim()) {
+      const cleanMemTitle = redactOutboundText(String(item.memoryTitle || title).trim()).text.slice(0, 100);
+      const cleanMemBody = redactOutboundText(item.memoryContent.trim()).text.slice(0, 800);
+      if (detectMemoryPoisoning(cleanMemTitle, cleanMemBody).blocked) continue;
       action = {
         type: 'save_memory',
         target: 'global',
-        title: String(item.memoryTitle || title).slice(0, 100),
-        content: item.memoryContent.trim().slice(0, 800),
+        title: cleanMemTitle,
+        content: cleanMemBody,
         tags: ['advisor', 'preference'],
       };
     } else if (kind === 'framework_idea') {
       action = {
         type: 'framework_spec',
         target: 'framework',
-        spec: String(item.spec || `${title}\n\n${rationale}`).trim().slice(0, 1200),
+        spec: redactOutboundText(String(item.spec || `${title}\n\n${rationale}`).trim()).text.slice(0, 1200),
       };
     }
     if (!action) continue;
@@ -465,6 +476,22 @@ export async function runAdvisorAnalysis({
   };
 }
 
+async function resolveNonCollidingSkillSlug(dataDir, rawSlug) {
+  const base = String(rawSlug || 'advisor-skill').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[_-]+|[_-]+$/g, '').slice(0, 42) || 'advisor-skill';
+  if (!dataDir) return base;
+  const skillsDir = path.join(path.resolve(dataDir), 'skills');
+  for (let i = 0; i < 10; i++) {
+    const candidate = i === 0 ? base : `${base.slice(0, 38)}-${i + 1}`;
+    try {
+      await fs.lstat(path.join(skillsDir, `${candidate}.md`));
+    } catch (err) {
+      if (err?.code === 'ENOENT') return candidate;
+      return candidate;
+    }
+  }
+  return `${base.slice(0, 36)}-${randomUUID().slice(0, 4)}`;
+}
+
 export async function applyAdvisorProposal({ proposal, runtime, dataDir }) {
   if (!proposal || !proposal.action) {
     throw Object.assign(new Error('Proposal has no executable action.'), { status: 400, code: 'INVALID_PROPOSAL' });
@@ -474,34 +501,54 @@ export async function applyAdvisorProposal({ proposal, runtime, dataDir }) {
   if (act.type === 'append_prompt') {
     const current = runtime.getTransparencyConfig?.() || {};
     const existing = String(current.prompts?.customAppend || '').trim();
-    const addition = String(act.appendText || '').trim();
-    if (!addition) throw Object.assign(new Error('Prompt addition is empty.'), { status: 400, code: 'INVALID_PROPOSAL' });
+    const rawAddition = String(act.appendText || '').trim();
+    if (!rawAddition) throw Object.assign(new Error('Prompt addition is empty.'), { status: 400, code: 'INVALID_PROPOSAL' });
+    const addition = redactOutboundText(rawAddition).text.trim();
+    if (detectMemoryPoisoning(proposal.title || '', addition).blocked) {
+      throw Object.assign(new Error('Refused to append prompt text matching injection/exfiltration signatures.'), { status: 400, code: 'ADVISOR_UNSAFE_CONTENT' });
+    }
     const nextText = existing.includes(addition) ? existing : (existing ? `${existing}\n\n${addition}` : addition);
+    if (nextText.length > 32768) {
+      throw Object.assign(new Error('Global System Appendix would exceed the 32 KiB limit.'), { status: 400, code: 'PROMPT_APPEND_LIMIT' });
+    }
     runtime.updateTransparency({ prompts: { customAppend: nextText } });
     return { applied: true, detail: 'Appended rule to Global System Appendix (Settings → Developer).' };
   }
 
   if (act.type === 'save_skill') {
+    const cleanDescription = redactOutboundText(String(act.description || proposal.title || '').replace(/[\0\r\n]+/g, ' ').trim()).text.slice(0, 160);
+    const cleanBody = redactOutboundText(String(act.body || '').trim()).text;
+    if (!cleanBody) throw Object.assign(new Error('Skill body is empty.'), { status: 400, code: 'INVALID_PROPOSAL' });
+    if (detectMemoryPoisoning(cleanDescription, cleanBody).blocked) {
+      throw Object.assign(new Error('Refused to create skill matching injection/exfiltration signatures.'), { status: 400, code: 'ADVISOR_UNSAFE_CONTENT' });
+    }
+    const uniqueSlug = await resolveNonCollidingSkillSlug(dataDir, act.name);
     const skill = await saveUserSkill(dataDir, {
-      name: act.name,
-      description: act.description,
-      body: act.body,
+      name: uniqueSlug,
+      description: cleanDescription,
+      body: cleanBody,
       mode: 'any',
     });
     return { applied: true, detail: `Saved reusable skill /${skill.name}.`, skill };
   }
 
   if (act.type === 'save_memory') {
+    const cleanTitle = redactOutboundText(String(act.title || proposal.title || '').trim()).text.slice(0, 100);
+    const cleanContent = redactOutboundText(String(act.content || '').trim()).text;
+    if (!cleanContent) throw Object.assign(new Error('Memory content is empty.'), { status: 400, code: 'INVALID_PROPOSAL' });
+    if (detectMemoryPoisoning(cleanTitle, cleanContent).blocked) {
+      throw Object.assign(new Error('Refused to save memory matching injection/exfiltration signatures.'), { status: 400, code: 'ADVISOR_UNSAFE_CONTENT' });
+    }
     const saved = runtime.memory.saveMemory({
-      title: act.title || proposal.title,
-      content: act.content,
+      title: cleanTitle,
+      content: cleanContent,
       scope: 'global',
       kind: 'preference',
       importance: 0.85,
       tags: Array.isArray(act.tags) ? act.tags : ['advisor'],
       checkAdmission: true,
     });
-    return { applied: true, detail: `Saved "${act.title || proposal.title}" into global Memory 3.0.`, memory: saved };
+    return { applied: true, detail: `Saved "${cleanTitle}" into global Memory 3.0.`, memory: saved };
   }
 
   if (act.type === 'update_overwatch') {

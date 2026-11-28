@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 /** Controller diagnoses are deliberately narrower than model-generated prose. */
 export function diagnoseIncident(incident = {}) {
   const code = String(incident.code || 'UNKNOWN').toUpperCase();
+  if (code === 'OVERWATCH_CRITICAL_BLOCK') return { category: 'overwatch', route: false };
   if (code === 'PROVIDER_POLICY') return { category: 'policy', route: false };
   if (code === 'CONTENT_RESTRICTION') return { category: 'content_restriction', route: true };
   if (code === 'PROVIDER_FAILURE') return { category: 'provider_failure', route: false };

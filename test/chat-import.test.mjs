@@ -280,3 +280,77 @@ test('discoverHarnessChats safely handles missing home directories without throw
     await fs.rm(emptyDir, { recursive: true, force: true });
   }
 });
+
+test('imported multi-turn chat filters 0-user AGY subagents, allows setProviders + follow-ups past 20 turns, and builds structured workingSummary', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-import-cont-'));
+  const fakeHome = path.join(tmpRoot, 'home');
+  const dataDir = path.join(tmpRoot, 'data');
+
+  // Plant a 0-user background subagent dir AND a real 25-turn interactive Antigravity dir
+  const subLogs = path.join(fakeHome, '.gemini', 'antigravity', 'brain', 'subagent-only-001', '.system_generated', 'logs');
+  await fs.mkdir(subLogs, { recursive: true });
+  await fs.writeFile(path.join(subLogs, 'transcript.jsonl'), [
+    JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', content: { text: 'Internal subagent output only.' } }),
+  ].join('\n'));
+
+  const realLogs = path.join(fakeHome, '.gemini', 'antigravity', 'brain', 'real-convo-002', '.system_generated', 'logs');
+  await fs.mkdir(realLogs, { recursive: true });
+  const longLines = [];
+  for (let i = 0; i < 85; i++) {
+    longLines.push(JSON.stringify({ step_index: i * 2, type: 'USER_INPUT', timestamp: `2026-11-28T10:${String(Math.floor(i / 2)).padStart(2, '0')}:00Z`, content: { text: `User turn number ${i + 1} discussing module ${i}.` } }));
+    longLines.push(JSON.stringify({ step_index: i * 2 + 1, type: 'PLANNER_RESPONSE', timestamp: `2026-11-28T10:${String(Math.floor(i / 2)).padStart(2, '0')}:30Z`, content: { text: `Assistant response ${i + 1}.` } }));
+  }
+  await fs.writeFile(path.join(realLogs, 'transcript.jsonl'), longLines.join('\n'));
+
+  const liveProvider = {
+    id: 'mock-live-model',
+    label: 'Mock Live',
+    kind: 'openai-compatible',
+    model: 'mock-live',
+    available: true,
+    capabilities: { tools: true, portableContext: true, contextWindow: 128000, outputTokens: { initial: 4096, max: 16384 } },
+    async turn() { return { type: 'message', text: 'Continuing imported conversation!', finish: 'done' }; },
+  };
+  const app = await createApp({ dataDir, auth: false, startScheduler: false, importHomeDir: fakeHome, providers: new Map([[liveProvider.id, liveProvider]]) });
+  const base = await app.listen(0);
+  const headers = { 'content-type': 'application/json', 'x-g0d-request': '1' };
+
+  try {
+    const disc = await (await fetch(`${base}/api/import/discover?harness=antigravity`)).json();
+    assert.equal(disc.sessions.length, 1, '0-user Antigravity subagent directory must be filtered out');
+    assert.equal(disc.sessions[0].importKey, 'antigravity:real-convo-002');
+
+    const imp = await (await fetch(`${base}/api/import/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ sessionIds: [disc.sessions[0].id] }),
+    })).json();
+    assert.equal(imp.importedCount, 1);
+    const taskId = imp.results[0].taskId;
+    const task = app.runtime.getTask(taskId);
+    assert.equal(task.completionKind, 'imported');
+    assert.ok(Array.isArray(task.policy.strategies) && task.policy.strategies.length >= 2);
+    assert.ok(task.initialSnapshot?.snapshotHash);
+    assert.equal(typeof task.workingSummary, 'object', 'Overflow workingSummary must be a structured object');
+    assert.ok(task.workingSummary.note.includes('170 total turns'));
+
+    // setProviders must succeed on imported conversations
+    const provRes = await fetch(`${base}/api/tasks/${encodeURIComponent(taskId)}/providers`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ providerIds: [liveProvider.id] }),
+    });
+    assert.equal(provRes.status, 200, 'setProviders must succeed on imported conversation');
+
+    // Sending a new follow-up must NOT hit MESSAGE_LIMIT despite >20 imported followups
+    const msgRes = await fetch(`${base}/api/tasks/${encodeURIComponent(taskId)}/message`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ message: 'Continue from where we left off.' }),
+    });
+    assert.equal(msgRes.status, 200, 'Follow-up on multi-turn imported chat must succeed');
+  } finally {
+    await app.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});

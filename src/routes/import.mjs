@@ -5,7 +5,7 @@ import {
   parseUploadedExport,
 } from '../chat-import.mjs';
 
-const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 24 * 1024 * 1024;
 
 export async function handleImportRoutes({ req, res, url, readBody, send, runtime, dataDir, importHomeDir }) {
   const isEphemeral = () => runtime.getPrivacy().settings.ephemeralSession === true;

@@ -351,7 +351,7 @@ function toolPhaseLabel(name, args) {
   return `Running ${name}…`;
 }
 function kindLabel(kind) { return kind === 'scripted' ? 'Scripted' : kind === 'codex' ? 'Live · Codex' : kind === 'claude' ? 'Live · Claude Code' : kind === 'antigravity-cli' ? 'Live · Google Antigravity' : kind === 'gemini-cli' ? 'Live · Gemini CLI' : kind === 'copilot-cli' ? 'Live · GitHub Copilot' : kind === 'http' ? 'Live · HTTP' : humanize(kind); }
-function taskStatusLabel(task) { return task.outcome?.label || (task.completionKind === 'answered' ? 'Replied' : task.status === 'recovering' ? 'Recovering' : humanize(task.status)); }
+function taskStatusLabel(task) { return task.outcome?.label || (task.completionKind === 'imported' ? 'Imported' : task.completionKind === 'answered' ? 'Replied' : task.status === 'recovering' ? 'Recovering' : humanize(task.status)); }
 function statusBadge(status) { return `<span class="status-badge ${escapeHTML(status)}"><span class="status-dot ${escapeHTML(status)}"></span>${escapeHTML(status === 'recovering' ? 'Recovering' : humanize(status))}</span>`; }
 function timeLabel(value) {
   if (!value) return '';
@@ -3265,6 +3265,16 @@ function syncSecurityPostureChrome(privacyData = null) {
 }
 window.syncSecurityPostureChrome = syncSecurityPostureChrome;
 
+function isTextEntryEl(el) {
+  if (!el) return false;
+  if (el.tagName === 'TEXTAREA') return true;
+  if (el.tagName === 'INPUT') {
+    const t = String(el.type || 'text').toLowerCase();
+    return ['text', 'search', 'url', 'email', 'number', 'password'].includes(t);
+  }
+  return false;
+}
+
 function renderOverseerEdge() {
   const data = overseerData || state.overseer;
   const badge = $('#overseer-edge-badge');
@@ -3375,7 +3385,7 @@ function renderOverseerEdge() {
     </div>`;
   if (body.dataset.lastHtml === nextHtml) return;
   const focusedEl = document.activeElement;
-  if (!overseerBusy && focusedEl && body.contains(focusedEl) && ['SELECT', 'TEXTAREA', 'INPUT'].includes(focusedEl.tagName)) {
+  if (!overseerBusy && !overwatchBusy && !advisorBusy && focusedEl && body.contains(focusedEl) && isTextEntryEl(focusedEl)) {
     body.dataset.pendingHtml = nextHtml;
     return;
   }
@@ -3610,7 +3620,12 @@ function renderOverseerSection() {
   if (!container) return;
   const data = overseerData || state.overseer;
   if (!data) {
-    container.innerHTML = '';
+    const fallbackHtml = `${renderOverwatchPanelHtml()}${renderAdvisorPanelHtml()}`;
+    if (container.dataset.lastHtml !== fallbackHtml) {
+      delete container.dataset.pendingHtml;
+      container.dataset.lastHtml = fallbackHtml;
+      container.innerHTML = fallbackHtml;
+    }
     return;
   }
   const s = data.settings || {};
@@ -3699,7 +3714,7 @@ function renderOverseerSection() {
     ${learnedHtml}${patternsHtml}`;
   if (container.dataset.lastHtml === nextSectionHtml) return;
   const focusedEl = document.activeElement;
-  if (!overseerBusy && focusedEl && container.contains(focusedEl) && ['SELECT', 'TEXTAREA', 'INPUT'].includes(focusedEl.tagName)) {
+  if (!overseerBusy && !overwatchBusy && !advisorBusy && focusedEl && container.contains(focusedEl) && isTextEntryEl(focusedEl)) {
     container.dataset.pendingHtml = nextSectionHtml;
     return;
   }
@@ -4316,7 +4331,7 @@ function renderControls(task) {
   if (ACTIVE.has(task.status)) controls += '<button type="button" class="button button-secondary" data-action="pause"><span aria-hidden="true">Ⅱ</span> Pause</button>';
   if (!TERMINAL.has(task.status)) controls += '<button type="button" class="button button-quiet" data-action="cancel">Cancel</button>';
 
-  if (task.status === 'completed' && task.completionKind !== 'answered') controls += `<button type="button" class="button button-quiet checks-shortcut" data-mobile-inspector>${task.completionKind === 'user_accepted' ? 'Owner accepted' : task.verification?.status === 'pass' ? '✓ Checks passed' : 'Closed · review checks'}</button>`;
+  if (task.status === 'completed' && !['answered', 'imported'].includes(task.completionKind)) controls += `<button type="button" class="button button-quiet checks-shortcut" data-mobile-inspector>${task.completionKind === 'user_accepted' ? 'Owner accepted' : task.verification?.status === 'pass' ? '✓ Checks passed' : 'Closed · review checks'}</button>`;
 
   let secondary = '';
   if (!TERMINAL.has(task.status) && !ACTIVE.has(task.status) && task.status !== 'queued' && !task.pendingMessages?.length) secondary += '<button type="button" class="button button-quiet" data-action="accept" title="Accept the current result; recorded check failures and gaps are preserved">Accept result</button>';
@@ -4933,9 +4948,18 @@ function renderTimeline(events, total, task) {
       messages.push(`<details class="subagent-card" data-disclosure="${escapeHTML(key)}" ${openDetails.has(key) ? 'open' : ''}><summary class="subagent-card-summary"><span class="subagent-badge">${escapeHTML(sa.role || 'explore')}</span><span class="subagent-provider">${escapeHTML(providerById(sa.providerId)?.label || sa.providerId || 'model')}</span><span class="subagent-meta">${escapeHTML(`${sa.calls || 1} call${sa.calls === 1 ? '' : 's'} · ${duration(sa.durationMs || 0)}`)}</span></summary><div class="subagent-card-body">${formatMessageBody(sa.summary, true)}</div></details>`);
     } else if (event.type === 'advisor.interjection' && event.data?.title) {
       flush();
+      lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
       const ad = event.data;
       const aKey = `advisor-${event.id ?? event.seq}`;
-      messages.push(`<details class="overseer-receipt advisor-interject-receipt" data-disclosure="${escapeHTML(aKey)}" ${openDetails.has(aKey) ? 'open' : ''}><summary><span aria-hidden="true">✦</span><span class="overseer-receipt-title">Overseer Advisor · ${escapeHTML(ad.title)}</span><span>${escapeHTML(ad.kind || 'suggestion')} · ${escapeHTML(ad.impact || 'medium')}</span></summary><div class="overseer-receipt-body"><p class="overseer-receipt-guidance">${escapeHTML(ad.rationale || '')}</p><div class="advisor-interject-actions"><button type="button" class="button button-primary svc-action-btn" data-advisor-apply-inline="${escapeHTML(ad.proposalId || '')}">Apply 1-click</button><button type="button" class="button button-quiet svc-action-btn" data-advisor-open-panel>Review all in Settings →</button></div></div></details>`);
+      const advList = (advisorData || state.advisor)?.proposals || [];
+      const liveProp = ad.proposalId ? advList.find(p => p && p.id === ad.proposalId) : null;
+      const isApplied = liveProp?.status === 'applied';
+      const applyBtnHtml = isApplied
+        ? '<span class="advisor-status-applied">Applied ✓</span>'
+        : ad.proposalId && (!advList.length || liveProp)
+          ? `<button type="button" class="button button-primary svc-action-btn" data-advisor-apply-inline="${escapeHTML(ad.proposalId)}" ${advisorBusy ? 'disabled' : ''}>Apply 1-click</button>`
+          : '<span class="field-help">Dismissed</span>';
+      messages.push(`<details class="overseer-receipt advisor-interject-receipt" data-disclosure="${escapeHTML(aKey)}" ${openDetails.has(aKey) ? 'open' : ''}><summary><span aria-hidden="true">✦</span><span class="overseer-receipt-title">Overseer Advisor · ${escapeHTML(ad.title)}</span><span>${escapeHTML(ad.kind || 'suggestion')} · ${escapeHTML(ad.impact || 'medium')}</span></summary><div class="overseer-receipt-body"><p class="overseer-receipt-guidance">${escapeHTML(ad.rationale || '')}</p><div class="advisor-interject-actions">${applyBtnHtml}<button type="button" class="button button-quiet svc-action-btn" data-advisor-open-panel>Review all in Settings →</button></div></div></details>`);
     } else if (['overseer.advised', 'overseer.audited', 'overseer.coached'].includes(event.type)) {
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
@@ -4972,9 +4996,10 @@ function renderTimeline(events, total, task) {
   if (task.blocker?.message && !visiblePartial && !ACTIVE.has(task.status) && !TERMINAL.has(task.status)) messages.push(conversationMessage({ role: 'system', text: task.outcome ? `${task.outcome.label}\n\n${task.outcome.detail}` : task.blocker.message, raw: task.outcome ? task.blocker : null, time: task.updatedAt, key: `blocker-${task.id}` }, openDetails));
   if (task.workingSummary) {
     const ws = task.workingSummary;
-    const modCount = Array.isArray(ws.modifiedFiles) ? ws.modifiedFiles.length : 0;
+    const modCount = typeof ws === 'object' && Array.isArray(ws.modifiedFiles) ? ws.modifiedFiles.length : 0;
+    const noteText = typeof ws === 'string' ? ws : (ws.note || 'Earlier history summarized into fresh-eyes state to keep context crisp.');
     const compKey = `compact-${task.id}`;
-    messages.push(`<details class="compact-summary-card" data-disclosure="${escapeHTML(compKey)}" ${openDetails.has(compKey) ? 'open' : ''}><summary><span class="compact-badge">Compacted</span><span>Fresh-eyes context summary${modCount ? ` · ${modCount} modified ${modCount === 1 ? 'file' : 'files'}` : ''}</span></summary><p class="compact-summary-note">${escapeHTML(ws.note || 'Earlier history summarized into fresh-eyes state to keep context crisp.')}</p></details>`);
+    messages.push(`<details class="compact-summary-card" data-disclosure="${escapeHTML(compKey)}" ${openDetails.has(compKey) ? 'open' : ''}><summary><span class="compact-badge">Compacted</span><span>Fresh-eyes context summary${modCount ? ` · ${modCount} modified ${modCount === 1 ? 'file' : 'files'}` : ''}</span></summary><p class="compact-summary-note">${escapeHTML(noteText)}</p></details>`);
   }
   if (ACTIVE.has(task.status)) {
     const lastUserIdx = events.findLastIndex(e => ['user.message', 'user.messages.applied', 'conversation.rewound'].includes(e.type));
@@ -6908,7 +6933,7 @@ function runCommand(index) {
 }
 
 function renderEvidence(task) {
-  if (task.completionKind === 'answered') { $('#evidence').innerHTML = `<p class="evidence-note">${escapeHTML(task.outcome?.kind === 'declined' ? 'Request declined. No code verification was performed.' : 'Reply received. No code verification was performed.')}</p>`; return; }
+  if (['answered', 'imported'].includes(task.completionKind)) { $('#evidence').innerHTML = `<p class="evidence-note">${escapeHTML(task.completionKind === 'imported' ? 'Imported conversation history. No code verification was performed.' : task.outcome?.kind === 'declined' ? 'Request declined. No code verification was performed.' : 'Reply received. No code verification was performed.')}</p>`; return; }
   const verification = task.verification;
   const provider = providerById(task.providerId);
   const observedKinds = taskProviders(task).map((id) => providerById(id)?.kind).filter(Boolean);
@@ -6948,7 +6973,7 @@ function renderRouting(task) {
   const changed = routeTaskId !== task.id;
   if (changed) { routeTaskId = task.id; routeDirty = false; setText('#route-feedback', ''); }
   if ($('#settings-dialog')?.open && !settingsTaskId) return;
-  const answered = task.workspaceKind === 'conversation' && task.completionKind === 'answered';
+  const answered = task.workspaceKind === 'conversation' && ['answered', 'imported'].includes(task.completionKind);
   const blocked = (TERMINAL.has(task.status) && !answered) || task.draining || isCrewBusy(task);
   const routeBase = Array.isArray(task.pendingProviders) && task.pendingProviders.length ? task.pendingProviders : taskProviders(task);
   const current = routeDirty && !changed ? new Set($$('#route-options input:checked').map(input => input.value)) : new Set(routeBase);
@@ -7540,8 +7565,12 @@ async function refresh() {
       return;
     }
     Object.assign(state, data);
+    if (data.overseer) overseerData = data.overseer;
+    if (data.overwatch) overwatchData = data.overwatch;
+    if (data.advisor) advisorData = data.advisor;
     syncSecurityPostureChrome(state.privacy);
     renderOverseerEdge();
+    if ($('#settings-dialog')?.open && typeof renderOverseerSection === 'function') renderOverseerSection();
     if (typeof loadPromptLibrary === 'function' && data.promptCommandRevision !== promptRevision)
       await loadPromptLibrary(data.promptCommandRevision);
     state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
@@ -7837,7 +7866,7 @@ async function saveRoute(event, catalogRoute) {
     if (selectedId !== taskId) return;
     routeDirty = false;
     if (task && selectedData) renderSelected({ ...selectedData, task }, true);
-    setText('#route-feedback', task?.pendingProviders?.length ? 'Queued for your next message.' : task?.completionKind === 'answered' ? 'Saved for your next message.' : 'Saved.');
+    setText('#route-feedback', task?.pendingProviders?.length ? 'Queued for your next message.' : ['answered', 'imported'].includes(task?.completionKind) ? 'Saved for your next message.' : 'Saved.');
     await refresh();
   } catch (error) { if (selectedId === taskId) { routeDirty=false; setText('#route-feedback', error.message); $('#route-feedback').classList.add('error'); } }
   finally { routeBusy = false; if (selectedData?.task) renderRouting(selectedData.task); if (focusKey && selectedId === taskId && $('#settings-dialog').open && settingsPane === 'models' && document.activeElement === document.body) $$('#route-form input').find(input=>input.name===focusKey.name && input.value===focusKey.value)?.focus({preventScroll:true}); }
@@ -10451,6 +10480,7 @@ $('#overseer-popover')?.addEventListener('click', async event => {
     return;
   }
   if (event.target.closest('[data-advisor-analyze-now]')) {
+    toggleOverseerPopover(false);
     await runAdvisorAnalyzeAction({ openSettingsAfter: true });
     return;
   }
@@ -10482,9 +10512,9 @@ $('#panel-timeline')?.addEventListener('click', (event) => {
   if (event.target.closest('[data-advisor-open-panel]')) { openSettings('advisor'); }
 });
 const flushPendingOverseerHtml = (el) => {
-  if (!el?.dataset?.pendingHtml || overseerBusy) return;
+  if (!el?.dataset?.pendingHtml || overseerBusy || overwatchBusy || advisorBusy) return;
   const focusedEl = document.activeElement;
-  if (focusedEl && el.contains(focusedEl) && ['SELECT', 'TEXTAREA', 'INPUT'].includes(focusedEl.tagName)) return;
+  if (focusedEl && el.contains(focusedEl) && isTextEntryEl(focusedEl)) return;
   const next = el.dataset.pendingHtml;
   delete el.dataset.pendingHtml;
   el.dataset.lastHtml = next;
@@ -10790,7 +10820,7 @@ function modelSelectionLock(task) {
   if (!task) return '';
   if (isCrewBusy(task)) return 'Finish or dismiss the crew to change models.';
   if (task.draining) return 'Workspace work is still settling; try again in a moment.';
-  if (TERMINAL.has(task.status) && !(task.workspaceKind === 'conversation' && task.completionKind === 'answered')) return 'Send a follow-up to continue this task before changing models.';
+  if (TERMINAL.has(task.status) && !(task.workspaceKind === 'conversation' && ['answered', 'imported'].includes(task.completionKind))) return 'Send a follow-up to continue this task before changing models.';
   return '';
 }
 

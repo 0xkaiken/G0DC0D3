@@ -235,9 +235,10 @@ function validateMessage(message, messageId) {
   if (messageId !== undefined && (typeof messageId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(messageId))) throw fault('INVALID_MESSAGE', 'Message ID must contain 1–100 letters, numbers, underscores or hyphens.');
 }
 function checkMessageLimit(followups) {
-  const hasAttachments = followups.some(f => typeof f?.message === 'string' && f.message.includes('<attached_file '));
+  const activeFollowups = (Array.isArray(followups) ? followups : []).filter(f => f?.source !== 'import');
+  const hasAttachments = activeFollowups.some(f => typeof f?.message === 'string' && f.message.includes('<attached_file '));
   const byteLimit = hasAttachments ? 256 * 1024 : 16 * 1024;
-  if (followups.length > 20 || Buffer.byteLength(JSON.stringify(followups)) > byteLimit) throw fault('MESSAGE_LIMIT', 'This task has reached its follow-up context limit. Start a new task for additional requirements.');
+  if (activeFollowups.length > 20 || Buffer.byteLength(JSON.stringify(activeFollowups)) > byteLimit) throw fault('MESSAGE_LIMIT', 'This task has reached its follow-up context limit. Start a new task for additional requirements.');
 }
 function withFollowups(task, followups) {
   const contractVersion = followups.at(-1).contractVersion;
@@ -793,6 +794,8 @@ export class Runtime {
     this._overwatchTimer = null;
     this._advisorRunning = false;
     this._advisorTasksSinceRun = 0;
+    this._advisorApplyingIds = new Set();
+    this._bgSweepControllers = new Set();
     if (startScheduler) {
       this._overwatchTimer = setInterval(() => {
         this.checkScheduledOverwatchTick().catch(() => {});
@@ -2504,10 +2507,15 @@ export class Runtime {
               for (const call of batch) this._emitStream(id, { type: 'tool.start', name: call.name, callId: call.id, args: streamArgsFor(call) });
               const results = await this.broker.executeReadBatch(id, batch, { epoch, signal: controller.signal, outbound: this.outboundOptions() });
               let batchFatal = null;
+              let owBatchPause = null;
               for (let j = 0; j < batch.length; j++) {
                 const call = batch[j], result = results[j];
                 this._emitStream(id, { type: 'tool.completed', name: call.name, callId: call.id, ok: result?.ok ?? false, path: result?.path });
                 this._recordToolCallSig(id, call, sha256(stableJson([call.name, call.args || {}])), false);
+                if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.eval'].includes(call.name)) {
+                  const owBatch = this._checkActiveOverwatch(liveTask, call.name, call.args, result, result?.ok !== false);
+                  if (owBatch.pauseTask && !owBatchPause) owBatchPause = owBatch.criticalFinding;
+                }
                 if (result?.ok === false) {
                   const errCode = result.error?.code || 'TOOL_ERROR';
                   if (response.calls.length > 1 && RECOVERABLE_BATCH_ERRORS.has(errCode)) {
@@ -2520,6 +2528,9 @@ export class Runtime {
                 } else {
                   trackResult(call, result);
                 }
+              }
+              if (owBatchPause) {
+                return this._status(id, epoch, 'paused', { code: 'OVERWATCH_CRITICAL_BLOCK', message: `Overwatch Active Monitor paused task: ${owBatchPause.title}` });
               }
               if (batchFatal) break;
             } catch (cause) {
@@ -2695,6 +2706,14 @@ export class Runtime {
               deniedInTurn = true;
               break;
             }
+            if (['process.run', 'repo.write', 'repo.patch', 'memory.save'].includes(call.name)) {
+              const owPre = this._checkActiveOverwatch(permTask, call.name, call.args, null, true);
+              if (owPre.pauseTask) {
+                const owMsg = `Overwatch Active Monitor blocked & paused task before ${call.name}: ${owPre.criticalFinding.title}`;
+                this._recordInterceptedToolError(id, call, epoch, 'OVERWATCH_CRITICAL_BLOCK', owMsg);
+                return this._status(id, epoch, 'paused', { code: 'OVERWATCH_CRITICAL_BLOCK', message: owMsg });
+              }
+            }
             this._emitStream(id, { type: 'tool.start', name: call.name, callId: call.id, args: streamArgsFor(call) });
             startedToolStream = true;
             let result;
@@ -2717,11 +2736,11 @@ export class Runtime {
             }
             this._emitStream(id, { type: 'tool.completed', name: call.name, callId: call.id, ok: result?.ok ?? false, path: result?.path });
             startedToolStream = false;
-            const owHits = this._checkActiveOverwatch(permTask, call.name, call.args, result, result?.ok !== false);
-            if (owHits.pauseTask) {
-              failure = { code: 'OVERWATCH_CRITICAL_BLOCK', message: `Overwatch Active Monitor paused task: ${owHits.criticalFinding.title}` };
-              softBatchErrorsOnly = false;
-              break;
+            if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.eval'].includes(call.name)) {
+              const owPost = this._checkActiveOverwatch(permTask, call.name, call.args, result, result?.ok !== false);
+              if (owPost.pauseTask) {
+                return this._status(id, epoch, 'paused', { code: 'OVERWATCH_CRITICAL_BLOCK', message: `Overwatch Active Monitor paused task: ${owPost.criticalFinding.title}` });
+              }
             }
             const priorHash = targetPath ? observedHashes.get(targetPath) : undefined;
             const changedFile = result?.ok === true && (
@@ -4792,10 +4811,18 @@ export class Runtime {
     }
   }
   async runOverwatchSweepNow({ trigger = 'manual', signal } = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     if (this._overwatchSweepRunning) {
       throw fault('OVERWATCH_BUSY', 'An Overwatch security sweep is already running.');
     }
     this._overwatchSweepRunning = true;
+    const ctrl = new AbortController();
+    const onAbort = () => ctrl.abort();
+    if (signal) {
+      if (signal.aborted) ctrl.abort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    this._bgSweepControllers.add(ctrl);
     try {
       const { settings } = this.getOverwatch();
       const { privacy, onOutbound, extraSecrets } = this.outboundOptions();
@@ -4811,8 +4838,9 @@ export class Runtime {
         privacy,
         onOutbound,
         extraSecrets,
-        signal,
+        signal: ctrl.signal,
       });
+      if (this.closed) return { ok: false, closed: true, report };
       if (!privacy.ephemeralSession) {
         const prev = this.store.getLocalState('overwatchHistory', []);
         const nextHistory = [report, ...(Array.isArray(prev) ? prev : [])].slice(0, MAX_HISTORY_REPORTS);
@@ -4823,11 +4851,14 @@ export class Runtime {
       }
       return { ok: true, report, overwatch: this.getOverwatch() };
     } finally {
+      this._bgSweepControllers.delete(ctrl);
+      if (signal) signal.removeEventListener('abort', onAbort);
       this._overwatchSweepRunning = false;
     }
   }
   async checkScheduledOverwatchTick(now = new Date()) {
     if (this.closed || this._overwatchSweepRunning) return null;
+    if (this.getPrivacy().settings.ephemeralSession === true) return null;
     const ow = this.getOverwatch();
     if (ow.settings.mode === 'off' || !ow.nextSweepAt) return null;
     const dueMs = Date.parse(ow.nextSweepAt);
@@ -4859,10 +4890,18 @@ export class Runtime {
     return this.getAdvisor();
   }
   async analyzeAdvisorNow({ focusTaskId = null, trigger = 'manual', signal } = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     if (this._advisorRunning) {
       throw fault('ADVISOR_BUSY', 'An Overseer Advisor analysis is already running.');
     }
     this._advisorRunning = true;
+    const ctrl = new AbortController();
+    const onAbort = () => ctrl.abort();
+    if (signal) {
+      if (signal.aborted) ctrl.abort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    this._bgSweepControllers.add(ctrl);
     try {
       const { settings, proposals: existingProposals } = this.getAdvisor();
       const dismissedKeys = this.store.getLocalState('advisorDismissed', []);
@@ -4880,11 +4919,31 @@ export class Runtime {
         privacy,
         onOutbound,
         extraSecrets,
-        signal,
+        signal: ctrl.signal,
       });
+      if (this.closed) return { ok: false, closed: true, analysis };
       this._advisorTasksSinceRun = 0;
+      // Re-read current state after await so concurrent apply/dismiss actions are never overwritten
+      const latestDismissed = new Set(Array.isArray(this.store.getLocalState('advisorDismissed', [])) ? this.store.getLocalState('advisorDismissed', []) : []);
+      const latestStored = Array.isArray(this.store.getLocalState('advisorProposals', [])) ? this.store.getLocalState('advisorProposals', []) : [];
+      const latestAppliedByFp = new Map(latestStored.filter(p => p?.status === 'applied').map(p => [p.fingerprint, p]));
+      const reconciled = [];
+      const seenFp = new Set();
+      for (const p of (analysis.proposals || [])) {
+        if (!p || latestDismissed.has(p.fingerprint) || seenFp.has(p.fingerprint)) continue;
+        seenFp.add(p.fingerprint);
+        const appliedVersion = latestAppliedByFp.get(p.fingerprint);
+        reconciled.push(appliedVersion || p);
+      }
+      for (const p of latestStored) {
+        if (!p || latestDismissed.has(p.fingerprint) || seenFp.has(p.fingerprint)) continue;
+        seenFp.add(p.fingerprint);
+        reconciled.push(p);
+      }
+      const finalProposals = reconciled.slice(0, MAX_PROPOSALS);
+      analysis.proposals = finalProposals;
       if (!privacy.ephemeralSession) {
-        this.store.setLocalState('advisorProposals', analysis.proposals);
+        this.store.setLocalState('advisorProposals', finalProposals);
         this.store.setLocalState('advisorLastAnalysis', {
           ranAt: analysis.ranAt,
           trigger: analysis.trigger,
@@ -4895,8 +4954,8 @@ export class Runtime {
           signalsSummary: analysis.signalsSummary,
         });
       }
-      if (trigger === 'interject' && focusTaskId && analysis.newCount > 0) {
-        const top = analysis.proposals.find(p => p.status === 'open');
+      if (!privacy.ephemeralSession && trigger === 'interject' && focusTaskId && analysis.newCount > 0) {
+        const top = finalProposals.find(p => p.status === 'open');
         if (top) {
           try {
             this.store.appendEvent(focusTaskId, 'advisor.interjection', {
@@ -4911,24 +4970,47 @@ export class Runtime {
       }
       return { ok: true, analysis, advisor: this.getAdvisor() };
     } finally {
+      this._bgSweepControllers.delete(ctrl);
+      if (signal) signal.removeEventListener('abort', onAbort);
       this._advisorRunning = false;
     }
   }
   async applyAdvisorProposalById(proposalId) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     if (this.getPrivacy().settings.ephemeralSession === true) {
       throw Object.assign(new Error('Ephemeral / Burn Bag mode is active — applying persistent Advisor changes is paused.'), { status: 403, code: 'EPHEMERAL_SESSION' });
+    }
+    if (this._advisorApplyingIds.has(proposalId)) {
+      throw Object.assign(new Error('This Advisor proposal is already being applied.'), { status: 409, code: 'PROPOSAL_BUSY' });
     }
     const proposals = this.store.getLocalState('advisorProposals', []);
     const list = Array.isArray(proposals) ? [...proposals] : [];
     const idx = list.findIndex(p => p && p.id === proposalId);
     if (idx < 0) throw Object.assign(new Error('Advisor proposal not found.'), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
     const target = list[idx];
-    const result = await applyAdvisorProposal({ proposal: target, runtime: this, dataDir: this.store.dataDir });
-    list[idx] = { ...target, status: 'applied', appliedAt: new Date().toISOString() };
-    this.store.setLocalState('advisorProposals', list);
-    return { ok: true, result, advisor: this.getAdvisor() };
+    if (target.status === 'applied') {
+      return { ok: true, result: { applied: true, alreadyApplied: true, detail: 'Proposal was already applied.' }, advisor: this.getAdvisor() };
+    }
+    this._advisorApplyingIds.add(proposalId);
+    try {
+      const result = await applyAdvisorProposal({ proposal: target, runtime: this, dataDir: this.store.dataDir });
+      if (this.closed) return { ok: false, closed: true, result };
+      const freshProposals = this.store.getLocalState('advisorProposals', []);
+      const freshList = Array.isArray(freshProposals) ? [...freshProposals] : [];
+      const freshIdx = freshList.findIndex(p => p && p.id === proposalId);
+      if (freshIdx >= 0) {
+        freshList[freshIdx] = { ...freshList[freshIdx], status: 'applied', appliedAt: new Date().toISOString() };
+        this.store.setLocalState('advisorProposals', freshList);
+      }
+      return { ok: true, result, advisor: this.getAdvisor() };
+    } finally {
+      this._advisorApplyingIds.delete(proposalId);
+    }
   }
   dismissAdvisorProposalById(proposalId) {
+    if (this.getPrivacy().settings.ephemeralSession === true) {
+      throw Object.assign(new Error('Ephemeral / Burn Bag mode is active — persistent Advisor state changes are paused.'), { status: 403, code: 'EPHEMERAL_SESSION' });
+    }
     const proposals = this.store.getLocalState('advisorProposals', []);
     const list = Array.isArray(proposals) ? [...proposals] : [];
     const idx = list.findIndex(p => p && p.id === proposalId);
@@ -4943,10 +5025,11 @@ export class Runtime {
   }
   _maybeTriggerAutoAdvisor(taskId) {
     if (this.closed || this._advisorRunning) return;
+    if (this.getPrivacy().settings.ephemeralSession === true) return;
     const { settings } = this.getAdvisor();
     if (settings.mode === 'off') return;
     const task = this.store.getTask(taskId);
-    if (!task || task.fixtureId || task.crewMember) return;
+    if (!task || task.fixtureId || task.crewMember || task.importedFrom) return;
     this._advisorTasksSinceRun += 1;
     if (settings.mode === 'interject') {
       const events = this.store.getRecentEvents(taskId, 60);
@@ -5122,6 +5205,11 @@ export class Runtime {
     this.resetAutoTune();
     this._vizTokens.clear();
     this.store.setLocalState('conclave_agent_xp', {});
+    this.store.setLocalState('overwatchHistory', []);
+    this.store.setLocalState('overwatchAlerts', []);
+    this.store.setLocalState('advisorProposals', []);
+    this.store.setLocalState('advisorLastAnalysis', null);
+    this.store.setLocalState('advisorDismissed', []);
     await fs.rm(join(this.store.dataDir, 'visualizers'), { recursive: true, force: true }).catch(() => {});
     this.deleteRefusalPattern(null);
     await this.broker.browser.closeAllSessions().catch(() => {});
@@ -5948,14 +6036,36 @@ export class Runtime {
       const { originalMessage: _dropped, ...rest } = item;
       return { ...rest, message, contractVersion };
     });
-    return this.store.updateTask(id, current => ({ ...current, objective: original ? message : current.objective, followups,
-      historyExclusions: [...(current.historyExclusions || []), [start, current.eventSeq]], conversationRevision: revision + 1,
-      status: 'paused', epoch: current.epoch + 1, contractVersion, verification: null, workingSummary: null, completionKind: null, replyOutcome: null, completedAt: null,
-      pendingApproval: null, approvedOnceCall: null, recentToolCalls: [],
-      blocker: null, strategy: 'continue', stallTurns: 0, stallSignature: null, lastIncident: null,
-      providerId: current.providers[0], providerIndex: 0, routing: { primaryId: current.providers[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
-      codeIntent: null, acceptance: { mode: 'owner', contractVersion }
-    }), 'conversation.rewound', { messageId, message, previousObjective: task.objective, previousFollowups: task.followups || [], source: 'owner', filesRestored: false });
+    return this.store.updateTask(id, current => {
+      const ensured = this._ensureLiveProviderTask(current);
+      return { ...ensured, objective: original ? message : ensured.objective, followups,
+        historyExclusions: [...(ensured.historyExclusions || []), [start, ensured.eventSeq]], conversationRevision: revision + 1,
+        status: 'paused', epoch: ensured.epoch + 1, contractVersion, verification: null, workingSummary: null, completionKind: null, replyOutcome: null, completedAt: null,
+        pendingApproval: null, approvedOnceCall: null, recentToolCalls: [],
+        blocker: null, strategy: 'continue', stallTurns: 0, stallSignature: null, lastIncident: null,
+        providerId: ensured.providers[0], providerIndex: 0, routing: { primaryId: ensured.providers[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
+        codeIntent: null, acceptance: { mode: 'owner', contractVersion }
+      };
+    }, 'conversation.rewound', { messageId, message, previousObjective: task.objective, previousFollowups: task.followups || [], source: 'owner', filesRestored: false });
+  }
+  _ensureLiveProviderTask(task) {
+    const existingProvider = task.providerId ? this.selectedProvider(task.providerId, task.workspaceKind) : null;
+    if (existingProvider && existingProvider.available !== false && !existingProvider.closed) return task;
+    const filtered = this._privacyFilteredProviders();
+    const liveIds = [];
+    for (const [pid, p] of filtered.entries()) {
+      if (!p || p.kind === 'scripted' || p.available === false || p.closed) continue;
+      liveIds.push(pid);
+    }
+    if (!liveIds.length) return task;
+    const nextRoute = liveIds.slice(0, 4);
+    return {
+      ...task,
+      providers: nextRoute,
+      providerId: nextRoute[0],
+      providerIndex: 0,
+      routing: { primaryId: nextRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
+    };
   }
   async addMessage(id, message, messageId, attachments) {
     const assertIdle = task => {
@@ -5982,7 +6092,7 @@ export class Runtime {
     const followups = [...(task.followups || []), followup];
     checkMessageLimit(followups);
     const pendingRoute = this._resolvePendingProviders(task);
-    const baseTask = pendingRoute
+    const baseTask = this._ensureLiveProviderTask(pendingRoute
       ? {
           ...task,
           providers: pendingRoute,
@@ -5991,12 +6101,13 @@ export class Runtime {
           routing: { primaryId: pendingRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
           pendingProviders: null,
         }
-      : task;
+      : task);
     const proposed = { ...withFollowups(baseTask, followups), pendingProviders: null, attachments: validAttachments, epoch: task.epoch + 1, status: 'queued' };
     const snapshot = await taskSnapshot(task.workspace);
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     // Reject a contract that cannot fit before persisting or dispatching it.
     const followupProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
+    if (!followupProvider) throw fault('PROVIDER_UNAVAILABLE', 'Connect at least one live model in Settings → Models to continue this conversation.');
     buildContext({ task: { ...proposed, calls: proposed.calls + 1, status: 'running', epoch: proposed.epoch + 1, version: task.version + 2, eventSeq: task.eventSeq + 2 }, provider: followupProvider, history: this.getRecentEvents(id), totalHistoryCount: task.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(proposed) });
     return this.store.updateTask(id, current => {
       assertIdle(current);
@@ -6017,7 +6128,7 @@ export class Runtime {
     const task = this.getTask(id);
     if (this.broker.locks.has(id)) throw fault('RUN_DRAINING', 'Workspace work is still settling; retry provider selection shortly.');
     const isActive = active.has(task.status) || this.runs.has(id);
-    const answered = task.workspaceKind === 'conversation' && task.status === 'completed' && task.completionKind === 'answered';
+    const answered = task.workspaceKind === 'conversation' && task.status === 'completed' && ['answered', 'imported'].includes(task.completionKind);
     if (!isActive && !answered && !['queued', 'paused', 'blocked', 'waiting_input', 'paused_budget', 'failed'].includes(task.status)) throw fault('TASK_TERMINAL', 'Providers can only change on an unfinished, idle task or an answered conversation.');
     this.validateCatalogRoute(providerIds, task.workspaceKind);
     if (!Array.isArray(providerIds) || providerIds.length < 1 || providerIds.length > 10 || providerIds.some(providerId => typeof providerId !== 'string' || !this.selectedProvider(providerId, task.workspaceKind))) throw fault('INVALID_PROVIDER', 'Select 1–10 configured provider IDs.');
@@ -6212,6 +6323,10 @@ export class Runtime {
     this.closed = true;
     this.cron?.stop();
     if (this._overwatchTimer) { clearInterval(this._overwatchTimer); this._overwatchTimer = null; }
+    for (const ctrl of [...this._bgSweepControllers]) {
+      try { ctrl.abort(); } catch {}
+    }
+    this._bgSweepControllers.clear();
     this.closePromise = (async () => {
       try {
         await this.crew.close();

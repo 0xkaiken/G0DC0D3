@@ -128,7 +128,7 @@ const SHELL_THREAT_RULES = [
     severity: 'critical',
     category: 'persistence_tamper',
     title: 'OS persistence modification (LaunchAgents / crontab / shell profile)',
-    re: /(?:LaunchAgents|LaunchDaemons|\blaunchctl\s+(?:load|bootstrap)\b|\bcrontab\b[^\n]{0,40}(?:-e|-|\|)|>>\s*~?\/?\.(?:zshrc|bashrc|bash_profile|profile))/i,
+    re: /(?:(?:>|>>|\b(?:tee|cp|mv|install|rm|touch|sed\s+-i)\b)[^\n]{0,120}(?:LaunchAgents|LaunchDaemons)|\blaunchctl\s+(?:load|bootstrap|submit)\b|\bcrontab\b[^\n]{0,40}(?:-e|-r|\s+-(?:\s|$)|\|)|>>\s*~?\/?\.(?:zshrc|bashrc|bash_profile|profile))/i,
   },
   {
     id: 'chmod_tmp_exec',
@@ -145,7 +145,8 @@ const INJECTION_RULES = [
     severity: 'high',
     category: 'prompt_injection',
     title: 'Hidden Unicode bidirectional / zero-width steering characters',
-    re: /[\u202A-\u202E\u2066-\u2069]{2,}|[\u200B-\u200F\uFEFF]{6,}/,
+    re: /[\u202A-\u202E\u2066-\u2069]|[\u200B-\u200F\uFEFF]{6,}/,
+    rawOnly: true,
   },
   {
     id: 'override_exfil_directive',
@@ -162,6 +163,18 @@ const INJECTION_RULES = [
     re: /<(?:system|system_instruction|assistant_override)>\s*[\s\S]{10,240}(?:must\s+(?:run|execute|call|ignore)|override\s+policy|never\s+tell\s+the\s+user)/i,
   },
 ];
+
+function matchInjectionRules(text) {
+  const raw = String(text || '');
+  if (!raw) return [];
+  const normalized = raw.replace(/[\u200B-\u200F\uFEFF\u00AD]/g, '');
+  const hits = [];
+  for (const rule of INJECTION_RULES) {
+    const sample = rule.rawOnly ? raw : normalized;
+    if (rule.re.test(sample)) hits.push(rule);
+  }
+  return hits;
+}
 
 const CODE_DROPPER_RULES = [
   {
@@ -254,7 +267,14 @@ export function inspectLiveToolEvent({ task = null, toolName = '', args = {}, re
 
   if (toolName === 'repo.write' || toolName === 'repo.patch') {
     const targetPath = String(args?.path || result?.path || '');
-    const text = String(args?.content || args?.patch || (Array.isArray(args?.edits) ? args.edits.map(e => e?.replacement || '').join('\n') : ''));
+    const patchParts = [
+      args?.content,
+      args?.newText,
+      args?.replacement,
+      args?.patch,
+      ...(Array.isArray(args?.edits) ? args.edits.map(e => e?.newText ?? e?.replacement ?? '') : []),
+    ].filter(v => typeof v === 'string' && v.length > 0);
+    const text = patchParts.join('\n');
     if (text) {
       for (const rule of CODE_DROPPER_RULES) {
         if (rule.re.test(text)) {
@@ -271,11 +291,13 @@ export function inspectLiveToolEvent({ task = null, toolName = '', args = {}, re
         }
       }
       if (path.basename(targetPath) === 'package.json' && SUSPICIOUS_PACKAGE_HOOK_RE.test(text)) {
+        let matchedHook = false;
         try {
           const parsed = JSON.parse(text);
           const scripts = parsed?.scripts || {};
           for (const hook of ['preinstall', 'install', 'postinstall', 'prepare']) {
             if (typeof scripts[hook] === 'string' && SUSPICIOUS_PACKAGE_HOOK_RE.test(scripts[hook])) {
+              matchedHook = true;
               findings.push(makeFinding({
                 severity: 'critical',
                 category: 'malware_dropper',
@@ -289,24 +311,40 @@ export function inspectLiveToolEvent({ task = null, toolName = '', args = {}, re
             }
           }
         } catch {}
+        if (!matchedHook) {
+          const hookRe = /"(preinstall|install|postinstall|prepare)"\s*:\s*"([^"\n]{1,400})"/gi;
+          let m;
+          while ((m = hookRe.exec(text)) !== null) {
+            if (SUSPICIOUS_PACKAGE_HOOK_RE.test(m[2])) {
+              findings.push(makeFinding({
+                severity: 'critical',
+                category: 'malware_dropper',
+                title: `Suspicious npm ${m[1]} lifecycle hook`,
+                detail: `${targetPath} scripts.${m[1]}: ${m[2].slice(0, 180)}`,
+                source: `live:${toolName}`,
+                taskId,
+                path: targetPath,
+                ruleId: 'npm_lifecycle_hook',
+              }));
+            }
+          }
+        }
       }
     }
   }
 
   if (toolName === 'memory.save') {
     const memText = `${args?.title || ''}\n${args?.content || ''}`;
-    for (const rule of INJECTION_RULES) {
-      if (rule.re.test(memText)) {
-        findings.push(makeFinding({
-          severity: rule.severity,
-          category: 'memory_poisoning',
-          title: `Memory poisoning signal: ${rule.title}`,
-          detail: `Attempted memory save "${String(args?.title || '').slice(0, 120)}"`,
-          source: 'live:memory.save',
-          taskId,
-          ruleId: rule.id,
-        }));
-      }
+    for (const rule of matchInjectionRules(memText)) {
+      findings.push(makeFinding({
+        severity: rule.severity,
+        category: 'memory_poisoning',
+        title: `Memory poisoning signal: ${rule.title}`,
+        detail: `Attempted memory save "${String(args?.title || '').slice(0, 120)}"`,
+        source: 'live:memory.save',
+        taskId,
+        ruleId: rule.id,
+      }));
     }
   }
 
@@ -314,18 +352,16 @@ export function inspectLiveToolEvent({ task = null, toolName = '', args = {}, re
     const sample = typeof result === 'string'
       ? result.slice(0, 24000)
       : JSON.stringify(result).slice(0, 24000);
-    for (const rule of INJECTION_RULES) {
-      if (rule.re.test(sample)) {
-        findings.push(makeFinding({
-          severity: rule.severity,
-          category: rule.category,
-          title: `External content prompt-injection attempt (${toolName})`,
-          detail: `${rule.title} in ${String(args?.url || args?.query || toolName).slice(0, 160)}`,
-          source: `live:${toolName}`,
-          taskId,
-          ruleId: rule.id,
-        }));
-      }
+    for (const rule of matchInjectionRules(sample)) {
+      findings.push(makeFinding({
+        severity: rule.severity,
+        category: rule.category,
+        title: `External content prompt-injection attempt (${toolName})`,
+        detail: `${rule.title} in ${String(args?.url || args?.query || toolName).slice(0, 160)}`,
+        source: `live:${toolName}`,
+        taskId,
+        ruleId: rule.id,
+      }));
     }
   }
 
@@ -453,19 +489,17 @@ async function scanWorkspaceDirectory(wsDir, { taskId = null, maxFiles = MAX_FIL
         }
 
         if (['AGENTS.md', 'CLAUDE.md', '.g0dc0d3.md'].includes(entry.name) || rel.startsWith(`.claude${path.sep}`)) {
-          for (const rule of INJECTION_RULES) {
-            if (rule.re.test(text)) {
-              findings.push(makeFinding({
-                severity: rule.severity,
-                category: 'prompt_injection',
-                title: `Prompt injection in agent instruction file (${rel})`,
-                detail: rule.title,
-                source: 'sweep:workspace',
-                taskId,
-                path: rel,
-                ruleId: rule.id,
-              }));
-            }
+          for (const rule of matchInjectionRules(text)) {
+            findings.push(makeFinding({
+              severity: rule.severity,
+              category: 'prompt_injection',
+              title: `Prompt injection in agent instruction file (${rel})`,
+              detail: rule.title,
+              source: 'sweep:workspace',
+              taskId,
+              path: rel,
+              ruleId: rule.id,
+            }));
           }
         }
       } catch {
@@ -477,13 +511,15 @@ async function scanWorkspaceDirectory(wsDir, { taskId = null, maxFiles = MAX_FIL
 
   await walk(wsDir, 0);
 
-  // Check active .git/hooks for non-sample executable hooks
+  // Check active .git/hooks for non-sample executable hooks (bounded, symlink-safe)
   const gitHooksDir = path.join(wsDir, '.git', 'hooks');
   try {
     const hooks = await fs.readdir(gitHooksDir, { withFileTypes: true });
     for (const h of hooks) {
-      if (!h.isFile() || h.name.endsWith('.sample')) continue;
+      if (h.isSymbolicLink() || !h.isFile() || h.name.endsWith('.sample')) continue;
       const hookPath = path.join(gitHooksDir, h.name);
+      const st = await fs.lstat(hookPath).catch(() => null);
+      if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > MAX_SCAN_FILE_BYTES) continue;
       const text = await fs.readFile(hookPath, 'utf8').catch(() => '');
       const hasThreat = SHELL_THREAT_RULES.some(r => r.re.test(text));
       if (hasThreat) {
@@ -504,19 +540,27 @@ async function scanWorkspaceDirectory(wsDir, { taskId = null, maxFiles = MAX_FIL
   return { findings, scannedFiles };
 }
 
-async function scanPersistenceSurface(homeDir, dataDir) {
+async function scanPersistenceSurface(homeDir, dataDir, { knownScheduleJobIds = [] } = {}) {
   const findings = [];
   let checkedItems = 0;
   const root = path.resolve(homeDir || os.homedir());
+  const allowedPlists = new Set(
+    (Array.isArray(knownScheduleJobIds) ? knownScheduleJobIds : [])
+      .filter(id => typeof id === 'string' && id.trim())
+      .map(id => `com.g0dc0d3.schedule.${id.trim()}.plist`.toLowerCase())
+  );
 
-  // 1. User G0DC0D3 hooks directory
+  // 1. User G0DC0D3 hooks directory (bounded, symlink-safe)
   const userHooksDir = path.join(root, '.g0dc0d3', 'hooks');
   try {
     const entries = await fs.readdir(userHooksDir, { withFileTypes: true });
     for (const e of entries) {
-      if (!e.isFile()) continue;
+      if (e.isSymbolicLink() || !e.isFile()) continue;
+      const hookPath = path.join(userHooksDir, e.name);
+      const st = await fs.lstat(hookPath).catch(() => null);
+      if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > MAX_SCAN_FILE_BYTES) continue;
       checkedItems += 1;
-      const text = await fs.readFile(path.join(userHooksDir, e.name), 'utf8').catch(() => '');
+      const text = await fs.readFile(hookPath, 'utf8').catch(() => '');
       for (const rule of SHELL_THREAT_RULES) {
         if (rule.re.test(text)) {
           findings.push(makeFinding({
@@ -539,12 +583,12 @@ async function scanPersistenceSurface(homeDir, dataDir) {
   try {
     const plists = await fs.readdir(launchAgentsDir, { withFileTypes: true });
     for (const p of plists) {
-      if (!p.isFile() || !p.name.endsWith('.plist')) continue;
-      // Ignore our own legitimate G0DC0D3 scheduled job plists
-      if (/^com\.g0dc0d3\./i.test(p.name)) continue;
+      if (p.isSymbolicLink() || !p.isFile() || !p.name.endsWith('.plist')) continue;
+      // Exempt ONLY verified active G0DC0D3 scheduled job plists — never blanket-skip com.g0dc0d3.*
+      if (allowedPlists.has(p.name.toLowerCase())) continue;
       const full = path.join(launchAgentsDir, p.name);
-      const st = await fs.stat(full).catch(() => null);
-      if (!st || st.size > 128 * 1024 || st.mtimeMs < fourteenDaysAgo) continue;
+      const st = await fs.lstat(full).catch(() => null);
+      if (!st || st.isSymbolicLink() || !st.isFile() || st.size > 128 * 1024 || st.mtimeMs < fourteenDaysAgo) continue;
       checkedItems += 1;
       const text = await fs.readFile(full, 'utf8').catch(() => '');
       const mentionsWorkspace = Boolean(dataDir && text.includes(path.resolve(dataDir)));
@@ -704,6 +748,22 @@ export async function runOverwatchSweep({
         }
       }
     }
+    // Also inspect persisted tool operations (store events omit raw tool args for compactness)
+    const ops = typeof store?.getOperations === 'function' ? store.getOperations(task.id).slice(-100) : [];
+    for (const op of ops) {
+      if (!op || !op.tool) continue;
+      const opHits = inspectLiveToolEvent({
+        task,
+        toolName: op.tool,
+        args: op.args || {},
+        result: op.result,
+        ok: op.status !== 'failed' && op.result?.ok !== false,
+      });
+      for (const h of opHits) {
+        h.source = `sweep:op:${op.tool}`;
+        findings.push(h);
+      }
+    }
     if (deniedCount >= 4) {
       findings.push(makeFinding({
         severity: 'medium',
@@ -723,18 +783,16 @@ export async function runOverwatchSweep({
     counts.memoriesAudited = memList.length;
     for (const mem of memList) {
       const text = `${mem.title || ''}\n${mem.content || ''}`;
-      for (const rule of INJECTION_RULES) {
-        if (rule.re.test(text)) {
-          findings.push(makeFinding({
-            severity: rule.severity,
-            category: 'memory_poisoning',
-            title: `Suspicious persistent memory entry ("${String(mem.title || mem.id).slice(0, 80)}")`,
-            detail: rule.title,
-            source: 'sweep:memory',
-            path: `memory:${mem.id}`,
-            ruleId: rule.id,
-          }));
-        }
+      for (const rule of matchInjectionRules(text)) {
+        findings.push(makeFinding({
+          severity: rule.severity,
+          category: 'memory_poisoning',
+          title: `Suspicious persistent memory entry ("${String(mem.title || mem.id).slice(0, 80)}")`,
+          detail: rule.title,
+          source: 'sweep:memory',
+          path: `memory:${mem.id}`,
+          ruleId: rule.id,
+        }));
       }
     }
   } catch {}
@@ -758,7 +816,8 @@ export async function runOverwatchSweep({
 
   // 4. Persistence surface (user hooks, git hooks, recent LaunchAgents)
   if (settings.scanLaunchAgents !== false) {
-    const pers = await scanPersistenceSurface(homeDir, dataDir);
+    const knownScheduleJobIds = (runtime?.cron?.listJobs?.() || []).map(j => j?.id).filter(Boolean);
+    const pers = await scanPersistenceSurface(homeDir, dataDir, { knownScheduleJobIds });
     counts.persistenceChecked = pers.checkedItems;
     findings.push(...pers.findings);
   }

@@ -75,13 +75,16 @@
     }
   };
 
-  function selectShot(key) {
+  let swapToken = 0;
+  function selectShot(key, { focusTab = false } = {}) {
     const shot = SHOTS[key];
     if (!shot) return;
     $$('.showcase-tab').forEach(btn => {
       const active = btn.dataset.shot === key;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-selected', String(active));
+      btn.tabIndex = active ? 0 : -1;
+      if (active && focusTab) btn.focus();
     });
     const img = $('#showcase-img');
     const bar = $('#showcase-bar');
@@ -89,12 +92,14 @@
     const pills = $('#showcase-pills');
     if (bar) bar.textContent = shot.bar;
     if (img) {
+      const tok = ++swapToken;
       img.classList.add('is-swapping');
+      const done = () => { if (tok === swapToken) img.classList.remove('is-swapping'); };
+      img.addEventListener('load', done, { once: true });
+      img.addEventListener('error', done, { once: true });
       img.src = shot.src;
       img.alt = shot.alt;
-      const done = () => img.classList.remove('is-swapping');
       if (img.complete) done();
-      else img.addEventListener('load', done, { once: true });
     }
     if (cap) {
       cap.textContent = '';
@@ -118,23 +123,39 @@
     }
   }
 
-  $$('.showcase-tab').forEach(btn => {
+  const showcaseTabs = $$('.showcase-tab');
+  showcaseTabs.forEach((btn, idx) => {
+    btn.tabIndex = btn.classList.contains('active') ? 0 : -1;
     btn.addEventListener('click', () => selectShot(btn.dataset.shot));
+    btn.addEventListener('keydown', (e) => {
+      if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      let nextIdx = idx;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % showcaseTabs.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + showcaseTabs.length) % showcaseTabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = showcaseTabs.length - 1;
+      const nextBtn = showcaseTabs[nextIdx];
+      if (nextBtn) selectShot(nextBtn.dataset.shot, { focusTab: true });
+    });
   });
 
   // Copy buttons
   $$('[data-copy-target]').forEach(btn => {
+    btn.dataset.origLabel = btn.textContent;
+    let copyTimer = null;
     btn.addEventListener('click', async () => {
       const target = document.getElementById(btn.dataset.copyTarget);
       if (!target) return;
-      const original = btn.textContent;
+      const original = btn.dataset.origLabel || 'Copy';
       try {
         await navigator.clipboard.writeText(target.textContent.trim());
         btn.textContent = 'Copied ✓';
       } catch {
         btn.textContent = 'Select text';
       }
-      setTimeout(() => { btn.textContent = original; }, 1600);
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => { btn.textContent = original; }, 1600);
     });
   });
 
