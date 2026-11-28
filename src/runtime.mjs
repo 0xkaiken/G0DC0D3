@@ -3506,7 +3506,16 @@ export class Runtime {
             current.recoveries += 1;
             current.status = 'recovering';
             return current;
-          }, 'routing.retry_scheduled', { providerId: useBackup ? backup : task.providerId, retryAt, retryAfterMs: 2500 * (priorTransient + 1), reason: `${incident.code} during long turn; retrying automatically.` });
+          }, 'routing.retry_scheduled', {
+            providerId: useBackup ? backup : task.providerId,
+            retry: priorTransient + 1,
+            maxRetries: 2,
+            retryAt,
+            retryAfterMs: 2500 * (priorTransient + 1),
+            reason: useBackup
+              ? `${incident.code} on primary model; switching to backup automatically.`
+              : `${incident.code}; retrying automatically.`,
+          });
         }
       }
       if (incident.code === 'VENICE_RATE_LIMIT' && Number.isFinite(incident.retryAfterMs) && incident.retryAfterMs > 0 && incident.retryAfterMs <= 15000
@@ -3519,7 +3528,14 @@ export class Runtime {
           current.recoveries += 1;
           current.status = 'recovering';
           return current;
-        }, 'routing.retry_scheduled', { providerId: task.providerId, retryAt, retryAfterMs: incident.retryAfterMs, reason: 'Short Venice rate limit; waiting automatically before retrying.' });
+        }, 'routing.retry_scheduled', {
+          providerId: task.providerId,
+          retry: task.recoveries + 1,
+          maxRetries: task.policy.maxAttempts,
+          retryAt,
+          retryAfterMs: incident.retryAfterMs,
+          reason: 'Short Venice rate limit; waiting automatically before retrying.',
+        });
       }
       if (incident.code === 'VENICE_OUTPUT_LIMIT' && godmodeOn && task.recoveries < task.policy.maxAttempts
         && task.calls < task.policy.maxCalls && !task.pendingMessages?.length) {

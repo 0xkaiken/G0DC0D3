@@ -836,3 +836,89 @@ test('v0.3.1 Debug Pass 8 regressions: rm ${HOME}/./ hard-deny, git filter =, ep
     }
   });
 });
+
+test('v0.3.1 HTTP 400 HyperTuner sampling fallback & retry_scheduled formatting', async () => {
+  const http = await import('node:http');
+  const { HttpProvider } = await import('../src/providers.mjs');
+
+  const receivedBodies = [];
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', chunk => { raw += chunk; });
+    req.on('end', () => {
+      const body = JSON.parse(raw || '{}');
+      receivedBodies.push(body);
+      // Simulate Venice model rejecting optional HyperTuner sampling params (min_p / presence_penalty)
+      if (body.min_p !== undefined || body.presence_penalty !== undefined) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unsupported sampling parameter: min_p' } }));
+        return;
+      }
+      if (body.model === 'always-400-model') {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Model deprecated on upstream gateway' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{ message: { content: 'Clean retry succeeded!' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 },
+      }));
+    });
+  });
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+  try {
+    const client = new HttpProvider({
+      id: 'venice',
+      label: 'Venice',
+      protocol: 'openai-chat',
+      baseUrl: `http://127.0.0.1:${port}`,
+      model: 'abliteration-abliterated-model-large-flash',
+      apiKey: 'test-key-secret-123',
+      available: true,
+    });
+    const choice = {
+      id: 'venice-catalog:abliteration-abliterated-model-large-flash',
+      model: 'abliteration-abliterated-model-large-flash',
+      label: 'Abliterated Large Flash',
+      kind: 'catalog',
+      protocol: 'openai-chat',
+      baseUrl: 'https://api.venice.ai/api/v1',
+      maxOutputTokens: 1024,
+    };
+    const res = await client.plainChat(
+      choice,
+      [{ role: 'user', content: 'hi frne!' }],
+      undefined,
+      { temperature: 0.85, top_p: 0.96, min_p: 0.06, presence_penalty: 0.2 },
+      { privacy: { localOnly: false } },
+    );
+    assert.equal(res.type, 'message');
+    assert.equal(res.text, 'Clean retry succeeded!');
+    assert.equal(receivedBodies.length, 2, 'Should retry once without optional sampling params on HTTP 400');
+    assert.equal(receivedBodies[0].min_p, 0.06);
+    assert.equal(receivedBodies[1].min_p, undefined);
+    assert.equal(receivedBodies[1].presence_penalty, undefined);
+
+    // Final HTTP 400 must surface concise sanitized upstream error detail
+    const badRes = await client.plainChat(
+      { ...choice, model: 'always-400-model' },
+      [{ role: 'user', content: 'hi' }],
+      undefined,
+      {},
+      { privacy: { localOnly: false } },
+    );
+    assert.equal(badRes.type, 'error');
+    assert.equal(badRes.httpStatus, 400);
+    assert.match(badRes.message, /Model deprecated on upstream gateway/);
+
+    // Verify public/app.js defensive retry_scheduled formatter never prints "Attempt undefined of undefined"
+    const appSrc = await fs.readFile(path.join(process.cwd(), 'public', 'app.js'), 'utf8');
+    assert.ok(!appSrc.includes('Attempt ${data.retry} of ${data.maxRetries}. Waiting until'), 'Legacy unguarded retry_scheduled formatter must be replaced');
+    const runtimeSrc = await fs.readFile(path.join(process.cwd(), 'src', 'runtime.mjs'), 'utf8');
+    assert.match(runtimeSrc, /retry:\s*priorTransient \+ 1,\s*maxRetries:\s*2/);
+  } finally {
+    await new Promise(resolve => srv.close(resolve));
+  }
+});

@@ -196,6 +196,40 @@ function outputProfile(requestProfile, initial, maximum) {
 const httpCredentials = new WeakMap();
 const cliEnvironments = new WeakMap();
 
+const OPTIONAL_SAMPLING_PARAMS = ['min_p', 'top_k', 'repetition_penalty', 'presence_penalty', 'frequency_penalty', 'top_p', 'temperature'];
+
+function hasOptionalSamplingParams(body) {
+  return Boolean(body && typeof body === 'object' && OPTIONAL_SAMPLING_PARAMS.some(k => body[k] !== undefined));
+}
+
+function stripOptionalSamplingParams(body) {
+  if (!body || typeof body !== 'object') return body;
+  const next = { ...body };
+  for (const k of OPTIONAL_SAMPLING_PARAMS) delete next[k];
+  return next;
+}
+
+async function readShortErrorDetail(response, secretKey = '') {
+  try {
+    const raw = await readBoundedTextResponse(response, 4096, 'Provider error');
+    if (!raw || !raw.trim()) return '';
+    let detail = '';
+    try {
+      const parsed = JSON.parse(raw);
+      detail = parsed?.error?.message || parsed?.message || parsed?.detail || (typeof parsed?.error === 'string' ? parsed.error : '');
+    } catch {
+      detail = raw.trim();
+    }
+    detail = String(detail || '').replace(/\s+/g, ' ').trim();
+    if (!detail) return '';
+    if (secretKey && typeof secretKey === 'string') detail = detail.split(secretKey).join('[redacted credential]');
+    return detail.slice(0, 220);
+  } catch {
+    response?.body?.cancel?.().catch(() => {});
+    return '';
+  }
+}
+
 function hasIncompatibleSamplingParams(model, protocol, body) {
   if (!body || typeof body !== 'object') return false;
   const base = String(model || '').toLowerCase().split('/').pop().split(':').pop();
@@ -791,6 +825,19 @@ export class HttpProvider {
         body: JSON.stringify(currentBody),
       });
     }
+    // Pass 1b: if the model still returns HTTP 400 with HyperTuner/custom sampling parameters
+    // (e.g. min_p, presence_penalty, frequency_penalty), retry once with provider default sampling while keeping tools intact.
+    if (res.status === 400 && hasOptionalSamplingParams(currentBody)) {
+      res.body?.cancel?.().catch(() => {});
+      const step1b = stripOptionalSamplingParams(currentBody);
+      delete step1b.reasoning_effort;
+      delete step1b.stream_options;
+      currentBody = step1b;
+      res = await fetch(this.baseUrl + '/chat/completions', {
+        method: 'POST', redirect: 'error', signal: reqSignal, headers,
+        body: JSON.stringify(currentBody),
+      });
+    }
     if (res.status === 400 && toolsActiveForParse) {
       res.body?.cancel?.().catch(() => {});
       const plainMsgs = currentBody.messages.filter(m => m.role !== 'tool' && !m.tool_calls);
@@ -806,7 +853,7 @@ export class HttpProvider {
     const isVenice = choice.kind === 'catalog' || choice.baseUrl === 'https://api.venice.ai/api/v1' || String(choice.id || '').startsWith('venice:');
     const providerDisplay = isVenice ? 'Venice' : (choice.label || choice.id || 'Provider');
     if (!res.ok) {
-      res.body?.cancel?.().catch(() => {});
+      const errDetail = res.status === 400 ? await readShortErrorDetail(res, key) : (res.body?.cancel?.().catch(() => {}), '');
       // An explicit wait applies to the connection. Only gateway outages qualify for the optional backup.
       const gateway = [502, 503, 504].includes(res.status);
       const wait = res.headers.get('retry-after');
@@ -824,7 +871,7 @@ export class HttpProvider {
         else if (res.status >= 500) { code = 'provider_unavailable'; retryable = true; }
       }
       const retryAfterMs = (res.status === 429 || (res.status >= 500 && wait !== null)) ? retryAfterMilliseconds(wait) : undefined;
-      return { type: 'error', code, httpStatus: res.status, message: `${providerDisplay} returned HTTP ${res.status}.`,
+      return { type: 'error', code, httpStatus: res.status, message: errDetail ? `${providerDisplay} returned HTTP ${res.status}: ${errDetail}` : `${providerDisplay} returned HTTP ${res.status}.`,
         ...(retryable !== undefined ? { retryable } : {}),
         ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
     }
@@ -1125,9 +1172,9 @@ export class HttpProvider {
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
     // Defensive HTTP 400 fallback: if an endpoint rejects injected reasoning_effort / reasoning / stream_options / assistant prefill / incompatible sampling params, retry once cleanly.
-    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.stream_options || prefillMeta?.rawPrefill || hasIncompatibleSamplingParams(this.model, this.protocol, body))) {
+    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.stream_options || prefillMeta?.rawPrefill || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
-      const retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
+      let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.reasoning_effort;
       delete retryBody.reasoning;
       delete retryBody.stream_options;
@@ -1137,6 +1184,11 @@ export class HttpProvider {
         prefillMeta = null;
       }
       response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      if (response.status === 400 && hasOptionalSamplingParams(retryBody)) {
+        await response.body?.cancel?.().catch(() => {});
+        retryBody = stripOptionalSamplingParams(retryBody);
+        response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      }
     }
     const MAX_THINKING_CHARS=24000;
     const appendThinking=(cur,chunk)=>cur.length>=MAX_THINKING_CHARS?cur:(cur+chunk).slice(0,MAX_THINKING_CHARS);
@@ -1546,11 +1598,16 @@ export class HttpProvider {
     const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const timeout = AbortSignal.timeout(effectiveTimeoutMs);
     let response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
-    if (response.status === 400 && (body.stream_options || hasIncompatibleSamplingParams(this.model, this.protocol, body))) {
+    if (response.status === 400 && (body.stream_options || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
-      const retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
+      let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.stream_options;
       response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      if (response.status === 400 && hasOptionalSamplingParams(retryBody)) {
+        await response.body?.cancel?.().catch(() => {});
+        retryBody = stripOptionalSamplingParams(retryBody);
+        response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      }
     }
     if (!response.ok) {
       await response.body?.cancel?.().catch(() => {});
