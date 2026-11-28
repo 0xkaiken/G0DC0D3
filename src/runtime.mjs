@@ -106,6 +106,8 @@ import {
   computeCompactionWatermark,
   distillSemanticSummary,
   extractDeterministicHighlights,
+  maskToolObservation,
+  mergeAnchoredSemantic,
   resolveContextByteLimit,
 } from './compaction.mjs';
 export { resolveContextByteLimit };
@@ -484,9 +486,9 @@ function compactEvent(event, tier) {
     const { thinking: _omitted, ...cleanResponse } = event.data.response;
     event = { ...event, data: { ...event.data, response: cleanResponse } };
   }
-  // Tier 1: strip older tool/model payloads to minimal identity before checking tier 0
+  // Tier 1: Observation Masking — keep high-signal audit stubs (path, command, query, hash, exitCode, error) instead of bare {name, ok}
   if (tier >= 1) {
-    if (event.type === 'tool.completed') return { ...event, data: { name: event.data.name, ok: event.data.ok, _compacted: 'tier1' } };
+    if (event.type === 'tool.completed') return maskToolObservation(event);
     if (event.type === 'model.response') return { ...event, data: { providerId: event.data.providerId, type: event.data.response?.type, response: { type: event.data.response?.type, ...(event.data.response?.finish ? { finish: event.data.response.finish } : {}) }, _compacted: 'tier1' } };
     if (event.type === 'model.request') return { ...event, data: { providerId: event.data.providerId, call: event.data.call, strategy: event.data.strategy, _compacted: 'tier1' } };
   }
@@ -629,21 +631,34 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     if (size(context) > byteLimit - 2048) { context.history.shift(); return; }
     included.add(event);
   };
-  // Explicit retrieval must reach the next model turn. Reserve room for recent
-  // read/history/browser/web evidence before filling the prompt with opportunistic files.
+  // Observation Masking Cascade (The Complexity Trap / Factory.ai SOTA):
+  // Keep the freshest 6 retrieval outputs verbatim at tier 0 (and at most 1 full read per path),
+  // while masking stale duplicate reads and older bulky tool outputs into compact audit stubs.
   let keptBrowserSnapshots = 0;
+  let keptRetrievals = 0;
+  let maskedToolCount = 0;
+  const seenReadPaths = new Set();
   for (const event of [...recent].reverse()) {
     if (event.type !== 'tool.completed') continue;
     const name = event.data?.name;
     if (['repo.read', 'repo.search', 'repo.glob', 'task.history', 'web.search', 'web.fetch'].includes(name)) {
-      addEvent(event, 0);
+      const readPath = name === 'repo.read' ? String(event.data?.result?.path || event.data?.args?.path || '') : '';
+      const isDuplicateRead = Boolean(readPath && seenReadPaths.has(readPath));
+      if (readPath) seenReadPaths.add(readPath);
+      const tier = (isDuplicateRead || keptRetrievals >= 6) ? 1 : 0;
+      if (tier === 1) maskedToolCount += 1;
+      else keptRetrievals += 1;
+      addEvent(event, tier);
     } else if (['browser.open', 'browser.act', 'browser.snapshot', 'browser.eval'].includes(name)) {
-      addEvent(event, keptBrowserSnapshots < 2 ? 0 : 1);
+      const tier = keptBrowserSnapshots < 2 ? 0 : 1;
+      if (tier === 1) maskedToolCount += 1;
+      addEvent(event, tier);
       keptBrowserSnapshots += 1;
     }
   }
   // Prioritize @path/to/file references from objective & owner follow-ups so they
   // are never dropped in favor of opportunistic files on large repos.
+  // Cap opportunistic (unmentioned) files tightly so static repo dumps don't trigger premature auto-compaction.
   const prioritizedPaths = extractFileMentions([task.objective, ...(task.followups || []).map(f => f?.message)], files);
   const prioritizedSet = new Set(prioritizedPaths);
   if (prioritizedPaths.length) manifest.prioritizedFiles = prioritizedPaths;
@@ -652,19 +667,21 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     ...prioritizedPaths.map(p => fileIndexByPath.get(p)).filter(idx => idx !== undefined),
     ...files.map((_, idx) => idx).filter(idx => !prioritizedSet.has(files[idx].path))
   ];
+  const opportunisticCap = task.fixtureId ? byteLimit * 0.7 : byteLimit * 0.42;
   for (const i of orderedFileIndices) {
     const file = files[i];
     if (file.content === null) continue;
     const next = { ...file };
     const previous = context.files[i];
     context.files[i] = next;
-    const cap = prioritizedSet.has(file.path) ? byteLimit * 0.85 : byteLimit * 0.7;
+    const cap = prioritizedSet.has(file.path) ? byteLimit * 0.78 : opportunisticCap;
     if (size(context) > cap) context.files[i] = previous;
   }
   for (const event of [...recent].reverse()) {
     if (included.has(event)) continue;
     const idx = recent.indexOf(event);
     const tier = idx < recentCutoff ? 1 : 0;
+    if (tier >= 1 && event.type === 'tool.completed') maskedToolCount += 1;
     const compacted = compactEvent(event, tier);
     if (size(compacted) > 36 * 1024) continue;
     context.history.unshift(compacted);
@@ -672,6 +689,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     included.add(event);
   }
   context.history.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  if (maskedToolCount > 0) manifest.maskedToolCount = maskedToolCount;
   const refreshManifest = () => {
     manifest.includedFiles = context.files.filter(file => !file.omitted && file.content !== null).map(file => file.path);
     manifest.omittedFiles = context.files.filter(file => file.omitted || file.content === null).map(file => ({ path: file.path, reason: files.find(original => original.path === file.path)?.content === null ? 'binary content unsupported in model context' : 'context byte budget' }));
@@ -1653,8 +1671,13 @@ export class Runtime {
       } catch {}
     }
     if (!savedTitles.length) return { learned: 0, titles: [] };
+    try {
+      // Lightweight sleep-time consolidation whenever active memory pool grows beyond 35 entries
+      const activeCount = this.memory.listMemories({ limit: 40 }).memories.length;
+      if (activeCount >= 35) this.memory.consolidateMemories();
+    } catch {}
     try { this.memory.syncMarkdown(); } catch {}
-    this.store.appendEvent(id, 'memory.auto_learned', { count: savedTitles.length, titles: savedTitles, source: 'brain_v2' });
+    this.store.appendEvent(id, 'memory.auto_learned', { count: savedTitles.length, titles: savedTitles, source: 'brain_v3' });
     return { learned: savedTitles.length, titles: savedTitles };
   }
   async saveTaskAsSkill(id, { name = '', description = '', mode = null } = {}) {
@@ -5347,8 +5370,9 @@ export class Runtime {
       }
     }
     if (this.closed || signal?.aborted) return null;
-    const finalSummary = semantic
-      ? { ...structural, semantic }
+    const anchoredSemantic = mergeAnchoredSemantic(task.workingSummary?.semantic || null, semantic);
+    const finalSummary = anchoredSemantic
+      ? { ...structural, semantic: anchoredSemantic }
       : structural;
     return this.store.updateTask(id, current => {
       if (expectedEpoch !== null && (current.epoch !== expectedEpoch || current.eventSeq !== task.eventSeq)) {

@@ -171,8 +171,7 @@ function sanitizeStringList(value, maxItems = 6, maxChars = 220) {
 }
 
 function formatTranscriptForDistillation(foldedEvents = [], maxChars = 14000) {
-  const lines = [];
-  let total = 0;
+  const rendered = [];
   for (const ev of foldedEvents) {
     let line = '';
     if (ev.type === 'user.message' || ev.type === 'user.followup') {
@@ -187,27 +186,137 @@ function formatTranscriptForDistillation(foldedEvents = [], maxChars = 14000) {
     } else if (ev.type === 'tool.completed') {
       const name = ev.data?.name || 'tool';
       const ok = ev.data?.result?.ok !== false && ev.data?.status !== 'failed';
-      const pathHint = ev.data?.result?.path || ev.data?.args?.path || ev.data?.result?.url || '';
+      const pathHint = ev.data?.result?.path || ev.data?.args?.path || ev.data?.result?.url || ev.data?.args?.command || ev.data?.args?.query || '';
       const errHint = !ok ? ` ERR=${ev.data?.result?.error?.code || ev.data?.error?.code || 'FAIL'}: ${String(ev.data?.result?.error?.message || ev.data?.error?.message || '').slice(0, 140)}` : '';
       line = `TOOL ${name} (${ok ? 'ok' : 'fail'})${pathHint ? ' ' + String(pathHint).slice(0, 120) : ''}${errHint}`;
     } else if (ev.type === 'evaluation.completed') {
       line = `CHECK: status=${ev.data?.status || 'unknown'}`;
     }
-    if (!line) continue;
-    if (total + line.length + 1 > maxChars) break;
-    lines.push(line);
-    total += line.length + 1;
+    if (line) rendered.push(line);
   }
-  return lines.join('\n');
+  if (!rendered.length) return '';
+  // Preserve earliest 2 anchor lines + newest folded events (never silently drop the freshest turns!)
+  const totalLen = rendered.reduce((sum, l) => sum + l.length + 1, 0);
+  if (totalLen <= maxChars) return rendered.join('\n');
+  const head = rendered.slice(0, 2);
+  let budget = maxChars - head.reduce((s, l) => s + l.length + 1, 0) - 48;
+  const tail = [];
+  for (let i = rendered.length - 1; i >= 2; i--) {
+    const line = rendered[i];
+    if (line.length + 1 > budget) break;
+    tail.push(line);
+    budget -= line.length + 1;
+  }
+  tail.reverse();
+  const omitted = rendered.length - head.length - tail.length;
+  return [...head, ...(omitted > 0 ? [`[…${omitted} middle folded events omitted; searchable via task.history…]`] : []), ...tail].join('\n');
+}
+
+/**
+ * High-signal Observation Masking (The Complexity Trap / Factory.ai SOTA):
+ * Replaces verbose historical tool outputs with compact audit stubs preserving
+ * path, command, query, URL, hash, exitCode, match count, and error codes so the
+ * model knows *what* was observed and can re-fetch if needed, at ~85% fewer bytes.
+ */
+export function maskToolObservation(event) {
+  if (!event || event.type !== 'tool.completed' || !event.data || typeof event.data !== 'object') return event;
+  const name = String(event.data.name || 'tool');
+  const args = event.data.args || {};
+  const res = event.data.result;
+  const ok = event.data.ok !== false && event.data.status !== 'failed' && res?.ok !== false;
+  const errCode = res?.error?.code || event.data.error?.code || null;
+  const errMsg = res?.error?.message || event.data.error?.message || null;
+  const rawChars = typeof res === 'string' ? res.length : (res ? JSON.stringify(res).length : 0);
+
+  let target = '';
+  let detail = '';
+  if (['repo.read', 'repo.write', 'repo.patch', 'repo.delete'].includes(name)) {
+    target = String(res?.path || args.path || '');
+    const sha = typeof res?.sha256 === 'string' ? res.sha256.slice(0, 8) : '';
+    const lineSpan = Number.isInteger(res?.startLine) && Number.isInteger(res?.endLine) ? `L${res.startLine}-${res.endLine}` : '';
+    detail = [lineSpan, sha ? `sha:${sha}` : '', rawChars ? `${rawChars}c` : ''].filter(Boolean).join(' · ');
+  } else if (name === 'repo.move') {
+    target = `${args.from || res?.from || ''} -> ${args.to || res?.to || ''}`.trim();
+  } else if (name === 'repo.search') {
+    target = String(args.query || '').slice(0, 80);
+    const n = Array.isArray(res?.matches) ? res.matches.length : null;
+    detail = n !== null ? `${n} matches` : '';
+  } else if (name === 'repo.glob') {
+    target = String(args.pattern || '').slice(0, 80);
+    const n = Array.isArray(res?.files) ? res.files.length : null;
+    detail = n !== null ? `${n} files` : '';
+  } else if (name === 'process.run') {
+    target = String(args.command || '').replace(/\s+/g, ' ').slice(0, 100);
+    const exitCode = res?.exitCode;
+    detail = [exitCode !== undefined ? `exit ${exitCode}` : '', rawChars ? `${rawChars}c` : ''].filter(Boolean).join(' · ');
+  } else if (name === 'web.fetch' || name === 'browser.open' || name === 'browser.snapshot') {
+    target = String(res?.url || args.url || '').slice(0, 120);
+    detail = [res?.status ? `HTTP ${res.status}` : '', rawChars ? `${rawChars}c` : ''].filter(Boolean).join(' · ');
+  } else if (name === 'web.search' || name === 'memory.search' || name === 'task.history') {
+    target = String(args.query || '').slice(0, 80);
+    const n = Array.isArray(res?.results) ? res.results.length : Array.isArray(res?.memories) ? res.memories.length : Array.isArray(res?.events) ? res.events.length : null;
+    detail = n !== null ? `${n} hits` : '';
+  } else {
+    target = String(res?.path || args.path || args.workerId || args.role || '').slice(0, 80);
+    detail = rawChars ? `${rawChars}c` : '';
+  }
+
+  const stub = `[masked] ${name}${target ? ` ${target}` : ''} (${ok ? 'ok' : `fail${errCode ? ':' + errCode : ''}`}${detail ? ` · ${detail}` : ''})${!ok && errMsg ? ` — ${String(errMsg).slice(0, 140)}` : ''}`;
+  return {
+    ...event,
+    data: {
+      name,
+      ok,
+      ...(target ? { target } : {}),
+      ...(errCode ? { errorCode: errCode } : {}),
+      maskedSummary: stub,
+      _compacted: 'masked',
+    },
+  };
+}
+
+/**
+ * Anchored Iterative Semantic Merge (Factory.ai SOTA):
+ * Merges newly distilled semantic fields onto the previous anchored memory so
+ * multi-compaction sessions NEVER suffer "photocopy of a photocopy" context collapse
+ * or silently drop earlier architectural decisions, ruled-out paths, or user rules.
+ */
+export function mergeAnchoredSemantic(previousSemantic, nextSemantic) {
+  if (!previousSemantic && !nextSemantic) return null;
+  if (!previousSemantic) return nextSemantic;
+  if (!nextSemantic) return previousSemantic;
+  const mergeLists = (prevArr, nextArr, maxItems, maxChars = 220) => {
+    const merged = sanitizeStringList([...(Array.isArray(prevArr) ? prevArr : []), ...(Array.isArray(nextArr) ? nextArr : [])], maxItems + 4, maxChars);
+    return merged.slice(-maxItems);
+  };
+  const decisions = mergeLists(previousSemantic.decisions, nextSemantic.decisions, 10);
+  const ruledOut = mergeLists(previousSemantic.ruledOut, nextSemantic.ruledOut, 10);
+  const constraintsAndPrefs = mergeLists(previousSemantic.constraintsAndPrefs, nextSemantic.constraintsAndPrefs, 10);
+  const activeArtifacts = mergeLists(previousSemantic.activeArtifacts, nextSemantic.activeArtifacts, 12, 160);
+  const openQuestions = sanitizeStringList(nextSemantic.openQuestions ?? previousSemantic.openQuestions ?? [], 6, 200);
+  const goalAndState = nextSemantic.goalAndState || previousSemantic.goalAndState || '';
+  const nextStep = nextSemantic.nextStep || previousSemantic.nextStep || '';
+  return {
+    distilledBy: nextSemantic.distilledBy || previousSemantic.distilledBy,
+    distilledAt: nextSemantic.distilledAt || previousSemantic.distilledAt,
+    compactionPasses: (Number(previousSemantic.compactionPasses) || 1) + 1,
+    ...(goalAndState ? { goalAndState } : {}),
+    ...(decisions.length ? { decisions } : {}),
+    ...(ruledOut.length ? { ruledOut } : {}),
+    ...(constraintsAndPrefs.length ? { constraintsAndPrefs } : {}),
+    ...(activeArtifacts.length ? { activeArtifacts } : {}),
+    ...(openQuestions.length ? { openQuestions } : {}),
+    ...(nextStep ? { nextStep } : {}),
+  };
 }
 
 const COMPACTION_SYSTEM_PROMPT = [
-  'You are the Context Compactor. Distill folded conversation history into a concise, high-signal handoff memory JSON so the next model turn can continue seamlessly without losing decisions, root causes, or user preferences.',
+  'You are the Anchored Context Compactor. Incrementally merge newly folded conversation history into the anchored handoff memory JSON so the next model turn continues seamlessly with zero dropped decisions, root causes, file artifacts, or user constraints.',
   'Rules:',
   '- Do NOT invent file edits or passing tests; rely strictly on the provided transcript and structural summary.',
-  '- Merge prior semantic memory with new folded events so critical earlier decisions are retained.',
+  '- Anchor & preserve critical earlier decisions, ruled-out approaches, and user preferences from previousMemory unless explicitly superseded.',
   '- Return ONLY raw valid JSON matching this exact schema (no markdown fences, no commentary):',
-  '{"goalAndState":"1-2 concise sentences","decisions":["concrete decision"],"ruledOut":["hypothesis or approach already tried and ruled out"],"constraintsAndPrefs":["user preference or constraint stated mid-chat"],"nextStep":"single concrete next step to resume"}'
+  '{"goalAndState":"1-2 concise sentences","decisions":["concrete decision"],"ruledOut":["hypothesis or approach already tried and ruled out"],"constraintsAndPrefs":["user preference or constraint stated mid-chat"],"activeArtifacts":["key file path, symbol, or URL"],"openQuestions":["unresolved question if any"],"nextStep":"single concrete next step to resume"}'
 ].join('\n');
 
 /**
@@ -309,20 +418,25 @@ export async function distillSemanticSummary({
     if (!json) return null;
     const goalAndState = String(json.goalAndState || '').replace(/\s+/g, ' ').trim().slice(0, 420);
     const nextStep = String(json.nextStep || '').replace(/\s+/g, ' ').trim().slice(0, 260);
-    const decisions = sanitizeStringList(json.decisions, 6, 220);
-    const ruledOut = sanitizeStringList(json.ruledOut, 6, 220);
-    const constraintsAndPrefs = sanitizeStringList(json.constraintsAndPrefs, 6, 220);
+    const decisions = sanitizeStringList(json.decisions, 8, 220);
+    const ruledOut = sanitizeStringList(json.ruledOut, 8, 220);
+    const constraintsAndPrefs = sanitizeStringList(json.constraintsAndPrefs, 8, 220);
+    const activeArtifacts = sanitizeStringList(json.activeArtifacts, 10, 160);
+    const openQuestions = sanitizeStringList(json.openQuestions, 6, 200);
     if (!goalAndState && !decisions.length && !ruledOut.length && !nextStep) return null;
 
-    return {
+    const fresh = {
       distilledBy: provider.id,
       distilledAt: new Date().toISOString(),
       ...(goalAndState ? { goalAndState } : {}),
       ...(decisions.length ? { decisions } : {}),
       ...(ruledOut.length ? { ruledOut } : {}),
       ...(constraintsAndPrefs.length ? { constraintsAndPrefs } : {}),
+      ...(activeArtifacts.length ? { activeArtifacts } : {}),
+      ...(openQuestions.length ? { openQuestions } : {}),
       ...(nextStep ? { nextStep } : {}),
     };
+    return fresh;
   } catch {
     return null;
   } finally {

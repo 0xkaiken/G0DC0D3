@@ -882,7 +882,9 @@ test('Live Browser Combo: non-headless launch args, settings persistence, CDP sc
   });
 
   // 3) Live session + CDP screencast + click reticle telemetry + /frame endpoint
-  const task = await app.runtime.createTask({ objective: 'Inspect target page', providerId: stub.id, workspace: dir });
+  const wsDir = path.join(dir, 'ws');
+  await fs.mkdir(wsDir, { recursive: true });
+  const task = await app.runtime.createTask({ objective: 'Inspect target page', providerId: stub.id, workspace: wsDir });
   const receivedEvents = [];
   const unsub = app.runtime.subscribeStream(task.id, ev => receivedEvents.push(ev));
 

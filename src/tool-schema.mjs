@@ -11,7 +11,25 @@ const writeResult = object({ ok, path: str, sha256: hash, bytes: integer, reconc
 const deleteResult = object({ ok, path: str, deleted: bool, sha256: hash, reconciled: bool }, ['ok', 'path', 'deleted']);
 const moveResult = object({ ok, from: str, to: str, sha256: hash, bytes: integer, reconciled: bool }, ['ok', 'from', 'to', 'sha256']);
 const patchHunk = object({ oldText: { type: 'string', minLength: 1, maxLength: 262144 }, newText: { type: 'string', maxLength: 262144 } });
-const memoryItem = object({ id: str, scope: str, title: str, content: str, tags: array(str), createdAt: str, updatedAt: str }, ['id', 'scope', 'title', 'content', 'tags', 'createdAt', 'updatedAt']);
+const memoryItem = object({
+  id: str,
+  scope: str,
+  title: str,
+  content: str,
+  tags: array(str),
+  kind: { type: 'string', enum: ['preference', 'convention', 'decision', 'episode', 'fact'] },
+  importance: { type: 'number', minimum: 0, maximum: 1 },
+  confidence: { type: 'number', minimum: 0, maximum: 1 },
+  accessCount: integer,
+  lastAccessedAt: { type: ['string', 'null'] },
+  validUntil: { type: ['string', 'null'] },
+  supersededBy: { type: ['string', 'null'] },
+  sourceTaskId: { type: ['string', 'null'] },
+  matchScore: { type: 'number' },
+  matchReason: str,
+  createdAt: str,
+  updatedAt: str
+}, ['id', 'scope', 'title', 'content', 'tags', 'createdAt', 'updatedAt']);
 const todoItem = object({ id: { type: 'string', minLength: 1, maxLength: 80 }, text: { type: 'string', minLength: 1, maxLength: 400 }, status: { type: 'string', enum: ['pending', 'in_progress', 'done'] } }, ['id', 'text', 'status']);
 export const PROCESS_RESULT_SCHEMA = object({ ok, exitCode: { type: ['integer', 'null'] }, signal: { type: ['string', 'null'] }, stdout: str, stderr: str, timedOut: bool, cancelled: bool, truncated: bool, detachedObserved: bool, drainUncertain: bool, durationMs: integer, lifecycleBoundary: { type: 'string', enum: ['experimental-foreground-best-effort-descendant-cleanup', 'linux-pid-namespace-die-with-parent'] }, executionBoundary: { type: 'string', enum: ['macos-seatbelt', 'linux-bwrap'] }, network: bool });
 // Evaluators carry explicit evidence metadata; checks may add measured details.
@@ -36,7 +54,7 @@ export const TOOLS = [
   tool('check.run', 'Run the configured acceptance evaluator. Owner commands certify only their declared checks, and changes during checking invalidate snapshot evidence.', object({}), EVALUATION_SCHEMA),
   tool('task.history', 'Search this task’s durable history for older observable decisions, failures or tool evidence. Returns raw-event excerpts; owner instructions remain authoritative.', object({ query: { type: 'string', maxLength: 200 }, afterSeq: integer, limit: { type: 'integer', minimum: 1, maximum: 20 } }, []), object({ ok, events: array(object({ id: integer, seq: integer, type: str, time: str, snippet: str, snippetStart: integer, totalChars: integer, truncated: bool })), nextAfterSeq: integer, hasMore: bool, truncated: bool, excludedRetrievalTraffic: bool })),
   tool('task.todo', 'Update this task’s live structured checklist of steps (up to 30 items). Allowed in both Plan Mode and Build Mode.', object({ items: { type: 'array', maxItems: 30, items: todoItem } }, ['items']), object({ ok, count: integer, done: integer, inProgress: integer, pending: integer, items: array(todoItem) }, ['ok', 'count', 'done', 'inProgress', 'pending', 'items'])),
-  tool('memory.save', 'Persist a concise cross-session note (global or scoped to the current project) so future sessions remember conventions, architecture, or preferences.', object({ title: { type: 'string', minLength: 1, maxLength: 120 }, content: { type: 'string', minLength: 1, maxLength: 4000 }, scope: { type: 'string', enum: ['global', 'project'] }, tags: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 40 } } }, ['title', 'content']), object({ ok, memory: memoryItem, created: bool }, ['ok', 'memory', 'created'])),
+  tool('memory.save', 'Persist a concise cross-session note (global or scoped to the current project) so future sessions remember conventions, architecture, or preferences. Automatically supersedes contradicted or near-duplicate active memories.', object({ title: { type: 'string', minLength: 1, maxLength: 120 }, content: { type: 'string', minLength: 1, maxLength: 4000 }, scope: { type: 'string', enum: ['global', 'project'] }, kind: { type: 'string', enum: ['preference', 'convention', 'decision', 'episode', 'fact'] }, importance: { type: 'number', minimum: 0.1, maximum: 1 }, tags: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 40 } } }, ['title', 'content']), object({ ok, memory: memoryItem, created: bool, supersededIds: array(str) }, ['ok', 'memory', 'created'])),
   tool('memory.search', 'Search persistent cross-session memories (project-scoped matches ranked ahead of global).', object({ query: { type: 'string', maxLength: 200 }, scope: { type: 'string', enum: ['all', 'global', 'project'] }, limit: { type: 'integer', minimum: 1, maximum: 20 } }, []), object({ ok, memories: array(memoryItem) }, ['ok', 'memories'])),
   tool('memory.delete', 'Delete a persistent cross-session memory by its ID.', object({ id: { type: 'string', minLength: 1, maxLength: 120 } }, ['id']), object({ ok, id: str, deleted: bool }, ['ok', 'id', 'deleted'])),
   tool('git.diff', 'Show the unified diff of all workspace changes since the last auto-commit (or initial snapshot). Returns patch text bounded to 32 KiB. The controller manages git; this is a read-only view.', object({}), object({ ok, diff: str })),

@@ -813,6 +813,9 @@ export class Broker {
             title: call.args.title,
             content: call.args.content,
             scope: resolvedScope,
+            kind: call.args.kind || 'fact',
+            importance: call.args.importance,
+            sourceTaskId: taskId,
             tags: call.args.tags || []
           });
         }

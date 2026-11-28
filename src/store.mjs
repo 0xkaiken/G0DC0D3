@@ -40,18 +40,40 @@ export class Store {
       CREATE INDEX IF NOT EXISTS source_applications_task ON source_applications(task_id);
       CREATE INDEX IF NOT EXISTS memories_scope_title ON memories(scope, lower(title));
       CREATE INDEX IF NOT EXISTS scheduled_runs_job ON scheduled_runs(job_id, started_at DESC);`);
+      // Memory 3.0 safe additive migration for bi-temporal lifecycle, importance & access reinforcement
+      try {
+        const memCols = new Set(this.db.prepare('PRAGMA table_info(memories)').all().map(c => c.name));
+        const migrations = [
+          ['kind', "ALTER TABLE memories ADD COLUMN kind TEXT NOT NULL DEFAULT 'fact'"],
+          ['importance', 'ALTER TABLE memories ADD COLUMN importance REAL NOT NULL DEFAULT 0.6'],
+          ['confidence', 'ALTER TABLE memories ADD COLUMN confidence REAL NOT NULL DEFAULT 0.85'],
+          ['access_count', 'ALTER TABLE memories ADD COLUMN access_count INTEGER NOT NULL DEFAULT 0'],
+          ['last_accessed_at', 'ALTER TABLE memories ADD COLUMN last_accessed_at TEXT'],
+          ['valid_until', 'ALTER TABLE memories ADD COLUMN valid_until TEXT'],
+          ['superseded_by', 'ALTER TABLE memories ADD COLUMN superseded_by TEXT'],
+          ['source_task_id', 'ALTER TABLE memories ADD COLUMN source_task_id TEXT'],
+        ];
+        for (const [col, sql] of migrations) {
+          if (!memCols.has(col)) this.db.exec(sql);
+        }
+        this.db.exec('CREATE INDEX IF NOT EXISTS memories_active_scope ON memories(scope, valid_until, updated_at DESC);');
+      } catch {}
       this.hasMemoryFts = false;
       try {
         const existingFts = this.db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='memories_fts'").get();
-        if (existingFts?.sql && !/scope\s+UNINDEXED/i.test(existingFts.sql)) {
+        if (existingFts?.sql && (!/scope\s+UNINDEXED/i.test(existingFts.sql) || !/porter/i.test(existingFts.sql))) {
           this.db.exec('DROP TABLE IF EXISTS memories_fts;');
         }
-        this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(id UNINDEXED, scope UNINDEXED, title, content, tags);`);
-        const memCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM memories').get()?.n || 0);
+        try {
+          this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(id UNINDEXED, scope UNINDEXED, title, content, tags, tokenize='porter unicode61');`);
+        } catch {
+          this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(id UNINDEXED, scope UNINDEXED, title, content, tags);`);
+        }
+        const activeMemCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM memories WHERE valid_until IS NULL').get()?.n || 0);
         const ftsCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM memories_fts').get()?.n || 0);
-        if (memCount !== ftsCount) {
+        if (activeMemCount !== ftsCount) {
           this.db.exec('DELETE FROM memories_fts;');
-          const rows = this.db.prepare('SELECT id, scope, title, content, tags FROM memories').all();
+          const rows = this.db.prepare('SELECT id, scope, title, content, tags FROM memories WHERE valid_until IS NULL').all();
           const ins = this.db.prepare('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)');
           for (const r of rows) {
             let tagText = '';
