@@ -55,7 +55,7 @@ const PERMISSION_PRESET_CANONICAL = Object.freeze({
   default: 'default',
   acceptedits: 'acceptEdits',
 });
-const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'max']);
+const VALID_EFFORTS = new Set(['fast', 'medium', 'high', 'max']);
 const VALID_MODES = new Set(['godmode', 'godcode']);
 const VALID_OVERLAP = new Set(['skip', 'queue']);
 
@@ -350,7 +350,8 @@ export function normalizeScheduledJobInput(input = {}, existing = null, now = ne
     : [];
 
   const effortRaw = String(input.effort ?? existing?.effort ?? 'medium').toLowerCase();
-  const effort = VALID_EFFORTS.has(effortRaw) ? effortRaw : 'medium';
+  const mappedEffort = effortRaw === 'low' ? 'fast' : effortRaw;
+  const effort = VALID_EFFORTS.has(mappedEffort) ? mappedEffort : 'medium';
 
   const presetRaw = String(input.permissionPreset ?? existing?.permissionPreset ?? 'safe').trim().toLowerCase();
   const permissionPreset = Object.hasOwn(PERMISSION_PRESET_CANONICAL, presetRaw) ? PERMISSION_PRESET_CANONICAL[presetRaw] : 'safe';

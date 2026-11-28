@@ -6,7 +6,8 @@ import { parameterLimits, intersectParameterLimits } from './conversation-contro
 import http from 'node:http';
 import { createPromptCommands, revisePromptCommand } from './prompt-commands.mjs';
 import { WorktreeProjects } from './worktree-projects.mjs';
-import { promises as fs, realpathSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { promises as fs, constants as fsConstants, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Runtime } from './runtime.mjs';
@@ -111,15 +112,17 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   dataDir=path.resolve(dataDir);
   const configuredProviders = !providers;
   providers ||= new Map([...createScriptedProviders(),...environmentProviders()]);
-  if (configuredProviders) await loadProviderReferences({dataDir,providers});
+  const referenceSecrets = new Set();
+  if (configuredProviders) await loadProviderReferences({dataDir,providers,secrets:referenceSecrets});
   const providerSettings = await createProviderSettings(providers, keychain, { dataDir, ...(fetchProviderCatalog ? { fetchImpl: fetchProviderCatalog } : {}) });
   const localProviders = await createLocalProviderManager({ dataDir, providers, ...(fetchLocal ? { fetchImpl: fetchLocal } : {}) });
-  const redact = value => redactDiagnostics(value, [...environmentSecrets(), ...providerSettings.secrets, ...localProviders.secrets()]);
+  const allSecrets = () => [...environmentSecrets(), ...referenceSecrets, ...providerSettings.secrets, ...localProviders.secrets()];
+  const redact = value => redactDiagnostics(value, allSecrets());
   const cliConnections = await createCliConnections({...cliDiscovery,dataDir,providers});
   const modelCatalog = await createModelCatalog({dataDir, ...(fetchOpenRouterCatalog ? { fetchImpl: fetchOpenRouterCatalog } : {})});
   const catalog = createVeniceCatalog(providers, fetchCatalog, () => runtime.getPrivacy().settings);
   const runtime = new Runtime({dataDir,providers,evaluator,catalog,startScheduler,schedulerTickMs,
-    outboundSecrets: () => [...environmentSecrets(), ...providerSettings.secrets, ...localProviders.secrets()]});
+    outboundSecrets: allSecrets});
   const serviceStatus = createServiceStatus({providers,cliConnections,getPrivacy:()=>runtime.getPrivacy().settings});
   const promptCommands = createPromptCommands(runtime.store);
   const setup = createSetup(runtime.store);
@@ -141,7 +144,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   try {benchmark={status:'completed',report:JSON.parse(await fs.readFile(benchmarkFile,'utf8'))};}catch{}
   let closing=false, closePromise, sessionReady = !auth;
   const sseClients = new Set();
-  const run = id => { runtime.run(id).catch(error=>process.stderr.write(`Task ${id}: ${error.message}\n`)); };
+  const run = id => { runtime.run(id).catch(error=>process.stderr.write(`Task ${id}: ${redact(String(error?.message || error))}\n`)); };
   const server=http.createServer(async(req,res)=>{
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('X-Frame-Options','DENY');
@@ -1116,7 +1119,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,201,{task:publicTask(forked,runtime)});
         }
         if(req.method==='GET'&&action==='transcript'){
-          const transcript=await runtime.exportTranscript(id);
+          const transcript=redact(await runtime.exportTranscript(id));
           if(url.searchParams.get('format')==='json')return send(res,200,{ok:true,taskId:id,format:'markdown',transcript});
           res.writeHead(200,{'content-type':'text/markdown; charset=utf-8','cache-control':'no-store','content-disposition':`inline; filename="g0dc0d3-${id}.md"`});
           res.end(transcript);return;
@@ -1151,7 +1154,17 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             if(!diff.find(d=>d.path===filePath))throw Object.assign(new Error('File not in diff.'),{status:404});
             const wsFile=await scopedPath(liveTask.workspace,filePath,{writing:true});
             await fs.mkdir(path.dirname(wsFile),{recursive:true});
-            await fs.writeFile(wsFile,content,'utf8');
+            const tmpFile = path.join(path.dirname(wsFile), `.g0d-write-${randomUUID()}`);
+            let renamed = false;
+            try {
+              const handle = await fs.open(tmpFile, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600);
+              try { await handle.writeFile(content, 'utf8'); await handle.sync(); } finally { await handle.close(); }
+              const verifiedWsFile = await scopedPath(liveTask.workspace, filePath, { writing: true });
+              await fs.rename(tmpFile, verifiedWsFile);
+              renamed = true;
+            } finally {
+              if (!renamed) await fs.unlink(tmpFile).catch(() => {});
+            }
             runtime.store.updateTask(id,current=>{current.epoch+=1;current.verification=null;if(current.status==='completed'){current.status='paused';current.completionKind=null;delete current.completedAt;delete current.acceptedSnapshotHash;}return current;},'workspace.hunk_edited',{path:filePath,source:'owner'});
             const newSnapshot=await runtime.snapshotTask(id);
             const newDiff=fileDiff(liveTask.initialSnapshot.files,newSnapshot.files);
@@ -1320,7 +1333,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       return send(res,404,{error:'Not found'});
     } catch(error) {
-      if(!res.headersSent)send(res,error.status||(error.code==='TASK_NOT_FOUND'?404:400),{error:error.message,code:error.code||'REQUEST_ERROR'});
+      if(!res.headersSent)send(res,error.status||(error.code==='TASK_NOT_FOUND'?404:400),{error:redact(String(error?.message||'Request failed')),code:error.code||'REQUEST_ERROR'});
       else res.end();
     }
   });

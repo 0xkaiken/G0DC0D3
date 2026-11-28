@@ -17,7 +17,7 @@ function decodeText(bytes) {
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
   catch { return null; }
 }
-const excluded = new Set(['.git', '.g0dc0d3', '.claude', 'node_modules']);
+const excluded = new Set(['.git', '.g0dc0d3', '.claude', '.opencode', 'node_modules']);
 const error = (code, message) => Object.assign(new Error(message), { code });
 const activeStates = new Set(['running', 'recovering', 'verifying']);
 export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot']);

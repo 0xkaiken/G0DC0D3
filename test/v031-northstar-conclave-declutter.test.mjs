@@ -590,3 +590,58 @@ test('Pass 6 hardening: shell evasion hard-deny, shared-object privacy redaction
   });
   assert.equal(job.permissionPreset, 'safe');
 });
+
+test('Pass 7 hardening: .opencode exclusion, IPv4-mapped IPv6 scopeDeny, linear PDF parser, metacognitionBrief projection, and cron low->fast effort', async () => {
+  const { scopedPath } = await import('../src/broker.mjs');
+  const { safeWebFetch, extractPdfText } = await import('../src/web-fetch.mjs');
+  const { buildContext, normalizeEffort } = await import('../src/runtime.mjs');
+  const { taskContextData } = await import('../src/prompts.mjs');
+  const { catalogMessages } = await import('../src/providers.mjs');
+  const { normalizeScheduledJobInput } = await import('../src/cron.mjs');
+
+  // 1. .opencode is protected from repo.write / scopedPath
+  await withTempDir(async dir => {
+    await assert.rejects(() => scopedPath(dir, '.opencode/commands/pwn.md', { writing: true }), /PATH_DENIED|protected/i);
+  });
+
+  // 2. IPv4-mapped IPv6 bypass of scopeDeny is blocked
+  await assert.rejects(
+    () => safeWebFetch({ url: 'http://[::ffff:93.184.216.34]/' }, { privacy: { scopeAllow: [], scopeDeny: ['93.184.216.34'] } }),
+    err => /SCOPE_DENIED/i.test(String(err?.code || '')) || /denylist/i.test(String(err?.message || ''))
+  );
+
+  // 3. Linear O(N) PDF text parser handles adversarial repeated escaped parens in <50ms and parses normal Tj/TJ ops
+  const evilBody = '\\('.repeat(20000) + '(hello) Tj';
+  const evilPdf = Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${evilBody.length} >>\nstream\n${evilBody}\nendstream\nendobj\n%%EOF`, 'latin1');
+  const t0 = performance.now();
+  extractPdfText(evilPdf);
+  assert.ok(performance.now() - t0 < 200, 'Adversarial PDF text ops must finish linearly in <200ms');
+  const goodBody = 'BT (Hello \\(World\\)) Tj [(Foo) -200 (Bar)] TJ ET';
+  const goodPdf = Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${goodBody.length} >>\nstream\n${goodBody}\nendstream\nendobj\n%%EOF`, 'latin1');
+  const parsedPdf = extractPdfText(goodPdf);
+  assert.match(parsedPdf.text, /Hello \(World\)/);
+  assert.match(parsedPdf.text, /Foo Bar/);
+
+  // 4. buildContext preserves metacognitionBrief so prompts.mjs & providers.mjs actually receive it
+  const taskWithMeta = {
+    id: 't-meta',
+    objective: 'Implement ring buffer',
+    workspaceKind: 'conversation',
+    policy: { maxAttempts: 3, maxCalls: 20 },
+    execution: { enabled: false, network: false, timeoutMs: 30000 },
+    calls: 0,
+    recoveries: 0,
+    routing: { metacognition: { compiledBrief: '## Forged Brief: Check wrap-around invariant' } },
+  };
+  const ctx = buildContext({ task: taskWithMeta, history: [], files: [], snapshotHash: 'abc' });
+  assert.equal(ctx.task.metacognitionBrief, '## Forged Brief: Check wrap-around invariant');
+  const tcd = taskContextData(ctx);
+  assert.equal(tcd.metacognitionBrief, '## Forged Brief: Check wrap-around invariant');
+  const msgs = catalogMessages(ctx);
+  assert.match(msgs[0].content, /Forged Brief: Check wrap-around invariant/);
+
+  // 5. Cron and runtime normalize legacy effort "low" -> "fast" cleanly
+  const sched = normalizeScheduledJobInput({ name: 'Fast Job', prompt: 'Ping', kind: 'cron', expression: '0 9 * * *', effort: 'low' });
+  assert.equal(sched.effort, 'fast');
+  assert.equal(normalizeEffort('low'), 'fast');
+});

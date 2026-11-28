@@ -514,7 +514,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
             <label class="sched-field">
               <span>Effort</span>
               <select id="sched-effort">
-                <option value="low">Low</option>
+                <option value="fast">Fast</option>
                 <option value="medium" selected>Medium</option>
                 <option value="high">High</option>
                 <option value="max">Max</option>
@@ -3222,7 +3222,7 @@ $('#sched-list')?.addEventListener('click', async event => {
     } else {
       $('#sched-runat').value = '';
     }
-    $('#sched-effort').value = job.effort || 'medium';
+    $('#sched-effort').value = job.effort === 'low' ? 'fast' : (job.effort || 'medium');
     $('#sched-preset').value = job.permissionPreset || 'safe';
     populateScheduleProviderSelect(job.providerIds?.[0] || '');
     setText('#sched-form-heading', `Edit schedule: ${job.name}`);

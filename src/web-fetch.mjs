@@ -331,10 +331,13 @@ export async function safeWebFetch({ url, maxChars = DEFAULT_MAX_CHARS } = {}, {
       ? validatedUrl._validatedAddresses.map(r => r?.address).filter(Boolean)
       : (validatedUrl?._validatedAddress?.address ? [validatedUrl._validatedAddress.address] : []);
     for (const addr of addrs) {
-      const ipScope = checkTargetScope(addr, denyOnly);
-      if (!ipScope.allowed) {
-        onOutbound?.({ providerId: 'web.fetch', host: validatedUrl.hostname, protocol: validatedUrl.protocol.replace(':', ''), zdrClass: 'web-fetch', zdrFlags: ['scope-guard', 'dns-ip-deny'], secretsRedacted: 0, blocked: true, reason: ipScope.message });
-        throw fault(ipScope.code, ipScope.message);
+      const mapped = decodeMappedIpv4(addr);
+      for (const candidate of mapped ? [addr, mapped] : [addr]) {
+        const ipScope = checkTargetScope(candidate, denyOnly);
+        if (!ipScope.allowed) {
+          onOutbound?.({ providerId: 'web.fetch', host: validatedUrl.hostname, protocol: validatedUrl.protocol.replace(':', ''), zdrClass: 'web-fetch', zdrFlags: ['scope-guard', 'dns-ip-deny'], secretsRedacted: 0, blocked: true, reason: ipScope.message });
+          throw fault(ipScope.code, ipScope.message);
+        }
       }
     }
   };
@@ -491,23 +494,105 @@ function unescapePdfLiteral(str) {
   });
 }
 
-function extractTextOps(chunk) {
-  const out = [];
-  let m;
-  const re = /\(((?:\\.|[^\\()])*)\)\s*Tj|\[((?:[^\[\]()]|\((?:\\.|[^\\()])*\))*)\]\s*TJ/g;
-  while ((m = re.exec(chunk)) !== null) {
-    if (m[1] !== undefined) {
-      out.push(unescapePdfLiteral(m[1]));
-    } else if (m[2] !== undefined) {
-      let part = '';
-      const sub = /\(((?:\\.|[^\\()])*)\)|(-?\d+(?:\.\d+)?)/g;
-      let sm;
-      while ((sm = sub.exec(m[2])) !== null) {
-        if (sm[1] !== undefined) part += unescapePdfLiteral(sm[1]);
-        else if (Number(sm[2]) < -120) part += ' ';
+function readPdfLiteralString(src, startIdx) {
+  // startIdx points to '('; returns { value, nextIdx } or null if unterminated
+  let i = startIdx + 1;
+  let depth = 1;
+  let raw = '';
+  const len = src.length;
+  while (i < len) {
+    const ch = src[i];
+    if (ch === '\\') {
+      if (i + 1 < len) {
+        raw += ch + src[i + 1];
+        i += 2;
+        continue;
       }
-      if (part) out.push(part);
+      return null;
     }
+    if (ch === '(') {
+      depth += 1;
+      raw += ch;
+      i += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return { value: unescapePdfLiteral(raw), nextIdx: i + 1 };
+      raw += ch;
+      i += 1;
+    } else {
+      raw += ch;
+      i += 1;
+    }
+  }
+  return null;
+}
+
+function skipWs(src, idx) {
+  let i = idx;
+  const len = src.length;
+  while (i < len) {
+    const c = src.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 0) i += 1;
+    else break;
+  }
+  return i;
+}
+
+function extractTextOps(chunk) {
+  const src = String(chunk || '');
+  const len = src.length;
+  const out = [];
+  let i = 0;
+  while (i < len) {
+    const ch = src[i];
+    if (ch === '(') {
+      const parsed = readPdfLiteralString(src, i);
+      if (!parsed) break;
+      const afterWs = skipWs(src, parsed.nextIdx);
+      if (src[afterWs] === 'T' && src[afterWs + 1] === 'j' && !/[A-Za-z0-9_]/.test(src[afterWs + 2] || '')) {
+        out.push(parsed.value);
+        i = afterWs + 2;
+      } else {
+        i = parsed.nextIdx;
+      }
+      continue;
+    }
+    if (ch === '[') {
+      let j = i + 1;
+      let part = '';
+      let closed = false;
+      while (j < len) {
+        const c = src[j];
+        if (c === '(') {
+          const parsed = readPdfLiteralString(src, j);
+          if (!parsed) { j = len; break; }
+          part += parsed.value;
+          j = parsed.nextIdx;
+        } else if (c === ']') {
+          j += 1;
+          closed = true;
+          break;
+        } else if ((c >= '0' && c <= '9') || c === '-' || c === '.') {
+          let k = j + 1;
+          while (k < len && ((src[k] >= '0' && src[k] <= '9') || src[k] === '.')) k += 1;
+          const num = Number(src.slice(j, k));
+          if (Number.isFinite(num) && num < -120) part += ' ';
+          j = k;
+        } else {
+          j += 1;
+        }
+      }
+      if (!closed) break;
+      const afterWs = skipWs(src, j);
+      if (src[afterWs] === 'T' && src[afterWs + 1] === 'J' && !/[A-Za-z0-9_]/.test(src[afterWs + 2] || '')) {
+        if (part) out.push(part);
+        i = afterWs + 2;
+      } else {
+        i = j;
+      }
+      continue;
+    }
+    i += 1;
   }
   return out.join(' ');
 }

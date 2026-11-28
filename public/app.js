@@ -1608,6 +1608,36 @@ async function executeSlashCommand(raw) {
     toast('Viewing workspace changes.');
     return { handled: true };
   }
+  if (cmd === '/prompts') {
+    clearInput();
+    await openSettings('prompts');
+    return { handled: true };
+  }
+  if (cmd === '/theme') {
+    clearInput();
+    if (!arg) { window.G0DThemes?.togglePopover?.(true); return { handled: true }; }
+    const hit = window.G0DThemes?.matchByQuery?.(arg);
+    if (hit) window.G0DThemes.apply(hit.id, { persist: true, notify: true });
+    else toast(`Unknown theme "${arg}". Try: obsidian, minimal, alabaster, dragons, psychedelic, hacker, synthwave, vesuvian, ancient, celestial.`);
+    return { handled: true };
+  }
+  if (cmd === '/rewind') {
+    if (!task) { composerErrors.set(key, 'Select a conversation or task before running /rewind.'); renderComposer(); return { handled: true }; }
+    if (task.workspaceKind === 'conversation') {
+      clearInput();
+      openLatestChatEdit();
+      return { handled: true };
+    }
+    const steps = arg ? Number(arg) : 1;
+    if (!Number.isInteger(steps) || steps < 1 || steps > 50) {
+      composerErrors.set(key, 'Usage: /rewind [steps] where steps is an integer from 1 to 50.');
+      renderComposer();
+      return { handled: true };
+    }
+    clearInput();
+    await rewindTaskAction(task, steps);
+    return { handled: true };
+  }
   if (cmd === '/undo') {
     if (!task) { composerErrors.set(key, 'Select a task before running /undo.'); renderComposer(); return { handled: true }; }
     const steps = arg ? Number(arg) : 1;
@@ -2202,27 +2232,10 @@ async function submitMessage(event) {
     $('#prompt-propose').click();
     return;
   }
-  if (['/rewind','/undo'].includes(message) && selectedData?.task?.workspaceKind === 'conversation') {
+  if (message === '/undo' && selectedData?.task?.workspaceKind === 'conversation') {
     saveComposerDraft(key, '');
     $('#composer-input').value = ''; resizeComposer(); renderComposer();
     openLatestChatEdit();
-    return;
-  }
-  if (message === '/theme' || message.startsWith('/theme ')) {
-    saveComposerDraft(key, '');
-    $('#composer-input').value = ''; resizeComposer(); renderComposer();
-    const arg = message.slice(6).trim();
-    if (!arg) { window.G0DThemes?.togglePopover(true); return; }
-    const hit = window.G0DThemes?.matchByQuery(arg);
-    if (hit) window.G0DThemes.apply(hit.id, { persist: true, notify: true });
-    else toast(`Unknown theme "${arg}". Try: obsidian, minimal, alabaster, dragons, psychedelic, hacker, synthwave, vesuvian, ancient, celestial.`);
-    return;
-  }
-  if (['/settings','/models','/prompts','/help'].includes(message)) {
-    saveComposerDraft(key,'');
-    $('#composer-input').value=''; resizeComposer(); renderComposer();
-    if (message === '/help') $('#shortcuts-dialog').showModal();
-    else await openSettings(message === '/settings' ? 'general' : message.slice(1));
     return;
   }
   const slashResult = await executeSlashCommand(raw);
@@ -7211,7 +7224,8 @@ async function createTask(event) {
 }
 
 async function taskAction(action) {
-  if (!selectedId || actionBusy || isCrewBusy()) return;
+  const taskId = selectedId;
+  if (!taskId || actionBusy || isCrewBusy()) return;
   if (action === 'cancel') {
     const ok = await confirmModal({
       title: 'Cancel conversation permanently?',
@@ -7219,11 +7233,10 @@ async function taskAction(action) {
       confirmLabel: 'Cancel permanently',
       danger: true,
     });
-    if (!ok) return;
+    if (!ok || actionBusy || selectedId !== taskId || isCrewBusy()) return;
   }
   actionBusy = true;
   if (selectedData?.task) renderControls(selectedData.task);
-  const taskId = selectedId;
   try {
     let endpointAction = action;
     if (action === 'resume-budget') {
@@ -7788,6 +7801,7 @@ $('#panel-changes').addEventListener('submit', event => {
 $('#panel-changes').addEventListener('keydown', event => {
   if (event.key === 'Escape' && event.target.id === 'changes-commit-message') {
     event.preventDefault();
+    event.stopPropagation();
     commitFormOpen = false;
     changesSignature = '';
     if (selectedData) renderChanges(selectedData.diff || []);
@@ -7972,12 +7986,17 @@ async function encodeImageAttachment(file) {
 async function addComposerFiles(fileList, sourceLabel = '') {
   const files = [...(fileList || [])].filter(Boolean);
   if (!files.length) return 0;
+  const startScope = composerScope;
+  const startVersion = selectionVersion;
   let added = 0;
   for (const file of files) {
+    if (composerScope !== startScope || selectionVersion !== startVersion) return added;
     if (/^image\/(png|jpeg|webp|gif)$/i.test(file.type)) {
       if (composerAttachments.length >= 4) { toast('Up to 4 images per message.'); continue; }
       try {
-        composerAttachments.push(await encodeImageAttachment(file));
+        const encoded = await encodeImageAttachment(file);
+        if (composerScope !== startScope || selectionVersion !== startVersion) return added;
+        composerAttachments.push(encoded);
         added++;
       } catch (err) {
         toast(err.message || 'Could not attach image.');
@@ -7995,29 +8014,34 @@ async function addComposerFiles(fileList, sourceLabel = '') {
           r.onerror = () => reject(new Error('Could not read PDF.'));
           r.readAsDataURL(file);
         });
+        if (composerScope !== startScope || selectionVersion !== startVersion) return added;
         const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
         const res = await api('/api/attachments/extract', { method: 'POST', body: JSON.stringify({ name: file.name, dataBase64: base64 }) });
+        if (composerScope !== startScope || selectionVersion !== startVersion) return added;
         const text = res.text || '[No extractable text found in PDF — paste a screenshot for vision analysis.]';
         composerFileAttachments.push({ name: file.name.slice(0, 120), content: text, meta: `${res.pages || 1}p · ${(text.length / 1024).toFixed(1)} KB` });
         added++;
       } catch (err) {
-        toast(err.message || `Could not extract text from ${file.name}.`);
+        if (composerScope === startScope && selectionVersion === startVersion) {
+          toast(err.message || `Could not extract text from ${file.name}.`);
+        }
       }
       continue;
     }
     if (file.size > 512 * 1024) { toast(`${file.name} is too large (max 512 KB for text/code files).`); continue; }
     try {
       let text = await file.text();
+      if (composerScope !== startScope || selectionVersion !== startVersion) return added;
       if (text.includes('\u0000')) { toast(`${file.name} appears to be binary — attach images, PDFs, or text/code files.`); continue; }
       if (text.length > 120000) text = text.slice(0, 120000) + '\n[…truncated at 120,000 chars…]';
       const kb = Math.max(0.1, text.length / 1024).toFixed(1);
       composerFileAttachments.push({ name: (file.name || 'file.txt').slice(0, 120), content: text, meta: `${kb} KB` });
       added++;
     } catch {
-      toast(`Could not read ${file.name}.`);
+      if (composerScope === startScope && selectionVersion === startVersion) toast(`Could not read ${file.name}.`);
     }
   }
-  if (added) {
+  if (added && composerScope === startScope && selectionVersion === startVersion) {
     renderComposerAttachments();
     if (sourceLabel) toast(`Attached ${added} ${sourceLabel}file${added === 1 ? '' : 's'}.`);
   }
@@ -8810,16 +8834,19 @@ window.addEventListener('resize', () => { positionUltraPopover(); positionEffort
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && $('#project-popover') && !$('#project-popover').classList.contains('hidden')) {
     event.preventDefault();
+    event.stopImmediatePropagation();
     closeProjectPopover();
     return;
   }
   if (event.key === 'Escape' && $('#effort-popover') && !$('#effort-popover').classList.contains('hidden')) {
     event.preventDefault();
+    event.stopImmediatePropagation();
     closeEffortPopover();
     return;
   }
   if (event.key === 'Escape' && $('#ultra-popover') && !$('#ultra-popover').classList.contains('hidden')) {
     event.preventDefault();
+    event.stopImmediatePropagation();
     closeUltraPopover();
   }
 });
@@ -9597,7 +9624,13 @@ document.addEventListener('keydown', (event) => {
   if (narrowLayout.matches && document.body.classList.contains('sidebar-open')) { setSidebar(false); $('#sidebar-toggle').focus(); event.preventDefault(); return; }
   const zoomOverlay = $('.preview-overlay');
   if (zoomOverlay) { zoomOverlay.remove(); event.preventDefault(); return; }
-  if (artifactDockState.open && !artifactDockState.inspectMode && !artifactDockState.fullscreen) { closeArtifactDock({ recordDismiss: true }); event.preventDefault(); return; }
+  if (artifactDockState.open) {
+    if (!artifactDockState.inspectMode && !artifactDockState.fullscreen) {
+      closeArtifactDock({ recordDismiss: true });
+    }
+    event.preventDefault();
+    return;
+  }
   if (window.G0DVisualizer?.isOpen?.()) { window.G0DVisualizer.close(); event.preventDefault(); return; }
   if (window.G0DConclave?.isOpen?.()) { window.G0DConclave.close(); event.preventDefault(); return; }
   if (window.G0DBrowserLive?.isOpen?.()) { window.G0DBrowserLive.close(); event.preventDefault(); return; }
