@@ -167,6 +167,52 @@ try {
       assert.notEqual(seen.nocturne.thumb, seen.light.thumb, 'Alabaster must have distinct daylight scrollbar thumb');
       return `Obsidian (${seen.minimal.caret}) · Vino (${seen.nocturne.caret}) · Bone (${seen.light.caret})`;
     });
+
+    await runCheck('Layer 6 · Home Dashboard Widget System (12 Presets + AI Widget Builder + Interactive Timers)', async () => {
+      const part1 = await ev(`(() => {
+        localStorage.removeItem('g0dc0d3.homeWidgets.v1');
+        const btn = document.getElementById('welcome-dash-customize-btn');
+        const pop = document.getElementById('welcome-dash-popover');
+        const grid = document.getElementById('welcome-dash-grid');
+        if (!btn || !pop || !grid) return { ok: false, reason: 'missing DOM' };
+        const initiallyHidden = grid.classList.contains('hidden');
+        btn.click();
+        const presetCount = document.querySelectorAll('[data-dash-preset]').length;
+        document.querySelector('[data-dash-preset="clock"]')?.click();
+        document.querySelector('[data-dash-preset="focus"]')?.click();
+        const stayedOpen = !pop.classList.contains('hidden');
+        const cardsAfterPresets = document.querySelectorAll('[data-dash-card]').length;
+        document.querySelector('[data-dash-card="focus"]')?.click();
+        const focusSub = document.querySelector('[data-dash-card="focus"] .welcome-dash-card-sub')?.textContent || '';
+        const genInput = document.getElementById('welcome-dash-gen-input');
+        const genForm = document.getElementById('welcome-dash-gen-form');
+        genInput.value = '15 min sprint timer';
+        genForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        return { ok: true, initiallyHidden, presetCount, stayedOpen, cardsAfterPresets, focusSub };
+      })()`);
+      assert.equal(part1.ok, true, part1.reason || 'widget check failed');
+      assert.equal(part1.initiallyHidden, true, 'Dashboard must start clean/hidden by default');
+      assert.equal(part1.presetCount, 12, `Expected 12 stock presets, got ${part1.presetCount}`);
+      assert.equal(part1.stayedOpen, true, 'Customize popover must stay open across preset toggles');
+      assert.equal(part1.cardsAfterPresets, 2, 'Should render 2 toggled preset cards');
+      assert.match(part1.focusSub, /Running/i, 'Focus Sprint timer should start on click');
+
+      let cardsAfterGen = 0;
+      for (let i = 0; i < 30; i++) {
+        cardsAfterGen = await ev(`document.querySelectorAll('[data-dash-card]').length`);
+        if (cardsAfterGen >= 3) break;
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      assert.equal(cardsAfterGen, 3, 'Prompted custom widget should append to dashboard via POST /api/widgets/generate');
+      const clearedHidden = await ev(`(() => {
+        document.getElementById('welcome-dash-clear')?.click();
+        const hidden = document.getElementById('welcome-dash-grid')?.classList.contains('hidden');
+        document.getElementById('welcome-dash-customize-btn')?.click();
+        return hidden;
+      })()`);
+      assert.equal(clearedHidden, true, 'Clear all should restore pure clean blank space');
+      return `${part1.presetCount} presets · popover stays open · Focus timer live · AI widget generated · Clear all clean`;
+    });
   } finally {
     await pool.closeAll().catch(() => {});
   }

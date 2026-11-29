@@ -1089,7 +1089,13 @@ const HOME_DASH_PRESETS = [
   { id: 'overwatch', title: 'Overwatch', icon: '⛨' },
   { id: 'conclave', title: 'Conclave #1', icon: '✦' },
   { id: 'memory', title: 'Memory & Skills', icon: '⌘' },
-  { id: 'threads', title: 'Threads', icon: '▤' }
+  { id: 'threads', title: 'Threads', icon: '▤' },
+  { id: 'focus', title: 'Focus Sprint', icon: '⏱' },
+  { id: 'smoke', title: 'Quick !SMOKE', icon: '⚡' },
+  { id: 'scratchpad', title: 'Scratchpad', icon: '✎' },
+  { id: 'theme', title: 'Theme Studio', icon: '◐' },
+  { id: 'schedules', title: 'Schedules', icon: '⟳' },
+  { id: 'audit', title: 'Deep Audit', icon: '◎' }
 ];
 const homeDashState = (() => {
   try {
@@ -1097,10 +1103,11 @@ const homeDashState = (() => {
     return {
       presets: Array.isArray(saved.presets) ? saved.presets : [],
       custom: Array.isArray(saved.custom) ? saved.custom : [],
-      customHeadline: typeof saved.customHeadline === 'string' ? saved.customHeadline : ''
+      customHeadline: typeof saved.customHeadline === 'string' ? saved.customHeadline : '',
+      scratchpad: typeof saved.scratchpad === 'string' ? saved.scratchpad : ''
     };
   } catch {
-    return { presets: [], custom: [], customHeadline: '' };
+    return { presets: [], custom: [], customHeadline: '', scratchpad: '' };
   }
 })();
 const homeDashTimers = new Map();
@@ -1156,6 +1163,31 @@ function renderHomeDashCardData(id) {
     const tasks = Array.isArray(state.tasks) ? state.tasks : [];
     const last = tasks[0];
     return { id, title: 'Threads', icon: '▤', value: `${tasks.length} chats`, sub: last ? `Resume: ${String(last.title || 'Untitled').slice(0, 28)}` : 'Start a fresh chat' };
+  }
+  if (id === 'focus') {
+    const st = homeDashTimers.get('preset-focus') || { remaining: 25 * 60, running: false };
+    const mm = String(Math.floor(st.remaining / 60)).padStart(2, '0');
+    const ss = String(st.remaining % 60).padStart(2, '0');
+    return { id, title: 'Focus Sprint', icon: '⏱', value: `${mm}:${ss}`, sub: st.running ? 'Running · click to pause' : 'Click to start · dbl-click reset' };
+  }
+  if (id === 'smoke') {
+    return { id, title: 'Quick !SMOKE', icon: '⚡', value: 'Run Gauntlet', sub: '5-layer verification sweep' };
+  }
+  if (id === 'scratchpad') {
+    const note = (homeDashState.scratchpad || '').trim();
+    return { id, title: 'Scratchpad', icon: '✎', value: note || 'Pin a focus note…', sub: 'Click to edit quick note' };
+  }
+  if (id === 'theme') {
+    const cur = window.G0DThemes?.current?.();
+    return { id, title: 'Theme Studio', icon: '◐', value: cur?.name || 'Obsidian', sub: 'Click to cycle · right-click picker' };
+  }
+  if (id === 'schedules') {
+    const badgeText = $('#schedules-edge-badge')?.textContent?.trim();
+    const count = badgeText && /^\d+$/.test(badgeText) ? Number(badgeText) : 0;
+    return { id, title: 'Schedules', icon: '⟳', value: count ? `${count} active` : 'Automations', sub: 'Cron & North Star runs' };
+  }
+  if (id === 'audit') {
+    return { id, title: 'Deep Audit', icon: '◎', value: 'Symbol Sweep', sub: 'Read-only security & code audit' };
   }
   return null;
 }
@@ -1217,7 +1249,7 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
   )).join('');
   grid.classList.remove('hidden');
 
-  const needsTick = homeDashState.presets.includes('clock') || homeDashState.custom.some(w => w.kind === 'world_clock' || w.kind === 'countdown' || w.kind === 'pomodoro');
+  const needsTick = homeDashState.presets.includes('clock') || homeDashState.presets.includes('focus') || homeDashState.custom.some(w => w.kind === 'world_clock' || w.kind === 'countdown' || w.kind === 'pomodoro');
   if (needsTick && !homeDashTick) {
     homeDashTick = setInterval(() => {
       if ($('#welcome')?.classList.contains('hidden')) return;
@@ -1334,6 +1366,51 @@ function wireHomeDashboard() {
     if (id === 'conclave') return $('#conclave-toggle-btn')?.click();
     if (id === 'memory') return openSettings('memory');
     if (id === 'threads' && state.tasks?.[0]?.id) return selectTask(state.tasks[0].id);
+    if (id === 'focus') {
+      const st = homeDashTimers.get('preset-focus') || { remaining: 25 * 60, running: false };
+      if (st.remaining <= 0) st.remaining = 25 * 60;
+      st.running = !st.running;
+      homeDashTimers.set('preset-focus', st);
+      renderHomeDashboard({ tickOnly: true });
+      return;
+    }
+    if (id === 'smoke') {
+      const inp = $('#composer-input');
+      if (inp) {
+        inp.value = 'Run a comprehensive 5-layer !SMOKE verification across tests, settings controls, theme micro-details, runtime interruption recovery, and static assets, then report a clean scoreboard.';
+        inp.focus(); resizeComposer(); renderComposer();
+      }
+      return;
+    }
+    if (id === 'audit') {
+      const inp = $('#composer-input');
+      if (inp) {
+        inp.value = 'Use repo.symbols and read-only tools to run a deep security, dead-code, and architecture audit of this workspace. Report concrete findings with file:line citations before editing anything.';
+        inp.focus(); resizeComposer(); renderComposer();
+      }
+      return;
+    }
+    if (id === 'scratchpad') {
+      const next = window.prompt('Pin a quick note to your home dashboard (leave empty to clear):', homeDashState.scratchpad || '');
+      if (next !== null) {
+        homeDashState.scratchpad = next.trim().slice(0, 120);
+        saveHomeDashState();
+        renderHomeDashboard();
+      }
+      return;
+    }
+    if (id === 'theme') {
+      const list = window.G0DThemes?.list?.() || [];
+      const cur = window.G0DThemes?.current?.();
+      if (list.length) {
+        const idx = Math.max(0, list.findIndex(t => t.id === cur?.id));
+        const nextTheme = list[(idx + 1) % list.length];
+        window.G0DThemes?.apply?.(nextTheme.id, { persist: true, notify: true });
+        renderHomeDashboard();
+      }
+      return;
+    }
+    if (id === 'schedules') return openSettings('schedules');
     const cw = homeDashState.custom.find(w => w.id === id);
     if (!cw) return;
     if (cw.kind === 'pomodoro') {
@@ -1355,15 +1432,25 @@ function wireHomeDashboard() {
   grid?.addEventListener('dblclick', (event) => {
     const card = event.target.closest('[data-dash-card]');
     if (!card) return;
+    if (card.dataset.dashCard === 'focus') {
+      homeDashTimers.set('preset-focus', { remaining: 25 * 60, running: false });
+      renderHomeDashboard({ tickOnly: true });
+      return;
+    }
     const cw = homeDashState.custom.find(w => w.id === card.dataset.dashCard);
     if (cw?.kind === 'pomodoro') {
       homeDashTimers.set(cw.id, { remaining: (cw.config?.minutes || 25) * 60, running: false });
-      renderHomeDashboard();
+      renderHomeDashboard({ tickOnly: true });
     }
   });
   grid?.addEventListener('contextmenu', (event) => {
     const card = event.target.closest('[data-dash-card]');
     if (!card) return;
+    if (card.dataset.dashCard === 'theme') {
+      event.preventDefault();
+      window.G0DThemes?.togglePopover?.(true);
+      return;
+    }
     const cw = homeDashState.custom.find(w => w.id === card.dataset.dashCard);
     if (cw?.kind === 'counter') {
       event.preventDefault();

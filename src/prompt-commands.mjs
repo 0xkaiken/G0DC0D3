@@ -165,14 +165,19 @@ function fallbackWidgetFromPrompt(prompt) {
   }
   if (/\b(countdown|days until|launch|deadline|new year)\b/.test(low)) {
     const now = new Date();
-    const target = low.includes('new year')
-      ? new Date(Date.UTC(now.getUTCFullYear() + 1, 0, 1, 0, 0, 0))
-      : new Date(Date.now() + 7 * 86400 * 1000);
+    const isoMatch = s.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+    const daysMatch = low.match(/\bin\s+(\d{1,3})\s+days?\b/);
+    let target;
+    if (isoMatch) target = new Date(`${isoMatch[1]}T00:00:00Z`);
+    else if (daysMatch) target = new Date(Date.now() + Math.max(1, Number(daysMatch[1])) * 86400 * 1000);
+    else if (low.includes('new year')) target = new Date(Date.UTC(now.getUTCFullYear() + 1, 0, 1, 0, 0, 0));
+    else target = new Date(Date.now() + 7 * 86400 * 1000);
+    const label = low.includes('new year') ? 'New Year' : s.replace(/\b(countdown|to|days until|build|make|create|a|widget)\b/gi, '').trim().slice(0, 28) || 'Countdown';
     return sanitizeWidgetSpec({
       kind: 'countdown',
-      title: low.includes('new year') ? 'New Year' : s.slice(0, 28),
+      title: label,
       icon: '⌛',
-      value: '7d 0h',
+      value: '…',
       sub: target.toISOString().slice(0, 10),
       config: { targetIso: target.toISOString() }
     }, s);
@@ -208,11 +213,13 @@ export async function generateHomeWidget(providers, body, outboundOpts = {}) {
   if (!provider) {
     return { widget: fallbackWidgetFromPrompt(prompt), model: 'local-fallback' };
   }
+  const todayIso = new Date().toISOString().slice(0, 10);
   const systemPrompt = [
-    'Design a compact home-screen dashboard widget for GODMODE from the user request.',
-    'Return ONLY valid JSON (no markdown fences) matching:',
-    '{"title":"short 2-4 word label","kind":"pomodoro|countdown|counter|world_clock|prompt_shortcut|metric|quote|note","icon":"1 unicode symbol","value":"short display text","sub":"short 3-6 word subtitle","config":{"minutes":25,"targetIso":"ISO-8601","timeZone":"IANA tz","prompt":"prompt text","count":0,"unit":""}}',
-    'Include only relevant fields in config. Choose the most interactive kind that fits.'
+    `You are GODMODE's Zen Widget Architect (today is ${todayIso}).`,
+    'Turn the user request into one ultra-clean, interactive home-screen dashboard tile.',
+    'Return ONLY raw valid JSON (no markdown fences, no prose) matching:',
+    '{"title":"2-3 crisp words","kind":"pomodoro|countdown|counter|world_clock|prompt_shortcut|metric|quote|note","icon":"1 minimal monochrome unicode glyph like ⏱ ◷ ⌛ ＋ ⚡ ✦ ◈ ⛨ ⌘","value":"short punchy display value","sub":"short 3-6 word hint","config":{"minutes":25,"targetIso":"YYYY-MM-DDTHH:MM:SSZ","timeZone":"Valid IANA tz e.g. Asia/Tokyo","prompt":"complete actionable prompt to fill composer","count":0,"unit":"optional short unit"}}',
+    'Rules: Pick the most interactive kind that matches intent (pomodoro for timers/sprints, countdown for dates/deadlines using today as reference, world_clock for cities/timezones, counter for habits/tallies/reps, prompt_shortcut for workflows/audits/launchers, quote for mantras/stoic lines, note/metric otherwise). Keep copy minimalist, Dieter Rams clean, zero emojis if a geometric glyph fits.'
   ].join(' ');
   const signal = AbortSignal.timeout(30000);
   try {
