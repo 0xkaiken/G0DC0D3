@@ -16,6 +16,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../src/server.mjs';
 import { BrowserPool } from '../src/browser-env.mjs';
 import { computeCompactionWatermark } from '../src/compaction.mjs';
+import { diagnoseIncident } from '../src/routing.mjs';
 
 const results = [];
 async function runCheck(name, fn) {
@@ -81,16 +82,26 @@ const baseUrl = `http://127.0.0.1:${port}`;
 const hdr = { 'content-type': 'application/json', 'x-g0d-request': '1' };
 
 try {
-  // LAYER 1: Real Telemetry & Log Forensics (read-only)
-  await runCheck('Layer 1 · Forensics (Read-Only Local DB Health)', async () => {
+  // LAYER 1: Active Real Telemetry & Log Forensics (read-only, zero user text emitted)
+  await runCheck('Layer 1 · Active Forensics (Read-Only Local DB Health & Error Telemetry)', async () => {
     const prodDb = path.join(os.homedir(), 'Library/Application Support/G0DC0D3/state.sqlite');
     try {
       await fs.access(prodDb);
       const db = new DatabaseSync(prodDb, { readOnly: true });
       const taskCount = db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n;
       const eventCount = db.prepare('SELECT COUNT(*) AS n FROM events').get().n;
+      const recent = db.prepare('SELECT data FROM events ORDER BY rowid DESC LIMIT 400').all();
+      let err4xx = 0;
+      let err5xx = 0;
+      let safety403 = 0;
+      for (const r of recent) {
+        const s = String(r.data || '');
+        if (/"httpStatus":4\d\d/.test(s)) err4xx++;
+        if (/"httpStatus":5\d\d/.test(s)) err5xx++;
+        if (/"code":"403"/.test(s) && /SAFETY/i.test(s)) safety403++;
+      }
       db.close();
-      return `prod state.sqlite readable (${taskCount} tasks, ${eventCount} events)`;
+      return `prod DB readable (${taskCount} tasks, ${eventCount} events · last 400 ev: 4xx=${err4xx}, 5xx=${err5xx}, safety403=${safety403})`;
     } catch {
       return 'no local prod DB present (clean environment)';
     }
@@ -321,6 +332,50 @@ try {
     const wm = computeCompactionWatermark(events, 3);
     assert.equal(wm.compactedBeforeSeq, 4, 'Must snap before turn 2 model.request (seq 5)');
     return `watermark snapped cleanly to seq ${wm.compactedBeforeSeq}`;
+  });
+
+  await runCheck('Layer 3d · Real-Wire Safety 403 & Multi-Family 400 Failover Replay', async () => {
+    // 1. Raw Venice/Gemini 403 SAFETY & HARM_CATEGORY errors classify as content_restriction
+    assert.deepEqual(diagnoseIncident({ code: '403', message: 'SAFETY' }), { category: 'content_restriction', route: true });
+    assert.deepEqual(diagnoseIncident({ code: 'PROVIDER_FAILURE', message: 'HARM_CATEGORY_DANGEROUS_CONTENT' }), { category: 'content_restriction', route: true });
+
+    // 2. Multi-family catalog: HTTP 400 on gemini-3-6-flash must skip gemini-3-7 & gemini-3-8 siblings in 1 hop
+    const ws = path.join(dir, 'ws-multifam');
+    await fs.mkdir(ws, { recursive: true });
+    const ids = [
+      'venice-catalog:gemini-3-6-flash',
+      'venice-catalog:gemini-3-7-flash',
+      'venice-catalog:gemini-3-8-flash',
+      'venice-catalog:venice-uncensored-1-2',
+    ];
+    const origCatalog = app.runtime.catalog;
+    const mockCat = new Map(ids.map((cid) => [cid, { id: cid, label: cid, capabilities: { outputTokens: { max: 16384 } } }]));
+    app.runtime.catalog = { get: (cid) => mockCat.get(cid), list: async () => [...mockCat.values()] };
+    try {
+      const task = await app.runtime.createTask({
+        title: 'Multi-Family Failover Replay',
+        objective: 'Test family skip',
+        workspace: ws,
+        workspaceKind: 'conversation',
+        acceptance: { mode: 'owner' },
+        providers: ['openrouter:openai/gpt-6.2-astra-pro'],
+      });
+      app.runtime.store.updateTask(task.id, (c) => {
+        c.status = 'running';
+        c.providers = ids;
+        c.providerId = ids[0];
+        c.providerIndex = 0;
+        c.policy = { ...c.policy, mode: 'adaptive', maxAttempts: 6, autoContinue: true };
+        return c;
+      });
+      const curEpoch = app.runtime.getTask(task.id).epoch;
+      await app.runtime._recover(task.id, curEpoch, { code: 'PROVIDER_FAILURE', httpStatus: 400, message: 'Venice returned HTTP 400: Provider returned error' });
+      const after = app.runtime.getTask(task.id);
+      assert.equal(after.providerId, 'venice-catalog:venice-uncensored-1-2', `Expected 1-hop skip out of Gemini family, got ${after.providerId}`);
+      return `403 SAFETY → content_restriction · HTTP 400 skipped 2 Gemini siblings → ${after.providerId}`;
+    } finally {
+      app.runtime.catalog = origCatalog;
+    }
   });
 
   // LAYER 4: Static Asset Gzip + ETag + 304 Perf Gate
