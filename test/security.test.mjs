@@ -98,7 +98,7 @@ test('all tool contracts reject extra fields, missing required inputs and malfor
   assert.throws(() => validateTool('repo.read', { path: 'label.txt', limit: 0 }), { code: 'INVALID_TOOL' });
   assert.throws(() => validateTool('process.run', { command: 'true', network: true }), { code: 'INVALID_TOOL' });
   assert.deepEqual(taskTools({ crewMember: { role: 'challenger' } }).map(x => x.name).sort(),
-    ['repo.glob', 'repo.list', 'repo.read', 'repo.search', 'task.history']);
+    ['repo.glob', 'repo.list', 'repo.read', 'repo.search', 'repo.symbols', 'task.history']);
 });
 
 test('every registered tool returns valid evidence on a disposable Git project', sandboxSupported, async t => {
@@ -129,6 +129,7 @@ test('every registered tool returns valid evidence on a disposable Git project',
     assert.equal((await call('repo.search', { query: 'alpha' })).matches[0].line, 1);
     assert.equal((await call('repo.write', { path: 'note.txt', content: 'review\n', expectedHash: null })).ok, true);
     assert.deepEqual((await call('repo.glob', { pattern: '*.txt' })).files.map(x => x.path).sort(), ['label.txt', 'note.txt']);
+    assert.equal((await call('repo.symbols', {})).ok, true);
     const note = await call('repo.read', { path: 'note.txt' });
     assert.equal((await call('repo.move', { from: 'note.txt', to: 'review.txt', expectedHash: note.sha256 })).ok, true);
     assert.equal((await call('repo.delete', { path: 'review.txt', expectedHash: note.sha256 })).ok, true);
