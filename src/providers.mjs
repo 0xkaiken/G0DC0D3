@@ -1045,7 +1045,16 @@ export class HttpProvider {
       lineBuf += decoder.decode();
       if (lineBuf.trim()) for (const line of lineBuf.split('\n')) processLine(line);
       if (sError) {
-        return { type: 'error', code: String(sError.code || 'PROVIDER_FAILURE'), httpStatus: res.status, message: scrubKey(String(sError.message || 'Streaming error from provider.')).slice(0, 1000) };
+        const errMsg = scrubKey(String(sError.message || 'Streaming error from provider.')).slice(0, 1000);
+        const rawCode = String(sError.code || 'PROVIDER_FAILURE');
+        const isSafetyBlock = /\b(?:SAFETY|PROHIBITED_CONTENT|CONTENT_FILTER|CONTENT_POLICY|MODERATION_BLOCKED|HARM_CATEGORY)/i.test(`${rawCode} ${errMsg}`);
+        return {
+          type: 'error',
+          code: isSafetyBlock ? 'CONTENT_RESTRICTION' : rawCode,
+          ...(isSafetyBlock ? { kind: 'refusal', retryable: true } : {}),
+          httpStatus: res.status,
+          message: errMsg
+        };
       }
       const assembledCalls = [...toolAccum.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
       if (assembledCalls.length && (!sFinish || sFinish === 'length')) {

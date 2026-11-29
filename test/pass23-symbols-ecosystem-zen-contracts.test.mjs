@@ -91,4 +91,12 @@ test('pass23: Static Zen & CSP contract gate (zero inline styles, clean chrome, 
   assert.doesNotMatch(settingsJs, /id="qol-completion-chime"/, 'duplicate conflicting sound checkbox should stay removed');
   assert.match(settingsJs, /id="ecosystem-import-btn"/);
   assert.doesNotMatch(convCtrl, /setInterval\(/, 'conversation-controls must not poll limits every 60s in background');
+  assert.match(appJs, /Over-refusal\? Retry \/ Switch/);
+});
+
+test('pass23: diagnoseIncident routes 403 SAFETY & upstream safety 400 as content_restriction', async () => {
+  const { diagnoseIncident } = await import('../src/routing.mjs');
+  assert.deepEqual(diagnoseIncident({ code: '403', message: 'SAFETY' }), { category: 'content_restriction', route: true });
+  assert.deepEqual(diagnoseIncident({ code: 'HTTP_403', message: 'PROHIBITED_CONTENT' }), { category: 'content_restriction', route: true });
+  assert.deepEqual(diagnoseIncident({ code: 'PROVIDER_FAILURE', message: 'HARM_CATEGORY_DANGEROUS_CONTENT' }), { category: 'content_restriction', route: true });
 });

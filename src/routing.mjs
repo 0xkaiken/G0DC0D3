@@ -6,6 +6,9 @@ export function diagnoseIncident(incident = {}) {
   if (code === 'OVERWATCH_CRITICAL_BLOCK') return { category: 'overwatch', route: false };
   if (code === 'PROVIDER_POLICY') return { category: 'policy', route: false };
   if (code === 'CONTENT_RESTRICTION') return { category: 'content_restriction', route: true };
+  if (/^(?:403|HTTP_403|400|HTTP_400|PROVIDER_FAILURE)$/.test(code) && /\b(?:SAFETY|PROHIBITED_CONTENT|CONTENT_FILTER|CONTENT_POLICY|MODERATION_BLOCKED|HARM_CATEGORY)/i.test(String(incident.message || ''))) {
+    return { category: 'content_restriction', route: true };
+  }
   if (code === 'PROVIDER_FAILURE') return { category: 'provider_failure', route: false };
   if (['ABORTED', 'CANCELLED', 'CANCELED', 'STALE_RUN', 'TASK_CANCELLED', 'EXECUTION_CANCELLED', 'EVALUATION_CANCELLED'].includes(code)) return { category: 'cancelled', route: false };
   if (/AUTH|CREDENTIAL|PROVIDER_CONFIGURATION|PROVIDER_CLOSED|PRIVACY_LOCAL_ONLY|PRIVACY_STRICT_ZDR/.test(code)) return { category: 'configuration', route: false };

@@ -3772,14 +3772,20 @@ export class Runtime {
     if (isCatalogModel(task.providerId)) {
       const switchEnabled = ['adaptive', 'switch_model', 'hybrid'].includes(task.policy.mode);
       const godmodeOn = task.policy.mode !== 'ask' && task.policy.maxAttempts > 0;
-      const nextCatalogHop = (excludeIds = []) => {
+      const nextCatalogHop = (excludeIds = [], { preferDifferentFamily = false } = {}) => {
         if (!switchEnabled) return null;
         const skip = new Set([task.providerId, ...excludeIds]);
         const curIdx = task.providers.indexOf(task.providerId);
         const ordered = curIdx >= 0
           ? [...task.providers.slice(curIdx + 1), ...task.providers.slice(0, curIdx)]
           : [...task.providers];
-        return ordered.find(pid => !skip.has(pid) && isCatalogModel(pid) && Boolean(this.catalog?.get(pid))) || null;
+        const eligible = ordered.filter(pid => !skip.has(pid) && isCatalogModel(pid) && Boolean(this.catalog?.get(pid)));
+        if (preferDifferentFamily) {
+          const curFamily = inferModelFamily(task.providerId);
+          const diffFamily = eligible.find(pid => inferModelFamily(pid) !== curFamily);
+          if (diffFamily) return diffFamily;
+        }
+        return eligible[0] || null;
       };
       if (incident.code === 'VENICE_SERVICE_OUTAGE' && task.workspaceKind === 'conversation'
         && switchEnabled && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls
@@ -3816,7 +3822,8 @@ export class Runtime {
           const failedTrans = Array.isArray(task.routing?.transientFailedProviders?.[task.contractVersion || 1])
             ? [...task.routing.transientFailedProviders[task.contractVersion || 1]]
             : [];
-          const nextHop = priorTransient === 1 ? nextCatalogHop([...failedTrans, task.providerId]) : null;
+          const immediateSwitch = incident.httpStatus === 400 || priorTransient === 1;
+          const nextHop = immediateSwitch ? nextCatalogHop([...failedTrans, task.providerId], { preferDifferentFamily: true }) : null;
           const useBackup = Boolean(nextHop);
           if (useBackup && !failedTrans.includes(task.providerId)) failedTrans.push(task.providerId);
           return this.store.updateTask(id, current => {
