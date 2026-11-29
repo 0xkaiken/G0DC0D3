@@ -5460,7 +5460,7 @@ export class Runtime {
         current.policy = { ...current.policy, maxCalls: Math.min(5000, current.calls + 25) };
       }
       return current;
-    }, 'owner.refusal_reported', { providerId: task.providerId, reason: String(message || 'Owner flagged response as a missed refusal.').slice(0, 400) });
+    }, 'owner.refusal_reported', { providerId: task.providerId, reason: String(message || 'Owner flagged response as an over-refusal.').slice(0, 400) });
     const controller = new AbortController();
     const entry = { controller, promise: null };
     this.runs.set(id, entry);
@@ -5470,7 +5470,7 @@ export class Runtime {
           code: 'CONTENT_RESTRICTION',
           kind: 'refusal',
           source: 'owner_reported',
-          message: String(message || 'Owner flagged previous response as a missed refusal; switching model or reframing.').slice(0, 500),
+          message: String(message || 'Owner flagged previous response as an over-refusal; switching model or reframing.').slice(0, 500),
           retryable: true
         }, controller.signal);
       } catch (err) {

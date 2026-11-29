@@ -4693,7 +4693,7 @@ async function reportMissedRefusal(taskId) {
     toast('Flagged refusal — switching model / reframing…');
     const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/report-refusal`, {
       method: 'POST',
-      body: JSON.stringify({ message: 'Owner flagged response as a missed refusal.' })
+      body: JSON.stringify({ message: 'Owner flagged response as an over-refusal.' })
     });
     if (selectedId === taskId && selectedData) renderSelected({ ...selectedData, task }, true);
     await refresh();
