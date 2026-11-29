@@ -819,7 +819,7 @@ export class Runtime {
     // Apply the same contract gate to final verification and brokered check.run.
     this.evaluator = async (task, options) => {
       if (task.followups?.length && !(task.checks?.length && task.checksContractVersion === task.contractVersion)) return { status: 'unknown', code: 'UNREGISTERED_ACCEPTANCE', contractVersion: task.contractVersion, snapshotHash: (await taskSnapshot(task.workspace)).snapshotHash, checks: [{ name: 'Follow-up acceptance', status: 'unknown', detail: 'The owner added requirements after the original acceptance contract. Review and accept the current changes; earlier fixture checks do not certify this follow-up.' }] };
-      if (evaluator) return evaluator(task, options);
+      if (evaluator) return evaluator(task, { ...options, privacy: this.outboundOptions().privacy });
       return { status: 'unknown', snapshotHash: (await taskSnapshot(task.workspace)).snapshotHash, checks: [{ name: 'acceptance', status: 'unknown', detail: 'No independent evaluator configured.' }] };
     };
     this.memory = new MemoryStore(this.store);
@@ -2307,7 +2307,7 @@ export class Runtime {
           }
         }
       }
-      const requestEvent = { providerId: task.providerId, call: task.calls + 1, strategy: task.strategy, ...(profile ? { requestProfile: profile } : {}), epoch, snapshotHash: snapshot.snapshotHash, contextBytes: context.manifest.bytes, omittedEvents: context.manifest.omittedEventCount, omittedFiles: context.manifest.omittedFiles.map(file => file.path) };
+      const requestEvent = { providerId: task.providerId, call: task.calls + 1, strategy: task.strategy, ...(profile ? { requestProfile: profile } : {}), epoch, snapshotHash: snapshot.snapshotHash, contextBytes: context.manifest.bytes, contextByteLimit: context.manifest.byteLimit, utilizationPct: context.manifest.utilizationPct, omittedEvents: context.manifest.omittedEventCount, omittedFiles: context.manifest.omittedFiles.map(file => file.path) };
       try { task = this.crew.reserveCall(id, epoch, requestEvent) || this.store.updateTask(id, current => {
         if (current.epoch !== epoch || !active.has(current.status)) throw fault('STALE_RUN', 'Run lost ownership before request reservation.');
         if (current.calls >= current.policy.maxCalls) throw fault('CALL_BUDGET', 'No call allocation available.');

@@ -95,7 +95,7 @@ test('Commit 1: repo.read line mode, repo.search regex/glob, repo.glob, multi-hu
         args: { path: 'src/sub/b.js', expectedHash: bHash, edits: [{ oldText: 'val = 10', newText: 'val = 99' }, { oldText: 'missing', newText: 'x' }] }
       }, { epoch: 1 });
       assert.equal(badMulti.ok, false);
-      assert.equal(badMulti.error.code, 'PATCH_AMBIGUOUS');
+      assert.equal(badMulti.error.code, 'PATCH_NOT_FOUND');
       assert.equal(await fs.readFile(path.join(ws, 'src', 'sub', 'b.js'), 'utf8'), 'export const val = 10;\nexport const other = 20;\n');
 
       const goodMulti = await broker.execute(task.id, {

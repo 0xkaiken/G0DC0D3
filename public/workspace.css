@@ -371,9 +371,9 @@ body[data-app-mode="godmode"] .welcome-mode-sub { display: none !important; }
 .thinking-icon { color: var(--violet); font-size: .75rem; transition: transform .15s ease-out; }
 .thinking-block[open] .thinking-icon { transform: rotate(90deg); }
 .thinking-meta { margin-left: auto; color: var(--muted); font-size: .6875rem; font-variant-numeric: tabular-nums; }
-.thinking-body { margin: 0; padding: 8px 12px 10px; border-top: 1px solid var(--line-subtle); min-height: 88px; max-height: min(82vh, 800px); overflow-y: auto; overscroll-behavior: contain; resize: vertical; scrollbar-width: thin; white-space: pre-wrap; overflow-wrap: anywhere; font: .78rem/1.6 var(--mono); color: var(--text-secondary); }
+.thinking-body { margin: 0; padding: 8px 12px 10px; border-top: 1px solid var(--line-subtle); min-height: 54px; max-height: min(82vh, 800px); overflow-y: auto; overscroll-behavior: contain; resize: vertical; scrollbar-width: thin; white-space: pre-wrap; overflow-wrap: anywhere; font: .78rem/1.6 var(--mono); color: var(--text-secondary); }
 .thinking-body:not([style*="height"]) { max-height: 220px; }
-.thinking-block.is-tall .thinking-body:not([style*="height"]) { max-height: min(62vh, 640px); min-height: 220px; }
+.thinking-block.is-tall .thinking-body:not([style*="height"]) { max-height: min(62vh, 640px); }
 .thinking-expand-btn,
 .thinking-follow-btn {
   display: inline-flex;
@@ -2890,7 +2890,7 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 .diff-comment-input { flex: 1 1 160px; min-width: 120px; }
 .diff-split-table { display: flex; flex-direction: column; width: 100%; overflow-x: auto; font-family: var(--mono); font-size: .78rem; }
 .diff-split-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); width: 100%; border-bottom: 1px solid rgba(128, 128, 128, 0.08); }
-.diff-split-cell { display: flex; align-items: baseline; min-width: 0; padding: 1px 6px; white-space: pre; overflow-x: auto; scrollbar-width: thin; }
+.diff-split-cell { display: flex; align-items: baseline; min-width: 0; padding: 1px 6px; white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden; }
 .diff-split-cell:first-child { border-right: 1px solid var(--line); }
 .diff-split-cell.diff-pad { background: rgba(128, 128, 128, 0.06); }
 
@@ -9923,9 +9923,6 @@ body.is-home-view #header-services-btn,
 body.is-home-view #inspector-toggle {
   display: none;
 }
-body[data-app-mode="godmode"].is-home-view #composer-effort {
-  display: none;
-}
 body[data-app-mode="godmode"] #composer-permissions {
   display: none;
 }
@@ -10596,7 +10593,8 @@ body[data-engine-phase="tool"] .jump-latest:not(.hidden)::before {
 
 /* Clickable file line jump target highlight */
 .code-line.is-target-line {
-  background: color-mix(in srgb, var(--violet) 18%, transparent);
+  background: color-mix(in srgb, var(--violet) 26%, transparent);
+  border-left: 3px solid var(--violet);
   border-radius: 3px;
 }
 
@@ -11604,4 +11602,120 @@ body[data-workspace-tab="files"] #todo-strip {
   border-color: #b79ce6;
   background: #f1eafd;
   color: #34196b;
+}
+
+/* ── Pass 20 Reading Clarity, Typography, Light Scrollbars & Daily-Driver Craft ── */
+/* 1) Keep Folder pill legible (never truncate to "Fo...") & clear top header with toasts */
+#composer-project:not(.has-project) {
+  flex-shrink: 0;
+  min-width: fit-content;
+}
+.toast {
+  top: 62px !important;
+}
+/* 2) Clear Markdown typographic hierarchy (# H1 > ## H2) & quiet borderless inline code */
+.message-body h1,
+.message-body .md-h1,
+.message-body h3 {
+  font-size: 1.24rem;
+  font-weight: 700;
+  line-height: 1.32;
+  letter-spacing: -.015em;
+  margin: 1.25em 0 .5em;
+  color: var(--text);
+}
+.message-body h2,
+.message-body .md-h2,
+.message-body h4 {
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.38;
+  letter-spacing: -.01em;
+  margin: 1.15em 0 .42em;
+  color: var(--text);
+}
+.message-body :not(pre) > code:not(.inline-file-link) {
+  border: 0 !important;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: .86em;
+}
+/* 3) Wider comfortable measure & wrapping GFM tables (zero 4th-column clipping) */
+.message-assistant .message-main {
+  max-width: min(780px, 100%);
+}
+.message-body .md-table-wrap,
+.message-body .table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.message-body table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
+}
+.message-body th,
+.message-body td {
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+  padding: 7px 10px;
+}
+/* 4) Theme-aware subtle scrollbars (eliminate heavy #454545 dark tracks in Light mode) */
+:root[data-theme="light"] *,
+:root[data-theme="light"] .task-list,
+:root[data-theme="light"] .thinking-body,
+:root[data-theme="light"] .message-body pre,
+:root[data-theme="light"] .file-code {
+  scrollbar-color: rgba(24, 22, 32, .22) transparent;
+}
+:root[data-theme="light"] ::-webkit-scrollbar-track {
+  background: transparent;
+}
+:root[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(24, 22, 32, .20);
+  border-radius: 999px;
+}
+:root[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(24, 22, 32, .34);
+}
+/* 5) Preserve Split File pane filenames & keep Split Diff inline comment Cancel visible */
+.editor-pane .file-preview-header {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.editor-pane .file-preview-header code {
+  display: inline-block;
+  flex: 1 1 110px;
+  min-width: 80px;
+  font-weight: 600;
+  color: var(--text);
+}
+.file-code pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.diff-inline-comment-form {
+  flex-wrap: wrap;
+}
+/* 6) Synthwave backdrop scrim for crisp message header/timestamp legibility */
+:root[data-theme-skin="live"] .message-assistant,
+:root[data-theme-skin="live"] .message-user {
+  background: rgba(14, 10, 28, .76);
+  backdrop-filter: blur(10px);
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+/* 7) Prevent Conclave status bar right-edge clipping in narrow dock */
+.conclave-status-bar,
+.conclave-dock-stats {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+/* 8) Make Save-as-Skill validation alert unmistakably an error */
+#save-skill-error:not(.hidden) {
+  color: var(--red, #f87171);
+  font-size: .78rem;
+  font-weight: 500;
 }

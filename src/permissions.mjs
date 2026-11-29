@@ -12,7 +12,8 @@ export const HARD_DENY_SHELL_RULES = Object.freeze([
   Object.freeze({ tool: 'process.run', pattern: '*sudo *', action: 'deny', reason: 'Block privilege escalation via sudo' }),
   Object.freeze({ tool: 'process.run', pattern: '*mkfs*', action: 'deny', reason: 'Block filesystem formatting commands' }),
   Object.freeze({ tool: 'process.run', pattern: '*dd if=*of=/dev/*', action: 'deny', reason: 'Block raw block-device writes' }),
-  Object.freeze({ tool: 'process.run', pattern: '*git push*--force*', action: 'deny', reason: 'Block force push' }),
+  Object.freeze({ tool: 'process.run', pattern: '*git push* --force *', action: 'deny', reason: 'Block force push' }),
+  Object.freeze({ tool: 'process.run', pattern: '*git push* --force', action: 'deny', reason: 'Block force push' }),
   Object.freeze({ tool: 'process.run', pattern: '*git push* -f*', action: 'deny', reason: 'Block force push' }),
   Object.freeze({ tool: 'process.run', pattern: '*curl*|* sh*', action: 'deny', reason: 'Block piped remote shell execution' }),
   Object.freeze({ tool: 'process.run', pattern: '*curl*|*/sh*', action: 'deny', reason: 'Block piped remote shell execution' }),
@@ -98,7 +99,8 @@ export function derivePatternRule(toolName, args = {}) {
     const parts = cmd.split(/\s+/).filter(Boolean);
     if (!parts.length) return null;
     const bin = parts[0].split('/').pop().toLowerCase();
-    if (!/^[a-z0-9._-]+$/i.test(bin) || UNSAFE_WILDCARD_BINARIES.has(bin)) return null;
+    const baseBin = bin.replace(/(?:\d+(?:\.\d+)*)$/, '');
+    if (!/^[a-z0-9._-]+$/i.test(bin) || UNSAFE_WILDCARD_BINARIES.has(bin) || (baseBin && UNSAFE_WILDCARD_BINARIES.has(baseBin))) return null;
     let prefix = parts[0];
     if (TWO_WORD_PREFIX_BINARIES.has(bin)) {
       const sub = parts[1] && /^[a-z0-9:._-]+$/i.test(parts[1]) && !parts[1].startsWith('-') ? parts[1] : null;
@@ -309,9 +311,17 @@ function normalizeRmTarget(target) {
   return t;
 }
 
-function matchSemanticHardDeny(command) {
+function matchSemanticHardDeny(command, depth = 0) {
+  if (depth > 3) return null;
   const norm = normalizeShellForDeny(command);
   if (!norm) return null;
+  // Unwrap subshell invocations like `sh -c "..."`, `bash -lc '...'`, `zsh -c ...`
+  const subshellMatch = command.match(/(?:^|[;&|]\s*)(?:\/[^\s]*\/)?(?:sh|bash|zsh|dash|ksh)\s+(?:-[a-z]*c[a-z]*)\s+(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))/i);
+  if (subshellMatch) {
+    const innerCmd = subshellMatch[1] || subshellMatch[2] || subshellMatch[3] || '';
+    const innerDeny = matchSemanticHardDeny(innerCmd, depth + 1);
+    if (innerDeny) return innerDeny;
+  }
   const segments = norm.split(/(?:&&|\|\||[;\n|])+/).map(s => s.trim()).filter(Boolean);
   for (const seg of segments) {
     const tokens = unwrapShellSegmentTokens(seg.split(' ').filter(Boolean));
@@ -342,8 +352,8 @@ function matchSemanticHardDeny(command) {
       const pushIdx = tokens.indexOf('push');
       if (pushIdx > 0) {
         const pushArgs = tokens.slice(pushIdx + 1);
-        if (pushArgs.some(a => a === '-f' || a === '--force' || a.startsWith('--force-') || a.startsWith('+'))) {
-          return 'Block force push';
+        if (pushArgs.some(a => a === '-f' || a === '--force' || a === '--delete' || a.startsWith('+') || /^:[^\s]+$/.test(a))) {
+          return 'Block force push or remote branch deletion';
         }
       }
     }

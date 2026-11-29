@@ -19,8 +19,19 @@ export function executionBoundaryForPlatform(platform = process.platform, { read
   return undefined;
 }
 
-const MACOS_TOOLCHAIN_READ_CANDIDATES = ['/opt/homebrew', '/usr/local/bin', '/usr/local/lib', '/Library/Developer/CommandLineTools'];
-const LINUX_TOOLCHAIN_READ_CANDIDATES = ['/usr/local/bin', '/usr/local/lib', '/snap/bin'];
+const USER_HOME = os.homedir();
+const USER_TOOLCHAIN_DIRS = USER_HOME ? [
+  path.join(USER_HOME, '.cargo'),
+  path.join(USER_HOME, '.rustup'),
+  path.join(USER_HOME, 'go', 'bin'),
+  path.join(USER_HOME, '.local', 'bin'),
+  path.join(USER_HOME, '.bun'),
+  path.join(USER_HOME, '.nvm'),
+  path.join(USER_HOME, '.pyenv'),
+  path.join(USER_HOME, '.volta'),
+] : [];
+const MACOS_TOOLCHAIN_READ_CANDIDATES = ['/opt/homebrew', '/usr/local/bin', '/usr/local/lib', '/Library/Developer/CommandLineTools', ...USER_TOOLCHAIN_DIRS];
+const LINUX_TOOLCHAIN_READ_CANDIDATES = ['/usr/local/bin', '/usr/local/lib', '/snap/bin', ...USER_TOOLCHAIN_DIRS];
 const LINUX_SYSTEM_READ_CANDIDATES = [
   '/usr', '/bin', '/sbin', '/lib', '/lib64', '/lib32',
   '/etc/alternatives', '/etc/ld.so.cache', '/etc/ld.so.conf', '/etc/ld.so.conf.d',
@@ -467,7 +478,7 @@ async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, inp
           }
         });
       };
-      sample(); monitor = setInterval(sample, 25); monitor.unref();
+      sample(); monitor = setInterval(sample, 250); monitor.unref();
     }
     let streamedBytes = 0;
     const receive = (buf, streamName) => bytes => {
@@ -583,8 +594,10 @@ async function releaseLinuxPlaceholder(candidate) {
   });
 }
 
+const verifiedSandboxProbes = new Set();
+
 /** No host fallback: unsupported or denied isolation is an explicit failure. */
-export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, { signal, onOutput, extraEnv = null, maxTimeoutOverrideMs = null } = {}) {
+export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, { signal, onOutput, extraEnv = null, maxTimeoutOverrideMs = null, privacy = null } = {}) {
   const effectiveMaxTimeoutMs = Number.isInteger(maxTimeoutOverrideMs) && maxTimeoutOverrideMs >= RUNNER_LIMITS.maxTimeoutMs && maxTimeoutOverrideMs <= 3_600_000
     ? maxTimeoutOverrideMs
     : RUNNER_LIMITS.maxTimeoutMs;
@@ -594,6 +607,8 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
   if (typeof command !== 'string' || !command.trim() || command.includes('\0') || command.length > RUNNER_LIMITS.maxCommandChars) throw fault('INVALID_TOOL', 'Command must be nonempty and at most 16000 characters.');
   if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > effectiveMaxTimeoutMs)) throw fault('INVALID_TOOL', 'Command timeout is outside the runner limits.');
   if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
+  // Enforce Local-Only Airgap centrally: never allow network egress when localOnly is active!
+  const effectiveNetwork = Boolean(grant.network) && !Boolean(privacy?.localOnly);
   const { root, cwd: directory } = await resolveDirectory(task.workspace, cwd);
   const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0dc0d3-run-')));
   try {
@@ -602,7 +617,15 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     // Home, npm cache, temporary files and configuration are private to this call.
     const home = path.join(scratch, 'home'), temporary = path.join(scratch, 'tmp');
     await fs.mkdir(home); await fs.mkdir(temporary);
-    const binCandidates = process.platform === 'linux' ? ['/usr/local/bin', '/snap/bin'] : ['/opt/homebrew/bin', '/usr/local/bin'];
+    const userBinCandidates = USER_HOME ? [
+      path.join(USER_HOME, '.cargo', 'bin'),
+      path.join(USER_HOME, '.bun', 'bin'),
+      path.join(USER_HOME, '.local', 'bin'),
+      path.join(USER_HOME, 'go', 'bin'),
+      path.join(USER_HOME, '.volta', 'bin'),
+      path.join(USER_HOME, '.pyenv', 'shims'),
+    ] : [];
+    const binCandidates = process.platform === 'linux' ? ['/usr/local/bin', '/snap/bin', ...userBinCandidates] : ['/opt/homebrew/bin', '/usr/local/bin', ...userBinCandidates];
     const extraBins = binCandidates.filter(b => toolchainRoots.some(r => b === r || b.startsWith(r + '/')));
     const env = { PATH: [path.dirname(node), ...extraBins, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'), HOME: home, TMPDIR: temporary, TMP: temporary, TEMP: temporary, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', NO_COLOR: '1', TERM: 'dumb', CI: '1', npm_config_cache: path.join(home, 'npm-cache'), npm_config_userconfig: path.join(home, 'npmrc'), npm_config_globalconfig: path.join(home, 'global-npmrc'), npm_config_prefix: path.join(home, 'npm-prefix'), npm_config_update_notifier: 'false', DO_NOT_TRACK: '1', G0DC0D3_EXECUTION: 'sandboxed' };
     if (extraEnv && typeof extraEnv === 'object' && !Array.isArray(extraEnv)) {
@@ -684,27 +707,31 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         inspectHostMountEntries(runtime.runtimeFiles),
       ]);
       let resolvConfRealPath = null;
-      if (grant.network) {
+      if (effectiveNetwork) {
         try { resolvConfRealPath = await fs.realpath('/etc/resolv.conf'); } catch {}
       }
       const common = {
         workspace: root, cwd: directory, scratch, homeDir: home, tmpDir: temporary, deniedDir, deniedFile,
         ...runtime, runtimeFileEntries, toolchainRoots, systemEntries, resolvConfRealPath, maskedDirs, maskedFiles, readOnlyPaths,
-        env, network: grant.network,
+        env, network: effectiveNetwork,
       };
-      // Real launch probe: fails closed if user namespaces / AppArmor deny bwrap entry.
-      const probeArgs = bwrapCommandArgs({ ...common, command: [node, '-e', 'process.exit(0)'] });
-      const probe = await spawnBounded(bwrap, probeArgs, { cwd: directory, env, timeoutMs: 2500, signal, sampleDescendants: false });
-      if (probe.exitCode !== 0 || probe.timedOut || probe.cancelled) {
-        throw fault(
-          probe.cancelled ? 'EXECUTION_CANCELLED' : 'ISOLATION_UNAVAILABLE',
-          `Could not enter Linux bwrap sandbox (exit ${probe.exitCode}, signal ${probe.signal}, timeout ${probe.timedOut}): ${probe.stderr.slice(0, 300)}`
-        );
+      // Real launch probe (cached per platform+network): fails closed if user namespaces / AppArmor deny bwrap entry.
+      const linuxProbeKey = `linux:${effectiveNetwork ? 1 : 0}`;
+      if (!verifiedSandboxProbes.has(linuxProbeKey)) {
+        const probeArgs = bwrapCommandArgs({ ...common, command: [node, '-e', 'process.exit(0)'] });
+        const probe = await spawnBounded(bwrap, probeArgs, { cwd: directory, env, timeoutMs: 2500, signal, sampleDescendants: false });
+        if (probe.exitCode !== 0 || probe.timedOut || probe.cancelled) {
+          throw fault(
+            probe.cancelled ? 'EXECUTION_CANCELLED' : 'ISOLATION_UNAVAILABLE',
+            `Could not enter Linux bwrap sandbox (exit ${probe.exitCode}, signal ${probe.signal}, timeout ${probe.timedOut}): ${probe.stderr.slice(0, 300)}`
+          );
+        }
+        verifiedSandboxProbes.add(linuxProbeKey);
       }
       if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
       const runArgs = bwrapCommandArgs({ ...common, command });
       const result = await spawnBounded(bwrap, runArgs, { cwd: directory, env, timeoutMs: Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs), signal, onOutput, sampleDescendants: false });
-      return { ...result, executionBoundary: 'linux-bwrap', network: grant.network, lifecycleBoundary: 'linux-pid-namespace-die-with-parent' };
+      return { ...result, executionBoundary: 'linux-bwrap', network: effectiveNetwork, lifecycleBoundary: 'linux-pid-namespace-die-with-parent' };
       } finally {
         for (const ph of heldPlaceholders) {
           await releaseLinuxPlaceholder(ph);
@@ -712,15 +739,18 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       }
     }
 
-    const profile = sandboxProfile({ workspace: root, scratch, homeDir: home, tmpDir: temporary, ...runtime, toolchainRoots, network: grant.network });
+    const profile = sandboxProfile({ workspace: root, scratch, homeDir: home, tmpDir: temporary, ...runtime, toolchainRoots, network: effectiveNetwork });
     const profileFile = path.join(scratch, 'runner.sb'); await fs.writeFile(profileFile, profile, { mode: 0o600 });
-    // This is a real launch probe, not binary-existence detection. It fails
-    // closed when Seatbelt cannot be entered (including nested sandbox denial).
-    const probe = await spawnBounded('/usr/bin/sandbox-exec', ['-f', profileFile, node, '-e', 'process.exit(0)'], { cwd: directory, env, timeoutMs: 2000, signal });
-    if (probe.exitCode !== 0 || probe.timedOut || probe.cancelled) throw fault(probe.cancelled ? 'EXECUTION_CANCELLED' : 'ISOLATION_UNAVAILABLE', `Could not enter the required OS sandbox (exit ${probe.exitCode}, signal ${probe.signal}, timeout ${probe.timedOut}): ${probe.stderr.slice(0, 300)}`);
+    // Real launch probe (cached per platform+network): fails closed when Seatbelt cannot be entered.
+    const macProbeKey = `darwin:${effectiveNetwork ? 1 : 0}`;
+    if (!verifiedSandboxProbes.has(macProbeKey)) {
+      const probe = await spawnBounded('/usr/bin/sandbox-exec', ['-f', profileFile, node, '-e', 'process.exit(0)'], { cwd: directory, env, timeoutMs: 2000, signal });
+      if (probe.exitCode !== 0 || probe.timedOut || probe.cancelled) throw fault(probe.cancelled ? 'EXECUTION_CANCELLED' : 'ISOLATION_UNAVAILABLE', `Could not enter the required OS sandbox (exit ${probe.exitCode}, signal ${probe.signal}, timeout ${probe.timedOut}): ${probe.stderr.slice(0, 300)}`);
+      verifiedSandboxProbes.add(macProbeKey);
+    }
     if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
     const result = await spawnBounded('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], { cwd: directory, env, timeoutMs: Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs), signal, onOutput });
-    return { ...result, executionBoundary: 'macos-seatbelt', network: grant.network, lifecycleBoundary: 'experimental-foreground-best-effort-descendant-cleanup' };
+    return { ...result, executionBoundary: 'macos-seatbelt', network: effectiveNetwork, lifecycleBoundary: 'experimental-foreground-best-effort-descendant-cleanup' };
   } finally {
     // Restore permissions on chmod 0000 sentinels before recursive cleanup.
     await fs.chmod(path.join(scratch, '.denied-dir'), 0o700).catch(() => {});

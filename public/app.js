@@ -71,10 +71,10 @@ let draftStorageAvailable = true;
 let draftPlanMode = false;
 let planModeBusy = false;
 const EFFORT_META = Object.freeze({
-  fast: { label: 'Fast', icon: '○', desc: 'Instant replies · minimal thinking, skips todo planning' },
-  medium: { label: 'Medium', icon: '◔', desc: 'Balanced speed & planning (default)' },
-  high: { label: 'High', icon: '◕', desc: 'Deeper reasoning, live todo checklists & verification' },
-  max: { label: 'Max', icon: '●', desc: 'Heaviest reasoning & exhaustive self-verification' },
+  fast: { label: 'Fast', icon: '○', desc: 'Instant replies · OAI reasoning low · Gemini thinking low' },
+  medium: { label: 'Medium', icon: '◔', desc: 'Balanced speed & planning · OAI medium · Gemini medium (default)' },
+  high: { label: 'High', icon: '◕', desc: 'Deep reasoning & checklists · OAI high · Gemini high' },
+  max: { label: 'Max', icon: '●', desc: 'Exhaustive reasoning · OAI xhigh · Gemini high + full verification' },
 });
 let draftEffort = (() => {
   try {
@@ -1599,25 +1599,47 @@ function pricingForProviderId(providerId) {
 
 function computeTaskUsageSummary(task, events) {
   const evList = Array.isArray(events) ? events : [];
-  let totalIn = 0, totalOut = 0, estCostUsd = 0, pricedTurns = 0;
+  let totalIn = 0, totalOut = 0, totalCached = 0, totalReasoning = 0, estCostUsd = 0, pricedTurns = 0;
   for (const ev of evList) {
     if (ev.type !== 'model.response') continue;
-    const usage = ev.data?.response?.usage;
+    const usage = ev.data?.response?.usage || ev.data?.usage;
     if (!usage || typeof usage !== 'object') continue;
-    const inTok = Number(usage.input_tokens ?? usage.prompt_tokens ?? 0) || 0;
-    const outTok = Number(usage.output_tokens ?? usage.completion_tokens ?? 0) || 0;
+    const inTok = Number(usage.input_tokens ?? usage.prompt_tokens ?? usage.inputTokens ?? 0) || 0;
+    const outTok = Number(usage.output_tokens ?? usage.completion_tokens ?? usage.outputTokens ?? 0) || 0;
+    const cachedTok = Number(
+      usage.cached_input_tokens
+      ?? usage.input_tokens_details?.cached_tokens
+      ?? usage.prompt_tokens_details?.cached_tokens
+      ?? usage.cache_read_input_tokens
+      ?? usage.cache_read_tokens
+      ?? 0
+    ) || 0;
+    const reasonTok = Number(
+      usage.reasoning_tokens
+      ?? usage.output_tokens_details?.reasoning_tokens
+      ?? usage.completion_tokens_details?.reasoning_tokens
+      ?? usage.thinking_tokens
+      ?? usage.reasoningTokens
+      ?? 0
+    ) || 0;
     totalIn += inTok;
     totalOut += outTok;
+    totalCached += Math.min(inTok, cachedTok);
+    totalReasoning += reasonTok;
     const pid = ev.data?.providerId || task?.providerId;
     const pricing = pricingForProviderId(pid);
     if (pricing) {
-      estCostUsd += (inTok * pricing.inputPer1M + outTok * pricing.outputPer1M) / 1_000_000;
+      const clampedCached = Math.min(inTok, cachedTok);
+      const uncachedIn = Math.max(0, inTok - clampedCached);
+      const cachedRate = Number.isFinite(pricing.cachedInputPer1M) ? pricing.cachedInputPer1M : (pricing.inputPer1M * 0.1);
+      estCostUsd += (uncachedIn * pricing.inputPer1M + clampedCached * cachedRate + outTok * pricing.outputPer1M) / 1_000_000;
       pricedTurns += 1;
     }
   }
   const totalTokens = totalIn + totalOut;
+  const cacheHitPct = totalIn > 0 && totalCached > 0 ? Math.round((totalCached / totalIn) * 100) : 0;
   const costLabel = pricedTurns > 0 ? formatEstimatedCostUsd(estCostUsd) : '';
-  return { totalIn, totalOut, totalTokens, estCostUsd, costLabel };
+  return { totalIn, totalOut, totalCached, totalReasoning, cacheHitPct, totalTokens, estCostUsd, costLabel };
 }
 
 function renderTaskMetaStrip(task) {
@@ -1648,7 +1670,12 @@ function renderTaskMetaStrip(task) {
   const estBytes = lastReq
     ? Number(lastReq.data.contextBytes)
     : (String(task.objective || '').length + (task.followups || []).reduce((s, f) => s + String(f?.message || '').length, 0) + evList.filter(e => e.type === 'model.response').reduce((s, e) => s + String(e.data?.response?.text || '').length, 0));
-  const ctxPct = Math.min(100, Math.round((estBytes / (128 * 1024)) * 100));
+  const provMeta = modelMetaById(task.providerId);
+  const ctxLimitBytes = Number(lastReq?.data?.contextByteLimit)
+    || (provMeta?.contextWindow ? Math.min(768 * 1024, Math.max(128 * 1024, Math.round(provMeta.contextWindow * 0.75))) : 128 * 1024);
+  const ctxPct = Number.isFinite(lastReq?.data?.utilizationPct)
+    ? Math.min(100, Math.round(Number(lastReq.data.utilizationPct)))
+    : Math.min(100, Math.round((estBytes / ctxLimitBytes) * 100));
   const turnCount = 1 + (task.followups?.length || 0);
   const showCtx = ctxPct >= 25 || Boolean(task.workingSummary);
   const ctxTone = ctxPct >= 85 ? 'ctx-high' : ctxPct >= 65 ? 'ctx-warn' : '';
@@ -1671,12 +1698,13 @@ function renderTaskMetaStrip(task) {
     metaParts.push(`<span class="strip-meta-item strip-calls${nearLimit ? ' is-warn' : ''}" title="Model calls used / call limit">${escapeHTML(calls)}/${escapeHTML(maxCalls || '—')} calls</span>`);
   }
   if (usageSummary.totalTokens > 0) {
+    const cacheTag = usageSummary.cacheHitPct > 0 ? ` (${usageSummary.cacheHitPct}% cached)` : '';
     const tokLabel = `${formatCompactTokens(usageSummary.totalTokens)} tok${usageSummary.costLabel ? ` · ${usageSummary.costLabel}` : ''}`;
-    const tokTitle = `Observed tokens: ${usageSummary.totalIn.toLocaleString()} in + ${usageSummary.totalOut.toLocaleString()} out = ${usageSummary.totalTokens.toLocaleString()} total${usageSummary.costLabel ? ` · Estimated API spend ${usageSummary.costLabel}` : ''}`;
+    const tokTitle = `Observed tokens: ${usageSummary.totalIn.toLocaleString()} in${cacheTag} + ${usageSummary.totalOut.toLocaleString()} out${usageSummary.totalReasoning > 0 ? ` (${usageSummary.totalReasoning.toLocaleString()} reasoning)` : ''} = ${usageSummary.totalTokens.toLocaleString()} total${usageSummary.costLabel ? ` · Estimated API spend ${usageSummary.costLabel}` : ''}`;
     metaParts.push(`<span class="strip-meta-item strip-usage" title="${escapeHTML(tokTitle)}">${escapeHTML(tokLabel)}</span>`);
   }
   if (showCtx) {
-    metaParts.push(`<span class="strip-meta-item strip-ctx ${ctxTone}" title="Conversation context budget (~${Math.round(estBytes / 1024)} / 128 KiB · ${turnCount} turns)">${ctxPct}% ctx</span>`);
+    metaParts.push(`<span class="strip-meta-item strip-ctx ${ctxTone}" title="Conversation context budget (~${Math.round(estBytes / 1024)} / ${Math.round(ctxLimitBytes / 1024)} KiB · ${turnCount} turns)">${ctxPct}% ctx</span>`);
   }
   const actionParts = [];
   if (canvasBtn) actionParts.push(canvasBtn);
@@ -2425,6 +2453,7 @@ function chooseTab(name) {
   $$('.workspace-tab').forEach((element) => { const active = element.dataset.tab === name; element.classList.toggle('active', active); element.setAttribute('aria-selected', String(active)); element.tabIndex = active ? 0 : -1; });
   ['timeline', 'changes', 'files', 'commands', 'activity'].forEach((tab) => setVisible(`#panel-${tab}`, tab === name));
   flushDirtyTab(name);
+  updateLatestButton();
   scroller?.setAttribute('aria-label', `${name === 'timeline' ? 'Conversation' : humanize(name)} content`);
   if (changed && scroller) {
     const saved = tabScrollPositions.get(`${scopeKey}:${name}`);
@@ -7530,7 +7559,7 @@ function renderCommands() {
     { kind: 'action', title: 'New chat / task', detail: 'Start a fresh conversation', keywords: 'new chat conversation thread', run: newConversation },
     { kind: 'action', title: 'Attach folder / repository…', detail: 'Unlock coding tools, diffs, files & worktrees in this chat (⌘⇧G)', keywords: 'folder repo project attach godcode workspace /godcode', run: () => toggleProjectPopover() },
     { kind: 'action', title: 'Open Git Worktrees', detail: 'Compare multi-model patches on isolated branches', keywords: 'worktree git branch diff race godcode', run: () => { $('#open-worktrees')?.click(); } },
-    { kind: 'action', title: 'Explore a finished change', detail: 'Offline GodCode patch review', keywords: 'example demo patch review', run: openFinishedChange },
+    { kind: 'action', title: 'Explore a finished change', detail: 'Offline patch review demo', keywords: 'example demo patch review', run: openFinishedChange },
     { kind: 'action', title: 'Open project', detail: 'Work in a local source copy', keywords: 'import folder workspace', run: () => openCreate(undefined, { source: 'project' }) },
     { kind: 'action', title: 'Prompt commands', detail: 'Create and edit ! shortcuts', keywords: 'prompts bang shortcuts', run: () => openSettings('prompts') },
     { kind: 'action', title: 'Scheduled Jobs & Crons', detail: 'Create, run, or pause recurring & timed automations (/schedules)', keywords: 'cron schedule recurring timer automation jobs launchd /cron /schedules', run: () => openSettings('schedules') },
@@ -7582,7 +7611,7 @@ function renderCommands() {
     { kind: 'action', title: 'Import Chat History (Claude / Codex / Antigravity / ChatGPT)', detail: 'Migrate conversations from local coding harnesses or export files (/import)', keywords: 'import migrate chat history claude codex antigravity gemini chatgpt jsonl export /import /migrate', run: () => openSettings('import') },
     { kind: 'action', title: 'Open Permission Gate', detail: 'Ask Shell, Auto-Edit, Autonomous, shell commands, and checks', keywords: 'permissions approval ask shell auto-edit autonomous guardrails tools', run: () => openSettings('tools') },
     { kind: 'action', title: 'Keyboard Shortcuts', detail: 'View all keyboard hotkeys and slash commands (?)', keywords: 'shortcuts hotkeys keys help ?', run: () => { dismissDrawers(); if (!$('#shortcuts-dialog')?.open) $('#shortcuts-dialog')?.showModal(); } },
-    { kind: 'action', title: 'Replay Quick Tour', detail: 'Walk through GODMODƎ and GODCODƎ highlights', keywords: 'tour onboarding walkthrough guide', run: () => { window.SetupUI?.openTour?.(); } },
+    { kind: 'action', title: 'Replay Quick Tour', detail: 'Walk through GODMODƎ highlights', keywords: 'tour onboarding walkthrough guide', run: () => { window.SetupUI?.openTour?.(); } },
     { kind: 'action', title: 'Check for Updates', detail: 'Check GitHub Releases for a newer G0DM0D3 version (zero telemetry)', keywords: 'update upgrade version release latest check', run: () => { window.checkForUpdates?.({ openSettings: true }); } },
     { kind: 'action', title: 'Settings (⌘,)', detail: 'General preferences and adaptive recovery', keywords: 'preferences theme font recovery settings', run: () => openSettings('general') },
   ];
@@ -10606,6 +10635,7 @@ function toggleProjectPopover(force) {
   pop.classList.remove('hidden');
   $('#composer-project')?.setAttribute('aria-expanded', 'true');
   renderProjectPopover();
+  requestAnimationFrame(() => { $('#project-popover [data-project-quick-input]')?.focus({ preventScroll: true }); });
   if (!selectedData?.task && pendingProject?.mode === 'copy' && (!pendingProjectPreview || pendingProjectPreview.sourceInput !== pendingProject.path)) {
     void scanPendingProjectPreview(pendingProject.path);
   }
@@ -12310,7 +12340,7 @@ function pickerBucketOf(p) {
   const id = String(p?.id || '');
   if (p?.kind === 'codex' || id === 'codex-cli' || id.startsWith('codex-cli:')) return 'codex-cli';
   if (p?.kind === 'claude' || id === 'claude-code' || id.startsWith('claude-code:')) return 'claude-code';
-  if (p?.kind === 'antigravity-cli' || id === 'antigravity-cli' || id.startsWith('antigravity-cli:')) return 'antigravity-cli';
+  if (p?.kind === 'antigravity-cli' || p?.kind === 'antigravity' || id === 'antigravity-cli' || id.startsWith('antigravity-cli:') || id.startsWith('antigravity:')) return 'antigravity-cli';
   if (p?.kind === 'gemini-cli' || id === 'gemini-cli' || id.startsWith('gemini-cli:')) return 'gemini-cli';
   if (p?.kind === 'copilot-cli' || id === 'copilot-cli' || id.startsWith('copilot-cli:')) return 'copilot-cli';
   if (p?.catalogProvider === 'openrouter' || id.startsWith('openrouter:')) return 'openrouter';
@@ -12444,8 +12474,12 @@ function renderModelPicker() {
       : isMeta ? 'Meta AI'
       : kindLabel(p.kind || 'http');
     const meta = metaOf(p);
-    const detail = [
+    const isAirgapOn = Boolean(state.privacy?.settings?.localOnly);
+    const isLocalModel = p.tier === 'local' || p.kind === 'local' || p.id?.startsWith('ollama:') || p.id?.startsWith('local:');
+    const airgapBlocked = isAirgapOn && !isLocalModel;
+    const rawDetail = [
       connection,
+      airgapBlocked ? 'Airgap blocked' : '',
       p.customSlug ? 'Add custom OpenRouter model' : '',
       meta?.tier ? `Est. ${meta.tier}·${meta.intelligence}` : '',
       meta?.priceLabel || formatOpenRouterPrice(p.pricing) || '',
@@ -12454,7 +12488,14 @@ function renderModelPicker() {
       isTaskActive && pendingNext && p.id === task.providerId ? 'Running now' : '',
       isTaskActive && pendingNext && p.id === pendingNext ? 'Queued next' : '',
       recentModels.includes(p.id) && p.id !== selected ? 'Recent' : ''
-    ].filter(Boolean).join(' · ');
+    ].filter(Boolean);
+    const seenParts = new Set();
+    const detail = rawDetail.filter(part => {
+      const k = String(part).trim().toLowerCase();
+      if (!k || seenParts.has(k)) return false;
+      seenParts.add(k);
+      return true;
+    }).join(' · ');
     const badge = p.id === selected ? '✓' : p.catalogAdd ? '+' : '';
     const badgeTitle = p.catalogAdd ? `Click to add and select from ${humanize(p.catalogProvider || 'catalog')}` : '';
     return `<button type="button" id="model-picker-option-${i}" class="model-picker-option ${p.catalogAdd ? 'is-catalog-add' : ''}" role="option" aria-selected="${p.id === selected}" data-pick-model="${escapeHTML(p.id)}" ${lock || routeBusy ? 'disabled' : ''}><span class="model-picker-name"><strong>${escapeHTML(name)}</strong><small>${escapeHTML(detail)}</small></span><span class="model-picker-check ${p.catalogAdd ? 'is-add' : ''}" aria-hidden="true" ${badgeTitle ? `title="${escapeHTML(badgeTitle)}"` : ''}>${badge}</span></button>`;
@@ -12819,7 +12860,8 @@ window.G0DVisualizer = (function initG0DVisualizer() {
       const iframeNow = $('#viz-iframe');
       if (payload && typeof payload === 'object' && iframeNow?.contentWindow) {
         const { visualizerUrl: _omitTokenUrl, ...safePayload } = payload;
-        iframeNow.contentWindow.postMessage({ ...safePayload, type: 'g0d:viz' }, '*');
+        const activeTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+        iframeNow.contentWindow.postMessage({ ...safePayload, theme: activeTheme, type: 'g0d:viz' }, '*');
         const sub = $('#viz-subtitle');
         if (sub && payload?.task) {
           const ops = Object.values(payload.toolCounts || {}).reduce((a, b) => a + Number(b || 0), 0);
@@ -13004,6 +13046,7 @@ window.G0DVisualizer = (function initG0DVisualizer() {
 })();
 
 window.addEventListener('godmode:theme-change', (event) => {
+  if (window.G0DVisualizer?.isOpen?.()) window.G0DVisualizer.scheduleTelemetryPush?.();
   if (typeof window.renderMermaidToSvg !== 'function') return;
   const baseTheme = event?.detail?.base || document.documentElement?.dataset?.theme || 'dark';
   document.querySelectorAll('.mermaid-inline-block').forEach(blockEl => {

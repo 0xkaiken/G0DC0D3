@@ -235,7 +235,7 @@ export async function createProviderSettings(providers, keychain, { dataDir, fet
         id, label: existing?.label ?? model + ' · ' + profile.label, protocol, model, baseUrl: profile.endpoint,
         ...(useEnv ? { apiKeyEnv: profile.apiKeyEnv } : { credential: key }),
         timeoutMs: existing?.timeoutMs ?? 600000, maxOutputTokens: existing?.maxOutputTokens ?? 16000,
-        maxOutputTokensCeiling: existing?.maxOutputTokensCeiling ?? 64000,
+        ...(existing?.maxOutputTokensCeiling ? { maxOutputTokensCeiling: existing.maxOutputTokensCeiling } : {}),
       }));
     }
     return instances;

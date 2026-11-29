@@ -28,7 +28,7 @@ export const COMPACTION_SUBSTANTIVE_EVENTS = new Set([
   'tool.completed',
 ]);
 
-const HIGH_CONTEXT_CLOUD_MODEL_RE = /(gemini-?(?:1\.5|2|3|4)|claude-?(?:3|4|sonnet|opus|haiku)|gpt-?(?:4o|4\.1|5|o[134])|glm-?[45]|deepseek-?(?:v[34]|r1|chat|reasoner)|qwen-?3|grok-?[34]|hermes-?[34]|kimi|minimax|mistral-large|llama-?4|abliterat|heretic)/i;
+const HIGH_CONTEXT_CLOUD_MODEL_RE = /(gemini-?(?:1\.5|2|3|4)|claude-?(?:3|4|sonnet|opus|haiku)|gpt-?(?:4o|4\.1|[56]|o[134])|glm-?[45]|deepseek-?(?:v[34]|r1|chat|reasoner)|qwen-?3|grok-?[34]|hermes-?[34]|kimi|minimax|mistral-large|llama-?4|abliterat|heretic)/i;
 
 /**
  * Resolve a safe JSON byte budget for the active provider's real context window.
@@ -383,18 +383,20 @@ export async function distillSemanticSummary({
   try {
     let rawText = '';
     const limits = parameterLimits(provider)?.fields || {};
-    const maxCap = Number.isInteger(limits.max_tokens?.max) && limits.max_tokens.max > 0 ? limits.max_tokens.max : 900;
-    const clampedTokens = Math.min(900, maxCap, Number.isInteger(provider.maxOutputTokensCeiling) && provider.maxOutputTokensCeiling > 0 ? provider.maxOutputTokensCeiling : 900);
-    const tempField = limits.temperature;
     const baseModel = String(provider.model || provider.id || '').toLowerCase().split('/').pop();
     const samplingLocked = /^(?:o1|o3|o4|gpt-[56])(?:$|[.-])/.test(baseModel);
+    const isReasoningCompactor = Boolean(provider.modelMetadata?.supportsReasoning) || samplingLocked || /(?:gemini[-_.]?(?:2\.5|3|4)|deepseek-r1|qwq|thinking|reasoning)/i.test(baseModel);
+    const targetTokens = isReasoningCompactor ? 2400 : 900;
+    const maxCap = Number.isInteger(limits.max_tokens?.max) && limits.max_tokens.max > 0 ? limits.max_tokens.max : targetTokens;
+    const clampedTokens = Math.min(targetTokens, maxCap, Number.isInteger(provider.maxOutputTokensCeiling) && provider.maxOutputTokensCeiling > 0 ? provider.maxOutputTokensCeiling : targetTokens);
+    const tempField = limits.temperature;
     const tempOpt = (samplingLocked || tempField?.supported === false)
       ? {}
       : { temperature: Math.min(Number.isFinite(tempField?.max) ? tempField.max : 2, Math.max(Number.isFinite(tempField?.min) ? tempField.min : 0, 0.1)) };
     const compactorSystem = (transparency?.prompts && Object.hasOwn(transparency.prompts, 'compactor') && typeof transparency.prompts.compactor === 'string' && transparency.prompts.compactor.trim())
       ? transparency.prompts.compactor.trim()
       : DEFAULT_COMPACTION_SYSTEM_PROMPT;
-    const outboundOpts = { privacy, onOutbound, ...(extraSecrets ? { extraSecrets } : {}) };
+    const outboundOpts = { privacy, onOutbound, ...(isReasoningCompactor ? { reasoningEffort: 'low' } : {}), ...(extraSecrets ? { extraSecrets } : {}) };
     if (typeof provider.draft === 'function') {
       const res = await provider.draft(
         [{ role: 'system', content: compactorSystem }, { role: 'user', content: userPayload }],

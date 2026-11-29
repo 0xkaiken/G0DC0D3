@@ -15,7 +15,7 @@ async function verifierHash() {
 }
 
 /** Independent probes live outside the editable candidate workspace. */
-export async function evaluateTask(task, { signal, timeoutMs = 10000 } = {}) {
+export async function evaluateTask(task, { signal, timeoutMs = 10000, privacy = null } = {}) {
   const started = Date.now();
   let snapshot;
   try { snapshot = await snapshotWorkspace(task.workspace); }
@@ -28,7 +28,7 @@ export async function evaluateTask(task, { signal, timeoutMs = 10000 } = {}) {
         if (signal?.aborted) throw Object.assign(new Error('Evaluation cancelled.'), { code: 'EVALUATION_CANCELLED' });
         // Each check receives the owner command grant. The controller bounds
         // the aggregate sequence separately, including sandbox setup/drain.
-        const result = await runCommand(task, { command: check.command }, { signal });
+        const result = await runCommand(task, { command: check.command }, { signal, privacy });
         const checkStatus = result.cancelled || result.timedOut || result.detachedObserved || result.drainUncertain ? 'unknown' : result.exitCode === 0 ? 'pass' : 'fail';
         checks.push({ name: check.name, status: checkStatus, detail: checkStatus === 'pass' ? 'Owner-configured command exited successfully; coverage is limited to this command.' : `Command exit ${result.exitCode}; timeout=${result.timedOut}; cancelled=${result.cancelled}; output truncated=${result.truncated}; detached=${result.detachedObserved}.`, command: check.command, ...result });
         if (result.cancelled || result.detachedObserved || result.drainUncertain) break;

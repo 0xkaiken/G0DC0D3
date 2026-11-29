@@ -17,7 +17,7 @@ function decodeText(bytes) {
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
   catch { return null; }
 }
-const excluded = new Set(['.git', '.g0dc0d3', '.claude', '.opencode', 'node_modules']);
+const excluded = new Set(['.git', '.g0dc0d3', '.claude', '.opencode', 'node_modules', 'dist', 'build', 'target', 'coverage', '__pycache__', '.venv', 'venv', '.next', '.cache', '.pytest_cache']);
 const error = (code, message) => Object.assign(new Error(message), { code });
 const activeStates = new Set(['running', 'recovering', 'verifying']);
 export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot']);
@@ -667,15 +667,56 @@ export class Broker {
           }
           const hunks = hasEdits ? call.args.edits : [{ oldText: call.args.oldText, newText: call.args.newText }];
           if (!hunks.length) throw error('INVALID_TOOL', 'edits must contain at least one hunk.');
-          // Locate every hunk against the original file text so chained/swapped hunks never corrupt each other.
+          // 3-tier unique matcher: exact -> CRLF/trailing-ws normalized -> trimmed-indentation line match.
+          const findUniqueHunkSpan = (source, target) => {
+            const exact = source.indexOf(target);
+            if (exact >= 0) {
+              if (source.indexOf(target, exact + 1) >= 0) return { ambiguous: true };
+              return { start: exact, end: exact + target.length };
+            }
+            const srcLines = source.match(/[^\n]*\n|[^\n]+/g) || [];
+            const offsets = [];
+            let pos = 0;
+            for (const l of srcLines) { offsets.push(pos); pos += l.length; }
+            const tgtLines = target.replace(/\r\n/g, '\n').split('\n');
+            if (tgtLines.length && tgtLines[tgtLines.length - 1] === '' && target.endsWith('\n')) tgtLines.pop();
+            if (!tgtLines.length || tgtLines.length > srcLines.length) return { notFound: true };
+            const matchWith = (normFn) => {
+              const normTgt = tgtLines.map(normFn);
+              const hits = [];
+              for (let i = 0; i <= srcLines.length - normTgt.length; i++) {
+                let ok = true;
+                for (let j = 0; j < normTgt.length; j++) {
+                  if (normFn(srcLines[i + j].replace(/\r?\n$/, '')) !== normTgt[j]) { ok = false; break; }
+                }
+                if (ok) {
+                  const start = offsets[i];
+                  const lastIdx = i + normTgt.length - 1;
+                  const lastRaw = srcLines[lastIdx];
+                  const end = offsets[lastIdx] + (target.endsWith('\n') ? lastRaw.length : lastRaw.replace(/\r?\n$/, '').length);
+                  hits.push({ start, end });
+                }
+              }
+              return hits;
+            };
+            for (const norm of [s => s.replace(/\r$/, '').replace(/[ \t]+$/, ''), s => s.trim()]) {
+              const hits = matchWith(norm);
+              if (hits.length === 1) return hits[0];
+              if (hits.length > 1) return { ambiguous: true };
+            }
+            return { notFound: true };
+          };
           const spans = [];
           for (let i = 0; i < hunks.length; i++) {
             const hunk = hunks[i];
-            const index = text.indexOf(hunk.oldText);
-            if (index < 0 || text.indexOf(hunk.oldText, index + 1) >= 0) {
-              throw error('PATCH_AMBIGUOUS', hasEdits ? `edits[${i}].oldText must occur exactly once in the current file.` : 'oldText must occur exactly once in the current file.');
+            const found = findUniqueHunkSpan(text, hunk.oldText);
+            if (found.ambiguous) {
+              throw error('PATCH_AMBIGUOUS', hasEdits ? `edits[${i}].oldText matched multiple locations in the current file; include more surrounding context.` : 'oldText matched multiple locations in the current file; include more surrounding context.');
             }
-            spans.push({ start: index, end: index + hunk.oldText.length, newText: hunk.newText });
+            if (found.notFound) {
+              throw error('PATCH_NOT_FOUND', hasEdits ? `edits[${i}].oldText was not found in the current file.` : 'oldText was not found in the current file.');
+            }
+            spans.push({ start: found.start, end: found.end, newText: hunk.newText });
           }
           spans.sort((a, b) => a.start - b.start);
           for (let i = 1; i < spans.length; i++) {
@@ -783,7 +824,7 @@ export class Broker {
         this.assertCurrent(taskId, epoch, signal);
         if (this.store.requireTask(taskId).verification) this.store.updateTask(taskId, current => { current.verification = null; return current; });
         operation.status = 'dispatching'; this.store.putOperation(operation);
-        result = await runCommand(task, call.args, { signal, onOutput });
+        result = await runCommand(task, call.args, { signal, onOutput, privacy: outbound?.privacy || null });
         operation.executionResult = result;
         if (result.detachedObserved || result.drainUncertain) throw error('EXECUTION_OUTCOME_UNKNOWN', 'Detached activity or uncertain command drainage was observed. Cleanup was attempted; owner review is required before continuing.');
         operation.status = 'effect_recorded';

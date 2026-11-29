@@ -142,12 +142,13 @@ export function buildFallbackVisualizerHtml(payload) {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title}</title>
 <style>
-  :root { --bg:#0d1016; --panel:#141923; --line:#232a38; --text:#e6ecf5; --muted:#8b97ad; --accent:#a78bfa; --ok:#4ade80; --warn:#fbbf24; --err:#f87171; }
+  :root { --bg:#0d1016; --panel:#141923; --panel-2:#111620; --track:#1c2331; --chip-bg:#1a2130; --chip-text:#cbd5e1; --line:#232a38; --text:#e6ecf5; --muted:#8b97ad; --accent:#a78bfa; --pill-text:#c4b5fd; --ok:#4ade80; --warn:#fbbf24; --err:#f87171; }
+  :root[data-theme="light"] { --bg:#f8f7fb; --panel:#ffffff; --panel-2:#f2eff8; --track:#e4dff0; --chip-bg:#efebf8; --chip-text:#322b44; --line:#dfd9ec; --text:#181620; --muted:#615a73; --accent:#7c3aed; --pill-text:#5b21b6; --ok:#15803d; --warn:#b45309; --err:#dc2626; }
   * { box-sizing:border-box; }
   body { margin:0; padding:16px; background:var(--bg); color:var(--text); font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
   .head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px; padding-bottom:12px; border-bottom:1px solid var(--line); }
   .title { font-size:15px; font-weight:700; margin:0; }
-  .pill { font-size:11px; font-weight:600; padding:3px 9px; border-radius:999px; background:rgba(167,139,250,.18); color:#c4b5fd; border:1px solid rgba(167,139,250,.35); text-transform:uppercase; letter-spacing:.04em; }
+  .pill { font-size:11px; font-weight:600; padding:3px 9px; border-radius:999px; background:rgba(167,139,250,.18); color:var(--pill-text); border:1px solid rgba(167,139,250,.35); text-transform:uppercase; letter-spacing:.04em; }
   .pill.completed { background:rgba(74,222,128,.16); color:var(--ok); border-color:rgba(74,222,128,.35); }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; margin-bottom:14px; }
   .stat { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
@@ -157,13 +158,13 @@ export function buildFallbackVisualizerHtml(payload) {
   .card h3 { margin:0 0 8px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
   .bars { display:flex; flex-direction:column; gap:6px; }
   .bar-row { display:grid; grid-template-columns:110px 1fr 34px; align-items:center; gap:8px; font-size:12px; }
-  .bar-track { height:8px; background:#1c2331; border-radius:999px; overflow:hidden; }
+  .bar-track { height:8px; background:var(--track); border-radius:999px; overflow:hidden; }
   .bar-fill { height:100%; background:linear-gradient(90deg,#8b5cf6,#38bdf8); border-radius:999px; transition:width .35s ease; }
   .chips { display:flex; flex-wrap:wrap; gap:6px; }
-  .chip { padding:3px 8px; border-radius:6px; background:#1a2130; border:1px solid var(--line); font:11px ui-monospace,SFMono-Regular,Menlo,monospace; color:#cbd5e1; }
+  .chip { padding:3px 8px; border-radius:6px; background:var(--chip-bg); border:1px solid var(--line); font:11px ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--chip-text); }
   .timeline { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; max-height:240px; overflow:auto; }
-  .timeline li { display:flex; justify-content:space-between; gap:8px; font-size:12px; padding:5px 8px; border-radius:6px; background:#111620; border:1px solid rgba(255,255,255,.04); }
-  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; color:#cbd5e1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .timeline li { display:flex; justify-content:space-between; gap:8px; font-size:12px; padding:5px 8px; border-radius:6px; background:var(--panel-2); border:1px solid var(--line); }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--chip-text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .muted { color:var(--muted); }
   .ok { color:var(--ok); } .err { color:var(--err); }
 </style>
@@ -190,7 +191,9 @@ export function buildFallbackVisualizerHtml(payload) {
 const INITIAL = ${safeJson};
 function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 function render(data){
-  if(!data||!data.task)return;
+  if(!data)return;
+  if(data.theme==='light'||data.theme==='dark')document.documentElement.dataset.theme=data.theme;
+  if(!data.task)return;
   const t=data.task;
   document.getElementById('v-title').textContent=t.title||'Live Agent Visualizer';
   document.getElementById('v-obj').textContent=(t.objective||'').slice(0,220);

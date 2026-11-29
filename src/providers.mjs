@@ -78,7 +78,7 @@ function normalizeCalls(calls, aliases, tools = canonicalTools) {
     const rawSig = typeof call.thoughtSignature === 'string' && call.thoughtSignature ? call.thoughtSignature
       : typeof call.thought_signature === 'string' && call.thought_signature ? call.thought_signature
         : typeof rawExtra?.google?.thought_signature === 'string' && rawExtra.google.thought_signature ? rawExtra.google.thought_signature : null;
-    const thoughtSignature = rawSig ? rawSig.slice(0, 8192) : null;
+    const thoughtSignature = rawSig && rawSig.length <= 131072 ? rawSig : null;
     const extraContent = thoughtSignature ? { google: { thought_signature: thoughtSignature } } : null;
     return {
       id,
@@ -95,7 +95,11 @@ function sanitizeSchemaForGemini(schema) {
   if (Array.isArray(schema)) return schema.map(sanitizeSchemaForGemini);
   const out = {};
   for (const [k, v] of Object.entries(schema)) {
-    if (k === 'additionalProperties' || k === '$schema') continue;
+    if (k === 'additionalProperties' || k === '$schema' || k === 'patternProperties' || k === 'propertyNames') continue;
+    if (k === 'const') {
+      out.enum = [v];
+      continue;
+    }
     if (k === 'type' && Array.isArray(v)) {
       const nonNull = v.find(t => t !== 'null') || 'string';
       out.type = nonNull;
@@ -173,6 +177,19 @@ function retryAfterMilliseconds(value) {
     const [seconds, fraction = ''] = header.split('.');
     const milliseconds = BigInt(seconds) * 1000n + BigInt(fraction.slice(0, 3).padEnd(3, '0')) + (/[1-9]/.test(fraction.slice(3)) ? 1n : 0n);
     return Number(milliseconds > BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(Number.MAX_SAFE_INTEGER) : milliseconds);
+  }
+  // OpenAI x-ratelimit-reset-* duration format (e.g. "450ms", "1.5s", "6m0s", "1h2m3s")
+  if (/^(?:\d+(?:\.\d+)?(?:ms|s|m|h))+$/.test(header)) {
+    let totalMs = 0;
+    for (const m of header.matchAll(/(\d+(?:\.\d+)?)(ms|s|m|h)/g)) {
+      const n = Number(m[1]);
+      if (!Number.isFinite(n)) continue;
+      if (m[2] === 'ms') totalMs += n;
+      else if (m[2] === 's') totalMs += n * 1000;
+      else if (m[2] === 'm') totalMs += n * 60000;
+      else if (m[2] === 'h') totalMs += n * 3600000;
+    }
+    return totalMs > 0 ? Math.ceil(totalMs) : undefined;
   }
   // Date.parse alone treats strings such as "-1" as dates, not malformed delays.
   if (!/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:day|sday|nesday|rsday|urday)?,? /.test(header) || !/\d{2}:\d{2}:\d{2}/.test(header)) return undefined;
@@ -528,20 +545,21 @@ export class HttpProvider {
     if(credential!==undefined)httpCredentials.set(this,credential);
     Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers,timeoutMs,tier:resolvedTier});
     const catalogSpec = resolveCatalogEntry({ id, model, baseUrl: endpoint.href });
+    const effectiveCeiling = Math.min(200000, Math.max(maxOutputTokensCeiling, Number(catalogSpec?.maxOutput || 0)));
     this.modelMetadata = {
       contextWindow: catalogSpec?.contextWindow || 128000,
-      maxOutput: catalogSpec?.maxOutput || maxOutputTokensCeiling,
+      maxOutput: catalogSpec?.maxOutput || effectiveCeiling,
       supportsReasoning: Boolean(catalogSpec?.capabilities?.reasoning),
       supportsVision: catalogSpec?.capabilities?.vision !== false,
       supportsFunctionCalling: catalogSpec?.capabilities?.tools !== false,
       pricing: catalogSpec?.pricing || null,
     };
     Object.defineProperty(this, 'baseUrl', { value: endpoint.href.replace(/\/$/, ''), enumerable: true });
-    Object.defineProperties(this,{maxOutputTokens:{value:maxOutputTokens,enumerable:true},maxOutputTokensCeiling:{value:maxOutputTokensCeiling,enumerable:true}});
+    Object.defineProperties(this,{maxOutputTokens:{value:maxOutputTokens,enumerable:true},maxOutputTokensCeiling:{value:effectiveCeiling,enumerable:true}});
     this.kind='http'; this.available=credential!==undefined||!apiKeyEnv||Boolean(process.env[apiKeyEnv]);
     this.accounting='one recorded HTTP request per turn; no client retries';
     this.capabilities=providerCapabilities(true, protocol==='openai-responses'?'instructions':'system');
-    Object.defineProperty(this.capabilities,'outputTokens',{value:Object.freeze({initial:maxOutputTokens,max:maxOutputTokensCeiling}),enumerable:true});
+    Object.defineProperty(this.capabilities,'outputTokens',{value:Object.freeze({initial:maxOutputTokens,max:effectiveCeiling}),enumerable:true});
   }
   close() { this.closed=true;this.available=false;httpCredentials.delete(this); }
   cloneWithModel({ id, label, model }) {
@@ -638,6 +656,7 @@ export class HttpProvider {
       const body = sanitizeSamplingParams(this.model, this.protocol, {
         model: this.model,
         max_output_tokens: bound,
+        ...(opts.reasoningEffort ? { reasoning: { effort: opts.reasoningEffort } } : {}),
         ...(sys ? { instructions: sys } : {}),
         input: rest.map(m => ({ role: m.role, content: m.content }))
       });
@@ -954,10 +973,11 @@ export class HttpProvider {
             const acc = toolAccum.get(idx);
             if (tc.id && !acc.id) acc.id = tc.id;
             if (tc.extra_content?.google?.thought_signature) {
-              acc.extra_content = { google: { thought_signature: String(tc.extra_content.google.thought_signature).slice(0, 8192) } };
+              const s = String(tc.extra_content.google.thought_signature);
+              if (s.length <= 131072) acc.extra_content = { google: { thought_signature: s } };
             }
-            if (typeof tc.thought_signature === 'string' && tc.thought_signature) {
-              acc.thought_signature = tc.thought_signature.slice(0, 8192);
+            if (typeof tc.thought_signature === 'string' && tc.thought_signature && tc.thought_signature.length <= 131072) {
+              acc.thought_signature = tc.thought_signature;
             }
             if (tc.function?.name) acc.function.name += tc.function.name;
             if (tc.function?.arguments != null) {
@@ -1182,12 +1202,23 @@ export class HttpProvider {
     }
     const taskEffort = String(context.task?.effort || 'medium').toLowerCase();
     const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|gemini[-_.]?(?:2\.5|3|4)|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
-    if (isReasoningModel && taskEffort !== 'medium') {
-      const baseApiEffort = taskEffort === 'fast' ? 'low' : 'high';
-      const apiEffort = profile.reasoningCap === 'low' ? 'low' : profile.reasoningCap === 'medium' ? null : baseApiEffort;
-      if (apiEffort) {
-        if (this.protocol === 'openai-responses' && !body.reasoning) body.reasoning = { effort: apiEffort };
-        else if (this.protocol === 'openai-chat' && !body.reasoning_effort) body.reasoning_effort = apiEffort;
+    const supportsXhigh = /(?:gpt-5\.(?:3|4)|gpt-6|codex)/i.test(String(this.model || ''));
+    if (this.protocol === 'openai-responses' && context.task?.id && !privacy?.ephemeral) {
+      body.prompt_cache_key = `g0d:${String(context.task.id).slice(0, 48)}`;
+    }
+    if (isReasoningModel) {
+      const baseApiEffort = taskEffort === 'fast' ? 'low' : taskEffort === 'max' ? (supportsXhigh ? 'xhigh' : 'high') : taskEffort === 'high' ? 'high' : 'medium';
+      const apiEffort = profile.reasoningCap === 'low' ? 'low' : profile.reasoningCap === 'medium' ? 'medium' : baseApiEffort;
+      if (this.protocol === 'openai-responses' && !body.reasoning) {
+        body.reasoning = { effort: apiEffort, summary: 'auto' };
+      } else if (this.protocol === 'openai-chat') {
+        const isDirectGeminiCompat = /generativelanguage\.googleapis\.com/i.test(this.baseUrl);
+        if (isDirectGeminiCompat) {
+          const gLevel = apiEffort === 'low' ? 'low' : apiEffort === 'medium' ? 'medium' : 'high';
+          body.extra_body = { ...(body.extra_body || {}), google: { ...(body.extra_body?.google || {}), thinking_config: { include_thoughts: true, thinking_level: gLevel } } };
+        } else if (apiEffort !== 'medium' && !body.reasoning_effort) {
+          body.reasoning_effort = apiEffort === 'xhigh' ? 'high' : apiEffort;
+        }
       }
     }
     const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
@@ -1199,12 +1230,14 @@ export class HttpProvider {
     const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
-    // Defensive HTTP 400 fallback: if an endpoint rejects injected reasoning_effort / reasoning / stream_options / assistant prefill / incompatible sampling params, retry once cleanly.
-    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.stream_options || prefillMeta?.rawPrefill || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
+    // Defensive HTTP 400 fallback: if an endpoint rejects injected reasoning_effort / reasoning / extra_body / prompt_cache_key / stream_options / assistant prefill / incompatible sampling params, retry once cleanly.
+    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
       let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.reasoning_effort;
       delete retryBody.reasoning;
+      delete retryBody.extra_body;
+      delete retryBody.prompt_cache_key;
       delete retryBody.stream_options;
       if (prefillMeta?.rawPrefill) {
         if (Array.isArray(retryBody.messages) && retryBody.messages.at(-1)?.role === 'assistant') retryBody.messages = retryBody.messages.slice(0, -1);
@@ -1420,7 +1453,12 @@ export class HttpProvider {
           const choice=parsed.choices?.[0];
           if(choice?.finish_reason)finishReason=choice.finish_reason;
           const delta=choice?.delta;if(!delta)return;
-          const reasonDelta=typeof delta.reasoning_content==='string'?delta.reasoning_content:typeof delta.reasoning==='string'?delta.reasoning:'';
+          const extractReasoningDetails = (arr) => Array.isArray(arr)
+            ? arr.map(d => (d?.type === 'reasoning.text' ? d.text : d?.type === 'reasoning.summary' ? d.summary : '') || '').join('')
+            : '';
+          const reasonDelta = typeof delta.reasoning_content === 'string' ? delta.reasoning_content
+            : typeof delta.reasoning === 'string' ? delta.reasoning
+            : extractReasoningDetails(delta.reasoning_details);
           if(reasonDelta){thinking=appendThinking(thinking,reasonDelta);try{onDelta({type:'thinking',text:reasonDelta});}catch{}}
           if(delta.content){text+=delta.content;try{onDelta({type:'text',text:delta.content});}catch{}}
           if(delta.refusal){refusal=true;text+=delta.refusal;}
@@ -1441,10 +1479,11 @@ export class HttpProvider {
             const a=toolCallAccum.get(tcIdx);
             if(tc.id&&!a.id)a.id=tc.id;
             if (tc.extra_content?.google?.thought_signature) {
-              a.extra_content = { google: { thought_signature: String(tc.extra_content.google.thought_signature).slice(0, 8192) } };
+              const s = String(tc.extra_content.google.thought_signature);
+              if (s.length <= 131072) a.extra_content = { google: { thought_signature: s } };
             }
-            if (typeof tc.thought_signature === 'string' && tc.thought_signature) {
-              a.thought_signature = tc.thought_signature.slice(0, 8192);
+            if (typeof tc.thought_signature === 'string' && tc.thought_signature && tc.thought_signature.length <= 131072) {
+              a.thought_signature = tc.thought_signature;
             }
             if(tc.function?.name)a.name+=tc.function.name;
             if(tc.function?.arguments!=null)a.arguments+=typeof tc.function.arguments==='string'?tc.function.arguments:JSON.stringify(tc.function.arguments);
@@ -1497,7 +1536,8 @@ export class HttpProvider {
       let message=String(data.error?.message||`Provider HTTP ${response.status}`);
       if(key)message=message.split(key).join('[redacted credential]');
       const retryable=response.status===429||response.status>=500;
-      const retryAfterMs=retryable?retryAfterMilliseconds(response.headers?.get('retry-after')):undefined;
+      const retryHeader = response.headers?.get('retry-after') || response.headers?.get('x-ratelimit-reset-requests') || response.headers?.get('x-ratelimit-reset-tokens');
+      const retryAfterMs=retryable?retryAfterMilliseconds(retryHeader):undefined;
       return {type:'error',code:response.status===401||response.status===403?'authentication':response.status===429?'rate_limit':`http_${response.status}`,message:message.slice(0,1000),retryable,...(retryAfterMs===undefined?{}:{retryAfterMs})};
     }
     if(!data||typeof data!=='object'||Array.isArray(data))throw Object.assign(new Error('Provider returned a malformed response object'),{code:'tool_protocol'});
@@ -1522,7 +1562,9 @@ export class HttpProvider {
       const choice=data.choices?.[0],m=choice?.message;
       if(!m||typeof m!=='object')throw Object.assign(new Error('Chat response omitted an assistant message'),{code:'tool_protocol'});
       text=typeof m.content==='string'?m.content:Array.isArray(m.content)?m.content.filter(part=>part.type==='text').map(part=>part.text||'').join(''):'';
-      const rawThinking=typeof m.reasoning_content==='string'?m.reasoning_content:typeof m.reasoning==='string'?m.reasoning:'';
+      const rawThinking = typeof m.reasoning_content === 'string' ? m.reasoning_content
+        : typeof m.reasoning === 'string' ? m.reasoning
+        : Array.isArray(m.reasoning_details) ? m.reasoning_details.map(d => (d?.type === 'reasoning.text' ? d.text : d?.type === 'reasoning.summary' ? d.summary : '') || '').join('') : '';
       if(rawThinking)thinking=appendThinking(thinking,rawThinking);
       refusal=Boolean(m.refusal)||choice.finish_reason==='content_filter';if(m.refusal)text+=m.refusal;
       incomplete=outputLimited=choice.finish_reason==='length';
@@ -1838,7 +1880,7 @@ export class CodexProvider {
     this.capabilities=providerCapabilities(false,'bridge');
     this.children=new Set();this.closed=false;this.closePromise=null;
   }
-  async turn(context,{signal,turnTimeoutMs,privacy=DEFAULT_PRIVACY_SETTINGS,onOutbound,extraSecrets}={}) {
+  async turn(context,{signal,turnTimeoutMs,onDelta,privacy=DEFAULT_PRIVACY_SETTINGS,onOutbound,extraSecrets}={}) {
     if(this.closed)throw Object.assign(new Error('Codex provider is closed'),{code:'PROVIDER_CLOSED',retryable:false});
     const environment=cliEnvironments.get(this);
     if(!environment)throw Object.assign(new Error('Codex provider is closed'),{code:'PROVIDER_CLOSED',retryable:false});
@@ -1858,6 +1900,15 @@ export class CodexProvider {
     try {
     const schema=path.join(schemaDir,'decision.schema.json');
     await fs.writeFile(schema,JSON.stringify(decisionSchema(tools)),{mode:0o600});
+    const imagePaths = [];
+    const combinedImages = [...(Array.isArray(context.task?.attachments) ? context.task.attachments : []), ...(Array.isArray(context.visualObservations) ? context.visualObservations : [])];
+    for (let i = 0; i < Math.min(8, combinedImages.length); i++) {
+      const m = String(combinedImages[i]?.dataUrl || '').match(/^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=]+)$/);
+      if (!m || m[2].length > 14 * 1024 * 1024) continue;
+      const imgFile = path.join(schemaDir, `img-${i}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`);
+      await fs.writeFile(imgFile, Buffer.from(m[2], 'base64'), { mode: 0o600 });
+      imagePaths.push(imgFile);
+    }
     const args = buildCodexExecArgs({
       schemaPath: schema,
       cwd: context.task?.workspace || schemaDir,
@@ -1865,6 +1916,12 @@ export class CodexProvider {
       taskEffort: context.task?.effort || 'medium',
       cliSettings: this.cliSettings
     });
+    if (imagePaths.length) {
+      const dashIdx = args.lastIndexOf('-');
+      const imgFlags = imagePaths.flatMap(p => ['--image', p]);
+      if (dashIdx >= 0) args.splice(dashIdx, 0, ...imgFlags);
+      else args.push(...imgFlags);
+    }
     const prompt=compilePrompt({...context,tools})+`\n\nThis is a planner-only bridge. DO NOT invoke any Codex tools. Return only the JSON schema next-action envelope.\n`+
       `For tool actions set type="tool", calls=[{id:"a stable unique identifier",name:"repo.write",arguments:"a JSON string of arguments"}], text="", finish="continue".\n`+
       `Available tools: ${JSON.stringify(tools)}\n`+
@@ -1876,7 +1933,7 @@ export class CodexProvider {
       if(signal?.aborted){reject(Object.assign(new Error('Codex bridge cancelled'),{code:'cancelled'}));return;}
       const child=spawn(this.binary,args,{stdio:['pipe','pipe','pipe'],env:environment,detached:process.platform!=='win32'});
       const outChunks=[],errChunks=[];
-      let outBytes=0,errBytes=0,settled=false,killTimer,terminating=false,closed=false,resolveExit;
+      let outBytes=0,errBytes=0,settled=false,killTimer,terminating=false,closed=false,resolveExit,streamBuf='';
       const exited=new Promise(resolve=>{resolveExit=resolve;});
       const kill=()=>{
         // A reaped leader may still have descendants holding its inherited pipes.
@@ -1894,7 +1951,26 @@ export class CodexProvider {
       child.on('error',e=>done(['ENOENT','EACCES'].includes(e.code)
         ? Object.assign(new Error(`Codex CLI could not start (${e.code}): ${e.message}`,{cause:e}),{code:'provider_configuration',osCode:e.code,retryable:false})
         : e));
-      child.stdout.on('data',b=>{outBytes+=b.byteLength;if(outBytes>16*1024*1024){kill();done(Object.assign(new Error('Codex bridge output limit'),{code:'tool_protocol'}));return;}outChunks.push(b);});
+      child.stdout.on('data',b=>{
+        outBytes+=b.byteLength;
+        if(outBytes>16*1024*1024){kill();done(Object.assign(new Error('Codex bridge output limit'),{code:'tool_protocol'}));return;}
+        outChunks.push(b);
+        if (onDelta) {
+          streamBuf += b.toString('utf8');
+          const lines = streamBuf.split('\n');
+          streamBuf = lines.pop();
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            try {
+              const ev = JSON.parse(line);
+              const rText = (ev.type === 'item.completed' || ev.type === 'item.updated') && ev.item?.type === 'reasoning'
+                ? (typeof ev.item.text === 'string' ? ev.item.text : Array.isArray(ev.item.summary) ? ev.item.summary.map(s => s?.text || s || '').join('\n') : '')
+                : (ev.type === 'reasoning.delta' && typeof ev.delta === 'string' ? ev.delta : '');
+              if (rText) { try { onDelta({ type: 'thinking', text: rText + (ev.type === 'item.completed' ? '\n' : '') }); } catch {} }
+            } catch {}
+          }
+        }
+      });
       child.stderr.on('data',b=>{if(errBytes<65536){errChunks.push(b);errBytes+=b.byteLength;}});
       child.on('close',code=>{
         closed=true;
@@ -1915,13 +1991,18 @@ export class CodexProvider {
     const events=result.out.split('\n').filter(Boolean).flatMap(line=>{try{return [JSON.parse(line)];}catch{return [];}});
     const forbidden=events.find(e=>['command_execution','mcp_tool_call','web_search','file_change'].includes(e.item?.type));
     if(forbidden)throw Object.assign(new Error('Planner-only bridge attempted an internal tool; response rejected'),{code:'tool_protocol'});
+    const reasoningParts = events
+      .filter(e => e.type === 'item.completed' && e.item?.type === 'reasoning')
+      .map(e => typeof e.item.text === 'string' ? e.item.text : Array.isArray(e.item.summary) ? e.item.summary.map(s => s?.text || s || '').join('\n') : '')
+      .filter(Boolean);
+    const thinking = reasoningParts.join('\n').trim();
     const messages=events.filter(e=>e.type==='item.completed'&&e.item?.type==='agent_message');
     const last=messages.at(-1)?.item?.text;
     if(!last)throw Object.assign(new Error(`No structured response from Codex bridge: ${result.err.slice(-800)}`),{code:'tool_protocol'});
     let value;try{value=JSON.parse(last);}catch{throw Object.assign(new Error('Codex bridge did not return valid decision JSON'),{code:'tool_protocol'});}
     if(!value||typeof value!=='object'||Array.isArray(value)||!['tool','message'].includes(value.type)||!Array.isArray(value.calls)||typeof value.text!=='string'||!['continue','done','refusal'].includes(value.finish)||Object.keys(value).some(key=>!['type','calls','text','finish'].includes(key)))throw Object.assign(new Error('Codex bridge returned an invalid decision envelope'),{code:'tool_protocol'});
     if((value.type==='tool'&&(!value.calls.length||value.finish!=='continue'))||(value.type==='message'&&value.calls.length))throw Object.assign(new Error('Codex bridge returned inconsistent decision fields'),{code:'tool_protocol'});
-    const meta={usage:events.findLast(e=>e.type==='turn.completed')?.usage||null,model:this.model||'codex-configured-default',evidenceKind:'live_codex_cli',accounting:this.accounting};
+    const meta={usage:events.findLast(e=>e.type==='turn.completed')?.usage||null,model:this.model||'codex-configured-default',evidenceKind:'live_codex_cli',accounting:this.accounting,...formatThinking(thinking)};
     if(value.type==='tool')return{type:'tool',calls:normalizeCalls(value.calls,toolAliases(tools),tools),...meta};
     return{type:'message',text:value.text||'',finish:value.finish||'done',...meta};
     } finally { await fs.rm(schemaDir,{recursive:true,force:true}); }
@@ -2671,10 +2752,13 @@ export class AntigravityCliProvider extends CodexProvider {
       const invokeViaAcp = async (reuseWarm, timeoutOverrideMs = null) => {
         const poolKey = canManageSession ? `task:${taskId}` : `ephem:${randomUUID().slice(0, 8)}`;
         if (!reuseWarm) await this.acpPool.drop(poolKey).catch(() => {});
+        const modelHasEffortSuffix = /(?:-(?:low|medium|high|xhigh|minimal))$/i.test(String(this.model || ''));
+        const taskEff = String(context.task?.effort || 'medium').toLowerCase();
+        const effectiveAcpEffort = this.cliSettings?.reasoningEffort || (modelHasEffortSuffix && taskEff === 'medium' ? null : taskEff);
         const entry = await this._acquireAcpSession(poolKey, {
           env,
           model: this.model,
-          effort: this.cliSettings?.reasoningEffort || context.task?.effort,
+          ...(effectiveAcpEffort ? { effort: effectiveAcpEffort } : {}),
           signal,
         });
         // Strictly verify same transport AND same live AcpClient instance before sending a delta!
@@ -2686,13 +2770,15 @@ export class AntigravityCliProvider extends CodexProvider {
           && entry.sessionId === cached.conversationId
         );
         const promptText = useDelta ? buildAntigravityDeltaPayload(context, cached) : buildFullPayload();
-        const images = Array.isArray(context.visualObservations)
-          ? context.visualObservations.slice(0, 8).map(obs => {
-              const m = String(obs?.dataUrl || '').match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
-              if (!m || m[2].length > 14 * 1024 * 1024) return null;
-              return { mimeType: m[1], data: m[2] };
-            }).filter(Boolean)
-          : [];
+        const rawImgList = [
+          ...(!useDelta && Array.isArray(context.task?.attachments) ? context.task.attachments : []),
+          ...(Array.isArray(context.visualObservations) ? context.visualObservations : []),
+        ];
+        const images = rawImgList.slice(0, 8).map(obs => {
+          const m = String(obs?.dataUrl || '').match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
+          if (!m || m[2].length > 14 * 1024 * 1024) return null;
+          return { mimeType: m[1], data: m[2] };
+        }).filter(Boolean);
         try {
           const res = await entry.client.prompt({
             sessionId: entry.sessionId,

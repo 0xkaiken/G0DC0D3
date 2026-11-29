@@ -11,6 +11,7 @@ import { TOOLS, validateTool } from './tool-schema.mjs';
 import { scopedPath, snapshotWorkspace, sha256, readBoundedFile } from './broker.mjs';
 import { runCommand } from './runner.mjs';
 import { fileDiff } from './workspaces.mjs';
+import { createGitPatch } from './patch-export.mjs';
 import { detectRefusal } from './routing.mjs';
 
 const SUBAGENT_READ_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'git.diff', 'git.log', 'memory.search']);
@@ -279,7 +280,7 @@ async function createSubagentWorktree(runtime, parentTask, workerId) {
   }
 }
 
-async function executeWorktreeTool(worktreeDir, parentTask, call, { signal }) {
+async function executeWorktreeTool(worktreeDir, parentTask, call, { signal, privacy = null }) {
   if (call.name === 'repo.write') {
     const existingTarget = await scopedPath(worktreeDir, call.args.path, { writing: true });
     let curContent = null;
@@ -364,11 +365,16 @@ async function executeWorktreeTool(worktreeDir, parentTask, call, { signal }) {
     const res = await runCommand(
       { workspace: realWorktree, execution: parentTask.execution },
       call.args || {},
-      { signal }
+      { signal, privacy }
     );
     return { ok: true, ...res };
   }
   return { ok: false, error: { code: 'TOOL_DENIED', message: `Tool ${call.name} is not available in subagent worktree.` } };
+}
+
+function diffEntryStatus(d) {
+  if (d?.status) return d.status;
+  return d?.before === null ? 'added' : d?.after === null ? 'deleted' : 'modified';
 }
 
 async function computeSubagentDiffSummary(session) {
@@ -380,12 +386,14 @@ async function computeSubagentDiffSummary(session) {
     const diffs = fileDiff(session.baselineSnapshot.files, current.files);
     const filesChanged = diffs.map(d => d.path);
     const diffStat = diffs.length
-      ? `${diffs.length} file${diffs.length === 1 ? '' : 's'} changed: ${diffs.map(d => `${d.status === 'added' ? '+' : d.status === 'deleted' ? '-' : '~'}${d.path}`).slice(0, 12).join(', ')}`
+      ? `${diffs.length} file${diffs.length === 1 ? '' : 's'} changed: ${diffs.map(d => { const st = diffEntryStatus(d); return `${st === 'added' ? '+' : st === 'deleted' ? '-' : '~'}${d.path}`; }).slice(0, 12).join(', ')}`
       : 'No files changed.';
     const previewParts = [];
     let budget = 8000;
     for (const d of diffs) {
-      const chunk = `--- ${d.path} (${d.status})\n${(d.patch || '').slice(0, 2400)}`;
+      const st = diffEntryStatus(d);
+      const patchText = d.patch || createGitPatch([d]) || '';
+      const chunk = `--- ${d.path} (${st})\n${patchText.slice(0, 2400)}`;
       if (chunk.length > budget && previewParts.length) break;
       previewParts.push(chunk);
       budget -= chunk.length;
@@ -428,7 +436,7 @@ export async function adoptSubagentWorktree({ runtime, parentTask, session, path
       skippedPaths.push(d.path);
       continue;
     }
-    if (d.status === 'deleted') {
+    if (diffEntryStatus(d) === 'deleted') {
       const perm = evaluatePermission(effectiveRules, 'repo.delete', { path: d.path });
       if (perm.action !== 'allow') {
         skippedPaths.push(`${d.path} (permission:${perm.action})`);
@@ -941,8 +949,9 @@ export async function driveSubagentSession(session, {
           const effectiveRules = typeof runtime._effectivePermissionRules === 'function'
             ? runtime._effectivePermissionRules(liveParent)
             : (liveParent?.permissionRules || []);
+          const isIsolatedWorktreeWrite = session.mode === 'worktree' && SUBAGENT_WORKTREE_WRITE_TOOLS.has(tc.name);
           const perm = evaluatePermission(effectiveRules, tc.name, tc.args || {});
-          if (perm.action !== 'allow') {
+          if (perm.action === 'deny' || (perm.action !== 'allow' && !isIsolatedWorktreeWrite)) {
             return { tc, toolRes: { ok: false, error: { code: 'PERMISSION_DENIED', message: `Denied by permission policy (${perm.action}${perm.reason ? `: ${perm.reason}` : ''}).` } } };
           }
           const preHook = await runLifecycleHooks('PreToolUse', liveParent || parentTask, tc.name, tc.args || {}, { signal: activeSignal });
@@ -963,7 +972,7 @@ export async function driveSubagentSession(session, {
           emitProgress('tool', { calls: session.totalCalls, step: step + 1, maxTurns: boundTurns });
           const toolRes = SUBAGENT_READ_TOOLS.has(tc.name)
             ? await runtime.broker._runReadOnly(subTaskProxy, parentTask.id, tc, { signal: activeSignal, outbound })
-            : await executeWorktreeTool(effectiveWorkspace, parentTask, tc, { signal: activeSignal });
+            : await executeWorktreeTool(effectiveWorkspace, parentTask, tc, { signal: activeSignal, privacy: outbound?.privacy || null });
           await runLifecycleHooks('PostToolUse', liveParent || parentTask, tc.name, tc.args || {}, { signal: activeSignal }).catch(() => {});
           if (Array.isArray(toolRes?.files)) {
             for (const f of toolRes.files.slice(0, 4)) {

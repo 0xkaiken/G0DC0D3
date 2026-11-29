@@ -112,7 +112,7 @@ export const MODEL_CATALOG = Object.freeze([
   },
   {
     id: 'gpt-5.3-codex',
-    match: /gpt[-_.]?5(?:\.3|\.2)?[-_.]?codex|\bcodex[-_.]?1\b/i,
+    match: /gpt[-_.]?5(?:\.\d+)?[-_.]?codex|\bcodex[-_.]?1\b/i,
     family: 'GPT-5 Codex',
     coding: 98, reasoning: 95, size: 'frontier', speed: 'balanced', tokPerSec: 80,
     contextWindow: 400000, maxOutput: 128000,
@@ -122,7 +122,7 @@ export const MODEL_CATALOG = Object.freeze([
   },
   {
     id: 'gemini-3-pro',
-    match: /gemini[-_.]?3(?:\.0)?[-_.]?pro/i,
+    match: /gemini[-_.]?3(?:\.\d+)?[-_.]?pro/i,
     family: 'Gemini 3 Pro',
     coding: 97, reasoning: 97, size: 'frontier', speed: 'balanced', tokPerSec: 85,
     contextWindow: 1000000, maxOutput: 65536,
@@ -294,7 +294,7 @@ export const MODEL_CATALOG = Object.freeze([
   },
   {
     id: 'gemini-flash',
-    match: /gemini[-_.]?(?:2\.5|3)[-_.]?flash/i,
+    match: /gemini[-_.]?(?:2\.5|3(?:\.\d+)?|4(?:\.\d+)?)[-_.]?flash/i,
     family: 'Gemini Flash',
     coding: 86, reasoning: 85, size: 'medium', speed: 'fast', tokPerSec: 180,
     contextWindow: 1000000, maxOutput: 65536,
@@ -304,7 +304,7 @@ export const MODEL_CATALOG = Object.freeze([
   },
   {
     id: 'o4-mini',
-    match: /o3[-_.]?mini|o4[-_.]?mini|gpt[-_.]?5[-_.]?mini/i,
+    match: /o3[-_.]?mini|o4[-_.]?mini|gpt[-_.]?5(?:\.\d+)?[-_.]?(?:mini|nano)/i,
     family: 'OpenAI Mini Reasoning',
     coding: 87, reasoning: 89, size: 'medium', speed: 'fast', tokPerSec: 130,
     contextWindow: 200000, maxOutput: 100000,

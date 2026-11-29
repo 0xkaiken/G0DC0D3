@@ -330,7 +330,7 @@ test('HttpProvider forwards generation parameters properly to openai-responses (
   assert.equal(sent[0].body.max_tokens, undefined);
   assert.equal(sent[0].body.temperature, 0.6);
   assert.equal(sent[0].body.top_p, 0.9);
-  assert.deepEqual(sent[0].body.reasoning, { effort: 'high' });
+  assert.deepEqual(sent[0].body.reasoning, { effort: 'high', summary: 'auto' });
 
   const ant = new HttpProvider({
     id: 'anthropic:claude-opus-4-6',

@@ -380,10 +380,11 @@ export class WorktreeProjects {
   }
   check(id, { command, network = false }) {
     return this.exclusive(id, async (project, signal) => {
+      const privacy = this.outboundOptions?.()?.privacy || null;
       const result = await runCommand(
         { workspace: project.root, execution: { enabled: true, network, timeoutMs: 120000 } },
         { command },
-        { signal },
+        { signal, privacy },
       );
       project.lastCheck = { command, exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, timedOut: result.timedOut,
         cancelled: result.cancelled, truncated: result.truncated, time: new Date().toISOString() };
