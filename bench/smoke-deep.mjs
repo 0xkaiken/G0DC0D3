@@ -246,6 +246,83 @@ try {
       assert.equal(clearedHidden, true, 'Clear all should restore pure clean blank space');
       return `${part1.presetCount} presets · popover stays open · Focus timer live · AI widget generated · Clear all clean`;
     });
+
+    await runCheck('Layer 7 · Visual Geometry & Layout Invariants (Action Clusters, Toolbar Fill, Zero Empty Bubbles)', async () => {
+      // Seed a completed conversation with both user & assistant messages (all action icons rendered)
+      const wsGeo = path.join(dir, 'ws-geo');
+      await fs.mkdir(wsGeo, { recursive: true });
+      const geoTask = await app.runtime.createTask({
+        title: 'Geometry Layout Check',
+        objective: 'Check message header button alignment and layout geometry.',
+        workspace: wsGeo,
+        workspaceKind: 'conversation',
+        acceptance: { mode: 'owner' },
+        providers: ['openrouter:openai/gpt-6.2-astra-pro'],
+      });
+      app.runtime.store.appendEvent(geoTask.id, 'model.response', {
+        providerId: 'openrouter:openai/gpt-6.2-astra-pro',
+        durationMs: 420,
+        response: { type: 'message', text: 'Clean, aligned response verified by visual geometry gate.', finish: 'done' },
+      });
+      app.runtime.store.updateTask(geoTask.id, (t) => { t.status = 'completed'; t.calls = 1; return t; });
+
+      await ev(`(async () => {
+        if (typeof window.openTaskFromLoops === 'function') window.openTaskFromLoops(${JSON.stringify(geoTask.id)});
+        else document.querySelector('[data-task-id="${geoTask.id}"]')?.click();
+      })()`);
+      let geo = null;
+      for (let i = 0; i < 30; i++) {
+        geo = await ev(`(() => {
+          const msgs = [...document.querySelectorAll('.conversation .message')];
+          if (msgs.length < 2) return null;
+          let maxActionGap = 0;
+          let actionButtonsChecked = 0;
+          const emptyBubbles = [];
+          for (const msg of msgs) {
+            const btns = [...msg.querySelectorAll('.message-header button')].filter(b => {
+              const r = b.getBoundingClientRect();
+              return r.width > 0 && r.height > 0;
+            });
+            actionButtonsChecked += btns.length;
+            for (let j = 1; j < btns.length; j++) {
+              const prev = btns[j - 1].getBoundingClientRect();
+              const curr = btns[j].getBoundingClientRect();
+              if (Math.abs(curr.top - prev.top) < 12) {
+                const gap = Math.round(curr.left - prev.right);
+                if (gap > maxActionGap) maxActionGap = gap;
+              }
+            }
+            const body = msg.querySelector('.message-body');
+            if (body) {
+              const br = body.getBoundingClientRect();
+              if (br.height > 20 && !body.textContent.trim() && !body.querySelector('img, svg, canvas')) {
+                emptyBubbles.push(msg.dataset.message || 'unknown');
+              }
+            }
+          }
+          // Check sidebar utility strip fills width evenly (catches 4-col vs 3-col dead gaps!)
+          const strip = document.querySelector('.sidebar-utility-strip');
+          let stripUnusedPx = 0;
+          if (strip) {
+            const sr = strip.getBoundingClientRect();
+            const sBtns = [...strip.querySelectorAll('button')].map(b => b.getBoundingClientRect()).filter(r => r.width > 0);
+            if (sBtns.length) {
+              const rightmost = Math.max(...sBtns.map(r => r.right));
+              stripUnusedPx = Math.round(sr.right - rightmost);
+            }
+          }
+          return { msgs: msgs.length, actionButtonsChecked, maxActionGap, emptyBubbles, stripUnusedPx };
+        })()`);
+        if (geo) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.ok(geo, 'Rendered conversation messages did not appear in DOM');
+      assert.ok(geo.actionButtonsChecked >= 4, `Expected >=4 header action buttons rendered, got ${geo.actionButtonsChecked}`);
+      assert.ok(geo.maxActionGap <= 16, `Message header action buttons scattered with ${geo.maxActionGap}px gap (max allowed 16px)`);
+      assert.deepEqual(geo.emptyBubbles, [], `Empty visible message bubbles found: ${geo.emptyBubbles.join(', ')}`);
+      assert.ok(geo.stripUnusedPx <= 10, `Sidebar utility strip has ${geo.stripUnusedPx}px empty trailing gap (max allowed 10px)`);
+      return `maxActionGap=${geo.maxActionGap}px (${geo.actionButtonsChecked} btns) · stripGap=${geo.stripUnusedPx}px · 0 empty bubbles`;
+    });
   } finally {
     await pool.closeAll().catch(() => {});
   }

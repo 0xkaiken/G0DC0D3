@@ -1061,10 +1061,9 @@ dialog::backdrop { animation: backdropIn .2s ease-out; }
 
 /* Copy response button */
 .message.message-assistant { position: relative; }
-.copy-response { position: static; width: 26px; height: 26px; padding: 4px; border: none; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; opacity: .55; transition: opacity .15s, background .15s, color .15s; flex: none; }
-.message-header .regenerate-response,
-.message-header .copy-response:not(.regenerate-response) { margin-left: auto; }
-.message-header .regenerate-response + .copy-response { margin-left: 0; }
+.copy-response { position: static; width: 26px; height: 26px; padding: 4px; border: none; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; opacity: .55; transition: opacity .15s, background .15s, color .15s; flex: none; margin-left: 0; }
+.message-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-left: 6px; }
+.message-actions .edit-chat { margin-left: 2px; padding: 3px 8px; font-size: .75rem; }
 .message:hover .copy-response,
 .message:focus-within .copy-response { opacity: .9; }
 .copy-response:hover { opacity: 1 !important; background: rgba(193, 175, 255, .1); color: var(--text); }
