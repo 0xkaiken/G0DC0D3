@@ -513,6 +513,23 @@ export async function runConclaveSession({
     }, 'task.status', { status: 'completed', conclaveRunId });
 
     runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round: totalRounds, totalRounds, phase: 'Completed', mode });
+    // Record Conclave model outcomes into domainElo so Conclave -> Ranks leaderboard updates live
+    try {
+      const ephemeral = Boolean(runtime.getPrivacy?.()?.settings?.ephemeralSession);
+      if (!ephemeral && typeof runtime.store?.recordDomainOutcome === 'function') {
+        const domain = (typeof runtime.classifyTaskDomain === 'function' ? runtime.classifyTaskDomain(task) : null) || 'general';
+        const seenProviders = new Set();
+        for (const e of blackboard) {
+          if (e.providerId && !seenProviders.has(e.providerId)) {
+            seenProviders.add(e.providerId);
+            runtime.store.recordDomainOutcome({ domain, providerId: e.providerId, outcome: e.ok ? 'win' : 'loss' });
+          }
+        }
+        if (synth.providerId && !seenProviders.has(synth.providerId)) {
+          runtime.store.recordDomainOutcome({ domain, providerId: synth.providerId, outcome: 'win' });
+        }
+      }
+    } catch {}
     try { runtime.autoLearnFromTask?.(taskId); } catch {}
     return { task: finished, conclaveRunId, blackboard, text: synth.text };
   } catch (err) {

@@ -71,13 +71,13 @@
             </div>
             <div class="three-fields">
               <label class="field-label">Metric Regex / JSON Key
-                <input type="text" id="ns-metric-pattern" placeholder="score:\\s*([0-9.]+)" value="(?:score|ms|val_bpb|loss)\\s*[:=]\\s*([0-9]+(?:\\.[0-9]+)?)">
+                <input type="text" id="ns-metric-pattern" placeholder="score:\\s*([0-9.]+)" value="(?:score|ms|val_bpb|loss)[:=\\s]+([0-9.]+)">
               </label>
               <label class="field-label">Direction
                 <select id="ns-direction"><option value="minimize">Minimize (lower is better)</option><option value="maximize">Maximize (higher is better)</option></select>
               </label>
               <label class="field-label">3. Budget (Hours · Iters)
-                <div class="ns-budget-pair"><input type="number" id="ns-hours" min="0.1" max="168" step="0.5" value="8" aria-label="Max hours"><input type="number" id="ns-iters" min="1" max="5000" value="50" aria-label="Max iterations"></div>
+                <div class="ns-budget-pair"><input type="number" id="ns-hours" min="0.25" max="168" step="any" value="8" aria-label="Max hours"><input type="number" id="ns-iters" min="1" max="5000" value="50" aria-label="Max iterations"></div>
               </label>
             </div>
             <details class="settings-disclosure">
@@ -418,18 +418,19 @@
       if (prefillGoal) pendingGoalPrefill = prefillGoal;
       if (typeof window.openSettings === 'function') {
         window.openSettings('schedules').then(() => {
-          refresh().then(() => {
-            const repoInput = document.getElementById('ns-repo');
-            if (repoInput && !repoInput.value) {
-              const activePath = window.G0DApp?.getSelectedData?.()?.task?.sourcePath
-                || window.G0DApp?.getPendingProject?.()?.path
-                || (typeof selectedData !== 'undefined' ? selectedData?.task?.sourcePath : '')
-                || (typeof pendingProject !== 'undefined' ? pendingProject?.path : '')
-                || '';
-              if (activePath) repoInput.value = activePath;
-            }
-          });
-        });
+          const anchor = document.getElementById('northstar-runs-anchor');
+          if (anchor) ensureShell(anchor);
+          const repoInput = document.getElementById('ns-repo');
+          if (repoInput && !repoInput.value) {
+            const activePath = window.G0DApp?.getSelectedData?.()?.task?.sourcePath
+              || window.G0DApp?.getPendingProject?.()?.path
+              || (typeof selectedData !== 'undefined' ? selectedData?.task?.sourcePath : '')
+              || (typeof pendingProject !== 'undefined' ? pendingProject?.path : '')
+              || '';
+            if (activePath) repoInput.value = activePath;
+          }
+          document.getElementById('ns-goal')?.focus?.();
+        }).catch(() => {});
       }
     },
   };

@@ -133,16 +133,25 @@ function stripTagBlocks(text, tags, maxInputChars = 128000) {
   return out;
 }
 
+function decodeCommonEntities(text) {
+  return String(text || '')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, '&');
+}
+
 function deriveTitle(explicitTitle, messages, fallback = 'Imported conversation') {
   const cleanExplicit = typeof explicitTitle === 'string'
-    ? sanitizeTitleText(explicitTitle)
+    ? sanitizeTitleText(stripTagBlocks(decodeCommonEntities(explicitTitle), CLAUDE_WRAPPER_TAGS))
     : '';
   if (cleanExplicit && cleanExplicit.length >= 2 && !/^new chat$/i.test(cleanExplicit)) {
     return cleanExplicit.slice(0, 140);
   }
   const firstUser = messages.find(m => m.role === 'user' && m.text)?.text || messages[0]?.text || '';
   const firstLine = sanitizeTitleText(
-    firstUser
+    stripTagBlocks(decodeCommonEntities(firstUser), CLAUDE_WRAPPER_TAGS)
       .replace(/^#+\s*/gm, '')
       .replace(/```[\s\S]*?```/g, '[code]')
   );
@@ -225,12 +234,12 @@ function decodeClaudeProjectDir(dirName) {
   return dirName;
 }
 
-const CLAUDE_WRAPPER_TAGS = ['local-command-caveat', 'command-name', 'command-message', 'local-command-stdout', 'system-reminder'];
+const CLAUDE_WRAPPER_TAGS = ['local-command-caveat', 'command-name', 'command-message', 'command-args', 'local-command-stdout', 'system-reminder', 'scheduled-task', 'task-notification', 'ide_opened_file', 'ide_selection'];
 
 function isClaudeSystemWrapper(text) {
-  const t = text.trim();
+  const t = decodeCommonEntities(text).trim();
   if (!t) return true;
-  if (/^<(?:local-command-caveat|command-name|command-message|local-command-stdout|system-reminder)\b/i.test(t)
+  if (/^<(?:local-command-caveat|command-name|command-message|command-args|local-command-stdout|system-reminder|scheduled-task|task-notification|ide_opened_file|ide_selection)\b/i.test(t)
     && !stripTagBlocks(t, CLAUDE_WRAPPER_TAGS).trim()) {
     return true;
   }
@@ -274,8 +283,9 @@ export function parseClaudeJsonl(rawText, meta = {}) {
     if (obj.type === 'user' && obj.message) {
       pendingThinking = '';
       const { text } = extractTextParts(obj.message.content);
-      if (text && !isClaudeSystemWrapper(text)) {
-        rawMessages.push({ role: 'user', text, time: ts });
+      const cleanedUserText = stripTagBlocks(decodeCommonEntities(text), CLAUDE_WRAPPER_TAGS).trim();
+      if (cleanedUserText && !isClaudeSystemWrapper(text)) {
+        rawMessages.push({ role: 'user', text: cleanedUserText, time: ts });
       }
       continue;
     }
@@ -1125,7 +1135,8 @@ function existingImportMap(store) {
 
 export async function discoverHarnessChats({ homeDir = os.homedir(), store = null, harness = null, query = '', limit = 80 } = {}) {
   const validHarness = harness && ['claude', 'codex', 'antigravity', 'gemini'].includes(harness) ? harness : null;
-  const candidates = await scanHarnessFiles(homeDir, validHarness);
+  // Always scan all harnesses so per-harness filter pill counts stay accurate even when viewing an empty filter.
+  const candidates = await scanHarnessFiles(homeDir, null);
   const importedByKey = existingImportMap(store);
   const q = String(query || '').trim().toLowerCase();
   const cappedLimit = Math.max(1, Math.min(200, Number(limit) || 80));
@@ -1143,8 +1154,9 @@ export async function discoverHarnessChats({ homeDir = os.homedir(), store = nul
     seenKeys.add(parsed.importKey);
 
     counts[parsed.harness] = (counts[parsed.harness] || 0) + 1;
+    if (validHarness && parsed.harness !== validHarness) continue;
 
-    const preview = (parsed.messages.find(m => m.role === 'user')?.text || parsed.messages[0]?.text || '')
+    const preview = stripTagBlocks(decodeCommonEntities(parsed.messages.find(m => m.role === 'user')?.text || parsed.messages[0]?.text || ''), CLAUDE_WRAPPER_TAGS)
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 180);

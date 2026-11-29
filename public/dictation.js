@@ -65,7 +65,7 @@
   }
   for (const button of buttons) {
     button.innerHTML =
-      '<svg aria-hidden="true" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11v1a6 6 0 0 0 12 0v-1m-6 7v3m-3 0h6"/></svg>';
+      '<svg aria-hidden="true" viewBox="0 0 20 20"><rect x="7.5" y="2.8" width="5" height="9.4" rx="2.5"/><path d="M4.8 9.8a5.2 5.2 0 0 0 10.4 0M10 15v2.5M7.5 17.5h5"/></svg>';
     button.setAttribute('aria-pressed', 'false');
     const input = document.getElementById(button.dataset.dictate);
     if (!input) continue;

@@ -17,32 +17,32 @@
   };
 
   const CONCLAVE_MODES = [
-    { id: 'parallel', label: '◈ Parallel Squad', hint: 'Specialists tackle distinct angles concurrently, then the lead synthesizes one cohesive deliverable.' },
-    { id: 'critique', label: '⚡ Draft & Critique', hint: 'Lead specialist builds or drafts while reviewers stress-test edge cases, logic, and polish.' },
-    { id: 'debate',   label: '⚖ Council Debate',  hint: 'Specialists argue competing options and tradeoffs before converging on a verified recommendation.' },
-    { id: 'race',     label: '⚔ Blind Race',      hint: 'Race 2–4 distinct model families blind head-to-head; our tastemaker Judge grades and awards local Elo.' },
+    { id: 'parallel', label: 'Parallel Squad', hint: 'Specialists tackle distinct angles concurrently, then the lead synthesizes one cohesive deliverable.' },
+    { id: 'critique', label: 'Draft & Critique', hint: 'Lead specialist builds or drafts while reviewers stress-test edge cases, logic, and polish.' },
+    { id: 'debate',   label: 'Council Debate',  hint: 'Specialists argue competing options and tradeoffs before converging on a verified recommendation.' },
+    { id: 'race',     label: 'Blind Race',      hint: 'Race 2–4 distinct model families blind head-to-head; our tastemaker Judge grades and awards local Elo.' },
   ];
 
   const LONG_FORM_TEMPLATES = [
-    { id: 'fullstack',   icon: '⌘', label: 'Full-Stack Build',   mode: 'critique', agents: ['builder', 'designer', 'reviewer'],    prompt: 'Design and build a complete end-to-end feature with clean API contracts, responsive UI, and automated tests for: ' },
-    { id: 'audit',       icon: '◈', label: 'Codebase Audit',     mode: 'parallel', agents: ['explore', 'reviewer', 'builder'],     prompt: 'Map this codebase architecture, audit for subtle bugs and technical debt, and produce a safe step-by-step refactor plan for: ' },
-    { id: 'research',    icon: '◎', label: 'Deep Research',      mode: 'parallel', agents: ['explore', 'analyst', 'strategist'],   prompt: 'Conduct a thorough multi-source research report with comparison tables, key tradeoffs, and concrete recommendations on: ' },
-    { id: 'design',      icon: '✦', label: 'UI & Design System', mode: 'critique', agents: ['designer', 'builder', 'reviewer'],    prompt: 'Create a cohesive UI design system, interactive layout prototype, and accessibility review for: ' },
-    { id: 'quant',       icon: 'λ', label: 'Data & Quant Model', mode: 'critique', agents: ['analyst', 'explore', 'strategist'],   prompt: 'Build a rigorous quantitative analysis with explicit assumptions, sensitivity scenarios, and an executive summary for: ' },
-    { id: 'rfc',         icon: '▤', label: 'Architecture RFC',   mode: 'debate',   agents: ['explore', 'analyst', 'strategist'],   prompt: 'Author a complete technical RFC comparing competing architectures, failure modes, scaling limits, and migration phases for: ' },
-    { id: 'gtm',         icon: 'Δ', label: 'Launch & GTM Plan',  mode: 'parallel', agents: ['strategist', 'explore', 'designer'],  prompt: 'Develop a full go-to-market strategy covering positioning, audience segments, launch assets, and rollout milestones for: ' },
-    { id: 'incident',    icon: '⚡', label: 'Root-Cause Triage',  mode: 'parallel', agents: ['explore', 'reviewer', 'analyst'],     prompt: 'Investigate the root cause across code paths and logs, verify reproduction steps, and propose a hardened permanent fix for: ' },
-    { id: 'migration',   icon: '⇄', label: 'Migration Roadmap',  mode: 'debate',   agents: ['explore', 'builder', 'analyst'],      prompt: 'Design a zero-downtime multi-phase migration plan with rollback gates, data validation checks, and risk mitigation for: ' },
-    { id: 'decision',    icon: '⚖', label: 'Decision Council',   mode: 'debate',   agents: ['explore', 'analyst', 'strategist'],   prompt: 'Run a devil’s-advocate debate weighing competing options, hidden risks, and second-order effects to reach a clear verdict on: ' },
+    { id: 'fullstack',   icon: '{}', label: 'Full-Stack Build',   mode: 'critique', agents: ['builder', 'designer', 'reviewer'],    prompt: 'Design and build a complete end-to-end feature with clean API contracts, responsive UI, and automated tests for: ' },
+    { id: 'audit',       icon: '◈',  label: 'Codebase Audit',     mode: 'parallel', agents: ['explore', 'reviewer', 'builder'],     prompt: 'Map this codebase architecture, audit for subtle bugs and technical debt, and produce a safe step-by-step refactor plan for: ' },
+    { id: 'research',    icon: '◎',  label: 'Deep Research',      mode: 'parallel', agents: ['explore', 'analyst', 'strategist'],   prompt: 'Conduct a thorough multi-source research report with comparison tables, key tradeoffs, and concrete recommendations on: ' },
+    { id: 'design',      icon: '◇',  label: 'UI & Design System', mode: 'critique', agents: ['designer', 'builder', 'reviewer'],    prompt: 'Create a cohesive UI design system, interactive layout prototype, and accessibility review for: ' },
+    { id: 'quant',       icon: 'λ',  label: 'Data & Quant Model', mode: 'critique', agents: ['analyst', 'explore', 'strategist'],   prompt: 'Build a rigorous quantitative analysis with explicit assumptions, sensitivity scenarios, and an executive summary for: ' },
+    { id: 'rfc',         icon: '▤',  label: 'Architecture RFC',   mode: 'debate',   agents: ['explore', 'analyst', 'strategist'],   prompt: 'Author a complete technical RFC comparing competing architectures, failure modes, scaling limits, and migration phases for: ' },
+    { id: 'gtm',         icon: 'Δ',  label: 'Launch & GTM Plan',  mode: 'parallel', agents: ['strategist', 'explore', 'designer'],  prompt: 'Develop a full go-to-market strategy covering positioning, audience segments, launch assets, and rollout milestones for: ' },
+    { id: 'incident',    icon: '⌖',  label: 'Root-Cause Triage',  mode: 'parallel', agents: ['explore', 'reviewer', 'analyst'],     prompt: 'Investigate the root cause across code paths and logs, verify reproduction steps, and propose a hardened permanent fix for: ' },
+    { id: 'migration',   icon: '⇄',  label: 'Migration Roadmap',  mode: 'debate',   agents: ['explore', 'builder', 'analyst'],      prompt: 'Design a zero-downtime multi-phase migration plan with rollback gates, data validation checks, and risk mitigation for: ' },
+    { id: 'decision',    icon: '⚖',  label: 'Decision Council',   mode: 'debate',   agents: ['explore', 'analyst', 'strategist'],   prompt: 'Run a devil’s-advocate debate weighing competing options, hidden risks, and second-order effects to reach a clear verdict on: ' },
   ];
 
   const DEFAULT_STARTER_AGENTS = [
-    { slug: 'explore',    name: 'Research Analyst',     sigil: '◈', primarySpecialty: 'long_context' },
-    { slug: 'builder',    name: 'Full-Stack Builder',   sigil: '⌘', primarySpecialty: 'swe_coding' },
-    { slug: 'designer',   name: 'UI & Design Engineer', sigil: '✦', primarySpecialty: 'frontend_ui' },
-    { slug: 'reviewer',   name: 'Code & QA Reviewer',   sigil: '⚡', primarySpecialty: 'swe_coding' },
-    { slug: 'analyst',    name: 'Data & Math Reasoner', sigil: 'λ', primarySpecialty: 'math_reasoning' },
-    { slug: 'strategist', name: 'Writer & Strategist',  sigil: 'Δ', primarySpecialty: 'creative_writing' },
+    { slug: 'explore',    name: 'Research Analyst',     sigil: '◈',  primarySpecialty: 'long_context' },
+    { slug: 'builder',    name: 'Full-Stack Builder',   sigil: '{}', primarySpecialty: 'swe_coding' },
+    { slug: 'designer',   name: 'UI & Design Engineer', sigil: '◇',  primarySpecialty: 'frontend_ui' },
+    { slug: 'reviewer',   name: 'Code & QA Reviewer',   sigil: '⌖',  primarySpecialty: 'swe_coding' },
+    { slug: 'analyst',    name: 'Data & Math Reasoner', sigil: 'λ',  primarySpecialty: 'math_reasoning' },
+    { slug: 'strategist', name: 'Writer & Strategist',  sigil: 'Δ',  primarySpecialty: 'creative_writing' },
   ];
 
   let launchMission = '';
@@ -95,7 +95,7 @@
   let leaderboardData = null;
   let crownedByRace = new Map();
   const raceStateKey = (taskId, raceId) => `${taskId || ''}:${raceId || ''}`;
-  const SIGILS = ['✦', '⚡', '◈', '⛨', '⌘', 'λ', 'Ω', 'Δ'];
+  const SIGILS = ['◈', '{}', '◇', '⌖', 'λ', 'Ω', 'Δ', '◎'];
 
   function rankTierForElo(elo = 1500) {
     const v = Number(elo) || 1500;
@@ -204,11 +204,11 @@
         </div>
         <div class="conclave-header-controls">
           <div class="conclave-lenses" role="tablist" aria-label="Conclave views">
-            <button type="button" class="conclave-lens active" role="tab" aria-selected="true" data-conclave-lens="stage">✦ Stage</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="cards">▤ Cards</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="timeline">◫ Timeline</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="roster">⛨ Roster</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="ranks">🏆 Ranks</button>
+            <button type="button" class="conclave-lens active" role="tab" aria-selected="true" data-conclave-lens="stage">Stage</button>
+            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="cards">Cards</button>
+            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="timeline">Timeline</button>
+            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="roster">Roster</button>
+            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="ranks">Ranks</button>
           </div>
           <button type="button" class="icon-button conclave-expand-btn" id="conclave-expand" title="Expand or restore Conclave stage" aria-label="Expand Conclave stage" aria-pressed="false">⤢</button>
           <button type="button" class="icon-button" id="conclave-close" title="Close Conclave" aria-label="Close Conclave">×</button>
@@ -275,7 +275,7 @@
               <div class="clp-links">
                 <button type="button" class="button button-quiet" data-conclave-preset="roster">⛨ Roster</button>
                 <button type="button" class="button button-quiet" data-conclave-preset="forge">⚒ Forge</button>
-                <button type="button" class="button button-quiet" data-conclave-preset="arena">⚡ Race</button>
+                <button type="button" class="button button-quiet" data-conclave-preset="arena">Blind Race</button>
               </div>
             </div>
             <div class="conclave-standby-formations hidden" id="conclave-standby-formations"></div>
@@ -3248,7 +3248,7 @@
     const html = `
       <div class="conclave-ranks-head">
         <div>
-          <h3>🏆 Local Conclave Ranks</h3>
+          <h3>Local Conclave Ranks</h3>
           <p>Real Elo, Grit (non-refusal), and streaks computed purely from your local runs — zero telemetry.</p>
         </div>
         <div class="conclave-ranks-actions">

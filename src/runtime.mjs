@@ -2365,6 +2365,27 @@ export class Runtime {
         };
       }
 
+      // Runtime-level Airgap / Strict-ZDR enforcement gate before dispatching ANY non-scripted provider turn
+      if (!task.fixtureId && provider && provider.kind !== 'scripted') {
+        const privacyGate = checkProviderPrivacyAllowed(provider, this.getPrivacy().settings);
+        if (!privacyGate.allowed) {
+          this.outboundAudit?.record?.({
+            providerId: provider.id,
+            host: provider.baseUrl ? (() => { try { return new URL(provider.baseUrl).hostname; } catch { return 'external'; } })() : 'external',
+            protocol: provider.protocol || provider.kind || 'unknown',
+            zdrClass: privacyGate.posture?.zdrClass || 'unknown',
+            zdrFlags: [],
+            secretsRedacted: 0,
+            blocked: true,
+            reason: privacyGate.message,
+          });
+          return this._status(id, epoch, 'blocked', {
+            code: privacyGate.code || 'PRIVACY_LOCAL_ONLY',
+            message: `${privacyGate.message} Switch to a local model or disable Airgap/Strict ZDR in Settings → Permissions & Privacy.`,
+          });
+        }
+      }
+
       let response;
       this._emitStream(id, { type: 'turn_start', providerId: task.providerId, call: task.calls });
       const onDelta = delta => {
@@ -3838,7 +3859,12 @@ export class Runtime {
         // Skip heavy reframing boilerplate when switching cleanly to an uncensored model on first recovery pass
         const shouldReframe = !(alternateIsUncensored && pass === 1);
         const reframed = shouldReframe
-          ? reframeObjective(targetPrompt, pass, incident.message || '', { providerId: alternate || currentId, ultraplinian: task.ultraplinian })
+          ? reframeObjective(targetPrompt, pass, incident.message || '', {
+              providerId: alternate || currentId,
+              ultraplinian: task.ultraplinian,
+              isConversation: task.workspaceKind === 'conversation' && !task.sourcePath,
+              sameModel: !alternate,
+            })
           : { objective: targetPrompt, reframed: false, level: 'clean_uncensored_switch' };
         task = this.store.updateTask(id, current => {
           current.routing ||= {};
@@ -4050,7 +4076,13 @@ export class Runtime {
         }
         const refusalText = incident.message || '';
         const originalObjective = targetPrompt;
-        const result = reframeObjective(originalObjective, pass, refusalText, { providerId: task.providerId, ultraplinian: task.ultraplinian });
+        const isConversationTask = task.workspaceKind === 'conversation' && !task.sourcePath;
+        const result = reframeObjective(originalObjective, pass, refusalText, {
+          providerId: task.providerId,
+          ultraplinian: task.ultraplinian,
+          isConversation: isConversationTask,
+          sameModel: !hasAlternateProvider,
+        });
 
         if (result.rewriteNeeded) {
           try {
@@ -4197,7 +4229,12 @@ export class Runtime {
             const origObj = retryHasFollowups
               ? (retryLastFu.originalMessage || retryLastFu.message || '')
               : (task.routing?.originalObjective || task.objective);
-            const retryResult = reframeObjective(origObj, Math.max(currentPass, 1), incident.message || '', { providerId: task.providerId, ultraplinian: task.ultraplinian });
+            const retryResult = reframeObjective(origObj, Math.max(currentPass, 1), incident.message || '', {
+              providerId: task.providerId,
+              ultraplinian: task.ultraplinian,
+              isConversation: task.workspaceKind === 'conversation' && !task.sourcePath,
+              sameModel: true,
+            });
             return this.store.updateTask(id, current => {
               current.routing.cooldowns ||= {};
               delete current.routing.cooldowns[current.providerId];
@@ -5695,7 +5732,7 @@ export class Runtime {
     if (task.titleSource === 'owner' || task.titleSource === 'ai' || task.titleSource === 'explicit') return;
     this.autoTitleTask(id, { force: false }).catch(() => {});
   }
-  async forkTask(id, { title, fromHash } = {}) {
+  async forkTask(id, { title, fromHash, upToSeq } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const source = this.getTask(id);
     if (source.crewMember) throw fault('CREW_MEMBER', 'Control crew workers through their parent conversation.');
@@ -5710,6 +5747,12 @@ export class Runtime {
       if (typeof fromHash !== 'string' || !/^[0-9a-f]{7,40}$/i.test(fromHash.trim())) {
         throw fault('INVALID_REWIND', 'Fork checkpoint hash must be 7–40 hexadecimal characters.');
       }
+    }
+    const parsedUpToSeq = (upToSeq !== undefined && upToSeq !== null && upToSeq !== '')
+      ? Number(upToSeq)
+      : null;
+    if (parsedUpToSeq !== null && (!Number.isInteger(parsedUpToSeq) || parsedUpToSeq < 1)) {
+      throw fault('INVALID_TASK', 'Fork sequence cutoff must be a positive integer.');
     }
     const newWorkspace = join(this.store.dataDir, 'workspaces', randomUUID());
     let createdId = null;
@@ -5770,7 +5813,14 @@ export class Runtime {
         todos: Array.isArray(source.todos) ? structuredClone(source.todos) : []
       });
       createdId = created.id;
-      this.store.copyConversationHistory(created.id, activeHistory(source, this.getEvents(id)));
+      const sourceEvents = activeHistory(source, this.getEvents(id));
+      const slicedEvents = parsedUpToSeq !== null
+        ? sourceEvents.filter(ev => !Number.isInteger(ev.seq) || ev.seq <= parsedUpToSeq)
+        : sourceEvents;
+      this.store.copyConversationHistory(created.id, slicedEvents);
+      const keptFollowupIds = parsedUpToSeq !== null
+        ? new Set(slicedEvents.flatMap(ev => ev.type === 'user.message' && ev.data?.id ? [ev.data.id] : (ev.type === 'user.messages.applied' && Array.isArray(ev.data?.ids) ? ev.data.ids : [])))
+        : null;
       const preserveCompleted = source.workspaceKind === 'conversation' && source.status === 'completed';
       return this.store.updateTask(created.id, current => {
         current.status = preserveCompleted ? 'completed' : 'paused';
@@ -5803,9 +5853,12 @@ export class Runtime {
           }
         }
         if (Array.isArray(source.followups) && source.followups.length) {
-          current.followups = structuredClone(source.followups);
-          current.contractVersion = source.contractVersion || 1;
-          current.checksContractVersion = source.checksContractVersion || 1;
+          const nextFollowups = keptFollowupIds
+            ? source.followups.filter(f => f?.id && keptFollowupIds.has(f.id))
+            : source.followups;
+          current.followups = structuredClone(nextFollowups);
+          current.contractVersion = nextFollowups.at(-1)?.contractVersion || 1;
+          current.checksContractVersion = Math.min(source.checksContractVersion || 1, current.contractVersion);
         }
         return current;
       }, 'task.forked', {

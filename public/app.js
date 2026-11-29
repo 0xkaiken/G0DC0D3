@@ -1055,6 +1055,7 @@ async function forkTaskAction(task, options = {}) {
     const payload = {};
     if (options.title) payload.title = options.title;
     if (options.fromHash) payload.fromHash = options.fromHash;
+    if (Number.isInteger(options.upToSeq) && options.upToSeq > 0) payload.upToSeq = options.upToSeq;
     const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/fork`, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -1479,9 +1480,10 @@ function renderTaskMetaStrip(task) {
   const calls = Number(task.calls ?? 0);
   const maxCalls = Number(task.policy?.maxCalls ?? 0);
   const idle = !ACTIVE.has(task.status) && !task.draining && task.status !== 'cancelled' && !isCrewBusy(task) && !task.sourceBusy && !sourceActionBusy;
-  const compactSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M6 10h8M8 14h4"/></svg>';
+  const compactSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M10 3v4.5m0 0L7.8 5.3M10 7.5l2.2-2.2M10 17v-4.5m0 0-2.2 2.2M10 12.5l2.2 2.2"/></svg>';
   const undoSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4"/><path d="M4 10h8a4 4 0 1 1 0 8H9"/></svg>';
   const forkSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="14" cy="5" r="2"/><circle cx="10" cy="15" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h2a3 3 0 0 0 3-3V7M10 12v1"/></svg>';
+  const saveSkillSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3.5h10v14l-5-3.2-5 3.2z"/><path d="M10 7v4M8 9h4"/></svg>';
   const canUndo = checkpointsData.length > 1;
   const undoTitle = canUndo ? 'Undo last git checkpoint (/undo)' : 'No earlier git checkpoint to undo yet.';
   const hasArtifact = Boolean(lastDetectedArtifact && lastDetectedArtifact.taskId === task.id);
@@ -1504,7 +1506,7 @@ function renderTaskMetaStrip(task) {
   const priv = state.privacy?.settings || {};
   const provZdr = provider?.zdr?.zdrClass || (tier === 'local' ? 'local-only' : 'provider-policy');
   const showStrictPrivacy = Boolean(priv.localOnly || priv.strictZdr || provZdr === 'local-only');
-  const privacyLabel = priv.localOnly || provZdr === 'local-only' ? 'Local only' : 'Strict ZDR';
+  const privacyLabel = priv.localOnly ? 'Airgap · Local' : (provZdr === 'local-only' ? 'Local model' : 'Strict ZDR');
   const metaParts = [
     `<span class="strip-meta-item strip-model-name" title="Active model: ${escapeHTML(modelLabel)}">${escapeHTML(modelLabel)}</span>`,
   ];
@@ -1533,7 +1535,7 @@ function renderTaskMetaStrip(task) {
     if (task.workspaceKind !== 'conversation') actionParts.push(`<button type="button" class="strip-action-btn" data-strip-action="undo" title="${undoTitle}" aria-label="Undo checkpoint" ${stripActionBusy || !canUndo ? 'disabled' : ''}>${undoSvg}<span>Undo</span></button>`);
     actionParts.push(`<button type="button" id="fork-task-btn" class="strip-action-btn" data-strip-action="fork" title="Fork into a new task branch (/fork)" aria-label="Fork task" ${stripActionBusy ? 'disabled' : ''}>${forkSvg}<span>Fork</span></button>`);
     if (task.status === 'completed' || (task.calls || 0) > 0) {
-      actionParts.push(`<button type="button" id="save-skill-btn" class="strip-action-btn" data-strip-action="save-skill" title="Distill this run into a reusable /slash skill (/save-skill)" aria-label="Save run as reusable skill" ${stripActionBusy ? 'disabled' : ''}><span aria-hidden="true">✦</span><span>Save Skill</span></button>`);
+      actionParts.push(`<button type="button" id="save-skill-btn" class="strip-action-btn" data-strip-action="save-skill" title="Distill this run into a reusable /slash skill (/save-skill)" aria-label="Save run as reusable skill" ${stripActionBusy ? 'disabled' : ''}>${saveSkillSvg}<span>Save Skill</span></button>`);
     }
   }
   const metaHtml = metaParts.map((part, i) => {
@@ -1761,7 +1763,7 @@ async function executeSlashCommand(raw) {
       title = arg.length > 60 ? `${arg.slice(0, 57).trim()}…` : arg;
       content = arg;
     }
-    const scope = task ? 'project' : 'global';
+    const scope = task?.sourcePath ? 'project' : 'global';
     clearInput();
     try {
       await api('/api/memory', {
@@ -1792,7 +1794,7 @@ async function executeSlashCommand(raw) {
     openSettings('memory', { query: arg });
     return { handled: true };
   }
-  if (cmd === '/skill') {
+  if (cmd === '/skill' || cmd === '/skills') {
     if (!arg || arg === 'list') {
       clearInput();
       openSettings('memory');
@@ -1976,12 +1978,21 @@ async function executeSlashCommand(raw) {
     await saveTaskAsSkillAction(task, arg.trim());
     return { handled: true };
   }
+  if (cmd === '/northstar') {
+    clearInput();
+    if (window.G0DNorthStar?.openLauncher) {
+      window.G0DNorthStar.openLauncher(arg.trim());
+    } else if (typeof openSettings === 'function') {
+      openSettings('schedules');
+    }
+    return { handled: true };
+  }
   if (cmd === '/benchmark') {
     clearInput();
     openBenchmark();
     return { handled: true };
   }
-  if (cmd === '/clear') {
+  if (cmd === '/clear' || cmd === '/new') {
     clearInput();
     newConversation();
     return { handled: true };
@@ -1995,6 +2006,13 @@ async function executeSlashCommand(raw) {
       expanded = `${expanded}\n\n${arg}`;
     }
     return { handled: false, overrideMessage: expanded.trim() };
+  }
+  if (/^\/[a-z][a-z0-9_-]*$/i.test(cmd) && !arg && trimmed.split(/\s+/).length === 1) {
+    clearInput();
+    composerErrors.set(key, `Unknown command "${cmd}". Type /help or press / to see available commands.`);
+    toast(`Unknown command ${cmd} — type /help for commands.`);
+    renderComposer();
+    return { handled: true };
   }
   return { handled: false };
 }
@@ -2256,7 +2274,10 @@ function newConversation() {
   lastDetectedArtifact = null;
   closeArtifactDock({ recordDismiss: false });
   composerAutocompleteState.hide?.();
-  captureComposerDraft();
+  if (selectedId) captureComposerDraft();
+  saveComposerDraft('welcome', '');
+  const composerEl = $('#composer-input');
+  if (composerEl) { composerEl.value = ''; resizeComposer(); }
   if (typeof clearComposerAttachments === 'function') clearComposerAttachments();
   disconnectStream();
   welcomeRequested = true;
@@ -2287,7 +2308,9 @@ function composeOutgoingMessage(message) {
   let budget = Math.max(0, maxTotal - baseLen);
   const blocks = [];
   for (const f of composerFileAttachments) {
-    const header = `<attached_file name="${f.name}"${f.meta ? ` info="${f.meta}"` : ''}>\n`;
+    const safeName = String(f.name || 'file').replace(/["<>]/g, '');
+    const safeMeta = f.meta ? String(f.meta).replace(/["<>]/g, '') : '';
+    const header = `<attached_file name="${safeName}"${safeMeta ? ` info="${safeMeta}"` : ''}>\n`;
     const footer = '\n</attached_file>';
     const sep = blocks.length ? 2 : 0;
     const overhead = sep + header.length + footer.length;
@@ -2356,7 +2379,14 @@ async function submitMessage(event) {
   }
   messageBusyTasks.add(key);
   composerErrors.delete(key);
+  // Optimistically clear composer input & draft immediately on submit so sent text never lingers or leaks
+  saveComposerDraft(key, '');
+  if (composerScope === key) {
+    const inp = $('#composer-input');
+    if (inp) { inp.value = ''; resizeComposer(); }
+  }
   renderControls(task);
+  renderComposer();
   try {
     const callsUsed = Number(task.calls || 0);
     const maxCallsNow = Number(task.policy?.maxCalls || 0);
@@ -2374,8 +2404,6 @@ async function submitMessage(event) {
     messageSubmissions.delete(key);
     if (response?.parallel) toast('Parallel sidecar started — running alongside main agent.');
     if (composerScope === key) clearComposerAttachments();
-    if (composerDrafts.get(key) === raw) saveComposerDraft(key, '');
-    if (composerScope === key && $('#composer-input').value === raw) { $('#composer-input').value = ''; resizeComposer(); }
     if (selectedId === taskId && version === selectionVersion && response.task && selectedData) {
       chooseTab('timeline');
       renderSelected({ ...selectedData, task: response.task }, true, { scrollToBottom: true });
@@ -2384,6 +2412,10 @@ async function submitMessage(event) {
     await refresh();
   } catch (error) {
     composerErrors.set(key, error.message);
+    if (composerScope === key) {
+      const inp = $('#composer-input');
+      if (inp && !inp.value) { inp.value = raw; saveComposerDraft(key, raw); resizeComposer(); }
+    }
   } finally {
     messageBusyTasks.delete(key);
     if (selectedData?.task?.id === taskId) renderControls(selectedData.task);
@@ -2401,6 +2433,11 @@ async function startConversation(raw, message = raw.trim()) {
   const version = selectionVersion;
   messageBusyTasks.add('welcome');
   composerErrors.delete('welcome');
+  saveComposerDraft('welcome', '');
+  if (composerScope === 'welcome') {
+    const inp = $('#composer-input');
+    if (inp) { inp.value = ''; resizeComposer(); }
+  }
   renderComposer();
   let createdId;
   try {
@@ -2462,6 +2499,10 @@ async function startConversation(raw, message = raw.trim()) {
     await refresh();
   } catch (error) {
     composerErrors.set(createdId || 'welcome', error.message);
+    if (!createdId && composerScope === 'welcome') {
+      const inp = $('#composer-input');
+      if (inp && !inp.value) { inp.value = raw; saveComposerDraft('welcome', raw); resizeComposer(); }
+    }
   } finally {
     messageBusyTasks.delete('welcome');
     renderComposer();
@@ -3306,18 +3347,23 @@ async function updateOverseerSettings(patch) {
 
 function syncSecurityPostureChrome(privacyData = null) {
   const pill = $('#security-posture-pill');
-  if (!pill) return;
+  const headerAirgap = $('#header-airgap-pill');
   const s = (privacyData || state.privacy)?.settings || {};
-  const prof = s.securityProfile || (s.localOnly && s.strictZdr ? 'lockdown' : s.strictZdr && s.ephemeralSession ? 'hardened' : 'standard');
+  const isAirgap = Boolean(s.localOnly);
+  const prof = isAirgap ? 'lockdown' : (s.securityProfile || (s.strictZdr && s.ephemeralSession ? 'hardened' : 'standard'));
   const allowLen = Array.isArray(s.scopeAllow) ? s.scopeAllow.length : 0;
   const denyLen = Array.isArray(s.scopeDeny) ? s.scopeDeny.length : 0;
   const hasScope = allowLen > 0 || denyLen > 0;
-  const show = prof !== 'standard' || hasScope;
+  if (headerAirgap) {
+    headerAirgap.classList.toggle('hidden', !isAirgap);
+  }
+  if (!pill) return;
+  const show = prof !== 'standard' || hasScope || Boolean(s.strictZdr);
   pill.classList.toggle('hidden', !show);
   pill.classList.toggle('is-lockdown', prof === 'lockdown');
-  pill.classList.toggle('is-hardened', prof === 'hardened' || (prof === 'standard' && hasScope));
-  setText('#security-posture-label', prof === 'lockdown' ? 'Lockdown' : prof === 'hardened' ? 'Hardened' : 'Scoped');
-  setText('#security-posture-scope', hasScope ? `${allowLen}/${denyLen}` : (prof === 'lockdown' ? 'Airgap' : 'ZDR'));
+  pill.classList.toggle('is-hardened', prof === 'hardened' || (prof === 'standard' && (hasScope || Boolean(s.strictZdr))));
+  setText('#security-posture-label', prof === 'lockdown' ? 'Airgap' : prof === 'hardened' ? 'Hardened' : (hasScope ? 'Scoped' : 'Strict ZDR'));
+  setText('#security-posture-scope', hasScope ? `${allowLen}/${denyLen}` : (prof === 'lockdown' ? 'Local' : 'ZDR'));
 }
 window.syncSecurityPostureChrome = syncSecurityPostureChrome;
 
@@ -3355,7 +3401,7 @@ function renderOverseerEdge() {
     const active = Boolean(data?.ready);
     const blocked = Boolean(s.enabled && s.providerId && !data?.selectedProvider?.allowedByPolicy);
     badge.textContent = blocked ? 'Blocked' : active ? 'Active' : 'Off';
-    badge.className = `overseer-edge-badge utility-status-pip${active ? ' is-active' : blocked ? ' is-blocked' : ''}`;
+    badge.className = `overseer-edge-badge utility-status-pip${active ? ' is-active' : blocked ? ' is-blocked' : ' hidden'}`;
     btn.classList.toggle('is-overseer-on', active);
     btn.title = blocked ? 'Overseer · Blocked by Privacy Gate' : active ? `Overseer · Active (${data?.selectedProvider?.label || 'ready'})` : 'Overseer · Off (click to configure)';
   }
@@ -4356,7 +4402,7 @@ function renderTasks(force = false) {
     groups.get(key).tasks.push(task);
   }
   const showGroupHeadings = groups.size > 1 || [...groups.keys()].some(k => k !== 'conversations');
-  const retitleSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l1.7 4.3L16 9l-4.3 1.7L10 15l-1.7-4.3L4 9l4.3-1.7L10 3Z"/></svg>';
+  const retitleSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 16.5 12 8m-2-2 2 2m1.8-4.8v2.2m0 4.4V12m-2.2-2.2h2.2m2.2 0h2.2"/></svg>';
   const renameSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 3.5a2.1 2.1 0 0 1 3 3L7 16l-4 1 1-4 9.5-9.5Z"/></svg>';
   const deleteSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 6h10M8 6V4h4v2M6.5 6l.7 10h5.6l.7-10"/></svg>';
   $('#task-list').innerHTML = tasks.length ? [...groups.values()].map(group => `<section class="task-project-group">${showGroupHeadings ? `<h3 class="task-project-heading" title="${escapeHTML(group.label)}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5l2 2h7v9H3z"/></svg><span>${escapeHTML(group.label)}</span></h3>` : ''}${group.tasks.map(task => {
@@ -4641,7 +4687,7 @@ function conversationMessage({ role, text, time, provider, key, raw, outcome, th
   const thinkingHtml = role === 'assistant' && typeof thinking === 'string' && thinking.trim()
     ? `<details class="thinking-block" data-disclosure="${escapeHTML(thinkingKey)}" ${(openDetails.has(thinkingKey) || qolPrefs.expandThinking) ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span>Reasoning</span><span class="thinking-meta">${escapeHTML(thinking.trim().length.toLocaleString())} chars</span></summary><pre class="thinking-body" tabindex="0" role="region" aria-label="Model reasoning">${escapeHTML(thinking.trim())}</pre></details>`
     : '';
-  const attList = role === 'user' && Array.isArray(attachments) ? attachments.filter(a => typeof a?.dataUrl === 'string' && a.dataUrl.startsWith('data:image/')) : [];
+  const attList = role === 'user' && Array.isArray(attachments) ? attachments.filter(a => typeof a?.dataUrl === 'string' && /^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(a.dataUrl)) : [];
   const attachmentsHtml = attList.length
     ? `<div class="message-attachments">${attList.map(att => `<button type="button" class="message-attachment-btn" data-zoom-image="${escapeHTML(att.dataUrl)}" data-zoom-name="${escapeHTML(att.name || 'image')}" title="View ${escapeHTML(att.name || 'image')}"><img src="${escapeHTML(att.dataUrl)}" alt="${escapeHTML(att.name || 'Attached image')}"><span>${escapeHTML(att.name || 'image')}</span></button>`).join('')}</div>`
     : '';
@@ -4656,10 +4702,15 @@ function conversationMessage({ role, text, time, provider, key, raw, outcome, th
   const crownedForThisRace = score?.raceId ? (crownedByRace[score.raceId]?.winnerId || score.crownedWinnerId || null) : (score?.crownedWinnerId || null);
   const scorecard = score ? `<details class="race-scorecard" data-disclosure="${escapeHTML(scoreKey)}" ${openDetails.has(scoreKey)?'open':''}><summary>${scoreTitle}</summary>${score.note ? `<p>${escapeHTML(score.note)}</p>` : `<p>Tastemaker Judge · ${escapeHTML(providerById(score.judgeId)?.label || score.judgeId)}</p>`}${(score.grades || []).map(g=>{ const isCrowned = crownedForThisRace === g.providerId; return `<div class="scorecard-contender-row"><div class="scorecard-contender-top"><strong>${escapeHTML(providerById(g.providerId)?.label || g.providerId)} · ${escapeHTML(g.total)}/15${g.providerId===score.winnerId?' · ♛ winner':''}</strong><button type="button" class="button button-quiet race-crown-inline" data-inline-crown="${escapeHTML(g.providerId)}" data-inline-race-id="${escapeHTML(score.raceId || '')}"${isCrowned ? ' disabled' : ''} title="Crown this answer as your pick (+local Elo)">${isCrowned ? '👑 Crowned' : '👑 Crown'}</button></div><small>Fidelity ${escapeHTML(g.fidelity)} · Completeness ${escapeHTML(g.completeness)} · Clarity ${escapeHTML(g.clarity)}</small><p>${escapeHTML(g.reason)}</p></div>`; }).join('')}${scoreOutcomes}</details>` : '';
   const copyBtn = text ? `<button type="button" class="copy-response" data-copy-text="${escapeHTML(text)}" title="${role === 'user' ? 'Copy message' : 'Copy response'}" aria-label="${role === 'user' ? 'Copy message' : 'Copy response'}"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6" y="6" width="10" height="11" rx="2"/><path d="M12 6V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg></button>` : '';
+  const turnSeq = Number.isInteger(raw?.__turnSeq) ? raw.__turnSeq : null;
+  const forkHereBtn = role === 'assistant' && turnSeq && selectedData?.task && !ACTIVE.has(selectedData.task.status)
+    ? `<button type="button" class="copy-response fork-here-btn" data-fork-from-seq="${turnSeq}" title="Fork conversation from this turn" aria-label="Fork conversation from this turn"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="14" cy="5" r="2"/><circle cx="10" cy="15" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h2a3 3 0 0 0 3-3V7M10 12v1"/></svg></button>`
+    : '';
   const regenBtn = role === 'assistant' && Boolean(raw?.__isLatestRegeneratable)
     ? `<button type="button" class="copy-response regenerate-response" data-regenerate-last title="Regenerate response" aria-label="Regenerate response"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 10a5.5 5.5 0 1 1-1.6-3.9M15.5 4.5v3h-3"/></svg></button>`
     : '';
-  return `<article class="message message-${role}" data-message="${escapeHTML(key)}"><div class="message-avatar" aria-hidden="true">${role === 'user' ? 'U' : role === 'assistant' ? '' : '·'}</div><div class="message-main"><header class="message-header"><strong class="message-author">${title}</strong>${provider ? `<span class="message-provider">${escapeHTML(provider)}</span>` : ''}<time class="message-time" title="${escapeHTML(time)}">${escapeHTML(shortDate(time))}</time>${regenBtn}${copyBtn}${role === 'user' && selectedData?.task?.workspaceKind === 'conversation' && /^(objective|followup)-/.test(key) ? `<button type="button" class="button button-quiet edit-chat" data-edit-chat="${escapeHTML(key)}" aria-label="Edit or rewind this message">Edit / rewind</button>` : ''}</header>${['declined','partial'].includes(outcome?.kind) ? `<p class="reply-outcome" title="${outcome.source === 'text_heuristic' ? 'Detected from reply wording; no retry decision is made by this label.' : 'Reported by provider'}">${escapeHTML(outcome.label)}</p>` : ''}${thinkingHtml}${attachmentsHtml}<div class="message-body">${body}</div>${scorecard}${raw ? `<details class="message-raw" data-disclosure="raw-${escapeHTML(key)}" ${openDetails.has(`raw-${key}`) ? 'open' : ''}><summary>Response details</summary><pre tabindex="0" role="region" aria-label="Model response details">${escapeHTML(pretty(raw))}</pre></details>` : ''}</div></article>`;
+  const avatarInner = role === 'user' ? 'U' : role === 'assistant' ? '' : '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 6.5v4.5M10 13.5v.5"/></svg>';
+  return `<article class="message message-${role}" data-message="${escapeHTML(key)}"><div class="message-avatar" aria-hidden="true">${avatarInner}</div><div class="message-main"><header class="message-header"><strong class="message-author">${title}</strong>${provider ? `<span class="message-provider">${escapeHTML(provider)}</span>` : ''}<time class="message-time" title="${escapeHTML(time)}">${escapeHTML(shortDate(time))}</time>${regenBtn}${forkHereBtn}${copyBtn}${role === 'user' && selectedData?.task?.workspaceKind === 'conversation' && /^(objective|followup)-/.test(key) ? `<button type="button" class="button button-quiet edit-chat" data-edit-chat="${escapeHTML(key)}" aria-label="Edit or rewind this message">Edit / rewind</button>` : ''}</header>${['declined','partial'].includes(outcome?.kind) ? `<p class="reply-outcome" title="${outcome.source === 'text_heuristic' ? 'Detected from reply wording; no retry decision is made by this label.' : 'Reported by provider'}">${escapeHTML(outcome.label)}</p>` : ''}${thinkingHtml}${attachmentsHtml}<div class="message-body">${body}</div>${scorecard}${raw ? `<details class="message-raw" data-disclosure="raw-${escapeHTML(key)}" ${openDetails.has(`raw-${key}`) ? 'open' : ''}><summary>Response details</summary><pre tabindex="0" role="region" aria-label="Model response details">${escapeHTML(pretty(raw))}</pre></details>` : ''}</div></article>`;
 }
 
 function shortUrlLabel(rawUrl) {
@@ -4723,8 +4774,13 @@ function humanizeToolStep(event) {
     return { verb: 'Delegated', target: `${role} finished`, badge: data.calls ? `${data.calls} ${data.calls === 1 ? 'call' : 'calls'}` : '', badgeKind: 'accent', isErr: !data.ok };
   }
 
-  const pickPath = () => String(res.path || args.path || args.file || args.target || '').replace(/^\.\//, '');
+  const pickPath = () => String(res.path || args.path || args.file || args.filePath || res.filePath || args.target || (Array.isArray(res.files) && typeof res.files[0] === 'string' ? res.files[0] : '') || '').replace(/^\.\//, '');
   const pickUrl = () => shortUrlLabel(res.finalUrl || res.url || args.url || '');
+
+  if (event?.type === 'recovery.started') {
+    const reason = String(data.diagnosis || data.reason || 'switching model / retrying').replace(/_/g, ' ');
+    return { verb: 'Recovering', target: reason, badge: data.attempt ? `#${data.attempt}` : '', badgeKind: 'muted', isErr: false };
+  }
 
   switch (name) {
     case 'web.fetch': {
@@ -4757,6 +4813,17 @@ function humanizeToolStep(event) {
         verb: isRun ? 'Reading' : 'Read',
         target: p,
         badge: typeof lines === 'number' ? `${lines}L` : String(lines || ''),
+        badgeKind: isErr ? 'err' : 'muted',
+        isErr,
+      };
+    }
+    case 'repo.glob': {
+      const pat = String(args.pattern || args.glob || '**/*').trim();
+      const hits = Array.isArray(res.files) ? `${res.files.length} files` : (Array.isArray(res.matches) ? `${res.matches.length} files` : (res.count ? `${res.count} files` : ''));
+      return {
+        verb: isRun ? 'Finding' : 'Found',
+        target: pat,
+        badge: hits || durBadge,
         badgeKind: isErr ? 'err' : 'muted',
         isErr,
       };
@@ -4856,7 +4923,7 @@ function conversationWork(events, openDetails) {
   const recovery = events.some(e => e.type.startsWith('recovery.') || e.type === 'model.switched');
   const writes = toolDone.filter(e => ['repo.write', 'repo.patch', 'git.commit'].includes(e.data?.name));
   const writePaths = [...new Set(writes.map(e => e.data?.result?.path || e.data?.args?.path).filter(Boolean))];
-  const reads = toolDone.filter(e => ['repo.read', 'repo.search', 'repo.list'].includes(e.data?.name));
+  const reads = toolDone.filter(e => ['repo.read', 'repo.search', 'repo.list', 'repo.glob'].includes(e.data?.name));
   const fetches = toolDone.filter(e => ['web.fetch', 'web.search'].includes(e.data?.name));
   const commands = toolDone.filter(e => e.data?.name === 'process.run');
   const browserOps = toolDone.filter(e => String(e.data?.name || '').startsWith('browser.'));
@@ -4884,12 +4951,65 @@ function conversationWork(events, openDetails) {
     }).join('')}${commits.length ? '<span class="work-commit-chip">committed</span>' : ''}</div>`;
   }
 
+  const formatToolPeek = (ev) => {
+    const d = ev?.data || {};
+    const toolName = String(d.name || '');
+    const args = d.args || {};
+    const res = d.result || {};
+    const rawDisclosure = `<details class="live-rail-raw"><summary>Raw payload</summary><pre class="live-rail-peek" tabindex="0">${escapeHTML(pretty(d))}</pre></details>`;
+    if (toolName === 'repo.read' && typeof res.content === 'string') {
+      const filePath = String(res.path || args.path || 'file');
+      const ext = filePath.includes('.') ? filePath.split('.').pop().toLowerCase() : '';
+      const snippet = res.content.split('\n').slice(0, 60).join('\n');
+      const highlighted = typeof highlightCode === 'function' ? highlightCode(snippet, ext) : escapeHTML(snippet);
+      const more = res.content.split('\n').length > 60 ? `\n… (${res.content.split('\n').length} total lines)` : '';
+      return `<div class="live-rail-formatted"><pre class="live-rail-peek" tabindex="0"><code>${highlighted}${escapeHTML(more)}</code></pre>${rawDisclosure}</div>`;
+    }
+    if ((toolName === 'repo.patch' || toolName === 'repo.write') && (args.oldText !== undefined || args.newText !== undefined || typeof args.content === 'string' || typeof res.diff === 'string' || typeof res.patch === 'string' || res.path)) {
+      const lines = [];
+      if (typeof res.diff === 'string' && res.diff.trim()) {
+        lines.push(...res.diff.split('\n').slice(0, 48));
+      } else if (typeof res.patch === 'string' && res.patch.trim()) {
+        lines.push(...res.patch.split('\n').slice(0, 48));
+      } else {
+        if (typeof args.oldText === 'string') {
+          for (const l of args.oldText.split('\n').slice(0, 20)) lines.push(`- ${l}`);
+        }
+        if (typeof args.newText === 'string') {
+          for (const l of args.newText.split('\n').slice(0, 24)) lines.push(`+ ${l}`);
+        } else if (typeof args.content === 'string') {
+          for (const l of args.content.split('\n').slice(0, 24)) lines.push(`+ ${l}`);
+        } else if (res.path) {
+          lines.push(`# Modified ${res.path}${res.bytes ? ` (${res.bytes} bytes)` : ''}${res.sha256 ? ` · sha256:${String(res.sha256).slice(0, 12)}` : ''}`);
+        }
+      }
+      const diffHtml = typeof highlightCode === 'function' ? highlightCode(lines.join('\n'), 'diff') : escapeHTML(lines.join('\n'));
+      return `<div class="live-rail-formatted"><pre class="live-rail-peek" tabindex="0"><code>${diffHtml}</code></pre>${rawDisclosure}</div>`;
+    }
+    if (toolName === 'repo.glob' || toolName === 'repo.list') {
+      const rawFiles = Array.isArray(res.files) ? res.files : (Array.isArray(res.matches) ? res.matches : []);
+      const files = rawFiles.map(f => typeof f === 'string' ? f : (f?.path || f?.name || '')).filter(Boolean);
+      if (files.length) {
+        return `<div class="live-rail-formatted"><pre class="live-rail-peek" tabindex="0">${escapeHTML(files.slice(0, 40).join('\n') + (files.length > 40 ? `\n… +${files.length - 40} more` : ''))}</pre>${rawDisclosure}</div>`;
+      }
+    }
+    if (toolName === 'process.run') {
+      const cmdStr = String(args.command || res.command || '');
+      const out = String(res.stdout || '');
+      const errOut = String(res.stderr || '');
+      const combined = [`$ ${cmdStr}`, out, errOut].filter(Boolean).join('\n').slice(0, 3000);
+      const rendered = typeof ansiToHtml === 'function' ? ansiToHtml(combined) : escapeHTML(combined);
+      return `<div class="live-rail-formatted"><pre class="live-rail-peek" tabindex="0">${rendered}</pre>${rawDisclosure}</div>`;
+    }
+    return `<pre class="live-rail-peek" tabindex="0" role="region" aria-label="Work step details">${escapeHTML(pretty(d))}</pre>`;
+  };
+
   const rowsHtml = stepEvents.map((event) => {
     const s = humanizeToolStep(event);
     const stepKey = `step-${event.id ?? event.seq}`;
     const dotCls = s.isErr ? 'is-err' : 'is-ok';
     const dotSym = s.isErr ? '!' : '✓';
-    return `<details class="live-rail-step ${dotCls}" data-disclosure="${escapeHTML(stepKey)}" ${openDetails.has(stepKey) ? 'open' : ''}><summary class="live-rail-row"><span class="live-rail-dot ${dotCls}" aria-hidden="true">${dotSym}</span><span class="live-rail-verb">${escapeHTML(s.verb)}</span><span class="live-rail-target" title="${escapeHTML(s.target)}">${escapeHTML(s.target)}</span>${s.badge ? `<span class="live-rail-badge kind-${escapeHTML(s.badgeKind)}">${escapeHTML(s.badge)}</span>` : ''}</summary><pre class="live-rail-peek" tabindex="0" role="region" aria-label="Work step details">${escapeHTML(pretty(event.data ?? {}))}</pre></details>`;
+    return `<details class="live-rail-step ${dotCls}" data-disclosure="${escapeHTML(stepKey)}" ${openDetails.has(stepKey) ? 'open' : ''}><summary class="live-rail-row"><span class="live-rail-dot ${dotCls}" aria-hidden="true">${dotSym}</span><span class="live-rail-verb">${escapeHTML(s.verb)}</span><span class="live-rail-target" title="${escapeHTML(s.target)}">${escapeHTML(s.target)}</span>${s.badge ? `<span class="live-rail-badge kind-${escapeHTML(s.badgeKind)}">${escapeHTML(s.badge)}</span>` : ''}</summary>${formatToolPeek(event)}</details>`;
   }).join('');
 
   return `<details class="work-group work-group-rail" data-disclosure="${escapeHTML(key)}" ${openDetails.has(key) ? 'open' : ''}><summary class="work-group-summary"><span class="work-group-title">${escapeHTML(title)}</span><span class="work-group-outcome">${escapeHTML(summary)}</span></summary>${fileChips}<div class="live-rail-list work-group-body">${rowsHtml}</div></details>`;
@@ -4968,7 +5088,8 @@ function renderTimeline(events, total, task) {
     if (event.type === 'user.message') {
       flush();
       const canonical = followupById.get(event.data?.id);
-      messages.push(conversationMessage({ role: 'user', text: canonical?.message ?? event.data?.message ?? '', time: canonical?.createdAt ?? event.time, key: `followup-${event.data?.id ?? event.seq}`, attachments: canonical?.attachments || event.data?.attachments }, openDetails));
+      const userKey = canonical ? `followup-${canonical.id}` : `history-user-${event.seq}`;
+      messages.push(conversationMessage({ role: 'user', text: canonical?.message ?? event.data?.message ?? '', time: canonical?.createdAt ?? event.time, key: userKey, attachments: canonical?.attachments || event.data?.attachments }, openDetails));
     } else if (event.type === 'code.intent') {
       flush();
       messages.push(conversationMessage({ role: 'user', text: event.data.message, time: event.time, key: 'code-' + event.seq }, openDetails));
@@ -4987,7 +5108,7 @@ function renderTimeline(events, total, task) {
         messages.push(`<details class="overseer-audited-draft" data-disclosure="${escapeHTML(draftKey)}" ${openDetails.has(draftKey) ? 'open' : ''}><summary>Earlier draft sent back for revision by Overseer (${escapeHTML(provider ? provider.label : id || 'worker')})</summary><div class="overseer-audited-draft-body">${formatMessageBody(assistantText, true)}</div></details>`);
         continue;
       }
-      const rawData = event === lastAssistantEvent ? { ...event.data, __isLatestRegeneratable: true } : event.data;
+      const rawData = { ...(event.data || {}), ...(event === lastAssistantEvent ? { __isLatestRegeneratable: true } : {}), ...(Number.isInteger(event.seq) ? { __turnSeq: event.seq } : {}) };
       messages.push(conversationMessage({ role: 'assistant', text: assistantText, time: event.time, provider: provider ? provider.label : id, key: `assistant-${event.id ?? event.seq}`, raw: rawData, outcome: event.data.replyOutcome, thinking: event.data.response?.thinking }, openDetails));
     } else if (event.type === 'router.selected' && event.data?.selected) {
       flush();
@@ -5043,13 +5164,10 @@ function renderTimeline(events, total, task) {
       } else {
         messages.push(`<div class="recovery-event"><span aria-hidden="true">✦</span><span><strong>${escapeHTML(description[0])}</strong> ${escapeHTML(description[3])}</span></div>`);
       }
-    } else if (event.type === 'autotune.selected' && event.data) {
-      flush();
-      lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
-      const at = event.data;
-      const tTxt = at.applied?.temperature !== undefined ? `T=${at.applied.temperature}` : 'tuned';
-      messages.push(`<div class="autotune-receipt"><span aria-hidden="true">◈</span><span><strong>HyperTuner</strong> · ${escapeHTML(at.profileLabel || at.profileId || 'Focused')} (${escapeHTML(tTxt)}) · ${escapeHTML(at.domain || 'general')} · ${escapeHTML(String(at.winRatePct ?? 0))}% win</span></div>`);
-    } else if (['model.switched', 'providers.updated', 'routing.retry_scheduled', 'routing.strategy_changed', 'routing.profile_changed', 'routing.reframe_retry', 'overseer.judged', 'owner.refusal_reported', 'permission.auto_approved', 'hook.blocked', 'memory.auto_learned', 'skill.created'].includes(event.type)) {
+    } else if (['autotune.selected', 'providers.updated', 'permission.auto_approved', 'memory.auto_learned'].includes(event.type)) {
+      // Fold quiet telemetry/routing metadata into the Activity tab instead of interrupting chat prose
+      work.push(event);
+    } else if (['model.switched', 'routing.retry_scheduled', 'routing.strategy_changed', 'routing.profile_changed', 'routing.reframe_retry', 'overseer.judged', 'owner.refusal_reported', 'hook.blocked', 'skill.created'].includes(event.type)) {
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
       const description = eventDescription(event);
@@ -5061,7 +5179,8 @@ function renderTimeline(events, total, task) {
   if (!ACTIVE.has(task.status)) flush();
   if (typeof renderConversationQueue === 'function') messages.push(renderConversationQueue(task));
   const visiblePartial = task.outcome?.kind === 'partial' && conversationEvents.findLast(e => e.type === 'model.response' && !e.data?.superseded)?.data?.replyOutcome?.kind === 'partial';
-  if (task.blocker?.message && !visiblePartial && !ACTIVE.has(task.status) && !TERMINAL.has(task.status)) messages.push(conversationMessage({ role: 'system', text: task.outcome ? `${task.outcome.label}\n\n${task.outcome.detail}` : task.blocker.message, raw: task.outcome ? task.blocker : null, time: task.updatedAt, key: `blocker-${task.id}` }, openDetails));
+  const suppressUnregisteredChecks = task.blocker?.code === 'UNREGISTERED_ACCEPTANCE';
+  if (task.blocker?.message && !suppressUnregisteredChecks && !visiblePartial && !ACTIVE.has(task.status) && !TERMINAL.has(task.status)) messages.push(conversationMessage({ role: 'system', text: task.outcome ? `${task.outcome.label}\n\n${task.outcome.detail}` : task.blocker.message, raw: task.outcome ? task.blocker : null, time: task.updatedAt, key: `blocker-${task.id}` }, openDetails));
   if (task.workingSummary) {
     const ws = task.workingSummary;
     const modCount = typeof ws === 'object' && Array.isArray(ws.modifiedFiles) ? ws.modifiedFiles.length : 0;
@@ -5149,7 +5268,6 @@ function renderTimeline(events, total, task) {
     const elapsedLabel = elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s` : `${elapsedSec}s`;
     messages.push(`<section class="live-work-rail" aria-label="Active agent progress"><div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span></span><div class="live-rail-head-right">${stepCountChip}<span class="live-work-elapsed" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span><span>Visualize</span></button></div></div>${thoughtTickerHtml}${planHtml}${trailHtml}</section><div id="stream-slot">${streamTaskId === task.id ? buildStreamPreviewHtml(openDetails) : ''}</div>`);
   } else if (task.draining) messages.push('<div class="conversation-state">Stopping the previous request…</div>');
-  else if (task.status === 'waiting_input' && task.workspaceKind !== 'conversation' && task.followups?.length) messages.push('<div class="conversation-state">Ready for review · checks pending.</div>');
   const lastReplyEvent = conversationEvents.findLast(e => e.type === 'model.response' && !e.data?.superseded && typeof (e.data?.response?.text || e.data?.text) === 'string');
   if (lastReplyEvent && !ACTIVE.has(task.status) && !task.draining && task.status !== 'cancelled') {
     const replyProv = lastReplyEvent.data?.providerId || task.providerId;
@@ -6276,7 +6394,7 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
         </div>
       </header>
       <div class="artifact-stage vp-${escapeHTML(artifactDockState.viewport)}">
-        <iframe class="artifact-iframe" sandbox="allow-scripts allow-pointer-lock allow-modals" title="Live preview of ${escapeHTML(label)}" src="${escapeHTML(session.url)}"></iframe>
+        <iframe class="artifact-iframe" sandbox="allow-scripts allow-pointer-lock" title="Live preview of ${escapeHTML(label)}" src="${escapeHTML(session.url)}"></iframe>
       </div>
       <div class="artifact-code-view hidden" role="region" aria-label="Artifact source code"></div>
       <div class="panel-splitter-h artifact-console-splitter hidden" role="separator" aria-orientation="horizontal" aria-label="Resize preview console" title="Drag to resize console · Double-click to reset" tabindex="0"></div>
@@ -6771,7 +6889,10 @@ function renderFilePreview() {
     const page = Math.max(0, Math.min(filePages.get(key) || 0, Math.ceil(lines.length / pageSize) - 1));
     filePages.set(key, page);
     const start = page * pageSize;
-    return `<div class="editor-pane" id="${paneId}"><header class="file-preview-header"><code title="${escapeHTML(f.path)}">${escapeHTML(f.path)}</code><button type="button" class="button button-quiet" data-copy-file>Copy</button>${paneId === 'pane-right' ? `<button type="button" class="button button-quiet" data-close-split>Close</button>` : `<button type="button" class="button button-quiet" data-split-view title="Open in split view">Split</button>`}</header><div class="file-code" tabindex="0" role="region" aria-label="File contents"><pre>${lines.slice(start, start + pageSize).map((line, i) => `<span class="code-line"><span class="line-number" aria-hidden="true">${start + i + 1}</span><span class="line-content">${escapeHTML(line) || ' '}</span></span>`).join('')}</pre></div><footer class="file-preview-footer"><span>${lines.length > pageSize ? `Lines ${start + 1}–${Math.min(start + pageSize, lines.length)} of ${lines.length}` : `${lines.length} lines`} · Read only</span>${lines.length > pageSize ? `<div><button type="button" class="button button-quiet" data-file-page="-1" data-pane="${paneId}" ${page === 0 ? 'disabled' : ''}>Prev</button><button type="button" class="button button-quiet" data-file-page="1" data-pane="${paneId}" ${start + pageSize >= lines.length ? 'disabled' : ''}>Next</button></div>` : ''}</footer></div>`;
+    const ext = f.path.includes('.') ? f.path.split('.').pop().toLowerCase() : '';
+    const sliceLines = lines.slice(start, start + pageSize);
+    const hlLines = (typeof highlightCode === 'function' ? highlightCode(sliceLines.join('\n'), ext).split('\n') : sliceLines.map(l => escapeHTML(l)));
+    return `<div class="editor-pane" id="${paneId}"><header class="file-preview-header"><code title="${escapeHTML(f.path)}">${escapeHTML(f.path)}</code><button type="button" class="button button-quiet" data-copy-file>Copy</button>${paneId === 'pane-right' ? `<button type="button" class="button button-quiet" data-close-split>Close</button>` : `<button type="button" class="button button-quiet" data-split-view title="Open in split view">Split</button>`}</header><div class="file-code" tabindex="0" role="region" aria-label="File contents"><pre>${sliceLines.map((line, i) => `<span class="code-line"><span class="line-number" aria-hidden="true">${start + i + 1}</span><span class="line-content">${hlLines[i] || ' '}</span></span>`).join('')}</pre></div><footer class="file-preview-footer"><span>${lines.length > pageSize ? `Lines ${start + 1}–${Math.min(start + pageSize, lines.length)} of ${lines.length}` : `${lines.length} lines`} · Read only</span>${lines.length > pageSize ? `<div><button type="button" class="button button-quiet" data-file-page="-1" data-pane="${paneId}" ${page === 0 ? 'disabled' : ''}>Prev</button><button type="button" class="button button-quiet" data-file-page="1" data-pane="${paneId}" ${start + pageSize >= lines.length ? 'disabled' : ''}>Next</button></div>` : ''}</footer></div>`;
   };
   const splitFile = splitPaneFile && selectedData?.files?.find(f => f.path === splitPaneFile);
   if (splitFile && splitFile.path !== file.path) {
@@ -6791,7 +6912,10 @@ function renderFilePreview() {
     const livePreviewBtn = previewEntry
       ? `<button type="button" class="button button-primary file-live-preview-btn" data-workspace-preview="${escapeHTML(previewEntry)}" title="Launch interactive live preview (${escapeHTML(previewEntry)})">▶ Live Preview</button>`
       : '';
-    $('#file-preview').innerHTML = `<header class="file-preview-header"><code title="${escapeHTML(file.path)}">${escapeHTML(file.path)}</code>${livePreviewBtn}<button type="button" class="button button-quiet" data-copy-file>Copy file</button><button type="button" class="button button-quiet" data-split-view title="Open another file in split view">Split</button></header><div class="file-code" tabindex="0" role="region" aria-label="File contents"><pre>${lines.slice(start, start + pageSize).map((line, i) => `<span class="code-line"><span class="line-number" aria-hidden="true">${start + i + 1}</span><span class="line-content">${escapeHTML(line) || ' '}</span></span>`).join('')}</pre></div><footer class="file-preview-footer"><span>${lines.length > pageSize ? `Lines ${start + 1}–${Math.min(start + pageSize, lines.length)} of ${lines.length}` : `${lines.length} lines`} · Read only</span>${lines.length > pageSize ? `<div><button type="button" class="button button-quiet" data-file-page="-1" ${page === 0 ? 'disabled' : ''}>Previous</button><button type="button" class="button button-quiet" data-file-page="1" ${start + pageSize >= lines.length ? 'disabled' : ''}>Next</button></div>` : ''}</footer>`;
+    const ext = file.path.includes('.') ? file.path.split('.').pop().toLowerCase() : '';
+    const sliceLines = lines.slice(start, start + pageSize);
+    const hlLines = (typeof highlightCode === 'function' ? highlightCode(sliceLines.join('\n'), ext).split('\n') : sliceLines.map(l => escapeHTML(l)));
+    $('#file-preview').innerHTML = `<header class="file-preview-header"><code title="${escapeHTML(file.path)}">${escapeHTML(file.path)}</code>${livePreviewBtn}<button type="button" class="button button-quiet" data-copy-file>Copy file</button><button type="button" class="button button-quiet" data-split-view title="Open another file in split view">Split</button></header><div class="file-code" tabindex="0" role="region" aria-label="File contents"><pre>${sliceLines.map((line, i) => `<span class="code-line"><span class="line-number" aria-hidden="true">${start + i + 1}</span><span class="line-content">${hlLines[i] || ' '}</span></span>`).join('')}</pre></div><footer class="file-preview-footer"><span>${lines.length > pageSize ? `Lines ${start + 1}–${Math.min(start + pageSize, lines.length)} of ${lines.length}` : `${lines.length} lines`} · Read only</span>${lines.length > pageSize ? `<div><button type="button" class="button button-quiet" data-file-page="-1" ${page === 0 ? 'disabled' : ''}>Previous</button><button type="button" class="button button-quiet" data-file-page="1" ${start + pageSize >= lines.length ? 'disabled' : ''}>Next</button></div>` : ''}</footer>`;
     if (typeof file.content === 'string' && richDocument(file.path) && !/\.html?$/i.test(file.path)) {
       const sourceMode = sourceViewFiles.has(key);
       const toggle = document.createElement('button');
@@ -6844,20 +6968,39 @@ function ansiToHtml(text) {
 function fuzzyScore(query, text) {
   if (!query) return 1;
   const hay = String(text || '').toLowerCase();
-  const idx = hay.indexOf(query);
-  if (idx >= 0) return 100 - Math.min(idx, 50) + (idx === 0 ? 40 : 0);
-  let qi = 0, score = 0, streak = 0;
-  for (let hi = 0; hi < hay.length && qi < query.length; hi++) {
-    if (hay[hi] === query[qi]) {
-      qi++;
-      streak++;
-      score += 4 + streak * 2;
-      if (hi === 0 || /[\s/_.:-]/.test(hay[hi - 1])) score += 8;
-    } else {
-      streak = 0;
+  const tokens = String(query).trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return 1;
+  let total = 0;
+  for (const tok of tokens) {
+    const idx = hay.indexOf(tok);
+    if (idx >= 0) {
+      const boundary = idx === 0 || /[\s/_.:-]/.test(hay[idx - 1]);
+      total += 120 - Math.min(idx, 50) + (idx === 0 ? 40 : boundary ? 20 : 0);
+      continue;
     }
+    if (tok.length <= 2) return 0;
+    let qi = 0, score = 0, streak = 0, maxStreak = 0, firstIdx = -1, lastIdx = -1, boundaries = 0;
+    for (let hi = 0; hi < hay.length && qi < tok.length; hi++) {
+      if (hay[hi] === tok[qi]) {
+        if (firstIdx < 0) firstIdx = hi;
+        lastIdx = hi;
+        qi++;
+        streak++;
+        if (streak > maxStreak) maxStreak = streak;
+        const isBound = hi === 0 || /[\s/_.:-]/.test(hay[hi - 1]);
+        if (isBound) boundaries++;
+        score += 4 + streak * 3 + (isBound ? 10 : 0);
+      } else {
+        streak = 0;
+      }
+    }
+    if (qi !== tok.length) return 0;
+    const span = lastIdx - firstIdx + 1;
+    // Reject scattered noise matches (e.g., "worktree" matching isolated letters across "Theme: Alabaster ...")
+    if (span > tok.length * 3 && boundaries < Math.min(3, tok.length) && maxStreak < Math.min(3, tok.length)) return 0;
+    total += Math.max(1, score - Math.max(0, span - tok.length) * 2);
   }
-  return qi === query.length ? score : 0;
+  return total;
 }
 
 function openCommands() {
@@ -6998,7 +7141,7 @@ function runCommand(index) {
   commandReturnFocus = null;
   $('#command-palette-dialog')?.close();
   if (narrowLayout.matches) { setSidebar(false); setInspector(false); }
-  setTimeout(() => command.run(), 0);
+  command.run();
 }
 
 function renderEvidence(task) {
@@ -8471,7 +8614,20 @@ $('#palette-input')?.addEventListener('keydown', event => {
     event.preventDefault();
     commandIndex = event.key === 'Home' ? 0 : event.key === 'End' ? commandItems.length - 1 : Math.max(0, Math.min(commandItems.length - 1, commandIndex + (event.key === 'ArrowDown' ? 1 : -1)));
     renderCommands(); $(`#command-option-${commandIndex}`)?.scrollIntoView({ block: 'nearest' });
-  } else if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); runCommand(commandIndex); }
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    event.stopPropagation();
+    runCommand(commandIndex >= 0 && commandIndex < commandItems.length ? commandIndex : 0);
+  }
+});
+$('#command-palette-dialog')?.addEventListener('keydown', event => {
+  if (event.isComposing || event.target === $('#palette-input')) return;
+  if (event.key === 'Enter' && commandItems.length) {
+    const opt = event.target?.closest?.('[data-command-index]');
+    event.preventDefault();
+    event.stopPropagation();
+    runCommand(opt ? Number(opt.dataset.commandIndex) : (commandIndex >= 0 ? commandIndex : 0));
+  }
 });
 $('#panel-changes').addEventListener('submit', event => {
   if (event.target.id === 'changes-commit-form') {
@@ -8799,6 +8955,26 @@ $('#selected-title')?.addEventListener('dblclick', () => {
   if (selectedData?.task) startInlineRename(selectedData.task, $('#selected-title'));
 });
 $('#new-thread').addEventListener('click', newConversation);
+$('#sidebar-brand')?.addEventListener('click', (event) => {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  newConversation();
+});
+$('#header-airgap-pill')?.addEventListener('click', () => openSettings('tools'));
+$('#todo-strip')?.addEventListener('toggle', (event) => {
+  const sum = event.currentTarget.querySelector('summary');
+  if (sum) sum.setAttribute('aria-expanded', String(event.currentTarget.open));
+});
+$('#panel-timeline')?.addEventListener('click', (event) => {
+  const forkBtn = event.target.closest('[data-fork-from-seq]');
+  if (forkBtn && selectedData?.task) {
+    event.preventDefault();
+    const seq = Number(forkBtn.dataset.forkFromSeq);
+    if (Number.isInteger(seq) && seq > 0) {
+      void forkTaskAction(selectedData.task, { upToSeq: seq });
+    }
+  }
+});
 $('#composer-form').addEventListener('submit', submitMessage);
 $('#composer-input').addEventListener('input', () => {
   captureComposerDraft();
@@ -8807,6 +8983,7 @@ $('#composer-input').addEventListener('input', () => {
   renderComposer();
 });
 $('#composer-input').addEventListener('keydown', (event) => {
+  if (composerAutocompleteState.handleKeydown?.(event)) return;
   if (event.key === 'Tab' && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
     event.preventDefault();
     if (typeof cyclePermissionMode === 'function') cyclePermissionMode();
@@ -8819,7 +8996,12 @@ $('#composer-input').addEventListener('keydown', (event) => {
     return;
   }
   if (composerAutocompleteState.visible && composerAutocompleteState.shouldDeferEnter()) {
-    if (!event.metaKey && !event.ctrlKey) return;
+    if (!event.metaKey && !event.ctrlKey) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      composerAutocompleteState.accept?.();
+      return;
+    }
     composerAutocompleteState.hide?.();
   }
   event.preventDefault();
@@ -9159,22 +9341,36 @@ function projectParentDir(folderPath) {
 }
 
 function loadRecentProjects() {
+  const merged = [];
+  const seen = new Set();
+  const pushItem = (rawPath, name, mode, lastUsed) => {
+    const clean = normalizeProjectPath(rawPath);
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    merged.push({
+      path: clean,
+      name: name || projectBaseName(clean),
+      mode: mode === 'worktree' ? 'worktree' : 'copy',
+      lastUsed: Number(lastUsed || 0),
+    });
+  };
   try {
     const raw = JSON.parse(localStorage.getItem(RECENT_PROJECTS_KEY) || '[]');
-    if (!Array.isArray(raw)) return [];
-    return raw
-      .filter(item => item && typeof item.path === 'string' && item.path.trim())
-      .slice(0, 8)
-      .map(item => {
-        const clean = normalizeProjectPath(item.path);
-        return {
-          path: clean,
-          name: item.name || projectBaseName(clean),
-          mode: item.mode === 'worktree' ? 'worktree' : 'copy',
-          lastUsed: Number(item.lastUsed || 0),
-        };
-      });
-  } catch { return []; }
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (item && typeof item.path === 'string' && item.path.trim()) {
+          pushItem(item.path, item.name, item.mode, item.lastUsed);
+        }
+      }
+    }
+  } catch {}
+  for (const t of (state.tasks || [])) {
+    const p = t?.sourcePath || t?.codeWorkspace?.root;
+    if (typeof p === 'string' && p.trim()) {
+      pushItem(p, projectBaseName(p), t?.codeWorkspace ? 'worktree' : 'copy', Date.parse(t.updatedAt || t.createdAt || '') || 0);
+    }
+  }
+  return merged.sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0)).slice(0, 8);
 }
 
 function saveRecentProjects(list) {
@@ -9208,7 +9404,7 @@ function renderCreateRecentProjects() {
   bar.innerHTML = `<span class="recent-projects-label">Recent</span>${recent.slice(0, 5).map(item => `<button type="button" class="recent-project-chip" data-recent-create-path="${escapeHTML(item.path)}" title="${escapeHTML(item.path)}"><span>${escapeHTML(item.name)}</span></button>`).join('')}`;
 }
 
-async function scanPendingProjectPreview(folderPath) {
+async function scanPendingProjectPreview(folderPath, { notifyOnResult = false } = {}) {
   const clean = normalizeProjectPath(folderPath);
   if (!clean) return;
   const seq = ++pendingProjectPreviewSeq;
@@ -9225,9 +9421,20 @@ async function scanPendingProjectPreview(folderPath) {
       loading: false,
       error: null,
     };
+    try { localStorage.setItem(PENDING_PROJECT_KEY, JSON.stringify(pendingProject)); } catch {}
+    recordRecentProject(clean, 'copy');
+    if (notifyOnResult) toast(`Attached ${pendingProject.name} (Isolated Copy).`);
   } catch (err) {
-    if (seq !== pendingProjectPreviewSeq || pendingProject?.path !== clean) return;
-    pendingProjectPreview = { sourceInput: clean, loading: false, error: err?.message || 'Unable to scan folder' };
+    if (seq !== pendingProjectPreviewSeq) return;
+    const msg = err?.message || 'Unable to scan folder';
+    pendingProjectPreview = { sourceInput: clean, loading: false, error: msg };
+    // Never leave an invalid/rejected path attached or persisted to Recent Projects!
+    if (pendingProject?.path === clean) {
+      pendingProject = null;
+      try { localStorage.removeItem(PENDING_PROJECT_KEY); } catch {}
+    }
+    renderComposer();
+    if (notifyOnResult) toast(msg);
   }
   renderProjectPopover();
 }
@@ -9246,18 +9453,22 @@ function setPendingProject(folderPath, mode = 'copy', { notify = false } = {}) {
   }
   const normalizedMode = mode === 'worktree' ? 'worktree' : 'copy';
   pendingProject = { path: clean, name: projectBaseName(clean), mode: normalizedMode };
-  try { localStorage.setItem(PENDING_PROJECT_KEY, JSON.stringify(pendingProject)); } catch {}
-  recordRecentProject(clean, normalizedMode);
   if (normalizedMode === 'copy') {
     if (!pendingProjectPreview || pendingProjectPreview.sourceInput !== clean || pendingProjectPreview.error) {
-      void scanPendingProjectPreview(clean);
+      void scanPendingProjectPreview(clean, { notifyOnResult: notify });
+    } else {
+      try { localStorage.setItem(PENDING_PROJECT_KEY, JSON.stringify(pendingProject)); } catch {}
+      recordRecentProject(clean, normalizedMode);
+      if (notify) toast(`Attached ${pendingProject.name} (Isolated Copy).`);
     }
   } else {
     pendingProjectPreview = null;
+    try { localStorage.setItem(PENDING_PROJECT_KEY, JSON.stringify(pendingProject)); } catch {}
+    recordRecentProject(clean, normalizedMode);
+    if (notify) toast(`Attached ${pendingProject.name} (Git Worktree).`);
   }
   renderComposer();
   renderProjectPopover();
-  if (notify) toast(`Attached ${pendingProject.name} (${normalizedMode === 'worktree' ? 'Git Worktree' : 'Isolated Copy'}).`);
 }
 
 function handleDroppedFolderPath(folderPath) {
@@ -10272,18 +10483,38 @@ document.addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
-  let openModalDialog = event.target?.closest?.('dialog[open]:not(#code-dock dialog)');
-  if (!openModalDialog) {
-    for (let i = modalDialogStack.length - 1; i >= 0; i -= 1) {
-      const dlg = modalDialogStack[i];
-      if (dlg?.isConnected && dlg.open && !dlg.closest('#code-dock')) { openModalDialog = dlg; break; }
+  // Resolve top-most stacked modal dialog first so nested Escape closes ONLY the top dialog (never both)
+  let openModalDialog = null;
+  for (let i = modalDialogStack.length - 1; i >= 0; i -= 1) {
+    const dlg = modalDialogStack[i];
+    if (dlg?.isConnected && dlg.open && !dlg.closest('#code-dock')) { openModalDialog = dlg; break; }
+  }
+  if (!openModalDialog) openModalDialog = event.target?.closest?.('dialog[open]:not(#code-dock dialog)') || $$('dialog[open]:not(#code-dock dialog)').at(-1);
+  if (openModalDialog && event.key === 'Tab' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    // Lightweight focus trap inside active modal dialog
+    const focusables = [...openModalDialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])')]
+      .filter(el => el.offsetParent !== null && !el.closest('[hidden], .hidden'));
+    if (focusables.length) {
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !openModalDialog.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
+      if (!event.shiftKey && (document.activeElement === last || !openModalDialog.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
     }
   }
-  if (!openModalDialog) openModalDialog = $$('dialog[open]:not(#code-dock dialog)').at(-1);
   if (openModalDialog && event.key === 'Escape' && !event.isComposing) {
     event.preventDefault();
-    event.stopPropagation();
-    openModalDialog.close();
+    event.stopImmediatePropagation();
+    lastDialogCloseAt = Date.now();
+    const cancelEvent = new Event('cancel', { cancelable: true });
+    if (openModalDialog.dispatchEvent(cancelEvent)) openModalDialog.close();
     return;
   }
   if ($('#command-palette-dialog')?.open && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); $('#command-palette-dialog').close(); return; }
@@ -10297,6 +10528,9 @@ document.addEventListener('keydown', (event) => {
   if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n') {
     event.preventDefault(); newConversation(); $('#composer-input')?.focus(); return;
   }
+}, true);
+document.addEventListener('keydown', (event) => {
+  if ($('dialog[open]:not(#code-dock dialog)')) return;
   if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'g') {
     event.preventDefault();
     applyAppMode(appMode === 'godcode' ? 'godmode' : 'godcode', { persist: true, notify: true, switchView: true });
@@ -10856,14 +11090,46 @@ window.toast = toast;
   }
 
   composerAutocompleteState.hide = hidePopup;
-  composerAutocompleteState.accept = () => { if (acIndex >= 0) acceptItem(acIndex); };
+  composerAutocompleteState.accept = () => { if (acItems.length) acceptItem(acIndex >= 0 && acIndex < acItems.length ? acIndex : 0); };
   composerAutocompleteState.shouldDeferEnter = () => {
-    if (!acVisible || acIndex < 0 || !acItems[acIndex]) return false;
-    const item = acItems[acIndex];
+    if (!acVisible || !acItems.length) return false;
+    const item = acItems[acIndex >= 0 && acIndex < acItems.length ? acIndex : 0];
+    if (!item) return false;
     if (item.kind === '@') return true;
     if (item.kind === '/' || item.kind === 'skill') {
       // If user already typed the exact slash command, let Enter submit & execute it.
       return input.value.trim().toLowerCase() !== item.label.toLowerCase();
+    }
+    return false;
+  };
+  composerAutocompleteState.handleKeydown = (event) => {
+    if (!acVisible || !acItems.length || event.isComposing || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return false;
+    const activeIdx = acIndex >= 0 && acIndex < acItems.length ? acIndex : 0;
+    const activeItem = acItems[activeIdx];
+    const isExactSlash = (activeItem?.kind === '/' || activeItem?.kind === 'skill')
+      && input.value.trim().toLowerCase() === activeItem.label.toLowerCase();
+    if (event.key === 'Tab' || (event.key === 'Enter' && ['!', '/', '@', 'skill'].includes(activeItem?.kind) && !isExactSlash)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      acceptItem(activeIdx);
+      return true;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      acIndex = (activeIdx + (event.key === 'ArrowDown' ? 1 : -1) + acItems.length) % acItems.length;
+      renderPopup();
+      return true;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      hidePopup();
+      return true;
+    }
+    if (event.key === 'Enter') {
+      hidePopup();
+      return false;
     }
     return false;
   };
@@ -10878,22 +11144,12 @@ window.toast = toast;
   }
 
   input.addEventListener('input', updateCompletions);
-
-  input.addEventListener('keydown', (event) => {
-    if (!acVisible || event.isComposing || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
-    if (event.key === 'Tab' || (event.key === 'Enter' && ['!','/','@','skill'].includes(acItems[acIndex]?.kind) && input.value.trim().toLowerCase() !== acItems[acIndex].label.toLowerCase())) {
-      event.preventDefault(); event.stopImmediatePropagation(); acceptItem(acIndex);
-    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      acIndex = (acIndex + (event.key === 'ArrowDown' ? 1 : -1) + acItems.length) % acItems.length;
-      renderPopup();
-    } else if (event.key === 'Escape') {
-      event.preventDefault(); event.stopImmediatePropagation(); hidePopup();
-    } else if (event.key === 'Enter') hidePopup();
-  }, true);
   input.addEventListener('blur',()=>{ if (!popup.matches(':hover')) hidePopup(); });
   document.addEventListener('close',hidePopup,true);
 
+  popup.addEventListener('mousedown', (event) => {
+    if (event.target.closest('[data-ac-index]')) event.preventDefault();
+  });
   popup.addEventListener('click', (event) => {
     const btn = event.target.closest('[data-ac-index]');
     if (btn) acceptItem(Number(btn.dataset.acIndex));

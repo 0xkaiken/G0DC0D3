@@ -234,7 +234,7 @@ export function normalizePrivacySettings(input = {}, base = DEFAULT_PRIVACY_SETT
   // Strict ZDR always enforces ZDR request routing.
   if (merged.strictZdr) merged.zdrRouting = true;
   // Derive honest active security profile badge from effective settings
-  const derivedProfile = (merged.localOnly && merged.strictZdr && merged.redactOutboundSecrets)
+  const derivedProfile = merged.localOnly
     ? 'lockdown'
     : (merged.strictZdr && merged.redactOutboundSecrets && (merged.ephemeralSession || scopeAllow.length > 0 || scopeDeny.length > 0))
       ? 'hardened'
@@ -440,6 +440,12 @@ const OUTBOUND_SECRET_PATTERNS = [
   /\bsk-proj-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9._~+\/=-])/g,
   /\bsk-or-v1-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9._~+\/=-])/g,
   /\bsk-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9._~+\/=-])/g,
+  /\bxai-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9._~+\/=-])/g,
+  /\bLLM\|[0-9]+\|[A-Za-z0-9_-]{16,}(?![A-Za-z0-9._~+\/=-])/g,
+  /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}(?![A-Za-z0-9._~+\/=-])/g,
+  /\bwhsec_[A-Za-z0-9]{20,}(?![A-Za-z0-9._~+\/=-])/g,
+  /\b(?:npm|glpat|dop_v1)[_-][A-Za-z0-9_-]{16,}(?![A-Za-z0-9._~+\/=-])/g,
+  /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}(?![A-Za-z0-9._~+\/=-])/g,
   /\b(?:ghp|gho|ghu|ghs|ghr|github_pat|hf)_[A-Za-z0-9_]{16,}(?![A-Za-z0-9._~+\/=-])/g,
   /\bAIza[0-9A-Za-z_-]{30,}(?![A-Za-z0-9._~+\/=-])/g,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/g,
@@ -554,6 +560,9 @@ export function redactDiagnostics(value, secrets = environmentSecrets(), seen = 
   const redact = text => {
     let result = text;
     for (const secret of sorted) result = result.split(secret).join('[redacted credential]');
+    for (const regex of OUTBOUND_SECRET_PATTERNS) {
+      result = result.replace(regex, '[redacted credential]');
+    }
     return result.replace(/\b(?:sk[-_]|(?:ghp|github_pat|hf)_)[A-Za-z0-9_-]{12,}(?![A-Za-z0-9._~+\/=-])/g, '[redacted credential]')
       .replace(/\bBearer\s+[A-Za-z0-9._~+\/=-]{12,}/gi, 'Bearer [redacted credential]');
   };

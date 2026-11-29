@@ -2,10 +2,10 @@
 
 const choice = (name, value, label) => `<label><input type="radio" name="${name}" value="${value}"><span>${label}</span></label>`;
 const SETTINGS_ICONS = {
-  general: '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3"/><path d="M10 2.5v2M10 15.5v2M3.5 10h2M14.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4"/></svg>',
-  models: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 12 8l5.5 2-5.5 2-2 5.5L8 12l-5.5-2L8 8z"/></svg>',
+  general: '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.8" y="3.5" width="14.4" height="13" rx="2"/><path d="M2.8 7.5h14.4"/></svg>',
+  models: '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5.5" y="5.5" width="9" height="9" rx="1.6"/><path d="M8 2.5v3M12 2.5v3M8 14.5v3M12 14.5v3M2.5 8h3M2.5 12h3M14.5 8h3M14.5 12h3"/></svg>',
   autonomy: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h12"/><circle cx="7.5" cy="6" r="1.8"/><circle cx="13" cy="10" r="1.8"/><circle cx="9" cy="14" r="1.8"/></svg>',
-  memory: '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="2.5"/><path d="M10 3.5v2M10 14.5v2"/></svg>',
+  memory: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5 3 8l7 3.5L17 8zM3 11.5 10 15l7-3.5"/></svg>',
   import: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0-3.2-3.2M10 12l3.2-3.2M4 13.5v2A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5v-2"/></svg>',
   schedules: '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.8"/><path d="M10 6.2V10l2.8 1.8"/></svg>',
   tools: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2.5 6 2.8v4.8c0 3.8-2.6 6.3-6 7.4-3.4-1.1-6-3.6-6-7.4V5.3z"/></svg>',
@@ -1716,7 +1716,7 @@ function syncUnifiedCatalogBar() {
   }
   const pills = [
     `<button type="button" class="transparency-cat-pill${unifiedCatalogProvider === 'all' ? ' active' : ''}" data-unified-cat="all">All (${connected.length})</button>`,
-    ...connected.map(p => `<button type="button" class="transparency-cat-pill${unifiedCatalogProvider === p.id ? ' active' : ''}" data-unified-cat="${p.id}">${escapeHTML(p.label)}</button>`)
+    ...connected.map(p => `<button type="button" class="transparency-cat-pill${unifiedCatalogProvider === p.id ? ' active' : ''}" data-unified-cat="${escapeHTML(p.id)}">${escapeHTML(p.label)}</button>`)
   ].join('');
   if (pillsEl.dataset.lastHtml !== pills) {
     pillsEl.dataset.lastHtml = pills;
@@ -1856,15 +1856,24 @@ function renderSettingsSearchResults(rawQuery) {
   for (const tab of SETTINGS_TABS) {
     const paneEl = $(`#settings-pane-${tab.id}`);
     if (!paneEl) continue;
-    const candidates = [...paneEl.querySelectorAll('.settings-card, .setting-row, .shortcut-row, .transparency-card, .settings-limits label, .settings-field-block')];
+    // Also index the tab's own label & hint so searching "privacy", "audit", "airgap", "cron", etc. always surfaces the right section.
+    const tabHay = `${tab.label} ${tab.hint || ''}`.toLowerCase();
+    if (tabHay.includes(q)) {
+      const tabKey = `${tab.id}::__tab__`;
+      if (!seen.has(tabKey)) {
+        seen.add(tabKey);
+        matches.push({ tabId: tab.id, tabLabel: tab.label, subtab: null, title: tab.label, desc: tab.hint || '', targetEl: paneEl });
+      }
+    }
+    const candidates = [...paneEl.querySelectorAll('.settings-card, .setting-row, .shortcut-row, .transparency-card, .settings-limits label, .settings-field-block, .privacy-hero, details.settings-disclosure > summary, details.privacy-audit-disclosure > summary')];
     for (const el of candidates) {
       if (el.hidden || el.classList.contains('hidden') || el.closest('[hidden]:not([role="tabpanel"])')) continue;
       if (el.classList.contains('settings-card') && el.querySelector('.setting-row')) {
-        const head = el.querySelector('.settings-card-head');
-        const hText = (head?.textContent || '').trim();
+        const head = el.querySelector('.settings-card-head, .permission-gate-header');
+        const hText = `${head?.textContent || ''} ${el.dataset?.searchKeywords || ''}`.trim();
         if (!hText || !hText.toLowerCase().includes(q)) continue;
-        const title = truncateWord(head.querySelector('h4, h3')?.textContent || tab.label, 68);
-        const desc = truncateWord(head.querySelector('p')?.textContent || '', 130);
+        const title = truncateWord(head?.querySelector('h4, h3, strong')?.textContent || tab.label, 68);
+        const desc = truncateWord(head?.querySelector('p')?.textContent || '', 130);
         const key = `${tab.id}::${title}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -1983,6 +1992,13 @@ async function selectSettingsPane(pane, options = {}) {
     if (targetEl) {
       requestAnimationFrame(() => targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' }));
     }
+  } else {
+    const bodyScroller = $('#settings-dialog .settings-body');
+    const paneEl = $(`#settings-pane-${pane}`);
+    if (bodyScroller) bodyScroller.scrollTop = 0;
+    if (paneEl) paneEl.scrollTop = 0;
+    const dlg = $('#settings-dialog');
+    if (dlg) dlg.scrollTop = 0;
   }
 }
 async function openSettings(pane = 'general', options = {}) {
@@ -2000,6 +2016,7 @@ async function openSettings(pane = 'general', options = {}) {
   if (!$('#settings-dialog').open) $('#settings-dialog').showModal();
   await selectSettingsPane(pane, options);
 }
+window.openSettings = openSettings;
 async function saveSetting(action, body, task = settingsTask()) {
   if (settingsBusy) return;
   const id = task?.id || null;
@@ -2405,7 +2422,7 @@ $('#drafts-clear').addEventListener('click', async () => {
   if (!ok) return;
   composerDrafts.clear(); composerDraftTimes.clear(); saveComposerDraft('welcome', ''); $('#composer-input').value = ''; resizeComposer(); renderComposer(); settingsFeedback(draftStorageAvailable ? 'Saved drafts cleared.' : 'Could not clear stored drafts.', !draftStorageAvailable);
 });
-$('#benchmark-open')?.addEventListener('click', () => { $('#settings-dialog')?.close(); openBenchmark(); });
+$('#benchmark-open')?.addEventListener('click', () => { openBenchmark(); });
 $('#welcome-create')?.addEventListener('click', () => { $('#settings-dialog')?.close(); openCreate(); });
 $('#qol-reset-layout')?.addEventListener('click', () => {
   window.G0DQol?.resetLayout?.();

@@ -717,7 +717,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const body=await readBody(req);
           const srcTask = runtime.getTask(id);
           await loadSelected([...(srcTask.providers || []), ...(srcTask.answerRace?.models || []), ...(srcTask.answerRace?.judge ? [srcTask.answerRace.judge] : [])]);
-          const forked=await runtime.forkTask(id,{title:body.title,fromHash:body.fromHash});
+          const forked=await runtime.forkTask(id,{title:body.title,fromHash:body.fromHash,upToSeq:body.upToSeq});
           return send(res,201,{task:publicTask(forked,runtime)});
         }
         if(req.method==='GET'&&action==='transcript'){
