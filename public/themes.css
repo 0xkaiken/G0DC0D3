@@ -131,7 +131,7 @@ html[data-theme-animated="true"] .welcome {
 /* ── 3. Alabaster Light ────────────────────────────────────────────────────── */
 /* Inherits :root[data-theme="light"] cleanly from styles.css & workspace.css. */
 
-/* ── 4. Vino — Barolo Velvet (Deep Garnet-Espresso Ground with Smoky Grape & Twilight Indigo Accents) ── */
+/* ── 4. Vino — Barolo Velvet (Deep Garnet-Espresso Ground with Near-Black Aubergine & Midnight Indigo Accents) ── */
 :root[data-theme-skin="nocturne"] {
   --bg: #0e0508;
   --panel: #16080d;
@@ -139,56 +139,57 @@ html[data-theme-animated="true"] .welcome {
   --panel-soft: #1b0a10;
   --surface-solid: #18090e;
   --bg-elevated: #12060a;
-  --line: #3a1926;
-  --line-subtle: #28101a;
-  --control-line: #542840;
+  --line: #361724;
+  --line-subtle: #250f19;
+  --control-line: #3d2147;
   --text: #f6eff1;
   --text-secondary: #d8c6cd;
-  --muted: #a68c97;
-  --subtle: #8c707d;
-  --code: #dfd4f0;
-  --signal: #8463a8;
-  --signal-surface: rgba(118, 84, 156, 0.24);
-  --signal-line: rgba(146, 112, 184, 0.48);
-  --violet: #9f80c0;
-  --violet-dark: #2c1a3f;
-  --lime: #6d7fb5;
-  --red: #c25b6e;
-  --amber: #b48598;
-  --blue: #7d90c7;
-  --on-accent: #faf7fc;
+  --muted: #a48a95;
+  --subtle: #8a6e7b;
+  --code: #cbbad9;
+  --signal: #5c3d7a;
+  --signal-surface: rgba(54, 31, 78, 0.44);
+  --signal-line: rgba(94, 62, 126, 0.56);
+  --violet: #6e4f8f;
+  --violet-dark: #1d102b;
+  --lime: #4c5a8a;
+  --red: #b84f63;
+  --amber: #a87a8d;
+  --blue: #58699c;
+  --on-accent: #f6f1fa;
 }
 :root[data-theme-skin="nocturne"] .composer-form {
   background: linear-gradient(180deg, #1d0b12 0%, #15080d 100%);
-  border-color: rgba(132, 99, 168, 0.38);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.54), 0 0 0 1px rgba(109, 127, 181, 0.16);
+  border-color: rgba(82, 52, 112, 0.44);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(62, 74, 114, 0.18);
 }
 :root[data-theme-skin="nocturne"] .composer-form:focus-within {
-  border-color: rgba(159, 128, 192, 0.64);
-  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.62), 0 0 22px rgba(132, 99, 168, 0.24), 0 0 16px rgba(109, 127, 181, 0.16);
+  border-color: rgba(110, 79, 143, 0.68);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.66), 0 0 22px rgba(54, 31, 78, 0.38), 0 0 16px rgba(48, 58, 96, 0.22);
 }
 :root[data-theme-skin="nocturne"] .message-user .message-body {
   background: #1f0c14;
-  border-color: #3f1d2e;
+  border-color: #3a1a2b;
 }
 :root[data-theme-skin="nocturne"] .ultra-switch.enabled,
 :root[data-theme-skin="nocturne"] .ultra-switch[aria-checked="true"] {
-  background: linear-gradient(135deg, rgba(112, 78, 148, 0.42) 0%, rgba(78, 94, 148, 0.38) 100%);
-  border-color: rgba(159, 128, 192, 0.58);
-  color: #f6f2fb;
-  box-shadow: 0 0 16px rgba(112, 78, 148, 0.24);
+  background: linear-gradient(135deg, rgba(46, 24, 68, 0.76) 0%, rgba(32, 40, 72, 0.68) 100%);
+  border-color: rgba(102, 71, 134, 0.58);
+  color: #f4eef9;
+  box-shadow: 0 0 14px rgba(46, 24, 68, 0.36);
 }
 :root[data-theme-skin="nocturne"] .inline-file-link {
-  color: #b7c3e6;
-  border-color: rgba(109, 127, 181, 0.44);
-  background: rgba(84, 100, 152, 0.18);
+  color: #a8b2d6;
+  border-color: rgba(76, 90, 138, 0.48);
+  background: rgba(42, 49, 82, 0.32);
 }
 :root[data-theme-skin="nocturne"] .composer-send:not(:disabled):not(.is-stop-mode) {
-  background: linear-gradient(135deg, #6b4c8c 0%, #4b5c91 100%);
-  color: #faf7fc;
+  background: linear-gradient(135deg, #3c2457 0%, #2b355c 100%);
+  border: 1px solid rgba(110, 79, 143, 0.45);
+  color: #f6f1fa;
 }
 :root[data-theme-skin="nocturne"] .wordmark {
-  text-shadow: 0 0 16px rgba(132, 99, 168, 0.34), 0 0 9px rgba(109, 127, 181, 0.22);
+  text-shadow: 0 0 14px rgba(82, 52, 112, 0.42), 0 0 8px rgba(56, 68, 110, 0.28);
 }
 
 /* ── 5. Psychedelic Melt (Animated liquid plasma & iridescent spectrum) ─────── */
@@ -754,8 +755,8 @@ html[data-theme-animated="true"] .welcome {
   border-color: rgba(0, 0, 0, 0.14);
 }
 .theme-swatch-nocturne {
-  background: linear-gradient(135deg, #16080d 0%, #451424 44%, #6b4c8c 76%, #56689e 100%);
-  border-color: rgba(146, 112, 184, 0.48);
+  background: linear-gradient(135deg, #0e0508 0%, #3a111f 42%, #36204d 76%, #283154 100%);
+  border-color: rgba(94, 62, 126, 0.56);
 }
 .theme-swatch-psychedelic {
   background: linear-gradient(125deg, #1b0536 0%, #ff2a9d 28%, #ffb830 52%, #00f5d4 76%, #7b2cbf 100%);
@@ -795,11 +796,11 @@ html[data-theme-animated="true"] .welcome {
   --caret-color: #fafafa;
 }
 :root[data-theme-skin="nocturne"] {
-  --scrollbar-thumb: rgba(146, 112, 184, 0.50);
-  --scrollbar-thumb-hover: rgba(125, 144, 199, 0.76);
-  --selection-bg: rgba(118, 84, 156, 0.54);
+  --scrollbar-thumb: rgba(78, 50, 108, 0.62);
+  --scrollbar-thumb-hover: rgba(102, 71, 134, 0.84);
+  --selection-bg: rgba(64, 38, 92, 0.64);
   --selection-fg: #f8f5fc;
-  --caret-color: #9f80c0;
+  --caret-color: #7d5da0;
 }
 :root[data-theme-skin="obsidian"] {
   --scrollbar-thumb: rgba(140, 122, 176, 0.32);
