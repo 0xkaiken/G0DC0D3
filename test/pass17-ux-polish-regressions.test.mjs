@@ -54,4 +54,9 @@ test('pass17: P0 fixes — draining/deferred in 304 crewSig, chooseTab before fi
   assert.ok(!wsCss.includes('min-width: max-content; width: 100%; border-bottom: 1px solid rgba(128, 128, 128, 0.08);'), 'Split diff row must not force min-width: max-content');
   assert.ok(wsCss.includes('position: sticky;') && wsCss.includes('.inspector .inspector-title'), 'Inspector header must be sticky');
   assert.ok(conclaveJs.includes('Math.max(120, bannerW - 20)'), 'Conclave Stage verdict banner must clamp text width cleanly');
+
+  // 6) Expandable & scrollable live thinking box (clickable ticker, height expand toggle, scroll-lock + ↓ Live)
+  assert.ok(appJs.includes('data-open-live-thinking') && appJs.includes('data-expand-thinking') && appJs.includes('data-thinking-follow'), 'Live thinking box must support ticker click, height expand, and ↓ Live follow pill');
+  assert.ok(appJs.includes('function wireLiveThinkingScroll('), 'Live thinking box must wire scroll-lock pinning during fast token streaming');
+  assert.ok(wsCss.includes('.thinking-block.is-tall .thinking-body') && wsCss.includes('resize: vertical;'), 'Thinking box must support expanded tall height and vertical drag resize');
 });
