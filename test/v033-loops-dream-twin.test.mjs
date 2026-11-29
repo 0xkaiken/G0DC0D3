@@ -172,3 +172,94 @@ test('v0.3.3 Loops frontend CSP hygiene: zero inline style= in loops.js and inde
   assert.ok(indexHtml.includes('id="loops-sidebar-btn"'));
   assert.ok(indexHtml.includes('id="loops-view"'));
 });
+
+test('v0.3.3 Memory & Data Command Center: inline edit, pin/mute, capture policy, bulk actions & export', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-mem-cc-test-'));
+  const app = await createApp({ dataDir: tmpDir, auth: false, startScheduler: false });
+  const baseUrl = await app.listen(0);
+  const mutHeaders = { 'content-type': 'application/json', origin: baseUrl, 'x-g0d-request': '1' };
+  try {
+    // 1. Create two memories of different kinds
+    const m1 = await (await fetch(`${baseUrl}/api/memory`, {
+      method: 'POST',
+      headers: mutHeaders,
+      body: JSON.stringify({ title: 'Concise replies', content: 'Always keep answers crisp and minimal.', kind: 'preference', tags: ['style'] }),
+    })).json();
+    const m2 = await (await fetch(`${baseUrl}/api/memory`, {
+      method: 'POST',
+      headers: mutHeaders,
+      body: JSON.stringify({ title: 'Legacy deploy note', content: 'Old staging URL note.', kind: 'episode', tags: ['ops'] }),
+    })).json();
+    assert.ok(m1.memory?.id && m2.memory?.id);
+
+    // 2. Inline edit + pin m1, mute m2
+    const edit1 = await (await fetch(`${baseUrl}/api/memory/${m1.memory.id}`, {
+      method: 'PATCH',
+      headers: mutHeaders,
+      body: JSON.stringify({ title: 'Ultra-concise replies', pinned: true, tags: ['style', 'zen'] }),
+    })).json();
+    assert.equal(edit1.memory.title, 'Ultra-concise replies');
+    assert.equal(edit1.memory.pinned, true);
+
+    const mute2 = await (await fetch(`${baseUrl}/api/memory/${m2.memory.id}`, {
+      method: 'PATCH',
+      headers: mutHeaders,
+      body: JSON.stringify({ muted: true }),
+    })).json();
+    assert.equal(mute2.memory.muted, true);
+
+    // 3. Verify muted memory is NEVER injected by relevantForTask, while pinned IS injected
+    const recalled = app.runtime.memory.relevantForTask({ id: 't1', title: 'Old staging URL', objective: 'Check old staging URL note' });
+    assert.ok(recalled.some(m => m.id === m1.memory.id), 'Pinned memory must be prioritized');
+    assert.ok(!recalled.some(m => m.id === m2.memory.id), 'Muted memory must never be injected');
+
+    // 4. Overview returns stats, exact promptPreview (without muted), and dataVault
+    const ov = await (await fetch(`${baseUrl}/api/memory/overview`)).json();
+    assert.equal(ov.stats.total, 2);
+    assert.equal(ov.stats.pinnedCount, 1);
+    assert.equal(ov.stats.mutedCount, 1);
+    assert.ok(ov.promptPreview.includes('Ultra-concise replies'));
+    assert.ok(!ov.promptPreview.includes('Legacy deploy note'));
+
+    // 5. Capture policy blocks disabled kind and Never-Remember keywords on auto-admission
+    await fetch(`${baseUrl}/api/memory/policy`, {
+      method: 'PATCH',
+      headers: mutHeaders,
+      body: JSON.stringify({ autoCapture: { episode: false }, neverRememberPatterns: ['ProjectX-Secret'] }),
+    });
+    assert.throws(() => app.runtime.memory.saveMemory({
+      title: 'Auto episode',
+      content: 'Should be blocked by autoCapture.episode=false',
+      kind: 'episode',
+      checkAdmission: true,
+    }), /MEMORY_CAPTURE_DISABLED|paused/);
+    assert.throws(() => app.runtime.memory.saveMemory({
+      title: 'Client note',
+      content: 'Details about ProjectX-Secret roadmap',
+      kind: 'fact',
+      checkAdmission: true,
+    }), /Never Remember/);
+
+    // 6. Export JSON & Markdown
+    const expJson = await fetch(`${baseUrl}/api/memory/export?format=json`);
+    assert.equal(expJson.status, 200);
+    const parsedExport = await expJson.json();
+    assert.equal(parsedExport.count, 2);
+
+    const expMd = await fetch(`${baseUrl}/api/memory/export?format=md`);
+    assert.equal(expMd.status, 200);
+    const mdText = await expMd.text();
+    assert.ok(mdText.includes('Ultra-concise replies'));
+
+    // 7. Bulk delete cleans up
+    const bulkRes = await (await fetch(`${baseUrl}/api/memory/bulk`, {
+      method: 'POST',
+      headers: mutHeaders,
+      body: JSON.stringify({ ids: [m1.memory.id, m2.memory.id], action: 'delete' }),
+    })).json();
+    assert.equal(bulkRes.affected, 2);
+  } finally {
+    await app.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

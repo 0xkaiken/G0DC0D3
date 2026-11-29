@@ -754,13 +754,13 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
       <section class="settings-card memory-section">
         <div class="section-header-inline">
           <div>
-            <h4>Cross-session memory</h4>
-            <p class="field-help">Saved facts and conventions recalled automatically. Quick tip: type <code>/remember &lt;note&gt;</code> directly in chat.</p>
+            <h4>Memory &amp; Data</h4>
+            <p class="field-help">Inspect, edit, pin, mute, export, and govern everything GODMODƎ remembers about you. Tip: type <code>/remember &lt;note&gt;</code> in chat.</p>
           </div>
           <code class="memory-file-pill" id="memory-file-path"></code>
         </div>
         <div class="memory-search-row">
-          <input id="memory-search" type="search" placeholder="Search saved memories…" aria-label="Search saved memories" autocomplete="off">
+          <input id="memory-search" type="search" placeholder="Search saved memories, tags, or topics…" aria-label="Search saved memories" autocomplete="off">
         </div>
         <div id="memory-list" class="memory-list"></div>
         <details class="memory-add-disclosure" id="memory-add-disclosure">
@@ -770,6 +770,14 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
               <div><label class="field-label" for="memory-title">Title</label><input id="memory-title" type="text" maxlength="120" placeholder="e.g. Test runner convention" required></div>
               <div><label class="field-label" for="memory-scope">Scope</label><select id="memory-scope"><option value="global">Global (all projects)</option><option value="project">Current project</option></select></div>
             </div>
+            <label class="field-label" for="memory-kind">Category</label>
+            <select id="memory-kind">
+              <option value="preference">Preference</option>
+              <option value="convention">Convention</option>
+              <option value="decision">Decision</option>
+              <option value="fact" selected>Fact</option>
+              <option value="episode">Episode</option>
+            </select>
             <label class="field-label" for="memory-content">Details</label>
             <textarea id="memory-content" rows="3" maxlength="4000" placeholder="Always run npm test before committing changes." required></textarea>
             <label class="field-label" for="memory-tags">Tags <span class="optional">comma-separated</span></label>
@@ -1399,6 +1407,15 @@ async function cyclePermissionMode() {
 let memoryLoadSeq = 0;
 let skillsLoadSeq = 0;
 
+const memoryUiState = {
+  kind: 'all',
+  scope: 'all',
+  status: 'all',
+  editingId: null,
+  selectedIds: new Set(),
+  lastOverview: null,
+};
+
 async function loadMemorySettings(queryOverride) {
   const seq = ++memoryLoadSeq;
   const input = $('#memory-search');
@@ -1406,7 +1423,9 @@ async function loadMemorySettings(queryOverride) {
   const q = (input?.value || '').trim();
   const params = new URLSearchParams();
   if (q) params.set('q', q);
-  if (selectedId) params.set('taskId', selectedId);
+  if (memoryUiState.scope && memoryUiState.scope !== 'all') params.set('scope', memoryUiState.scope);
+  if (memoryUiState.kind && memoryUiState.kind !== 'all') params.set('kind', memoryUiState.kind);
+  if (memoryUiState.status && memoryUiState.status !== 'all') params.set('status', memoryUiState.status);
   const scopeSelect = $('#memory-scope');
   if (scopeSelect) {
     const projectOption = $('option[value="project"]', scopeSelect);
@@ -1417,9 +1436,15 @@ async function loadMemorySettings(queryOverride) {
     if (!selectedId && scopeSelect.value === 'project') scopeSelect.value = 'global';
   }
   try {
-    const res = await api(`/api/memory${params.toString() ? `?${params.toString()}` : ''}`);
+    const res = await api(`/api/memory/overview${params.toString() ? `?${params.toString()}` : ''}`);
     if (seq !== memoryLoadSeq) return;
+    memoryUiState.lastOverview = res;
     const memories = Array.isArray(res.memories) ? res.memories : [];
+    const stats = res.stats || { total: 0, activeCount: 0, mutedCount: 0, pinnedCount: 0, byKind: {}, estimatedTokens: 0 };
+    const policy = res.policy || { autoCapture: {}, neverRememberPatterns: [] };
+    const scopes = Array.isArray(res.scopes) ? res.scopes : [];
+    const vault = res.dataVault || {};
+
     const fileEl = $('#memory-file-path');
     if (fileEl) {
       const shortName = res.memoryFile ? res.memoryFile.split(/[\\/]/).slice(-2).join('/') : 'memory.md';
@@ -1428,24 +1453,146 @@ async function loadMemorySettings(queryOverride) {
     }
     const list = $('#memory-list');
     if (!list) return;
-    const filterBanner = q
-      ? `<div class="memory-filter-bar"><span class="field-help">Filtered by “${escapeHTML(q)}”</span><button type="button" class="button button-quiet" data-clear-memory-search>Clear filter</button></div>`
-      : '';
-    const consolidateBar = !q && memories.length >= 2
-      ? `<div class="memory-filter-bar"><span class="field-help">${memories.length} memories loaded</span><button type="button" class="button button-quiet" data-consolidate-memory title="Merge duplicate or stale memories cleanly">Consolidate</button></div>`
-      : '';
-    if (!memories.length) {
-      list.innerHTML = `${filterBanner}<p class="field-help">${q ? 'No matching memories found.' : 'No saved memories yet. Use /remember &lt;note&gt; or Add memory below.'}</p>`;
-      return;
-    }
-    list.innerHTML = filterBanner + consolidateBar + memories.map(mem => {
-      const isProject = typeof mem.scope === 'string' && mem.scope.startsWith('project:');
-      const scopeText = isProject ? `Project · ${mem.scope.slice('project:'.length).split(/[\\/]/).filter(Boolean).at(-1) || 'workspace'}` : 'Global';
-      const tagsHtml = Array.isArray(mem.tags) && mem.tags.length
-        ? `<div class="memory-tags">${mem.tags.map(t => `<span class="memory-tag">${escapeHTML(t)}</span>`).join('')}</div>`
-        : '';
-      return `<article class="memory-card"><div class="memory-card-top"><strong>${escapeHTML(mem.title)}</strong><span class="meta-chip ${isProject ? 'memory-scope-project' : 'memory-scope-global'}">${escapeHTML(scopeText)}</span><button type="button" class="button button-quiet memory-delete-btn" data-delete-memory="${escapeHTML(mem.id)}" aria-label="Delete memory ${escapeHTML(mem.title)}">Delete</button></div><p class="memory-card-body">${escapeHTML(mem.content)}</p><div class="memory-card-meta">${tagsHtml}<time title="${escapeHTML(mem.updatedAt)}">${escapeHTML(shortDate(mem.updatedAt))}</time></div></article>`;
-    }).join('');
+
+    const kindDefs = [
+      ['all', 'All', stats.total],
+      ['preference', 'Preferences', stats.byKind?.preference || 0],
+      ['convention', 'Conventions', stats.byKind?.convention || 0],
+      ['decision', 'Decisions', stats.byKind?.decision || 0],
+      ['fact', 'Facts', stats.byKind?.fact || 0],
+      ['episode', 'Episodes', stats.byKind?.episode || 0],
+    ];
+
+    const selectedCount = memoryUiState.selectedIds.size;
+    const commandHeader = `
+      <div class="mem-cc-strip">
+        <div class="mem-cc-chips" role="group" aria-label="Filter by memory category">
+          ${kindDefs.map(([k, label, cnt]) => `<button type="button" class="mem-chip-btn ${memoryUiState.kind === k && memoryUiState.status === 'all' ? 'is-active' : ''}" data-mem-filter-kind="${k}">${escapeHTML(label)} <span>${cnt}</span></button>`).join('')}
+          <button type="button" class="mem-chip-btn ${memoryUiState.status === 'pinned' ? 'is-active' : ''}" data-mem-filter-status="pinned">★ Pinned <span>${stats.pinnedCount || 0}</span></button>
+          <button type="button" class="mem-chip-btn ${memoryUiState.status === 'muted' ? 'is-active' : ''}" data-mem-filter-status="muted">Muted <span>${stats.mutedCount || 0}</span></button>
+        </div>
+        <div class="mem-cc-meta-row">
+          <select class="mem-scope-select" id="mem-cc-scope-filter" aria-label="Filter by scope">
+            <option value="all" ${memoryUiState.scope === 'all' ? 'selected' : ''}>All scopes (${stats.total})</option>
+            ${scopes.map(s => `<option value="${escapeHTML(s.scope)}" ${memoryUiState.scope === s.scope ? 'selected' : ''}>${escapeHTML(s.label)} (${s.count})</option>`).join('')}
+          </select>
+          <span class="meta-chip" title="Estimated tokens injected into new chats from active memories">~${stats.estimatedTokens || 0} tok/chat</span>
+          ${q ? '<button type="button" class="button button-quiet" data-clear-memory-search>Clear search</button>' : ''}
+        </div>
+        <details class="mem-cc-disclosure">
+          <summary>Preview exact prompt block &amp; capture guardrails</summary>
+          <div class="mem-cc-drawer">
+            <div class="mem-cc-block">
+              <strong>Injected into prompts right now</strong>
+              <pre class="mem-cc-pre">${escapeHTML(res.promptPreview || '(No active memories)')}</pre>
+            </div>
+            <div class="mem-cc-block">
+              <strong>What can be auto-remembered</strong>
+              <div class="mem-capture-row">
+                ${['preference', 'convention', 'decision', 'fact', 'episode'].map(k => `
+                  <label class="mem-capture-toggle">
+                    <input type="checkbox" data-mem-autocapture="${k}" ${policy.autoCapture?.[k] !== false ? 'checked' : ''}>
+                    <span>${escapeHTML(k)}</span>
+                  </label>
+                `).join('')}
+              </div>
+              <div class="mem-never-row">
+                <input type="text" id="mem-never-input" placeholder="Never remember keywords (comma-separated, e.g. client-x, secret-proj)" value="${escapeHTML((policy.neverRememberPatterns || []).join(', '))}">
+                <button type="button" class="button button-quiet" data-mem-save-policy>Save Rules</button>
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+    `;
+
+    const bulkBar = selectedCount > 0 ? `
+      <div class="mem-bulk-bar">
+        <span><strong>${selectedCount}</strong> selected</span>
+        <div class="mem-bulk-actions">
+          <button type="button" class="button button-quiet" data-mem-bulk="pin">★ Pin</button>
+          <button type="button" class="button button-quiet" data-mem-bulk="mute">Mute</button>
+          <button type="button" class="button button-quiet" data-mem-bulk="unmute">Unmute</button>
+          <button type="button" class="button button-quiet" data-mem-bulk="delete">Delete</button>
+          <button type="button" class="button button-quiet" data-mem-bulk-clear>Clear</button>
+        </div>
+      </div>
+    ` : '';
+
+    const cardsHtml = !memories.length
+      ? `<p class="field-help">${q || memoryUiState.kind !== 'all' || memoryUiState.status !== 'all' ? 'No matching memories for this filter.' : 'No saved memories yet. Use /remember &lt;note&gt; or Add memory below.'}</p>`
+      : memories.map(mem => {
+          const isProject = typeof mem.scope === 'string' && mem.scope.startsWith('project:');
+          const scopeText = isProject ? `Project · ${mem.scope.slice('project:'.length).split(/[\\/]/).filter(Boolean).at(-1) || 'workspace'}` : 'Global';
+          const isEditing = memoryUiState.editingId === mem.id;
+          const isChecked = memoryUiState.selectedIds.has(mem.id);
+          const tagsHtml = Array.isArray(mem.tags) && mem.tags.length
+            ? `<div class="memory-tags">${mem.tags.map(t => `<span class="memory-tag">${escapeHTML(t)}</span>`).join('')}</div>`
+            : '';
+
+          if (isEditing) {
+            return `
+              <article class="memory-card is-editing" data-mem-edit-card="${escapeHTML(mem.id)}">
+                <div class="two-fields">
+                  <input type="text" class="mem-edit-title" maxlength="120" value="${escapeHTML(mem.title)}" aria-label="Edit title">
+                  <select class="mem-edit-kind" aria-label="Edit category">
+                    ${['preference', 'convention', 'decision', 'fact', 'episode'].map(k => `<option value="${k}" ${mem.kind === k ? 'selected' : ''}>${k}</option>`).join('')}
+                  </select>
+                </div>
+                <textarea class="mem-edit-content" rows="3" maxlength="4000" aria-label="Edit content">${escapeHTML(mem.content)}</textarea>
+                <input type="text" class="mem-edit-tags" maxlength="240" value="${escapeHTML((mem.tags || []).join(', '))}" placeholder="tags, comma-separated" aria-label="Edit tags">
+                <div class="mem-edit-actions">
+                  <button type="button" class="button button-primary" data-mem-save-edit="${escapeHTML(mem.id)}">Save</button>
+                  <button type="button" class="button button-quiet" data-mem-cancel-edit>Cancel</button>
+                </div>
+              </article>
+            `;
+          }
+
+          return `
+            <article class="memory-card ${mem.muted ? 'is-muted' : ''} ${mem.pinned ? 'is-pinned' : ''}">
+              <div class="memory-card-top">
+                <label class="mem-select-box"><input type="checkbox" data-mem-select="${escapeHTML(mem.id)}" ${isChecked ? 'checked' : ''} aria-label="Select ${escapeHTML(mem.title)}"></label>
+                <strong>${escapeHTML(mem.title)}</strong>
+                <span class="meta-chip">${escapeHTML(mem.kind || 'fact')}</span>
+                <span class="meta-chip ${isProject ? 'memory-scope-project' : 'memory-scope-global'}">${escapeHTML(scopeText)}</span>
+                ${mem.pinned ? '<span class="meta-chip mem-chip-pin">★ Pinned</span>' : ''}
+                ${mem.muted ? '<span class="meta-chip mem-chip-mute">Muted</span>' : ''}
+                <div class="mem-card-actions">
+                  <button type="button" class="button button-quiet mem-act-btn" data-mem-toggle-pin="${escapeHTML(mem.id)}" data-mem-pinned="${mem.pinned ? '1' : '0'}" title="${mem.pinned ? 'Unpin memory' : 'Pin memory (always inject)'}">${mem.pinned ? 'Unpin' : 'Pin'}</button>
+                  <button type="button" class="button button-quiet mem-act-btn" data-mem-toggle-mute="${escapeHTML(mem.id)}" data-mem-muted="${mem.muted ? '1' : '0'}" title="${mem.muted ? 'Unmute memory' : 'Mute (keep locally, never inject)'}">${mem.muted ? 'Unmute' : 'Mute'}</button>
+                  <button type="button" class="button button-quiet mem-act-btn" data-mem-edit="${escapeHTML(mem.id)}">Edit</button>
+                  <button type="button" class="button button-quiet memory-delete-btn" data-delete-memory="${escapeHTML(mem.id)}" aria-label="Delete memory ${escapeHTML(mem.title)}">Delete</button>
+                </div>
+              </div>
+              <p class="memory-card-body">${escapeHTML(mem.content)}</p>
+              <div class="memory-card-meta">
+                ${tagsHtml}
+                <span class="mem-recall-note">Recalled ${Number(mem.accessCount || 0)}×</span>
+                <time title="${escapeHTML(mem.updatedAt)}">${escapeHTML(shortDate(mem.updatedAt))}</time>
+              </div>
+            </article>
+          `;
+        }).join('');
+
+    const vaultFooter = `
+      <div class="mem-vault-bar">
+        <div class="mem-vault-counts">
+          <strong>Your Local Data:</strong>
+          <span>${vault.memoriesCount ?? stats.total} memories</span>
+          <span>· ${vault.tasksCount ?? 0} threads</span>
+          <span>· ${vault.twinSamples ?? 0} twin samples</span>
+          <span>· ${vault.dreamsCount ?? 0} dreams</span>
+        </div>
+        <div class="mem-vault-actions">
+          <button type="button" class="button button-quiet" data-consolidate-memory title="Merge duplicate or stale memories cleanly">Consolidate</button>
+          <a class="button button-quiet" href="/api/memory/export?format=json" download="godmode-memories.json">Export JSON</a>
+          <a class="button button-quiet" href="/api/memory/export?format=md" download="godmode-memories.md">Export MD</a>
+        </div>
+      </div>
+    `;
+
+    list.innerHTML = commandHeader + bulkBar + cardsHtml + vaultFooter;
   } catch (error) {
     if (seq !== memoryLoadSeq) return;
     setText('#memory-list', error.message);
@@ -1474,11 +1621,128 @@ async function loadSkillsSettings() {
   }
 }
 
+$('#memory-list')?.addEventListener('change', async event => {
+  if (event.target.id === 'mem-cc-scope-filter') {
+    memoryUiState.scope = event.target.value || 'all';
+    await loadMemorySettings();
+    return;
+  }
+  const selBox = event.target.closest('[data-mem-select]');
+  if (selBox) {
+    const id = selBox.dataset.memSelect;
+    if (selBox.checked) memoryUiState.selectedIds.add(id);
+    else memoryUiState.selectedIds.delete(id);
+    await loadMemorySettings();
+    return;
+  }
+  const autoCap = event.target.closest('[data-mem-autocapture]');
+  if (autoCap) {
+    const kind = autoCap.dataset.memAutocapture;
+    try {
+      await api('/api/memory/policy', { method: 'PATCH', body: JSON.stringify({ autoCapture: { [kind]: Boolean(autoCap.checked) } }) });
+      toast(`Auto-remember for ${kind} ${autoCap.checked ? 'enabled' : 'paused'}.`);
+    } catch (err) {
+      toast(err?.message || 'Could not update capture policy.');
+    }
+  }
+});
+
 $('#memory-list')?.addEventListener('click', async event => {
   if (event.target.closest('[data-clear-memory-search]')) {
     const inp = $('#memory-search');
     if (inp) inp.value = '';
     await loadMemorySettings('');
+    return;
+  }
+  const kindBtn = event.target.closest('[data-mem-filter-kind]');
+  if (kindBtn) {
+    memoryUiState.kind = kindBtn.dataset.memFilterKind || 'all';
+    memoryUiState.status = 'all';
+    await loadMemorySettings();
+    return;
+  }
+  const statusBtn = event.target.closest('[data-mem-filter-status]');
+  if (statusBtn) {
+    const next = statusBtn.dataset.memFilterStatus;
+    memoryUiState.status = memoryUiState.status === next ? 'all' : next;
+    memoryUiState.kind = 'all';
+    await loadMemorySettings();
+    return;
+  }
+  const pinBtn = event.target.closest('[data-mem-toggle-pin]');
+  if (pinBtn) {
+    const id = pinBtn.dataset.memTogglePin;
+    const pinned = pinBtn.dataset.memPinned === '1';
+    try {
+      await api(`/api/memory/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ pinned: !pinned }) });
+      toast(!pinned ? '★ Memory pinned (always injected).' : 'Memory unpinned.');
+      await loadMemorySettings();
+    } catch (err) { toast(err?.message || 'Could not update pin.'); }
+    return;
+  }
+  const muteBtn = event.target.closest('[data-mem-toggle-mute]');
+  if (muteBtn) {
+    const id = muteBtn.dataset.memToggleMute;
+    const muted = muteBtn.dataset.memMuted === '1';
+    try {
+      await api(`/api/memory/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ muted: !muted }) });
+      toast(!muted ? 'Memory muted (kept locally, excluded from prompts).' : 'Memory unmuted.');
+      await loadMemorySettings();
+    } catch (err) { toast(err?.message || 'Could not update mute.'); }
+    return;
+  }
+  const editBtn = event.target.closest('[data-mem-edit]');
+  if (editBtn) {
+    memoryUiState.editingId = editBtn.dataset.memEdit;
+    await loadMemorySettings();
+    return;
+  }
+  if (event.target.closest('[data-mem-cancel-edit]')) {
+    memoryUiState.editingId = null;
+    await loadMemorySettings();
+    return;
+  }
+  const saveEditBtn = event.target.closest('[data-mem-save-edit]');
+  if (saveEditBtn) {
+    const id = saveEditBtn.dataset.memSaveEdit;
+    const card = saveEditBtn.closest('[data-mem-edit-card]');
+    const title = card?.querySelector('.mem-edit-title')?.value?.trim() || '';
+    const kind = card?.querySelector('.mem-edit-kind')?.value || 'fact';
+    const content = card?.querySelector('.mem-edit-content')?.value?.trim() || '';
+    const tags = (card?.querySelector('.mem-edit-tags')?.value || '').split(',').map(s => s.trim()).filter(Boolean);
+    try {
+      await api(`/api/memory/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ title, kind, content, tags }) });
+      memoryUiState.editingId = null;
+      toast('Memory updated.');
+      await loadMemorySettings();
+    } catch (err) { toast(err?.message || 'Could not save memory.'); }
+    return;
+  }
+  if (event.target.closest('[data-mem-save-policy]')) {
+    const raw = $('#mem-never-input')?.value || '';
+    const neverRememberPatterns = raw.split(',').map(s => s.trim()).filter(Boolean);
+    try {
+      await api('/api/memory/policy', { method: 'PATCH', body: JSON.stringify({ neverRememberPatterns }) });
+      toast('Saved Memory & Never-Remember rules.');
+      await loadMemorySettings();
+    } catch (err) { toast(err?.message || 'Could not save rules.'); }
+    return;
+  }
+  if (event.target.closest('[data-mem-bulk-clear]')) {
+    memoryUiState.selectedIds.clear();
+    await loadMemorySettings();
+    return;
+  }
+  const bulkBtn = event.target.closest('[data-mem-bulk]');
+  if (bulkBtn) {
+    const action = bulkBtn.dataset.memBulk;
+    const ids = [...memoryUiState.selectedIds];
+    try {
+      const res = await api('/api/memory/bulk', { method: 'POST', body: JSON.stringify({ ids, action }) });
+      memoryUiState.selectedIds.clear();
+      toast(`Bulk ${action}: ${res.affected || 0} memories updated.`);
+      await loadMemorySettings();
+    } catch (err) { toast(err?.message || 'Bulk action failed.'); }
     return;
   }
   const consolidateBtn = event.target.closest('[data-consolidate-memory]');
@@ -2409,7 +2673,8 @@ $('#memory-add-form').addEventListener('submit', async event => {
   if (submitBtn) submitBtn.disabled = true;
   settingsFeedback('Saving memory…');
   try {
-    const payload = { title, content, scope: scope === 'project' && selectedId ? 'project' : 'global', tags };
+    const kind = $('#memory-kind')?.value || 'fact';
+    const payload = { title, content, kind, scope: scope === 'project' && selectedId ? 'project' : 'global', tags };
     if (payload.scope === 'project') payload.taskId = selectedId;
     await api('/api/memory', { method: 'POST', body: JSON.stringify(payload) });
     $('#memory-add-form').reset();

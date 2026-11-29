@@ -5967,11 +5967,22 @@ function renderTimeline(events, total, task) {
   const suppressUnregisteredChecks = task.blocker?.code === 'UNREGISTERED_ACCEPTANCE';
   if (task.blocker?.message && !suppressUnregisteredChecks && !visiblePartial && !ACTIVE.has(task.status) && !TERMINAL.has(task.status)) messages.push(conversationMessage({ role: 'system', text: task.outcome ? `${task.outcome.label}\n\n${task.outcome.detail}` : task.blocker.message, raw: task.outcome ? task.blocker : null, time: task.updatedAt, key: `blocker-${task.id}` }, openDetails));
   if (task.workingSummary) {
-    const ws = task.workingSummary;
-    const modCount = typeof ws === 'object' && Array.isArray(ws.modifiedFiles) ? ws.modifiedFiles.length : 0;
-    const noteText = typeof ws === 'string' ? ws : (ws.note || 'Earlier history summarized into fresh-eyes state to keep context crisp.');
-    const compKey = `compact-${task.id}`;
-    messages.push(`<details class="compact-summary-card" data-disclosure="${escapeHTML(compKey)}" ${openDetails.has(compKey) ? 'open' : ''}><summary><span class="compact-badge">Compacted</span><span>Fresh-eyes context summary${modCount ? ` · ${modCount} modified ${modCount === 1 ? 'file' : 'files'}` : ''}</span></summary><p class="compact-summary-note">${escapeHTML(noteText)}</p></details>`);
+    const lastCompactedEvent = events.findLast(e => e.type === 'task.compacted');
+    const lastConversationEvent = conversationEvents.findLast(e =>
+      e.type === 'user.message'
+      || e.type === 'user.messages.applied'
+      || (e.type === 'model.response' && !e.data?.superseded)
+    );
+    const compactedAtTail = !lastConversationEvent
+      || !lastCompactedEvent
+      || Number(lastCompactedEvent.seq || 0) >= Number(lastConversationEvent.seq || 0);
+    if (compactedAtTail) {
+      const ws = task.workingSummary;
+      const modCount = typeof ws === 'object' && Array.isArray(ws.modifiedFiles) ? ws.modifiedFiles.length : 0;
+      const noteText = typeof ws === 'string' ? ws : (ws.note || 'Earlier history summarized into fresh-eyes state to keep context crisp.');
+      const compKey = `compact-${task.id}`;
+      messages.push(`<details class="compact-summary-card" data-disclosure="${escapeHTML(compKey)}" ${openDetails.has(compKey) ? 'open' : ''}><summary><span class="compact-badge">Compacted</span><span>Fresh-eyes context summary${modCount ? ` · ${modCount} modified ${modCount === 1 ? 'file' : 'files'}` : ''}</span></summary><p class="compact-summary-note">${escapeHTML(noteText)}</p></details>`);
+    }
   }
   if (ACTIVE.has(task.status)) {
     const lastUserIdx = events.findLastIndex(e => ['user.message', 'user.messages.applied', 'conversation.rewound'].includes(e.type));
