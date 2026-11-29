@@ -5457,14 +5457,25 @@ function conversationMessage({ role, text, time, provider, key, raw, outcome, th
   const regenBtn = role === 'assistant' && Boolean(raw?.__isLatestRegeneratable)
     ? `<button type="button" class="copy-response regenerate-response" data-regenerate-last title="Regenerate response" aria-label="Regenerate response"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 10a5.5 5.5 0 1 1-1.6-3.9M15.5 4.5v3h-3"/></svg></button>`
     : '';
-  const avatarInner = role === 'user' ? 'U' : role === 'assistant' ? '' : '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 6.5v4.5M10 13.5v.5"/></svg>';
+  const isConclave = role === 'assistant' && Boolean(score);
+  const avatarHtml = role === 'system'
+    ? '<div class="message-avatar" aria-hidden="true"><svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 6.5v4.5M10 13.5v.5"/></svg></div>'
+    : '';
+  const authorHtml = isConclave
+    ? `<span class="conclave-msg-badge" title="Multi-model Conclave result">◈ Conclave</span>${provider ? `<strong class="message-author">${escapeHTML(provider)}</strong>` : ''}`
+    : role === 'system'
+      ? `<strong class="message-author">${title}</strong>`
+      : '';
+  const providerHtml = !isConclave && role === 'assistant' && provider
+    ? `<span class="message-provider">${escapeHTML(provider)}</span>`
+    : '';
   const editChatBtn = role === 'user' && selectedData?.task?.workspaceKind === 'conversation' && /^(objective|followup)-/.test(key)
     ? `<button type="button" class="button button-quiet edit-chat" data-edit-chat="${escapeHTML(key)}" aria-label="Edit or rewind this message">Edit / rewind</button>`
     : '';
   const actionsHtml = (regenBtn || forkHereBtn || saveSkillBtn || copyBtn || editChatBtn)
     ? `<span class="message-actions">${regenBtn}${forkHereBtn}${saveSkillBtn}${copyBtn}${editChatBtn}</span>`
     : '';
-  return `<article class="message message-${role}" data-message="${escapeHTML(key)}"><div class="message-avatar" aria-hidden="true">${avatarInner}</div><div class="message-main"><header class="message-header"><strong class="message-author">${title}</strong>${provider ? `<span class="message-provider">${escapeHTML(provider)}</span>` : ''}<time class="message-time" title="${escapeHTML(time)}">${escapeHTML(shortDate(time))}</time>${actionsHtml}</header>${['declined','partial'].includes(outcome?.kind) ? `<p class="reply-outcome" title="${outcome.source === 'text_heuristic' ? 'Detected from reply wording; no retry decision is made by this label.' : 'Reported by provider'}">${escapeHTML(outcome.label)}</p>` : ''}${thinkingHtml}${attachmentsHtml}<div class="message-body">${body}</div>${scorecard}${raw ? `<details class="message-raw" data-disclosure="raw-${escapeHTML(key)}" ${openDetails.has(`raw-${key}`) ? 'open' : ''}><summary>Response details</summary><pre tabindex="0" role="region" aria-label="Model response details">${escapeHTML(pretty(raw))}</pre></details>` : ''}</div></article>`;
+  return `<article class="message message-${role}${isConclave ? ' is-conclave-message' : ''}" data-message="${escapeHTML(key)}">${avatarHtml}<div class="message-main"><header class="message-header">${authorHtml}${providerHtml}<time class="message-time" title="${escapeHTML(time)}">${escapeHTML(shortDate(time))}</time>${actionsHtml}</header>${['declined','partial'].includes(outcome?.kind) ? `<p class="reply-outcome" title="${outcome.source === 'text_heuristic' ? 'Detected from reply wording; no retry decision is made by this label.' : 'Reported by provider'}">${escapeHTML(outcome.label)}</p>` : ''}${thinkingHtml}${attachmentsHtml}<div class="message-body">${body}</div>${scorecard}${raw ? `<details class="message-raw" data-disclosure="raw-${escapeHTML(key)}" ${openDetails.has(`raw-${key}`) ? 'open' : ''}><summary>Response details</summary><pre tabindex="0" role="region" aria-label="Model response details">${escapeHTML(pretty(raw))}</pre></details>` : ''}</div></article>`;
 }
 
 function shortUrlLabel(rawUrl) {
@@ -8497,7 +8508,7 @@ function buildStreamPreviewHtml(openDetails = null) {
   const footPart = paceLabel
     ? `<div class="stream-live-foot"><span class="stream-live-dot" aria-hidden="true"></span><span class="stream-live-rate">${escapeHTML(paceLabel)}</span></div>`
     : '';
-  return `<div class="stream-preview"><div class="message message-assistant"><div class="message-avatar" aria-hidden="true"></div><div class="message-main">${thinkingPart}${textPart}${footPart}</div></div></div>`;
+  return `<div class="stream-preview"><div class="message message-assistant"><div class="message-main">${thinkingPart}${textPart}${footPart}</div></div></div>`;
 }
 
 function wireLiveThinkingScroll(slot) {

@@ -266,12 +266,16 @@ body[data-app-mode="godmode"] .welcome-mode-sub { display: none !important; }
 .message-user .message-avatar { color: var(--text-secondary); background: var(--panel-raised); border-color: var(--line); }
 .message-system .message-avatar { color: var(--muted); background: transparent; border-color: transparent; }
 .message-main { min-width: 0; flex: 1; }
-.message-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; max-width: 100%; min-height: 28px; margin-bottom: 8px; }
+.message-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; max-width: 100%; min-height: 22px; margin-bottom: 4px; }
 .message-author { color: var(--text); font-size: .875rem; font-weight: 600; }
-.message-provider { min-width: 0; max-width: 100%; color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
+.message-provider { min-width: 0; max-width: 100%; color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; opacity: 0; transition: opacity .15s ease; }
 .message-time { margin-left: auto; color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; opacity: 0; transition: opacity .15s ease; }
+.conclave-msg-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--signal-line, var(--line)); background: var(--signal-surface, var(--panel-raised)); color: var(--signal, var(--text)); font-size: .7rem; font-weight: 600; letter-spacing: .02em; }
 .message-body { color: var(--text); font-size: 1rem; line-height: 1.72; overflow-wrap: anywhere; }
-.message-user .message-body { padding: 13px 16px; border: 1px solid #404045; border-radius: 12px; background: linear-gradient(135deg, #2b2b2e 0%, #2e2b31 100%); }
+.message-user .message-main { display: flex; flex-direction: column; align-items: flex-end; }
+.message-user .message-header { justify-content: flex-end; width: auto; max-width: min(78%, 680px); }
+.message-user .message-body { width: fit-content; max-width: min(78%, 680px); padding: 12px 17px; border: 1px solid #404045; border-radius: 16px; background: linear-gradient(135deg, #2b2b2e 0%, #2e2b31 100%); }
+.message-assistant .message-body { max-width: 100%; }
 .message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .message-body p + p { margin-top: 12px; }
 .message-code-block { margin: 16px 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--panel); }
@@ -1064,6 +1068,8 @@ dialog::backdrop { animation: backdropIn .2s ease-out; }
 .copy-response { position: static; width: 26px; height: 26px; padding: 4px; border: none; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; opacity: .72; transition: opacity .15s, background .15s, color .15s; flex: none; margin-left: 0; }
 .message-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-left: 6px; opacity: 0; transition: opacity .15s ease; }
 .message-actions .edit-chat { margin-left: 2px; padding: 3px 8px; font-size: .75rem; }
+.message:hover .message-provider,
+.message:focus-within .message-provider,
 .message:hover .message-time,
 .message:focus-within .message-time,
 .message:hover .message-actions,
@@ -1074,6 +1080,7 @@ dialog::backdrop { animation: backdropIn .2s ease-out; }
 .copy-response svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .copy-response.copied { color: var(--lime); opacity: 1 !important; }
 @media (hover: none) {
+  .message-provider,
   .message-time,
   .message-actions { opacity: 1; }
 }
@@ -1093,9 +1100,9 @@ dialog::backdrop { animation: backdropIn .2s ease-out; }
 /* Selected sidebar item accent */
 .task-item.selected { border-left: 2px solid var(--violet); padding-left: 8px; }
 
-/* Assistant message left accent on hover */
-.message.message-assistant { border-left: 2px solid transparent; padding-left: 2px; transition: border-color .2s; }
-.message.message-assistant:hover { border-left-color: rgba(193, 175, 255, .25); }
+/* Assistant message clean left rail (no distracting hover stripe) */
+.message.message-assistant { border-left: 0; padding-left: 0; }
+.message.message-assistant:hover { border-left-color: transparent; }
 
 /* Thinking indicator animated dots */
 .thinking-dots { display: inline-flex; gap: 3px; vertical-align: middle; margin-left: 4px; }
