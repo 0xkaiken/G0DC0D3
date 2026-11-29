@@ -90,7 +90,10 @@ test('pass21: Obsidian (id minimal) is the default dark theme and Absinthe (id o
   const { api, attrs } = await loadThemesModule();
   assert.ok(api, 'window.G0DThemes should be registered');
   const list = api.list();
-  assert.equal(list.length, 10, 'should preserve 10 curated studio themes');
+  assert.equal(list.length, 11, 'should preserve 11 curated studio themes including Mosaic');
+  assert.ok(list.some((t) => t.id === 'mosaic' && t.name === 'Mosaic'), 'Mosaic retro OS theme should be listed');
+  assert.equal(api.matchByQuery('retro')?.id, 'mosaic');
+  assert.equal(api.matchByQuery('1995')?.id, 'mosaic');
   assert.equal(list[0].id, 'minimal', 'Obsidian (minimal) should be first');
   assert.equal(list[0].name, 'Obsidian');
   assert.equal(list[0].badge, 'Default', 'Obsidian should carry Default badge');

@@ -3,17 +3,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseSkillMarkdown, saveUserSkill } from './skills.mjs';
 
+const MAX_SKILL_BYTES = 64 * 1024;
+const MAX_MCP_JSON_BYTES = 10 * 1024 * 1024;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function slugify(raw) {
   return String(raw || '')
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
+    .replace(/^[^a-z0-9]+|[-_]+$/g, '')
     .slice(0, 48) || 'imported-skill';
+}
+
+async function readBoundedText(filePath, maxBytes) {
+  const st = await fs.lstat(filePath);
+  if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes) return null;
+  return fs.readFile(filePath, 'utf8');
 }
 
 async function readJsonSafe(filePath) {
   try {
-    const raw = await fs.readFile(filePath, 'utf8');
+    const raw = await readBoundedText(filePath, MAX_MCP_JSON_BYTES);
+    if (!raw) return null;
     return JSON.parse(raw);
   } catch {
     return null;
@@ -29,16 +40,18 @@ async function scanMarkdownDir(dirPath, source, kind = 'flat') {
     if (kind === 'skill-folders' && ent.isDirectory()) {
       const skillFile = path.join(dirPath, ent.name, 'SKILL.md');
       try {
-        const raw = await fs.readFile(skillFile, 'utf8');
+        const raw = await readBoundedText(skillFile, MAX_SKILL_BYTES);
+        if (!raw) continue;
         const parsed = parseSkillMarkdown(raw);
         const body = (parsed.body || raw).trim();
         if (!body) continue;
-        const name = slugify(parsed.name || ent.name);
+        const name = slugify(parsed.meta?.name || ent.name);
+        const desc = String(parsed.meta?.description || `Imported from ${source}`).replace(/[\0\r\n]+/g, ' ').trim().slice(0, 220);
         found.push({
           id: `${source}:${name}`,
           source,
           name,
-          description: (parsed.description || `Imported from ${source}`).slice(0, 220),
+          description: desc,
           body: body.slice(0, 16000),
           filePath: skillFile
         });
@@ -46,17 +59,19 @@ async function scanMarkdownDir(dirPath, source, kind = 'flat') {
     } else if (kind === 'flat' && ent.isFile() && /\.(md|mdc)$/i.test(ent.name)) {
       const filePath = path.join(dirPath, ent.name);
       try {
-        const raw = await fs.readFile(filePath, 'utf8');
+        const raw = await readBoundedText(filePath, MAX_SKILL_BYTES);
+        if (!raw) continue;
         const parsed = parseSkillMarkdown(raw);
         const body = (parsed.body || raw).trim();
         if (!body) continue;
         const base = ent.name.replace(/\.(md|mdc)$/i, '');
-        const name = slugify(parsed.name || base);
+        const name = slugify(parsed.meta?.name || base);
+        const desc = String(parsed.meta?.description || `Imported from ${source}`).replace(/[\0\r\n]+/g, ' ').trim().slice(0, 220);
         found.push({
           id: `${source}:${name}`,
           source,
           name,
-          description: (parsed.description || `Imported from ${source}`).slice(0, 220),
+          description: desc,
           body: body.slice(0, 16000),
           filePath
         });
@@ -160,20 +175,27 @@ export async function importEcosystem({ dataDir, homeDir = os.homedir(), skillNa
   if (includeMcp && discovered._fullMcp.length) {
     const outPath = path.join(dataDir, 'mcp-servers.json');
     const existing = (await readJsonSafe(outPath)) || { mcpServers: {} };
-    existing.mcpServers = existing.mcpServers && typeof existing.mcpServers === 'object' ? existing.mcpServers : {};
+    const servers = existing.mcpServers && typeof existing.mcpServers === 'object' && !Array.isArray(existing.mcpServers)
+      ? Object.assign(Object.create(null), existing.mcpServers)
+      : Object.create(null);
     for (const srv of discovered._fullMcp) {
-      if (!existing.mcpServers[srv.name]) {
-        existing.mcpServers[srv.name] = {
-          ...(srv.command ? { command: srv.command, args: srv.args } : {}),
-          ...(srv.url ? { url: srv.url } : {}),
-          source: srv.source,
-          importedAt: new Date().toISOString()
-        };
-        importedMcpCount += 1;
-      }
+      if (FORBIDDEN_KEYS.has(srv.name) || Object.hasOwn(servers, srv.name)) continue;
+      servers[srv.name] = {
+        ...(srv.command ? { command: srv.command, args: srv.args } : {}),
+        ...(srv.url ? { url: srv.url } : {}),
+        source: srv.source,
+        importedAt: new Date().toISOString()
+      };
+      importedMcpCount += 1;
     }
-    await fs.mkdir(dataDir, { recursive: true });
-    await fs.writeFile(outPath, JSON.stringify(existing, null, 2));
+    await fs.mkdir(dataDir, { recursive: true, mode: 0o700 });
+    try {
+      const st = await fs.lstat(outPath);
+      if (st.isSymbolicLink()) throw new Error('Refusing to overwrite symlinked mcp-servers.json');
+    } catch (e) { if (e?.code !== 'ENOENT') throw e; }
+    const tmpPath = path.join(dataDir, `.mcp-servers.${process.pid}.${Date.now()}.tmp`);
+    await fs.writeFile(tmpPath, JSON.stringify({ mcpServers: servers }, null, 2), { mode: 0o600, flag: 'wx' });
+    await fs.rename(tmpPath, outPath);
   }
 
   return {

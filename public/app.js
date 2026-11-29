@@ -1129,7 +1129,9 @@ function formatClock(timeZone) {
 }
 
 function formatCountdown(targetIso) {
-  const diff = Math.max(0, new Date(targetIso || Date.now()).getTime() - Date.now());
+  const ts = Date.parse(targetIso || '');
+  if (!Number.isFinite(ts)) return 'Invalid date';
+  const diff = Math.max(0, ts - Date.now());
   const d = Math.floor(diff / 86400000);
   const h = Math.floor((diff % 86400000) / 3600000);
   const m = Math.floor((diff % 3600000) / 60000);
@@ -1199,10 +1201,19 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
   if (!tickOnly) {
     if (headlineInput && document.activeElement !== headlineInput) headlineInput.value = homeDashState.customHeadline || '';
     if (presetsWrap) {
-      presetsWrap.innerHTML = HOME_DASH_PRESETS.map(p => {
-        const on = homeDashState.presets.includes(p.id);
-        return `<button type="button" class="welcome-dash-preset-pill${on ? ' active' : ''}" data-dash-preset="${escapeHTML(p.id)}" aria-pressed="${on}"><span>${p.icon}</span><span>${escapeHTML(p.title)}</span></button>`;
-      }).join('');
+      const existingPills = presetsWrap.querySelectorAll('[data-dash-preset]');
+      if (existingPills.length === HOME_DASH_PRESETS.length) {
+        existingPills.forEach(pill => {
+          const on = homeDashState.presets.includes(pill.dataset.dashPreset);
+          pill.classList.toggle('active', on);
+          pill.setAttribute('aria-pressed', String(on));
+        });
+      } else {
+        presetsWrap.innerHTML = HOME_DASH_PRESETS.map(p => {
+          const on = homeDashState.presets.includes(p.id);
+          return `<button type="button" class="welcome-dash-preset-pill${on ? ' active' : ''}" data-dash-preset="${escapeHTML(p.id)}" aria-pressed="${on}"><span>${p.icon}</span><span>${escapeHTML(p.title)}</span></button>`;
+        }).join('');
+      }
     }
   }
   if (!grid) return;
@@ -1239,14 +1250,25 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
     if (homeDashTick) { clearInterval(homeDashTick); homeDashTick = null; }
     return;
   }
-  grid.innerHTML = cards.map(c => (
-    `<div class="welcome-dash-card" role="button" tabindex="0" data-dash-card="${escapeHTML(c.id)}" data-dash-kind="${escapeHTML(c.kind || c.id)}">`
-    + `<div class="welcome-dash-card-head"><span class="welcome-dash-card-icon" aria-hidden="true">${escapeHTML(c.icon)}</span><span>${escapeHTML(c.title)}</span></div>`
-    + `<div class="welcome-dash-card-val">${escapeHTML(c.value)}</div>`
-    + (c.sub ? `<div class="welcome-dash-card-sub">${escapeHTML(c.sub)}</div>` : '')
-    + `<button type="button" class="welcome-dash-card-rm" data-dash-remove="${escapeHTML(c.id)}" data-dash-preset-rm="${c.isPreset ? '1' : '0'}" title="Remove widget" aria-label="Remove ${escapeHTML(c.title)}">×</button>`
-    + `</div>`
-  )).join('');
+  if (tickOnly && grid.children.length === cards.length) {
+    for (const c of cards) {
+      const el = grid.querySelector(`[data-dash-card="${CSS.escape(c.id)}"]`);
+      if (!el) continue;
+      const valEl = el.querySelector('.welcome-dash-card-val');
+      const subEl = el.querySelector('.welcome-dash-card-sub');
+      if (valEl && valEl.textContent !== c.value) valEl.textContent = c.value;
+      if (subEl && subEl.textContent !== (c.sub || '')) subEl.textContent = c.sub || '';
+    }
+  } else {
+    grid.innerHTML = cards.map(c => (
+      `<div class="welcome-dash-card" role="button" tabindex="0" data-dash-card="${escapeHTML(c.id)}" data-dash-kind="${escapeHTML(c.kind || c.id)}">`
+      + `<div class="welcome-dash-card-head"><span class="welcome-dash-card-icon" aria-hidden="true">${escapeHTML(c.icon)}</span><span>${escapeHTML(c.title)}</span></div>`
+      + `<div class="welcome-dash-card-val">${escapeHTML(c.value)}</div>`
+      + (c.sub ? `<div class="welcome-dash-card-sub">${escapeHTML(c.sub)}</div>` : '')
+      + `<button type="button" class="welcome-dash-card-rm" data-dash-remove="${escapeHTML(c.id)}" data-dash-preset-rm="${c.isPreset ? '1' : '0'}" title="Remove widget" aria-label="Remove ${escapeHTML(c.title)}">×</button>`
+      + `</div>`
+    )).join('');
+  }
   grid.classList.remove('hidden');
 
   const needsTick = homeDashState.presets.includes('clock') || homeDashState.presets.includes('focus') || homeDashState.custom.some(w => w.kind === 'world_clock' || w.kind === 'countdown' || w.kind === 'pomodoro');
@@ -1350,6 +1372,7 @@ function wireHomeDashboard() {
       const id = rm.dataset.dashRemove;
       if (rm.dataset.dashPresetRm === '1') {
         homeDashState.presets = homeDashState.presets.filter(p => p !== id);
+        if (id === 'focus') homeDashTimers.delete('preset-focus');
       } else {
         homeDashState.custom = homeDashState.custom.filter(w => w.id !== id);
         homeDashTimers.delete(id);
@@ -1458,6 +1481,19 @@ function wireHomeDashboard() {
       cw.config.count = Math.max(0, Number(cw.config.count || 0) - 1);
       saveHomeDashState();
       renderHomeDashboard();
+    }
+  });
+  grid?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const card = event.target.closest('[data-dash-card]');
+    if (!card || event.target.closest('[data-dash-remove]')) return;
+    event.preventDefault();
+    card.click();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !pop.classList.contains('hidden')) {
+      pop.classList.add('hidden');
+      btn.setAttribute('aria-expanded', 'false');
     }
   });
   renderHomeDashboard();
@@ -10443,13 +10479,16 @@ $('#sidebar-brand')?.addEventListener('click', (event) => {
   newConversation();
 });
 $('#header-airgap-pill')?.addEventListener('click', () => openSettings('tools'));
+$('#todo-strip > summary')?.addEventListener('click', () => {
+  const el = $('#todo-strip');
+  if (el?.dataset.toggleKey) {
+    todoStripUiState.userToggled.set(el.dataset.toggleKey, !el.open);
+  }
+});
 $('#todo-strip')?.addEventListener('toggle', (event) => {
   const el = event.currentTarget;
   const sum = el.querySelector('summary');
   if (sum) sum.setAttribute('aria-expanded', String(el.open));
-  if (!todoStripUiState.programmatic && el.dataset.toggleKey) {
-    todoStripUiState.userToggled.set(el.dataset.toggleKey, el.open);
-  }
 });
 $('#todo-strip-dismiss')?.addEventListener('click', async (event) => {
   event.preventDefault();

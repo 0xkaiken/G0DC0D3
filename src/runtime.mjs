@@ -844,7 +844,7 @@ export class Runtime {
     this.runs = new Map();
     this.closed = false;
     this.sourceChanges = new SourceChanges(this);
-    for (const task of this.store.listTasks()) if (active.has(task.status)) this.store.updateTask(task.id, current => { current.status = 'paused'; current.epoch += 1; current.blocker = { code: 'RESTART_RECONCILIATION', message: 'Interrupted runtime. Resume will reconcile pending operations.' }; return current; }, 'task.restarted', { previousStatus: task.status });
+    for (const task of this.store.listTasks()) if (active.has(task.status)) this.store.updateTask(task.id, current => { current.status = 'paused'; current.epoch += 1; current.blocker = { code: 'RESTART_RECONCILIATION', message: 'Interrupted runtime. Resume will reconcile pending operations.' }; current.todos = reconcileTodosForStatus(current.todos, 'paused'); return current; }, 'task.restarted', { previousStatus: task.status });
     fs.rm(join(dataDir, 'subagents'), { recursive: true, force: true }).catch(() => {});
     this.crew = new CrewController(this);
     this.outboundAudit = new OutboundAuditLog({ maxEntries: 100 });
@@ -6707,6 +6707,7 @@ export class Runtime {
     return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'user_accepted'; current.acceptedSnapshotHash = snapshot.snapshotHash; current.completedAt = new Date().toISOString(); current.todos = reconcileTodosForStatus(current.todos, 'completed'); return current; }, 'task.completed', { completionKind: 'user_accepted', snapshotHash: snapshot.snapshotHash, independentVerification: task.verification?.status || 'unknown' });
   }
   clearTodos(id) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closing.');
     this.getTask(id);
     const summary = { count: 0, done: 0, inProgress: 0, pending: 0, items: [] };
     return this.store.updateTask(id, current => { current.todos = []; return current; }, 'task.todo', summary);

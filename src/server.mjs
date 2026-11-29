@@ -326,12 +326,12 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if (req.method === 'POST' && url.pathname === '/api/widgets/generate')
         return send(res,200,await generateHomeWidget(providers,await readBody(req),{ ...runtime.outboundOptions(), overseerProvider: runtime._resolveOverseer?.()?.provider || null }));
       if (req.method === 'GET' && url.pathname === '/api/ecosystem/discover') {
-        const resDisc = await discoverEcosystem();
+        const resDisc = await discoverEcosystem({ homeDir: importHomeDir });
         return send(res, 200, { sources: resDisc.sources, skills: resDisc.skills, mcpServers: resDisc.mcpServers });
       }
       if (req.method === 'POST' && url.pathname === '/api/ecosystem/import') {
         const body = await readOptionalBody(req);
-        return send(res, 200, await importEcosystem({ dataDir, skillNames: body.skillNames || null, includeMcp: body.includeMcp !== false }));
+        return send(res, 200, await importEcosystem({ dataDir, homeDir: importHomeDir, skillNames: body.skillNames || null, includeMcp: body.includeMcp !== false }));
       }
       if(req.method==='GET' && url.pathname==='/api/state') {
         const sortBy = url.searchParams.get('sort') || null;
@@ -774,6 +774,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,200,{task:publicTask(result.task,runtime),resolvedCount:result.resolvedCount,resumed:result.resumed});
         }
         if(req.method==='POST'&&action==='todos-clear'){
+          await readOptionalBody(req);
           return send(res,200,{task:publicTask(runtime.clearTodos(id),runtime)});
         }
         if(req.method==='PATCH'&&action==='title'){

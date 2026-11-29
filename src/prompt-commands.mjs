@@ -100,7 +100,10 @@ function sanitizeWidgetSpec(raw, fallbackPrompt) {
   const cfg = raw?.config && typeof raw.config === 'object' ? raw.config : {};
   const config = {};
   if (kind === 'pomodoro') config.minutes = Math.max(1, Math.min(180, Number(cfg.minutes) || 25));
-  if (kind === 'countdown' && typeof cfg.targetIso === 'string') config.targetIso = cfg.targetIso.slice(0, 40);
+  if (kind === 'countdown' && typeof cfg.targetIso === 'string') {
+    const ts = Date.parse(cfg.targetIso.slice(0, 40));
+    config.targetIso = Number.isFinite(ts) ? new Date(ts).toISOString() : new Date(Date.now() + 7 * 86400 * 1000).toISOString();
+  }
   if (kind === 'world_clock' && typeof cfg.timeZone === 'string') config.timeZone = cfg.timeZone.slice(0, 48);
   if (kind === 'prompt_shortcut') config.prompt = String(cfg.prompt || fallbackPrompt || '').trim().slice(0, 1000);
   if (kind === 'counter') {
@@ -172,6 +175,7 @@ function fallbackWidgetFromPrompt(prompt) {
     else if (daysMatch) target = new Date(Date.now() + Math.max(1, Number(daysMatch[1])) * 86400 * 1000);
     else if (low.includes('new year')) target = new Date(Date.UTC(now.getUTCFullYear() + 1, 0, 1, 0, 0, 0));
     else target = new Date(Date.now() + 7 * 86400 * 1000);
+    if (Number.isNaN(target.getTime())) target = new Date(Date.now() + 7 * 86400 * 1000);
     const label = low.includes('new year') ? 'New Year' : s.replace(/\b(countdown|to|days until|build|make|create|a|widget)\b/gi, '').trim().slice(0, 28) || 'Countdown';
     return sanitizeWidgetSpec({
       kind: 'countdown',
@@ -242,6 +246,7 @@ export async function generateHomeWidget(providers, body, outboundOpts = {}) {
     }
     const text = String(result?.text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
     const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid widget JSON');
     return { widget: sanitizeWidgetSpec(parsed, prompt), model: provider.label || provider.model || provider.id };
   } catch {
     return { widget: fallbackWidgetFromPrompt(prompt), model: 'local-fallback' };

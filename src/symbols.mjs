@@ -3,18 +3,24 @@ import path from 'node:path';
 
 const IGNORE_DIRS = new Set(['.git', '.g0dc0d3', 'node_modules', 'dist', 'build', '.next', 'target', '__pycache__', '.venv', 'venv']);
 const MAX_SYMBOL_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_TOTAL_SCAN_BYTES = 24 * 1024 * 1024;
 const MAX_SCAN_FILES = 1500;
+
+function normalizeTargetPath(targetPath) {
+  return targetPath ? String(targetPath).replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '') : '';
+}
 
 async function collectCodeFiles(rootDir, targetPath = '') {
   const results = [];
-  const normTarget = targetPath ? String(targetPath).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
+  let totalBytes = 0;
+  const normTarget = normalizeTargetPath(targetPath);
   async function walk(relDir) {
-    if (results.length >= MAX_SCAN_FILES) return;
+    if (results.length >= MAX_SCAN_FILES || totalBytes >= MAX_TOTAL_SCAN_BYTES) return;
     const absDir = relDir ? path.join(rootDir, relDir) : rootDir;
     let entries;
     try { entries = await fs.readdir(absDir, { withFileTypes: true }); } catch { return; }
     for (const ent of entries) {
-      if (results.length >= MAX_SCAN_FILES) return;
+      if (results.length >= MAX_SCAN_FILES || totalBytes >= MAX_TOTAL_SCAN_BYTES) return;
       if (ent.isSymbolicLink()) continue;
       const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
       if (ent.isDirectory()) {
@@ -27,9 +33,10 @@ async function collectCodeFiles(rootDir, targetPath = '') {
         const abs = path.join(rootDir, rel);
         try {
           const st = await fs.stat(abs);
-          if (st.size > MAX_SYMBOL_FILE_BYTES) continue;
+          if (st.size > MAX_SYMBOL_FILE_BYTES || totalBytes + st.size > MAX_TOTAL_SCAN_BYTES) continue;
           const content = await fs.readFile(abs, 'utf8');
           if (content.includes('\0')) continue;
+          totalBytes += st.size;
           results.push({ path: rel, content });
         } catch {}
       }
@@ -105,9 +112,10 @@ function extractSymbolsFromText(filePath, content) {
         symbols.push({ name: m[2], kind: m[1] === 'protocol' ? 'interface' : m[1], path: filePath, line, exported: /\b(public|open)\b/.test(raw), signature: trimmed.slice(0, 140) });
       }
     } else {
-      if ((m = raw.match(/^\s*(?:public|private|protected|export|static|async|virtual|inline|\s)*(?:class|struct|interface|enum)\s+([A-Za-z_][\w]*)\b/))) {
+      const bounded = raw.length > 2000 ? raw.slice(0, 2000) : raw;
+      if ((m = bounded.match(/^\s*(?:(?:public|private|protected|export|static|async|virtual|inline)\s+)*(?:class|struct|interface|enum)\s+([A-Za-z_][\w]*)\b/))) {
         symbols.push({ name: m[1], kind: 'class', path: filePath, line, exported: true, signature: trimmed.slice(0, 140) });
-      } else if ((m = raw.match(/^\s*(?:def|function|func)\s+([A-Za-z_][\w]*)\b/))) {
+      } else if ((m = bounded.match(/^\s*(?:def|function|func)\s+([A-Za-z_][\w]*)\b/))) {
         symbols.push({ name: m[1], kind: 'function', path: filePath, line, exported: true, signature: trimmed.slice(0, 140) });
       }
     }
@@ -120,7 +128,7 @@ export async function queryWorkspaceSymbols(workspaceOrSnapshot, { path: targetP
     ? await collectCodeFiles(workspaceOrSnapshot, targetPath)
     : (Array.isArray(workspaceOrSnapshot?.files) ? workspaceOrSnapshot.files : []);
   const maxItems = Math.max(1, Math.min(200, Number(limit) || 80));
-  const normPath = targetPath ? String(targetPath).replace(/\\/g, '/').replace(/^\.\//, '') : '';
+  const normPath = normalizeTargetPath(targetPath);
   const q = query ? String(query).trim() : '';
   const qLow = q.toLowerCase();
   const kindLow = kind ? String(kind).trim().toLowerCase() : '';

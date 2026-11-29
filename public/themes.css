@@ -202,6 +202,130 @@ html[data-theme-animated="true"] .welcome {
 :root[data-theme-skin="nocturne"] .wordmark {
   text-shadow: 0 0 16px rgba(168, 56, 82, 0.36), 0 0 8px rgba(68, 42, 96, 0.24);
 }
+:root[data-theme-skin="nocturne"] .todo-strip-active,
+:root[data-theme-skin="nocturne"] .todo-in_progress .todo-glyph {
+  color: #d96b83;
+}
+
+/* ── 11. Mosaic (1993–1995 Classic OS / Early Web — 3D Beveled Battleship Gray, Royal Navy & Teal) ── */
+:root[data-theme-skin="mosaic"] {
+  --bg: #d4d0c8;
+  --panel: #c0c0c0;
+  --panel-raised: #dfdfdf;
+  --panel-soft: #d4d0c8;
+  --surface-solid: #c0c0c0;
+  --bg-elevated: #ffffff;
+  --line: #808080;
+  --line-subtle: #a0a0a0;
+  --control-line: #404040;
+  --text: #000000;
+  --text-secondary: #222222;
+  --muted: #4a4a4a;
+  --subtle: #555555;
+  --code: #000080;
+  --signal: #000080;
+  --signal-surface: #c0c0c0;
+  --signal-line: #404040;
+  --violet: #008080;
+  --violet-dark: #004040;
+  --lime: #008000;
+  --red: #b00000;
+  --amber: #806000;
+  --blue: #0000ee;
+  --on-accent: #ffffff;
+  --radius: 0px;
+  --font: "Geneva", "Tahoma", "MS Sans Serif", -apple-system, BlinkMacSystemFont, sans-serif;
+  --display: "Chicago", "Geneva", "Tahoma", "MS Sans Serif", sans-serif;
+  --scrollbar-track: #dfdfdf;
+  --scrollbar-thumb: #c0c0c0;
+  --scrollbar-thumb-hover: #a0a0a0;
+  --selection-bg: #000080;
+  --selection-fg: #ffffff;
+  --caret-color: #000000;
+}
+:root[data-theme-skin="mosaic"] * {
+  border-radius: 0 !important;
+}
+:root[data-theme-skin="mosaic"] .app-header {
+  background: linear-gradient(90deg, #000080 0%, #1084d0 100%);
+  color: #ffffff;
+  border-bottom: 2px solid #404040;
+}
+:root[data-theme-skin="mosaic"] .app-header *,
+:root[data-theme-skin="mosaic"] .app-header .button {
+  color: #ffffff;
+}
+:root[data-theme-skin="mosaic"] .app-header .button {
+  background: #c0c0c0;
+  color: #000000;
+  border: 2px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+  box-shadow: inset -1px -1px 0 #808080;
+}
+:root[data-theme-skin="mosaic"] .sidebar {
+  background: #c0c0c0;
+  border-right: 2px solid #404040;
+  box-shadow: inset 1px 1px 0 #ffffff;
+}
+:root[data-theme-skin="mosaic"] .new-thread-button,
+:root[data-theme-skin="mosaic"] .button-primary,
+:root[data-theme-skin="mosaic"] .button-secondary,
+:root[data-theme-skin="mosaic"] .sidebar-utility-btn,
+:root[data-theme-skin="mosaic"] .welcome-dash-card {
+  background: #c0c0c0;
+  color: #000000;
+  border: 2px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+  box-shadow: inset -1px -1px 0 #808080;
+}
+:root[data-theme-skin="mosaic"] .new-thread-button:active,
+:root[data-theme-skin="mosaic"] .button-primary:active,
+:root[data-theme-skin="mosaic"] .button-secondary:active,
+:root[data-theme-skin="mosaic"] .sidebar-utility-btn:active {
+  border-color: #404040 #ffffff #ffffff #404040;
+  box-shadow: inset 1px 1px 0 #808080;
+}
+:root[data-theme-skin="mosaic"] .task-item.selected {
+  background: #000080;
+  color: #ffffff;
+}
+:root[data-theme-skin="mosaic"] .task-item.selected * {
+  color: #ffffff;
+}
+:root[data-theme-skin="mosaic"] .composer-form,
+:root[data-theme-skin="mosaic"] .message-user .message-body,
+:root[data-theme-skin="mosaic"] .message-assistant .message-body,
+:root[data-theme-skin="mosaic"] input,
+:root[data-theme-skin="mosaic"] textarea,
+:root[data-theme-skin="mosaic"] select {
+  background: #ffffff;
+  color: #000000;
+  border: 2px solid;
+  border-color: #404040 #ffffff #ffffff #404040;
+  box-shadow: inset 1px 1px 0 #808080;
+}
+:root[data-theme-skin="mosaic"] .inline-file-link {
+  color: #0000ee;
+  text-decoration: underline;
+  background: transparent;
+  border-color: transparent;
+}
+:root[data-theme-skin="mosaic"] .composer-send:not(:disabled):not(.is-stop-mode) {
+  background: #000080;
+  color: #ffffff;
+  border: 2px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+}
+:root[data-theme-skin="mosaic"] .task-workspace,
+:root[data-theme-skin="mosaic"] .welcome {
+  background: #008080;
+}
+:root[data-theme-skin="mosaic"] .welcome-dash-customize-btn {
+  background: #c0c0c0;
+  color: #000000;
+  border: 2px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+}
 
 /* ── 5. Psychedelic Melt (Animated liquid plasma & iridescent spectrum) ─────── */
 @keyframes g0d-psy-hue {
@@ -614,6 +738,11 @@ html[data-theme-animated="true"] .welcome {
     animation: none !important;
   }
 }
+:root[data-theme-motion="paused"][data-theme-skin="psychedelic"] .composer-form,
+:root[data-theme-motion="paused"][data-theme-skin="psychedelic"] .brand-name.wordmark,
+:root[data-theme-motion="paused"][data-theme-skin="psychedelic"] #composer-ultra-label.wordmark {
+  animation: none !important;
+}
 
 /* ── Sidebar Instant Theme Popover ─────────────────────────────────────────── */
 .theme-popover {
@@ -788,6 +917,10 @@ html[data-theme-animated="true"] .welcome {
 .theme-swatch-celestial {
   background: linear-gradient(135deg, #060a18 0%, #172554 48%, #3b82f6 78%, #f0c975 100%);
   border-color: rgba(240, 201, 117, 0.42);
+}
+.theme-swatch-mosaic {
+  background: linear-gradient(135deg, #000080 0%, #000080 28%, #c0c0c0 28%, #c0c0c0 68%, #008080 68%, #008080 100%);
+  border-color: #404040;
 }
 
 /* ── Global Themed Micro-Details (Scrollbars, Selection, Carets & Controls) ── */
