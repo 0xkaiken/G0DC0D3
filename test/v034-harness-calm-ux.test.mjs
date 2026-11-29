@@ -75,3 +75,28 @@ test('v0.3.4 broker repo.read default window handles 32 KiB offset reads and 750
   assert.ok(!appSrc.includes('class="compact-summary-card"'), 'Main chat prose must not splash Compacted cards');
   assert.ok(appSrc.includes("Thinking… (click to inspect)"), 'Live thinking ticker should stay calm by default');
 });
+
+test('v0.3.4 ACP protocol clarity, zero timeout-cascade fallback, thinking-loop watchdog & steer session drop', async () => {
+  const providersSrc = await fs.readFile(new URL('../src/providers.mjs', import.meta.url), 'utf8');
+  const acpSrc = await fs.readFile(new URL('../src/acp-client.mjs', import.meta.url), 'utf8');
+  const runtimeSrc = await fs.readFile(new URL('../src/runtime.mjs', import.meta.url), 'utf8');
+
+  // 1. Prompt protocol clarifies Host-Mediated JSON Tool Bridge so high-reasoning models don't spiral
+  assert.ok(providersSrc.includes('HOST-MEDIATED JSON TOOL BRIDGE'), 'AntigravityCliProvider must frame JSON bridge unambiguously');
+  assert.ok(providersSrc.includes('no tool-access conflict') || providersSrc.includes('There is NO conflict'), 'Prompt must reconcile plan-mode sandbox vs JSON tool bridge');
+
+  // 2. STREAM_IDLE_TIMEOUT & THINKING_LOOP_TIMEOUT never fall through into a second 180s subprocess hang
+  const catchIdx = providersSrc.indexOf("if (acpErr?.code === 'cancelled'");
+  assert.ok(catchIdx > 0);
+  const catchLine = providersSrc.slice(catchIdx, catchIdx + 320);
+  assert.ok(catchLine.includes("'STREAM_IDLE_TIMEOUT'"), 'ACP catch must rethrow STREAM_IDLE_TIMEOUT immediately');
+  assert.ok(catchLine.includes("'THINKING_LOOP_TIMEOUT'"), 'ACP catch must rethrow THINKING_LOOP_TIMEOUT immediately');
+
+  // 3. ACP reasoning-loop watchdog & tightened idle/hard timeouts
+  assert.ok(acpSrc.includes('THINKING_LOOP_TIMEOUT'), 'AcpClient must enforce zero-output reasoning-loop watchdog');
+  assert.ok(acpSrc.includes('Math.min(timeoutMs, 90000)'), 'AcpClient idle timeout cap should be tightened to 90s');
+
+  // 4. Runtime drops ACP session on steer preemption and provider switches
+  assert.ok(runtimeSrc.includes('THINKING_LOOP_TIMEOUT'), 'Runtime transient timeout handler must cover THINKING_LOOP_TIMEOUT');
+  assert.ok(runtimeSrc.includes('if (turnPreemptedBySteer)') && runtimeSrc.includes('dropTaskSession'), 'Runtime must drop stale ACP session on steer preemption');
+});

@@ -2239,7 +2239,11 @@ export class Runtime {
         await runAnswerRace(this,task,epoch,controller.signal);
         continue;
       }
+      const prevProvider = provider;
       provider = this.selectedProvider(task.providerId, task.workspaceKind);
+      if (prevProvider && provider && prevProvider !== provider && typeof prevProvider.dropTaskSession === 'function') {
+        prevProvider.dropTaskSession(id).catch(() => {});
+      }
       const profile = requestProfile(task, provider);
       let context;
       const buildTurnContext = currentTask => buildContext({
@@ -2458,7 +2462,7 @@ export class Runtime {
           if (cause.code === 'PROVIDER_TIMEOUT') break;
           const errCode = cause.code || cause.cause?.code || '';
           const errMsg = String(cause.message || cause.cause?.message || '');
-          const isTimeout = cause.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT|STREAM_IDLE_TIMEOUT|UND_ERR_BODY_TIMEOUT/i.test(errCode);
+          const isTimeout = cause.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT|STREAM_IDLE_TIMEOUT|THINKING_LOOP_TIMEOUT|UND_ERR_BODY_TIMEOUT/i.test(errCode);
           const isTransient = isTimeout
             || /ECONN|ENET|EAI_|FETCH|EPIPE|UND_ERR_|PREMATURE_CLOSE/i.test(errCode)
             || (cause.name === 'TypeError' && /fetch failed|terminated/i.test(errMsg));
@@ -2471,6 +2475,9 @@ export class Runtime {
         }
       }
       if (turnPreemptedBySteer) {
+        if (typeof provider?.dropTaskSession === 'function') {
+          await provider.dropTaskSession(id).catch(() => {});
+        }
         this.store.appendEvent(id, 'model.interrupted', { providerId: task.providerId, reason: 'steer_preempted', durationMs: Math.max(0, Math.round(performance.now() - turnStartedAt)) });
         continue;
       }

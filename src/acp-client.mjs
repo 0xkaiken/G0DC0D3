@@ -1224,14 +1224,18 @@ export class AcpClient {
     const startedAt = Date.now();
     // Sliding stream-activity watchdog: prevents dead/half-open ACP harnesses from hanging 10+ minutes
     // while allowing actively streaming long-form responses to run cleanly up to the turn ceiling.
-    const idleTimeoutMs = timeoutMs >= 30000 ? Math.min(timeoutMs, 150000) : timeoutMs;
-    const hardTimeoutMs = timeoutMs >= 60000 ? Math.max(timeoutMs, 600000) : timeoutMs;
+    const idleTimeoutMs = timeoutMs >= 30000 ? Math.min(timeoutMs, 90000) : timeoutMs;
+    const hardTimeoutMs = timeoutMs >= 60000 ? Math.min(Math.max(timeoutMs, 180000), 360000) : timeoutMs;
+    const thoughtLoopTimeMs = Math.min(Math.round(hardTimeoutMs * 0.65), 135000);
+    const MAX_ZERO_TEXT_THOUGHT_CHARS = 48000;
     let idleTimer = null;
     let rejectOnIdle = null;
+    let watchdogTripped = false;
     const idlePromise = new Promise((_, reject) => { rejectOnIdle = reject; });
     const resetIdleTimer = () => {
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
+        watchdogTripped = true;
         this.notify('session/cancel', { sessionId });
         rejectOnIdle?.(Object.assign(new Error(`ACP stream idle timeout after ${Math.round(idleTimeoutMs / 1000)}s without updates.`), { code: 'STREAM_IDLE_TIMEOUT', retryable: true }));
       }, idleTimeoutMs);
@@ -1259,6 +1263,16 @@ export class AcpClient {
             fullThought += chunk.slice(0, MAX_PROMPT_THOUGHT_BYTES - fullThought.length);
           }
           onDelta?.({ type: 'reasoning', text: chunk });
+          // Reasoning-loop watchdog: if the model emits huge volumes of thought with ZERO output text,
+          // abort cleanly so the orchestrator can reset the session and retry instead of burning 6+ minutes.
+          if (!watchdogTripped && fullText.length === 0) {
+            const elapsed = Date.now() - startedAt;
+            if (fullThought.length >= MAX_ZERO_TEXT_THOUGHT_CHARS || (elapsed >= thoughtLoopTimeMs && fullThought.length >= 6000)) {
+              watchdogTripped = true;
+              this.notify('session/cancel', { sessionId });
+              rejectOnIdle?.(Object.assign(new Error(`ACP reasoning-loop watchdog triggered (${fullThought.length}c thinking with 0 output after ${Math.round(elapsed / 1000)}s).`), { code: 'THINKING_LOOP_TIMEOUT', retryable: true }));
+            }
+          }
         }
       } else if (kind === 'tool_call' || kind === 'tool_call_update') {
         const tc = {
@@ -1299,7 +1313,7 @@ export class AcpClient {
       try {
         result = await Promise.race([reqPromise, abortGracePromise, idlePromise]);
       } catch (err) {
-        if (err?.code === 'ETIMEDOUT' || err?.code === 'STREAM_IDLE_TIMEOUT') {
+        if (err?.code === 'ETIMEDOUT' || err?.code === 'STREAM_IDLE_TIMEOUT' || err?.code === 'THINKING_LOOP_TIMEOUT') {
           this.notify('session/cancel', { sessionId });
           const pendingEntry = this.pending.get(reqId);
           if (pendingEntry) {
