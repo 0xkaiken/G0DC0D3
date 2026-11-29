@@ -6031,8 +6031,6 @@ function renderTimeline(events, total, task) {
       return Number(e.seq || 0) > lastToolDoneSeq;
     });
     const combinedSteps = [...allTurnSteps, ...runningSidecars, ...activeStarted];
-    const olderSteps = combinedSteps.length > 6 ? combinedSteps.slice(0, -6) : [];
-    const latestSteps = combinedSteps.slice(-6);
     const renderRailStep = (ev) => {
       const s = humanizeToolStep(ev);
       const isRun = ev.type.endsWith('.started');
@@ -6041,12 +6039,43 @@ function renderTimeline(events, total, task) {
       const dotSym = isRun ? '◐' : (s.isErr ? '!' : '✓');
       return `<details class="live-rail-step ${dotCls}" data-disclosure="${escapeHTML(stepKey)}" ${openDetails.has(stepKey) ? 'open' : ''}><summary class="live-rail-row"><span class="live-rail-dot ${dotCls}" aria-hidden="true">${dotSym}</span><span class="live-rail-verb">${escapeHTML(s.verb)}</span><span class="live-rail-target" title="${escapeHTML(s.target)}">${escapeHTML(s.target)}</span>${s.badge ? `<span class="live-rail-badge kind-${escapeHTML(s.badgeKind)}">${escapeHTML(s.badge)}</span>` : ''}</summary><pre class="live-rail-peek" tabindex="0" role="region" aria-label="Step details">${escapeHTML(pretty(ev.data ?? {}))}</pre></details>`;
     };
-    const olderKey = `live-older-${task.id}`;
-    const olderHtml = olderSteps.length
-      ? `<details class="live-rail-older" data-disclosure="${escapeHTML(olderKey)}" ${openDetails.has(olderKey) ? 'open' : ''}><summary class="live-rail-older-summary">${olderSteps.length} earlier ${olderSteps.length === 1 ? 'step' : 'steps'}</summary><div class="live-rail-older-body">${olderSteps.map(renderRailStep).join('')}</div></details>`
-      : '';
+    // Summarize live actions into one calm, scannable line by default; expand raw tool calls only on click
+    const summarizeLiveSteps = (steps) => {
+      let edits = 0, reads = 0, cmds = 0, web = 0, browser = 0;
+      const editFiles = new Set();
+      for (const ev of steps) {
+        const name = String(ev?.data?.name || '');
+        if (['repo.write', 'repo.patch', 'repo.delete', 'repo.move'].includes(name)) {
+          edits++;
+          const p = ev?.data?.result?.path || ev?.data?.args?.path;
+          if (p) editFiles.add(p);
+        } else if (['repo.read', 'repo.search', 'repo.list', 'repo.glob', 'repo.symbols'].includes(name)) {
+          reads++;
+        } else if (name === 'process.run') {
+          cmds++;
+        } else if (['web.fetch', 'web.search'].includes(name)) {
+          web++;
+        } else if (name.startsWith('browser.')) {
+          browser++;
+        }
+      }
+      const parts = [];
+      if (edits) parts.push(`Edited ${editFiles.size || edits} ${(editFiles.size || edits) === 1 ? 'file' : 'files'}`);
+      if (reads) parts.push(`Explored ${reads} ${reads === 1 ? 'file' : 'files'}`);
+      if (cmds) parts.push(`Ran ${cmds} ${cmds === 1 ? 'command' : 'commands'}`);
+      if (web) parts.push(`Checked ${web} ${web === 1 ? 'source' : 'sources'}`);
+      if (browser) parts.push(`${browser} browser ${browser === 1 ? 'action' : 'actions'}`);
+      if (!parts.length) {
+        const last = steps[steps.length - 1];
+        const s = last ? humanizeToolStep(last) : null;
+        return s ? `${s.verb} ${s.target}` : `${steps.length} ${steps.length === 1 ? 'action' : 'actions'}`;
+      }
+      return parts.slice(0, 3).join(' · ');
+    };
+    const liveSummaryKey = `live-steps-${task.id}`;
+    const liveSummaryText = combinedSteps.length ? summarizeLiveSteps(combinedSteps) : '';
     const trailHtml = combinedSteps.length
-      ? `<div class="live-rail-list">${olderHtml}${latestSteps.map(renderRailStep).join('')}</div>`
+      ? `<div class="live-rail-list"><details class="live-rail-older live-rail-summary-disclosure" data-disclosure="${escapeHTML(liveSummaryKey)}" ${openDetails.has(liveSummaryKey) ? 'open' : ''}><summary class="live-rail-older-summary">${escapeHTML(liveSummaryText)} · ${combinedSteps.length} ${combinedSteps.length === 1 ? 'step' : 'steps'}</summary><div class="live-rail-older-body">${combinedSteps.map(renderRailStep).join('')}</div></details></div>`
       : '';
 
     const thoughtSnippet = streamTaskId === task.id && streamThinking
