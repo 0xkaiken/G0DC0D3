@@ -104,8 +104,8 @@
     },
     {
       id: 'mosaic',
-      name: 'Mosaic',
-      short: 'Mosaic',
+      name: 'Vintage',
+      short: 'Vintage',
       emoji: '',
       base: 'light',
       animated: false,
@@ -1446,7 +1446,7 @@
       if (['vapor', 'vaporwave', 'synthwave', 'outrun', 'retrowave', 'laser'].includes(s)) return byId.get('synthwave');
       if (['pantheon', 'ancient', 'roman', 'greek', 'greco', 'greco-roman', 'marble', 'classical', 'rome', 'athens', 'spqr'].includes(s)) return byId.get('ancient');
       if (['nebula', 'celestial', 'astral', 'cosmos', 'cosmic', 'space', 'stars', 'galaxy', 'observatory', 'astrolabe'].includes(s)) return byId.get('celestial');
-      if (['mosaic', 'retro', '1995', '95', 'win95', 'classic', 'dialup', 'platinum', 'system7', 'og'].includes(s)) return byId.get('mosaic');
+      if (['vintage', 'mosaic', 'retro', '1995', '95', 'win95', 'classic', 'dialup', 'platinum', 'system7', 'og'].includes(s)) return byId.get('mosaic');
       return THEMES.find(t => t.id === s || t.short.toLowerCase() === s || t.name.toLowerCase().includes(s)) || null;
     }
   };
