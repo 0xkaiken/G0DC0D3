@@ -157,10 +157,17 @@ export function detectProjectChecks(files = []) {
 /** Read a filtered source copy; reject observed symlinks and leave the original unchanged.
  * Revalidation catches ordinary ancestor changes; this is not fd-relative openat traversal.
  */
+const FORBIDDEN_SYSTEM_SUBTREES = ['/etc', '/private/etc', '/System', '/Library', '/usr', '/bin', '/sbin', '/dev', '/proc', '/sys', '/boot', '/var/db', '/private/var/db', '/var/root', '/private/var/root', '/var/log', '/private/var/log'];
+const FORBIDDEN_EXACT_DIRS = new Set(['/var', '/private/var']);
+
 export async function previewWorkspace(sourcePath,{includeContent=false}={}) {
   if(typeof sourcePath!=='string'||!path.isAbsolute(sourcePath))throw new Error('Choose an absolute project directory');
   const root=await fs.realpath(sourcePath),stat=await fs.stat(root);
   if(!stat.isDirectory()||root===path.parse(root).root)throw new Error('Choose a project directory, not a filesystem root');
+  const normalizedRoot = root.replace(/\/+$/, '');
+  if (FORBIDDEN_EXACT_DIRS.has(normalizedRoot) || FORBIDDEN_SYSTEM_SUBTREES.some(sys => normalizedRoot === sys || normalizedRoot.startsWith(`${sys}/`))) {
+    throw new Error('System directories cannot be attached as a project workspace.');
+  }
   const files=[],omitted=[],checkCandidates=[];let totalBytes=0,entries=0;
   async function verifyPath(full,expected) {
     const resolved=await fs.realpath(full);

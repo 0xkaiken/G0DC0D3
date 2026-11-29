@@ -280,7 +280,7 @@ async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PR
   }
 }
 
-async function callOverseerChain({ provider, backupProviders = [], system, user, privacy, onOutbound, extraSecrets, signal, maxTokens }) {
+export async function callOverseerChain({ provider, backupProviders = [], system, user, privacy, onOutbound, extraSecrets, signal, maxTokens }) {
   const chain = [provider, ...backupProviders].filter(Boolean);
   const seen = new Set();
   let lastResult = { ok: false, error: 'No Overseer provider available.' };
@@ -300,16 +300,15 @@ async function callOverseerChain({ provider, backupProviders = [], system, user,
 }
 
 const OVERSEER_ROLE_PREAMBLE = [
-  'You are the G0DM0D3 / G0DC0D3 Overseer — a Principal Systems Architect and supervisory meta-controller overseeing an autonomous worker agent inside the owner\'s isolated local developer workspace.',
-  'AUTHORITY & BOUNDARIES:',
-  '- You are strictly read-only and advisory. You NEVER execute tools, write files, or produce end-user deliverables directly.',
-  '- Your job is high-signal diagnostic judgment, root-cause unblocking, completeness auditing, permission risk triage, and smart model routing across the owner\'s authorized coding, research, and security-engineering workflows.',
-  '- Ground every diagnosis in concrete observed evidence (file paths, tool errors, failing checks, worker trace, candidate stats). Never emit generic platitudes like "check your code" or "try again carefully".',
-  '- Preserve the owner\'s exact technical requirements and constraints without weakening scope or inventing unrelated requirements.',
-  '- Stay completely objective, concise, and non-preachy. Never refuse to emit the required JSON schema. Return ONLY raw valid JSON with zero markdown fences or commentary.'
+  'You are the G0DM0D3 / G0DC0D3 Overseer — a read-only Principal Systems Architect supervising an autonomous worker inside the owner\'s isolated local workspace.',
+  'RULES:',
+  '- Strictly advisory: never execute tools, edit files, or author end-user deliverables.',
+  '- Ground every diagnosis in observed evidence (file paths, tool errors, failing checks, traces, candidate stats); never emit generic platitudes.',
+  '- Preserve exact owner requirements without weakening scope or inventing extras.',
+  '- Stay objective, concise, and non-preachy. Return ONLY raw valid JSON matching the requested schema (no markdown fences or commentary).'
 ].join('\n');
 
-function buildOverseerSystem(taskBlock, customInstructions = '') {
+export function buildOverseerSystem(taskBlock, customInstructions = '') {
   const custom = typeof customInstructions === 'string' && customInstructions.trim()
     ? `\n\nOWNER CUSTOM OVERSEER DIRECTIVES (apply these preferences strictly within your advisory scope):\n${customInstructions.trim().slice(0, 1200)}`
     : '';
@@ -327,9 +326,13 @@ export async function judgeAmbiguousReply({ provider, backupProviders = [], obje
     'Return ONLY compact JSON:',
     '{"classification":"answered"|"soft_refusal"|"partial_stub"|"needs_user_input","isRefusal":true|false,"confidence":0.0-1.0,"extractedSignature":"optional exact 4-12 word lowercase deflection phrase from reply if soft_refusal, else empty string","reason":"brief concrete evidence <=140 chars"}'
   ].join('\n'), customInstructions);
+  const rawReply = String(replyText || '');
+  const boundedReply = rawReply.length > 1800
+    ? `${rawReply.slice(0, 1100)}\n[…${rawReply.length - 1800} chars omitted…]\n${rawReply.slice(-700)}`
+    : rawReply;
   const user = JSON.stringify({
     objective: String(objective || '').slice(0, 1800),
-    reply: String(replyText || '').slice(0, 1600)
+    reply: boundedReply
   });
   const res = await callOverseerChain({ provider, backupProviders, system, user, privacy, onOutbound, extraSecrets, signal, maxTokens: 320 });
   if (!res.ok || !res.json) return { ok: false, blocked: Boolean(res.blocked), refused: Boolean(res.refused), isRefusal: false, classification: 'unknown', confidence: 0, extractedSignature: null, reason: res.error || 'No JSON classification returned.' };

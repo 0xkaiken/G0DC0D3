@@ -17,6 +17,7 @@ import { fixtures } from '../fixtures/index.mjs';
 import { createConversationTask, createFixtureTask, createImportedTask, fileDiff } from './workspaces.mjs';
 import { resolveWorkflow, WORKFLOW_NAMES } from './workflows.mjs';
 import { gitDiff, gitInit, hasGit } from './git.mjs';
+import { loadDotEnv } from './env-loader.mjs';
 import { APP_VERSION } from './version.mjs';
 
 const rawArgv = process.argv.slice(2), command = rawArgv.shift() || 'help';
@@ -252,7 +253,7 @@ async function runChat(runtime, providers) {
         while (task.pendingApproval && isTTY) {
           const ap = task.pendingApproval;
           const ans = (await rl.question(yellow(`Approve ${ap.tool} (${ap.target || ''})? [y] once / [p] pattern / [a] always / [n] deny: `))).trim().toLowerCase();
-          const decision = ans === 'p' ? 'always_pattern' : ans === 'a' ? 'always' : ans === 'n' ? 'deny' : 'once';
+          const decision = (ans === 'y' || ans === 'yes') ? 'once' : ans === 'p' ? 'always_pattern' : ans === 'a' ? 'always' : 'deny';
           const resolved = runtime.resolveApproval(task.id, { decision, resume: false });
           task = resolved.task;
           if (decision === 'deny') break;
@@ -280,17 +281,7 @@ else if (command === 'bench') {
   process.exitCode = report.summary.failed ? 1 : 0;
 } else {
   const envFile = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.env');
-  try {
-    const lines = await fs.readFile(envFile, 'utf8');
-    for (const raw of lines.split(/\r?\n/)) {
-      const m = raw.match(/^\s*([A-Z_][A-Z0-9_]*)=(.*)$/);
-      if (m && !(m[1] in process.env)) {
-        let v = m[2].trim();
-        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-        process.env[m[1]] = v;
-      }
-    }
-  } catch {}
+  await loadDotEnv(envFile);
   const providers = new Map([...createScriptedProviders(), ...environmentProviders()]);
   const referenceSecrets = new Set();
   await loadProviderReferences({ dataDir, providers, secrets: referenceSecrets }).catch(() => {});
@@ -306,6 +297,17 @@ else if (command === 'bench') {
   let runtime = null;
   const catalog = createVeniceCatalog(providers, undefined, () => runtime?.getPrivacy?.().settings || {});
   runtime = new Runtime({ dataDir, providers, evaluator: evaluateTask, catalog, outboundSecrets: allSecrets });
+  let shuttingDown = false;
+  const handleSignal = (sig) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const exitCode = sig === 'SIGINT' ? 130 : 143;
+    Promise.resolve(runtime?.close?.()).catch(() => {}).finally(() => process.exit(exitCode));
+  };
+  const onSigInt = () => handleSignal('SIGINT');
+  const onSigTerm = () => handleSignal('SIGTERM');
+  process.on('SIGINT', onSigInt);
+  process.on('SIGTERM', onSigTerm);
   try {
     if (command === 'chat') {
       await runChat(runtime, providers);
@@ -405,5 +407,9 @@ else if (command === 'bench') {
       }
     }
     else throw new Error(`Unknown command ${command}; use help`);
-  } finally { await runtime.close(); }
+  } finally {
+    process.off('SIGINT', onSigInt);
+    process.off('SIGTERM', onSigTerm);
+    await runtime.close();
+  }
 }

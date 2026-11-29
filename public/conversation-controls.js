@@ -90,7 +90,6 @@ window.ModelParameterControls = function(container) {
     finally {if(request===sequence)refresh.disabled=false;}
   }
   refresh.addEventListener('click',()=>load(currentIds,{force:true,cap:outputCap}));
-  setInterval(()=>{if(currentIds.length && !document.hidden && container.getClientRects().length)load(currentIds,{cap:outputCap});},60000);
   return {load,sync:()=>{for(const control of controls.values())control.sync();},get key(){return key;}};
 };
 

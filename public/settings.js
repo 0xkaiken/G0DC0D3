@@ -2,10 +2,11 @@
 
 const choice = (name, value, label) => `<label><input type="radio" name="${name}" value="${value}"><span>${label}</span></label>`;
 const SETTINGS_ICONS = {
-  general: '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3"/><path d="M10 2.5v2M10 15.5v2M3.5 10h2M14.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4"/></svg>',
-  models: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5 12 8l5.5 2-5.5 2-2 5.5L8 12l-5.5-2L8 8z"/></svg>',
+  general: '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.8" y="3.5" width="14.4" height="13" rx="2"/><path d="M2.8 7.5h14.4"/></svg>',
+  models: '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5.5" y="5.5" width="9" height="9" rx="1.6"/><path d="M8 2.5v3M12 2.5v3M8 14.5v3M12 14.5v3M2.5 8h3M2.5 12h3M14.5 8h3M14.5 12h3"/></svg>',
   autonomy: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h12"/><circle cx="7.5" cy="6" r="1.8"/><circle cx="13" cy="10" r="1.8"/><circle cx="9" cy="14" r="1.8"/></svg>',
-  memory: '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="2.5"/><path d="M10 3.5v2M10 14.5v2"/></svg>',
+  memory: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5 3 8l7 3.5L17 8zM3 11.5 10 15l7-3.5"/></svg>',
+  import: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0-3.2-3.2M10 12l3.2-3.2M4 13.5v2A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5v-2"/></svg>',
   schedules: '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.8"/><path d="M10 6.2V10l2.8 1.8"/></svg>',
   tools: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2.5 6 2.8v4.8c0 3.8-2.6 6.3-6 7.4-3.4-1.1-6-3.6-6-7.4V5.3z"/></svg>',
   developer: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6.5 7 3.5 10l3 3M13.5 7l3 3-3 3M11.2 5l-2.4 10"/></svg>',
@@ -18,6 +19,7 @@ const SETTINGS_GROUPS = [
       { id: 'models', label: 'Models', hint: 'API keys, CLI logins, local stacks & catalog', badgeId: 'settings-badge-models' },
       { id: 'autonomy', label: 'Autonomy & Tuning', hint: 'GODMODƎ recovery, routing, Conclave, Overseer & HyperTuner', badgeId: 'settings-badge-autonomy' },
       { id: 'memory', label: 'Instructions & Skills', hint: 'Global rules, memory, /skills & !commands' },
+      { id: 'import', label: 'Import History', hint: 'Migrate chats from Claude Code, Codex, Antigravity, Gemini & exports', badgeId: 'settings-badge-import' },
     ],
   },
   {
@@ -33,8 +35,11 @@ const SETTINGS_TAB_ALIASES = Object.freeze({
   notifications: { pane: 'general', scrollTo: '#settings-section-notifications' },
   shortcuts: { pane: 'general', scrollTo: '#settings-section-shortcuts' },
   hypertuner: { pane: 'autonomy', scrollTo: '#autotune-card' },
+  overwatch: { pane: 'autonomy', scrollTo: '#overwatch-panel' },
+  advisor: { pane: 'autonomy', scrollTo: '#advisor-panel' },
   recovery: { pane: 'autonomy', scrollTo: '#settings-section-recovery' },
   prompts: { pane: 'memory', scrollTo: '#settings-section-prompts' },
+  migrate: { pane: 'import' },
   privacy: { pane: 'tools', scrollTo: '#settings-section-privacy' },
   system: { pane: 'developer', scrollTo: '#settings-section-system' },
   advanced: { pane: 'developer', scrollTo: '#settings-section-advanced' },
@@ -95,7 +100,6 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
         <fieldset class="setting-row plain-fieldset"><legend class="visually-hidden">Send message shortcut</legend><div><h3>Send message shortcut</h3><p>Choose whether <strong>Enter</strong> sends immediately or inserts a newline (so <strong>⌘/Ctrl+Enter</strong> sends).</p></div><div class="segmented">${choice('qol-send-key','enter','Enter')}${choice('qol-send-key','mod_enter','⌘ / Ctrl + Enter')}</div></fieldset>
         <div class="setting-row"><label for="qol-auto-preview">Auto-open Live Preview Canvas<small>Automatically slide open the split-screen preview dock when a model finishes an HTML5, SVG, or Mermaid artifact.</small></label><input type="checkbox" role="switch" class="toggle" id="qol-auto-preview" data-qol="autoOpenPreview"></div>
         <div class="setting-row"><label for="qol-expand-thinking">Auto-expand reasoning blocks<small>Show completed model <code>Reasoning</code> sections expanded by default instead of collapsed.</small></label><input type="checkbox" role="switch" class="toggle" id="qol-expand-thinking" data-qol="expandThinking"></div>
-        <div class="setting-row"><label for="qol-completion-chime">Completion &amp; approval chime<small>Play optional sounds when builds finish or pause for approval. Customize packs, volume, and OS banners in <strong>Sounds &amp; Alerts</strong>.</small></label><div class="setting-row-controls"><button type="button" class="button button-quiet settings-test-chime" id="qol-open-alerts">Configure…</button><button type="button" class="button button-quiet settings-test-chime" id="qol-test-chime">Test</button><input type="checkbox" role="switch" class="toggle" id="qol-completion-chime" data-qol="completionChime"></div></div>
         <div class="setting-row"><label for="qol-pause-backdrop">Pause animated theme backdrops<small>Freeze live animated themes on a static art frame to save battery and GPU while keeping full theme colors.</small></label><input type="checkbox" role="switch" class="toggle" id="qol-pause-backdrop" data-qol="pauseBackdrop"></div>
         <fieldset class="setting-row plain-fieldset"><legend class="visually-hidden">Default diff layout</legend><div><h3>Default diff viewer layout</h3><p>Preferred layout inside GODCODƎ’s <strong>Changes</strong> tab.</p></div><div class="segmented">${choice('qol-diff-mode','unified','Unified')}${choice('qol-diff-mode','split','Side-by-side')}</div></fieldset>
       </div>
@@ -116,7 +120,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
         </div>
         <div class="setting-row">
           <div>
-            <h3>Installed version <span class="meta-chip" id="settings-app-version">v0.3.0</span></h3>
+            <h3>Installed version <span class="meta-chip" id="settings-app-version">v0.3.2</span></h3>
             <p id="settings-update-summary">Checks only when you click the button. Blocked automatically in Local-Only mode.</p>
           </div>
           <button type="button" class="button button-secondary" id="settings-check-updates">Check for updates</button>
@@ -377,7 +381,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
             <span class="zdr-badge zdr-local">ZERO TELEMETRY</span>
             <strong>No analytics, no crash beacons, no phone-home</strong>
           </div>
-          <p class="field-help">G0DC0D3 ships with zero telemetry endpoints, never fingerprints local CLI auth files, and forcibly disables vendor CLI telemetry env vars (<code>DO_NOT_TRACK</code>, <code>OTEL_SDK_DISABLED</code>, <code>DISABLE_TELEMETRY</code>).</p>
+          <p class="field-help">G0DM0D3 ships with zero telemetry endpoints, never fingerprints local CLI auth files, and forcibly disables vendor CLI telemetry env vars (<code>DO_NOT_TRACK</code>, <code>OTEL_SDK_DISABLED</code>, <code>DISABLE_TELEMETRY</code>).</p>
         </div>
         <section class="settings-card security-profile-card" id="security-profile-card">
           <div class="permission-gate-header">
@@ -780,7 +784,9 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
             <h4>Skills &amp; custom /slash commands</h4>
             <p class="field-help">Markdown skills show up in <code>/</code> autocomplete and <code>⌘K</code>. Use <code>$ARGUMENTS</code> inside instructions to pass text after the command.</p>
           </div>
+          <button type="button" class="button button-secondary" id="ecosystem-import-btn" title="Import existing skills &amp; MCP server configs from Claude Code, Cursor, Codex, and Gemini CLI">Import Skills &amp; MCPs</button>
         </div>
+        <div id="ecosystem-import-status" class="field-help hidden" role="status"></div>
         <div id="skills-list" class="skills-list"></div>
         <details class="memory-add-disclosure" id="skill-add-disclosure">
           <summary>+ Save reusable skill <span aria-hidden="true">⌄</span></summary>
@@ -804,7 +810,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
           <form id="prompt-editor" hidden>
             <label for="prompt-tag">Command tag</label><input id="prompt-tag" placeholder="!GRADE" required maxlength="33" spellcheck="false" autocomplete="off">
             <label for="prompt-body">Instructions</label><textarea id="prompt-body" rows="7" maxlength="6000" required></textarea>
-            <details id="prompt-revision"><summary>Revise with Venice</summary>
+            <details id="prompt-revision"><summary>Draft with Overseer</summary>
               <label for="prompt-request">What should change?</label><textarea id="prompt-request" rows="2" maxlength="2000" placeholder="Give each criterion a score out of five."></textarea>
               <button type="button" id="prompt-propose" class="button button-secondary">Draft revision</button>
               <div id="prompt-proposal" hidden><label for="prompt-proposed">Suggested instructions</label><textarea id="prompt-proposed" rows="5" maxlength="6000"></textarea><button type="button" id="prompt-accept" class="button button-secondary">Use revision</button></div>
@@ -813,6 +819,73 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
           </form>
         </div>
       </div>
+    </section>
+
+    <section id="settings-pane-import" role="tabpanel" aria-labelledby="settings-tab-import" hidden>
+      <header class="settings-pane-head">
+        <h3>Import Chat History</h3>
+        <p>Bring conversations from <strong>Claude Code</strong>, <strong>OpenAI Codex</strong>, <strong>Antigravity</strong>, <strong>Gemini CLI</strong>, or <strong>ChatGPT / Claude.ai</strong> exports directly into your local SQLite vault — read-only on source files, deduplicated automatically, and ready to continue with any model.</p>
+      </header>
+
+      <section class="settings-card import-harness-card" aria-label="Local harness chat history">
+        <div class="settings-card-head import-card-head">
+          <div>
+            <h4>Auto-Discovered Local Harnesses <span class="acp-proto-badge">Read-Only</span></h4>
+            <p>Scans local session folders on this device (<code>~/.claude/projects</code>, <code>~/.codex/sessions</code>, <code>~/.gemini/antigravity/brain</code>, <code>~/.gemini/tmp</code>). Nothing leaves your machine.</p>
+          </div>
+          <button type="button" class="button button-secondary" id="import-rescan-btn">Rescan</button>
+        </div>
+
+        <div class="import-harness-pills" id="import-harness-pills" role="group" aria-label="Filter by source harness">
+          <button type="button" class="import-pill is-active" data-import-harness="">All</button>
+          <button type="button" class="import-pill" data-import-harness="claude">Claude Code</button>
+          <button type="button" class="import-pill" data-import-harness="codex">OpenAI Codex</button>
+          <button type="button" class="import-pill" data-import-harness="antigravity">Antigravity</button>
+          <button type="button" class="import-pill" data-import-harness="gemini">Gemini CLI</button>
+        </div>
+
+        <div class="import-toolbar">
+          <input type="search" id="import-search-input" class="import-search-input" placeholder="Search discovered sessions by title, prompt, project, or model…" aria-label="Search discovered sessions" autocomplete="off" spellcheck="false">
+          <div class="import-select-actions">
+            <button type="button" class="button button-quiet" id="import-select-new">Select new</button>
+            <button type="button" class="button button-quiet" id="import-select-none">Clear</button>
+          </div>
+        </div>
+
+        <div id="import-sessions-list" class="import-sessions-list" role="region" aria-label="Discovered local chat sessions">
+          <p class="field-help">Open this tab or click Rescan to discover local chat sessions…</p>
+        </div>
+
+        <div class="import-commit-bar">
+          <label class="import-opt-check"><input type="checkbox" id="import-extract-memories"><span>Also extract reusable facts into Memory 3.0</span></label>
+          <div class="import-commit-right">
+            <span id="import-selected-count" class="field-help" role="status">0 selected</span>
+            <button type="button" class="button button-primary" id="import-commit-btn" disabled>Import selected</button>
+          </div>
+        </div>
+        <p id="import-feedback" class="form-feedback" role="status"></p>
+      </section>
+
+      <section class="settings-card import-upload-card" aria-label="Import from export file">
+        <div class="settings-card-head">
+          <h4>Import from Export File</h4>
+          <p>Drop or choose a <strong>ChatGPT</strong> or <strong>Claude.ai</strong> <code>conversations.json</code> export, a raw <code>.jsonl</code> transcript (Claude Code / Codex / Antigravity), a G0DM0D3 <code>.json</code> export, or a Markdown transcript (<code>.md</code>).</p>
+        </div>
+        <div id="import-dropzone" class="import-dropzone" tabindex="0" role="button" aria-label="Choose or drop chat export file">
+          <input type="file" id="import-file-input" accept=".json,.jsonl,.md,.txt" hidden>
+          <strong id="import-dropzone-title">Click to choose an export file — or drag &amp; drop here</strong>
+          <small>Processed 100% locally on <code>127.0.0.1</code> (up to 16 MB)</small>
+        </div>
+        <div id="import-upload-preview" class="import-upload-preview hidden" aria-label="Uploaded export preview"></div>
+        <div id="import-upload-actions" class="import-commit-bar hidden">
+          <span id="import-upload-summary" class="field-help" role="status"></span>
+          <div class="import-commit-right">
+            <button type="button" class="button button-quiet" id="import-upload-clear">Clear file</button>
+            <button type="button" class="button button-primary" id="import-upload-commit">Import chats</button>
+          </div>
+        </div>
+        <p id="import-upload-feedback" class="form-feedback" role="status"></p>
+      </section>
     </section>
   </div>
   <footer class="settings-footer"><p class="form-feedback" id="settings-feedback" role="status">Changes save automatically.</p></footer>
@@ -1070,7 +1143,39 @@ let settingsPane = 'general';
 let globalPermissionsState = { rules: [], presets: {}, defaultSafePreset: [] };
 let memorySearchTimer = null;
 const settingsCheckDrafts = new Map();
-const settingsFeedback = (text, error = false) => { setText('#settings-feedback', text); $('#settings-feedback').classList.toggle('error', error); };
+let settingsSubTimer = null;
+const SETTINGS_SUB_DEFAULT = 'Changes save automatically on this device.';
+const settingsFeedback = (text, error = false, { neutral = false } = {}) => {
+  setText('#settings-feedback', text);
+  $('#settings-feedback')?.classList.toggle('error', error);
+  const sub = $('#settings-dialog .settings-header-sub');
+  if (!sub) return;
+  const msg = String(text || '').trim();
+  const isNeutral = neutral || !msg || msg === 'Changes save automatically.' || msg === SETTINGS_SUB_DEFAULT || /…$/.test(msg);
+  clearTimeout(settingsSubTimer);
+  if (isNeutral) {
+    sub.classList.remove('is-saved', 'is-error');
+    sub.textContent = SETTINGS_SUB_DEFAULT;
+    return;
+  }
+  if (error) {
+    sub.classList.remove('is-saved');
+    sub.classList.add('is-error');
+    sub.textContent = msg;
+    settingsSubTimer = setTimeout(() => {
+      sub.classList.remove('is-error');
+      sub.textContent = SETTINGS_SUB_DEFAULT;
+    }, 2800);
+    return;
+  }
+  sub.classList.remove('is-error');
+  sub.classList.add('is-saved');
+  sub.textContent = `Saved ✓ · ${msg.replace(/\.$/, '')}`;
+  settingsSubTimer = setTimeout(() => {
+    sub.classList.remove('is-saved');
+    sub.textContent = SETTINGS_SUB_DEFAULT;
+  }, 1800);
+};
 window.settingsFeedback = settingsFeedback;
 const settingsTask = () => settingsTaskId && selectedData?.task?.id === settingsTaskId ? selectedData.task : null;
 
@@ -1088,12 +1193,26 @@ function renderTaskSettings(task) {
       const errMsg = result.error?.message || '';
       const output = [stdout, stderr, errMsg].filter(Boolean).join('\n') || (op.status === 'dispatching' ? 'Running…' : '');
       const ansi = typeof ansiToHtml === 'function' ? ansiToHtml(output) : escapeHTML(output);
-      const copyBtn = output ? `<button type="button" class="terminal-copy-btn" data-copy-text="${escapeHTML(output)}" aria-label="Copy command output">Copy</button>` : '';
-      return `<div class="terminal-block ${ok ? '' : 'terminal-error'}"><div class="terminal-prompt"><span class="terminal-ps1">$</span><span class="terminal-cmd">${escapeHTML(cmd)}</span><span class="terminal-exit ${ok ? 'exit-ok' : 'exit-fail'}">${escapeHTML(String(exitCode))}</span>${result.durationMs != null ? `<span class="terminal-duration">${escapeHTML(duration(result.durationMs))}</span>` : ''}${copyBtn}</div>${output ? `<pre class="terminal-output">${ansi}</pre>` : ''}</div>`;
+      const plainOutput = output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '');
+      const tailOutput = plainOutput.length > 600 ? plainOutput.slice(-600) : plainOutput;
+      const rerunBtn = `<button type="button" class="terminal-action-btn" data-cmd-rerun="${escapeHTML(cmd)}" title="Queue this command in composer to re-run" aria-label="Re-run command">↻ Re-run</button>`;
+      const fixBtn = !ok && op.status !== 'dispatching'
+        ? `<button type="button" class="terminal-action-btn terminal-fix-btn" data-cmd-fix="${escapeHTML(cmd)}" data-cmd-exit="${escapeHTML(String(exitCode))}" data-cmd-output="${escapeHTML(tailOutput)}" title="Send this failing command and output to the agent to fix" aria-label="Fix failing command with agent">✦ Fix</button>`
+        : '';
+      const copyBtn = output ? `<button type="button" class="terminal-copy-btn" data-copy-text="${escapeHTML(plainOutput)}" aria-label="Copy command output">Copy</button>` : '';
+      return `<div class="terminal-block ${ok ? '' : 'terminal-error'}"><div class="terminal-prompt"><span class="terminal-ps1">$</span><span class="terminal-cmd">${escapeHTML(cmd)}</span><span class="terminal-exit ${ok ? 'exit-ok' : 'exit-fail'}">${escapeHTML(String(exitCode))}</span>${result.durationMs != null ? `<span class="terminal-duration">${escapeHTML(duration(result.durationMs))}</span>` : ''}${fixBtn}${rerunBtn}${copyBtn}</div>${output ? `<pre class="terminal-output">${ansi}</pre>` : ''}</div>`;
     }).join('')}</div>` : '<div class="panel-empty"><div><h3>No commands yet.</h3><p>Shell commands executed by the agent appear here.</p><button type="button" class="button button-secondary" data-command-settings>Command settings</button></div></div>';
+    if (!ACTIVE.has(task?.status)) {
+      panel.querySelectorAll('.terminal-live-block').forEach(el => el.remove());
+    } else {
+      panel.querySelectorAll('.terminal-live-block').forEach(el => {
+        if (el.dataset.taskId && el.dataset.taskId !== task?.id) el.remove();
+      });
+    }
     if (panel.dataset.lastHtml !== nextHtml) {
-      const liveBlock = ACTIVE.has(task?.status) ? panel.querySelector('.terminal-live-block') : null;
-      if (liveBlock) liveBlock.remove();
+      const candidateLive = ACTIVE.has(task?.status) ? panel.querySelector('.terminal-live-block') : null;
+      const liveBlock = candidateLive && (!candidateLive.dataset.taskId || candidateLive.dataset.taskId === task?.id) ? candidateLive : null;
+      if (candidateLive) candidateLive.remove();
       panel.dataset.lastHtml = nextHtml;
       panel.innerHTML = nextHtml;
       if (liveBlock) {
@@ -1277,7 +1396,11 @@ async function cyclePermissionMode() {
   await applyPermissionPreset(next, task);
 }
 
+let memoryLoadSeq = 0;
+let skillsLoadSeq = 0;
+
 async function loadMemorySettings(queryOverride) {
+  const seq = ++memoryLoadSeq;
   const input = $('#memory-search');
   if (typeof queryOverride === 'string' && input) input.value = queryOverride;
   const q = (input?.value || '').trim();
@@ -1295,6 +1418,7 @@ async function loadMemorySettings(queryOverride) {
   }
   try {
     const res = await api(`/api/memory${params.toString() ? `?${params.toString()}` : ''}`);
+    if (seq !== memoryLoadSeq) return;
     const memories = Array.isArray(res.memories) ? res.memories : [];
     const fileEl = $('#memory-file-path');
     if (fileEl) {
@@ -1304,11 +1428,17 @@ async function loadMemorySettings(queryOverride) {
     }
     const list = $('#memory-list');
     if (!list) return;
+    const filterBanner = q
+      ? `<div class="memory-filter-bar"><span class="field-help">Filtered by “${escapeHTML(q)}”</span><button type="button" class="button button-quiet" data-clear-memory-search>Clear filter</button></div>`
+      : '';
+    const consolidateBar = !q && memories.length >= 2
+      ? `<div class="memory-filter-bar"><span class="field-help">${memories.length} memories loaded</span><button type="button" class="button button-quiet" data-consolidate-memory title="Merge duplicate or stale memories cleanly">Consolidate</button></div>`
+      : '';
     if (!memories.length) {
-      list.innerHTML = `<p class="field-help">${q ? 'No matching memories found.' : 'No saved memories yet. Use /remember &lt;note&gt; or Add memory below.'}</p>`;
+      list.innerHTML = `${filterBanner}<p class="field-help">${q ? 'No matching memories found.' : 'No saved memories yet. Use /remember &lt;note&gt; or Add memory below.'}</p>`;
       return;
     }
-    list.innerHTML = memories.map(mem => {
+    list.innerHTML = filterBanner + consolidateBar + memories.map(mem => {
       const isProject = typeof mem.scope === 'string' && mem.scope.startsWith('project:');
       const scopeText = isProject ? `Project · ${mem.scope.slice('project:'.length).split(/[\\/]/).filter(Boolean).at(-1) || 'workspace'}` : 'Global';
       const tagsHtml = Array.isArray(mem.tags) && mem.tags.length
@@ -1317,13 +1447,16 @@ async function loadMemorySettings(queryOverride) {
       return `<article class="memory-card"><div class="memory-card-top"><strong>${escapeHTML(mem.title)}</strong><span class="meta-chip ${isProject ? 'memory-scope-project' : 'memory-scope-global'}">${escapeHTML(scopeText)}</span><button type="button" class="button button-quiet memory-delete-btn" data-delete-memory="${escapeHTML(mem.id)}" aria-label="Delete memory ${escapeHTML(mem.title)}">Delete</button></div><p class="memory-card-body">${escapeHTML(mem.content)}</p><div class="memory-card-meta">${tagsHtml}<time title="${escapeHTML(mem.updatedAt)}">${escapeHTML(shortDate(mem.updatedAt))}</time></div></article>`;
     }).join('');
   } catch (error) {
+    if (seq !== memoryLoadSeq) return;
     setText('#memory-list', error.message);
   }
 }
 
 async function loadSkillsSettings() {
+  const seq = ++skillsLoadSeq;
   try {
     const skills = typeof loadSkills === 'function' ? await loadSkills(selectedId) : (await api(`/api/skills${selectedId ? `?taskId=${encodeURIComponent(selectedId)}` : ''}`)).skills || [];
+    if (seq !== skillsLoadSeq) return;
     const list = $('#skills-list');
     if (!list) return;
     if (!skills.length) {
@@ -1336,9 +1469,33 @@ async function loadSkillsSettings() {
       return `<article class="skill-card"><div class="skill-card-top"><code class="skill-command">${escapeHTML(skill.command || `/${skill.name}`)}</code><span class="meta-chip ${skill.scope === 'project' ? 'skill-scope-project' : ''}">${escapeHTML(scopeLabel)}</span>${skill.mode ? `<span class="meta-chip">${escapeHTML(skill.mode)}</span>` : ''}${deletable ? `<button type="button" class="button button-quiet memory-delete-btn" data-delete-skill="${escapeHTML(skill.name)}" aria-label="Delete skill ${escapeHTML(skill.name)}">Delete</button>` : `<span class="skill-source-note">${escapeHTML(skill.source || '')}</span>`}</div>${skill.description ? `<p class="skill-card-desc">${escapeHTML(skill.description)}</p>` : ''}<details class="skill-body-preview"><summary>Instructions</summary><pre>${escapeHTML(skill.body || '')}</pre></details></article>`;
     }).join('');
   } catch (error) {
+    if (seq !== skillsLoadSeq) return;
     setText('#skills-list', error.message);
   }
 }
+
+$('#memory-list')?.addEventListener('click', async event => {
+  if (event.target.closest('[data-clear-memory-search]')) {
+    const inp = $('#memory-search');
+    if (inp) inp.value = '';
+    await loadMemorySettings('');
+    return;
+  }
+  const consolidateBtn = event.target.closest('[data-consolidate-memory]');
+  if (consolidateBtn) {
+    consolidateBtn.disabled = true;
+    try {
+      const res = await api('/api/memory/consolidate', { method: 'POST', body: '{}' });
+      const merged = Number(res.merged || res.archived || 0);
+      toast(merged ? `Consolidated ${merged} duplicate or stale memories.` : 'Memories are already clean and deduplicated.');
+      await loadMemorySettings();
+    } catch (err) {
+      toast(err?.message || 'Could not consolidate memories.');
+    } finally {
+      consolidateBtn.disabled = false;
+    }
+  }
+});
 
 function zdrBadgeClass(zdrClass) {
   if (zdrClass === 'local-only' || zdrClass === 'local-lan') return 'zdr-local';
@@ -1612,7 +1769,7 @@ function syncUnifiedCatalogBar() {
   }
   const pills = [
     `<button type="button" class="transparency-cat-pill${unifiedCatalogProvider === 'all' ? ' active' : ''}" data-unified-cat="all">All (${connected.length})</button>`,
-    ...connected.map(p => `<button type="button" class="transparency-cat-pill${unifiedCatalogProvider === p.id ? ' active' : ''}" data-unified-cat="${p.id}">${escapeHTML(p.label)}</button>`)
+    ...connected.map(p => `<button type="button" class="transparency-cat-pill${unifiedCatalogProvider === p.id ? ' active' : ''}" data-unified-cat="${escapeHTML(p.id)}">${escapeHTML(p.label)}</button>`)
   ].join('');
   if (pillsEl.dataset.lastHtml !== pills) {
     pillsEl.dataset.lastHtml = pills;
@@ -1752,15 +1909,24 @@ function renderSettingsSearchResults(rawQuery) {
   for (const tab of SETTINGS_TABS) {
     const paneEl = $(`#settings-pane-${tab.id}`);
     if (!paneEl) continue;
-    const candidates = [...paneEl.querySelectorAll('.settings-card, .setting-row, .shortcut-row, .transparency-card, .settings-limits label, .settings-field-block')];
+    // Also index the tab's own label & hint so searching "privacy", "audit", "airgap", "cron", etc. always surfaces the right section.
+    const tabHay = `${tab.label} ${tab.hint || ''}`.toLowerCase();
+    if (tabHay.includes(q)) {
+      const tabKey = `${tab.id}::__tab__`;
+      if (!seen.has(tabKey)) {
+        seen.add(tabKey);
+        matches.push({ tabId: tab.id, tabLabel: tab.label, subtab: null, title: tab.label, desc: tab.hint || '', targetEl: paneEl });
+      }
+    }
+    const candidates = [...paneEl.querySelectorAll('.settings-card, .setting-row, .shortcut-row, .transparency-card, .settings-limits label, .settings-field-block, .privacy-hero, details.settings-disclosure > summary, details.privacy-audit-disclosure > summary')];
     for (const el of candidates) {
       if (el.hidden || el.classList.contains('hidden') || el.closest('[hidden]:not([role="tabpanel"])')) continue;
       if (el.classList.contains('settings-card') && el.querySelector('.setting-row')) {
-        const head = el.querySelector('.settings-card-head');
-        const hText = (head?.textContent || '').trim();
+        const head = el.querySelector('.settings-card-head, .permission-gate-header');
+        const hText = `${head?.textContent || ''} ${el.dataset?.searchKeywords || ''}`.trim();
         if (!hText || !hText.toLowerCase().includes(q)) continue;
-        const title = truncateWord(head.querySelector('h4, h3')?.textContent || tab.label, 68);
-        const desc = truncateWord(head.querySelector('p')?.textContent || '', 130);
+        const title = truncateWord(head?.querySelector('h4, h3, strong')?.textContent || tab.label, 68);
+        const desc = truncateWord(head?.querySelector('p')?.textContent || '', 130);
         const key = `${tab.id}::${title}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -1833,17 +1999,20 @@ async function selectSettingsPane(pane, options = {}) {
     models: 'Connect keys, CLI subscriptions, and local stacks, or search your unified catalog.',
     autonomy: 'GODMODƎ recovery, HyperTuner, Ultra-Plinian routing, Conclave, and Overseer.',
     memory: 'Personal rules, cross-session memory, /skills, and !prompt commands save locally.',
+    import: 'Read-only local discovery across Claude Code, Codex, Antigravity, Gemini CLI, and export files.',
     schedules: 'Scheduled crons and North Star autonomous runs execute locally in your timezone.',
     tools: settingsTask() ? 'Permissions & privacy apply immediately. Save checks after editing.' : 'Zero telemetry. Configure permission gates, ZDR, and airgap rules.',
     developer: 'Wire-level prompt/tool transparency, prefills, backups, and offline diagnostics.',
   };
-  settingsFeedback(feedback[pane] || 'Changes save automatically.');
+  settingsFeedback(feedback[pane] || 'Changes save automatically.', false, { neutral: true });
   if (pane === 'general') { window.G0DAlerts?.refreshNativePermission?.(); renderAlertsSettings(); }
   if (pane === 'autonomy') {
     await Promise.all([
       loadAutoTuneSettings(),
       typeof loadModelGroups === 'function' ? loadModelGroups() : Promise.resolve(),
       typeof loadOverseer === 'function' ? loadOverseer() : Promise.resolve(),
+      typeof loadOverwatch === 'function' ? loadOverwatch() : Promise.resolve(),
+      typeof loadAdvisor === 'function' ? loadAdvisor() : Promise.resolve(),
       typeof loadUltraRouter === 'function' ? loadUltraRouter() : Promise.resolve(),
       loadVeniceCatalog(),
     ]);
@@ -1869,12 +2038,20 @@ async function selectSettingsPane(pane, options = {}) {
   }
   if (pane === 'tools') { await Promise.all([loadPermissionsSettings(), loadHooksSettings(), loadBrowserSettings(), loadPrivacySettings()]); }
   if (pane === 'memory') { await Promise.all([loadMemorySettings(options.query), loadSkillsSettings(), loadPromptLibrary().catch(() => {}), loadTransparencySettings().then(renderPersonalInstructionsFromTransparency)]); }
+  if (pane === 'import') { await loadImportDiscovery(); }
   updateSettingsNavBadges();
   if (scrollTarget) {
     const targetEl = $(scrollTarget);
     if (targetEl) {
       requestAnimationFrame(() => targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' }));
     }
+  } else {
+    const bodyScroller = $('#settings-dialog .settings-body');
+    const paneEl = $(`#settings-pane-${pane}`);
+    if (bodyScroller) bodyScroller.scrollTop = 0;
+    if (paneEl) paneEl.scrollTop = 0;
+    const dlg = $('#settings-dialog');
+    if (dlg) dlg.scrollTop = 0;
   }
 }
 async function openSettings(pane = 'general', options = {}) {
@@ -1892,6 +2069,7 @@ async function openSettings(pane = 'general', options = {}) {
   if (!$('#settings-dialog').open) $('#settings-dialog').showModal();
   await selectSettingsPane(pane, options);
 }
+window.openSettings = openSettings;
 async function saveSetting(action, body, task = settingsTask()) {
   if (settingsBusy) return;
   const id = task?.id || null;
@@ -1925,13 +2103,15 @@ async function toggleUltra(task) {
         await loadVeniceCatalog();
         if (scope && selectedId !== scope) return;
         const primary = task?.providerId || newConversationProviders()[0];
-        const backup = RecoveryUI.recommendedBackup(veniceCatalog.models, primary);
+        const stack = (RecoveryUI.buildGodmodeLiberatedStack?.(liveProviders(), state.veniceConnectionId, veniceCatalog.models, 6) || [])
+          .filter(id => id.startsWith('venice-catalog:') && id !== primary);
+        const backup = stack[0] || RecoveryUI.recommendedBackup(veniceCatalog.models, primary);
         if (!backup) { await openSettings('models'); settingsFeedback('No other Venice model is available. Refresh the catalog or connect a model.', true); return; }
         if (!await selectModel(primary, { scope, backup })) return;
         task = scope ? selectedData?.task : null;
         view = RecoveryUI.presentation(task, Date.now(), newConversationProviders());
         if (await saveSetting('policy', { mode: 'adaptive', maxAttempts: view.policy.maxAttempts || 6 }, task))
-          toast('Venice outage backup configured: ' + (providerById(backup)?.label || backup));
+          toast('GODMODƎ liberated waterfall configured (' + (providerById(backup)?.label || backup) + ')');
         return;
       } catch (error) { toast(error.message); return; }
     }
@@ -1941,20 +2121,49 @@ async function toggleUltra(task) {
       if (state.veniceConnectionId && !veniceCatalog.models.length) {
         try { await loadVeniceCatalog(); } catch {}
       }
-      const godmodeDefault = RecoveryUI.findVeniceUncensored?.(liveProviders(), state.veniceConnectionId, veniceCatalog.models)
+      const liberatedStack = RecoveryUI.buildGodmodeLiberatedStack?.(liveProviders(), state.veniceConnectionId, veniceCatalog.models, 6) || [];
+      const godmodeDefault = liberatedStack[0]
+        || RecoveryUI.findVeniceUncensored?.(liveProviders(), state.veniceConnectionId, veniceCatalog.models)
         || RecoveryUI.findOpenRouterGodmode?.(liveProviders());
       const gemini4Neon = RecoveryUI.findGemini4Neon(liveProviders(), state.veniceConnectionId, veniceCatalog.models);
       if (enabling) {
-        if ((!preferredProvider || preferredProvider === gemini4Neon) && godmodeDefault) {
+        if (godmodeDefault && (!preferredProvider || !liberatedStack.includes(preferredProvider))) {
           preferredProvider = null;
-          try { localStorage.removeItem('g0dc0d3.preferredProvider'); } catch {}
-          toast('GODMODƎ enabled · defaulting to ' + (providerById(godmodeDefault)?.label || 'G0DM0D3 default'));
+          preferredVeniceBackup = null;
+          try {
+            localStorage.removeItem('g0dc0d3.preferredProvider');
+            localStorage.removeItem('g0dc0d3.veniceBackup');
+          } catch {}
+          toast('GODMODƎ enabled · routed to ' + (providerById(godmodeDefault)?.label || 'liberated stack'));
         }
       } else {
-        if ((!preferredProvider || preferredProvider === godmodeDefault) && gemini4Neon) {
+        if ((!preferredProvider || liberatedStack.includes(preferredProvider)) && gemini4Neon) {
           preferredProvider = null;
           try { localStorage.removeItem('g0dc0d3.preferredProvider'); } catch {}
           toast('GODMODƎ off · defaulting to ' + (providerById(gemini4Neon)?.label || 'Gemini 4 Neon'));
+        }
+      }
+    } else if (saved && task && enabling && taskProviders(task).length < 2 && !modelSelectionLock(task)) {
+      const curPrimary = task.providerId || taskProviders(task)[0];
+      if (curPrimary) {
+        let extra = [];
+        if (catalogId(curPrimary)) {
+          if (state.veniceConnectionId && !veniceCatalog.models.length) {
+            try { await loadVeniceCatalog(); } catch {}
+          }
+          extra = (RecoveryUI.buildGodmodeLiberatedStack?.(liveProviders(), state.veniceConnectionId, veniceCatalog.models, 6) || [])
+            .filter(id => catalogId(id) && id !== curPrimary);
+        } else {
+          const allGroup = Array.isArray(state.modelGroups) ? state.modelGroups.find(g => g.id === 'all-smartest') : null;
+          const liveLib = (RecoveryUI.buildGodmodeLiberatedStack?.(liveProviders(), state.veniceConnectionId, [], 6) || []).filter(id => !catalogId(id));
+          extra = [...new Set([...liveLib, ...(allGroup?.providerIds || [])])].filter(id => id !== curPrimary && !catalogId(id));
+        }
+        const nextRoute = [curPrimary, ...extra].slice(0, catalogId(curPrimary) ? 6 : 10);
+        if (nextRoute.length > 1) {
+          try {
+            const resp = await api(`/api/tasks/${encodeURIComponent(task.id)}/providers`, { method: 'PATCH', body: JSON.stringify({ providerIds: nextRoute }) });
+            if (resp?.task && selectedData?.task?.id === task.id) renderSelected({ ...selectedData, task: resp.task }, true);
+          } catch {}
         }
       }
     }
@@ -2022,6 +2231,33 @@ $('#settings-dialog').addEventListener('click', async event => {
       delMem.disabled = false;
       settingsFeedback(error.message, true);
       toast(error.message);
+    }
+    return;
+  }
+  if (event.target.closest('#ecosystem-import-btn')) {
+    const btn = $('#ecosystem-import-btn');
+    const status = $('#ecosystem-import-status');
+    if (btn) btn.disabled = true;
+    if (status) { status.textContent = 'Scanning Claude Code, Cursor, Codex & Gemini CLI…'; status.classList.remove('hidden'); }
+    try {
+      const disc = await api('/api/ecosystem/discover');
+      const total = (disc.skills?.length || 0) + (disc.mcpServers?.length || 0);
+      if (!total) {
+        if (status) status.textContent = 'No external skills or MCP configs found in ~/.claude, ~/.cursor, ~/.codex, or ~/.gemini.';
+        settingsFeedback('No external skills or MCP configs found.');
+      } else {
+        const res = await api('/api/ecosystem/import', { method: 'POST', body: JSON.stringify({ includeMcp: true }) });
+        await loadSkillsSettings();
+        const msg = `Imported ${res.importedSkills?.length || 0} skill(s) and ${res.importedMcpCount || 0} MCP server config(s) from ${(disc.sources || []).join(', ')}.`;
+        if (status) status.textContent = msg;
+        settingsFeedback(msg);
+        toast(msg);
+      }
+    } catch (error) {
+      if (status) status.textContent = error.message;
+      settingsFeedback(error.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
     }
     return;
   }
@@ -2243,9 +2479,10 @@ $('#privacy-burn-btn')?.addEventListener('click', async () => {
     if (res.overseer && typeof overseerData !== 'undefined') {
       overseerData = res.overseer;
       state.overseer = res.overseer;
-      if (typeof renderOverseerSection === 'function') renderOverseerSection();
-      if (typeof renderOverseerEdge === 'function') renderOverseerEdge();
     }
+    if (typeof refresh === 'function') await refresh().catch(() => {});
+    if (typeof renderOverseerSection === 'function') renderOverseerSection();
+    if (typeof renderOverseerEdge === 'function') renderOverseerEdge();
     settingsFeedback('Session burned: cleared outbound audit, local learning, refusal patterns & ephemeral browsers.');
     toast('Session burned cleanly.');
   } catch (error) {
@@ -2265,7 +2502,7 @@ $('#drafts-clear').addEventListener('click', async () => {
   if (!ok) return;
   composerDrafts.clear(); composerDraftTimes.clear(); saveComposerDraft('welcome', ''); $('#composer-input').value = ''; resizeComposer(); renderComposer(); settingsFeedback(draftStorageAvailable ? 'Saved drafts cleared.' : 'Could not clear stored drafts.', !draftStorageAvailable);
 });
-$('#benchmark-open')?.addEventListener('click', () => { $('#settings-dialog')?.close(); openBenchmark(); });
+$('#benchmark-open')?.addEventListener('click', () => { openBenchmark(); });
 $('#welcome-create')?.addEventListener('click', () => { $('#settings-dialog')?.close(); openCreate(); });
 $('#qol-reset-layout')?.addEventListener('click', () => {
   window.G0DQol?.resetLayout?.();
@@ -2453,11 +2690,12 @@ function renderRaceOptions(task) {
   const config = task ? task.answerRace : RecoveryUI.preferences().answerRace;
   panel.hidden = models.length < 2 || Boolean(task && task.workspaceKind !== 'conversation');
   if (panel.hidden) return;
-  const scope = JSON.stringify([task?.id || 'defaults', config || null]);
+  const isManualArena = (ultraRouterData?.settings?.mode || state.router?.mode) === 'manual_arena';
+  const scope = JSON.stringify([task?.id || 'defaults', config || null, isManualArena]);
   const changed = panel.dataset.scope !== scope;
   panel.dataset.scope = scope;
   if (changed) {
-    $('#race-enabled').checked = Boolean(config);
+    $('#race-enabled').checked = Boolean(config || isManualArena);
     setText('#race-feedback', '');
   }
   const preferred = task?.providerId || newConversationProviders()[0];
@@ -2510,17 +2748,25 @@ function renderRaceOptions(task) {
   });
   syncRaceControls();
 }
-function syncRaceControls() {
+function syncRaceControls(event) {
   const task = settingsTask(), locked = settingsBusy || Boolean(task?.draining) || ACTIVE.has(task?.status) || task?.status === 'cancelled';
+  if (event?.target?.matches?.('.race-selectors select') && !locked) {
+    $('#race-enabled').checked = true;
+  }
   const enabled = $('#race-enabled').checked;
   $('#race-enabled').disabled = locked;
-  $$('.race-selectors select').forEach(el => el.disabled = locked || !enabled);
+  // Never disable the model dropdowns when unchecked — picking any writer/judge auto-checks Pin custom Conclave lineup.
+  $$('.race-selectors select').forEach(el => el.disabled = locked);
   const chosen = ['#race-first', '#race-second', '#race-third', '#race-fourth'].map(s => $(s)?.value || '').filter(Boolean);
   const unique = new Set(chosen);
   const dup = unique.size !== chosen.length;
   const a = $('#race-first')?.value, b = $('#race-second')?.value, j = $('#race-judge')?.value;
   $('#race-save').disabled = locked || (enabled && (!a || !b || !j || dup));
-  setText('#race-feedback', enabled && dup ? 'Choose distinct models for each writer slot.' : '');
+  if (locked) {
+    setText('#race-feedback', ACTIVE.has(task?.status) || task?.draining ? 'Pause the active task (or start a new chat) to edit its Conclave lineup.' : '');
+  } else {
+    setText('#race-feedback', enabled && dup ? 'Choose distinct models for each writer slot.' : '');
+  }
 }
 $('#race-options').addEventListener('change', syncRaceControls);
 $('#race-save').addEventListener('click', async () => {
@@ -2899,9 +3145,10 @@ $('#lab-reset-btn')?.addEventListener('click', () => resetTransparencyAction({ s
 $('#trans-reset-prompts')?.addEventListener('click', () => resetTransparencyAction({ scope: 'prompts' }, 'All system prompts reset to defaults.'));
 $('#trans-reset-tools')?.addEventListener('click', () => resetTransparencyAction({ scope: 'tools' }, 'All tool schemas reset to defaults.'));
 $('#transparency-reset-all')?.addEventListener('click', async () => {
+  const toolCount = Array.isArray(transparencyData?.tools) ? transparencyData.tools.length : (Array.isArray(state?.tools) ? state.tools.length : 30);
   const ok = await confirmModal({
     title: 'Reset all System Lab overrides?',
-    message: 'Restores all system prompts, 27 tool schemas, and Prefills & Message Shaping back to factory defaults.',
+    message: `Restores all system prompts, ${toolCount} tool schemas, and Prefills & Message Shaping back to factory defaults.`,
     confirmLabel: 'Reset all defaults',
     danger: true,
   });
@@ -3182,6 +3429,9 @@ $('#sched-list')?.addEventListener('click', async event => {
       toast('Scheduled job started.');
       await loadSchedulesSettings();
       if (typeof refresh === 'function') setTimeout(() => void refresh(), 500);
+      [1400, 3200, 6000].forEach(ms => setTimeout(() => {
+        if ($('#settings-dialog')?.open && currentSettingsPane === 'schedules') void loadSchedulesSettings();
+      }, ms));
     } catch (error) {
       settingsFeedback(error.message, true);
       runBtn.disabled = false;
@@ -3357,4 +3607,412 @@ $('#settings-open-shortcuts-modal')?.addEventListener('click', () => {
   $('#settings-dialog')?.close();
   const dlg = $('#shortcuts-dialog');
   if (dlg && !dlg.open) dlg.showModal();
+});
+
+// ── Chat History Import & Migration ───────────────────────────────────────
+let importDiscoveryData = null;
+let importHarnessFilter = '';
+let importSelectedIds = new Set();
+let importDiscoverySeq = 0;
+let importUploadSeq = 0;
+let importCommitBusy = false;
+let importSearchTimer = null;
+let importUploadState = null;
+
+function formatImportDate(iso) {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffMs = Date.now() - ts;
+  if (diffMs >= 0 && diffMs < 3600 * 1000) {
+    const mins = Math.max(1, Math.round(diffMs / 60000));
+    return `${mins}m ago`;
+  }
+  if (diffMs >= 0 && diffMs < 86400 * 1000) {
+    return `${Math.round(diffMs / 3600000)}h ago`;
+  }
+  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function updateImportSelectionBar() {
+  const countEl = $('#import-selected-count');
+  const commitBtn = $('#import-commit-btn');
+  const n = importSelectedIds.size;
+  if (countEl) countEl.textContent = `${n} selected`;
+  if (commitBtn) {
+    commitBtn.disabled = importCommitBusy || n === 0;
+    commitBtn.textContent = importCommitBusy ? 'Importing…' : (n > 0 ? `Import ${n} chat${n === 1 ? '' : 's'}` : 'Import selected');
+  }
+  $$('#import-sessions-list [data-import-one]').forEach(btn => { btn.disabled = importCommitBusy; });
+  updateUploadSelectionBar();
+}
+
+function updateUploadSelectionBar() {
+  const summaryEl = $('#import-upload-summary');
+  const commitBtn = $('#import-upload-commit');
+  const clearBtn = $('#import-upload-clear');
+  if (!importUploadState) return;
+  const n = importUploadState.selectedKeys.size;
+  const total = importUploadState.sessions.length;
+  if (summaryEl) summaryEl.textContent = `${n} of ${total} ready to import`;
+  if (commitBtn) {
+    commitBtn.disabled = n === 0 || importCommitBusy;
+    commitBtn.textContent = importCommitBusy ? 'Importing…' : (n > 0 ? `Import ${n} chat${n === 1 ? '' : 's'}` : 'Nothing new to import');
+  }
+  if (clearBtn) clearBtn.disabled = importCommitBusy;
+}
+
+function renderImportSessions() {
+  const listEl = $('#import-sessions-list');
+  const pillsEl = $('#import-harness-pills');
+  if (!listEl) return;
+
+  if (!importDiscoveryData) {
+    listEl.innerHTML = '<p class="field-help">Scanning local harness folders…</p>';
+    updateImportSelectionBar();
+    return;
+  }
+
+  const harnesses = Array.isArray(importDiscoveryData.harnesses) ? importDiscoveryData.harnesses : [];
+  const totalAll = Number(importDiscoveryData.totalDiscovered || 0);
+  const badge = $('#settings-badge-import');
+  if (badge) {
+    badge.textContent = totalAll > 0 ? String(totalAll) : '';
+    badge.classList.toggle('hidden', totalAll === 0);
+  }
+
+  if (pillsEl) {
+    const allActive = !importHarnessFilter;
+    const pillHtml = [
+      `<button type="button" class="import-pill ${allActive ? 'is-active' : ''}" data-import-harness="">All <span class="import-pill-count">${escapeHTML(String(totalAll))}</span></button>`,
+      ...harnesses.map(h => `<button type="button" class="import-pill ${importHarnessFilter === h.id ? 'is-active' : ''}" data-import-harness="${escapeHTML(h.id)}" title="${escapeHTML(h.hint || '')}">${escapeHTML(h.label)} <span class="import-pill-count">${escapeHTML(String(h.count || 0))}</span></button>`),
+    ].join('');
+    pillsEl.innerHTML = pillHtml;
+  }
+
+  const sessions = Array.isArray(importDiscoveryData.sessions) ? importDiscoveryData.sessions : [];
+  if (!sessions.length) {
+    const q = ($('#import-search-input')?.value || '').trim();
+    listEl.innerHTML = q
+      ? `<p class="field-help">No local sessions match “${escapeHTML(q)}”.</p>`
+      : '<p class="field-help">No local sessions found for this harness on this device. You can still drop a ChatGPT, Claude.ai, JSONL, or Markdown export file below.</p>';
+    updateImportSelectionBar();
+    return;
+  }
+
+  const totalForFilter = importHarnessFilter
+    ? (harnesses.find(h => h.id === importHarnessFilter)?.count || sessions.length)
+    : (Number(importDiscoveryData.totalDiscovered) || sessions.length);
+  const truncNote = totalForFilter > sessions.length
+    ? `<p class="field-help import-trunc-note">Showing latest ${sessions.length} of ${totalForFilter} sessions — narrow with search or a harness filter.</p>`
+    : '';
+  listEl.innerHTML = truncNote + sessions.map(s => {
+    const checked = importSelectedIds.has(s.id);
+    const metaParts = [
+      `${s.messageCount} msg${s.messageCount === 1 ? '' : 's'}`,
+      s.projectLabel ? `📁 ${s.projectLabel}` : '',
+      s.originalModel ? s.originalModel : '',
+      formatImportDate(s.updatedAt),
+    ].filter(Boolean);
+    return `<div class="import-session-row ${s.alreadyImported ? 'is-imported' : ''} ${checked ? 'is-selected' : ''}" data-import-row="${escapeHTML(s.id)}">
+      <label class="import-session-check">
+        <input type="checkbox" class="import-session-cb" data-import-cb="${escapeHTML(s.id)}" ${checked ? 'checked' : ''} ${s.alreadyImported ? 'disabled' : ''}>
+        <span class="import-session-main">
+          <span class="import-session-top">
+            <span class="import-harness-tag tag-${escapeHTML(s.harness)}">${escapeHTML(s.shortLabel || s.harness)}</span>
+            <strong class="import-session-title">${escapeHTML(s.title)}</strong>
+          </span>
+          ${s.preview ? `<span class="import-session-preview">${escapeHTML(s.preview)}</span>` : ''}
+          <span class="import-session-meta">${metaParts.map(p => `<span>${escapeHTML(p)}</span>`).join('')}</span>
+        </span>
+      </label>
+      <div class="import-session-actions">
+        ${s.alreadyImported && s.existingTaskId
+          ? `<span class="import-done-pill">Imported</span><button type="button" class="button button-quiet import-open-btn" data-import-open="${escapeHTML(s.existingTaskId)}">Open ↗</button>`
+          : `<button type="button" class="button button-secondary import-single-btn" data-import-one="${escapeHTML(s.id)}" ${importCommitBusy ? 'disabled' : ''}>Import</button>`}
+      </div>
+    </div>`;
+  }).join('');
+  updateImportSelectionBar();
+}
+
+async function loadImportDiscovery({ preserveSelection = false } = {}) {
+  const listEl = $('#import-sessions-list');
+  const rescanBtn = $('#import-rescan-btn');
+  const seq = ++importDiscoverySeq;
+  if (listEl && !importDiscoveryData) listEl.innerHTML = '<p class="field-help">Scanning local harness folders…</p>';
+  if (rescanBtn) { rescanBtn.disabled = true; rescanBtn.textContent = 'Scanning…'; }
+  try {
+    const q = ($('#import-search-input')?.value || '').trim();
+    const params = new URLSearchParams();
+    if (importHarnessFilter) params.set('harness', importHarnessFilter);
+    if (q) params.set('q', q);
+    const data = await api(`/api/import/discover${params.toString() ? `?${params.toString()}` : ''}`);
+    if (seq !== importDiscoverySeq) return;
+    importDiscoveryData = data;
+    const alreadyIds = new Set((data.sessions || []).filter(s => s.alreadyImported).map(s => s.id));
+    for (const id of alreadyIds) importSelectedIds.delete(id);
+    if (!preserveSelection) {
+      const validIds = new Set((data.sessions || []).filter(s => !s.alreadyImported).map(s => s.id));
+      for (const id of [...importSelectedIds]) {
+        if (!validIds.has(id)) importSelectedIds.delete(id);
+      }
+    }
+    renderImportSessions();
+  } catch (err) {
+    if (seq !== importDiscoverySeq) return;
+    if (listEl) listEl.innerHTML = `<p class="field-help">Could not scan local harnesses: ${escapeHTML(err?.message || 'error')}</p>`;
+  } finally {
+    if (seq === importDiscoverySeq && rescanBtn) { rescanBtn.disabled = false; rescanBtn.textContent = 'Rescan'; }
+  }
+}
+
+async function commitDiscoveredImport(sessionIds) {
+  if (importCommitBusy || !sessionIds.length) return;
+  importCommitBusy = true;
+  updateImportSelectionBar();
+  const fb = $('#import-feedback');
+  if (fb) fb.textContent = `Importing ${sessionIds.length} conversation${sessionIds.length === 1 ? '' : 's'}…`;
+  try {
+    const extractMemories = Boolean($('#import-extract-memories')?.checked);
+    const res = await api('/api/import/sessions', {
+      method: 'POST',
+      body: JSON.stringify({ sessionIds, extractMemories }),
+    });
+    for (const id of sessionIds) importSelectedIds.delete(id);
+    const parts = [];
+    if (res.importedCount) parts.push(`Imported ${res.importedCount} chat${res.importedCount === 1 ? '' : 's'}`);
+    if (res.skippedCount) parts.push(`${res.skippedCount} already imported`);
+    if (res.failedCount) parts.push(`${res.failedCount} failed`);
+    if (res.totalMemories) parts.push(`${res.totalMemories} memories extracted`);
+    const summary = parts.join(' · ') || 'Nothing new to import.';
+    if (fb) fb.textContent = summary;
+    toast(summary);
+    if (typeof refresh === 'function') await refresh();
+    await loadImportDiscovery({ preserveSelection: true });
+    if (sessionIds.length === 1 && res.importedCount === 1 && res.results?.[0]?.taskId && typeof selectTask === 'function') {
+      $('#settings-dialog')?.close();
+      await selectTask(res.results[0].taskId);
+    }
+  } catch (err) {
+    const msg = err?.message || 'Import failed.';
+    if (fb) fb.textContent = msg;
+    toast(msg);
+  } finally {
+    importCommitBusy = false;
+    updateImportSelectionBar();
+  }
+}
+
+function renderUploadPreview() {
+  const previewEl = $('#import-upload-preview');
+  const actionsEl = $('#import-upload-actions');
+  const summaryEl = $('#import-upload-summary');
+  const commitBtn = $('#import-upload-commit');
+  const dropTitle = $('#import-dropzone-title');
+  if (!previewEl || !actionsEl) return;
+
+  if (!importUploadState) {
+    previewEl.classList.add('hidden');
+    previewEl.innerHTML = '';
+    actionsEl.classList.add('hidden');
+    if (dropTitle) dropTitle.textContent = 'Click to choose an export file — or drag & drop here';
+    return;
+  }
+
+  const { filename, sessions, selectedKeys } = importUploadState;
+  if (dropTitle) dropTitle.textContent = `${filename} (${sessions.length} chat${sessions.length === 1 ? '' : 's'} detected)`;
+  previewEl.classList.remove('hidden');
+  actionsEl.classList.remove('hidden');
+  previewEl.innerHTML = sessions.map(s => {
+    const checked = selectedKeys.has(s.importKey);
+    return `<div class="import-session-row ${s.alreadyImported ? 'is-imported' : ''} ${checked ? 'is-selected' : ''}">
+      <label class="import-session-check">
+        <input type="checkbox" data-upload-cb="${escapeHTML(s.importKey)}" ${checked ? 'checked' : ''} ${s.alreadyImported ? 'disabled' : ''}>
+        <span class="import-session-main">
+          <span class="import-session-top">
+            <span class="import-harness-tag tag-${escapeHTML(s.harness)}">${escapeHTML(s.harnessLabel || s.harness)}</span>
+            <strong class="import-session-title">${escapeHTML(s.title)}</strong>
+          </span>
+          ${s.preview ? `<span class="import-session-preview">${escapeHTML(s.preview)}</span>` : ''}
+          <span class="import-session-meta"><span>${escapeHTML(String(s.messageCount))} msgs</span>${s.updatedAt ? `<span>${escapeHTML(formatImportDate(s.updatedAt))}</span>` : ''}</span>
+        </span>
+      </label>
+      <div class="import-session-actions">
+        ${s.alreadyImported && s.existingTaskId
+          ? `<span class="import-done-pill">Imported</span><button type="button" class="button button-quiet import-open-btn" data-import-open="${escapeHTML(s.existingTaskId)}">Open ↗</button>`
+          : ''}
+      </div>
+    </div>`;
+  }).join('');
+
+  updateUploadSelectionBar();
+}
+
+async function handleImportUploadFile(file) {
+  if (!file || importCommitBusy) return;
+  const seq = ++importUploadSeq;
+  const fb = $('#import-upload-feedback');
+  if (file.size > 16 * 1024 * 1024) {
+    if (fb) fb.textContent = 'File exceeds 16 MB upload limit.';
+    if ($('#import-file-input')) $('#import-file-input').value = '';
+    return;
+  }
+  if (fb) fb.textContent = `Parsing ${file.name} locally…`;
+  try {
+    const content = await file.text();
+    const res = await api('/api/import/upload', {
+      method: 'POST',
+      body: JSON.stringify({ filename: file.name, content, previewOnly: true }),
+    });
+    if (seq !== importUploadSeq) return;
+    const selectedKeys = new Set((res.sessions || []).filter(s => !s.alreadyImported).map(s => s.importKey));
+    importUploadState = { filename: file.name, content, sessions: res.sessions || [], selectedKeys };
+    renderUploadPreview();
+    if (fb) fb.textContent = `Detected ${res.totalFound} conversation${res.totalFound === 1 ? '' : 's'} in ${file.name}.`;
+  } catch (err) {
+    if (seq !== importUploadSeq) return;
+    importUploadState = null;
+    if ($('#import-file-input')) $('#import-file-input').value = '';
+    renderUploadPreview();
+    if (fb) fb.textContent = err?.message || 'Could not parse export file.';
+  }
+}
+
+$('#import-rescan-btn')?.addEventListener('click', () => void loadImportDiscovery());
+$('#import-search-input')?.addEventListener('input', () => {
+  clearTimeout(importSearchTimer);
+  importSearchTimer = setTimeout(() => void loadImportDiscovery({ preserveSelection: true }), 180);
+});
+$('#import-harness-pills')?.addEventListener('click', (event) => {
+  const btn = event.target.closest('[data-import-harness]');
+  if (!btn) return;
+  importHarnessFilter = btn.dataset.importHarness || '';
+  void loadImportDiscovery({ preserveSelection: true });
+});
+$('#import-select-new')?.addEventListener('click', () => {
+  for (const s of (importDiscoveryData?.sessions || [])) {
+    if (!s.alreadyImported) importSelectedIds.add(s.id);
+  }
+  renderImportSessions();
+});
+$('#import-select-none')?.addEventListener('click', () => {
+  importSelectedIds.clear();
+  renderImportSessions();
+});
+$('#import-commit-btn')?.addEventListener('click', () => {
+  void commitDiscoveredImport([...importSelectedIds]);
+});
+$('#import-sessions-list')?.addEventListener('change', (event) => {
+  const cb = event.target.closest('[data-import-cb]');
+  if (!cb) return;
+  const id = cb.dataset.importCb;
+  if (cb.checked) importSelectedIds.add(id);
+  else importSelectedIds.delete(id);
+  cb.closest('.import-session-row')?.classList.toggle('is-selected', cb.checked);
+  updateImportSelectionBar();
+});
+$('#settings-pane-import')?.addEventListener('click', async (event) => {
+  const openBtn = event.target.closest('[data-import-open]');
+  if (openBtn) {
+    const taskId = openBtn.dataset.importOpen;
+    $('#settings-dialog')?.close();
+    if (taskId && typeof selectTask === 'function') await selectTask(taskId);
+    return;
+  }
+  const oneBtn = event.target.closest('[data-import-one]');
+  if (oneBtn) {
+    void commitDiscoveredImport([oneBtn.dataset.importOne]);
+  }
+});
+$('#import-upload-preview')?.addEventListener('change', (event) => {
+  const cb = event.target.closest('[data-upload-cb]');
+  if (!cb || !importUploadState) return;
+  const key = cb.dataset.uploadCb;
+  if (cb.checked) importUploadState.selectedKeys.add(key);
+  else importUploadState.selectedKeys.delete(key);
+  cb.closest('.import-session-row')?.classList.toggle('is-selected', cb.checked);
+  updateUploadSelectionBar();
+});
+$('#import-upload-clear')?.addEventListener('click', () => {
+  if (importCommitBusy) return;
+  importUploadSeq += 1;
+  importUploadState = null;
+  if ($('#import-file-input')) $('#import-file-input').value = '';
+  if ($('#import-upload-feedback')) $('#import-upload-feedback').textContent = '';
+  renderUploadPreview();
+});
+$('#import-upload-commit')?.addEventListener('click', async () => {
+  if (!importUploadState || importCommitBusy) return;
+  const selectedKeys = [...importUploadState.selectedKeys];
+  if (!selectedKeys.length) return;
+  const uploadSnapshot = importUploadState;
+  importCommitBusy = true;
+  updateImportSelectionBar();
+  const fb = $('#import-upload-feedback');
+  if (fb) fb.textContent = `Importing ${selectedKeys.length} chat${selectedKeys.length === 1 ? '' : 's'}…`;
+  try {
+    const extractMemories = Boolean($('#import-extract-memories')?.checked);
+    const res = await api('/api/import/upload', {
+      method: 'POST',
+      body: JSON.stringify({
+        filename: uploadSnapshot.filename,
+        content: uploadSnapshot.content,
+        selectedKeys,
+        extractMemories,
+      }),
+    });
+    const parts = [];
+    if (res.importedCount) parts.push(`Imported ${res.importedCount} chat${res.importedCount === 1 ? '' : 's'}`);
+    if (res.skippedCount) parts.push(`${res.skippedCount} skipped`);
+    if (res.failedCount) parts.push(`${res.failedCount} failed`);
+    if (res.totalMemories) parts.push(`${res.totalMemories} memories`);
+    const summary = parts.join(' · ') || 'Nothing new to import.';
+    if (fb) fb.textContent = summary;
+    toast(summary);
+    if (importUploadState === uploadSnapshot && !(res.importedCount === 0 && res.failedCount > 0)) {
+      importUploadState = null;
+      if ($('#import-file-input')) $('#import-file-input').value = '';
+      renderUploadPreview();
+    }
+    if (typeof refresh === 'function') await refresh();
+    await loadImportDiscovery({ preserveSelection: true });
+    if (selectedKeys.length === 1 && res.importedCount === 1 && res.results?.[0]?.taskId && typeof selectTask === 'function') {
+      $('#settings-dialog')?.close();
+      await selectTask(res.results[0].taskId);
+    }
+  } catch (err) {
+    if (fb) fb.textContent = err?.message || 'Upload import failed.';
+    toast(err?.message || 'Upload import failed.');
+  } finally {
+    importCommitBusy = false;
+    updateImportSelectionBar();
+    renderUploadPreview();
+  }
+});
+const importDropzone = $('#import-dropzone');
+const importFileInput = $('#import-file-input');
+importDropzone?.addEventListener('click', (e) => {
+  if (e.target === importFileInput || importCommitBusy) return;
+  importFileInput?.click();
+});
+importDropzone?.addEventListener('keydown', (e) => {
+  if ((e.key === 'Enter' || e.key === ' ') && !importCommitBusy) { e.preventDefault(); importFileInput?.click(); }
+});
+importDropzone?.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  if (!importCommitBusy) importDropzone.classList.add('is-dragover');
+});
+importDropzone?.addEventListener('dragleave', () => importDropzone.classList.remove('is-dragover'));
+importDropzone?.addEventListener('drop', (e) => {
+  e.preventDefault();
+  importDropzone.classList.remove('is-dragover');
+  if (importCommitBusy) return;
+  const file = e.dataTransfer?.files?.[0];
+  if (file) void handleImportUploadFile(file);
+});
+importFileInput?.addEventListener('change', (e) => {
+  if (importCommitBusy) return;
+  const file = e.target.files?.[0];
+  if (file) void handleImportUploadFile(file);
 });

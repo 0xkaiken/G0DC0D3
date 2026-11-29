@@ -1,20 +1,19 @@
 import { createVeniceCatalog, isCatalogModel, veniceEndpoint } from './venice-catalog.mjs';
 import { APP_VERSION } from './version.mjs';
-import { checkForUpdates } from './updates.mjs';
 import { VISUALIZER_CSP } from './visualizer.mjs';
-import { parameterLimits, intersectParameterLimits } from './conversation-controls.mjs';
 import http from 'node:http';
-import { createPromptCommands, revisePromptCommand } from './prompt-commands.mjs';
+import { createPromptCommands, revisePromptCommand, generateHomeWidget } from './prompt-commands.mjs';
+import { discoverEcosystem, importEcosystem } from './import-ecosystem.mjs';
 import { WorktreeProjects } from './worktree-projects.mjs';
 import { randomUUID } from 'node:crypto';
 import { promises as fs, constants as fsConstants, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { Runtime } from './runtime.mjs';
-import { CRON_PRESETS } from './cron.mjs';
-import { NorthStarManager, NORTHSTAR_TEMPLATES } from './northstar.mjs';
+import { NorthStarManager } from './northstar.mjs';
 import { evaluateTask } from './evaluator.mjs';
-import { environmentProviders, HttpProvider } from './providers.mjs';
+import { environmentProviders } from './providers.mjs';
 import { createProviderSettings, linuxSecretToolKeychain, nativeKeychain } from './provider-settings.mjs';
 import { createLocalProviderManager } from './local-providers.mjs';
 import { isSandboxSupportedPlatform } from './runner.mjs';
@@ -35,16 +34,78 @@ import { createScriptedProviders, scriptedScenarios } from '../bench/scripted.mj
 import { fixtures } from '../fixtures/index.mjs';
 import { createConversationTask, createFixtureTask, createImportedTask, previewWorkspace, fileDiff } from './workspaces.mjs';
 import { resolveWorkflow, listWorkflows, WORKFLOW_NAMES } from './workflows.mjs';
-import { discoverSkills, saveUserSkill, deleteUserSkill } from './skills.mjs';
 import { PERMISSION_PRESETS } from './permissions.mjs';
-import { discoverHooks } from './hooks.mjs';
-import { discoverAcpHarnesses } from './acp-client.mjs';
 import { createPreviewRegistry } from './preview.mjs';
 import { extractPdfText } from './web-fetch.mjs';
 import { promptNeedsLiveTools } from './ultra-router.mjs';
+import { loadDotEnv } from './env-loader.mjs';
+import { handleNorthStarRoutes } from './routes/northstar.mjs';
+import { handleConclaveRoutes } from './routes/conclave.mjs';
+import { handleScheduleRoutes } from './routes/schedules.mjs';
+import { handlePrivacyOpsRoutes } from './routes/privacy-ops.mjs';
+import { handleProviderRoutes } from './routes/providers.mjs';
+import { handleImportRoutes } from './routes/import.mjs';
 
 const projectDir = fileURLToPath(new URL('../',import.meta.url));
 const publicDir = path.join(projectDir,'public');
+const STATIC_FILES = Object.freeze({
+  '/': ['index.html', 'text/html'],
+  '/index.html': ['index.html', 'text/html'],
+  '/app.js': ['app.js', 'text/javascript'],
+  '/settings.js': ['settings.js', 'text/javascript'],
+  '/styles.css': ['styles.css', 'text/css'],
+  '/workspace.css': ['workspace.css', 'text/css'],
+  '/desktop.css': ['desktop.css', 'text/css'],
+  '/desktop.js': ['desktop.js', 'text/javascript'],
+  '/themes.js': ['themes.js', 'text/javascript'],
+  '/themes.css': ['themes.css', 'text/css'],
+  '/conversation-controls.js': ['conversation-controls.js', 'text/javascript'],
+  '/message-format.js': ['message-format.js', 'text/javascript'],
+  '/recovery.js': ['recovery.js', 'text/javascript'],
+  '/file-preview.js': ['file-preview.js', 'text/javascript'],
+  '/dictation.js': ['dictation.js', 'text/javascript'],
+  '/prompt-commands.js': ['prompt-commands.js', 'text/javascript'],
+  '/setup.js': ['setup.js', 'text/javascript'],
+  '/mermaid-lite.js': ['mermaid-lite.js', 'text/javascript'],
+  '/conclave.js': ['conclave.js', 'text/javascript'],
+  '/northstar.js': ['northstar.js', 'text/javascript'],
+  '/browser-live.js': ['browser-live.js', 'text/javascript'],
+  '/alerts.js': ['alerts.js', 'text/javascript'],
+  '/lysios-mark-canonical-ink.svg': ['lysios-mark-canonical-ink.svg', 'image/svg+xml'],
+  '/lysios-mark-reverse-white.svg': ['lysios-mark-reverse-white.svg', 'image/svg+xml'],
+  '/brand-wordmark.ttf': ['brand-wordmark.ttf', 'font/ttf'],
+});
+const STATIC_ASSET_CACHE = new Map();
+async function serveStaticAsset(req, res, filePath, mime, cacheControl) {
+  let st;
+  try { st = await fs.stat(filePath); } catch { return false; }
+  if (!st.isFile()) return false;
+  let entry = STATIC_ASSET_CACHE.get(filePath);
+  if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
+    const raw = await fs.readFile(filePath);
+    const compressible = !mime.startsWith('font/') && raw.length >= 1024;
+    const gzip = compressible ? gzipSync(raw, { level: 6 }) : null;
+    const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+    entry = { mtimeMs: st.mtimeMs, size: st.size, etag, raw, gzip };
+    STATIC_ASSET_CACHE.set(filePath, entry);
+  }
+  const contentType = mime.startsWith('font/') ? mime : `${mime}; charset=utf-8`;
+  if (req.headers['if-none-match'] === entry.etag) {
+    res.writeHead(304, { etag: entry.etag, 'cache-control': cacheControl });
+    res.end();
+    return true;
+  }
+  const acceptsGzip = entry.gzip && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+  const headers = {
+    'content-type': contentType,
+    'cache-control': cacheControl,
+    etag: entry.etag,
+    ...(acceptsGzip ? { 'content-encoding': 'gzip', vary: 'accept-encoding' } : {}),
+  };
+  res.writeHead(200, headers);
+  res.end(acceptsGzip ? entry.gzip : entry.raw);
+  return true;
+}
 export const capabilities = [
   'Durable SQLite tasks, Git checkpoint rewind, and adaptive model recovery',
   'Brokered file, search, patch, browser, memory, and sandboxed command tools',
@@ -74,8 +135,10 @@ function publicTask(task,runtime) {
   return {...rest,pendingApproval:rest.pendingApproval||null,permissionRules:rest.permissionRules??null,todos:Array.isArray(rest.todos)?rest.todos:[],outcome:outcomeFor(task,runtime),crewBusy:Boolean(runtime?.crew.busy(task.id)),sourceBusy:Boolean(runtime?.sourceChanges.busy(task.id)),draining:!['running','recovering','verifying'].includes(task.status)&&Boolean(runtime?.runs.has(task.id)||runtime?.broker.locks.has(task.id))};
 }
 function taskSummary(task,runtime) {
-  const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,planMode,parentTaskId,version,eventSeq}=task;
-  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,outcome:outcomeFor(task,runtime)};
+  const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,planMode,parentTaskId,version,eventSeq,importedFrom,codeWorkspace}=task;
+  const cw = codeWorkspace ? { id: codeWorkspace.id || null, repository: codeWorkspace.repository || null, branch: codeWorkspace.branch || null } : null;
+  const draining = !['running','recovering','verifying'].includes(status) && Boolean(runtime?.runs.has(id) || runtime?.broker.locks.has(id));
+  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,codeWorkspace:cw,draining,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,importedFrom:importedFrom||null,outcome:outcomeFor(task,runtime)};
 }
 const DISPLAY_TEXT_KEYS = new Set(['text', 'message', 'thinking']);
 function displayValue(value, depth = 0, key = '') {
@@ -107,8 +170,15 @@ async function readBody(req, maxBytes = 65536) {
   try {const value=JSON.parse(text||'{}');if(!value||typeof value!=='object'||Array.isArray(value))throw new Error();return value;}
   catch {throw Object.assign(new Error('Expected a JSON object'),{status:400});}
 }
+async function readOptionalBody(req, maxBytes = 65536) {
+  const ct = req.headers['content-type'];
+  const cl = req.headers['content-length'];
+  if (!ct && (cl === undefined || cl === '0') && !req.headers['transfer-encoding']) return {};
+  if (cl === '0' && (!ct || ct.startsWith('application/json'))) return {};
+  return readBody(req, maxBytes);
+}
 
-export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(projectDir,'.g0dc0d3'),providers,evaluator=evaluateTask,auth=true,keychain,fetchCatalog,fetchOpenRouterCatalog,fetchProviderCatalog,fetchLocal,cliDiscovery={},startScheduler=true,schedulerTickMs=15000}={}) {
+export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(projectDir,'.g0dc0d3'),providers,evaluator=evaluateTask,auth=true,keychain,fetchCatalog,fetchOpenRouterCatalog,fetchProviderCatalog,fetchLocal,cliDiscovery={},importHomeDir,overwatchHomeDir,startScheduler=true,schedulerTickMs=15000}={}) {
   dataDir=path.resolve(dataDir);
   const configuredProviders = !providers;
   providers ||= new Map([...createScriptedProviders(),...environmentProviders()]);
@@ -121,7 +191,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   const cliConnections = await createCliConnections({...cliDiscovery,dataDir,providers});
   const modelCatalog = await createModelCatalog({dataDir, ...(fetchOpenRouterCatalog ? { fetchImpl: fetchOpenRouterCatalog } : {})});
   const catalog = createVeniceCatalog(providers, fetchCatalog, () => runtime.getPrivacy().settings);
-  const runtime = new Runtime({dataDir,providers,evaluator,catalog,startScheduler,schedulerTickMs,
+  const runtime = new Runtime({dataDir,providers,evaluator,catalog,startScheduler,schedulerTickMs,overwatchHomeDir,
+    autoTitle: Boolean(startScheduler && configuredProviders),
     outboundSecrets: allSecrets});
   const serviceStatus = createServiceStatus({providers,cliConnections,getPrivacy:()=>runtime.getPrivacy().settings});
   const promptCommands = createPromptCommands(runtime.store);
@@ -238,7 +309,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         if(req.method==='POST' && action==='stop-waiting') return send(res,200,worktrees.stopWaiting(id,(await readBody(req)).buildId));
         if(req.method==='POST' && action==='apply') return send(res,200,await worktrees.apply(id,(await readBody(req)).candidateId));
         if(req.method==='POST' && action==='remove') {
-          const body = req.headers['content-length'] === '0' ? {} : await readBody(req).catch(() => ({}));
+          const body = await readOptionalBody(req);
           return send(res,200,await worktrees.remove(id, { force: Boolean(body?.force) }));
         }
         if(req.method==='POST' && action==='check') return send(res,200,await worktrees.check(id,await readBody(req)));
@@ -251,7 +322,17 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
       }
       if (req.method === 'POST' && url.pathname === '/api/prompt-commands/revise')
-        return send(res,200,await revisePromptCommand(providers,await readBody(req),runtime.outboundOptions()));
+        return send(res,200,await revisePromptCommand(providers,await readBody(req),{ ...runtime.outboundOptions(), overseerProvider: runtime._resolveOverseer?.()?.provider || null }));
+      if (req.method === 'POST' && url.pathname === '/api/widgets/generate')
+        return send(res,200,await generateHomeWidget(providers,await readBody(req),{ ...runtime.outboundOptions(), overseerProvider: runtime._resolveOverseer?.()?.provider || null }));
+      if (req.method === 'GET' && url.pathname === '/api/ecosystem/discover') {
+        const resDisc = await discoverEcosystem({ homeDir: importHomeDir });
+        return send(res, 200, { sources: resDisc.sources, skills: resDisc.skills, mcpServers: resDisc.mcpServers });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/ecosystem/import') {
+        const body = await readOptionalBody(req);
+        return send(res, 200, await importEcosystem({ dataDir, homeDir: importHomeDir, skillNames: body.skillNames || null, includeMcp: body.includeMcp !== false }));
+      }
       if(req.method==='GET' && url.pathname==='/api/state') {
         const sortBy = url.searchParams.get('sort') || null;
         const learning = runtime.getLearning();
@@ -262,153 +343,22 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         openrouterConnectionId:[...providers.values()].find(provider=>provider.baseUrl==='https://openrouter.ai/api/v1' && provider.available && !provider.closed)?.id || null,
         connectedApiProviders:providerSettings.connectedProfiles(),
         localProviders:localProviders.list(),
-        tasks:runtime.listTasks().map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
-        fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),router:runtime.getRouterSettings(),autotune:runtime.getAutoTune(),schedulesSummary:runtime.getSchedulesSummary(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta:modelCatalog.meta()
+        tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
+        fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),autotune:runtime.getAutoTune(),schedulesSummary:runtime.getSchedulesSummary(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta:modelCatalog.meta()
       });
       }
-      if(req.method==='GET' && url.pathname==='/api/browser/settings')return send(res,200,await runtime.getBrowserInfo());
-      if(req.method==='PATCH' && url.pathname==='/api/browser/settings') {
-        const body = await readBody(req);
-        runtime.updateBrowserSettings(body);
-        return send(res,200,await runtime.getBrowserInfo());
-      }
-      if(req.method==='GET' && url.pathname==='/api/overseer')return send(res,200,runtime.getOverseer());
-      if(req.method==='PATCH' && url.pathname==='/api/overseer')return send(res,200,runtime.updateOverseer(await readBody(req)));
-      if(req.method==='GET' && url.pathname==='/api/router')return send(res,200,await runtime.getRouterState());
-      if(req.method==='PATCH' && url.pathname==='/api/router') {
-        runtime.updateRouterSettings(await readBody(req));
-        return send(res,200,await runtime.getRouterState());
-      }
-      if(req.method==='POST' && url.pathname==='/api/router/preview')return send(res,200,await runtime.previewUltraRoute(await readBody(req)));
-      if(req.method==='POST' && url.pathname==='/api/metacognition/forge')return send(res,200,await runtime.forgeMetapromptPreview(await readBody(req)));
-      if(req.method==='GET' && url.pathname==='/api/conclave/roster')return send(res,200,await runtime.getConclaveRoster());
-      if(req.method==='POST' && url.pathname==='/api/conclave/roster')return send(res,201,await runtime.saveConclaveAgent(await readBody(req)));
-      if(req.method==='POST' && url.pathname==='/api/conclave/stats/preview')return send(res,200,await runtime.previewConclaveStats(await readBody(req)));
-      const rosterDelMatch = req.method === 'DELETE' && url.pathname.match(/^\/api\/conclave\/roster\/([^/]+)$/);
-      if (rosterDelMatch) return send(res, 200, await runtime.deleteConclaveAgent(decodeURIComponent(rosterDelMatch[1])));
-      if(req.method==='GET' && url.pathname==='/api/conclave/formations')return send(res,200,{formations:runtime.getConclaveFormations()});
-      if(req.method==='POST' && url.pathname==='/api/conclave/formations')return send(res,201,runtime.saveConclaveFormation(await readBody(req)));
-      if(req.method==='GET' && url.pathname==='/api/conclave/leaderboard')return send(res,200,runtime.getConclaveLeaderboard());
-      if(req.method==='GET' && url.pathname==='/api/northstar')return send(res,200,{runs:northStar.listRuns(),summary:northStar.summary(),templates:NORTHSTAR_TEMPLATES});
-      if(req.method==='POST' && url.pathname==='/api/northstar') {
-        const body = await readBody(req);
-        const runObj = await northStar.createRun(body, { autoStart: Boolean(body.autoStart) });
-        return send(res,201,{run:runObj,summary:northStar.summary()});
-      }
-      const nsMatch = url.pathname.match(/^\/api\/northstar\/([a-zA-Z0-9_-]{4,64})(?:\/(start|pause|resume|steer|diff|apply))?$/);
-      if (nsMatch) {
-        const nsId = decodeURIComponent(nsMatch[1]);
-        const nsAction = nsMatch[2] || '';
-        if (req.method === 'GET' && !nsAction) {
-          const runObj = northStar.getRun(nsId);
-          const experiments = await northStar.getExperiments(nsId, 100);
-          const labLog = await northStar.getLabLog(nsId);
-          return send(res, 200, { run: runObj, experiments, labLog });
-        }
-        if (req.method === 'DELETE' && !nsAction) return send(res, 200, await northStar.deleteRun(nsId));
-        if (req.method === 'GET' && nsAction === 'diff') return send(res, 200, await northStar.getChampionDiff(nsId));
-        if (req.method === 'POST' && nsAction === 'start') { await readBody(req); return send(res, 200, { run: northStar.startRun(nsId) }); }
-        if (req.method === 'POST' && nsAction === 'resume') { await readBody(req); return send(res, 200, { run: northStar.resumeRun(nsId) }); }
-        if (req.method === 'POST' && nsAction === 'pause') { const body = await readBody(req); return send(res, 200, { run: await northStar.pauseRun(nsId, body.reason) }); }
-        if (req.method === 'POST' && nsAction === 'steer') { const body = await readBody(req); return send(res, 200, { run: await northStar.steerRun(nsId, body.note) }); }
-        if (req.method === 'POST' && nsAction === 'apply') { await readBody(req); return send(res, 200, await northStar.applyChampionToRepo(nsId)); }
-      }
-      const formDelMatch = req.method === 'DELETE' && url.pathname.match(/^\/api\/conclave\/formations\/([^/]+)$/);
-      if (formDelMatch) return send(res, 200, runtime.deleteConclaveFormation(decodeURIComponent(formDelMatch[1])));
-      if(req.method==='POST' && url.pathname==='/api/conclave/run') {
-        const body = await readBody(req);
-        let taskId = typeof body.taskId === 'string' && body.taskId.trim() ? body.taskId.trim() : null;
-        let recordUserMessage = true;
-        if (!taskId) {
-          const cleanMission = String(body.mission || '').trim();
-          if (!cleanMission) throw Object.assign(new Error('Conclave mission prompt is required.'), { code: 'INVALID_CONCLAVE', status: 400 });
-          const requestedIds = Array.isArray(body.providerIds) && body.providerIds.length
-            ? body.providerIds
-            : [...runtime._privacyFilteredProviders().values()].filter(p => p.available !== false && !p.closed && p.kind !== 'scripted').map(p => p.id);
-          if (!requestedIds.length) throw Object.assign(new Error('Connect at least one AI provider in Settings → Models before launching a Conclave.'), { code: 'NO_PROVIDER', status: 400 });
-          await loadSelected(requestedIds);
-          const title = ((body.formationName ? `${body.formationName}: ` : '✦ Conclave: ') + (cleanMission.slice(0, 56) || 'Multi-Agent Mission')).slice(0, 200);
-          const created = await createConversationTask(runtime, dataDir, {
-            title,
-            objective: `✦ Conclave (${body.mode || 'parallel'}): ${cleanMission}`,
-            providerIds: requestedIds.slice(0, 6),
-          });
-          taskId = created.id;
-          recordUserMessage = false;
-        }
-        const started = runtime.startConclaveRun(taskId, body, { recordUserMessage });
-        return send(res, 202, { ok: true, task: publicTask(started.task, runtime), mode: started.mode, agents: started.agents, conclave: runtime.getConclaveState(taskId) });
-      }
-      if(req.method==='DELETE' && url.pathname==='/api/router/reset') {
-        await readBody(req).catch(()=>({}));
-        runtime.resetRouter();
-        return send(res,200,await runtime.getRouterState());
-      }
-      if(req.method==='POST' && url.pathname==='/api/models/feedback') {
-        if (runtime.getPrivacy().settings.ephemeralSession === true) {
-          return send(res, 403, { error: 'Ephemeral / Burn Bag mode is active — cross-session model feedback persistence is paused.', code: 'EPHEMERAL_SESSION' });
-        }
-        const body = await readBody(req);
-        const pref = runtime.setModelPreference(body.providerId, body.signal, body.domain || null);
-        return send(res,200,{...pref,groups:runtime.getModelGroups({catalog:modelCatalog}),overseer:runtime.getOverseer(),router:runtime.getRouterSettings()});
-      }
-      if(req.method==='DELETE' && url.pathname==='/api/learning/patterns') {
-        const body = await readBody(req);
-        return send(res,200,{...runtime.deleteRefusalPattern(body.signature || null),overseer:runtime.getOverseer()});
-      }
-      if(req.method==='GET' && url.pathname==='/api/models/groups') {
-        const sortBy = url.searchParams.get('sort') || null;
-        return send(res,200,{groups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalog:modelCatalog.meta()});
-      }
-      if(req.method==='POST' && url.pathname==='/api/models/catalog/refresh') {
-        await readBody(req);
-        const result = await modelCatalog.refresh({
-          privacy: runtime.getPrivacy().settings,
-          onOutbound: entry => runtime.outboundAudit.record(entry)
-        });
-        return send(res,200,{...result,catalog:modelCatalog.meta(),groups:runtime.getModelGroups({catalog:modelCatalog})});
-      }
-      if(req.method==='GET' && url.pathname==='/api/services') {
-        return send(res,200,await serviceStatus.status({refresh:url.searchParams.get('refresh')==='1'}));
-      }
-      if(req.method==='GET' && url.pathname==='/api/privacy')return send(res,200,runtime.getPrivacy());
-      if(req.method==='PATCH' && url.pathname==='/api/privacy')return send(res,200,runtime.updatePrivacy(await readBody(req)));
-      if(req.method==='DELETE' && url.pathname==='/api/privacy/audit'){await readBody(req);return send(res,200,runtime.clearOutboundAudit());}
-      if(req.method==='POST' && url.pathname==='/api/privacy/burn') {
-        const body = await readBody(req);
-        previews.revokeAll();
-        if (body?.includeTasks) {
-          for (const client of [...sseClients]) client.close();
-        }
-        return send(res,200,await runtime.burnSession(body));
-      }
-      if(req.method==='GET' && url.pathname==='/api/schedules') {
-        return send(res,200,{jobs:runtime.listScheduledJobs(),summary:runtime.getSchedulesSummary(),presets:CRON_PRESETS,serverTime:new Date().toISOString()});
-      }
-      if(req.method==='POST' && url.pathname==='/api/schedules/preview') {
-        return send(res,200,runtime.previewSchedule(await readBody(req)));
-      }
-      if(req.method==='POST' && url.pathname==='/api/schedules') {
-        const job = runtime.createScheduledJob(await readBody(req));
-        return send(res,201,{job,summary:runtime.getSchedulesSummary()});
-      }
-      const schedRunMatch = req.method==='POST' && url.pathname.match(/^\/api\/schedules\/([^/]+)\/run$/);
-      if(schedRunMatch) {
-        const body = req.headers['content-length'] === '0' ? {} : await readBody(req);
-        if (body?.wait) { req.setTimeout?.(0); res.setTimeout?.(0); }
-        const result = await runtime.runScheduledJobNow(decodeURIComponent(schedRunMatch[1]), { wait: Boolean(body?.wait) });
-        return send(res,202,{...result,summary:runtime.getSchedulesSummary()});
-      }
-      const schedMatch = url.pathname.match(/^\/api\/schedules\/([^/]+)$/);
-      if(schedMatch) {
-        const schedId = decodeURIComponent(schedMatch[1]);
-        if(req.method==='GET') return send(res,200,{job:runtime.getScheduledJob(schedId),runs:runtime.getScheduledRuns(schedId, 25),launchdPlist:runtime.getScheduledJobPlist(schedId)});
-        if(req.method==='PATCH') return send(res,200,{job:runtime.updateScheduledJob(schedId, await readBody(req)),summary:runtime.getSchedulesSummary()});
-        if(req.method==='DELETE') { if (req.headers['content-length'] !== '0') await readBody(req); return send(res,200,{...runtime.deleteScheduledJob(schedId),summary:runtime.getSchedulesSummary()}); }
-      }
-      if(req.method==='GET' && url.pathname==='/api/transparency')return send(res,200,runtime.getTransparency(url.searchParams.get('taskId')||null));
-      if(req.method==='PATCH' && url.pathname==='/api/transparency'){const body=await readBody(req);return send(res,200,runtime.updateTransparency(body,url.searchParams.get('taskId')||body?.taskId||null));}
-      if(req.method==='POST' && url.pathname==='/api/transparency/reset'){const body=await readBody(req);return send(res,200,runtime.resetTransparency({...body,taskId:url.searchParams.get('taskId')||body?.taskId||null}));}
+      const routeCtx = {
+        req, res, url, readBody, readOptionalBody, send,
+        runtime, northStar, providers, providerSettings, localProviders,
+        cliConnections, modelCatalog, catalog, serviceStatus, setup, cliDiscovery,
+        dataDir, importHomeDir, loadSelected, publicTask, previews, sseClients,
+      };
+      if (await handleConclaveRoutes(routeCtx)) return;
+      if (await handleNorthStarRoutes(routeCtx)) return;
+      if (await handleScheduleRoutes(routeCtx)) return;
+      if (await handlePrivacyOpsRoutes(routeCtx)) return;
+      if (await handleProviderRoutes(routeCtx)) return;
+      if (await handleImportRoutes(routeCtx)) return;
       if(req.method==='GET' && url.pathname==='/api/workflows')return send(res,200,{workflows:listWorkflows()});
       if(req.method==='POST' && url.pathname==='/api/preview/session') {
         const body=await readBody(req, 1200 * 1024);
@@ -421,304 +371,6 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         const extracted=extractPdfText(raw);
         return send(res,200,{...extracted,name:String(body.name||'document.pdf').slice(0,120)});
       }
-      if(req.method==='GET' && url.pathname==='/api/hooks') {
-        const taskId=url.searchParams.get('taskId');
-        const task=taskId?runtime.getTask(taskId):null;
-        return send(res,200,{hooks:await discoverHooks(task)});
-      }
-      if(req.method==='GET' && url.pathname==='/api/permissions')return send(res,200,runtime.getGlobalPermissions());
-      if(req.method==='PATCH' && url.pathname==='/api/permissions') {
-        const body=await readBody(req);
-        let rules=body.rules;
-        if(body.preset!==undefined) {
-          if(typeof body.preset!=='string'||!Object.hasOwn(PERMISSION_PRESETS,body.preset))throw Object.assign(new Error('Unknown permission preset.'),{status:400,code:'INVALID_PERMISSION_RULE'});
-          rules=[...PERMISSION_PRESETS[body.preset]];
-        }
-        return send(res,200,runtime.updateGlobalPermissions(rules));
-      }
-      if(req.method==='GET' && url.pathname==='/api/memory') {
-        const q=url.searchParams.get('q')||'';
-        const rawScope=url.searchParams.get('scope');
-        const taskId=url.searchParams.get('taskId');
-        const rawLimit=url.searchParams.get('limit');
-        const limit=rawLimit!==null?Number(rawLimit):undefined;
-        let projectScope=null;
-        if(taskId) {
-          const task=runtime.getTask(taskId);
-          projectScope=`project:${task.sourcePath||task.workspace}`;
-        }
-        let scope=null, includeGlobal=true;
-        if(rawScope==='global') { scope='global'; includeGlobal=false; }
-        else if(rawScope==='project') { scope=projectScope||'global'; includeGlobal=false; }
-        else if(rawScope&&rawScope.startsWith('project:')) { scope=rawScope; includeGlobal=false; }
-        else if(projectScope) { scope=projectScope; includeGlobal=true; }
-        const result=(q.trim()||projectScope)
-          ? runtime.memory.searchMemories({query:q,scope,includeGlobal,limit:limit||20})
-          : runtime.memory.listMemories({scope,limit:limit||50});
-        return send(res,200,{...result,memoryFile:runtime.memory.memoryFile});
-      }
-      if(req.method==='POST' && url.pathname==='/api/memory') {
-        if (runtime.getPrivacy().settings.ephemeralSession) {
-          return send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory saves are paused.', code: 'EPHEMERAL_SESSION' });
-        }
-        const body=await readBody(req);
-        let scope=body.scope||'global';
-        if(scope==='project') {
-          if(typeof body.taskId!=='string'||!body.taskId)throw Object.assign(new Error('Provide taskId or an explicit "project:<path>" scope.'),{status:400,code:'INVALID_MEMORY'});
-          const task=runtime.getTask(body.taskId);
-          scope=`project:${task.sourcePath||task.workspace}`;
-        }
-        const result=runtime.memory.saveMemory({title:body.title,content:body.content,scope,tags:body.tags});
-        return send(res,201,result);
-      }
-      const memoryDeleteMatch=url.pathname.match(/^\/api\/memory\/([^/]+)$/);
-      if(memoryDeleteMatch && req.method==='DELETE') {
-        if (runtime.getPrivacy().settings.ephemeralSession === true) {
-          return send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
-        }
-        const result=runtime.memory.deleteMemory(decodeURIComponent(memoryDeleteMatch[1]));
-        if(!result.deleted)return send(res,404,{error:'Memory not found',code:'MEMORY_NOT_FOUND'});
-        return send(res,200,result);
-      }
-      if(req.method==='GET' && url.pathname==='/api/skills') {
-        const taskId=url.searchParams.get('taskId');
-        let workspace, sourcePath;
-        if(taskId) {
-          const task=runtime.getTask(taskId);
-          workspace=task.workspace;
-          sourcePath=task.sourcePath;
-        }
-        const skills=await discoverSkills({dataDir,workspace,sourcePath});
-        return send(res,200,{ok:true,skills});
-      }
-      if(req.method==='POST' && url.pathname==='/api/skills') {
-        if (runtime.getPrivacy().settings.ephemeralSession === true) {
-          return send(res, 403, { error: 'Ephemeral engagement mode is active; persistent skill saves are paused.', code: 'EPHEMERAL_SESSION' });
-        }
-        const body=await readBody(req);
-        const skill=await saveUserSkill(dataDir,{name:body.name,description:body.description,body:body.body,mode:body.mode});
-        return send(res,201,{ok:true,skill});
-      }
-      const skillDeleteMatch=url.pathname.match(/^\/api\/skills\/([^/]+)$/);
-      if(skillDeleteMatch && req.method==='DELETE') {
-        if (runtime.getPrivacy().settings.ephemeralSession === true) {
-          return send(res, 403, { error: 'Ephemeral engagement mode is active; persistent skill mutations are paused.', code: 'EPHEMERAL_SESSION' });
-        }
-        const result=await deleteUserSkill(dataDir,decodeURIComponent(skillDeleteMatch[1]));
-        if(!result.deleted)return send(res,404,{error:'Skill not found',code:'SKILL_NOT_FOUND'});
-        return send(res,200,result);
-      }
-      if(req.method==='GET' && url.pathname==='/api/learning')return send(res,200,runtime.getLearning());
-      if(req.method==='GET' && url.pathname==='/api/providers/venice-models') {
-        if (providerSettings.isProviderDisabled('venice')) {
-          return send(res, 200, { connected: false, disabled: true, models: [], fetchedAt: null, stale: false, warning: '' });
-        }
-        return send(res,200,await catalog.list(url.searchParams.get('refresh')==='1'));
-      }
-      if(req.method==='GET' && url.pathname==='/api/providers/openrouter-models') {
-        if (providerSettings.isProviderDisabled('openrouter')) {
-          return send(res, 200, { connected: false, disabled: true, models: [], registered: [], count: 0, fetchedAt: null, stale: false, warning: '' });
-        }
-        const openrouterEndpoint = 'https://openrouter.ai/api/v1';
-        const connectedProviders = [...providers.values()].filter(p => p.baseUrl === openrouterEndpoint && p.available !== false && !p.closed);
-        const connected = connectedProviders.length > 0 || Boolean(process.env.OPENROUTER_API_KEY);
-        if (!connected) {
-          return send(res, 200, { connected: false, models: [], registered: [], count: 0, fetchedAt: null, stale: false, warning: '' });
-        }
-        const refreshed = await modelCatalog.ensureFresh({
-          privacy: runtime.getPrivacy().settings,
-          onOutbound: entry => runtime.outboundAudit.record(entry),
-          force: url.searchParams.get('refresh') === '1'
-        });
-        const registeredSet = new Set(connectedProviders.map(p => p.model).filter(Boolean));
-        const seen = new Set();
-        const models = [];
-        const addEntry = (entry) => {
-          if (!entry?.id || seen.has(entry.id)) return;
-          seen.add(entry.id);
-          const id = 'openrouter:' + entry.id.replaceAll('/', '-');
-          const displayName = entry.name || entry.id;
-          const label = `${displayName} · OpenRouter`;
-          const pseudoProvider = { id, model: entry.id, label, baseUrl: openrouterEndpoint, kind: 'http' };
-          models.push({
-            id,
-            model: entry.id,
-            name: displayName,
-            label,
-            contextWindow: entry.contextWindow ?? null,
-            maxOutput: entry.maxOutput ?? null,
-            pricing: entry.pricing ?? null,
-            supportsTools: Boolean(entry.supportsTools),
-            supportsReasoning: Boolean(entry.supportsReasoning),
-            registered: registeredSet.has(entry.id),
-            meta: classifyModel(pseudoProvider, { catalog: modelCatalog })
-          });
-        };
-        for (const entry of refreshed.entries) addEntry(entry);
-        // Ensure already-registered OpenRouter models always appear even if offline/unlisted.
-        for (const p of connectedProviders) {
-          if (p.model && !seen.has(p.model)) addEntry({ id: p.model, name: p.model });
-        }
-        return send(res, 200, {
-          connected: true,
-          models,
-          registered: [...registeredSet],
-          count: models.length,
-          fetchedAt: refreshed.updatedAt,
-          stale: refreshed.stale,
-          warning: refreshed.warning
-        });
-      }
-      if(req.method==='GET' && url.pathname==='/api/providers/catalog') {
-        const provider = (url.searchParams.get('provider') || '').trim().toLowerCase();
-        const result = await providerSettings.listLiveModels(provider, {
-          privacy: runtime.getPrivacy().settings,
-          onOutbound: entry => runtime.outboundAudit.record(entry),
-          force: url.searchParams.get('refresh') === '1',
-        });
-        const models = (result.models || []).map(entry => {
-          const id = `${result.provider}:${entry.id.replaceAll('/', '-')}`;
-          const label = `${entry.name || entry.id} · ${result.label}`;
-          const pseudoProvider = { id, model: entry.id, label, baseUrl: result.endpoint, protocol: result.protocol, kind: 'http' };
-          return {
-            id,
-            model: entry.id,
-            name: entry.name || entry.id,
-            label,
-            registered: Boolean(entry.registered),
-            curated: Boolean(entry.curated),
-            source: entry.source || 'live',
-            meta: classifyModel(pseudoProvider, { catalog: modelCatalog }),
-          };
-        });
-        return send(res, 200, {
-          connected: result.connected,
-          disabled: Boolean(result.disabled),
-          provider: result.provider,
-          label: result.label,
-          models,
-          registered: result.registered || [],
-          count: models.length,
-          fetchedAt: result.fetchedAt,
-          stale: result.stale,
-          warning: result.warning,
-        });
-      }
-      if(req.method==='GET' && url.pathname==='/api/providers/parameters') {
-        const ids=[...new Set((url.searchParams.get('ids') || '').split(',').filter(Boolean))];
-        if(!ids.length || ids.length>10) return send(res,400,{error:'Choose one to ten models.'});
-        const discovered=await catalog.list(url.searchParams.get('refresh')==='1');
-        const selected=ids.map(id=>providers.get(id) || catalog.get(id));
-        if(selected.some(provider=>!provider))return send(res,400,{error:'A selected model is unavailable. Refresh the model list.'});
-        const models=selected.map(parameterLimits);
-        return send(res,200,{models,fields:intersectParameterLimits(models),fetchedAt:discovered.fetchedAt,stale:discovered.stale,warning:discovered.warning});
-      }
-      if(req.method==='POST' && url.pathname==='/api/updates/check') {
-        await readBody(req).catch(() => ({}));
-        const result = await checkForUpdates({ currentVersion: APP_VERSION, privacy: runtime.getPrivacy().settings });
-        return send(res, 200, result);
-      }
-      if(req.method==='GET' && url.pathname==='/api/setup')return send(res,200,{setup:setup.state(),...await cliConnections.status({refresh:url.searchParams.get('refresh')==='1'})});
-      if(req.method==='POST' && url.pathname==='/api/setup')return send(res,200,{setup:setup.acknowledge(await readBody(req))});
-      if(req.method==='GET' && url.pathname==='/api/providers/connections')return send(res,200,await cliConnections.status({refresh:url.searchParams.get('refresh')==='1'}));
-      if(req.method==='POST' && url.pathname==='/api/providers/connections')return send(res,200,await cliConnections.connect(await readBody(req)));
-      if(req.method==='PATCH' && url.pathname==='/api/providers/connections')return send(res,200,await cliConnections.updateSettings(await readBody(req)));
-      if(req.method==='DELETE' && url.pathname==='/api/providers/connections')return send(res,200,await cliConnections.disconnect(await readBody(req)));
-      if(req.method==='POST' && url.pathname==='/api/providers/key') {
-        const result = await providerSettings.connect(await readBody(req));
-        return send(res,200,{...result,connectedApiProviders:providerSettings.connectedProfiles(),providers:[...providers.values()].map(({id,label,kind,available=true,tier='standard'})=>({id,label,kind,available,tier}))});
-      }
-      if(req.method==='PATCH' && url.pathname==='/api/providers/profile') {
-        const result = await providerSettings.setProviderEnabled(await readBody(req));
-        return send(res,200,{
-          ...result,
-          connectedApiProviders:providerSettings.connectedProfiles(),
-          veniceConnectionId:[...providers.values()].find(provider=>provider.baseUrl===veniceEndpoint && provider.available && !provider.closed)?.id || null,
-          openrouterConnectionId:[...providers.values()].find(provider=>provider.baseUrl==='https://openrouter.ai/api/v1' && provider.available && !provider.closed)?.id || null,
-          providers:[...providers.values()].map(({id,label,kind,available=true,tier='standard'})=>({id,label,kind,available,tier}))
-        });
-      }
-      if(req.method==='POST' && url.pathname==='/api/providers/models') {
-        const result = await providerSettings.addModels(await readBody(req));
-        return send(res,200,{...result,connectedApiProviders:providerSettings.connectedProfiles(),providers:[...providers.values()].map(({id,label,kind,available=true,tier='standard'})=>({id,label,kind,available,tier}))});
-      }
-      if(req.method==='DELETE' && url.pathname==='/api/providers/models') {
-        const result = await providerSettings.removeModels(await readBody(req));
-        return send(res,200,{...result,connectedApiProviders:providerSettings.connectedProfiles(),providers:[...providers.values()].map(({id,label,kind,available=true,tier='standard'})=>({id,label,kind,available,tier}))});
-      }
-      if(req.method==='GET' && (url.pathname==='/api/autotune' || url.pathname==='/api/hypertuner')) {
-        return send(res, 200, runtime.getAutoTune());
-      }
-      if(req.method==='PATCH' && (url.pathname==='/api/autotune' || url.pathname==='/api/hypertuner')) {
-        return send(res, 200, runtime.updateAutoTune(await readBody(req)));
-      }
-      if(req.method==='DELETE' && (url.pathname==='/api/autotune' || url.pathname==='/api/hypertuner')) {
-        await readBody(req).catch(() => ({}));
-        return send(res, 200, runtime.resetAutoTune());
-      }
-      if(req.method==='GET' && url.pathname==='/api/acp/status') {
-        const harnesses = (await discoverAcpHarnesses({ env: cliDiscovery?.environment || process.env })).map(h => ({
-          id: h.id,
-          acpId: h.acpId,
-          label: h.label,
-          binary: path.basename(String(h.binary || '')),
-          args: h.args,
-          installed: h.installed,
-          protocol: h.protocol,
-          defaultModel: h.defaultModel,
-        }));
-        const activeSessions = runtime.getAcpStatus().map(s => ({
-          providerId: s.providerId,
-          harnessId: s.harnessId,
-          model: s.model,
-          mode: s.mode,
-          lastUsedAt: s.lastUsedAt,
-        }));
-        return send(res, 200, {
-          ok: true,
-          protocol: 'acp-v1',
-          harnesses,
-          activeSessions,
-        });
-      }
-      if(req.method==='GET' && url.pathname==='/api/providers/local') {
-        return send(res,200,localProviders.list());
-      }
-      if(req.method==='POST' && url.pathname==='/api/providers/local') {
-        const body=await readBody(req);
-        const result=await localProviders.register(body);
-        return send(res,200,{...result,localProviders:localProviders.list(),providers:[...providers.values()].map(({id:pid,label:plabel,kind,available=true,accounting,tier:ptier='standard'})=>({id:pid,label:plabel,kind,available,accounting,tier:ptier}))});
-      }
-      if(req.method==='DELETE' && url.pathname==='/api/providers/local') {
-        const queryId = url.searchParams.get('id') || '';
-        const body = queryId && !req.headers['content-type']?.startsWith('application/json') ? {} : await readBody(req);
-        const targetId = body.id || queryId;
-        const result=await localProviders.remove(targetId);
-        return send(res,200,{...result,localProviders:localProviders.list(),providers:[...providers.values()].map(({id:pid,label:plabel,kind,available=true,accounting,tier:ptier='standard'})=>({id:pid,label:plabel,kind,available,accounting,tier:ptier}))});
-      }
-      if(req.method==='POST' && url.pathname==='/api/providers/local/discover') {
-        const body=await readBody(req);
-        const result=await localProviders.discover({
-          customBaseUrl:body.baseUrl||'',
-          customApiKey:body.apiKey||'',
-          privacy:runtime.getPrivacy().settings
-        });
-        return send(res,200,{...result,localProviders:localProviders.list()});
-      }
-      if(req.method==='POST' && url.pathname==='/api/providers/local/ollama-pull') {
-        const body=await readBody(req);
-        const result=await localProviders.pullOllamaModel({
-          model:body.model||'',
-          baseUrl:body.baseUrl||'http://127.0.0.1:11434',
-          privacy:runtime.getPrivacy().settings
-        });
-        return send(res,200,{...result,localProviders:localProviders.list(),providers:[...providers.values()].map(({id:pid,label:plabel,kind,available=true,accounting,tier:ptier='standard'})=>({id:pid,label:plabel,kind,available,accounting,tier:ptier}))});
-      }
-      if(req.method==='POST' && url.pathname==='/api/providers/local/hf-recipes') {
-        const body=await readBody(req);
-        return send(res,200,localProviders.huggingfaceRecipes(body.ref||body.model||''));
-      }
-      if(req.method==='DELETE' && url.pathname==='/api/learning'){await readBody(req);return send(res,200,runtime.resetLearning());}
       if(req.method==='POST' && url.pathname==='/api/conversations') {
         const body=await readBody(req, 12 * 1024 * 1024);
         const workflowName = body.workflow || null;
@@ -743,13 +395,13 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
               body.answerRace = { models: raceContenders, judge: decision.judgeId };
               const leadIsCat = isCatalogModel(raceContenders[0]);
               const compat = decision.waterfallIds.filter(id => isCatalogModel(id) === leadIsCat);
-              body.providerIds = leadIsCat ? compat.slice(0, 2) : compat.slice(0, 8);
+              body.providerIds = leadIsCat ? compat.slice(0, 6) : compat.slice(0, 8);
               if (!body.providerIds.length) body.providerIds = [raceContenders[0]];
             } else {
               // Ensure homogeneous route compatibility (catalog models stay with catalog models; connected providers stay with connected providers)
               const primaryIsCat = isCatalogModel(decision.selectedId);
               const compatible = decision.waterfallIds.filter(id => isCatalogModel(id) === primaryIsCat);
-              if (compatible.length) body.providerIds = primaryIsCat ? compatible.slice(0, 2) : compatible.slice(0, 8);
+              if (compatible.length) body.providerIds = primaryIsCat ? compatible.slice(0, 6) : compatible.slice(0, 8);
             }
           }
         }
@@ -1037,12 +689,12 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, status);
         }
         if (req.method === 'POST' && sub === 'close') {
-          await readBody(req).catch(() => ({}));
+          await readOptionalBody(req);
           await runtime.broker.browser.closeSession(taskId);
           return send(res, 200, runtime.broker.browser.getStatus(taskId));
         }
       }
-      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|fork|transcript|commit|title))?$/);
+      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|todos-clear|fork|transcript|commit|title|retitle))?$/);
       if(match) {
         const [,id,action]=match;
         if(mutation&&runtime.getTask(id).crewMember)throw Object.assign(new Error('Control crew workers through their parent conversation.'),{code:'CREW_MEMBER'});
@@ -1074,7 +726,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         if(req.method==='GET'&&action==='export') {
           const task=runtime.getTask(id);
-          const crews=runtime.store.listCrews().filter(crew=>crew.parentId===id).map(crew=>({crew,workers:Object.values(crew.members).map(workerId=>({task:runtime.getTask(workerId),events:runtime.getEvents(workerId),operations:runtime.getOperations(workerId)}))}));
+          const crews=runtime.store.listCrewsForParent(id).map(crew=>({crew,workers:Object.values(crew.members).map(workerId=>({task:runtime.getTask(workerId),events:runtime.getEvents(workerId),operations:runtime.getOperations(workerId)}))}));
           res.setHeader('Content-Disposition',`attachment; filename="g0dc0d3-${task.id}.json"`);
           return send(res,200,redact({task,events:runtime.getEvents(id),operations:runtime.getOperations(id),crews,exportNote:'Recognized credentials redacted. Review source and logs before sharing; arbitrary secrets may remain.'}));
         }
@@ -1116,16 +768,37 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const result=runtime.resolveApproval(id,{decision:body.decision,resume:body.resume!==false});
           return send(res,200,{task:publicTask(result.task,runtime),resumed:result.resumed});
         }
+        if(req.method==='POST'&&action==='reconcile'){
+          const body=await readOptionalBody(req);
+          const result=runtime.resolveUnknownOperations(id,{resolution:body.resolution||'failed',note:body.note,resume:body.resume!==false});
+          return send(res,200,{task:publicTask(result.task,runtime),resolvedCount:result.resolvedCount,resumed:result.resumed});
+        }
+        if(req.method==='POST'&&action==='todos-clear'){
+          await readOptionalBody(req);
+          return send(res,200,{task:publicTask(runtime.clearTodos(id),runtime)});
+        }
         if(req.method==='PATCH'&&action==='title'){
           const body=await readBody(req);
           if(Object.keys(body).some(k=>k!=='title'))throw Object.assign(new Error('Only title is accepted.'),{status:400});
           return send(res,200,{task:publicTask(runtime.renameTask(id,body.title),runtime)});
         }
+        if(req.method==='POST'&&action==='retitle'){
+          const body=await readOptionalBody(req);
+          const reqAbort = new AbortController();
+          const onClose = () => { if (!res.writableEnded) reqAbort.abort(); };
+          res.on('close', onClose);
+          try {
+            const result=await runtime.autoTitleTask(id,{force:body.force!==false,signal:reqAbort.signal});
+            return send(res,200,{ok:Boolean(result.ok),skipped:Boolean(result.skipped),busy:Boolean(result.busy),reason:result.reason||null,title:result.title||null,source:result.source||null,providerId:result.providerId||null,task:publicTask(result.task||runtime.getTask(id),runtime)});
+          } finally {
+            res.off('close', onClose);
+          }
+        }
         if(req.method==='POST'&&action==='fork'){
           const body=await readBody(req);
           const srcTask = runtime.getTask(id);
-          await loadSelected([...(srcTask.providers || []), ...(srcTask.answerRace?.models || [])]);
-          const forked=await runtime.forkTask(id,{title:body.title,fromHash:body.fromHash});
+          await loadSelected([...(srcTask.providers || []), ...(srcTask.answerRace?.models || []), ...(srcTask.answerRace?.judge ? [srcTask.answerRace.judge] : [])]);
+          const forked=await runtime.forkTask(id,{title:body.title,fromHash:body.fromHash,upToSeq:body.upToSeq});
           return send(res,201,{task:publicTask(forked,runtime)});
         }
         if(req.method==='GET'&&action==='transcript'){
@@ -1195,13 +868,33 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         if(req.method==='GET'&&!action) {
           const task=runtime.getTask(id);
+          const crewSummary = runtime.crew.summary(id);
+          const crewBusyNow = runtime.crew.busy(id);
+          const sourceApps = runtime.sourceChanges.summaries(id);
+          const sinceV = url.searchParams.get('sinceVersion');
+          const sinceSeq = url.searchParams.get('sinceEventSeq');
+          const sinceEp = url.searchParams.get('sinceEpoch');
+          const sinceCrew = url.searchParams.get('sinceCrew');
+          const isDrainingNow = !['running','recovering','verifying'].includes(task.status) && Boolean(runtime?.runs.has(id) || runtime?.broker.locks.has(id));
+          const sourceBusyNow = Boolean(runtime?.sourceChanges.busy(id));
+          const pendingLen = Array.isArray(task.pendingMessages) ? task.pendingMessages.length : 0;
+          const deferredLen = Array.isArray(task.deferredMessages) ? task.deferredMessages.length : 0;
+          const crewSig = `${crewBusyNow ? 1 : 0}:${crewSummary?.status || ''}:${sourceApps.length}:${isDrainingNow ? 1 : 0}:${pendingLen}:${deferredLen}:${sourceBusyNow ? 1 : 0}`;
+          if (sinceV !== null && sinceSeq !== null && sinceEp !== null
+              && Number(sinceV) === Number(task.version ?? 0)
+              && Number(sinceSeq) === Number(task.eventSeq ?? 0)
+              && Number(sinceEp) === Number(task.epoch ?? 0)
+              && (sinceCrew === null || sinceCrew === crewSig)) {
+            res.writeHead(304, { 'cache-control': 'no-store' });
+            return res.end();
+          }
           let snapshot, workspaceExpired=false, snapshotWarning=null;
           try { snapshot=await runtime.snapshotTask(id); } catch(e) {
             if (e.code === 'ENOENT') { snapshot = { files: [], snapshotHash: '' }; workspaceExpired = true; }
             else if (e.code === 'SNAPSHOT_LIMIT' || e.code === 'SNAPSHOT_UNSUPPORTED') { snapshot = { files: [], snapshotHash: '' }; snapshotWarning = e.message; }
             else throw e;
           }
-          return send(res,200,{task:publicTask(task,runtime),crew:runtime.crew.summary(id),crewBusy:runtime.crew.busy(id),sourceApplications:runtime.sourceChanges.summaries(id),events:displayOutcomes(runtime.getRecentEvents(id,200)).map(value=>displayValue(value)),eventCount:task.eventSeq,displayLimits:{events:200,stringCharacters:32000,messageCharacters:200000,exportUrl:`/api/tasks/${id}/export`},operations:runtime.getOperations(id).slice(-100).map(value=>displayValue(value)),files:snapshot.files,diff:(workspaceExpired||snapshotWarning)?[]:fileDiff(task.initialSnapshot.files,snapshot.files),workspaceExpired,...(snapshotWarning?{snapshotWarning}:{})});
+          return send(res,200,{task:publicTask(task,runtime),crew:crewSummary,crewBusy:crewBusyNow,sourceApplications:sourceApps,events:displayOutcomes(runtime.getRecentEvents(id,200)).map(value=>displayValue(value)),eventCount:task.eventSeq,displayLimits:{events:200,stringCharacters:32000,messageCharacters:200000,exportUrl:`/api/tasks/${id}/export`},operations:runtime.getOperations(id).slice(-100).map(value=>displayValue(value)),files:snapshot.files,diff:(workspaceExpired||snapshotWarning)?[]:fileDiff(task.initialSnapshot.files,snapshot.files),workspaceExpired,...(snapshotWarning?{snapshotWarning}:{})});
         }
         if(req.method==='DELETE'&&!action) {
           await readBody(req);
@@ -1214,7 +907,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         if(req.method==='PATCH'&&action==='policy')return send(res,200,{task:publicTask(runtime.updatePolicy(id,await readBody(req)),runtime)});
         if(req.method==='POST'&&action==='visualize') {
-          const body = await readBody(req).catch(() => ({}));
+          const body = await readOptionalBody(req);
           const instruction = typeof body?.instruction === 'string' ? body.instruction.slice(0, 600) : '';
           return send(res, 200, await runtime.generateVisualizer(id, { instruction }));
         }
@@ -1304,7 +997,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         if(req.method==='POST'&&action==='save-skill') {
           const body=await readBody(req);
-          const result=await runtime.saveTaskAsSkill(id,{name:body.name||'',description:body.description||'',mode:body.mode||null});
+          const result=await runtime.saveTaskAsSkill(id,{name:body.name||'',description:body.description||'',mode:body.mode||null,instructions:body.instructions||''});
           return send(res,201,result);
         }
         if(req.method==='POST'&&['run','pause','resume','cancel','accept'].includes(action)) {
@@ -1333,24 +1026,15 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         })().catch(error=>{benchmark={status:'failed',error:error.message,report:null};});
         return send(res,202,{started:true});
       }
-      const staticFiles={'/conversation-controls.js':['conversation-controls.js','text/javascript'],'/lysios-mark-canonical-ink.svg':['lysios-mark-canonical-ink.svg','image/svg+xml'],'/lysios-mark-reverse-white.svg':['lysios-mark-reverse-white.svg','image/svg+xml'],'/dictation.js':['dictation.js','text/javascript'],'/file-preview.js':['file-preview.js','text/javascript'],'/desktop.js':['desktop.js','text/javascript'],'/desktop.css':['desktop.css','text/css'],'/':['index.html','text/html'],'/index.html':['index.html','text/html'],'/message-format.js':['message-format.js','text/javascript'],'/recovery.js':['recovery.js','text/javascript'],'/app.js':['app.js','text/javascript'],'/settings.js':['settings.js','text/javascript'],'/styles.css':['styles.css','text/css'],'/workspace.css':['workspace.css','text/css']};
-      staticFiles['/prompt-commands.js'] = ['prompt-commands.js','text/javascript'];
-      staticFiles['/setup.js'] = ['setup.js','text/javascript'];
-      staticFiles['/themes.js'] = ['themes.js','text/javascript'];
-      staticFiles['/themes.css'] = ['themes.css','text/css'];
-      staticFiles['/mermaid-lite.js'] = ['mermaid-lite.js','text/javascript'];
-      staticFiles['/conclave.js'] = ['conclave.js','text/javascript'];
-      staticFiles['/northstar.js'] = ['northstar.js','text/javascript'];
-      staticFiles['/browser-live.js'] = ['browser-live.js','text/javascript'];
-      staticFiles['/alerts.js'] = ['alerts.js','text/javascript'];
-      staticFiles['/brand-wordmark.ttf'] = ['brand-wordmark.ttf', 'font/ttf'];
-      if(req.method==='GET'&&staticFiles[url.pathname]) {
-        const [filename,mime]=staticFiles[url.pathname],body=await fs.readFile(path.join(publicDir,filename));
-        res.writeHead(200,{'content-type':`${mime}; charset=utf-8`,'cache-control':'no-store'});res.end(body);return;
+      if(req.method==='GET'&&STATIC_FILES[url.pathname]) {
+        const [filename,mime]=STATIC_FILES[url.pathname];
+        const served = await serveStaticAsset(req, res, path.join(publicDir, filename), mime, 'no-cache');
+        if (served) return;
       }
       if(req.method==='GET'&&/^\/vendor\/[\w.-]+\.(js|css)$/.test(url.pathname)) {
         const vendorFile=path.join(publicDir,url.pathname.slice(1));
-        try{const body=await fs.readFile(vendorFile);const mime=url.pathname.endsWith('.css')?'text/css':'text/javascript';res.writeHead(200,{'content-type':`${mime}; charset=utf-8`,'cache-control':'public, max-age=86400'});res.end(body);return;}catch{}
+        const mime=url.pathname.endsWith('.css')?'text/css':'text/javascript';
+        try { const served = await serveStaticAsset(req, res, vendorFile, mime, 'public, max-age=86400'); if (served) return; } catch {}
       }
       return send(res,404,{error:'Not found'});
     } catch(error) {
@@ -1394,7 +1078,7 @@ const isDirectMain = (argv1, metaUrl) => {
 };
 if(isDirectMain(process.argv[1], import.meta.url)) {
   const envFile=path.join(path.dirname(fileURLToPath(import.meta.url)),'..', '.env');
-  try{const lines=await fs.readFile(envFile,'utf8');for(const raw of lines.split(/\r?\n/)){const m=raw.match(/^\s*([A-Z_][A-Z0-9_]*)=(.*)$/);if(m&&!(m[1] in process.env)){let v=m[2].trim();if((v.startsWith('"')&&v.endsWith('"'))||(v.startsWith("'")&&v.endsWith("'")))v=v.slice(1,-1);process.env[m[1]]=v;}}}catch{}
+  await loadDotEnv(envFile);
   const dataDir = path.resolve(process.env.G0D_DATA_DIR || path.join(projectDir, '.g0dc0d3'));
   const nativeIdx = process.argv.indexOf('--native-keychain');
   const keychain = nativeIdx >= 2 && process.argv[nativeIdx + 1]

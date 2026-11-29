@@ -384,7 +384,11 @@
   };
   get('open-worktrees').onclick = () => {
     const task = selectedData?.task;
-    openView(task?.workspaceKind === 'conversation' ? task : null);
+    const activeRepo = task?.sourcePath || task?.codeWorkspace?.root || '';
+    Promise.resolve(openView(task?.workspaceKind === 'conversation' ? task : null)).then(() => {
+      const folderInput = get('tree-folder');
+      if (folderInput && !folderInput.value && activeRepo) folderInput.value = activeRepo;
+    });
   };
   get('create-worktree').onclick = () => {
     const folder = get('create-source-path').value.trim();

@@ -1,0 +1,64 @@
+import { createConversationTask } from '../workspaces.mjs';
+
+export async function handleConclaveRoutes({ req, res, url, readBody, send, runtime, dataDir, loadSelected, publicTask }) {
+  if (req.method === 'GET' && url.pathname === '/api/conclave/roster') {
+    send(res, 200, await runtime.getConclaveRoster());
+    return true;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/conclave/roster') {
+    send(res, 201, await runtime.saveConclaveAgent(await readBody(req)));
+    return true;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/conclave/stats/preview') {
+    send(res, 200, await runtime.previewConclaveStats(await readBody(req)));
+    return true;
+  }
+  const rosterDelMatch = req.method === 'DELETE' && url.pathname.match(/^\/api\/conclave\/roster\/([^/]+)$/);
+  if (rosterDelMatch) {
+    send(res, 200, await runtime.deleteConclaveAgent(decodeURIComponent(rosterDelMatch[1])));
+    return true;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/conclave/formations') {
+    send(res, 200, { formations: runtime.getConclaveFormations() });
+    return true;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/conclave/formations') {
+    send(res, 201, runtime.saveConclaveFormation(await readBody(req)));
+    return true;
+  }
+  const formDelMatch = req.method === 'DELETE' && url.pathname.match(/^\/api\/conclave\/formations\/([^/]+)$/);
+  if (formDelMatch) {
+    send(res, 200, runtime.deleteConclaveFormation(decodeURIComponent(formDelMatch[1])));
+    return true;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/conclave/leaderboard') {
+    send(res, 200, runtime.getConclaveLeaderboard());
+    return true;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/conclave/run') {
+    const body = await readBody(req);
+    let taskId = typeof body.taskId === 'string' && body.taskId.trim() ? body.taskId.trim() : null;
+    let recordUserMessage = true;
+    if (!taskId) {
+      const cleanMission = String(body.mission || '').trim();
+      if (!cleanMission) throw Object.assign(new Error('Conclave mission prompt is required.'), { code: 'INVALID_CONCLAVE', status: 400 });
+      const requestedIds = Array.isArray(body.providerIds) && body.providerIds.length
+        ? body.providerIds
+        : [...runtime._privacyFilteredProviders().values()].filter(p => p.available !== false && !p.closed && p.kind !== 'scripted').map(p => p.id);
+      if (!requestedIds.length) throw Object.assign(new Error('Connect at least one AI provider in Settings → Models before launching a Conclave.'), { code: 'NO_PROVIDER', status: 400 });
+      await loadSelected(requestedIds);
+      const title = ((body.formationName ? `${body.formationName}: ` : '✦ Conclave: ') + (cleanMission.slice(0, 56) || 'Multi-Agent Mission')).slice(0, 200);
+      const created = await createConversationTask(runtime, dataDir, {
+        title,
+        objective: `✦ Conclave (${body.mode || 'parallel'}): ${cleanMission}`,
+        providerIds: requestedIds.slice(0, 6),
+      });
+      taskId = created.id;
+      recordUserMessage = false;
+    }
+    const started = runtime.startConclaveRun(taskId, body, { recordUserMessage });
+    send(res, 202, { ok: true, task: publicTask(started.task, runtime), mode: started.mode, agents: started.agents, conclave: runtime.getConclaveState(taskId) });
+    return true;
+  }
+  return false;
+}

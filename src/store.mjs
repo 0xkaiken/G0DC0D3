@@ -22,7 +22,8 @@ export class Store {
     this._acquireOwnership();
     try {
       this.db = new DatabaseSync(join(this.dataDir, 'state.sqlite'));
-      this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;
+      this._stmts = new Map();
+      this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=67108864;
       CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL, UNIQUE(task_id,seq));
       CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, data TEXT NOT NULL);
@@ -40,18 +41,40 @@ export class Store {
       CREATE INDEX IF NOT EXISTS source_applications_task ON source_applications(task_id);
       CREATE INDEX IF NOT EXISTS memories_scope_title ON memories(scope, lower(title));
       CREATE INDEX IF NOT EXISTS scheduled_runs_job ON scheduled_runs(job_id, started_at DESC);`);
+      // Memory 3.0 safe additive migration for bi-temporal lifecycle, importance & access reinforcement
+      try {
+        const memCols = new Set(this.db.prepare('PRAGMA table_info(memories)').all().map(c => c.name));
+        const migrations = [
+          ['kind', "ALTER TABLE memories ADD COLUMN kind TEXT NOT NULL DEFAULT 'fact'"],
+          ['importance', 'ALTER TABLE memories ADD COLUMN importance REAL NOT NULL DEFAULT 0.6'],
+          ['confidence', 'ALTER TABLE memories ADD COLUMN confidence REAL NOT NULL DEFAULT 0.85'],
+          ['access_count', 'ALTER TABLE memories ADD COLUMN access_count INTEGER NOT NULL DEFAULT 0'],
+          ['last_accessed_at', 'ALTER TABLE memories ADD COLUMN last_accessed_at TEXT'],
+          ['valid_until', 'ALTER TABLE memories ADD COLUMN valid_until TEXT'],
+          ['superseded_by', 'ALTER TABLE memories ADD COLUMN superseded_by TEXT'],
+          ['source_task_id', 'ALTER TABLE memories ADD COLUMN source_task_id TEXT'],
+        ];
+        for (const [col, sql] of migrations) {
+          if (!memCols.has(col)) this.db.exec(sql);
+        }
+        this.db.exec('CREATE INDEX IF NOT EXISTS memories_active_scope ON memories(scope, valid_until, updated_at DESC);');
+      } catch {}
       this.hasMemoryFts = false;
       try {
         const existingFts = this.db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='memories_fts'").get();
-        if (existingFts?.sql && !/scope\s+UNINDEXED/i.test(existingFts.sql)) {
+        if (existingFts?.sql && (!/scope\s+UNINDEXED/i.test(existingFts.sql) || !/porter/i.test(existingFts.sql))) {
           this.db.exec('DROP TABLE IF EXISTS memories_fts;');
         }
-        this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(id UNINDEXED, scope UNINDEXED, title, content, tags);`);
-        const memCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM memories').get()?.n || 0);
+        try {
+          this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(id UNINDEXED, scope UNINDEXED, title, content, tags, tokenize='porter unicode61');`);
+        } catch {
+          this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(id UNINDEXED, scope UNINDEXED, title, content, tags);`);
+        }
+        const activeMemCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM memories WHERE valid_until IS NULL').get()?.n || 0);
         const ftsCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM memories_fts').get()?.n || 0);
-        if (memCount !== ftsCount) {
+        if (activeMemCount !== ftsCount) {
           this.db.exec('DELETE FROM memories_fts;');
-          const rows = this.db.prepare('SELECT id, scope, title, content, tags FROM memories').all();
+          const rows = this.db.prepare('SELECT id, scope, title, content, tags FROM memories WHERE valid_until IS NULL').all();
           const ins = this.db.prepare('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)');
           for (const r of rows) {
             let tagText = '';
@@ -131,9 +154,26 @@ export class Store {
       this._txDepth = depth;
     }
   }
-  getTask(id) { return parse(this.db.prepare('SELECT data FROM tasks WHERE id=?').get(id)); }
+  _stmt(sql) {
+    let stmt = this._stmts.get(sql);
+    if (!stmt) {
+      stmt = this.db.prepare(sql);
+      this._stmts.set(sql, stmt);
+    }
+    return stmt;
+  }
+  getTask(id) { return parse(this._stmt('SELECT data FROM tasks WHERE id=?').get(id)); }
   requireTask(id) { const task = this.getTask(id); if (!task) throw Object.assign(new Error('Task not found'), { code: 'TASK_NOT_FOUND' }); return task; }
-  listTasks() { return this.db.prepare('SELECT data FROM tasks ORDER BY rowid DESC').all().map(safeParse).filter(Boolean); }
+  listTasks() { return this._stmt('SELECT data FROM tasks ORDER BY rowid DESC').all().map(safeParse).filter(Boolean); }
+  listTaskSummaries() {
+    return this._stmt("SELECT json_remove(data, '$.initialSnapshot', '$.importManifest') AS data FROM tasks ORDER BY rowid DESC").all().map(safeParse).filter(Boolean);
+  }
+  hasNativeFileEdits(taskId) {
+    return Boolean(this._stmt("SELECT 1 FROM events WHERE task_id=? AND json_extract(data,'$.type')='tool.completed' AND json_extract(data,'$.data.name') IN ('repo.write','repo.patch') LIMIT 1").get(taskId));
+  }
+  hasRemovedMessage(taskId, messageId) {
+    return Boolean(this._stmt("SELECT 1 FROM events WHERE task_id=? AND json_extract(data,'$.type')='user.message.removed' AND json_extract(data,'$.data.id')=? LIMIT 1").get(taskId, messageId));
+  }
   createTask(task) {
     return this.transaction(() => {
       // This check belongs in the same transaction as insertion: concurrent callers
@@ -161,9 +201,9 @@ export class Store {
     const task = this.requireTask(taskId);
     const seq = (task.eventSeq || 0) + 1;
     const event = { taskId, seq, type, time, data };
-    const inserted = this.db.prepare('INSERT INTO events(task_id,seq,data) VALUES(?,?,?)').run(taskId, seq, json(event));
+    const inserted = this._stmt('INSERT INTO events(task_id,seq,data) VALUES(?,?,?)').run(taskId, seq, json(event));
     task.eventSeq = seq;
-    this.db.prepare('UPDATE tasks SET data=? WHERE id=?').run(json(task), taskId);
+    this._stmt('UPDATE tasks SET data=? WHERE id=?').run(json(task), taskId);
     return { id: Number(inserted.lastInsertRowid), ...event };
   }
   appendEvent(taskId, type, data = {}) { return this.transaction(() => this._appendEvent(taskId, type, data)); }
@@ -182,20 +222,26 @@ export class Store {
       updated.id = id;
       updated.version = (task.version || 0) + 1;
       updated.updatedAt = new Date().toISOString();
-      this.db.prepare('UPDATE tasks SET data=? WHERE id=?').run(json(updated), id);
-      if (type) this._appendEvent(id, type, typeof data === 'function' ? data(updated) : data);
-      return this.getTask(id);
+      if (type) {
+        const seq = (updated.eventSeq || 0) + 1;
+        const payload = typeof data === 'function' ? data(updated) : data;
+        const event = { taskId: id, seq, type, time: updated.updatedAt, data: payload };
+        this._stmt('INSERT INTO events(task_id,seq,data) VALUES(?,?,?)').run(id, seq, json(event));
+        updated.eventSeq = seq;
+      }
+      this._stmt('UPDATE tasks SET data=? WHERE id=?').run(json(updated), id);
+      return updated;
     });
   }
   getEvents(taskId, after = 0) {
-    return this.db.prepare('SELECT id,data FROM events WHERE task_id=? AND seq>? ORDER BY seq').all(taskId, Number(after) || 0).map(row => ({ id: Number(row.id), ...JSON.parse(row.data) }));
+    return this._stmt('SELECT id,data FROM events WHERE task_id=? AND seq>? ORDER BY seq').all(taskId, Number(after) || 0).map(row => ({ id: Number(row.id), ...JSON.parse(row.data) }));
   }
   getRecentEvents(taskId, limit = 80) {
     const count = Math.max(1, Math.min(1000, Math.trunc(limit) || 80));
-    return this.db.prepare('SELECT id,data FROM events WHERE task_id=? ORDER BY seq DESC LIMIT ?').all(taskId, count).reverse().map(row => ({ id: Number(row.id), ...JSON.parse(row.data) }));
+    return this._stmt('SELECT id,data FROM events WHERE task_id=? ORDER BY seq DESC LIMIT ?').all(taskId, count).reverse().map(row => ({ id: Number(row.id), ...JSON.parse(row.data) }));
   }
   latestModelResponse(taskId) {
-    const row = this.db.prepare(`SELECT json_extract(data,'$.data.response') AS reply FROM events
+    const row = this._stmt(`SELECT json_extract(data,'$.data.response') AS reply FROM events
       WHERE task_id=? AND json_extract(data,'$.type')='model.response'
       AND coalesce(json_extract(data,'$.data.superseded'),0)=0 ORDER BY seq DESC LIMIT 1`).get(taskId);
     return row?.reply ? JSON.parse(row.reply) : null;
@@ -497,5 +543,5 @@ export class Store {
       return run;
     });
   }
-  close() { if (!this.closed) { try { this.db.close(); } finally { this.closed = true; this._releaseOwnership(); } } }
+  close() { if (!this.closed) { try { this._stmts?.clear(); this.db.close(); } finally { this.closed = true; this._releaseOwnership(); } } }
 }

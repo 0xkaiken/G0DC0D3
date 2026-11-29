@@ -79,7 +79,7 @@ export function nativeKeychain(executable, dataDir) {
   function request(operation, provider, value) {
     return new Promise((resolve, reject) => {
       const child = execFile(executable, ['--provider-keychain', operation, scope + '.' + provider], {
-        env: {}, timeout: 120000, maxBuffer: 16384, encoding: 'utf8',
+        env: { G0D_DATA_DIR: path.resolve(dataDir) }, timeout: 120000, maxBuffer: 16384, encoding: 'utf8',
       }, (error, output) => {
         if (error) reject(new Error('macOS Keychain could not ' + operation + ' this provider key.'));
         else resolve(output);

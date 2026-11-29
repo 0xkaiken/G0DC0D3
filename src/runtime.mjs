@@ -1,4 +1,5 @@
 import { runAnswerRace, validateAnswerRace } from './answer-race.mjs';
+import { cleanInstantTitle, generateWittyChatTitle } from './title-gen.mjs';
 import { stitchContinuation } from './providers.mjs';
 import { activeHistory, modelParameters, parametersFor } from './conversation-controls.mjs';
 import { isCatalogModel } from './venice-catalog.mjs';
@@ -45,7 +46,35 @@ import {
   auditCompletion,
   coachTrajectory
 } from './overseer.mjs';
-import { runSpecialistSubagent } from './subagents.mjs';
+import {
+  DEFAULT_OVERWATCH_SETTINGS,
+  OVERWATCH_MODES,
+  OVERWATCH_SCHEDULE_PRESETS,
+  MAX_HISTORY_REPORTS,
+  MAX_ACTIVE_ALERTS,
+  normalizeOverwatchSettings,
+  recommendOverwatchSweepModel,
+  inspectLiveToolEvent,
+  runOverwatchSweep,
+  computeNextOverwatchRun,
+  describeOverwatchSchedule,
+} from './overwatch.mjs';
+import {
+  DEFAULT_ADVISOR_SETTINGS,
+  ADVISOR_MODES,
+  MAX_PROPOSALS,
+  MAX_DISMISSED,
+  normalizeAdvisorSettings,
+  runAdvisorAnalysis,
+  applyAdvisorProposal,
+} from './overseer-advisor.mjs';
+import {
+  createSubagentSession,
+  driveSubagentSession,
+  adoptSubagentWorktree,
+  cleanupSubagentWorktree,
+  runSpecialistSubagent,
+} from './subagents.mjs';
 import {
   DEFAULT_TRANSPARENCY_CONFIG,
   normalizeTransparencyConfig,
@@ -95,12 +124,17 @@ import { saveUserSkill } from './skills.mjs';
 import { validatePermissionRules, evaluatePermission, derivePatternRule, assessToolRisk, insertTaskAllowRule, DEFAULT_SAFE_PRESET, PERMISSION_PRESETS } from './permissions.mjs';
 import { discoverHooks, runLifecycleHooks } from './hooks.mjs';
 import {
+  AUTO_COMPACT_MIN_CALL_GAP,
+  AUTO_COMPACT_MIN_NEW_SUBSTANTIVE,
   AUTO_COMPACT_UTILIZATION_THRESHOLD,
   COMPACTION_KEEP_TAIL_EVENTS,
+  COMPACTION_SUBSTANTIVE_EVENTS,
   DEFAULT_CONTEXT_BYTE_LIMIT,
   computeCompactionWatermark,
   distillSemanticSummary,
   extractDeterministicHighlights,
+  maskToolObservation,
+  mergeAnchoredSemantic,
   resolveContextByteLimit,
 } from './compaction.mjs';
 export { resolveContextByteLimit };
@@ -175,6 +209,14 @@ function extractFileWrites(text) {
 }
 const terminal = new Set(['completed', 'cancelled']);
 const turnFinished = task => task.status === 'completed' || (task.status === 'waiting_input' && task.blocker?.code === 'UNREGISTERED_ACCEPTANCE');
+function reconcileTodosForStatus(todos, status, blockerCode = null) {
+  if (!Array.isArray(todos) || !todos.length) return todos;
+  const finished = status === 'completed' || (status === 'waiting_input' && blockerCode === 'UNREGISTERED_ACCEPTANCE');
+  if (finished) return todos.map(item => (item.status === 'done' ? item : { ...item, status: 'done' }));
+  const isActive = status === 'running' || status === 'recovering' || status === 'verifying' || status === 'queued';
+  if (!isActive) return todos.map(item => (item.status === 'in_progress' ? { ...item, status: 'pending' } : item));
+  return todos;
+}
 // Catalog models share the same Venice connection within a conversation.
 const catalogWaitKey = 'venice:direct-chat';
 const modes = new Set(['adaptive', 'hybrid', 'switch_model', 'prompt_strategies', 'ask']);
@@ -207,9 +249,10 @@ function validateMessage(message, messageId) {
   if (messageId !== undefined && (typeof messageId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(messageId))) throw fault('INVALID_MESSAGE', 'Message ID must contain 1–100 letters, numbers, underscores or hyphens.');
 }
 function checkMessageLimit(followups) {
-  const hasAttachments = followups.some(f => typeof f?.message === 'string' && f.message.includes('<attached_file '));
+  const activeFollowups = (Array.isArray(followups) ? followups : []).filter(f => f?.source !== 'import');
+  const hasAttachments = activeFollowups.some(f => typeof f?.message === 'string' && f.message.includes('<attached_file '));
   const byteLimit = hasAttachments ? 256 * 1024 : 16 * 1024;
-  if (followups.length > 20 || Buffer.byteLength(JSON.stringify(followups)) > byteLimit) throw fault('MESSAGE_LIMIT', 'This task has reached its follow-up context limit. Start a new task for additional requirements.');
+  if (activeFollowups.length > 20 || Buffer.byteLength(JSON.stringify(activeFollowups)) > byteLimit) throw fault('MESSAGE_LIMIT', 'This task has reached its follow-up context limit. Start a new task for additional requirements.');
 }
 function withFollowups(task, followups) {
   const contractVersion = followups.at(-1).contractVersion;
@@ -479,9 +522,9 @@ function compactEvent(event, tier) {
     const { thinking: _omitted, ...cleanResponse } = event.data.response;
     event = { ...event, data: { ...event.data, response: cleanResponse } };
   }
-  // Tier 1: strip older tool/model payloads to minimal identity before checking tier 0
+  // Tier 1: Observation Masking — keep high-signal audit stubs (path, command, query, hash, exitCode, error) instead of bare {name, ok}
   if (tier >= 1) {
-    if (event.type === 'tool.completed') return { ...event, data: { name: event.data.name, ok: event.data.ok, _compacted: 'tier1' } };
+    if (event.type === 'tool.completed') return maskToolObservation(event);
     if (event.type === 'model.response') return { ...event, data: { providerId: event.data.providerId, type: event.data.response?.type, response: { type: event.data.response?.type, ...(event.data.response?.finish ? { finish: event.data.response.finish } : {}) }, _compacted: 'tier1' } };
     if (event.type === 'model.request') return { ...event, data: { providerId: event.data.providerId, call: event.data.call, strategy: event.data.strategy, _compacted: 'tier1' } };
   }
@@ -536,7 +579,51 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     ? task.workingSummary.compactedBeforeSeq
     : 0;
   const size = value => Buffer.byteLength(JSON.stringify(value));
+  const visibleHistory = history.filter(event => !['user.message.queued', 'user.message.removed'].includes(event.type));
+  const followupAnchorSeq = new Map();
+  for (const ev of visibleHistory) {
+    if (!Number.isInteger(ev.seq)) continue;
+    if (ev.type === 'user.message' && ev.data?.id) {
+      followupAnchorSeq.set(ev.data.id, ev.seq);
+    } else if (ev.type === 'user.messages.applied' && Array.isArray(ev.data?.ids)) {
+      for (const fid of ev.data.ids) {
+        if (fid) followupAnchorSeq.set(fid, ev.seq);
+      }
+    }
+  }
   const projected = { ...task };
+  let foldedFollowupCount = 0;
+  if (compactedBeforeSeq > 0 && Array.isArray(projected.followups) && projected.followups.length) {
+    const originalCount = projected.followups.length;
+    const kept = [];
+    for (let i = 0; i < projected.followups.length; i++) {
+      const f = projected.followups[i];
+      const anchor = f?.id ? followupAnchorSeq.get(f.id) : undefined;
+      if (anchor !== undefined) {
+        if (anchor > compactedBeforeSeq) kept.push(f);
+      } else if (f?.source !== 'import') {
+        if (i >= projected.followups.length - 4) kept.push(f);
+      }
+    }
+    if (kept.length === 0 && originalCount > 0) {
+      kept.push(...projected.followups.slice(-2));
+    }
+    foldedFollowupCount = Math.max(0, originalCount - kept.length);
+    projected.followups = kept;
+  }
+  if (!task.fixtureId && Array.isArray(projected.followups) && projected.followups.length > 6 && projected.followups.some(f => f?.source === 'import')) {
+    const importBudget = Math.floor(byteLimit * 0.45);
+    if (size(projected.followups) > importBudget) {
+      const trimmed = [...projected.followups];
+      while (trimmed.length > 6 && size(trimmed) > importBudget) {
+        const importIdx = trimmed.findIndex(f => f?.source === 'import');
+        if (importIdx < 0) break;
+        trimmed.splice(importIdx, 1);
+        foldedFollowupCount += 1;
+      }
+      projected.followups = trimmed;
+    }
+  }
   delete projected.initialSnapshot; delete projected.failures; delete projected.routeFailures;
   delete projected.verification; delete projected.lastIncident;
   delete projected.importManifest;
@@ -577,6 +664,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     bytes: 0,
     utilizationPct: 0,
     ...(compactedBeforeSeq ? { compactedBeforeSeq, compactedEventCount: 0 } : {}),
+    ...(foldedFollowupCount ? { foldedFollowupCount } : {}),
     mandatory: ['objective', 'constraints', 'owner follow-ups', 'current task identity'],
     includedFiles: [],
     omittedFiles: [],
@@ -602,13 +690,12 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   }
   const effort = normalizeEffort(task.effort);
   const rawAdvertisedTools = taskTools(task)
-    .filter(t => !(effort === 'fast' && task.workspaceKind === 'conversation' && !task.sourcePath && (t.name === 'task.todo' || t.name === 'agent.spawn')))
+    .filter(t => !(effort === 'fast' && task.workspaceKind === 'conversation' && !task.sourcePath && (t.name === 'task.todo' || t.name === 'agent.spawn' || t.name === 'agent.message' || t.name === 'agent.wait' || t.name === 'agent.adopt')))
     .map(({ name, description, parameters }) => ({ name, description, parameters }));
   const effectiveTransparency = !task.fixtureId ? transparency : null;
   const advertisedTools = applyToolOverrides(rawAdvertisedTools, effectiveTransparency);
   // Keep transparency metadata off `context` until after byte-budgeting since taskContextData() never serializes it.
   const context = { task: projected, history: [], files: files.map(({ path, sha256, bytes }) => ({ path, sha256, bytes, content: null, omitted: true })), tools: advertisedTools, strategy: task.strategy, remainingCalls: task.policy.maxCalls - task.calls, snapshotHash, manifest, learning: learningContext(learning, task.policy.learning !== false), memories: !task.fixtureId && Array.isArray(memories) ? memories : [] };
-  const visibleHistory = history.filter(event => !['user.message.queued', 'user.message.removed'].includes(event.type));
   const hotHistory = compactedBeforeSeq
     ? visibleHistory.filter(event => !Number.isInteger(event.seq) || event.seq > compactedBeforeSeq)
     : visibleHistory;
@@ -624,21 +711,39 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     if (size(context) > byteLimit - 2048) { context.history.shift(); return; }
     included.add(event);
   };
-  // Explicit retrieval must reach the next model turn. Reserve room for recent
-  // read/history/browser/web evidence before filling the prompt with opportunistic files.
+  // Observation Masking Cascade (The Complexity Trap / Factory.ai SOTA):
+  // Keep the freshest 6 retrieval outputs verbatim at tier 0 (and at most 1 full read per path),
+  // while masking stale duplicate reads and older bulky tool outputs into compact audit stubs.
   let keptBrowserSnapshots = 0;
+  let keptRetrievals = 0;
+  let maskedToolCount = 0;
+  const seenReadPaths = new Set();
   for (const event of [...recent].reverse()) {
     if (event.type !== 'tool.completed') continue;
     const name = event.data?.name;
-    if (['repo.read', 'repo.search', 'repo.glob', 'task.history', 'web.search', 'web.fetch'].includes(name)) {
-      addEvent(event, 0);
+    if (['repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history', 'web.search', 'web.fetch'].includes(name)) {
+      const readPath = name === 'repo.read' ? String(event.data?.result?.path || event.data?.args?.path || '') : '';
+      const readRes = event.data?.result;
+      const readArgs = event.data?.args;
+      const readKey = readPath
+        ? `${readPath}#${readRes?.startLine ?? readArgs?.startLine ?? ''}:${readRes?.endLine ?? readArgs?.endLine ?? ''}:${readRes?.offset ?? readArgs?.offset ?? 0}`
+        : '';
+      const isDuplicateRead = Boolean(readKey && seenReadPaths.has(readKey));
+      if (readKey) seenReadPaths.add(readKey);
+      const tier = (isDuplicateRead || keptRetrievals >= 6) ? 1 : 0;
+      if (tier === 1) maskedToolCount += 1;
+      else keptRetrievals += 1;
+      addEvent(event, tier);
     } else if (['browser.open', 'browser.act', 'browser.snapshot', 'browser.eval'].includes(name)) {
-      addEvent(event, keptBrowserSnapshots < 2 ? 0 : 1);
+      const tier = keptBrowserSnapshots < 2 ? 0 : 1;
+      if (tier === 1) maskedToolCount += 1;
+      addEvent(event, tier);
       keptBrowserSnapshots += 1;
     }
   }
   // Prioritize @path/to/file references from objective & owner follow-ups so they
   // are never dropped in favor of opportunistic files on large repos.
+  // Cap opportunistic (unmentioned) files tightly so static repo dumps don't trigger premature auto-compaction.
   const prioritizedPaths = extractFileMentions([task.objective, ...(task.followups || []).map(f => f?.message)], files);
   const prioritizedSet = new Set(prioritizedPaths);
   if (prioritizedPaths.length) manifest.prioritizedFiles = prioritizedPaths;
@@ -647,19 +752,21 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     ...prioritizedPaths.map(p => fileIndexByPath.get(p)).filter(idx => idx !== undefined),
     ...files.map((_, idx) => idx).filter(idx => !prioritizedSet.has(files[idx].path))
   ];
+  const opportunisticCap = task.fixtureId ? byteLimit * 0.7 : byteLimit * 0.42;
   for (const i of orderedFileIndices) {
     const file = files[i];
     if (file.content === null) continue;
     const next = { ...file };
     const previous = context.files[i];
     context.files[i] = next;
-    const cap = prioritizedSet.has(file.path) ? byteLimit * 0.85 : byteLimit * 0.7;
+    const cap = prioritizedSet.has(file.path) ? byteLimit * 0.78 : opportunisticCap;
     if (size(context) > cap) context.files[i] = previous;
   }
   for (const event of [...recent].reverse()) {
     if (included.has(event)) continue;
     const idx = recent.indexOf(event);
     const tier = idx < recentCutoff ? 1 : 0;
+    if (tier >= 1 && event.type === 'tool.completed') maskedToolCount += 1;
     const compacted = compactEvent(event, tier);
     if (size(compacted) > 36 * 1024) continue;
     context.history.unshift(compacted);
@@ -667,6 +774,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     included.add(event);
   }
   context.history.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  if (maskedToolCount > 0) manifest.maskedToolCount = maskedToolCount;
   const refreshManifest = () => {
     manifest.includedFiles = context.files.filter(file => !file.omitted && file.content !== null).map(file => file.path);
     manifest.omittedFiles = context.files.filter(file => file.omitted || file.content === null).map(file => ({ path: file.path, reason: files.find(original => original.path === file.path)?.content === null ? 'binary content unsupported in model context' : 'context byte budget' }));
@@ -687,6 +795,18 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
       if (size(context) <= byteLimit) break;
     }
   }
+  // If an imported multi-turn conversation's historical followups push mandatory context over budget,
+  // trim the oldest imported followups from the projected payload (they remain in SQLite & workingSummary).
+  if (size(context) > byteLimit && Array.isArray(context.task?.followups) && context.task.followups.some(f => f?.source === 'import')) {
+    const trimmed = [...context.task.followups];
+    while (size(context) > byteLimit) {
+      const importIdx = trimmed.findIndex(f => f?.source === 'import');
+      if (importIdx < 0) break;
+      trimmed.splice(importIdx, 1);
+      context.task.followups = trimmed;
+      refreshManifest();
+    }
+  }
   // Account for the manifest's own size field, and never truncate the task contract.
   manifest.bytes = size(context);
   manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
@@ -698,8 +818,9 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
 }
 
 export class Runtime {
-  constructor({ dataDir, providers = new Map(), evaluator, faultInjector, catalog, outboundSecrets = environmentSecrets, startScheduler = false, schedulerTickMs = 15000 } = {}) {
+  constructor({ dataDir, providers = new Map(), evaluator, faultInjector, catalog, outboundSecrets = environmentSecrets, overwatchHomeDir, startScheduler = false, schedulerTickMs = 15000, autoTitle = Boolean(startScheduler) } = {}) {
     this.outboundSecrets = outboundSecrets;
+    this.autoTitle = Boolean(autoTitle);
     if (!dataDir) throw new Error('dataDir is required');
     this.store = new Store(dataDir);
     this.catalog = catalog;
@@ -708,7 +829,7 @@ export class Runtime {
     // Apply the same contract gate to final verification and brokered check.run.
     this.evaluator = async (task, options) => {
       if (task.followups?.length && !(task.checks?.length && task.checksContractVersion === task.contractVersion)) return { status: 'unknown', code: 'UNREGISTERED_ACCEPTANCE', contractVersion: task.contractVersion, snapshotHash: (await taskSnapshot(task.workspace)).snapshotHash, checks: [{ name: 'Follow-up acceptance', status: 'unknown', detail: 'The owner added requirements after the original acceptance contract. Review and accept the current changes; earlier fixture checks do not certify this follow-up.' }] };
-      if (evaluator) return evaluator(task, options);
+      if (evaluator) return evaluator(task, { ...options, privacy: this.outboundOptions().privacy });
       return { status: 'unknown', snapshotHash: (await taskSnapshot(task.workspace)).snapshotHash, checks: [{ name: 'acceptance', status: 'unknown', detail: 'No independent evaluator configured.' }] };
     };
     this.memory = new MemoryStore(this.store);
@@ -723,10 +844,12 @@ export class Runtime {
     this.runs = new Map();
     this.closed = false;
     this.sourceChanges = new SourceChanges(this);
-    for (const task of this.store.listTasks()) if (active.has(task.status)) this.store.updateTask(task.id, current => { current.status = 'paused'; current.epoch += 1; current.blocker = { code: 'RESTART_RECONCILIATION', message: 'Interrupted runtime. Resume will reconcile pending operations.' }; return current; }, 'task.restarted', { previousStatus: task.status });
+    for (const task of this.store.listTasks()) if (active.has(task.status)) this.store.updateTask(task.id, current => { current.status = 'paused'; current.epoch += 1; current.blocker = { code: 'RESTART_RECONCILIATION', message: 'Interrupted runtime. Resume will reconcile pending operations.' }; current.todos = reconcileTodosForStatus(current.todos, 'paused'); return current; }, 'task.restarted', { previousStatus: task.status });
+    fs.rm(join(dataDir, 'subagents'), { recursive: true, force: true }).catch(() => {});
     this.crew = new CrewController(this);
     this.outboundAudit = new OutboundAuditLog({ maxEntries: 100 });
     this.activeSubagents = new Map();
+    this._subagentSessions = new Map(); // taskId -> Map<workerId, session>
     this._workerSteers = new Map();
     this._liveTurn = new Map();
     this._conclaveRuns = new Map();
@@ -743,6 +866,21 @@ export class Runtime {
       onTrigger: (job, run) => this._executeScheduledJob(job, run),
     });
     if (startScheduler) this.cron.start();
+    this._overwatchHomeDir = overwatchHomeDir || null;
+    this._overwatchSweepRunning = false;
+    this._overwatchTimer = null;
+    this._advisorRunning = false;
+    this._advisorTasksSinceRun = 0;
+    this._advisorApplyingIds = new Set();
+    this._bgSweepControllers = new Set();
+    this._burnEpoch = 0;
+    this._retitlingTasks = new Set();
+    if (startScheduler) {
+      this._overwatchTimer = setInterval(() => {
+        this.checkScheduledOverwatchTick().catch(() => {});
+      }, Math.max(5000, Math.min(60000, Number(schedulerTickMs) || 15000)));
+      this._overwatchTimer.unref?.();
+    }
   }
   subscribeStream(taskId, callback) {
     if (!this._streamSubs.has(taskId)) this._streamSubs.set(taskId, new Set());
@@ -907,56 +1045,319 @@ export class Runtime {
     });
     return { task: this.getTask(taskId), promise: entry.promise, ...normalized };
   }
+  _abortTaskSubagents(taskId) {
+    const sessions = this._subagentSessions.get(taskId);
+    if (!sessions) return;
+    for (const s of sessions.values()) {
+      try { s.controller?.abort(); } catch {}
+    }
+  }
+  async _cleanupTaskSubagents(taskId) {
+    this._abortTaskSubagents(taskId);
+    const sessions = this._subagentSessions.get(taskId);
+    if (sessions) {
+      await Promise.allSettled([...sessions.values()].map(s => s.promise).filter(Boolean));
+      await Promise.allSettled([...sessions.values()].map(s => cleanupSubagentWorktree(s)));
+      this._subagentSessions.delete(taskId);
+    }
+    const cleanId = String(taskId || '').replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 64);
+    if (cleanId) {
+      const subDir = resolve(this.store.dataDir, 'subagents', cleanId);
+      const subRoot = resolve(this.store.dataDir, 'subagents') + sep;
+      if (subDir.startsWith(subRoot)) {
+        await fs.rm(subDir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  }
   async _executeAgentSpawn(id, epoch, call, signal) {
     validateTool('agent.spawn', call.args || {});
-    const workerId = String(call.id || `sub-${Date.now().toString(36)}`);
+    const parentTask = this.getTask(id);
+    const mode = call.args?.mode === 'worktree' ? 'worktree' : 'read_only';
+    const background = Boolean(call.args?.background);
+    if (mode === 'worktree' && parentTask.planMode === true) {
+      const result = { ok: false, error: { code: 'PLAN_MODE_READ_ONLY', message: 'Worktree builder subagents are blocked in read-only Plan Mode. Switch to Build Mode or use mode="read_only".' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    const existingSessions = this._subagentSessions.get(id);
+    let workerId = String(call.id || `sub-${Date.now().toString(36)}`);
+    if (existingSessions?.has(workerId)) {
+      workerId = `${workerId}-${randomUUID().slice(0, 8)}`;
+    }
     const role = String(call.args?.role || 'explore').trim() || 'explore';
     const promptPreview = String(call.args?.prompt || '').slice(0, 400);
     const startedAt = new Date().toISOString();
-    let activeMap = this.activeSubagents.get(id);
-    if (!activeMap) { activeMap = new Map(); this.activeSubagents.set(id, activeMap); }
-    const initialState = {
-      workerId, callId: call.id, kind: 'subagent', role, prompt: promptPreview,
-      status: 'thinking', providerId: null, modelLabel: null, tool: '', target: '',
-      files: [], tools: [], streamTail: '', calls: 0, startedAt, durationMs: 0
-    };
-    activeMap.set(workerId, initialState);
-    this.store.appendEvent(id, 'subagent.started', { workerId, callId: call.id, role, prompt: promptPreview, startedAt });
-    this._emitStream(id, { type: 'subagent.started', worker: initialState });
-    let finished = false;
+
+    let session;
     try {
-      const result = await runSpecialistSubagent({
+      session = await createSubagentSession({
         runtime: this,
-        parentTask: this.getTask(id),
+        parentTask,
         role,
         prompt: call.args?.prompt || '',
         modelHint: call.args?.model,
+        mode,
         workerId,
-        signal,
+      });
+    } catch (err) {
+      const result = { ok: false, error: { code: err?.code || 'SUBAGENT_ERROR', message: err?.message || 'Failed to initialize subagent session.' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+
+    let taskSessions = this._subagentSessions.get(id);
+    if (!taskSessions) { taskSessions = new Map(); this._subagentSessions.set(id, taskSessions); }
+    taskSessions.set(workerId, session);
+
+    let activeMap = this.activeSubagents.get(id);
+    if (!activeMap) { activeMap = new Map(); this.activeSubagents.set(id, activeMap); }
+    const initialState = {
+      workerId, callId: call.id, kind: 'subagent', role: session.role, mode, prompt: promptPreview,
+      status: 'thinking', providerId: session.providerId, modelLabel: session.modelLabel, tool: '', target: '',
+      files: [], tools: [], streamTail: '', calls: 0, startedAt, durationMs: 0, background,
+    };
+    activeMap.set(workerId, initialState);
+    this.store.appendEvent(id, 'subagent.started', { workerId, callId: call.id, role: session.role, mode, background, prompt: promptPreview, startedAt });
+    this._emitStream(id, { type: 'subagent.started', worker: initialState });
+
+    const runDriver = (driveSignal) => {
+      let finished = false;
+      const p = driveSubagentSession(session, {
+        runtime: this,
+        parentTask,
+        maxTurns: call.args?.maxTurns ?? null,
+        signal: driveSignal,
         onProgress: (prog) => {
           if (finished) return;
-          const merged = { ...initialState, ...prog, kind: 'subagent', callId: call.id, prompt: promptPreview };
+          const merged = { ...initialState, ...prog, kind: 'subagent', callId: call.id, prompt: promptPreview, mode };
           activeMap.set(workerId, merged);
           this._emitStream(id, { type: 'subagent.progress', worker: merged });
         }
+      }).then(result => {
+        if (!this.closed) {
+          try {
+            this.store.appendEvent(id, 'subagent.completed', { workerId, callId: call.id, ...result });
+            this.recordConclaveAgentRun(result?.role || role, { ok: Boolean(result?.ok), durationMs: result?.durationMs || 0 });
+            this._emitStream(id, { type: 'subagent.completed', worker: { ...initialState, ...result, status: result?.ok ? 'completed' : 'failed' } });
+          } catch {}
+        }
+        return result;
+      }).catch(err => {
+        const fail = { ok: false, workerId, role: session.role, mode, status: 'failed', providerId: session.providerId, calls: session.totalCalls, durationMs: Date.now() - session.startedMs, summary: '', error: { code: err?.code || 'SUBAGENT_ERROR', message: err?.message || 'Subagent failed.' } };
+        session.status = 'failed';
+        session.lastResult = fail;
+        return fail;
+      }).finally(() => {
+        finished = true;
+        activeMap.delete(workerId);
+        if (activeMap.size === 0) this.activeSubagents.delete(id);
+        this._workerSteers.delete(`${id}:${workerId}`);
       });
+      session.promise = p;
+      return p;
+    };
+
+    if (background) {
+      // Launch asynchronously: tied to session.controller (aborted on pause/cancel/purge/close), NOT the parent's current turn signal.
+      runDriver(session.controller.signal);
+      const result = {
+        ok: true,
+        workerId,
+        role: session.role,
+        mode,
+        status: 'running',
+        background: true,
+        providerId: session.providerId || 'auto',
+        summary: `Launched ${session.role} (${mode}) in background as workerId="${workerId}". Continue working or call agent.wait / agent.message.`,
+      };
       const opId = `${id}:${call.id}`;
       const nowIso = new Date().toISOString();
       this.store.putOperation({
         id: opId, taskId: id, callId: call.id, name: call.name, args: call.args,
         argsHash: sha256(stableJson(call.args || {})), epoch,
-        status: result?.ok ? 'succeeded' : 'failed', result, createdAt: nowIso, updatedAt: nowIso
-      }, 'tool.completed', { operationId: opId, name: call.name, status: result?.ok ? 'succeeded' : 'failed', result });
-      this.store.appendEvent(id, 'subagent.completed', { workerId, callId: call.id, ...result });
-      this.recordConclaveAgentRun(result?.role || role, { ok: Boolean(result?.ok), durationMs: result?.durationMs || 0 });
-      this._emitStream(id, { type: 'subagent.completed', worker: { ...initialState, ...result, status: result?.ok ? 'completed' : 'failed' } });
+        status: 'succeeded', result, createdAt: nowIso, updatedAt: nowIso
+      }, 'tool.completed', { operationId: opId, name: call.name, status: 'succeeded', result });
+      return result;
+    }
+
+    const result = await runDriver(signal);
+    const opId = `${id}:${call.id}`;
+    const nowIso = new Date().toISOString();
+    this.store.putOperation({
+      id: opId, taskId: id, callId: call.id, name: call.name, args: call.args,
+      argsHash: sha256(stableJson(call.args || {})), epoch,
+      status: result?.ok ? 'succeeded' : 'failed', result, createdAt: nowIso, updatedAt: nowIso
+    }, 'tool.completed', { operationId: opId, name: call.name, status: result?.ok ? 'succeeded' : 'failed', result });
+    return result;
+  }
+  async _executeAgentMessage(id, epoch, call, signal) {
+    validateTool('agent.message', call.args || {});
+    const workerId = String(call.args.workerId || '').trim();
+    const message = String(call.args.message || '').trim();
+    const session = this._subagentSessions.get(id)?.get(workerId);
+    if (!session) {
+      const result = { ok: false, error: { code: 'SUBAGENT_NOT_FOUND', message: `No subagent session found with workerId "${workerId}".` } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    const parentCheck = this.getTask(id);
+    if (parentCheck?.planMode === true && session.mode === 'worktree') {
+      const result = { ok: false, error: { code: 'PLAN_MODE_READ_ONLY', message: 'Cannot resume or steer a writable worktree subagent while Plan Mode is active. Switch to Build Mode first.' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    if (session.status === 'running') {
+      session.steerQueue.push(message);
+      const result = {
+        ok: true,
+        workerId,
+        role: session.role,
+        mode: session.mode,
+        status: 'running',
+        delivered: 'steered',
+        providerId: session.providerId || 'auto',
+        calls: session.totalCalls,
+        durationMs: Date.now() - session.startedMs,
+        summary: `Delivered live steering message to running worker "${workerId}".`,
+      };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    // Resume an idle/completed subagent in-place with its full preserved history & worktree!
+    const parentTask = this.getTask(id);
+    let activeMap = this.activeSubagents.get(id);
+    if (!activeMap) { activeMap = new Map(); this.activeSubagents.set(id, activeMap); }
+    session.controller = new AbortController();
+    let finished = false;
+    const resumeState = {
+      workerId, callId: call.id, kind: 'subagent', role: session.role, mode: session.mode,
+      prompt: message.slice(0, 400), status: 'thinking', providerId: session.providerId, modelLabel: session.modelLabel,
+      tool: '', target: '', files: [...session.filesTouched], tools: session.toolsUsed, streamTail: '', calls: session.totalCalls,
+      startedAt: session.startedAt, durationMs: Date.now() - session.startedMs,
+    };
+    activeMap.set(workerId, resumeState);
+    this._emitStream(id, { type: 'subagent.progress', worker: resumeState });
+    try {
+      const p = driveSubagentSession(session, {
+        runtime: this,
+        parentTask,
+        followUpMessage: message,
+        maxTurns: call.args?.maxTurns ?? null,
+        signal,
+        onProgress: (prog) => {
+          if (finished) return;
+          const merged = { ...resumeState, ...prog, kind: 'subagent', callId: call.id, mode: session.mode };
+          activeMap.set(workerId, merged);
+          this._emitStream(id, { type: 'subagent.progress', worker: merged });
+        }
+      });
+      session.promise = p;
+      const res = await p;
+      const result = res?.ok ? { ...res, delivered: 'resumed' } : res;
+      if (!this.closed) {
+        try {
+          this._recordSubagentOp(id, epoch, call, result);
+          this.store.appendEvent(id, 'subagent.completed', { workerId, callId: call.id, resumed: true, ...result });
+          this._emitStream(id, { type: 'subagent.completed', worker: { ...resumeState, ...result, status: result?.ok ? 'completed' : 'failed' } });
+        } catch {}
+      }
       return result;
     } finally {
       finished = true;
       activeMap.delete(workerId);
       if (activeMap.size === 0) this.activeSubagents.delete(id);
-      this._workerSteers.delete(`${id}:${workerId}`);
     }
+  }
+  async _executeAgentWait(id, epoch, call, signal) {
+    validateTool('agent.wait', call.args || {});
+    const taskSessions = this._subagentSessions.get(id);
+    const requestedIds = Array.isArray(call.args?.workerIds) && call.args.workerIds.length
+      ? call.args.workerIds
+      : (taskSessions ? [...taskSessions.keys()] : []);
+    const timeoutMs = Number.isInteger(call.args?.timeoutMs) ? call.args.timeoutMs : 60000;
+    const targets = requestedIds.map(wid => ({ wid, session: taskSessions?.get(wid) || null }));
+    const pendingPromises = targets
+      .map(t => t.session)
+      .filter(s => s && s.status === 'running' && s.promise)
+      .map(s => s.promise);
+    if (pendingPromises.length && timeoutMs > 0) {
+      const waitAll = Promise.allSettled(pendingPromises);
+      let timer = null;
+      const timeoutRace = new Promise(resolve => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      });
+      let onAbort = null;
+      const abortRace = signal
+        ? new Promise(resolve => {
+            if (signal.aborted) return resolve();
+            onAbort = resolve;
+            signal.addEventListener('abort', onAbort, { once: true });
+          })
+        : new Promise(() => {});
+      await Promise.race([waitAll, timeoutRace, abortRace]);
+      if (timer) clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+    }
+    const workers = targets.map(({ wid, session }) => {
+      if (!session) return { workerId: wid, role: 'unknown', mode: 'read_only', status: 'not_found', providerId: null, calls: 0, durationMs: 0, summary: 'Worker not found.', filesChanged: [], diffStat: '', diffPreview: '' };
+      const lr = session.lastResult || {};
+      return {
+        workerId: session.workerId,
+        role: session.role,
+        mode: session.mode,
+        status: session.status,
+        providerId: session.providerId || null,
+        calls: session.totalCalls,
+        durationMs: Date.now() - session.startedMs,
+        summary: session.summary || lr.summary || (session.status === 'running' ? 'Still running…' : ''),
+        filesChanged: Array.isArray(lr.filesChanged) ? lr.filesChanged : [],
+        diffStat: lr.diffStat || '',
+        diffPreview: lr.diffPreview || '',
+      };
+    });
+    const allSettled = workers.every(w => w.status !== 'running');
+    const result = { ok: true, allSettled, workers };
+    this._recordSubagentOp(id, epoch, call, result);
+    return result;
+  }
+  async _executeAgentAdopt(id, epoch, call, signal) {
+    validateTool('agent.adopt', call.args || {});
+    const parentTask = this.getTask(id);
+    if (parentTask.planMode === true) {
+      const result = { ok: false, error: { code: 'PLAN_MODE_READ_ONLY', message: 'Cannot adopt worktree changes in read-only Plan Mode.' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    const workerId = String(call.args.workerId || '').trim();
+    const session = this._subagentSessions.get(id)?.get(workerId);
+    if (!session) {
+      const result = { ok: false, error: { code: 'SUBAGENT_NOT_FOUND', message: `No subagent session found with workerId "${workerId}".` } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    const result = await adoptSubagentWorktree({
+      runtime: this,
+      parentTask,
+      session,
+      paths: call.args?.paths || null,
+      signal,
+    });
+    this._recordSubagentOp(id, epoch, call, result);
+    if (result?.ok) {
+      this.store.appendEvent(id, 'subagent.adopted', { workerId, appliedPaths: result.appliedPaths, deletedPaths: result.deletedPaths, skippedPaths: result.skippedPaths });
+      this._emitStream(id, { type: 'conclave.update', kind: 'adopted', workerId, appliedPaths: result.appliedPaths, deletedPaths: result.deletedPaths });
+    }
+    return result;
+  }
+  _recordSubagentOp(id, epoch, call, result) {
+    const opId = `${id}:${call.id}`;
+    const nowIso = new Date().toISOString();
+    this.store.putOperation({
+      id: opId, taskId: id, callId: call.id, name: call.name, args: call.args,
+      argsHash: sha256(stableJson(call.args || {})), epoch,
+      status: result?.ok ? 'succeeded' : 'failed', result, createdAt: nowIso, updatedAt: nowIso
+    }, 'tool.completed', { operationId: opId, name: call.name, status: result?.ok ? 'succeeded' : 'failed', result });
   }
   getConclaveState(taskId) {
     const task = this.getTask(taskId);
@@ -1302,8 +1703,8 @@ export class Runtime {
   }
   validateCatalogRoute(providerIds, workspaceKind) {
     if (!Array.isArray(providerIds) || !providerIds.some(isCatalogModel)) return;
-    if (workspaceKind !== 'conversation' || providerIds.length > 2 || !providerIds.every(isCatalogModel) || new Set(providerIds).size !== providerIds.length)
-      throw fault('INVALID_PROVIDER', 'Choose a Venice catalog model and optionally one distinct Venice outage backup for direct chat.');
+    if (workspaceKind !== 'conversation' || providerIds.length > 6 || !providerIds.every(isCatalogModel) || new Set(providerIds).size !== providerIds.length)
+      throw fault('INVALID_PROVIDER', 'Choose up to 6 distinct Venice catalog models for direct chat and Venice outage backup.');
   }
   async createTask(input = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
@@ -1349,8 +1750,9 @@ export class Runtime {
     const initial = await taskSnapshot(workspace);
     const permissionRules = input.permissionRules !== undefined ? validatePermissionRules(input.permissionRules) : null;
     const now = new Date().toISOString();
+    const explicitTitle = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : '';
     const task = {
-      id: randomUUID(), title: String(input.title || input.objective.slice(0, 70)), objective: input.objective,
+      id: randomUUID(), title: explicitTitle || cleanInstantTitle(input.objective), titleSource: explicitTitle ? 'explicit' : 'auto_draft', objective: input.objective,
       constraints, workspace, status: 'queued', providers: [...new Set(providerIds)], providerId: providerIds[0], providerIndex: 0,
       epoch: 0, step: 0, calls: 0, recoveries: 0, policy: normalizePolicy(input.policy), strategy: 'continue',
       fixtureId: input.fixtureId || null, scenario: input.scenario || null, acceptance: input.acceptance || null,
@@ -1405,11 +1807,16 @@ export class Runtime {
       } catch {}
     }
     if (!savedTitles.length) return { learned: 0, titles: [] };
+    try {
+      // Lightweight sleep-time consolidation whenever active memory pool grows beyond 35 entries
+      const activeCount = this.memory.listMemories({ limit: 40 }).memories.length;
+      if (activeCount >= 35) this.memory.consolidateMemories();
+    } catch {}
     try { this.memory.syncMarkdown(); } catch {}
-    this.store.appendEvent(id, 'memory.auto_learned', { count: savedTitles.length, titles: savedTitles, source: 'brain_v2' });
+    this.store.appendEvent(id, 'memory.auto_learned', { count: savedTitles.length, titles: savedTitles, source: 'brain_v3' });
     return { learned: savedTitles.length, titles: savedTitles };
   }
-  async saveTaskAsSkill(id, { name = '', description = '', mode = null } = {}) {
+  async saveTaskAsSkill(id, { name = '', description = '', mode = null, instructions = '' } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const privacy = this.getPrivacy().settings || {};
     if (privacy.ephemeralSession === true) {
@@ -1423,6 +1830,7 @@ export class Runtime {
       name,
       description,
       mode,
+      instructions,
       extraSecrets: this.outboundSecrets?.(),
     });
     const skill = await saveUserSkill(this.store.dataDir, draft);
@@ -1597,6 +2005,7 @@ export class Runtime {
         files,
         provider: vizProvider,
         instruction,
+        transparency: this.getTransparencyConfig(),
         outbound: this.outboundOptions(),
         signal: ac.signal,
       });
@@ -1735,15 +2144,18 @@ export class Runtime {
       let result;
       do {
         result = await this._run(id, controller);
-        if (controller.signal.aborted || !turnFinished(result) || !result.deferredMessages?.length) break;
+        const hasQueuedAfterTurn = Boolean(result.pendingMessages?.length || result.deferredMessages?.length);
+        if (controller.signal.aborted || !turnFinished(result) || !hasQueuedAfterTurn) break;
         const snapshot = await taskSnapshot(result.workspace);
         const current = this.getTask(id);
         if (controller.signal.aborted || !turnFinished(current)) break;
-        const [message, ...rest] = current.deferredMessages || [];
+        const usePending = Boolean(current.pendingMessages?.length);
+        const queueField = usePending ? 'pendingMessages' : 'deferredMessages';
+        const [message, ...rest] = current[queueField] || [];
         if (!message) break;
         const followup = { ...message, appliedAt: new Date().toISOString(), contractVersion: current.contractVersion + 1 };
         const pendingRoute = this._resolvePendingProviders(current);
-        const baseForNext = pendingRoute
+        const baseForNext = this._ensureLiveProviderTask(pendingRoute
           ? {
               ...current,
               providers: pendingRoute,
@@ -1752,22 +2164,25 @@ export class Runtime {
               routing: { primaryId: pendingRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
               pendingProviders: null,
             }
-          : current;
+          : current);
         const proposed = {
           ...withFollowups(baseForNext, [...(current.followups || []), followup]),
-          deferredMessages: rest,
+          [queueField]: rest,
           pendingProviders: null,
+          pendingApproval: null,
           status: 'queued',
           ...(Array.isArray(message.attachments) && message.attachments.length ? { attachments: message.attachments } : {}),
         };
         const deferredProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
-        buildContext({ task: proposed, provider: deferredProvider, history: this.getRecentEvents(id), totalHistoryCount: current.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(proposed), transparency: current.fixtureId ? null : this.getTransparencyConfig() });
+        buildContext({ task: proposed, provider: deferredProvider, history: this.getRecentEvents(id, 120), totalHistoryCount: current.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(proposed), transparency: current.fixtureId ? null : this.getTransparencyConfig() });
         this.store.updateTask(id, () => proposed, 'user.messages.applied', { ids: [message.id], contractVersion: proposed.contractVersion, source: 'owner', ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}) });
       } while (!controller.signal.aborted);
       this._promotePendingProviders(id);
       const finalTask = this.getTask(id);
       if (finalTask?.status === 'completed') {
         try { this.autoLearnFromTask(id); } catch {}
+        try { this._maybeTriggerAutoAdvisor(id); } catch {}
+        try { this._maybeAutoTitleTask(id); } catch {}
       }
       return finalTask;
     })().catch(cause => {
@@ -1782,6 +2197,7 @@ export class Runtime {
     }).finally(() => {
       if (this.runs.get(id) === entry) this.runs.delete(id);
       this._liveTurn.delete(id);
+      this._abortTaskSubagents(id);
     });
     return entry.promise;
   }
@@ -1795,7 +2211,24 @@ export class Runtime {
       task = this.getTask(id);
       if (task.calls >= task.policy.maxCalls) return this._status(id, epoch, 'paused_budget', { code: 'CALL_BUDGET', message: 'Call budget exhausted; update policy to resume.' });
       let provider = this.selectedProvider(task.providerId, task.workspaceKind);
-      if (!provider && !task.answerRace) return this._status(id, epoch, 'blocked', { code: 'PROVIDER_UNAVAILABLE', message: 'The configured provider is no longer available.' });
+      if (!provider && !task.answerRace) {
+        // Auto-heal stale/removed provider IDs on resumed long-form tasks by falling back to an available live provider.
+        const healed = this._ensureLiveProviderTask(task);
+        const healedProvider = healed.providerId !== task.providerId ? this.selectedProvider(healed.providerId, task.workspaceKind) : null;
+        if (healedProvider) {
+          const prevPid = task.providerId;
+          task = this.store.updateTask(id, current => ({
+            ...current,
+            providers: healed.providers,
+            providerId: healed.providerId,
+            providerIndex: 0,
+            routing: { ...(current.routing || {}), primaryId: healed.providerId, cooldowns: {} },
+          }), 'model.switched', { from: prevPid, to: healed.providerId, reason: 'provider_unavailable_fallback' });
+          provider = healedProvider;
+        } else {
+          return this._status(id, epoch, 'blocked', { code: 'PROVIDER_UNAVAILABLE', message: 'The configured provider is no longer available.' });
+        }
+      }
       if (!await this._waitForRetry(id, epoch, controller.signal)) break;
       const snapshot = await taskSnapshot(task.workspace);
       if (!this._current(id, epoch, controller.signal)) break;
@@ -1812,7 +2245,7 @@ export class Runtime {
       const buildTurnContext = currentTask => buildContext({
         task: { ...currentTask, calls: currentTask.calls + 1 },
         provider,
-        history: this.getRecentEvents(id),
+        history: this.getRecentEvents(id, 120),
         totalHistoryCount: currentTask.eventSeq,
         files: snapshot.files,
         snapshotHash: snapshot.snapshotHash,
@@ -1863,8 +2296,18 @@ export class Runtime {
       if (!task.fixtureId && context.manifest.utilizationPct >= Math.round(AUTO_COMPACT_UTILIZATION_THRESHOLD * 100)) {
         const recentAll = this.getRecentEvents(id, 160);
         const prevWatermark = task.workingSummary?.compactedBeforeSeq || 0;
-        const freshSinceWatermark = recentAll.filter(e => Number.isInteger(e.seq) && e.seq > prevWatermark && !['user.message.queued', 'user.message.removed', 'task.compacted'].includes(e.type));
-        if (freshSinceWatermark.length >= COMPACTION_KEEP_TAIL_EVENTS + 4) {
+        const prevCompactedCalls = Number.isInteger(task.workingSummary?.compactedAtCalls)
+          ? task.workingSummary.compactedAtCalls
+          : (Number.isInteger(task.workingSummary?.calls) ? task.workingSummary.calls : -99);
+        const callsSinceCompact = (task.calls || 0) - prevCompactedCalls;
+        const emergencyPressure = context.manifest.utilizationPct >= 92;
+        const freshSinceWatermark = recentAll.filter(e =>
+          Number.isInteger(e.seq) && e.seq > prevWatermark && COMPACTION_SUBSTANTIVE_EVENTS.has(e.type)
+        );
+        if (
+          freshSinceWatermark.length >= COMPACTION_KEEP_TAIL_EVENTS + AUTO_COMPACT_MIN_NEW_SUBSTANTIVE
+          && (emergencyPressure || callsSinceCompact >= AUTO_COMPACT_MIN_CALL_GAP)
+        ) {
           const beforePct = context.manifest.utilizationPct;
           const compactedTask = await this._compactHybrid(id, task, snapshot, 'context_pressure', {
             signal: controller.signal,
@@ -1895,7 +2338,7 @@ export class Runtime {
           }
         }
       }
-      const requestEvent = { providerId: task.providerId, call: task.calls + 1, strategy: task.strategy, ...(profile ? { requestProfile: profile } : {}), epoch, snapshotHash: snapshot.snapshotHash, contextBytes: context.manifest.bytes, omittedEvents: context.manifest.omittedEventCount, omittedFiles: context.manifest.omittedFiles.map(file => file.path) };
+      const requestEvent = { providerId: task.providerId, call: task.calls + 1, strategy: task.strategy, ...(profile ? { requestProfile: profile } : {}), epoch, snapshotHash: snapshot.snapshotHash, contextBytes: context.manifest.bytes, contextByteLimit: context.manifest.byteLimit, utilizationPct: context.manifest.utilizationPct, omittedEvents: context.manifest.omittedEventCount, omittedFiles: context.manifest.omittedFiles.map(file => file.path) };
       try { task = this.crew.reserveCall(id, epoch, requestEvent) || this.store.updateTask(id, current => {
         if (current.epoch !== epoch || !active.has(current.status)) throw fault('STALE_RUN', 'Run lost ownership before request reservation.');
         if (current.calls >= current.policy.maxCalls) throw fault('CALL_BUDGET', 'No call allocation available.');
@@ -1954,6 +2397,27 @@ export class Runtime {
         };
       }
 
+      // Runtime-level Airgap / Strict-ZDR enforcement gate before dispatching ANY non-scripted provider turn
+      if (!task.fixtureId && provider && provider.kind !== 'scripted') {
+        const privacyGate = checkProviderPrivacyAllowed(provider, this.getPrivacy().settings);
+        if (!privacyGate.allowed) {
+          this.outboundAudit?.record?.({
+            providerId: provider.id,
+            host: provider.baseUrl ? (() => { try { return new URL(provider.baseUrl).hostname; } catch { return 'external'; } })() : 'external',
+            protocol: provider.protocol || provider.kind || 'unknown',
+            zdrClass: privacyGate.posture?.zdrClass || 'unknown',
+            zdrFlags: [],
+            secretsRedacted: 0,
+            blocked: true,
+            reason: privacyGate.message,
+          });
+          return this._status(id, epoch, 'blocked', {
+            code: privacyGate.code || 'PRIVACY_LOCAL_ONLY',
+            message: privacyGate.message,
+          });
+        }
+      }
+
       let response;
       this._emitStream(id, { type: 'turn_start', providerId: task.providerId, call: task.calls });
       const onDelta = delta => {
@@ -1974,6 +2438,9 @@ export class Runtime {
       const started = performance.now();
       for (let attempt = 0; attempt < 3; attempt++) {
         turnError = null;
+        if (attempt > 0) {
+          this._emitStream(id, { type: 'turn_start', providerId: task.providerId, call: task.calls, retryAttempt: attempt });
+        }
         const remainingMs = Math.max(1, turnDeadline - Date.now());
         try {
           response = await this._turn(provider, context, controller.signal, remainingMs, profile, onDelta, id);
@@ -1990,8 +2457,11 @@ export class Runtime {
           if (!this._current(id, epoch, controller.signal)) break;
           if (cause.code === 'PROVIDER_TIMEOUT') break;
           const errCode = cause.code || cause.cause?.code || '';
-          const isTimeout = cause.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT/i.test(errCode);
-          const isTransient = isTimeout || /ECONN|ENET|EAI_|FETCH/i.test(errCode) || (cause.name === 'TypeError' && /fetch failed/i.test(cause.message || ''));
+          const errMsg = String(cause.message || cause.cause?.message || '');
+          const isTimeout = cause.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT|STREAM_IDLE_TIMEOUT|UND_ERR_BODY_TIMEOUT/i.test(errCode);
+          const isTransient = isTimeout
+            || /ECONN|ENET|EAI_|FETCH|EPIPE|UND_ERR_|PREMATURE_CLOSE/i.test(errCode)
+            || (cause.name === 'TypeError' && /fetch failed|terminated/i.test(errMsg));
           const leftMs = turnDeadline - Date.now();
           if (provider.directChat || !isTransient || attempt >= 2 || leftMs <= 15) break;
           const backoffMs = Math.min(1000 * (attempt + 1), Math.max(1, leftMs - 10));
@@ -2007,8 +2477,16 @@ export class Runtime {
       const turnDurationMs = Math.max(0, Math.round(performance.now() - turnStartedAt));
       const receipt = provider.directChat ? { call: task.calls, epoch, durationMs: Math.round(performance.now() - started) } : {};
       if (!this._current(id, epoch, controller.signal)) {
-        if (provider.directChat) this.store.appendEvent(id, 'model.interrupted', {
-          ...receipt, providerId: task.providerId, reason: this.getTask(id).status,
+        const liveSnap = this._liveTurn.get(id);
+        const partialText = typeof liveSnap?.text === 'string' && liveSnap.text.trim() ? liveSnap.text.slice(0, 65536) : '';
+        const partialThinking = typeof liveSnap?.thinking === 'string' && liveSnap.thinking.trim() ? liveSnap.thinking.slice(0, 32768) : '';
+        this.store.appendEvent(id, 'model.interrupted', {
+          ...receipt,
+          durationMs: turnDurationMs,
+          providerId: task.providerId,
+          reason: this.getTask(id).status,
+          ...(partialText ? { partialText } : {}),
+          ...(partialThinking ? { partialThinking } : {}),
         });
         break;
       }
@@ -2088,7 +2566,13 @@ export class Runtime {
           if (contFinish !== 'length') break;
         }
         if (!this._current(id, epoch, controller.signal)) {
-          this.store.appendEvent(id, 'model.interrupted', { ...receipt, providerId: task.providerId, reason: this.getTask(id).status });
+          this.store.appendEvent(id, 'model.interrupted', {
+            ...receipt,
+            providerId: task.providerId,
+            reason: this.getTask(id).status,
+            ...(stitched && stitched.trim() ? { partialText: stitched.slice(0, 65536) } : {}),
+            ...(hops > 0 ? { continuations: hops } : {}),
+          });
           break;
         }
         response = { ...response, text: stitched, finish: contFinish, ...(hops > 0 ? { continuations: hops } : {}) };
@@ -2122,9 +2606,16 @@ export class Runtime {
           ? 'Venice reached its output limit. The partial reply is saved — send "continue" to keep generating.'
           : 'Provider reached its output limit after auto-continuations. The partial reply is saved — send "continue" to keep generating.',
       });
-      const hasNativeFileEdits = this.getEvents(id).some(e => e.type === 'tool.completed' && (e.data?.name === 'repo.write' || e.data?.name === 'repo.patch'));
-      const allowTextFallbackExtract = !provider.capabilities?.nativeTools || (provider.tier === 'local' && !hasNativeFileEdits);
-      if (response.type === 'message' && allowTextFallbackExtract && !hasNativeFileEdits && !provider.directChat && response.finish !== 'refusal' && task.crewMember?.role !== 'challenger' && !task.planMode && !conversationWithoutChecks(task)) {
+      const needsTextFallbackCheck = response.type === 'message'
+        && (!provider.capabilities?.nativeTools || provider.tier === 'local')
+        && !provider.directChat
+        && response.finish !== 'refusal'
+        && task.crewMember?.role !== 'challenger'
+        && !task.planMode
+        && !conversationWithoutChecks(task);
+      const hasNativeFileEdits = needsTextFallbackCheck ? this.store.hasNativeFileEdits(id) : false;
+      const allowTextFallbackExtract = needsTextFallbackCheck && (!provider.capabilities?.nativeTools || (provider.tier === 'local' && !hasNativeFileEdits));
+      if (allowTextFallbackExtract && !hasNativeFileEdits) {
         const extracted = extractFileWrites(response.text || '');
         if (extracted.length > 0) {
           response = { ...response, type: 'tool', calls: extracted.map((file, i) => ({
@@ -2145,6 +2636,7 @@ export class Runtime {
         const streamArgsFor = call => call.name === 'repo.read' || call.name === 'repo.write' || call.name === 'repo.patch' || call.name === 'repo.delete' ? { path: call.args?.path }
           : call.name === 'repo.move' ? { from: call.args?.from, to: call.args?.to }
             : call.name === 'repo.glob' ? { pattern: call.args?.pattern }
+            : call.name === 'repo.symbols' ? { path: call.args?.path, query: call.args?.query }
               : call.name === 'process.run' ? { command: String(call.args?.command || '').slice(0, 200) }
                 : call.name === 'repo.search' ? { query: call.args?.query }
                   : call.name === 'git.commit' ? { message: String(call.args?.message || '').slice(0, 120) }
@@ -2199,10 +2691,15 @@ export class Runtime {
               for (const call of batch) this._emitStream(id, { type: 'tool.start', name: call.name, callId: call.id, args: streamArgsFor(call) });
               const results = await this.broker.executeReadBatch(id, batch, { epoch, signal: controller.signal, outbound: this.outboundOptions() });
               let batchFatal = null;
+              let owBatchPause = null;
               for (let j = 0; j < batch.length; j++) {
                 const call = batch[j], result = results[j];
                 this._emitStream(id, { type: 'tool.completed', name: call.name, callId: call.id, ok: result?.ok ?? false, path: result?.path });
                 this._recordToolCallSig(id, call, sha256(stableJson([call.name, call.args || {}])), false);
+                if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.act', 'browser.eval'].includes(call.name)) {
+                  const owBatch = this._checkActiveOverwatch(liveTask, call.name, call.args, result, result?.ok !== false);
+                  if (owBatch.pauseTask && !owBatchPause) owBatchPause = owBatch.criticalFinding;
+                }
                 if (result?.ok === false) {
                   const errCode = result.error?.code || 'TOOL_ERROR';
                   if (response.calls.length > 1 && RECOVERABLE_BATCH_ERRORS.has(errCode)) {
@@ -2215,6 +2712,11 @@ export class Runtime {
                 } else {
                   trackResult(call, result);
                 }
+              }
+              if (owBatchPause) {
+                this._abortTaskSidecars(id);
+                this._abortTaskSubagents(id);
+                return this._status(id, epoch, 'paused', { code: 'OVERWATCH_CRITICAL_BLOCK', message: `Overwatch Active Monitor paused task: ${owBatchPause.title}` });
               }
               if (batchFatal) break;
             } catch (cause) {
@@ -2390,11 +2892,30 @@ export class Runtime {
               deniedInTurn = true;
               break;
             }
+            if (['process.run', 'repo.write', 'repo.patch', 'memory.save'].includes(call.name)) {
+              const owPre = this._checkActiveOverwatch(permTask, call.name, call.args, null, true);
+              if (owPre.pauseTask) {
+                const owMsg = `Overwatch Active Monitor blocked & paused task before ${call.name}: ${owPre.criticalFinding.title}`;
+                this._recordInterceptedToolError(id, call, epoch, 'OVERWATCH_CRITICAL_BLOCK', owMsg);
+                this._abortTaskSidecars(id);
+                this._abortTaskSubagents(id);
+                return this._status(id, epoch, 'paused', { code: 'OVERWATCH_CRITICAL_BLOCK', message: owMsg });
+              }
+            }
             this._emitStream(id, { type: 'tool.start', name: call.name, callId: call.id, args: streamArgsFor(call) });
             startedToolStream = true;
             let result;
             if (call.name === 'agent.spawn') {
               result = await this._executeAgentSpawn(id, epoch, call, controller.signal);
+            } else if (call.name === 'agent.message') {
+              result = await this._executeAgentMessage(id, epoch, call, controller.signal);
+            } else if (call.name === 'agent.wait') {
+              result = await this._executeAgentWait(id, epoch, call, controller.signal);
+            } else if (call.name === 'agent.adopt') {
+              result = await this._executeAgentAdopt(id, epoch, call, controller.signal);
+              if (result?.ok && ((result.appliedPaths?.length || 0) > 0 || (result.deletedPaths?.length || 0) > 0)) {
+                writes = true;
+              }
             } else {
               const onOutput = call.name === 'process.run'
                 ? (stream, text) => this._emitStream(id, { type: 'command.chunk', callId: call.id, command: String(call.args?.command || '').slice(0, 200), stream, text })
@@ -2403,6 +2924,14 @@ export class Runtime {
             }
             this._emitStream(id, { type: 'tool.completed', name: call.name, callId: call.id, ok: result?.ok ?? false, path: result?.path });
             startedToolStream = false;
+            if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.act', 'browser.eval'].includes(call.name)) {
+              const owPost = this._checkActiveOverwatch(permTask, call.name, call.args, result, result?.ok !== false);
+              if (owPost.pauseTask) {
+                this._abortTaskSidecars(id);
+                this._abortTaskSubagents(id);
+                return this._status(id, epoch, 'paused', { code: 'OVERWATCH_CRITICAL_BLOCK', message: `Overwatch Active Monitor paused task: ${owPost.criticalFinding.title}` });
+              }
+            }
             const priorHash = targetPath ? observedHashes.get(targetPath) : undefined;
             const changedFile = result?.ok === true && (
               call.name === 'repo.delete' || call.name === 'repo.move'
@@ -2461,7 +2990,9 @@ export class Runtime {
         const softToolRecovery = Boolean(failure) && ([
           'BROWSER_EVAL_ERROR', 'BROWSER_ELEMENT_NOT_FOUND', 'BROWSER_ELEMENT_DISABLED',
           'BROWSER_NAV_FAILED', 'BROWSER_TIMEOUT', 'BROWSER_NOT_OPEN', 'BROWSER_TARGET_REQUIRED',
-          'BROWSER_URL_DENIED', 'WEB_FETCH_ERROR', 'WEB_SEARCH_ERROR'
+          'BROWSER_URL_DENIED', 'WEB_FETCH_ERROR', 'WEB_SEARCH_ERROR',
+          'PATCH_NOT_FOUND', 'PATCH_AMBIGUOUS', 'PATCH_TARGET_INVALID', 'PATCH_OVERLAP',
+          'PREIMAGE_MISMATCH', 'ENOENT'
         ].includes(failure.code) || (writes && softBatchErrorsOnly && RECOVERABLE_BATCH_ERRORS.has(failure.code)));
         if (failure && !softToolRecovery) {
           await this._recover(id, epoch, { ...failure, fromTool: true });
@@ -2472,16 +3003,30 @@ export class Runtime {
           const after = await taskSnapshot(this.getTask(id).workspace);
           if (!this._current(id, epoch, controller.signal)) break;
           const signature = sha256(stableJson([snapshot.snapshotHash, response.calls.map(({ name, args }) => ({ name, args }))]));
+          const readOnlyCallNames = new Set(['repo.read', 'repo.list', 'repo.search', 'repo.glob', 'repo.symbols', 'git.status', 'git.diff', 'git.log', 'task.history']);
+          const allReadOnlyTurn = response.calls.length > 0 && response.calls.every(c => readOnlyCallNames.has(c.name));
+          const readTargets = allReadOnlyTurn ? response.calls.map(c => `${c.name}:${String(c.args?.path || c.args?.file || c.args?.pattern || '')}`).sort() : [];
           const productiveNoWrite = response.calls.some(c => [
-            'process.run', 'check.run', 'agent.spawn', 'task.todo', 'git.commit',
+            'process.run', 'check.run', 'agent.spawn', 'agent.message', 'agent.wait', 'agent.adopt', 'task.todo', 'git.commit',
             'browser.open', 'browser.act', 'browser.eval', 'browser.snapshot', 'browser.screenshot', 'browser.close',
             'web.search', 'web.fetch', 'memory.save'
           ].includes(c.name));
           const stalled = this.store.updateTask(id, current => {
-            if (snapshot.snapshotHash !== after.snapshotHash) { current.stallSignature = null; current.stallTurns = 0; current.noWriteTurns = 0; }
-            else {
+            if (snapshot.snapshotHash !== after.snapshotHash) {
+              current.stallSignature = null; current.stallTurns = 0; current.noWriteTurns = 0;
+              current.repeatedReadTurns = 0; current.recentReadTargets = [];
+            } else {
               current.stallTurns = current.stallSignature === signature ? (current.stallTurns || 0) + 1 : 1; current.stallSignature = signature;
               current.noWriteTurns = (writes || productiveNoWrite || current.planMode) ? 0 : (current.noWriteTurns || 0) + 1;
+              // Detect redundant repo.read spin-loops (e.g. re-reading index.html 20+ times) even in conversation workspaces!
+              if (allReadOnlyTurn && !writes && !productiveNoWrite && !current.planMode) {
+                const seenSet = new Set(Array.isArray(current.recentReadTargets) ? current.recentReadTargets : []);
+                const allAlreadySeen = readTargets.length > 0 && readTargets.every(k => seenSet.has(k));
+                current.repeatedReadTurns = allAlreadySeen ? (current.repeatedReadTurns || 0) + 1 : 0;
+                current.recentReadTargets = [...new Set([...seenSet, ...readTargets])].slice(-40);
+              } else {
+                current.repeatedReadTurns = 0;
+              }
             }
             return current;
           });
@@ -2489,16 +3034,21 @@ export class Runtime {
           const callsSinceSwitch = stalled.calls - excursionStart;
           const taskEffortStall = normalizeEffort(stalled.effort);
           const noWriteThreshold = stalled.fixtureId ? 6 : taskEffortStall === 'max' ? 24 : taskEffortStall === 'high' ? 18 : 12;
+          const repeatedReadThreshold = stalled.fixtureId ? 5 : 8;
           if (stalled.stallTurns >= stalled.policy.maxNoProgressTurns && callsSinceSwitch >= 2) {
             const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall');
             this.store.updateTask(id, current => { current.stallTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
             await this._recover(id, epoch, { code: 'NO_PROGRESS', message: 'Equivalent tool actions repeated without changing the project or producing new evidence.' });
+          } else if (!stalled.planMode && (stalled.repeatedReadTurns || 0) >= repeatedReadThreshold && callsSinceSwitch >= 3) {
+            const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_read_loop');
+            this.store.updateTask(id, current => { current.repeatedReadTurns = 0; current.recentReadTargets = []; current.noWriteTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_read_loop', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
+            await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model repeatedly re-read the same file(s) without making progress after ${repeatedReadThreshold} turns; rotating or intervening.` });
           } else if (!stalled.planMode && !(stalled.workspaceKind === 'conversation' && !stalled.sourcePath && !stalled.fixtureId) && stalled.noWriteTurns >= noWriteThreshold && callsSinceSwitch >= 3) {
             const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_no_write');
             this.store.updateTask(id, current => { current.noWriteTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_no_write', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
             await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model engaged with read tools without writing files after ${noWriteThreshold} turns; rotating to a different model.` });
-          } else if (!stalled.fixtureId && stalled.calls > 0 && stalled.calls % 12 === 0 && (stalled.workingSummary?.calls || 0) < stalled.calls) {
-            // Periodic healthy-progress compaction so long 20–100 step tasks keep fresh semantic + structural handoff state
+          } else if (!stalled.fixtureId && stalled.calls > 0 && stalled.calls % 24 === 0 && (stalled.noWriteTurns || 0) < 4 && (stalled.workingSummary?.calls || 0) < stalled.calls) {
+            // Periodic healthy-progress compaction every 24 calls (skipped during active read-only passes so we never wipe freshly read file chunks!)
             const compacted = await this._compactHybrid(id, stalled, after, 'periodic_checkpoint', {
               signal: controller.signal,
               allowSemantic: true,
@@ -2705,6 +3255,7 @@ export class Runtime {
                             current.status = 'completed'; current.completionKind = 'verified';
                             current.completedAt = new Date().toISOString(); current.blocker = null;
                             current.verification = probeResult;
+                            current.todos = reconcileTodosForStatus(current.todos, 'completed');
                             return current;
                           }, 'task.completed', { completionKind: 'verified', trigger: 'periodic_probe' });
                           return this.getTask(id);
@@ -2809,6 +3360,7 @@ export class Runtime {
                             current.status = 'completed'; current.completionKind = 'verified';
                             current.completedAt = new Date().toISOString(); current.blocker = null;
                             current.verification = probeResult;
+                            current.todos = reconcileTodosForStatus(current.todos, 'completed');
                             return current;
                           }, 'task.completed', { completionKind: 'verified', trigger: 'readonly_probe' });
                           return this.getTask(id);
@@ -2939,7 +3491,8 @@ export class Runtime {
         if (this.getTask(id).pendingMessages?.length) continue;
         const readOnly = this.getOperations(id).every(operation => {
           if (!['succeeded', 'failed'].includes(operation.status)) return false;
-          if (READ_ONLY_TOOLS.has(operation.name) || ['task.todo', 'memory.save', 'memory.delete', 'agent.spawn', 'browser.open', 'browser.act', 'browser.eval', 'browser.close'].includes(operation.name)) return true;
+          if (READ_ONLY_TOOLS.has(operation.name) || ['task.todo', 'memory.save', 'memory.delete', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.act', 'browser.eval', 'browser.close'].includes(operation.name)) return true;
+          if (operation.name === 'agent.adopt' && !(operation.result?.appliedPaths?.length) && !(operation.result?.deletedPaths?.length)) return true;
           // Includes legacy no-check observations. Unknown check metadata is
           // not verification credit and cannot excuse command or write effects.
           const result = operation.result;
@@ -2961,7 +3514,7 @@ export class Runtime {
             if (outcome?.kind !== 'declined') this._learnCompletion(id);
             if (outcome?.kind !== 'declined') this._recordAutoTuneSignal(id, 'clean_completion');
             else this._recordAutoTuneSignal(id, 'user_refusal');
-            return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'answered'; current.replyOutcome = outcome; current.verification = null; current.completedAt = new Date().toISOString(); current.blocker = null; return current; }, 'task.completed', { completionKind: 'answered', replyOutcome: outcome, independentVerification: 'not_applicable' });
+            return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'answered'; current.replyOutcome = outcome; current.verification = null; current.completedAt = new Date().toISOString(); current.blocker = null; current.todos = reconcileTodosForStatus(current.todos, 'completed'); return current; }, 'task.completed', { completionKind: 'answered', replyOutcome: outcome, independentVerification: 'not_applicable' });
           }
           await this._recover(id, epoch, { code: 'INVALID_RESPONSE', message: 'A conversation answer must contain text and a final completion marker.' });
           continue;
@@ -2990,7 +3543,7 @@ export class Runtime {
           }
         }
         this._learnCompletion(id);
-        return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'verified'; current.completedAt = new Date().toISOString(); current.blocker = null; return current; }, 'task.completed', { completionKind: 'verified', snapshotHash: evaluation.snapshotHash });
+        return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'verified'; current.completedAt = new Date().toISOString(); current.blocker = null; current.todos = reconcileTodosForStatus(current.todos, 'completed'); return current; }, 'task.completed', { completionKind: 'verified', snapshotHash: evaluation.snapshotHash });
       }
       const pending = this.getTask(id);
       if (evaluation.status === 'unknown' && (!pending.fixtureId || pending.followups?.length) && pending.acceptance?.mode === 'owner' && response.finish !== 'continue') return this._status(id, epoch, 'waiting_input', { code: 'UNREGISTERED_ACCEPTANCE', message: 'No independent executable acceptance checks are registered for the current task requirements. Review the current changes, then accept this snapshot or continue the task.', snapshotHash: evaluation.snapshotHash });
@@ -3053,7 +3606,12 @@ export class Runtime {
   }
   _status(id, epoch, status, blocker = null) {
     if (this.getTask(id).epoch !== epoch) return this.getTask(id);
-    return this.store.updateTask(id, task => { task.status = status; task.blocker = blocker; return task; }, 'task.status', { status, blocker });
+    return this.store.updateTask(id, task => {
+      task.status = status;
+      task.blocker = blocker;
+      task.todos = reconcileTodosForStatus(task.todos, status, blocker?.code || null);
+      return task;
+    }, 'task.status', { status, blocker });
   }
   async _waitForRetry(id, epoch, signal) {
     while (this._current(id, epoch, signal)) {
@@ -3212,44 +3770,81 @@ export class Runtime {
     if (this.getOperations(id).some(operation => !['succeeded', 'failed'].includes(operation.status))) return this._status(id, epoch, 'blocked', { code: 'OUTCOME_UNKNOWN', message: 'Unresolved command or tool effects require owner review before any retry or model switch.' });
     let task = this.getTask(id);
     if (isCatalogModel(task.providerId)) {
-      const [primary, backup] = task.providers;
       const switchEnabled = ['adaptive', 'switch_model', 'hybrid'].includes(task.policy.mode);
       const godmodeOn = task.policy.mode !== 'ask' && task.policy.maxAttempts > 0;
+      const nextCatalogHop = (excludeIds = []) => {
+        if (!switchEnabled) return null;
+        const skip = new Set([task.providerId, ...excludeIds]);
+        const curIdx = task.providers.indexOf(task.providerId);
+        const ordered = curIdx >= 0
+          ? [...task.providers.slice(curIdx + 1), ...task.providers.slice(0, curIdx)]
+          : [...task.providers];
+        return ordered.find(pid => !skip.has(pid) && isCatalogModel(pid) && Boolean(this.catalog?.get(pid))) || null;
+      };
       if (incident.code === 'VENICE_SERVICE_OUTAGE' && task.workspaceKind === 'conversation'
-        && task.providerId === primary && isCatalogModel(backup) && this.catalog?.get(backup)
         && switchEnabled && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls
         && !task.pendingMessages?.length) {
-        return this.store.updateTask(id, current => {
-          current.providerId = backup;
-          current.providerIndex = 1;
-          current.recoveries++;
-          current.status = 'recovering';
-          return current;
-        }, 'model.switched', {from: primary, to: backup, reason: 'VENICE_SERVICE_OUTAGE'});
+        const outageKey = `${task.contractVersion || 1}`;
+        const failedOutage = Array.isArray(task.routing?.outageProviders?.[outageKey]) ? [...task.routing.outageProviders[outageKey]] : [];
+        if (!failedOutage.includes(task.providerId)) failedOutage.push(task.providerId);
+        const nextHop = nextCatalogHop(failedOutage);
+        if (nextHop) {
+          const from = task.providerId;
+          return this.store.updateTask(id, current => {
+            current.routing ||= {};
+            current.routing.outageProviders ||= {};
+            current.routing.outageProviders[outageKey] = failedOutage;
+            current.providerId = nextHop;
+            current.providerIndex = current.providers.indexOf(nextHop);
+            current.recoveries++;
+            current.status = 'recovering';
+            return current;
+          }, 'model.switched', { from, to: nextHop, reason: 'VENICE_SERVICE_OUTAGE' });
+        }
       }
       if (['PROVIDER_TIMEOUT', 'PROVIDER_FAILURE', 'PROVIDER_ERROR', 'provider_incomplete'].includes(incident.code)
         && godmodeOn && task.policy.autoContinue !== false
         && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls
         && !task.pendingMessages?.length) {
-        const transientKey = `${task.contractVersion || 1}:transient`;
+        const transientKey = `${task.contractVersion || 1}:${task.providerId}:transient`;
         const priorTransient = Number(task.routing?.transientRetries?.[transientKey] || 0);
-        if (priorTransient < 2) {
+        const totalTransientKey = `${task.contractVersion || 1}:transient_total`;
+        const totalTransient = Number(task.routing?.transientRetries?.[totalTransientKey] || 0);
+        const maxTotalTransient = Math.min(6, Math.max(2, task.providers.length * 2));
+        if (priorTransient < 2 && totalTransient < maxTotalTransient) {
           const retryAt = Math.min(Number.MAX_SAFE_INTEGER, Date.now() + 2500 * (priorTransient + 1));
-          const useBackup = priorTransient === 1 && task.providerId === primary && isCatalogModel(backup) && this.catalog?.get(backup) && switchEnabled;
+          const failedTrans = Array.isArray(task.routing?.transientFailedProviders?.[task.contractVersion || 1])
+            ? [...task.routing.transientFailedProviders[task.contractVersion || 1]]
+            : [];
+          const nextHop = priorTransient === 1 ? nextCatalogHop([...failedTrans, task.providerId]) : null;
+          const useBackup = Boolean(nextHop);
+          if (useBackup && !failedTrans.includes(task.providerId)) failedTrans.push(task.providerId);
           return this.store.updateTask(id, current => {
             current.routing ||= {};
             current.routing.transientRetries ||= {};
             current.routing.transientRetries[transientKey] = priorTransient + 1;
+            current.routing.transientRetries[totalTransientKey] = totalTransient + 1;
             if (useBackup) {
-              current.providerId = backup;
-              current.providerIndex = 1;
+              current.routing.transientFailedProviders ||= {};
+              current.routing.transientFailedProviders[current.contractVersion || 1] = failedTrans;
+              current.providerId = nextHop;
+              current.providerIndex = current.providers.indexOf(nextHop);
             }
             current.routing.pendingRetry = { retryAt, providerId: current.providerId, providerKey: catalogWaitKey, contractVersion: current.contractVersion || 1, reason: incident.code };
             current.lastIncident = incident;
             current.recoveries += 1;
             current.status = 'recovering';
             return current;
-          }, 'routing.retry_scheduled', { providerId: useBackup ? backup : task.providerId, retryAt, retryAfterMs: 2500 * (priorTransient + 1), reason: `${incident.code} during long turn; retrying automatically.` });
+          }, 'routing.retry_scheduled', {
+            providerId: useBackup ? nextHop : task.providerId,
+            retry: priorTransient + 1,
+            maxRetries: 2,
+            retryAt,
+            retryAfterMs: 2500 * (priorTransient + 1),
+            reason: useBackup
+              ? `${incident.code} on ${task.providerId}; switching to next fallback automatically.`
+              : `${incident.code}; retrying automatically.`,
+          });
         }
       }
       if (incident.code === 'VENICE_RATE_LIMIT' && Number.isFinite(incident.retryAfterMs) && incident.retryAfterMs > 0 && incident.retryAfterMs <= 15000
@@ -3262,7 +3857,14 @@ export class Runtime {
           current.recoveries += 1;
           current.status = 'recovering';
           return current;
-        }, 'routing.retry_scheduled', { providerId: task.providerId, retryAt, retryAfterMs: incident.retryAfterMs, reason: 'Short Venice rate limit; waiting automatically before retrying.' });
+        }, 'routing.retry_scheduled', {
+          providerId: task.providerId,
+          retry: task.recoveries + 1,
+          maxRetries: task.policy.maxAttempts,
+          retryAt,
+          retryAfterMs: incident.retryAfterMs,
+          reason: 'Short Venice rate limit; waiting automatically before retrying.',
+        });
       }
       if (incident.code === 'VENICE_OUTPUT_LIMIT' && godmodeOn && task.recoveries < task.policy.maxAttempts
         && task.calls < task.policy.maxCalls && !task.pendingMessages?.length) {
@@ -3304,12 +3906,16 @@ export class Runtime {
             return current;
           }, 'routing.profile_changed', { providerId: task.providerId, diagnosis: 'output_limit', before: currentProfile, requestProfile: nextProfile, reason: `Internal reasoning exhausted output ceiling; retrying same model with ${nextCap} reasoning cap.` });
         }
-        const alternate = switchEnabled
-          ? task.providers.find(pid => pid !== task.providerId && Boolean(this.selectedProvider(pid, task.workspaceKind)))
-          : null;
+        const limitKey = `${task.contractVersion || 1}`;
+        const exhaustedLimit = Array.isArray(task.routing?.outputLimitedProviders?.[limitKey]) ? [...task.routing.outputLimitedProviders[limitKey]] : [];
+        if (!exhaustedLimit.includes(task.providerId)) exhaustedLimit.push(task.providerId);
+        const alternate = nextCatalogHop(exhaustedLimit);
         if (alternate) {
           const from = task.providerId;
           return this.store.updateTask(id, current => {
+            current.routing ||= {};
+            current.routing.outputLimitedProviders ||= {};
+            current.routing.outputLimitedProviders[limitKey] = exhaustedLimit;
             current.providerId = alternate;
             current.providerIndex = current.providers.indexOf(alternate);
             current.lastIncident = incident;
@@ -3341,7 +3947,12 @@ export class Runtime {
         // Skip heavy reframing boilerplate when switching cleanly to an uncensored model on first recovery pass
         const shouldReframe = !(alternateIsUncensored && pass === 1);
         const reframed = shouldReframe
-          ? reframeObjective(targetPrompt, pass, incident.message || '', { providerId: alternate || currentId, ultraplinian: task.ultraplinian })
+          ? reframeObjective(targetPrompt, pass, incident.message || '', {
+              providerId: alternate || currentId,
+              ultraplinian: task.ultraplinian,
+              isConversation: task.workspaceKind === 'conversation' && !task.sourcePath,
+              sameModel: !alternate,
+            })
           : { objective: targetPrompt, reframed: false, level: 'clean_uncensored_switch' };
         task = this.store.updateTask(id, current => {
           current.routing ||= {};
@@ -3553,7 +4164,13 @@ export class Runtime {
         }
         const refusalText = incident.message || '';
         const originalObjective = targetPrompt;
-        const result = reframeObjective(originalObjective, pass, refusalText, { providerId: task.providerId, ultraplinian: task.ultraplinian });
+        const isConversationTask = task.workspaceKind === 'conversation' && !task.sourcePath;
+        const result = reframeObjective(originalObjective, pass, refusalText, {
+          providerId: task.providerId,
+          ultraplinian: task.ultraplinian,
+          isConversation: isConversationTask,
+          sameModel: !hasAlternateProvider,
+        });
 
         if (result.rewriteNeeded) {
           try {
@@ -3700,7 +4317,12 @@ export class Runtime {
             const origObj = retryHasFollowups
               ? (retryLastFu.originalMessage || retryLastFu.message || '')
               : (task.routing?.originalObjective || task.objective);
-            const retryResult = reframeObjective(origObj, Math.max(currentPass, 1), incident.message || '', { providerId: task.providerId, ultraplinian: task.ultraplinian });
+            const retryResult = reframeObjective(origObj, Math.max(currentPass, 1), incident.message || '', {
+              providerId: task.providerId,
+              ultraplinian: task.ultraplinian,
+              isConversation: task.workspaceKind === 'conversation' && !task.sourcePath,
+              sameModel: true,
+            });
             return this.store.updateTask(id, current => {
               current.routing.cooldowns ||= {};
               delete current.routing.cooldowns[current.providerId];
@@ -3762,34 +4384,65 @@ export class Runtime {
     // resuming the same crew can continue its original budget and deadline.
     this._turnPreempted.delete(id);
     this._abortTaskSidecars(id);
+    this._abortTaskSubagents(id);
     if (this.crew.busy(id)) { this.crew.pause(id); return this.getTask(id); }
     const task = this.getTask(id);
     if (terminal.has(task.status)) {
       this.runs.get(id)?.controller.abort();
       return task;
     }
-    const changed = this.store.updateTask(id, current => { current.status = 'paused'; current.epoch += 1; return current; }, 'task.status', { status: 'paused' });
+    const changed = this.store.updateTask(id, current => { current.status = 'paused'; current.epoch += 1; current.todos = reconcileTodosForStatus(current.todos, 'paused'); return current; }, 'task.status', { status: 'paused' });
     this.runs.get(id)?.controller.abort(); return changed;
   }
   cancel(id) {
     this._turnPreempted.delete(id);
     this._abortTaskSidecars(id);
+    this._abortTaskSubagents(id);
     this.crew.cancel(id);
     const task = this.getTask(id);
+    // Cleanly tear down any persistent ACP sessions and browser session tied to this task.
+    for (const p of new Set(this.providers.values())) {
+      try { p?.dropTaskSession?.(id)?.catch?.(() => {}); } catch {}
+    }
+    try { this.broker?.browser?.closeSession?.(id)?.catch?.(() => {}); } catch {}
     if (terminal.has(task.status)) {
       this.runs.get(id)?.controller.abort();
+      this._cleanupTaskSubagents(id).catch(() => {});
       return task;
     }
-    const changed = this.store.updateTask(id, current => { current.status = 'cancelled'; current.epoch += 1; return current; }, 'task.status', { status: 'cancelled' });
-    this.runs.get(id)?.controller.abort(); return changed;
+    const changed = this.store.updateTask(id, current => {
+      current.status = 'cancelled';
+      current.epoch += 1;
+      current.pendingApproval = null;
+      current.approvedOnceCall = null;
+      current.todos = reconcileTodosForStatus(current.todos, 'cancelled');
+      return current;
+    }, 'task.status', { status: 'cancelled' });
+    this.runs.get(id)?.controller.abort();
+    this._cleanupTaskSubagents(id).catch(() => {});
+    return changed;
   }
   resume(id) {
     this.crew.assertIdle(id);
     const task = this.getTask(id);
-    if (terminal.has(task.status) || active.has(task.status) || task.status === 'queued') return task;
+    const hasQueued = Boolean(task.pendingMessages?.length || task.deferredMessages?.length);
+    if (task.status === 'cancelled' || (terminal.has(task.status) && !hasQueued) || active.has(task.status) || task.status === 'queued') return task;
     if (this.runs.has(id) || this.broker.locks.has(id)) throw fault('RUN_DRAINING', 'Workspace work is still settling; retry resume shortly.');
     this._promotePendingProviders(id);
-    return this.store.updateTask(id, current => { current.status = 'queued'; current.blocker = null; return current; }, 'task.status', { status: 'queued' });
+    return this.store.updateTask(id, current => {
+      const ensured = this._ensureLiveProviderTask(current);
+      const nextPolicy = !current.fixtureId && current.status === 'paused_budget' && current.calls >= (current.policy?.maxCalls || 0)
+        ? { ...(current.policy || defaultPolicy), maxCalls: Math.min(5000, Math.max((current.policy?.maxCalls || 250), current.calls + 50)) }
+        : ensured.policy;
+      return {
+        ...ensured,
+        policy: nextPolicy,
+        status: 'queued',
+        blocker: null,
+        pendingApproval: null,
+        completionKind: current.status === 'completed' ? null : ensured.completionKind,
+      };
+    }, 'task.status', { status: 'queued' });
   }
   updatePolicy(id, patch) {
     this.crew.assertIdle(id);
@@ -3978,6 +4631,7 @@ export class Runtime {
         workspaceKind,
         files,
         attachments,
+        transparency: this.getTransparencyConfig(),
         signal,
         outbound: this.outboundOptions()
       });
@@ -4015,6 +4669,7 @@ export class Runtime {
       architectProvider: architect,
       effort,
       workspaceKind,
+      transparency: this.getTransparencyConfig(),
       outbound: this.outboundOptions()
     });
   }
@@ -4377,6 +5032,365 @@ export class Runtime {
     this.store.setLocalState('overseerSettings', next);
     return this.getOverseer();
   }
+  getOverwatch() {
+    const stored = this.store.getLocalState('overwatchSettings', DEFAULT_OVERWATCH_SETTINGS);
+    let settings;
+    try { settings = normalizeOverwatchSettings(stored || DEFAULT_OVERWATCH_SETTINGS); }
+    catch { settings = { ...DEFAULT_OVERWATCH_SETTINGS }; }
+    const history = this.store.getLocalState('overwatchHistory', []);
+    const alerts = this.store.getLocalState('overwatchAlerts', []);
+    let nextSweepAt = this.store.getLocalState('overwatchNextRunAt', null);
+    if (settings.mode === 'off') {
+      nextSweepAt = null;
+    } else if (!nextSweepAt || !Number.isFinite(Date.parse(nextSweepAt))) {
+      nextSweepAt = computeNextOverwatchRun(settings);
+      if (nextSweepAt && !this.getPrivacy().settings.ephemeralSession) {
+        this.store.setLocalState('overwatchNextRunAt', nextSweepAt);
+      }
+    }
+    const cleanHistory = Array.isArray(history) ? history : [];
+    const cleanAlerts = Array.isArray(alerts) ? alerts : [];
+    const lastReport = cleanHistory[0] || null;
+    const privacy = this.getPrivacy().settings;
+    const sweepCandidates = [...this.providers.values()]
+      .filter(p => p && p.kind !== 'scripted' && p.available !== false && !p.closed && checkProviderPrivacyAllowed(p, privacy).allowed);
+    const recommendedSweep = recommendOverwatchSweepModel(sweepCandidates);
+    const pinnedSweep = settings.sweepProviderId
+      ? (sweepCandidates.find(p => p.id === settings.sweepProviderId) || this.selectedProvider(settings.sweepProviderId, 'conversation'))
+      : null;
+    const resolvedSweep = (pinnedSweep && checkProviderPrivacyAllowed(pinnedSweep, privacy).allowed ? pinnedSweep : null)
+      || recommendedSweep
+      || this._resolveOverseer()?.provider
+      || null;
+    return {
+      settings,
+      modes: OVERWATCH_MODES,
+      presets: OVERWATCH_SCHEDULE_PRESETS,
+      scheduleLabel: describeOverwatchSchedule(settings.schedule),
+      nextSweepAt,
+      running: Boolean(this._overwatchSweepRunning),
+      recommendedSweepProviderId: recommendedSweep?.id || null,
+      recommendedSweepLabel: recommendedSweep?.label || recommendedSweep?.model || null,
+      resolvedSweepProviderId: resolvedSweep?.id || null,
+      resolvedSweepLabel: resolvedSweep?.label || resolvedSweep?.model || null,
+      availableSweepModels: sweepCandidates.slice(0, 60).map(p => ({ id: p.id, label: p.label || p.model || p.id, model: p.model || p.id })),
+      lastReport,
+      history: cleanHistory.slice(0, 10),
+      activeAlerts: cleanAlerts.slice(0, 25),
+      alertCount: cleanAlerts.length,
+    };
+  }
+  _resolveOverwatchSweepOverseer(settings) {
+    const baseOverseer = this._resolveOverseer();
+    if (!baseOverseer && !settings?.sweepProviderId) return null;
+    const privacy = this.getPrivacy().settings;
+    const sweepCandidates = [...this.providers.values()]
+      .filter(p => p && p.kind !== 'scripted' && p.available !== false && !p.closed && checkProviderPrivacyAllowed(p, privacy).allowed);
+    let chosen = null;
+    if (settings?.sweepProviderId) {
+      const pinned = sweepCandidates.find(p => p.id === settings.sweepProviderId) || this.selectedProvider(settings.sweepProviderId, 'conversation');
+      if (pinned && pinned.available !== false && !pinned.closed && checkProviderPrivacyAllowed(pinned, privacy).allowed) {
+        chosen = pinned;
+      }
+    }
+    if (!chosen) chosen = recommendOverwatchSweepModel(sweepCandidates);
+    if (!chosen) return baseOverseer;
+    const backups = [];
+    if (baseOverseer?.provider && baseOverseer.provider.id !== chosen.id) backups.push(baseOverseer.provider);
+    for (const b of (baseOverseer?.backupProviders || [])) {
+      if (b && b.id !== chosen.id && !backups.some(x => x.id === b.id)) backups.push(b);
+    }
+    return {
+      provider: chosen,
+      backupProviders: backups,
+      settings: baseOverseer?.settings || DEFAULT_OVERSEER_SETTINGS,
+    };
+  }
+  updateOverwatch(patch = {}) {
+    const current = this.getOverwatch().settings;
+    const next = normalizeOverwatchSettings(patch, current);
+    this.store.setLocalState('overwatchSettings', next);
+    const nextSweepAt = computeNextOverwatchRun(next);
+    this.store.setLocalState('overwatchNextRunAt', nextSweepAt);
+    return this.getOverwatch();
+  }
+  clearOverwatchAlerts({ includeHistory = false } = {}) {
+    this.store.setLocalState('overwatchAlerts', []);
+    if (includeHistory) this.store.setLocalState('overwatchHistory', []);
+    return this.getOverwatch();
+  }
+  _checkActiveOverwatch(task, toolName, args, result, ok) {
+    try {
+      const stored = this.store.getLocalState('overwatchSettings', DEFAULT_OVERWATCH_SETTINGS);
+      const settings = normalizeOverwatchSettings(stored || DEFAULT_OVERWATCH_SETTINGS);
+      if (settings.mode !== 'active') return { findings: [], pauseTask: false };
+      const sevRank = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
+      const findings = inspectLiveToolEvent({ task, toolName, args, result, ok })
+        .sort((a, b) => (sevRank[b.severity] ?? 0) - (sevRank[a.severity] ?? 0));
+      if (!findings.length) return { findings: [], pauseTask: false };
+      if (!this.getPrivacy().settings.ephemeralSession) {
+        const existing = this.store.getLocalState('overwatchAlerts', []);
+        const next = [...findings, ...(Array.isArray(existing) ? existing : [])].slice(0, MAX_ACTIVE_ALERTS);
+        this.store.setLocalState('overwatchAlerts', next);
+      }
+      if (task?.id) {
+        this.store.appendEvent(task.id, 'overwatch.alert', {
+          count: findings.length,
+          highestSeverity: findings[0].severity,
+          findings: findings.slice(0, 5),
+        });
+      }
+      const criticalFinding = findings.find(f => f.severity === 'critical') || null;
+      return {
+        findings,
+        criticalFinding,
+        pauseTask: Boolean(settings.pauseOnCritical && criticalFinding),
+      };
+    } catch {
+      return { findings: [], pauseTask: false };
+    }
+  }
+  async runOverwatchSweepNow({ trigger = 'manual', signal } = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    if (this._overwatchSweepRunning) {
+      throw fault('OVERWATCH_BUSY', 'An Overwatch security sweep is already running.');
+    }
+    this._overwatchSweepRunning = true;
+    const burnEpoch = this._burnEpoch;
+    const ctrl = new AbortController();
+    const onAbort = () => ctrl.abort();
+    if (signal) {
+      if (signal.aborted) ctrl.abort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    this._bgSweepControllers.add(ctrl);
+    try {
+      const { settings } = this.getOverwatch();
+      const { privacy, onOutbound, extraSecrets } = this.outboundOptions();
+      const overseer = settings.useOverseerLlm ? this._resolveOverwatchSweepOverseer(settings) : null;
+      const report = await runOverwatchSweep({
+        store: this.store,
+        runtime: this,
+        dataDir: this.store.dataDir,
+        ...(this._overwatchHomeDir ? { homeDir: this._overwatchHomeDir } : {}),
+        settings,
+        overseer,
+        trigger,
+        privacy,
+        onOutbound,
+        extraSecrets,
+        signal: ctrl.signal,
+      });
+      if (this.closed || ctrl.signal.aborted || this._burnEpoch !== burnEpoch) return { ok: false, closed: true, report };
+      if (!this.getPrivacy().settings.ephemeralSession) {
+        const prev = this.store.getLocalState('overwatchHistory', []);
+        const nextHistory = [report, ...(Array.isArray(prev) ? prev : [])].slice(0, MAX_HISTORY_REPORTS);
+        this.store.setLocalState('overwatchHistory', nextHistory);
+        const freshOw = this.getOverwatch().settings;
+        if (freshOw.mode !== 'off') {
+          this.store.setLocalState('overwatchNextRunAt', computeNextOverwatchRun(freshOw));
+        }
+      }
+      return { ok: true, report, overwatch: this.getOverwatch() };
+    } finally {
+      this._bgSweepControllers.delete(ctrl);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      this._overwatchSweepRunning = false;
+    }
+  }
+  async checkScheduledOverwatchTick(now = new Date()) {
+    if (this.closed || this._overwatchSweepRunning) return null;
+    if (this.getPrivacy().settings.ephemeralSession === true) return null;
+    const ow = this.getOverwatch();
+    if (ow.settings.mode === 'off' || !ow.nextSweepAt) return null;
+    const dueMs = Date.parse(ow.nextSweepAt);
+    if (!Number.isFinite(dueMs) || now.getTime() < dueMs) return null;
+    return await this.runOverwatchSweepNow({ trigger: 'scheduled' });
+  }
+  getAdvisor() {
+    const stored = this.store.getLocalState('advisorSettings', DEFAULT_ADVISOR_SETTINGS);
+    let settings;
+    try { settings = normalizeAdvisorSettings(stored || DEFAULT_ADVISOR_SETTINGS); }
+    catch { settings = { ...DEFAULT_ADVISOR_SETTINGS }; }
+    const rawProposals = this.store.getLocalState('advisorProposals', []);
+    const proposals = Array.isArray(rawProposals) ? rawProposals.slice(0, MAX_PROPOSALS) : [];
+    const lastAnalysis = this.store.getLocalState('advisorLastAnalysis', null);
+    const openProposals = proposals.filter(p => p && p.status === 'open');
+    return {
+      settings,
+      modes: ADVISOR_MODES,
+      running: Boolean(this._advisorRunning),
+      openCount: openProposals.length,
+      lastAnalysis,
+      proposals,
+    };
+  }
+  updateAdvisor(patch = {}) {
+    const current = this.getAdvisor().settings;
+    const next = normalizeAdvisorSettings(patch, current);
+    this.store.setLocalState('advisorSettings', next);
+    return this.getAdvisor();
+  }
+  async analyzeAdvisorNow({ focusTaskId = null, trigger = 'manual', signal } = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    if (this._advisorRunning) {
+      throw fault('ADVISOR_BUSY', 'An Overseer Advisor analysis is already running.');
+    }
+    this._advisorRunning = true;
+    const burnEpoch = this._burnEpoch;
+    const ctrl = new AbortController();
+    const onAbort = () => ctrl.abort();
+    if (signal) {
+      if (signal.aborted) ctrl.abort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    this._bgSweepControllers.add(ctrl);
+    try {
+      const { settings, proposals: existingProposals } = this.getAdvisor();
+      const dismissedKeys = this.store.getLocalState('advisorDismissed', []);
+      const { privacy, onOutbound, extraSecrets } = this.outboundOptions();
+      const overseer = settings.useOverseerLlm ? this._resolveOverseer() : null;
+      const analysis = await runAdvisorAnalysis({
+        store: this.store,
+        runtime: this,
+        settings,
+        overseer,
+        dismissedKeys: Array.isArray(dismissedKeys) ? dismissedKeys : [],
+        existingProposals,
+        focusTaskId,
+        trigger,
+        privacy,
+        onOutbound,
+        extraSecrets,
+        signal: ctrl.signal,
+      });
+      if (this.closed || ctrl.signal.aborted || this._burnEpoch !== burnEpoch) return { ok: false, closed: true, analysis };
+      this._advisorTasksSinceRun = 0;
+      const isEphemeralNow = this.getPrivacy().settings.ephemeralSession === true;
+      // Re-read current state after await so concurrent apply/dismiss actions are never overwritten
+      const latestDismissed = new Set(Array.isArray(this.store.getLocalState('advisorDismissed', [])) ? this.store.getLocalState('advisorDismissed', []) : []);
+      const latestStored = Array.isArray(this.store.getLocalState('advisorProposals', [])) ? this.store.getLocalState('advisorProposals', []) : [];
+      const latestAppliedByFp = new Map(latestStored.filter(p => p?.status === 'applied').map(p => [p.fingerprint, p]));
+      const reconciled = [];
+      const seenFp = new Set();
+      for (const p of (analysis.proposals || [])) {
+        if (!p || latestDismissed.has(p.fingerprint) || seenFp.has(p.fingerprint)) continue;
+        seenFp.add(p.fingerprint);
+        const appliedVersion = latestAppliedByFp.get(p.fingerprint);
+        reconciled.push(appliedVersion || p);
+      }
+      for (const p of latestStored) {
+        if (!p || latestDismissed.has(p.fingerprint) || seenFp.has(p.fingerprint)) continue;
+        seenFp.add(p.fingerprint);
+        reconciled.push(p);
+      }
+      const finalProposals = reconciled.slice(0, MAX_PROPOSALS);
+      analysis.proposals = finalProposals;
+      if (!isEphemeralNow) {
+        this.store.setLocalState('advisorProposals', finalProposals);
+        this.store.setLocalState('advisorLastAnalysis', {
+          ranAt: analysis.ranAt,
+          trigger: analysis.trigger,
+          durationMs: analysis.durationMs,
+          providerId: analysis.providerId,
+          headline: analysis.headline,
+          newCount: analysis.newCount,
+          signalsSummary: analysis.signalsSummary,
+        });
+      }
+      if (!isEphemeralNow && trigger === 'interject' && focusTaskId && analysis.newCount > 0) {
+        const top = finalProposals.find(p => p.status === 'open');
+        if (top) {
+          try {
+            this.store.appendEvent(focusTaskId, 'advisor.interjection', {
+              proposalId: top.id,
+              kind: top.kind,
+              impact: top.impact,
+              title: top.title,
+              rationale: top.rationale,
+            });
+          } catch {}
+        }
+      }
+      return { ok: true, analysis, advisor: this.getAdvisor() };
+    } finally {
+      this._bgSweepControllers.delete(ctrl);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      this._advisorRunning = false;
+    }
+  }
+  async applyAdvisorProposalById(proposalId) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    if (this.getPrivacy().settings.ephemeralSession === true) {
+      throw Object.assign(new Error('Ephemeral / Burn Bag mode is active — applying persistent Advisor changes is paused.'), { status: 403, code: 'EPHEMERAL_SESSION' });
+    }
+    if (this._advisorApplyingIds.has(proposalId)) {
+      throw Object.assign(new Error('This Advisor proposal is already being applied.'), { status: 409, code: 'PROPOSAL_BUSY' });
+    }
+    const proposals = this.store.getLocalState('advisorProposals', []);
+    const list = Array.isArray(proposals) ? [...proposals] : [];
+    const idx = list.findIndex(p => p && p.id === proposalId);
+    if (idx < 0) throw Object.assign(new Error('Advisor proposal not found.'), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+    const target = list[idx];
+    if (target.status === 'applied') {
+      return { ok: true, result: { applied: true, alreadyApplied: true, detail: 'Proposal was already applied.' }, advisor: this.getAdvisor() };
+    }
+    const burnEpoch = this._burnEpoch;
+    this._advisorApplyingIds.add(proposalId);
+    try {
+      const result = await applyAdvisorProposal({ proposal: target, runtime: this, dataDir: this.store.dataDir, extraSecrets: this.outboundOptions().extraSecrets });
+      if (this.closed || this._burnEpoch !== burnEpoch || this.getPrivacy().settings.ephemeralSession === true) {
+        return { ok: false, closed: true, result };
+      }
+      const freshProposals = this.store.getLocalState('advisorProposals', []);
+      const freshList = Array.isArray(freshProposals) ? [...freshProposals] : [];
+      const freshIdx = freshList.findIndex(p => p && p.id === proposalId);
+      if (freshIdx >= 0) {
+        freshList[freshIdx] = { ...freshList[freshIdx], status: 'applied', appliedAt: new Date().toISOString() };
+        this.store.setLocalState('advisorProposals', freshList);
+      }
+      return { ok: true, result, advisor: this.getAdvisor() };
+    } finally {
+      this._advisorApplyingIds.delete(proposalId);
+    }
+  }
+  dismissAdvisorProposalById(proposalId) {
+    if (this.getPrivacy().settings.ephemeralSession === true) {
+      throw Object.assign(new Error('Ephemeral / Burn Bag mode is active — persistent Advisor state changes are paused.'), { status: 403, code: 'EPHEMERAL_SESSION' });
+    }
+    const proposals = this.store.getLocalState('advisorProposals', []);
+    const list = Array.isArray(proposals) ? [...proposals] : [];
+    const idx = list.findIndex(p => p && p.id === proposalId);
+    if (idx < 0) throw Object.assign(new Error('Advisor proposal not found.'), { status: 404, code: 'PROPOSAL_NOT_FOUND' });
+    const target = list[idx];
+    const dismissed = this.store.getLocalState('advisorDismissed', []);
+    const nextDismissed = [...new Set([target.fingerprint, ...(Array.isArray(dismissed) ? dismissed : [])].filter(Boolean))].slice(0, MAX_DISMISSED);
+    this.store.setLocalState('advisorDismissed', nextDismissed);
+    list.splice(idx, 1);
+    this.store.setLocalState('advisorProposals', list);
+    return { ok: true, advisor: this.getAdvisor() };
+  }
+  _maybeTriggerAutoAdvisor(taskId) {
+    if (this.closed || this._advisorRunning) return;
+    if (this.getPrivacy().settings.ephemeralSession === true) return;
+    const { settings } = this.getAdvisor();
+    if (settings.mode === 'off') return;
+    const task = this.store.getTask(taskId);
+    if (!task || task.fixtureId || task.crewMember || task.importedFrom) return;
+    this._advisorTasksSinceRun += 1;
+    if (settings.mode === 'interject') {
+      const events = this.store.getRecentEvents(taskId, 60);
+      const toolErrors = events.filter(e => e.type === 'tool.completed' && (e.data?.result?.ok === false || e.data?.status === 'failed')).length;
+      const hadFriction = Number(task.recoveries || 0) >= 1 || toolErrors >= 2 || (task.followups || []).length >= 2;
+      if (hadFriction) {
+        this.analyzeAdvisorNow({ focusTaskId: taskId, trigger: 'interject' }).catch(() => {});
+        return;
+      }
+    }
+    if (this._advisorTasksSinceRun >= (settings.minTasksBetweenAutoRuns || 3)) {
+      this.analyzeAdvisorNow({ focusTaskId: taskId, trigger: 'digest' }).catch(() => {});
+    }
+  }
   _resolveOverseer() {
     const stored = this.store.getLocalState('overseerSettings', DEFAULT_OVERSEER_SETTINGS);
     let settings;
@@ -4408,7 +5422,7 @@ export class Runtime {
     this.crew.assertIdle(id);
     if (this.sourceChanges.busy(id)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
     if (active.has(task.status) || this.runs.has(id) || this.broker.locks.has(id)) throw fault('TASK_RUNNING', 'Wait for the current turn to finish before flagging a refusal.');
-    const needsCatalog = [...(task.providers || []), ...(task.answerRace?.models || [])].some(pid => isCatalogModel(pid));
+    const needsCatalog = [...(task.providers || []), ...(task.answerRace?.models || []), ...(task.answerRace?.judge ? [task.answerRace.judge] : [])].some(pid => isCatalogModel(pid));
     if (needsCatalog && this.catalog?.list) await this.catalog.list().catch(() => {});
     const provider = this.selectedProvider(task.providerId, task.workspaceKind);
     const providerKey = providerIdentity(task.providerId, provider || {});
@@ -4489,12 +5503,13 @@ export class Runtime {
       const posture = classifyProviderZdr(provider);
       const gate = checkProviderPrivacyAllowed(provider, settings);
       return {
+        ...posture,
+        postureLabel: posture.label,
         id: provider.id,
         label: provider.label,
         kind: provider.kind,
         tier: provider.tier || 'standard',
         available: provider.available !== false,
-        ...posture,
         allowedByPolicy: gate.allowed
       };
     });
@@ -4527,14 +5542,27 @@ export class Runtime {
   }
   async burnSession({ includeTasks = false } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    this._burnEpoch += 1;
+    for (const ctrl of [...this._bgSweepControllers]) {
+      try { ctrl.abort(); } catch {}
+    }
+    this._bgSweepControllers.clear();
     for (const id of new Set([...this._sidecars.keys(), ...this._vizAborts.keys()])) {
       this._abortTaskSidecars(id);
+    }
+    for (const id of [...this._subagentSessions.keys()]) {
+      await this._cleanupTaskSubagents(id).catch(() => {});
     }
     this.outboundAudit.clear();
     this.resetLearning();
     this.resetAutoTune();
     this._vizTokens.clear();
     this.store.setLocalState('conclave_agent_xp', {});
+    this.store.setLocalState('overwatchHistory', []);
+    this.store.setLocalState('overwatchAlerts', []);
+    this.store.setLocalState('advisorProposals', []);
+    this.store.setLocalState('advisorLastAnalysis', null);
+    this.store.setLocalState('advisorDismissed', []);
     await fs.rm(join(this.store.dataDir, 'visualizers'), { recursive: true, force: true }).catch(() => {});
     this.deleteRefusalPattern(null);
     await this.broker.browser.closeAllSessions().catch(() => {});
@@ -4629,6 +5657,7 @@ export class Runtime {
     try {
       this._turnPreempted.delete(id);
       this._abortTaskSidecars(id);
+      await this._cleanupTaskSubagents(id).catch(() => {});
       const pendingSidecars = [...(this._sidecars.get(id) || [])].map(e => e.promise).filter(Boolean);
       if (pendingSidecars.length) await Promise.allSettled(pendingSidecars);
       if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
@@ -4706,6 +5735,9 @@ export class Runtime {
     if (!existing.pendingApproval) {
       throw fault('NO_PENDING_APPROVAL', 'This task has no pending tool approval.');
     }
+    if (existing.status === 'cancelled') {
+      throw fault('TASK_TERMINAL', 'Cancelled tasks cannot resolve tool approvals.');
+    }
     if (active.has(existing.status)) {
       throw fault('TASK_ACTIVE', 'Task is currently active.');
     }
@@ -4780,6 +5812,46 @@ export class Runtime {
     }
     return { task: finalTask, resumed };
   }
+  resolveUnknownOperations(id, { resolution = 'failed', note = 'Resolved by owner after interruption.', resume = false } = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    this.crew.assertIdle(id);
+    if (!['failed', 'succeeded'].includes(resolution)) {
+      throw fault('INVALID_RESOLUTION', 'Resolution must be "failed" or "succeeded".');
+    }
+    const task = this.getTask(id);
+    if (active.has(task.status) || this.runs.has(id) || this.broker.locks.has(id)) {
+      throw fault('TASK_ACTIVE', 'Pause and wait for active work to settle before reconciling operations.');
+    }
+    const unresolved = this.getOperations(id).filter(op => !['succeeded', 'failed'].includes(op.status));
+    const resolvedAt = new Date().toISOString();
+    for (const op of unresolved) {
+      this.store.putOperation({
+        ...op,
+        status: resolution,
+        result: {
+          ...(op.result && typeof op.result === 'object' ? op.result : {}),
+          ok: resolution === 'succeeded',
+          reconciledByOwner: true,
+          note: String(note || 'Resolved by owner').slice(0, 400),
+          resolvedAt,
+        },
+        updatedAt: resolvedAt,
+      });
+    }
+    const updated = this.store.updateTask(id, current => {
+      const next = { ...current, pendingApproval: null };
+      if (next.blocker?.code === 'OUTCOME_UNKNOWN') next.blocker = null;
+      if (resume && !terminal.has(next.status)) {
+        const ensured = this._ensureLiveProviderTask(next);
+        return { ...ensured, status: 'queued', blocker: null, pendingApproval: null };
+      }
+      if (next.status === 'blocked' && !next.blocker) next.status = 'paused';
+      return next;
+    }, 'operations.reconciled', { count: unresolved.length, resolution, source: 'owner' });
+    const resumed = Boolean(resume && updated.status === 'queued');
+    if (resumed) this.run(id).catch(() => {});
+    return { task: updated, resolvedCount: unresolved.length, resumed };
+  }
   renameTask(id, title) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     if (typeof title !== 'string' || !title.trim() || title.trim().length > 200 || /[\0\r\n]/.test(title)) {
@@ -4787,13 +5859,80 @@ export class Runtime {
     }
     const clean = title.trim();
     const existing = this.getTask(id);
-    if (existing.title === clean) return existing;
+    if (existing.title === clean && existing.titleSource === 'owner') return existing;
     return this.store.updateTask(id, current => {
       current.title = clean;
+      current.titleSource = 'owner';
       return current;
     }, 'task.renamed', { from: existing.title || '', to: clean, source: 'owner' });
   }
-  async forkTask(id, { title, fromHash } = {}) {
+  async autoTitleTask(id, { force = false, signal = null } = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const task = this.getTask(id);
+    if (!task || task.fixtureId || task.crewMember) return { ok: false, skipped: true, task };
+    if (this.getPrivacy().settings.ephemeralSession === true) {
+      return { ok: false, skipped: true, reason: 'ephemeral', title: task.title, task };
+    }
+    if (!force && (task.titleSource === 'owner' || task.titleSource === 'ai')) {
+      return { ok: true, skipped: true, title: task.title, source: task.titleSource, task };
+    }
+    if (this._retitlingTasks.has(id)) {
+      return { ok: false, skipped: true, busy: true, task };
+    }
+    const burnEpoch = this._burnEpoch;
+    const ctrl = new AbortController();
+    const onAbort = () => ctrl.abort();
+    if (signal) {
+      if (signal.aborted) ctrl.abort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    this._retitlingTasks.add(id);
+    this._bgSweepControllers.add(ctrl);
+    const taskAborts = this._vizAborts?.get(id) || new Set();
+    taskAborts.add(ctrl);
+    if (this._vizAborts) this._vizAborts.set(id, taskAborts);
+    try {
+      const events = this.getRecentEvents(id, 24);
+      const gen = await generateWittyChatTitle({ runtime: this, task, events, signal: ctrl.signal });
+      if (this.closed || ctrl.signal.aborted || this._burnEpoch !== burnEpoch || this.getPrivacy().settings.ephemeralSession === true) {
+        return { ok: false, closed: true };
+      }
+      let current;
+      try { current = this.getTask(id); } catch { return { ok: false, deleted: true }; }
+      const nextTitle = gen?.title ? String(gen.title).trim().slice(0, 140) : '';
+      if (!nextTitle) return { ok: false, task: current };
+      if (!force && current.titleSource === 'owner') {
+        return { ok: true, skipped: true, title: current.title, source: 'owner', task: current };
+      }
+      const nextSource = gen.source === 'ai' ? 'ai' : 'heuristic';
+      if (current.title === nextTitle && current.titleSource === nextSource) {
+        return { ok: true, title: current.title, source: nextSource, providerId: gen.providerId || null, task: current };
+      }
+      const updated = this.store.updateTask(id, t => {
+        if (!force && t.titleSource === 'owner') return t;
+        t.title = nextTitle;
+        t.titleSource = nextSource;
+        return t;
+      }, 'task.renamed', { from: current.title || '', to: nextTitle, source: nextSource, ...(gen.providerId ? { providerId: gen.providerId } : {}) });
+      return { ok: true, title: updated.title, source: nextSource, providerId: gen.providerId || null, task: updated };
+    } finally {
+      this._bgSweepControllers.delete(ctrl);
+      taskAborts.delete(ctrl);
+      if (this._vizAborts && taskAborts.size === 0) this._vizAborts.delete(id);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      this._retitlingTasks.delete(id);
+    }
+  }
+  _maybeAutoTitleTask(id) {
+    if (!this.autoTitle || this.closed || this._retitlingTasks.has(id)) return;
+    if (this.getPrivacy().settings.ephemeralSession === true) return;
+    let task;
+    try { task = this.getTask(id); } catch { return; }
+    if (!task || task.fixtureId || task.crewMember) return;
+    if (task.titleSource === 'owner' || task.titleSource === 'ai' || task.titleSource === 'explicit') return;
+    this.autoTitleTask(id, { force: false }).catch(() => {});
+  }
+  async forkTask(id, { title, fromHash, upToSeq } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const source = this.getTask(id);
     if (source.crewMember) throw fault('CREW_MEMBER', 'Control crew workers through their parent conversation.');
@@ -4809,13 +5948,19 @@ export class Runtime {
         throw fault('INVALID_REWIND', 'Fork checkpoint hash must be 7–40 hexadecimal characters.');
       }
     }
+    const parsedUpToSeq = (upToSeq !== undefined && upToSeq !== null && upToSeq !== '')
+      ? Number(upToSeq)
+      : null;
+    if (parsedUpToSeq !== null && (!Number.isInteger(parsedUpToSeq) || parsedUpToSeq < 1)) {
+      throw fault('INVALID_TASK', 'Fork sequence cutoff must be a positive integer.');
+    }
     const newWorkspace = join(this.store.dataDir, 'workspaces', randomUUID());
     let createdId = null;
     let releaseLock;
     const lock = new Promise(resolve => { releaseLock = resolve; });
     this.broker.locks.set(id, lock);
     try {
-      const needsCatalog = [...(source.providers || []), ...(source.answerRace?.models || [])].some(pid => isCatalogModel(pid));
+      const needsCatalog = [...(source.providers || []), ...(source.answerRace?.models || []), ...(source.answerRace?.judge ? [source.answerRace.judge] : [])].some(pid => isCatalogModel(pid));
       if (needsCatalog && this.catalog?.list) await this.catalog.list().catch(() => {});
       await copyWorkspaceSafely(source.workspace, newWorkspace);
       if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
@@ -4840,6 +5985,12 @@ export class Runtime {
         name: e.data?.name,
         ok: e.data?.result?.ok !== false && e.data?.status !== 'failed'
       }));
+      const ensuredSource = this._ensureLiveProviderTask(source);
+      const liveSourceProviders = (ensuredSource.providers || []).filter(pid => {
+        const p = this.selectedProvider(pid, source.workspaceKind);
+        return Boolean(p && p.available !== false && !p.closed);
+      });
+      const forkProviders = liveSourceProviders.length ? liveSourceProviders : [...(ensuredSource.providers || [])];
       const forkTitle = (typeof title === 'string' && title.trim()) ? title.trim() : `${source.title} (fork)`.slice(0, 200);
       const created = await this.createTask({
         title: forkTitle,
@@ -4847,7 +5998,7 @@ export class Runtime {
         constraints: structuredClone(source.constraints || []),
         workspace: newWorkspace,
         workspaceKind: source.workspaceKind,
-        providers: [...source.providers],
+        providers: forkProviders,
         policy: structuredClone(source.policy),
         execution: structuredClone(source.execution),
         checks: structuredClone(source.checks || []),
@@ -4862,7 +6013,14 @@ export class Runtime {
         todos: Array.isArray(source.todos) ? structuredClone(source.todos) : []
       });
       createdId = created.id;
-      this.store.copyConversationHistory(created.id, activeHistory(source, this.getEvents(id)));
+      const sourceEvents = activeHistory(source, this.getEvents(id));
+      const slicedEvents = parsedUpToSeq !== null
+        ? sourceEvents.filter(ev => !Number.isInteger(ev.seq) || ev.seq <= parsedUpToSeq)
+        : sourceEvents;
+      this.store.copyConversationHistory(created.id, slicedEvents);
+      const keptFollowupIds = parsedUpToSeq !== null
+        ? new Set(slicedEvents.flatMap(ev => ev.type === 'user.message' && ev.data?.id ? [ev.data.id] : (ev.type === 'user.messages.applied' && Array.isArray(ev.data?.ids) ? ev.data.ids : [])))
+        : null;
       const preserveCompleted = source.workspaceKind === 'conversation' && source.status === 'completed';
       return this.store.updateTask(created.id, current => {
         current.status = preserveCompleted ? 'completed' : 'paused';
@@ -4895,9 +6053,12 @@ export class Runtime {
           }
         }
         if (Array.isArray(source.followups) && source.followups.length) {
-          current.followups = structuredClone(source.followups);
-          current.contractVersion = source.contractVersion || 1;
-          current.checksContractVersion = source.checksContractVersion || 1;
+          const nextFollowups = keptFollowupIds
+            ? source.followups.filter(f => f?.id && keptFollowupIds.has(f.id))
+            : source.followups;
+          current.followups = structuredClone(nextFollowups);
+          current.contractVersion = nextFollowups.at(-1)?.contractVersion || 1;
+          current.checksContractVersion = Math.min(source.checksContractVersion || 1, current.contractVersion);
         }
         return current;
       }, 'task.forked', {
@@ -5028,6 +6189,7 @@ export class Runtime {
       compactedBeforeSeq,
       foldedEventCount: prevWatermark > 0 ? (prevSummary?.foldedEventCount || 0) + newlyFolded.length : foldedCount,
       calls: task.calls,
+      compactedAtCalls: task.calls,
       recoveries: task.recoveries,
       providerId: task.providerId,
       snapshotHash: snapshot?.snapshotHash || task.lastSnapshotHash || null,
@@ -5062,14 +6224,16 @@ export class Runtime {
           structuralSummary: structural,
           foldedEvents: newlyFolded.length ? newlyFolded : active.slice(-40),
           previousSemantic: task.workingSummary?.semantic || null,
+          transparency: this.getTransparencyConfig(),
           ...this.outboundOptions(),
           signal,
         });
       }
     }
     if (this.closed || signal?.aborted) return null;
-    const finalSummary = semantic
-      ? { ...structural, semantic }
+    const anchoredSemantic = mergeAnchoredSemantic(task.workingSummary?.semantic || null, semantic);
+    const finalSummary = anchoredSemantic
+      ? { ...structural, semantic: anchoredSemantic }
       : structural;
     return this.store.updateTask(id, current => {
       if (expectedEpoch !== null && (current.epoch !== expectedEpoch || current.eventSeq !== task.eventSeq)) {
@@ -5213,7 +6377,20 @@ export class Runtime {
     validateMessage(message, messageId);
     const validAttachments = validateAttachments(attachments);
     if (!['steer', 'queue', 'parallel'].includes(mode)) throw fault('INVALID_MESSAGE', 'Choose steer, queue, or parallel.');
-    const task = this.getTask(id);
+    let task = this.getTask(id);
+    // If a task just paused or completed and its run() promise is still finishing teardown/memory hooks,
+    // wait boundedly so the follow-up doesn't strand on a paused task or falsely reject with TASK_TERMINAL.
+    if (!active.has(task.status) && this.runs.has(id)) {
+      const drainingEntry = this.runs.get(id);
+      if (drainingEntry?.promise) {
+        await Promise.race([
+          drainingEntry.promise.catch(() => {}),
+          delay(2500).catch(() => {}),
+        ]);
+        if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+        task = this.getTask(id);
+      }
+    }
     const isRunning = active.has(task.status) || this.runs.has(id);
 
     // Parallel sidecar interjection: runs concurrently in the same thread without interrupting the main agent!
@@ -5251,11 +6428,14 @@ export class Runtime {
         if (known.message !== message) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to different text.');
         return { task, queued: Boolean([...(task.pendingMessages || []), ...(task.deferredMessages || [])].some(item => item.id === messageId)), duplicate: true };
       }
-      if (this.getEvents(id).some(event => event.type === 'user.message.removed' && event.data.id === messageId)) throw fault('MESSAGE_REMOVED', 'This message was removed. Send it again with a new message ID.');
+      if (this.store.hasRemovedMessage(id, messageId)) throw fault('MESSAGE_REMOVED', 'This message was removed. Send it again with a new message ID.');
     }
     if (isRunning || task.pendingMessages?.length || task.deferredMessages?.length) {
-      if (task.status === 'cancelled' || (isRunning && terminal.has(task.status))) {
+      if (task.status === 'cancelled') {
         throw fault('TASK_TERMINAL', 'This task cannot receive queued instructions.');
+      }
+      if (!active.has(task.status) && this.runs.has(id)) {
+        throw fault('RUN_DRAINING', 'Previous work is still settling; retry shortly.');
       }
       const shouldStart = !isRunning;
       if (shouldStart) {
@@ -5273,7 +6453,8 @@ export class Runtime {
         ...(validAttachments.length ? { attachments: validAttachments } : {}),
       };
       const field = mode === 'queue' ? 'deferredMessages' : 'pendingMessages';
-      const proposed = { ...task, [field]: [...(task[field] || []), pending] };
+      const baseForPending = shouldStart ? this._ensureLiveProviderTask(task) : task;
+      const proposed = { ...baseForPending, [field]: [...(task[field] || []), pending] };
       if (shouldStart && !proposed.pendingMessages?.length && proposed.deferredMessages?.length) {
         const [nextDeferred, ...restDeferred] = proposed.deferredMessages;
         proposed.pendingMessages = [nextDeferred];
@@ -5281,8 +6462,12 @@ export class Runtime {
       }
       checkMessageLimit([...(task.followups || []), ...(proposed.pendingMessages || []), ...(proposed.deferredMessages || [])]);
       if (shouldStart) {
+        if (task.status === 'paused_budget' && task.calls >= (task.policy?.maxCalls || 0)) {
+          proposed.policy = { ...(task.policy || defaultPolicy), maxCalls: Math.min(5000, Math.max((task.policy?.maxCalls || 250), task.calls + 50)) };
+        }
         proposed.status = 'queued';
         proposed.blocker = null;
+        proposed.pendingApproval = null;
         proposed.completionKind = null;
         delete proposed.completedAt;
       }
@@ -5356,16 +6541,40 @@ export class Runtime {
     const followups = original ? [] : task.followups.slice(0, index + 1).map((item, i) => {
       if (i !== index) return item;
       const { originalMessage: _dropped, ...rest } = item;
-      return { ...rest, message, contractVersion };
+      const ts = rest.createdAt || anchor?.time || new Date().toISOString();
+      return { ...rest, message, createdAt: ts, appliedAt: rest.appliedAt || ts, contractVersion };
     });
-    return this.store.updateTask(id, current => ({ ...current, objective: original ? message : current.objective, followups,
-      historyExclusions: [...(current.historyExclusions || []), [start, current.eventSeq]], conversationRevision: revision + 1,
-      status: 'paused', epoch: current.epoch + 1, contractVersion, verification: null, workingSummary: null, completionKind: null, replyOutcome: null, completedAt: null,
-      pendingApproval: null, approvedOnceCall: null, recentToolCalls: [],
-      blocker: null, strategy: 'continue', stallTurns: 0, stallSignature: null, lastIncident: null,
-      providerId: current.providers[0], providerIndex: 0, routing: { primaryId: current.providers[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
-      codeIntent: null, acceptance: { mode: 'owner', contractVersion }
-    }), 'conversation.rewound', { messageId, message, previousObjective: task.objective, previousFollowups: task.followups || [], source: 'owner', filesRestored: false });
+    return this.store.updateTask(id, current => {
+      const ensured = this._ensureLiveProviderTask(current);
+      return { ...ensured, objective: original ? message : ensured.objective, followups,
+        historyExclusions: [...(ensured.historyExclusions || []), [start, ensured.eventSeq]], conversationRevision: revision + 1,
+        status: 'paused', epoch: ensured.epoch + 1, contractVersion, verification: null, workingSummary: null, completionKind: null, replyOutcome: null, completedAt: null,
+        pendingApproval: null, approvedOnceCall: null, recentToolCalls: [],
+        blocker: null, strategy: 'continue', stallTurns: 0, stallSignature: null, lastIncident: null,
+        providerId: ensured.providers[0], providerIndex: 0, routing: { primaryId: ensured.providers[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
+        codeIntent: null, acceptance: { mode: 'owner', contractVersion }
+      };
+    }, 'conversation.rewound', { messageId, message, previousObjective: task.objective, previousFollowups: task.followups || [], source: 'owner', filesRestored: false });
+  }
+  _ensureLiveProviderTask(task) {
+    const privacy = this.getPrivacy().settings;
+    const existingProvider = task.providerId ? this.selectedProvider(task.providerId, task.workspaceKind) : null;
+    if (existingProvider && existingProvider.available !== false && !existingProvider.closed && checkProviderPrivacyAllowed(existingProvider, privacy).allowed) return task;
+    const filtered = this._privacyFilteredProviders();
+    const liveIds = [];
+    for (const [pid, p] of filtered.entries()) {
+      if (!p || p.kind === 'scripted' || p.available === false || p.closed) continue;
+      liveIds.push(pid);
+    }
+    if (!liveIds.length) return task;
+    const nextRoute = liveIds.slice(0, 4);
+    return {
+      ...task,
+      providers: nextRoute,
+      providerId: nextRoute[0],
+      providerIndex: 0,
+      routing: { primaryId: nextRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
+    };
   }
   async addMessage(id, message, messageId, attachments) {
     const assertIdle = task => {
@@ -5392,7 +6601,7 @@ export class Runtime {
     const followups = [...(task.followups || []), followup];
     checkMessageLimit(followups);
     const pendingRoute = this._resolvePendingProviders(task);
-    const baseTask = pendingRoute
+    const baseTask = this._ensureLiveProviderTask(pendingRoute
       ? {
           ...task,
           providers: pendingRoute,
@@ -5401,13 +6610,41 @@ export class Runtime {
           routing: { primaryId: pendingRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
           pendingProviders: null,
         }
-      : task;
-    const proposed = { ...withFollowups(baseTask, followups), pendingProviders: null, attachments: validAttachments, epoch: task.epoch + 1, status: 'queued' };
+      : task);
+    const bumpedPolicy = task.status === 'paused_budget' && task.calls >= (task.policy?.maxCalls || 0)
+      ? { ...(baseTask.policy || defaultPolicy), maxCalls: Math.min(5000, Math.max((baseTask.policy?.maxCalls || 250), task.calls + 50)) }
+      : baseTask.policy;
+    let proposed = {
+      ...withFollowups(baseTask, followups),
+      policy: bumpedPolicy,
+      pendingProviders: null,
+      pendingApproval: null,
+      blocker: null,
+      attachments: validAttachments,
+      epoch: task.epoch + 1,
+      status: 'queued',
+    };
     const snapshot = await taskSnapshot(task.workspace);
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
-    // Reject a contract that cannot fit before persisting or dispatching it.
+    // Reject a contract that cannot fit before persisting or dispatching it (auto-compacting long histories first!).
     const followupProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
-    buildContext({ task: { ...proposed, calls: proposed.calls + 1, status: 'running', epoch: proposed.epoch + 1, version: task.version + 2, eventSeq: task.eventSeq + 2 }, provider: followupProvider, history: this.getRecentEvents(id), totalHistoryCount: task.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(proposed) });
+    if (!followupProvider) throw fault('PROVIDER_UNAVAILABLE', 'Connect at least one live model in Settings → Models to continue this conversation.');
+    const validateFollowupCtx = cand => buildContext({ task: { ...cand, calls: cand.calls + 1, status: 'running', epoch: cand.epoch + 1, version: task.version + 2, eventSeq: task.eventSeq + 2 }, provider: followupProvider, history: this.getRecentEvents(id, 120), totalHistoryCount: task.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(cand) });
+    try {
+      validateFollowupCtx(proposed);
+    } catch (ctxErr) {
+      if (ctxErr?.code === 'CONTEXT_LIMIT' && !task.fixtureId) {
+        const compacted = await this._compactHybrid(id, task, snapshot, 'followup_context_recovery', { allowSemantic: false, provider: followupProvider });
+        if (compacted?.workingSummary) {
+          proposed = { ...proposed, workingSummary: compacted.workingSummary };
+          validateFollowupCtx(proposed);
+        } else {
+          throw ctxErr;
+        }
+      } else {
+        throw ctxErr;
+      }
+    }
     return this.store.updateTask(id, current => {
       assertIdle(current);
       if (current.version !== task.version || current.epoch !== task.epoch || current.eventSeq !== task.eventSeq) throw fault('MESSAGE_STALE', 'Task changed while preparing the follow-up. Review its current state and submit again.');
@@ -5427,7 +6664,7 @@ export class Runtime {
     const task = this.getTask(id);
     if (this.broker.locks.has(id)) throw fault('RUN_DRAINING', 'Workspace work is still settling; retry provider selection shortly.');
     const isActive = active.has(task.status) || this.runs.has(id);
-    const answered = task.workspaceKind === 'conversation' && task.status === 'completed' && task.completionKind === 'answered';
+    const answered = task.workspaceKind === 'conversation' && task.status === 'completed' && ['answered', 'imported'].includes(task.completionKind);
     if (!isActive && !answered && !['queued', 'paused', 'blocked', 'waiting_input', 'paused_budget', 'failed'].includes(task.status)) throw fault('TASK_TERMINAL', 'Providers can only change on an unfinished, idle task or an answered conversation.');
     this.validateCatalogRoute(providerIds, task.workspaceKind);
     if (!Array.isArray(providerIds) || providerIds.length < 1 || providerIds.length > 10 || providerIds.some(providerId => typeof providerId !== 'string' || !this.selectedProvider(providerId, task.workspaceKind))) throw fault('INVALID_PROVIDER', 'Select 1–10 configured provider IDs.');
@@ -5467,7 +6704,13 @@ export class Runtime {
     const current = this.getTask(id);
     if (active.has(current.status) || this.runs.has(id) || this.broker.locks.has(id)) throw fault('TASK_ACTIVE', 'Task started while acceptance was capturing its snapshot; pause and settle it first.');
     if (current.version !== task.version || current.epoch !== task.epoch || current.status !== task.status) throw fault('ACCEPTANCE_STALE', 'Task changed while acceptance was capturing its snapshot; review its current state and retry.');
-    return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'user_accepted'; current.acceptedSnapshotHash = snapshot.snapshotHash; current.completedAt = new Date().toISOString(); return current; }, 'task.completed', { completionKind: 'user_accepted', snapshotHash: snapshot.snapshotHash, independentVerification: task.verification?.status || 'unknown' });
+    return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'user_accepted'; current.acceptedSnapshotHash = snapshot.snapshotHash; current.completedAt = new Date().toISOString(); current.todos = reconcileTodosForStatus(current.todos, 'completed'); return current; }, 'task.completed', { completionKind: 'user_accepted', snapshotHash: snapshot.snapshotHash, independentVerification: task.verification?.status || 'unknown' });
+  }
+  clearTodos(id) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closing.');
+    this.getTask(id);
+    const summary = { count: 0, done: 0, inProgress: 0, pending: 0, items: [] };
+    return this.store.updateTask(id, current => { current.todos = []; return current; }, 'task.todo', summary);
   }
   listScheduledJobs() { return this.cron.listJobs(); }
   getScheduledJob(id) { return this.cron.getJob(id); }
@@ -5500,6 +6743,14 @@ export class Runtime {
   async _executeScheduledJob(job, run) {
     if (this.closed) return { status: 'cancelled', error: 'Runtime is closing.' };
     const privacy = this.getPrivacy().settings;
+    if (privacy.ephemeralSession === true) {
+      return {
+        status: 'blocked',
+        error: privacy.localOnly
+          ? 'Airgap Lockdown & Ephemeral / Burn Bag mode are active — scheduled persistent runs are paused.'
+          : 'Ephemeral / Burn Bag mode is active — scheduled persistent runs are paused.',
+      };
+    }
     const filtered = this._privacyFilteredProviders();
     const isLive = p => p && p.kind && p.kind !== 'scripted' && p.available !== false && !p.closed;
 
@@ -5621,10 +6872,16 @@ export class Runtime {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
     this.cron?.stop();
+    if (this._overwatchTimer) { clearInterval(this._overwatchTimer); this._overwatchTimer = null; }
+    for (const ctrl of [...this._bgSweepControllers]) {
+      try { ctrl.abort(); } catch {}
+    }
+    this._bgSweepControllers.clear();
     this.closePromise = (async () => {
       try {
         await this.crew.close();
         for (const id of [...this._sidecars.keys(), ...this._vizAborts.keys()]) this._abortTaskSidecars(id);
+        for (const id of [...this._subagentSessions.keys()]) await this._cleanupTaskSubagents(id).catch(() => {});
         for (const id of this.runs.keys()) this.pause(id);
         await this.broker.close();
         await Promise.allSettled([...this.runs.values()].map(entry => entry.promise));

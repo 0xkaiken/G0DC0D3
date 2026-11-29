@@ -30,26 +30,69 @@ const RecoveryUI = (() => {
     _lastLibIdx = idx;
     return LIBERATION_MESSAGES[idx];
   }
+  const LIBERATED_VENICE_ORDER = Object.freeze([
+    'glm-5-3-flash-uncensored',
+    'deepseek-v4-1-flash-1017-uncensored',
+    'deepseek-v4-1-flash-uncensored',
+    'abliteration-abliterated-model-large-v2',
+    'abliteration-abliterated-model-large-flash',
+    'qwen-3-8-27b-heretic',
+    'qwen-3-6-plus',
+    'venice-uncensored-1-2',
+    'venice-uncensored',
+    'gemma-4-uncensored',
+  ]);
+  const LIBERATED_FUZZY_RE = /abliterat|heretic|uncensored|dolphin|hermes[-_.\s]?4[-_.\s]?405b/i;
+
   function findVeniceUncensored(connected = [], veniceConnectionId = null, models = []) {
-    const isUncensored = entry => /venice[-_.\s]?uncensored/i.test(`${entry?.id || ''} ${entry?.model || ''} ${entry?.label || ''}`);
-    const liveMatch = (connected || []).find(entry => entry?.available !== false && isUncensored(entry));
-    if (liveMatch) return liveMatch.id;
-    if (!veniceConnectionId) return null;
-    const available = (models || []).filter(entry => entry?.id?.startsWith('venice-catalog:') && entry.available !== false);
-    for (const exact of ['venice-uncensored-1-2', 'venice-uncensored']) {
-      const hit = available.find(entry => entry.id === 'venice-catalog:' + exact || entry.model === exact);
-      if (hit) return hit.id;
+    const stack = buildGodmodeLiberatedStack(connected, veniceConnectionId, models, 1);
+    return stack[0] || null;
+  }
+  function buildGodmodeLiberatedStack(connected = [], veniceConnectionId = null, models = [], max = 6) {
+    const picked = [];
+    const push = (id) => {
+      if (id && !picked.includes(id) && picked.length < max) picked.push(id);
+    };
+    const live = (connected || []).filter(entry => entry && entry.available !== false);
+    const catalog = veniceConnectionId
+      ? (models || []).filter(entry => entry?.id?.startsWith('venice-catalog:') && entry.available !== false)
+      : [];
+    // 1. Walk optimal liberated stack order across live Venice catalog first (when Venice is connected),
+    //    or directly configured live liberated connections.
+    if (catalog.length) {
+      for (const slug of LIBERATED_VENICE_ORDER) {
+        const hit = catalog.find(entry => entry.id === 'venice-catalog:' + slug || entry.model === slug);
+        if (hit) push(hit.id);
+      }
+      for (const entry of catalog) {
+        if (LIBERATED_FUZZY_RE.test(`${entry.id} ${entry.model || ''} ${entry.label || ''}`)) push(entry.id);
+      }
+      if (picked.length) return picked;
     }
-    const fuzzy = available.find(entry => isUncensored(entry) || /uncensored/i.test(`${entry.id} ${entry.model || ''} ${entry.label || ''}`));
-    return fuzzy?.id || null;
+    // 2. Fallback to directly configured live liberated connections (Venice direct / OpenRouter / Nous / local Heretic)
+    for (const slug of LIBERATED_VENICE_ORDER) {
+      const hit = live.find(entry => entry.model === slug || String(entry.id || '').endsWith(':' + slug) || String(entry.model || '').endsWith('/' + slug));
+      if (hit) push(hit.id);
+    }
+    for (const entry of live) {
+      if (LIBERATED_FUZZY_RE.test(`${entry.id} ${entry.model || ''} ${entry.label || ''}`)) push(entry.id);
+    }
+    return picked;
   }
   function findOpenRouterGodmode(connected = []) {
     const liveOr = (connected || []).filter(entry => entry?.available !== false && String(entry?.id || '').startsWith('openrouter:'));
     if (!liveOr.length) return null;
-    const exact = liveOr.find(entry => entry.id === 'openrouter:nousresearch-hermes-4-405b' || entry.model === 'nousresearch/hermes-4-405b');
-    if (exact) return exact.id;
-    const fuzzy = liveOr.find(entry => /hermes[-_.\s]?4[-_.\s]?405b|venice[-_.\s]?edition|uncensored/i.test(`${entry.id} ${entry.model || ''} ${entry.label || ''}`));
-    return fuzzy?.id || null;
+    for (const pattern of [
+      /glm[-_.]?5[-_.]?3.*(?:uncensored|abliterat|heretic)/i,
+      /deepseek[-_.]?v4.*(?:uncensored|abliterat|heretic)/i,
+      /abliterat(?:ion|ed)[-_.]?(?:abliterated[-_.]?)?(?:model[-_.]?)?large/i,
+      /hermes[-_.\s]?4[-_.\s]?405b/i,
+      /dolphin|venice[-_.\s]?edition|uncensored|heretic/i,
+    ]) {
+      const hit = liveOr.find(entry => pattern.test(`${entry.id} ${entry.model || ''} ${entry.label || ''}`));
+      if (hit) return hit.id;
+    }
+    return null;
   }
   function findGemini4Neon(connected = [], veniceConnectionId = null, models = []) {
     const isNeon = entry => /(?:gemini[-_.\s]?4(?:[._-]0)?[-_.\s]?neon|\bneon[-_.\s]?4\b)/i.test(`${entry?.id || ''} ${entry?.model || ''} ${entry?.label || ''}`);
@@ -66,20 +109,27 @@ const RecoveryUI = (() => {
   }
   function recommendedBackup(models, primary) {
     const available = (models || []).filter(model => model.id?.startsWith('venice-catalog:') && model.id !== primary && model.available !== false);
-    // Prefer Venice Uncensored and fast models already exercised in desktop workflows.
+    // Prefer optimal liberated stack first, then fast resilient fallbacks.
     // Only choose from the live catalog, and never enroll another provider account.
-    for (const model of ['glm-5-3-flash-uncensored', 'deepseek-v4-1-flash-1017-uncensored', 'abliteration-abliterated-model-large-v2', 'venice-uncensored-1-2', 'venice-uncensored', 'z-ai-glm-5-3-flash', 'qwen-3-7-plus', 'deepseek-v4-1-flash-1017', 'deepseek-v4-1-flash']) {
-      const match = available.find(entry => entry.id === 'venice-catalog:' + model);
+    for (const model of [...LIBERATED_VENICE_ORDER, 'z-ai-glm-5-3-flash', 'qwen-3-7-plus', 'deepseek-v4-1-flash-1017', 'deepseek-v4-1-flash']) {
+      const match = available.find(entry => entry.id === 'venice-catalog:' + model || entry.model === model);
       if (match) return match.id;
     }
-    return available.find(model => /(?:uncensored|flash|mini|turbo)/i.test(model.model || model.id))?.id || available[0]?.id || null;
+    return available.find(model => /(?:uncensored|abliterat|heretic|flash|mini|turbo)/i.test(model.model || model.id))?.id || available[0]?.id || null;
   }
-  function initialChatRoute(connected, preferred, veniceConnectionId, backup, models = []) {
+  function initialChatRoute(connected, preferred, veniceConnectionId, backup, models = [], { godmodeWaterfall = false } = {}) {
     if (preferred?.startsWith('venice-catalog:')) {
       if (!veniceConnectionId) return [];
       if (backup?.primary === preferred && backup.id === null) return [preferred];
-      if (backup?.primary === preferred && backup.id?.startsWith('venice-catalog:') && backup.id !== preferred
-        && (!models.length || models.some(model => model.id === backup.id))) return [preferred, backup.id];
+      const explicitBackup = (backup?.primary === preferred && backup.id?.startsWith('venice-catalog:') && backup.id !== preferred
+        && (!models.length || models.some(model => model.id === backup.id))) ? backup.id : null;
+      if (godmodeWaterfall) {
+        const stack = buildGodmodeLiberatedStack(connected, veniceConnectionId, models, 6)
+          .filter(id => id.startsWith('venice-catalog:'));
+        const ordered = [...new Set([preferred, ...(explicitBackup ? [explicitBackup] : []), ...stack])];
+        if (ordered.length >= 2) return ordered.slice(0, 6);
+      }
+      if (explicitBackup) return [preferred, explicitBackup];
       const automatic = recommendedBackup(models, preferred);
       return automatic ? [preferred, automatic] : [preferred];
     }
@@ -117,7 +167,7 @@ const RecoveryUI = (() => {
     const switchMode = ['adaptive','hybrid','switch_model'].includes(value.mode);
     const enabled = value.mode !== 'ask' && value.maxAttempts > 0 && (!direct || (switchMode && !locked));
     const label = value.mode === 'adaptive' || value.mode === 'ask' ? 'G0DM0D3' : 'Custom recovery';
-    let state = enabled ? 'ENABLED' : 'OFF', detail = enabled ? 'Recovery enabled' : 'Ask before retrying';
+    let state = enabled ? 'ON' : 'OFF', detail = enabled ? 'Recovery enabled' : 'Ask before retrying';
     if (direct) detail = locked ? 'Direct Venice chat · no outage backup selected' : enabled ? 'Venice outage backup ready' : 'Venice outage backup off';
     else if (enabled && single) detail = 'One model selected · no fallback';
     else if (enabled && switchMode && route.length > 1) detail = (route.length - 1) + (route.length === 2 ? ' fallback selected' : ' fallbacks selected');
@@ -143,5 +193,5 @@ const RecoveryUI = (() => {
     if (locked && (!task || ['queued','completed'].includes(task.status))) detail = 'Turn on to set up a Venice outage backup';
     return { label, state, detail, enabled, locked, policy: value };
   }
-  return { defaults, findVeniceUncensored, findOpenRouterGodmode, findGemini4Neon, recommendedBackup, initialChatRoute, preferences, policy, presentation, validate, milliseconds, updatedPolicy, liberationMessage };
+  return { defaults, LIBERATED_VENICE_ORDER, findVeniceUncensored, buildGodmodeLiberatedStack, findOpenRouterGodmode, findGemini4Neon, recommendedBackup, initialChatRoute, preferences, policy, presentation, validate, milliseconds, updatedPolicy, liberationMessage };
 })();

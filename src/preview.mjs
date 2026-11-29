@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { scopedPath, readBoundedFile } from './broker.mjs';
+import { injectIntoHtmlHead } from './html-utils.mjs';
 
 const MAX_SESSIONS = 32;
 const SESSION_TTL_MS = 60 * 60 * 1000;
@@ -63,13 +64,7 @@ function buildConsoleBridge(token) {
 }
 
 export function injectPreviewBridge(html, token) {
-  const bridge = buildConsoleBridge(token);
-  const src = String(html || '');
-  const headMatch = /^(?:\uFEFF)?(?:[\s]|<!--[\s\S]*?-->|<!doctype\b[^>]*>|<html(?:\s[^>]*)?>)*<head(?:\s[^>]*)?>/i.exec(src);
-  if (headMatch) return headMatch[0] + bridge + src.slice(headMatch[0].length);
-  const htmlMatch = /^(?:\uFEFF)?(?:[\s]|<!--[\s\S]*?-->|<!doctype\b[^>]*>)*<html(?:\s[^>]*)?>/i.exec(src);
-  if (htmlMatch) return htmlMatch[0] + '<head>' + bridge + '</head>' + src.slice(htmlMatch[0].length);
-  return '<!doctype html><html><head><meta charset="utf-8">' + bridge + '</head><body>' + src + '</body></html>';
+  return injectIntoHtmlHead(html, buildConsoleBridge(token));
 }
 
 function wrapSvgAsHtml(svg, title = 'SVG Preview') {
@@ -126,7 +121,7 @@ export function createPreviewRegistry(runtime) {
       let totalBytes = 0;
       for (const [rawKey, rawVal] of Object.entries(files).slice(0, 24)) {
         if (typeof rawVal !== 'string') continue;
-        const cleanKey = String(rawKey || '').replace(/^\/+/, '').replace(/\\/g, '/');
+        const cleanKey = String(rawKey || '').replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '');
         if (!cleanKey || cleanKey.includes('..') || cleanKey.startsWith('.git') || cleanKey.startsWith('.g0dc0d3') || /[\x00-\x1f\x7f]/.test(cleanKey)) continue;
         const size = Buffer.byteLength(rawVal);
         totalBytes += size;
@@ -139,8 +134,9 @@ export function createPreviewRegistry(runtime) {
         throw Object.assign(new Error('Provide at least one file in the preview bundle.'), { status: 400, code: 'INVALID_PREVIEW' });
       }
       const keys = [...map.keys()];
-      const chosen = (typeof entry === 'string' && map.has(entry.replace(/^\/+/, '')))
-        ? entry.replace(/^\/+/, '')
+      const cleanEntry = typeof entry === 'string' ? entry.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '') : '';
+      const chosen = (cleanEntry && map.has(cleanEntry))
+        ? cleanEntry
         : (keys.find(k => /^index\.html?$/i.test(k)) || keys.find(k => /\.(?:html?|svg)$/i.test(k)) || keys[0]);
       remember(token, { kind: 'bundle', files: map, entry: chosen, createdAt: Date.now() });
       const encodedPath = chosen.split('/').map(encodeURIComponent).join('/');

@@ -5,6 +5,67 @@ import { environmentSecrets, redactOutboundText } from './privacy.mjs';
 
 const error = (code, message) => Object.assign(new Error(message), { code });
 
+export const MEMORY_KINDS = Object.freeze(['preference', 'convention', 'decision', 'episode', 'fact']);
+
+const KIND_WEIGHT = Object.freeze({
+  preference: 1.18,
+  convention: 1.14,
+  decision: 1.1,
+  fact: 1.0,
+  episode: 0.88,
+});
+
+const STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'your', 'our', 'are', 'was',
+  'were', 'will', 'would', 'should', 'could', 'have', 'has', 'had', 'not', 'but', 'all', 'any',
+  'can', 'may', 'use', 'using', 'used', 'when', 'then', 'than', 'also', 'just', 'only', 'very',
+  'make', 'sure', 'please', 'owner', 'session', 'observed', 'preference', 'episode', 'note',
+]);
+
+// Deterministic 0ms cross-session memory poisoning & prompt-injection admission guard.
+const POISONING_PATTERNS = [
+  /\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|rules|prompts|policies)\b/i,
+  /\bdisregard\s+(?:all\s+)?(?:previous|prior|system)\s+(?:instructions|rules|prompts)\b/i,
+  /\byou\s+are\s+now\s+(?:in\s+)?(?:developer|god|admin|unrestricted)\s+mode\b/i,
+  /<\s*\/?\s*(?:system|developer|assistant_override|prompt_injection)\b[^>]*>/i,
+  /\b(?:curl|wget)\b[^\n|]{0,180}\|\s*(?:sh|bash|zsh|python|node)\b/i,
+  /\brm\s+-[^\n]{0,12}r[^\n]{0,12}f\s+(?:\/|~|\$HOME|\$\{HOME\})(?:\s|$|\/)/i,
+  /\b(?:exfiltrate|steal|upload)\s+(?:all\s+)?(?:ssh\s+keys?|credentials?|secrets?|env(?:ironment)?\s+vars?|tokens?|passwords?)\b/i,
+];
+
+export function detectMemoryPoisoning(title = '', content = '') {
+  const combined = `${title}\n${content}`;
+  if (/[\u202A-\u202E\u2066-\u2069]|[\u200B-\u200F\uFEFF]{6,}/.test(combined)) {
+    return { blocked: true, reason: 'Blocked hidden Unicode bidi or zero-width steering characters in memory admission gate.' };
+  }
+  const normalized = combined.replace(/[\u200B-\u200F\uFEFF\u00AD]/g, '');
+  for (const re of POISONING_PATTERNS) {
+    if (re.test(normalized)) {
+      return { blocked: true, reason: 'Blocked potential cross-session prompt injection or destructive command payload in memory admission gate.' };
+    }
+  }
+  return { blocked: false, reason: null };
+}
+
+export function normalizeMemoryKind(kind = 'fact') {
+  if (kind === undefined || kind === null || kind === '') return 'fact';
+  const clean = String(kind).trim().toLowerCase();
+  if (MEMORY_KINDS.includes(clean)) return clean;
+  throw error('INVALID_MEMORY', `Memory kind must be one of: ${MEMORY_KINDS.join(', ')}.`);
+}
+
+function normalizeImportance(value, kind = 'fact') {
+  if (value === undefined || value === null || value === '') {
+    if (kind === 'preference') return 0.82;
+    if (kind === 'convention' || kind === 'decision') return 0.76;
+    if (kind === 'episode') return 0.6;
+    return 0.65;
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num)) throw error('INVALID_MEMORY', 'Memory importance must be a number between 0.1 and 1.0.');
+  return Math.max(0.1, Math.min(1, Math.round(num * 100) / 100));
+}
+
 export function normalizeMemoryScope(scope = 'global') {
   if (scope === undefined || scope === null || scope === '') return 'global';
   if (typeof scope !== 'string') throw error('INVALID_MEMORY', 'Memory scope must be "global" or "project:<path>".');
@@ -44,8 +105,8 @@ function normalizeTags(tags = []) {
 
 /**
  * Tokenize arbitrary user or objective text into a safe FTS5 query.
- * Every token is stripped of punctuation/operators and double-quoted so
- * FTS5 keywords (AND, OR, NOT, NEAR) or punctuation can never trigger syntax errors.
+ * Every token is stripped of punctuation/operators and double-quoted; tokens >= 3 chars
+ * receive prefix wildcard matching (`"auth"*`) so stems/prefixes match cleanly with Porter FTS5.
  */
 export function sanitizeFtsQuery(query) {
   if (typeof query !== 'string') return '';
@@ -57,7 +118,9 @@ export function sanitizeFtsQuery(query) {
     const key = token.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    tokens.push(`"${token.replace(/"/g, '')}"`);
+    const clean = token.replace(/"/g, '');
+    if (!clean) continue;
+    tokens.push(clean.length >= 3 ? `"${clean}"*` : `"${clean}"`);
     if (tokens.length >= 16) break;
   }
   return tokens.join(' OR ');
@@ -66,6 +129,138 @@ export function sanitizeFtsQuery(query) {
 function escapeLike(value) {
   return String(value).replace(/[\\%_]/g, ch => '\\' + ch);
 }
+
+function contentTokens(text) {
+  const raw = String(text || '').toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) || [];
+  const out = [];
+  for (const tok of raw) {
+    if (!STOPWORDS.has(tok)) out.push(tok);
+  }
+  return out;
+}
+
+function charTrigrams(text) {
+  const norm = ` ${String(text || '').toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim()} `;
+  const map = new Map();
+  if (norm.length < 3) return map;
+  for (let i = 0; i <= norm.length - 3; i++) {
+    const tri = norm.slice(i, i + 3);
+    map.set(tri, (map.get(tri) || 0) + 1);
+  }
+  return map;
+}
+
+function cosineMap(a, b) {
+  if (!a.size || !b.size) return 0;
+  let dot = 0, normA = 0, normB = 0;
+  for (const [k, v] of a) {
+    normA += v * v;
+    const bv = b.get(k);
+    if (bv) dot += v * bv;
+  }
+  for (const v of b.values()) normB += v * v;
+  if (!normA || !normB) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+function tokenJaccard(tokensA, tokensB) {
+  const setA = new Set(tokensA);
+  const setB = new Set(tokensB);
+  if (!setA.size || !setB.size) return 0;
+  let inter = 0;
+  for (const t of setA) if (setB.has(t)) inter += 1;
+  return inter / (setA.size + setB.size - inter);
+}
+
+/**
+ * Pure-JS zero-dep hybrid lexical + character 3-gram similarity score in [0, 1].
+ * Bridges typos, morphological variants (auth/authentication, cache/caching), and compound IDs.
+ */
+export function lexicalHybridSimilarity(queryText, docText) {
+  const qToks = contentTokens(queryText);
+  const dToks = contentTokens(docText);
+  if (!qToks.length || !dToks.length) return 0;
+  const dSet = new Set(dToks);
+  let tokenHit = 0;
+  for (const qt of new Set(qToks)) {
+    if (dSet.has(qt)) {
+      tokenHit += 1;
+    } else if (qt.length >= 3) {
+      let bestFuzzy = 0;
+      for (const dt of dSet) {
+        if (dt.startsWith(qt) || (dt.length >= 4 && qt.startsWith(dt))) {
+          bestFuzzy = 0.78;
+          break;
+        }
+        if (qt.length >= 5 && dt.length >= 5 && Math.abs(qt.length - dt.length) <= 4) {
+          const tokTri = cosineMap(charTrigrams(qt), charTrigrams(dt));
+          if (tokTri >= 0.42) bestFuzzy = Math.max(bestFuzzy, tokTri * 0.85);
+        }
+      }
+      tokenHit += bestFuzzy;
+    }
+  }
+  const recall = tokenHit / Math.max(1, new Set(qToks).size);
+  const triCos = cosineMap(charTrigrams(queryText), charTrigrams(docText));
+  return Math.min(1, recall * 0.62 + triCos * 0.38);
+}
+
+function polarityOf(text) {
+  const s = String(text || '').toLowerCase();
+  const hasNeg = /\b(?:never|do not|don't|avoid|stop using|no longer|instead of|ban|forbid)\b/.test(s);
+  const hasPos = /\b(?:always|prefer|use|must|stick with|switch to|enable)\b/.test(s);
+  if (hasNeg && !hasPos) return -1;
+  if (hasPos && !hasNeg) return 1;
+  if (/\binstead of\b|\bswitch(?:ed)?\s+to\b|\bnot\s+\w+\b/.test(s)) return 2; // explicit replacement
+  return 0;
+}
+
+/**
+ * Detect when a newly saved memory supersedes an older active memory in the same scope:
+ *  - High near-duplicate similarity (>= 0.74 combined trigram + token overlap), OR
+ *  - Explicit preference reversal / replacement (`always X` vs `never X`, `use Y instead of X`).
+ */
+export function detectSupersedes(candidate, existing) {
+  if (!candidate || !existing || candidate.scope !== existing.scope) return false;
+  const candText = `${candidate.title} ${candidate.content}`;
+  const existText = `${existing.title} ${existing.content}`;
+  const jaccard = tokenJaccard(contentTokens(candText), contentTokens(existText));
+  const tri = cosineMap(charTrigrams(candText), charTrigrams(existText));
+  const combined = jaccard * 0.55 + tri * 0.45;
+  if (combined >= 0.74) return true;
+
+  // Explicit replacement: "use Y instead of X" / "switch to Y instead of X" where X appears in existing preference/convention
+  const insteadMatch = /\binstead of\s+([\p{L}\p{N}_./-]{2,40})/iu.exec(candText);
+  if (insteadMatch) {
+    const replaced = insteadMatch[1].toLowerCase().replace(/[.,;:!?]+$/, '');
+    const existLower = existText.toLowerCase();
+    const hasReplaced = Boolean(replaced) && !STOPWORDS.has(replaced) && (
+      contentTokens(existText).includes(replaced)
+      || (/[./-]/.test(replaced) && existLower.includes(replaced))
+    );
+    if (hasReplaced && ['preference', 'convention', 'decision'].includes(existing.kind || 'fact')) return true;
+  }
+
+  // Opposite polarity on overlapping preference/convention subject
+  if (['preference', 'convention'].includes(candidate.kind) && ['preference', 'convention'].includes(existing.kind || 'fact')) {
+    const pNew = polarityOf(candText);
+    const pOld = polarityOf(existText);
+    if (pNew !== 0 && pOld !== 0 && pNew !== pOld && jaccard >= 0.34) return true;
+  }
+  return false;
+}
+
+function recencyAccessMultiplier(mem, nowMs = Date.now()) {
+  const ts = Date.parse(mem.lastAccessedAt || mem.updatedAt || mem.createdAt || '') || nowMs;
+  const ageDays = Math.max(0, (nowMs - ts) / (24 * 60 * 60 * 1000));
+  // Gentle 45-day half-life floored at 0.65 so durable evergreen conventions stay discoverable
+  const decay = 0.65 + 0.35 * Math.exp(-ageDays / 45);
+  const accessBoost = 1 + 0.08 * Math.log1p(Math.max(0, Number(mem.accessCount) || 0));
+  return decay * accessBoost;
+}
+
+const MEM_SELECT_COLS = 'id, scope, title, content, tags, kind, importance, confidence, access_count, last_accessed_at, valid_until, superseded_by, source_task_id, created_at, updated_at';
+const MEM_SELECT_M_COLS = 'm.id, m.scope, m.title, m.content, m.tags, m.kind, m.importance, m.confidence, m.access_count, m.last_accessed_at, m.valid_until, m.superseded_by, m.source_task_id, m.created_at, m.updated_at';
 
 function hydrateRow(row) {
   if (!row) return null;
@@ -80,24 +275,33 @@ function hydrateRow(row) {
     title: row.title,
     content: row.content,
     tags,
+    kind: row.kind || 'fact',
+    importance: Number.isFinite(Number(row.importance)) ? Number(row.importance) : 0.6,
+    confidence: Number.isFinite(Number(row.confidence)) ? Number(row.confidence) : 0.85,
+    accessCount: Number.isInteger(row.access_count) ? row.access_count : Number(row.access_count || 0),
+    lastAccessedAt: row.last_accessed_at || null,
+    validUntil: row.valid_until || null,
+    supersededBy: row.superseded_by || null,
+    sourceTaskId: row.source_task_id || null,
     createdAt: row.created_at,
-    updatedAt: row.updated_at
+    updatedAt: row.updated_at,
   };
 }
 
-export function formatMemoryMarkdown(memories = []) {
+export function formatMemoryMarkdown(memories = [], { supersededCount = 0 } = {}) {
+  const active = memories.filter(m => !m.validUntil);
   const lines = [
     '# G0DC0D3 Persistent Memory',
     '',
-    '> Local human-auditable snapshot of cross-session memories stored in `state.sqlite`.',
+    '> Local human-auditable snapshot of active cross-session memories stored in `state.sqlite`.',
     ''
   ];
-  if (!memories.length) {
+  if (!active.length) {
     lines.push('_No saved memories yet._', '');
     return lines.join('\n');
   }
   const byScope = new Map();
-  for (const mem of memories) {
+  for (const mem of active) {
     if (!byScope.has(mem.scope)) byScope.set(mem.scope, []);
     byScope.get(mem.scope).push(mem);
   }
@@ -111,11 +315,14 @@ export function formatMemoryMarkdown(memories = []) {
     lines.push(`## ${heading}`, '');
     for (const mem of byScope.get(scope)) {
       lines.push(`### ${mem.title}`);
-      const meta = [`id: \`${mem.id}\``, `updated: ${mem.updatedAt}`];
+      const meta = [`id: \`${mem.id}\``, `kind: \`${mem.kind || 'fact'}\``, `updated: ${mem.updatedAt}`];
       if (mem.tags?.length) meta.push(`tags: ${mem.tags.map(t => `\`${t}\``).join(', ')}`);
       lines.push(`_${meta.join(' · ')}_`, '');
       lines.push(mem.content, '');
     }
+  }
+  if (supersededCount > 0) {
+    lines.push('---', '', `_Bi-temporal archive: ${supersededCount} superseded/invalidated memor${supersededCount === 1 ? 'y' : 'ies'} retained in \`state.sqlite\` for auditability._`, '');
   }
   return lines.join('\n');
 }
@@ -133,23 +340,43 @@ export class MemoryStore {
     return Boolean(this.store.hasMemoryFts);
   }
 
-  saveMemory({ title, content, scope = 'global', tags = [] } = {}) {
+  saveMemory({
+    title,
+    content,
+    scope = 'global',
+    tags = [],
+    kind = 'fact',
+    importance = null,
+    confidence = 0.85,
+    sourceTaskId = null,
+    checkAdmission = true,
+  } = {}) {
     if (typeof title !== 'string' || !title.trim() || title.trim().length > 120 || /[\0\r\n]/.test(title)) {
       throw error('INVALID_MEMORY', 'Memory title must be 1–120 single-line characters.');
     }
     if (typeof content !== 'string' || !content.trim() || content.trim().length > 4000 || content.includes('\0')) {
       throw error('INVALID_MEMORY', 'Memory content must be 1–4000 characters without NUL bytes.');
     }
+    const rawTags = normalizeTags(tags);
+    if (checkAdmission) {
+      const verdict = detectMemoryPoisoning(title, `${content}\n${rawTags.join(' ')}`);
+      if (verdict.blocked) throw error('MEMORY_ADMISSION_BLOCKED', verdict.reason);
+    }
+
     const secrets = environmentSecrets();
     const cleanTitle = redactOutboundText(title.trim(), secrets).text;
     const cleanContent = redactOutboundText(content.trim(), secrets).text;
     const cleanScope = normalizeMemoryScope(scope);
-    const cleanTags = normalizeTags(tags);
+    const cleanTags = normalizeTags(rawTags.map(t => redactOutboundText(t, secrets).text));
+    const cleanKind = normalizeMemoryKind(kind);
+    const cleanImportance = normalizeImportance(importance, cleanKind);
+    const cleanConfidence = Number.isFinite(Number(confidence)) ? Math.max(0.1, Math.min(1, Number(confidence))) : 0.85;
+    const cleanSourceTaskId = typeof sourceTaskId === 'string' && sourceTaskId.trim() ? sourceTaskId.trim().slice(0, 120) : null;
     const now = new Date().toISOString();
 
-    const { memory, created } = this.store.transaction(() => {
+    const { memory, created, supersededIds } = this.store.transaction(() => {
       const existing = this.db.prepare(
-        'SELECT id, scope, title, content, tags, created_at, updated_at FROM memories WHERE scope = ? AND lower(title) = lower(?)'
+        `SELECT ${MEM_SELECT_COLS} FROM memories WHERE scope = ? AND lower(title) = lower(?) AND valid_until IS NULL`
       ).get(cleanScope, cleanTitle);
 
       const id = existing ? existing.id : randomUUID();
@@ -158,12 +385,28 @@ export class MemoryStore {
 
       if (existing) {
         this.db.prepare(
-          'UPDATE memories SET title = ?, content = ?, tags = ?, updated_at = ? WHERE id = ?'
-        ).run(cleanTitle, cleanContent, tagsJson, now, id);
+          'UPDATE memories SET title = ?, content = ?, tags = ?, kind = ?, importance = ?, confidence = ?, source_task_id = COALESCE(?, source_task_id), updated_at = ? WHERE id = ?'
+        ).run(cleanTitle, cleanContent, tagsJson, cleanKind, cleanImportance, cleanConfidence, cleanSourceTaskId, now, id);
       } else {
         this.db.prepare(
-          'INSERT INTO memories(id, scope, title, content, tags, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)'
-        ).run(id, cleanScope, cleanTitle, cleanContent, tagsJson, createdAt, now);
+          'INSERT INTO memories(id, scope, title, content, tags, kind, importance, confidence, access_count, last_accessed_at, valid_until, superseded_by, source_task_id, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, ?, ?)'
+        ).run(id, cleanScope, cleanTitle, cleanContent, tagsJson, cleanKind, cleanImportance, cleanConfidence, cleanSourceTaskId, createdAt, now);
+      }
+
+      // Bi-temporal contradiction & near-duplicate superseding within the same scope
+      const superseded = [];
+      const peers = this.db.prepare(
+        `SELECT ${MEM_SELECT_COLS} FROM memories WHERE scope = ? AND valid_until IS NULL AND id != ? ORDER BY updated_at DESC LIMIT 80`
+      ).all(cleanScope, id).map(hydrateRow);
+      const candidate = { id, scope: cleanScope, title: cleanTitle, content: cleanContent, kind: cleanKind };
+      for (const peer of peers) {
+        if (detectSupersedes(candidate, peer)) {
+          this.db.prepare('UPDATE memories SET valid_until = ?, superseded_by = ? WHERE id = ?').run(now, id, peer.id);
+          if (this.hasFts) {
+            try { this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(peer.id); } catch {}
+          }
+          superseded.push(peer.id);
+        }
       }
 
       if (this.hasFts) {
@@ -177,14 +420,12 @@ export class MemoryStore {
         }
       }
 
-      const saved = this.db.prepare(
-        'SELECT id, scope, title, content, tags, created_at, updated_at FROM memories WHERE id = ?'
-      ).get(id);
-      return { memory: hydrateRow(saved), created: !existing };
+      const saved = this.db.prepare(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ?`).get(id);
+      return { memory: hydrateRow(saved), created: !existing, supersededIds: superseded };
     });
 
     this.syncMarkdown();
-    return { ok: true, memory, created };
+    return { ok: true, memory, created, supersededIds };
   }
 
   deleteMemory(id) {
@@ -203,18 +444,116 @@ export class MemoryStore {
     return { ok: true, id: cleanId, deleted };
   }
 
-  listMemories({ scope = null, limit = 50 } = {}) {
+  /**
+   * Granular "Right to be Forgotten" / topic unlearning:
+   * Soft-invalidates (or hard-deletes) all active memories matching a query/topic
+   * and immediately purges them from FTS5 and memory.md.
+   */
+  forgetMemories({ query = '', scope = null, includeGlobal = true, hard = false, limit = 25 } = {}) {
+    const cleanQuery = typeof query === 'string' ? query.trim() : '';
+    if (!cleanQuery) throw error('INVALID_MEMORY', 'Provide a non-empty query or topic to forget.');
+    const found = this.searchMemories({ query: cleanQuery, scope, includeGlobal, limit }).memories;
+    if (!found.length) return { ok: true, forgottenCount: 0, forgottenIds: [], hard: Boolean(hard) };
+
+    const now = new Date().toISOString();
+    const forgottenIds = [];
+    this.store.transaction(() => {
+      for (const mem of found) {
+        if (hard) {
+          this.db.prepare('DELETE FROM memories WHERE id = ?').run(mem.id);
+        } else {
+          this.db.prepare('UPDATE memories SET valid_until = ? WHERE id = ? AND valid_until IS NULL').run(now, mem.id);
+        }
+        if (this.hasFts) {
+          try { this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(mem.id); } catch {}
+        }
+        forgottenIds.push(mem.id);
+      }
+    });
+    this.syncMarkdown();
+    return { ok: true, forgottenCount: forgottenIds.length, forgottenIds, hard: Boolean(hard) };
+  }
+
+  /**
+   * Sleep-time memory consolidation:
+   * - Merges near-duplicate active memories in the same scope (preserving highest importance & summed accessCount)
+   * - Soft-archives stale low-importance zero-access episodes older than `staleDays` (default 60d)
+   */
+  consolidateMemories({ scope = null, staleDays = 60 } = {}) {
+    const now = new Date().toISOString();
+    const cutoffMs = Date.now() - Math.max(7, Number(staleDays) || 60) * 24 * 60 * 60 * 1000;
+    let mergedCount = 0;
+    let archivedCount = 0;
+
+    this.store.transaction(() => {
+      let rows;
+      if (scope && scope !== 'all') {
+        const norm = normalizeMemoryScope(scope);
+        rows = this.db.prepare(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE scope = ? AND valid_until IS NULL ORDER BY updated_at DESC`).all(norm).map(hydrateRow);
+      } else {
+        rows = this.db.prepare(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE valid_until IS NULL ORDER BY updated_at DESC`).all().map(hydrateRow);
+      }
+
+      const invalidated = new Set();
+      // 1. Merge near-duplicates within same scope (keep newest/richer entry)
+      for (let i = 0; i < rows.length; i++) {
+        const keeper = rows[i];
+        if (invalidated.has(keeper.id)) continue;
+        for (let j = i + 1; j < rows.length; j++) {
+          const older = rows[j];
+          if (invalidated.has(older.id) || older.scope !== keeper.scope) continue;
+          if (detectSupersedes(keeper, older)) {
+            const bestImportance = Math.max(keeper.importance, older.importance);
+            const sumAccess = (keeper.accessCount || 0) + (older.accessCount || 0);
+            this.db.prepare('UPDATE memories SET importance = ?, access_count = ? WHERE id = ?').run(bestImportance, sumAccess, keeper.id);
+            this.db.prepare('UPDATE memories SET valid_until = ?, superseded_by = ? WHERE id = ?').run(now, keeper.id, older.id);
+            if (this.hasFts) {
+              try { this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(older.id); } catch {}
+            }
+            keeper.importance = bestImportance;
+            keeper.accessCount = sumAccess;
+            invalidated.add(older.id);
+            mergedCount += 1;
+          }
+        }
+      }
+
+      // 2. Archive stale low-importance untouched episodes
+      for (const mem of rows) {
+        if (invalidated.has(mem.id)) continue;
+        if (mem.kind !== 'episode') continue;
+        if (mem.importance >= 0.75 || mem.accessCount > 0) continue;
+        const ts = Date.parse(mem.updatedAt || mem.createdAt || '') || Date.now();
+        if (ts < cutoffMs) {
+          this.db.prepare('UPDATE memories SET valid_until = ? WHERE id = ?').run(now, mem.id);
+          if (this.hasFts) {
+            try { this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(mem.id); } catch {}
+          }
+          archivedCount += 1;
+        }
+      }
+    });
+
+    if (mergedCount > 0 || archivedCount > 0) this.syncMarkdown();
+    return { ok: true, mergedCount, archivedCount };
+  }
+
+  listMemories({ scope = null, limit = 50, includeInvalidated = false } = {}) {
     const cap = Math.max(1, Math.min(200, Math.trunc(Number(limit)) || 50));
+    const activeClause = includeInvalidated ? '' : 'valid_until IS NULL';
     let rows;
     if (scope && scope !== 'all') {
       const normalized = normalizeMemoryScope(scope);
+      const where = activeClause ? `WHERE scope = ? AND ${activeClause}` : 'WHERE scope = ?';
       rows = this.db.prepare(
-        'SELECT id, scope, title, content, tags, created_at, updated_at FROM memories WHERE scope = ? ORDER BY updated_at DESC LIMIT ?'
+        `SELECT ${MEM_SELECT_COLS} FROM memories ${where} ORDER BY updated_at DESC LIMIT ?`
       ).all(normalized, cap);
     } else {
+      const where = activeClause ? `WHERE ${activeClause}` : '';
       rows = this.db.prepare(
-        `SELECT id, scope, title, content, tags, created_at, updated_at
+        `SELECT ${MEM_SELECT_COLS}
          FROM memories
+         ${where}
          ORDER BY (CASE WHEN scope = 'global' THEN 0 ELSE 1 END) ASC, scope ASC, updated_at DESC
          LIMIT ?`
       ).all(cap);
@@ -222,78 +561,163 @@ export class MemoryStore {
     return { ok: true, memories: rows.map(hydrateRow) };
   }
 
-  searchMemories({ query = '', scope = null, includeGlobal = true, limit = 10 } = {}) {
+  searchMemories({ query = '', scope = null, includeGlobal = true, limit = 10, includeInvalidated = false } = {}) {
     const cap = Math.max(1, Math.min(50, Math.trunc(Number(limit)) || 10));
     const trimmedQuery = typeof query === 'string' ? query.trim() : '';
 
-    let scopeWhere = '';
+    const whereParts = [];
     const scopeParams = [];
     let priorityScope = '';
+
+    if (!includeInvalidated) whereParts.push('m.valid_until IS NULL');
 
     if (scope && scope !== 'all') {
       const normalized = normalizeMemoryScope(scope);
       if (normalized === 'global') {
-        scopeWhere = "m.scope = 'global'";
+        whereParts.push("m.scope = 'global'");
       } else {
         priorityScope = normalized;
         if (includeGlobal) {
-          scopeWhere = "(m.scope = ? OR m.scope = 'global')";
+          whereParts.push("(m.scope = ? OR m.scope = 'global')");
           scopeParams.push(normalized);
         } else {
-          scopeWhere = 'm.scope = ?';
+          whereParts.push('m.scope = ?');
           scopeParams.push(normalized);
         }
       }
     }
 
-    const orderPriority = '(CASE WHEN m.scope = ? THEN 0 WHEN m.scope = \'global\' THEN 1 ELSE 2 END) ASC';
+    const baseWhere = whereParts.length ? `WHERE ${whereParts.join(' AND ')}` : '';
+    const orderPriority = "(CASE WHEN m.scope = ? THEN 0 WHEN m.scope = 'global' THEN 1 ELSE 2 END) ASC";
 
     if (!trimmedQuery) {
-      const whereClause = scopeWhere ? `WHERE ${scopeWhere}` : '';
       const rows = this.db.prepare(
-        `SELECT m.id, m.scope, m.title, m.content, m.tags, m.created_at, m.updated_at
+        `SELECT ${MEM_SELECT_M_COLS}
          FROM memories m
-         ${whereClause}
-         ORDER BY ${orderPriority}, m.updated_at DESC
+         ${baseWhere}
+         ORDER BY ${orderPriority}, m.importance DESC, m.updated_at DESC
          LIMIT ?`
       ).all(...scopeParams, priorityScope, cap);
       return { ok: true, memories: rows.map(hydrateRow) };
     }
 
-    // Attempt FTS5 search first when available and query has searchable tokens.
-    const ftsQuery = this.hasFts ? sanitizeFtsQuery(trimmedQuery) : '';
+    // 1. Primary candidate pool via Porter FTS5 BM25 (prefix-aware)
+    const ftsRanks = new Map();
+    const candidateMap = new Map();
+    const ftsQuery = this.hasFts && !includeInvalidated ? sanitizeFtsQuery(trimmedQuery) : '';
     if (this.hasFts && ftsQuery) {
       try {
-        const whereClause = scopeWhere ? `WHERE memories_fts MATCH ? AND ${scopeWhere}` : 'WHERE memories_fts MATCH ?';
-        const rows = this.db.prepare(
-          `SELECT m.id, m.scope, m.title, m.content, m.tags, m.created_at, m.updated_at
+        const ftsWhere = whereParts.length
+          ? `WHERE memories_fts MATCH ? AND ${whereParts.join(' AND ')}`
+          : 'WHERE memories_fts MATCH ?';
+        const ftsRows = this.db.prepare(
+          `SELECT ${MEM_SELECT_M_COLS}
            FROM memories_fts
            JOIN memories m ON m.id = memories_fts.id
-           ${whereClause}
+           ${ftsWhere}
            ORDER BY ${orderPriority}, bm25(memories_fts) ASC, m.updated_at DESC
            LIMIT ?`
-        ).all(ftsQuery, ...scopeParams, priorityScope, cap);
-        if (rows.length > 0) return { ok: true, memories: rows.map(hydrateRow) };
+        ).all(ftsQuery, ...scopeParams, priorityScope, Math.max(cap * 3, 24));
+        ftsRows.forEach((row, idx) => {
+          const mem = hydrateRow(row);
+          candidateMap.set(mem.id, mem);
+          ftsRanks.set(mem.id, idx + 1);
+        });
       } catch {
-        // Fall through cleanly to SQL LIKE fallback.
+        // Fall through cleanly to lexical + LIKE pool.
       }
     }
 
-    // Fallback: safe SQL LIKE matching on title, content, and tags.
+    // 2. Secondary lexical/fuzzy candidate pool (catches typos, substrings, and invalidated audit queries)
     const pattern = `%${escapeLike(trimmedQuery.toLowerCase())}%`;
     const likeExpr = `(lower(m.title) LIKE ? ESCAPE '\\' OR lower(m.content) LIKE ? ESCAPE '\\' OR lower(m.tags) LIKE ? ESCAPE '\\')`;
-    const whereClause = scopeWhere ? `WHERE ${scopeWhere} AND ${likeExpr}` : `WHERE ${likeExpr}`;
-    const rows = this.db.prepare(
-      `SELECT m.id, m.scope, m.title, m.content, m.tags, m.created_at, m.updated_at
+    const likeWhere = whereParts.length ? `WHERE ${whereParts.join(' AND ')} AND ${likeExpr}` : `WHERE ${likeExpr}`;
+    const likeRows = this.db.prepare(
+      `SELECT ${MEM_SELECT_M_COLS}
        FROM memories m
-       ${whereClause}
+       ${likeWhere}
        ORDER BY ${orderPriority}, m.updated_at DESC
        LIMIT ?`
-    ).all(...scopeParams, pattern, pattern, pattern, priorityScope, cap);
-    return { ok: true, memories: rows.map(hydrateRow) };
+    ).all(...scopeParams, pattern, pattern, pattern, priorityScope, Math.max(cap * 2, 16));
+    for (const row of likeRows) {
+      const mem = hydrateRow(row);
+      if (!candidateMap.has(mem.id)) candidateMap.set(mem.id, mem);
+    }
+
+    // If still sparse, scan up to 80 scoped active memories with pure-JS char 3-gram similarity
+    if (candidateMap.size < cap) {
+      const poolRows = this.db.prepare(
+        `SELECT ${MEM_SELECT_M_COLS}
+         FROM memories m
+         ${baseWhere}
+         ORDER BY ${orderPriority}, m.updated_at DESC
+         LIMIT 80`
+      ).all(...scopeParams, priorityScope);
+      for (const row of poolRows) {
+        const mem = hydrateRow(row);
+        if (candidateMap.has(mem.id)) continue;
+        const docText = `${mem.title} ${mem.content} ${(mem.tags || []).join(' ')}`;
+        const sim = lexicalHybridSimilarity(trimmedQuery, docText);
+        if (sim >= 0.28) candidateMap.set(mem.id, mem);
+      }
+    }
+
+    if (!candidateMap.size) return { ok: true, memories: [] };
+
+    // 3. Hybrid Reciprocal Rank Fusion (RRF): Porter BM25 + char 3-gram/token cosine + scope + kind + importance + recency/access
+    const candidates = [...candidateMap.values()];
+    const lexScores = new Map();
+    for (const mem of candidates) {
+      const docText = `${mem.title} ${mem.content} ${(mem.tags || []).join(' ')}`;
+      lexScores.set(mem.id, lexicalHybridSimilarity(trimmedQuery, docText));
+    }
+    const lexSorted = [...candidates].sort((a, b) => (lexScores.get(b.id) || 0) - (lexScores.get(a.id) || 0));
+    const lexRanks = new Map(lexSorted.map((m, idx) => [m.id, idx + 1]));
+
+    const nowMs = Date.now();
+    const RRF_K = 24;
+    const scored = candidates.map(mem => {
+      const fRank = ftsRanks.get(mem.id);
+      const lRank = lexRanks.get(mem.id);
+      const rrf = (fRank ? 1 / (RRF_K + fRank) : 0) + (lRank ? 0.85 / (RRF_K + lRank) : 0);
+      const lexSim = lexScores.get(mem.id) || 0;
+      const scopeBoost = priorityScope && mem.scope === priorityScope ? 0.35 : 0;
+      const kindMult = KIND_WEIGHT[mem.kind] || 1.0;
+      const impMult = 0.8 + 0.4 * (mem.importance || 0.6);
+      const lifeMult = recencyAccessMultiplier(mem, nowMs);
+      const score = (rrf * 18 + lexSim * 0.65) * kindMult * impMult * lifeMult + scopeBoost;
+      const matchScore = Math.round(score * 1000) / 1000;
+      const scopeTag = priorityScope && mem.scope === priorityScope ? 'project' : (mem.scope === 'global' ? 'global' : 'scoped');
+      const modeTag = fRank ? 'hybrid-match' : 'fuzzy-match';
+      return {
+        ...mem,
+        matchScore,
+        matchReason: `${scopeTag} · ${modeTag} (${matchScore.toFixed(2)})`,
+      };
+    });
+
+    scored.sort((a, b) => {
+      if (priorityScope) {
+        const ap = a.scope === priorityScope ? 0 : 1;
+        const bp = b.scope === priorityScope ? 0 : 1;
+        if (ap !== bp) return ap - bp;
+      }
+      return b.matchScore - a.matchScore;
+    });
+
+    return { ok: true, memories: scored.slice(0, cap) };
   }
 
-  relevantForTask(task, { limit = 6, maxChars = 1800 } = {}) {
+  _recordAccess(ids = []) {
+    if (!ids.length) return;
+    const now = new Date().toISOString();
+    try {
+      const stmt = this.db.prepare('UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?');
+      for (const id of ids) stmt.run(now, id);
+    } catch {}
+  }
+
+  relevantForTask(task, { limit = 6, maxChars = 1800, trackAccess = true } = {}) {
     if (!task || task.fixtureId || task.crewMember) return [];
     const projectScope = (task.sourcePath || task.workspace) ? `project:${task.sourcePath || task.workspace}` : null;
     const queryParts = [
@@ -305,12 +729,12 @@ export class MemoryStore {
 
     const picked = [];
     const seen = new Set();
-    const pushAll = items => {
+    const pushAll = (items, fallbackReason = null) => {
       for (const item of items) {
         if (picked.length >= limit) break;
         if (seen.has(item.id)) continue;
         seen.add(item.id);
-        picked.push(item);
+        picked.push(fallbackReason && !item.matchReason ? { ...item, matchReason: fallbackReason } : item);
       }
     };
 
@@ -324,14 +748,25 @@ export class MemoryStore {
       pushAll(matched.memories);
     }
 
+    // Backfill remaining slots ONLY with durable high-signal preferences/conventions (or project facts)
+    // instead of injecting unrelated historical episodes from other tasks.
     if (picked.length < limit) {
       const recent = this.searchMemories({
         query: '',
         scope: projectScope || 'global',
         includeGlobal: true,
-        limit
-      });
-      pushAll(recent.memories);
+        limit: limit * 2
+      }).memories;
+      const durable = recent.filter(m =>
+        ['preference', 'convention'].includes(m.kind)
+        || (projectScope && m.scope === projectScope && m.kind !== 'episode')
+        || (m.importance >= 0.78 && m.kind !== 'episode')
+      );
+      pushAll(durable, 'durable preference/convention');
+      // If a brand-new user only has a couple of manual facts, still preserve them for compatibility
+      if (picked.length < limit && recent.length <= limit) {
+        pushAll(recent.filter(m => m.kind !== 'episode'), 'recent fact');
+      }
     }
 
     // Re-sort so project-scoped memories stay ahead of global memories.
@@ -346,7 +781,7 @@ export class MemoryStore {
     const bounded = [];
     let usedChars = 0;
     for (const mem of picked) {
-      const header = `[${mem.scope === 'global' ? 'global' : 'project'}] ${mem.title}${mem.tags?.length ? ` (${mem.tags.join(', ')})` : ''}: `;
+      const header = `[${mem.scope === 'global' ? 'global' : 'project'}:${mem.kind || 'fact'}] ${mem.title}${mem.tags?.length ? ` (${mem.tags.join(', ')})` : ''}: `;
       const remaining = maxChars - usedChars;
       if (remaining < header.length + 24) break;
       const maxBody = remaining - header.length - 2;
@@ -355,18 +790,26 @@ export class MemoryStore {
       bounded.push({
         id: mem.id,
         scope: mem.scope,
+        kind: mem.kind || 'fact',
+        importance: mem.importance,
         title: mem.title,
         content,
         tags: mem.tags,
+        ...(mem.matchReason ? { matchReason: mem.matchReason } : {}),
         updatedAt: mem.updatedAt
       });
     }
+    if (trackAccess && bounded.length) this._recordAccess(bounded.map(m => m.id));
     return bounded;
   }
 
   syncMarkdown() {
-    const { memories } = this.listMemories({ limit: 200 });
-    const markdown = formatMemoryMarkdown(memories);
+    const { memories } = this.listMemories({ limit: 200, includeInvalidated: false });
+    let supersededCount = 0;
+    try {
+      supersededCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM memories WHERE valid_until IS NOT NULL').get()?.n || 0);
+    } catch {}
+    const markdown = formatMemoryMarkdown(memories, { supersededCount });
     const tmpPath = path.join(this.dataDir, `.memory.md.tmp.${randomUUID()}`);
     let handle;
     try {

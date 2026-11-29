@@ -11,23 +11,23 @@
   <link rel="stylesheet" href="/workspace.css">
   <link rel="stylesheet" href="/themes.css">
   <link rel="stylesheet" href="/vendor/hljs-theme.css">
-  <script src="/vendor/highlight.min.js"></script>
-  <script src="/vendor/hljs-javascript.min.js"></script>
-  <script src="/vendor/hljs-typescript.min.js"></script>
-  <script src="/vendor/hljs-python.min.js"></script>
-  <script src="/vendor/hljs-bash.min.js"></script>
-  <script src="/vendor/hljs-json.min.js"></script>
-  <script src="/vendor/hljs-css.min.js"></script>
-  <script src="/vendor/hljs-xml.min.js"></script>
-  <script src="/vendor/hljs-yaml.min.js"></script>
-  <script src="/vendor/hljs-sql.min.js"></script>
-  <script src="/vendor/hljs-go.min.js"></script>
-  <script src="/vendor/hljs-rust.min.js"></script>
-  <script src="/vendor/hljs-dockerfile.min.js"></script>
-  <script src="/vendor/hljs-markdown.min.js"></script>
-  <script src="/vendor/hljs-extra.js"></script>
-  <script src="/message-format.js" defer></script>
+  <script src="/vendor/highlight.min.js" defer></script>
+  <script src="/vendor/hljs-javascript.min.js" defer></script>
+  <script src="/vendor/hljs-typescript.min.js" defer></script>
+  <script src="/vendor/hljs-python.min.js" defer></script>
+  <script src="/vendor/hljs-bash.min.js" defer></script>
+  <script src="/vendor/hljs-json.min.js" defer></script>
+  <script src="/vendor/hljs-css.min.js" defer></script>
+  <script src="/vendor/hljs-xml.min.js" defer></script>
+  <script src="/vendor/hljs-yaml.min.js" defer></script>
+  <script src="/vendor/hljs-sql.min.js" defer></script>
+  <script src="/vendor/hljs-go.min.js" defer></script>
+  <script src="/vendor/hljs-rust.min.js" defer></script>
+  <script src="/vendor/hljs-dockerfile.min.js" defer></script>
+  <script src="/vendor/hljs-markdown.min.js" defer></script>
+  <script src="/vendor/hljs-extra.js" defer></script>
   <script src="/mermaid-lite.js" defer></script>
+  <script src="/message-format.js" defer></script>
   <script src="/file-preview.js" defer></script>
   <script src="/recovery.js" defer></script>
   <script src="/alerts.js" defer></script>
@@ -65,32 +65,29 @@
   <div id="ultra-popover" class="ultra-popover hidden" role="dialog" aria-label="Ultra-Plinian mode"></div>
   <div id="effort-popover" class="ultra-popover effort-popover hidden" role="dialog" aria-label="Thinking effort"></div>
   <div id="project-popover" class="ultra-popover project-popover hidden" role="dialog" aria-label="Choose project"></div>
-  <button type="button" id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-label="Close sidebar" tabindex="-1"></button>
   <div class="app-shell">
+    <button type="button" id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-label="Close panel" tabindex="-1"></button>
     <aside class="sidebar" id="sidebar" aria-label="Projects and conversations">
       <a class="brand" href="/" id="sidebar-brand" aria-label="GODMODƎ home">
         <span class="brand-mark" aria-hidden="true"></span>
         <span class="brand-name wordmark" id="sidebar-brand-wordmark" role="img" aria-label="GodMode">GODMODƎ</span>
       </a>
-      <div class="mode-switcher" id="app-mode-switcher" role="tablist" aria-label="Switch between GODMODƎ chat and GODCODƎ workspace">
-        <button type="button" class="mode-switch-tab active" data-app-mode="godmode" role="tab" aria-selected="true" title="GODMODƎ — Sovereign local chat, browser &amp; live canvas (⌘⇧G)"><span class="wordmark" role="img" aria-label="GodMode">GODMODƎ</span></button>
-        <button type="button" class="mode-switch-tab" data-app-mode="godcode" role="tab" aria-selected="false" title="GODCODƎ — Autonomous coding workspace, repos &amp; git worktrees (⌘⇧G)"><span class="wordmark" role="img" aria-label="GodCode">GODCODƎ</span></button>
-      </div>
-      <button type="button" id="new-thread" class="new-thread-button" aria-label="New conversation"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg><span id="new-thread-label">New</span></button>
-      <button type="button" id="open-worktrees" class="sidebar-link godcode-only"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="14" cy="5" r="2"/><circle cx="10" cy="15" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h2a3 3 0 0 0 3-3V7M10 12v1"/></svg><span>Git Worktrees</span></button>
-      <button type="button" class="sidebar-link command-trigger" id="command-open" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K"><svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><span>Search</span><kbd>⌘ K</kbd></button>
+      <button type="button" id="new-thread" class="new-thread-button" aria-label="New conversation"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg><span id="new-thread-label">New chat</span></button>
+      <button type="button" id="open-worktrees" class="sidebar-link godcode-only"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="4.5" r="2"/><circle cx="6" cy="15.5" r="2"/><circle cx="14.5" cy="7.5" r="2"/><path d="M6 6.5v7M14.5 9.5c0 2.8-2.5 3.8-8.5 3.8"/></svg><span>Git Worktrees</span></button>
+      <button type="button" class="sidebar-link command-trigger" id="command-open" aria-haspopup="dialog" aria-expanded="false" aria-keyshortcuts="Meta+K Control+K"><svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><span>Search</span><kbd>⌘ K</kbd></button>
       <input id="task-search" type="search" class="hidden" placeholder="Search tasks" aria-label="Find a task" tabindex="-1">
       <div class="sidebar-section-title"><span id="sidebar-list-label">Chats</span><span id="task-count" class="number-badge">0</span></div>
+      <div class="sidebar-filter-bar hidden" id="sidebar-filter-bar" role="tablist" aria-label="Filter conversations"><button type="button" class="sidebar-filter-btn active" data-sidebar-filter="all" role="tab" aria-selected="true">All</button><button type="button" class="sidebar-filter-btn" data-sidebar-filter="chats" role="tab" aria-selected="false">Chats</button><button type="button" class="sidebar-filter-btn" data-sidebar-filter="projects" role="tab" aria-selected="false">Projects</button></div>
       <div class="task-list" id="task-list"><p class="sidebar-empty">Opening your workspace…</p></div>
       <div class="sidebar-bottom">
         <button class="sidebar-link security-posture-pill hidden" type="button" id="security-posture-pill" title="Active security posture — click to configure in Settings"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2.5 6 2.8v4.8c0 3.8-2.6 6.3-6 7.4-3.4-1.1-6-3.6-6-7.4V5.3z"/></svg><span id="security-posture-label">Hardened</span><span class="overseer-edge-badge" id="security-posture-scope"></span></button>
         <div class="sidebar-utility-strip" role="toolbar" aria-label="Quick controls">
-          <button class="sidebar-utility-btn" type="button" id="theme-toggle" aria-label="Choose theme" title="Choose theme"><svg viewBox="0 0 20 20" aria-hidden="true" id="theme-icon-dark"><circle cx="10" cy="10" r="5"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.93 4.93l1.41 1.41M13.66 13.66l1.41 1.41M4.93 15.07l1.41-1.41M13.66 6.34l1.41-1.41"/></svg><svg viewBox="0 0 20 20" aria-hidden="true" id="theme-icon-light" class="hidden"><path d="M13.4 3.6a6 6 0 1 0 3 3A7 7 0 0 1 13.4 3.6z"/></svg><span id="theme-label" class="visually-hidden">Light mode</span></button>
-          <button class="sidebar-utility-btn overseer-edge-btn" type="button" id="overseer-toggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="overseer-popover" aria-label="Overseer quick controls" title="Overseer quick controls"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.2 10s3-5 7.8-5 7.8 5 7.8 5-3 5-7.8 5-7.8-5-7.8-5Z"/><circle cx="10" cy="10" r="2.4"/></svg><span class="overseer-edge-badge" id="overseer-edge-badge">Off</span></button>
-          <button class="sidebar-utility-btn" type="button" id="schedules-sidebar-btn" aria-label="Schedules and North Star runs" title="Schedules &amp; North Star runs (/schedules · /northstar)"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.8"/><path d="M10 6.2V10l2.8 1.8"/></svg><span class="overseer-edge-badge hidden" id="schedules-edge-badge"></span></button>
-          <button class="sidebar-utility-btn" type="button" id="about-open" aria-label="About G0DM0D3" title="About G0DM0D3"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 9v5M10 6v.5"/></svg><span class="version-label" id="version-label">v0.3.0</span></button>
+          <button class="sidebar-utility-btn" type="button" id="theme-toggle" aria-label="Choose theme" title="Choose theme (10 visual themes)"><svg viewBox="0 0 20 20" aria-hidden="true" id="theme-icon-dark"><path d="M10 2.8a7.2 7.2 0 1 0 0 14.4 1.8 1.8 0 0 0 1.3-3 1.4 1.4 0 0 1 1-2.4h1.7A3.2 3.2 0 0 0 17.2 8.6 7 7 0 0 0 10 2.8Z"/><circle cx="6.8" cy="8.2" r=".95" fill="currentColor" stroke="none"/><circle cx="9.8" cy="6.2" r=".95" fill="currentColor" stroke="none"/><circle cx="13" cy="8" r=".95" fill="currentColor" stroke="none"/></svg><span id="theme-label" class="visually-hidden">Themes</span></button>
+          <button class="sidebar-utility-btn overseer-edge-btn" type="button" id="overseer-toggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="overseer-popover" aria-label="Overseer quick controls" title="Overseer · Off"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.2 10s3-5 7.8-5 7.8 5 7.8 5-3 5-7.8 5-7.8-5-7.8-5Z"/><circle cx="10" cy="10" r="2.4"/></svg><span class="overseer-edge-badge utility-status-pip hidden" id="overseer-edge-badge" aria-hidden="true">Off</span></button>
+          <button class="sidebar-utility-btn" type="button" id="schedules-sidebar-btn" aria-label="Schedules and North Star runs" title="Schedules &amp; North Star runs (/schedules · /northstar)"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.8"/><path d="M10 6.2V10l2.8 1.8"/></svg><span class="overseer-edge-badge utility-count-pip hidden" id="schedules-edge-badge"></span></button>
+          <button class="sidebar-utility-btn" type="button" id="about-open" aria-label="About G0DM0D3 (v0.3.2)" title="Build Notes &amp; License (v0.3.2)"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 9v5M10 6v.5"/></svg><span class="version-label visually-hidden" id="version-label">v0.3.2</span></button>
         </div>
-        <button class="sidebar-link sidebar-settings-primary" type="button" id="settings-open"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14"/><circle cx="7" cy="5" r="2"/><circle cx="13" cy="10" r="2"/><circle cx="8" cy="15" r="2"/></svg><span>Settings</span><kbd>⌘ ,</kbd></button>
+        <button class="sidebar-link sidebar-settings-primary" type="button" id="settings-open"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.6 2.7h2.8l.5 2a5.8 5.8 0 0 1 1.5.9l2-.7 1.4 2.4-1.5 1.4a5.8 5.8 0 0 1 0 1.8l1.5 1.4-1.4 2.4-2-.7a5.8 5.8 0 0 1-1.5.9l-.5 2H8.6l-.5-2a5.8 5.8 0 0 1-1.5-.9l-2 .7-1.4-2.4 1.5-1.4a5.8 5.8 0 0 1 0-1.8L3.2 7.3 4.6 4.9l2 .7a5.8 5.8 0 0 1 1.5-.9z"/><circle cx="10" cy="10" r="2.5"/></svg><span>Settings</span><kbd>⌘ ,</kbd></button>
       </div>
     </aside>
     <div id="sidebar-splitter" class="panel-splitter sidebar-splitter" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" title="Drag to resize sidebar · Double-click to reset" tabindex="0"></div>
@@ -98,7 +95,7 @@
     <header class="app-header">
       <button type="button" class="icon-button header-icon" id="sidebar-toggle" aria-label="Toggle sidebar" aria-controls="sidebar" aria-expanded="true" title="Toggle sidebar"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3" width="15" height="14" rx="2"/><path d="M7.5 3v14"/></svg></button>
       <div class="header-context"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5h5l2 2h8v9h-15z"/></svg><span id="workspace-context">Local workspace</span><span class="header-slash">/</span><span id="workspace-subcontext">New conversation</span></div>
-      <div class="header-actions"><button type="button" class="button button-quiet header-viz-btn" id="visualizer-toggle-btn" title="Live Sidecar Visualizer (/visualize)" aria-label="Toggle Live Sidecar Visualizer" aria-controls="visualizer-dock" aria-pressed="false"><span class="viz-btn-sigil" aria-hidden="true">◈</span><span>Visualize</span></button><button type="button" class="button button-quiet header-browser-btn hidden" id="browser-toggle-btn" title="Live Agent Browser Mirror (/browser)" aria-label="Toggle Live Agent Browser Mirror" aria-controls="browser-dock" aria-pressed="false"><span class="browser-btn-dot" aria-hidden="true">◎</span><span>Browser</span><span class="browser-btn-tag hidden"></span></button><button type="button" class="button button-quiet header-conclave-btn" id="conclave-toggle-btn" title="The Conclave — Multi-Agent Conclave Stage (/conclave)" aria-label="Toggle The Conclave multi-agent stage" aria-controls="conclave-dock" aria-pressed="false"><span class="conclave-btn-sigil" aria-hidden="true">✦</span><span>Conclave</span><span class="conclave-btn-count hidden"></span></button><button type="button" class="button button-quiet header-services-btn" id="header-services-btn" title="Connected coding & AI services"><span class="svc-dot svc-dot-muted" id="header-services-dot" aria-hidden="true"></span><span id="header-services-label">Services</span></button><span class="connection" id="connection" role="status"><span class="connection-dot"></span><span>Connecting</span></span><button type="button" class="button button-quiet header-palette-btn" id="header-command-open" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K" title="Command palette (⌘K)"><kbd>⌘K</kbd></button><button type="button" class="button button-quiet details-button" id="inspector-toggle" aria-label="Toggle task details" aria-controls="inspector" aria-expanded="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14"/><circle cx="7" cy="5" r="2"/><circle cx="13" cy="10" r="2"/><circle cx="8" cy="15" r="2"/></svg><span>Details</span></button></div>
+      <div class="header-actions"><button type="button" class="button button-quiet header-airgap-pill hidden" id="header-airgap-pill" title="Local-Only Airgap active — cloud egress blocked. Click to configure." aria-label="Local-Only Airgap active"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2.5 6 2.8v4.8c0 3.8-2.6 6.3-6 7.4-3.4-1.1-6-3.6-6-7.4V5.3z"/></svg><span>Airgap</span></button><button type="button" class="button button-quiet header-viz-btn" id="visualizer-toggle-btn" title="Live Sidecar Visualizer (/visualize)" aria-label="Toggle Live Sidecar Visualizer" aria-controls="visualizer-dock" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3" width="15" height="14" rx="2"/><path d="M5 12l2.8-3 2.5 2.4L15 6.8"/></svg><span>Visualize</span></button><button type="button" class="button button-quiet header-browser-btn hidden" id="browser-toggle-btn" title="Live Agent Browser Mirror (/browser)" aria-label="Toggle Live Agent Browser Mirror" aria-controls="browser-dock" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M3.2 10h13.6M10 3a10.5 10.5 0 0 1 0 14M10 3a10.5 10.5 0 0 0 0 14"/></svg><span>Browser</span><span class="browser-btn-tag hidden"></span></button><button type="button" class="button button-quiet header-conclave-btn" id="conclave-toggle-btn" title="The Conclave — Multi-Agent Conclave Stage (/conclave)" aria-label="Toggle The Conclave multi-agent stage" aria-controls="conclave-dock" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="4.5" r="2.2"/><circle cx="4.8" cy="14.5" r="2.2"/><circle cx="15.2" cy="14.5" r="2.2"/><path d="M8.8 6.4 6 12.6M11.2 6.4 14 12.6M7 14.5h6"/></svg><span>Conclave</span><span class="conclave-btn-count hidden"></span></button><button type="button" class="button button-quiet header-services-btn" id="header-services-btn" title="Connected coding & AI services"><span class="svc-dot svc-dot-muted" id="header-services-dot" aria-hidden="true"></span><span id="header-services-label">Services</span></button><span class="connection" id="connection" role="status"><span class="connection-dot"></span><span>Connecting</span></span><button type="button" class="button button-quiet header-palette-btn" id="header-command-open" aria-haspopup="dialog" aria-expanded="false" aria-label="Command palette (⌘K)" aria-keyshortcuts="Meta+K Control+K" title="Command palette (⌘K)"><kbd>⌘K</kbd></button><button type="button" class="button button-quiet details-button" id="inspector-toggle" title="Toggle task details" aria-label="Toggle task details" aria-controls="inspector" aria-expanded="false"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3" width="15" height="14" rx="2"/><path d="M12.5 3v14"/></svg><span>Details</span></button></div>
     </header>
 
     <main id="main-content" class="workspace" tabindex="-1">
@@ -108,128 +105,35 @@
       <section class="welcome hidden" id="welcome">
         <div class="welcome-banner">
           <div class="welcome-hero-row">
-            <h1 id="welcome-headline">What can we do<span class="welcome-punctuation">?</span></h1>
-            <div class="welcome-mark" aria-hidden="true">
-              <span class="welcome-logo"></span>
-              <svg class="ultra-volcano" viewBox="0 0 360 190" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ultra-Plinian volcanic eruption">
-              <defs>
-                <radialGradient id="volc-glow" cx="50%" cy="62%" r="48%">
-                  <stop offset="0%" stop-color="#ffe49e" stop-opacity="0.58"/>
-                  <stop offset="32%" stop-color="#ff6e42" stop-opacity="0.32"/>
-                  <stop offset="68%" stop-color="#e11d74" stop-opacity="0.12"/>
-                  <stop offset="100%" stop-color="#e11d74" stop-opacity="0"/>
-                </radialGradient>
-                <linearGradient id="volc-plume-outer" x1="180" y1="8" x2="180" y2="112" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#3c223c" stop-opacity="0.52"/>
-                  <stop offset="55%" stop-color="#7c2848" stop-opacity="0.62"/>
-                  <stop offset="100%" stop-color="#ff7846" stop-opacity="0.48"/>
-                </linearGradient>
-                <linearGradient id="volc-plume-inner" x1="180" y1="22" x2="180" y2="108" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#ff9357" stop-opacity="0.22"/>
-                  <stop offset="52%" stop-color="#ff5d78" stop-opacity="0.58"/>
-                  <stop offset="100%" stop-color="#fff0b5" stop-opacity="0.92"/>
-                </linearGradient>
-                <linearGradient id="volc-jet" x1="180" y1="28" x2="180" y2="110" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#ff6a88" stop-opacity="0"/>
-                  <stop offset="38%" stop-color="#ff994f" stop-opacity="0.88"/>
-                  <stop offset="82%" stop-color="#ffe28a" stop-opacity="1"/>
-                  <stop offset="100%" stop-color="#ffffff" stop-opacity="1"/>
-                </linearGradient>
-                <linearGradient id="volc-left-lit" x1="138" y1="92" x2="54" y2="182" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#ff6a7b"/>
-                  <stop offset="34%" stop-color="#b43757"/>
-                  <stop offset="72%" stop-color="#48203a"/>
-                  <stop offset="100%" stop-color="#221424"/>
-                </linearGradient>
-                <linearGradient id="volc-left-shadow" x1="164" y1="98" x2="108" y2="184" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#5d233f"/>
-                  <stop offset="55%" stop-color="#281628"/>
-                  <stop offset="100%" stop-color="#16111a"/>
-                </linearGradient>
-                <linearGradient id="volc-right-lit" x1="212" y1="94" x2="308" y2="182" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#f25777"/>
-                  <stop offset="38%" stop-color="#7e284b"/>
-                  <stop offset="78%" stop-color="#2e182d"/>
-                  <stop offset="100%" stop-color="#19121e"/>
-                </linearGradient>
-                <linearGradient id="volc-center-face" x1="180" y1="96" x2="180" y2="184" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#3c1a2e"/>
-                  <stop offset="45%" stop-color="#1f1422"/>
-                  <stop offset="100%" stop-color="#121017"/>
-                </linearGradient>
-                <linearGradient id="volc-lava" x1="180" y1="96" x2="180" y2="178" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#fff4c2"/>
-                  <stop offset="28%" stop-color="#ffbb4d"/>
-                  <stop offset="68%" stop-color="#ff5668"/>
-                  <stop offset="100%" stop-color="#b81d5c" stop-opacity="0.1"/>
-                </linearGradient>
-                <linearGradient id="volc-caldera" x1="154" y1="100" x2="206" y2="100" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#ff5a78"/>
-                  <stop offset="30%" stop-color="#ffbe55"/>
-                  <stop offset="50%" stop-color="#fff7d6"/>
-                  <stop offset="70%" stop-color="#ffbe55"/>
-                  <stop offset="100%" stop-color="#ff5a78"/>
-                </linearGradient>
-                <linearGradient id="volc-horizon" x1="20" y1="184" x2="340" y2="184" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#ff5a78" stop-opacity="0"/>
-                  <stop offset="24%" stop-color="#ff5a78" stop-opacity="0.65"/>
-                  <stop offset="50%" stop-color="#ffda83" stop-opacity="0.95"/>
-                  <stop offset="76%" stop-color="#ff5a78" stop-opacity="0.65"/>
-                  <stop offset="100%" stop-color="#ff5a78" stop-opacity="0"/>
-                </linearGradient>
-              </defs>
-              <!-- Atmospheric volcanic halo -->
-              <ellipse class="v-halo" cx="180" cy="108" rx="145" ry="72" fill="url(#volc-glow)"/>
-              <!-- Plinian pine-tree eruption ash crown & rising column -->
-              <g class="v-plume">
-                <path d="M158 104 C150 82 132 70 104 62 C78 55 72 34 96 24 C114 16 134 22 146 14 C162 4 198 4 214 14 C226 22 246 16 264 24 C288 34 282 55 256 62 C228 70 210 82 202 104 Z" fill="url(#volc-plume-outer)"/>
-                <path d="M164 104 C158 84 144 68 124 56 C108 46 112 30 134 26 C148 24 162 16 180 16 C198 16 212 24 226 26 C248 30 252 46 236 56 C216 68 202 84 196 104 Z" fill="url(#volc-plume-inner)"/>
-                <!-- Backlit plume rim arcs -->
-                <path d="M104 58 C126 52 144 46 158 34" stroke="#ff9a5a" stroke-opacity="0.42" stroke-width="1.4" stroke-linecap="round"/>
-                <path d="M256 58 C234 52 216 46 202 34" stroke="#ff729a" stroke-opacity="0.42" stroke-width="1.4" stroke-linecap="round"/>
-                <!-- Central incandescent eruption jet -->
-                <path class="v-jet" d="M167 104 C170 76 173 48 180 26 C187 48 190 76 193 104 Z" fill="url(#volc-jet)"/>
-                <!-- Volcanic lightning inside the Plinian plume -->
-                <path class="v-bolt v-bolt-1" d="M152 38 L143 52 L150 54 L139 70" stroke="#fff4cc" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                <path class="v-bolt v-bolt-2" d="M210 34 L218 48 L211 51 L222 66" stroke="#ffd48a" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
-              </g>
-              <!-- Distant shoulder peaks for monumental scale -->
-              <polygon points="18,184 90,136 136,184" fill="#1e1522" opacity="0.88"/>
-              <polygon points="342,184 270,136 224,184" fill="#18121d" opacity="0.9"/>
-              <!-- Main faceted obsidian Mount Vesuvius monolith -->
-              <polygon points="44,184 148,100 160,104 128,184" fill="url(#volc-left-lit)"/>
-              <polygon points="148,100 162,104 144,184 96,184" fill="url(#volc-left-shadow)"/>
-              <polygon points="316,184 212,100 200,104 232,184" fill="url(#volc-right-lit)"/>
-              <polygon points="160,104 180,108 200,104 242,184 118,184" fill="url(#volc-center-face)"/>
-              <!-- Crisp ridge rim-lighting -->
-              <path d="M46 183 L148 100 L160 104" stroke="#ff8fa3" stroke-opacity="0.72" stroke-width="1.2" stroke-linejoin="round"/>
-              <path d="M314 183 L212 100 L200 104" stroke="#ff6d8d" stroke-opacity="0.52" stroke-width="1.1" stroke-linejoin="round"/>
-              <path d="M162 106 L142 183 M198 106 L220 183" stroke="#ffffff" stroke-opacity="0.09" stroke-width="1"/>
-              <!-- Blazing molten caldera lip -->
-              <path class="v-caldera" d="M150 100 Q180 112 210 100 Q180 93 150 100 Z" fill="url(#volc-caldera)"/>
-              <!-- Pulsing molten lava rivers down the obsidian fissures -->
-              <path class="v-lava v-lava-1" d="M178 104 C174 120 166 128 168 142 C170 156 156 168 150 182" stroke="url(#volc-lava)" stroke-width="2.6" stroke-linecap="round"/>
-              <path class="v-lava v-lava-2" d="M184 105 C190 120 198 130 194 146 C191 158 203 169 211 182" stroke="url(#volc-lava)" stroke-width="2.2" stroke-linecap="round"/>
-              <path class="v-lava v-lava-3" d="M161 103 C148 118 134 130 122 146 C113 158 104 166 94 178" stroke="url(#volc-lava)" stroke-width="1.5" stroke-linecap="round" stroke-opacity="0.82"/>
-              <path class="v-lava v-lava-4" d="M199 103 C214 118 228 132 242 152" stroke="url(#volc-lava)" stroke-width="1.35" stroke-linecap="round" stroke-opacity="0.72"/>
-              <!-- Animated rising molten embers & sparks -->
-              <g class="v-embers">
-                <circle class="v-ember v-e1" cx="174" cy="90" r="2.2" fill="#fff2b8"/>
-                <circle class="v-ember v-e2" cx="187" cy="86" r="1.9" fill="#ffbe5c"/>
-                <circle class="v-ember v-e3" cx="160" cy="82" r="1.6" fill="#ff738f"/>
-                <circle class="v-ember v-e4" cx="201" cy="80" r="1.7" fill="#ffd479"/>
-                <circle class="v-ember v-e5" cx="145" cy="70" r="1.4" fill="#ff9a5a"/>
-                <circle class="v-ember v-e6" cx="218" cy="68" r="1.5" fill="#ff6e8a"/>
-                <circle class="v-ember v-e7" cx="181" cy="74" r="2.1" fill="#ffffff"/>
-                <circle class="v-ember v-e8" cx="126" cy="54" r="1.3" fill="#ffcf77"/>
-                <circle class="v-ember v-e9" cx="236" cy="50" r="1.3" fill="#ff8468"/>
-              </g>
-              <!-- Fiery molten horizon line -->
-              <rect x="20" y="183" width="320" height="2" rx="1" fill="url(#volc-horizon)"/>
-            </svg>
-            </div>
+            <h1 id="welcome-headline" class="hidden"></h1>
           </div>
           <p class="welcome-mode-sub hidden" id="welcome-godcode-sub" hidden></p>
+        </div>
+        <div class="welcome-dash-zone" id="welcome-dash-zone" aria-label="Home dashboard">
+          <div class="welcome-dash-bar">
+            <button type="button" class="welcome-dash-customize-btn" id="welcome-dash-customize-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="welcome-dash-popover" title="Customize home dashboard widgets">✦ Customize</button>
+          </div>
+          <div class="welcome-dash-grid hidden" id="welcome-dash-grid"></div>
+          <div class="welcome-dash-popover hidden" id="welcome-dash-popover" role="dialog" aria-label="Customize Home Dashboard">
+            <div class="welcome-dash-pop-head">
+              <strong>Home Widgets</strong>
+              <button type="button" class="button button-quiet welcome-dash-clear-btn" id="welcome-dash-clear">Clear all</button>
+            </div>
+            <p class="welcome-dash-pop-sub">Keep it clean, toggle live trackers, or prompt Overseer to build a custom widget.</p>
+            <div class="welcome-dash-presets" id="welcome-dash-presets"></div>
+            <label class="welcome-dash-headline-field">
+              <span>Optional headline</span>
+              <input type="text" id="welcome-dash-headline-input" maxlength="80" placeholder="Leave blank for clean studio…" autocomplete="off">
+            </label>
+            <form class="welcome-dash-gen-form" id="welcome-dash-gen-form" autocomplete="off">
+              <label for="welcome-dash-gen-input">Prompt a new widget</label>
+              <div class="welcome-dash-gen-row">
+                <input type="text" id="welcome-dash-gen-input" maxlength="240" placeholder="e.g. 25m Pomodoro, Tokyo clock, !SMOKE launcher, habit counter…" autocomplete="off">
+                <button type="submit" class="button button-primary" id="welcome-dash-gen-btn">Build</button>
+              </div>
+              <span class="welcome-dash-gen-status" id="welcome-dash-gen-status" role="status"></span>
+            </form>
+          </div>
         </div>
         <div class="welcome-setup hidden" id="welcome-setup">
           <form id="welcome-key-form" autocomplete="off">
@@ -294,10 +198,11 @@
             <button type="button" class="button button-danger" id="approval-deny" data-approval-decision="deny">Deny</button>
           </div>
         </div>
-        <details class="todo-strip hidden" id="todo-strip" open aria-label="Agent todo checklist">
-          <summary class="todo-strip-summary">
+        <details class="todo-strip hidden" id="todo-strip" aria-label="Agent todo checklist">
+          <summary class="todo-strip-summary" aria-expanded="false">
             <span class="todo-strip-title" id="todo-strip-title">Plan progress: 0/0 done</span>
             <span class="todo-strip-active" id="todo-strip-active"></span>
+            <button type="button" class="todo-strip-dismiss hidden" id="todo-strip-dismiss" title="Dismiss checklist" aria-label="Dismiss checklist">×</button>
             <span class="details-caret" aria-hidden="true">⌄</span>
           </summary>
           <ul class="todo-strip-list" id="todo-strip-list"></ul>
@@ -305,7 +210,7 @@
         <div class="autocomplete-popup hidden" id="autocomplete-popup" role="listbox" aria-label="Suggestions"></div>
         <form id="composer-form" class="composer-form">
           <div id="composer-splitter" class="panel-splitter-h composer-splitter" role="separator" aria-orientation="horizontal" aria-label="Resize message input" title="Drag up or down to resize input · Double-click to auto-size" tabindex="0"></div>
-          <div class="conversation-controls"><label id="composer-delivery-label" hidden>While working <select id="composer-delivery" aria-label="Delivery of follow-up messages"><option value="steer">Steer now (preempt)</option><option value="queue">Queue next turn</option><option value="parallel">Parallel (sidecar)</option></select></label><button type="button" class="button button-quiet" id="composer-parameters" aria-haspopup="dialog">Model controls</button><span id="composer-delivery-help"></span></div>
+          <div class="conversation-controls"><label id="composer-delivery-label" hidden>While working <select id="composer-delivery" aria-label="Delivery of follow-up messages"><option value="steer">Steer now (preempt)</option><option value="queue">Queue next turn</option><option value="parallel">Parallel (sidecar)</option></select></label><button type="button" class="button button-quiet" id="composer-parameters" aria-haspopup="dialog" aria-expanded="false">Model controls</button><span id="composer-delivery-help"></span></div>
           <div class="composer-mentions hidden" id="composer-mentions" role="list" aria-label="Referenced files"></div>
           <div class="composer-attachments hidden" id="composer-attachments" role="list" aria-label="Attached files and images"></div>
           <input type="file" id="composer-image-input" accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.csv,.tsv,.xml,.yaml,.yml,.toml,.ini,.log,.html,.htm,.css,.js,.mjs,.ts,.tsx,.jsx,.py,.rs,.go,.java,.c,.cpp,.h,.swift,.sh,.sql,.pdf" multiple hidden>
@@ -315,9 +220,9 @@
             <kbd class="composer-shortcut" aria-hidden="true">/</kbd>
           </div>
           <span id="composer-count" class="composer-count hidden"></span>
-          <div class="composer-toolbar"><div class="composer-options" id="composer-options"><button type="button" class="composer-option godcode-only composer-secondary" id="composer-project" aria-haspopup="dialog" aria-expanded="false" aria-controls="project-popover"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5h5l2 2h8v9h-15z"/></svg><span><span id="composer-code-prefix" class="hidden"><span class="wordmark" role="img" aria-label="GodCode">GODCODƎ</span> · </span><span id="composer-project-label">Choose project</span></span><span aria-hidden="true">⌄</span></button><button type="button" class="composer-option" id="composer-model" aria-haspopup="dialog" aria-expanded="false" aria-controls="model-picker"><span class="model-spark" aria-hidden="true">✧</span><span id="composer-model-label">Choose model</span><span aria-hidden="true">⌄</span></button><button type="button" id="composer-plan-mode" class="composer-option plan-mode-switch godcode-only composer-secondary" role="switch" aria-checked="false" aria-label="Toggle Plan and Build mode" title="Toggle read-only Plan Mode (/plan) and Build Mode (/build)"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3.5" y="3" width="13" height="14" rx="2"/><path d="M6.5 7.5h7M6.5 10.5h7M6.5 13.5h4.5"/></svg><span id="composer-plan-label">Build</span></button><button type="button" id="composer-effort" class="composer-option effort-switch" aria-haspopup="dialog" aria-expanded="false" aria-controls="effort-popover" title="Thinking &amp; planning effort (/effort)" aria-label="Thinking effort"><span id="composer-effort-icon" aria-hidden="true">◔</span><span id="composer-effort-label">Medium</span><span aria-hidden="true">⌄</span></button><button type="button" id="composer-ultra" class="composer-option ultra-switch composer-secondary" role="switch" aria-checked="true" aria-label="GODMODƎ recovery"><span id="composer-ultra-label" class="wordmark">GODMODƎ</span><span id="composer-ultra-state">ENABLED</span></button><button type="button" class="composer-option composer-secondary" id="composer-race" aria-haspopup="dialog" aria-expanded="false" aria-controls="ultra-popover" title="Ultra-Plinian mode" aria-label="Ultra-Plinian"><span id="composer-race-label">Ultra-Plinian</span><span aria-hidden="true">⌄</span></button><button type="button" class="composer-option composer-permissions godcode-only composer-secondary hidden" id="composer-permissions" title="Command and network permissions"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2 6 3v5c0 4-6 8-6 8s-6-4-6-8V5z"/></svg><span id="composer-permissions-label">Permissions</span></button></div><button type="button" class="icon-button composer-options-toggle" id="composer-options-toggle" aria-expanded="false" aria-controls="composer-options" aria-label="Show composer options" title="Show more composer options"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/><circle cx="7" cy="6" r="1.75"/><circle cx="13" cy="10" r="1.75"/><circle cx="8" cy="14" r="1.75"/></svg><span class="composer-options-dot" aria-hidden="true"></span></button><button type="button" class="icon-button composer-attach-btn" id="composer-attach-image" title="Attach files, PDFs, or images (or paste / drop)" aria-label="Attach files or images"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 6.5 7.8 12.2a2 2 0 0 0 2.8 2.8l6.1-6.1a3.5 3.5 0 0 0-5-5L5.2 10.4a5 5 0 0 0 7.1 7.1l5.2-5.2"/></svg></button><button type="button" class="icon-button dictation" data-dictate="composer-input" title="Dictate message" aria-label="Dictate message">♩</button><button class="composer-send" id="composer-send" type="submit" aria-label="Send message" title="Send message"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15V4M5 9l5-5 5 5"/></svg></button></div>
+          <div class="composer-toolbar"><div class="composer-options" id="composer-options"><button type="button" class="composer-option" id="composer-project" aria-haspopup="dialog" aria-expanded="false" aria-controls="project-popover" title="Attach a folder or repository to unlock coding tools (⌘⇧G)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5h5l2 2h8v9h-15z"/></svg><span><span id="composer-code-prefix" class="hidden"><span class="wordmark" role="img" aria-label="GodCode">GODCODƎ</span> · </span><span id="composer-project-label">Folder</span></span><span aria-hidden="true">⌄</span></button><button type="button" class="composer-option" id="composer-model" aria-haspopup="dialog" aria-expanded="false" aria-controls="model-picker"><svg class="model-spark" viewBox="0 0 20 20" aria-hidden="true"><rect x="5.5" y="5.5" width="9" height="9" rx="1.6"/><path d="M8 2.5v3M12 2.5v3M8 14.5v3M12 14.5v3M2.5 8h3M2.5 12h3M14.5 8h3M14.5 12h3"/></svg><span id="composer-model-label">Choose model</span><span aria-hidden="true">⌄</span></button><button type="button" id="composer-plan-mode" class="composer-option plan-mode-switch godcode-only composer-secondary" role="switch" aria-checked="false" aria-label="Toggle Plan and Build mode" title="Toggle read-only Plan Mode (/plan) and Build Mode (/build)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 4.2a3.5 3.5 0 0 0-4.7 4.7l-4.6 4.6a1.4 1.4 0 0 0 2 2l4.6-4.6a3.5 3.5 0 0 0 4.7-4.7l-2 2-2-2 2-2z"/></svg><span id="composer-plan-label">Build</span></button><button type="button" id="composer-effort" class="composer-option effort-switch" aria-haspopup="dialog" aria-expanded="false" aria-controls="effort-popover" title="Thinking effort &amp; sampling parameters (/effort)" aria-label="Thinking effort"><span id="composer-effort-icon" aria-hidden="true">◔</span><span id="composer-effort-label">Medium</span><span aria-hidden="true">⌄</span></button><button type="button" id="composer-ultra" class="composer-option ultra-switch composer-secondary" role="switch" aria-checked="true" aria-label="GODMODƎ automatic recovery" title="GODMODƎ auto-recovery &amp; model failover — click to toggle"><span id="composer-ultra-label" class="wordmark">GODMODƎ</span><span id="composer-ultra-state">ON</span></button><button type="button" class="composer-option composer-secondary" id="composer-race" aria-haspopup="dialog" aria-expanded="false" aria-controls="ultra-popover" title="Ultra-Plinian routing &amp; multi-model race mode" aria-label="Ultra-Plinian"><span id="composer-race-label">Ultra-Plinian</span><span aria-hidden="true">⌄</span></button><button type="button" class="composer-option composer-permissions godcode-only composer-secondary hidden" id="composer-permissions" title="Command and network permissions (Shift+Tab)"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="7" cy="10" r="3.5"/><path d="M10.5 10H17M14.5 10v2.5M17 10v2"/></svg><span id="composer-permissions-label">Permissions</span></button></div><button type="button" class="icon-button composer-options-toggle" id="composer-options-toggle" aria-expanded="false" aria-controls="composer-options" aria-label="Show composer options" title="Show more composer options"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/><circle cx="7" cy="6" r="1.75"/><circle cx="13" cy="10" r="1.75"/><circle cx="8" cy="14" r="1.75"/></svg><span class="composer-options-dot" aria-hidden="true"></span></button><button type="button" class="icon-button composer-attach-btn" id="composer-attach-image" title="Attach files, PDFs, or images (or paste / drop)" aria-label="Attach files or images"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 6.5 7.8 12.2a2 2 0 0 0 2.8 2.8l6.1-6.1a3.5 3.5 0 0 0-5-5L5.2 10.4a5 5 0 0 0 7.1 7.1l5.2-5.2"/></svg></button><button type="button" class="icon-button dictation" data-dictate="composer-input" title="Dictate message" aria-label="Dictate message"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7.5" y="2.8" width="5" height="9.4" rx="2.5"/><path d="M4.8 9.8a5.2 5.2 0 0 0 10.4 0M10 15v2.5M7.5 17.5h5"/></svg></button><button class="composer-send" id="composer-send" type="submit" aria-label="Send message" title="Send message"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15V4M5 9l5-5 5 5"/></svg></button></div>
         </form>
-        <div class="recovery-strip"><button type="button" id="composer-recovery-settings" class="recovery-detail" aria-label="Recovery and routing settings"><span id="composer-recovery-status">Adaptive recovery and model routing</span><span aria-hidden="true">↗</span></button></div><div class="composer-caption"><span id="composer-hint"></span><span class="composer-key-hint visually-hidden" id="composer-keys">Enter to send. Shift + Enter for a new line.</span></div><div class="inline-error hidden" id="composer-error" role="alert"></div><button type="button" class="button button-secondary hidden" id="composer-connect">Connect a model</button>
+        <div class="recovery-strip"><button type="button" id="composer-recovery-settings" class="recovery-detail" aria-label="Recovery and routing settings"><span id="composer-recovery-status">Adaptive recovery and model routing</span><span aria-hidden="true">›</span></button></div><div class="composer-caption"><span id="composer-hint"></span><span class="composer-key-hint visually-hidden" id="composer-keys">Enter to send. Shift + Enter for a new line.</span></div><div class="inline-error hidden" id="composer-error" role="alert"></div><button type="button" class="button button-secondary hidden" id="composer-connect">Connect a model</button>
       </section>
       <div class="composer-suggestions hidden" id="composer-suggestions" hidden></div>
       <div class="welcome-links hidden" id="welcome-links" hidden><button class="text-button" type="button" id="welcome-example">Example diff <span aria-hidden="true">↗</span></button><span class="welcome-links-sep" aria-hidden="true">·</span><button class="text-button" type="button" data-open-tour>Quick tour</button></div>
@@ -334,7 +239,8 @@
       <div class="inspector-title"><span>Task details</span><button type="button" class="icon-button" id="inspector-close" aria-label="Close task details">×</button></div>
       <section class="inspector-section evidence-section"><div class="section-title"><h2>Checks</h2></div><div id="evidence"><div class="inspector-empty"><span aria-hidden="true">◎</span><p>Select a task.</p></div></div></section>
       <section class="inspector-section instructions-section"><details class="task-contract"><summary>Task instructions <span aria-hidden="true">⌄</span></summary><p class="task-objective" id="selected-objective" tabindex="0" role="region" aria-label="Task objective. Scroll to read the full text."></p><div class="task-meta" id="task-meta"></div><div class="task-breadcrumb"><span>Task</span><code id="selected-id"></code><button class="icon-button copy-button" type="button" id="copy-id" aria-label="Copy task ID" title="Copy task ID"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6" y="6" width="10" height="11" rx="2"/><path d="M12 6V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg></button></div></details></section>
-      <section class="inspector-section usage-section"><h2>Usage</h2><div class="task-counters" id="task-counters"></div></section>
+      <section class="inspector-section usage-section"><h2>Usage &amp; Sovereignty</h2><div class="task-counters" id="task-counters"></div><div class="sovereignty-summary" id="sovereignty-summary" aria-label="Sovereignty and privacy summary"></div></section>
+      <section class="inspector-section branches-section hidden" id="branches-section"><div class="section-title"><h2>Branches</h2><span class="branches-count" id="branches-count"></span></div><div id="branches-list"></div></section>
       <section class="inspector-section checkpoints-section"><div class="section-title"><h2>Checkpoints</h2></div><div id="checkpoints-list"><p class="small-copy muted">Select a task.</p></div></section>
       <section class="inspector-section recovery-section"><h2>Recovery</h2><p id="inspector-recovery-state" class="small-copy"></p><button type="button" class="button button-secondary" id="inspector-recovery-settings">Recovery settings</button></section>
       <section class="inspector-section workspace-location"><h2>Working copy</h2><code id="workspace-path"></code></section>
@@ -580,6 +486,46 @@
     <div class="model-picker-footer"><button type="button" id="model-picker-manage">Manage models</button><span id="model-picker-count" role="status"></span><kbd>esc</kbd></div>
   </dialog>
   <dialog id="project-dialog" class="modal project-modal" aria-labelledby="project-dialog-title"><div class="modal-header"><h2 id="project-dialog-title">Project</h2><button type="button" class="icon-button" data-close="project-dialog" aria-label="Close project">×</button></div><div id="project-location"></div><div class="modal-footer"><button type="button" class="button button-secondary" id="project-new-task">New task in a project</button></div></dialog>
+  <dialog id="save-skill-dialog" class="modal save-skill-modal" aria-labelledby="save-skill-title">
+    <div class="modal-header">
+      <h2 id="save-skill-title">Save as reusable /skill</h2>
+      <button type="button" class="icon-button" data-close="save-skill-dialog" aria-label="Close Save as skill dialog">×</button>
+    </div>
+    <form id="save-skill-form" class="save-skill-form" novalidate>
+      <div class="save-skill-field">
+        <label for="save-skill-slug">Slash command</label>
+        <div class="save-skill-slug-wrap">
+          <span class="save-skill-slash" aria-hidden="true">/</span>
+          <input id="save-skill-slug" class="input" type="text" required pattern="[a-z0-9][a-z0-9_\-]{0,47}" placeholder="security-audit" autocomplete="off" spellcheck="false">
+        </div>
+        <p class="field-help">Lowercase letters, digits, hyphens, or underscores. Invoke it in any chat via <code>/name</code>.</p>
+      </div>
+      <div class="save-skill-row">
+        <div class="save-skill-field save-skill-field-grow">
+          <label for="save-skill-desc">Short description</label>
+          <input id="save-skill-desc" class="input" type="text" maxlength="180" placeholder="What this reusable workflow does">
+        </div>
+        <div class="save-skill-field">
+          <label for="save-skill-mode">Mode</label>
+          <select id="save-skill-mode" class="input">
+            <option value="">Auto</option>
+            <option value="any">Any</option>
+            <option value="plan">Plan</option>
+            <option value="build">Build</option>
+          </select>
+        </div>
+      </div>
+      <div class="save-skill-field">
+        <label for="save-skill-instructions">Instructions <span class="field-help-inline">(optional — leave blank to auto-distill full run)</span></label>
+        <textarea id="save-skill-instructions" class="input save-skill-textarea" rows="6" placeholder="Leave blank to automatically distill this task’s tools, commands, and playbook, or paste/edit exact instructions…"></textarea>
+      </div>
+      <p class="form-error hidden" id="save-skill-error" role="alert"></p>
+      <div class="modal-footer">
+        <button type="button" class="button button-quiet" data-close="save-skill-dialog">Cancel</button>
+        <button type="submit" class="button button-primary" id="save-skill-submit">Save /skill</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="command-palette-dialog" class="modal command-modal palette-modal" data-legacy-id="command-dialog" aria-label="Command palette">
     <div class="command-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><input id="palette-input" type="search" placeholder="Search actions, skills, or conversations…" aria-label="Search actions, skills, or conversations" role="combobox" aria-expanded="true" aria-controls="command-results" aria-autocomplete="list" autocomplete="off"><button type="button" class="icon-button" data-close="command-palette-dialog" aria-label="Close command palette">×</button></div>
     <div id="command-results" role="listbox" aria-label="Command palette results"></div><div class="command-footer"><span>↑ ↓ navigate</span><span>↵ open / run</span><span>esc close</span></div>
@@ -603,8 +549,8 @@
         <dt><kbd>Shift+Tab</kbd></dt><dd>Cycle Ask Shell / Auto-Edit / Ask All gate</dd>
         <dt><kbd>⌘V</kbd></dt><dd>Paste screenshot or file into composer</dd>
         <dt><kbd>⌘⇧P</kbd></dt><dd>Toggle Plan / Build mode</dd>
-        <dt><kbd>⌘⇧G</kbd></dt><dd>Switch GODMODƎ / GODCODƎ</dd>
-        <dt><kbd>/</kbd></dt><dd>/godmode, /godcode, /conclave, /browser, /schedules, /alerts, /mute, /privacy, /system, /prefill, /effort, /plan, /build, /compact, /diff, /undo, /fork, /export, /remember, /memory, /skill, /model, /forge, /help</dd>
+        <dt><kbd>⌘⇧G</kbd></dt><dd>Attach folder / project</dd>
+        <dt><kbd>/</kbd></dt><dd>/godmode, /conclave, /browser, /visualize, /schedules, /alerts, /mute, /privacy, /system, /prefill, /effort, /plan, /build, /compact, /diff, /undo, /fork, /export, /remember, /memory, /skill, /model, /forge, /help</dd>
         <dt><kbd>@</kbd></dt><dd>Reference a workspace file</dd></dl>
       </section>
       <section><h3>Workspace</h3>

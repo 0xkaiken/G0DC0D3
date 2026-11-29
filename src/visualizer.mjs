@@ -142,12 +142,13 @@ export function buildFallbackVisualizerHtml(payload) {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title}</title>
 <style>
-  :root { --bg:#0d1016; --panel:#141923; --line:#232a38; --text:#e6ecf5; --muted:#8b97ad; --accent:#a78bfa; --ok:#4ade80; --warn:#fbbf24; --err:#f87171; }
+  :root { --bg:#0d1016; --panel:#141923; --panel-2:#111620; --track:#1c2331; --chip-bg:#1a2130; --chip-text:#cbd5e1; --line:#232a38; --text:#e6ecf5; --muted:#8b97ad; --accent:#a78bfa; --pill-text:#c4b5fd; --ok:#4ade80; --warn:#fbbf24; --err:#f87171; }
+  :root[data-theme="light"] { --bg:#f8f7fb; --panel:#ffffff; --panel-2:#f2eff8; --track:#e4dff0; --chip-bg:#efebf8; --chip-text:#322b44; --line:#dfd9ec; --text:#181620; --muted:#615a73; --accent:#7c3aed; --pill-text:#5b21b6; --ok:#15803d; --warn:#b45309; --err:#dc2626; }
   * { box-sizing:border-box; }
   body { margin:0; padding:16px; background:var(--bg); color:var(--text); font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
   .head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px; padding-bottom:12px; border-bottom:1px solid var(--line); }
   .title { font-size:15px; font-weight:700; margin:0; }
-  .pill { font-size:11px; font-weight:600; padding:3px 9px; border-radius:999px; background:rgba(167,139,250,.18); color:#c4b5fd; border:1px solid rgba(167,139,250,.35); text-transform:uppercase; letter-spacing:.04em; }
+  .pill { font-size:11px; font-weight:600; padding:3px 9px; border-radius:999px; background:rgba(167,139,250,.18); color:var(--pill-text); border:1px solid rgba(167,139,250,.35); text-transform:uppercase; letter-spacing:.04em; }
   .pill.completed { background:rgba(74,222,128,.16); color:var(--ok); border-color:rgba(74,222,128,.35); }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; margin-bottom:14px; }
   .stat { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
@@ -157,13 +158,13 @@ export function buildFallbackVisualizerHtml(payload) {
   .card h3 { margin:0 0 8px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
   .bars { display:flex; flex-direction:column; gap:6px; }
   .bar-row { display:grid; grid-template-columns:110px 1fr 34px; align-items:center; gap:8px; font-size:12px; }
-  .bar-track { height:8px; background:#1c2331; border-radius:999px; overflow:hidden; }
+  .bar-track { height:8px; background:var(--track); border-radius:999px; overflow:hidden; }
   .bar-fill { height:100%; background:linear-gradient(90deg,#8b5cf6,#38bdf8); border-radius:999px; transition:width .35s ease; }
   .chips { display:flex; flex-wrap:wrap; gap:6px; }
-  .chip { padding:3px 8px; border-radius:6px; background:#1a2130; border:1px solid var(--line); font:11px ui-monospace,SFMono-Regular,Menlo,monospace; color:#cbd5e1; }
+  .chip { padding:3px 8px; border-radius:6px; background:var(--chip-bg); border:1px solid var(--line); font:11px ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--chip-text); }
   .timeline { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; max-height:240px; overflow:auto; }
-  .timeline li { display:flex; justify-content:space-between; gap:8px; font-size:12px; padding:5px 8px; border-radius:6px; background:#111620; border:1px solid rgba(255,255,255,.04); }
-  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; color:#cbd5e1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .timeline li { display:flex; justify-content:space-between; gap:8px; font-size:12px; padding:5px 8px; border-radius:6px; background:var(--panel-2); border:1px solid var(--line); }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--chip-text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .muted { color:var(--muted); }
   .ok { color:var(--ok); } .err { color:var(--err); }
 </style>
@@ -190,7 +191,9 @@ export function buildFallbackVisualizerHtml(payload) {
 const INITIAL = ${safeJson};
 function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 function render(data){
-  if(!data||!data.task)return;
+  if(!data)return;
+  if(data.theme==='light'||data.theme==='dark')document.documentElement.dataset.theme=data.theme;
+  if(!data.task)return;
   const t=data.task;
   document.getElementById('v-title').textContent=t.title||'Live Agent Visualizer';
   document.getElementById('v-obj').textContent=(t.objective||'').slice(0,220);
@@ -266,6 +269,17 @@ function injectMetaCsp(doc) {
   return `${tag}\n${stripped}`;
 }
 
+export const DEFAULT_VISUALIZER_SYSTEM_PROMPT = [
+  'You are a bespoke interactive UI & SVG telemetry dashboard synthesizer.',
+  'Return ONLY a single complete, self-contained HTML5 document (`<!doctype html><html>...</html>`) with inline <style> and <script>.',
+  'STRICT SECURITY RULES: ZERO external URLs, NO <script src=...>, NO <link href="http...">, NO <iframe>, NO fetch(). Everything must execute 100% offline inside a strict CSP sandbox, and every dynamic string must be HTML-escaped before insertion.',
+  'DESIGN & CRAFT RULES:',
+  '- Choose the visual idiom that genuinely illuminates this specific task (e.g. interactive SVG dependency/architecture graph, live test pass/fail matrix, state-machine flow, benchmark curve, or diff/file heatmap) rather than generic boilerplate cards.',
+  '- Craft a crisp dark Obsidian aesthetic (#0d1016 ground, #141923 elevated panels, #b79cff violet + #4ade80 emerald + #f5c46b gold accents, tabular-nums monospace metrics, clean visual hierarchy).',
+  '- Embed the initial JSON snapshot directly AND subscribe to live host updates via `window.addEventListener("message", (e) => { if (e.data && e.data.type === "g0d:viz") render(e.data); });` with smooth state transitions.',
+  '- Keep the bundle fast, responsive, zero-console-error, and under 35 KB.',
+].join('\n');
+
 export async function generateTaskVisualizer({
   dataDir,
   task,
@@ -273,6 +287,7 @@ export async function generateTaskVisualizer({
   files = [],
   provider = null,
   instruction = '',
+  transparency = null,
   outbound = {},
   signal = null,
 } = {}) {
@@ -281,16 +296,9 @@ export async function generateTaskVisualizer({
   let generatedBy = 'deterministic_fallback';
 
   if (provider && typeof provider.draft === 'function') {
-    const sysPrompt = [
-      'You are G0DC0D3 Live Visualizer — a bespoke interactive UI/SVG dashboard synthesizer.',
-      'Return ONLY a single complete, self-contained HTML5 document (`<!doctype html><html>...</html>`) with inline <style> and <script>.',
-      'STRICT SECURITY RULES: NO external URLs, NO <script src=...>, NO <link href="http...">, NO <iframe>, NO fetch(). Everything must work 100% offline inside a strict CSP sandbox.',
-      'DESIGN RULES:',
-      '- Tailor the visualization specifically to what the agent is currently doing (e.g. interactive architecture/file dependency SVG graph, live test pass/fail matrix, research source map, benchmark bar/line chart, state-machine pipeline, or live metrics board).',
-      '- Use a sleek dark-mode aesthetic (#0d1016 background, #141923 cards, #a78bfa accent, #4ade80 green, crisp sans + monospace typography).',
-      '- Embed the initial JSON snapshot directly AND listen for live updates via `window.addEventListener("message", (e) => { if (e.data && e.data.type === "g0d:viz") render(e.data); });` so the dashboard updates smoothly in real time.',
-      '- Keep it fast, clean, responsive, and under 35 KB. Escape all dynamic strings before inserting into HTML.',
-    ].join('\n');
+    const sysPrompt = (transparency?.prompts && Object.hasOwn(transparency.prompts, 'visualizer') && typeof transparency.prompts.visualizer === 'string' && transparency.prompts.visualizer.trim())
+      ? transparency.prompts.visualizer.trim()
+      : DEFAULT_VISUALIZER_SYSTEM_PROMPT;
 
     const userPrompt = [
       `Current live task telemetry snapshot (JSON):\n${JSON.stringify(payload).slice(0, 12000)}`,

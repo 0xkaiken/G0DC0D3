@@ -2,6 +2,7 @@ import { regexSearch } from './regex-search.mjs';
 import { TOOLS, validateTool } from './tool-schema.mjs';
 import { runCommand, validateExecution, validateChecks } from './runner.mjs';
 import { gitDiff, gitLog, gitCommit, hasGit } from './git.mjs';
+import { queryWorkspaceSymbols } from './symbols.mjs';
 import { MemoryStore } from './memory.mjs';
 import { safeWebFetch, safeWebSearch } from './web-fetch.mjs';
 import { BrowserPool } from './browser-env.mjs';
@@ -17,12 +18,12 @@ function decodeText(bytes) {
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
   catch { return null; }
 }
-const excluded = new Set(['.git', '.g0dc0d3', '.claude', '.opencode', 'node_modules']);
+const excluded = new Set(['.git', '.g0dc0d3', '.claude', '.opencode', 'node_modules', 'dist', 'build', 'target', 'coverage', '__pycache__', '.venv', 'venv', '.next', '.cache', '.pytest_cache']);
 const error = (code, message) => Object.assign(new Error(message), { code });
 const activeStates = new Set(['running', 'recovering', 'verifying']);
-export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot']);
-export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'agent.spawn', 'browser.open', 'browser.close']);
-const challengerTools = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'task.history']);
+export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot']);
+export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
+const challengerTools = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history']);
 const mutatingFileOps = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
 export const conversationWithoutChecks = task => task?.workspaceKind === 'conversation' && !task.fixtureId && !task.sourcePath && !task.checks?.length;
 export const taskTools = task => task?.crewMember?.role === 'challenger' ? TOOLS.filter(tool => challengerTools.has(tool.name))
@@ -319,6 +320,11 @@ export async function scopedPath(workspace, relative, { writing = false, withSta
   return withStat ? { target: current, stat: finalStat } : current;
 }
 
+// Stat-keyed workspace file cache: skips redundant disk reads, UTF-8 decodes, and SHA-256 hashing
+// for unchanged files while preserving full realpath + lstat symlink/redirect security checks.
+const SNAPSHOT_FILE_CACHE = new Map();
+const MAX_SNAPSHOT_CACHE_ENTRIES = 2000;
+
 export async function snapshotWorkspace(workspace, limits = {}) {
   const { maxFiles = 200, maxFileBytes = 256 * 1024, maxTotalBytes = 2 * 1024 * 1024, expectedRoot } = limits;
   const root = await fs.realpath(workspace);
@@ -340,11 +346,37 @@ export async function snapshotWorkspace(workspace, limits = {}) {
       const filename = path.join(root, name);
       if (await fs.realpath(filename) !== filename) throw error('SNAPSHOT_CHANGED', 'A snapshot file was redirected.');
       const inspected = await fs.lstat(filename);
+      const cached = SNAPSHOT_FILE_CACHE.get(filename);
+      if (
+        cached
+        && cached.dev === inspected.dev
+        && cached.ino === inspected.ino
+        && cached.size === inspected.size
+        && cached.mtimeMs === inspected.mtimeMs
+        && cached.ctimeMs === inspected.ctimeMs
+        && cached.bytes <= maxFileBytes
+      ) {
+        totalBytes += cached.bytes;
+        if (cached.bytes > maxFileBytes || totalBytes > maxTotalBytes || files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', 'Project exceeds this MVP snapshot limit.');
+        files.push({ path: name, content: cached.content, sha256: cached.sha256, bytes: cached.bytes });
+        continue;
+      }
       const content = await readBoundedFile(filename, maxFileBytes, 'SNAPSHOT_LIMIT', { expectedIdentity: inspected });
       if (await fs.realpath(filename) !== filename) throw error('SNAPSHOT_CHANGED', 'A snapshot file changed during capture.');
       totalBytes += content.length;
       if (content.length > maxFileBytes || totalBytes > maxTotalBytes || files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', 'Project exceeds this MVP snapshot limit.');
-      files.push({ path: name, content: decodeText(content), sha256: sha256(content), bytes: content.length });
+      const decoded = decodeText(content);
+      const digest = sha256(content);
+      if (SNAPSHOT_FILE_CACHE.size >= MAX_SNAPSHOT_CACHE_ENTRIES) {
+        const oldestKey = SNAPSHOT_FILE_CACHE.keys().next().value;
+        if (oldestKey !== undefined) SNAPSHOT_FILE_CACHE.delete(oldestKey);
+      }
+      SNAPSHOT_FILE_CACHE.set(filename, {
+        dev: inspected.dev, ino: inspected.ino, size: inspected.size,
+        mtimeMs: inspected.mtimeMs, ctimeMs: inspected.ctimeMs,
+        content: decoded, sha256: digest, bytes: content.length,
+      });
+      files.push({ path: name, content: decoded, sha256: digest, bytes: content.length });
     }
   };
   await visit('');
@@ -461,6 +493,9 @@ export class Broker {
       const matcher = compileGlob(call.args.pattern);
       const { files, truncated } = await globWorkspace(task.workspace, matcher, { limit: call.args.limit ?? 200, expectedRoot: task.workspace });
       return { ok: true, files, truncated };
+    }
+    if (call.name === 'repo.symbols') {
+      return queryWorkspaceSymbols(task.workspace, call.args || {});
     }
     if (call.name === 'task.history') {
       return this.store.searchEvents(taskId, call.args);
@@ -667,15 +702,78 @@ export class Broker {
           }
           const hunks = hasEdits ? call.args.edits : [{ oldText: call.args.oldText, newText: call.args.newText }];
           if (!hunks.length) throw error('INVALID_TOOL', 'edits must contain at least one hunk.');
-          // Locate every hunk against the original file text so chained/swapped hunks never corrupt each other.
+          // 3-tier unique matcher: exact -> CRLF/trailing-ws normalized -> trimmed-indentation line match.
+          const findUniqueHunkSpan = (source, target) => {
+            const exact = source.indexOf(target);
+            if (exact >= 0) {
+              if (source.indexOf(target, exact + 1) >= 0) return { ambiguous: true };
+              return { start: exact, end: exact + target.length };
+            }
+            const srcLines = source.match(/[^\n]*\n|[^\n]+/g) || [];
+            const offsets = [];
+            let pos = 0;
+            for (const l of srcLines) { offsets.push(pos); pos += l.length; }
+            const tgtLines = target.replace(/\r\n/g, '\n').split('\n');
+            if (tgtLines.length && tgtLines[tgtLines.length - 1] === '' && target.endsWith('\n')) tgtLines.pop();
+            if (!tgtLines.length || tgtLines.length > srcLines.length) return { notFound: true };
+            const matchWith = (normFn, tier) => {
+              const normTgt = tgtLines.map(normFn);
+              const hits = [];
+              for (let i = 0; i <= srcLines.length - normTgt.length; i++) {
+                let ok = true;
+                for (let j = 0; j < normTgt.length; j++) {
+                  if (normFn(srcLines[i + j].replace(/\r?\n$/, '')) !== normTgt[j]) { ok = false; break; }
+                }
+                if (ok) {
+                  const start = offsets[i];
+                  const lastIdx = i + normTgt.length - 1;
+                  const lastRaw = srcLines[lastIdx];
+                  const end = offsets[lastIdx] + (target.endsWith('\n') ? lastRaw.length : lastRaw.replace(/\r?\n$/, '').length);
+                  hits.push({ start, end, tier, startLine: i });
+                }
+              }
+              return hits;
+            };
+            const tiers = [
+              { fn: s => s.replace(/\r$/, '').replace(/[ \t]+$/, ''), tier: 'ws' },
+              { fn: s => s.trim(), tier: 'trim' },
+            ];
+            for (const { fn, tier } of tiers) {
+              const hits = matchWith(fn, tier);
+              if (hits.length === 1) return hits[0];
+              if (hits.length > 1) return { ambiguous: true };
+            }
+            return { notFound: true };
+          };
           const spans = [];
           for (let i = 0; i < hunks.length; i++) {
             const hunk = hunks[i];
-            const index = text.indexOf(hunk.oldText);
-            if (index < 0 || text.indexOf(hunk.oldText, index + 1) >= 0) {
-              throw error('PATCH_AMBIGUOUS', hasEdits ? `edits[${i}].oldText must occur exactly once in the current file.` : 'oldText must occur exactly once in the current file.');
+            const found = findUniqueHunkSpan(text, hunk.oldText);
+            if (found.ambiguous) {
+              throw error('PATCH_AMBIGUOUS', hasEdits ? `edits[${i}].oldText matched multiple locations in the current file; include more surrounding context.` : 'oldText matched multiple locations in the current file; include more surrounding context.');
             }
-            spans.push({ start: index, end: index + hunk.oldText.length, newText: hunk.newText });
+            if (found.notFound) {
+              throw error('PATCH_NOT_FOUND', hasEdits ? `edits[${i}].oldText was not found in the current file.` : 'oldText was not found in the current file.');
+            }
+            let replacement = hunk.newText;
+            const matchedOriginal = text.slice(found.start, found.end);
+            if (found.tier === 'trim') {
+              const origFirst = matchedOriginal.split(/\r?\n/).find(l => l.trim().length > 0) || '';
+              const oldFirst = hunk.oldText.split(/\r?\n/).find(l => l.trim().length > 0) || '';
+              const origIndent = (origFirst.match(/^[ \t]*/) || [''])[0];
+              const oldIndent = (oldFirst.match(/^[ \t]*/) || [''])[0];
+              if (origIndent !== oldIndent) {
+                replacement = replacement.split('\n').map(line => {
+                  if (!line.trim()) return line;
+                  if (oldIndent && line.startsWith(oldIndent)) return origIndent + line.slice(oldIndent.length);
+                  return origIndent + line.replace(/^[ \t]*/, '');
+                }).join('\n');
+              }
+            }
+            if (matchedOriginal.includes('\r\n') && !replacement.includes('\r\n') && replacement.includes('\n')) {
+              replacement = replacement.replace(/\n/g, '\r\n');
+            }
+            spans.push({ start: found.start, end: found.end, newText: replacement });
           }
           spans.sort((a, b) => a.start - b.start);
           for (let i = 1; i < spans.length; i++) {
@@ -783,7 +881,7 @@ export class Broker {
         this.assertCurrent(taskId, epoch, signal);
         if (this.store.requireTask(taskId).verification) this.store.updateTask(taskId, current => { current.verification = null; return current; });
         operation.status = 'dispatching'; this.store.putOperation(operation);
-        result = await runCommand(task, call.args, { signal, onOutput });
+        result = await runCommand(task, call.args, { signal, onOutput, privacy: outbound?.privacy || null });
         operation.executionResult = result;
         if (result.detachedObserved || result.drainUncertain) throw error('EXECUTION_OUTCOME_UNKNOWN', 'Detached activity or uncertain command drainage was observed. Cleanup was attempted; owner review is required before continuing.');
         operation.status = 'effect_recorded';
@@ -813,6 +911,9 @@ export class Broker {
             title: call.args.title,
             content: call.args.content,
             scope: resolvedScope,
+            kind: call.args.kind || 'fact',
+            importance: call.args.importance,
+            sourceTaskId: taskId,
             tags: call.args.tags || []
           });
         }
@@ -837,8 +938,8 @@ export class Broker {
         result = res?.ok ? { ...res, untrustedExternalContent: true } : res;
       } else if (call.name === 'browser.close') {
         result = await this.browser.closeSession(taskId);
-      } else if (call.name === 'agent.spawn') {
-        result = { ok: false, error: { code: 'SUBAGENT_RUNTIME_REQUIRED', message: 'agent.spawn requires an active Runtime controller.' } };
+      } else if (call.name === 'agent.spawn' || call.name === 'agent.message' || call.name === 'agent.wait' || call.name === 'agent.adopt') {
+        result = { ok: false, error: { code: 'SUBAGENT_RUNTIME_REQUIRED', message: `${call.name} requires an active Runtime controller.` } };
       } else if (unavailableCheck) {
         const snapshot = await snapshotWorkspace(task.workspace, { expectedRoot: task.workspace });
         result = { status: 'unknown', code: 'NO_CONFIGURED_CHECKS', snapshotHash: snapshot.snapshotHash, checks: [{ name: 'conversation', status: 'unknown', detail: 'No owner checks are configured. No evaluator or command ran. Answer the request directly; artifacts still require owner review.' }] };

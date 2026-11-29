@@ -27,6 +27,8 @@
   --border: var(--line);
   --text-muted: var(--muted);
   --surface: var(--bg);
+  --surface-subtle: rgba(255, 255, 255, 0.035);
+  --surface-alt: rgba(255, 255, 255, 0.05);
   --display: "Avenir Next", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --mono: "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
@@ -42,6 +44,7 @@
     --text: #1a1a1e; --text-secondary: #4a4650; --muted: #7a7582; --subtle: #7a7582;
     --code: #2d2a33; --violet: #7c5cbf; --violet-dark: #e8e0f5; --lime: #2d7a42;
     --red: #c0334d; --amber: #9a6e1e; --blue: #2a6cb5; --on-accent: #ffffff;
+    --surface-subtle: rgba(25, 23, 34, 0.035); --surface-alt: rgba(25, 23, 34, 0.055);
   }
 }
 :root[data-theme="light"] {
@@ -53,6 +56,7 @@
   --text: #1a1a1e; --text-secondary: #4a4650; --muted: #7a7582; --subtle: #7a7582;
   --code: #2d2a33; --violet: #7c5cbf; --violet-dark: #e8e0f5; --lime: #2d7a42;
   --red: #c0334d; --amber: #9a6e1e; --blue: #2a6cb5; --on-accent: #ffffff;
+  --surface-subtle: rgba(25, 23, 34, 0.035); --surface-alt: rgba(25, 23, 34, 0.055);
 }
 
 /* Type, focus and controls */
@@ -69,7 +73,7 @@ button, input, select, textarea { transition: background-color .12s, border-colo
 a { color: inherit; text-underline-offset: 3px; }
 h1, h2, h3, h4, p { margin: 0; }
 h2, h3 { font-size: 1rem; line-height: 1.45; font-weight: 600; }
-svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 code, pre { font-family: var(--mono); }
 pre { margin: 0; font-size: .8125rem; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
 summary { cursor: pointer; min-height: 1.5rem; }
@@ -112,8 +116,8 @@ input[type="checkbox"] { appearance: auto; width: 18px; height: 18px; min-height
 .workspace-notice { margin: 12px 20px 0; padding: 10px 12px; border: 1px solid #5e566d; border-radius: var(--radius); background: #2b2730; color: var(--text-secondary); font-size: .8125rem; text-align: center; }
 .spinner { display: inline-block; width: 14px; height: 14px; flex: 0 0 14px; border: 1.5px solid #5e566d; border-top-color: var(--violet); border-radius: 50%; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.toast { position: fixed; z-index: 980; top: 58px; bottom: auto; left: auto; right: 18px; margin: 0; max-width: min(400px,calc(100vw - 32px)); padding: 9px 14px; border: 1px solid rgba(193, 175, 255, .28); border-radius: 11px; background: rgba(34, 33, 38, .94); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); color: var(--text); box-shadow: 0 8px 28px rgba(0, 0, 0, .36); font-size: .8125rem; line-height: 1.45; overflow-wrap: anywhere; pointer-events: none; }
-.toast[popover] { inset: 58px 18px auto auto; margin: 0; }
+.toast { position: fixed; z-index: 980; top: 12px; bottom: auto; left: 50%; right: auto; transform: translateX(-50%); margin: 0; max-width: min(440px,calc(100vw - 32px)); padding: 9px 14px; border: 1px solid rgba(193, 175, 255, .28); border-radius: 11px; background: rgba(34, 33, 38, .94); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); color: var(--text); box-shadow: 0 8px 28px rgba(0, 0, 0, .36); font-size: .8125rem; line-height: 1.45; overflow-wrap: anywhere; pointer-events: none; }
+.toast[popover] { inset: 12px auto auto 50%; transform: translateX(-50%); margin: 0; }
 .toast[popover]:not(:popover-open).hidden { display: none; }
 
 /* Status and verification */
@@ -171,7 +175,7 @@ input[type="checkbox"] { appearance: auto; width: 18px; height: 18px; min-height
 .check-setting { display: flex; align-items: center; gap: 10px; min-height: 2.5rem; margin: 12px 0; color: var(--text-secondary); font-size: .875rem; line-height: 1.6; }
 .form-feedback { margin-top: 8px; color: var(--lime); font-size: .8125rem; line-height: 1.6; }
 .form-feedback.error { color: var(--red); }
-.modal { width: min(580px,calc(100vw - 40px)); max-width: 580px; max-height: calc(100dvh - 40px); margin: auto; padding: 26px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel-raised); color: var(--text); box-shadow: 0 24px 96px #0007; overflow: auto; scrollbar-width: thin; }
+.modal { position: fixed; inset: 0; width: min(580px,calc(100vw - 40px)); max-width: calc(100vw - 40px); max-height: calc(100dvh - 40px); margin: auto; padding: 26px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel-raised); color: var(--text); box-shadow: 0 24px 96px #0007; overflow: auto; scrollbar-width: thin; }
 .modal::backdrop { background: #080809b3; backdrop-filter: blur(5px); }
 .modal-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .modal-header h2 { margin-top: 3px; font-size: 1.375rem; font-weight: 600; letter-spacing: -.025em; }
@@ -428,3 +432,495 @@ input[type="checkbox"] { appearance: auto; width: 18px; height: 18px; min-height
   :root:not([data-theme="dark"]) .bench-label { color: #8c5f11; background: #fbf0da; border-color: #e4c68e; }
   :root:not([data-theme="dark"]) .bench-running { background: #ede6f7; border-color: #c9b7e6; color: #3f3850; }
 }
+
+/* ── Chat History Import & Migration ─────────────────────────────────────── */
+.import-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.import-harness-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.import-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.03));
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+.import-pill:hover { border-color: var(--violet); color: var(--text); }
+.import-pill.is-active {
+  border-color: var(--violet);
+  background: color-mix(in srgb, var(--violet) 14%, transparent);
+  color: var(--text);
+}
+.import-pill-count {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  opacity: 0.82;
+}
+.import-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.import-search-input {
+  flex: 1;
+  min-width: 0;
+}
+.import-select-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.import-sessions-list,
+.import-upload-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 330px;
+  overflow-y: auto;
+  padding: 2px 2px 4px;
+}
+.import-session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.02));
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.import-session-row:hover { border-color: var(--border-strong, var(--border)); }
+.import-session-row.is-selected {
+  border-color: var(--violet);
+  background: color-mix(in srgb, var(--violet) 9%, transparent);
+}
+.import-session-row.is-imported { opacity: 0.82; }
+.import-session-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.import-session-check input[type="checkbox"] {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+.import-session-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.import-session-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.import-session-title {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.import-session-preview {
+  font-size: 0.78rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.import-session-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+.import-harness-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+.import-harness-tag.tag-claude,
+.import-harness-tag.tag-claude_web {
+  border-color: rgba(245, 196, 107, 0.45);
+  color: #f5c46b;
+  background: rgba(245, 196, 107, 0.11);
+}
+.import-harness-tag.tag-codex,
+.import-harness-tag.tag-chatgpt {
+  border-color: rgba(74, 222, 128, 0.4);
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.11);
+}
+.import-harness-tag.tag-antigravity,
+.import-harness-tag.tag-gemini {
+  border-color: rgba(183, 156, 255, 0.45);
+  color: #b79cff;
+  background: rgba(183, 156, 255, 0.12);
+}
+:root[data-theme="light"] .import-harness-tag.tag-claude,
+:root[data-theme="light"] .import-harness-tag.tag-claude_web { color: #8c5f11; background: #fbf0da; border-color: #e4c68e; }
+:root[data-theme="light"] .import-harness-tag.tag-codex,
+:root[data-theme="light"] .import-harness-tag.tag-chatgpt { color: #1f6835; background: #dff2e4; border-color: #a6d6b4; }
+:root[data-theme="light"] .import-harness-tag.tag-antigravity,
+:root[data-theme="light"] .import-harness-tag.tag-gemini { color: #54378c; background: #ede6f7; border-color: #c9b7e6; }
+.import-session-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.import-done-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #4ade80;
+  border: 1px solid rgba(74, 222, 128, 0.35);
+  background: rgba(74, 222, 128, 0.1);
+}
+:root[data-theme="light"] .import-done-pill { color: #1f6835; background: #dff2e4; border-color: #a6d6b4; }
+.import-commit-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.import-commit-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.import-opt-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.82rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+.import-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 22px 16px;
+  border-radius: 12px;
+  border: 1.5px dashed var(--border-strong, var(--border));
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.02));
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+.import-dropzone:hover,
+.import-dropzone.is-dragover {
+  border-color: var(--violet);
+  background: color-mix(in srgb, var(--violet) 9%, transparent);
+}
+.import-dropzone strong { font-size: 0.88rem; color: var(--text); }
+.import-dropzone small { font-size: 0.76rem; color: var(--muted); }
+.task-import-badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  font-weight: 600;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.04));
+}
+
+/* ── Overseer Overwatch Security Sweep ───────────────────────────────────── */
+.overwatch-panel {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.overwatch-panel h4 {
+  margin: 0 0 4px;
+  font-size: 0.94rem;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.overwatch-controls-row {
+  display: grid;
+  grid-template-columns: minmax(170px, 220px) 1fr;
+  gap: 12px 16px;
+  align-items: start;
+}
+.overwatch-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.overwatch-verdict {
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.025));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.overwatch-verdict.is-clear {
+  border-color: rgba(74, 222, 128, 0.35);
+  background: rgba(74, 222, 128, 0.07);
+}
+.overwatch-verdict.is-advisory {
+  border-color: rgba(183, 156, 255, 0.38);
+  background: rgba(183, 156, 255, 0.08);
+}
+.overwatch-verdict.is-warning {
+  border-color: rgba(245, 196, 107, 0.42);
+  background: rgba(245, 196, 107, 0.09);
+}
+.overwatch-verdict.is-critical {
+  border-color: rgba(248, 113, 113, 0.48);
+  background: rgba(248, 113, 113, 0.1);
+}
+:root[data-theme="light"] .overwatch-verdict.is-clear { background: #e6f5ea; border-color: #9ed0ad; }
+:root[data-theme="light"] .overwatch-verdict.is-advisory { background: #ede6f7; border-color: #c9b7e6; }
+:root[data-theme="light"] .overwatch-verdict.is-warning { background: #fdf3df; border-color: #e4c68e; }
+:root[data-theme="light"] .overwatch-verdict.is-critical { background: #fce8ec; border-color: #e4b4be; }
+.overwatch-verdict-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.overwatch-verdict-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+.overwatch-verdict.is-clear .overwatch-verdict-badge { color: #4ade80; }
+.overwatch-verdict.is-warning .overwatch-verdict-badge { color: #f5c46b; }
+.overwatch-verdict.is-critical .overwatch-verdict-badge { color: #f87171; }
+:root[data-theme="light"] .overwatch-verdict.is-clear .overwatch-verdict-badge { color: #1f6835; background: rgba(31, 104, 53, 0.1); }
+:root[data-theme="light"] .overwatch-verdict.is-warning .overwatch-verdict-badge { color: #8c5f11; background: rgba(140, 95, 17, 0.1); }
+:root[data-theme="light"] .overwatch-verdict.is-critical .overwatch-verdict-badge { color: #9e2238; background: rgba(158, 34, 56, 0.1); }
+.overwatch-verdict-time {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+.overwatch-verdict-summary {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text);
+}
+.overwatch-verdict-stats {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.overwatch-actions-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 0.81rem;
+  color: var(--text);
+}
+.overwatch-findings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.overwatch-finding-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.8rem;
+}
+.overwatch-sev {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  border: 1px solid var(--border);
+}
+.overwatch-finding-row.sev-critical .overwatch-sev { color: #f87171; border-color: rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.12); }
+.overwatch-finding-row.sev-high .overwatch-sev { color: #f5c46b; border-color: rgba(245, 196, 107, 0.45); background: rgba(245, 196, 107, 0.12); }
+.overwatch-finding-row.sev-medium .overwatch-sev { color: #b79cff; border-color: rgba(183, 156, 255, 0.45); background: rgba(183, 156, 255, 0.12); }
+:root[data-theme="light"] .overwatch-finding-row.sev-critical .overwatch-sev { color: #b91c1c; border-color: rgba(185, 28, 28, 0.35); background: rgba(220, 38, 38, 0.1); }
+:root[data-theme="light"] .overwatch-finding-row.sev-high .overwatch-sev { color: #92400e; border-color: rgba(180, 83, 9, 0.35); background: rgba(217, 119, 6, 0.12); }
+:root[data-theme="light"] .overwatch-finding-row.sev-medium .overwatch-sev { color: #5b21b6; border-color: rgba(109, 40, 217, 0.32); background: rgba(124, 58, 237, 0.1); }
+.overwatch-finding-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.overwatch-finding-copy strong { color: var(--text); }
+.overwatch-finding-copy span { color: var(--muted); word-break: break-word; }
+.overwatch-live-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.overwatch-live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.overseer-pop-overwatch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.03));
+  font-size: 0.8rem;
+}
+@media (max-width: 680px) {
+  .overwatch-controls-row { grid-template-columns: 1fr; }
+}
+
+/* ── Overseer Advisor Self-Improvement Proposals ─────────────────────────── */
+.advisor-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.advisor-proposals-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.advisor-proposal-card {
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, rgba(255, 255, 255, 0.025));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.advisor-proposal-card.is-applied {
+  opacity: 0.72;
+  border-color: rgba(74, 222, 128, 0.35);
+}
+.advisor-proposal-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.advisor-kind-tag {
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+.advisor-kind-tag.kind-prompt_patch { color: #b79cff; border-color: rgba(183, 156, 255, 0.45); background: rgba(183, 156, 255, 0.12); }
+.advisor-kind-tag.kind-skill_create { color: #4ade80; border-color: rgba(74, 222, 128, 0.4); background: rgba(74, 222, 128, 0.11); }
+.advisor-kind-tag.kind-memory_rule { color: #38bdf8; border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.11); }
+.advisor-kind-tag.kind-framework_idea,
+.advisor-kind-tag.kind-routing_tune { color: #f5c46b; border-color: rgba(245, 196, 107, 0.45); background: rgba(245, 196, 107, 0.11); }
+:root[data-theme="light"] .advisor-kind-tag.kind-prompt_patch { color: #54378c; background: #ede6f7; border-color: #c9b7e6; }
+:root[data-theme="light"] .advisor-kind-tag.kind-skill_create { color: #1f6835; background: #dff2e4; border-color: #a6d6b4; }
+:root[data-theme="light"] .advisor-kind-tag.kind-memory_rule { color: #0b5a7d; background: #e1f3fc; border-color: #9ecce4; }
+:root[data-theme="light"] .advisor-kind-tag.kind-framework_idea,
+:root[data-theme="light"] .advisor-kind-tag.kind-routing_tune { color: #8c5f11; background: #fbf0da; border-color: #e4c68e; }
+.advisor-proposal-title {
+  font-size: 0.86rem;
+  color: var(--text);
+  flex: 1;
+  min-width: 140px;
+}
+.advisor-impact-pill {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.advisor-proposal-rationale {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.advisor-proposal-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+.advisor-proposal-evidence {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+.advisor-proposal-actions,
+.advisor-interject-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.advisor-interject-actions { margin-top: 8px; }
+.advisor-empty-note { margin: 0; }

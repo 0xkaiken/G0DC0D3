@@ -6,6 +6,8 @@ const PREFERENCE_PATTERNS = [
   /\b(?:never|do not ever|don't ever|please never)\s+([^.!?\n]{8,180})/i,
   /\b(?:i prefer|we prefer|prefer using|prefer to)\s+([^.!?\n]{8,180})/i,
   /\b(?:remember that|note that|for future reference[,:]?)\s+([^.!?\n]{8,180})/i,
+  /\b(?:from now on[,:]?|going forward[,:]?)\s+([^.!?\n]{8,180})/i,
+  /\b(?:actually[,:]?\s+(?:use|switch to|keep|stick with)|use\s+[^.!?\n]{2,60}\s+instead of)\s+([^.!?\n]{4,160})/i,
 ];
 
 function scrub(text, extraSecrets) {
@@ -57,6 +59,9 @@ export function extractEpisodicMemories(task, events = [], { extraSecrets = null
       scope: item.scope || scope,
       title,
       content,
+      kind: item.kind || 'fact',
+      importance: Number.isFinite(item.importance) ? item.importance : 0.65,
+      sourceTaskId: task.id || null,
       tags: item.tags || ['auto-learned'],
     });
   };
@@ -75,15 +80,35 @@ export function extractEpisodicMemories(task, events = [], { extraSecrets = null
       if (statement.length < 14 || statement.length > 220) continue;
       // Skip ephemeral references like "always return JSON" from internal prompts
       if (/planner|decision envelope|agent\.spawn/i.test(statement)) continue;
-      const shortTopic = m[1].trim().split(/\s+/).slice(0, 6).join(' ');
+      const shortTopic = (m[1] || statement).trim().split(/\s+/).slice(0, 6).join(' ');
       add({
         scope,
+        kind: 'preference',
+        importance: 0.85,
         title: `Preference: ${shortTopic}`,
         content: `Owner preference observed in "${task.title || 'session'}": ${statement}.`,
         tags: ['auto-learned', 'preference'],
       });
       break;
     }
+  }
+
+  // 1b. Promote distilled mid-session user constraints from Anchored Compaction semantic memory
+  const distilledPrefs = Array.isArray(task.workingSummary?.semantic?.constraintsAndPrefs)
+    ? task.workingSummary.semantic.constraintsAndPrefs
+    : [];
+  for (const rawPref of distilledPrefs.slice(0, 2)) {
+    const cleanPref = scrub(rawPref, extraSecrets).replace(/\s+/g, ' ').trim();
+    if (cleanPref.length < 16 || cleanPref.length > 240) continue;
+    const topic = cleanPref.split(/\s+/).slice(0, 6).join(' ');
+    add({
+      scope,
+      kind: 'convention',
+      importance: 0.8,
+      title: `Convention: ${topic}`,
+      content: `Distilled from "${task.title || 'session'}": ${cleanPref}`,
+      tags: ['auto-learned', 'convention', 'compacted'],
+    });
   }
 
   // 2. Conclave 2.0 Council Decision / Verdict episode
@@ -95,6 +120,8 @@ export function extractEpisodicMemories(task, events = [], { extraSecrets = null
     if (verdictExcerpt.length >= 40) {
       add({
         scope,
+        kind: 'decision',
+        importance: 0.8,
         title: `Conclave Verdict: ${scrub(task.title || task.objective || 'Council', extraSecrets).replace(/^✦\s*Conclave:\s*/i, '').slice(0, 80)}`,
         content: `Mode: ${conclaveDone.data.modeLabel || conclaveDone.data.mode} (${conclaveDone.data.rounds || 2} rounds${specs ? ` · ${specs}` : ''}).\nSummary: ${verdictExcerpt}`,
         tags: ['auto-learned', 'conclave'],
@@ -123,6 +150,8 @@ export function extractEpisodicMemories(task, events = [], { extraSecrets = null
     const checksLine = passedChecks.slice(0, 4).join(' ; ');
     add({
       scope,
+      kind: 'episode',
+      importance: passedChecks.length > 0 ? 0.72 : 0.6,
       title: `Episode: ${scrub(task.title || task.objective || 'Workspace task', extraSecrets).slice(0, 88)}`,
       content: [
         `Objective: ${scrub(String(task.objective || ''), extraSecrets).slice(0, 240)}`,
@@ -134,18 +163,26 @@ export function extractEpisodicMemories(task, events = [], { extraSecrets = null
     });
   }
 
-  return results.slice(0, 3);
+  return results.slice(0, 4);
 }
 
 /**
  * Distills a completed task or Conclave run into a clean, reusable slash-command Skill (`/<slug>`).
  */
-export function distillTaskToSkill({ task, events = [], name = '', description = '', mode = null, extraSecrets = null } = {}) {
+export function distillTaskToSkill({ task, events = [], name = '', description = '', mode = null, instructions = '', extraSecrets = null } = {}) {
   if (!task) throw Object.assign(new Error('Task is required to create a skill.'), { code: 'INVALID_SKILL', status: 400 });
   const list = Array.isArray(events) ? events : [];
   const slug = slugifySkillName(name || task.title || task.objective || 'custom-workflow');
   const rawDesc = String(description || task.title || task.objective || '').replace(/\s+/g, ' ').trim();
   const cleanDesc = scrub(rawDesc, extraSecrets).slice(0, 180) || `Reusable workflow distilled from ${slug}`;
+  const customBody = scrub(String(instructions || '').trim(), extraSecrets).slice(0, 6000);
+  if (customBody) {
+    const effectiveMode = mode || (task.planMode ? 'plan' : (task.workspaceKind === 'conversation' ? 'any' : 'build'));
+    const body = customBody.includes('$ARGUMENTS')
+      ? customBody
+      : `# ${scrub(task.title || slug, extraSecrets)}\n\n## Target Input\n$ARGUMENTS\n\n## Instructions\n${customBody}`;
+    return { name: slug, description: cleanDesc, mode: effectiveMode, body };
+  }
 
   const toolsUsed = [...new Set(
     list

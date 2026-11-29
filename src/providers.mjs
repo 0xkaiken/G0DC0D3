@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { TOOLS } from './broker.mjs';
 import { STRICT_DEFAULT_PRESET } from './permissions.mjs';
 import { resolveCatalogEntry } from './model-catalog.mjs';
@@ -78,7 +79,7 @@ function normalizeCalls(calls, aliases, tools = canonicalTools) {
     const rawSig = typeof call.thoughtSignature === 'string' && call.thoughtSignature ? call.thoughtSignature
       : typeof call.thought_signature === 'string' && call.thought_signature ? call.thought_signature
         : typeof rawExtra?.google?.thought_signature === 'string' && rawExtra.google.thought_signature ? rawExtra.google.thought_signature : null;
-    const thoughtSignature = rawSig ? rawSig.slice(0, 8192) : null;
+    const thoughtSignature = rawSig && rawSig.length <= 131072 ? rawSig : null;
     const extraContent = thoughtSignature ? { google: { thought_signature: thoughtSignature } } : null;
     return {
       id,
@@ -95,7 +96,11 @@ function sanitizeSchemaForGemini(schema) {
   if (Array.isArray(schema)) return schema.map(sanitizeSchemaForGemini);
   const out = {};
   for (const [k, v] of Object.entries(schema)) {
-    if (k === 'additionalProperties' || k === '$schema') continue;
+    if (k === 'additionalProperties' || k === '$schema' || k === 'patternProperties' || k === 'propertyNames') continue;
+    if (k === 'const') {
+      out.enum = [v];
+      continue;
+    }
     if (k === 'type' && Array.isArray(v)) {
       const nonNull = v.find(t => t !== 'null') || 'string';
       out.type = nonNull;
@@ -165,6 +170,10 @@ function providerCapabilities(nativeTools, instructionRole) {
     toolNames: canonicalTools.map(tool => tool.name), instructionRole, promptVersion: PROMPT_VERSION };
 }
 
+const MAX_THINKING_CHARS = 24000;
+const appendThinking = (cur, chunk) => cur.length >= MAX_THINKING_CHARS ? cur : (cur + chunk).slice(0, MAX_THINKING_CHARS);
+const formatThinking = value => typeof value === 'string' && value.trim() ? { thinking: value.slice(0, MAX_THINKING_CHARS) } : {};
+
 function retryAfterMilliseconds(value) {
   if (typeof value !== 'string' || !value.trim()) return undefined;
   const header = value.trim();
@@ -173,6 +182,19 @@ function retryAfterMilliseconds(value) {
     const [seconds, fraction = ''] = header.split('.');
     const milliseconds = BigInt(seconds) * 1000n + BigInt(fraction.slice(0, 3).padEnd(3, '0')) + (/[1-9]/.test(fraction.slice(3)) ? 1n : 0n);
     return Number(milliseconds > BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(Number.MAX_SAFE_INTEGER) : milliseconds);
+  }
+  // OpenAI x-ratelimit-reset-* duration format (e.g. "450ms", "1.5s", "6m0s", "1h2m3s")
+  if (/^(?:\d+(?:\.\d+)?(?:ms|s|m|h))+$/.test(header)) {
+    let totalMs = 0;
+    for (const m of header.matchAll(/(\d+(?:\.\d+)?)(ms|s|m|h)/g)) {
+      const n = Number(m[1]);
+      if (!Number.isFinite(n)) continue;
+      if (m[2] === 'ms') totalMs += n;
+      else if (m[2] === 's') totalMs += n * 1000;
+      else if (m[2] === 'm') totalMs += n * 60000;
+      else if (m[2] === 'h') totalMs += n * 3600000;
+    }
+    return totalMs > 0 ? Math.ceil(totalMs) : undefined;
   }
   // Date.parse alone treats strings such as "-1" as dates, not malformed delays.
   if (!/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:day|sday|nesday|rsday|urday)?,? /.test(header) || !/\d{2}:\d{2}:\d{2}/.test(header)) return undefined;
@@ -196,6 +218,40 @@ function outputProfile(requestProfile, initial, maximum) {
 const httpCredentials = new WeakMap();
 const cliEnvironments = new WeakMap();
 
+const OPTIONAL_SAMPLING_PARAMS = ['min_p', 'top_k', 'repetition_penalty', 'presence_penalty', 'frequency_penalty', 'top_p', 'temperature'];
+
+function hasOptionalSamplingParams(body) {
+  return Boolean(body && typeof body === 'object' && OPTIONAL_SAMPLING_PARAMS.some(k => body[k] !== undefined));
+}
+
+function stripOptionalSamplingParams(body) {
+  if (!body || typeof body !== 'object') return body;
+  const next = { ...body };
+  for (const k of OPTIONAL_SAMPLING_PARAMS) delete next[k];
+  return next;
+}
+
+async function readShortErrorDetail(response, secretKey = '') {
+  try {
+    const raw = await readBoundedTextResponse(response, 4096, 'Provider error');
+    if (!raw || !raw.trim()) return '';
+    let detail = '';
+    try {
+      const parsed = JSON.parse(raw);
+      detail = parsed?.error?.message || parsed?.message || parsed?.detail || (typeof parsed?.error === 'string' ? parsed.error : '');
+    } catch {
+      detail = raw.trim();
+    }
+    detail = String(detail || '').replace(/\s+/g, ' ').trim();
+    if (!detail) return '';
+    if (secretKey && typeof secretKey === 'string') detail = detail.split(secretKey).join('[redacted credential]');
+    return detail.slice(0, 220);
+  } catch {
+    response?.body?.cancel?.().catch(() => {});
+    return '';
+  }
+}
+
 function hasIncompatibleSamplingParams(model, protocol, body) {
   if (!body || typeof body !== 'object') return false;
   const base = String(model || '').toLowerCase().split('/').pop().split(':').pop();
@@ -214,6 +270,40 @@ function sanitizeSamplingParams(model, protocol, body) {
     delete body.top_p;
   }
   return body;
+}
+
+/**
+ * Async-iterable wrapper enforcing a sliding per-chunk idle timeout on HTTP SSE bodies
+ * so half-open/stalled proxy connections fail fast with retryable STREAM_IDLE_TIMEOUT
+ * instead of hanging for 10-15 minutes.
+ */
+async function* iterateWithIdleTimeout(body, { idleMs = 90000, firstChunkMs = 150000 } = {}) {
+  const iter = body?.[Symbol.asyncIterator]?.();
+  if (!iter) return;
+  let first = true;
+  try {
+    while (true) {
+      const waitMs = first ? firstChunkMs : idleMs;
+      let timer = null;
+      const next = await Promise.race([
+        iter.next(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            reject(Object.assign(new Error(`Provider stream idle timeout after ${Math.round(waitMs / 1000)}s without data.`), { code: 'STREAM_IDLE_TIMEOUT', retryable: true }));
+          }, waitMs);
+          timer?.unref?.();
+        }),
+      ]).finally(() => { if (timer) clearTimeout(timer); });
+      first = false;
+      if (next.done) break;
+      yield next.value;
+    }
+  } catch (err) {
+    if (err?.code === 'STREAM_IDLE_TIMEOUT') {
+      try { await body?.cancel?.(); } catch {}
+    }
+    throw err;
+  }
 }
 
 async function readBoundedTextResponse(response, maxBytes = 8 * 1024 * 1024, label = 'Provider response') {
@@ -315,13 +405,29 @@ export function catalogMessages(context, { enableTools = false, aliases = null }
     if (event.type === 'user.message' && event.data?.id) anchors.set(event.data.id, event.seq);
     if (event.type === 'user.messages.applied' && Array.isArray(event.data?.ids)) for (const id of event.data.ids) anchors.set(id, event.seq);
     if (event.type === 'conversation.rewound' && event.data?.messageId) anchors.set(event.data.messageId, event.seq);
-    if (enableTools && event.type === 'tool.completed' && event.data?.operationId) {
-      const opId = String(event.data.operationId);
-      const callId = taskIdPrefix && opId.startsWith(taskIdPrefix) ? opId.slice(taskIdPrefix.length) : opId.slice(opId.indexOf(':') + 1);
-      if (callId) toolResultsByCallId.set(callId, event.data.result ?? { ok: event.data.status !== 'failed' });
+    if (enableTools && event.type === 'tool.completed' && (event.data?.operationId || event.data?.callId)) {
+      const opId = event.data?.operationId ? String(event.data.operationId) : '';
+      const callId = opId
+        ? (taskIdPrefix && opId.startsWith(taskIdPrefix) ? opId.slice(taskIdPrefix.length) : opId.slice(opId.indexOf(':') + 1))
+        : String(event.data.callId || '');
+      const toolPayload = event.data.result
+        ?? (event.data.maskedSummary
+          ? { ok: event.data.ok !== false && event.data.status !== 'failed', maskedSummary: event.data.maskedSummary }
+          : { ok: event.data.ok !== false && event.data.status !== 'failed' });
+      if (callId) toolResultsByCallId.set(callId, toolPayload);
     }
   }
-  const turns = (context.task.followups || []).map(item => ({ role: 'user', content: item.message, time: item.appliedAt || item.createdAt, seq:anchors.get(item.id) }));
+  const compactedBeforeSeq = Number(context.task.workingSummary?.compactedBeforeSeq || 0);
+  const allFollowups = Array.isArray(context.task.followups) ? context.task.followups : [];
+  const activeFollowups = compactedBeforeSeq > 0
+    ? allFollowups.filter((item, idx) => {
+        const seq = anchors.get(item.id);
+        if (Number.isInteger(seq)) return seq > compactedBeforeSeq;
+        // Keep the latest unanchored follow-up (e.g. just added) and drop already-folded historical follow-ups
+        return idx === allFollowups.length - 1 && anchors.size === 0;
+      })
+    : allFollowups;
+  const turns = activeFollowups.map(item => ({ role: 'user', content: item.message, time: item.appliedAt || item.createdAt, seq: anchors.get(item.id) }));
   const overseerRefusedSeqs = new Set();
   for (let i = 0; i < context.history.length; i++) {
     const ev = context.history[i];
@@ -476,27 +582,31 @@ export class HttpProvider {
     if(credential!==undefined&&(typeof credential!=='string'||!credential.length||credential.length>8192||/[\r\n\0]/.test(credential)))throw Object.assign(new Error('Provider credential is invalid.'),{code:'provider_configuration',retryable:false});
     const resolvedTier = inferProviderTier({ id, baseUrl, model, tier });
     if(credential!==undefined)httpCredentials.set(this,credential);
-    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers,timeoutMs,tier:resolvedTier});
+    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers,timeoutMs,tier:resolvedTier,allowPrivateHttp:Boolean(allowPrivateHttp)});
     const catalogSpec = resolveCatalogEntry({ id, model, baseUrl: endpoint.href });
+    const effectiveCeiling = Math.min(200000, Math.max(maxOutputTokensCeiling, Number(catalogSpec?.maxOutput || 0)));
     this.modelMetadata = {
       contextWindow: catalogSpec?.contextWindow || 128000,
-      maxOutput: catalogSpec?.maxOutput || maxOutputTokensCeiling,
+      maxOutput: catalogSpec?.maxOutput || effectiveCeiling,
       supportsReasoning: Boolean(catalogSpec?.capabilities?.reasoning),
       supportsVision: catalogSpec?.capabilities?.vision !== false,
       supportsFunctionCalling: catalogSpec?.capabilities?.tools !== false,
       pricing: catalogSpec?.pricing || null,
     };
     Object.defineProperty(this, 'baseUrl', { value: endpoint.href.replace(/\/$/, ''), enumerable: true });
-    Object.defineProperties(this,{maxOutputTokens:{value:maxOutputTokens,enumerable:true},maxOutputTokensCeiling:{value:maxOutputTokensCeiling,enumerable:true}});
+    Object.defineProperties(this,{maxOutputTokens:{value:maxOutputTokens,enumerable:true},maxOutputTokensCeiling:{value:effectiveCeiling,enumerable:true}});
     this.kind='http'; this.available=credential!==undefined||!apiKeyEnv||Boolean(process.env[apiKeyEnv]);
     this.accounting='one recorded HTTP request per turn; no client retries';
     this.capabilities=providerCapabilities(true, protocol==='openai-responses'?'instructions':'system');
-    Object.defineProperty(this.capabilities,'outputTokens',{value:Object.freeze({initial:maxOutputTokens,max:maxOutputTokensCeiling}),enumerable:true});
+    Object.defineProperty(this.capabilities,'outputTokens',{value:Object.freeze({initial:maxOutputTokens,max:effectiveCeiling}),enumerable:true});
   }
   close() { this.closed=true;this.available=false;httpCredentials.delete(this); }
   cloneWithModel({ id, label, model }) {
     if (this.closed) throw Object.assign(new Error('Provider connection is closed.'), { status: 400 });
     const cred = httpCredentials.get(this);
+    const clonedSpec = resolveCatalogEntry({ id, model, baseUrl: this.baseUrl });
+    const clonedCeiling = Math.min(200000, Math.max(16000, Number(clonedSpec?.maxOutput || 64000)));
+    const clonedInitial = Math.min(this.maxOutputTokens, clonedCeiling);
     return new HttpProvider({
       id,
       label: label || `${model} · ${this.label}`,
@@ -506,8 +616,9 @@ export class HttpProvider {
       ...(cred !== undefined ? { credential: cred } : { apiKeyEnv: this.apiKeyEnv }),
       headers: { ...this.headers },
       timeoutMs: this.timeoutMs,
-      maxOutputTokens: this.maxOutputTokens,
-      maxOutputTokensCeiling: this.maxOutputTokensCeiling,
+      maxOutputTokens: clonedInitial,
+      maxOutputTokensCeiling: clonedCeiling,
+      allowPrivateHttp: this.allowPrivateHttp,
     });
   }
   async draft(messages, signal, draftLimit = 4096, parameters = {}, opts = {}) {
@@ -551,9 +662,21 @@ export class HttpProvider {
     const reqSignal = (signal && typeof signal === 'object' && 'aborted' in signal) ? AbortSignal.any([signal, reqTimeout]) : reqTimeout;
 
     if (this.protocol === 'anthropic') {
+      const anthMessages = [];
+      for (const m of rest) {
+        const content = typeof m.content === 'string' ? m.content.trim() : '';
+        if (!content) continue;
+        if (!anthMessages.length && m.role !== 'user') continue;
+        const prev = anthMessages.at(-1);
+        if (prev && prev.role === m.role) prev.content = `${prev.content}\n\n${content}`;
+        else anthMessages.push({ role: m.role, content });
+      }
+      if (!anthMessages.length || anthMessages.at(-1).role !== 'user') {
+        anthMessages.push({ role: 'user', content: 'Continue.' });
+      }
       const headers = { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', ...this.headers };
       if (key) headers['x-api-key'] = key;
-      const body = sanitizeSamplingParams(this.model, this.protocol, { model: this.model, max_tokens: bound, ...(sys ? { system: sys } : {}), messages: rest });
+      const body = sanitizeSamplingParams(this.model, this.protocol, { model: this.model, max_tokens: bound, ...(sys ? { system: sys } : {}), messages: anthMessages });
       const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
       opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
       const res = await fetch(this.baseUrl + '/messages', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
@@ -576,6 +699,7 @@ export class HttpProvider {
       const body = sanitizeSamplingParams(this.model, this.protocol, {
         model: this.model,
         max_output_tokens: bound,
+        ...(opts.reasoningEffort ? { reasoning: { effort: opts.reasoningEffort } } : {}),
         ...(sys ? { instructions: sys } : {}),
         input: rest.map(m => ({ role: m.role, content: m.content }))
       });
@@ -662,7 +786,7 @@ export class HttpProvider {
       : choice;
     const rawTools = choice.supportsFunctionCalling && Array.isArray(context.tools) && context.tools.length
       ? context.tools.filter(t => (context.task?.execution?.enabled === true || t.name !== 'process.run')
-        && !(effort === 'fast' && context.task?.workspaceKind === 'conversation' && !context.task?.sourcePath && (t.name === 'task.todo' || t.name === 'agent.spawn')))
+        && !(effort === 'fast' && context.task?.workspaceKind === 'conversation' && !context.task?.sourcePath && (t.name === 'task.todo' || t.name === 'agent.spawn' || t.name === 'agent.message' || t.name === 'agent.wait' || t.name === 'agent.adopt')))
       : null;
     const tools = rawTools?.length ? rawTools : null;
     const aliases = tools ? toolAliases(tools) : null;
@@ -791,6 +915,19 @@ export class HttpProvider {
         body: JSON.stringify(currentBody),
       });
     }
+    // Pass 1b: if the model still returns HTTP 400 with HyperTuner/custom sampling parameters
+    // (e.g. min_p, presence_penalty, frequency_penalty), retry once with provider default sampling while keeping tools intact.
+    if (res.status === 400 && hasOptionalSamplingParams(currentBody)) {
+      res.body?.cancel?.().catch(() => {});
+      const step1b = stripOptionalSamplingParams(currentBody);
+      delete step1b.reasoning_effort;
+      delete step1b.stream_options;
+      currentBody = step1b;
+      res = await fetch(this.baseUrl + '/chat/completions', {
+        method: 'POST', redirect: 'error', signal: reqSignal, headers,
+        body: JSON.stringify(currentBody),
+      });
+    }
     if (res.status === 400 && toolsActiveForParse) {
       res.body?.cancel?.().catch(() => {});
       const plainMsgs = currentBody.messages.filter(m => m.role !== 'tool' && !m.tool_calls);
@@ -806,7 +943,7 @@ export class HttpProvider {
     const isVenice = choice.kind === 'catalog' || choice.baseUrl === 'https://api.venice.ai/api/v1' || String(choice.id || '').startsWith('venice:');
     const providerDisplay = isVenice ? 'Venice' : (choice.label || choice.id || 'Provider');
     if (!res.ok) {
-      res.body?.cancel?.().catch(() => {});
+      const errDetail = res.status === 400 ? await readShortErrorDetail(res, key) : (res.body?.cancel?.().catch(() => {}), '');
       // An explicit wait applies to the connection. Only gateway outages qualify for the optional backup.
       const gateway = [502, 503, 504].includes(res.status);
       const wait = res.headers.get('retry-after');
@@ -824,7 +961,7 @@ export class HttpProvider {
         else if (res.status >= 500) { code = 'provider_unavailable'; retryable = true; }
       }
       const retryAfterMs = (res.status === 429 || (res.status >= 500 && wait !== null)) ? retryAfterMilliseconds(wait) : undefined;
-      return { type: 'error', code, httpStatus: res.status, message: `${providerDisplay} returned HTTP ${res.status}.`,
+      return { type: 'error', code, httpStatus: res.status, message: errDetail ? `${providerDisplay} returned HTTP ${res.status}: ${errDetail}` : `${providerDisplay} returned HTTP ${res.status}.`,
         ...(retryable !== undefined ? { retryable } : {}),
         ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
     }
@@ -879,10 +1016,11 @@ export class HttpProvider {
             const acc = toolAccum.get(idx);
             if (tc.id && !acc.id) acc.id = tc.id;
             if (tc.extra_content?.google?.thought_signature) {
-              acc.extra_content = { google: { thought_signature: String(tc.extra_content.google.thought_signature).slice(0, 8192) } };
+              const s = String(tc.extra_content.google.thought_signature);
+              if (s.length <= 131072) acc.extra_content = { google: { thought_signature: s } };
             }
-            if (typeof tc.thought_signature === 'string' && tc.thought_signature) {
-              acc.thought_signature = tc.thought_signature.slice(0, 8192);
+            if (typeof tc.thought_signature === 'string' && tc.thought_signature && tc.thought_signature.length <= 131072) {
+              acc.thought_signature = tc.thought_signature;
             }
             if (tc.function?.name) acc.function.name += tc.function.name;
             if (tc.function?.arguments != null) {
@@ -893,7 +1031,7 @@ export class HttpProvider {
           }
         }
       };
-      for await (const chunk of res.body) {
+      for await (const chunk of iterateWithIdleTimeout(res.body)) {
         sBytes += chunk.byteLength;
         if (sBytes > 32 * 1024 * 1024) {
           res.body?.cancel?.().catch(() => {});
@@ -1107,12 +1245,23 @@ export class HttpProvider {
     }
     const taskEffort = String(context.task?.effort || 'medium').toLowerCase();
     const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|gemini[-_.]?(?:2\.5|3|4)|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
-    if (isReasoningModel && taskEffort !== 'medium') {
-      const baseApiEffort = taskEffort === 'fast' ? 'low' : 'high';
-      const apiEffort = profile.reasoningCap === 'low' ? 'low' : profile.reasoningCap === 'medium' ? null : baseApiEffort;
-      if (apiEffort) {
-        if (this.protocol === 'openai-responses' && !body.reasoning) body.reasoning = { effort: apiEffort };
-        else if (this.protocol === 'openai-chat' && !body.reasoning_effort) body.reasoning_effort = apiEffort;
+    const supportsXhigh = /(?:gpt-5\.[234]|gpt-6)/i.test(String(this.model || ''));
+    if (this.protocol === 'openai-responses' && context.task?.id && !privacy?.ephemeralSession && !privacy?.strictZdr) {
+      body.prompt_cache_key = `g0d:${String(context.task.id).slice(0, 48)}`;
+    }
+    if (isReasoningModel) {
+      const baseApiEffort = taskEffort === 'fast' ? 'low' : taskEffort === 'max' ? (supportsXhigh ? 'xhigh' : 'high') : taskEffort === 'high' ? 'high' : 'medium';
+      const apiEffort = profile.reasoningCap === 'low' ? 'low' : profile.reasoningCap === 'medium' ? 'medium' : baseApiEffort;
+      if (this.protocol === 'openai-responses' && !body.reasoning) {
+        body.reasoning = { effort: apiEffort, summary: 'auto' };
+      } else if (this.protocol === 'openai-chat') {
+        const isDirectGemini34 = /generativelanguage\.googleapis\.com/i.test(this.baseUrl) && /gemini[-_.]?(?:3|4)/i.test(String(this.model || ''));
+        if (isDirectGemini34) {
+          const gLevel = apiEffort === 'low' ? 'low' : apiEffort === 'medium' ? 'medium' : 'high';
+          body.extra_body = { ...(body.extra_body || {}), google: { ...(body.extra_body?.google || {}), thinking_config: { include_thoughts: true, thinking_level: gLevel } } };
+        } else if (apiEffort !== 'medium' && !body.reasoning_effort) {
+          body.reasoning_effort = apiEffort === 'xhigh' ? 'high' : apiEffort;
+        }
       }
     }
     const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
@@ -1124,12 +1273,28 @@ export class HttpProvider {
     const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
-    // Defensive HTTP 400 fallback: if an endpoint rejects injected reasoning_effort / reasoning / stream_options / assistant prefill / incompatible sampling params, retry once cleanly.
-    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.stream_options || prefillMeta?.rawPrefill || hasIncompatibleSamplingParams(this.model, this.protocol, body))) {
+    // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body was rejected.
+    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body)) {
       await response.body?.cancel?.().catch(() => {});
-      const retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
+      const softBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
+      if (softBody.reasoning) {
+        softBody.reasoning = { effort: softBody.reasoning.effort === 'xhigh' ? 'high' : softBody.reasoning.effort };
+      }
+      if (softBody.extra_body) {
+        const gLevel = softBody.extra_body?.google?.thinking_config?.thinking_level;
+        delete softBody.extra_body;
+        if (gLevel && !softBody.reasoning_effort) softBody.reasoning_effort = gLevel;
+      }
+      response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(softBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+    }
+    // Stage-2 defensive HTTP 400 fallback: strip all injected reasoning/cache/stream/prefill/sampling params and retry cleanly.
+    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
+      await response.body?.cancel?.().catch(() => {});
+      let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.reasoning_effort;
       delete retryBody.reasoning;
+      delete retryBody.extra_body;
+      delete retryBody.prompt_cache_key;
       delete retryBody.stream_options;
       if (prefillMeta?.rawPrefill) {
         if (Array.isArray(retryBody.messages) && retryBody.messages.at(-1)?.role === 'assistant') retryBody.messages = retryBody.messages.slice(0, -1);
@@ -1137,10 +1302,12 @@ export class HttpProvider {
         prefillMeta = null;
       }
       response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      if (response.status === 400 && hasOptionalSamplingParams(retryBody)) {
+        await response.body?.cancel?.().catch(() => {});
+        retryBody = stripOptionalSamplingParams(retryBody);
+        response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      }
     }
-    const MAX_THINKING_CHARS=24000;
-    const appendThinking=(cur,chunk)=>cur.length>=MAX_THINKING_CHARS?cur:(cur+chunk).slice(0,MAX_THINKING_CHARS);
-    const formatThinking=value=>typeof value==='string'&&value.trim()?{thinking:value.slice(0,MAX_THINKING_CHARS)}:{};
     if(body.stream&&response.ok&&response.body&&!(response.headers?.get('content-type')||'').toLowerCase().includes('application/json')) {
       let text='',thinking='',refusal=false,incomplete=false,outputLimited=false,usage=null,modelId=this.model,lineBuf='',bytes=0,currentEvent='',streamError=null;
       let calls=[];
@@ -1191,7 +1358,7 @@ export class HttpProvider {
           if(line.startsWith('event:')){currentEvent=line.slice(6).trim();return;}
           if(line.startsWith('data:')){handleData(currentEvent,line.slice(5).trim());}
         };
-        for await(const chunk of response.body) {
+        for await(const chunk of iterateWithIdleTimeout(response.body)) {
           bytes+=chunk.byteLength;
           if(bytes>32*1024*1024){await response.body?.cancel?.().catch(()=>{});throw Object.assign(new Error('Provider streaming response exceeded 32 MiB'),{code:'tool_protocol'});}
           lineBuf+=decoder.decode(chunk,{stream:true});
@@ -1301,7 +1468,7 @@ export class HttpProvider {
           if(line.startsWith('event:')){currentEvent=line.slice(6).trim();return;}
           if(line.startsWith('data:')){handleData(currentEvent,line.slice(5).trim());}
         };
-        for await(const chunk of response.body) {
+        for await(const chunk of iterateWithIdleTimeout(response.body)) {
           bytes+=chunk.byteLength;
           if(bytes>32*1024*1024){await response.body?.cancel?.().catch(()=>{});throw Object.assign(new Error('Provider streaming response exceeded 32 MiB'),{code:'tool_protocol'});}
           lineBuf+=decoder.decode(chunk,{stream:true});
@@ -1340,7 +1507,12 @@ export class HttpProvider {
           const choice=parsed.choices?.[0];
           if(choice?.finish_reason)finishReason=choice.finish_reason;
           const delta=choice?.delta;if(!delta)return;
-          const reasonDelta=typeof delta.reasoning_content==='string'?delta.reasoning_content:typeof delta.reasoning==='string'?delta.reasoning:'';
+          const extractReasoningDetails = (arr) => Array.isArray(arr)
+            ? arr.map(d => (d?.type === 'reasoning.text' ? d.text : d?.type === 'reasoning.summary' ? d.summary : '') || '').join('')
+            : '';
+          const reasonDelta = typeof delta.reasoning_content === 'string' ? delta.reasoning_content
+            : typeof delta.reasoning === 'string' ? delta.reasoning
+            : extractReasoningDetails(delta.reasoning_details);
           if(reasonDelta){thinking=appendThinking(thinking,reasonDelta);try{onDelta({type:'thinking',text:reasonDelta});}catch{}}
           if(delta.content){text+=delta.content;try{onDelta({type:'text',text:delta.content});}catch{}}
           if(delta.refusal){refusal=true;text+=delta.refusal;}
@@ -1361,16 +1533,17 @@ export class HttpProvider {
             const a=toolCallAccum.get(tcIdx);
             if(tc.id&&!a.id)a.id=tc.id;
             if (tc.extra_content?.google?.thought_signature) {
-              a.extra_content = { google: { thought_signature: String(tc.extra_content.google.thought_signature).slice(0, 8192) } };
+              const s = String(tc.extra_content.google.thought_signature);
+              if (s.length <= 131072) a.extra_content = { google: { thought_signature: s } };
             }
-            if (typeof tc.thought_signature === 'string' && tc.thought_signature) {
-              a.thought_signature = tc.thought_signature.slice(0, 8192);
+            if (typeof tc.thought_signature === 'string' && tc.thought_signature && tc.thought_signature.length <= 131072) {
+              a.thought_signature = tc.thought_signature;
             }
             if(tc.function?.name)a.name+=tc.function.name;
             if(tc.function?.arguments!=null)a.arguments+=typeof tc.function.arguments==='string'?tc.function.arguments:JSON.stringify(tc.function.arguments);
           }
         };
-        for await(const chunk of response.body) {
+        for await(const chunk of iterateWithIdleTimeout(response.body)) {
           bytes+=chunk.byteLength;
           if(bytes>32*1024*1024){await response.body?.cancel?.().catch(()=>{});throw Object.assign(new Error('Provider streaming response exceeded 32 MiB'),{code:'tool_protocol'});}
           lineBuf+=decoder.decode(chunk,{stream:true});
@@ -1416,8 +1589,9 @@ export class HttpProvider {
     if(!response.ok) {
       let message=String(data.error?.message||`Provider HTTP ${response.status}`);
       if(key)message=message.split(key).join('[redacted credential]');
-      const retryable=response.status===429||response.status>=500;
-      const retryAfterMs=retryable?retryAfterMilliseconds(response.headers?.get('retry-after')):undefined;
+      const retryable=response.status===429||response.status===408||response.status>=500;
+      const retryHeader = response.headers?.get('retry-after') || response.headers?.get('x-ratelimit-reset-requests') || response.headers?.get('x-ratelimit-reset-tokens');
+      const retryAfterMs=retryable?retryAfterMilliseconds(retryHeader):undefined;
       return {type:'error',code:response.status===401||response.status===403?'authentication':response.status===429?'rate_limit':`http_${response.status}`,message:message.slice(0,1000),retryable,...(retryAfterMs===undefined?{}:{retryAfterMs})};
     }
     if(!data||typeof data!=='object'||Array.isArray(data))throw Object.assign(new Error('Provider returned a malformed response object'),{code:'tool_protocol'});
@@ -1442,7 +1616,9 @@ export class HttpProvider {
       const choice=data.choices?.[0],m=choice?.message;
       if(!m||typeof m!=='object')throw Object.assign(new Error('Chat response omitted an assistant message'),{code:'tool_protocol'});
       text=typeof m.content==='string'?m.content:Array.isArray(m.content)?m.content.filter(part=>part.type==='text').map(part=>part.text||'').join(''):'';
-      const rawThinking=typeof m.reasoning_content==='string'?m.reasoning_content:typeof m.reasoning==='string'?m.reasoning:'';
+      const rawThinking = typeof m.reasoning_content === 'string' ? m.reasoning_content
+        : typeof m.reasoning === 'string' ? m.reasoning
+        : Array.isArray(m.reasoning_details) ? m.reasoning_details.map(d => (d?.type === 'reasoning.text' ? d.text : d?.type === 'reasoning.summary' ? d.summary : '') || '').join('') : '';
       if(rawThinking)thinking=appendThinking(thinking,rawThinking);
       refusal=Boolean(m.refusal)||choice.finish_reason==='content_filter';if(m.refusal)text+=m.refusal;
       incomplete=outputLimited=choice.finish_reason==='length';
@@ -1546,11 +1722,16 @@ export class HttpProvider {
     const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const timeout = AbortSignal.timeout(effectiveTimeoutMs);
     let response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
-    if (response.status === 400 && (body.stream_options || hasIncompatibleSamplingParams(this.model, this.protocol, body))) {
+    if (response.status === 400 && (body.stream_options || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
-      const retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
+      let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.stream_options;
       response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      if (response.status === 400 && hasOptionalSamplingParams(retryBody)) {
+        await response.body?.cancel?.().catch(() => {});
+        retryBody = stripOptionalSamplingParams(retryBody);
+        response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      }
     }
     if (!response.ok) {
       await response.body?.cancel?.().catch(() => {});
@@ -1625,7 +1806,7 @@ export class HttpProvider {
           if (typeof ch?.delta?.refusal === 'string' && ch.delta.refusal) { refusal = true; text += ch.delta.refusal; }
         }
       };
-      for await (const chunk of response.body) {
+      for await (const chunk of iterateWithIdleTimeout(response.body)) {
         bytes += chunk.byteLength;
         if (bytes > 32 * 1024 * 1024) {
           await response.body?.cancel?.().catch(() => {});
@@ -1753,7 +1934,7 @@ export class CodexProvider {
     this.capabilities=providerCapabilities(false,'bridge');
     this.children=new Set();this.closed=false;this.closePromise=null;
   }
-  async turn(context,{signal,turnTimeoutMs,privacy=DEFAULT_PRIVACY_SETTINGS,onOutbound,extraSecrets}={}) {
+  async turn(context,{signal,turnTimeoutMs,onDelta,privacy=DEFAULT_PRIVACY_SETTINGS,onOutbound,extraSecrets}={}) {
     if(this.closed)throw Object.assign(new Error('Codex provider is closed'),{code:'PROVIDER_CLOSED',retryable:false});
     const environment=cliEnvironments.get(this);
     if(!environment)throw Object.assign(new Error('Codex provider is closed'),{code:'PROVIDER_CLOSED',retryable:false});
@@ -1773,6 +1954,15 @@ export class CodexProvider {
     try {
     const schema=path.join(schemaDir,'decision.schema.json');
     await fs.writeFile(schema,JSON.stringify(decisionSchema(tools)),{mode:0o600});
+    const imagePaths = [];
+    const combinedImages = [...(Array.isArray(context.task?.attachments) ? context.task.attachments : []), ...(Array.isArray(context.visualObservations) ? context.visualObservations : [])];
+    for (let i = 0; i < Math.min(8, combinedImages.length); i++) {
+      const m = String(combinedImages[i]?.dataUrl || '').match(/^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=]+)$/);
+      if (!m || m[2].length > 14 * 1024 * 1024) continue;
+      const imgFile = path.join(schemaDir, `img-${i}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`);
+      await fs.writeFile(imgFile, Buffer.from(m[2], 'base64'), { mode: 0o600 });
+      imagePaths.push(imgFile);
+    }
     const args = buildCodexExecArgs({
       schemaPath: schema,
       cwd: context.task?.workspace || schemaDir,
@@ -1780,6 +1970,12 @@ export class CodexProvider {
       taskEffort: context.task?.effort || 'medium',
       cliSettings: this.cliSettings
     });
+    if (imagePaths.length) {
+      const dashIdx = args.lastIndexOf('-');
+      const imgFlags = imagePaths.flatMap(p => ['--image', p]);
+      if (dashIdx >= 0) args.splice(dashIdx, 0, ...imgFlags);
+      else args.push(...imgFlags);
+    }
     const prompt=compilePrompt({...context,tools})+`\n\nThis is a planner-only bridge. DO NOT invoke any Codex tools. Return only the JSON schema next-action envelope.\n`+
       `For tool actions set type="tool", calls=[{id:"a stable unique identifier",name:"repo.write",arguments:"a JSON string of arguments"}], text="", finish="continue".\n`+
       `Available tools: ${JSON.stringify(tools)}\n`+
@@ -1791,7 +1987,9 @@ export class CodexProvider {
       if(signal?.aborted){reject(Object.assign(new Error('Codex bridge cancelled'),{code:'cancelled'}));return;}
       const child=spawn(this.binary,args,{stdio:['pipe','pipe','pipe'],env:environment,detached:process.platform!=='win32'});
       const outChunks=[],errChunks=[];
-      let outBytes=0,errBytes=0,settled=false,killTimer,terminating=false,closed=false,resolveExit;
+      let outBytes=0,errBytes=0,settled=false,killTimer,terminating=false,closed=false,resolveExit,streamBuf='';
+      const streamDecoder = new StringDecoder('utf8');
+      const emittedReasoningLen = new Map();
       const exited=new Promise(resolve=>{resolveExit=resolve;});
       const kill=()=>{
         // A reaped leader may still have descendants holding its inherited pipes.
@@ -1806,10 +2004,40 @@ export class CodexProvider {
       const cliTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
       const timer=setTimeout(()=>{kill();done(Object.assign(new Error('Codex bridge timed out'),{code:'ETIMEDOUT'}));},cliTimeoutMs);
       signal?.addEventListener('abort',abort,{once:true});
-      child.on('error',e=>done(['ENOENT','EACCES'].includes(e.code)
-        ? Object.assign(new Error(`Codex CLI could not start (${e.code}): ${e.message}`,{cause:e}),{code:'provider_configuration',osCode:e.code,retryable:false})
-        : e));
-      child.stdout.on('data',b=>{outBytes+=b.byteLength;if(outBytes>16*1024*1024){kill();done(Object.assign(new Error('Codex bridge output limit'),{code:'tool_protocol'}));return;}outChunks.push(b);});
+      child.on('error',e=>{
+        closed=true;clearTimeout(killTimer);this.children.delete(record);resolveExit();
+        done(['ENOENT','EACCES'].includes(e.code)
+          ? Object.assign(new Error(`Codex CLI could not start (${e.code}): ${e.message}`,{cause:e}),{code:'provider_configuration',osCode:e.code,retryable:false})
+          : e);
+      });
+      child.stdout.on('data',b=>{
+        outBytes+=b.byteLength;
+        if(outBytes>16*1024*1024){kill();done(Object.assign(new Error('Codex bridge output limit'),{code:'tool_protocol'}));return;}
+        outChunks.push(b);
+        if (onDelta) {
+          streamBuf += streamDecoder.write(b);
+          const lines = streamBuf.split('\n');
+          streamBuf = lines.pop();
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            try {
+              const ev = JSON.parse(line);
+              if (ev.type === 'reasoning.delta' && typeof ev.delta === 'string' && ev.delta) {
+                try { onDelta({ type: 'thinking', text: ev.delta }); } catch {}
+              } else if ((ev.type === 'item.completed' || ev.type === 'item.updated') && ev.item?.type === 'reasoning') {
+                const fullText = typeof ev.item.text === 'string' ? ev.item.text : Array.isArray(ev.item.summary) ? ev.item.summary.map(s => s?.text || s || '').join('\n') : '';
+                const itemKey = String(ev.item.id || 'reasoning');
+                const prevLen = emittedReasoningLen.get(itemKey) || 0;
+                if (fullText.length > prevLen) {
+                  const suffix = fullText.slice(prevLen);
+                  emittedReasoningLen.set(itemKey, fullText.length);
+                  try { onDelta({ type: 'thinking', text: suffix + (ev.type === 'item.completed' ? '\n' : '') }); } catch {}
+                }
+              }
+            } catch {}
+          }
+        }
+      });
       child.stderr.on('data',b=>{if(errBytes<65536){errChunks.push(b);errBytes+=b.byteLength;}});
       child.on('close',code=>{
         closed=true;
@@ -1830,13 +2058,18 @@ export class CodexProvider {
     const events=result.out.split('\n').filter(Boolean).flatMap(line=>{try{return [JSON.parse(line)];}catch{return [];}});
     const forbidden=events.find(e=>['command_execution','mcp_tool_call','web_search','file_change'].includes(e.item?.type));
     if(forbidden)throw Object.assign(new Error('Planner-only bridge attempted an internal tool; response rejected'),{code:'tool_protocol'});
+    const reasoningParts = events
+      .filter(e => e.type === 'item.completed' && e.item?.type === 'reasoning')
+      .map(e => typeof e.item.text === 'string' ? e.item.text : Array.isArray(e.item.summary) ? e.item.summary.map(s => s?.text || s || '').join('\n') : '')
+      .filter(Boolean);
+    const thinking = reasoningParts.join('\n').trim();
     const messages=events.filter(e=>e.type==='item.completed'&&e.item?.type==='agent_message');
     const last=messages.at(-1)?.item?.text;
     if(!last)throw Object.assign(new Error(`No structured response from Codex bridge: ${result.err.slice(-800)}`),{code:'tool_protocol'});
     let value;try{value=JSON.parse(last);}catch{throw Object.assign(new Error('Codex bridge did not return valid decision JSON'),{code:'tool_protocol'});}
     if(!value||typeof value!=='object'||Array.isArray(value)||!['tool','message'].includes(value.type)||!Array.isArray(value.calls)||typeof value.text!=='string'||!['continue','done','refusal'].includes(value.finish)||Object.keys(value).some(key=>!['type','calls','text','finish'].includes(key)))throw Object.assign(new Error('Codex bridge returned an invalid decision envelope'),{code:'tool_protocol'});
     if((value.type==='tool'&&(!value.calls.length||value.finish!=='continue'))||(value.type==='message'&&value.calls.length))throw Object.assign(new Error('Codex bridge returned inconsistent decision fields'),{code:'tool_protocol'});
-    const meta={usage:events.findLast(e=>e.type==='turn.completed')?.usage||null,model:this.model||'codex-configured-default',evidenceKind:'live_codex_cli',accounting:this.accounting};
+    const meta={usage:events.findLast(e=>e.type==='turn.completed')?.usage||null,model:this.model||'codex-configured-default',evidenceKind:'live_codex_cli',accounting:this.accounting,...formatThinking(thinking)};
     if(value.type==='tool')return{type:'tool',calls:normalizeCalls(value.calls,toolAliases(tools),tools),...meta};
     return{type:'message',text:value.text||'',finish:value.finish||'done',...meta};
     } finally { await fs.rm(schemaDir,{recursive:true,force:true}); }
@@ -2102,7 +2335,10 @@ function runSubprocessPlanner(owner, { args, cwd, signal, turnTimeoutMs, timeout
       : (Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(owner.timeoutMs, turnTimeoutMs) : owner.timeoutMs);
     const timer = setTimeout(() => { kill(); done(Object.assign(new Error(`${label} bridge timed out`), { code: 'ETIMEDOUT' })); }, cliTimeoutMs);
     signal?.addEventListener('abort', abort, { once: true });
-    child.on('error', () => done(Object.assign(new Error(`${label} CLI could not start. Check its installation.`), { code: 'provider_configuration', retryable: false })));
+    child.on('error', () => {
+      closed = true; clearTimeout(killTimer); owner.children.delete(record); resolveExit();
+      done(Object.assign(new Error(`${label} CLI could not start. Check its installation.`), { code: 'provider_configuration', retryable: false }));
+    });
     child.stdout.on('data', chunk => {
       outBytes += chunk.byteLength;
       if (outBytes > 16 * 1024 * 1024) {
@@ -2310,6 +2546,7 @@ export class AntigravityCliProvider extends CodexProvider {
     this.accounting = 'Antigravity CLI turns and reported usage; underlying provider attempts are opaque';
     this.sessions = new Map();
     this.inFlightSessions = new Set();
+    this.inFlightPromises = new Map();
     this.acpPool = new AcpSessionPool({ maxClients: 8 });
     this._acpUnsupported = false;
     this._acpEverSucceeded = false;
@@ -2494,8 +2731,22 @@ export class AntigravityCliProvider extends CodexProvider {
 
     // Only stateful multi-turn tasks with durable event history participate in session reuse.
     // Stateless subagent/overseer/compactor turns (history: []) and overlapping calls never touch this.sessions.
+    // Wait boundedly for any aborting/draining prior turn on this task before deciding session reuse,
+    // preventing duplicate concurrent ACP subprocesses on rapid Stop/Steer.
+    if (taskId && this.inFlightPromises.has(taskId)) {
+      await Promise.race([
+        this.inFlightPromises.get(taskId).catch(() => {}),
+        new Promise(r => { const t = setTimeout(r, 2500); t?.unref?.(); }),
+      ]);
+      if (signal?.aborted) throw Object.assign(new Error('Antigravity CLI cancelled'), { code: 'cancelled', retryable: false });
+    }
     const canManageSession = Boolean(taskId && history.length > 0 && maxEventSeq > 0 && !this.inFlightSessions.has(taskId));
-    if (canManageSession) this.inFlightSessions.add(taskId);
+    let releaseInFlight = null;
+    if (canManageSession) {
+      this.inFlightSessions.add(taskId);
+      const p = new Promise(resolve => { releaseInFlight = resolve; });
+      this.inFlightPromises.set(taskId, p);
+    }
 
     let working = null;
     try {
@@ -2586,10 +2837,13 @@ export class AntigravityCliProvider extends CodexProvider {
       const invokeViaAcp = async (reuseWarm, timeoutOverrideMs = null) => {
         const poolKey = canManageSession ? `task:${taskId}` : `ephem:${randomUUID().slice(0, 8)}`;
         if (!reuseWarm) await this.acpPool.drop(poolKey).catch(() => {});
+        const modelHasEffortSuffix = /(?:-(?:low|medium|high|xhigh|minimal))$/i.test(String(this.model || ''));
+        const taskEff = String(context.task?.effort || 'medium').toLowerCase();
+        const effectiveAcpEffort = this.cliSettings?.reasoningEffort || (modelHasEffortSuffix && taskEff === 'medium' ? null : taskEff);
         const entry = await this._acquireAcpSession(poolKey, {
           env,
           model: this.model,
-          effort: this.cliSettings?.reasoningEffort || context.task?.effort,
+          ...(effectiveAcpEffort ? { effort: effectiveAcpEffort } : {}),
           signal,
         });
         // Strictly verify same transport AND same live AcpClient instance before sending a delta!
@@ -2601,13 +2855,20 @@ export class AntigravityCliProvider extends CodexProvider {
           && entry.sessionId === cached.conversationId
         );
         const promptText = useDelta ? buildAntigravityDeltaPayload(context, cached) : buildFullPayload();
-        const images = Array.isArray(context.visualObservations)
-          ? context.visualObservations.slice(0, 8).map(obs => {
-              const m = String(obs?.dataUrl || '').match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
-              if (!m || m[2].length > 14 * 1024 * 1024) return null;
-              return { mimeType: m[1], data: m[2] };
-            }).filter(Boolean)
-          : [];
+        const taskAttachList = Array.isArray(context.task?.attachments) ? context.task.attachments : [];
+        const attachmentsSig = taskAttachList.length
+          ? createHash('sha256').update(taskAttachList.map(a => String(a?.dataUrl || '').slice(0, 256) + ':' + String(a?.dataUrl || '').length).join('|')).digest('hex').slice(0, 16)
+          : '';
+        const includeTaskImages = Boolean(taskAttachList.length && (!useDelta || attachmentsSig !== cached?.attachmentsSig));
+        const rawImgList = [
+          ...(includeTaskImages ? taskAttachList : []),
+          ...(Array.isArray(context.visualObservations) ? context.visualObservations : []),
+        ];
+        const images = rawImgList.slice(0, 8).map(obs => {
+          const m = String(obs?.dataUrl || '').match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
+          if (!m || m[2].length > 14 * 1024 * 1024) return null;
+          return { mimeType: m[1], data: m[2] };
+        }).filter(Boolean);
         try {
           const res = await entry.client.prompt({
             sessionId: entry.sessionId,
@@ -2698,6 +2959,10 @@ export class AntigravityCliProvider extends CodexProvider {
           const fileSnapshots = new Map(
             (context.files || []).map(f => [f.path, { sha256: f.sha256, hasContent: typeof f.content === 'string' }])
           );
+          const curAttach = Array.isArray(context.task?.attachments) ? context.task.attachments : [];
+          const storedAttachSig = curAttach.length
+            ? createHash('sha256').update(curAttach.map(a => String(a?.dataUrl || '').slice(0, 256) + ':' + String(a?.dataUrl || '').length).join('|')).digest('hex').slice(0, 16)
+            : '';
           this.sessions.set(taskId, {
             conversationId: result.nextConversationId,
             transport: result.transport || 'subprocess',
@@ -2711,6 +2976,7 @@ export class AntigravityCliProvider extends CodexProvider {
             recoveries,
             toolSig,
             contractSig,
+            attachmentsSig: storedAttachSig,
           });
           if (this.sessions.size > 200) {
             const oldestKey = this.sessions.keys().next().value;
@@ -2729,7 +2995,11 @@ export class AntigravityCliProvider extends CodexProvider {
         accounting: this.accounting,
       };
     } finally {
-      if (canManageSession) this.inFlightSessions.delete(taskId);
+      if (canManageSession) {
+        this.inFlightSessions.delete(taskId);
+        this.inFlightPromises.delete(taskId);
+        releaseInFlight?.();
+      }
       if (working) await fs.rm(working, { recursive: true, force: true }).catch(() => {});
     }
   }
@@ -2778,6 +3048,7 @@ export class AcpHarnessProvider {
     cliEnvironments.set(this, cliEnvironment(environment));
     this.acpPool = new AcpSessionPool({ maxClients: 8 });
     this.inFlightSessions = new Set();
+    this.inFlightPromises = new Map();
   }
 
   acpStatus() {
@@ -2908,9 +3179,23 @@ export class AcpHarnessProvider {
     const task = context.task || {};
     const hasDurableTaskId = typeof task.id === 'string' && task.id.length > 0;
     const poolKey = hasDurableTaskId ? `${this.id}:${task.id}` : `${this.id}:ephem-${randomUUID().slice(0, 8)}`;
+    // Wait boundedly for any aborting/draining prior turn on this task so rapid Stop/Steer
+    // reuses or cleanly replaces the session instead of spawning two concurrent ACP processes.
+    if (hasDurableTaskId && this.inFlightPromises.has(poolKey)) {
+      await Promise.race([
+        this.inFlightPromises.get(poolKey).catch(() => {}),
+        new Promise(r => { const t = setTimeout(r, 2500); t?.unref?.(); }),
+      ]);
+      if (signal?.aborted) throw Object.assign(new Error('ACP harness cancelled'), { code: 'cancelled', retryable: false });
+    }
     const isEphemeral = !hasDurableTaskId || this.inFlightSessions.has(poolKey);
     const effectiveKey = isEphemeral ? `${this.id}:ephem-${randomUUID().slice(0, 8)}` : poolKey;
     this.inFlightSessions.add(effectiveKey);
+    let releaseInFlight = null;
+    if (!isEphemeral) {
+      const p = new Promise(resolve => { releaseInFlight = resolve; });
+      this.inFlightPromises.set(effectiveKey, p);
+    }
 
     try {
       const workspace = task.workspace || null;
@@ -3117,6 +3402,10 @@ export class AcpHarnessProvider {
       };
     } finally {
       this.inFlightSessions.delete(effectiveKey);
+      if (!isEphemeral) {
+        this.inFlightPromises.delete(effectiveKey);
+        releaseInFlight?.();
+      }
       if (isEphemeral) await this.acpPool.drop(effectiveKey).catch(() => {});
     }
   }
@@ -3215,7 +3504,10 @@ function runClaudePlanner(owner,{args,cwd,signal,turnTimeoutMs,input}) {
     const cliTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(owner.timeoutMs, turnTimeoutMs) : owner.timeoutMs;
     const timer=setTimeout(()=>{kill();done(Object.assign(new Error('Claude Code bridge timed out'),{code:'ETIMEDOUT'}));},cliTimeoutMs);
     signal?.addEventListener('abort',abort,{once:true});
-    child.on('error',()=>done(Object.assign(new Error('Claude Code CLI could not start. Check its installation.'),{code:'provider_configuration',retryable:false})));
+    child.on('error',()=>{
+      closed=true;clearTimeout(killTimer);owner.children.delete(record);resolveExit();
+      done(Object.assign(new Error('Claude Code CLI could not start. Check its installation.'),{code:'provider_configuration',retryable:false}));
+    });
     child.stdout.on('data',chunk=>{
       outBytes += chunk.byteLength;
       if (outBytes > 16 * 1024 * 1024) { kill(); done(Object.assign(new Error('Claude Code bridge output exceeded its limit'),{code:'tool_protocol'})); return; }

@@ -17,32 +17,32 @@
   };
 
   const CONCLAVE_MODES = [
-    { id: 'parallel', label: '◈ Parallel Squad', hint: 'Specialists tackle distinct angles concurrently, then the lead synthesizes one cohesive deliverable.' },
-    { id: 'critique', label: '⚡ Draft & Critique', hint: 'Lead specialist builds or drafts while reviewers stress-test edge cases, logic, and polish.' },
-    { id: 'debate',   label: '⚖ Council Debate',  hint: 'Specialists argue competing options and tradeoffs before converging on a verified recommendation.' },
-    { id: 'race',     label: '⚔ Blind Race',      hint: 'Race 2–4 distinct model families blind head-to-head; our tastemaker Judge grades and awards local Elo.' },
+    { id: 'parallel', label: 'Parallel Squad', hint: 'Specialists tackle distinct angles concurrently, then the lead synthesizes one cohesive deliverable.' },
+    { id: 'critique', label: 'Draft & Critique', hint: 'Lead specialist builds or drafts while reviewers stress-test edge cases, logic, and polish.' },
+    { id: 'debate',   label: 'Council Debate',  hint: 'Specialists argue competing options and tradeoffs before converging on a verified recommendation.' },
+    { id: 'race',     label: 'Blind Race',      hint: 'Race 2–4 distinct model families blind head-to-head; our tastemaker Judge grades and awards local Elo.' },
   ];
 
   const LONG_FORM_TEMPLATES = [
-    { id: 'fullstack',   icon: '⌘', label: 'Full-Stack Build',   mode: 'critique', agents: ['builder', 'designer', 'reviewer'],    prompt: 'Design and build a complete end-to-end feature with clean API contracts, responsive UI, and automated tests for: ' },
-    { id: 'audit',       icon: '◈', label: 'Codebase Audit',     mode: 'parallel', agents: ['explore', 'reviewer', 'builder'],     prompt: 'Map this codebase architecture, audit for subtle bugs and technical debt, and produce a safe step-by-step refactor plan for: ' },
-    { id: 'research',    icon: '◎', label: 'Deep Research',      mode: 'parallel', agents: ['explore', 'analyst', 'strategist'],   prompt: 'Conduct a thorough multi-source research report with comparison tables, key tradeoffs, and concrete recommendations on: ' },
-    { id: 'design',      icon: '✦', label: 'UI & Design System', mode: 'critique', agents: ['designer', 'builder', 'reviewer'],    prompt: 'Create a cohesive UI design system, interactive layout prototype, and accessibility review for: ' },
-    { id: 'quant',       icon: 'λ', label: 'Data & Quant Model', mode: 'critique', agents: ['analyst', 'explore', 'strategist'],   prompt: 'Build a rigorous quantitative analysis with explicit assumptions, sensitivity scenarios, and an executive summary for: ' },
-    { id: 'rfc',         icon: '▤', label: 'Architecture RFC',   mode: 'debate',   agents: ['explore', 'analyst', 'strategist'],   prompt: 'Author a complete technical RFC comparing competing architectures, failure modes, scaling limits, and migration phases for: ' },
-    { id: 'gtm',         icon: 'Δ', label: 'Launch & GTM Plan',  mode: 'parallel', agents: ['strategist', 'explore', 'designer'],  prompt: 'Develop a full go-to-market strategy covering positioning, audience segments, launch assets, and rollout milestones for: ' },
-    { id: 'incident',    icon: '⚡', label: 'Root-Cause Triage',  mode: 'parallel', agents: ['explore', 'reviewer', 'analyst'],     prompt: 'Investigate the root cause across code paths and logs, verify reproduction steps, and propose a hardened permanent fix for: ' },
-    { id: 'migration',   icon: '⇄', label: 'Migration Roadmap',  mode: 'debate',   agents: ['explore', 'builder', 'analyst'],      prompt: 'Design a zero-downtime multi-phase migration plan with rollback gates, data validation checks, and risk mitigation for: ' },
-    { id: 'decision',    icon: '⚖', label: 'Decision Council',   mode: 'debate',   agents: ['explore', 'analyst', 'strategist'],   prompt: 'Run a devil’s-advocate debate weighing competing options, hidden risks, and second-order effects to reach a clear verdict on: ' },
+    { id: 'fullstack',   icon: '{}', label: 'Full-Stack Build',   mode: 'critique', agents: ['builder', 'designer', 'reviewer'],    prompt: 'Design and build a complete end-to-end feature with clean API contracts, responsive UI, and automated tests for: ' },
+    { id: 'audit',       icon: '◈',  label: 'Codebase Audit',     mode: 'parallel', agents: ['explore', 'reviewer', 'builder'],     prompt: 'Map this codebase architecture, audit for subtle bugs and technical debt, and produce a safe step-by-step refactor plan for: ' },
+    { id: 'research',    icon: '◎',  label: 'Deep Research',      mode: 'parallel', agents: ['explore', 'analyst', 'strategist'],   prompt: 'Conduct a thorough multi-source research report with comparison tables, key tradeoffs, and concrete recommendations on: ' },
+    { id: 'design',      icon: '◇',  label: 'UI & Design System', mode: 'critique', agents: ['designer', 'builder', 'reviewer'],    prompt: 'Create a cohesive UI design system, interactive layout prototype, and accessibility review for: ' },
+    { id: 'quant',       icon: 'λ',  label: 'Data & Quant Model', mode: 'critique', agents: ['analyst', 'explore', 'strategist'],   prompt: 'Build a rigorous quantitative analysis with explicit assumptions, sensitivity scenarios, and an executive summary for: ' },
+    { id: 'rfc',         icon: '▤',  label: 'Architecture RFC',   mode: 'debate',   agents: ['explore', 'analyst', 'strategist'],   prompt: 'Author a complete technical RFC comparing competing architectures, failure modes, scaling limits, and migration phases for: ' },
+    { id: 'gtm',         icon: 'Δ',  label: 'Launch & GTM Plan',  mode: 'parallel', agents: ['strategist', 'explore', 'designer'],  prompt: 'Develop a full go-to-market strategy covering positioning, audience segments, launch assets, and rollout milestones for: ' },
+    { id: 'incident',    icon: '⌖',  label: 'Root-Cause Triage',  mode: 'parallel', agents: ['explore', 'reviewer', 'analyst'],     prompt: 'Investigate the root cause across code paths and logs, verify reproduction steps, and propose a hardened permanent fix for: ' },
+    { id: 'migration',   icon: '⇄',  label: 'Migration Roadmap',  mode: 'debate',   agents: ['explore', 'builder', 'analyst'],      prompt: 'Design a zero-downtime multi-phase migration plan with rollback gates, data validation checks, and risk mitigation for: ' },
+    { id: 'decision',    icon: '⚖',  label: 'Decision Council',   mode: 'debate',   agents: ['explore', 'analyst', 'strategist'],   prompt: 'Run a devil’s-advocate debate weighing competing options, hidden risks, and second-order effects to reach a clear verdict on: ' },
   ];
 
   const DEFAULT_STARTER_AGENTS = [
-    { slug: 'explore',    name: 'Research Analyst',     sigil: '◈', primarySpecialty: 'long_context' },
-    { slug: 'builder',    name: 'Full-Stack Builder',   sigil: '⌘', primarySpecialty: 'swe_coding' },
-    { slug: 'designer',   name: 'UI & Design Engineer', sigil: '✦', primarySpecialty: 'frontend_ui' },
-    { slug: 'reviewer',   name: 'Code & QA Reviewer',   sigil: '⚡', primarySpecialty: 'swe_coding' },
-    { slug: 'analyst',    name: 'Data & Math Reasoner', sigil: 'λ', primarySpecialty: 'math_reasoning' },
-    { slug: 'strategist', name: 'Writer & Strategist',  sigil: 'Δ', primarySpecialty: 'creative_writing' },
+    { slug: 'explore',    name: 'Research Analyst',     sigil: '◈',  primarySpecialty: 'long_context' },
+    { slug: 'builder',    name: 'Full-Stack Builder',   sigil: '{}', primarySpecialty: 'swe_coding' },
+    { slug: 'designer',   name: 'UI & Design Engineer', sigil: '◇',  primarySpecialty: 'frontend_ui' },
+    { slug: 'reviewer',   name: 'Code & QA Reviewer',   sigil: '⌖',  primarySpecialty: 'swe_coding' },
+    { slug: 'analyst',    name: 'Data & Math Reasoner', sigil: 'λ',  primarySpecialty: 'math_reasoning' },
+    { slug: 'strategist', name: 'Writer & Strategist',  sigil: 'Δ',  primarySpecialty: 'creative_writing' },
   ];
 
   let launchMission = '';
@@ -95,7 +95,7 @@
   let leaderboardData = null;
   let crownedByRace = new Map();
   const raceStateKey = (taskId, raceId) => `${taskId || ''}:${raceId || ''}`;
-  const SIGILS = ['✦', '⚡', '◈', '⛨', '⌘', 'λ', 'Ω', 'Δ'];
+  const SIGILS = ['◈', '{}', '◇', '⌖', 'λ', 'Ω', 'Δ', '◎'];
 
   function rankTierForElo(elo = 1500) {
     const v = Number(elo) || 1500;
@@ -204,11 +204,11 @@
         </div>
         <div class="conclave-header-controls">
           <div class="conclave-lenses" role="tablist" aria-label="Conclave views">
-            <button type="button" class="conclave-lens active" role="tab" aria-selected="true" data-conclave-lens="stage">✦ Stage</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="cards">▤ Cards</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="timeline">◫ Timeline</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="roster">⛨ Roster</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="ranks">🏆 Ranks</button>
+            <button type="button" class="conclave-lens active" role="tab" aria-selected="true" data-conclave-lens="stage">Stage</button>
+            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="cards">Cards</button>
+            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="timeline">Timeline</button>
+            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="roster">Roster</button>
+            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="ranks">Ranks</button>
           </div>
           <button type="button" class="icon-button conclave-expand-btn" id="conclave-expand" title="Expand or restore Conclave stage" aria-label="Expand Conclave stage" aria-pressed="false">⤢</button>
           <button type="button" class="icon-button" id="conclave-close" title="Close Conclave" aria-label="Close Conclave">×</button>
@@ -275,7 +275,7 @@
               <div class="clp-links">
                 <button type="button" class="button button-quiet" data-conclave-preset="roster">⛨ Roster</button>
                 <button type="button" class="button button-quiet" data-conclave-preset="forge">⚒ Forge</button>
-                <button type="button" class="button button-quiet" data-conclave-preset="arena">⚡ Race</button>
+                <button type="button" class="button button-quiet" data-conclave-preset="arena">Blind Race</button>
               </div>
             </div>
             <div class="conclave-standby-formations hidden" id="conclave-standby-formations"></div>
@@ -795,7 +795,12 @@
     const dock = dockEl();
     dock?.classList.toggle('is-expanded', isExpanded);
     const btn = document.getElementById('conclave-expand');
-    if (btn) btn.setAttribute('aria-pressed', String(isExpanded));
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(isExpanded));
+      btn.textContent = isExpanded ? '⤡' : '⤢';
+      btn.title = isExpanded ? 'Restore Conclave panel (Esc)' : 'Expand Conclave stage';
+      btn.setAttribute('aria-label', isExpanded ? 'Restore Conclave panel' : 'Expand Conclave stage');
+    }
     requestAnimationFrame(() => {
       if (activeLens === 'stage') drawStage();
       if (activeLens === 'timeline') drawTimeline();
@@ -1020,6 +1025,13 @@
       dock.classList.remove('is-expanded');
     }
     isExpanded = false;
+    const expBtn = document.getElementById('conclave-expand');
+    if (expBtn) {
+      expBtn.setAttribute('aria-pressed', 'false');
+      expBtn.textContent = '⤢';
+      expBtn.title = 'Expand Conclave stage';
+      expBtn.setAttribute('aria-label', 'Expand Conclave stage');
+    }
     document.body.classList.remove('conclave-open');
     updateHeaderBadge();
   }
@@ -1038,6 +1050,7 @@
     if (!badge) return;
     const active = data?.stats?.activeWorkers || 0;
     const total = data?.stats?.totalWorkers || (data?.arena?.contenders?.length || 0);
+    btn.classList.toggle('is-active-swarm', active > 0);
     if (active > 0) {
       badge.textContent = String(active);
       badge.className = 'conclave-btn-count is-live';
@@ -1048,6 +1061,7 @@
       badge.textContent = '';
       badge.className = 'conclave-btn-count hidden';
     }
+    window.G0DApp?.syncEnginePresence?.();
   }
 
   function recommendTeam(rawMission = '') {
@@ -1201,7 +1215,8 @@
           body: JSON.stringify({ mode: 'auto_arena' }),
         });
         const rJson = await res.json().catch(() => null);
-        if (typeof state !== 'undefined' && state) state.router = rJson?.settings || { ...(state.router || {}), mode: 'auto_arena' };
+        const appState = window.G0DApp?.getState?.() || (typeof state !== 'undefined' ? state : null);
+        if (appState) appState.router = rJson?.settings || { ...(appState.router || {}), mode: 'auto_arena' };
       } catch {}
       const composer = document.getElementById('composer-input');
       if (composer) {
@@ -2317,16 +2332,18 @@
     // Verdict / live phase banner neatly anchored below all lanes
     if (arena.note) {
       const bannerY = Math.min(h - 46, topStart + totalH + 26);
-      ctx.fillStyle = pal.isLight ? 'rgba(255,255,255,0.82)' : 'rgba(255,255,255,0.035)';
+      const bannerX = Math.max(12, leftX - 10);
+      const bannerW = Math.max(160, w - bannerX * 2);
+      ctx.fillStyle = pal.isLight ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.045)';
       ctx.strokeStyle = arena.winnerId ? pal.gold : pal.line;
       ctx.lineWidth = 1;
-      drawRoundedRect(ctx, leftX - 10, bannerY - 14, w - leftX * 2 + 20, 28, 8);
+      drawRoundedRect(ctx, bannerX, bannerY - 14, bannerW, 28, 8);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = arena.winnerId ? pal.gold : pal.text;
       ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(arena.note.slice(0, 82), w / 2, bannerY + 1);
+      ctx.fillText(arena.note.slice(0, 96), w / 2, bannerY + 1, Math.max(120, bannerW - 20));
     }
     ctx.restore();
   }
@@ -3127,9 +3144,9 @@
               <div class="roster-stat-grid">
                 <span>SWE <strong>${esc(r.swe ?? 80)}</strong></span>
                 <span>UI <strong>${esc(r.ui ?? 78)}</strong></span>
-                <span>MTH <strong>${esc(r.math ?? 78)}</strong></span>
+                <span>MATH <strong>${esc(r.math ?? 78)}</strong></span>
                 <span>SEC <strong>${esc(r.sec ?? 75)}</strong></span>
-                <span>WRI <strong>${esc(r.prose ?? 78)}</strong></span>
+                <span>PROSE <strong>${esc(r.prose ?? 78)}</strong></span>
                 <span>AGY <strong>${esc(r.agency ?? 72)}</strong></span>
               </div>
             </div>
@@ -3245,12 +3262,12 @@
     const html = `
       <div class="conclave-ranks-head">
         <div>
-          <h3>🏆 Local Conclave Ranks</h3>
+          <h3>Local Conclave Ranks</h3>
           <p>Real Elo, Grit (non-refusal), and streaks computed purely from your local runs — zero telemetry.</p>
         </div>
         <div class="conclave-ranks-actions">
           ${streakBanner}
-          <button type="button" class="button button-quiet" id="conclave-ranks-refresh">Refresh</button>
+          <button type="button" class="button button-secondary" id="conclave-ranks-refresh">Refresh</button>
         </div>
       </div>
       ${rows.length ? `<ol class="conclave-ranks-list">${rows.map((r, i) => `

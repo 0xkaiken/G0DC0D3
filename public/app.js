@@ -47,6 +47,8 @@ let streamThinking = '';
 let streamThinkingExpanded = false;
 let streamToolName = '';
 let streamTurnStartedAt = 0;
+let streamTextStartedAt = 0;
+let godmodeSurgeTimer = null;
 let liveElapsedTimer = null;
 const tabScrollPositions = new Map();
 let overseerDirectivesDraft = null;
@@ -69,10 +71,10 @@ let draftStorageAvailable = true;
 let draftPlanMode = false;
 let planModeBusy = false;
 const EFFORT_META = Object.freeze({
-  fast: { label: 'Fast', icon: '○', desc: 'Instant replies · minimal thinking, skips todo planning' },
-  medium: { label: 'Medium', icon: '◔', desc: 'Balanced speed & planning (default)' },
-  high: { label: 'High', icon: '◕', desc: 'Deeper reasoning, live todo checklists & verification' },
-  max: { label: 'Max', icon: '●', desc: 'Heaviest reasoning & exhaustive self-verification' },
+  fast: { label: 'Fast', icon: '○', desc: 'Instant replies · OAI reasoning low · Gemini thinking low' },
+  medium: { label: 'Medium', icon: '◔', desc: 'Balanced speed & planning · OAI medium · Gemini medium (default)' },
+  high: { label: 'High', icon: '◕', desc: 'Deep reasoning & checklists · OAI high · Gemini high' },
+  max: { label: 'Max', icon: '●', desc: 'Exhaustive reasoning · OAI xhigh · Gemini high + full verification' },
 });
 let draftEffort = (() => {
   try {
@@ -177,7 +179,7 @@ let appMode = (() => {
 
 function renderStarterSuggestions() {
   const box = $('#composer-suggestions');
-  if (!box) return;
+  if (!box || box.hidden || box.classList.contains('hidden')) return;
   const items = APP_MODE_STARTERS[appMode] || APP_MODE_STARTERS.godmode;
   box.innerHTML = items.map(item =>
     `<button type="button" data-starter-prompt="${escapeHTML(item.prompt)}"><span class="starter-icon" aria-hidden="true">${escapeHTML(item.icon)}</span><span class="starter-copy"><strong>${escapeHTML(item.title)}</strong></span><span class="starter-arrow" aria-hidden="true">↗</span></button>`
@@ -189,54 +191,68 @@ function isCodingWorkspaceTask(task) {
   return task.workspaceKind !== 'conversation' || Boolean(task.sourcePath) || Boolean(task.fixtureId) || Boolean(task.codeWorkspace);
 }
 
-function applyAppMode(mode, { persist = true, notify = false, switchView = false } = {}) {
-  const next = mode === 'godcode' ? 'godcode' : 'godmode';
+function syncWorkspaceContext(taskOverride = undefined) {
+  const activeTask = taskOverride !== undefined
+    ? taskOverride
+    : (selectedData?.task?.id === selectedId ? selectedData.task : null);
+  const hasWorkspace = Boolean(activeTask ? isCodingWorkspaceTask(activeTask) : pendingProject?.path);
+  const next = hasWorkspace ? 'godcode' : 'godmode';
   appMode = next;
   document.body.dataset.appMode = next;
-  if (persist) {
-    try { localStorage.setItem('g0dc0d3.appMode', next); } catch {}
-  }
-  for (const tab of $$('#app-mode-switcher [data-app-mode]')) {
-    const active = tab.dataset.appMode === next;
-    tab.classList.toggle('active', active);
-    tab.setAttribute('aria-selected', String(active));
-  }
-  const isCode = next === 'godcode';
+  document.body.dataset.hasWorkspace = String(hasWorkspace);
   const brandWordmark = $('#sidebar-brand-wordmark');
   if (brandWordmark) {
-    brandWordmark.textContent = isCode ? 'GODCODƎ' : 'GODMODƎ';
-    brandWordmark.setAttribute('aria-label', isCode ? 'GodCode' : 'GodMode');
+    brandWordmark.textContent = 'GODMODƎ';
+    brandWordmark.setAttribute('aria-label', 'GodMode');
   }
-  $('#sidebar-brand')?.setAttribute('aria-label', isCode ? 'GODCODƎ home' : 'GODMODƎ home');
-  setText('#sidebar-list-label', isCode ? 'Threads' : 'Chats');
-  setText('#new-thread-label', isCode ? 'New thread' : 'New chat');
+  $('#sidebar-brand')?.setAttribute('aria-label', 'GODMODƎ home');
+  setText('#sidebar-list-label', 'Chats');
+  setText('#new-thread-label', 'New chat');
   const headline = $('#welcome-headline');
   if (headline) {
-    headline.innerHTML = isCode
-      ? 'What are we building<span class="welcome-punctuation">?</span>'
-      : 'What can we do<span class="welcome-punctuation">?</span>';
+    const customHeadline = (homeDashState?.customHeadline || '').trim();
+    if (customHeadline) {
+      headline.textContent = customHeadline;
+      headline.classList.remove('hidden');
+    } else {
+      headline.textContent = '';
+      headline.classList.add('hidden');
+    }
   }
+  renderHomeDashboard();
   setVisible('#welcome-godcode-sub', false);
   renderStarterSuggestions();
   syncAdaptiveCompactUI();
-  if (!isCode) {
+  if (!hasWorkspace) {
     draftPlanMode = false;
     window.closeChatCode?.();
   }
-  if (switchView && !isCode && selectedData?.task && isCodingWorkspaceTask(selectedData.task)) {
-    newConversation();
-  } else {
-    if (!selectedId) {
-      setText('#workspace-context', isCode ? 'GODCODƎ' : 'GODMODƎ');
-      setText('#workspace-subcontext', isCode ? 'New thread' : 'New chat');
+  if (!selectedId) {
+    setText('#workspace-context', hasWorkspace && pendingProject?.name ? pendingProject.name : 'GODMODƎ');
+    setText('#workspace-subcontext', hasWorkspace ? 'Project workspace' : 'New chat');
+  }
+  renderComposer();
+}
+
+function applyAppMode(mode, { notify = false, switchView = false } = {}) {
+  if (mode === 'godcode') {
+    if (!selectedId && !pendingProject?.path) {
+      toggleProjectPopover();
+      if (notify) toast('Attach a folder or repository to unlock coding tools.');
+      return;
     }
-    renderComposer();
+    syncWorkspaceContext();
+    if (notify) toast('Coding tools active for this workspace.');
+    return;
   }
-  if (notify) {
-    toast(isCode
-      ? 'GODCODƎ — autonomous coding workspace, repos & git worktrees.'
-      : 'GODMODƎ — sovereign local chat, browser & live canvas.');
+  if (switchView && selectedData?.task && isCodingWorkspaceTask(selectedData.task)) {
+    newConversation();
+  } else if (pendingProject?.path) {
+    setPendingProject(null, 'copy', { notify: false });
+  } else {
+    syncWorkspaceContext();
   }
+  if (notify) toast('GODMODƎ — sovereign local workspace.');
 }
 let effortBusy = false;
 let stripActionBusy = false;
@@ -349,7 +365,7 @@ function toolPhaseLabel(name, args) {
   return `Running ${name}…`;
 }
 function kindLabel(kind) { return kind === 'scripted' ? 'Scripted' : kind === 'codex' ? 'Live · Codex' : kind === 'claude' ? 'Live · Claude Code' : kind === 'antigravity-cli' ? 'Live · Google Antigravity' : kind === 'gemini-cli' ? 'Live · Gemini CLI' : kind === 'copilot-cli' ? 'Live · GitHub Copilot' : kind === 'http' ? 'Live · HTTP' : humanize(kind); }
-function taskStatusLabel(task) { return task.outcome?.label || (task.completionKind === 'answered' ? 'Replied' : task.status === 'recovering' ? 'Recovering' : humanize(task.status)); }
+function taskStatusLabel(task) { return task.outcome?.label || (task.completionKind === 'imported' ? 'Imported' : task.completionKind === 'answered' ? 'Replied' : task.status === 'recovering' ? 'Recovering' : humanize(task.status)); }
 function statusBadge(status) { return `<span class="status-badge ${escapeHTML(status)}"><span class="status-dot ${escapeHTML(status)}"></span>${escapeHTML(status === 'recovering' ? 'Recovering' : humanize(status))}</span>`; }
 function timeLabel(value) {
   if (!value) return '';
@@ -403,23 +419,24 @@ function newConversationProviders() {
     : null;
   const gemini4Neon = !godmodeOn ? RecoveryUI.findGemini4Neon(live, state.veniceConnectionId, veniceCatalog.models) : null;
   const defaultChoice = preferredProvider || godmodeDefault || gemini4Neon || (allGroup?.providerIds?.length ? allGroup.providerIds[0] : null);
-  const base = RecoveryUI.initialChatRoute(live, defaultChoice, state.veniceConnectionId, preferredVeniceBackup, veniceCatalog.models);
+  const base = RecoveryUI.initialChatRoute(live, defaultChoice, state.veniceConnectionId, preferredVeniceBackup, veniceCatalog.models, { godmodeWaterfall: godmodeOn });
   if (!base.length || base[0]?.startsWith('venice-catalog:')) return base;
   if (!godmodeOn) return base;
+  const liveLiberated = (RecoveryUI.buildGodmodeLiberatedStack?.(live, state.veniceConnectionId, [], 6) || []).filter(id => !catalogId(id));
   try {
     const groupId = localStorage.getItem('g0dc0d3.waterfallGroup');
     if (groupId && Array.isArray(state.modelGroups)) {
       const group = state.modelGroups.find(g => g.id === groupId);
       if (group?.providerIds?.length && group.providerIds.includes(base[0])) {
-        return [...new Set([base[0], ...group.providerIds])].slice(0, 10);
+        return [...new Set([base[0], ...group.providerIds, ...liveLiberated])].slice(0, 10);
       }
     }
   } catch {}
   if (allGroup?.providerIds?.length) {
     const liveGodmode = godmodeDefault && !catalogId(godmodeDefault) ? [godmodeDefault] : [];
-    return [...new Set([...base, ...allGroup.providerIds, ...liveGodmode])].slice(0, 10);
+    return [...new Set([...base, ...liveLiberated, ...allGroup.providerIds, ...liveGodmode])].slice(0, 10);
   }
-  return base;
+  return liveLiberated.length ? [...new Set([...base, ...liveLiberated])].slice(0, 10) : base;
 }
 function taskProviders(task) { return task.providers ?? task.providerIds ?? (task.providerId ? [task.providerId] : []); }
 function projectLabel(task) {
@@ -437,16 +454,20 @@ function errorIn(selector, error) {
   target.textContent = msg;
   target.classList.remove('hidden');
 }
+let toastHideTimer = null;
 function toast(message) {
   const el = $('#toast');
   if (!el) return;
+  clearTimeout(toastTimer);
+  clearTimeout(toastHideTimer);
   el.textContent = message;
   el.classList.remove('hidden');
   try { if (typeof el.showPopover === 'function' && !el.matches(':popover-open')) el.showPopover(); } catch {}
-  clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    try { if (typeof el.hidePopover === 'function' && el.matches(':popover-open')) el.hidePopover(); } catch {}
     el.classList.add('hidden');
+    toastHideTimer = setTimeout(() => {
+      try { if (el.classList.contains('hidden') && typeof el.hidePopover === 'function' && el.matches(':popover-open')) el.hidePopover(); } catch {}
+    }, 240);
   }, 4000);
 }
 
@@ -508,18 +529,23 @@ function setComposerOptionsOpen(open) {
 function syncAdaptiveCompactUI() {
   const shell = $('#composer-shell');
   if (shell) {
-    const w = shell.getBoundingClientRect().width;
-    const widthThreshold = appMode === 'godcode' ? 620 : 520;
-    const manuallySquished = manualComposerHeight !== null && manualComposerHeight <= 72;
-    const isCompact = (w > 0 && w < widthThreshold) || manuallySquished;
+    const w = Math.round(shell.getBoundingClientRect().width);
     const wasCompact = shell.classList.contains('composer-compact');
-    shell.classList.toggle('composer-compact', isCompact);
-    if (wasCompact && !isCompact) setComposerOptionsOpen(false);
+    const enterThreshold = appMode === 'godcode' ? 720 : (selectedId ? 635 : 535);
+    const exitThreshold = enterThreshold + 24;
+    const manuallySquished = manualComposerHeight !== null && manualComposerHeight <= 72;
+    const isCompact = manuallySquished || (w > 0 && (wasCompact ? w < exitThreshold : w < enterThreshold));
+    if (isCompact !== wasCompact) {
+      shell.classList.toggle('composer-compact', isCompact);
+      if (wasCompact && !isCompact) setComposerOptionsOpen(false);
+    }
   }
   const ws = $('#task-workspace');
   if (ws) {
-    const wsW = ws.getBoundingClientRect().width;
-    ws.classList.toggle('workspace-compact', wsW > 0 && wsW < 540);
+    const wsW = Math.round(ws.getBoundingClientRect().width);
+    const wasWsCompact = ws.classList.contains('workspace-compact');
+    const nextWsCompact = wsW > 0 && (wasWsCompact ? wsW < 564 : wsW < 540);
+    if (nextWsCompact !== wasWsCompact) ws.classList.toggle('workspace-compact', nextWsCompact);
   }
 }
 
@@ -534,10 +560,16 @@ function resizeComposer() {
   input.style.height = `${Math.min(180, Math.max(48, input.scrollHeight))}px`;
 }
 
+let autoFollowPinned = true;
 function updateLatestButton() {
   const scroller = $('#task-content');
-  setVisible('#jump-latest', Boolean(selectedId) && currentTab === 'timeline'
-    && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 95);
+  if (!scroller) return;
+  const distFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+  if (currentTab === 'timeline') {
+    if (distFromBottom <= 28) autoFollowPinned = true;
+    else if (distFromBottom > 95) autoFollowPinned = false;
+  }
+  setVisible('#jump-latest', Boolean(selectedId) && currentTab === 'timeline' && distFromBottom > 95);
 }
 
 function extractDraftFileMentions(text, files) {
@@ -614,7 +646,7 @@ function renderComposer() {
   const queueing = task && (ACTIVE.has(task.status) || task.pendingMessages?.length || task.deferredMessages?.length);
   if (typeof renderConversationControls === 'function') renderConversationControls(task);
   input.placeholder = !selectedId
-    ? (appMode === 'godcode' ? 'Describe a coding task, or attach a repository…' : 'Ask anything…')
+    ? (pendingProject?.name ? `Work in ${pendingProject.name}…` : 'Ask anything…')
     : queueing ? 'Add instructions…'
     : task?.codeWorkspace ? 'Follow up, or type /build to propose an edit…' : 'Follow up…';
   const hasPayload = Boolean(input.value.trim() || composerAttachments.length || composerFileAttachments.length);
@@ -638,15 +670,16 @@ function renderComposer() {
   }
   $('#composer-project').disabled = loading || createBusy;
   $('#composer-model').disabled = loading || createBusy;
+  document.body.classList.toggle('is-home-view', !selectedId);
   const label = projectLabel(task);
-  const attachedPending = !task && appMode === 'godcode' && pendingProject?.path ? pendingProject : null;
+  const attachedPending = !task && pendingProject?.path ? pendingProject : null;
   setVisible('#composer-code-prefix', Boolean(task?.codeWorkspace));
-  setText('#composer-project-label', task?.codeWorkspace ? task.codeWorkspace.repository : label || attachedPending?.name || (task?.workspaceKind === 'conversation' ? 'Attach repository' : 'Add project'));
+  setText('#composer-project-label', task?.codeWorkspace ? task.codeWorkspace.repository : label || attachedPending?.name || 'Folder');
   $('#composer-project').classList.toggle('has-project', Boolean(task?.codeWorkspace || task?.sourcePath || attachedPending));
   const preferred = providerById(newConversationProviders()[0]);
   const race = task ? task.answerRace : RecoveryUI.preferences().answerRace;
   const pendingNextId = task && Array.isArray(task.pendingProviders) && task.pendingProviders.length ? task.pendingProviders[0] : null;
-  const currentModelLabel = task ? providerById(task.providerId)?.label || task.providerId || 'Model' : preferred?.label || 'Connect model';
+  const currentModelLabel = task ? providerById(task.providerId)?.label || task.providerId || preferred?.label || 'Auto' : preferred?.label || 'Connect model';
   const pendingNextLabel = pendingNextId ? (providerById(pendingNextId)?.label || pendingNextId) : '';
   setText('#composer-model-label', race ? `${race.models?.length || 2} Conclave writers` : pendingNextLabel ? `Next: ${pendingNextLabel}` : currentModelLabel);
   $('#composer-model').classList.toggle('is-queued-model', Boolean(pendingNextLabel && !race));
@@ -655,7 +688,7 @@ function renderComposer() {
     : task?.workspaceKind === 'conversation'
       ? (task.codeWorkspace ? 'Open GodCode or switch repository' : 'Attach a repository to this chat')
       : task ? 'Project locations, recent repos, and worktrees' : 'Choose a recent project, browse a folder, or drop one here';
-  setVisible('#composer-permissions', true);
+  setVisible('#composer-permissions', appMode === 'godcode' || Boolean(task?.codeWorkspace || task?.sourcePath));
   const permRulesNow = task && Array.isArray(task.permissionRules)
     ? task.permissionRules
     : (Array.isArray(state.permissions?.rules) ? state.permissions.rules : []);
@@ -850,9 +883,9 @@ async function setEffortLevel(task, level) {
 function renderPlanReadyBanner(task, loading = false) {
   const banner = $('#plan-ready-banner');
   if (!banner) return;
-  const pausedOrWaiting = Boolean(task && task.planMode === true && !ACTIVE.has(task.status) && !TERMINAL.has(task.status) && !task.draining && task.status !== 'queued');
+  const planActuallyReady = Boolean(task && task.planMode === true && task.blocker?.code === 'PLAN_READY' && !ACTIVE.has(task.status) && !TERMINAL.has(task.status) && !task.draining && task.status !== 'queued');
   const dismissed = Boolean(task && planBannerDismissedVersion.get(task.id) === Number(task.version));
-  const show = pausedOrWaiting && !dismissed;
+  const show = planActuallyReady && !dismissed;
   setVisible('#plan-ready-banner', show);
   if (!show) return;
   const approveBtn = $('#plan-approve-build');
@@ -941,7 +974,7 @@ function renderApprovalBanner(task, loading = false) {
   const banner = $('#approval-banner');
   if (!banner) return;
   const approval = task?.pendingApproval || null;
-  const show = Boolean(approval && !task.draining && task.status !== 'cancelled');
+  const show = Boolean(approval && !task.draining && !ACTIVE.has(task.status) && task.status !== 'cancelled');
   setVisible('#approval-banner', show);
   if (!show) return;
   setText('#approval-tool', approval.tool || 'tool');
@@ -999,6 +1032,8 @@ async function resolveApprovalAction(task, decision) {
   }
 }
 
+const todoStripUiState = { userToggled: new Map(), programmatic: false };
+
 function renderTodoStrip(task) {
   const strip = $('#todo-strip');
   if (!strip) return;
@@ -1008,20 +1043,460 @@ function renderTodoStrip(task) {
     if ($('#todo-strip-list')) $('#todo-strip-list').innerHTML = '';
     return;
   }
+  const isActive = ['running', 'recovering', 'verifying', 'queued'].includes(task?.status);
   const doneCount = todos.filter(item => item.status === 'done').length;
-  const activeItem = todos.find(item => item.status === 'in_progress');
-  setText('#todo-strip-title', `Plan progress: ${doneCount}/${todos.length} done`);
+  const allDone = doneCount === todos.length;
+  const activeItem = isActive ? todos.find(item => item.status === 'in_progress') : null;
+  const title = allDone
+    ? `✓ Plan complete: ${doneCount}/${todos.length} done`
+    : !isActive
+      ? (task?.blocker?.code === 'PLAN_READY' ? `Plan ready: ${todos.length} steps` : `Plan paused: ${doneCount}/${todos.length} done`)
+      : `Plan progress: ${doneCount}/${todos.length} done`;
+  setText('#todo-strip-title', title);
   setText('#todo-strip-active', activeItem ? activeItem.text : '');
+  strip.classList.toggle('is-complete', allDone);
+  const dismissBtn = $('#todo-strip-dismiss');
+  if (dismissBtn) dismissBtn.classList.toggle('hidden', isActive);
+  const phase = (isActive && !allDone) ? 'active' : 'settled';
+  const toggleKey = `${task.id || 'none'}:${phase}`;
+  strip.dataset.toggleKey = toggleKey;
+  const desiredOpen = todoStripUiState.userToggled.has(toggleKey)
+    ? todoStripUiState.userToggled.get(toggleKey)
+    : (isActive && !allDone);
+  if (strip.open !== desiredOpen) {
+    todoStripUiState.programmatic = true;
+    strip.open = desiredOpen;
+    const sum = strip.querySelector('summary');
+    if (sum) sum.setAttribute('aria-expanded', String(desiredOpen));
+    todoStripUiState.programmatic = false;
+  }
   const list = $('#todo-strip-list');
   if (list) {
     const html = todos.map(item => {
-      const status = item.status === 'done' ? 'done' : item.status === 'in_progress' ? 'in_progress' : 'pending';
+      const status = item.status === 'done' ? 'done' : (isActive && item.status === 'in_progress') ? 'in_progress' : 'pending';
       const glyph = status === 'done' ? '✓' : status === 'in_progress' ? '◉' : '○';
       return `<li class="todo-row todo-${status}"><span class="todo-glyph" aria-hidden="true">${glyph}</span><span class="todo-text">${escapeHTML(item.text || '')}</span></li>`;
     }).join('');
     if (list.innerHTML !== html) list.innerHTML = html;
   }
   setVisible('#todo-strip', true);
+}
+
+const HOME_DASH_KEY = 'g0dc0d3.homeWidgets.v1';
+const HOME_DASH_PRESETS = [
+  { id: 'clock', title: 'Clock', icon: '◷' },
+  { id: 'fleet', title: 'Active Fleet', icon: '◈' },
+  { id: 'overwatch', title: 'Overwatch', icon: '⛨' },
+  { id: 'conclave', title: 'Conclave #1', icon: '✦' },
+  { id: 'memory', title: 'Memory & Skills', icon: '⌘' },
+  { id: 'threads', title: 'Threads', icon: '▤' },
+  { id: 'focus', title: 'Focus Sprint', icon: '⏱' },
+  { id: 'smoke', title: 'Quick !SMOKE', icon: '⚡' },
+  { id: 'scratchpad', title: 'Scratchpad', icon: '✎' },
+  { id: 'theme', title: 'Theme Studio', icon: '◐' },
+  { id: 'schedules', title: 'Schedules', icon: '⟳' },
+  { id: 'audit', title: 'Deep Audit', icon: '◎' }
+];
+const homeDashState = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(HOME_DASH_KEY) || '{}');
+    return {
+      presets: Array.isArray(saved.presets) ? saved.presets : [],
+      custom: Array.isArray(saved.custom) ? saved.custom : [],
+      customHeadline: typeof saved.customHeadline === 'string' ? saved.customHeadline : '',
+      scratchpad: typeof saved.scratchpad === 'string' ? saved.scratchpad : ''
+    };
+  } catch {
+    return { presets: [], custom: [], customHeadline: '', scratchpad: '' };
+  }
+})();
+const homeDashTimers = new Map();
+let homeDashTick = null;
+
+function saveHomeDashState() {
+  try { localStorage.setItem(HOME_DASH_KEY, JSON.stringify(homeDashState)); } catch {}
+}
+
+function formatClock(timeZone) {
+  try {
+    const now = new Date();
+    const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', ...(timeZone ? { timeZone } : {}) }).format(now);
+    const date = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...(timeZone ? { timeZone } : {}) }).format(now);
+    return { time, date };
+  } catch {
+    return { time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), date: '' };
+  }
+}
+
+function formatCountdown(targetIso) {
+  const ts = Date.parse(targetIso || '');
+  if (!Number.isFinite(ts)) return 'Invalid date';
+  const diff = Math.max(0, ts - Date.now());
+  const d = Math.floor(diff / 86400000);
+  const h = Math.floor((diff % 86400000) / 3600000);
+  const m = Math.floor((diff % 3600000) / 60000);
+  return diff === 0 ? 'Reached' : `${d}d ${h}h ${m}m`;
+}
+
+function renderHomeDashCardData(id) {
+  if (id === 'clock') {
+    const { time, date } = formatClock();
+    return { id, title: 'Local Time', icon: '◷', value: time, sub: date };
+  }
+  if (id === 'fleet') {
+    const avail = (state.providers || []).filter(p => p.available !== false);
+    const primary = avail[0]?.label || 'No model connected';
+    return { id, title: 'Active Fleet', icon: '◈', value: `${avail.length} connected`, sub: primary };
+  }
+  if (id === 'overwatch') {
+    const airgap = Boolean(state.privacy?.localOnly);
+    return { id, title: 'Overwatch', icon: '⛨', value: airgap ? 'Airgap ON' : 'Seatbelt Active', sub: airgap ? 'Local-only egress blocked' : 'OS sandbox & sweep ready' };
+  }
+  if (id === 'conclave') {
+    const top = window.G0DConclave?.getTopLeader?.() || null;
+    return { id, title: 'Conclave #1', icon: '✦', value: top?.label || 'Open Conclave', sub: top?.elo ? `${Math.round(top.elo)} ELO` : 'Multi-model arena ready' };
+  }
+  if (id === 'memory') {
+    const skillsN = Array.isArray(state.skills) ? state.skills.length : 0;
+    const memN = Number(state.memoryCount || 0);
+    return { id, title: 'Memory & Skills', icon: '⌘', value: `${skillsN} skills`, sub: memN ? `${memN} memories saved` : 'Click to inspect library' };
+  }
+  if (id === 'threads') {
+    const tasks = Array.isArray(state.tasks) ? state.tasks : [];
+    const last = tasks[0];
+    return { id, title: 'Threads', icon: '▤', value: `${tasks.length} chats`, sub: last ? `Resume: ${String(last.title || 'Untitled').slice(0, 28)}` : 'Start a fresh chat' };
+  }
+  if (id === 'focus') {
+    const st = homeDashTimers.get('preset-focus') || { remaining: 25 * 60, running: false };
+    const mm = String(Math.floor(st.remaining / 60)).padStart(2, '0');
+    const ss = String(st.remaining % 60).padStart(2, '0');
+    return { id, title: 'Focus Sprint', icon: '⏱', value: `${mm}:${ss}`, sub: st.running ? 'Running · click to pause' : 'Click to start · dbl-click reset' };
+  }
+  if (id === 'smoke') {
+    return { id, title: 'Quick !SMOKE', icon: '⚡', value: 'Run Gauntlet', sub: '5-layer verification sweep' };
+  }
+  if (id === 'scratchpad') {
+    const note = (homeDashState.scratchpad || '').trim();
+    return { id, title: 'Scratchpad', icon: '✎', value: note || 'Pin a focus note…', sub: 'Click to edit quick note' };
+  }
+  if (id === 'theme') {
+    const cur = window.G0DThemes?.current?.();
+    return { id, title: 'Theme Studio', icon: '◐', value: cur?.name || 'Obsidian', sub: 'Click to cycle · right-click picker' };
+  }
+  if (id === 'schedules') {
+    const badgeText = $('#schedules-edge-badge')?.textContent?.trim();
+    const count = badgeText && /^\d+$/.test(badgeText) ? Number(badgeText) : 0;
+    return { id, title: 'Schedules', icon: '⟳', value: count ? `${count} active` : 'Automations', sub: 'Cron & North Star runs' };
+  }
+  if (id === 'audit') {
+    return { id, title: 'Deep Audit', icon: '◎', value: 'Symbol Sweep', sub: 'Read-only security & code audit' };
+  }
+  return null;
+}
+
+function renderHomeDashboard({ tickOnly = false } = {}) {
+  const grid = $('#welcome-dash-grid');
+  const presetsWrap = $('#welcome-dash-presets');
+  const headlineInput = $('#welcome-dash-headline-input');
+  if (!tickOnly) {
+    if (headlineInput && document.activeElement !== headlineInput) headlineInput.value = homeDashState.customHeadline || '';
+    if (presetsWrap) {
+      const existingPills = presetsWrap.querySelectorAll('[data-dash-preset]');
+      if (existingPills.length === HOME_DASH_PRESETS.length) {
+        existingPills.forEach(pill => {
+          const on = homeDashState.presets.includes(pill.dataset.dashPreset);
+          pill.classList.toggle('active', on);
+          pill.setAttribute('aria-pressed', String(on));
+        });
+      } else {
+        presetsWrap.innerHTML = HOME_DASH_PRESETS.map(p => {
+          const on = homeDashState.presets.includes(p.id);
+          return `<button type="button" class="welcome-dash-preset-pill${on ? ' active' : ''}" data-dash-preset="${escapeHTML(p.id)}" aria-pressed="${on}"><span>${p.icon}</span><span>${escapeHTML(p.title)}</span></button>`;
+        }).join('');
+      }
+    }
+  }
+  if (!grid) return;
+  const cards = [];
+  for (const pid of homeDashState.presets) {
+    const card = renderHomeDashCardData(pid);
+    if (card) cards.push({ ...card, isPreset: true });
+  }
+  for (const cw of homeDashState.custom) {
+    if (!cw || cw.enabled === false) continue;
+    let value = cw.value || '';
+    let sub = cw.sub || '';
+    if (cw.kind === 'world_clock') {
+      const c = formatClock(cw.config?.timeZone);
+      value = c.time;
+      sub = `${cw.config?.timeZone || 'UTC'} · ${c.date}`;
+    } else if (cw.kind === 'countdown') {
+      value = formatCountdown(cw.config?.targetIso);
+    } else if (cw.kind === 'pomodoro') {
+      const st = homeDashTimers.get(cw.id) || { remaining: (cw.config?.minutes || 25) * 60, running: false };
+      const mm = String(Math.floor(st.remaining / 60)).padStart(2, '0');
+      const ss = String(st.remaining % 60).padStart(2, '0');
+      value = `${mm}:${ss}`;
+      sub = st.running ? 'Running · click to pause' : 'Click to start · dbl-click reset';
+    } else if (cw.kind === 'counter') {
+      const n = Number(cw.config?.count || 0);
+      value = cw.config?.unit ? `${n} ${cw.config.unit}` : String(n);
+    }
+    cards.push({ id: cw.id, title: cw.title, icon: cw.icon || '✦', value, sub, kind: cw.kind, isPreset: false });
+  }
+  if (!cards.length) {
+    grid.classList.add('hidden');
+    grid.innerHTML = '';
+    if (homeDashTick) { clearInterval(homeDashTick); homeDashTick = null; }
+    return;
+  }
+  if (tickOnly && grid.children.length === cards.length) {
+    for (const c of cards) {
+      const el = grid.querySelector(`[data-dash-card="${CSS.escape(c.id)}"]`);
+      if (!el) continue;
+      const valEl = el.querySelector('.welcome-dash-card-val');
+      const subEl = el.querySelector('.welcome-dash-card-sub');
+      if (valEl && valEl.textContent !== c.value) valEl.textContent = c.value;
+      if (subEl && subEl.textContent !== (c.sub || '')) subEl.textContent = c.sub || '';
+    }
+  } else {
+    grid.innerHTML = cards.map(c => (
+      `<div class="welcome-dash-card" role="button" tabindex="0" data-dash-card="${escapeHTML(c.id)}" data-dash-kind="${escapeHTML(c.kind || c.id)}">`
+      + `<div class="welcome-dash-card-head"><span class="welcome-dash-card-icon" aria-hidden="true">${escapeHTML(c.icon)}</span><span>${escapeHTML(c.title)}</span></div>`
+      + `<div class="welcome-dash-card-val">${escapeHTML(c.value)}</div>`
+      + (c.sub ? `<div class="welcome-dash-card-sub">${escapeHTML(c.sub)}</div>` : '')
+      + `<button type="button" class="welcome-dash-card-rm" data-dash-remove="${escapeHTML(c.id)}" data-dash-preset-rm="${c.isPreset ? '1' : '0'}" title="Remove widget" aria-label="Remove ${escapeHTML(c.title)}">×</button>`
+      + `</div>`
+    )).join('');
+  }
+  grid.classList.remove('hidden');
+
+  const needsTick = homeDashState.presets.includes('clock') || homeDashState.presets.includes('focus') || homeDashState.custom.some(w => w.kind === 'world_clock' || w.kind === 'countdown' || w.kind === 'pomodoro');
+  if (needsTick && !homeDashTick) {
+    homeDashTick = setInterval(() => {
+      if ($('#welcome')?.classList.contains('hidden')) return;
+      for (const [wid, st] of homeDashTimers.entries()) {
+        if (st.running && st.remaining > 0) {
+          st.remaining -= 1;
+          if (st.remaining === 0) { st.running = false; toast('Focus timer complete!'); }
+        }
+      }
+      renderHomeDashboard({ tickOnly: true });
+    }, 1000);
+  } else if (!needsTick && homeDashTick) {
+    clearInterval(homeDashTick);
+    homeDashTick = null;
+  }
+}
+
+function wireHomeDashboard() {
+  const btn = $('#welcome-dash-customize-btn');
+  const pop = $('#welcome-dash-popover');
+  const grid = $('#welcome-dash-grid');
+  const presetsWrap = $('#welcome-dash-presets');
+  const clearBtn = $('#welcome-dash-clear');
+  const headlineInput = $('#welcome-dash-headline-input');
+  const genForm = $('#welcome-dash-gen-form');
+  const genInput = $('#welcome-dash-gen-input');
+  const genBtn = $('#welcome-dash-gen-btn');
+  const genStatus = $('#welcome-dash-gen-status');
+  if (!btn || !pop) return;
+
+  btn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const next = pop.classList.contains('hidden');
+    if (next) {
+      window.closeAllPopovers?.('welcome-dash-popover');
+      $('#theme-popover')?.classList.add('hidden');
+    }
+    pop.classList.toggle('hidden', !next);
+    btn.setAttribute('aria-expanded', String(next));
+    if (next) renderHomeDashboard();
+  });
+  pop.addEventListener('click', (event) => { event.stopPropagation(); });
+  document.addEventListener('click', (event) => {
+    if (!pop.classList.contains('hidden') && !pop.contains(event.target) && event.target !== btn) {
+      pop.classList.add('hidden');
+      btn.setAttribute('aria-expanded', 'false');
+    }
+  });
+  presetsWrap?.addEventListener('click', (event) => {
+    const pill = event.target.closest('[data-dash-preset]');
+    if (!pill) return;
+    const pid = pill.dataset.dashPreset;
+    const idx = homeDashState.presets.indexOf(pid);
+    if (idx >= 0) homeDashState.presets.splice(idx, 1);
+    else homeDashState.presets.push(pid);
+    saveHomeDashState();
+    renderHomeDashboard();
+  });
+  clearBtn?.addEventListener('click', () => {
+    homeDashState.presets = [];
+    homeDashState.custom = [];
+    homeDashState.customHeadline = '';
+    homeDashTimers.clear();
+    saveHomeDashState();
+    syncWorkspaceContext();
+    renderHomeDashboard();
+  });
+  headlineInput?.addEventListener('input', () => {
+    homeDashState.customHeadline = headlineInput.value.slice(0, 80);
+    saveHomeDashState();
+    syncWorkspaceContext();
+  });
+  genForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const prompt = String(genInput?.value || '').trim();
+    if (!prompt) return;
+    if (genBtn) genBtn.disabled = true;
+    if (genStatus) genStatus.textContent = 'Building widget…';
+    try {
+      const res = await api('/api/widgets/generate', { method: 'POST', body: JSON.stringify({ prompt }) });
+      if (res?.widget) {
+        homeDashState.custom.push(res.widget);
+        saveHomeDashState();
+        if (genInput) genInput.value = '';
+        if (genStatus) genStatus.textContent = `Added "${res.widget.title}"`;
+        renderHomeDashboard();
+      }
+    } catch (err) {
+      if (genStatus) genStatus.textContent = err?.message || 'Could not build widget.';
+    } finally {
+      if (genBtn) genBtn.disabled = false;
+    }
+  });
+  grid?.addEventListener('click', (event) => {
+    const rm = event.target.closest('[data-dash-remove]');
+    if (rm) {
+      event.stopPropagation();
+      const id = rm.dataset.dashRemove;
+      if (rm.dataset.dashPresetRm === '1') {
+        homeDashState.presets = homeDashState.presets.filter(p => p !== id);
+        if (id === 'focus') homeDashTimers.delete('preset-focus');
+      } else {
+        homeDashState.custom = homeDashState.custom.filter(w => w.id !== id);
+        homeDashTimers.delete(id);
+      }
+      saveHomeDashState();
+      renderHomeDashboard();
+      return;
+    }
+    const card = event.target.closest('[data-dash-card]');
+    if (!card) return;
+    const id = card.dataset.dashCard;
+    if (id === 'fleet') return openSettings('models');
+    if (id === 'overwatch') return openSettings('security');
+    if (id === 'conclave') return $('#conclave-toggle-btn')?.click();
+    if (id === 'memory') return openSettings('memory');
+    if (id === 'threads' && state.tasks?.[0]?.id) return selectTask(state.tasks[0].id);
+    if (id === 'focus') {
+      const st = homeDashTimers.get('preset-focus') || { remaining: 25 * 60, running: false };
+      if (st.remaining <= 0) st.remaining = 25 * 60;
+      st.running = !st.running;
+      homeDashTimers.set('preset-focus', st);
+      renderHomeDashboard({ tickOnly: true });
+      return;
+    }
+    if (id === 'smoke') {
+      const inp = $('#composer-input');
+      if (inp) {
+        inp.value = 'Run a comprehensive 5-layer !SMOKE verification across tests, settings controls, theme micro-details, runtime interruption recovery, and static assets, then report a clean scoreboard.';
+        inp.focus(); resizeComposer(); renderComposer();
+      }
+      return;
+    }
+    if (id === 'audit') {
+      const inp = $('#composer-input');
+      if (inp) {
+        inp.value = 'Use repo.symbols and read-only tools to run a deep security, dead-code, and architecture audit of this workspace. Report concrete findings with file:line citations before editing anything.';
+        inp.focus(); resizeComposer(); renderComposer();
+      }
+      return;
+    }
+    if (id === 'scratchpad') {
+      const next = window.prompt('Pin a quick note to your home dashboard (leave empty to clear):', homeDashState.scratchpad || '');
+      if (next !== null) {
+        homeDashState.scratchpad = next.trim().slice(0, 120);
+        saveHomeDashState();
+        renderHomeDashboard();
+      }
+      return;
+    }
+    if (id === 'theme') {
+      const list = window.G0DThemes?.list?.() || [];
+      const cur = window.G0DThemes?.current?.();
+      if (list.length) {
+        const idx = Math.max(0, list.findIndex(t => t.id === cur?.id));
+        const nextTheme = list[(idx + 1) % list.length];
+        window.G0DThemes?.apply?.(nextTheme.id, { persist: true, notify: true });
+        renderHomeDashboard();
+      }
+      return;
+    }
+    if (id === 'schedules') return openSettings('schedules');
+    const cw = homeDashState.custom.find(w => w.id === id);
+    if (!cw) return;
+    if (cw.kind === 'pomodoro') {
+      const st = homeDashTimers.get(cw.id) || { remaining: (cw.config?.minutes || 25) * 60, running: false };
+      if (st.remaining <= 0) st.remaining = (cw.config?.minutes || 25) * 60;
+      st.running = !st.running;
+      homeDashTimers.set(cw.id, st);
+      renderHomeDashboard();
+    } else if (cw.kind === 'counter') {
+      cw.config = cw.config || {};
+      cw.config.count = Number(cw.config.count || 0) + 1;
+      saveHomeDashState();
+      renderHomeDashboard();
+    } else if (cw.kind === 'prompt_shortcut' && cw.config?.prompt) {
+      const inp = $('#composer-input');
+      if (inp) { inp.value = cw.config.prompt; inp.focus(); resizeComposer(); renderComposer(); }
+    }
+  });
+  grid?.addEventListener('dblclick', (event) => {
+    const card = event.target.closest('[data-dash-card]');
+    if (!card) return;
+    if (card.dataset.dashCard === 'focus') {
+      homeDashTimers.set('preset-focus', { remaining: 25 * 60, running: false });
+      renderHomeDashboard({ tickOnly: true });
+      return;
+    }
+    const cw = homeDashState.custom.find(w => w.id === card.dataset.dashCard);
+    if (cw?.kind === 'pomodoro') {
+      homeDashTimers.set(cw.id, { remaining: (cw.config?.minutes || 25) * 60, running: false });
+      renderHomeDashboard({ tickOnly: true });
+    }
+  });
+  grid?.addEventListener('contextmenu', (event) => {
+    const card = event.target.closest('[data-dash-card]');
+    if (!card) return;
+    if (card.dataset.dashCard === 'theme') {
+      event.preventDefault();
+      window.G0DThemes?.togglePopover?.(true);
+      return;
+    }
+    const cw = homeDashState.custom.find(w => w.id === card.dataset.dashCard);
+    if (cw?.kind === 'counter') {
+      event.preventDefault();
+      cw.config = cw.config || {};
+      cw.config.count = Math.max(0, Number(cw.config.count || 0) - 1);
+      saveHomeDashState();
+      renderHomeDashboard();
+    }
+  });
+  grid?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const card = event.target.closest('[data-dash-card]');
+    if (!card || event.target.closest('[data-dash-remove]')) return;
+    event.preventDefault();
+    card.click();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !pop.classList.contains('hidden')) {
+      pop.classList.add('hidden');
+      btn.setAttribute('aria-expanded', 'false');
+    }
+  });
+  renderHomeDashboard();
 }
 
 async function loadSkills(taskId = selectedId) {
@@ -1046,6 +1521,7 @@ async function forkTaskAction(task, options = {}) {
     const payload = {};
     if (options.title) payload.title = options.title;
     if (options.fromHash) payload.fromHash = options.fromHash;
+    if (Number.isInteger(options.upToSeq) && options.upToSeq > 0) payload.upToSeq = options.upToSeq;
     const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/fork`, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -1128,6 +1604,7 @@ async function renameTaskAction(task, nextTitle) {
         selectedData.task = updated;
         setText('#selected-title', updated.title);
         setText('#workspace-subcontext', updated.title);
+        renderBranchLineage(updated);
       }
       renderTasks(true);
       toast('Conversation renamed.');
@@ -1136,6 +1613,44 @@ async function renameTaskAction(task, nextTitle) {
   } catch (error) {
     toast(error.message || 'Could not rename conversation.');
     return null;
+  }
+}
+
+const retitlingTasks = new Set();
+
+async function retitleTaskAction(task) {
+  if (!task || task.fixtureId || retitlingTasks.has(task.id)) return null;
+  retitlingTasks.add(task.id);
+  renderTasks(true);
+  toast('Conjuring a sharper title…');
+  try {
+    const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/retitle`, {
+      method: 'POST',
+      body: JSON.stringify({ force: true }),
+    });
+    const updated = res.task;
+    if (!res.ok) {
+      toast(res.reason === 'ephemeral' ? 'Auto-titling is paused in Ephemeral / Burn Bag mode.' : res.busy ? 'Already generating a title…' : 'Could not auto-title this conversation.');
+      return null;
+    }
+    if (updated) {
+      const idx = state.tasks.findIndex(t => t.id === updated.id);
+      if (idx >= 0) state.tasks[idx] = { ...state.tasks[idx], title: updated.title, titleSource: updated.titleSource, updatedAt: updated.updatedAt };
+      if (selectedData?.task?.id === updated.id) {
+        selectedData.task = updated;
+        if (!$('#selected-title .inline-rename-input')) setText('#selected-title', updated.title);
+        setText('#workspace-subcontext', updated.title);
+      }
+      renderTasks(true);
+      toast(`Retitled: “${updated.title}”`);
+    }
+    return updated;
+  } catch (error) {
+    toast(error.message || 'Could not auto-title conversation.');
+    return null;
+  } finally {
+    retitlingTasks.delete(task.id);
+    renderTasks(true);
   }
 }
 
@@ -1296,6 +1811,139 @@ async function commitWorkspaceAction(task, message = '') {
   }
 }
 
+function renderBranchLineage(task) {
+  const section = $('#branches-section');
+  const listEl = $('#branches-list');
+  const countEl = $('#branches-count');
+  if (!section || !listEl) return;
+  if (!task?.id) {
+    section.classList.add('hidden');
+    listEl.innerHTML = '';
+    return;
+  }
+  const byId = new Map();
+  for (const t of (state.tasks || [])) {
+    if (t?.id) byId.set(t.id, t);
+  }
+  byId.set(task.id, { ...(byId.get(task.id) || {}), ...task });
+
+  let rootId = task.id;
+  const seenUp = new Set([rootId]);
+  while (byId.get(rootId)?.parentTaskId && byId.has(byId.get(rootId).parentTaskId)) {
+    const parentId = byId.get(rootId).parentTaskId;
+    if (seenUp.has(parentId)) break;
+    seenUp.add(parentId);
+    rootId = parentId;
+  }
+
+  const childrenOf = new Map();
+  for (const t of byId.values()) {
+    if (!t.parentTaskId || !byId.has(t.parentTaskId)) continue;
+    if (!childrenOf.has(t.parentTaskId)) childrenOf.set(t.parentTaskId, []);
+    childrenOf.get(t.parentTaskId).push(t);
+  }
+  for (const arr of childrenOf.values()) {
+    arr.sort((a, b) => Date.parse(a.createdAt || 0) - Date.parse(b.createdAt || 0));
+  }
+
+  const rows = [];
+  const visited = new Set();
+  const walk = (id, depth) => {
+    if (visited.has(id) || rows.length >= 24) return;
+    visited.add(id);
+    const node = byId.get(id);
+    if (!node) return;
+    rows.push({ node, depth: Math.min(4, depth) });
+    for (const child of (childrenOf.get(id) || [])) walk(child.id, depth + 1);
+  };
+  const missingParentId = byId.get(rootId)?.parentTaskId && !byId.has(byId.get(rootId).parentTaskId)
+    ? byId.get(rootId).parentTaskId
+    : null;
+  if (missingParentId) {
+    const orphanSiblings = [...byId.values()]
+      .filter(t => t.parentTaskId === missingParentId)
+      .sort((a, b) => Date.parse(a.createdAt || 0) - Date.parse(b.createdAt || 0));
+    for (const sib of orphanSiblings) walk(sib.id, 1);
+  } else {
+    walk(rootId, 0);
+  }
+
+  if (rows.length <= 1) {
+    section.classList.add('hidden');
+    listEl.innerHTML = '';
+    return;
+  }
+  section.classList.remove('hidden');
+  if (countEl) countEl.textContent = `${rows.length} branches`;
+  const idle = !ACTIVE.has(task.status) && !task.draining && !isCrewBusy(task);
+  const orphanHead = missingParentId
+    ? '<li class="branch-tree-item branch-depth-0"><div class="branch-node branch-node-deleted"><span class="branch-marker" aria-hidden="true">◌</span><span class="branch-copy"><span class="branch-title">Deleted parent</span><span class="branch-meta">Surviving sibling branches</span></span></div></li>'
+    : '';
+  listEl.innerHTML = `<ol class="branch-tree" role="list">${orphanHead}${rows.map(({ node, depth }) => {
+    const isCurrent = node.id === task.id;
+    const provLabel = providerById(node.providerId)?.label || node.providerId || '';
+    const marker = depth === 0 ? '●' : '↳';
+    const title = String(node.title || node.objective || node.id).slice(0, 68);
+    const statusText = node.status === 'recovering' ? 'Recovering' : humanize(node.status);
+    return `<li class="branch-tree-item branch-depth-${depth}"><button type="button" class="branch-node${isCurrent ? ' is-current' : ''}" data-select-task="${escapeHTML(node.id)}"${isCurrent ? ' aria-current="page"' : ''}><span class="branch-marker" aria-hidden="true">${marker}</span><span class="branch-copy"><span class="branch-title">${escapeHTML(title)}</span><span class="branch-meta">${escapeHTML(statusText)}${provLabel ? ` · ${escapeHTML(provLabel)}` : ''}</span></span>${isCurrent ? '<span class="branch-current-pill">active</span>' : ''}</button></li>`;
+  }).join('')}</ol>${idle ? '<div class="branch-tree-foot"><button type="button" class="button button-quiet" data-strip-action="fork">+ Fork current branch</button></div>' : ''}`;
+}
+
+function renderSovereigntySummary(task, events = []) {
+  const el = $('#sovereignty-summary');
+  if (!el) return;
+  if (!task) { el.innerHTML = ''; return; }
+  const priv = state.privacy || {};
+  const privSettings = priv.settings || {};
+  const privProviders = new Map((priv.providers || []).map(p => [p.id, p]));
+  let localTurns = 0, zdrTurns = 0, cloudTurns = 0;
+  for (const ev of events) {
+    if (ev.type !== 'model.response' || ev.data?.superseded) continue;
+    const pid = ev.data?.providerId || task.providerId || '';
+    const pp = privProviders.get(pid);
+    const prov = providerById(pid);
+    const isLocal = pp?.local === true || pp?.tier === 'local' || prov?.kind === 'local' || /^(?:ollama|lmstudio|vllm|llamacpp|local)\b/i.test(String(pid));
+    const isZdr = !isLocal && (pp?.zeroRetention === true || pp?.tier === 'zdr' || /venice|zdr/i.test(String(pp?.postureLabel || pid)));
+    if (isLocal) localTurns++;
+    else if (isZdr) zdrTurns++;
+    else cloudTurns++;
+  }
+  const totalTurns = localTurns + zdrTurns + cloudTurns;
+  const auditList = Array.isArray(priv.audit) ? priv.audit : [];
+  const scrubbedCount = auditList.reduce((acc, entry) => acc + (Number(entry?.redactions || entry?.secretsRedacted || 0) || 0), 0);
+  const blockedCount = auditList.filter(e => e?.blocked).length;
+
+  let postureTitle = 'Zero Telemetry · Sovereign';
+  let postureTone = 'is-sovereign';
+  if (privSettings.localOnly) {
+    postureTitle = 'Airgapped · Local-Only';
+    postureTone = 'is-local';
+  } else if (privSettings.ephemeralSession) {
+    postureTitle = 'Ephemeral · Burn Bag';
+    postureTone = 'is-ephemeral';
+  } else if (totalTurns > 0 && localTurns === totalTurns) {
+    postureTitle = '100% On-Device';
+    postureTone = 'is-local';
+  } else if (totalTurns > 0 && cloudTurns === 0) {
+    postureTitle = 'Local + ZDR Sovereign';
+    postureTone = 'is-local';
+  } else if (localTurns > 0 && cloudTurns > 0) {
+    postureTitle = 'Hybrid Local + Cloud';
+    postureTone = 'is-hybrid';
+  }
+
+  const chips = [
+    `<span class="sov-chip${localTurns > 0 ? ' is-lit' : ''}" title="Turns executed on local on-device models">Local <strong>${localTurns}</strong></span>`,
+    ...(zdrTurns > 0 ? [`<span class="sov-chip is-lit" title="Turns on Zero-Data-Retention providers">ZDR <strong>${zdrTurns}</strong></span>`] : []),
+    `<span class="sov-chip" title="Turns sent to standard cloud API providers">Cloud <strong>${cloudTurns}</strong></span>`,
+    `<span class="sov-chip" title="Secrets redacted before outbound egress">Scrubbed <strong>${scrubbedCount}</strong></span>`,
+    ...(blockedCount > 0 ? [`<span class="sov-chip is-lit" title="Cloud egress calls blocked by Airgap">Blocked <strong>${blockedCount}</strong></span>`] : []),
+    '<span class="sov-chip is-lit" title="Product analytics & telemetry bytes sent">Telemetry <strong>0 B</strong></span>',
+  ].join('');
+
+  el.innerHTML = `<div class="sov-card ${postureTone}"><div class="sov-head"><span class="sov-badge"><span aria-hidden="true">◈</span> ${escapeHTML(postureTitle)}</span><button type="button" class="button button-quiet sov-privacy-btn" data-open-privacy-settings>Privacy →</button></div><div class="sov-chips">${chips}</div></div>`;
+}
+
 function renderCheckpoints(task) {
   const container = $('#checkpoints-list');
   if (!container) return;
@@ -1401,25 +2049,50 @@ function pricingForProviderId(providerId) {
 
 function computeTaskUsageSummary(task, events) {
   const evList = Array.isArray(events) ? events : [];
-  let totalIn = 0, totalOut = 0, estCostUsd = 0, pricedTurns = 0;
+  let totalIn = 0, totalOut = 0, totalCached = 0, totalReasoning = 0, estCostUsd = 0, pricedTurns = 0;
   for (const ev of evList) {
     if (ev.type !== 'model.response') continue;
-    const usage = ev.data?.response?.usage;
+    const usage = ev.data?.response?.usage || ev.data?.usage;
     if (!usage || typeof usage !== 'object') continue;
-    const inTok = Number(usage.input_tokens ?? usage.prompt_tokens ?? 0) || 0;
-    const outTok = Number(usage.output_tokens ?? usage.completion_tokens ?? 0) || 0;
-    totalIn += inTok;
+    const isAnthropicAdditive = usage.cache_read_input_tokens !== undefined || usage.cache_creation_input_tokens !== undefined;
+    const rawIn = Number(usage.input_tokens ?? usage.prompt_tokens ?? usage.inputTokens ?? 0) || 0;
+    const outTok = Number(usage.output_tokens ?? usage.completion_tokens ?? usage.outputTokens ?? 0) || 0;
+    const cacheReadTok = Number(
+      usage.cached_input_tokens
+      ?? usage.input_tokens_details?.cached_tokens
+      ?? usage.prompt_tokens_details?.cached_tokens
+      ?? usage.cache_read_input_tokens
+      ?? usage.cache_read_tokens
+      ?? 0
+    ) || 0;
+    const cacheWriteTok = isAnthropicAdditive ? (Number(usage.cache_creation_input_tokens ?? 0) || 0) : 0;
+    const effectiveIn = isAnthropicAdditive ? (rawIn + cacheReadTok + cacheWriteTok) : rawIn;
+    const uncachedIn = isAnthropicAdditive ? rawIn : Math.max(0, rawIn - Math.min(rawIn, cacheReadTok));
+    const clampedCached = isAnthropicAdditive ? cacheReadTok : Math.min(rawIn, cacheReadTok);
+    const reasonTok = Number(
+      usage.reasoning_tokens
+      ?? usage.output_tokens_details?.reasoning_tokens
+      ?? usage.completion_tokens_details?.reasoning_tokens
+      ?? usage.thinking_tokens
+      ?? usage.reasoningTokens
+      ?? 0
+    ) || 0;
+    totalIn += effectiveIn;
     totalOut += outTok;
+    totalCached += clampedCached;
+    totalReasoning += reasonTok;
     const pid = ev.data?.providerId || task?.providerId;
     const pricing = pricingForProviderId(pid);
     if (pricing) {
-      estCostUsd += (inTok * pricing.inputPer1M + outTok * pricing.outputPer1M) / 1_000_000;
+      const cachedRate = Number.isFinite(pricing.cachedInputPer1M) ? pricing.cachedInputPer1M : (pricing.inputPer1M * 0.1);
+      estCostUsd += (uncachedIn * pricing.inputPer1M + clampedCached * cachedRate + cacheWriteTok * pricing.inputPer1M * 1.25 + outTok * pricing.outputPer1M) / 1_000_000;
       pricedTurns += 1;
     }
   }
   const totalTokens = totalIn + totalOut;
+  const cacheHitPct = totalIn > 0 && totalCached > 0 ? Math.round((totalCached / totalIn) * 100) : 0;
   const costLabel = pricedTurns > 0 ? formatEstimatedCostUsd(estCostUsd) : '';
-  return { totalIn, totalOut, totalTokens, estCostUsd, costLabel };
+  return { totalIn, totalOut, totalCached, totalReasoning, cacheHitPct, totalTokens, estCostUsd, costLabel };
 }
 
 function renderTaskMetaStrip(task) {
@@ -1427,14 +2100,15 @@ function renderTaskMetaStrip(task) {
   if (!strip) return;
   if (!task) { setVisible('#task-meta-strip', false); strip.innerHTML = ''; return; }
   const provider = providerById(task.providerId);
-  const modelLabel = task.answerRace ? `${task.answerRace.models.length} Conclave writers` : provider?.label || task.providerId || 'No model';
+  const modelLabel = task.answerRace ? `${task.answerRace.models.length} Conclave writers` : provider?.label || task.providerId || (task.importedFrom?.harnessLabel ? `Imported · ${task.importedFrom.harnessLabel}` : providerById(newConversationProviders()[0])?.label || 'Auto');
   const tier = String(provider?.tier || 'standard').toLowerCase();
   const calls = Number(task.calls ?? 0);
   const maxCalls = Number(task.policy?.maxCalls ?? 0);
   const idle = !ACTIVE.has(task.status) && !task.draining && task.status !== 'cancelled' && !isCrewBusy(task) && !task.sourceBusy && !sourceActionBusy;
-  const compactSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M6 10h8M8 14h4"/></svg>';
+  const compactSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M10 3v4.5m0 0L7.8 5.3M10 7.5l2.2-2.2M10 17v-4.5m0 0-2.2 2.2M10 12.5l2.2 2.2"/></svg>';
   const undoSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4"/><path d="M4 10h8a4 4 0 1 1 0 8H9"/></svg>';
   const forkSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="14" cy="5" r="2"/><circle cx="10" cy="15" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h2a3 3 0 0 0 3-3V7M10 12v1"/></svg>';
+  const saveSkillSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3.5h10v14l-5-3.2-5 3.2z"/><path d="M10 7v4M8 9h4"/></svg>';
   const canUndo = checkpointsData.length > 1;
   const undoTitle = canUndo ? 'Undo last git checkpoint (/undo)' : 'No earlier git checkpoint to undo yet.';
   const hasArtifact = Boolean(lastDetectedArtifact && lastDetectedArtifact.taskId === task.id);
@@ -1449,7 +2123,12 @@ function renderTaskMetaStrip(task) {
   const estBytes = lastReq
     ? Number(lastReq.data.contextBytes)
     : (String(task.objective || '').length + (task.followups || []).reduce((s, f) => s + String(f?.message || '').length, 0) + evList.filter(e => e.type === 'model.response').reduce((s, e) => s + String(e.data?.response?.text || '').length, 0));
-  const ctxPct = Math.min(100, Math.round((estBytes / (128 * 1024)) * 100));
+  const provMeta = modelMetaById(task.providerId);
+  const ctxLimitBytes = Number(lastReq?.data?.contextByteLimit)
+    || (provMeta?.contextWindow ? Math.min(768 * 1024, Math.max(128 * 1024, Math.round(provMeta.contextWindow * 0.75))) : 128 * 1024);
+  const ctxPct = Number.isFinite(lastReq?.data?.utilizationPct)
+    ? Math.min(100, Math.round(Number(lastReq.data.utilizationPct)))
+    : Math.min(100, Math.round((estBytes / ctxLimitBytes) * 100));
   const turnCount = 1 + (task.followups?.length || 0);
   const showCtx = ctxPct >= 25 || Boolean(task.workingSummary);
   const ctxTone = ctxPct >= 85 ? 'ctx-high' : ctxPct >= 65 ? 'ctx-warn' : '';
@@ -1457,7 +2136,7 @@ function renderTaskMetaStrip(task) {
   const priv = state.privacy?.settings || {};
   const provZdr = provider?.zdr?.zdrClass || (tier === 'local' ? 'local-only' : 'provider-policy');
   const showStrictPrivacy = Boolean(priv.localOnly || priv.strictZdr || provZdr === 'local-only');
-  const privacyLabel = priv.localOnly || provZdr === 'local-only' ? 'Local only' : 'Strict ZDR';
+  const privacyLabel = priv.localOnly ? 'Airgap · Local' : (provZdr === 'local-only' ? 'Local model' : 'Strict ZDR');
   const metaParts = [
     `<span class="strip-meta-item strip-model-name" title="Active model: ${escapeHTML(modelLabel)}">${escapeHTML(modelLabel)}</span>`,
   ];
@@ -1472,12 +2151,13 @@ function renderTaskMetaStrip(task) {
     metaParts.push(`<span class="strip-meta-item strip-calls${nearLimit ? ' is-warn' : ''}" title="Model calls used / call limit">${escapeHTML(calls)}/${escapeHTML(maxCalls || '—')} calls</span>`);
   }
   if (usageSummary.totalTokens > 0) {
+    const cacheTag = usageSummary.cacheHitPct > 0 ? ` (${usageSummary.cacheHitPct}% cached)` : '';
     const tokLabel = `${formatCompactTokens(usageSummary.totalTokens)} tok${usageSummary.costLabel ? ` · ${usageSummary.costLabel}` : ''}`;
-    const tokTitle = `Observed tokens: ${usageSummary.totalIn.toLocaleString()} in + ${usageSummary.totalOut.toLocaleString()} out = ${usageSummary.totalTokens.toLocaleString()} total${usageSummary.costLabel ? ` · Estimated API spend ${usageSummary.costLabel}` : ''}`;
+    const tokTitle = `Observed tokens: ${usageSummary.totalIn.toLocaleString()} in${cacheTag} + ${usageSummary.totalOut.toLocaleString()} out${usageSummary.totalReasoning > 0 ? ` (${usageSummary.totalReasoning.toLocaleString()} reasoning)` : ''} = ${usageSummary.totalTokens.toLocaleString()} total${usageSummary.costLabel ? ` · Estimated API spend ${usageSummary.costLabel}` : ''}`;
     metaParts.push(`<span class="strip-meta-item strip-usage" title="${escapeHTML(tokTitle)}">${escapeHTML(tokLabel)}</span>`);
   }
   if (showCtx) {
-    metaParts.push(`<span class="strip-meta-item strip-ctx ${ctxTone}" title="Conversation context budget (~${Math.round(estBytes / 1024)} / 128 KiB · ${turnCount} turns)">${ctxPct}% ctx</span>`);
+    metaParts.push(`<span class="strip-meta-item strip-ctx ${ctxTone}" title="Conversation context budget (~${Math.round(estBytes / 1024)} / ${Math.round(ctxLimitBytes / 1024)} KiB · ${turnCount} turns)">${ctxPct}% ctx</span>`);
   }
   const actionParts = [];
   if (canvasBtn) actionParts.push(canvasBtn);
@@ -1486,7 +2166,7 @@ function renderTaskMetaStrip(task) {
     if (task.workspaceKind !== 'conversation') actionParts.push(`<button type="button" class="strip-action-btn" data-strip-action="undo" title="${undoTitle}" aria-label="Undo checkpoint" ${stripActionBusy || !canUndo ? 'disabled' : ''}>${undoSvg}<span>Undo</span></button>`);
     actionParts.push(`<button type="button" id="fork-task-btn" class="strip-action-btn" data-strip-action="fork" title="Fork into a new task branch (/fork)" aria-label="Fork task" ${stripActionBusy ? 'disabled' : ''}>${forkSvg}<span>Fork</span></button>`);
     if (task.status === 'completed' || (task.calls || 0) > 0) {
-      actionParts.push(`<button type="button" id="save-skill-btn" class="strip-action-btn" data-strip-action="save-skill" title="Distill this run into a reusable /slash skill (/save-skill)" aria-label="Save run as reusable skill" ${stripActionBusy ? 'disabled' : ''}><span aria-hidden="true">✦</span><span>Save Skill</span></button>`);
+      actionParts.push(`<button type="button" id="save-skill-btn" class="strip-action-btn" data-strip-action="save-skill" title="Distill this run into a reusable /slash skill (/save-skill)" aria-label="Save run as reusable skill" ${stripActionBusy ? 'disabled' : ''}>${saveSkillSvg}<span>Save Skill</span></button>`);
     }
   }
   const metaHtml = metaParts.map((part, i) => {
@@ -1681,6 +2361,12 @@ async function executeSlashCommand(raw) {
     else startInlineRename(task, $('#selected-title'));
     return { handled: true };
   }
+  if (cmd === '/retitle') {
+    if (!task) { composerErrors.set(key, 'Select a conversation before running /retitle.'); renderComposer(); return { handled: true }; }
+    clearInput();
+    await retitleTaskAction(task);
+    return { handled: true };
+  }
   if (cmd === '/fork') {
     if (!task) { composerErrors.set(key, 'Select a task before running /fork.'); renderComposer(); return { handled: true }; }
     clearInput();
@@ -1708,7 +2394,7 @@ async function executeSlashCommand(raw) {
       title = arg.length > 60 ? `${arg.slice(0, 57).trim()}…` : arg;
       content = arg;
     }
-    const scope = task ? 'project' : 'global';
+    const scope = task?.sourcePath ? 'project' : 'global';
     clearInput();
     try {
       await api('/api/memory', {
@@ -1739,7 +2425,7 @@ async function executeSlashCommand(raw) {
     openSettings('memory', { query: arg });
     return { handled: true };
   }
-  if (cmd === '/skill') {
+  if (cmd === '/skill' || cmd === '/skills') {
     if (!arg || arg === 'list') {
       clearInput();
       openSettings('memory');
@@ -1773,6 +2459,29 @@ async function executeSlashCommand(raw) {
   if (cmd === '/privacy' || cmd === '/zdr') {
     clearInput();
     openSettings('privacy');
+    return { handled: true };
+  }
+  if (cmd === '/import' || cmd === '/migrate') {
+    clearInput();
+    openSettings('import');
+    return { handled: true };
+  }
+  if (cmd === '/overwatch' || cmd === '/sweep') {
+    clearInput();
+    if (cmd === '/sweep' || /^sweep|now|run/i.test(arg)) {
+      await runOverwatchSweepAction({ openSettingsAfter: true });
+    } else {
+      openSettings('overwatch');
+    }
+    return { handled: true };
+  }
+  if (cmd === '/advise' || cmd === '/advisor') {
+    clearInput();
+    if (/^now|run|analyze/i.test(arg)) {
+      await runAdvisorAnalyzeAction({ openSettingsAfter: true });
+    } else {
+      openSettings('advisor');
+    }
     return { handled: true };
   }
   if (cmd === '/schedules' || cmd === '/schedule' || cmd === '/cron' || cmd === '/crons') {
@@ -1900,12 +2609,21 @@ async function executeSlashCommand(raw) {
     await saveTaskAsSkillAction(task, arg.trim());
     return { handled: true };
   }
+  if (cmd === '/northstar') {
+    clearInput();
+    if (window.G0DNorthStar?.openLauncher) {
+      window.G0DNorthStar.openLauncher(arg.trim());
+    } else if (typeof openSettings === 'function') {
+      openSettings('schedules');
+    }
+    return { handled: true };
+  }
   if (cmd === '/benchmark') {
     clearInput();
     openBenchmark();
     return { handled: true };
   }
-  if (cmd === '/clear') {
+  if (cmd === '/clear' || cmd === '/new') {
     clearInput();
     newConversation();
     return { handled: true };
@@ -1920,6 +2638,13 @@ async function executeSlashCommand(raw) {
     }
     return { handled: false, overrideMessage: expanded.trim() };
   }
+  if (/^\/[a-z][a-z0-9_-]*$/i.test(cmd) && !arg && trimmed.split(/\s+/).length === 1) {
+    clearInput();
+    composerErrors.set(key, `Unknown command "${cmd}". Type /help or press / to see available commands.`);
+    toast(`Unknown command ${cmd} — type /help for commands.`);
+    renderComposer();
+    return { handled: true };
+  }
   return { handled: false };
 }
 
@@ -1932,6 +2657,9 @@ function closeAllRightDocks({ except = null } = {}) {
   if (except !== 'inspector' && document.body.classList.contains('inspector-open')) {
     document.body.classList.remove('inspector-open');
     syncPanels();
+  }
+  if (except && window.innerWidth <= 1220 && !document.body.classList.contains('sidebar-collapsed')) {
+    setSidebar(false);
   }
 }
 window.closeAllRightDocks = closeAllRightDocks;
@@ -2155,6 +2883,16 @@ function setInspector(open, focus = false) {
   if (focus || narrowLayout.matches) (open ? $('#inspector-close') : $('#inspector-toggle'))?.focus();
 }
 
+const dirtyTabs = { activity: false, changes: false, files: false };
+
+function flushDirtyTab(name) {
+  if (!selectedData?.task || !dirtyTabs[name]) return;
+  dirtyTabs[name] = false;
+  if (name === 'activity') renderActivity(selectedData.events || [], selectedData.eventCount ?? (selectedData.events || []).length);
+  else if (name === 'changes') renderChanges(selectedData.diff || []);
+  else if (name === 'files') renderFiles(selectedData.files || []);
+}
+
 function chooseTab(name) {
   if (!['timeline', 'changes', 'files', 'commands', 'activity'].includes(name)) return;
   const scroller = $('#task-content');
@@ -2164,8 +2902,10 @@ function chooseTab(name) {
     tabScrollPositions.set(`${scopeKey}:${currentTab}`, scroller.scrollTop);
   }
   currentTab = name;
+  document.body.dataset.workspaceTab = name;
   $$('.workspace-tab').forEach((element) => { const active = element.dataset.tab === name; element.classList.toggle('active', active); element.setAttribute('aria-selected', String(active)); element.tabIndex = active ? 0 : -1; });
   ['timeline', 'changes', 'files', 'commands', 'activity'].forEach((tab) => setVisible(`#panel-${tab}`, tab === name));
+  flushDirtyTab(name);
   scroller?.setAttribute('aria-label', `${name === 'timeline' ? 'Conversation' : humanize(name)} content`);
   if (changed && scroller) {
     const saved = tabScrollPositions.get(`${scopeKey}:${name}`);
@@ -2174,12 +2914,22 @@ function chooseTab(name) {
   updateLatestButton();
 }
 
-function newConversation() {
+function newConversation({ keepPendingProject = false } = {}) {
   window.closeChatCode?.();
+  if (document.body.classList.contains('inspector-open')) setInspector(false);
   lastDetectedArtifact = null;
   closeArtifactDock({ recordDismiss: false });
   composerAutocompleteState.hide?.();
-  captureComposerDraft();
+  if (!keepPendingProject && pendingProject) {
+    pendingProject = null;
+    pendingProjectPreview = null;
+    pendingProjectPreviewSeq += 1;
+    try { localStorage.removeItem(PENDING_PROJECT_KEY); } catch {}
+  }
+  if (selectedId) captureComposerDraft();
+  saveComposerDraft('welcome', '');
+  const composerEl = $('#composer-input');
+  if (composerEl) { composerEl.value = ''; resizeComposer(); }
   if (typeof clearComposerAttachments === 'function') clearComposerAttachments();
   disconnectStream();
   welcomeRequested = true;
@@ -2191,6 +2941,7 @@ function newConversation() {
   commitFormOpen = false;
   splitPaneFile = null;
   diffCommentTarget = null;
+  fileJumpTarget = null;
   try { localStorage.setItem('g0dc0d3.selectedTask', 'welcome'); } catch { /* Optional preference. */ }
   chooseTab('timeline');
   renderTasks(true);
@@ -2210,7 +2961,9 @@ function composeOutgoingMessage(message) {
   let budget = Math.max(0, maxTotal - baseLen);
   const blocks = [];
   for (const f of composerFileAttachments) {
-    const header = `<attached_file name="${f.name}"${f.meta ? ` info="${f.meta}"` : ''}>\n`;
+    const safeName = String(f.name || 'file').replace(/["<>]/g, '');
+    const safeMeta = f.meta ? String(f.meta).replace(/["<>]/g, '') : '';
+    const header = `<attached_file name="${safeName}"${safeMeta ? ` info="${safeMeta}"` : ''}>\n`;
     const footer = '\n</attached_file>';
     const sep = blocks.length ? 2 : 0;
     const overhead = sep + header.length + footer.length;
@@ -2236,36 +2989,47 @@ function composeOutgoingMessage(message) {
 async function submitMessage(event) {
   event.preventDefault();
   setComposerOptionsOpen(false);
-  if ($('#composer-send')?.dataset.composerStop === '1') {
+  if ($('#composer-send')?.dataset.composerStop === '1' && !$('#composer-input').value.trim()) {
     await taskAction('pause');
     return;
   }
   captureComposerDraft();
   const key = selectedId || 'welcome', raw = $('#composer-input').value;
+  if (messageBusyTasks.has(key)) return;
   let message = raw.trim();
   if ((!message && !composerFileAttachments.length && !composerAttachments.length) || $('#composer-send').disabled) return;
-  if (!message && (composerFileAttachments.length || composerAttachments.length)) message = 'Please analyze the attached file(s).';
-  const editCommand = /^(?:please\s+)?(?:revise|edit|update|change)\s+(![A-Z][A-Z0-9_-]*\+?)(?:\s+to\s+|\s*:\s*|\s+)([\s\S]+)$/i.exec(message);
-  const command = editCommand && promptLibrary.find(item=>item.tag===editCommand[1].toUpperCase());
-  if (command) {
-    saveComposerDraft(key,''); $('#composer-input').value=''; resizeComposer(); renderComposer();
-    await openSettings('prompts');
-    editPrompt(promptLibrary.find(item=>item.tag===command.tag) || command);
-    $('#prompt-revision').open=true;
-    $('#prompt-request').value=editCommand[2];
-    $('#prompt-propose').click();
-    return;
+  // Lock synchronously before any async slash/expansion await so rapid double-clicks/double-Enter cannot spawn duplicate chats!
+  messageBusyTasks.add(key);
+  let handoffBusy = false;
+  try {
+    if (!message && (composerFileAttachments.length || composerAttachments.length)) message = 'Please analyze the attached file(s).';
+    const editCommand = /^(?:please\s+)?(?:revise|edit|update|change)\s+(![A-Z][A-Z0-9_-]*\+?)(?:\s+to\s+|\s*:\s*|\s+)([\s\S]+)$/i.exec(message);
+    const command = editCommand && promptLibrary.find(item=>item.tag===editCommand[1].toUpperCase());
+    if (command) {
+      saveComposerDraft(key,''); $('#composer-input').value=''; resizeComposer(); renderComposer();
+      await openSettings('prompts');
+      editPrompt(promptLibrary.find(item=>item.tag===command.tag) || command);
+      $('#prompt-revision').open=true;
+      $('#prompt-request').value=editCommand[2];
+      $('#prompt-propose').click();
+      return;
+    }
+    const slashResult = await executeSlashCommand(raw);
+    if (slashResult.handled) return;
+    if (slashResult.overrideMessage) message = slashResult.overrideMessage;
+    try { message = expandPromptCommand(message,selectedId ? 12000 : 30000); }
+    catch (error) { composerErrors.set(key,error.message); renderComposer(); return; }
+    message = composeOutgoingMessage(message);
+    if (!selectedId) { handoffBusy = true; await startConversation(raw,message); return; }
+    const taskId = selectedId, version = selectionVersion;
+    const task = selectedData?.task;
+    if (task?.id !== taskId || task.draining || isCrewBusy(task) || task.status === 'cancelled') return;
+    handoffBusy = true;
+  } finally {
+    if (!handoffBusy) messageBusyTasks.delete(key);
   }
-  const slashResult = await executeSlashCommand(raw);
-  if (slashResult.handled) return;
-  if (slashResult.overrideMessage) message = slashResult.overrideMessage;
-  try { message = expandPromptCommand(message,selectedId ? 12000 : 30000); }
-  catch (error) { composerErrors.set(key,error.message); renderComposer(); return; }
-  message = composeOutgoingMessage(message);
-  if (!selectedId) { await startConversation(raw,message); return; }
   const taskId = selectedId, version = selectionVersion;
   const task = selectedData?.task;
-  if (task?.id !== taskId || task.draining || isCrewBusy(task) || task.status === 'cancelled' || messageBusyTasks.has(key)) return;
   const nextAttachments = composerAttachments.length ? composerAttachments.slice(0, 4) : null;
   const deliveryMode = $('#composer-delivery')?.value || 'queue';
   const sameAttachments = (a, b) => {
@@ -2277,9 +3041,15 @@ async function submitMessage(event) {
     submission = { message, messageId: crypto.randomUUID(), mode: deliveryMode, ...(nextAttachments ? { attachments: nextAttachments } : {}) };
     messageSubmissions.set(key, submission);
   }
-  messageBusyTasks.add(key);
   composerErrors.delete(key);
+  // Optimistically clear composer input & draft immediately on submit so sent text never lingers or leaks
+  saveComposerDraft(key, '');
+  if (composerScope === key) {
+    const inp = $('#composer-input');
+    if (inp) { inp.value = ''; resizeComposer(); }
+  }
   renderControls(task);
+  renderComposer();
   try {
     const callsUsed = Number(task.calls || 0);
     const maxCallsNow = Number(task.policy?.maxCalls || 0);
@@ -2297,8 +3067,6 @@ async function submitMessage(event) {
     messageSubmissions.delete(key);
     if (response?.parallel) toast('Parallel sidecar started — running alongside main agent.');
     if (composerScope === key) clearComposerAttachments();
-    if (composerDrafts.get(key) === raw) saveComposerDraft(key, '');
-    if (composerScope === key && $('#composer-input').value === raw) { $('#composer-input').value = ''; resizeComposer(); }
     if (selectedId === taskId && version === selectionVersion && response.task && selectedData) {
       chooseTab('timeline');
       renderSelected({ ...selectedData, task: response.task }, true, { scrollToBottom: true });
@@ -2307,6 +3075,10 @@ async function submitMessage(event) {
     await refresh();
   } catch (error) {
     composerErrors.set(key, error.message);
+    if (composerScope === key) {
+      const inp = $('#composer-input');
+      if (inp && !inp.value) { inp.value = raw; saveComposerDraft(key, raw); resizeComposer(); }
+    }
   } finally {
     messageBusyTasks.delete(key);
     if (selectedData?.task?.id === taskId) renderControls(selectedData.task);
@@ -2324,12 +3096,17 @@ async function startConversation(raw, message = raw.trim()) {
   const version = selectionVersion;
   messageBusyTasks.add('welcome');
   composerErrors.delete('welcome');
+  saveComposerDraft('welcome', '');
+  if (composerScope === 'welcome') {
+    const inp = $('#composer-input');
+    if (inp) { inp.value = ''; resizeComposer(); }
+  }
   renderComposer();
   let createdId;
   try {
     let preferences = {};
     try { preferences = JSON.parse(localStorage.getItem('g0dc0d3.defaults') || '{}'); } catch {}
-    const attached = appMode === 'godcode' && pendingProject?.path ? pendingProject : null;
+    const attached = pendingProject?.path ? pendingProject : null;
     if (attached && attached.mode === 'copy') {
       let preview = pendingProjectPreview && pendingProjectPreview.sourceInput === attached.path && pendingProjectPreview.snapshotHash
         ? pendingProjectPreview
@@ -2357,6 +3134,10 @@ async function startConversation(raw, message = raw.trim()) {
       });
       createdId = task.id;
       recordRecentProject(attached.path, 'copy');
+      pendingProject = null;
+      pendingProjectPreview = null;
+      pendingProjectPreviewSeq += 1;
+      try { localStorage.removeItem(PENDING_PROJECT_KEY); } catch {}
       if (composerScope === 'welcome') clearComposerAttachments();
       if (composerDrafts.get('welcome') === raw) saveComposerDraft('welcome', '');
       if (composerScope === 'welcome' && $('#composer-input').value === raw) { $('#composer-input').value = ''; resizeComposer(); }
@@ -2366,7 +3147,7 @@ async function startConversation(raw, message = raw.trim()) {
       await refresh();
       return;
     }
-    const { task } = await api('/api/conversations', { method: 'POST', body: JSON.stringify({ objective: message, providerIds, generation: generationDefaults(), answerRace:preferences.answerRace || null, ultraplinian: Boolean(preferences.answerRace), persona: preferences.persona || 'plinian', effort: draftEffort, policy: RecoveryUI.policy(null), planMode: appMode === 'godcode' ? draftPlanMode : false, ...(composerAttachments.length ? { attachments: composerAttachments.slice(0, 4) } : {}) }) });
+    const { task } = await api('/api/conversations', { method: 'POST', body: JSON.stringify({ objective: message, providerIds, generation: generationDefaults(), answerRace:preferences.answerRace || null, ultraplinian: Boolean(preferences.answerRace), persona: preferences.persona || 'plinian', effort: draftEffort, policy: RecoveryUI.policy(null), planMode: Boolean(attached) ? draftPlanMode : false, ...(composerAttachments.length ? { attachments: composerAttachments.slice(0, 4) } : {}) }) });
     createdId = task.id;
     if (attached && attached.mode === 'worktree') {
       try {
@@ -2375,16 +3156,30 @@ async function startConversation(raw, message = raw.trim()) {
       } catch (wtErr) {
         toast(`Chat started — worktree note: ${wtErr.message}`);
       }
+      pendingProject = null;
+      pendingProjectPreview = null;
+      pendingProjectPreviewSeq += 1;
+      try { localStorage.removeItem(PENDING_PROJECT_KEY); } catch {}
     }
     if (composerScope === 'welcome') clearComposerAttachments();
     if (composerDrafts.get('welcome') === raw) saveComposerDraft('welcome', '');
     if (composerScope === 'welcome' && $('#composer-input').value === raw) { $('#composer-input').value = ''; resizeComposer(); }
     state.tasks.unshift(task);
     if (!selectedId && version === selectionVersion) await selectTask(task.id);
-    await api(`/api/tasks/${encodeURIComponent(task.id)}/run`, { method: 'POST', body: '{}' });
+    const runRes = await api(`/api/tasks/${encodeURIComponent(task.id)}/run`, { method: 'POST', body: '{}' });
+    if (runRes?.task && selectedId === task.id && selectedData?.task?.id === task.id) {
+      selectedData = { ...selectedData, task: runRes.task };
+      renderControls(runRes.task);
+      renderComposer();
+      manageStream(runRes.task);
+    }
     await refresh();
   } catch (error) {
     composerErrors.set(createdId || 'welcome', error.message);
+    if (!createdId && composerScope === 'welcome') {
+      const inp = $('#composer-input');
+      if (inp && !inp.value) { inp.value = raw; saveComposerDraft('welcome', raw); resizeComposer(); }
+    }
   } finally {
     messageBusyTasks.delete('welcome');
     renderComposer();
@@ -3013,14 +3808,194 @@ function priceBadgeClass(billing) {
 
 let overseerData = null;
 let overseerBusy = false;
+let overwatchData = null;
+let overwatchBusy = false;
+let advisorData = null;
+let advisorBusy = false;
 
 async function loadOverseer() {
   try {
-    overseerData = await api('/api/overseer');
-    state.overseer = overseerData;
+    const [os, ow, adv] = await Promise.all([
+      api('/api/overseer'),
+      api('/api/overwatch').catch(() => null),
+      api('/api/advisor').catch(() => null),
+    ]);
+    overseerData = os;
+    state.overseer = os;
+    if (ow) { overwatchData = ow; state.overwatch = ow; }
+    if (adv) { advisorData = adv; state.advisor = adv; }
     renderOverseerSection();
     renderOverseerEdge();
   } catch {}
+}
+
+async function loadAdvisor() {
+  try {
+    advisorData = await api('/api/advisor');
+    state.advisor = advisorData;
+    renderOverseerSection();
+    renderOverseerEdge();
+  } catch {}
+}
+
+async function updateAdvisorSettings(patch) {
+  if (advisorBusy) return;
+  advisorBusy = true;
+  renderOverseerSection();
+  renderOverseerEdge();
+  try {
+    advisorData = await api('/api/advisor', { method: 'PATCH', body: JSON.stringify(patch) });
+    state.advisor = advisorData;
+    const lbl = advisorData.settings?.mode === 'interject'
+      ? 'Proactive Interject'
+      : advisorData.settings?.mode === 'digest'
+        ? 'Quiet Digest'
+        : 'Off';
+    toast(`Overseer Advisor: ${lbl}.`);
+  } catch (error) {
+    toast(error.message || 'Could not update Advisor settings.');
+  } finally {
+    advisorBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+  }
+}
+
+async function runAdvisorAnalyzeAction({ openSettingsAfter = false } = {}) {
+  if (advisorBusy) return;
+  advisorBusy = true;
+  renderOverseerSection();
+  renderOverseerEdge();
+  try {
+    const res = await api('/api/advisor/analyze', { method: 'POST', body: JSON.stringify({ taskId: selectedId || null }) });
+    if (res.advisor) { advisorData = res.advisor; state.advisor = res.advisor; }
+    toast(`Advisor: ${res.analysis?.headline || 'Analysis finished.'}`);
+    if (openSettingsAfter) openSettings('advisor');
+  } catch (error) {
+    toast(error.message || 'Advisor analysis failed.');
+  } finally {
+    advisorBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+  }
+}
+
+async function applyAdvisorProposalAction(id) {
+  if (advisorBusy || !id) return;
+  advisorBusy = true;
+  renderOverseerSection();
+  if (selectedData?.task) renderSelected(selectedData, true);
+  try {
+    const res = await api('/api/advisor/apply', { method: 'POST', body: JSON.stringify({ id }) });
+    if (res.advisor) { advisorData = res.advisor; state.advisor = res.advisor; }
+    if (res.result?.kind === 'framework_spec' && res.result?.spec) {
+      try { await navigator.clipboard.writeText(res.result.spec); toast('Framework spec copied to clipboard — paste into GODCODƎ to build it!'); }
+      catch { toast(res.result.detail || 'Framework brief ready.'); }
+    } else {
+      toast(res.result?.detail || 'Improvement applied.');
+    }
+    if (typeof refresh === 'function') await refresh().catch(() => {});
+  } catch (error) {
+    toast(error.message || 'Could not apply suggestion.');
+  } finally {
+    advisorBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+    if (selectedData?.task) renderSelected(selectedData, true);
+  }
+}
+
+async function dismissAdvisorProposalAction(id) {
+  if (advisorBusy || !id) return;
+  advisorBusy = true;
+  renderOverseerSection();
+  if (selectedData?.task) renderSelected(selectedData, true);
+  try {
+    const res = await api('/api/advisor/dismiss', { method: 'POST', body: JSON.stringify({ id }) });
+    if (res.advisor) { advisorData = res.advisor; state.advisor = res.advisor; }
+    toast('Suggestion dismissed (will not repeat).');
+  } catch (error) {
+    toast(error.message || 'Could not dismiss suggestion.');
+  } finally {
+    advisorBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+    if (selectedData?.task) renderSelected(selectedData, true);
+  }
+}
+
+async function loadOverwatch() {
+  try {
+    overwatchData = await api('/api/overwatch');
+    state.overwatch = overwatchData;
+    renderOverseerSection();
+    renderOverseerEdge();
+  } catch {}
+}
+
+async function updateOverwatchSettings(patch) {
+  if (overwatchBusy) return;
+  overwatchBusy = true;
+  renderOverseerSection();
+  renderOverseerEdge();
+  try {
+    overwatchData = await api('/api/overwatch', { method: 'PATCH', body: JSON.stringify(patch) });
+    state.overwatch = overwatchData;
+    const modeLabel = overwatchData.settings?.mode === 'active'
+      ? 'Active Monitor'
+      : overwatchData.settings?.mode === 'scheduled'
+        ? `Scheduled (${overwatchData.scheduleLabel || 'Daily'})`
+        : 'Off';
+    toast(`Overwatch updated: ${modeLabel}.`);
+  } catch (error) {
+    toast(error.message || 'Could not update Overwatch settings.');
+  } finally {
+    overwatchBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+  }
+}
+
+async function runOverwatchSweepAction({ openSettingsAfter = false } = {}) {
+  if (overwatchBusy) return;
+  overwatchBusy = true;
+  renderOverseerSection();
+  renderOverseerEdge();
+  try {
+    const res = await api('/api/overwatch/sweep', { method: 'POST', body: '{}' });
+    if (res.overwatch) {
+      overwatchData = res.overwatch;
+      state.overwatch = res.overwatch;
+    }
+    const r = res.report;
+    const statusWord = r?.status === 'all_clear' ? 'All Clear ✓' : (r?.status || 'done').toUpperCase();
+    toast(`Overwatch Sweep (${statusWord}): ${r?.headline || 'Completed.'}`);
+    if (openSettingsAfter) openSettings('overwatch');
+  } catch (error) {
+    toast(error.message || 'Overwatch sweep failed.');
+  } finally {
+    overwatchBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+  }
+}
+
+async function clearOverwatchAlertsAction(includeHistory = false) {
+  if (overwatchBusy) return;
+  overwatchBusy = true;
+  renderOverseerSection();
+  renderOverseerEdge();
+  try {
+    overwatchData = await api('/api/overwatch/alerts', { method: 'DELETE', body: JSON.stringify({ includeHistory }) });
+    state.overwatch = overwatchData;
+    toast(includeHistory ? 'Cleared Overwatch alerts and sweep history.' : 'Cleared active Overwatch alerts.');
+  } catch (error) {
+    toast(error.message || 'Could not clear Overwatch alerts.');
+  } finally {
+    overwatchBusy = false;
+    renderOverseerSection();
+    renderOverseerEdge();
+  }
 }
 
 async function updateOverseerSettings(patch) {
@@ -3048,40 +4023,66 @@ async function updateOverseerSettings(patch) {
 }
 
 function syncSecurityPostureChrome(privacyData = null) {
+  if (privacyData) state.privacy = privacyData;
+  if (selectedData?.task) renderSovereigntySummary(selectedData.task, selectedData.events || []);
   const pill = $('#security-posture-pill');
-  if (!pill) return;
+  const headerAirgap = $('#header-airgap-pill');
   const s = (privacyData || state.privacy)?.settings || {};
-  const prof = s.securityProfile || (s.localOnly && s.strictZdr ? 'lockdown' : s.strictZdr && s.ephemeralSession ? 'hardened' : 'standard');
+  const isAirgap = Boolean(s.localOnly);
+  const prof = isAirgap ? 'lockdown' : (s.securityProfile || (s.strictZdr && s.ephemeralSession ? 'hardened' : 'standard'));
   const allowLen = Array.isArray(s.scopeAllow) ? s.scopeAllow.length : 0;
   const denyLen = Array.isArray(s.scopeDeny) ? s.scopeDeny.length : 0;
   const hasScope = allowLen > 0 || denyLen > 0;
-  const show = prof !== 'standard' || hasScope;
+  if (headerAirgap) {
+    headerAirgap.classList.toggle('hidden', !isAirgap);
+  }
+  if (!pill) return;
+  const show = prof !== 'standard' || hasScope || Boolean(s.strictZdr);
   pill.classList.toggle('hidden', !show);
   pill.classList.toggle('is-lockdown', prof === 'lockdown');
-  pill.classList.toggle('is-hardened', prof === 'hardened' || (prof === 'standard' && hasScope));
-  setText('#security-posture-label', prof === 'lockdown' ? 'Lockdown' : prof === 'hardened' ? 'Hardened' : 'Scoped');
-  setText('#security-posture-scope', hasScope ? `${allowLen}/${denyLen}` : (prof === 'lockdown' ? 'Airgap' : 'ZDR'));
+  pill.classList.toggle('is-hardened', prof === 'hardened' || (prof === 'standard' && (hasScope || Boolean(s.strictZdr))));
+  setText('#security-posture-label', prof === 'lockdown' ? 'Airgap' : prof === 'hardened' ? 'Hardened' : (hasScope ? 'Scoped' : 'Strict ZDR'));
+  setText('#security-posture-scope', hasScope ? `${allowLen}/${denyLen}` : (prof === 'lockdown' ? 'Local' : 'ZDR'));
 }
 window.syncSecurityPostureChrome = syncSecurityPostureChrome;
+
+function isTextEntryEl(el) {
+  if (!el) return false;
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
+  if (el.tagName === 'INPUT') {
+    const t = String(el.type || 'text').toLowerCase();
+    return ['text', 'search', 'url', 'email', 'number', 'password'].includes(t);
+  }
+  return false;
+}
 
 function renderOverseerEdge() {
   const data = overseerData || state.overseer;
   const badge = $('#overseer-edge-badge');
   const btn = $('#overseer-toggle');
   const schedBadge = $('#schedules-edge-badge');
+  const schedBtn = $('#schedules-sidebar-btn');
   if (schedBadge) {
     const enabledCount = Number(state.schedulesSummary?.enabled || 0);
     const runningCount = Number(state.schedulesSummary?.running || 0);
-    schedBadge.textContent = runningCount > 0 ? `${runningCount} running` : enabledCount > 0 ? String(enabledCount) : '';
-    schedBadge.className = `overseer-edge-badge${runningCount > 0 || enabledCount > 0 ? ' is-active' : ' hidden'}`;
+    schedBadge.textContent = runningCount > 0 ? String(runningCount) : enabledCount > 0 ? String(enabledCount) : '';
+    schedBadge.className = `overseer-edge-badge utility-count-pip${runningCount > 0 || enabledCount > 0 ? ' is-active' : ' hidden'}`;
+    if (schedBtn) {
+      schedBtn.title = runningCount > 0
+        ? `Scheduled Jobs & Crons (${runningCount} running)`
+        : enabledCount > 0
+          ? `Scheduled Jobs & Crons (${enabledCount} enabled)`
+          : 'Scheduled Jobs & Crons (/schedules)';
+    }
   }
   if (badge && btn) {
     const s = data?.settings || {};
     const active = Boolean(data?.ready);
     const blocked = Boolean(s.enabled && s.providerId && !data?.selectedProvider?.allowedByPolicy);
     badge.textContent = blocked ? 'Blocked' : active ? 'Active' : 'Off';
-    badge.className = `overseer-edge-badge${active ? ' is-active' : blocked ? ' is-blocked' : ''}`;
+    badge.className = `overseer-edge-badge utility-status-pip${active ? ' is-active' : blocked ? ' is-blocked' : ' hidden'}`;
     btn.classList.toggle('is-overseer-on', active);
+    btn.title = blocked ? 'Overseer · Blocked by Privacy Gate' : active ? `Overseer · Active (${data?.selectedProvider?.label || 'ready'})` : 'Overseer · Off (click to configure)';
   }
   const pop = $('#overseer-popover');
   const body = $('#overseer-popover-body');
@@ -3143,6 +4144,28 @@ function renderOverseerEdge() {
       <label class="check-setting"><input type="checkbox" id="overseer-pop-coach" ${s.autoCoachLongRuns ? 'checked' : ''} ${overseerBusy || !s.providerId ? 'disabled' : ''}> Mid-run long-task trajectory coaching</label>
     </div>
     ${showConsult ? `<button type="button" class="button button-secondary overseer-consult-btn" data-overseer-consult-now ${overseerBusy ? 'disabled' : ''}>${overseerBusy ? '✦ Consulting Overseer…' : '✦ Consult Overseer on Current Task'}</button>` : ''}
+    ${(() => {
+      const ow = overwatchData || state.overwatch;
+      const owMode = ow?.settings?.mode || 'off';
+      const owAlerts = Number(ow?.alertCount || 0);
+      const owLast = ow?.lastReport;
+      const owLabel = owMode === 'active' ? 'Active' : owMode === 'scheduled' ? 'Scheduled' : 'Off';
+      const owTone = owAlerts > 0 || owLast?.status === 'critical' ? 'svc-blocked' : owMode !== 'off' ? 'svc-connected' : 'svc-muted';
+      return `<div class="overseer-pop-overwatch">
+        <div class="overseer-pop-status"><span class="svc-dot ${owTone}" aria-hidden="true"></span><span><strong>Overwatch</strong> · ${escapeHTML(owLabel)}${owAlerts > 0 ? ` (${owAlerts} alert${owAlerts === 1 ? '' : 's'})` : owLast?.status === 'all_clear' ? ' · Clean' : ''}</span></div>
+        <button type="button" class="button button-secondary svc-action-btn" data-overwatch-sweep-now ${overwatchBusy ? 'disabled' : ''}>${overwatchBusy ? 'Sweeping…' : 'Sweep now'}</button>
+      </div>
+      ${(() => {
+        const adv = advisorData || state.advisor;
+        const advMode = adv?.settings?.mode || 'off';
+        const advOpen = Number(adv?.openCount || 0);
+        const advLabel = advMode === 'interject' ? 'Proactive' : advMode === 'digest' ? 'Digest' : 'Off';
+        return `<div class="overseer-pop-overwatch">
+          <div class="overseer-pop-status"><span class="svc-dot ${advOpen > 0 || advMode !== 'off' ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span><span><strong>Advisor</strong> · ${escapeHTML(advLabel)}${advOpen > 0 ? ` (${advOpen} idea${advOpen === 1 ? '' : 's'})` : ''}</span></div>
+          <button type="button" class="button button-secondary svc-action-btn" data-advisor-analyze-now ${advisorBusy ? 'disabled' : ''}>${advisorBusy ? 'Analyzing…' : 'Advise'}</button>
+        </div>`;
+      })()}`;
+    })()}
     <div class="overseer-pop-foot">
       <span class="field-help">${patternCount} learned 0ms ${patternCount === 1 ? 'pattern' : 'patterns'} · ${stratCount} ${stratCount === 1 ? 'bandit' : 'bandits'}</span>
       <div class="overseer-pop-foot-actions">
@@ -3152,7 +4175,7 @@ function renderOverseerEdge() {
     </div>`;
   if (body.dataset.lastHtml === nextHtml) return;
   const focusedEl = document.activeElement;
-  if (!overseerBusy && focusedEl && body.contains(focusedEl) && ['SELECT', 'TEXTAREA', 'INPUT'].includes(focusedEl.tagName)) {
+  if (!overseerBusy && !overwatchBusy && !advisorBusy && focusedEl && body.contains(focusedEl) && isTextEntryEl(focusedEl)) {
     body.dataset.pendingHtml = nextHtml;
     return;
   }
@@ -3175,12 +4198,240 @@ function toggleOverseerPopover(force) {
   }
 }
 
+function renderOverwatchPanelHtml() {
+  const ow = overwatchData || state.overwatch;
+  const s = ow?.settings || { mode: 'off', schedule: '0 9 * * *', useOverseerLlm: true, scanLaunchAgents: true, pauseOnCritical: false, notifyOnFindings: true };
+  const modes = Array.isArray(ow?.modes) && ow.modes.length ? ow.modes : [
+    { id: 'off', label: 'Off', description: 'Security sweeps paused. You can still run an on-demand sweep anytime.' },
+    { id: 'scheduled', label: 'Scheduled', description: 'Runs an automatic read-only security sweep on your schedule (default: daily).' },
+    { id: 'active', label: 'Active Monitor', description: 'Watches live tool calls, writes, downloads & memory saves in real time + runs scheduled sweeps.' },
+  ];
+  const presets = Array.isArray(ow?.presets) && ow.presets.length ? ow.presets : [
+    { id: 'daily_9am', label: 'Daily (9:00 AM)', expression: '0 9 * * *' },
+    { id: 'daily_midnight', label: 'Daily (Midnight)', expression: '0 0 * * *' },
+    { id: 'every_6h', label: 'Every 6 hours', expression: '0 */6 * * *' },
+    { id: 'hourly', label: 'Hourly', expression: '0 * * * *' },
+    { id: 'weekly_mon', label: 'Weekly (Mon 9 AM)', expression: '0 9 * * 1' },
+  ];
+  const curModeDesc = modes.find(m => m.id === s.mode)?.description || '';
+  const alertCount = Number(ow?.alertCount || 0);
+  const last = ow?.lastReport || null;
+  const activeAlerts = Array.isArray(ow?.activeAlerts) ? ow.activeAlerts : [];
+  const nextLabel = ow?.nextSweepAt ? new Date(ow.nextSweepAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  const pillCls = alertCount > 0 || last?.status === 'critical'
+    ? 'svc-blocked'
+    : s.mode !== 'off' ? 'svc-connected' : '';
+  const pillText = s.mode === 'active'
+    ? `Active Monitor${alertCount > 0 ? ` · ${alertCount} alert${alertCount === 1 ? '' : 's'}` : ''}`
+    : s.mode === 'scheduled'
+      ? `Scheduled · ${ow?.scheduleLabel || 'Daily'}`
+      : 'Off';
+
+  const scheduleOpts = presets.map(p => `<option value="${escapeHTML(p.expression)}" ${p.expression === s.schedule ? 'selected' : ''}>${escapeHTML(p.label)}</option>`).join('');
+  const hasCustomSched = !presets.some(p => p.expression === s.schedule);
+
+  let reportHtml = '';
+  if (last) {
+    const tone = last.status === 'all_clear' ? 'is-clear' : last.status === 'advisory' ? 'is-advisory' : last.status === 'warning' ? 'is-warning' : 'is-critical';
+    const badgeLabel = last.status === 'all_clear' ? '✓ All Clear' : last.status === 'advisory' ? '◈ Advisory' : last.status === 'warning' ? '⚠ Warning' : '✕ Critical';
+    const c = last.counts || {};
+    const stats = [
+      `${c.tasksAudited || 0} tasks`,
+      `${c.eventsAudited || 0} events`,
+      `${c.memoriesAudited || 0} memories`,
+      `${c.filesScanned || 0} files`,
+      `${c.persistenceChecked || 0} hooks/agents`,
+    ].join(' · ');
+    const findings = Array.isArray(last.findings) ? last.findings : [];
+    const actions = Array.isArray(last.recommendedActions) ? last.recommendedActions : [];
+    const findingsHtml = findings.length
+      ? `<div class="overwatch-findings">${findings.slice(0, 12).map(f => `<div class="overwatch-finding-row sev-${escapeHTML(f.severity || 'medium')}">
+          <span class="overwatch-sev">${escapeHTML((f.severity || 'info').toUpperCase())}</span>
+          <div class="overwatch-finding-copy">
+            <strong>${escapeHTML(f.title)}</strong>
+            <span>${escapeHTML(f.detail || '')}${f.path ? ` · <code>${escapeHTML(f.path)}</code>` : ''}</span>
+          </div>
+        </div>`).join('')}</div>`
+      : '';
+    const actionsHtml = actions.length
+      ? `<ul class="overwatch-actions-list">${actions.map(a => `<li>${escapeHTML(a)}</li>`).join('')}</ul>`
+      : '';
+    const ranWhen = last.ranAt ? new Date(last.ranAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+    reportHtml = `<div class="overwatch-verdict ${tone}" role="status">
+      <div class="overwatch-verdict-head">
+        <span class="overwatch-verdict-badge">${escapeHTML(badgeLabel)}</span>
+        <strong>${escapeHTML(last.headline || 'Security sweep completed')}</strong>
+        <span class="overwatch-verdict-time">${escapeHTML(ranWhen)}${last.overseerReview?.providerId ? ` · Triaged by ${escapeHTML(last.overseerReview.providerId)}` : ''}</span>
+      </div>
+      <p class="overwatch-verdict-summary">${escapeHTML(last.summary || '')}</p>
+      <p class="overwatch-verdict-stats">${escapeHTML(stats)} · ${escapeHTML(String(last.durationMs || 0))}ms</p>
+      ${actionsHtml}${findingsHtml}
+    </div>`;
+  }
+
+  const liveAlertsHtml = activeAlerts.length
+    ? `<div class="overwatch-live-alerts">
+        <div class="overwatch-live-head">
+          <span class="service-group-label">Live Active Monitor Alerts (${activeAlerts.length})</span>
+          <button type="button" class="button button-quiet svc-action-btn" data-overwatch-clear-alerts ${overwatchBusy ? 'disabled' : ''}>Dismiss alerts</button>
+        </div>
+        <div class="overwatch-findings">${activeAlerts.slice(0, 6).map(a => `<div class="overwatch-finding-row sev-${escapeHTML(a.severity || 'high')}">
+          <span class="overwatch-sev">${escapeHTML((a.severity || 'high').toUpperCase())}</span>
+          <div class="overwatch-finding-copy"><strong>${escapeHTML(a.title)}</strong><span>${escapeHTML(a.detail || '')}</span></div>
+        </div>`).join('')}</div>
+      </div>`
+    : '';
+
+  const sweepModels = Array.isArray(ow?.availableSweepModels) ? ow.availableSweepModels : [];
+  const recLabel = ow?.recommendedSweepLabel || ow?.resolvedSweepLabel || 'Best flagship';
+  const curSweepId = s.sweepProviderId || '';
+  const sweepModelOpts = [
+    `<option value="" ${!curSweepId ? 'selected' : ''}>Auto · ${escapeHTML(recLabel)} (recommended)</option>`,
+    ...sweepModels.map(m => `<option value="${escapeHTML(m.id)}" ${m.id === curSweepId ? 'selected' : ''}>${escapeHTML(m.label || m.model || m.id)}</option>`),
+    ...(curSweepId && !sweepModels.some(m => m.id === curSweepId) ? [`<option value="${escapeHTML(curSweepId)}" selected>${escapeHTML(curSweepId)}</option>`] : []),
+  ].join('');
+
+  return `<div id="overwatch-panel" class="overwatch-panel">
+    <div class="overseer-head">
+      <div>
+        <h4>Overwatch Security Sweep <span class="acp-proto-badge">Local Guard</span></h4>
+        <p class="field-help">Audits agent tool traces, prompt injections, memory poisoning, network egress &amp; reverse tunnels, package install hooks, Git hooks, and recent LaunchAgents — 100% read-only on your machine.</p>
+      </div>
+      <div class="overseer-head-actions">
+        <span class="svc-status-pill ${pillCls}">${escapeHTML(pillText)}</span>
+        <button type="button" class="button button-primary svc-action-btn" data-overwatch-sweep-now ${overwatchBusy ? 'disabled' : ''}>${overwatchBusy ? 'Sweeping…' : 'Run sweep now'}</button>
+      </div>
+    </div>
+    <div class="overseer-posture-wrap">
+      <span class="overseer-posture-label">Overwatch Mode</span>
+      <div class="overseer-posture-row" role="group" aria-label="Overwatch security sweep mode">
+        ${modes.map(m => `<button type="button" class="overseer-posture-btn ${m.id === s.mode ? 'active' : ''}" data-overwatch-mode="${escapeHTML(m.id)}" aria-pressed="${m.id === s.mode ? 'true' : 'false'}" ${overwatchBusy ? 'disabled' : ''}>${escapeHTML(m.label)}</button>`).join('')}
+      </div>
+      <p class="field-help overseer-posture-help">${escapeHTML(curModeDesc)}${nextLabel ? ` Next automatic sweep: ${escapeHTML(nextLabel)}.` : ''}</p>
+    </div>
+    <div class="overwatch-controls-row">
+      <label class="overseer-select-label">
+        <span>Security sweep model</span>
+        <select id="overwatch-sweep-model" aria-label="Overwatch security sweep model" ${overwatchBusy || s.useOverseerLlm === false ? 'disabled' : ''}>
+          ${sweepModelOpts}
+        </select>
+      </label>
+      <label class="overseer-select-label">
+        <span>Sweep schedule</span>
+        <select id="overwatch-schedule-select" aria-label="Overwatch sweep schedule" ${overwatchBusy || s.mode === 'off' ? 'disabled' : ''}>
+          ${scheduleOpts}
+          ${hasCustomSched ? `<option value="${escapeHTML(s.schedule)}" selected>Custom (${escapeHTML(s.schedule)})</option>` : ''}
+        </select>
+      </label>
+      <div class="overwatch-toggles">
+        <label class="check-setting"><input type="checkbox" id="overwatch-llm-toggle" ${s.useOverseerLlm !== false ? 'checked' : ''} ${overwatchBusy ? 'disabled' : ''}> Use sweep model for deep forensic triage</label>
+        <label class="check-setting"><input type="checkbox" id="overwatch-network-toggle" ${s.scanNetwork !== false ? 'checked' : ''} ${overwatchBusy ? 'disabled' : ''}> Audit network egress, reverse tunnels &amp; npm install hooks</label>
+        <label class="check-setting"><input type="checkbox" id="overwatch-launch-toggle" ${s.scanLaunchAgents !== false ? 'checked' : ''} ${overwatchBusy ? 'disabled' : ''}> Audit Git hooks &amp; recent LaunchAgents</label>
+        <label class="check-setting"><input type="checkbox" id="overwatch-pause-toggle" ${s.pauseOnCritical ? 'checked' : ''} ${overwatchBusy || s.mode !== 'active' ? 'disabled' : ''}> Auto-pause active task on critical threat</label>
+      </div>
+    </div>
+    ${liveAlertsHtml}
+    ${reportHtml}
+  </div>`;
+}
+
+function renderAdvisorPanelHtml() {
+  const adv = advisorData || state.advisor;
+  const s = adv?.settings || { mode: 'off', useOverseerLlm: true, allowPromptProposals: true, allowSkillProposals: true, allowFrameworkProposals: true };
+  const modes = Array.isArray(adv?.modes) && adv.modes.length ? adv.modes : [
+    { id: 'off', label: 'Off', description: 'No automatic suggestions. You can still click Analyze anytime.' },
+    { id: 'digest', label: 'Quiet Digest', description: 'Silently spots prompt, skill, and workflow upgrades in the background without interrupting.' },
+    { id: 'interject', label: 'Proactive Interject', description: 'Surfaces a non-blocking suggestion when a task hits repeated friction, retries, or recurring corrections.' },
+  ];
+  const curDesc = modes.find(m => m.id === s.mode)?.description || '';
+  const proposals = Array.isArray(adv?.proposals) ? adv.proposals : [];
+  const openCount = Number(adv?.openCount || proposals.filter(p => p.status === 'open').length);
+  const last = adv?.lastAnalysis || null;
+  const pillCls = openCount > 0 ? 'svc-connected' : s.mode !== 'off' ? 'svc-connected' : '';
+  const pillText = s.mode === 'interject'
+    ? `Proactive${openCount > 0 ? ` · ${openCount} idea${openCount === 1 ? '' : 's'}` : ''}`
+    : s.mode === 'digest'
+      ? `Digest${openCount > 0 ? ` · ${openCount} idea${openCount === 1 ? '' : 's'}` : ''}`
+      : (openCount > 0 ? `${openCount} idea${openCount === 1 ? '' : 's'}` : 'Off');
+
+  const kindLabels = {
+    prompt_patch: 'Prompt',
+    skill_create: '/Skill',
+    memory_rule: 'Memory',
+    routing_tune: 'Config',
+    framework_idea: 'Framework',
+  };
+  const applyLabels = {
+    prompt_patch: 'Apply to prompt',
+    skill_create: 'Save /skill',
+    memory_rule: 'Save to Memory',
+    routing_tune: 'Apply setting',
+    framework_idea: 'Copy brief',
+  };
+
+  const cardsHtml = proposals.length
+    ? `<div class="advisor-proposals-list">${proposals.slice(0, 8).map(p => {
+        const applied = p.status === 'applied';
+        const kindTag = kindLabels[p.kind] || p.kind || 'Idea';
+        const btnLabel = applyLabels[p.kind] || 'Apply';
+        return `<div class="advisor-proposal-card ${applied ? 'is-applied' : ''} impact-${escapeHTML(p.impact || 'medium')}">
+          <div class="advisor-proposal-top">
+            <span class="advisor-kind-tag kind-${escapeHTML(p.kind || 'framework_idea')}">${escapeHTML(kindTag)}</span>
+            <strong class="advisor-proposal-title">${escapeHTML(p.title)}</strong>
+            <span class="advisor-impact-pill">${escapeHTML(p.impact || 'medium')}</span>
+          </div>
+          <p class="advisor-proposal-rationale">${escapeHTML(p.rationale)}</p>
+          <div class="advisor-proposal-foot">
+            <span class="advisor-proposal-evidence">${escapeHTML(p.evidence || '')}</span>
+            <div class="advisor-proposal-actions">
+              ${applied
+                ? '<span class="import-done-pill">Applied ✓</span>'
+                : `<button type="button" class="button button-primary svc-action-btn" data-advisor-apply="${escapeHTML(p.id)}" ${advisorBusy ? 'disabled' : ''}>${escapeHTML(btnLabel)}</button>
+                   <button type="button" class="button button-quiet svc-action-btn" data-advisor-dismiss="${escapeHTML(p.id)}" ${advisorBusy ? 'disabled' : ''}>Dismiss</button>`}
+            </div>
+          </div>
+        </div>`;
+      }).join('')}</div>`
+    : (last ? `<p class="field-help advisor-empty-note">✓ ${escapeHTML(last.headline || 'No open suggestions right now.')}</p>` : '');
+
+  return `<div id="advisor-panel" class="overwatch-panel advisor-panel">
+    <div class="overseer-head">
+      <div>
+        <h4>Overseer Advisor <span class="acp-proto-badge">Self-Improve</span></h4>
+        <p class="field-help">Spots opportunities to sharpen your prompts, turn repeated tasks into <code>/skills</code>, save recurring corrections into Memory 3.0, or draft G0DM0D3 framework improvements — with 1-click Apply.</p>
+      </div>
+      <div class="overseer-head-actions">
+        <span class="svc-status-pill ${pillCls}">${escapeHTML(pillText)}</span>
+        <button type="button" class="button button-secondary svc-action-btn" data-advisor-analyze-now ${advisorBusy ? 'disabled' : ''}>${advisorBusy ? 'Analyzing…' : 'Analyze now'}</button>
+      </div>
+    </div>
+    <div class="overseer-posture-wrap">
+      <span class="overseer-posture-label">Advisor Interjection Mode</span>
+      <div class="overseer-posture-row" role="group" aria-label="Overseer Advisor mode">
+        ${modes.map(m => `<button type="button" class="overseer-posture-btn ${m.id === s.mode ? 'active' : ''}" data-advisor-mode="${escapeHTML(m.id)}" aria-pressed="${m.id === s.mode ? 'true' : 'false'}" ${advisorBusy ? 'disabled' : ''}>${escapeHTML(m.label)}</button>`).join('')}
+      </div>
+      <p class="field-help overseer-posture-help">${escapeHTML(curDesc)}</p>
+    </div>
+    <div class="advisor-toggles">
+      <label class="check-setting"><input type="checkbox" id="advisor-prompts-toggle" ${s.allowPromptProposals !== false ? 'checked' : ''} ${advisorBusy ? 'disabled' : ''}> Suggest prompt &amp; Memory 3.0 upgrades</label>
+      <label class="check-setting"><input type="checkbox" id="advisor-skills-toggle" ${s.allowSkillProposals !== false ? 'checked' : ''} ${advisorBusy ? 'disabled' : ''}> Draft reusable <code>/skills</code> from repeated workflows</label>
+      <label class="check-setting"><input type="checkbox" id="advisor-framework-toggle" ${s.allowFrameworkProposals !== false ? 'checked' : ''} ${advisorBusy ? 'disabled' : ''}> Propose G0DM0D3 framework &amp; tool improvements</label>
+    </div>
+    ${cardsHtml}
+  </div>`;
+}
+
 function renderOverseerSection() {
   const container = $('#overseer-section');
   if (!container) return;
   const data = overseerData || state.overseer;
   if (!data) {
-    container.innerHTML = '';
+    const fallbackHtml = `${renderOverwatchPanelHtml()}${renderAdvisorPanelHtml()}`;
+    if (container.dataset.lastHtml !== fallbackHtml) {
+      delete container.dataset.pendingHtml;
+      container.dataset.lastHtml = fallbackHtml;
+      container.innerHTML = fallbackHtml;
+    }
     return;
   }
   const s = data.settings || {};
@@ -3264,10 +4515,12 @@ function renderOverseerSection() {
         </div>
       </div>
     </div>
+    ${renderOverwatchPanelHtml()}
+    ${renderAdvisorPanelHtml()}
     ${learnedHtml}${patternsHtml}`;
   if (container.dataset.lastHtml === nextSectionHtml) return;
   const focusedEl = document.activeElement;
-  if (!overseerBusy && focusedEl && container.contains(focusedEl) && ['SELECT', 'TEXTAREA', 'INPUT'].includes(focusedEl.tagName)) {
+  if (!overseerBusy && !overwatchBusy && !advisorBusy && focusedEl && container.contains(focusedEl) && isTextEntryEl(focusedEl)) {
     container.dataset.pendingHtml = nextSectionHtml;
     return;
   }
@@ -3610,7 +4863,7 @@ function renderModelSettings() {
   if (task) renderRouting(task);
   else {
     const route = newConversationProviders();
-    const isGodmodeDefault = !preferredProvider && route[0] && /(?:venice[-_.\s]?uncensored|nousresearch[-_/.]hermes[-_.]?4[-_.]?405b)/i.test(`${route[0]} ${providerById(route[0])?.model || ''} ${providerById(route[0])?.label || ''}`);
+    const isGodmodeDefault = !preferredProvider && route[0] && /(?:abliterat|heretic|uncensored|nousresearch[-_/.]hermes[-_.]?4[-_.]?405b)/i.test(`${route[0]} ${providerById(route[0])?.model || ''} ${providerById(route[0])?.label || ''}`);
     setText('#model-current', formatRouteSummary(route, isGodmodeDefault ? 'New chats (G0DM0D3 default)' : 'New chats'));
   }
   setText('#settings-pick-model-label', providerById(task?.providerId || newConversationProviders()[0])?.label || 'Choose model');
@@ -3829,26 +5082,75 @@ async function disconnectCli(id) {
   }
 }
 
+const PINNED_TASKS_KEY = 'g0dc0d3.pinnedTasks.v1';
+const pinnedTaskIds = new Set((() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PINNED_TASKS_KEY) || '[]');
+    return Array.isArray(raw) ? raw.filter(id => typeof id === 'string') : [];
+  } catch { return []; }
+})());
+function togglePinTask(id) {
+  if (!id) return false;
+  let pinned;
+  if (pinnedTaskIds.has(id)) { pinnedTaskIds.delete(id); pinned = false; }
+  else { pinnedTaskIds.add(id); pinned = true; }
+  try { localStorage.setItem(PINNED_TASKS_KEY, JSON.stringify([...pinnedTaskIds])); } catch {}
+  renderTasks(true);
+  toast(pinned ? 'Pinned conversation.' : 'Unpinned conversation.');
+  return pinned;
+}
+
+let sidebarFilter = 'all';
+
 function renderTasks(force = false) {
   if ($('#task-list .inline-rename-input')) return;
+  if (!force && $('#task-list .task-row-menu:not(.hidden)')) return;
   const query = $('#task-search').value.trim().toLowerCase();
-  const signature = JSON.stringify([state.tasks.map(task => [task.id, task.title, task.status, task.updatedAt, task.outcome?.label, Boolean(task.pendingApproval), projectLabel(task)]), selectedId, query]);
+  const hasChats = state.tasks.some(t => !isCodingWorkspaceTask(t));
+  const hasProjects = state.tasks.some(t => isCodingWorkspaceTask(t));
+  const showFilterBar = hasChats && hasProjects;
+  if (!showFilterBar && sidebarFilter !== 'all') sidebarFilter = 'all';
+  setText('#sidebar-list-label', sidebarFilter === 'projects' ? 'Projects' : sidebarFilter === 'chats' ? 'Chats' : (showFilterBar ? 'Threads' : (hasProjects && !hasChats ? 'Projects' : 'Chats')));
+  const filterBar = $('#sidebar-filter-bar');
+  if (filterBar) {
+    filterBar.classList.toggle('hidden', !showFilterBar);
+    filterBar.querySelectorAll('[data-sidebar-filter]').forEach(btn => {
+      const on = btn.dataset.sidebarFilter === sidebarFilter;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', String(on));
+    });
+  }
+  const signature = JSON.stringify([state.tasks.map(task => [task.id, task.title, task.status, task.updatedAt, task.outcome?.label, Boolean(task.pendingApproval), projectLabel(task), pinnedTaskIds.has(task.id)]), selectedId, query, sidebarFilter, showFilterBar]);
   if (!force && signature === listSignature) return;
   listSignature = signature;
-  setText('#task-count', state.tasks.length);
-  const tasks = state.tasks.filter(task => `${task.title ?? ''} ${projectLabel(task)} ${task.id}`.toLowerCase().includes(query));
+  const filteredByType = state.tasks.filter(task => {
+    if (sidebarFilter === 'chats') return !isCodingWorkspaceTask(task);
+    if (sidebarFilter === 'projects') return isCodingWorkspaceTask(task);
+    return true;
+  });
+  setText('#task-count', filteredByType.length);
+  const tasks = filteredByType.filter(task => `${task.title ?? ''} ${projectLabel(task)} ${task.id}`.toLowerCase().includes(query));
   const groups = new Map();
-  for (const task of tasks) {
+  const pinnedList = tasks.filter(t => pinnedTaskIds.has(t.id));
+  const unpinnedList = tasks.filter(t => !pinnedTaskIds.has(t.id));
+  if (pinnedList.length) groups.set('__pinned__', { label: 'Pinned', tasks: pinnedList, pinned: true });
+  for (const task of unpinnedList) {
     const key = task.sourcePath || task.fixtureId || 'conversations';
-    if (!groups.has(key)) groups.set(key, { label: projectLabel(task) || 'Recent', tasks: [] });
+    if (!groups.has(key)) groups.set(key, { label: projectLabel(task) || 'Recent', tasks: [], pinned: false });
     groups.get(key).tasks.push(task);
   }
   const showGroupHeadings = groups.size > 1 || [...groups.keys()].some(k => k !== 'conversations');
+  const pinSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 3.5 4 4-2 2 .8 4.2-2.8-2.8-3.8 3.8-1-1 3.8-3.8-2.8-2.8L12.5 3.5ZM4.5 15.5 8 12"/></svg>';
+  const moreSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4.5" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="15.5" cy="10" r="1.4" fill="currentColor" stroke="none"/></svg>';
   const renameSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 3.5a2.1 2.1 0 0 1 3 3L7 16l-4 1 1-4 9.5-9.5Z"/></svg>';
   const deleteSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 6h10M8 6V4h4v2M6.5 6l.7 10h5.6l.7-10"/></svg>';
-  $('#task-list').innerHTML = tasks.length ? [...groups.values()].map(group => `<section class="task-project-group">${showGroupHeadings ? `<h3 class="task-project-heading" title="${escapeHTML(group.label)}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5l2 2h7v9H3z"/></svg><span>${escapeHTML(group.label)}</span></h3>` : ''}${group.tasks.map(task => {
+  $('#task-list').innerHTML = tasks.length ? [...groups.values()].map(group => `<section class="task-project-group${group.pinned ? ' is-pinned-group' : ''}">${showGroupHeadings ? `<h3 class="task-project-heading" title="${escapeHTML(group.label)}">${group.pinned ? pinSvg : '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5l2 2h7v9H3z"/></svg>'}<span>${escapeHTML(group.label)}</span></h3>` : ''}${group.tasks.map(task => {
     const busy = ACTIVE.has(task.status) || task.draining;
-    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}" data-task-row="${escapeHTML(task.id)}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${escapeHTML(task.id)}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${escapeHTML(task.title || 'Untitled task')} — ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${escapeHTML(task.title || 'Untitled task')}</span>${task.pendingApproval ? '<span class="task-approval-pip" title="Approval required">!</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action" data-rename-task="${escapeHTML(task.id)}" title="Rename conversation" aria-label="Rename ${escapeHTML(task.title || 'conversation')}">${renameSvg}</button>${!busy ? `<button type="button" class="icon-button task-row-action task-row-delete" data-delete-task="${escapeHTML(task.id)}" title="Delete conversation" aria-label="Delete ${escapeHTML(task.title || 'conversation')}">${deleteSvg}</button>` : ''}</span></div>`;
+    const isPinned = pinnedTaskIds.has(task.id);
+    const tid = escapeHTML(task.id);
+    const tLabel = escapeHTML(task.title || 'Untitled task');
+    const menuHtml = `<div class="task-row-menu hidden" role="menu" aria-label="Actions for ${tLabel}" data-task-menu-panel="${tid}"><button type="button" class="task-row-menu-item" role="menuitem" data-pin-task="${tid}">${pinSvg}<span>${isPinned ? 'Unpin' : 'Pin'}</span></button><button type="button" class="task-row-menu-item" role="menuitem" data-rename-task="${tid}">${renameSvg}<span>Rename</span></button>${!busy ? `<button type="button" class="task-row-menu-item is-danger" role="menuitem" data-delete-task="${tid}">${deleteSvg}<span>Delete</span></button>` : ''}</div>`;
+    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}${isPinned ? ' is-pinned' : ''}" data-task-row="${tid}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${tid}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${tLabel} — ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · Right-click for Pin, Rename, Delete"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${tLabel}</span>${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pip" title="Approval required">!</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action task-row-more" data-task-menu-trigger="${tid}" aria-haspopup="menu" aria-expanded="false" title="Pin, rename, or delete (or right-click)" aria-label="Actions for ${tLabel}">${moreSvg}</button></span>${menuHtml}</div>`;
   }).join('')}</section>`).join('') : `<p class="sidebar-empty">${query ? 'No matching conversations.' : 'Your conversations will appear here.'}</p>`;
 }
 
@@ -3884,7 +5186,7 @@ function renderControls(task) {
   if (ACTIVE.has(task.status)) controls += '<button type="button" class="button button-secondary" data-action="pause"><span aria-hidden="true">Ⅱ</span> Pause</button>';
   if (!TERMINAL.has(task.status)) controls += '<button type="button" class="button button-quiet" data-action="cancel">Cancel</button>';
 
-  if (task.status === 'completed' && task.completionKind !== 'answered') controls += `<button type="button" class="button button-quiet checks-shortcut" data-mobile-inspector>${task.completionKind === 'user_accepted' ? 'Owner accepted' : task.verification?.status === 'pass' ? '✓ Checks passed' : 'Closed · review checks'}</button>`;
+  if (task.status === 'completed' && !['answered', 'imported'].includes(task.completionKind)) controls += `<button type="button" class="button button-quiet checks-shortcut" data-mobile-inspector>${task.completionKind === 'user_accepted' ? 'Owner accepted' : task.verification?.status === 'pass' ? '✓ Checks passed' : 'Closed · review checks'}</button>`;
 
   let secondary = '';
   if (!TERMINAL.has(task.status) && !ACTIVE.has(task.status) && task.status !== 'queued' && !task.pendingMessages?.length) secondary += '<button type="button" class="button button-quiet" data-action="accept" title="Accept the current result; recorded check failures and gaps are preserved">Accept result</button>';
@@ -4045,7 +5347,7 @@ function eventDescription(event) {
     'tools.superseded': ['Remaining tools superseded', '·', '', data.reason ?? ''],
     'task.status': [`Task ${humanize(data.status ?? data.to ?? '')}`, '·', '', data.reason ?? data.message ?? ''],
     'race.dispatched': [data.stage==='grade'?'Grading anonymous drafts':'Drafting in parallel','↗','',(data.models || []).join(' · ')],
-    'race.result': [data.stage==='grade'?'Judge finished':'Writer finished','↙','',data.providerId+' · '+data.status+' · '+duration(data.durationMs)],
+    'race.result': [data.stage==='grade'?'Judge finished':'Writer finished','↙','',[data.providerId || 'model', data.status || (data.ok === false ? (data.error || 'failed') : 'done'), duration(data.durationMs)].filter(Boolean).join(' · ')],
     'model.request': ['Model request', '↗', '', [data.providerId ?? data.provider ?? data.model, data.strategy ? `strategy: ${data.strategy}` : '', data.call ? `call ${data.call}` : ''].filter(Boolean).join(' · ')],
     'model.response': [data.superseded ? 'Response superseded by new instructions' : 'Model response', '↙', '', data.superseded ? data.reason : data.text ?? data.response?.text ?? data.response?.message ?? data.message ?? ''],
     'model.interrupted': ['Model request interrupted', '■', '', `${data.providerId} · ${data.reason} after ${data.durationMs} ms`],
@@ -4054,7 +5356,11 @@ function eventDescription(event) {
     'tool.failed': (() => { const s = humanizeToolStep({ type: 'tool.failed', data }); return [s.verb, '!', 'error', s.target || data.error?.message || data.message || '']; })(),
     'autotune.selected': ['HyperTuner', '◈', 'info', `${data.profileLabel || data.profileId || 'Focused'}${data.applied?.temperature !== undefined ? ` (T=${data.applied.temperature})` : ''} · ${data.domain || 'general'} · ${data.winRatePct ?? 0}%`],
     'recovery.started': ['Recovery initiated', '↻', 'warning', data.incident?.message ?? data.reason ?? data.diagnosis ?? data.strategy ?? data.message ?? 'Resuming G0DM0D3 recovery.'],
-    'routing.retry_scheduled': ['Retry scheduled', '↻', 'warning', `Attempt ${data.retry} of ${data.maxRetries}. Waiting until ${new Date(data.retryAt).toLocaleTimeString()}.`],
+    'routing.retry_scheduled': ['Retry scheduled', '↻', 'warning', [
+      (Number.isFinite(Number(data.retry)) && Number.isFinite(Number(data.maxRetries))) ? `Attempt ${data.retry} of ${data.maxRetries}.` : '',
+      data.reason ? String(data.reason) : '',
+      Number.isFinite(Number(data.retryAt)) ? `Waiting until ${new Date(data.retryAt).toLocaleTimeString()}.` : '',
+    ].filter(Boolean).join(' ')],
     'routing.profile_changed': ['Output allowance adjusted', '↻', 'warning', `${data.before?.maxOutputTokens} → ${data.requestProfile?.maxOutputTokens} tokens.`],
     'routing.auto_continued': ['Auto-continued seamlessly', '↻', 'info', data.reason || `Continued output (part ${(data.hop || 1) + 1}).`],
     'routing.strategy_changed': ['Trying another approach', '↻', 'warning', data.strategy || ''],
@@ -4120,10 +5426,11 @@ function conversationMessage({ role, text, time, provider, key, raw, outcome, th
   const long = role === 'user' && String(text).length > 1800;
   const expandedKey = `message-${key}`;
   const thinkingKey = `thinking-${key}`;
+  const thinkingOpen = openDetails.has(thinkingKey) || (qolPrefs.expandThinking && !userClosedDetails.has(thinkingKey));
   const thinkingHtml = role === 'assistant' && typeof thinking === 'string' && thinking.trim()
-    ? `<details class="thinking-block" data-disclosure="${escapeHTML(thinkingKey)}" ${(openDetails.has(thinkingKey) || qolPrefs.expandThinking) ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span>Reasoning</span><span class="thinking-meta">${escapeHTML(thinking.trim().length.toLocaleString())} chars</span></summary><pre class="thinking-body" tabindex="0" role="region" aria-label="Model reasoning">${escapeHTML(thinking.trim())}</pre></details>`
+    ? `<details class="thinking-block" data-disclosure="${escapeHTML(thinkingKey)}" ${thinkingOpen ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span>Reasoning</span><span class="thinking-meta">${escapeHTML(thinking.trim().length.toLocaleString())} chars</span><button type="button" class="thinking-expand-btn" data-expand-thinking aria-pressed="false" title="Expand thinking box height" aria-label="Expand thinking box height">⤢</button></summary><pre class="thinking-body" tabindex="0" role="region" aria-label="Model reasoning">${escapeHTML(thinking.trim())}</pre></details>`
     : '';
-  const attList = role === 'user' && Array.isArray(attachments) ? attachments.filter(a => typeof a?.dataUrl === 'string' && a.dataUrl.startsWith('data:image/')) : [];
+  const attList = role === 'user' && Array.isArray(attachments) ? attachments.filter(a => typeof a?.dataUrl === 'string' && /^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(a.dataUrl)) : [];
   const attachmentsHtml = attList.length
     ? `<div class="message-attachments">${attList.map(att => `<button type="button" class="message-attachment-btn" data-zoom-image="${escapeHTML(att.dataUrl)}" data-zoom-name="${escapeHTML(att.name || 'image')}" title="View ${escapeHTML(att.name || 'image')}"><img src="${escapeHTML(att.dataUrl)}" alt="${escapeHTML(att.name || 'Attached image')}"><span>${escapeHTML(att.name || 'image')}</span></button>`).join('')}</div>`
     : '';
@@ -4138,10 +5445,18 @@ function conversationMessage({ role, text, time, provider, key, raw, outcome, th
   const crownedForThisRace = score?.raceId ? (crownedByRace[score.raceId]?.winnerId || score.crownedWinnerId || null) : (score?.crownedWinnerId || null);
   const scorecard = score ? `<details class="race-scorecard" data-disclosure="${escapeHTML(scoreKey)}" ${openDetails.has(scoreKey)?'open':''}><summary>${scoreTitle}</summary>${score.note ? `<p>${escapeHTML(score.note)}</p>` : `<p>Tastemaker Judge · ${escapeHTML(providerById(score.judgeId)?.label || score.judgeId)}</p>`}${(score.grades || []).map(g=>{ const isCrowned = crownedForThisRace === g.providerId; return `<div class="scorecard-contender-row"><div class="scorecard-contender-top"><strong>${escapeHTML(providerById(g.providerId)?.label || g.providerId)} · ${escapeHTML(g.total)}/15${g.providerId===score.winnerId?' · ♛ winner':''}</strong><button type="button" class="button button-quiet race-crown-inline" data-inline-crown="${escapeHTML(g.providerId)}" data-inline-race-id="${escapeHTML(score.raceId || '')}"${isCrowned ? ' disabled' : ''} title="Crown this answer as your pick (+local Elo)">${isCrowned ? '👑 Crowned' : '👑 Crown'}</button></div><small>Fidelity ${escapeHTML(g.fidelity)} · Completeness ${escapeHTML(g.completeness)} · Clarity ${escapeHTML(g.clarity)}</small><p>${escapeHTML(g.reason)}</p></div>`; }).join('')}${scoreOutcomes}</details>` : '';
   const copyBtn = text ? `<button type="button" class="copy-response" data-copy-text="${escapeHTML(text)}" title="${role === 'user' ? 'Copy message' : 'Copy response'}" aria-label="${role === 'user' ? 'Copy message' : 'Copy response'}"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6" y="6" width="10" height="11" rx="2"/><path d="M12 6V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg></button>` : '';
+  const saveSkillBtn = role === 'assistant' && text && selectedData?.task
+    ? `<button type="button" class="copy-response save-turn-skill-btn" data-save-turn-skill title="Save this response as a reusable /skill" aria-label="Save response as reusable /skill"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 3.5h9a1.5 1.5 0 0 1 1.5 1.5v11.5l-6-3.4-6 3.4V5a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="M10 6.5v4M8 8.5h4"/></svg></button>`
+    : '';
+  const turnSeq = Number.isInteger(raw?.__turnSeq) ? raw.__turnSeq : null;
+  const forkHereBtn = role === 'assistant' && turnSeq && selectedData?.task && !ACTIVE.has(selectedData.task.status)
+    ? `<button type="button" class="copy-response fork-here-btn" data-fork-from-seq="${turnSeq}" title="Fork conversation from this turn" aria-label="Fork conversation from this turn"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="14" cy="5" r="2"/><circle cx="10" cy="15" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h2a3 3 0 0 0 3-3V7M10 12v1"/></svg></button>`
+    : '';
   const regenBtn = role === 'assistant' && Boolean(raw?.__isLatestRegeneratable)
     ? `<button type="button" class="copy-response regenerate-response" data-regenerate-last title="Regenerate response" aria-label="Regenerate response"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 10a5.5 5.5 0 1 1-1.6-3.9M15.5 4.5v3h-3"/></svg></button>`
     : '';
-  return `<article class="message message-${role}" data-message="${escapeHTML(key)}"><div class="message-avatar" aria-hidden="true">${role === 'user' ? 'U' : role === 'assistant' ? '' : '·'}</div><div class="message-main"><header class="message-header"><strong class="message-author">${title}</strong>${provider ? `<span class="message-provider">${escapeHTML(provider)}</span>` : ''}<time class="message-time" title="${escapeHTML(time)}">${escapeHTML(shortDate(time))}</time>${regenBtn}${copyBtn}${role === 'user' && selectedData?.task?.workspaceKind === 'conversation' && /^(objective|followup)-/.test(key) ? `<button type="button" class="button button-quiet edit-chat" data-edit-chat="${escapeHTML(key)}" aria-label="Edit or rewind this message">Edit / rewind</button>` : ''}</header>${['declined','partial'].includes(outcome?.kind) ? `<p class="reply-outcome" title="${outcome.source === 'text_heuristic' ? 'Detected from reply wording; no retry decision is made by this label.' : 'Reported by provider'}">${escapeHTML(outcome.label)}</p>` : ''}${thinkingHtml}${attachmentsHtml}<div class="message-body">${body}</div>${scorecard}${raw ? `<details class="message-raw" data-disclosure="raw-${escapeHTML(key)}" ${openDetails.has(`raw-${key}`) ? 'open' : ''}><summary>Response details</summary><pre tabindex="0" role="region" aria-label="Model response details">${escapeHTML(pretty(raw))}</pre></details>` : ''}</div></article>`;
+  const avatarInner = role === 'user' ? 'U' : role === 'assistant' ? '' : '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 6.5v4.5M10 13.5v.5"/></svg>';
+  return `<article class="message message-${role}" data-message="${escapeHTML(key)}"><div class="message-avatar" aria-hidden="true">${avatarInner}</div><div class="message-main"><header class="message-header"><strong class="message-author">${title}</strong>${provider ? `<span class="message-provider">${escapeHTML(provider)}</span>` : ''}<time class="message-time" title="${escapeHTML(time)}">${escapeHTML(shortDate(time))}</time>${regenBtn}${forkHereBtn}${saveSkillBtn}${copyBtn}${role === 'user' && selectedData?.task?.workspaceKind === 'conversation' && /^(objective|followup)-/.test(key) ? `<button type="button" class="button button-quiet edit-chat" data-edit-chat="${escapeHTML(key)}" aria-label="Edit or rewind this message">Edit / rewind</button>` : ''}</header>${['declined','partial'].includes(outcome?.kind) ? `<p class="reply-outcome" title="${outcome.source === 'text_heuristic' ? 'Detected from reply wording; no retry decision is made by this label.' : 'Reported by provider'}">${escapeHTML(outcome.label)}</p>` : ''}${thinkingHtml}${attachmentsHtml}<div class="message-body">${body}</div>${scorecard}${raw ? `<details class="message-raw" data-disclosure="raw-${escapeHTML(key)}" ${openDetails.has(`raw-${key}`) ? 'open' : ''}><summary>Response details</summary><pre tabindex="0" role="region" aria-label="Model response details">${escapeHTML(pretty(raw))}</pre></details>` : ''}</div></article>`;
 }
 
 function shortUrlLabel(rawUrl) {
@@ -4205,8 +5520,13 @@ function humanizeToolStep(event) {
     return { verb: 'Delegated', target: `${role} finished`, badge: data.calls ? `${data.calls} ${data.calls === 1 ? 'call' : 'calls'}` : '', badgeKind: 'accent', isErr: !data.ok };
   }
 
-  const pickPath = () => String(res.path || args.path || args.file || args.target || '').replace(/^\.\//, '');
+  const pickPath = () => String(res.path || args.path || args.file || args.filePath || res.filePath || args.target || (Array.isArray(res.files) && typeof res.files[0] === 'string' ? res.files[0] : '') || '').replace(/^\.\//, '');
   const pickUrl = () => shortUrlLabel(res.finalUrl || res.url || args.url || '');
+
+  if (event?.type === 'recovery.started') {
+    const reason = String(data.diagnosis || data.reason || 'switching model / retrying').replace(/_/g, ' ');
+    return { verb: 'Recovering', target: reason, badge: data.attempt ? `#${data.attempt}` : '', badgeKind: 'muted', isErr: false };
+  }
 
   switch (name) {
     case 'web.fetch': {
@@ -4239,6 +5559,17 @@ function humanizeToolStep(event) {
         verb: isRun ? 'Reading' : 'Read',
         target: p,
         badge: typeof lines === 'number' ? `${lines}L` : String(lines || ''),
+        badgeKind: isErr ? 'err' : 'muted',
+        isErr,
+      };
+    }
+    case 'repo.glob': {
+      const pat = String(args.pattern || args.glob || '**/*').trim();
+      const hits = Array.isArray(res.files) ? `${res.files.length} files` : (Array.isArray(res.matches) ? `${res.matches.length} files` : (res.count ? `${res.count} files` : ''));
+      return {
+        verb: isRun ? 'Finding' : 'Found',
+        target: pat,
+        badge: hits || durBadge,
         badgeKind: isErr ? 'err' : 'muted',
         isErr,
       };
@@ -4338,7 +5669,7 @@ function conversationWork(events, openDetails) {
   const recovery = events.some(e => e.type.startsWith('recovery.') || e.type === 'model.switched');
   const writes = toolDone.filter(e => ['repo.write', 'repo.patch', 'git.commit'].includes(e.data?.name));
   const writePaths = [...new Set(writes.map(e => e.data?.result?.path || e.data?.args?.path).filter(Boolean))];
-  const reads = toolDone.filter(e => ['repo.read', 'repo.search', 'repo.list'].includes(e.data?.name));
+  const reads = toolDone.filter(e => ['repo.read', 'repo.search', 'repo.list', 'repo.glob'].includes(e.data?.name));
   const fetches = toolDone.filter(e => ['web.fetch', 'web.search'].includes(e.data?.name));
   const commands = toolDone.filter(e => e.data?.name === 'process.run');
   const browserOps = toolDone.filter(e => String(e.data?.name || '').startsWith('browser.'));
@@ -4366,26 +5697,91 @@ function conversationWork(events, openDetails) {
     }).join('')}${commits.length ? '<span class="work-commit-chip">committed</span>' : ''}</div>`;
   }
 
+  const formatToolPeek = (ev) => {
+    const d = ev?.data || {};
+    const toolName = String(d.name || '');
+    const args = d.args || {};
+    const res = d.result || {};
+    const rawKey = `raw-tool-${ev?.id ?? ev?.seq ?? toolName}`;
+    const rawDisclosure = `<details class="live-rail-raw" data-disclosure="${escapeHTML(rawKey)}" ${openDetails.has(rawKey) ? 'open' : ''}><summary>Raw payload</summary><pre class="live-rail-peek" tabindex="0">${escapeHTML(pretty(d))}</pre></details>`;
+    if (toolName === 'repo.read' && typeof res.content === 'string') {
+      const filePath = String(res.path || args.path || 'file');
+      const ext = filePath.includes('.') ? filePath.split('.').pop().toLowerCase() : '';
+      const snippet = res.content.split('\n').slice(0, 60).join('\n');
+      const highlighted = typeof highlightCode === 'function' ? highlightCode(snippet, ext) : escapeHTML(snippet);
+      const more = res.content.split('\n').length > 60 ? `\n… (${res.content.split('\n').length} total lines)` : '';
+      return `<div class="live-rail-formatted"><pre class="live-rail-peek" tabindex="0"><code>${highlighted}${escapeHTML(more)}</code></pre>${rawDisclosure}</div>`;
+    }
+    if ((toolName === 'repo.patch' || toolName === 'repo.write') && (args.oldText !== undefined || args.newText !== undefined || typeof args.content === 'string' || typeof res.diff === 'string' || typeof res.patch === 'string' || res.path)) {
+      const lines = [];
+      if (typeof res.diff === 'string' && res.diff.trim()) {
+        lines.push(...res.diff.split('\n').slice(0, 48));
+      } else if (typeof res.patch === 'string' && res.patch.trim()) {
+        lines.push(...res.patch.split('\n').slice(0, 48));
+      } else {
+        if (typeof args.oldText === 'string') {
+          for (const l of args.oldText.split('\n').slice(0, 20)) lines.push(`- ${l}`);
+        }
+        if (typeof args.newText === 'string') {
+          for (const l of args.newText.split('\n').slice(0, 24)) lines.push(`+ ${l}`);
+        } else if (typeof args.content === 'string') {
+          for (const l of args.content.split('\n').slice(0, 24)) lines.push(`+ ${l}`);
+        } else if (res.path) {
+          lines.push(`# Modified ${res.path}${res.bytes ? ` (${res.bytes} bytes)` : ''}${res.sha256 ? ` · sha256:${String(res.sha256).slice(0, 12)}` : ''}`);
+        }
+      }
+      const diffHtml = typeof highlightCode === 'function' ? highlightCode(lines.join('\n'), 'diff') : escapeHTML(lines.join('\n'));
+      return `<div class="live-rail-formatted"><pre class="live-rail-peek" tabindex="0"><code>${diffHtml}</code></pre>${rawDisclosure}</div>`;
+    }
+    if (toolName === 'repo.glob' || toolName === 'repo.list') {
+      const rawFiles = Array.isArray(res.files) ? res.files : (Array.isArray(res.matches) ? res.matches : []);
+      const files = rawFiles.map(f => typeof f === 'string' ? f : (f?.path || f?.name || '')).filter(Boolean);
+      if (files.length) {
+        return `<div class="live-rail-formatted"><pre class="live-rail-peek" tabindex="0">${escapeHTML(files.slice(0, 40).join('\n') + (files.length > 40 ? `\n… +${files.length - 40} more` : ''))}</pre>${rawDisclosure}</div>`;
+      }
+    }
+    if (toolName === 'process.run') {
+      const cmdStr = String(args.command || res.command || '');
+      const out = String(res.stdout || '');
+      const errOut = String(res.stderr || '');
+      const combined = [`$ ${cmdStr}`, out, errOut].filter(Boolean).join('\n').slice(0, 3000);
+      const rendered = typeof ansiToHtml === 'function' ? ansiToHtml(combined) : escapeHTML(combined);
+      return `<div class="live-rail-formatted"><pre class="live-rail-peek" tabindex="0">${rendered}</pre>${rawDisclosure}</div>`;
+    }
+    return `<pre class="live-rail-peek" tabindex="0" role="region" aria-label="Work step details">${escapeHTML(pretty(d))}</pre>`;
+  };
+
   const rowsHtml = stepEvents.map((event) => {
     const s = humanizeToolStep(event);
     const stepKey = `step-${event.id ?? event.seq}`;
     const dotCls = s.isErr ? 'is-err' : 'is-ok';
     const dotSym = s.isErr ? '!' : '✓';
-    return `<details class="live-rail-step ${dotCls}" data-disclosure="${escapeHTML(stepKey)}" ${openDetails.has(stepKey) ? 'open' : ''}><summary class="live-rail-row"><span class="live-rail-dot ${dotCls}" aria-hidden="true">${dotSym}</span><span class="live-rail-verb">${escapeHTML(s.verb)}</span><span class="live-rail-target" title="${escapeHTML(s.target)}">${escapeHTML(s.target)}</span>${s.badge ? `<span class="live-rail-badge kind-${escapeHTML(s.badgeKind)}">${escapeHTML(s.badge)}</span>` : ''}</summary><pre class="live-rail-peek" tabindex="0" role="region" aria-label="Work step details">${escapeHTML(pretty(event.data ?? {}))}</pre></details>`;
+    return `<details class="live-rail-step ${dotCls}" data-disclosure="${escapeHTML(stepKey)}" ${openDetails.has(stepKey) ? 'open' : ''}><summary class="live-rail-row"><span class="live-rail-dot ${dotCls}" aria-hidden="true">${dotSym}</span><span class="live-rail-verb">${escapeHTML(s.verb)}</span><span class="live-rail-target" title="${escapeHTML(s.target)}">${escapeHTML(s.target)}</span>${s.badge ? `<span class="live-rail-badge kind-${escapeHTML(s.badgeKind)}">${escapeHTML(s.badge)}</span>` : ''}</summary>${formatToolPeek(event)}</details>`;
   }).join('');
 
   return `<details class="work-group work-group-rail" data-disclosure="${escapeHTML(key)}" ${openDetails.has(key) ? 'open' : ''}><summary class="work-group-summary"><span class="work-group-title">${escapeHTML(title)}</span><span class="work-group-outcome">${escapeHTML(summary)}</span></summary>${fileChips}<div class="live-rail-list work-group-body">${rowsHtml}</div></details>`;
 }
 
+const userClosedDetails = new Set();
+
 function renderTimeline(events, total, task) {
   const panel = $('#panel-timeline');
   const openDetails = new Set($$('details[open][data-disclosure]', panel).map((element) => element.dataset.disclosure));
+  $$('details[data-disclosure]:not([open])', panel).forEach(el => {
+    if (el.dataset.userToggled === '1') userClosedDetails.add(el.dataset.disclosure);
+  });
+  openDetails.forEach(k => userClosedDetails.delete(k));
   const codeBlockStates = new Map();
+  const codeBlockWrapStates = new Map();
   panel.querySelectorAll('.message[data-message]').forEach(msgEl => {
     const mKey = msgEl.dataset.message;
     msgEl.querySelectorAll('.message-code-block').forEach((blk, idx) => {
       if (blk.querySelector('[data-collapse-code]')) {
         codeBlockStates.set(`${mKey}::${idx}`, blk.classList.contains('is-collapsed'));
+      }
+      const pre = blk.querySelector('pre.message-code');
+      if (pre?.classList.contains('is-wrapped')) {
+        codeBlockWrapStates.set(`${mKey}::${idx}`, true);
       }
     });
   });
@@ -4396,14 +5792,21 @@ function renderTimeline(events, total, task) {
     ? [event, ...(event.data?.ids || []).map(id => followupById.get(id)).filter(Boolean).map(followup => ({ type: 'user.message', time: followup.appliedAt, data: followup }))]
     : [event]);
   const visibleFollowups = new Set(conversationEvents.filter((event) => event.type === 'user.message').map((event) => event.data?.id));
-  // A POST can return the updated task before polling returns its newer events.
-  // Merge missing canonical messages by time so an older reply cannot appear to
-  // answer a newly submitted instruction. Keep the existing ledger order intact.
+  // Merge missing canonical messages (e.g. immediately after POST or after conversation.rewound hides old user.message)
+  // anchoring rewound turns right at their conversation.rewound slot so regenerated replies always render AFTER the edited prompt.
   for (const followup of followups) {
     if (visibleFollowups.has(followup.id)) continue;
-    const time = followup.appliedAt || followup.createdAt;
+    const rewindIdx = conversationEvents.findIndex(ev => ev.type === 'conversation.rewound' && ev.data?.messageId === followup.id);
+    const time = followup.appliedAt || followup.createdAt || (rewindIdx >= 0 ? conversationEvents[rewindIdx].time : undefined);
     const synthetic = { type: 'user.message', time, data: followup };
-    const index = conversationEvents.findIndex((event) => Date.parse(event.time) > Date.parse(time));
+    if (rewindIdx >= 0) {
+      conversationEvents.splice(rewindIdx + 1, 0, synthetic);
+      continue;
+    }
+    const parsedTime = Date.parse(time);
+    const index = Number.isFinite(parsedTime)
+      ? conversationEvents.findIndex((event) => Date.parse(event.time) > parsedTime)
+      : -1;
     if (index < 0) conversationEvents.push(synthetic);
     else conversationEvents.splice(index, 0, synthetic);
   }
@@ -4450,7 +5853,8 @@ function renderTimeline(events, total, task) {
     if (event.type === 'user.message') {
       flush();
       const canonical = followupById.get(event.data?.id);
-      messages.push(conversationMessage({ role: 'user', text: canonical?.message ?? event.data?.message ?? '', time: canonical?.createdAt ?? event.time, key: `followup-${event.data?.id ?? event.seq}`, attachments: canonical?.attachments || event.data?.attachments }, openDetails));
+      const userKey = canonical ? `followup-${canonical.id}` : `history-user-${event.seq}`;
+      messages.push(conversationMessage({ role: 'user', text: canonical?.message ?? event.data?.message ?? '', time: canonical?.createdAt ?? event.time, key: userKey, attachments: canonical?.attachments || event.data?.attachments }, openDetails));
     } else if (event.type === 'code.intent') {
       flush();
       messages.push(conversationMessage({ role: 'user', text: event.data.message, time: event.time, key: 'code-' + event.seq }, openDetails));
@@ -4469,8 +5873,21 @@ function renderTimeline(events, total, task) {
         messages.push(`<details class="overseer-audited-draft" data-disclosure="${escapeHTML(draftKey)}" ${openDetails.has(draftKey) ? 'open' : ''}><summary>Earlier draft sent back for revision by Overseer (${escapeHTML(provider ? provider.label : id || 'worker')})</summary><div class="overseer-audited-draft-body">${formatMessageBody(assistantText, true)}</div></details>`);
         continue;
       }
-      const rawData = event === lastAssistantEvent ? { ...event.data, __isLatestRegeneratable: true } : event.data;
+      const rawData = { ...(event.data || {}), ...(event === lastAssistantEvent ? { __isLatestRegeneratable: true } : {}), ...(Number.isInteger(event.seq) ? { __turnSeq: event.seq } : {}) };
       messages.push(conversationMessage({ role: 'assistant', text: assistantText, time: event.time, provider: provider ? provider.label : id, key: `assistant-${event.id ?? event.seq}`, raw: rawData, outcome: event.data.replyOutcome, thinking: event.data.response?.thinking }, openDetails));
+    } else if (event.type === 'model.interrupted' && (typeof event.data?.partialText === 'string' && event.data.partialText.trim() || typeof event.data?.partialThinking === 'string' && event.data.partialThinking.trim())) {
+      flush();
+      const id = event.data.providerId;
+      const provider = providerById(id);
+      const pText = (event.data.partialText || '').trim() || '*(Generation stopped while thinking)*';
+      messages.push(conversationMessage({
+        role: 'assistant',
+        text: pText,
+        time: event.time,
+        provider: `${provider ? provider.label : id || 'model'} · Stopped`,
+        key: `interrupted-${event.id ?? event.seq}`,
+        thinking: event.data.partialThinking || undefined,
+      }, openDetails));
     } else if (event.type === 'router.selected' && event.data?.selected) {
       flush();
       const rd = event.data;
@@ -4489,12 +5906,32 @@ function renderTimeline(events, total, task) {
       const specNames = (cd.specialists || []).map(s => `${s.sigil || '✦'} ${s.name || s.slug}`).join(' · ');
       const bbHtml = entries.map(e => `<div class="conclave-bb-entry"><div class="conclave-bb-head"><strong>R${escapeHTML(e.round)} · ${escapeHTML(e.agentName || e.role)}</strong><span class="conclave-bb-kind">${escapeHTML(e.kind || 'finding')} · ${escapeHTML(e.modelLabel || 'Auto')}</span></div><p class="conclave-bb-excerpt">${escapeHTML(String(e.excerpt || '').slice(0, 600))}</p></div>`).join('');
       messages.push(`<details class="overseer-receipt conclave-verdict-receipt" data-disclosure="${escapeHTML(cKey)}" ${openDetails.has(cKey) ? 'open' : ''}><summary><span aria-hidden="true">✦</span><span class="overseer-receipt-title">Conclave · ${escapeHTML(cd.modeLabel || cd.mode || 'Council')} (${escapeHTML(cd.rounds || 2)} rounds)</span><span>${escapeHTML(specNames || `${entries.length} specialist contributions`)}${cd.durationMs ? ` · ${escapeHTML(duration(cd.durationMs))}` : ''}</span></summary><div class="overseer-receipt-body">${bbHtml || '<p class="field-help">No blackboard notes recorded.</p>'}</div></details>`);
-    } else if (event.type === 'subagent.completed' && event.data?.ok && event.data?.summary) {
+    } else if (event.type === 'subagent.completed' && event.data) {
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
       const sa = event.data;
       const key = `subagent-${event.id ?? event.seq}`;
-      messages.push(`<details class="subagent-card" data-disclosure="${escapeHTML(key)}" ${openDetails.has(key) ? 'open' : ''}><summary class="subagent-card-summary"><span class="subagent-badge">${escapeHTML(sa.role || 'explore')}</span><span class="subagent-provider">${escapeHTML(providerById(sa.providerId)?.label || sa.providerId || 'model')}</span><span class="subagent-meta">${escapeHTML(`${sa.calls || 1} call${sa.calls === 1 ? '' : 's'} · ${duration(sa.durationMs || 0)}`)}</span></summary><div class="subagent-card-body">${formatMessageBody(sa.summary, true)}</div></details>`);
+      const ok = sa.ok !== false;
+      const statusDot = ok ? '<span class="inline-worker-dot is-ok" aria-hidden="true">✓</span>' : '<span class="inline-worker-dot is-err" aria-hidden="true">!</span>';
+      const bodyMarkup = sa.summary
+        ? formatMessageBody(sa.summary, true)
+        : `<p class="field-help">${escapeHTML(sa.error || (ok ? 'Subagent completed with no summary.' : 'Subagent exited early.'))}</p>`;
+      messages.push(`<details class="subagent-card ${ok ? 'is-ok' : 'is-err'}" data-disclosure="${escapeHTML(key)}" ${openDetails.has(key) ? 'open' : ''}><summary class="subagent-card-summary">${statusDot}<span class="subagent-badge">${escapeHTML(sa.role || 'explore')}</span><span class="subagent-provider">${escapeHTML(providerById(sa.providerId)?.label || sa.providerId || 'model')}</span><span class="subagent-meta">${escapeHTML(`${sa.calls || 1} call${sa.calls === 1 ? '' : 's'} · ${duration(sa.durationMs || 0)}`)}</span></summary><div class="subagent-card-body">${bodyMarkup}<div class="subagent-card-foot"><button type="button" class="button button-quiet inline-worker-conclave-btn" data-open-conclave="1">Inspect in Conclave ↗</button></div></div></details>`);
+    } else if (event.type === 'advisor.interjection' && event.data?.title) {
+      flush();
+      lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
+      const ad = event.data;
+      const aKey = `advisor-${event.id ?? event.seq}`;
+      const advState = advisorData || state.advisor;
+      const advList = advState?.proposals || [];
+      const liveProp = ad.proposalId ? advList.find(p => p && p.id === ad.proposalId) : null;
+      const isApplied = liveProp?.status === 'applied';
+      const applyBtnHtml = isApplied
+        ? '<span class="import-done-pill advisor-status-applied">Applied ✓</span>'
+        : ad.proposalId && (!advState || liveProp)
+          ? `<button type="button" class="button button-primary svc-action-btn" data-advisor-apply-inline="${escapeHTML(ad.proposalId)}" ${advisorBusy ? 'disabled' : ''}>Apply 1-click</button>`
+          : '<span class="field-help">Dismissed</span>';
+      messages.push(`<details class="overseer-receipt advisor-interject-receipt" data-disclosure="${escapeHTML(aKey)}" ${openDetails.has(aKey) ? 'open' : ''}><summary><span aria-hidden="true">✦</span><span class="overseer-receipt-title">Overseer Advisor · ${escapeHTML(ad.title)}</span><span>${escapeHTML(ad.kind || 'suggestion')} · ${escapeHTML(ad.impact || 'medium')}</span></summary><div class="overseer-receipt-body"><p class="overseer-receipt-guidance">${escapeHTML(ad.rationale || '')}</p><div class="advisor-interject-actions">${applyBtnHtml}<button type="button" class="button button-quiet svc-action-btn" data-advisor-open-panel>Review all in Settings →</button></div></div></details>`);
     } else if (['overseer.advised', 'overseer.audited', 'overseer.coached'].includes(event.type)) {
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
@@ -4510,13 +5947,10 @@ function renderTimeline(events, total, task) {
       } else {
         messages.push(`<div class="recovery-event"><span aria-hidden="true">✦</span><span><strong>${escapeHTML(description[0])}</strong> ${escapeHTML(description[3])}</span></div>`);
       }
-    } else if (event.type === 'autotune.selected' && event.data) {
-      flush();
-      lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
-      const at = event.data;
-      const tTxt = at.applied?.temperature !== undefined ? `T=${at.applied.temperature}` : 'tuned';
-      messages.push(`<div class="autotune-receipt"><span aria-hidden="true">◈</span><span><strong>HyperTuner</strong> · ${escapeHTML(at.profileLabel || at.profileId || 'Focused')} (${escapeHTML(tTxt)}) · ${escapeHTML(at.domain || 'general')} · ${escapeHTML(String(at.winRatePct ?? 0))}% win</span></div>`);
-    } else if (['model.switched', 'providers.updated', 'routing.retry_scheduled', 'routing.strategy_changed', 'routing.profile_changed', 'routing.reframe_retry', 'overseer.judged', 'owner.refusal_reported', 'permission.auto_approved', 'hook.blocked', 'memory.auto_learned', 'skill.created'].includes(event.type)) {
+    } else if (['autotune.selected', 'providers.updated', 'permission.auto_approved', 'memory.auto_learned'].includes(event.type)) {
+      // Fold quiet telemetry/routing metadata into the Activity tab instead of interrupting chat prose
+      work.push(event);
+    } else if (['model.switched', 'routing.retry_scheduled', 'routing.strategy_changed', 'routing.profile_changed', 'routing.reframe_retry', 'overseer.judged', 'owner.refusal_reported', 'hook.blocked', 'skill.created'].includes(event.type)) {
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
       const description = eventDescription(event);
@@ -4528,12 +5962,14 @@ function renderTimeline(events, total, task) {
   if (!ACTIVE.has(task.status)) flush();
   if (typeof renderConversationQueue === 'function') messages.push(renderConversationQueue(task));
   const visiblePartial = task.outcome?.kind === 'partial' && conversationEvents.findLast(e => e.type === 'model.response' && !e.data?.superseded)?.data?.replyOutcome?.kind === 'partial';
-  if (task.blocker?.message && !visiblePartial && !ACTIVE.has(task.status) && !TERMINAL.has(task.status)) messages.push(conversationMessage({ role: 'system', text: task.outcome ? `${task.outcome.label}\n\n${task.outcome.detail}` : task.blocker.message, raw: task.outcome ? task.blocker : null, time: task.updatedAt, key: `blocker-${task.id}` }, openDetails));
+  const suppressUnregisteredChecks = task.blocker?.code === 'UNREGISTERED_ACCEPTANCE';
+  if (task.blocker?.message && !suppressUnregisteredChecks && !visiblePartial && !ACTIVE.has(task.status) && !TERMINAL.has(task.status)) messages.push(conversationMessage({ role: 'system', text: task.outcome ? `${task.outcome.label}\n\n${task.outcome.detail}` : task.blocker.message, raw: task.outcome ? task.blocker : null, time: task.updatedAt, key: `blocker-${task.id}` }, openDetails));
   if (task.workingSummary) {
     const ws = task.workingSummary;
-    const modCount = Array.isArray(ws.modifiedFiles) ? ws.modifiedFiles.length : 0;
+    const modCount = typeof ws === 'object' && Array.isArray(ws.modifiedFiles) ? ws.modifiedFiles.length : 0;
+    const noteText = typeof ws === 'string' ? ws : (ws.note || 'Earlier history summarized into fresh-eyes state to keep context crisp.');
     const compKey = `compact-${task.id}`;
-    messages.push(`<details class="compact-summary-card" data-disclosure="${escapeHTML(compKey)}" ${openDetails.has(compKey) ? 'open' : ''}><summary><span class="compact-badge">Compacted</span><span>Fresh-eyes context summary${modCount ? ` · ${modCount} modified ${modCount === 1 ? 'file' : 'files'}` : ''}</span></summary><p class="compact-summary-note">${escapeHTML(ws.note || 'Earlier history summarized into fresh-eyes state to keep context crisp.')}</p></details>`);
+    messages.push(`<details class="compact-summary-card" data-disclosure="${escapeHTML(compKey)}" ${openDetails.has(compKey) ? 'open' : ''}><summary><span class="compact-badge">Compacted</span><span>Fresh-eyes context summary${modCount ? ` · ${modCount} modified ${modCount === 1 ? 'file' : 'files'}` : ''}</span></summary><p class="compact-summary-note">${escapeHTML(noteText)}</p></details>`);
   }
   if (ACTIVE.has(task.status)) {
     const lastUserIdx = events.findLastIndex(e => ['user.message', 'user.messages.applied', 'conversation.rewound'].includes(e.type));
@@ -4604,58 +6040,276 @@ function renderTimeline(events, total, task) {
       ? streamThinking.trim().split('\n').filter(Boolean).slice(-2).join(' ').slice(-180)
       : '';
     const thoughtTickerHtml = thoughtSnippet
-      ? `<div class="live-rail-thought" id="live-rail-thought">${escapeHTML(thoughtSnippet)}</div>`
-      : '<div class="live-rail-thought hidden" id="live-rail-thought"></div>';
+      ? `<button type="button" class="live-rail-thought" id="live-rail-thought" data-open-live-thinking title="Click to expand &amp; scroll live thinking">${escapeHTML(thoughtSnippet)}</button>`
+      : '<button type="button" class="live-rail-thought hidden" id="live-rail-thought" data-open-live-thinking title="Click to expand &amp; scroll live thinking"></button>';
+
+    // Inline Parallel Subagent Pills & Live Worker Peek right inside active timeline
+    const workerMap = new Map();
+    for (const ev of fullTurnEvents) {
+      if (ev.type === 'subagent.started' && ev.data) {
+        const wid = String(ev.data.workerId || ev.id || ev.seq);
+        workerMap.set(wid, {
+          id: wid,
+          role: ev.data.role || 'explore',
+          providerId: ev.data.providerId || task.providerId || '',
+          prompt: String(ev.data.prompt || '').trim(),
+          status: 'running',
+          progress: 'Working…',
+          calls: 0,
+          durationMs: 0,
+          summary: '',
+        });
+      } else if (ev.type === 'subagent.progress' && ev.data) {
+        const wid = String(ev.data.workerId || '');
+        const w = workerMap.get(wid);
+        if (w) {
+          w.progress = String(ev.data.message || ev.data.tool || ev.data.status || w.progress).slice(0, 140);
+          if (Number.isFinite(ev.data.calls)) w.calls = ev.data.calls;
+        }
+      } else if (ev.type === 'subagent.completed' && ev.data) {
+        const wid = String(ev.data.workerId || ev.id || ev.seq);
+        const w = workerMap.get(wid) || {
+          id: wid,
+          role: ev.data.role || 'explore',
+          providerId: ev.data.providerId || '',
+          prompt: '',
+          calls: 0,
+          durationMs: 0,
+          summary: '',
+        };
+        w.status = ev.data.ok === false ? 'err' : 'ok';
+        w.providerId = ev.data.providerId || w.providerId;
+        w.calls = ev.data.calls || w.calls;
+        w.durationMs = ev.data.durationMs || 0;
+        w.summary = String(ev.data.summary || ev.data.error || '').trim();
+        w.progress = w.status === 'ok'
+          ? `${w.calls || 1} call${w.calls === 1 ? '' : 's'} · ${duration(w.durationMs)}`
+          : (ev.data.error || 'Exited');
+        workerMap.set(wid, w);
+      }
+    }
+    const turnWorkers = [...workerMap.values()];
+    let workersHtml = '';
+    if (turnWorkers.length) {
+      const activeWorkers = turnWorkers.filter(w => w.status === 'running').length;
+      const doneWorkers = turnWorkers.length - activeWorkers;
+      const workerPills = turnWorkers.map(w => {
+        const wKey = `worker-pill-${w.id}`;
+        const dotCls = w.status === 'running' ? 'is-running' : (w.status === 'err' ? 'is-err' : 'is-ok');
+        const dotSym = w.status === 'running' ? '◐' : (w.status === 'err' ? '!' : '✓');
+        const provLabel = providerById(w.providerId)?.label || w.providerId || 'Auto';
+        const peekBody = w.summary
+          ? formatMessageBody(w.summary, true)
+          : `<p class="inline-worker-prompt">${escapeHTML(w.prompt || 'Running parallel research…')}</p>`;
+        return `<details class="inline-worker-pill ${dotCls}" data-disclosure="${escapeHTML(wKey)}" ${openDetails.has(wKey) ? 'open' : ''}><summary class="inline-worker-summary"><span class="inline-worker-dot ${dotCls}" aria-hidden="true">${dotSym}</span><span class="subagent-badge">${escapeHTML(w.role)}</span><span class="inline-worker-model">${escapeHTML(provLabel)}</span><span class="inline-worker-status">${escapeHTML(w.progress)}</span></summary><div class="inline-worker-peek">${peekBody}</div></details>`;
+      }).join('');
+      workersHtml = `<div class="inline-worker-strip" aria-label="Parallel subagent workers"><div class="inline-worker-strip-head"><span class="inline-worker-strip-title"><span aria-hidden="true">⑂</span> Parallel workers · ${activeWorkers ? `${activeWorkers} running` : 'all finished'}${doneWorkers && activeWorkers ? ` · ${doneWorkers} done` : ''}</span><button type="button" class="button button-quiet inline-worker-conclave-btn" data-open-conclave="1">Conclave ↗</button></div><div class="inline-worker-grid">${workerPills}</div></div>`;
+    }
 
     const stepCountChip = combinedSteps.length ? `<span class="live-rail-count">${combinedSteps.length} ${combinedSteps.length === 1 ? 'step' : 'steps'}</span>` : '';
+    const existingElapsedEl = panel.querySelector('.live-work-elapsed[data-turn-started]');
+    const existingAnchor = Number(existingElapsedEl?.dataset?.turnStarted || 0);
     const parsedTurnStart = fullTurnEvents[0]?.time ? Date.parse(fullTurnEvents[0].time) : NaN;
     const parsedUpdated = task.updatedAt ? Date.parse(task.updatedAt) : NaN;
-    const turnAnchorTime = Number.isFinite(parsedTurnStart) ? parsedTurnStart : (streamTurnStartedAt || (Number.isFinite(parsedUpdated) ? parsedUpdated : Date.now()));
+    const turnAnchorTime = (existingAnchor > 0 && panel.querySelector(':scope > .conversation')?.dataset?.taskId === task.id)
+      ? existingAnchor
+      : (Number.isFinite(parsedTurnStart) ? parsedTurnStart : (streamTurnStartedAt || (Number.isFinite(parsedUpdated) ? parsedUpdated : Date.now())));
     const elapsedSec = Math.max(0, Math.floor((Date.now() - turnAnchorTime) / 1000));
     const elapsedLabel = elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s` : `${elapsedSec}s`;
-    messages.push(`<section class="live-work-rail" aria-label="Active agent progress"><div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span></span><div class="live-rail-head-right">${stepCountChip}<span class="live-work-elapsed" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span><span>Visualize</span></button></div></div>${thoughtTickerHtml}${planHtml}${trailHtml}</section><div id="stream-slot">${streamTaskId === task.id ? buildStreamPreviewHtml(openDetails) : ''}</div>`);
-  } else if (task.draining) messages.push('<div class="conversation-state">Stopping the previous request…</div>');
-  else if (task.status === 'waiting_input' && task.workspaceKind !== 'conversation' && task.followups?.length) messages.push('<div class="conversation-state">Ready for review · checks pending.</div>');
+    let liveRailHtml = '';
+    liveRailHtml = `<section class="live-work-rail" aria-label="Active agent progress"><div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span></span><div class="live-rail-head-right">${stepCountChip}<span class="live-work-elapsed" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span><span>Visualize</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}</section>`;
+    messages.__liveRailHtml = liveRailHtml;
+  } else if (task.draining) {
+    messages.__liveRailHtml = '<div class="conversation-state">Stopping the previous request…</div>';
+  }
+  if (task.blocker?.code === 'OUTCOME_UNKNOWN' && !ACTIVE.has(task.status) && !task.draining) {
+    messages.__liveRailHtml = (messages.__liveRailHtml || '') + `<div class="report-refusal-bar"><button type="button" class="button button-primary report-refusal-btn" data-reconcile-unknown="${escapeHTML(task.id)}" title="Mark interrupted shell/tool operations as failed and resume this task">↻ Mark interrupted ops failed &amp; resume</button></div>`;
+  }
   const lastReplyEvent = conversationEvents.findLast(e => e.type === 'model.response' && !e.data?.superseded && typeof (e.data?.response?.text || e.data?.text) === 'string');
   if (lastReplyEvent && !ACTIVE.has(task.status) && !task.draining && task.status !== 'cancelled') {
     const replyProv = lastReplyEvent.data?.providerId || task.providerId;
     const replyLabel = providerById(replyProv)?.label || replyProv || 'model';
     const showKeepRolling = task.status === 'waiting_input' && (task.blocker?.code === 'VENICE_OUTPUT_LIMIT' || task.outcome?.kind === 'partial');
-    messages.push(`<div class="report-refusal-bar">${showKeepRolling ? `<button type="button" class="button button-primary report-refusal-btn" data-continue-output="${escapeHTML(task.id)}" title="Continue seamlessly from where the output stopped">Keep rolling →</button>` : ''}${replyProv ? `<button type="button" class="button button-quiet report-refusal-btn" data-model-pref="pin" data-pref-id="${escapeHTML(replyProv)}" title="Pin ${escapeHTML(replyLabel)} higher in your waterfall">★ Prefer</button><button type="button" class="button button-quiet report-refusal-btn" data-model-pref="demote" data-pref-id="${escapeHTML(replyProv)}" title="Demote ${escapeHTML(replyLabel)} lower in your waterfall">⊘ Demote</button>` : ''}<button type="button" class="button button-quiet report-refusal-btn" data-report-refusal="${escapeHTML(task.id)}" title="Flag the last reply as a missed refusal to trigger G0DM0D3 retry/switch and train local refusal detection">↻ Missed refusal? Retry / Switch</button></div>`);
+    messages.__liveRailHtml = (messages.__liveRailHtml || '') + `<div class="report-refusal-bar">${showKeepRolling ? `<button type="button" class="button button-primary report-refusal-btn" data-continue-output="${escapeHTML(task.id)}" title="Continue seamlessly from where the output stopped">Keep rolling →</button>` : ''}${replyProv ? `<button type="button" class="button button-quiet report-refusal-btn" data-model-pref="pin" data-pref-id="${escapeHTML(replyProv)}" title="Pin ${escapeHTML(replyLabel)} higher in your waterfall">★ Prefer</button><button type="button" class="button button-quiet report-refusal-btn" data-model-pref="demote" data-pref-id="${escapeHTML(replyProv)}" title="Demote ${escapeHTML(replyLabel)} lower in your waterfall">⊘ Demote</button>` : ''}<button type="button" class="button button-quiet report-refusal-btn" data-report-refusal="${escapeHTML(task.id)}" title="Flag the last reply as a missed refusal to trigger G0DM0D3 retry/switch and train local refusal detection">↻ Missed refusal? Retry / Switch</button></div>`;
   }
-  panel.innerHTML = `<div class="conversation">${messages.join('')}</div>`;
-  if (codeBlockStates.size) {
-    panel.querySelectorAll('.message[data-message]').forEach(msgEl => {
-      const mKey = msgEl.dataset.message;
-      msgEl.querySelectorAll('.message-code-block').forEach((blk, idx) => {
-        const key = `${mKey}::${idx}`;
-        if (!codeBlockStates.has(key)) return;
-        const shouldCollapse = codeBlockStates.get(key);
-        blk.classList.toggle('is-collapsed', shouldCollapse);
-        const btn = blk.querySelector('[data-collapse-code]');
-        if (btn) {
-          btn.setAttribute('aria-expanded', String(!shouldCollapse));
-          btn.textContent = shouldCollapse ? 'Expand' : 'Collapse';
-        }
-      });
-    });
+
+  // Incremental DOM reconciliation: keep #timeline-history, #timeline-live-rail, and #stream-slot
+  // as persistent siblings so historical nodes & active streaming are never torn down on poll ticks.
+  let convEl = panel.querySelector(':scope > .conversation');
+  let historyEl = convEl?.querySelector(':scope > #timeline-history');
+  let liveRailEl = convEl?.querySelector(':scope > #timeline-live-rail');
+  let streamSlotEl = convEl?.querySelector(':scope > #stream-slot');
+  const sameTaskShell = Boolean(convEl && historyEl && liveRailEl && streamSlotEl && convEl.dataset.taskId === task.id);
+  if (!sameTaskShell) {
+    panel.innerHTML = `<div class="conversation" data-task-id="${escapeHTML(task.id)}"><div id="timeline-history"></div><div id="timeline-live-rail"></div><div id="stream-slot"></div></div>`;
+    convEl = panel.querySelector(':scope > .conversation');
+    historyEl = convEl.querySelector(':scope > #timeline-history');
+    liveRailEl = convEl.querySelector(':scope > #timeline-live-rail');
+    streamSlotEl = convEl.querySelector(':scope > #stream-slot');
   }
+
+  const quickHash = str => {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return `${str.length}:${(h >>> 0).toString(36)}`;
+  };
+  const renderedMessages = messages.filter(m => typeof m === 'string' && m.trim().length > 0);
   const knownFiles = new Set((selectedData?.files || []).map(f => f.path));
-  if (knownFiles.size) {
-    panel.querySelectorAll('.message-assistant .message-body :not(pre) > code').forEach(codeEl => {
-      const raw = codeEl.textContent.trim();
-      const cleaned = raw.replace(/^\.\//, '');
-      const basePath = cleaned.replace(/:L?\d+(?:[-–]L?\d+)?$/, '');
-      if (knownFiles.has(basePath)) {
+  const filesSig = knownFiles.size ? `${knownFiles.size}` : '0';
+  const isPlanReview = Boolean(task.planMode === true && task.blocker?.code === 'PLAN_READY' && !ACTIVE.has(task.status) && !TERMINAL.has(task.status) && !task.draining);
+  let lastAssistantIdx = -1;
+  if (isPlanReview) {
+    for (let j = renderedMessages.length - 1; j >= 0; j--) {
+      if (renderedMessages[j].includes('message-assistant')) {
+        lastAssistantIdx = j;
+        break;
+      }
+    }
+  }
+  const enhanceMessageNode = (node, isPlanCard = false) => {
+    if (!node || node.nodeType !== 1) return;
+    if (isPlanCard && node.classList.contains('message-assistant')) {
+      node.classList.add('is-plan-card');
+      const bodyEl = node.querySelector('.message-body');
+      if (bodyEl && !bodyEl.querySelector(':scope > .plan-card-badge')) {
+        const badge = document.createElement('div');
+        badge.className = 'plan-card-badge';
+        badge.innerHTML = '<span class="plan-card-badge-dot" aria-hidden="true">◈</span><span>Implementation Plan — hover any step to leave a note</span>';
+        bodyEl.prepend(badge);
+        const candidates = bodyEl.querySelectorAll('li, h2, h3, h4');
+        let added = 0;
+        for (const el of candidates) {
+          if (added >= 40) break;
+          if (el.closest('pre, code, .plan-card-badge, .message-code-block')) continue;
+          const rawLine = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          if (rawLine.length < 8) continue;
+          el.classList.add('plan-review-line');
+          const snippet = rawLine.slice(0, 88) + (rawLine.length > 88 ? '…' : '');
+          const noteBtn = document.createElement('button');
+          noteBtn.type = 'button';
+          noteBtn.className = 'plan-comment-btn';
+          noteBtn.dataset.planComment = snippet;
+          noteBtn.setAttribute('aria-label', `Add note on: ${snippet}`);
+          noteBtn.textContent = '+ Note';
+          el.appendChild(noteBtn);
+          added++;
+        }
+      }
+    }
+    if (codeBlockStates.size || codeBlockWrapStates.size) {
+      const msgEls = node.matches?.('.message[data-message]') ? [node] : [...node.querySelectorAll('.message[data-message]')];
+      msgEls.forEach(msgEl => {
+        const mKey = msgEl.dataset.message;
+        msgEl.querySelectorAll('.message-code-block').forEach((blk, idx) => {
+          const key = `${mKey}::${idx}`;
+          if (codeBlockStates.has(key)) {
+            const shouldCollapse = codeBlockStates.get(key);
+            blk.classList.toggle('is-collapsed', shouldCollapse);
+            const btn = blk.querySelector('[data-collapse-code]');
+            if (btn) {
+              btn.setAttribute('aria-expanded', String(!shouldCollapse));
+              btn.textContent = shouldCollapse ? 'Expand' : 'Collapse';
+            }
+          }
+          if (codeBlockWrapStates.get(key)) {
+            const pre = blk.querySelector('pre.message-code');
+            const wrapBtn = blk.querySelector('[data-wrap-code]');
+            pre?.classList.add('is-wrapped');
+            if (wrapBtn) {
+              wrapBtn.setAttribute('aria-pressed', 'true');
+              wrapBtn.classList.add('is-active');
+            }
+          }
+        });
+      });
+    }
+    if (knownFiles.size) {
+      const makeFileLinkBtn = (label, basePath, lineNum) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'inline-file-link';
         btn.dataset.openWorkspaceFile = basePath;
-        btn.title = `Open ${basePath} in Files`;
-        btn.textContent = raw;
-        codeEl.replaceWith(btn);
+        if (Number.isInteger(lineNum) && lineNum > 0) btn.dataset.openWorkspaceLine = String(lineNum);
+        btn.title = lineNum ? `Open ${basePath} at line ${lineNum} in Files` : `Open ${basePath} in Files`;
+        btn.textContent = label;
+        return btn;
+      };
+      node.querySelectorAll('.message-assistant .message-body :not(pre) > code').forEach(codeEl => {
+        const raw = codeEl.textContent.trim();
+        const cleaned = raw.replace(/^\.\//, '');
+        const lineMatch = /:L?(\d+)(?:[-–]L?\d+)?$/.exec(cleaned);
+        const basePath = cleaned.replace(/:L?\d+(?:[-–]L?\d+)?$/, '');
+        if (knownFiles.has(basePath)) {
+          codeEl.replaceWith(makeFileLinkBtn(raw, basePath, lineMatch ? Number(lineMatch[1]) : null));
+        }
+      });
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, {
+        acceptNode(tn) {
+          if (!tn.nodeValue || !tn.nodeValue.includes('@')) return NodeFilter.FILTER_REJECT;
+          const p = tn.parentElement;
+          if (!p || !p.closest('.message-body') || p.closest('pre, code, button, a, summary')) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      });
+      const textNodes = [];
+      while (walker.nextNode()) textNodes.push(walker.currentNode);
+      const mentionRe = /(^|[\s([{"'])@((?:\.\/)?[A-Za-z0-9._/@-]+?)(?::L?(\d+)(?:[-–]L?\d+)?)?(?=$|[\s.,:;!?)\]}'"])/g;
+      for (const tn of textNodes) {
+        const text = tn.nodeValue;
+        let last = 0, m, changed = false;
+        const frag = document.createDocumentFragment();
+        while ((m = mentionRe.exec(text)) !== null) {
+          const prefix = m[1];
+          const basePath = m[2].replace(/^\.\//, '');
+          if (!knownFiles.has(basePath)) continue;
+          changed = true;
+          const start = m.index + prefix.length;
+          if (start > last) frag.append(text.slice(last, start));
+          const tokenLabel = m[0].slice(prefix.length);
+          frag.append(makeFileLinkBtn(tokenLabel, basePath, m[3] ? Number(m[3]) : null));
+          last = m.index + m[0].length;
+        }
+        if (changed) {
+          if (last < text.length) frag.append(text.slice(last));
+          tn.replaceWith(frag);
+        }
       }
-    });
+    }
+  };
+
+  const existingChildren = [...historyEl.children];
+  for (let i = 0; i < renderedMessages.length; i++) {
+    const html = renderedMessages[i];
+    const isPlanCard = isPlanReview && i === lastAssistantIdx;
+    const hash = `${filesSig}:${isPlanCard ? 'P' : 'N'}:${quickHash(html)}`;
+    const prev = existingChildren[i];
+    if (prev && prev.dataset.tlHash === hash) continue;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html.trim();
+    const nextNode = tpl.content.firstElementChild;
+    if (!nextNode) continue;
+    nextNode.dataset.tlHash = hash;
+    enhanceMessageNode(nextNode, isPlanCard);
+    if (prev) historyEl.replaceChild(nextNode, prev);
+    else historyEl.appendChild(nextNode);
+  }
+  while (historyEl.children.length > renderedMessages.length) {
+    historyEl.lastElementChild.remove();
+  }
+
+  const nextLiveHtml = messages.__liveRailHtml || '';
+  const liveHash = quickHash(nextLiveHtml);
+  if (liveRailEl.dataset.tlHash !== liveHash) {
+    liveRailEl.dataset.tlHash = liveHash;
+    liveRailEl.innerHTML = nextLiveHtml;
+  }
+
+  const isStreamingThisTask = Boolean(ACTIVE.has(task.status) && streamTaskId === task.id && (streamText || streamThinking));
+  if (!isStreamingThisTask) {
+    if (streamSlotEl.innerHTML) streamSlotEl.innerHTML = '';
+  } else if (!streamSlotEl.firstElementChild) {
+    streamSlotEl.innerHTML = buildStreamPreviewHtml();
+    wireLiveThinkingScroll(streamSlotEl);
   }
 }
 
@@ -5554,13 +7208,18 @@ function initPanelSplitters() {
     onApply: px => applyComposerHeight(px),
   });
 
-  // 4) Adaptive auto-compact observers for composer & task workspace
+  // 4) Adaptive auto-compact observers for composer & task workspace (RAF-deferred to prevent ResizeObserver loop warnings)
+  let adaptiveRaf = 0;
+  const scheduleAdaptive = () => {
+    if (adaptiveRaf) return;
+    adaptiveRaf = requestAnimationFrame(() => { adaptiveRaf = 0; syncAdaptiveCompactUI(); });
+  };
   if (typeof ResizeObserver === 'function') {
-    const adaptiveRO = new ResizeObserver(() => syncAdaptiveCompactUI());
+    const adaptiveRO = new ResizeObserver(scheduleAdaptive);
     if ($('#composer-shell')) adaptiveRO.observe($('#composer-shell'));
     if ($('#task-workspace')) adaptiveRO.observe($('#task-workspace'));
   }
-  window.addEventListener('resize', syncAdaptiveCompactUI);
+  window.addEventListener('resize', scheduleAdaptive);
   syncAdaptiveCompactUI();
 }
 initPanelSplitters();
@@ -5687,6 +7346,7 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
     if (window.G0DConclave?.isOpen?.()) window.G0DConclave.close();
     if (window.G0DVisualizer?.isOpen?.()) window.G0DVisualizer.close();
     if (typeof setInspector === 'function') setInspector(false);
+    if (window.innerWidth <= 1220 && !document.body.classList.contains('sidebar-collapsed')) setSidebar(false);
     if (artifactDockState.onMessage) window.removeEventListener('message', artifactDockState.onMessage);
     if (artifactDockState.onKey) window.removeEventListener('keydown', artifactDockState.onKey);
 
@@ -5742,7 +7402,7 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
         </div>
       </header>
       <div class="artifact-stage vp-${escapeHTML(artifactDockState.viewport)}">
-        <iframe class="artifact-iframe" sandbox="allow-scripts allow-pointer-lock allow-modals" title="Live preview of ${escapeHTML(label)}" src="${escapeHTML(session.url)}"></iframe>
+        <iframe class="artifact-iframe" sandbox="allow-scripts allow-pointer-lock" title="Live preview of ${escapeHTML(label)}" src="${escapeHTML(session.url)}"></iframe>
       </div>
       <div class="artifact-code-view hidden" role="region" aria-label="Artifact source code"></div>
       <div class="panel-splitter-h artifact-console-splitter hidden" role="separator" aria-orientation="horizontal" aria-label="Resize preview console" title="Drag to resize console · Double-click to reset" tabindex="0"></div>
@@ -6206,6 +7866,9 @@ function syncArtifactDockForTask(data, taskChanged) {
   const artifact = detectTaskArtifact(data);
   lastDetectedArtifact = artifact;
   renderTaskMetaStrip(task);
+  if (taskChanged && artifactDockState.open && artifactDockState.taskId && artifactDockState.taskId !== task.id) {
+    closeArtifactDock({ recordDismiss: false });
+  }
   if (!artifact) {
     if (taskChanged && artifactDockState.open) closeArtifactDock({ recordDismiss: false });
     return;
@@ -6215,6 +7878,8 @@ function syncArtifactDockForTask(data, taskChanged) {
   if (artifactDockState.open && artifactDockState.manualOverrideForKey === artifact.artifactKey) return;
   if (artifactDismissedKeys.has(artifact.artifactKey)) return;
   if (!qolPrefs.autoOpenPreview) return;
+  // Inline Mermaid renders right in the timeline (with ▶ Dock on demand), and narrow viewports stay spacious.
+  if (artifact.entry === 'diagram.svg' || window.innerWidth < 1280) return;
   if (window.G0DVisualizer?.isOpen?.() || window.G0DConclave?.isOpen?.() || window.G0DBrowserLive?.isOpen?.()) return;
   if (artifact.source === 'workspace') {
     openLivePreview({ taskId: task.id, entry: artifact.entry, title: artifact.title, artifactKey: artifact.artifactKey, auto: true });
@@ -6225,9 +7890,16 @@ function syncArtifactDockForTask(data, taskChanged) {
 
 let splitPaneFile = null;
 const sourceViewFiles = new Set();
+let fileJumpTarget = null;
 function renderFilePreview() {
   const file = selectedData?.files?.find(file => file.path === fileSelections.get(selectedId));
   if (!file) return;
+  const targetLine = (fileJumpTarget && fileJumpTarget.path === file.path) ? fileJumpTarget.line : null;
+  const highlightSlice = (sliceLines, ext) => {
+    if (typeof highlightCode !== 'function') return sliceLines.map(l => escapeHTML(l));
+    const html = highlightCode(sliceLines.join('\n'), ext);
+    return typeof splitHighlightedLines === 'function' ? splitHighlightedLines(html) : html.split('\n');
+  };
   const renderPane = (f, paneId) => {
     if (f.content === null) {
       return `<div class="editor-pane" id="${paneId}"><header class="file-preview-header"><code title="${escapeHTML(f.path)}">${escapeHTML(f.path)}</code>${paneId === 'pane-right' ? `<button type="button" class="button button-quiet" data-close-split>Close</button>` : ''}</header><div class="panel-empty"><div><h3>Binary file</h3><p>${Number.isFinite(f.bytes) ? `${f.bytes.toLocaleString()} bytes` : 'Binary content'} · text preview unavailable.</p></div></div></div>`;
@@ -6237,7 +7909,10 @@ function renderFilePreview() {
     const page = Math.max(0, Math.min(filePages.get(key) || 0, Math.ceil(lines.length / pageSize) - 1));
     filePages.set(key, page);
     const start = page * pageSize;
-    return `<div class="editor-pane" id="${paneId}"><header class="file-preview-header"><code title="${escapeHTML(f.path)}">${escapeHTML(f.path)}</code><button type="button" class="button button-quiet" data-copy-file>Copy</button>${paneId === 'pane-right' ? `<button type="button" class="button button-quiet" data-close-split>Close</button>` : `<button type="button" class="button button-quiet" data-split-view title="Open in split view">Split</button>`}</header><div class="file-code" tabindex="0" role="region" aria-label="File contents"><pre>${lines.slice(start, start + pageSize).map((line, i) => `<span class="code-line"><span class="line-number" aria-hidden="true">${start + i + 1}</span><span class="line-content">${escapeHTML(line) || ' '}</span></span>`).join('')}</pre></div><footer class="file-preview-footer"><span>${lines.length > pageSize ? `Lines ${start + 1}–${Math.min(start + pageSize, lines.length)} of ${lines.length}` : `${lines.length} lines`} · Read only</span>${lines.length > pageSize ? `<div><button type="button" class="button button-quiet" data-file-page="-1" data-pane="${paneId}" ${page === 0 ? 'disabled' : ''}>Prev</button><button type="button" class="button button-quiet" data-file-page="1" data-pane="${paneId}" ${start + pageSize >= lines.length ? 'disabled' : ''}>Next</button></div>` : ''}</footer></div>`;
+    const ext = f.path.includes('.') ? f.path.split('.').pop().toLowerCase() : '';
+    const sliceLines = lines.slice(start, start + pageSize);
+    const hlLines = highlightSlice(sliceLines, ext);
+    return `<div class="editor-pane" id="${paneId}"><header class="file-preview-header"><code title="${escapeHTML(f.path)}">${escapeHTML(f.path)}</code><button type="button" class="button button-quiet" data-mention-file="${escapeHTML(f.path)}" title="Mention @${escapeHTML(f.path)} in chat">@ Mention</button><button type="button" class="button button-quiet" data-copy-file>Copy</button>${paneId === 'pane-right' ? `<button type="button" class="button button-quiet" data-close-split>Close</button>` : `<button type="button" class="button button-quiet" data-split-view title="Open in split view">Split</button>`}</header><div class="file-code" tabindex="0" role="region" aria-label="File contents"><pre>${sliceLines.map((line, i) => { const ln = start + i + 1; return `<span class="code-line${targetLine === ln ? ' is-target-line' : ''}" data-file-line="${ln}"><span class="line-number" aria-hidden="true">${ln}</span><span class="line-content">${hlLines[i] || ' '}</span></span>`; }).join('')}</pre></div><footer class="file-preview-footer"><span>${lines.length > pageSize ? `Lines ${start + 1}–${Math.min(start + pageSize, lines.length)} of ${lines.length}` : `${lines.length} lines`} · Read only</span>${lines.length > pageSize ? `<div><button type="button" class="button button-quiet" data-file-page="-1" data-pane="${paneId}" ${page === 0 ? 'disabled' : ''}>Prev</button><button type="button" class="button button-quiet" data-file-page="1" data-pane="${paneId}" ${start + pageSize >= lines.length ? 'disabled' : ''}>Next</button></div>` : ''}</footer></div>`;
   };
   const splitFile = splitPaneFile && selectedData?.files?.find(f => f.path === splitPaneFile);
   if (splitFile && splitFile.path !== file.path) {
@@ -6257,13 +7932,16 @@ function renderFilePreview() {
     const livePreviewBtn = previewEntry
       ? `<button type="button" class="button button-primary file-live-preview-btn" data-workspace-preview="${escapeHTML(previewEntry)}" title="Launch interactive live preview (${escapeHTML(previewEntry)})">▶ Live Preview</button>`
       : '';
-    $('#file-preview').innerHTML = `<header class="file-preview-header"><code title="${escapeHTML(file.path)}">${escapeHTML(file.path)}</code>${livePreviewBtn}<button type="button" class="button button-quiet" data-copy-file>Copy file</button><button type="button" class="button button-quiet" data-split-view title="Open another file in split view">Split</button></header><div class="file-code" tabindex="0" role="region" aria-label="File contents"><pre>${lines.slice(start, start + pageSize).map((line, i) => `<span class="code-line"><span class="line-number" aria-hidden="true">${start + i + 1}</span><span class="line-content">${escapeHTML(line) || ' '}</span></span>`).join('')}</pre></div><footer class="file-preview-footer"><span>${lines.length > pageSize ? `Lines ${start + 1}–${Math.min(start + pageSize, lines.length)} of ${lines.length}` : `${lines.length} lines`} · Read only</span>${lines.length > pageSize ? `<div><button type="button" class="button button-quiet" data-file-page="-1" ${page === 0 ? 'disabled' : ''}>Previous</button><button type="button" class="button button-quiet" data-file-page="1" ${start + pageSize >= lines.length ? 'disabled' : ''}>Next</button></div>` : ''}</footer>`;
+    const ext = file.path.includes('.') ? file.path.split('.').pop().toLowerCase() : '';
+    const sliceLines = lines.slice(start, start + pageSize);
+    const hlLines = highlightSlice(sliceLines, ext);
+    $('#file-preview').innerHTML = `<header class="file-preview-header"><code title="${escapeHTML(file.path)}">${escapeHTML(file.path)}</code>${livePreviewBtn}<button type="button" class="button button-quiet" data-mention-file="${escapeHTML(file.path)}" title="Mention @${escapeHTML(file.path)} in chat">@ Mention</button><button type="button" class="button button-quiet" data-copy-file>Copy file</button><button type="button" class="button button-quiet" data-split-view title="Open another file in split view">Split</button></header><div class="file-code" tabindex="0" role="region" aria-label="File contents"><pre>${sliceLines.map((line, i) => { const ln = start + i + 1; return `<span class="code-line${targetLine === ln ? ' is-target-line' : ''}" data-file-line="${ln}"><span class="line-number" aria-hidden="true">${ln}</span><span class="line-content">${hlLines[i] || ' '}</span></span>`; }).join('')}</pre></div><footer class="file-preview-footer"><span>${lines.length > pageSize ? `Lines ${start + 1}–${Math.min(start + pageSize, lines.length)} of ${lines.length}` : `${lines.length} lines`} · Read only</span>${lines.length > pageSize ? `<div><button type="button" class="button button-quiet" data-file-page="-1" ${page === 0 ? 'disabled' : ''}>Previous</button><button type="button" class="button button-quiet" data-file-page="1" ${start + pageSize >= lines.length ? 'disabled' : ''}>Next</button></div>` : ''}</footer>`;
     if (typeof file.content === 'string' && richDocument(file.path) && !/\.html?$/i.test(file.path)) {
-      const sourceMode = sourceViewFiles.has(key);
+      const sourceMode = sourceViewFiles.has(key) || Boolean(targetLine);
       const toggle = document.createElement('button');
       toggle.type = 'button'; toggle.className = 'button button-quiet';
       toggle.textContent = sourceMode ? 'Preview' : 'Source';
-      toggle.onclick = () => { if (sourceMode) sourceViewFiles.delete(key); else sourceViewFiles.add(key); renderFilePreview(); };
+      toggle.onclick = () => { if (sourceMode) sourceViewFiles.delete(key); else sourceViewFiles.add(key); fileJumpTarget = null; renderFilePreview(); };
       $('#file-preview .file-preview-header').append(toggle);
       if (!sourceMode) {
         const pane = $('#file-preview .file-code');
@@ -6272,6 +7950,13 @@ function renderFilePreview() {
         $('#file-preview .file-preview-footer').hidden = true;
       }
     }
+  }
+  if (targetLine) {
+    fileJumpTarget = null;
+    requestAnimationFrame(() => {
+      const lineEl = $(`#file-preview [data-file-line="${targetLine}"]`);
+      lineEl?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
   }
 }
 
@@ -6310,20 +7995,39 @@ function ansiToHtml(text) {
 function fuzzyScore(query, text) {
   if (!query) return 1;
   const hay = String(text || '').toLowerCase();
-  const idx = hay.indexOf(query);
-  if (idx >= 0) return 100 - Math.min(idx, 50) + (idx === 0 ? 40 : 0);
-  let qi = 0, score = 0, streak = 0;
-  for (let hi = 0; hi < hay.length && qi < query.length; hi++) {
-    if (hay[hi] === query[qi]) {
-      qi++;
-      streak++;
-      score += 4 + streak * 2;
-      if (hi === 0 || /[\s/_.:-]/.test(hay[hi - 1])) score += 8;
-    } else {
-      streak = 0;
+  const tokens = String(query).trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return 1;
+  let total = 0;
+  for (const tok of tokens) {
+    const idx = hay.indexOf(tok);
+    if (idx >= 0) {
+      const boundary = idx === 0 || /[\s/_.:-]/.test(hay[idx - 1]);
+      total += 120 - Math.min(idx, 50) + (idx === 0 ? 40 : boundary ? 20 : 0);
+      continue;
     }
+    if (tok.length <= 2) return 0;
+    let qi = 0, score = 0, streak = 0, maxStreak = 0, firstIdx = -1, lastIdx = -1, boundaries = 0;
+    for (let hi = 0; hi < hay.length && qi < tok.length; hi++) {
+      if (hay[hi] === tok[qi]) {
+        if (firstIdx < 0) firstIdx = hi;
+        lastIdx = hi;
+        qi++;
+        streak++;
+        if (streak > maxStreak) maxStreak = streak;
+        const isBound = hi === 0 || /[\s/_.:-]/.test(hay[hi - 1]);
+        if (isBound) boundaries++;
+        score += 4 + streak * 3 + (isBound ? 10 : 0);
+      } else {
+        streak = 0;
+      }
+    }
+    if (qi !== tok.length) return 0;
+    const span = lastIdx - firstIdx + 1;
+    // Reject scattered noise matches (e.g., "worktree" matching isolated letters across "Theme: Alabaster ...")
+    if (span > tok.length * 3 && boundaries < Math.min(3, tok.length) && maxStreak < Math.min(3, tok.length)) return 0;
+    total += Math.max(1, score - Math.max(0, span - tok.length) * 2);
   }
-  return qi === query.length ? score : 0;
+  return total;
 }
 
 function openCommands() {
@@ -6347,9 +8051,9 @@ function renderCommands() {
   const idle = task && !ACTIVE.has(task.status) && !task.draining && task.status !== 'cancelled' && !isCrewBusy(task);
   const actions = [
     { kind: 'action', title: 'New chat / task', detail: 'Start a fresh conversation', keywords: 'new chat conversation thread', run: newConversation },
-    { kind: 'action', title: appMode === 'godcode' ? 'Switch to GODMODƎ (Chat)' : 'Switch to GODCODƎ (Code)', detail: appMode === 'godcode' ? 'Sovereign local chat, browser & live canvas (⌘⇧G)' : 'Autonomous coding workspace, repos & git worktrees (⌘⇧G)', keywords: 'godmode godcode mode switch chat code workspace /godmode /godcode', run: () => applyAppMode(appMode === 'godcode' ? 'godmode' : 'godcode', { persist: true, notify: true, switchView: true }) },
-    { kind: 'action', title: 'Open Git Worktrees', detail: 'Compare multi-model patches on isolated branches', keywords: 'worktree git branch diff race godcode', run: () => { applyAppMode('godcode', { persist: true }); $('#open-worktrees')?.click(); } },
-    { kind: 'action', title: 'Explore a finished change', detail: 'Offline GodCode patch review', keywords: 'example demo patch review', run: openFinishedChange },
+    { kind: 'action', title: 'Attach folder / repository…', detail: 'Unlock coding tools, diffs, files & worktrees in this chat (⌘⇧G)', keywords: 'folder repo project attach godcode workspace /godcode', run: () => toggleProjectPopover() },
+    { kind: 'action', title: 'Open Git Worktrees', detail: 'Compare multi-model patches on isolated branches', keywords: 'worktree git branch diff race godcode', run: () => { $('#open-worktrees')?.click(); } },
+    { kind: 'action', title: 'Explore a finished change', detail: 'Offline patch review demo', keywords: 'example demo patch review', run: openFinishedChange },
     { kind: 'action', title: 'Open project', detail: 'Work in a local source copy', keywords: 'import folder workspace', run: () => openCreate(undefined, { source: 'project' }) },
     { kind: 'action', title: 'Prompt commands', detail: 'Create and edit ! shortcuts', keywords: 'prompts bang shortcuts', run: () => openSettings('prompts') },
     { kind: 'action', title: 'Scheduled Jobs & Crons', detail: 'Create, run, or pause recurring & timed automations (/schedules)', keywords: 'cron schedule recurring timer automation jobs launchd /cron /schedules', run: () => openSettings('schedules') },
@@ -6357,7 +8061,9 @@ function renderCommands() {
     { kind: 'action', title: 'Sounds & Notifications Settings', detail: 'Configure optional chimes, sound packs, volume & OS notifications (/alerts)', keywords: 'sound chime audio notification alert banner bell volume dock /alerts /sounds /notifications', run: () => openSettings('notifications') },
     { kind: 'action', title: window.G0DAlerts?.get?.().muted ? 'Unmute Sounds & Notifications' : 'Mute Sounds & Notifications', detail: window.G0DAlerts?.get?.().muted ? 'Resume optional chimes and desktop alerts (/mute)' : 'Silence all chimes and desktop notifications — Do Not Disturb (/mute)', keywords: 'mute unmute silence quiet dnd do not disturb sound alert notification /mute', run: () => { if (!window.G0DAlerts) return; const next = !window.G0DAlerts.get().muted; window.G0DAlerts.update({ muted: next }); toast(next ? 'Sounds & notifications muted.' : 'Sounds & notifications unmuted.'); } },
     ...(task ? [
+      { kind: 'action', title: pinnedTaskIds.has(task.id) ? 'Unpin conversation' : 'Pin conversation', detail: pinnedTaskIds.has(task.id) ? 'Remove from Pinned group at top of sidebar' : 'Float this conversation to the top of your sidebar', keywords: 'pin unpin star favorite top sidebar', run: () => togglePinTask(task.id) },
       { kind: 'action', title: 'Rename conversation', detail: 'Edit the current conversation title', keywords: 'rename title name /rename', run: () => startInlineRename(task, $('#selected-title')) },
+      { kind: 'action', title: 'Auto-title conversation (/retitle)', detail: 'Generate a fresh, witty title from this chat', keywords: 'retitle auto title name sparkle flair /retitle', run: () => retitleTaskAction(task) },
       { kind: 'action', title: 'Fork current task', detail: 'Branch into a new conversation', keywords: 'branch clone duplicate /fork', run: () => forkTaskAction(task) },
       { kind: 'action', title: 'Delete conversation', detail: 'Permanently delete this chat and workspace', keywords: 'delete remove purge trash', run: () => purgeTaskAction(task) },
       { kind: 'action', title: task.planMode ? 'Switch to Build Mode' : 'Toggle Plan Mode', detail: task.planMode ? 'Allow edits and commands' : 'Read-only planning mode (⌘⇧P)', keywords: 'plan build mode /plan /build', run: () => togglePlanMode(task) },
@@ -6389,13 +8095,17 @@ function renderCommands() {
     { kind: 'action', title: 'System Prompts & Tool Schemas', detail: 'Inspect and edit every system prompt & JSON tool schema (/system)', keywords: 'system prompt tool schema transparency edit override /system /schemas', run: () => openSettings('system', { subtab: 'prompts' }) },
     { kind: 'action', title: 'Prefills & Message Shaping', detail: 'Experiment with system/user conditioning and assistant/reasoning prefills (/prefill)', keywords: 'prefill shaping conditioning think reasoning steering lab /prefill /inject', run: () => openSettings('system', { subtab: 'lab' }) },
     { kind: 'action', title: 'Open Overseer Quick Controls', detail: 'Toggle Overseer auto-recovery & soft-refusal judge', keywords: 'overseer judge refusal unblock recovery', run: () => toggleOverseerPopover(true) },
+    { kind: 'action', title: 'Overseer Overwatch Security Sweep (/overwatch)', detail: 'Configure Off / Scheduled Daily / Active Monitor security sweeps', keywords: 'overwatch security sweep malware injection monitor audit overseer /overwatch', run: () => openSettings('overwatch') },
+    { kind: 'action', title: 'Run Overwatch Security Sweep Now (/sweep)', detail: 'Audit agent traces, memories, workspaces, hooks & LaunchAgents right now', keywords: 'overwatch security sweep scan malware injection audit now /sweep', run: () => runOverwatchSweepAction({ openSettingsAfter: true }) },
+    { kind: 'action', title: 'Overseer Advisor · Improvement Suggestions (/advise)', detail: 'Review or enable proactive prompt, /skill, Memory 3.0 & framework upgrade proposals', keywords: 'advisor advise interject suggest improve prompt skill memory framework overseer /advise', run: () => openSettings('advisor') },
     { kind: 'action', title: 'Choose Theme…', detail: 'Switch between 10 dark & light workspace themes (/theme)', keywords: 'theme skin appearance dark light color /theme', run: () => window.G0DThemes?.togglePopover?.(true) },
     { kind: 'action', title: 'Hardened Security Mode (Red Team / Bounty)', detail: 'Strict ZDR + secret scrubbing + Ask Shell gate + Ephemeral Burn Bag', keywords: 'hardened security red team bounty opsec zdr privacy', run: () => { openSettings('privacy'); } },
     { kind: 'action', title: 'Open Privacy & ZDR Shield', detail: 'Zero telemetry, Hardened/Lockdown, Target Scope & Burn Bag (/privacy)', keywords: 'privacy zdr zero telemetry airgap lockdown local only audit burn scope /privacy /zdr', run: () => openSettings('privacy') },
     { kind: 'action', title: 'Open Memory & Skills', detail: 'Cross-session memory and reusable /skills', keywords: 'remember memory skills slash commands /memory /skill', run: () => openSettings('memory') },
+    { kind: 'action', title: 'Import Chat History (Claude / Codex / Antigravity / ChatGPT)', detail: 'Migrate conversations from local coding harnesses or export files (/import)', keywords: 'import migrate chat history claude codex antigravity gemini chatgpt jsonl export /import /migrate', run: () => openSettings('import') },
     { kind: 'action', title: 'Open Permission Gate', detail: 'Ask Shell, Auto-Edit, Autonomous, shell commands, and checks', keywords: 'permissions approval ask shell auto-edit autonomous guardrails tools', run: () => openSettings('tools') },
     { kind: 'action', title: 'Keyboard Shortcuts', detail: 'View all keyboard hotkeys and slash commands (?)', keywords: 'shortcuts hotkeys keys help ?', run: () => { dismissDrawers(); if (!$('#shortcuts-dialog')?.open) $('#shortcuts-dialog')?.showModal(); } },
-    { kind: 'action', title: 'Replay Quick Tour', detail: 'Walk through GODMODƎ and GODCODƎ highlights', keywords: 'tour onboarding walkthrough guide', run: () => { window.SetupUI?.openTour?.(); } },
+    { kind: 'action', title: 'Replay Quick Tour', detail: 'Walk through GODMODƎ highlights', keywords: 'tour onboarding walkthrough guide', run: () => { window.SetupUI?.openTour?.(); } },
     { kind: 'action', title: 'Check for Updates', detail: 'Check GitHub Releases for a newer G0DM0D3 version (zero telemetry)', keywords: 'update upgrade version release latest check', run: () => { window.checkForUpdates?.({ openSettings: true }); } },
     { kind: 'action', title: 'Settings (⌘,)', detail: 'General preferences and adaptive recovery', keywords: 'preferences theme font recovery settings', run: () => openSettings('general') },
   ];
@@ -6459,11 +8169,11 @@ function runCommand(index) {
   commandReturnFocus = null;
   $('#command-palette-dialog')?.close();
   if (narrowLayout.matches) { setSidebar(false); setInspector(false); }
-  setTimeout(() => command.run(), 0);
+  command.run();
 }
 
 function renderEvidence(task) {
-  if (task.completionKind === 'answered') { $('#evidence').innerHTML = `<p class="evidence-note">${escapeHTML(task.outcome?.kind === 'declined' ? 'Request declined. No code verification was performed.' : 'Reply received. No code verification was performed.')}</p>`; return; }
+  if (['answered', 'imported'].includes(task.completionKind)) { $('#evidence').innerHTML = `<p class="evidence-note">${escapeHTML(task.completionKind === 'imported' ? 'Imported conversation history. No code verification was performed.' : task.outcome?.kind === 'declined' ? 'Request declined. No code verification was performed.' : 'Reply received. No code verification was performed.')}</p>`; return; }
   const verification = task.verification;
   const provider = providerById(task.providerId);
   const observedKinds = taskProviders(task).map((id) => providerById(id)?.kind).filter(Boolean);
@@ -6503,7 +8213,7 @@ function renderRouting(task) {
   const changed = routeTaskId !== task.id;
   if (changed) { routeTaskId = task.id; routeDirty = false; setText('#route-feedback', ''); }
   if ($('#settings-dialog')?.open && !settingsTaskId) return;
-  const answered = task.workspaceKind === 'conversation' && task.completionKind === 'answered';
+  const answered = task.workspaceKind === 'conversation' && ['answered', 'imported'].includes(task.completionKind);
   const blocked = (TERMINAL.has(task.status) && !answered) || task.draining || isCrewBusy(task);
   const routeBase = Array.isArray(task.pendingProviders) && task.pendingProviders.length ? task.pendingProviders : taskProviders(task);
   const current = routeDirty && !changed ? new Set($$('#route-options input:checked').map(input => input.value)) : new Set(routeBase);
@@ -6537,6 +8247,9 @@ function renderSelected(data, force = false, opts = {}) {
   const previous = selectedData?.task;
   if (previous?.id === task.id && (Number(task.version) < Number(previous.version) || (Number(task.version) === Number(previous.version) && Number(task.eventSeq) < Number(previous.eventSeq)))) return;
   if (previous?.id === task.id) {
+    const enteredRecovery = task.status === 'recovering' && previous.status !== 'recovering';
+    const bumpedRecovery = Number(task.recoveries || 0) > Number(previous.recoveries || 0);
+    if (enteredRecovery || bumpedRecovery) triggerGodmodeSurge();
     if (!previous.pendingApproval && task.pendingApproval && task.status !== 'cancelled') {
       const tool = task.pendingApproval?.tool ? ` (${task.pendingApproval.tool})` : '';
       window.G0DAlerts?.notifyEvent('approval', {
@@ -6563,9 +8276,7 @@ function renderSelected(data, force = false, opts = {}) {
     }
   }
   selectedData = data;
-  if (isCodingWorkspaceTask(task) && appMode !== 'godcode') {
-    applyAppMode('godcode', { persist: false, notify: false, switchView: false });
-  }
+  syncWorkspaceContext(task);
   const project = projectLabel(task);
   if (project) projectLabels.set(task.id, project);
   setText('#workspace-context', task.codeWorkspace?.repository || project || (task.workspaceKind === 'conversation' ? 'Conversation' : 'Local workspace'));
@@ -6575,9 +8286,22 @@ function renderSelected(data, force = false, opts = {}) {
   setVisible('#welcome', false);
   setVisible('#welcome-links', false);
   setVisible('#task-workspace', true);
+  document.body.classList.remove('is-home-view');
   manageStream(task);
   window.G0DBrowserLive?.syncTask(task);
-  const signature = JSON.stringify(data);
+  const signature = JSON.stringify([
+    task.id, task.version, task.eventSeq, task.epoch, task.status, task.updatedAt,
+    task.planMode, task.effort, task.providerId, task.title, task.completionKind,
+    Boolean(data.crewBusy), data.crew?.status || '',
+    (data.files || []).length, (data.diff || []).length, (data.sourceApplications || []).length,
+    task.pendingApproval?.id || null, task.blocker?.code || null, task.blocker?.message || null,
+    (task.todos || []).map(t => `${t.id}:${t.status}:${t.text}`).join('|'),
+    Boolean(task.draining),
+    (task.pendingMessages || []).length,
+    (task.deferredMessages || []).length,
+    Boolean(state.privacy?.settings?.localOnly),
+    Boolean(state.privacy?.settings?.ephemeralSession),
+  ]);
   if (!force && signature === detailSignature) return;
   window.G0DConclave?.syncTask(task);
   window.G0DVisualizer?.onTaskChanged?.(task?.id);
@@ -6614,6 +8338,8 @@ function renderSelected(data, force = false, opts = {}) {
   const tierCounter = provider?.tier ? `<span title="Active provider tier"><strong>${escapeHTML(provider.tier)}</strong> tier</span>` : '';
   const modeCounter = `<span title="Execution mode"><strong>${escapeHTML(task.planMode ? 'Plan' : 'Build')}</strong> mode</span>`;
   $('#task-counters').innerHTML = `<span title="Model requests used / call limit"><strong>${escapeHTML(task.calls ?? 0)} / ${escapeHTML(task.policy?.maxCalls ?? '—')}</strong> calls</span><span title="Recovery attempts used / limit"><strong>${escapeHTML(task.recoveries ?? 0)} / ${escapeHTML(task.policy?.maxAttempts ?? '—')}</strong> recoveries</span>${tierCounter}${modeCounter}${usageHtml}`;
+  renderSovereigntySummary(task, events);
+  renderBranchLineage(task);
   const files = Array.isArray(data.files) ? data.files : [];
   const diff = Array.isArray(data.diff) ? data.diff : [];
   const eventCount = data.eventCount ?? events.length;
@@ -6632,9 +8358,12 @@ function renderSelected(data, force = false, opts = {}) {
   const progress = $('#task-progress');
   if (progress) progress.classList.toggle('hidden', !ACTIVE.has(task.status));
   renderTimeline(events, eventCount, task);
-  renderActivity(events, eventCount);
-  renderChanges(diff);
-  renderFiles(files);
+  if (currentTab === 'activity') { dirtyTabs.activity = false; renderActivity(events, eventCount); }
+  else dirtyTabs.activity = true;
+  if (currentTab === 'changes') { dirtyTabs.changes = false; renderChanges(diff); }
+  else dirtyTabs.changes = true;
+  if (currentTab === 'files') { dirtyTabs.files = false; renderFiles(files); }
+  else dirtyTabs.files = true;
   renderEvidence(task);
   loadCheckpoints(task);
   renderPolicy(task);
@@ -6656,18 +8385,31 @@ function renderSelected(data, force = false, opts = {}) {
   syncArtifactDockForTask(data, taskChanged);
 }
 
+function findTrailingUnclosedFence(text) {
+  const re = /```([a-zA-Z0-9_.-]*)\r?\n|```/g;
+  let open = null, m;
+  while ((m = re.exec(text)) !== null) {
+    if (open) {
+      open = null;
+    } else {
+      open = { index: m.index, len: m[0].length, lang: m[1] || 'code' };
+    }
+  }
+  return open;
+}
+
 function renderStreamTextMarkup(text) {
   // Keep huge streaming fenced code blocks (like 40KB HTML artifacts) inside a bounded live card
   // instead of flooding the entire chat viewport with raw HTML while streaming.
-  const fenceMatch = /```([a-zA-Z0-9_.-]*)\r?\n/.exec(text);
-  if (fenceMatch && text.length - fenceMatch.index > 1200) {
-    const before = text.slice(0, fenceMatch.index).trim();
-    const lang = (fenceMatch[1] || 'code').toUpperCase();
-    const codeBody = text.slice(fenceMatch.index + fenceMatch[0].length).replace(/\r?\n```\s*$/, '');
+  const openFence = findTrailingUnclosedFence(text);
+  if (openFence && text.length - openFence.index > 1200) {
+    const before = text.slice(0, openFence.index).trim();
+    const lang = openFence.lang.toUpperCase();
+    const codeBody = text.slice(openFence.index + openFence.len);
     const tail = codeBody.length > 4000 ? '…\n' + codeBody.slice(-4000) : codeBody;
-    return `<div class="message-body">${before ? `<p class="stream-text stream-prose">${escapeHTML(before)}</p>` : ''}<div class="stream-code-card"><div class="stream-code-head"><span>${escapeHTML(lang)}</span><span class="stream-code-meta">streaming · ${escapeHTML(codeBody.length.toLocaleString())} chars</span></div><pre class="stream-code-body">${escapeHTML(tail)}<span class="stream-cursor" aria-hidden="true"></span></pre></div></div>`;
+    return `<div class="message-body">${before ? `<div class="stream-md-prose">${formatMessageBody(before, true)}</div>` : ''}<div class="stream-code-card"><div class="stream-code-head"><span>${escapeHTML(lang)}</span><span class="stream-code-meta">streaming · ${escapeHTML(codeBody.length.toLocaleString())} chars</span></div><pre class="stream-code-body">${escapeHTML(tail)}<span class="stream-cursor" aria-hidden="true"></span></pre></div></div>`;
   }
-  return `<div class="message-body"><p class="stream-text">${escapeHTML(text)}<span class="stream-cursor" aria-hidden="true"></span></p></div>`;
+  return `<div class="message-body"><div class="stream-md-body">${formatMessageBody(text, true)}<span class="stream-cursor" aria-hidden="true"></span></div></div>`;
 }
 
 function formatLiveThinkingMeta(thinkingText, isActivelyThinking, isOpen) {
@@ -6677,55 +8419,162 @@ function formatLiveThinkingMeta(thinkingText, isActivelyThinking, isOpen) {
   return size;
 }
 
+function formatStreamVelocity() {
+  if (!streamText) return '';
+  const started = streamTextStartedAt || streamTurnStartedAt || Date.now();
+  const elapsedSec = Math.max(0.1, (Date.now() - started) / 1000);
+  if (streamText.length < 16 || elapsedSec < 0.35) return 'Streaming…';
+  const estTokens = Math.max(1, Math.round(streamText.length / 4));
+  const rate = Math.max(1, Math.round(estTokens / elapsedSec));
+  return `Streaming · ~${rate} tok/s · ${elapsedSec.toFixed(1)}s`;
+}
+
+function triggerGodmodeSurge() {
+  if (document.documentElement.dataset.themeMotion === 'paused') return;
+  document.body.classList.remove('godmode-surge');
+  void document.body.offsetWidth;
+  document.body.classList.add('godmode-surge');
+  clearTimeout(godmodeSurgeTimer);
+  godmodeSurgeTimer = setTimeout(() => {
+    document.body.classList.remove('godmode-surge');
+  }, 980);
+}
+
+function syncEnginePresence(task = selectedData?.task || null) {
+  let phase = 'idle';
+  let activity = 0;
+  const swarmLive = Boolean($('#conclave-toggle-btn')?.classList.contains('is-active-swarm'));
+  if (task?.pendingApproval && task.status !== 'cancelled') {
+    phase = 'approval';
+    activity = 0.25;
+  } else if (task?.status === 'recovering') {
+    phase = 'recovering';
+    activity = 0.95;
+  } else if (swarmLive) {
+    phase = 'swarm';
+    activity = 0.85;
+  } else if (task && ACTIVE.has(task.status)) {
+    if (streamToolName) {
+      phase = 'tool';
+      activity = 0.68;
+    } else if (streamText) {
+      phase = 'streaming';
+      activity = 0.74;
+    } else {
+      phase = 'thinking';
+      activity = 0.48;
+    }
+  }
+  if (document.body.dataset.enginePhase !== phase) {
+    document.body.dataset.enginePhase = phase;
+  }
+  window.G0DThemes?.setActivityLevel?.(activity);
+}
+
+let streamThinkingTall = false;
+let streamThinkingPinned = true;
+
 function buildStreamPreviewHtml(openDetails = null) {
   if (!streamText && !streamThinking) return '';
   const liveKey = `thinking-live-${streamTaskId || 'active'}`;
   const isOpen = openDetails ? openDetails.has(liveKey) : streamThinkingExpanded;
   const isActivelyThinking = Boolean(streamThinking && !streamText);
+  const tallCls = streamThinkingTall ? ' is-tall' : '';
+  const followCls = (isActivelyThinking && isOpen && !streamThinkingPinned) ? '' : ' hidden';
   const thinkingPart = streamThinking
-    ? `<details class="thinking-block thinking-live${isActivelyThinking ? ' is-streaming' : ''}" data-disclosure="${escapeHTML(liveKey)}" ${isOpen ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span class="thinking-label">${isActivelyThinking ? 'Reasoning' : 'Thought'}</span>${isActivelyThinking ? '<span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>' : ''}<span class="thinking-meta">${escapeHTML(formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen))}</span></summary><pre class="thinking-body stream-thinking-body" tabindex="0" role="region" aria-label="Live model reasoning">${escapeHTML(streamThinking)}</pre></details>`
+    ? `<details class="thinking-block thinking-live${isActivelyThinking ? ' is-streaming' : ''}${tallCls}" data-disclosure="${escapeHTML(liveKey)}" ${isOpen ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span class="thinking-label">${isActivelyThinking ? 'Reasoning' : 'Thought'}</span>${isActivelyThinking ? '<span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>' : ''}<span class="thinking-meta">${escapeHTML(formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen))}</span><button type="button" class="thinking-follow-btn${followCls}" data-thinking-follow title="Scroll back to live thinking tokens">↓ Live</button><button type="button" class="thinking-expand-btn" data-expand-thinking aria-pressed="${streamThinkingTall ? 'true' : 'false'}" title="${streamThinkingTall ? 'Restore thinking box height' : 'Expand thinking box height'}" aria-label="${streamThinkingTall ? 'Restore thinking box height' : 'Expand thinking box height'}">${streamThinkingTall ? '⤡' : '⤢'}</button></summary><pre class="thinking-body stream-thinking-body" tabindex="0" role="region" aria-label="Live model reasoning">${escapeHTML(streamThinking)}</pre></details>`
     : '';
   const textPart = streamText ? renderStreamTextMarkup(streamText) : '';
-  return `<div class="stream-preview"><div class="message message-assistant"><div class="message-avatar" aria-hidden="true"></div><div class="message-main">${thinkingPart}${textPart}</div></div></div>`;
+  const paceLabel = streamText ? formatStreamVelocity() : '';
+  const footPart = paceLabel
+    ? `<div class="stream-live-foot"><span class="stream-live-dot" aria-hidden="true"></span><span class="stream-live-rate">${escapeHTML(paceLabel)}</span></div>`
+    : '';
+  return `<div class="stream-preview"><div class="message message-assistant"><div class="message-avatar" aria-hidden="true"></div><div class="message-main">${thinkingPart}${textPart}${footPart}</div></div></div>`;
 }
 
+function wireLiveThinkingScroll(slot) {
+  const pre = $('.stream-thinking-body', slot);
+  if (!pre || pre.dataset.scrollWired === '1') return;
+  pre.dataset.scrollWired = '1';
+  pre.addEventListener('scroll', () => {
+    const dist = pre.scrollHeight - pre.scrollTop - pre.clientHeight;
+    streamThinkingPinned = dist < 28;
+    const followBtn = pre.closest('.thinking-live')?.querySelector('[data-thinking-follow]');
+    if (followBtn) followBtn.classList.toggle('hidden', streamThinkingPinned || !Boolean(streamThinking && !streamText));
+  }, { passive: true });
+}
+
+let streamFlushRaf = 0;
+function scheduleStreamFlush() {
+  if (streamFlushRaf) return;
+  streamFlushRaf = requestAnimationFrame(() => {
+    streamFlushRaf = 0;
+    updateLiveStreamSlot();
+  });
+}
+
+let streamMdLastRenderAt = 0;
+let streamMdTrailTimer = null;
 function updateLiveStreamSlot() {
   const slot = $('#stream-slot');
   if (!slot) return;
   const scroller = $('#task-content');
-  const wasNearBottom = Boolean(scroller && (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 140));
+  const distBefore = scroller ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) : 0;
+  const shouldFollow = Boolean(scroller && autoFollowPinned && distBefore < 95);
   if (!streamText && !streamThinking) { slot.innerHTML = ''; updateLatestButton(); return; }
   const existingThinking = $('.stream-thinking-body', slot);
   const existingCode = $('.stream-code-body', slot);
-  const existingText = $('.stream-text:not(.stream-prose)', slot);
-  const wantsCodeCard = Boolean(streamText && /```[a-zA-Z0-9_.-]*\r?\n/.test(streamText) && (streamText.length - streamText.search(/```[a-zA-Z0-9_.-]*\r?\n/) > 1200));
+  const existingMd = $('.stream-md-body', slot);
+  const openFenceCheck = findTrailingUnclosedFence(streamText);
+  const wantsCodeCard = Boolean(streamText && openFenceCheck && (streamText.length - openFenceCheck.index > 1200));
   const needsStructure = (Boolean(streamThinking) !== Boolean(existingThinking))
-    || (Boolean(streamText) !== Boolean(existingText || existingCode))
+    || (Boolean(streamText) !== Boolean(existingMd || existingCode))
     || (wantsCodeCard !== Boolean(existingCode));
   if (needsStructure) {
     const liveDetails = $('.thinking-block.thinking-live', slot);
+    const prevThinkPre = $('.stream-thinking-body', slot);
+    const prevThinkScroll = prevThinkPre ? prevThinkPre.scrollTop : null;
+    const prevThinkHeight = prevThinkPre ? prevThinkPre.style.height : '';
     const keepOpen = liveDetails ? liveDetails.open : streamThinkingExpanded;
     streamThinkingExpanded = keepOpen;
     slot.innerHTML = buildStreamPreviewHtml();
+    streamMdLastRenderAt = Date.now();
     const nextDetails = $('.thinking-block.thinking-live', slot);
     if (nextDetails) nextDetails.open = keepOpen;
+    wireLiveThinkingScroll(slot);
+    const nextThinkPre = $('.stream-thinking-body', slot);
+    if (nextThinkPre) {
+      if (prevThinkHeight) nextThinkPre.style.height = prevThinkHeight;
+      if (keepOpen) {
+        if (!streamThinkingPinned && prevThinkScroll !== null) nextThinkPre.scrollTop = prevThinkScroll;
+        else nextThinkPre.scrollTop = nextThinkPre.scrollHeight;
+      }
+    }
   } else {
     if (existingThinking) {
+      wireLiveThinkingScroll(slot);
       const liveDetails = $('.thinking-block.thinking-live', slot);
       const isActivelyThinking = Boolean(streamThinking && !streamText);
       const isOpen = Boolean(liveDetails?.open);
-      const nearInnerThink = !isOpen || (existingThinking.scrollHeight - existingThinking.scrollTop - existingThinking.clientHeight < 60);
+      const savedScrollTop = existingThinking.scrollTop;
+      const distBeforeThink = existingThinking.scrollHeight - savedScrollTop - existingThinking.clientHeight;
+      const nearInnerThink = !isOpen || (streamThinkingPinned && distBeforeThink < 48);
       existingThinking.textContent = streamThinking;
-      if (isOpen && nearInnerThink) existingThinking.scrollTop = existingThinking.scrollHeight;
+      if (isOpen) {
+        if (nearInnerThink) existingThinking.scrollTop = existingThinking.scrollHeight;
+        else existingThinking.scrollTop = savedScrollTop;
+      }
       if (liveDetails) {
         liveDetails.classList.toggle('is-streaming', isActivelyThinking);
         const metaEl = $('.thinking-meta', liveDetails);
         if (metaEl) metaEl.textContent = formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen);
+        const followBtn = $('[data-thinking-follow]', liveDetails);
+        if (followBtn) followBtn.classList.toggle('hidden', !isActivelyThinking || !isOpen || streamThinkingPinned);
       }
     }
     if (existingCode) {
-      const fenceMatch = /```([a-zA-Z0-9_.-]*)\r?\n/.exec(streamText);
-      const codeBody = fenceMatch ? streamText.slice(fenceMatch.index + fenceMatch[0].length).replace(/\r?\n```\s*$/, '') : streamText;
+      const openF = findTrailingUnclosedFence(streamText);
+      const codeBody = openF ? streamText.slice(openF.index + openF.len) : streamText;
       const tail = codeBody.length > 4000 ? '…\n' + codeBody.slice(-4000) : codeBody;
       const metaEl = $('.stream-code-meta', slot);
       if (metaEl) metaEl.textContent = `streaming · ${codeBody.length.toLocaleString()} chars`;
@@ -6736,22 +8585,21 @@ function updateLiveStreamSlot() {
       span.setAttribute('aria-hidden', 'true');
       existingCode.appendChild(span);
       if (nearInnerCode) existingCode.scrollTop = existingCode.scrollHeight;
-    } else if (existingText) {
-      const streamBody = existingText.closest('.stream-preview .message-body');
-      const nearInnerBody = !streamBody || (streamBody.scrollHeight - streamBody.scrollTop - streamBody.clientHeight < 60);
-      const cursor = $('.stream-cursor', existingText);
-      existingText.textContent = streamText;
-      if (cursor) existingText.appendChild(cursor);
-      else {
-        const span = document.createElement('span');
-        span.className = 'stream-cursor';
-        span.setAttribute('aria-hidden', 'true');
-        existingText.appendChild(span);
+    } else if (existingMd) {
+      const now = Date.now();
+      if (now - streamMdLastRenderAt >= 75 || streamText.length < 240) {
+        clearTimeout(streamMdTrailTimer);
+        streamMdTrailTimer = null;
+        streamMdLastRenderAt = now;
+        existingMd.innerHTML = `${formatMessageBody(streamText, true)}<span class="stream-cursor" aria-hidden="true"></span>`;
+      } else if (!streamMdTrailTimer) {
+        streamMdTrailTimer = setTimeout(() => { streamMdTrailTimer = null; scheduleStreamFlush(); }, 80);
       }
-      if (streamBody && nearInnerBody) streamBody.scrollTop = streamBody.scrollHeight;
     }
+    const rateEl = $('.stream-live-rate', slot);
+    if (rateEl && streamText) rateEl.textContent = formatStreamVelocity();
   }
-  if (scroller && wasNearBottom) {
+  if (scroller && shouldFollow) {
     scroller.scrollTop = scroller.scrollHeight;
   }
   updateLatestButton();
@@ -6773,36 +8621,59 @@ function syncLiveElapsedTimer(active) {
   }
 }
 
+let streamBackoffMs = 0;
+let streamRetryUntil = 0;
+let streamLastTaskId = null;
+
 function manageStream(task) {
   const isActive = Boolean(task && ACTIVE.has(task.status));
-  syncLiveElapsedTimer(isActive);
   const shouldStream = Boolean(task && (isActive || window.G0DBrowserLive?.isOpen?.()));
   if (!isActive && (streamText || streamThinking || streamToolName)) {
     streamText = '';
     streamThinking = '';
     streamToolName = '';
+    streamTextStartedAt = 0;
+    streamThinkingPinned = true;
+    streamThinkingTall = false;
     const slot = $('#stream-slot');
     if (slot) slot.innerHTML = '';
   }
+  syncEnginePresence(task);
   if (shouldStream && streamTaskId !== task.id) {
+    if (streamLastTaskId === task.id && Date.now() < streamRetryUntil) {
+      syncLiveElapsedTimer(isActive);
+      return;
+    }
+    if (streamLastTaskId !== task.id) { streamBackoffMs = 0; streamRetryUntil = 0; streamLastTaskId = task.id; }
     disconnectStream();
     streamTaskId = task.id;
     streamText = '';
     streamThinking = '';
     streamThinkingExpanded = Boolean(qolPrefs.expandThinking);
+    streamThinkingPinned = true;
+    streamThinkingTall = false;
     streamTurnStartedAt = Date.now();
+    streamTextStartedAt = 0;
+    syncLiveElapsedTimer(isActive);
+    syncEnginePresence(task);
     try {
       const source = new EventSource(`/api/tasks/${encodeURIComponent(task.id)}/stream`);
       streamSource = source;
       let hadStreamError = false;
       source.onopen = () => {
         if (streamSource !== source || streamTaskId !== task.id) return;
+        streamBackoffMs = 0;
+        streamRetryUntil = 0;
         if (!hadStreamError) return;
         hadStreamError = false;
         streamText = '';
         streamThinking = '';
         streamToolName = '';
+        streamTextStartedAt = 0;
+        streamThinkingPinned = true;
+        streamThinkingTall = false;
         updateLiveStreamSlot();
+        syncEnginePresence(selectedData?.task || task);
         refresh();
         if (window.G0DBrowserLive?.isOpen?.()) window.G0DBrowserLive.resync?.(task.id);
         if (window.G0DConclave?.isOpen?.()) window.G0DConclave.loadSnapshot?.(task.id);
@@ -6815,8 +8686,11 @@ function manageStream(task) {
             streamText = '';
             streamThinking = '';
             streamThinkingExpanded = Boolean(qolPrefs.expandThinking);
+            streamThinkingPinned = true;
+            streamThinkingTall = false;
             streamToolName = '';
             streamTurnStartedAt = Date.now();
+            streamTextStartedAt = 0;
             const elapsedEl = $('.live-work-elapsed[data-turn-started]');
             if (elapsedEl) {
               elapsedEl.dataset.turnStarted = String(streamTurnStartedAt);
@@ -6825,6 +8699,7 @@ function manageStream(task) {
             const ticker0 = $('#live-rail-thought');
             if (ticker0) { ticker0.textContent = ''; ticker0.classList.add('hidden'); }
             updateLiveStreamSlot();
+            syncEnginePresence(selectedData?.task || task);
           } else if (delta.type === 'thinking' && delta.text) {
             streamThinking += delta.text;
             streamToolName = '';
@@ -6834,28 +8709,41 @@ function manageStream(task) {
               ticker.textContent = snippet;
               ticker.classList.toggle('hidden', !snippet);
             }
-            updateLiveStreamSlot();
+            scheduleStreamFlush();
+            syncEnginePresence(selectedData?.task || task);
           } else if (delta.type === 'text' && delta.text) {
+            if (!streamText) streamTextStartedAt = Date.now();
             streamText += delta.text;
             streamToolName = '';
-            updateLiveStreamSlot();
+            scheduleStreamFlush();
+            syncEnginePresence(selectedData?.task || task);
           } else if (delta.type === 'tool.start') {
             streamToolName = delta.name || '';
             streamText = '';
             streamThinking = '';
+            streamThinkingPinned = true;
+            streamThinkingTall = false;
+            streamTextStartedAt = 0;
+            $('#panel-commands')?.querySelectorAll('.terminal-live-block').forEach(el => el.remove());
             const ticker1 = $('#live-rail-thought');
             if (ticker1) { ticker1.textContent = ''; ticker1.classList.add('hidden'); }
             updateLiveStreamSlot();
+            syncEnginePresence(selectedData?.task || task);
             const phaseEl = $('.activity-phase-text') || $('.activity-label');
             if (phaseEl) phaseEl.textContent = toolPhaseLabel(delta.name, delta.args).replace(/…$/, '');
           } else if (delta.type === 'command.chunk' && delta.text) {
             const panel = $('#panel-commands');
-            if (panel) {
+            if (panel && selectedId === task.id) {
               let live = panel.querySelector('.terminal-live-block');
+              if (live && live.dataset.taskId && live.dataset.taskId !== task.id) {
+                live.remove();
+                live = null;
+              }
               if (!live) {
                 const emu = panel.querySelector('.terminal-emulator') || (() => { panel.innerHTML = '<div class="terminal-emulator" role="log" aria-label="Terminal output"></div>'; return panel.querySelector('.terminal-emulator'); })();
                 live = document.createElement('div');
                 live.className = 'terminal-block terminal-live-block';
+                live.dataset.taskId = task.id;
                 live.innerHTML = `<div class="terminal-prompt"><span class="terminal-ps1">$</span><span class="terminal-cmd">${escapeHTML(delta.command || 'command')}</span><span class="terminal-exit">running…</span></div><pre class="terminal-output"></pre>`;
                 emu.append(live);
               }
@@ -6870,13 +8758,19 @@ function manageStream(task) {
             window.G0DVisualizer?.onReadyEvent(task.id, delta);
           } else if (delta.type === 'tool.completed') {
             streamToolName = '';
+            $('#panel-commands')?.querySelectorAll('.terminal-live-block').forEach(el => el.remove());
+            syncEnginePresence(selectedData?.task || task);
             window.G0DVisualizer?.scheduleTelemetryPush(task.id);
             const phaseEl = $('.activity-phase-text') || $('.activity-label');
             if (phaseEl) phaseEl.textContent = 'Thinking';
             if (delta.ok && ['repo.write', 'repo.patch', 'repo.delete', 'repo.move', 'git.commit', 'task.todo'].includes(delta.name)) {
               setTimeout(refresh, 350);
             }
-          } else if (delta.type === 'permission.requested' || delta.type === 'todos.updated') {
+          } else if (delta.type === 'permission.requested' || delta.type === 'todos.updated' || delta.type === 'task.todo') {
+            if ((delta.type === 'task.todo' || delta.type === 'todos.updated') && Array.isArray(delta.items) && selectedData?.task?.id === task.id) {
+              selectedData.task.todos = delta.items;
+              renderTodoStrip(selectedData.task);
+            }
             window.G0DConclave?.ingestStreamEvent(delta);
             setTimeout(refresh, 150);
           } else if (delta.type === 'browser.frame' || delta.type === 'browser.activity' || delta.type === 'browser.status' || delta.type === 'browser.closed') {
@@ -6909,12 +8803,23 @@ function manageStream(task) {
       };
       source.onerror = () => {
         if (streamSource !== source) return;
-        if (source.readyState === EventSource.CLOSED) disconnectStream();
-        else hadStreamError = true;
+        if (source.readyState === EventSource.CLOSED) {
+          streamBackoffMs = Math.min(15000, Math.max(1500, (streamBackoffMs || 750) * 2));
+          streamRetryUntil = Date.now() + streamBackoffMs;
+          const retryDelay = streamBackoffMs + 60;
+          disconnectStream();
+          setTimeout(() => {
+            if (!streamSource && selectedData?.task && ACTIVE.has(selectedData.task.status)) {
+              manageStream(selectedData.task);
+            }
+          }, retryDelay);
+        } else hadStreamError = true;
       };
     } catch { disconnectStream(); }
   } else if (!shouldStream) {
     disconnectStream();
+  } else {
+    syncLiveElapsedTimer(isActive);
   }
 }
 function disconnectStream() {
@@ -6923,15 +8828,21 @@ function disconnectStream() {
   streamText = '';
   streamThinking = '';
   streamThinkingExpanded = false;
+  streamThinkingTall = false;
+  streamThinkingPinned = true;
   streamToolName = '';
   streamTurnStartedAt = 0;
+  streamTextStartedAt = 0;
   syncLiveElapsedTimer(false);
   const slot = $('#stream-slot');
   if (slot) slot.innerHTML = '';
+  $('#panel-commands')?.querySelectorAll('.terminal-live-block').forEach(el => el.remove());
+  syncEnginePresence(null);
 }
 window.syncActiveTaskStream = () => manageStream(selectedData?.task || null);
 
 function renderEmpty() {
+  document.body.classList.add('is-home-view');
   setVisible('#initial-loading', false);
   setVisible('#welcome', true);
   setVisible('#welcome-links', false);
@@ -6940,15 +8851,21 @@ function renderEmpty() {
   const hasProviders = liveProviders().length > 0;
   setVisible('#welcome-setup', !hasProviders);
   setVisible('#composer-suggestions', false);
+  const emptySig = JSON.stringify([hasProviders, pendingProject?.path || '', pendingProject?.name || '']);
+  if ($('#welcome')?.dataset.emptySig === emptySig && !$('#welcome').classList.contains('hidden')) {
+    syncEnginePresence(null);
+    return;
+  }
+  if ($('#welcome')) $('#welcome').dataset.emptySig = emptySig;
   renderPolicy(null);
   $('#evidence').innerHTML = '<div class="inspector-empty"><span aria-hidden="true">◎</span><p>Select a task.</p></div>';
   loadCheckpoints(null);
-  setText('#workspace-context', appMode === 'godcode' ? 'GODCODƎ' : 'GODMODƎ');
-  setText('#workspace-subcontext', appMode === 'godcode' ? 'New thread' : 'New chat');
-  renderStarterSuggestions();
+  setText('#workspace-context', pendingProject?.name || 'GODMODƎ');
+  setText('#workspace-subcontext', pendingProject?.path ? 'Project workspace' : 'New chat');
+  syncWorkspaceContext(null);
   setText('#workspace-path', 'Select a task.');
   $('#workspace-path').removeAttribute('title');
-  renderComposer();
+  syncEnginePresence(null);
 }
 
 async function selectTask(id) {
@@ -6957,6 +8874,7 @@ async function selectTask(id) {
     lastDetectedArtifact = null;
     splitPaneFile = null;
     diffCommentTarget = null;
+    fileJumpTarget = null;
     closeArtifactDock({ recordDismiss: false });
     window.G0DVisualizer?.onTaskChanged?.(id);
     composerAutocompleteState.hide?.();
@@ -7017,8 +8935,12 @@ async function refresh() {
       return;
     }
     Object.assign(state, data);
+    if (data.overseer) overseerData = data.overseer;
+    if (data.overwatch) overwatchData = data.overwatch;
+    if (data.advisor) advisorData = data.advisor;
     syncSecurityPostureChrome(state.privacy);
     renderOverseerEdge();
+    if ($('#settings-dialog')?.open && typeof renderOverseerSection === 'function') renderOverseerSection();
     if (typeof loadPromptLibrary === 'function' && data.promptCommandRevision !== promptRevision)
       await loadPromptLibrary(data.promptCommandRevision);
     state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
@@ -7058,16 +8980,38 @@ async function refresh() {
     updateHeaderServicesBadge();
     if (!servicesLoadedOnce && !servicesBusy) loadServices();
     setVisible('#global-error', false);
-    setText('#version-label', data.version ? `v${data.version}` : 'MVP');
+    const verStr = data.version ? `v${data.version}` : 'MVP';
+    setText('#version-label', verStr);
+    const aboutBtn = $('#about-open');
+    if (aboutBtn && data.version) {
+      aboutBtn.title = `About G0DM0D3 (${verStr})`;
+      aboutBtn.setAttribute('aria-label', `About G0DM0D3 (${verStr})`);
+    }
     renderTasks();
+    if (selectedData?.task) renderBranchLineage(selectedData.task);
     renderFixtures();
     if (!selectedId && state.tasks.length && !welcomeRequested) {
       await selectTask(state.tasks[0].id);
     } else if (selectedId) {
       const id = selectedId;
       const version = selectionVersion;
-      const detail = await api(`/api/tasks/${encodeURIComponent(id)}`);
-      if (id === selectedId && version === selectionVersion) renderSelected(detail);
+      const curTask = selectedData?.task?.id === id ? selectedData.task : null;
+      const qs = curTask
+        ? `?sinceVersion=${encodeURIComponent(curTask.version ?? 0)}&sinceEventSeq=${encodeURIComponent(curTask.eventSeq ?? 0)}&sinceEpoch=${encodeURIComponent(curTask.epoch ?? 0)}&sinceCrew=${encodeURIComponent(`${selectedData.crewBusy ? 1 : 0}:${selectedData.crew?.status || ''}:${(selectedData.sourceApplications || []).length}:${curTask.draining ? 1 : 0}:${(curTask.pendingMessages || []).length}:${(curTask.deferredMessages || []).length}:${curTask.sourceBusy ? 1 : 0}`)}`
+        : '';
+      const resp = await fetch(`/api/tasks/${encodeURIComponent(id)}${qs}`, {
+        headers: { 'Content-Type': 'application/json', 'X-G0D-Request': '1' },
+        cache: 'no-store',
+      });
+      if (resp.status !== 304) {
+        const type = resp.headers.get('content-type') ?? '';
+        const detail = type.includes('json') ? await resp.json() : { error: await resp.text() };
+        if (!resp.ok) throw Object.assign(new Error(typeof detail.error === 'string' ? detail.error : detail.error?.message ?? detail.message ?? `Request failed (${resp.status}).`), { status: resp.status });
+        if (id === selectedId && version === selectionVersion) renderSelected(detail);
+      } else if (id === selectedId && selectedData?.task && ACTIVE.has(selectedData.task.status) && !streamSource) {
+        // Re-attach SSE stream even on 304 Not Modified while a long LLM turn is actively streaming.
+        manageStream(selectedData.task);
+      }
     } else renderEmpty();
     if ($('#benchmark-dialog').open) renderBenchmark(state.benchmark);
     if ($('#about-dialog').open) renderAbout();
@@ -7299,8 +9243,11 @@ async function saveRoute(event, catalogRoute) {
   if (!selectedId || routeTaskId !== selectedId || routeBusy || isCrewBusy()) return;
   const taskId = selectedId;
   const preferred = $('#route-preferred').value;
-  const primaryChanged = preferred !== taskProviders(selectedData.task)[0];
-  const providerIds = catalogId(preferred) ? catalogRoute || [preferred] : primaryChanged ? [preferred] : orderedProviders([...new Set([...$$('#route-options input:checked').map(input => input.value), preferred])].filter(Boolean), preferred);
+  const existingRoute = taskProviders(selectedData.task);
+  const primaryChanged = preferred !== existingRoute[0];
+  const providerIds = catalogId(preferred)
+    ? (catalogRoute || (existingRoute[0] === preferred ? existingRoute.filter(catalogId) : [preferred]))
+    : primaryChanged ? [preferred] : orderedProviders([...new Set([...$$('#route-options input:checked').map(input => input.value), preferred])].filter(Boolean), preferred);
   if (!providerIds.length) { setText('#route-feedback', 'Select at least one configured provider.'); $('#route-feedback').classList.add('error'); return; }
   const focus = document.activeElement?.closest('#route-form input');
   const focusKey = focus ? {name:focus.name,value:focus.value} : null;
@@ -7314,7 +9261,7 @@ async function saveRoute(event, catalogRoute) {
     if (selectedId !== taskId) return;
     routeDirty = false;
     if (task && selectedData) renderSelected({ ...selectedData, task }, true);
-    setText('#route-feedback', task?.pendingProviders?.length ? 'Queued for your next message.' : task?.completionKind === 'answered' ? 'Saved for your next message.' : 'Saved.');
+    setText('#route-feedback', task?.pendingProviders?.length ? 'Queued for your next message.' : ['answered', 'imported'].includes(task?.completionKind) ? 'Saved for your next message.' : 'Saved.');
     await refresh();
   } catch (error) { if (selectedId === taskId) { routeDirty=false; setText('#route-feedback', error.message); $('#route-feedback').classList.add('error'); } }
   finally { routeBusy = false; if (selectedData?.task) renderRouting(selectedData.task); if (focusKey && selectedId === taskId && $('#settings-dialog').open && settingsPane === 'models' && document.activeElement === document.body) $$('#route-form input').find(input=>input.name===focusKey.name && input.value===focusKey.value)?.focus({preventScroll:true}); }
@@ -7346,33 +9293,110 @@ function renderBenchmark(value, force = false) {
   $('#benchmark-content').innerHTML = html;
 }
 
-async function saveTaskAsSkillAction(task, explicitName = '') {
-  if (!task?.id || stripActionBusy) return;
-  const defaultSlug = String(explicitName || task.title || task.objective || 'saved-workflow')
-    .toLowerCase()
-    .replace(/^✦\s*conclave\s*:\s*/i, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 36) || 'saved-workflow';
-  const chosen = explicitName || window.prompt('Save this run as a reusable slash skill (lowercase letters, digits, - or _):', defaultSlug);
-  if (!chosen || !chosen.trim()) return;
+let saveSkillTargetTask = null;
+
+async function submitSaveTaskSkill(task, { name, description = '', mode = '', instructions = '' }) {
+  if (!task?.id || stripActionBusy) return false;
+  const cleanName = String(name || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+  if (!cleanName) throw new Error('Enter a valid slash skill name (lowercase letters, digits, - or _).');
   stripActionBusy = true;
   renderTaskMetaStrip(task);
   try {
     const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/save-skill`, {
       method: 'POST',
-      body: JSON.stringify({ name: chosen.trim() }),
+      body: JSON.stringify({
+        name: cleanName,
+        description: String(description || '').trim(),
+        mode: mode || null,
+        instructions: String(instructions || '').trim(),
+      }),
     });
     await loadSkills(task.id);
     await refresh();
-    toast(`✦ Saved reusable skill ${res.skill?.command || `/${chosen.trim()}`} — type it in any chat!`);
-  } catch (err) {
-    toast(err?.message || 'Could not save skill.');
+    toast(`✦ Saved reusable skill ${res.skill?.command || `/${cleanName}`} — type it in any chat!`);
+    return true;
   } finally {
     stripActionBusy = false;
     if (selectedData?.task) renderTaskMetaStrip(selectedData.task);
   }
 }
+
+async function saveTaskAsSkillAction(task, explicitName = '', prefill = null) {
+  if (!task?.id || stripActionBusy) return;
+  const defaultSlug = String(explicitName || prefill?.name || task.title || task.objective || 'saved-workflow')
+    .toLowerCase()
+    .replace(/^✦\s*conclave\s*:\s*/i, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36) || 'saved-workflow';
+  if (explicitName && explicitName.trim()) {
+    try {
+      await submitSaveTaskSkill(task, {
+        name: explicitName.trim(),
+        description: prefill?.description || '',
+        mode: prefill?.mode || '',
+        instructions: prefill?.instructions || '',
+      });
+    } catch (err) {
+      toast(err?.message || 'Could not save skill.');
+    }
+    return;
+  }
+  const dlg = $('#save-skill-dialog');
+  if (!dlg) return;
+  saveSkillTargetTask = task;
+  const slugEl = $('#save-skill-slug');
+  const descEl = $('#save-skill-desc');
+  const modeEl = $('#save-skill-mode');
+  const instEl = $('#save-skill-instructions');
+  const errEl = $('#save-skill-error');
+  if (slugEl) slugEl.value = defaultSlug;
+  if (descEl) descEl.value = String(prefill?.description || task.title || task.objective || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+  if (modeEl) modeEl.value = prefill?.mode || '';
+  if (instEl) instEl.value = String(prefill?.instructions || '').trim().slice(0, 6000);
+  if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+  dismissDrawers();
+  if (!dlg.open) dlg.showModal();
+  slugEl?.focus();
+  slugEl?.select();
+}
+
+$('#save-skill-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const task = saveSkillTargetTask || selectedData?.task;
+  const errEl = $('#save-skill-error');
+  const submitBtn = $('#save-skill-submit');
+  if (!task) return;
+  if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+  const rawSlug = ($('#save-skill-slug')?.value || '').trim();
+  if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(rawSlug)) {
+    const msg = 'Use lowercase letters, numbers, hyphens, or underscores (e.g. security-audit).';
+    if (errEl) { errEl.textContent = msg; errEl.classList.remove('hidden'); }
+    else toast(msg);
+    $('#save-skill-slug')?.focus();
+    return;
+  }
+  if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Saving…'; }
+  try {
+    await submitSaveTaskSkill(task, {
+      name: rawSlug,
+      description: $('#save-skill-desc')?.value || '',
+      mode: $('#save-skill-mode')?.value || '',
+      instructions: $('#save-skill-instructions')?.value || '',
+    });
+    $('#save-skill-dialog')?.close();
+    saveSkillTargetTask = null;
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err?.message || 'Could not save skill.';
+      errEl.classList.remove('hidden');
+    } else {
+      toast(err?.message || 'Could not save skill.');
+    }
+  } finally {
+    if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Save /skill'; }
+  }
+});
 
 async function openBenchmark() {
   dismissDrawers();
@@ -7406,14 +9430,59 @@ function renderAbout() {
   el.innerHTML = nextHtml;
 }
 
+function closeAllTaskRowMenus() {
+  $$('.task-row-menu:not(.hidden)').forEach(m => {
+    m.classList.add('hidden');
+    m.style.top = '';
+    m.style.left = '';
+  });
+  $$('.task-item-row.menu-open').forEach(r => r.classList.remove('menu-open'));
+  $$('[data-task-menu-trigger][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+}
+
+function openTaskRowMenu(row, anchorPoint = null) {
+  if (!row) return;
+  const menu = row.querySelector('.task-row-menu');
+  const trigger = row.querySelector('[data-task-menu-trigger]');
+  if (!menu) return;
+  const wasOpen = !menu.classList.contains('hidden');
+  closeAllTaskRowMenus();
+  if (wasOpen && !anchorPoint) return;
+  menu.classList.remove('hidden');
+  row.classList.add('menu-open');
+  trigger?.setAttribute('aria-expanded', 'true');
+  const rect = (trigger && trigger.getBoundingClientRect().width > 0 ? trigger : row).getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const menuW = Math.max(152, Math.ceil(menuRect.width || 156));
+  const menuH = Math.max(84, Math.ceil(menuRect.height || 112));
+  const margin = 10;
+  let left = anchorPoint ? anchorPoint.x : (rect.right - menuW);
+  let top = anchorPoint ? anchorPoint.y : (rect.bottom + 4);
+  if (top + menuH > window.innerHeight - margin) {
+    top = anchorPoint ? Math.max(margin, anchorPoint.y - menuH - 4) : Math.max(margin, rect.top - menuH - 4);
+  }
+  if (left + menuW > window.innerWidth - margin) left = window.innerWidth - menuW - margin;
+  if (left < margin) left = margin;
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  menu.querySelector('.task-row-menu-item')?.focus({ preventScroll: true });
+}
+
+document.addEventListener('click', (event) => {
+  if (!event.target.closest('.task-row-menu') && !event.target.closest('[data-task-menu-trigger]')) {
+    closeAllTaskRowMenus();
+  }
+}, true);
+
 document.addEventListener('click', (event) => {
   $$('.task-more[open]').forEach(menu=>{if(!menu.contains(event.target)||event.target.closest('button,a'))menu.open=false;});
   const command = event.target.closest('[data-command-index]');
-  if (command) { runCommand(Number(command.dataset.commandIndex)); return; }
+  if (command) { event.stopPropagation(); event.stopImmediatePropagation(); runCommand(Number(command.dataset.commandIndex)); return; }
   const fileButton = event.target.closest('[data-open-file]');
-  if (fileButton) { fileSelections.set(selectedId,fileButton.dataset.openFile); renderFileTree(); renderFilePreview(); $$('.file-tree-item').find(item => item.dataset.openFile === fileSelections.get(selectedId))?.focus({preventScroll:true}); return; }
+  if (fileButton) { fileJumpTarget = null; fileSelections.set(selectedId,fileButton.dataset.openFile); renderFileTree(); renderFilePreview(); $$('.file-tree-item').find(item => item.dataset.openFile === fileSelections.get(selectedId))?.focus({preventScroll:true}); return; }
   const pageButton = event.target.closest('[data-file-page]');
   if (pageButton) {
+    fileJumpTarget = null;
     const pane = pageButton.dataset.pane || '';
     const path = pane === 'pane-right' ? splitPaneFile : fileSelections.get(selectedId);
     const key = pane ? `${selectedId}:${path}:${pane}` : `${selectedId}:${path}`;
@@ -7502,17 +9571,34 @@ document.addEventListener('click', (event) => {
     startInlineRename(selectedData.task, $('#selected-title'));
     return;
   }
+  const retitleRowBtn = event.target.closest('[data-retitle-task]');
+  if (retitleRowBtn) {
+    event.stopPropagation();
+    const t = state.tasks.find(item => item.id === retitleRowBtn.dataset.retitleTask);
+    if (t) retitleTaskAction(t);
+    return;
+  }
+  const dismissRowMenus = () => closeAllTaskRowMenus();
   const renameRowBtn = event.target.closest('[data-rename-task]');
   if (renameRowBtn) {
     event.stopPropagation();
+    dismissRowMenus();
     const t = state.tasks.find(item => item.id === renameRowBtn.dataset.renameTask);
     const nameEl = renameRowBtn.closest('.task-item-row')?.querySelector('.task-item-name');
     if (t && nameEl) startInlineRename(t, nameEl);
     return;
   }
+  const pinRowBtn = event.target.closest('[data-pin-task]');
+  if (pinRowBtn) {
+    event.stopPropagation();
+    dismissRowMenus();
+    togglePinTask(pinRowBtn.dataset.pinTask);
+    return;
+  }
   const deleteRowBtn = event.target.closest('[data-delete-task]');
   if (deleteRowBtn) {
     event.stopPropagation();
+    dismissRowMenus();
     const t = state.tasks.find(item => item.id === deleteRowBtn.dataset.deleteTask);
     if (t) purgeTaskAction(t);
     return;
@@ -7648,12 +9734,37 @@ document.addEventListener('click', (event) => {
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     return;
   }
+  const mentionFileBtn = event.target.closest('[data-mention-file]');
+  if (mentionFileBtn) {
+    const filePath = mentionFileBtn.dataset.mentionFile;
+    const input = $('#composer-input');
+    if (filePath && input) {
+      const prefix = input.value && !/\s$/.test(input.value) ? ' ' : '';
+      input.value = `${input.value}${prefix}@${filePath} `;
+      captureComposerDraft();
+      resizeComposer();
+      renderComposer();
+      input.focus();
+      toast(`Mentioned @${filePath}`);
+    }
+    return;
+  }
   const openFileBtn = event.target.closest('[data-open-workspace-file]');
   if (openFileBtn && selectedId) {
-    fileSelections.set(selectedId, openFileBtn.dataset.openWorkspaceFile);
+    const filePath = openFileBtn.dataset.openWorkspaceFile;
+    const lineNum = Number(openFileBtn.dataset.openWorkspaceLine || 0);
+    fileSelections.set(selectedId, filePath);
+    if (Number.isInteger(lineNum) && lineNum > 0) {
+      const page = Math.floor((lineNum - 1) / 300);
+      filePages.set(`${selectedId}:${filePath}`, page);
+      filePages.set(`${selectedId}:${filePath}:pane-left`, page);
+      fileJumpTarget = { path: filePath, line: lineNum };
+    } else {
+      fileJumpTarget = null;
+    }
+    chooseTab('files');
     renderFileTree();
     renderFilePreview();
-    chooseTab('files');
     return;
   }
   const toggleDockBtn = event.target.closest('[data-toggle-artifact-dock]');
@@ -7674,6 +9785,20 @@ document.addEventListener('click', (event) => {
   const wsPreviewBtn = event.target.closest('[data-workspace-preview]');
   if (wsPreviewBtn && selectedId) {
     openLivePreview({ taskId: selectedId, entry: wsPreviewBtn.dataset.workspacePreview });
+    return;
+  }
+  const reconcileBtn = event.target.closest('[data-reconcile-unknown]');
+  if (reconcileBtn && selectedData?.task) {
+    const tid = reconcileBtn.dataset.reconcileUnknown;
+    reconcileBtn.disabled = true;
+    toast('Reconciling interrupted operations & resuming…');
+    api(`/api/tasks/${encodeURIComponent(tid)}/reconcile`, {
+      method: 'POST',
+      body: JSON.stringify({ resolution: 'failed', resume: true })
+    }).then(() => refresh()).catch(err => {
+      toast(err.message || 'Could not reconcile operations.');
+      reconcileBtn.disabled = false;
+    });
     return;
   }
   const continueBtn = event.target.closest('[data-continue-output]');
@@ -7731,19 +9856,188 @@ document.addEventListener('click', (event) => {
     });
     return;
   }
+  if (event.target.closest('[data-open-conclave]')) {
+    window.G0DConclave?.open?.();
+    return;
+  }
+  if (event.target.closest('[data-open-privacy-settings]')) {
+    openSettings('privacy');
+    return;
+  }
+  const saveTurnSkillBtn = event.target.closest('[data-save-turn-skill]');
+  if (saveTurnSkillBtn && selectedData?.task) {
+    const msgEl = saveTurnSkillBtn.closest('.message-assistant');
+    const msgText = msgEl?.querySelector('.copy-response[data-copy-text]')?.dataset.copyText || msgEl?.querySelector('.message-body')?.innerText || '';
+    const stripMd = s => String(s || '').replace(/^#+\s*/, '').replace(/[*_`~]/g, '').replace(/\s+/g, ' ').trim();
+    const firstHeading = msgText.split('\n').map(stripMd).find(Boolean) || '';
+    const taskTitleClean = stripMd(selectedData.task.title || '');
+    const preferredSlug = (firstHeading.length <= 42 && !/^response from\b/i.test(firstHeading))
+      ? firstHeading
+      : (taskTitleClean || firstHeading || 'saved-playbook');
+    saveTaskAsSkillAction(selectedData.task, '', {
+      name: preferredSlug.slice(0, 36),
+      description: (firstHeading && !/^response from\b/i.test(firstHeading) ? firstHeading : taskTitleClean || firstHeading).slice(0, 140),
+      instructions: msgText.trim(),
+    });
+    return;
+  }
+  const cmdRerunBtn = event.target.closest('[data-cmd-rerun]');
+  if (cmdRerunBtn) {
+    const cmd = String(cmdRerunBtn.dataset.cmdRerun || '').trim();
+    if (cmd) {
+      chooseTab('timeline');
+      const input = $('#composer-input');
+      if (input) {
+        input.value = `Re-run \`${cmd}\` and report the result.`;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        requestAnimationFrame(() => {
+          input.focus();
+          try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
+        });
+        toast('Command loaded into composer — press Enter to re-run.');
+      }
+    }
+    return;
+  }
+  const cmdFixBtn = event.target.closest('[data-cmd-fix]');
+  if (cmdFixBtn) {
+    const cmd = String(cmdFixBtn.dataset.cmdFix || '').trim();
+    const exitCode = String(cmdFixBtn.dataset.cmdExit || '?');
+    const tail = String(cmdFixBtn.dataset.cmdOutput || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trim();
+    if (cmd) {
+      chooseTab('timeline');
+      const input = $('#composer-input');
+      if (input) {
+        input.value = `Fix the failing command \`${cmd}\` (exit ${exitCode})${tail ? `:\n\`\`\`\n${tail}\n\`\`\`` : '.'}`;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        requestAnimationFrame(() => {
+          input.focus();
+          try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
+        });
+        toast('Failing command loaded into composer — press Enter to fix.');
+      }
+    }
+    return;
+  }
+  const expandThinkBtn = event.target.closest('[data-expand-thinking]');
+  if (expandThinkBtn) {
+    event.preventDefault();
+    event.stopPropagation();
+    const block = expandThinkBtn.closest('.thinking-block');
+    if (block) {
+      if (!block.open) block.open = true;
+      const nextTall = !block.classList.contains('is-tall');
+      block.classList.toggle('is-tall', nextTall);
+      if (block.classList.contains('thinking-live')) {
+        streamThinkingExpanded = true;
+        streamThinkingTall = nextTall;
+      }
+      expandThinkBtn.setAttribute('aria-pressed', String(nextTall));
+      expandThinkBtn.textContent = nextTall ? '⤡' : '⤢';
+      expandThinkBtn.title = nextTall ? 'Restore thinking box height' : 'Expand thinking box height';
+      expandThinkBtn.setAttribute('aria-label', nextTall ? 'Restore thinking box height' : 'Expand thinking box height');
+      const body = block.querySelector('.thinking-body');
+      if (body) {
+        body.style.height = '';
+        if (block.classList.contains('thinking-live') && streamThinkingPinned) {
+          body.scrollTop = body.scrollHeight;
+          requestAnimationFrame(() => { if (streamThinkingPinned) body.scrollTop = body.scrollHeight; });
+        }
+      }
+    }
+    return;
+  }
+  const followThinkBtn = event.target.closest('[data-thinking-follow]');
+  if (followThinkBtn) {
+    event.preventDefault();
+    event.stopPropagation();
+    streamThinkingPinned = true;
+    followThinkBtn.classList.add('hidden');
+    const pre = followThinkBtn.closest('.thinking-block')?.querySelector('.thinking-body');
+    if (pre) pre.scrollTop = pre.scrollHeight;
+    return;
+  }
+  const openLiveThinkBtn = event.target.closest('[data-open-live-thinking]');
+  if (openLiveThinkBtn) {
+    streamThinkingExpanded = true;
+    streamThinkingTall = true;
+    streamThinkingPinned = true;
+    updateLiveStreamSlot();
+    const liveDetails = $('#stream-slot .thinking-block.thinking-live');
+    if (liveDetails) {
+      liveDetails.open = true;
+      liveDetails.classList.add('is-tall');
+      const expBtn = liveDetails.querySelector('[data-expand-thinking]');
+      if (expBtn) {
+        expBtn.setAttribute('aria-pressed', 'true');
+        expBtn.textContent = '⤡';
+        expBtn.title = 'Restore thinking box height';
+        expBtn.setAttribute('aria-label', 'Restore thinking box height');
+      }
+      liveDetails.querySelector('[data-thinking-follow]')?.classList.add('hidden');
+      liveDetails.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      const pre = liveDetails.querySelector('.thinking-body');
+      if (pre) {
+        pre.style.height = '';
+        pre.scrollTop = pre.scrollHeight;
+        requestAnimationFrame(() => { if (streamThinkingPinned) pre.scrollTop = pre.scrollHeight; });
+      }
+    }
+    return;
+  }
+  const mermaidTabBtn = event.target.closest('[data-mermaid-tab]');
+  if (mermaidTabBtn) {
+    const blockEl = mermaidTabBtn.closest('.mermaid-inline-block');
+    const mode = mermaidTabBtn.dataset.mermaidTab === 'source' ? 'source' : 'diagram';
+    if (blockEl) {
+      blockEl.dataset.mermaidMode = mode;
+      blockEl.querySelectorAll('[data-mermaid-tab]').forEach(btn => {
+        const active = btn.dataset.mermaidTab === mode;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', String(active));
+      });
+      const canvasEl = blockEl.querySelector('.mermaid-inline-canvas');
+      const preEl = blockEl.querySelector('pre.message-code');
+      canvasEl?.classList.toggle('hidden', mode !== 'diagram');
+      preEl?.classList.toggle('hidden', mode !== 'source');
+    }
+    return;
+  }
+  const planCommentBtn = event.target.closest('[data-plan-comment]');
+  if (planCommentBtn) {
+    const snippet = String(planCommentBtn.dataset.planComment || '').trim();
+    const input = $('#composer-input');
+    if (input && snippet) {
+      const prefix = `Regarding plan step "${snippet}": `;
+      const existing = input.value.trim();
+      input.value = existing ? `${existing}\n${prefix}` : prefix;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+      try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
+      toast('Added plan note to composer — refine or approve when ready.');
+    }
+    return;
+  }
   const previewCodeBtn = event.target.closest('[data-preview-code]');
   if (previewCodeBtn) {
     const blockEl = previewCodeBtn.closest('.message-code-block');
     const msgEl = previewCodeBtn.closest('.message-assistant');
     const codeEl = blockEl?.querySelector('pre code');
     if (codeEl) {
+      const sourceText = String(codeEl.textContent || '');
+      if (!sourceText.trim()) {
+        toast('Nothing to preview — code block is empty.');
+        return;
+      }
       const lang = (previewCodeBtn.dataset.previewLang || 'html').toLowerCase();
-      if (lang === 'mermaid' && typeof window.renderMermaidToSvg === 'function') {
-        const svg = window.renderMermaidToSvg(codeEl.textContent);
-        if (svg) {
-          openLivePreview({ html: svg, files: { 'diagram.mmd': codeEl.textContent, 'diagram.svg': svg }, entry: 'diagram.svg', title: 'Mermaid Diagram', auto: false });
+      if (lang === 'mermaid') {
+        const svg = typeof window.renderMermaidToSvg === 'function' ? window.renderMermaidToSvg(sourceText) : null;
+        if (!svg) {
+          toast('Could not render Mermaid diagram — check diagram syntax.');
           return;
         }
+        openLivePreview({ html: svg, files: { 'diagram.mmd': sourceText, 'diagram.svg': svg }, entry: 'diagram.svg', title: 'Mermaid Diagram', auto: false });
+        return;
       }
       const rawMsgText = msgEl?.querySelector('.copy-response')?.dataset.copyText || '';
       const bundle = lang === 'svg'
@@ -7781,6 +10075,12 @@ document.addEventListener('click', (event) => {
   }
   const close = event.target.closest('[data-close]');
   if (close) { document.getElementById(close.dataset.close)?.close(); return; }
+  const menuTrigger = event.target.closest('[data-task-menu-trigger]');
+  if (menuTrigger) {
+    event.stopPropagation();
+    openTaskRowMenu(menuTrigger.closest('.task-item-row'));
+    return;
+  }
   const taskButton = event.target.closest('[data-select-task]');
   if (taskButton) { selectTask(taskButton.dataset.selectTask); return; }
   const starter = event.target.closest('[data-starter-prompt]');
@@ -7832,7 +10132,20 @@ $('#palette-input')?.addEventListener('keydown', event => {
     event.preventDefault();
     commandIndex = event.key === 'Home' ? 0 : event.key === 'End' ? commandItems.length - 1 : Math.max(0, Math.min(commandItems.length - 1, commandIndex + (event.key === 'ArrowDown' ? 1 : -1)));
     renderCommands(); $(`#command-option-${commandIndex}`)?.scrollIntoView({ block: 'nearest' });
-  } else if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); runCommand(commandIndex); }
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    event.stopPropagation();
+    runCommand(commandIndex >= 0 && commandIndex < commandItems.length ? commandIndex : 0);
+  }
+});
+$('#command-palette-dialog')?.addEventListener('keydown', event => {
+  if (event.isComposing || event.target === $('#palette-input')) return;
+  if (event.key === 'Enter' && commandItems.length) {
+    const opt = event.target?.closest?.('[data-command-index]');
+    event.preventDefault();
+    event.stopPropagation();
+    runCommand(opt ? Number(opt.dataset.commandIndex) : (commandIndex >= 0 ? commandIndex : 0));
+  }
 });
 $('#panel-changes').addEventListener('submit', event => {
   if (event.target.id === 'changes-commit-form') {
@@ -8160,6 +10473,45 @@ $('#selected-title')?.addEventListener('dblclick', () => {
   if (selectedData?.task) startInlineRename(selectedData.task, $('#selected-title'));
 });
 $('#new-thread').addEventListener('click', newConversation);
+$('#sidebar-brand')?.addEventListener('click', (event) => {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  newConversation();
+});
+$('#header-airgap-pill')?.addEventListener('click', () => openSettings('tools'));
+$('#todo-strip > summary')?.addEventListener('click', () => {
+  const el = $('#todo-strip');
+  if (el?.dataset.toggleKey) {
+    todoStripUiState.userToggled.set(el.dataset.toggleKey, !el.open);
+  }
+});
+$('#todo-strip')?.addEventListener('toggle', (event) => {
+  const el = event.currentTarget;
+  const sum = el.querySelector('summary');
+  if (sum) sum.setAttribute('aria-expanded', String(el.open));
+});
+$('#todo-strip-dismiss')?.addEventListener('click', async (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+  const taskId = selectedData?.task?.id || selectedId;
+  if (!taskId) return;
+  setVisible('#todo-strip', false);
+  if (selectedData?.task) selectedData.task.todos = [];
+  try {
+    await api(`/api/tasks/${encodeURIComponent(taskId)}/todos-clear`, { method: 'POST', body: '{}' });
+  } catch {}
+});
+wireHomeDashboard();
+$('#panel-timeline')?.addEventListener('click', (event) => {
+  const forkBtn = event.target.closest('[data-fork-from-seq]');
+  if (forkBtn && selectedData?.task) {
+    event.preventDefault();
+    const seq = Number(forkBtn.dataset.forkFromSeq);
+    if (Number.isInteger(seq) && seq > 0) {
+      void forkTaskAction(selectedData.task, { upToSeq: seq });
+    }
+  }
+});
 $('#composer-form').addEventListener('submit', submitMessage);
 $('#composer-input').addEventListener('input', () => {
   captureComposerDraft();
@@ -8168,6 +10520,7 @@ $('#composer-input').addEventListener('input', () => {
   renderComposer();
 });
 $('#composer-input').addEventListener('keydown', (event) => {
+  if (composerAutocompleteState.handleKeydown?.(event)) return;
   if (event.key === 'Tab' && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
     event.preventDefault();
     if (typeof cyclePermissionMode === 'function') cyclePermissionMode();
@@ -8180,7 +10533,12 @@ $('#composer-input').addEventListener('keydown', (event) => {
     return;
   }
   if (composerAutocompleteState.visible && composerAutocompleteState.shouldDeferEnter()) {
-    if (!event.metaKey && !event.ctrlKey) return;
+    if (!event.metaKey && !event.ctrlKey) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      composerAutocompleteState.accept?.();
+      return;
+    }
     composerAutocompleteState.hide?.();
   }
   event.preventDefault();
@@ -8227,14 +10585,24 @@ function closeUltraPopover() {
   lastDialogCloseAt = Date.now();
 }
 
+function resolveAnchorRect(btn) {
+  const rect = btn?.getBoundingClientRect?.();
+  if (rect && (rect.width > 0 || rect.height > 0)) return rect;
+  const toggleRect = $('#composer-options-toggle')?.getBoundingClientRect?.();
+  if (toggleRect && (toggleRect.width > 0 || toggleRect.height > 0)) return toggleRect;
+  const formRect = $('#composer-form')?.getBoundingClientRect?.();
+  if (formRect && (formRect.width > 0 || formRect.height > 0)) return formRect;
+  return { left: 16, top: Math.max(180, window.innerHeight - 120), width: 100, height: 32 };
+}
+
 function positionUltraPopover() {
   const pop = $('#ultra-popover');
   const btn = $('#composer-race');
   if (!pop || !btn || pop.classList.contains('hidden')) return;
-  const rect = btn.getBoundingClientRect();
+  const rect = resolveAnchorRect(btn);
   const popW = Math.min(368, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
-  const bottom = Math.max(12, window.innerHeight - rect.top + 8);
+  const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
   pop.style.left = `${Math.round(left)}px`;
   pop.style.bottom = `${Math.round(bottom)}px`;
 }
@@ -8426,10 +10794,10 @@ function positionEffortPopover() {
   const pop = $('#effort-popover');
   const btn = $('#composer-effort');
   if (!pop || !btn || pop.classList.contains('hidden')) return;
-  const rect = btn.getBoundingClientRect();
+  const rect = resolveAnchorRect(btn);
   const popW = Math.min(320, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
-  const bottom = Math.max(12, window.innerHeight - rect.top + 8);
+  const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
   pop.style.left = `${Math.round(left)}px`;
   pop.style.bottom = `${Math.round(bottom)}px`;
 }
@@ -8510,22 +10878,37 @@ function projectParentDir(folderPath) {
 }
 
 function loadRecentProjects() {
+  const merged = [];
+  const seen = new Set();
+  const pushItem = (rawPath, name, mode, lastUsed) => {
+    const clean = normalizeProjectPath(rawPath);
+    const dedupeKey = clean.replace(/^\/private\/(tmp|var)\//, '/$1/');
+    if (!clean || seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    merged.push({
+      path: clean,
+      name: name || projectBaseName(clean),
+      mode: mode === 'worktree' ? 'worktree' : 'copy',
+      lastUsed: Number(lastUsed || 0),
+    });
+  };
   try {
     const raw = JSON.parse(localStorage.getItem(RECENT_PROJECTS_KEY) || '[]');
-    if (!Array.isArray(raw)) return [];
-    return raw
-      .filter(item => item && typeof item.path === 'string' && item.path.trim())
-      .slice(0, 8)
-      .map(item => {
-        const clean = normalizeProjectPath(item.path);
-        return {
-          path: clean,
-          name: item.name || projectBaseName(clean),
-          mode: item.mode === 'worktree' ? 'worktree' : 'copy',
-          lastUsed: Number(item.lastUsed || 0),
-        };
-      });
-  } catch { return []; }
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (item && typeof item.path === 'string' && item.path.trim()) {
+          pushItem(item.path, item.name, item.mode, item.lastUsed);
+        }
+      }
+    }
+  } catch {}
+  for (const t of (state.tasks || [])) {
+    const p = t?.sourcePath || t?.codeWorkspace?.root;
+    if (typeof p === 'string' && p.trim()) {
+      pushItem(p, projectBaseName(p), t?.codeWorkspace ? 'worktree' : 'copy', Date.parse(t.updatedAt || t.createdAt || '') || 0);
+    }
+  }
+  return merged.sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0)).slice(0, 8);
 }
 
 function saveRecentProjects(list) {
@@ -8559,7 +10942,7 @@ function renderCreateRecentProjects() {
   bar.innerHTML = `<span class="recent-projects-label">Recent</span>${recent.slice(0, 5).map(item => `<button type="button" class="recent-project-chip" data-recent-create-path="${escapeHTML(item.path)}" title="${escapeHTML(item.path)}"><span>${escapeHTML(item.name)}</span></button>`).join('')}`;
 }
 
-async function scanPendingProjectPreview(folderPath) {
+async function scanPendingProjectPreview(folderPath, { notifyOnResult = false } = {}) {
   const clean = normalizeProjectPath(folderPath);
   if (!clean) return;
   const seq = ++pendingProjectPreviewSeq;
@@ -8576,9 +10959,20 @@ async function scanPendingProjectPreview(folderPath) {
       loading: false,
       error: null,
     };
+    try { localStorage.setItem(PENDING_PROJECT_KEY, JSON.stringify(pendingProject)); } catch {}
+    recordRecentProject(clean, 'copy');
+    if (notifyOnResult) toast(`Attached ${pendingProject.name} (Isolated Copy).`);
   } catch (err) {
-    if (seq !== pendingProjectPreviewSeq || pendingProject?.path !== clean) return;
-    pendingProjectPreview = { sourceInput: clean, loading: false, error: err?.message || 'Unable to scan folder' };
+    if (seq !== pendingProjectPreviewSeq) return;
+    const msg = err?.message || 'Unable to scan folder';
+    pendingProjectPreview = { sourceInput: clean, loading: false, error: msg };
+    // Never leave an invalid/rejected path attached or persisted to Recent Projects!
+    if (pendingProject?.path === clean) {
+      pendingProject = null;
+      try { localStorage.removeItem(PENDING_PROJECT_KEY); } catch {}
+    }
+    syncWorkspaceContext(null);
+    if (notifyOnResult) toast(msg);
   }
   renderProjectPopover();
 }
@@ -8590,25 +10984,29 @@ function setPendingProject(folderPath, mode = 'copy', { notify = false } = {}) {
     pendingProjectPreview = null;
     pendingProjectPreviewSeq += 1;
     try { localStorage.removeItem(PENDING_PROJECT_KEY); } catch {}
-    renderComposer();
+    syncWorkspaceContext(null);
     renderProjectPopover();
     if (notify) toast('Detached project.');
     return;
   }
   const normalizedMode = mode === 'worktree' ? 'worktree' : 'copy';
   pendingProject = { path: clean, name: projectBaseName(clean), mode: normalizedMode };
-  try { localStorage.setItem(PENDING_PROJECT_KEY, JSON.stringify(pendingProject)); } catch {}
-  recordRecentProject(clean, normalizedMode);
   if (normalizedMode === 'copy') {
     if (!pendingProjectPreview || pendingProjectPreview.sourceInput !== clean || pendingProjectPreview.error) {
-      void scanPendingProjectPreview(clean);
+      void scanPendingProjectPreview(clean, { notifyOnResult: notify });
+    } else {
+      try { localStorage.setItem(PENDING_PROJECT_KEY, JSON.stringify(pendingProject)); } catch {}
+      recordRecentProject(clean, normalizedMode);
+      if (notify) toast(`Attached ${pendingProject.name} (Isolated Copy).`);
     }
   } else {
     pendingProjectPreview = null;
+    try { localStorage.setItem(PENDING_PROJECT_KEY, JSON.stringify(pendingProject)); } catch {}
+    recordRecentProject(clean, normalizedMode);
+    if (notify) toast(`Attached ${pendingProject.name} (Git Worktree).`);
   }
-  renderComposer();
+  syncWorkspaceContext(null);
   renderProjectPopover();
-  if (notify) toast(`Attached ${pendingProject.name} (${normalizedMode === 'worktree' ? 'Git Worktree' : 'Isolated Copy'}).`);
 }
 
 function handleDroppedFolderPath(folderPath) {
@@ -8637,8 +11035,7 @@ function handleDroppedFolderPath(folderPath) {
     toast(`Ready to attach ${projectBaseName(clean)} worktree.`);
     return;
   }
-  if (appMode !== 'godcode') applyAppMode('godcode', { persist: true, notify: false, switchView: false });
-  if (selectedId) newConversation();
+  if (selectedId) newConversation({ keepPendingProject: true });
   setPendingProject(clean, pendingProject?.mode || 'copy', { notify: true });
   $('#composer-input')?.focus();
 }
@@ -8656,7 +11053,7 @@ window.G0DAttachProjectFromPicker = (folder) => {
     });
     return;
   }
-  if (appMode !== 'godcode') applyAppMode('godcode', { persist: true, notify: false, switchView: false });
+  if (selectedId) newConversation({ keepPendingProject: true });
   setPendingProject(clean, pendingProject?.mode || 'copy', { notify: true });
   closeProjectPopover();
   $('#composer-input')?.focus();
@@ -8684,10 +11081,10 @@ function positionProjectPopover() {
   const pop = $('#project-popover');
   const btn = $('#composer-project');
   if (!pop || !btn || pop.classList.contains('hidden')) return;
-  const rect = btn.getBoundingClientRect();
+  const rect = resolveAnchorRect(btn);
   const popW = Math.min(400, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
-  const bottom = Math.max(12, window.innerHeight - rect.top + 8);
+  const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
   pop.style.left = `${Math.round(left)}px`;
   pop.style.bottom = `${Math.round(bottom)}px`;
 }
@@ -8782,6 +11179,7 @@ function toggleProjectPopover(force) {
   pop.classList.remove('hidden');
   $('#composer-project')?.setAttribute('aria-expanded', 'true');
   renderProjectPopover();
+  requestAnimationFrame(() => { $('#project-popover [data-project-quick-input]')?.focus({ preventScroll: true }); });
   if (!selectedData?.task && pendingProject?.mode === 'copy' && (!pendingProjectPreview || pendingProjectPreview.sourceInput !== pendingProject.path)) {
     void scanPendingProjectPreview(pendingProject.path);
   }
@@ -8842,13 +11240,39 @@ $('#project-popover')?.addEventListener('click', event => {
   }
 });
 
-$('#project-popover')?.addEventListener('submit', event => {
+$('#project-popover')?.addEventListener('submit', async event => {
   const form = event.target.closest('[data-project-quick-form]');
   if (!form) return;
   event.preventDefault();
   const val = normalizeProjectPath(form.querySelector('[data-project-quick-input]')?.value || '');
   if (!val) return;
+  const submitBtn = form.querySelector('button[type="submit"]');
+  const showInlineErr = (msg) => {
+    let errEl = form.parentElement?.querySelector('.project-pop-inline-error');
+    if (!errEl) {
+      errEl = document.createElement('p');
+      errEl.className = 'project-pop-preview is-error project-pop-inline-error';
+      errEl.setAttribute('role', 'alert');
+      form.insertAdjacentElement('afterend', errEl);
+    }
+    errEl.textContent = msg;
+    toast(msg);
+  };
   const task = selectedData?.task;
+  if (task && task.workspaceKind !== 'conversation') {
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      await api('/api/workspaces/preview', { method: 'POST', body: JSON.stringify({ sourcePath: val }) });
+    } catch (err) {
+      if (submitBtn) submitBtn.disabled = false;
+      showInlineErr(err?.message || 'Could not inspect that project directory.');
+      return;
+    }
+    if (submitBtn) submitBtn.disabled = false;
+    closeProjectPopover();
+    openCreate(undefined, { source: 'project', sourcePath: val, objective: $('#composer-input').value, composerOrigin: selectedId || 'welcome' });
+    return;
+  }
   closeProjectPopover();
   if (task?.workspaceKind === 'conversation' && typeof window.openChatCode === 'function') {
     recordRecentProject(val, 'worktree');
@@ -8856,8 +11280,6 @@ $('#project-popover')?.addEventListener('submit', event => {
       const input = $('#tree-folder');
       if (input) input.value = val;
     });
-  } else if (task) {
-    openCreate(undefined, { source: 'project', sourcePath: val, objective: $('#composer-input').value, composerOrigin: selectedId || 'welcome' });
   } else {
     setPendingProject(val, pendingProject?.mode || 'copy', { notify: true });
     $('#composer-input')?.focus();
@@ -9023,6 +11445,42 @@ $('#overseer-section')?.addEventListener('change', event => {
   }
   if (event.target?.id === 'overseer-coach-toggle') {
     updateOverseerSettings({ autoCoachLongRuns: event.target.checked });
+    return;
+  }
+  if (event.target?.id === 'overwatch-sweep-model') {
+    updateOverwatchSettings({ sweepProviderId: event.target.value });
+    return;
+  }
+  if (event.target?.id === 'overwatch-schedule-select') {
+    updateOverwatchSettings({ schedule: event.target.value });
+    return;
+  }
+  if (event.target?.id === 'overwatch-llm-toggle') {
+    updateOverwatchSettings({ useOverseerLlm: event.target.checked });
+    return;
+  }
+  if (event.target?.id === 'overwatch-network-toggle') {
+    updateOverwatchSettings({ scanNetwork: event.target.checked });
+    return;
+  }
+  if (event.target?.id === 'overwatch-launch-toggle') {
+    updateOverwatchSettings({ scanLaunchAgents: event.target.checked });
+    return;
+  }
+  if (event.target?.id === 'overwatch-pause-toggle') {
+    updateOverwatchSettings({ pauseOnCritical: event.target.checked });
+    return;
+  }
+  if (event.target?.id === 'advisor-prompts-toggle') {
+    updateAdvisorSettings({ allowPromptProposals: event.target.checked });
+    return;
+  }
+  if (event.target?.id === 'advisor-skills-toggle') {
+    updateAdvisorSettings({ allowSkillProposals: event.target.checked });
+    return;
+  }
+  if (event.target?.id === 'advisor-framework-toggle') {
+    updateAdvisorSettings({ allowFrameworkProposals: event.target.checked });
   }
 });
 $('#overseer-section')?.addEventListener('input', event => {
@@ -9033,6 +11491,17 @@ $('#overseer-section')?.addEventListener('input', event => {
 $('#overseer-section')?.addEventListener('click', event => {
   const postureBtn = event.target.closest('[data-overseer-posture]');
   if (postureBtn) { updateOverseerSettings({ posture: postureBtn.dataset.overseerPosture }); return; }
+  const owModeBtn = event.target.closest('[data-overwatch-mode]');
+  if (owModeBtn) { updateOverwatchSettings({ mode: owModeBtn.dataset.overwatchMode }); return; }
+  if (event.target.closest('[data-overwatch-sweep-now]')) { runOverwatchSweepAction(); return; }
+  if (event.target.closest('[data-overwatch-clear-alerts]')) { clearOverwatchAlertsAction(false); return; }
+  const advModeBtn = event.target.closest('[data-advisor-mode]');
+  if (advModeBtn) { updateAdvisorSettings({ mode: advModeBtn.dataset.advisorMode }); return; }
+  if (event.target.closest('[data-advisor-analyze-now]')) { runAdvisorAnalyzeAction(); return; }
+  const advApply = event.target.closest('[data-advisor-apply]');
+  if (advApply) { applyAdvisorProposalAction(advApply.dataset.advisorApply); return; }
+  const advDismiss = event.target.closest('[data-advisor-dismiss]');
+  if (advDismiss) { dismissAdvisorProposalAction(advDismiss.dataset.advisorDismiss); return; }
   if (event.target.closest('[data-save-overseer-directives]')) {
     const val = overseerDirectivesDraft ?? $('#overseer-custom-instructions')?.value ?? '';
     updateOverseerSettings({ customInstructions: val });
@@ -9053,9 +11522,16 @@ $('#ultra-router-section')?.addEventListener('click', async event => {
       await applyUltraCustomArena(null, settingsTask()).catch(() => {});
       if ($('#race-enabled')) $('#race-enabled').checked = false;
       if (typeof syncRaceControls === 'function') syncRaceControls();
+    } else if ($('#race-enabled')) {
+      $('#race-enabled').checked = true;
+      if (typeof syncRaceControls === 'function') syncRaceControls();
     }
     await updateUltraRouter({ mode }, `Ultra-Plinian mode set to ${modeLabels[mode] || mode.replace(/_/g, ' ')}.`);
     if (typeof renderRaceOptions === 'function') renderRaceOptions(settingsTask());
+    if (mode === 'manual_arena') {
+      const raceEl = $('#race-options');
+      if (raceEl && !raceEl.hidden) raceEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
     return;
   }
   const metaBtn = event.target.closest('[data-router-metacog]');
@@ -9564,19 +12040,58 @@ document.addEventListener('close', (event) => {
   if (idx >= 0) modalDialogStack.splice(idx, 1);
 }, true);
 
+let backdropDownDialog = null;
+const isOutsideDialogRect = (dlg, event) => {
+  if (!dlg || dlg.tagName !== 'DIALOG' || !dlg.open || event.target !== dlg) return false;
+  if (dlg.closest('#code-dock') || dlg.dataset.backdropDismiss === 'false') return false;
+  const rect = dlg.getBoundingClientRect();
+  if (!rect.width && !rect.height) return false;
+  return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+};
+document.addEventListener('pointerdown', (event) => {
+  backdropDownDialog = isOutsideDialogRect(event.target, event) ? event.target : null;
+}, true);
+document.addEventListener('click', (event) => {
+  const dlg = backdropDownDialog;
+  backdropDownDialog = null;
+  if (!dlg || dlg !== event.target || !isOutsideDialogRect(dlg, event)) return;
+  const cancelEvent = new Event('cancel', { cancelable: true });
+  if (dlg.dispatchEvent(cancelEvent)) dlg.close();
+});
+
 document.addEventListener('keydown', (event) => {
-  let openModalDialog = event.target?.closest?.('dialog[open]:not(#code-dock dialog)');
-  if (!openModalDialog) {
-    for (let i = modalDialogStack.length - 1; i >= 0; i -= 1) {
-      const dlg = modalDialogStack[i];
-      if (dlg?.isConnected && dlg.open && !dlg.closest('#code-dock')) { openModalDialog = dlg; break; }
+  // Resolve top-most stacked modal dialog first so nested Escape closes ONLY the top dialog (never both)
+  let openModalDialog = null;
+  for (let i = modalDialogStack.length - 1; i >= 0; i -= 1) {
+    const dlg = modalDialogStack[i];
+    if (dlg?.isConnected && dlg.open && !dlg.closest('#code-dock')) { openModalDialog = dlg; break; }
+  }
+  if (!openModalDialog) openModalDialog = event.target?.closest?.('dialog[open]:not(#code-dock dialog)') || $$('dialog[open]:not(#code-dock dialog)').at(-1);
+  if (openModalDialog && event.key === 'Tab' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    // Lightweight focus trap inside active modal dialog
+    const focusables = [...openModalDialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])')]
+      .filter(el => el.offsetParent !== null && !el.closest('[hidden], .hidden'));
+    if (focusables.length) {
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !openModalDialog.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
+      if (!event.shiftKey && (document.activeElement === last || !openModalDialog.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
     }
   }
-  if (!openModalDialog) openModalDialog = $$('dialog[open]:not(#code-dock dialog)').at(-1);
   if (openModalDialog && event.key === 'Escape' && !event.isComposing) {
     event.preventDefault();
-    event.stopPropagation();
-    openModalDialog.close();
+    event.stopImmediatePropagation();
+    lastDialogCloseAt = Date.now();
+    const cancelEvent = new Event('cancel', { cancelable: true });
+    if (openModalDialog.dispatchEvent(cancelEvent)) openModalDialog.close();
     return;
   }
   if ($('#command-palette-dialog')?.open && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); $('#command-palette-dialog').close(); return; }
@@ -9590,9 +12105,12 @@ document.addEventListener('keydown', (event) => {
   if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n') {
     event.preventDefault(); newConversation(); $('#composer-input')?.focus(); return;
   }
+}, true);
+document.addEventListener('keydown', (event) => {
+  if ($('dialog[open]:not(#code-dock dialog)')) return;
   if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'g') {
     event.preventDefault();
-    applyAppMode(appMode === 'godcode' ? 'godmode' : 'godcode', { persist: true, notify: true, switchView: true });
+    toggleProjectPopover();
     return;
   }
   if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p') {
@@ -9604,8 +12122,21 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   const editing = event.target?.closest?.('input, textarea, select, [contenteditable="true"]');
+  let shortcutsReturnFocus = null;
   if (event.key === '?' && !editing && !event.metaKey && !event.ctrlKey && !event.altKey) {
-    event.preventDefault(); dismissDrawers(); if (!$('#shortcuts-dialog').open) $('#shortcuts-dialog').showModal(); return;
+    event.preventDefault();
+    dismissDrawers();
+    const sd = $('#shortcuts-dialog');
+    if (sd && !sd.open) {
+      shortcutsReturnFocus = document.activeElement;
+      sd.showModal();
+      sd.querySelector('.dialog-close')?.focus();
+      sd.addEventListener('close', () => {
+        shortcutsReturnFocus?.focus?.({ preventScroll: true });
+        shortcutsReturnFocus = null;
+      }, { once: true });
+    }
+    return;
   }
   if (!editing && !event.metaKey && !event.ctrlKey && !event.altKey && /^[1-5]$/.test(event.key)) {
     const visibleTabs = $$('.workspace-tab:not(.hidden)');
@@ -9655,6 +12186,16 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     event.stopPropagation();
   };
+  const openRowMenu = $('.task-row-menu:not(.hidden)');
+  if (openRowMenu) {
+    const trig = openRowMenu.closest('.task-item-row')?.querySelector('[data-task-menu-trigger]');
+    $$('.task-row-menu:not(.hidden)').forEach(m => m.classList.add('hidden'));
+    $$('.task-item-row.menu-open').forEach(r => r.classList.remove('menu-open'));
+    $$('[data-task-menu-trigger][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+    trig?.focus();
+    consumeEsc();
+    return;
+  }
   if (!$('#overseer-popover')?.classList.contains('hidden')) {
     toggleOverseerPopover(false);
     $('#overseer-toggle')?.focus();
@@ -9703,6 +12244,7 @@ document.addEventListener('keydown', (event) => {
     }
     return;
   }
+  if ($('.task-row-menu:not(.hidden)')) { closeAllTaskRowMenus(); consumeEsc(); return; }
   if (window.G0DVisualizer?.isOpen?.()) { window.G0DVisualizer.close(); consumeEsc(); return; }
   if (window.G0DConclave?.isOpen?.()) {
     if (!window.G0DConclave.handleEscape?.()) window.G0DConclave.close();
@@ -9715,8 +12257,21 @@ document.addEventListener('keydown', (event) => {
   if (activeTaskNow && ACTIVE.has(activeTaskNow.status) && !$('#composer-input')?.value?.trim()) {
     event.preventDefault();
     taskAction('pause');
+    return;
+  }
+  if (document.activeElement === $('#composer-input')) {
+    event.preventDefault();
+    $('#composer-input').blur();
   }
 });
+
+$('#task-list')?.addEventListener('contextmenu', (event) => {
+  const row = event.target.closest('.task-item-row');
+  if (!row || row.classList.contains('is-renaming')) return;
+  event.preventDefault();
+  openTaskRowMenu(row, { x: event.clientX, y: event.clientY });
+});
+$('#task-list')?.addEventListener('scroll', () => closeAllTaskRowMenus(), { passive: true });
 narrowLayout.addEventListener('change', (event) => {
   if (!event.matches) document.body.classList.remove('sidebar-open');
   syncPanels();
@@ -9734,12 +12289,13 @@ $('#welcome-create')?.addEventListener('click', () => {
   if ($('#settings-dialog')?.open) $('#settings-dialog').close();
   openCreate();
 });
-$('#app-mode-switcher')?.addEventListener('click', (event) => {
-  const btn = event.target.closest('[data-app-mode]');
+$('#sidebar-filter-bar')?.addEventListener('click', (event) => {
+  const btn = event.target.closest('[data-sidebar-filter]');
   if (!btn) return;
-  const next = btn.dataset.appMode;
-  if (next === appMode) return;
-  applyAppMode(next, { persist: true, notify: true, switchView: true });
+  const next = btn.dataset.sidebarFilter;
+  if (!['all', 'chats', 'projects'].includes(next) || next === sidebarFilter) return;
+  sidebarFilter = next;
+  renderTasks(true);
 });
 $('#godcode-open-repo')?.addEventListener('click', () => {
   openCreate(undefined, { source: 'project', objective: $('#composer-input')?.value || '', composerOrigin: selectedId || 'welcome' });
@@ -9751,11 +12307,27 @@ $('#godcode-open-fixtures')?.addEventListener('click', () => openCreate());
 $('#task-search').title = 'Find a task (⌘K / Ctrl+K)';
 $('#task-search').setAttribute('aria-keyshortcuts', 'Meta+K Control+K');
 $('#task-search').addEventListener('input', () => renderTasks(true));
+$('#panel-timeline')?.addEventListener('toggle', event => {
+  const det = event.target;
+  if (det?.matches?.('details[data-disclosure]')) {
+    det.dataset.userToggled = '1';
+    if (det.open) userClosedDetails.delete(det.dataset.disclosure);
+    else userClosedDetails.add(det.dataset.disclosure);
+  }
+}, true);
+$('#task-content').addEventListener('wheel', event => {
+  if (event.deltaY < 0) autoFollowPinned = false;
+}, { passive: true });
 $('#task-content').addEventListener('scroll', updateLatestButton, { passive: true });
-const latestResizeObs = new ResizeObserver(updateLatestButton);
+let latestResizeRaf = 0;
+const latestResizeObs = new ResizeObserver(() => {
+  if (latestResizeRaf) return;
+  latestResizeRaf = requestAnimationFrame(() => { latestResizeRaf = 0; updateLatestButton(); });
+});
 latestResizeObs.observe($('#task-content'));
 if ($('#panel-timeline')) latestResizeObs.observe($('#panel-timeline'));
 $('#jump-latest').addEventListener('click', () => {
+  autoFollowPinned = true;
   const scroller = $('#task-content');
   scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
   scroller.focus({ preventScroll: true });
@@ -9866,6 +12438,15 @@ $('#overseer-popover')?.addEventListener('click', async event => {
     } catch (error) { toast(error.message); }
     return;
   }
+  if (event.target.closest('[data-overwatch-sweep-now]')) {
+    await runOverwatchSweepAction();
+    return;
+  }
+  if (event.target.closest('[data-advisor-analyze-now]')) {
+    toggleOverseerPopover(false);
+    await runAdvisorAnalyzeAction({ openSettingsAfter: true });
+    return;
+  }
   if (event.target.closest('[data-overseer-pop-settings]')) {
     toggleOverseerPopover(false);
     openSettings('autonomy', { scrollTo: '#overseer-section' });
@@ -9888,10 +12469,15 @@ $('#overseer-popover')?.addEventListener('change', event => {
     updateOverseerSettings({ autoCoachLongRuns: t.checked });
   }
 });
+$('#panel-timeline')?.addEventListener('click', (event) => {
+  const inlineApply = event.target.closest('[data-advisor-apply-inline]');
+  if (inlineApply) { applyAdvisorProposalAction(inlineApply.dataset.advisorApplyInline); return; }
+  if (event.target.closest('[data-advisor-open-panel]')) { openSettings('advisor'); }
+});
 const flushPendingOverseerHtml = (el) => {
-  if (!el?.dataset?.pendingHtml || overseerBusy) return;
+  if (!el?.dataset?.pendingHtml || overseerBusy || overwatchBusy || advisorBusy) return;
   const focusedEl = document.activeElement;
-  if (focusedEl && el.contains(focusedEl) && ['SELECT', 'TEXTAREA', 'INPUT'].includes(focusedEl.tagName)) return;
+  if (focusedEl && el.contains(focusedEl) && isTextEntryEl(focusedEl)) return;
   const next = el.dataset.pendingHtml;
   delete el.dataset.pendingHtml;
   el.dataset.lastHtml = next;
@@ -9933,12 +12519,38 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
 window.addEventListener('online', refresh);
 try {
   syncPanels();
-  applyAppMode(appMode, { persist: false, notify: false });
+  syncWorkspaceContext(null);
   syncComposerShortcutHints();
   renderComposer();
 } catch (error) {
   console.error('Initial UI setup error:', error);
 }
+let lastActiveWorkAt = Date.now();
+function hasActiveWorkForPolling() {
+  if (streamSource) return true;
+  if (Array.isArray(state?.tasks) && state.tasks.some(t => ACTIVE.has(t.status) || t.draining || t.crewBusy)) return true;
+  if (selectedData?.task && (ACTIVE.has(selectedData.task.status) || selectedData.task.draining)) return true;
+  return false;
+}
+function scheduleRefresh() {
+  if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
+  if (document.hidden) return;
+  const activeNow = hasActiveWorkForPolling();
+  if (activeNow) lastActiveWorkAt = Date.now();
+  const intervalMs = activeNow ? 1100 : (Date.now() - lastActiveWorkAt < 10000 ? 1500 : 4000);
+  refreshTimer = setTimeout(async () => {
+    refreshTimer = null;
+    if (!document.hidden) await refresh();
+    scheduleRefresh();
+  }, intervalMs);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
+  } else {
+    refresh().finally(scheduleRefresh);
+  }
+});
 async function initializeSession() {
   const token = new URLSearchParams(location.hash.slice(1)).get('session');
   if (token) {
@@ -9948,7 +12560,7 @@ async function initializeSession() {
   }
   await refresh();
   await loadSkills(selectedId);
-  refreshTimer ??= setInterval(() => { if (!document.hidden) refresh(); }, 1100);
+  scheduleRefresh();
 }
 window.addEventListener('hashchange', () => {
   if (new URLSearchParams(location.hash.slice(1)).has('session')) initializeSession();
@@ -9987,6 +12599,10 @@ window.toast = toast;
     { cmd: '/rename', hint: 'Rename the current conversation (/rename New Title)' },
     { cmd: '/fork', hint: 'Fork this conversation into a new task (/fork [title])' },
     { cmd: '/export', hint: 'Copy Markdown transcript to clipboard' },
+    { cmd: '/import', hint: 'Migrate chat history from Claude Code, Codex, Antigravity, Gemini or exports' },
+    { cmd: '/overwatch', hint: 'Configure Overseer Overwatch security sweeps (Off / Daily / Active)' },
+    { cmd: '/sweep', hint: 'Run an immediate Overseer Overwatch security sweep' },
+    { cmd: '/advise', hint: 'Overseer Advisor — review or generate prompt, /skill & framework upgrades' },
     { cmd: '/remember', hint: 'Save a note to persistent memory (/remember <note>)' },
     { cmd: '/memory', hint: 'Search or manage persistent memory (/memory [query])' },
     { cmd: '/skill', hint: 'Save reusable skill (/skill save <name> <instructions>)' },
@@ -10110,6 +12726,8 @@ window.toast = toast;
     acTokenRange = null;
   }
 
+  let suppressNextInput = false;
+
   function acceptItem(index) {
     const item = acItems[index];
     if (!item) return;
@@ -10119,6 +12737,7 @@ window.toast = toast;
       input.value = before + item.value + after;
       const nextPos = before.length + item.value.length;
       hidePopup();
+      suppressNextInput = true;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.focus();
       try { input.setSelectionRange(nextPos, nextPos); } catch {}
@@ -10126,15 +12745,18 @@ window.toast = toast;
     }
     input.value = item.value;
     hidePopup();
+    suppressNextInput = true;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.focus();
+    try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
   }
 
   composerAutocompleteState.hide = hidePopup;
-  composerAutocompleteState.accept = () => { if (acIndex >= 0) acceptItem(acIndex); };
+  composerAutocompleteState.accept = () => { if (acItems.length) acceptItem(acIndex >= 0 && acIndex < acItems.length ? acIndex : 0); };
   composerAutocompleteState.shouldDeferEnter = () => {
-    if (!acVisible || acIndex < 0 || !acItems[acIndex]) return false;
-    const item = acItems[acIndex];
+    if (!acVisible || !acItems.length) return false;
+    const item = acItems[acIndex >= 0 && acIndex < acItems.length ? acIndex : 0];
+    if (!item) return false;
     if (item.kind === '@') return true;
     if (item.kind === '/' || item.kind === 'skill') {
       // If user already typed the exact slash command, let Enter submit & execute it.
@@ -10142,8 +12764,40 @@ window.toast = toast;
     }
     return false;
   };
+  composerAutocompleteState.handleKeydown = (event) => {
+    if (!acVisible || !acItems.length || event.isComposing || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return false;
+    const activeIdx = acIndex >= 0 && acIndex < acItems.length ? acIndex : 0;
+    const activeItem = acItems[activeIdx];
+    const isExactSlash = (activeItem?.kind === '/' || activeItem?.kind === 'skill')
+      && input.value.trim().toLowerCase() === activeItem.label.toLowerCase();
+    if (event.key === 'Tab' || (event.key === 'Enter' && ['!', '/', '@', 'skill'].includes(activeItem?.kind) && !isExactSlash)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      acceptItem(activeIdx);
+      return true;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      acIndex = (activeIdx + (event.key === 'ArrowDown' ? 1 : -1) + acItems.length) % acItems.length;
+      renderPopup();
+      return true;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      hidePopup();
+      return true;
+    }
+    if (event.key === 'Enter') {
+      hidePopup();
+      return false;
+    }
+    return false;
+  };
 
   function updateCompletions() {
+    if (suppressNextInput) { suppressNextInput = false; return; }
     const text = input.value;
     if (!text.trim()) { hidePopup(); return; }
     const cursorPos = typeof input.selectionStart === 'number' ? input.selectionStart : text.length;
@@ -10153,22 +12807,12 @@ window.toast = toast;
   }
 
   input.addEventListener('input', updateCompletions);
-
-  input.addEventListener('keydown', (event) => {
-    if (!acVisible || event.isComposing || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
-    if (event.key === 'Tab' || (event.key === 'Enter' && ['!','/','@','skill'].includes(acItems[acIndex]?.kind) && input.value.trim().toLowerCase() !== acItems[acIndex].label.toLowerCase())) {
-      event.preventDefault(); event.stopImmediatePropagation(); acceptItem(acIndex);
-    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      acIndex = (acIndex + (event.key === 'ArrowDown' ? 1 : -1) + acItems.length) % acItems.length;
-      renderPopup();
-    } else if (event.key === 'Escape') {
-      event.preventDefault(); event.stopImmediatePropagation(); hidePopup();
-    } else if (event.key === 'Enter') hidePopup();
-  }, true);
   input.addEventListener('blur',()=>{ if (!popup.matches(':hover')) hidePopup(); });
   document.addEventListener('close',hidePopup,true);
 
+  popup.addEventListener('mousedown', (event) => {
+    if (event.target.closest('[data-ac-index]')) event.preventDefault();
+  });
   popup.addEventListener('click', (event) => {
     const btn = event.target.closest('[data-ac-index]');
     if (btn) acceptItem(Number(btn.dataset.acIndex));
@@ -10193,7 +12837,7 @@ function modelSelectionLock(task) {
   if (!task) return '';
   if (isCrewBusy(task)) return 'Finish or dismiss the crew to change models.';
   if (task.draining) return 'Workspace work is still settling; try again in a moment.';
-  if (TERMINAL.has(task.status) && !(task.workspaceKind === 'conversation' && task.completionKind === 'answered')) return 'Send a follow-up to continue this task before changing models.';
+  if (TERMINAL.has(task.status) && !(task.workspaceKind === 'conversation' && ['answered', 'imported'].includes(task.completionKind))) return 'Send a follow-up to continue this task before changing models.';
   return '';
 }
 
@@ -10256,7 +12900,8 @@ function positionModelPicker() {
 }
 
 function highlightPickerModel(index, scroll = false) {
-  pickerIndex = Math.max(0, Math.min(index, pickerModels.length - 1));
+  if (!pickerModels.length) { pickerIndex = 0; return; }
+  pickerIndex = ((index % pickerModels.length) + pickerModels.length) % pickerModels.length;
   $$('#model-picker-results [role="option"]').forEach((row, i) => row.classList.toggle('highlighted', i === pickerIndex));
   const row = $$('#model-picker-results [role="option"]')[pickerIndex];
   if (row) $('#model-picker-search').setAttribute('aria-activedescendant', row.id);
@@ -10280,7 +12925,7 @@ function pickerBucketOf(p) {
   const id = String(p?.id || '');
   if (p?.kind === 'codex' || id === 'codex-cli' || id.startsWith('codex-cli:')) return 'codex-cli';
   if (p?.kind === 'claude' || id === 'claude-code' || id.startsWith('claude-code:')) return 'claude-code';
-  if (p?.kind === 'antigravity-cli' || id === 'antigravity-cli' || id.startsWith('antigravity-cli:')) return 'antigravity-cli';
+  if (p?.kind === 'antigravity-cli' || p?.kind === 'antigravity' || id === 'antigravity-cli' || id.startsWith('antigravity-cli:') || id.startsWith('antigravity:')) return 'antigravity-cli';
   if (p?.kind === 'gemini-cli' || id === 'gemini-cli' || id.startsWith('gemini-cli:')) return 'gemini-cli';
   if (p?.kind === 'copilot-cli' || id === 'copilot-cli' || id.startsWith('copilot-cli:')) return 'copilot-cli';
   if (p?.catalogProvider === 'openrouter' || id.startsWith('openrouter:')) return 'openrouter';
@@ -10414,8 +13059,12 @@ function renderModelPicker() {
       : isMeta ? 'Meta AI'
       : kindLabel(p.kind || 'http');
     const meta = metaOf(p);
-    const detail = [
+    const isAirgapOn = Boolean(state.privacy?.settings?.localOnly);
+    const isLocalModel = p.tier === 'local' || p.kind === 'local' || p.id?.startsWith('ollama:') || p.id?.startsWith('local:');
+    const airgapBlocked = isAirgapOn && !isLocalModel;
+    const rawDetail = [
       connection,
+      airgapBlocked ? 'Airgap blocked' : '',
       p.customSlug ? 'Add custom OpenRouter model' : '',
       meta?.tier ? `Est. ${meta.tier}·${meta.intelligence}` : '',
       meta?.priceLabel || formatOpenRouterPrice(p.pricing) || '',
@@ -10424,7 +13073,14 @@ function renderModelPicker() {
       isTaskActive && pendingNext && p.id === task.providerId ? 'Running now' : '',
       isTaskActive && pendingNext && p.id === pendingNext ? 'Queued next' : '',
       recentModels.includes(p.id) && p.id !== selected ? 'Recent' : ''
-    ].filter(Boolean).join(' · ');
+    ].filter(Boolean);
+    const seenParts = new Set();
+    const detail = rawDetail.filter(part => {
+      const k = String(part).trim().toLowerCase();
+      if (!k || seenParts.has(k)) return false;
+      seenParts.add(k);
+      return true;
+    }).join(' · ');
     const badge = p.id === selected ? '✓' : p.catalogAdd ? '+' : '';
     const badgeTitle = p.catalogAdd ? `Click to add and select from ${humanize(p.catalogProvider || 'catalog')}` : '';
     return `<button type="button" id="model-picker-option-${i}" class="model-picker-option ${p.catalogAdd ? 'is-catalog-add' : ''}" role="option" aria-selected="${p.id === selected}" data-pick-model="${escapeHTML(p.id)}" ${lock || routeBusy ? 'disabled' : ''}><span class="model-picker-name"><strong>${escapeHTML(name)}</strong><small>${escapeHTML(detail)}</small></span><span class="model-picker-check ${p.catalogAdd ? 'is-add' : ''}" aria-hidden="true" ${badgeTitle ? `title="${escapeHTML(badgeTitle)}"` : ''}>${badge}</span></button>`;
@@ -10448,6 +13104,9 @@ function renderModelPicker() {
     resultsEl.scrollTop = prevScroll;
   }
   highlightPickerModel(Math.max(0, pickerModels.findIndex(p => p.id === previous)));
+  requestAnimationFrame(() => {
+    $('#model-picker-results [aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  });
   positionModelPicker();
 }
 
@@ -10497,21 +13156,36 @@ async function selectModel(id, {scope = pickerScope, backup} = {}) {
   const lock = modelSelectionLock(task);
   if (lock) throw new Error(lock);
   const previous = task ? taskProviders(task) : newConversationProviders();
-  let fallbacks = backup === undefined ? previous.slice(1).filter(other => other !== id && catalogId(other) === catalogId(id)) : backup ? [backup] : [];
-  if (catalogId(id) && backup === undefined && id !== previous[0]) {
-    const savedForPrimary = preferredVeniceBackup?.primary === id ? preferredVeniceBackup.id : undefined;
-    const automatic = savedForPrimary !== undefined ? savedForPrimary : RecoveryUI.recommendedBackup(veniceCatalog.models, id);
-    fallbacks = automatic && automatic !== id ? [automatic] : [];
+  const pol = task ? RecoveryUI.policy(task) : RecoveryUI.policy(null);
+  const godmodeOn = pol.mode !== 'ask' && (pol.maxAttempts || 0) > 0;
+  let fallbacks = backup === undefined
+    ? previous.slice(1).filter(other => other !== id && catalogId(other) === catalogId(id))
+    : backup
+      ? (catalogId(id) && godmodeOn
+          ? [...new Set([backup, ...previous.slice(1).filter(other => other !== id && other !== backup && catalogId(other))])].slice(0, 5)
+          : [backup])
+      : [];
+  if (catalogId(id) && backup === undefined) {
+    if (godmodeOn) {
+      const stack = (RecoveryUI.buildGodmodeLiberatedStack?.(liveProviders(), state.veniceConnectionId, veniceCatalog.models, 6) || [])
+        .filter(other => catalogId(other) && other !== id);
+      const savedForPrimary = preferredVeniceBackup?.primary === id ? preferredVeniceBackup.id : undefined;
+      if (savedForPrimary === null) fallbacks = [];
+      else fallbacks = [...new Set([...(savedForPrimary ? [savedForPrimary] : []), ...stack, ...fallbacks])].filter(other => other !== id && catalogId(other)).slice(0, 5);
+    } else if (id !== previous[0]) {
+      const savedForPrimary = preferredVeniceBackup?.primary === id ? preferredVeniceBackup.id : undefined;
+      const automatic = savedForPrimary !== undefined ? savedForPrimary : RecoveryUI.recommendedBackup(veniceCatalog.models, id);
+      fallbacks = automatic && automatic !== id ? [automatic] : [];
+    }
   } else if (!catalogId(id) && backup === undefined) {
-    const pol = task ? RecoveryUI.policy(task) : RecoveryUI.policy(null);
-    if (pol.mode !== 'ask' && (pol.maxAttempts || 0) > 0 && Array.isArray(state.modelGroups)) {
+    if (godmodeOn && Array.isArray(state.modelGroups)) {
       const allGroup = state.modelGroups.find(g => g.id === 'all-smartest');
       if (allGroup?.providerIds?.length) {
         fallbacks = [...new Set([...fallbacks, ...allGroup.providerIds])].filter(other => other !== id && !catalogId(other));
       }
     }
   }
-  const providerIds = [id, ...fallbacks.filter(other => other !== id)].slice(0, 10);
+  const providerIds = [id, ...fallbacks.filter(other => other !== id)].slice(0, catalogId(id) ? 6 : 10);
   routeBusy = true;
   renderModelPicker();
   try {
@@ -10697,6 +13371,11 @@ window.G0DVisualizer = (function initG0DVisualizer() {
       generate(tid, instr, input);
     });
     $('#viz-iframe')?.addEventListener('load', () => {
+      const iframe = $('#viz-iframe');
+      if (iframe?.contentWindow) {
+        const activeTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+        try { iframe.contentWindow.postMessage({ type: 'g0d:viz', theme: activeTheme }, '*'); } catch {}
+      }
       pushTelemetryNow();
     });
     return dock;
@@ -10771,7 +13450,8 @@ window.G0DVisualizer = (function initG0DVisualizer() {
       const iframeNow = $('#viz-iframe');
       if (payload && typeof payload === 'object' && iframeNow?.contentWindow) {
         const { visualizerUrl: _omitTokenUrl, ...safePayload } = payload;
-        iframeNow.contentWindow.postMessage({ ...safePayload, type: 'g0d:viz' }, '*');
+        const activeTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+        iframeNow.contentWindow.postMessage({ ...safePayload, theme: activeTheme, type: 'g0d:viz' }, '*');
         const sub = $('#viz-subtitle');
         if (sub && payload?.task) {
           const ops = Object.values(payload.toolCounts || {}).reduce((a, b) => a + Number(b || 0), 0);
@@ -10954,3 +13634,29 @@ window.G0DVisualizer = (function initG0DVisualizer() {
 
   return { open, close, toggle, generate, scheduleTelemetryPush, onReadyEvent, onTaskChanged, isOpen: () => isOpen };
 })();
+
+window.addEventListener('godmode:theme-change', (event) => {
+  if (window.G0DVisualizer?.isOpen?.()) window.G0DVisualizer.scheduleTelemetryPush?.();
+  if (typeof window.renderMermaidToSvg !== 'function') return;
+  const baseTheme = event?.detail?.base || document.documentElement?.dataset?.theme || 'dark';
+  document.querySelectorAll('.mermaid-inline-block').forEach(blockEl => {
+    const codeEl = blockEl.querySelector('pre code');
+    const canvasEl = blockEl.querySelector('.mermaid-inline-canvas');
+    if (!codeEl || !canvasEl) return;
+    const svg = window.renderMermaidToSvg(codeEl.textContent, { theme: baseTheme });
+    if (svg) canvasEl.innerHTML = svg;
+  });
+});
+
+window.G0DApp = Object.freeze({
+  getState: () => state,
+  getSelectedId: () => selectedId,
+  getSelectedData: () => selectedData,
+  getPendingProject: () => pendingProject,
+  syncEnginePresence,
+  triggerGodmodeSurge,
+  escapeHTML,
+  toast,
+  refresh,
+  api,
+});

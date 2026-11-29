@@ -1434,9 +1434,9 @@ export class BrowserPool {
     }
     if (kind === 'key') {
       const key = String(action.key || 'Enter').slice(0, 32);
-      const code = key === 'Enter' ? '\r' : key === 'Tab' ? '\t' : key === 'Backspace' ? '\b' : '';
-      await session.send('Input.dispatchKeyEvent', { type: 'keyDown', key, ...(code ? { text: code } : {}) });
-      await session.send('Input.dispatchKeyEvent', { type: 'keyUp', key });
+      const spec = parseKeySpec(key);
+      await session.send('Input.dispatchKeyEvent', { type: 'keyDown', ...spec });
+      await session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...spec });
       await new Promise(r => setTimeout(r, 80));
       await session.captureScreenshot().catch(() => {});
       return { ok: true, kind: 'key', key, status: this.getStatus(taskId) };

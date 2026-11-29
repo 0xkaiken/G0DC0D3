@@ -102,7 +102,7 @@ $('#prompt-propose').addEventListener('click',async()=>{
   proposing = true;
   $('#prompt-propose').disabled = true;
   $('#prompt-proposal').hidden = true;
-  settingsFeedback('Drafting with Venice…');
+  settingsFeedback('Drafting with Overseer…');
   try {
     const result = await api('/api/prompt-commands/revise',{method:'POST',body:JSON.stringify({prompt,instruction})});
     if (request !== revisionRequest) return;

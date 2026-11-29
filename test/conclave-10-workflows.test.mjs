@@ -234,8 +234,11 @@ test('Conclave UX Launchpad: 6 generalized starter agents, 10 diverse long-form 
         return true;
       })()`
     });
-    await new Promise(r => setTimeout(r, 1100));
-    const runsAfterSlash = allConclaveDone();
+    let runsAfterSlash = allConclaveDone();
+    for (let i = 0; i < 24 && runsAfterSlash.length < 2; i++) {
+      await new Promise(r => setTimeout(r, 150));
+      runsAfterSlash = allConclaveDone();
+    }
     assert.ok(runsAfterSlash.length >= 2, 'Expected /conclave <mission> slash command to launch a second native Conclave 2.0 run');
     assert.deepEqual(runsAfterSlash.at(-1).data.specialists.map(s => s.slug).sort(), ['builder', 'designer', 'reviewer']);
 

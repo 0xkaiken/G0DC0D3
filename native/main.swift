@@ -147,7 +147,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(withTitle: "Actual Size", action: #selector(zoomReset), keyEquivalent: "0")
-        viewMenu.addItem(withTitle: "Zoom In", action: #selector(zoomIn), keyEquivalent: "+")
+        viewMenu.addItem(withTitle: "Zoom In", action: #selector(zoomIn), keyEquivalent: "=")
         viewMenu.addItem(withTitle: "Zoom Out", action: #selector(zoomOut), keyEquivalent: "-")
         viewMenu.addItem(.separator())
         let fsItem = viewMenu.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
@@ -173,10 +173,14 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
                           backing: .buffered, defer: false)
         window.title = "G0DM0D3"
         window.minSize = NSSize(width: 760, height: 600)
-        window.appearance = nil
-        window.backgroundColor = NSColor.windowBackgroundColor
+        let defaultDarkBg = NSColor(srgbRed: 0.082, green: 0.082, blue: 0.098, alpha: 1)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = defaultDarkBg
         window.isReleasedWhenClosed = false
-        window.center()
+        if !window.setFrameUsingName("G0DM0D3MainWindow") {
+            window.center()
+        }
+        window.setFrameAutosaveName("G0DM0D3MainWindow")
 
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
@@ -447,7 +451,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
                     let data = data,
                     let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                     json["app"] as? String == "g0dc0d3" {
-                let bundleVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0"
+                let bundleVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.2"
                 let serverVer = json["version"] as? String ?? ""
                 let hasModernApi = json["veniceCatalog"] as? Bool == true && json["authRequired"] as? Bool == true && json["acp"] as? Bool == true
                 if hasModernApi && (serverVer == bundleVer || serverVer.isEmpty) {
@@ -593,7 +597,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         runtimeStdinPipe = stdinPipe
         runtimeProcess = process
         loadingTitle.stringValue = "Starting the portable runtime"
-        loadingDetail.stringValue = "Local state: \(data.path)\nIf macOS asks for Keychain access, it is only unlocking your own saved API keys on this device — click Always Allow so you won't be asked again."
+        loadingDetail.stringValue = "Local state: \(data.path)\nEncrypted local vault ready."
     }
 
     private func waitForRuntime(epoch: Int, remaining: Int) {
@@ -613,8 +617,8 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
                 }
             }
             if remaining == 442 {
-                self.loadingTitle.stringValue = "Waiting for macOS Keychain…"
-                self.loadingDetail.stringValue = "Local state: \(self.environment["G0D_DATA_DIR"] ?? "~/Library/Application Support/G0DC0D3")\nIf a macOS Keychain popup appeared, click Always Allow to unlock your saved API keys and open the workspace."
+                self.loadingTitle.stringValue = "Starting local workspace…"
+                self.loadingDetail.stringValue = "Local state: \(self.environment["G0D_DATA_DIR"] ?? "~/Library/Application Support/G0DC0D3")\nWarming up local runtime and encrypted vault."
             }
             if remaining <= 0 { self.showError("The runtime is taking longer than expected", "Inspect native-runtime.log in the configured data directory, then retry. G0DM0D3 has not created a second server."); return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.waitForRuntime(epoch: epoch, remaining: remaining - 1) }
@@ -894,7 +898,14 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         panel.message = isBackup ? "This backup contains original and applied source text for recovery. Choose where to save it." : isPatch ? "Review this patch before applying it to a project. Choose where to save it." : "This ledger can contain source code and tool results. Choose where to save it."
         panel.nameFieldStringValue = safeFilename
         panel.canCreateDirectories = true
-        panel.beginSheetModal(for: window) { result in completionHandler(result == .OK ? panel.url : nil) }
+        panel.beginSheetModal(for: window) { result in
+            guard result == .OK, let dest = panel.url else { completionHandler(nil); return }
+            if FileManager.default.fileExists(atPath: dest.path) {
+                do { try FileManager.default.removeItem(at: dest) }
+                catch { completionHandler(nil); return }
+            }
+            completionHandler(dest)
+        }
     }
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         let ns = error as NSError
@@ -929,12 +940,21 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     }
     @objc private func openBrowser() {
         do { NSWorkspace.shared.open(try launchURL()) }
-        catch { showError("The local session could not be opened", error.localizedDescription) }
+        catch {
+            if webViewReady {
+                let alert = NSAlert()
+                alert.messageText = "The local session could not be opened"
+                alert.informativeText = error.localizedDescription
+                alert.beginSheetModal(for: window)
+            } else {
+                showError("The local session could not be opened", error.localizedDescription)
+            }
+        }
     }
     @objc private func showAbout() {
         showWindow()
         let alert = NSAlert()
-        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0"
+        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.2"
         alert.messageText = "G0DM0D3 \(ver)"
         alert.informativeText = "Local-first AI workspace & GODCODƎ coding harness\n\nNative AppKit/WKWebView client with self-contained Node.js 22 runtime, zero telemetry, zero npm dependencies, macOS Seatbelt command sandboxing, ACP v1 multi-harness coordination, Conclave, North Star AutoResearch, Brain 2.0, Live Browser 2.0, and HyperTuner.\n\nScripted fault checks and live model results are labeled separately."
         alert.beginSheetModal(for: window)

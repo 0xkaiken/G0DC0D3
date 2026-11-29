@@ -654,6 +654,9 @@ export function createAcpSandboxHandlers({
         throw Object.assign(new Error('Terminal cwd is outside the scoped workspace.'), { code: -32001 });
       }
       pruneTrackedTerminals();
+      if (activeTerminalCount() >= MAX_ACTIVE_TERMINALS) {
+        throw Object.assign(new Error(`Too many active terminals (max ${MAX_ACTIVE_TERMINALS}).`), { code: -32003 });
+      }
       if (terminals.size >= MAX_TRACKED_TERMINALS) {
         throw Object.assign(new Error(`Terminal retention limit reached (max ${MAX_TRACKED_TERMINALS}).`), { code: -32003 });
       }
@@ -1219,8 +1222,25 @@ export class AcpClient {
     let latestUsage = null;
     let firstTokenMs = null;
     const startedAt = Date.now();
+    // Sliding stream-activity watchdog: prevents dead/half-open ACP harnesses from hanging 10+ minutes
+    // while allowing actively streaming long-form responses to run cleanly up to the turn ceiling.
+    const idleTimeoutMs = timeoutMs >= 30000 ? Math.min(timeoutMs, 150000) : timeoutMs;
+    const hardTimeoutMs = timeoutMs >= 60000 ? Math.max(timeoutMs, 600000) : timeoutMs;
+    let idleTimer = null;
+    let rejectOnIdle = null;
+    const idlePromise = new Promise((_, reject) => { rejectOnIdle = reject; });
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        this.notify('session/cancel', { sessionId });
+        rejectOnIdle?.(Object.assign(new Error(`ACP stream idle timeout after ${Math.round(idleTimeoutMs / 1000)}s without updates.`), { code: 'STREAM_IDLE_TIMEOUT', retryable: true }));
+      }, idleTimeoutMs);
+      idleTimer?.unref?.();
+    };
+    resetIdleTimer();
 
     const listener = (update) => {
+      resetIdleTimer();
       const kind = update?.sessionUpdate;
       if (kind === 'agent_message_chunk') {
         const chunk = update?.content?.type === 'text' ? String(update.content.text || '') : '';
@@ -1273,14 +1293,19 @@ export class AcpClient {
 
     try {
       const reqId = this.nextId;
-      const reqPromise = this.request('session/prompt', { sessionId, prompt: blocks }, timeoutMs);
+      const reqPromise = this.request('session/prompt', { sessionId, prompt: blocks }, hardTimeoutMs);
       reqPromise.catch(() => {});
       let result;
       try {
-        result = await Promise.race([reqPromise, abortGracePromise]);
+        result = await Promise.race([reqPromise, abortGracePromise, idlePromise]);
       } catch (err) {
-        if (err?.code === 'ETIMEDOUT') {
+        if (err?.code === 'ETIMEDOUT' || err?.code === 'STREAM_IDLE_TIMEOUT') {
           this.notify('session/cancel', { sessionId });
+          const pendingEntry = this.pending.get(reqId);
+          if (pendingEntry) {
+            this.pending.delete(reqId);
+            pendingEntry.reject(err);
+          }
           throw err;
         }
         if (signal?.aborted) {
@@ -1306,6 +1331,7 @@ export class AcpClient {
         durationMs: Date.now() - startedAt,
       };
     } finally {
+      if (idleTimer) clearTimeout(idleTimer);
       if (abortGraceTimer) clearTimeout(abortGraceTimer);
       signal?.removeEventListener('abort', onAbort);
       this.activePrompts.delete(sessionId);
@@ -1361,6 +1387,8 @@ export class AcpSessionPool {
     this.maxClients = maxClients;
     this.idleTtlMs = idleTtlMs;
     this.entries = new Map();
+    this._reapTimer = setInterval(() => this._evictIfNeeded(null), Math.min(60000, Math.max(5000, Math.floor(idleTtlMs / 3))));
+    this._reapTimer?.unref?.();
   }
 
   get(key) {
@@ -1436,6 +1464,10 @@ export class AcpSessionPool {
   }
 
   async closeAll() {
+    if (this._reapTimer) {
+      clearInterval(this._reapTimer);
+      this._reapTimer = null;
+    }
     const list = [...this.entries.values()];
     this.entries.clear();
     await Promise.all(list.map(e => e.client.close().catch(() => {})));

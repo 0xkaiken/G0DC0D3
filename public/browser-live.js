@@ -139,7 +139,14 @@
     canvasEl?.addEventListener('keydown', (e) => {
       if (!statusData?.active || !statusData?.takeover || !currentTaskId) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (['Enter', 'Tab', 'Backspace', 'Escape'].includes(e.key)) {
+      if (e.key === 'Tab' && e.shiftKey) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        document.getElementById('bl-resume-agent')?.focus();
+        return;
+      }
+      if (['Enter', 'Tab', 'Backspace'].includes(e.key)) {
         e.preventDefault();
         e.stopPropagation();
         sendInteraction({ kind: 'key', key: e.key });
@@ -724,7 +731,12 @@
     const dock = dockEl();
     dock?.classList.toggle('is-expanded', isExpanded);
     const btn = document.getElementById('bl-expand');
-    if (btn) btn.setAttribute('aria-pressed', String(isExpanded));
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(isExpanded));
+      btn.textContent = isExpanded ? '⤡' : '⤢';
+      btn.title = isExpanded ? 'Restore browser panel (Esc)' : 'Expand browser mirror';
+      btn.setAttribute('aria-label', isExpanded ? 'Restore browser panel' : 'Expand browser mirror');
+    }
     requestAnimationFrame(() => drawCanvas());
   }
 
@@ -762,6 +774,13 @@
     if (dock) {
       dock.classList.add('hidden');
       dock.classList.remove('is-expanded');
+    }
+    const expBtn = document.getElementById('bl-expand');
+    if (expBtn) {
+      expBtn.setAttribute('aria-pressed', 'false');
+      expBtn.textContent = '⤢';
+      expBtn.title = 'Expand browser mirror';
+      expBtn.setAttribute('aria-label', 'Expand browser mirror');
     }
     document.body.classList.remove('browser-open');
     if (prevTask) setScreencast(prevTask, false);
