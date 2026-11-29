@@ -2207,6 +2207,7 @@ export class Runtime {
     if (isCatalogModel(task.providerId) || task.answerRace) await this.catalog?.list();
     const unknown = await this.broker.reconcileTask(id);
     if (unknown.length) return this._status(id, epoch, 'blocked', { code: 'OUTCOME_UNKNOWN', message: 'Inspect unresolved operation effects before continuing.' });
+    let lastTurnProvider = null;
     while (this._current(id, epoch, controller.signal)) {
       task = this.getTask(id);
       if (task.calls >= task.policy.maxCalls) return this._status(id, epoch, 'paused_budget', { code: 'CALL_BUDGET', message: 'Call budget exhausted; update policy to resume.' });
@@ -2241,9 +2242,12 @@ export class Runtime {
       }
       const prevProvider = provider;
       provider = this.selectedProvider(task.providerId, task.workspaceKind);
-      if (prevProvider && provider && prevProvider !== provider && typeof prevProvider.dropTaskSession === 'function') {
-        prevProvider.dropTaskSession(id).catch(() => {});
+      for (const oldProvider of new Set([lastTurnProvider, prevProvider])) {
+        if (oldProvider && provider && oldProvider !== provider && typeof oldProvider.dropTaskSession === 'function') {
+          oldProvider.dropTaskSession(id).catch(() => {});
+        }
       }
+      lastTurnProvider = provider;
       const profile = requestProfile(task, provider);
       let context;
       const buildTurnContext = currentTask => buildContext({
@@ -3014,11 +3018,12 @@ export class Runtime {
           const allReadOnlyTurn = response.calls.length > 0 && response.calls.every(c => readOnlyCallNames.has(c.name));
           const readTargets = allReadOnlyTurn ? response.calls.map(c => {
             const a = c.args || {};
-            const loc = String(a.path || a.file || a.pattern || a.query || '').slice(0, 120);
+            const loc = String(a.path || a.file || a.pattern || a.glob || '').slice(0, 120);
+            const q = a.query ? `?q=${String(a.query).slice(0, 80)}` : '';
             const slice = (a.startLine !== undefined || a.endLine !== undefined)
               ? `@L${a.startLine ?? 1}-${a.endLine ?? ''}`
-              : (a.offset !== undefined ? `@B${a.offset}` : '');
-            return `${c.name}:${loc}${slice}`;
+              : (a.offset !== undefined ? `@B${a.offset}` : (a.afterSeq !== undefined ? `@S${a.afterSeq}` : ''));
+            return `${c.name}:${loc}${q}${slice}`;
           }).sort() : [];
           const productiveNoWrite = response.calls.some(c => [
             'process.run', 'check.run', 'agent.spawn', 'agent.message', 'agent.wait', 'agent.adopt', 'task.todo', 'git.commit',
@@ -3029,6 +3034,10 @@ export class Runtime {
             if (snapshot.snapshotHash !== after.snapshotHash) {
               current.stallSignature = null; current.stallTurns = 0; current.noWriteTurns = 0;
               current.repeatedReadTurns = 0; current.recentReadTargets = [];
+              if (current.routing?.readLoopNudgedAtCall) {
+                delete current.routing.readLoopNudgedAtCall;
+                delete current.routing.overseerGuidance;
+              }
             } else {
               current.stallTurns = current.stallSignature === signature ? (current.stallTurns || 0) + 1 : 1; current.stallSignature = signature;
               current.noWriteTurns = (writes || productiveNoWrite || current.planMode) ? 0 : (current.noWriteTurns || 0) + 1;
@@ -3062,12 +3071,11 @@ export class Runtime {
                 current.routing ||= {};
                 current.routing.readLoopNudgedAtCall = current.calls;
                 current.routing.overseerGuidance = 'You already inspected these exact file slices/queries. Stop re-reading and directly synthesize your final answer or apply your concrete edit now.';
-                current.routing.overseerGuidanceStickyOnce = true;
                 return current;
               });
             } else {
               const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_read_loop');
-              this.store.updateTask(id, current => { current.repeatedReadTurns = 0; current.recentReadTargets = []; current.noWriteTurns = 0; if (current.routing) delete current.routing.readLoopNudgedAtCall; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_read_loop', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
+              this.store.updateTask(id, current => { current.repeatedReadTurns = 0; current.recentReadTargets = []; current.noWriteTurns = 0; if (current.routing) { delete current.routing.readLoopNudgedAtCall; delete current.routing.overseerGuidance; } current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_read_loop', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
               await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model repeatedly re-read identical file slices without making progress after ${repeatedReadThreshold} turns; rotating or intervening.` });
             }
           } else if (!stalled.planMode && !(stalled.workspaceKind === 'conversation' && !stalled.sourcePath && !stalled.fixtureId) && stalled.noWriteTurns >= noWriteThreshold && callsSinceSwitch >= 3) {
@@ -3076,8 +3084,7 @@ export class Runtime {
             await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model engaged with read tools without writing files after ${noWriteThreshold} turns; rotating to a different model.` });
           } else if (!stalled.fixtureId && stalled.calls > 0 && stalled.calls % 24 === 0 && (stalled.noWriteTurns || 0) < 4 && (stalled.workingSummary?.calls || 0) < stalled.calls) {
             // Only compact periodically when context utilization is genuinely high (>= 68%) to preserve prefix cache & avoid mid-chat noise.
-            const latestReq = [...this.getRecentEvents(id, 20)].reverse().find(e => e.type === 'model.request');
-            const utilPct = Number(latestReq?.data?.utilizationPct || 0);
+            const utilPct = Number(context?.manifest?.utilizationPct || 0);
             if (utilPct >= 68) {
               const compacted = await this._compactHybrid(id, stalled, after, 'periodic_checkpoint', {
                 signal: controller.signal,

@@ -78,11 +78,42 @@ const slowChaosProvider = {
   async close() {},
 };
 
+let releaseLiveThink1 = null;
+let releaseLiveThink2 = null;
+const liveThinkingSmokeProvider = {
+  id: 'http:live-thinking-smoke',
+  model: 'gemini-4-neon',
+  label: 'Live Thinking Smoke',
+  kind: 'http',
+  tier: 'frontier',
+  available: true,
+  async turn(_ctx, { onDelta }) {
+    onDelta?.({
+      type: 'thinking',
+      text: 'Auditing unified 900px rail alignment across live work rail, live thinking block, stream preview, and composer shell.',
+    });
+    await new Promise((r) => { releaseLiveThink1 = r; });
+    onDelta?.({
+      type: 'text',
+      text: 'Verified live streaming alignment and zero duplicate thinking chrome.',
+    });
+    await new Promise((r) => { releaseLiveThink2 = r; });
+    return {
+      type: 'message',
+      thinking: 'Auditing unified 900px rail alignment across live work rail, live thinking block, stream preview, and composer shell.',
+      text: 'Verified live streaming alignment and zero duplicate thinking chrome.',
+      finish: 'done',
+    };
+  },
+  async close() {},
+};
+
 const providers = new Map([
   ['openrouter:openai/gpt-6.2-astra-pro', mkMockFrontier('openrouter:openai/gpt-6.2-astra-pro', 'openai/gpt-6.2-astra-pro', 'GPT-6.2 Astra Pro')],
   ['openrouter:anthropic/claude-opus-5.5', mkMockFrontier('openrouter:anthropic/claude-opus-5.5', 'anthropic/claude-opus-5.5', 'Claude Opus 5.5')],
   ['openrouter:google/gemini-4-neon', mkMockFrontier('openrouter:google/gemini-4-neon', 'google/gemini-4-neon', 'Gemini 4 Neon')],
   [slowChaosProvider.id, slowChaosProvider],
+  [liveThinkingSmokeProvider.id, liveThinkingSmokeProvider],
 ]);
 
 const app = await createApp({ dataDir: dir, providers, auth: false });
@@ -300,10 +331,22 @@ try {
         acceptance: { mode: 'owner' },
         providers: ['openrouter:openai/gpt-6.2-astra-pro'],
       });
+      app.runtime.store.appendEvent(geoTask.id, 'tool.completed', {
+        callId: 'tc_geo_1',
+        name: 'repo.read',
+        args: { path: 'README.md' },
+        status: 'succeeded',
+        durationMs: 42,
+      });
       app.runtime.store.appendEvent(geoTask.id, 'model.response', {
         providerId: 'openrouter:openai/gpt-6.2-astra-pro',
         durationMs: 420,
-        response: { type: 'message', text: 'Clean, aligned response verified by visual geometry gate.', finish: 'done' },
+        response: {
+          type: 'message',
+          thinking: 'Checking alignment of thinking block, work group, user bubble, and assistant rail across the unified 900px conversation layout.',
+          text: 'Clean, aligned response verified by visual geometry gate.',
+          finish: 'done',
+        },
       });
       app.runtime.store.updateTask(geoTask.id, (t) => { t.status = 'completed'; t.calls = 1; return t; });
 
@@ -414,9 +457,25 @@ try {
             const fsPx = parseFloat(getComputedStyle(el).fontSize || '14');
             if (fsPx > 0 && fsPx < 10) microFonts.push((el.id || el.className) + '=' + fsPx + 'px');
           }
+          // Thinking block & work-group rail alignment check (zero stale 37px avatar indent, full unified rail width!)
+          const convEl = document.querySelector('.conversation');
+          const convRect = convEl?.getBoundingClientRect();
+          const railMisaligned = [];
+          if (convRect && convRect.width > 200) {
+            for (const sel of ['.work-group', '.thinking-block', '.live-work-rail', '.live-work-card', '.message-assistant .message-main']) {
+              for (const el of document.querySelectorAll(sel)) {
+                const er = el.getBoundingClientRect();
+                if (er.width === 0 || er.height === 0) continue;
+                const leftDrift = Math.round(Math.abs(er.left - convRect.left));
+                const rightDrift = Math.round(Math.abs(er.right - convRect.right));
+                if (leftDrift > 4) railMisaligned.push(sel + ':leftDrift=' + leftDrift + 'px');
+                if (rightDrift > 8) railMisaligned.push(sel + ':rightDrift=' + rightDrift + 'px');
+              }
+            }
+          }
           // Stylesheet load integrity
           const loadedSheets = [...document.styleSheets].filter(s => { try { return s.cssRules.length > 0; } catch { return true; } }).length;
-          return { msgs: msgs.length, actionButtonsChecked, maxActionGap, maxActionYDrift, maxHeaderOverhang, emptyBubbles, stripUnusedPx, stripHeightSpread, tinyBtns, unlabeledIconBtns, collapsedSvgs, brokenImgs, dupIds, hdrHeight, composerOverflowBtns, microFonts, loadedSheets };
+          return { msgs: msgs.length, actionButtonsChecked, maxActionGap, maxActionYDrift, maxHeaderOverhang, emptyBubbles, stripUnusedPx, stripHeightSpread, tinyBtns, unlabeledIconBtns, collapsedSvgs, brokenImgs, dupIds, hdrHeight, composerOverflowBtns, microFonts, railMisaligned, loadedSheets };
         })()`);
         if (geo) break;
         await new Promise((r) => setTimeout(r, 100));
@@ -426,6 +485,7 @@ try {
       assert.ok(geo.maxActionGap <= 12, `Message header action buttons scattered with ${geo.maxActionGap}px gap (max allowed 12px)`);
       assert.ok(geo.maxActionYDrift <= 4, `Message header action buttons vertically misaligned by ${geo.maxActionYDrift}px (max allowed 4px)`);
       assert.ok(geo.maxHeaderOverhang <= 4, `Message header protrudes ${geo.maxHeaderOverhang}px past message bubble right edge (max allowed 4px)`);
+      assert.deepEqual(geo.railMisaligned, [], `Thinking/work-group/assistant rail misaligned with .conversation bounds: ${geo.railMisaligned.join(', ')}`);
       assert.deepEqual(geo.emptyBubbles, [], `Empty visible message bubbles found: ${geo.emptyBubbles.join(', ')}`);
       assert.ok(geo.stripUnusedPx <= 10, `Sidebar utility strip has ${geo.stripUnusedPx}px empty trailing gap (max allowed 10px)`);
       assert.ok(geo.stripHeightSpread <= 2, `Sidebar utility strip buttons uneven heights (${geo.stripHeightSpread}px spread)`);
@@ -441,6 +501,123 @@ try {
       return `maxGap=${geo.maxActionGap}px · yDrift=${geo.maxActionYDrift}px · hdr=${geo.hdrHeight}px · 0 dupIds/tiny/unlabeled/micro`;
     });
 
+    await runCheck('Layer 7b · Live Thinking, Streaming Rail & Jump-Latest Geometry Gate (Multi-Theme)', async () => {
+      const created = await fetch(`${baseUrl}/api/tasks`, {
+        method: 'POST', headers: hdr,
+        body: JSON.stringify({
+          objective: 'Smoke test live thinking, streaming rail alignment, and jump-latest centering.',
+          workspaceKind: 'conversation',
+          providerIds: [liveThinkingSmokeProvider.id],
+          start: false,
+        }),
+      }).then((r) => r.json());
+      const liveTid = created.task?.id || created.id;
+      assert.ok(liveTid, `Failed to create live thinking task: ${JSON.stringify(created)}`);
+      app.runtime.store.appendEvent(liveTid, 'tool.completed', {
+        call: { name: 'repo.read', args: { path: 'public/workspace.css', startLine: 250, endLine: 420 } },
+        result: { ok: true, output: '170 lines read' },
+      });
+
+      await ev(`(async () => {
+        if (typeof window.openTaskFromLoops === 'function') window.openTaskFromLoops(${JSON.stringify(liveTid)});
+        else document.querySelector('[data-task-id="${liveTid}"]')?.click();
+      })()`);
+      await new Promise((r) => setTimeout(r, 400));
+      await fetch(`${baseUrl}/api/tasks/${liveTid}/start`, { method: 'POST', headers: hdr, body: '{}' });
+
+      let liveGeo = null;
+      for (let i = 0; i < 35; i++) {
+        liveGeo = await ev(`(() => {
+          const comp = document.querySelector('.composer-shell')?.getBoundingClientRect();
+          const ws = document.querySelector('.workspace')?.getBoundingClientRect();
+          const rail = document.querySelector('.live-work-rail')?.getBoundingClientRect();
+          const think = document.querySelector('.thinking-block.thinking-live')?.getBoundingClientRect();
+          const stream = document.querySelector('.stream-preview')?.getBoundingClientRect();
+          if (!comp || !rail || !think || rail.width === 0 || think.width === 0) return null;
+          const ticker = document.querySelector('#live-rail-thought');
+          const tickerVisible = Boolean(ticker && getComputedStyle(ticker).display !== 'none' && ticker.getBoundingClientRect().height > 0);
+          const centerX = (r) => Math.round((r.left + r.right) / 2);
+          return {
+            compW: Math.round(comp.width),
+            railW: Math.round(rail.width),
+            thinkW: Math.round(think.width),
+            railLeftDrift: Math.round(Math.abs(rail.left - comp.left)),
+            railRightDrift: Math.round(Math.abs(rail.right - comp.right)),
+            thinkLeftDrift: Math.round(Math.abs(think.left - comp.left)),
+            thinkRightDrift: Math.round(Math.abs(think.right - comp.right)),
+            streamLeftDrift: stream ? Math.round(Math.abs(stream.left - comp.left)) : 0,
+            railCenterDrift: Math.abs(centerX(rail) - centerX(ws)),
+            thinkCenterDrift: Math.abs(centerX(think) - centerX(ws)),
+            railToThinkGap: Math.round(think.top - rail.bottom),
+            thinkH: Math.round(think.height),
+            tickerVisible,
+          };
+        })()`);
+        if (liveGeo) break;
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      assert.ok(liveGeo, 'Live work rail and live thinking block did not render during active thinking');
+      assert.ok(liveGeo.railLeftDrift <= 2 && liveGeo.railRightDrift <= 2, `Live work rail misaligned vs composer: left=${liveGeo.railLeftDrift}px right=${liveGeo.railRightDrift}px`);
+      assert.ok(liveGeo.thinkLeftDrift <= 2 && liveGeo.thinkRightDrift <= 2, `Live thinking block misaligned vs composer: left=${liveGeo.thinkLeftDrift}px right=${liveGeo.thinkRightDrift}px`);
+      assert.ok(liveGeo.railCenterDrift <= 2 && liveGeo.thinkCenterDrift <= 2, `Live thinking not centered in workspace: rail=${liveGeo.railCenterDrift}px think=${liveGeo.thinkCenterDrift}px`);
+      assert.ok(liveGeo.railToThinkGap >= 4 && liveGeo.railToThinkGap <= 18, `Gap between live rail and live thinking out of tight range (4-18px): ${liveGeo.railToThinkGap}px`);
+      assert.ok(liveGeo.thinkH >= 38, `Live thinking summary bar too cramped (${liveGeo.thinkH}px < 38px)`);
+      assert.equal(liveGeo.tickerVisible, false, 'Duplicate #live-rail-thought ticker must stay hidden while .thinking-block.thinking-live is visible');
+
+      // Expand live thinking & verify across Obsidian, Light, and Vintage + jump-latest centering
+      const expandedCheck = await ev(`(() => {
+        const tb = document.querySelector('.thinking-block.thinking-live');
+        tb.open = true;
+        const bodyRect = tb.querySelector('.thinking-body')?.getBoundingClientRect();
+        const ws = document.querySelector('.workspace')?.getBoundingClientRect();
+        const jump = document.getElementById('jump-latest');
+        let jumpCenterDrift = 0;
+        if (jump) {
+          jump.classList.remove('hidden');
+          const jr = jump.getBoundingClientRect();
+          if (jr.width > 0 && ws) jumpCenterDrift = Math.round(Math.abs(((jr.left + jr.right) / 2) - ((ws.left + ws.right) / 2)));
+          jump.classList.add('hidden');
+        }
+        return { openBodyH: Math.round(bodyRect?.height || 0), jumpCenterDrift };
+      })()`);
+      assert.ok(expandedCheck.openBodyH >= 48, `Expanded live thinking body too small (${expandedCheck.openBodyH}px)`);
+      assert.ok(expandedCheck.jumpCenterDrift <= 6, `Jump-latest button not centered in workspace (drift=${expandedCheck.jumpCenterDrift}px)`);
+
+      for (const themeId of ['minimal', 'light', 'mosaic']) {
+        await ev(`(() => { window.G0DThemes?.apply?.(${JSON.stringify(themeId)}, { persist: false, notify: false }); return true; })()`);
+        await new Promise((r) => setTimeout(r, 180));
+        const overflow = await ev(`Math.round(document.documentElement.scrollWidth - window.innerWidth)`);
+        assert.ok(overflow <= 2, `Horizontal overflow (${overflow}px) during live thinking in theme "${themeId}"`);
+      }
+      await ev(`(() => { window.G0DThemes?.apply?.('minimal', { persist: false, notify: false }); return true; })()`);
+
+      // Release streaming text -> then complete turn and verify completed .thinking-block alignment
+      releaseLiveThink1?.();
+      await new Promise((r) => setTimeout(r, 250));
+      releaseLiveThink2?.();
+      let doneThink = null;
+      for (let i = 0; i < 30; i++) {
+        doneThink = await ev(`(() => {
+          const comp = document.querySelector('.composer-shell')?.getBoundingClientRect();
+          const tb = document.querySelector('.thinking-block:not(.thinking-live)')?.getBoundingClientRect();
+          const wg = document.querySelector('.work-group')?.getBoundingClientRect();
+          if (!comp || !tb || tb.width === 0) return null;
+          return {
+            thinkLeftDrift: Math.round(Math.abs(tb.left - comp.left)),
+            thinkRightDrift: Math.round(Math.abs(tb.right - comp.right)),
+            wgLeftDrift: wg ? Math.round(Math.abs(wg.left - comp.left)) : 0,
+            wgRightDrift: wg ? Math.round(Math.abs(wg.right - comp.right)) : 0,
+          };
+        })()`);
+        if (doneThink) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      assert.ok(doneThink, 'Completed thinking block did not render after live turn finished');
+      assert.ok(doneThink.thinkLeftDrift <= 2 && doneThink.thinkRightDrift <= 2, `Completed thinking block misaligned vs composer: ${JSON.stringify(doneThink)}`);
+      assert.ok(doneThink.wgLeftDrift <= 2 && doneThink.wgRightDrift <= 2, `Completed work-group misaligned vs composer: ${JSON.stringify(doneThink)}`);
+      return `rail=${liveGeo.railW}px=composer(${liveGeo.compW}px) · gap=${liveGeo.railToThinkGap}px · jumpDrift=${expandedCheck.jumpCenterDrift}px · 0 dup-ticker · 3 themes clean`;
+    });
+
     await runCheck('Layer 8 · Full-Catalog WCAG Contrast & Readability Audit (ALL Registered Themes)', async () => {
       const themeIds = await ev(`(window.G0DThemes?.list?.() || []).map(t => t.id)`);
       assert.ok(Array.isArray(themeIds) && themeIds.length >= 4, `Expected >=4 themes from G0DThemes.list(), got ${JSON.stringify(themeIds)}`);
@@ -452,8 +629,8 @@ try {
           return document.documentElement.dataset.themeSkin || '';
         })()`);
         assert.equal(applied, themeId, `Theme "${themeId}" failed to switch (dataset.themeSkin="${applied}")`);
-        // Wait past .12s CSS color transitions (with headroom under CPU load) so we measure settled rendered colors
-        await new Promise((r) => setTimeout(r, 280));
+        // Wait past .12s-.25s CSS color transitions (with headroom under CPU load) so we measure settled rendered colors
+        await new Promise((r) => setTimeout(r, 380));
         const res = await ev(`(() => {
           const parseRgba = (str) => {
             const m = String(str || '').match(/rgba?\\((\\d+)[,\\s]+(\\d+)[,\\s]+(\\d+)(?:[,/\\s]+([\\d.]+))?/i);
