@@ -60,14 +60,34 @@ export function resolveContextByteLimit(provider, task = null) {
 
 /**
  * Compute the watermark sequence number to fold behind, keeping the newest
- * `keepTail` observable events verbatim in hot context.
+ * `keepTail` substantive events verbatim in hot context and snapping strictly
+ * to a turn boundary so a turn's model.response + tool.completed outputs are
+ * never sliced in half (preventing compaction amnesia loops).
  */
 export function computeCompactionWatermark(events = [], keepTail = COMPACTION_KEEP_TAIL_EVENTS) {
   const observable = (Array.isArray(events) ? events : [])
     .filter(e => e && Number.isInteger(e.seq) && !['user.message.queued', 'user.message.removed', 'task.compacted'].includes(e.type))
     .sort((a, b) => a.seq - b.seq);
   if (observable.length <= keepTail) return { compactedBeforeSeq: 0, foldedCount: 0, foldedEvents: [] };
-  const cutoffIdx = observable.length - keepTail;
+  // Walk backwards from newest events until we have kept `keepTail` substantive events
+  // (or at least `keepTail` observable events when substantive events are sparse).
+  let substantiveKept = 0;
+  let cutoffIdx = observable.length - keepTail;
+  for (let i = observable.length - 1; i >= 0; i--) {
+    if (COMPACTION_SUBSTANTIVE_EVENTS.has(observable[i].type)) substantiveKept += 1;
+    if (substantiveKept >= keepTail) {
+      cutoffIdx = Math.min(cutoffIdx, i);
+      break;
+    }
+  }
+  // Snap cutoffIdx backwards to a clean turn boundary (user.message / user.messages.applied / model.request)
+  // when turn boundaries are present, so we never split a model.response from its tool.completed results!
+  let boundaryIdx = cutoffIdx;
+  while (boundaryIdx > 0 && !['model.request', 'user.message', 'user.messages.applied'].includes(observable[boundaryIdx]?.type)) {
+    boundaryIdx -= 1;
+  }
+  if (boundaryIdx > 0) cutoffIdx = boundaryIdx;
+  if (cutoffIdx <= 0) return { compactedBeforeSeq: 0, foldedCount: 0, foldedEvents: [] };
   const foldedEvents = observable.slice(0, cutoffIdx);
   const compactedBeforeSeq = foldedEvents[foldedEvents.length - 1]?.seq || 0;
   return { compactedBeforeSeq, foldedCount: foldedEvents.length, foldedEvents };

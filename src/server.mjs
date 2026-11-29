@@ -698,6 +698,11 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const result=runtime.resolveApproval(id,{decision:body.decision,resume:body.resume!==false});
           return send(res,200,{task:publicTask(result.task,runtime),resumed:result.resumed});
         }
+        if(req.method==='POST'&&action==='reconcile'){
+          const body=await readOptionalBody(req);
+          const result=runtime.resolveUnknownOperations(id,{resolution:body.resolution||'failed',note:body.note,resume:body.resume!==false});
+          return send(res,200,{task:publicTask(result.task,runtime),resolvedCount:result.resolvedCount,resumed:result.resumed});
+        }
         if(req.method==='PATCH'&&action==='title'){
           const body=await readBody(req);
           if(Object.keys(body).some(k=>k!=='title'))throw Object.assign(new Error('Only title is accepted.'),{status:400});

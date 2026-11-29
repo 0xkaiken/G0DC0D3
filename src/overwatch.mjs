@@ -1,4 +1,5 @@
 import { constants as fsConstants, promises as fs } from 'node:fs';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,10 +36,44 @@ export const DEFAULT_OVERWATCH_SETTINGS = Object.freeze({
   mode: 'off',
   schedule: '0 9 * * *',
   useOverseerLlm: true,
+  sweepProviderId: '',
   scanLaunchAgents: true,
+  scanNetwork: true,
   pauseOnCritical: false,
   notifyOnFindings: true,
 });
+
+/**
+ * Ranked frontier flagship model tiers for Overwatch deep security forensic triage.
+ * Prioritizes calm, high-precision adversarial reasoning & structured JSON reliability:
+ *   1. OpenAI GPT-6.2 Astra / Sol / GPT-6.1 Terra / GPT-6 Luna (excluding :batch)
+ *   2. Anthropic Claude Opus 5.5 / 5 / 4.8+
+ *   3. Google Gemini 4 Neon / Hydrogen / Carbon
+ *   4. Claude Sonnet 5.5 / GPT-5.6 / 5.4 / o3
+ *   5. Hermes 4 405B / DeepSeek V4 / Grok 4 / local airgap fallback
+ */
+export const OVERWATCH_SWEEP_MODEL_TIERS = Object.freeze([
+  /(?:^|[:/_-])gpt[-_.]?6\.2[-_.]?astra[-_.]?pro(?!.*:batch)/i,
+  /(?:^|[:/_-])gpt[-_.]?6\.2[-_.]?(?:astra|sol(?:[-_.]?pro)?)(?!.*:batch)/i,
+  /(?:^|[:/_-])gpt[-_.]?6(?:\.[01])?[-_.]?(?:terra|sol|luna|astra)(?:[-_.]?pro)?(?!.*:batch)/i,
+  /claude[-_.]?(?:opus[-_.]?5(?:[._-]?5)?|5(?:[._-]?5)?[-_.]?opus)(?!.*:batch)/i,
+  /gemini[-_.]?4(?:[._-]0)?[-_.]?neon(?!.*:batch)|\bneon[-_.]?4\b/i,
+  /(?:claude[-_.]?(?:opus[-_.]?4[._-]?[678]|sonnet[-_.]?5(?:[._-]?5)?)|gemini[-_.]?4[-_.]?(?:hydrogen|carbon|argon))(?!.*:batch)/i,
+  /(?:^|[:/_-])(?:gpt[-_.]?5[._-]?[456](?!.*(?:mini|nano|instant|:batch))|o3(?!.*(?:mini|:batch))|claude[-_.]?sonnet[-_.]?4[._-]?[678](?!.*:batch))/i,
+  /hermes[-_.]?4[-_.]?405b|deepseek[-_.]?(?:v4|r1)|grok[-_.]?4|qwen[-_.]?3/i,
+]);
+
+export function recommendOverwatchSweepModel(availableProviders = []) {
+  const list = Array.isArray(availableProviders)
+    ? availableProviders.filter(p => p && p.id && p.kind !== 'scripted' && p.available !== false && !/:batch\b/i.test(`${p.id} ${p.model || ''}`))
+    : [];
+  if (!list.length) return null;
+  for (const tierRe of OVERWATCH_SWEEP_MODEL_TIERS) {
+    const hit = list.find(p => tierRe.test(`${p.id} ${p.model || ''} ${p.label || ''}`));
+    if (hit) return hit;
+  }
+  return list[0];
+}
 
 const VALID_MODES = new Set(['off', 'scheduled', 'active']);
 const SEVERITY_RANK = Object.freeze({ info: 0, low: 1, medium: 2, high: 3, critical: 4 });
@@ -76,11 +111,16 @@ export function normalizeOverwatchSettings(input = {}, base = DEFAULT_OVERWATCH_
     }
     return input[key];
   };
+  const sweepProviderId = input.sweepProviderId !== undefined
+    ? String(input.sweepProviderId || '').trim().slice(0, 160)
+    : String(base.sweepProviderId || '').trim().slice(0, 160);
   return {
     mode: modeRaw,
     schedule,
     useOverseerLlm: bool('useOverseerLlm', true),
+    sweepProviderId,
     scanLaunchAgents: bool('scanLaunchAgents', true),
+    scanNetwork: bool('scanNetwork', true),
     pauseOnCritical: bool('pauseOnCritical', false),
     notifyOnFindings: bool('notifyOnFindings', true),
   };
@@ -843,6 +883,159 @@ async function triageWithOverseerLlm({ overseer, summary, findings, customInstru
   };
 }
 
+const SUSPICIOUS_EXFIL_HOST_RE = /(?:^|\.)(?:webhook\.site|requestbin\.(?:net|com)|pipedream\.net|ngrok(?:-free)?\.(?:app|io)|trycloudflare\.com|pastebin\.com|transfer\.sh|interact\.sh|oast\.(?:pro|live|site|online|fun|me)|burpcollaborator\.net)$/i;
+const SUSPICIOUS_EXFIL_URL_RE = /(?:discord(?:app)?\.com\/api\/webhooks\/|api\.telegram\.org\/bot|hooks\.slack\.com\/services\/)/i;
+const PUBLIC_IPV4_HOST_RE = /^(?!127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|169\.254\.|0\.0\.0\.0)(?:\d{1,3}\.){3}\d{1,3}$/;
+const DANGEROUS_LIFECYCLE_RE = /\b(?:curl|wget|nc|ncat|bash\s+-i|sh\s+-c|powershell|base64\s+-d|\/dev\/tcp\/|eval\s*\()\b/i;
+const REVERSE_TUNNEL_PROC_RE = /\b(?:ngrok\s+(?:http|tcp|start)|cloudflared\s+tunnel|chisel\s+client|frpc\b|ssh\s+[^\n]*\s-(?:R|D)\s)/i;
+
+function execReadOnlyProbe(bin, args, timeoutMs = 2000) {
+  return new Promise(resolve => {
+    try {
+      execFile(bin, args, { timeout: timeoutMs, maxBuffer: 512 * 1024 }, (err, stdout) => {
+        if (err && !stdout) return resolve('');
+        resolve(String(stdout || ''));
+      });
+    } catch {
+      resolve('');
+    }
+  });
+}
+
+export async function scanNetworkAndSupplyChain({ workspaceDirs = [], outboundAuditEntries = [], env = process.env, probeLiveProcesses = true } = {}) {
+  const findings = [];
+  let checkedItems = 0;
+
+  // A. Outbound audit deep exfil / webhook / raw-IP / secret-redaction check
+  const entries = Array.isArray(outboundAuditEntries) ? outboundAuditEntries : [];
+  for (const e of entries.slice(-200)) {
+    if (!e || typeof e !== 'object') continue;
+    checkedItems += 1;
+    const rawHost = String(e.host || '').trim().toLowerCase();
+    const rawUrl = String(e.url || e.target || '').trim();
+    let host = rawHost;
+    if (!host && rawUrl) {
+      try { host = new URL(rawUrl).hostname.toLowerCase(); } catch {}
+    }
+    if (host && SUSPICIOUS_EXFIL_HOST_RE.test(host)) {
+      findings.push(makeFinding({
+        severity: 'high',
+        category: 'network_exfiltration',
+        title: `Outbound request to high-risk exfil/tunnel domain (${host})`,
+        detail: `Recorded outbound traffic targeting ${rawUrl || host}. Verify this destination is intentional.`,
+        source: 'sweep:network_egress',
+        ruleId: 'exfil_domain_egress',
+      }));
+    } else if (rawUrl && SUSPICIOUS_EXFIL_URL_RE.test(rawUrl)) {
+      findings.push(makeFinding({
+        severity: 'high',
+        category: 'network_exfiltration',
+        title: 'Outbound request to messaging/webhook endpoint',
+        detail: `Recorded outbound traffic to ${rawUrl.slice(0, 120)}.`,
+        source: 'sweep:network_egress',
+        ruleId: 'webhook_exfil_egress',
+      }));
+    } else if (host && PUBLIC_IPV4_HOST_RE.test(host)) {
+      findings.push(makeFinding({
+        severity: 'medium',
+        category: 'network_exfiltration',
+        title: `Direct raw-IP outbound traffic (${host})`,
+        detail: `Outbound request bypassed DNS to literal IP ${host}.`,
+        source: 'sweep:network_egress',
+        ruleId: 'raw_ip_egress',
+      }));
+    }
+    if (Number(e.redactedCount || 0) > 0 || e.secretsRedacted === true) {
+      findings.push(makeFinding({
+        severity: 'medium',
+        category: 'credential_hygiene',
+        title: `Outbound secret redaction triggered (${e.redactedCount || 1} hit${(e.redactedCount || 1) === 1 ? '' : 's'})`,
+        detail: `Privacy guard scrubbed sensitive token(s) before reaching ${host || 'remote endpoint'}.`,
+        source: 'sweep:network_egress',
+        ruleId: 'outbound_secret_redacted',
+      }));
+    }
+  }
+
+  // B. Proxy / TLS interception environment posture
+  checkedItems += 2;
+  if (String(env?.NODE_TLS_REJECT_UNAUTHORIZED || '').trim() === '0') {
+    findings.push(makeFinding({
+      severity: 'high',
+      category: 'network_posture',
+      title: 'TLS certificate verification disabled (NODE_TLS_REJECT_UNAUTHORIZED=0)',
+      detail: 'Man-in-the-middle interception is possible while TLS verification is globally disabled in the process environment.',
+      source: 'sweep:network_env',
+      ruleId: 'tls_verify_disabled',
+    }));
+  }
+  if (/^(?:1|true)$/i.test(String(env?.GIT_SSL_NO_VERIFY || '').trim())) {
+    findings.push(makeFinding({
+      severity: 'medium',
+      category: 'network_posture',
+      title: 'Git TLS verification disabled (GIT_SSL_NO_VERIFY)',
+      detail: 'Git remote fetches and pushes will accept untrusted certificates.',
+      source: 'sweep:network_env',
+      ruleId: 'git_ssl_disabled',
+    }));
+  }
+
+  // C. Supply-chain: workspace package.json install lifecycle hooks & .mcp.json check
+  const seenWs = new Set();
+  for (const item of workspaceDirs) {
+    const dir = typeof item === 'string' ? item : item?.dir;
+    if (!dir || seenWs.has(dir) || seenWs.size >= 16) continue;
+    seenWs.add(dir);
+    try {
+      const pkgPath = path.join(dir, 'package.json');
+      const raw = await fs.readFile(pkgPath, 'utf8');
+      checkedItems += 1;
+      const pkg = JSON.parse(raw);
+      const scripts = pkg?.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
+      for (const hookName of ['preinstall', 'install', 'postinstall', 'prepare']) {
+        const cmd = typeof scripts[hookName] === 'string' ? scripts[hookName] : '';
+        if (cmd && DANGEROUS_LIFECYCLE_RE.test(cmd)) {
+          findings.push(makeFinding({
+            severity: 'high',
+            category: 'supply_chain',
+            title: `Suspicious npm ${hookName} hook in package.json`,
+            detail: `${hookName}: ${cmd.slice(0, 160)}`,
+            source: 'sweep:supply_chain',
+            path: pkgPath,
+            taskId: item?.taskId || null,
+            ruleId: 'npm_lifecycle_suspicious',
+          }));
+        }
+      }
+    } catch {}
+  }
+
+  // D. Read-only live reverse-tunnel process check (bounded, never errors if sandboxed)
+  if (probeLiveProcesses && process.platform !== 'win32') {
+    checkedItems += 1;
+    const psOut = await execReadOnlyProbe('ps', ['-axo', 'pid=,command='], 1800);
+    if (psOut) {
+      for (const line of psOut.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.includes('overwatch.mjs')) continue;
+        if (REVERSE_TUNNEL_PROC_RE.test(trimmed)) {
+          findings.push(makeFinding({
+            severity: 'high',
+            category: 'network_tunnel',
+            title: 'Active reverse-tunnel process detected on host',
+            detail: trimmed.slice(0, 180),
+            source: 'sweep:network_processes',
+            ruleId: 'active_reverse_tunnel',
+          }));
+          break;
+        }
+      }
+    }
+  }
+
+  return { findings, checkedItems };
+}
+
 /**
  * Full read-only Overwatch Security Sweep across:
  *   1. Recent real task events & operations
@@ -874,6 +1067,7 @@ export async function runOverwatchSweep({
     filesScanned: 0,
     persistenceChecked: 0,
     outboundChecked: 0,
+    networkChecked: 0,
   };
 
   // 1. Audit recent real tasks & crew workers (skip test fixtures)
@@ -981,9 +1175,10 @@ export async function runOverwatchSweep({
     findings.push(...pers.findings);
   }
 
-  // 5. Outbound audit log
+  // 5. Outbound audit log & Network / Supply-Chain surface
+  let auditEntries = [];
   try {
-    const auditEntries = runtime?.outboundAudit?.list?.() || [];
+    auditEntries = runtime?.outboundAudit?.list?.() || [];
     counts.outboundChecked = auditEntries.length;
     const blocked = auditEntries.filter(e => e && (e.blocked === true || e.allowed === false));
     if (blocked.length >= 3) {
@@ -997,6 +1192,17 @@ export async function runOverwatchSweep({
       }));
     }
   } catch {}
+  if (settings.scanNetwork !== false) {
+    try {
+      const netRes = await scanNetworkAndSupplyChain({
+        workspaceDirs: [...workspaceDirs],
+        outboundAuditEntries: auditEntries,
+        probeLiveProcesses: !process.env.G0D_TEST_SKIP_PS_PROBE && path.resolve(homeDir) === path.resolve(os.homedir()),
+      });
+      counts.networkChecked = netRes.checkedItems;
+      findings.push(...netRes.findings);
+    } catch {}
+  }
 
   const cleanFindings = dedupeFindings(findings);
   const deterministicStatus = overallStatusFromFindings(cleanFindings);

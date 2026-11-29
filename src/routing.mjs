@@ -14,13 +14,14 @@ export function diagnoseIncident(incident = {}) {
   if (/CONTEXT_LIMIT|CALL_BUDGET|RECOVERY_LIMIT|UNREGISTERED_ACCEPTANCE|USER_INPUT|MISSING_INPUT/.test(code)) return { category: 'owner_input', route: false };
   if (/HTTP_401|HTTP_402|HTTP_403/.test(code)) return { category: 'configuration', route: false };
   if (/HTTP_429/.test(code)) return { category: 'transport', route: true };
+  if (/HTTP_404|HTTP_408/.test(code)) return { category: 'provider_404', route: true };
   if (incident.kind === 'refusal' || /REFUSAL|CONTENT_FILTER/.test(code)) return { category: 'refusal', route: true };
   if (incident.retryable === false) return { category: 'configuration', route: false };
   if (/HTTP_4\d\d/.test(code)) return { category: 'provider_404', route: true };
   if (/CAPABILITY|UNSUPPORTED_MODEL|UNSUPPORTED_TOOL/.test(code)) return { category: 'capability', route: true };
   if (code === 'OUTPUT_LIMIT') return { category: 'output_limit', route: true };
   if (/INVALID_RESPONSE|INVALID_TOOL|TOOL_PROTOCOL|RESULT_SCHEMA|OPERATION_ID_COLLISION/.test(code)) return { category: 'protocol', route: true };
-  if (/TIMEOUT|ETIMEDOUT|ECONN|ENET|EAI_|FETCH|RATE_LIMIT|QUOTA_EXHAUSTED|HTTP_5\d\d|HTTP_429|PROVIDER_ERROR|OVERLOADED_ERROR|API_ERROR|PROVIDER_INCOMPLETE|PROVIDER_RESPONSE_FAILED/.test(code)) return { category: 'transport', route: true };
+  if (/TIMEOUT|ETIMEDOUT|ECONN|ENET|EAI_|FETCH|UND_ERR_|PREMATURE_CLOSE|EPIPE|STREAM_IDLE_TIMEOUT|ACP_ERROR|ACP_CLOSED|ACP_BUSY|PROVIDER_UNAVAILABLE|RATE_LIMIT|QUOTA_EXHAUSTED|HTTP_5\d\d|HTTP_429|PROVIDER_ERROR|OVERLOADED_ERROR|API_ERROR|PROVIDER_INCOMPLETE|PROVIDER_RESPONSE_FAILED/.test(code)) return { category: 'transport', route: true };
   if (/NO_PROGRESS|DOOM_LOOP/.test(code)) return { category: 'stalled', route: true };
   if (/INCOMPLETE_TASK|VERIFICATION_UNKNOWN|CHECK_FAILED/.test(code)) return { category: 'verification', route: true };
   return { category: 'tool_error', route: true };

@@ -272,6 +272,40 @@ function sanitizeSamplingParams(model, protocol, body) {
   return body;
 }
 
+/**
+ * Async-iterable wrapper enforcing a sliding per-chunk idle timeout on HTTP SSE bodies
+ * so half-open/stalled proxy connections fail fast with retryable STREAM_IDLE_TIMEOUT
+ * instead of hanging for 10-15 minutes.
+ */
+async function* iterateWithIdleTimeout(body, { idleMs = 90000, firstChunkMs = 150000 } = {}) {
+  const iter = body?.[Symbol.asyncIterator]?.();
+  if (!iter) return;
+  let first = true;
+  try {
+    while (true) {
+      const waitMs = first ? firstChunkMs : idleMs;
+      let timer = null;
+      const next = await Promise.race([
+        iter.next(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            reject(Object.assign(new Error(`Provider stream idle timeout after ${Math.round(waitMs / 1000)}s without data.`), { code: 'STREAM_IDLE_TIMEOUT', retryable: true }));
+          }, waitMs);
+          timer?.unref?.();
+        }),
+      ]).finally(() => { if (timer) clearTimeout(timer); });
+      first = false;
+      if (next.done) break;
+      yield next.value;
+    }
+  } catch (err) {
+    if (err?.code === 'STREAM_IDLE_TIMEOUT') {
+      try { await body?.cancel?.(); } catch {}
+    }
+    throw err;
+  }
+}
+
 async function readBoundedTextResponse(response, maxBytes = 8 * 1024 * 1024, label = 'Provider response') {
   if (!response?.body || typeof response.body[Symbol.asyncIterator] !== 'function') {
     if (typeof response?.text === 'function') {
@@ -997,7 +1031,7 @@ export class HttpProvider {
           }
         }
       };
-      for await (const chunk of res.body) {
+      for await (const chunk of iterateWithIdleTimeout(res.body)) {
         sBytes += chunk.byteLength;
         if (sBytes > 32 * 1024 * 1024) {
           res.body?.cancel?.().catch(() => {});
@@ -1324,7 +1358,7 @@ export class HttpProvider {
           if(line.startsWith('event:')){currentEvent=line.slice(6).trim();return;}
           if(line.startsWith('data:')){handleData(currentEvent,line.slice(5).trim());}
         };
-        for await(const chunk of response.body) {
+        for await(const chunk of iterateWithIdleTimeout(response.body)) {
           bytes+=chunk.byteLength;
           if(bytes>32*1024*1024){await response.body?.cancel?.().catch(()=>{});throw Object.assign(new Error('Provider streaming response exceeded 32 MiB'),{code:'tool_protocol'});}
           lineBuf+=decoder.decode(chunk,{stream:true});
@@ -1434,7 +1468,7 @@ export class HttpProvider {
           if(line.startsWith('event:')){currentEvent=line.slice(6).trim();return;}
           if(line.startsWith('data:')){handleData(currentEvent,line.slice(5).trim());}
         };
-        for await(const chunk of response.body) {
+        for await(const chunk of iterateWithIdleTimeout(response.body)) {
           bytes+=chunk.byteLength;
           if(bytes>32*1024*1024){await response.body?.cancel?.().catch(()=>{});throw Object.assign(new Error('Provider streaming response exceeded 32 MiB'),{code:'tool_protocol'});}
           lineBuf+=decoder.decode(chunk,{stream:true});
@@ -1509,7 +1543,7 @@ export class HttpProvider {
             if(tc.function?.arguments!=null)a.arguments+=typeof tc.function.arguments==='string'?tc.function.arguments:JSON.stringify(tc.function.arguments);
           }
         };
-        for await(const chunk of response.body) {
+        for await(const chunk of iterateWithIdleTimeout(response.body)) {
           bytes+=chunk.byteLength;
           if(bytes>32*1024*1024){await response.body?.cancel?.().catch(()=>{});throw Object.assign(new Error('Provider streaming response exceeded 32 MiB'),{code:'tool_protocol'});}
           lineBuf+=decoder.decode(chunk,{stream:true});
@@ -1555,7 +1589,7 @@ export class HttpProvider {
     if(!response.ok) {
       let message=String(data.error?.message||`Provider HTTP ${response.status}`);
       if(key)message=message.split(key).join('[redacted credential]');
-      const retryable=response.status===429||response.status>=500;
+      const retryable=response.status===429||response.status===408||response.status>=500;
       const retryHeader = response.headers?.get('retry-after') || response.headers?.get('x-ratelimit-reset-requests') || response.headers?.get('x-ratelimit-reset-tokens');
       const retryAfterMs=retryable?retryAfterMilliseconds(retryHeader):undefined;
       return {type:'error',code:response.status===401||response.status===403?'authentication':response.status===429?'rate_limit':`http_${response.status}`,message:message.slice(0,1000),retryable,...(retryAfterMs===undefined?{}:{retryAfterMs})};
@@ -1772,7 +1806,7 @@ export class HttpProvider {
           if (typeof ch?.delta?.refusal === 'string' && ch.delta.refusal) { refusal = true; text += ch.delta.refusal; }
         }
       };
-      for await (const chunk of response.body) {
+      for await (const chunk of iterateWithIdleTimeout(response.body)) {
         bytes += chunk.byteLength;
         if (bytes > 32 * 1024 * 1024) {
           await response.body?.cancel?.().catch(() => {});
@@ -1970,9 +2004,12 @@ export class CodexProvider {
       const cliTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
       const timer=setTimeout(()=>{kill();done(Object.assign(new Error('Codex bridge timed out'),{code:'ETIMEDOUT'}));},cliTimeoutMs);
       signal?.addEventListener('abort',abort,{once:true});
-      child.on('error',e=>done(['ENOENT','EACCES'].includes(e.code)
-        ? Object.assign(new Error(`Codex CLI could not start (${e.code}): ${e.message}`,{cause:e}),{code:'provider_configuration',osCode:e.code,retryable:false})
-        : e));
+      child.on('error',e=>{
+        closed=true;clearTimeout(killTimer);this.children.delete(record);resolveExit();
+        done(['ENOENT','EACCES'].includes(e.code)
+          ? Object.assign(new Error(`Codex CLI could not start (${e.code}): ${e.message}`,{cause:e}),{code:'provider_configuration',osCode:e.code,retryable:false})
+          : e);
+      });
       child.stdout.on('data',b=>{
         outBytes+=b.byteLength;
         if(outBytes>16*1024*1024){kill();done(Object.assign(new Error('Codex bridge output limit'),{code:'tool_protocol'}));return;}
@@ -2298,7 +2335,10 @@ function runSubprocessPlanner(owner, { args, cwd, signal, turnTimeoutMs, timeout
       : (Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(owner.timeoutMs, turnTimeoutMs) : owner.timeoutMs);
     const timer = setTimeout(() => { kill(); done(Object.assign(new Error(`${label} bridge timed out`), { code: 'ETIMEDOUT' })); }, cliTimeoutMs);
     signal?.addEventListener('abort', abort, { once: true });
-    child.on('error', () => done(Object.assign(new Error(`${label} CLI could not start. Check its installation.`), { code: 'provider_configuration', retryable: false })));
+    child.on('error', () => {
+      closed = true; clearTimeout(killTimer); owner.children.delete(record); resolveExit();
+      done(Object.assign(new Error(`${label} CLI could not start. Check its installation.`), { code: 'provider_configuration', retryable: false }));
+    });
     child.stdout.on('data', chunk => {
       outBytes += chunk.byteLength;
       if (outBytes > 16 * 1024 * 1024) {
@@ -2506,6 +2546,7 @@ export class AntigravityCliProvider extends CodexProvider {
     this.accounting = 'Antigravity CLI turns and reported usage; underlying provider attempts are opaque';
     this.sessions = new Map();
     this.inFlightSessions = new Set();
+    this.inFlightPromises = new Map();
     this.acpPool = new AcpSessionPool({ maxClients: 8 });
     this._acpUnsupported = false;
     this._acpEverSucceeded = false;
@@ -2690,8 +2731,22 @@ export class AntigravityCliProvider extends CodexProvider {
 
     // Only stateful multi-turn tasks with durable event history participate in session reuse.
     // Stateless subagent/overseer/compactor turns (history: []) and overlapping calls never touch this.sessions.
+    // Wait boundedly for any aborting/draining prior turn on this task before deciding session reuse,
+    // preventing duplicate concurrent ACP subprocesses on rapid Stop/Steer.
+    if (taskId && this.inFlightPromises.has(taskId)) {
+      await Promise.race([
+        this.inFlightPromises.get(taskId).catch(() => {}),
+        new Promise(r => { const t = setTimeout(r, 2500); t?.unref?.(); }),
+      ]);
+      if (signal?.aborted) throw Object.assign(new Error('Antigravity CLI cancelled'), { code: 'cancelled', retryable: false });
+    }
     const canManageSession = Boolean(taskId && history.length > 0 && maxEventSeq > 0 && !this.inFlightSessions.has(taskId));
-    if (canManageSession) this.inFlightSessions.add(taskId);
+    let releaseInFlight = null;
+    if (canManageSession) {
+      this.inFlightSessions.add(taskId);
+      const p = new Promise(resolve => { releaseInFlight = resolve; });
+      this.inFlightPromises.set(taskId, p);
+    }
 
     let working = null;
     try {
@@ -2940,7 +2995,11 @@ export class AntigravityCliProvider extends CodexProvider {
         accounting: this.accounting,
       };
     } finally {
-      if (canManageSession) this.inFlightSessions.delete(taskId);
+      if (canManageSession) {
+        this.inFlightSessions.delete(taskId);
+        this.inFlightPromises.delete(taskId);
+        releaseInFlight?.();
+      }
       if (working) await fs.rm(working, { recursive: true, force: true }).catch(() => {});
     }
   }
@@ -2989,6 +3048,7 @@ export class AcpHarnessProvider {
     cliEnvironments.set(this, cliEnvironment(environment));
     this.acpPool = new AcpSessionPool({ maxClients: 8 });
     this.inFlightSessions = new Set();
+    this.inFlightPromises = new Map();
   }
 
   acpStatus() {
@@ -3119,9 +3179,23 @@ export class AcpHarnessProvider {
     const task = context.task || {};
     const hasDurableTaskId = typeof task.id === 'string' && task.id.length > 0;
     const poolKey = hasDurableTaskId ? `${this.id}:${task.id}` : `${this.id}:ephem-${randomUUID().slice(0, 8)}`;
+    // Wait boundedly for any aborting/draining prior turn on this task so rapid Stop/Steer
+    // reuses or cleanly replaces the session instead of spawning two concurrent ACP processes.
+    if (hasDurableTaskId && this.inFlightPromises.has(poolKey)) {
+      await Promise.race([
+        this.inFlightPromises.get(poolKey).catch(() => {}),
+        new Promise(r => { const t = setTimeout(r, 2500); t?.unref?.(); }),
+      ]);
+      if (signal?.aborted) throw Object.assign(new Error('ACP harness cancelled'), { code: 'cancelled', retryable: false });
+    }
     const isEphemeral = !hasDurableTaskId || this.inFlightSessions.has(poolKey);
     const effectiveKey = isEphemeral ? `${this.id}:ephem-${randomUUID().slice(0, 8)}` : poolKey;
     this.inFlightSessions.add(effectiveKey);
+    let releaseInFlight = null;
+    if (!isEphemeral) {
+      const p = new Promise(resolve => { releaseInFlight = resolve; });
+      this.inFlightPromises.set(effectiveKey, p);
+    }
 
     try {
       const workspace = task.workspace || null;
@@ -3328,6 +3402,10 @@ export class AcpHarnessProvider {
       };
     } finally {
       this.inFlightSessions.delete(effectiveKey);
+      if (!isEphemeral) {
+        this.inFlightPromises.delete(effectiveKey);
+        releaseInFlight?.();
+      }
       if (isEphemeral) await this.acpPool.drop(effectiveKey).catch(() => {});
     }
   }
@@ -3426,7 +3504,10 @@ function runClaudePlanner(owner,{args,cwd,signal,turnTimeoutMs,input}) {
     const cliTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(owner.timeoutMs, turnTimeoutMs) : owner.timeoutMs;
     const timer=setTimeout(()=>{kill();done(Object.assign(new Error('Claude Code bridge timed out'),{code:'ETIMEDOUT'}));},cliTimeoutMs);
     signal?.addEventListener('abort',abort,{once:true});
-    child.on('error',()=>done(Object.assign(new Error('Claude Code CLI could not start. Check its installation.'),{code:'provider_configuration',retryable:false})));
+    child.on('error',()=>{
+      closed=true;clearTimeout(killTimer);owner.children.delete(record);resolveExit();
+      done(Object.assign(new Error('Claude Code CLI could not start. Check its installation.'),{code:'provider_configuration',retryable:false}));
+    });
     child.stdout.on('data',chunk=>{
       outBytes += chunk.byteLength;
       if (outBytes > 16 * 1024 * 1024) { kill(); done(Object.assign(new Error('Claude Code bridge output exceeded its limit'),{code:'tool_protocol'})); return; }

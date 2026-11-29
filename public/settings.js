@@ -2662,11 +2662,12 @@ function renderRaceOptions(task) {
   const config = task ? task.answerRace : RecoveryUI.preferences().answerRace;
   panel.hidden = models.length < 2 || Boolean(task && task.workspaceKind !== 'conversation');
   if (panel.hidden) return;
-  const scope = JSON.stringify([task?.id || 'defaults', config || null]);
+  const isManualArena = (ultraRouterData?.settings?.mode || state.router?.mode) === 'manual_arena';
+  const scope = JSON.stringify([task?.id || 'defaults', config || null, isManualArena]);
   const changed = panel.dataset.scope !== scope;
   panel.dataset.scope = scope;
   if (changed) {
-    $('#race-enabled').checked = Boolean(config);
+    $('#race-enabled').checked = Boolean(config || isManualArena);
     setText('#race-feedback', '');
   }
   const preferred = task?.providerId || newConversationProviders()[0];
@@ -2719,17 +2720,25 @@ function renderRaceOptions(task) {
   });
   syncRaceControls();
 }
-function syncRaceControls() {
+function syncRaceControls(event) {
   const task = settingsTask(), locked = settingsBusy || Boolean(task?.draining) || ACTIVE.has(task?.status) || task?.status === 'cancelled';
+  if (event?.target?.matches?.('.race-selectors select') && !locked) {
+    $('#race-enabled').checked = true;
+  }
   const enabled = $('#race-enabled').checked;
   $('#race-enabled').disabled = locked;
-  $$('.race-selectors select').forEach(el => el.disabled = locked || !enabled);
+  // Never disable the model dropdowns when unchecked — picking any writer/judge auto-checks Pin custom Conclave lineup.
+  $$('.race-selectors select').forEach(el => el.disabled = locked);
   const chosen = ['#race-first', '#race-second', '#race-third', '#race-fourth'].map(s => $(s)?.value || '').filter(Boolean);
   const unique = new Set(chosen);
   const dup = unique.size !== chosen.length;
   const a = $('#race-first')?.value, b = $('#race-second')?.value, j = $('#race-judge')?.value;
   $('#race-save').disabled = locked || (enabled && (!a || !b || !j || dup));
-  setText('#race-feedback', enabled && dup ? 'Choose distinct models for each writer slot.' : '');
+  if (locked) {
+    setText('#race-feedback', ACTIVE.has(task?.status) || task?.draining ? 'Pause the active task (or start a new chat) to edit its Conclave lineup.' : '');
+  } else {
+    setText('#race-feedback', enabled && dup ? 'Choose distinct models for each writer slot.' : '');
+  }
 }
 $('#race-options').addEventListener('change', syncRaceControls);
 $('#race-save').addEventListener('click', async () => {

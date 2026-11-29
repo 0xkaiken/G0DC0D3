@@ -20,7 +20,7 @@
       base: 'dark',
       animated: false,
       badge: 'Signature',
-      desc: 'Deep imperial purple & obsidian with oxblood crimson and cobalt accents.'
+      desc: 'Inky midnight indigo-purple & obsidian with deep oxblood wine and cobalt accents.'
     },
     {
       id: 'obsidian',
@@ -1629,7 +1629,7 @@
     matchByQuery(q) {
       const s = String(q || '').trim().toLowerCase();
       if (!s) return null;
-      if (['nocturne', 'oxblood', 'crimson', 'royal', 'amethyst', 'purple', 'cobalt'].includes(s)) return byId.get('nocturne');
+      if (['nocturne', 'oxblood', 'wine', 'bordeaux', 'burgundy', 'indigo', 'crimson', 'royal', 'amethyst', 'purple', 'cobalt'].includes(s)) return byId.get('nocturne');
       if (['vesuvius', 'vesuvian', 'plinian', 'lava', 'magma', 'volcano', 'dragon', 'dragons'].includes(s)) return byId.get('volcano');
       if (['roman', 'greek', 'greco', 'greco-roman', 'marble', 'classical', 'rome', 'athens', 'spqr'].includes(s)) return byId.get('ancient');
       if (['astral', 'cosmos', 'cosmic', 'space', 'stars', 'galaxy', 'nebula', 'observatory', 'astrolabe'].includes(s)) return byId.get('celestial');

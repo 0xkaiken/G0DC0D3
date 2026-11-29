@@ -968,7 +968,7 @@ function renderApprovalBanner(task, loading = false) {
   const banner = $('#approval-banner');
   if (!banner) return;
   const approval = task?.pendingApproval || null;
-  const show = Boolean(approval && !task.draining && task.status !== 'cancelled');
+  const show = Boolean(approval && !task.draining && !ACTIVE.has(task.status) && task.status !== 'cancelled');
   setVisible('#approval-banner', show);
   if (!show) return;
   setText('#approval-tool', approval.tool || 'tool');
@@ -2547,30 +2547,41 @@ async function submitMessage(event) {
   }
   captureComposerDraft();
   const key = selectedId || 'welcome', raw = $('#composer-input').value;
+  if (messageBusyTasks.has(key)) return;
   let message = raw.trim();
   if ((!message && !composerFileAttachments.length && !composerAttachments.length) || $('#composer-send').disabled) return;
-  if (!message && (composerFileAttachments.length || composerAttachments.length)) message = 'Please analyze the attached file(s).';
-  const editCommand = /^(?:please\s+)?(?:revise|edit|update|change)\s+(![A-Z][A-Z0-9_-]*\+?)(?:\s+to\s+|\s*:\s*|\s+)([\s\S]+)$/i.exec(message);
-  const command = editCommand && promptLibrary.find(item=>item.tag===editCommand[1].toUpperCase());
-  if (command) {
-    saveComposerDraft(key,''); $('#composer-input').value=''; resizeComposer(); renderComposer();
-    await openSettings('prompts');
-    editPrompt(promptLibrary.find(item=>item.tag===command.tag) || command);
-    $('#prompt-revision').open=true;
-    $('#prompt-request').value=editCommand[2];
-    $('#prompt-propose').click();
-    return;
+  // Lock synchronously before any async slash/expansion await so rapid double-clicks/double-Enter cannot spawn duplicate chats!
+  messageBusyTasks.add(key);
+  let handoffBusy = false;
+  try {
+    if (!message && (composerFileAttachments.length || composerAttachments.length)) message = 'Please analyze the attached file(s).';
+    const editCommand = /^(?:please\s+)?(?:revise|edit|update|change)\s+(![A-Z][A-Z0-9_-]*\+?)(?:\s+to\s+|\s*:\s*|\s+)([\s\S]+)$/i.exec(message);
+    const command = editCommand && promptLibrary.find(item=>item.tag===editCommand[1].toUpperCase());
+    if (command) {
+      saveComposerDraft(key,''); $('#composer-input').value=''; resizeComposer(); renderComposer();
+      await openSettings('prompts');
+      editPrompt(promptLibrary.find(item=>item.tag===command.tag) || command);
+      $('#prompt-revision').open=true;
+      $('#prompt-request').value=editCommand[2];
+      $('#prompt-propose').click();
+      return;
+    }
+    const slashResult = await executeSlashCommand(raw);
+    if (slashResult.handled) return;
+    if (slashResult.overrideMessage) message = slashResult.overrideMessage;
+    try { message = expandPromptCommand(message,selectedId ? 12000 : 30000); }
+    catch (error) { composerErrors.set(key,error.message); renderComposer(); return; }
+    message = composeOutgoingMessage(message);
+    if (!selectedId) { handoffBusy = true; await startConversation(raw,message); return; }
+    const taskId = selectedId, version = selectionVersion;
+    const task = selectedData?.task;
+    if (task?.id !== taskId || task.draining || isCrewBusy(task) || task.status === 'cancelled') return;
+    handoffBusy = true;
+  } finally {
+    if (!handoffBusy) messageBusyTasks.delete(key);
   }
-  const slashResult = await executeSlashCommand(raw);
-  if (slashResult.handled) return;
-  if (slashResult.overrideMessage) message = slashResult.overrideMessage;
-  try { message = expandPromptCommand(message,selectedId ? 12000 : 30000); }
-  catch (error) { composerErrors.set(key,error.message); renderComposer(); return; }
-  message = composeOutgoingMessage(message);
-  if (!selectedId) { await startConversation(raw,message); return; }
   const taskId = selectedId, version = selectionVersion;
   const task = selectedData?.task;
-  if (task?.id !== taskId || task.draining || isCrewBusy(task) || task.status === 'cancelled' || messageBusyTasks.has(key)) return;
   const nextAttachments = composerAttachments.length ? composerAttachments.slice(0, 4) : null;
   const deliveryMode = $('#composer-delivery')?.value || 'queue';
   const sameAttachments = (a, b) => {
@@ -2582,7 +2593,6 @@ async function submitMessage(event) {
     submission = { message, messageId: crypto.randomUUID(), mode: deliveryMode, ...(nextAttachments ? { attachments: nextAttachments } : {}) };
     messageSubmissions.set(key, submission);
   }
-  messageBusyTasks.add(key);
   composerErrors.delete(key);
   // Optimistically clear composer input & draft immediately on submit so sent text never lingers or leaks
   saveComposerDraft(key, '');
@@ -3824,11 +3834,20 @@ function renderOverwatchPanelHtml() {
       </div>`
     : '';
 
+  const sweepModels = Array.isArray(ow?.availableSweepModels) ? ow.availableSweepModels : [];
+  const recLabel = ow?.recommendedSweepLabel || ow?.resolvedSweepLabel || 'Best flagship';
+  const curSweepId = s.sweepProviderId || '';
+  const sweepModelOpts = [
+    `<option value="" ${!curSweepId ? 'selected' : ''}>Auto · ${escapeHTML(recLabel)} (recommended)</option>`,
+    ...sweepModels.map(m => `<option value="${escapeHTML(m.id)}" ${m.id === curSweepId ? 'selected' : ''}>${escapeHTML(m.label || m.model || m.id)}</option>`),
+    ...(curSweepId && !sweepModels.some(m => m.id === curSweepId) ? [`<option value="${escapeHTML(curSweepId)}" selected>${escapeHTML(curSweepId)}</option>`] : []),
+  ].join('');
+
   return `<div id="overwatch-panel" class="overwatch-panel">
     <div class="overseer-head">
       <div>
         <h4>Overwatch Security Sweep <span class="acp-proto-badge">Local Guard</span></h4>
-        <p class="field-help">Audits agent tool traces, prompt injections, memory poisoning, dropped executables/malware hooks, Git hooks, and recent LaunchAgents — 100% read-only on your machine.</p>
+        <p class="field-help">Audits agent tool traces, prompt injections, memory poisoning, network egress &amp; reverse tunnels, package install hooks, Git hooks, and recent LaunchAgents — 100% read-only on your machine.</p>
       </div>
       <div class="overseer-head-actions">
         <span class="svc-status-pill ${pillCls}">${escapeHTML(pillText)}</span>
@@ -3844,6 +3863,12 @@ function renderOverwatchPanelHtml() {
     </div>
     <div class="overwatch-controls-row">
       <label class="overseer-select-label">
+        <span>Security sweep model</span>
+        <select id="overwatch-sweep-model" aria-label="Overwatch security sweep model" ${overwatchBusy || s.useOverseerLlm === false ? 'disabled' : ''}>
+          ${sweepModelOpts}
+        </select>
+      </label>
+      <label class="overseer-select-label">
         <span>Sweep schedule</span>
         <select id="overwatch-schedule-select" aria-label="Overwatch sweep schedule" ${overwatchBusy || s.mode === 'off' ? 'disabled' : ''}>
           ${scheduleOpts}
@@ -3851,7 +3876,8 @@ function renderOverwatchPanelHtml() {
         </select>
       </label>
       <div class="overwatch-toggles">
-        <label class="check-setting"><input type="checkbox" id="overwatch-llm-toggle" ${s.useOverseerLlm !== false ? 'checked' : ''} ${overwatchBusy ? 'disabled' : ''}> Use Overseer model for deep forensic triage</label>
+        <label class="check-setting"><input type="checkbox" id="overwatch-llm-toggle" ${s.useOverseerLlm !== false ? 'checked' : ''} ${overwatchBusy ? 'disabled' : ''}> Use sweep model for deep forensic triage</label>
+        <label class="check-setting"><input type="checkbox" id="overwatch-network-toggle" ${s.scanNetwork !== false ? 'checked' : ''} ${overwatchBusy ? 'disabled' : ''}> Audit network egress, reverse tunnels &amp; npm install hooks</label>
         <label class="check-setting"><input type="checkbox" id="overwatch-launch-toggle" ${s.scanLaunchAgents !== false ? 'checked' : ''} ${overwatchBusy ? 'disabled' : ''}> Audit Git hooks &amp; recent LaunchAgents</label>
         <label class="check-setting"><input type="checkbox" id="overwatch-pause-toggle" ${s.pauseOnCritical ? 'checked' : ''} ${overwatchBusy || s.mode !== 'active' ? 'disabled' : ''}> Auto-pause active task on critical threat</label>
       </div>
@@ -5401,6 +5427,19 @@ function renderTimeline(events, total, task) {
       }
       const rawData = { ...(event.data || {}), ...(event === lastAssistantEvent ? { __isLatestRegeneratable: true } : {}), ...(Number.isInteger(event.seq) ? { __turnSeq: event.seq } : {}) };
       messages.push(conversationMessage({ role: 'assistant', text: assistantText, time: event.time, provider: provider ? provider.label : id, key: `assistant-${event.id ?? event.seq}`, raw: rawData, outcome: event.data.replyOutcome, thinking: event.data.response?.thinking }, openDetails));
+    } else if (event.type === 'model.interrupted' && (typeof event.data?.partialText === 'string' && event.data.partialText.trim() || typeof event.data?.partialThinking === 'string' && event.data.partialThinking.trim())) {
+      flush();
+      const id = event.data.providerId;
+      const provider = providerById(id);
+      const pText = (event.data.partialText || '').trim() || '*(Generation stopped while thinking)*';
+      messages.push(conversationMessage({
+        role: 'assistant',
+        text: pText,
+        time: event.time,
+        provider: `${provider ? provider.label : id || 'model'} · Stopped`,
+        key: `interrupted-${event.id ?? event.seq}`,
+        thinking: event.data.partialThinking || undefined,
+      }, openDetails));
     } else if (event.type === 'router.selected' && event.data?.selected) {
       flush();
       const rd = event.data;
@@ -5634,6 +5673,9 @@ function renderTimeline(events, total, task) {
     messages.__liveRailHtml = liveRailHtml;
   } else if (task.draining) {
     messages.__liveRailHtml = '<div class="conversation-state">Stopping the previous request…</div>';
+  }
+  if (task.blocker?.code === 'OUTCOME_UNKNOWN' && !ACTIVE.has(task.status) && !task.draining) {
+    messages.__liveRailHtml = (messages.__liveRailHtml || '') + `<div class="report-refusal-bar"><button type="button" class="button button-primary report-refusal-btn" data-reconcile-unknown="${escapeHTML(task.id)}" title="Mark interrupted shell/tool operations as failed and resume this task">↻ Mark interrupted ops failed &amp; resume</button></div>`;
   }
   const lastReplyEvent = conversationEvents.findLast(e => e.type === 'model.response' && !e.data?.superseded && typeof (e.data?.response?.text || e.data?.text) === 'string');
   if (lastReplyEvent && !ACTIVE.has(task.status) && !task.draining && task.status !== 'cancelled') {
@@ -8312,7 +8354,13 @@ function manageStream(task) {
         if (source.readyState === EventSource.CLOSED) {
           streamBackoffMs = Math.min(15000, Math.max(1500, (streamBackoffMs || 750) * 2));
           streamRetryUntil = Date.now() + streamBackoffMs;
+          const retryDelay = streamBackoffMs + 60;
           disconnectStream();
+          setTimeout(() => {
+            if (!streamSource && selectedData?.task && ACTIVE.has(selectedData.task.status)) {
+              manageStream(selectedData.task);
+            }
+          }, retryDelay);
         } else hadStreamError = true;
       };
     } catch { disconnectStream(); }
@@ -8504,6 +8552,9 @@ async function refresh() {
         const detail = type.includes('json') ? await resp.json() : { error: await resp.text() };
         if (!resp.ok) throw Object.assign(new Error(typeof detail.error === 'string' ? detail.error : detail.error?.message ?? detail.message ?? `Request failed (${resp.status}).`), { status: resp.status });
         if (id === selectedId && version === selectionVersion) renderSelected(detail);
+      } else if (id === selectedId && selectedData?.task && ACTIVE.has(selectedData.task.status) && !streamSource) {
+        // Re-attach SSE stream even on 304 Not Modified while a long LLM turn is actively streaming.
+        manageStream(selectedData.task);
       }
     } else renderEmpty();
     if ($('#benchmark-dialog').open) renderBenchmark(state.benchmark);
@@ -9278,6 +9329,20 @@ document.addEventListener('click', (event) => {
   const wsPreviewBtn = event.target.closest('[data-workspace-preview]');
   if (wsPreviewBtn && selectedId) {
     openLivePreview({ taskId: selectedId, entry: wsPreviewBtn.dataset.workspacePreview });
+    return;
+  }
+  const reconcileBtn = event.target.closest('[data-reconcile-unknown]');
+  if (reconcileBtn && selectedData?.task) {
+    const tid = reconcileBtn.dataset.reconcileUnknown;
+    reconcileBtn.disabled = true;
+    toast('Reconciling interrupted operations & resuming…');
+    api(`/api/tasks/${encodeURIComponent(tid)}/reconcile`, {
+      method: 'POST',
+      body: JSON.stringify({ resolution: 'failed', resume: true })
+    }).then(() => refresh()).catch(err => {
+      toast(err.message || 'Could not reconcile operations.');
+      reconcileBtn.disabled = false;
+    });
     return;
   }
   const continueBtn = event.target.closest('[data-continue-output]');
@@ -10907,12 +10972,20 @@ $('#overseer-section')?.addEventListener('change', event => {
     updateOverseerSettings({ autoCoachLongRuns: event.target.checked });
     return;
   }
+  if (event.target?.id === 'overwatch-sweep-model') {
+    updateOverwatchSettings({ sweepProviderId: event.target.value });
+    return;
+  }
   if (event.target?.id === 'overwatch-schedule-select') {
     updateOverwatchSettings({ schedule: event.target.value });
     return;
   }
   if (event.target?.id === 'overwatch-llm-toggle') {
     updateOverwatchSettings({ useOverseerLlm: event.target.checked });
+    return;
+  }
+  if (event.target?.id === 'overwatch-network-toggle') {
+    updateOverwatchSettings({ scanNetwork: event.target.checked });
     return;
   }
   if (event.target?.id === 'overwatch-launch-toggle') {
@@ -10974,9 +11047,16 @@ $('#ultra-router-section')?.addEventListener('click', async event => {
       await applyUltraCustomArena(null, settingsTask()).catch(() => {});
       if ($('#race-enabled')) $('#race-enabled').checked = false;
       if (typeof syncRaceControls === 'function') syncRaceControls();
+    } else if ($('#race-enabled')) {
+      $('#race-enabled').checked = true;
+      if (typeof syncRaceControls === 'function') syncRaceControls();
     }
     await updateUltraRouter({ mode }, `Ultra-Plinian mode set to ${modeLabels[mode] || mode.replace(/_/g, ' ')}.`);
     if (typeof renderRaceOptions === 'function') renderRaceOptions(settingsTask());
+    if (mode === 'manual_arena') {
+      const raceEl = $('#race-options');
+      if (raceEl && !raceEl.hidden) raceEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
     return;
   }
   const metaBtn = event.target.closest('[data-router-metacog]');

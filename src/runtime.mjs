@@ -53,6 +53,7 @@ import {
   MAX_HISTORY_REPORTS,
   MAX_ACTIVE_ALERTS,
   normalizeOverwatchSettings,
+  recommendOverwatchSweepModel,
   inspectLiveToolEvent,
   runOverwatchSweep,
   computeNextOverwatchRun,
@@ -72,6 +73,7 @@ import {
   driveSubagentSession,
   adoptSubagentWorktree,
   cleanupSubagentWorktree,
+  runSpecialistSubagent,
 } from './subagents.mjs';
 import {
   DEFAULT_TRANSPARENCY_CONFIG,
@@ -2134,15 +2136,18 @@ export class Runtime {
       let result;
       do {
         result = await this._run(id, controller);
-        if (controller.signal.aborted || !turnFinished(result) || !result.deferredMessages?.length) break;
+        const hasQueuedAfterTurn = Boolean(result.pendingMessages?.length || result.deferredMessages?.length);
+        if (controller.signal.aborted || !turnFinished(result) || !hasQueuedAfterTurn) break;
         const snapshot = await taskSnapshot(result.workspace);
         const current = this.getTask(id);
         if (controller.signal.aborted || !turnFinished(current)) break;
-        const [message, ...rest] = current.deferredMessages || [];
+        const usePending = Boolean(current.pendingMessages?.length);
+        const queueField = usePending ? 'pendingMessages' : 'deferredMessages';
+        const [message, ...rest] = current[queueField] || [];
         if (!message) break;
         const followup = { ...message, appliedAt: new Date().toISOString(), contractVersion: current.contractVersion + 1 };
         const pendingRoute = this._resolvePendingProviders(current);
-        const baseForNext = pendingRoute
+        const baseForNext = this._ensureLiveProviderTask(pendingRoute
           ? {
               ...current,
               providers: pendingRoute,
@@ -2151,16 +2156,17 @@ export class Runtime {
               routing: { primaryId: pendingRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
               pendingProviders: null,
             }
-          : current;
+          : current);
         const proposed = {
           ...withFollowups(baseForNext, [...(current.followups || []), followup]),
-          deferredMessages: rest,
+          [queueField]: rest,
           pendingProviders: null,
+          pendingApproval: null,
           status: 'queued',
           ...(Array.isArray(message.attachments) && message.attachments.length ? { attachments: message.attachments } : {}),
         };
         const deferredProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
-        buildContext({ task: proposed, provider: deferredProvider, history: this.getRecentEvents(id), totalHistoryCount: current.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(proposed), transparency: current.fixtureId ? null : this.getTransparencyConfig() });
+        buildContext({ task: proposed, provider: deferredProvider, history: this.getRecentEvents(id, 120), totalHistoryCount: current.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(proposed), transparency: current.fixtureId ? null : this.getTransparencyConfig() });
         this.store.updateTask(id, () => proposed, 'user.messages.applied', { ids: [message.id], contractVersion: proposed.contractVersion, source: 'owner', ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}) });
       } while (!controller.signal.aborted);
       this._promotePendingProviders(id);
@@ -2197,7 +2203,24 @@ export class Runtime {
       task = this.getTask(id);
       if (task.calls >= task.policy.maxCalls) return this._status(id, epoch, 'paused_budget', { code: 'CALL_BUDGET', message: 'Call budget exhausted; update policy to resume.' });
       let provider = this.selectedProvider(task.providerId, task.workspaceKind);
-      if (!provider && !task.answerRace) return this._status(id, epoch, 'blocked', { code: 'PROVIDER_UNAVAILABLE', message: 'The configured provider is no longer available.' });
+      if (!provider && !task.answerRace) {
+        // Auto-heal stale/removed provider IDs on resumed long-form tasks by falling back to an available live provider.
+        const healed = this._ensureLiveProviderTask(task);
+        const healedProvider = healed.providerId !== task.providerId ? this.selectedProvider(healed.providerId, task.workspaceKind) : null;
+        if (healedProvider) {
+          const prevPid = task.providerId;
+          task = this.store.updateTask(id, current => ({
+            ...current,
+            providers: healed.providers,
+            providerId: healed.providerId,
+            providerIndex: 0,
+            routing: { ...(current.routing || {}), primaryId: healed.providerId, cooldowns: {} },
+          }), 'model.switched', { from: prevPid, to: healed.providerId, reason: 'provider_unavailable_fallback' });
+          provider = healedProvider;
+        } else {
+          return this._status(id, epoch, 'blocked', { code: 'PROVIDER_UNAVAILABLE', message: 'The configured provider is no longer available.' });
+        }
+      }
       if (!await this._waitForRetry(id, epoch, controller.signal)) break;
       const snapshot = await taskSnapshot(task.workspace);
       if (!this._current(id, epoch, controller.signal)) break;
@@ -2214,7 +2237,7 @@ export class Runtime {
       const buildTurnContext = currentTask => buildContext({
         task: { ...currentTask, calls: currentTask.calls + 1 },
         provider,
-        history: this.getRecentEvents(id),
+        history: this.getRecentEvents(id, 120),
         totalHistoryCount: currentTask.eventSeq,
         files: snapshot.files,
         snapshotHash: snapshot.snapshotHash,
@@ -2407,6 +2430,9 @@ export class Runtime {
       const started = performance.now();
       for (let attempt = 0; attempt < 3; attempt++) {
         turnError = null;
+        if (attempt > 0) {
+          this._emitStream(id, { type: 'turn_start', providerId: task.providerId, call: task.calls, retryAttempt: attempt });
+        }
         const remainingMs = Math.max(1, turnDeadline - Date.now());
         try {
           response = await this._turn(provider, context, controller.signal, remainingMs, profile, onDelta, id);
@@ -2423,8 +2449,11 @@ export class Runtime {
           if (!this._current(id, epoch, controller.signal)) break;
           if (cause.code === 'PROVIDER_TIMEOUT') break;
           const errCode = cause.code || cause.cause?.code || '';
-          const isTimeout = cause.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT/i.test(errCode);
-          const isTransient = isTimeout || /ECONN|ENET|EAI_|FETCH/i.test(errCode) || (cause.name === 'TypeError' && /fetch failed/i.test(cause.message || ''));
+          const errMsg = String(cause.message || cause.cause?.message || '');
+          const isTimeout = cause.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT|STREAM_IDLE_TIMEOUT|UND_ERR_BODY_TIMEOUT/i.test(errCode);
+          const isTransient = isTimeout
+            || /ECONN|ENET|EAI_|FETCH|EPIPE|UND_ERR_|PREMATURE_CLOSE/i.test(errCode)
+            || (cause.name === 'TypeError' && /fetch failed|terminated/i.test(errMsg));
           const leftMs = turnDeadline - Date.now();
           if (provider.directChat || !isTransient || attempt >= 2 || leftMs <= 15) break;
           const backoffMs = Math.min(1000 * (attempt + 1), Math.max(1, leftMs - 10));
@@ -2440,8 +2469,16 @@ export class Runtime {
       const turnDurationMs = Math.max(0, Math.round(performance.now() - turnStartedAt));
       const receipt = provider.directChat ? { call: task.calls, epoch, durationMs: Math.round(performance.now() - started) } : {};
       if (!this._current(id, epoch, controller.signal)) {
-        if (provider.directChat) this.store.appendEvent(id, 'model.interrupted', {
-          ...receipt, providerId: task.providerId, reason: this.getTask(id).status,
+        const liveSnap = this._liveTurn.get(id);
+        const partialText = typeof liveSnap?.text === 'string' && liveSnap.text.trim() ? liveSnap.text.slice(0, 65536) : '';
+        const partialThinking = typeof liveSnap?.thinking === 'string' && liveSnap.thinking.trim() ? liveSnap.thinking.slice(0, 32768) : '';
+        this.store.appendEvent(id, 'model.interrupted', {
+          ...receipt,
+          durationMs: turnDurationMs,
+          providerId: task.providerId,
+          reason: this.getTask(id).status,
+          ...(partialText ? { partialText } : {}),
+          ...(partialThinking ? { partialThinking } : {}),
         });
         break;
       }
@@ -2521,7 +2558,13 @@ export class Runtime {
           if (contFinish !== 'length') break;
         }
         if (!this._current(id, epoch, controller.signal)) {
-          this.store.appendEvent(id, 'model.interrupted', { ...receipt, providerId: task.providerId, reason: this.getTask(id).status });
+          this.store.appendEvent(id, 'model.interrupted', {
+            ...receipt,
+            providerId: task.providerId,
+            reason: this.getTask(id).status,
+            ...(stitched && stitched.trim() ? { partialText: stitched.slice(0, 65536) } : {}),
+            ...(hops > 0 ? { continuations: hops } : {}),
+          });
           break;
         }
         response = { ...response, text: stitched, finish: contFinish, ...(hops > 0 ? { continuations: hops } : {}) };
@@ -2931,7 +2974,9 @@ export class Runtime {
         const softToolRecovery = Boolean(failure) && ([
           'BROWSER_EVAL_ERROR', 'BROWSER_ELEMENT_NOT_FOUND', 'BROWSER_ELEMENT_DISABLED',
           'BROWSER_NAV_FAILED', 'BROWSER_TIMEOUT', 'BROWSER_NOT_OPEN', 'BROWSER_TARGET_REQUIRED',
-          'BROWSER_URL_DENIED', 'WEB_FETCH_ERROR', 'WEB_SEARCH_ERROR'
+          'BROWSER_URL_DENIED', 'WEB_FETCH_ERROR', 'WEB_SEARCH_ERROR',
+          'PATCH_NOT_FOUND', 'PATCH_AMBIGUOUS', 'PATCH_TARGET_INVALID', 'PATCH_OVERLAP',
+          'PREIMAGE_MISMATCH', 'ENOENT'
         ].includes(failure.code) || (writes && softBatchErrorsOnly && RECOVERABLE_BATCH_ERRORS.has(failure.code)));
         if (failure && !softToolRecovery) {
           await this._recover(id, epoch, { ...failure, fromTool: true });
@@ -2942,16 +2987,30 @@ export class Runtime {
           const after = await taskSnapshot(this.getTask(id).workspace);
           if (!this._current(id, epoch, controller.signal)) break;
           const signature = sha256(stableJson([snapshot.snapshotHash, response.calls.map(({ name, args }) => ({ name, args }))]));
+          const readOnlyCallNames = new Set(['repo.read', 'repo.list', 'repo.search', 'repo.glob', 'git.status', 'git.diff', 'git.log', 'task.history']);
+          const allReadOnlyTurn = response.calls.length > 0 && response.calls.every(c => readOnlyCallNames.has(c.name));
+          const readTargets = allReadOnlyTurn ? response.calls.map(c => `${c.name}:${String(c.args?.path || c.args?.file || c.args?.pattern || '')}`).sort() : [];
           const productiveNoWrite = response.calls.some(c => [
             'process.run', 'check.run', 'agent.spawn', 'agent.message', 'agent.wait', 'agent.adopt', 'task.todo', 'git.commit',
             'browser.open', 'browser.act', 'browser.eval', 'browser.snapshot', 'browser.screenshot', 'browser.close',
             'web.search', 'web.fetch', 'memory.save'
           ].includes(c.name));
           const stalled = this.store.updateTask(id, current => {
-            if (snapshot.snapshotHash !== after.snapshotHash) { current.stallSignature = null; current.stallTurns = 0; current.noWriteTurns = 0; }
-            else {
+            if (snapshot.snapshotHash !== after.snapshotHash) {
+              current.stallSignature = null; current.stallTurns = 0; current.noWriteTurns = 0;
+              current.repeatedReadTurns = 0; current.recentReadTargets = [];
+            } else {
               current.stallTurns = current.stallSignature === signature ? (current.stallTurns || 0) + 1 : 1; current.stallSignature = signature;
               current.noWriteTurns = (writes || productiveNoWrite || current.planMode) ? 0 : (current.noWriteTurns || 0) + 1;
+              // Detect redundant repo.read spin-loops (e.g. re-reading index.html 20+ times) even in conversation workspaces!
+              if (allReadOnlyTurn && !writes && !productiveNoWrite && !current.planMode) {
+                const seenSet = new Set(Array.isArray(current.recentReadTargets) ? current.recentReadTargets : []);
+                const allAlreadySeen = readTargets.length > 0 && readTargets.every(k => seenSet.has(k));
+                current.repeatedReadTurns = allAlreadySeen ? (current.repeatedReadTurns || 0) + 1 : 0;
+                current.recentReadTargets = [...new Set([...seenSet, ...readTargets])].slice(-40);
+              } else {
+                current.repeatedReadTurns = 0;
+              }
             }
             return current;
           });
@@ -2959,16 +3018,21 @@ export class Runtime {
           const callsSinceSwitch = stalled.calls - excursionStart;
           const taskEffortStall = normalizeEffort(stalled.effort);
           const noWriteThreshold = stalled.fixtureId ? 6 : taskEffortStall === 'max' ? 24 : taskEffortStall === 'high' ? 18 : 12;
+          const repeatedReadThreshold = stalled.fixtureId ? 5 : 8;
           if (stalled.stallTurns >= stalled.policy.maxNoProgressTurns && callsSinceSwitch >= 2) {
             const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall');
             this.store.updateTask(id, current => { current.stallTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
             await this._recover(id, epoch, { code: 'NO_PROGRESS', message: 'Equivalent tool actions repeated without changing the project or producing new evidence.' });
+          } else if (!stalled.planMode && (stalled.repeatedReadTurns || 0) >= repeatedReadThreshold && callsSinceSwitch >= 3) {
+            const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_read_loop');
+            this.store.updateTask(id, current => { current.repeatedReadTurns = 0; current.recentReadTargets = []; current.noWriteTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_read_loop', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
+            await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model repeatedly re-read the same file(s) without making progress after ${repeatedReadThreshold} turns; rotating or intervening.` });
           } else if (!stalled.planMode && !(stalled.workspaceKind === 'conversation' && !stalled.sourcePath && !stalled.fixtureId) && stalled.noWriteTurns >= noWriteThreshold && callsSinceSwitch >= 3) {
             const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_no_write');
             this.store.updateTask(id, current => { current.noWriteTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_no_write', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
             await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model engaged with read tools without writing files after ${noWriteThreshold} turns; rotating to a different model.` });
-          } else if (!stalled.fixtureId && stalled.calls > 0 && stalled.calls % 12 === 0 && (stalled.workingSummary?.calls || 0) < stalled.calls) {
-            // Periodic healthy-progress compaction so long 20–100 step tasks keep fresh semantic + structural handoff state
+          } else if (!stalled.fixtureId && stalled.calls > 0 && stalled.calls % 24 === 0 && (stalled.noWriteTurns || 0) < 4 && (stalled.workingSummary?.calls || 0) < stalled.calls) {
+            // Periodic healthy-progress compaction every 24 calls (skipped during active read-only passes so we never wipe freshly read file chunks!)
             const compacted = await this._compactHybrid(id, stalled, after, 'periodic_checkpoint', {
               signal: controller.signal,
               allowSemantic: true,
@@ -4313,12 +4377,23 @@ export class Runtime {
     this._abortTaskSubagents(id);
     this.crew.cancel(id);
     const task = this.getTask(id);
+    // Cleanly tear down any persistent ACP sessions and browser session tied to this task.
+    for (const p of new Set(this.providers.values())) {
+      try { p?.dropTaskSession?.(id)?.catch?.(() => {}); } catch {}
+    }
+    try { this.broker?.browser?.closeSession?.(id)?.catch?.(() => {}); } catch {}
     if (terminal.has(task.status)) {
       this.runs.get(id)?.controller.abort();
       this._cleanupTaskSubagents(id).catch(() => {});
       return task;
     }
-    const changed = this.store.updateTask(id, current => { current.status = 'cancelled'; current.epoch += 1; return current; }, 'task.status', { status: 'cancelled' });
+    const changed = this.store.updateTask(id, current => {
+      current.status = 'cancelled';
+      current.epoch += 1;
+      current.pendingApproval = null;
+      current.approvedOnceCall = null;
+      return current;
+    }, 'task.status', { status: 'cancelled' });
     this.runs.get(id)?.controller.abort();
     this._cleanupTaskSubagents(id).catch(() => {});
     return changed;
@@ -4326,10 +4401,24 @@ export class Runtime {
   resume(id) {
     this.crew.assertIdle(id);
     const task = this.getTask(id);
-    if (terminal.has(task.status) || active.has(task.status) || task.status === 'queued') return task;
+    const hasQueued = Boolean(task.pendingMessages?.length || task.deferredMessages?.length);
+    if (task.status === 'cancelled' || (terminal.has(task.status) && !hasQueued) || active.has(task.status) || task.status === 'queued') return task;
     if (this.runs.has(id) || this.broker.locks.has(id)) throw fault('RUN_DRAINING', 'Workspace work is still settling; retry resume shortly.');
     this._promotePendingProviders(id);
-    return this.store.updateTask(id, current => { current.status = 'queued'; current.blocker = null; return current; }, 'task.status', { status: 'queued' });
+    return this.store.updateTask(id, current => {
+      const ensured = this._ensureLiveProviderTask(current);
+      const nextPolicy = !current.fixtureId && current.status === 'paused_budget' && current.calls >= (current.policy?.maxCalls || 0)
+        ? { ...(current.policy || defaultPolicy), maxCalls: Math.min(5000, Math.max((current.policy?.maxCalls || 250), current.calls + 50)) }
+        : ensured.policy;
+      return {
+        ...ensured,
+        policy: nextPolicy,
+        status: 'queued',
+        blocker: null,
+        pendingApproval: null,
+        completionKind: current.status === 'completed' ? null : ensured.completionKind,
+      };
+    }, 'task.status', { status: 'queued' });
   }
   updatePolicy(id, patch) {
     this.crew.assertIdle(id);
@@ -4938,6 +5027,17 @@ export class Runtime {
     const cleanHistory = Array.isArray(history) ? history : [];
     const cleanAlerts = Array.isArray(alerts) ? alerts : [];
     const lastReport = cleanHistory[0] || null;
+    const privacy = this.getPrivacy().settings;
+    const sweepCandidates = [...this.providers.values()]
+      .filter(p => p && p.kind !== 'scripted' && p.available !== false && !p.closed && checkProviderPrivacyAllowed(p, privacy).allowed);
+    const recommendedSweep = recommendOverwatchSweepModel(sweepCandidates);
+    const pinnedSweep = settings.sweepProviderId
+      ? (sweepCandidates.find(p => p.id === settings.sweepProviderId) || this.selectedProvider(settings.sweepProviderId, 'conversation'))
+      : null;
+    const resolvedSweep = (pinnedSweep && checkProviderPrivacyAllowed(pinnedSweep, privacy).allowed ? pinnedSweep : null)
+      || recommendedSweep
+      || this._resolveOverseer()?.provider
+      || null;
     return {
       settings,
       modes: OVERWATCH_MODES,
@@ -4945,10 +5045,41 @@ export class Runtime {
       scheduleLabel: describeOverwatchSchedule(settings.schedule),
       nextSweepAt,
       running: Boolean(this._overwatchSweepRunning),
+      recommendedSweepProviderId: recommendedSweep?.id || null,
+      recommendedSweepLabel: recommendedSweep?.label || recommendedSweep?.model || null,
+      resolvedSweepProviderId: resolvedSweep?.id || null,
+      resolvedSweepLabel: resolvedSweep?.label || resolvedSweep?.model || null,
+      availableSweepModels: sweepCandidates.slice(0, 60).map(p => ({ id: p.id, label: p.label || p.model || p.id, model: p.model || p.id })),
       lastReport,
       history: cleanHistory.slice(0, 10),
       activeAlerts: cleanAlerts.slice(0, 25),
       alertCount: cleanAlerts.length,
+    };
+  }
+  _resolveOverwatchSweepOverseer(settings) {
+    const baseOverseer = this._resolveOverseer();
+    if (!baseOverseer && !settings?.sweepProviderId) return null;
+    const privacy = this.getPrivacy().settings;
+    const sweepCandidates = [...this.providers.values()]
+      .filter(p => p && p.kind !== 'scripted' && p.available !== false && !p.closed && checkProviderPrivacyAllowed(p, privacy).allowed);
+    let chosen = null;
+    if (settings?.sweepProviderId) {
+      const pinned = sweepCandidates.find(p => p.id === settings.sweepProviderId) || this.selectedProvider(settings.sweepProviderId, 'conversation');
+      if (pinned && pinned.available !== false && !pinned.closed && checkProviderPrivacyAllowed(pinned, privacy).allowed) {
+        chosen = pinned;
+      }
+    }
+    if (!chosen) chosen = recommendOverwatchSweepModel(sweepCandidates);
+    if (!chosen) return baseOverseer;
+    const backups = [];
+    if (baseOverseer?.provider && baseOverseer.provider.id !== chosen.id) backups.push(baseOverseer.provider);
+    for (const b of (baseOverseer?.backupProviders || [])) {
+      if (b && b.id !== chosen.id && !backups.some(x => x.id === b.id)) backups.push(b);
+    }
+    return {
+      provider: chosen,
+      backupProviders: backups,
+      settings: baseOverseer?.settings || DEFAULT_OVERSEER_SETTINGS,
     };
   }
   updateOverwatch(patch = {}) {
@@ -5012,7 +5143,7 @@ export class Runtime {
     try {
       const { settings } = this.getOverwatch();
       const { privacy, onOutbound, extraSecrets } = this.outboundOptions();
-      const overseer = settings.useOverseerLlm ? this._resolveOverseer() : null;
+      const overseer = settings.useOverseerLlm ? this._resolveOverwatchSweepOverseer(settings) : null;
       const report = await runOverwatchSweep({
         store: this.store,
         runtime: this,
@@ -5580,6 +5711,9 @@ export class Runtime {
     if (!existing.pendingApproval) {
       throw fault('NO_PENDING_APPROVAL', 'This task has no pending tool approval.');
     }
+    if (existing.status === 'cancelled') {
+      throw fault('TASK_TERMINAL', 'Cancelled tasks cannot resolve tool approvals.');
+    }
     if (active.has(existing.status)) {
       throw fault('TASK_ACTIVE', 'Task is currently active.');
     }
@@ -5653,6 +5787,46 @@ export class Runtime {
       }
     }
     return { task: finalTask, resumed };
+  }
+  resolveUnknownOperations(id, { resolution = 'failed', note = 'Resolved by owner after interruption.', resume = false } = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    this.crew.assertIdle(id);
+    if (!['failed', 'succeeded'].includes(resolution)) {
+      throw fault('INVALID_RESOLUTION', 'Resolution must be "failed" or "succeeded".');
+    }
+    const task = this.getTask(id);
+    if (active.has(task.status) || this.runs.has(id) || this.broker.locks.has(id)) {
+      throw fault('TASK_ACTIVE', 'Pause and wait for active work to settle before reconciling operations.');
+    }
+    const unresolved = this.getOperations(id).filter(op => !['succeeded', 'failed'].includes(op.status));
+    const resolvedAt = new Date().toISOString();
+    for (const op of unresolved) {
+      this.store.putOperation({
+        ...op,
+        status: resolution,
+        result: {
+          ...(op.result && typeof op.result === 'object' ? op.result : {}),
+          ok: resolution === 'succeeded',
+          reconciledByOwner: true,
+          note: String(note || 'Resolved by owner').slice(0, 400),
+          resolvedAt,
+        },
+        updatedAt: resolvedAt,
+      });
+    }
+    const updated = this.store.updateTask(id, current => {
+      const next = { ...current, pendingApproval: null };
+      if (next.blocker?.code === 'OUTCOME_UNKNOWN') next.blocker = null;
+      if (resume && !terminal.has(next.status)) {
+        const ensured = this._ensureLiveProviderTask(next);
+        return { ...ensured, status: 'queued', blocker: null, pendingApproval: null };
+      }
+      if (next.status === 'blocked' && !next.blocker) next.status = 'paused';
+      return next;
+    }, 'operations.reconciled', { count: unresolved.length, resolution, source: 'owner' });
+    const resumed = Boolean(resume && updated.status === 'queued');
+    if (resumed) this.run(id).catch(() => {});
+    return { task: updated, resolvedCount: unresolved.length, resumed };
   }
   renameTask(id, title) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
@@ -6179,7 +6353,20 @@ export class Runtime {
     validateMessage(message, messageId);
     const validAttachments = validateAttachments(attachments);
     if (!['steer', 'queue', 'parallel'].includes(mode)) throw fault('INVALID_MESSAGE', 'Choose steer, queue, or parallel.');
-    const task = this.getTask(id);
+    let task = this.getTask(id);
+    // If a task just paused or completed and its run() promise is still finishing teardown/memory hooks,
+    // wait boundedly so the follow-up doesn't strand on a paused task or falsely reject with TASK_TERMINAL.
+    if (!active.has(task.status) && this.runs.has(id)) {
+      const drainingEntry = this.runs.get(id);
+      if (drainingEntry?.promise) {
+        await Promise.race([
+          drainingEntry.promise.catch(() => {}),
+          delay(2500).catch(() => {}),
+        ]);
+        if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+        task = this.getTask(id);
+      }
+    }
     const isRunning = active.has(task.status) || this.runs.has(id);
 
     // Parallel sidecar interjection: runs concurrently in the same thread without interrupting the main agent!
@@ -6220,8 +6407,11 @@ export class Runtime {
       if (this.getEvents(id).some(event => event.type === 'user.message.removed' && event.data.id === messageId)) throw fault('MESSAGE_REMOVED', 'This message was removed. Send it again with a new message ID.');
     }
     if (isRunning || task.pendingMessages?.length || task.deferredMessages?.length) {
-      if (task.status === 'cancelled' || (isRunning && terminal.has(task.status))) {
+      if (task.status === 'cancelled') {
         throw fault('TASK_TERMINAL', 'This task cannot receive queued instructions.');
+      }
+      if (!active.has(task.status) && this.runs.has(id)) {
+        throw fault('RUN_DRAINING', 'Previous work is still settling; retry shortly.');
       }
       const shouldStart = !isRunning;
       if (shouldStart) {
@@ -6239,7 +6429,8 @@ export class Runtime {
         ...(validAttachments.length ? { attachments: validAttachments } : {}),
       };
       const field = mode === 'queue' ? 'deferredMessages' : 'pendingMessages';
-      const proposed = { ...task, [field]: [...(task[field] || []), pending] };
+      const baseForPending = shouldStart ? this._ensureLiveProviderTask(task) : task;
+      const proposed = { ...baseForPending, [field]: [...(task[field] || []), pending] };
       if (shouldStart && !proposed.pendingMessages?.length && proposed.deferredMessages?.length) {
         const [nextDeferred, ...restDeferred] = proposed.deferredMessages;
         proposed.pendingMessages = [nextDeferred];
@@ -6247,8 +6438,12 @@ export class Runtime {
       }
       checkMessageLimit([...(task.followups || []), ...(proposed.pendingMessages || []), ...(proposed.deferredMessages || [])]);
       if (shouldStart) {
+        if (task.status === 'paused_budget' && task.calls >= (task.policy?.maxCalls || 0)) {
+          proposed.policy = { ...(task.policy || defaultPolicy), maxCalls: Math.min(5000, Math.max((task.policy?.maxCalls || 250), task.calls + 50)) };
+        }
         proposed.status = 'queued';
         proposed.blocker = null;
+        proposed.pendingApproval = null;
         proposed.completionKind = null;
         delete proposed.completedAt;
       }
@@ -6392,13 +6587,40 @@ export class Runtime {
           pendingProviders: null,
         }
       : task);
-    const proposed = { ...withFollowups(baseTask, followups), pendingProviders: null, attachments: validAttachments, epoch: task.epoch + 1, status: 'queued' };
+    const bumpedPolicy = task.status === 'paused_budget' && task.calls >= (task.policy?.maxCalls || 0)
+      ? { ...(baseTask.policy || defaultPolicy), maxCalls: Math.min(5000, Math.max((baseTask.policy?.maxCalls || 250), task.calls + 50)) }
+      : baseTask.policy;
+    let proposed = {
+      ...withFollowups(baseTask, followups),
+      policy: bumpedPolicy,
+      pendingProviders: null,
+      pendingApproval: null,
+      blocker: null,
+      attachments: validAttachments,
+      epoch: task.epoch + 1,
+      status: 'queued',
+    };
     const snapshot = await taskSnapshot(task.workspace);
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
-    // Reject a contract that cannot fit before persisting or dispatching it.
+    // Reject a contract that cannot fit before persisting or dispatching it (auto-compacting long histories first!).
     const followupProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
     if (!followupProvider) throw fault('PROVIDER_UNAVAILABLE', 'Connect at least one live model in Settings → Models to continue this conversation.');
-    buildContext({ task: { ...proposed, calls: proposed.calls + 1, status: 'running', epoch: proposed.epoch + 1, version: task.version + 2, eventSeq: task.eventSeq + 2 }, provider: followupProvider, history: this.getRecentEvents(id), totalHistoryCount: task.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(proposed) });
+    const validateFollowupCtx = cand => buildContext({ task: { ...cand, calls: cand.calls + 1, status: 'running', epoch: cand.epoch + 1, version: task.version + 2, eventSeq: task.eventSeq + 2 }, provider: followupProvider, history: this.getRecentEvents(id, 120), totalHistoryCount: task.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(cand) });
+    try {
+      validateFollowupCtx(proposed);
+    } catch (ctxErr) {
+      if (ctxErr?.code === 'CONTEXT_LIMIT' && !task.fixtureId) {
+        const compacted = await this._compactHybrid(id, task, snapshot, 'followup_context_recovery', { allowSemantic: false, provider: followupProvider });
+        if (compacted?.workingSummary) {
+          proposed = { ...proposed, workingSummary: compacted.workingSummary };
+          validateFollowupCtx(proposed);
+        } else {
+          throw ctxErr;
+        }
+      } else {
+        throw ctxErr;
+      }
+    }
     return this.store.updateTask(id, current => {
       assertIdle(current);
       if (current.version !== task.version || current.epoch !== task.epoch || current.eventSeq !== task.eventSeq) throw fault('MESSAGE_STALE', 'Task changed while preparing the follow-up. Review its current state and submit again.');
