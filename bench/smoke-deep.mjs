@@ -452,8 +452,8 @@ try {
           return document.documentElement.dataset.themeSkin || '';
         })()`);
         assert.equal(applied, themeId, `Theme "${themeId}" failed to switch (dataset.themeSkin="${applied}")`);
-        // Wait past .12s CSS color transitions so we measure settled rendered colors
-        await new Promise((r) => setTimeout(r, 200));
+        // Wait past .12s CSS color transitions (with headroom under CPU load) so we measure settled rendered colors
+        await new Promise((r) => setTimeout(r, 280));
         const res = await ev(`(() => {
           const parseRgba = (str) => {
             const m = String(str || '').match(/rgba?\\((\\d+)[,\\s]+(\\d+)[,\\s]+(\\d+)(?:[,/\\s]+([\\d.]+))?/i);
@@ -513,6 +513,20 @@ try {
             const cr = Math.round(ratio(blend(fg, bg), bg) * 100) / 100;
             if (cr < minRatio) minRatio = cr;
             if (cr < minReq) bad.push(sel + '=' + cr + ':1(<' + minReq + ')');
+          }
+          // Boxed-message padding invariant: any message-body with a visible border or card background MUST have breathing room
+          for (const mb of document.querySelectorAll('.conversation .message-body')) {
+            const br = mb.getBoundingClientRect();
+            if (br.width === 0 || br.height === 0) continue;
+            const cs = getComputedStyle(mb);
+            const bw = parseFloat(cs.borderTopWidth || '0') + parseFloat(cs.borderLeftWidth || '0');
+            const bgc = parseRgba(cs.backgroundColor);
+            const hasBox = bw > 0 || (bgc && bgc.a > 0.05);
+            if (hasBox) {
+              const pl = parseFloat(cs.paddingLeft || '0');
+              const pt = parseFloat(cs.paddingTop || '0');
+              if (pl < 10 || pt < 8) bad.push('cramped-message-box(p=' + pt + '/' + pl + 'px)');
+            }
           }
           return { bad, minRatio };
         })()`);
