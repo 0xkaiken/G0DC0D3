@@ -1,0 +1,804 @@
+'use strict';
+
+(function initG0DLoops() {
+  const esc = (s) => String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+  const req = (url, opts = {}) => {
+    if (typeof window.api === 'function') return window.api(url, opts);
+    return fetch(url, {
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json', ...(opts.headers || {}) },
+      ...opts,
+    }).then(async (r) => {
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      return data;
+    });
+  };
+
+  let isOpen = false;
+  let activeTab = 'dreams'; // 'dreams' | 'schedules' | 'northstar' | 'twin'
+  let overview = null;
+  let hardwareInfo = null;
+  let hardwareLoading = false;
+  let pullingModel = '';
+  let pollTimer = null;
+
+  // Dream composer state
+  let selectedPresetId = 'improve_app';
+  let localOnly = false;
+  let selectedLocalProviderId = '';
+  let pace = 'quiet';
+  let maxCycles = 12;
+  let goalDraft = '';
+  let creatingDream = false;
+  let expandedReportId = null;
+
+  // Twin state
+  let twinSuggestions = null;
+  let twinBusy = false;
+
+  function rootEl() {
+    return document.getElementById('loops-view');
+  }
+
+  function syncSidebarNavState() {
+    const btn = document.getElementById('loops-sidebar-btn');
+    if (btn) btn.classList.toggle('is-active', isOpen);
+  }
+
+  function updateSidebarBadge(data) {
+    const badge = document.getElementById('loops-edge-badge');
+    const btn = document.getElementById('loops-sidebar-btn');
+    if (!badge) return;
+    const activeCount = Number(data?.activeCount || 0);
+    const unreadReports = Number(data?.unreadReports || 0);
+    const schedEnabled = Number(data?.schedulesSummary?.enabled || 0);
+    if (activeCount > 0) {
+      badge.textContent = String(activeCount);
+      badge.className = 'loops-nav-badge is-running';
+      if (btn) btn.title = `Loops · ${activeCount} running now`;
+    } else if (unreadReports > 0) {
+      badge.textContent = '☾';
+      badge.className = 'loops-nav-badge is-report';
+      if (btn) btn.title = `Loops · ${unreadReports} unread Morning Dream Report${unreadReports > 1 ? 's' : ''}`;
+    } else if (schedEnabled > 0) {
+      badge.textContent = String(schedEnabled);
+      badge.className = 'loops-nav-badge';
+      if (btn) btn.title = `Loops · ${schedEnabled} scheduled`;
+    } else {
+      badge.textContent = '';
+      badge.className = 'loops-nav-badge hidden';
+      if (btn) btn.title = 'Loops — Dreams, Schedules & Autopilot (/loops)';
+    }
+  }
+
+  async function loadHardware(force = false) {
+    if (hardwareLoading) return;
+    if (hardwareInfo && !force) return;
+    hardwareLoading = true;
+    render();
+    try {
+      hardwareInfo = await req('/api/dreams/hardware');
+      if (!selectedLocalProviderId) {
+        const readyTop = hardwareInfo?.topPick?.providerId;
+        const firstReady = hardwareInfo?.readyLocalProviders?.[0]?.id;
+        selectedLocalProviderId = readyTop || firstReady || '';
+      }
+    } catch (err) {
+      window.toast?.(err.message || 'Could not probe local hardware.');
+    } finally {
+      hardwareLoading = false;
+      render();
+    }
+  }
+
+  async function refresh() {
+    try {
+      overview = await req('/api/loops/overview');
+      updateSidebarBadge(overview);
+      if (isOpen) render();
+    } catch {
+      // Quietly retry on next poll
+    }
+  }
+
+  function startPolling() {
+    stopPolling();
+    pollTimer = setInterval(() => {
+      if (isOpen && !document.hidden) void refresh();
+    }, 5000);
+  }
+
+  function stopPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function open(tab = '') {
+    if (tab && ['dreams', 'schedules', 'northstar', 'twin'].includes(tab)) {
+      activeTab = tab;
+    }
+    isOpen = true;
+    document.body.classList.add('is-loops-view');
+    document.body.classList.remove('is-home-view');
+    const view = rootEl();
+    if (view) view.classList.remove('hidden');
+    document.getElementById('welcome')?.classList.add('hidden');
+    document.getElementById('task-workspace')?.classList.add('hidden');
+    document.getElementById('initial-loading')?.classList.add('hidden');
+    syncSidebarNavState();
+    render();
+    void refresh();
+    if (localOnly) void loadHardware();
+    startPolling();
+  }
+
+  function close({ silent = false } = {}) {
+    if (!isOpen) return;
+    isOpen = false;
+    document.body.classList.remove('is-loops-view');
+    const view = rootEl();
+    if (view) view.classList.add('hidden');
+    syncSidebarNavState();
+    stopPolling();
+    if (!silent) {
+      if (typeof window.returnToWorkspaceFromLoops === 'function') {
+        window.returnToWorkspaceFromLoops();
+      } else {
+        document.getElementById('welcome')?.classList.remove('hidden');
+      }
+    }
+  }
+
+  function renderLocalHardwareCard() {
+    if (!localOnly) return '';
+    if (hardwareLoading && !hardwareInfo) {
+      return `
+        <div class="loops-hw-card">
+          <div class="loops-hw-head">
+            <strong>Probing local GPU &amp; memory…</strong>
+            <span class="loops-pill">Local Only · $0</span>
+          </div>
+        </div>
+      `;
+    }
+    const hw = hardwareInfo?.hardware;
+    const recs = hardwareInfo?.recommendations || [];
+    const readyProviders = hardwareInfo?.readyLocalProviders || [];
+    const stacks = hardwareInfo?.runningStacks || [];
+
+    return `
+      <div class="loops-hw-card">
+        <div class="loops-hw-head">
+          <div>
+            <strong>${esc(hw?.gpuName || 'Local Hardware')}</strong>
+            <p class="loops-hw-sub">
+              ${hw ? `${esc(hw.totalRamGb)} GB RAM · ~${esc(hw.usableMemoryGb)} GB model budget · ${esc(hw.tierLabel)}${hw.freeDiskGb != null ? ` · ${esc(hw.freeDiskGb)} GB disk free` : ''}` : 'Local loopback compute only — zero cloud API spend.'}
+            </p>
+          </div>
+          <div class="loops-hw-badges">
+            <span class="loops-pill is-accent">$0 Local Only</span>
+            ${hw?.supportsCaffeinate ? '<span class="loops-pill">Anti-Sleep</span>' : ''}
+            <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="refresh-hw">Rescan</button>
+          </div>
+        </div>
+
+        ${readyProviders.length > 0 ? `
+          <label class="loops-field">
+            <span>Active Local Model</span>
+            <select id="loops-local-provider-select">
+              ${readyProviders.map(p => `<option value="${esc(p.id)}" ${p.id === selectedLocalProviderId ? 'selected' : ''}>${esc(p.label)} (${esc(p.model)})</option>`).join('')}
+            </select>
+          </label>
+        ` : `
+          <p class="loops-hw-notice">No local model registered yet. ${stacks.length ? `Detected ${stacks.map(s => esc(s.name)).join(', ')}.` : 'Start Ollama, LM Studio, or MLX, or approve our Top Pick below.'}</p>
+        `}
+
+        <div class="loops-rec-grid">
+          ${recs.map((m) => `
+            <div class="loops-rec-item ${m.topPick ? 'is-top-pick' : ''}">
+              <div class="loops-rec-top">
+                <strong class="loops-rec-name">${esc(m.label)}</strong>
+                <span class="loops-rec-size">${esc(m.sizeGb)} GB</span>
+              </div>
+              <div class="loops-rec-badges">
+                ${m.topPick ? '<span class="loops-pill is-gold">★ Top Pick</span>' : ''}
+                ${m.ready ? `<span class="loops-pill is-ok">Ready${m.installedStack ? ` · ${esc(m.installedStack)}` : ''}</span>` : ''}
+              </div>
+              <p class="loops-rec-why">${esc(m.why)}</p>
+              <div class="loops-rec-foot">
+                ${m.ready && m.providerId
+                  ? `<button type="button" class="button button-quiet loops-mini-btn" data-loops-select-provider="${esc(m.providerId)}">${selectedLocalProviderId === m.providerId ? '✓ Selected' : 'Use Model'}</button>`
+                  : m.canApprovePull
+                    ? `<button type="button" class="button button-primary loops-mini-btn" data-loops-approve-pull="${esc(m.ollamaTag)}" ${pullingModel ? 'disabled' : ''}>${pullingModel === m.ollamaTag ? 'Pulling via Ollama…' : `Approve &amp; Load (${esc(m.sizeGb)} GB)`}</button>`
+                    : `<code class="loops-rec-cmd">${esc(m.launchHint)}</code>`
+                }
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDreamsTab() {
+    const presets = overview?.presets || [];
+    const dreams = overview?.dreams || [];
+    const activePreset = presets.find(p => p.id === selectedPresetId) || presets[0];
+
+    return `
+      <section class="loops-card loops-dream-launcher">
+        <div class="loops-card-head">
+          <div>
+            <h3>☾ Start a Dream Loop</h3>
+            <p>Low-overhead overnight hill-climbing with fresh short contexts per cycle and a Morning Dream Report.</p>
+          </div>
+          <label class="loops-toggle-pill ${localOnly ? 'is-on' : ''}">
+            <input type="checkbox" id="loops-local-only" ${localOnly ? 'checked' : ''}>
+            <span>Local Only ($0)</span>
+          </label>
+        </div>
+
+        <div class="loops-preset-row" role="group" aria-label="Dream presets">
+          ${presets.map(p => `
+            <button type="button" class="loops-preset-btn ${p.id === selectedPresetId ? 'is-selected' : ''}" data-loops-preset="${esc(p.id)}">
+              <span aria-hidden="true">${esc(p.icon)}</span>
+              <span>${esc(p.label)}</span>
+            </button>
+          `).join('')}
+        </div>
+
+        <label class="loops-field">
+          <span>What should GODMODƎ chase while you sleep?</span>
+          <textarea id="loops-dream-goal" rows="2" placeholder="${esc(activePreset?.defaultGoal || 'Describe the hill to climb, bug class to hunt, or research direction…')}">${esc(goalDraft)}</textarea>
+        </label>
+
+        ${renderLocalHardwareCard()}
+
+        <div class="loops-controls-row">
+          <div class="loops-control-group">
+            <span class="loops-control-label">Pace</span>
+            <div class="loops-seg" role="group" aria-label="Dream pace">
+              <button type="button" class="loops-seg-btn ${pace === 'quiet' ? 'is-active' : ''}" data-loops-pace="quiet">Quiet</button>
+              <button type="button" class="loops-seg-btn ${pace === 'full_send' ? 'is-active' : ''}" data-loops-pace="full_send">Full Send</button>
+            </div>
+          </div>
+          <div class="loops-control-group">
+            <span class="loops-control-label">Cycles</span>
+            <div class="loops-seg" role="group" aria-label="Max cycles">
+              ${[6, 12, 24].map(n => `<button type="button" class="loops-seg-btn ${maxCycles === n ? 'is-active' : ''}" data-loops-cycles="${n}">${n}</button>`).join('')}
+            </div>
+          </div>
+          <button type="button" class="button button-primary loops-start-btn" id="loops-start-dream-btn" ${creatingDream ? 'disabled' : ''}>
+            ${creatingDream ? 'Starting…' : '☾ Start Dreaming'}
+          </button>
+        </div>
+      </section>
+
+      <section class="loops-list-section">
+        <div class="loops-section-head">
+          <h4>Dreams (${dreams.length})</h4>
+          ${overview?.dreamSummary?.caffeinateActive ? '<span class="loops-pill is-ok">☕ Anti-sleep active</span>' : ''}
+        </div>
+        ${dreams.length === 0 ? `
+          <div class="loops-empty">No Dreams yet. Pick a preset above and click <strong>☾ Start Dreaming</strong> before bed.</div>
+        ` : `
+          <div class="loops-items">
+            ${dreams.map(d => `
+              <article class="loops-item ${d.status === 'running' ? 'is-running' : ''}">
+                <div class="loops-item-head">
+                  <div>
+                    <div class="loops-item-title-row">
+                      <strong>${esc(d.title)}</strong>
+                      <span class="loops-pill is-status-${esc(d.status)}">${esc(d.status)}</span>
+                      <span class="loops-pill">${d.localOnly ? '$0 Local' : 'Hybrid'}</span>
+                      <span class="loops-pill">${d.pace === 'full_send' ? 'Full Send' : 'Quiet'}</span>
+                      ${d.unreadReport ? '<span class="loops-pill is-gold">☾ Morning Report</span>' : ''}
+                    </div>
+                    <p class="loops-item-meta">Cycle ${esc(d.currentCycle)} / ${esc(d.maxCycles)} · Effort: ${esc(d.effort)}${d.pauseReason ? ` · ${esc(d.pauseReason)}` : ''}</p>
+                  </div>
+                  <div class="loops-item-actions">
+                    ${d.status === 'running'
+                      ? `<button type="button" class="button button-quiet loops-mini-btn" data-dream-pause="${esc(d.id)}">Pause</button>`
+                      : `<button type="button" class="button button-quiet loops-mini-btn" data-dream-resume="${esc(d.id)}">Resume</button>`
+                    }
+                    ${d.morningReport ? `<button type="button" class="button button-quiet loops-mini-btn" data-dream-report="${esc(d.id)}">${expandedReportId === d.id ? 'Hide Report' : 'Morning Report'}</button>` : ''}
+                    ${d.lastTaskId ? `<button type="button" class="button button-quiet loops-mini-btn" data-loops-open-task="${esc(d.lastTaskId)}">Open Thread</button>` : ''}
+                    <button type="button" class="button button-quiet loops-mini-btn" data-dream-delete="${esc(d.id)}">Delete</button>
+                  </div>
+                </div>
+                ${expandedReportId === d.id && d.morningReport ? `
+                  <pre class="loops-report-pre">${esc(d.morningReport)}</pre>
+                ` : ''}
+              </article>
+            `).join('')}
+          </div>
+        `}
+      </section>
+    `;
+  }
+
+  function renderSchedulesTab() {
+    const jobs = overview?.schedules || [];
+    return `
+      <section class="loops-list-section">
+        <div class="loops-section-head">
+          <div>
+            <h4>Recurring Schedules (${jobs.length})</h4>
+            <p class="loops-hw-sub">Cron-scheduled tasks and background Overwatch sweeps.</p>
+          </div>
+          <button type="button" class="button button-primary loops-mini-btn" data-loops-action="open-schedules-settings">+ New / Manage Schedules</button>
+        </div>
+        ${jobs.length === 0 ? `
+          <div class="loops-empty">No recurring schedules yet. Click <strong>+ New / Manage Schedules</strong> to create a cron job.</div>
+        ` : `
+          <div class="loops-items">
+            ${jobs.map(j => `
+              <article class="loops-item">
+                <div class="loops-item-head">
+                  <div>
+                    <div class="loops-item-title-row">
+                      <strong>${esc(j.name || j.id)}</strong>
+                      <span class="loops-pill ${j.enabled ? 'is-ok' : ''}">${j.enabled ? 'Enabled' : 'Paused'}</span>
+                      <span class="loops-pill">${esc(j.expression)}</span>
+                    </div>
+                    <p class="loops-item-meta">${esc(j.humanSchedule || j.expression)}${j.nextRunAt ? ` · Next: ${esc(new Date(j.nextRunAt).toLocaleString())}` : ''}</p>
+                  </div>
+                  <div class="loops-item-actions">
+                    <button type="button" class="button button-quiet loops-mini-btn" data-sched-toggle="${esc(j.id)}" data-sched-enabled="${j.enabled ? '1' : '0'}">${j.enabled ? 'Pause' : 'Enable'}</button>
+                    <button type="button" class="button button-quiet loops-mini-btn" data-sched-run="${esc(j.id)}">Run Now</button>
+                  </div>
+                </div>
+              </article>
+            `).join('')}
+          </div>
+        `}
+      </section>
+    `;
+  }
+
+  function renderNorthStarTab() {
+    const runs = overview?.northstar || [];
+    return `
+      <section class="loops-list-section">
+        <div class="loops-section-head">
+          <div>
+            <h4>★ North Star AutoResearch (${runs.length})</h4>
+            <p class="loops-hw-sub">Git-atomic keep-or-revert metric hill climbs in isolated worktrees.</p>
+          </div>
+          <button type="button" class="button button-primary loops-mini-btn" data-loops-action="open-northstar-settings">Open North Star Studio</button>
+        </div>
+        ${runs.length === 0 ? `
+          <div class="loops-empty">No North Star runs yet. Open North Star Studio to launch a metric-driven git hill climb.</div>
+        ` : `
+          <div class="loops-items">
+            ${runs.map(r => `
+              <article class="loops-item ${r.status === 'running' ? 'is-running' : ''}">
+                <div class="loops-item-head">
+                  <div>
+                    <div class="loops-item-title-row">
+                      <strong>${esc(r.name || r.id)}</strong>
+                      <span class="loops-pill is-status-${esc(r.status)}">${esc(r.status)}</span>
+                      ${r.bestMetric != null ? `<span class="loops-pill is-gold">Best: ${esc(r.bestMetric)}</span>` : ''}
+                    </div>
+                    <p class="loops-item-meta">Iteration ${esc(r.iterations || 0)} / ${esc(r.maxIterations || 0)} · ${esc(r.evalCommand || '')}</p>
+                  </div>
+                  <div class="loops-item-actions">
+                    ${r.status === 'running'
+                      ? `<button type="button" class="button button-quiet loops-mini-btn" data-ns-pause="${esc(r.id)}">Pause</button>`
+                      : `<button type="button" class="button button-quiet loops-mini-btn" data-ns-resume="${esc(r.id)}">Resume</button>`
+                    }
+                  </div>
+                </div>
+              </article>
+            `).join('')}
+          </div>
+        `}
+      </section>
+    `;
+  }
+
+  function renderTwinTab() {
+    const twin = overview?.twin || { enabled: false, mode: 'off', maxAutopilotTurns: 3, turnsUsedToday: 0, profile: {} };
+    const profile = twin.profile || {};
+    const directivesText = (profile.styleDirectives || []).join('\n');
+
+    return `
+      <section class="loops-card">
+        <div class="loops-card-head">
+          <div>
+            <h3>◈ Overseer Twin (Autopilot Prototype)</h3>
+            <p>100% local, opt-in digital twin trained on your own prompting cadence. Start in <strong>Shadow</strong> mode for suggestions, or enable bounded <strong>Autopilot</strong>.</p>
+          </div>
+          <span class="loops-pill ${twin.enabled ? 'is-ok' : ''}">${esc(twin.mode)}</span>
+        </div>
+
+        <div class="loops-controls-row">
+          <div class="loops-control-group">
+            <span class="loops-control-label">Mode</span>
+            <div class="loops-seg" role="group" aria-label="Overseer Twin mode">
+              <button type="button" class="loops-seg-btn ${twin.mode === 'off' ? 'is-active' : ''}" data-twin-mode="off">Off</button>
+              <button type="button" class="loops-seg-btn ${twin.mode === 'shadow' ? 'is-active' : ''}" data-twin-mode="shadow">Shadow</button>
+              <button type="button" class="loops-seg-btn ${twin.mode === 'autopilot' ? 'is-active' : ''}" data-twin-mode="autopilot">Autopilot</button>
+            </div>
+          </div>
+          <label class="loops-inline-num">
+            <span>Turn cap</span>
+            <input type="number" id="loops-twin-cap" min="1" max="10" value="${esc(twin.maxAutopilotTurns || 3)}">
+          </label>
+          <button type="button" class="button loops-outline-btn loops-mini-btn" data-loops-action="twin-synthesize" ${twinBusy ? 'disabled' : ''}>
+            ${twinBusy ? 'Analyzing…' : '✦ Synthesize My Style'}
+          </button>
+        </div>
+
+        <div class="loops-twin-stats">
+          <span class="loops-pill">Samples: ${esc(profile.sampleCount || 0)}</span>
+          <span class="loops-pill">Effort: ${esc(profile.preferredEffort || 'medium')}</span>
+          <span class="loops-pill">Turns today: ${esc(twin.turnsUsedToday || 0)} / ${esc(twin.maxAutopilotTurns || 3)}</span>
+          ${(profile.favoriteCommands || []).map(c => `<span class="loops-pill">${esc(c)}</span>`).join('')}
+        </div>
+
+        <label class="loops-field">
+          <span>Synthesized Persona Summary (editable)</span>
+          <textarea id="loops-twin-summary" rows="2">${esc(profile.personaSummary || '')}</textarea>
+        </label>
+
+        <label class="loops-field">
+          <span>Style Directives (one per line)</span>
+          <textarea id="loops-twin-directives" rows="4">${esc(directivesText)}</textarea>
+        </label>
+
+        <div class="loops-controls-row">
+          <button type="button" class="button button-primary loops-mini-btn" data-loops-action="twin-save">Save Profile</button>
+          <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="twin-suggest">Preview Next-Prompt Suggestions</button>
+        </div>
+
+        ${twinSuggestions ? `
+          <div class="loops-twin-suggestions">
+            <strong>In-voice next prompts for "${esc(twinSuggestions.taskTitle)}":</strong>
+            ${(twinSuggestions.suggestions || []).map((s, idx) => `
+              <div class="loops-twin-sug-item">
+                <div>
+                  <span class="loops-pill">${esc(s.label)}</span>
+                  <p>${esc(s.prompt)}</p>
+                </div>
+                ${twin.mode === 'autopilot' && twinSuggestions.taskId
+                  ? `<button type="button" class="button button-primary loops-mini-btn" data-twin-send="${idx}">Send Twin Turn</button>`
+                  : `<button type="button" class="button button-quiet loops-mini-btn" data-twin-copy="${idx}">Copy</button>`
+                }
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+      </section>
+    `;
+  }
+
+  function render() {
+    const view = rootEl();
+    if (!view || !isOpen) return;
+
+    const activeCount = Number(overview?.activeCount || 0);
+    const dreamsCount = overview?.dreams?.length || 0;
+    const schedCount = overview?.schedules?.length || 0;
+    const nsCount = overview?.northstar?.length || 0;
+
+    // Preserve active textarea draft if user is typing in goal box
+    const existingGoal = document.getElementById('loops-dream-goal');
+    if (existingGoal) goalDraft = existingGoal.value;
+
+    view.innerHTML = `
+      <div class="loops-shell">
+        <header class="loops-header">
+          <div>
+            <h2>∞ Loops</h2>
+            <p class="loops-sub">${activeCount > 0 ? `${activeCount} active right now` : 'Quiet — spin up an overnight Dream, schedule, or Autopilot loop.'}</p>
+          </div>
+          <div class="loops-header-actions">
+            ${activeCount > 0 ? '<button type="button" class="button button-quiet loops-kill-btn" data-loops-action="pause-all">Pause All</button>' : ''}
+            <button type="button" class="button button-quiet" data-loops-action="close-loops">← Back to Chat</button>
+          </div>
+        </header>
+
+        <nav class="loops-tabs" role="tablist" aria-label="Loops sections">
+          <button type="button" role="tab" aria-selected="${activeTab === 'dreams'}" class="loops-tab ${activeTab === 'dreams' ? 'is-active' : ''}" data-loops-tab="dreams">☾ Dreams <span class="loops-tab-count">${dreamsCount}</span></button>
+          <button type="button" role="tab" aria-selected="${activeTab === 'schedules'}" class="loops-tab ${activeTab === 'schedules' ? 'is-active' : ''}" data-loops-tab="schedules">Schedules <span class="loops-tab-count">${schedCount}</span></button>
+          <button type="button" role="tab" aria-selected="${activeTab === 'northstar'}" class="loops-tab ${activeTab === 'northstar' ? 'is-active' : ''}" data-loops-tab="northstar">★ North Star <span class="loops-tab-count">${nsCount}</span></button>
+          <button type="button" role="tab" aria-selected="${activeTab === 'twin'}" class="loops-tab ${activeTab === 'twin' ? 'is-active' : ''}" data-loops-tab="twin">◈ Autopilot</button>
+        </nav>
+
+        <div class="loops-body">
+          ${activeTab === 'dreams' ? renderDreamsTab() : ''}
+          ${activeTab === 'schedules' ? renderSchedulesTab() : ''}
+          ${activeTab === 'northstar' ? renderNorthStarTab() : ''}
+          ${activeTab === 'twin' ? renderTwinTab() : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  document.addEventListener('change', (event) => {
+    const view = rootEl();
+    if (!view || !view.contains(event.target)) return;
+    if (event.target.id === 'loops-local-only') {
+      localOnly = Boolean(event.target.checked);
+      render();
+      if (localOnly) void loadHardware();
+    } else if (event.target.id === 'loops-local-provider-select') {
+      selectedLocalProviderId = event.target.value;
+    }
+  });
+
+  document.addEventListener('input', (event) => {
+    if (event.target?.id === 'loops-dream-goal') {
+      goalDraft = event.target.value;
+    }
+  });
+
+  document.addEventListener('click', async (event) => {
+    const view = rootEl();
+    if (!view || !view.contains(event.target)) return;
+
+    const tabBtn = event.target.closest('[data-loops-tab]');
+    if (tabBtn) {
+      activeTab = tabBtn.dataset.loopsTab;
+      render();
+      return;
+    }
+
+    const presetBtn = event.target.closest('[data-loops-preset]');
+    if (presetBtn) {
+      selectedPresetId = presetBtn.dataset.loopsPreset;
+      render();
+      return;
+    }
+
+    const paceBtn = event.target.closest('[data-loops-pace]');
+    if (paceBtn) {
+      pace = paceBtn.dataset.loopsPace;
+      render();
+      return;
+    }
+
+    const cyclesBtn = event.target.closest('[data-loops-cycles]');
+    if (cyclesBtn) {
+      maxCycles = Number(cyclesBtn.dataset.loopsCycles) || 12;
+      render();
+      return;
+    }
+
+    const selProvBtn = event.target.closest('[data-loops-select-provider]');
+    if (selProvBtn) {
+      selectedLocalProviderId = selProvBtn.dataset.loopsSelectProvider;
+      render();
+      return;
+    }
+
+    const pullBtn = event.target.closest('[data-loops-approve-pull]');
+    if (pullBtn) {
+      const model = pullBtn.dataset.loopsApprovePull;
+      pullingModel = model;
+      render();
+      try {
+        const res = await req('/api/dreams/local/approve-load', {
+          method: 'POST',
+          body: JSON.stringify({ model, approved: true }),
+        });
+        if (res?.provider?.id) selectedLocalProviderId = res.provider.id;
+        window.toast?.(`Loaded ${model} locally — ready for $0 overnight dreaming.`);
+        await loadHardware(true);
+      } catch (err) {
+        window.toast?.(err.message || `Could not pull ${model}.`);
+      } finally {
+        pullingModel = '';
+        render();
+      }
+      return;
+    }
+
+    if (event.target.closest('#loops-start-dream-btn')) {
+      const presets = overview?.presets || [];
+      const activePreset = presets.find(p => p.id === selectedPresetId) || presets[0];
+      const goal = (document.getElementById('loops-dream-goal')?.value || goalDraft || activePreset?.defaultGoal || '').trim();
+      if (!goal) {
+        window.toast?.('Enter a goal for your Dream loop.');
+        return;
+      }
+      creatingDream = true;
+      render();
+      try {
+        await req('/api/dreams', {
+          method: 'POST',
+          body: JSON.stringify({
+            presetId: selectedPresetId,
+            goal,
+            localOnly,
+            providerId: localOnly ? selectedLocalProviderId : '',
+            pace,
+            maxCycles,
+            autoStart: true,
+          }),
+        });
+        goalDraft = '';
+        window.toast?.(localOnly ? '☾ Local-Only Dream started ($0).' : '☾ Dream Loop started.');
+        await refresh();
+      } catch (err) {
+        window.toast?.(err.message || 'Could not start Dream.');
+      } finally {
+        creatingDream = false;
+        render();
+      }
+      return;
+    }
+
+    const pauseDreamId = event.target.closest('[data-dream-pause]')?.dataset.dreamPause;
+    if (pauseDreamId) {
+      await req(`/api/dreams/${encodeURIComponent(pauseDreamId)}/pause`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
+      await refresh();
+      return;
+    }
+
+    const resumeDreamId = event.target.closest('[data-dream-resume]')?.dataset.dreamResume;
+    if (resumeDreamId) {
+      await req(`/api/dreams/${encodeURIComponent(resumeDreamId)}/resume`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
+      await refresh();
+      return;
+    }
+
+    const reportDreamId = event.target.closest('[data-dream-report]')?.dataset.dreamReport;
+    if (reportDreamId) {
+      expandedReportId = expandedReportId === reportDreamId ? null : reportDreamId;
+      await req(`/api/dreams/${encodeURIComponent(reportDreamId)}/read-report`, { method: 'POST', body: '{}' }).catch(() => {});
+      await refresh();
+      return;
+    }
+
+    const delDreamId = event.target.closest('[data-dream-delete]')?.dataset.dreamDelete;
+    if (delDreamId) {
+      await req(`/api/dreams/${encodeURIComponent(delDreamId)}`, { method: 'DELETE', body: '{}' }).catch(e => window.toast?.(e.message));
+      if (expandedReportId === delDreamId) expandedReportId = null;
+      await refresh();
+      return;
+    }
+
+    const openTaskId = event.target.closest('[data-loops-open-task]')?.dataset.loopsOpenTask;
+    if (openTaskId) {
+      close({ silent: true });
+      window.openTaskFromLoops?.(openTaskId);
+      return;
+    }
+
+    const schedToggleBtn = event.target.closest('[data-sched-toggle]');
+    if (schedToggleBtn) {
+      const id = schedToggleBtn.dataset.schedToggle;
+      const enabled = schedToggleBtn.dataset.schedEnabled === '1';
+      await req(`/api/schedules/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ enabled: !enabled }) }).catch(e => window.toast?.(e.message));
+      await refresh();
+      return;
+    }
+
+    const schedRunId = event.target.closest('[data-sched-run]')?.dataset.schedRun;
+    if (schedRunId) {
+      await req(`/api/schedules/${encodeURIComponent(schedRunId)}/run`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
+      window.toast?.('Scheduled job triggered.');
+      await refresh();
+      return;
+    }
+
+    const nsPauseId = event.target.closest('[data-ns-pause]')?.dataset.nsPause;
+    if (nsPauseId) {
+      await req(`/api/northstar/${encodeURIComponent(nsPauseId)}/pause`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
+      await refresh();
+      return;
+    }
+
+    const nsResumeId = event.target.closest('[data-ns-resume]')?.dataset.nsResume;
+    if (nsResumeId) {
+      await req(`/api/northstar/${encodeURIComponent(nsResumeId)}/resume`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
+      await refresh();
+      return;
+    }
+
+    const twinModeBtn = event.target.closest('[data-twin-mode]');
+    if (twinModeBtn) {
+      const mode = twinModeBtn.dataset.twinMode;
+      await req('/api/twin', { method: 'PATCH', body: JSON.stringify({ mode }) }).catch(e => window.toast?.(e.message));
+      window.toast?.(`Overseer Twin set to ${mode}.`);
+      await refresh();
+      return;
+    }
+
+    const twinCopyIdx = event.target.closest('[data-twin-copy]')?.dataset.twinCopy;
+    if (twinCopyIdx !== undefined) {
+      const text = twinSuggestions?.suggestions?.[Number(twinCopyIdx)]?.prompt || '';
+      if (text && navigator.clipboard) {
+        await navigator.clipboard.writeText(text).catch(() => {});
+        window.toast?.('Copied Twin prompt suggestion.');
+      }
+      return;
+    }
+
+    const twinSendIdx = event.target.closest('[data-twin-send]')?.dataset.twinSend;
+    if (twinSendIdx !== undefined) {
+      const text = twinSuggestions?.suggestions?.[Number(twinSendIdx)]?.prompt || '';
+      try {
+        await req('/api/twin/step', {
+          method: 'POST',
+          body: JSON.stringify({ taskId: twinSuggestions?.taskId, prompt: text }),
+        });
+        window.toast?.('Sent bounded Twin turn.');
+        await refresh();
+      } catch (err) {
+        window.toast?.(err.message || 'Could not send Twin turn.');
+      }
+      return;
+    }
+
+    const action = event.target.closest('[data-loops-action]')?.dataset.loopsAction;
+    if (action === 'close-loops') {
+      close();
+    } else if (action === 'pause-all') {
+      await req('/api/loops/pause-all', { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
+      window.toast?.('Paused all active Loops.');
+      await refresh();
+    } else if (action === 'refresh-hw') {
+      await loadHardware(true);
+    } else if (action === 'open-schedules-settings') {
+      window.openSettingsFromLoops?.('schedules');
+    } else if (action === 'open-northstar-settings') {
+      window.openSettingsFromLoops?.('schedules');
+    } else if (action === 'twin-synthesize') {
+      twinBusy = true;
+      render();
+      try {
+        await req('/api/twin/synthesize', { method: 'POST', body: '{}' });
+        window.toast?.('Synthesized your local prompting style.');
+        await refresh();
+      } catch (err) {
+        window.toast?.(err.message || 'Could not synthesize style.');
+      } finally {
+        twinBusy = false;
+        render();
+      }
+    } else if (action === 'twin-save') {
+      const summary = document.getElementById('loops-twin-summary')?.value || '';
+      const directives = (document.getElementById('loops-twin-directives')?.value || '')
+        .split(/\r?\n/)
+        .map(s => s.trim())
+        .filter(Boolean);
+      const cap = Number(document.getElementById('loops-twin-cap')?.value) || 3;
+      await req('/api/twin', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          maxAutopilotTurns: cap,
+          profile: { personaSummary: summary, styleDirectives: directives },
+        }),
+      }).catch(e => window.toast?.(e.message));
+      window.toast?.('Saved Overseer Twin profile.');
+      await refresh();
+    } else if (action === 'twin-suggest') {
+      try {
+        twinSuggestions = await req('/api/twin/suggest', { method: 'POST', body: JSON.stringify({}) });
+        render();
+      } catch (err) {
+        window.toast?.(err.message || 'Could not generate suggestions.');
+      }
+    }
+  });
+
+  window.G0DLoops = {
+    open,
+    close,
+    refresh,
+    updateSidebarBadge,
+    isOpen: () => isOpen,
+  };
+})();

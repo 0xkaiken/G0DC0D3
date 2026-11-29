@@ -4565,7 +4565,15 @@ export class Runtime {
     const current = this.getRouterSettings();
     const next = normalizeRouterSettings(patch, current);
     this.store.setLocalState('router_settings', next);
-    return next;
+    let autoDisabledOverseer = false;
+    if (next.mode !== 'off') {
+      const overseer = this.getOverseer()?.settings;
+      if (overseer?.enabled) {
+        this.updateOverseer({ enabled: false });
+        autoDisabledOverseer = true;
+      }
+    }
+    return { ...next, autoDisabledOverseer };
   }
   resetRouter() {
     this.store.setLocalState('router_settings', normalizeRouterSettings(DEFAULT_ROUTER_SETTINGS));

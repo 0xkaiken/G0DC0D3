@@ -52,8 +52,13 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
   }
   if (req.method === 'GET' && url.pathname === '/api/router') { send(res, 200, await runtime.getRouterState()); return true; }
   if (req.method === 'PATCH' && url.pathname === '/api/router') {
-    runtime.updateRouterSettings(await readBody(req));
-    send(res, 200, await runtime.getRouterState());
+    const updated = runtime.updateRouterSettings(await readBody(req));
+    const routerState = await runtime.getRouterState();
+    send(res, 200, {
+      ...routerState,
+      autoDisabledOverseer: Boolean(updated?.autoDisabledOverseer),
+      ...(updated?.autoDisabledOverseer ? { overseer: runtime.getOverseer() } : {}),
+    });
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/router/preview') { send(res, 200, await runtime.previewUltraRoute(await readBody(req))); return true; }

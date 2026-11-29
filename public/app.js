@@ -2915,6 +2915,7 @@ function chooseTab(name) {
 }
 
 function newConversation({ keepPendingProject = false } = {}) {
+  window.G0DLoops?.close?.({ silent: true });
   window.closeChatCode?.();
   if (document.body.classList.contains('inspector-open')) setInspector(false);
   lastDetectedArtifact = null;
@@ -4060,21 +4061,13 @@ function renderOverseerEdge() {
   const data = overseerData || state.overseer;
   const badge = $('#overseer-edge-badge');
   const btn = $('#overseer-toggle');
-  const schedBadge = $('#schedules-edge-badge');
-  const schedBtn = $('#schedules-sidebar-btn');
-  if (schedBadge) {
-    const enabledCount = Number(state.schedulesSummary?.enabled || 0);
-    const runningCount = Number(state.schedulesSummary?.running || 0);
-    schedBadge.textContent = runningCount > 0 ? String(runningCount) : enabledCount > 0 ? String(enabledCount) : '';
-    schedBadge.className = `overseer-edge-badge utility-count-pip${runningCount > 0 || enabledCount > 0 ? ' is-active' : ' hidden'}`;
-    if (schedBtn) {
-      schedBtn.title = runningCount > 0
-        ? `Scheduled Jobs & Crons (${runningCount} running)`
-        : enabledCount > 0
-          ? `Scheduled Jobs & Crons (${enabledCount} enabled)`
-          : 'Scheduled Jobs & Crons (/schedules)';
-    }
-  }
+  const activeCount = Number(state.dreamsSummary?.running || 0) + Number(state.schedulesSummary?.running || 0);
+  const unreadReports = Number(state.dreamsSummary?.unreadReports || 0);
+  window.G0DLoops?.updateSidebarBadge?.({
+    activeCount,
+    unreadReports,
+    schedulesSummary: state.schedulesSummary,
+  });
   if (badge && btn) {
     const s = data?.settings || {};
     const active = Boolean(data?.ready);
@@ -4549,8 +4542,17 @@ async function updateUltraRouter(patch, successMsg = 'Ultra-Plinian router updat
   try {
     ultraRouterData = await api('/api/router', { method: 'PATCH', body: JSON.stringify(patch) });
     if (ultraRouterData?.settings) state.router = ultraRouterData.settings;
-    toast(successMsg);
-    if (typeof settingsFeedback === 'function') settingsFeedback(successMsg);
+    let finalMsg = successMsg;
+    if (ultraRouterData?.autoDisabledOverseer) {
+      if (ultraRouterData.overseer) {
+        state.overseer = ultraRouterData.overseer;
+        overseerData = ultraRouterData.overseer;
+      }
+      renderOverseerEdge();
+      finalMsg = `${successMsg} Overseer was turned off automatically so it won't conflict with GODMODƎ.`;
+    }
+    toast(finalMsg);
+    if (typeof settingsFeedback === 'function') settingsFeedback(finalMsg);
   } catch (error) {
     toast(error.message);
     if (typeof settingsFeedback === 'function') settingsFeedback(error.message, true);
@@ -8842,6 +8844,7 @@ function disconnectStream() {
 window.syncActiveTaskStream = () => manageStream(selectedData?.task || null);
 
 function renderEmpty() {
+  if (window.G0DLoops?.isOpen?.()) return;
   document.body.classList.add('is-home-view');
   setVisible('#initial-loading', false);
   setVisible('#welcome', true);
@@ -8869,6 +8872,7 @@ function renderEmpty() {
 }
 
 async function selectTask(id) {
+  window.G0DLoops?.close?.({ silent: true });
   if (id !== selectedId) {
     window.closeChatCode?.({ remember: true });
     lastDetectedArtifact = null;
@@ -12395,7 +12399,25 @@ $('#benchmark-open')?.addEventListener('click', openBenchmark);
 $('#benchmark-run').addEventListener('click', runBenchmark);
 $('#about-open').addEventListener('click', () => { dismissDrawers(); renderAbout(); if (!$('#about-dialog').open) $('#about-dialog').showModal(); });
 $('#security-posture-pill')?.addEventListener('click', () => { toggleOverseerPopover(false); openSettings('privacy'); });
-$('#schedules-sidebar-btn')?.addEventListener('click', () => { toggleOverseerPopover(false); openSettings('schedules'); });
+$('#loops-sidebar-btn')?.addEventListener('click', () => {
+  toggleOverseerPopover(false);
+  if (narrowLayout.matches) setSidebar(false);
+  window.G0DLoops?.open?.();
+});
+window.returnToWorkspaceFromLoops = () => {
+  if (selectedId && selectedData?.task) {
+    setVisible('#task-workspace', true);
+    setVisible('#welcome', false);
+  } else {
+    renderEmpty();
+  }
+};
+window.openTaskFromLoops = (taskId) => {
+  if (taskId) void selectTask(taskId);
+};
+window.openSettingsFromLoops = (tab = 'schedules') => {
+  openSettings(tab);
+};
 $('#overseer-toggle')?.addEventListener('click', event => { event.stopPropagation(); toggleOverseerPopover(); });
 $('#overseer-popover')?.addEventListener('click', async event => {
   event.stopPropagation();
