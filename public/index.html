@@ -105,7 +105,7 @@
       <section class="welcome hidden" id="welcome">
         <div class="welcome-banner">
           <div class="welcome-hero-row">
-            <h1 id="welcome-headline">What can we do<span class="welcome-punctuation">?</span></h1>
+            <h1 id="welcome-headline" class="hidden"></h1>
             <div class="welcome-mark" aria-hidden="true">
               <span class="welcome-logo"></span>
               <svg class="ultra-volcano" viewBox="0 0 360 190" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ultra-Plinian volcanic eruption">
@@ -227,6 +227,32 @@
             </div>
           </div>
           <p class="welcome-mode-sub hidden" id="welcome-godcode-sub" hidden></p>
+        </div>
+        <div class="welcome-dash-zone" id="welcome-dash-zone" aria-label="Home dashboard">
+          <div class="welcome-dash-bar">
+            <button type="button" class="welcome-dash-customize-btn" id="welcome-dash-customize-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="welcome-dash-popover" title="Customize home dashboard widgets">✦ Customize</button>
+          </div>
+          <div class="welcome-dash-grid hidden" id="welcome-dash-grid" aria-live="polite"></div>
+          <div class="welcome-dash-popover hidden" id="welcome-dash-popover" role="dialog" aria-label="Customize Home Dashboard">
+            <div class="welcome-dash-pop-head">
+              <strong>Home Widgets</strong>
+              <button type="button" class="button button-quiet welcome-dash-clear-btn" id="welcome-dash-clear">Clear all</button>
+            </div>
+            <p class="welcome-dash-pop-sub">Keep it clean, toggle live trackers, or prompt Overseer to build a custom widget.</p>
+            <div class="welcome-dash-presets" id="welcome-dash-presets"></div>
+            <label class="welcome-dash-headline-field">
+              <span>Optional headline</span>
+              <input type="text" id="welcome-dash-headline-input" maxlength="80" placeholder="Leave blank for clean studio…" autocomplete="off">
+            </label>
+            <form class="welcome-dash-gen-form" id="welcome-dash-gen-form" autocomplete="off">
+              <label for="welcome-dash-gen-input">Prompt a new widget</label>
+              <div class="welcome-dash-gen-row">
+                <input type="text" id="welcome-dash-gen-input" maxlength="240" placeholder="e.g. 25m Pomodoro, Tokyo clock, !SMOKE launcher, habit counter…" autocomplete="off">
+                <button type="submit" class="button button-primary" id="welcome-dash-gen-btn">Build</button>
+              </div>
+              <span class="welcome-dash-gen-status" id="welcome-dash-gen-status" role="status"></span>
+            </form>
+          </div>
         </div>
         <div class="welcome-setup hidden" id="welcome-setup">
           <form id="welcome-key-form" autocomplete="off">

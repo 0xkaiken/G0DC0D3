@@ -210,10 +210,16 @@ function syncWorkspaceContext(taskOverride = undefined) {
   setText('#new-thread-label', 'New chat');
   const headline = $('#welcome-headline');
   if (headline) {
-    headline.innerHTML = hasWorkspace
-      ? 'What are we building<span class="welcome-punctuation">?</span>'
-      : 'What can we do<span class="welcome-punctuation">?</span>';
+    const customHeadline = (homeDashState?.customHeadline || '').trim();
+    if (customHeadline) {
+      headline.textContent = customHeadline;
+      headline.classList.remove('hidden');
+    } else {
+      headline.textContent = '';
+      headline.classList.add('hidden');
+    }
   }
+  renderHomeDashboard();
   setVisible('#welcome-godcode-sub', false);
   renderStarterSuggestions();
   syncAdaptiveCompactUI();
@@ -1074,6 +1080,293 @@ function renderTodoStrip(task) {
     if (list.innerHTML !== html) list.innerHTML = html;
   }
   setVisible('#todo-strip', true);
+}
+
+const HOME_DASH_KEY = 'g0dc0d3.homeWidgets.v1';
+const HOME_DASH_PRESETS = [
+  { id: 'clock', title: 'Clock', icon: '◷' },
+  { id: 'fleet', title: 'Active Fleet', icon: '◈' },
+  { id: 'overwatch', title: 'Overwatch', icon: '⛨' },
+  { id: 'conclave', title: 'Conclave #1', icon: '✦' },
+  { id: 'memory', title: 'Memory & Skills', icon: '⌘' },
+  { id: 'threads', title: 'Threads', icon: '▤' }
+];
+const homeDashState = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(HOME_DASH_KEY) || '{}');
+    return {
+      presets: Array.isArray(saved.presets) ? saved.presets : [],
+      custom: Array.isArray(saved.custom) ? saved.custom : [],
+      customHeadline: typeof saved.customHeadline === 'string' ? saved.customHeadline : ''
+    };
+  } catch {
+    return { presets: [], custom: [], customHeadline: '' };
+  }
+})();
+const homeDashTimers = new Map();
+let homeDashTick = null;
+
+function saveHomeDashState() {
+  try { localStorage.setItem(HOME_DASH_KEY, JSON.stringify(homeDashState)); } catch {}
+}
+
+function formatClock(timeZone) {
+  try {
+    const now = new Date();
+    const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', ...(timeZone ? { timeZone } : {}) }).format(now);
+    const date = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...(timeZone ? { timeZone } : {}) }).format(now);
+    return { time, date };
+  } catch {
+    return { time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), date: '' };
+  }
+}
+
+function formatCountdown(targetIso) {
+  const diff = Math.max(0, new Date(targetIso || Date.now()).getTime() - Date.now());
+  const d = Math.floor(diff / 86400000);
+  const h = Math.floor((diff % 86400000) / 3600000);
+  const m = Math.floor((diff % 3600000) / 60000);
+  return diff === 0 ? 'Reached' : `${d}d ${h}h ${m}m`;
+}
+
+function renderHomeDashCardData(id) {
+  if (id === 'clock') {
+    const { time, date } = formatClock();
+    return { id, title: 'Local Time', icon: '◷', value: time, sub: date };
+  }
+  if (id === 'fleet') {
+    const avail = (state.providers || []).filter(p => p.available !== false);
+    const primary = avail[0]?.label || 'No model connected';
+    return { id, title: 'Active Fleet', icon: '◈', value: `${avail.length} connected`, sub: primary };
+  }
+  if (id === 'overwatch') {
+    const airgap = Boolean(state.privacy?.localOnly);
+    return { id, title: 'Overwatch', icon: '⛨', value: airgap ? 'Airgap ON' : 'Seatbelt Active', sub: airgap ? 'Local-only egress blocked' : 'OS sandbox & sweep ready' };
+  }
+  if (id === 'conclave') {
+    const top = window.G0DConclave?.getTopLeader?.() || null;
+    return { id, title: 'Conclave #1', icon: '✦', value: top?.label || 'Open Conclave', sub: top?.elo ? `${Math.round(top.elo)} ELO` : 'Multi-model arena ready' };
+  }
+  if (id === 'memory') {
+    const skillsN = Array.isArray(state.skills) ? state.skills.length : 0;
+    const memN = Number(state.memoryCount || 0);
+    return { id, title: 'Memory & Skills', icon: '⌘', value: `${skillsN} skills`, sub: memN ? `${memN} memories saved` : 'Click to inspect library' };
+  }
+  if (id === 'threads') {
+    const tasks = Array.isArray(state.tasks) ? state.tasks : [];
+    const last = tasks[0];
+    return { id, title: 'Threads', icon: '▤', value: `${tasks.length} chats`, sub: last ? `Resume: ${String(last.title || 'Untitled').slice(0, 28)}` : 'Start a fresh chat' };
+  }
+  return null;
+}
+
+function renderHomeDashboard() {
+  const grid = $('#welcome-dash-grid');
+  const presetsWrap = $('#welcome-dash-presets');
+  const headlineInput = $('#welcome-dash-headline-input');
+  if (headlineInput && document.activeElement !== headlineInput) headlineInput.value = homeDashState.customHeadline || '';
+  if (presetsWrap) {
+    presetsWrap.innerHTML = HOME_DASH_PRESETS.map(p => {
+      const on = homeDashState.presets.includes(p.id);
+      return `<button type="button" class="welcome-dash-preset-pill${on ? ' active' : ''}" data-dash-preset="${escapeHTML(p.id)}" aria-pressed="${on}"><span>${p.icon}</span><span>${escapeHTML(p.title)}</span></button>`;
+    }).join('');
+  }
+  if (!grid) return;
+  const cards = [];
+  for (const pid of homeDashState.presets) {
+    const card = renderHomeDashCardData(pid);
+    if (card) cards.push({ ...card, isPreset: true });
+  }
+  for (const cw of homeDashState.custom) {
+    if (!cw || cw.enabled === false) continue;
+    let value = cw.value || '';
+    let sub = cw.sub || '';
+    if (cw.kind === 'world_clock') {
+      const c = formatClock(cw.config?.timeZone);
+      value = c.time;
+      sub = `${cw.config?.timeZone || 'UTC'} · ${c.date}`;
+    } else if (cw.kind === 'countdown') {
+      value = formatCountdown(cw.config?.targetIso);
+    } else if (cw.kind === 'pomodoro') {
+      const st = homeDashTimers.get(cw.id) || { remaining: (cw.config?.minutes || 25) * 60, running: false };
+      const mm = String(Math.floor(st.remaining / 60)).padStart(2, '0');
+      const ss = String(st.remaining % 60).padStart(2, '0');
+      value = `${mm}:${ss}`;
+      sub = st.running ? 'Running · click to pause' : 'Click to start · dbl-click reset';
+    } else if (cw.kind === 'counter') {
+      const n = Number(cw.config?.count || 0);
+      value = cw.config?.unit ? `${n} ${cw.config.unit}` : String(n);
+    }
+    cards.push({ id: cw.id, title: cw.title, icon: cw.icon || '✦', value, sub, kind: cw.kind, isPreset: false });
+  }
+  if (!cards.length) {
+    grid.classList.add('hidden');
+    grid.innerHTML = '';
+    if (homeDashTick) { clearInterval(homeDashTick); homeDashTick = null; }
+    return;
+  }
+  grid.innerHTML = cards.map(c => (
+    `<div class="welcome-dash-card" role="button" tabindex="0" data-dash-card="${escapeHTML(c.id)}" data-dash-kind="${escapeHTML(c.kind || c.id)}">`
+    + `<div class="welcome-dash-card-head"><span class="welcome-dash-card-icon" aria-hidden="true">${escapeHTML(c.icon)}</span><span>${escapeHTML(c.title)}</span></div>`
+    + `<div class="welcome-dash-card-val">${escapeHTML(c.value)}</div>`
+    + (c.sub ? `<div class="welcome-dash-card-sub">${escapeHTML(c.sub)}</div>` : '')
+    + `<button type="button" class="welcome-dash-card-rm" data-dash-remove="${escapeHTML(c.id)}" data-dash-preset-rm="${c.isPreset ? '1' : '0'}" title="Remove widget" aria-label="Remove ${escapeHTML(c.title)}">×</button>`
+    + `</div>`
+  )).join('');
+  grid.classList.remove('hidden');
+
+  const needsTick = homeDashState.presets.includes('clock') || homeDashState.custom.some(w => w.kind === 'world_clock' || w.kind === 'countdown' || w.kind === 'pomodoro');
+  if (needsTick && !homeDashTick) {
+    homeDashTick = setInterval(() => {
+      if ($('#welcome')?.classList.contains('hidden')) return;
+      for (const [wid, st] of homeDashTimers.entries()) {
+        if (st.running && st.remaining > 0) {
+          st.remaining -= 1;
+          if (st.remaining === 0) { st.running = false; toast('Focus timer complete!'); }
+        }
+      }
+      renderHomeDashboard();
+    }, 1000);
+  } else if (!needsTick && homeDashTick) {
+    clearInterval(homeDashTick);
+    homeDashTick = null;
+  }
+}
+
+function wireHomeDashboard() {
+  const btn = $('#welcome-dash-customize-btn');
+  const pop = $('#welcome-dash-popover');
+  const grid = $('#welcome-dash-grid');
+  const presetsWrap = $('#welcome-dash-presets');
+  const clearBtn = $('#welcome-dash-clear');
+  const headlineInput = $('#welcome-dash-headline-input');
+  const genForm = $('#welcome-dash-gen-form');
+  const genInput = $('#welcome-dash-gen-input');
+  const genBtn = $('#welcome-dash-gen-btn');
+  const genStatus = $('#welcome-dash-gen-status');
+  if (!btn || !pop) return;
+
+  btn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const next = pop.classList.contains('hidden');
+    pop.classList.toggle('hidden', !next);
+    btn.setAttribute('aria-expanded', String(next));
+    if (next) renderHomeDashboard();
+  });
+  document.addEventListener('click', (event) => {
+    if (!pop.classList.contains('hidden') && !pop.contains(event.target) && event.target !== btn) {
+      pop.classList.add('hidden');
+      btn.setAttribute('aria-expanded', 'false');
+    }
+  });
+  presetsWrap?.addEventListener('click', (event) => {
+    const pill = event.target.closest('[data-dash-preset]');
+    if (!pill) return;
+    const pid = pill.dataset.dashPreset;
+    const idx = homeDashState.presets.indexOf(pid);
+    if (idx >= 0) homeDashState.presets.splice(idx, 1);
+    else homeDashState.presets.push(pid);
+    saveHomeDashState();
+    renderHomeDashboard();
+  });
+  clearBtn?.addEventListener('click', () => {
+    homeDashState.presets = [];
+    homeDashState.custom = [];
+    homeDashState.customHeadline = '';
+    homeDashTimers.clear();
+    saveHomeDashState();
+    syncWorkspaceContext();
+    renderHomeDashboard();
+  });
+  headlineInput?.addEventListener('input', () => {
+    homeDashState.customHeadline = headlineInput.value.slice(0, 80);
+    saveHomeDashState();
+    syncWorkspaceContext();
+  });
+  genForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const prompt = String(genInput?.value || '').trim();
+    if (!prompt) return;
+    if (genBtn) genBtn.disabled = true;
+    if (genStatus) genStatus.textContent = 'Building widget…';
+    try {
+      const res = await api('/api/widgets/generate', { method: 'POST', body: JSON.stringify({ prompt }) });
+      if (res?.widget) {
+        homeDashState.custom.push(res.widget);
+        saveHomeDashState();
+        if (genInput) genInput.value = '';
+        if (genStatus) genStatus.textContent = `Added "${res.widget.title}"`;
+        renderHomeDashboard();
+      }
+    } catch (err) {
+      if (genStatus) genStatus.textContent = err?.message || 'Could not build widget.';
+    } finally {
+      if (genBtn) genBtn.disabled = false;
+    }
+  });
+  grid?.addEventListener('click', (event) => {
+    const rm = event.target.closest('[data-dash-remove]');
+    if (rm) {
+      event.stopPropagation();
+      const id = rm.dataset.dashRemove;
+      if (rm.dataset.dashPresetRm === '1') {
+        homeDashState.presets = homeDashState.presets.filter(p => p !== id);
+      } else {
+        homeDashState.custom = homeDashState.custom.filter(w => w.id !== id);
+        homeDashTimers.delete(id);
+      }
+      saveHomeDashState();
+      renderHomeDashboard();
+      return;
+    }
+    const card = event.target.closest('[data-dash-card]');
+    if (!card) return;
+    const id = card.dataset.dashCard;
+    if (id === 'fleet') return openSettings('models');
+    if (id === 'overwatch') return openSettings('security');
+    if (id === 'conclave') return $('#conclave-toggle-btn')?.click();
+    if (id === 'memory') return openSettings('memory');
+    if (id === 'threads' && state.tasks?.[0]?.id) return selectTask(state.tasks[0].id);
+    const cw = homeDashState.custom.find(w => w.id === id);
+    if (!cw) return;
+    if (cw.kind === 'pomodoro') {
+      const st = homeDashTimers.get(cw.id) || { remaining: (cw.config?.minutes || 25) * 60, running: false };
+      if (st.remaining <= 0) st.remaining = (cw.config?.minutes || 25) * 60;
+      st.running = !st.running;
+      homeDashTimers.set(cw.id, st);
+      renderHomeDashboard();
+    } else if (cw.kind === 'counter') {
+      cw.config = cw.config || {};
+      cw.config.count = Number(cw.config.count || 0) + 1;
+      saveHomeDashState();
+      renderHomeDashboard();
+    } else if (cw.kind === 'prompt_shortcut' && cw.config?.prompt) {
+      const inp = $('#composer-input');
+      if (inp) { inp.value = cw.config.prompt; inp.focus(); resizeComposer(); renderComposer(); }
+    }
+  });
+  grid?.addEventListener('dblclick', (event) => {
+    const card = event.target.closest('[data-dash-card]');
+    if (!card) return;
+    const cw = homeDashState.custom.find(w => w.id === card.dataset.dashCard);
+    if (cw?.kind === 'pomodoro') {
+      homeDashTimers.set(cw.id, { remaining: (cw.config?.minutes || 25) * 60, running: false });
+      renderHomeDashboard();
+    }
+  });
+  grid?.addEventListener('contextmenu', (event) => {
+    const card = event.target.closest('[data-dash-card]');
+    if (!card) return;
+    const cw = homeDashState.custom.find(w => w.id === card.dataset.dashCard);
+    if (cw?.kind === 'counter') {
+      event.preventDefault();
+      cw.config = cw.config || {};
+      cw.config.count = Math.max(0, Number(cw.config.count || 0) - 1);
+      saveHomeDashState();
+      renderHomeDashboard();
+    }
+  });
+  renderHomeDashboard();
 }
 
 async function loadSkills(taskId = selectedId) {
@@ -10075,6 +10368,7 @@ $('#todo-strip-dismiss')?.addEventListener('click', async (event) => {
     await api(`/api/tasks/${encodeURIComponent(taskId)}/todos-clear`, { method: 'POST', body: '{}' });
   } catch {}
 });
+wireHomeDashboard();
 $('#panel-timeline')?.addEventListener('click', (event) => {
   const forkBtn = event.target.closest('[data-fork-from-seq]');
   if (forkBtn && selectedData?.task) {

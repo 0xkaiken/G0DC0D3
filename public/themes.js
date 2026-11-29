@@ -150,10 +150,10 @@
     if (engine && rafId === null) engine.step(0.25, 1.2);
   }
 
-  /* ── 2. Psychedelic Melt Engine: silky liquid-light oil projector + iridescent metaballs + sacred mandala ── */
+  /* ── 2. Acid Engine (ENTHEA-inspired): Klüver form constants, Turing flux, thin-film iridescence & sacred geometry ── */
   function createPsychedelicEngine() {
-    const pw = 216;
-    const ph = 132;
+    const pw = 240;
+    const ph = 148;
     const off = document.createElement('canvas');
     off.width = pw;
     off.height = ph;
@@ -161,119 +161,166 @@
     const img = octx.createImageData(pw, ph);
     const data = img.data;
 
-    // Drifting liquid-mercury / oil-projector lava blobs that slowly melt downward
-    const blobs = Array.from({ length: 8 }, (_, i) => ({
-      x: (i + 0.45) / 8,
-      y: (i * 0.17) % 1,
-      rx: 0.12 + (i % 3) * 0.05,
-      ry: 0.15 + ((i + 1) % 3) * 0.06,
-      vy: 0.011 + (i % 4) * 0.005,
-      hueOff: i * 47,
-      phase: i * 1.17
+    // Precompute normalized coords + polar/log-polar maps for 60fps Klüver form constants
+    const total = pw * ph;
+    const mapX = new Float32Array(total);
+    const mapY = new Float32Array(total);
+    const mapLogR = new Float32Array(total);
+    const mapTheta = new Float32Array(total);
+    const mapR = new Float32Array(total);
+    let p = 0;
+    for (let y = 0; y < ph; y++) {
+      const yw = (y / ph - 0.5) * 2.05;
+      for (let x = 0; x < pw; x++) {
+        const xw = (x / pw - 0.54) * 3.1;
+        const r = Math.hypot(xw, yw);
+        mapX[p] = xw;
+        mapY[p] = yw;
+        mapR[p] = r;
+        mapLogR[p] = Math.log(r + 0.085);
+        mapTheta[p] = Math.atan2(yw, xw);
+        p++;
+      }
+    }
+
+    // Floating chromatic energy orbs (ENTHEA plasma nodes)
+    const nodes = Array.from({ length: 12 }, (_, i) => ({
+      angle: (i / 12) * Math.PI * 2,
+      radius: 0.18 + (i % 3) * 0.14,
+      speed: (i % 2 === 0 ? 1 : -1) * (0.12 + (i % 4) * 0.04),
+      hueOff: i * 31,
+      phase: i * 0.85
     }));
 
     return {
       resize() {},
       step(dt, t) {
+        const tt = t * 0.46;
+        const pulse = 0.5 + 0.5 * Math.sin(t * 0.9);
         let idx = 0;
-        const tt = t * 0.42;
-        const drip = t * 0.15;
-        for (let y = 0; y < ph; y++) {
-          const ny = y / ph;
-          const yw = (ny - 0.5) * 2.1;
-          for (let x = 0; x < pw; x++) {
-            const nx = x / pw;
-            const xw = (nx - 0.5) * 3.0;
 
-            const qx = Math.sin(xw * 1.7 + tt * 0.85) + Math.cos(yw * 2.1 - drip * 1.2);
-            const qy = Math.cos(xw * 1.5 - tt * 0.65) + Math.sin(yw * 1.9 + tt * 0.55);
+        for (let i = 0; i < total; i++) {
+          const xw = mapX[i];
+          const yw = mapY[i];
+          const lr = mapLogR[i];
+          const th = mapTheta[i];
 
-            const wx = xw + 0.52 * qx;
-            const wy = yw + 0.52 * qy - drip * 0.55;
-            const r2 = wx * wx + wy * wy;
-            const swirl = Math.sin(Math.sqrt(r2 + 0.12) * 3.8 - tt * 1.1 + Math.atan2(wy, wx) * 2.0);
-            const fold = Math.sin(wx * 2.0 + Math.cos(wy * 2.3 + tt * 0.7)) * Math.cos(wy * 1.7 - Math.sin(wx * 1.8 - tt * 0.45));
-            const field = swirl * 0.58 + fold * 0.72 + 0.22 * Math.sin(qx - qy + tt);
+          // 1. Klüver log-polar spiral tunnel + 6-fold kaleidoscope harmonic
+          const spiral = Math.sin(lr * 5.2 - tt * 1.35 + Math.cos(th * 3.0 + tt * 0.45) * 1.15);
+          const lattice = Math.cos(th * 6.0 + lr * 3.4 - tt * 0.72) * Math.sin(lr * 4.2 + tt * 0.58);
 
-            // Smooth silky liquid-light oil sheen (no pixelated hard threshold dots!)
-            const sheen = 0.5 + 0.5 * Math.cos(field * 2.4);
-            const sheenSmooth = sheen * sheen * (3 - 2 * sheen);
+          // 2. Domain-warped reaction-diffusion / Turing flux standing waves
+          const qx = Math.sin(xw * 1.9 + tt * 0.62) + Math.cos(yw * 2.2 - tt * 0.54);
+          const qy = Math.cos(xw * 1.7 - tt * 0.48) + Math.sin(yw * 2.0 + tt * 0.58);
+          const wx = xw + 0.44 * qx;
+          const wy = yw + 0.44 * qy;
+          const turing = Math.sin(wx * 3.8 + Math.cos(wy * 3.6 - tt * 0.8)) * Math.cos(wy * 3.4 - Math.sin(wx * 3.2 + tt * 0.65));
 
-            const phase = field * 1.45 + tt * 0.32;
-            const crest = 0.34 + 0.66 * Math.pow(0.5 + 0.5 * Math.sin(field * 1.35), 1.25);
-            const baseR = (0.48 + 0.52 * Math.cos(phase + 0.0)) * crest;
-            const baseG = (0.36 + 0.54 * Math.cos(phase + 2.1)) * crest;
-            const baseB = (0.58 + 0.42 * Math.cos(phase + 4.0)) * crest;
+          const field = spiral * 0.44 + lattice * 0.34 + turing * 0.54;
+          // Crisp thin-film iridescent ridge contours (ENTHEA oil-prism interference)
+          const ridge = 1.0 - Math.abs(Math.sin(field * 2.35));
+          const contour = ridge * ridge * ridge;
+          const phase = field * 1.75 + lr * 0.85 + tt * 0.38;
 
-            const r = Math.min(255, Math.round(10 + baseR * 136 + sheenSmooth * 46));
-            const g = Math.min(255, Math.round(6 + baseG * 108 + sheenSmooth * 38));
-            const b = Math.min(255, Math.round(22 + baseB * 158 + sheenSmooth * 54));
-            data[idx++] = r;
-            data[idx++] = g;
-            data[idx++] = b;
-            data[idx++] = 255;
-          }
+          // Spectral dispersion cosine palette over deep velvet ultraviolet ground
+          const lum = 0.24 + 0.76 * (0.45 + 0.55 * Math.sin(field * 1.6 + pulse * 0.6));
+          const cR = (0.50 + 0.50 * Math.cos(phase + 0.15)) * lum;
+          const cG = (0.44 + 0.52 * Math.cos(phase + 2.15)) * lum;
+          const cB = (0.58 + 0.42 * Math.cos(phase + 4.10)) * lum;
+
+          data[idx++] = Math.min(255, Math.round(8 + cR * 138 + contour * 82));
+          data[idx++] = Math.min(255, Math.round(4 + cG * 102 + contour * 68));
+          data[idx++] = Math.min(255, Math.round(18 + cB * 168 + contour * 92));
+          data[idx++] = 255;
         }
         octx.putImageData(img, 0, 0);
         ctx.imageSmoothingEnabled = true;
         ctx.drawImage(off, 0, 0, width, height);
 
-        // Soft melting chromatic oil-lamp droplets
+        const cx = width * 0.54;
+        const cy = height * 0.49;
+        const baseR = Math.min(width, height) * 0.34;
+
         ctx.save();
+        ctx.translate(cx, cy);
         ctx.globalCompositeOperation = 'screen';
-        for (const b of blobs) {
-          b.y = (b.y + b.vy * dt) % 1.28;
-          const bx = (b.x + 0.06 * Math.sin(t * 0.55 + b.phase)) * width;
-          const by = (b.y - 0.14) * height;
-          const stretch = 1 + 0.22 * Math.sin(t * 1.1 + b.phase);
-          const rad = Math.min(width, height) * b.rx * stretch;
-          const hue = (t * 28 + b.hueOff) % 360;
-          const hue2 = (hue + 95) % 360;
-          const g = ctx.createRadialGradient(bx, by, rad * 0.05, bx, by, rad);
-          g.addColorStop(0, `hsla(${hue}, 100%, 66%, 0.26)`);
-          g.addColorStop(0.55, `hsla(${hue2}, 96%, 54%, 0.12)`);
-          g.addColorStop(1, 'rgba(0,0,0,0)');
-          ctx.fillStyle = g;
+
+        // 3. ENTHEA-inspired Flower-of-Life interlocking sacred geometry (7 + 12 harmonic rings)
+        const breathe = 1 + 0.035 * Math.sin(t * 0.95);
+        const flowerR = baseR * 0.34 * breathe;
+        ctx.save();
+        ctx.rotate(t * 0.045);
+        const drawRing = (rx, ry, rad, hue, alpha, lw) => {
+          ctx.strokeStyle = `hsla(${hue}, 96%, 68%, ${alpha})`;
+          ctx.lineWidth = lw;
           ctx.beginPath();
-          ctx.ellipse(bx, by, rad, rad * (1.28 / stretch), Math.sin(t * 0.4 + b.phase) * 0.35, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.arc(rx, ry, rad, 0, Math.PI * 2);
+          ctx.stroke();
+        };
+        drawRing(0, 0, flowerR, (t * 32) % 360, 0.24, 1.3);
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * Math.PI * 2;
+          const hue = (t * 32 + k * 42) % 360;
+          drawRing(Math.cos(a) * flowerR, Math.sin(a) * flowerR, flowerR, hue, 0.19, 1.15);
+          drawRing(Math.cos(a + Math.PI / 6) * flowerR * 1.732, Math.sin(a + Math.PI / 6) * flowerR * 1.732, flowerR, (hue + 90) % 360, 0.11, 0.95);
         }
         ctx.restore();
 
-        // Crisp breathing Flower-of-Life sacred geometry mandala
-        ctx.save();
-        ctx.translate(width * 0.56, height * 0.48);
-        ctx.globalCompositeOperation = 'screen';
-        const maxR = Math.hypot(width, height) * 0.40;
+        // 4. Counter-rotating hyperbolic Metatron / Sri-Yantra harmonic star polygons + chromatic dispersion
         for (let layer = 0; layer < 2; layer++) {
           ctx.save();
-          ctx.rotate(t * (layer === 0 ? 0.07 : -0.05));
-          const petals = layer === 0 ? 8 : 12;
-          for (let ring = 0; ring < 3; ring++) {
-            const hue = (t * 36 + ring * 78 + layer * 130) % 360;
-            const r = maxR * (0.20 + ring * 0.20 + 0.024 * Math.sin(t * 0.8 + ring + layer));
-            ctx.strokeStyle = `hsla(${hue}, 98%, 70%, ${layer === 0 ? '0.18' : '0.12'})`;
-            ctx.lineWidth = layer === 0 ? 1.6 : 1.1;
+          ctx.rotate(t * (layer === 0 ? -0.065 : 0.04) + layer * 0.26);
+          const pts = layer === 0 ? 6 : 12;
+          const rad = baseR * (layer === 0 ? 0.88 : 1.18) * (1 + 0.025 * Math.sin(t * 1.1 + layer));
+          const hue = (t * 42 + layer * 145) % 360;
+          for (const [dx, dy, hShift, a] of [[0, 0, 0, 0.22], [1.6, -1.0, 140, 0.11], [-1.6, 1.0, -110, 0.11]]) {
+            ctx.strokeStyle = `hsla(${(hue + hShift + 360) % 360}, 100%, 70%, ${a})`;
+            ctx.lineWidth = layer === 0 ? 1.35 : 0.95;
             ctx.beginPath();
-            for (let s = 0; s <= 120; s++) {
-              const a = (s / 120) * Math.PI * 2;
-              const mod = 1 + 0.14 * Math.sin(a * petals + t * 0.9 + ring) + 0.04 * Math.cos(a * (petals * 2) - t * 1.4);
-              const px = Math.cos(a) * r * mod;
-              const py = Math.sin(a) * r * mod;
-              if (s === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+            for (let i = 0; i <= pts; i++) {
+              const ang = (i / pts) * Math.PI * 2;
+              const px = Math.cos(ang) * rad + dx;
+              const py = Math.sin(ang) * rad + dy;
+              if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
             }
-            ctx.closePath();
+            // Internal star chords (Metatron resonance)
+            if (layer === 0) {
+              for (let i = 0; i < pts; i++) {
+                const a1 = (i / pts) * Math.PI * 2;
+                const a2 = ((i + 2) / pts) * Math.PI * 2;
+                ctx.moveTo(Math.cos(a1) * rad + dx, Math.sin(a1) * rad + dy);
+                ctx.lineTo(Math.cos(a2) * rad + dx, Math.sin(a2) * rad + dy);
+              }
+            }
             ctx.stroke();
           }
           ctx.restore();
         }
+
+        // 5. Orbiting luminous spectral nodes
+        for (const n of nodes) {
+          const ang = n.angle + t * n.speed;
+          const dist = Math.min(width, height) * n.radius * (1 + 0.08 * Math.sin(t * 1.2 + n.phase));
+          const nx = Math.cos(ang) * dist;
+          const ny = Math.sin(ang) * dist;
+          const hue = (t * 48 + n.hueOff) % 360;
+          const nr = 14 + 8 * Math.sin(t * 1.6 + n.phase);
+          const g = ctx.createRadialGradient(nx, ny, 0.5, nx, ny, nr);
+          g.addColorStop(0, `hsla(${hue}, 100%, 82%, 0.42)`);
+          g.addColorStop(0.45, `hsla(${(hue + 55) % 360}, 98%, 62%, 0.16)`);
+          g.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(nx, ny, nr, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.restore();
 
-        // Soft velvet center vignette so workspace text stays razor-crisp
-        const vig = ctx.createRadialGradient(width * 0.54, height * 0.50, Math.min(width, height) * 0.12, width * 0.54, height * 0.50, Math.max(width, height) * 0.65);
-        vig.addColorStop(0, 'rgba(9, 4, 20, 0.42)');
-        vig.addColorStop(0.55, 'rgba(9, 4, 20, 0.12)');
-        vig.addColorStop(1, 'rgba(6, 2, 14, 0.34)');
+        // Velvet dark center vignette so code & chat text stay razor-crisp
+        const vig = ctx.createRadialGradient(cx, cy, Math.min(width, height) * 0.10, cx, cy, Math.max(width, height) * 0.68);
+        vig.addColorStop(0, 'rgba(9, 4, 20, 0.44)');
+        vig.addColorStop(0.54, 'rgba(9, 4, 20, 0.14)');
+        vig.addColorStop(1, 'rgba(5, 2, 14, 0.42)');
         ctx.fillStyle = vig;
         ctx.fillRect(0, 0, width, height);
       }
@@ -726,183 +773,220 @@
   }
 
   /* ── 6. Ancient Greco-Roman Engine: Carrara marble atrium, fluted columns, Pantheon sunbeams & gold leaf ── */
+  /* ── 6. Pantheon Engine: architectural coffered Roman dome, Carrara marble veining & volumetric oculus sunbeam ── */
   function createAncientEngine() {
     const motes = [];
-    const leaves = [];
-    const veins = [];
+    let backdropCanvas = null;
+
+    function buildArchitecturalBackdrop() {
+      const off = document.createElement('canvas');
+      off.width = Math.max(1, Math.round(width));
+      off.height = Math.max(1, Math.round(height));
+      const g = off.getContext('2d');
+
+      // 1. Warm Carrara marble & Roman travertine base gradient
+      const bg = g.createRadialGradient(width * 0.62, height * 0.12, 20, width * 0.52, height * 0.52, Math.max(width, height) * 0.95);
+      bg.addColorStop(0, '#faf5ea');
+      bg.addColorStop(0.38, '#f1e7d4');
+      bg.addColorStop(0.75, '#e3d3b8');
+      bg.addColorStop(1, '#d4c09e');
+      g.fillStyle = bg;
+      g.fillRect(0, 0, width, height);
+
+      // 2. Organic Carrara marble mineral veining (layered translucent silk veins, zero harsh lines)
+      g.save();
+      for (let v = 0; v < 14; v++) {
+        const y0 = (v / 14) * height * 1.15 - height * 0.05;
+        const slope = (v % 2 === 0 ? 1 : -1) * (0.06 + (v % 3) * 0.04);
+        const freq = 0.0022 + (v % 5) * 0.0008;
+        const amp = 18 + (v % 4) * 16;
+        const phase = v * 1.37;
+        g.strokeStyle = v % 3 === 0 ? 'rgba(136, 114, 86, 0.075)' : v % 3 === 1 ? 'rgba(176, 152, 118, 0.09)' : 'rgba(140, 38, 51, 0.028)';
+        g.lineWidth = v % 4 === 0 ? 2.6 : 1.1;
+        g.beginPath();
+        for (let x = 0; x <= width; x += 20) {
+          const y = y0 + x * slope + Math.sin(x * freq + phase) * amp + Math.sin(x * freq * 2.7 - phase * 1.4) * (amp * 0.28);
+          if (x === 0) g.moveTo(x, y); else g.lineTo(x, y);
+        }
+        g.stroke();
+      }
+      g.restore();
+
+      // 3. Perspective-projected Roman Pantheon Coffered Dome (28 radial bays x 5 stepped rings)
+      const ox = width * 0.62;
+      const oy = height * 0.09;
+      const maxR = Math.hypot(width, height) * 1.02;
+      const oculusR = Math.min(width, height) * 0.115;
+      const ringRadii = [oculusR, oculusR * 1.65, oculusR * 2.55, oculusR * 3.75, oculusR * 5.25, maxR];
+      const bays = 28;
+      const squashY = 0.78; // subtle architectural dome foreshortening
+
+      g.save();
+      g.translate(ox, oy);
+      g.scale(1, squashY);
+
+      for (let rIdx = 0; rIdx < ringRadii.length - 1; rIdx++) {
+        const rIn = ringRadii[rIdx];
+        const rOut = ringRadii[rIdx + 1];
+        const depthFade = Math.max(0.18, 1 - rIdx * 0.14);
+
+        for (let b = 0; b < bays; b++) {
+          const a0 = (b / bays) * Math.PI * 2;
+          const a1 = ((b + 1) / bays) * Math.PI * 2;
+          const padA = 0.016;
+          const padR = (rOut - rIn) * 0.09;
+
+          // Outer architectural rib shadow + stepped recessed coffer (3 nested travertine tiers)
+          for (let step = 0; step < 3; step++) {
+            const insetA = padA * (1 + step * 0.95);
+            const insetR = padR * (1 + step * 0.95);
+            const sIn = rIn + insetR;
+            const sOut = rOut - insetR;
+            if (sOut <= sIn + 3) continue;
+            const sa0 = a0 + insetA;
+            const sa1 = a1 - insetA;
+            if (sa1 <= sa0) continue;
+
+            g.beginPath();
+            g.arc(0, 0, sOut, sa0, sa1);
+            g.arc(0, 0, sIn, sa1, sa0, true);
+            g.closePath();
+
+            // Directional shadow from oculus light: deeper coffers hold cool warm-umber shade
+            const shadeAlpha = (0.032 + step * 0.022) * depthFade;
+            g.fillStyle = `rgba(92, 70, 44, ${shadeAlpha.toFixed(3)})`;
+            g.fill();
+
+            g.strokeStyle = step === 0
+              ? `rgba(116, 90, 56, ${(0.12 * depthFade).toFixed(3)})`
+              : `rgba(255, 248, 232, ${(0.22 * depthFade).toFixed(3)})`;
+            g.lineWidth = step === 0 ? 1.15 : 0.8;
+            g.stroke();
+          }
+
+          // Subtle gilded bronze rosette centered inside each coffer
+          const midA = (a0 + a1) * 0.5;
+          const midR = (rIn + rOut) * 0.5;
+          const rosR = Math.max(1.4, Math.min(5.5, (rOut - rIn) * 0.055));
+          g.fillStyle = `rgba(176, 134, 52, ${(0.18 * depthFade).toFixed(3)})`;
+          g.beginPath();
+          g.arc(Math.cos(midA) * midR, Math.sin(midA) * midR, rosR, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+
+      // 4. Open Pantheon Oculus + antique bronze compression ring
+      const skyGrad = g.createRadialGradient(0, 0, oculusR * 0.1, 0, 0, oculusR);
+      skyGrad.addColorStop(0, 'rgba(255, 253, 246, 0.96)');
+      skyGrad.addColorStop(0.65, 'rgba(252, 241, 214, 0.82)');
+      skyGrad.addColorStop(1, 'rgba(226, 200, 148, 0.55)');
+      g.fillStyle = skyGrad;
+      g.beginPath();
+      g.arc(0, 0, oculusR, 0, Math.PI * 2);
+      g.fill();
+
+      g.strokeStyle = 'rgba(148, 108, 42, 0.42)';
+      g.lineWidth = 3.2;
+      g.beginPath();
+      g.arc(0, 0, oculusR, 0, Math.PI * 2);
+      g.stroke();
+
+      g.strokeStyle = 'rgba(255, 244, 214, 0.65)';
+      g.lineWidth = 1.2;
+      g.beginPath();
+      g.arc(0, 0, oculusR + 3.5, 0, Math.PI * 2);
+      g.stroke();
+      g.restore();
+
+      // 5. Soft architectural edge vignette for depth & readability
+      const edgeVig = g.createRadialGradient(width * 0.52, height * 0.46, Math.min(width, height) * 0.25, width * 0.52, height * 0.48, Math.max(width, height) * 0.78);
+      edgeVig.addColorStop(0, 'rgba(248, 242, 228, 0.22)');
+      edgeVig.addColorStop(0.68, 'rgba(248, 242, 228, 0)');
+      edgeVig.addColorStop(1, 'rgba(98, 76, 48, 0.14)');
+      g.fillStyle = edgeVig;
+      g.fillRect(0, 0, width, height);
+
+      backdropCanvas = off;
+    }
 
     function init() {
       motes.length = 0;
-      leaves.length = 0;
-      veins.length = 0;
-      for (let i = 0; i < 65; i++) {
+      for (let i = 0; i < 72; i++) {
         motes.push({
           x: Math.random() * width,
           y: Math.random() * height,
-          vx: 5 + Math.random() * 11,
-          vy: -(3 + Math.random() * 8),
-          r: 0.9 + Math.random() * 2.1,
-          phase: Math.random() * Math.PI * 2,
-          gold: Math.random() < 0.72
-        });
-      }
-      for (let i = 0; i < 8; i++) {
-        leaves.push({
-          x: Math.random() * width,
-          y: Math.random() * height,
-          vx: 10 + Math.random() * 14,
-          vy: 6 + Math.random() * 9,
-          rot: Math.random() * Math.PI * 2,
-          vrot: (Math.random() - 0.5) * 0.9,
-          size: 5 + Math.random() * 5,
+          vx: 3 + Math.random() * 6,
+          vy: -(2 + Math.random() * 5),
+          r: 0.7 + Math.random() * 1.6,
           phase: Math.random() * Math.PI * 2
         });
       }
-      for (let i = 0; i < 7; i++) {
-        veins.push({
-          y0: (i + 0.4) * (height / 7),
-          amp: 18 + Math.random() * 34,
-          freq: 0.002 + Math.random() * 0.003,
-          phase: Math.random() * Math.PI * 2
-        });
-      }
+      buildArchitecturalBackdrop();
     }
     init();
-
-    function drawColumn(cx, colW) {
-      const topY = 0;
-      const colGrad = ctx.createLinearGradient(cx - colW / 2, 0, cx + colW / 2, 0);
-      colGrad.addColorStop(0, 'rgba(182, 160, 122, 0.24)');
-      colGrad.addColorStop(0.28, 'rgba(255, 250, 238, 0.34)');
-      colGrad.addColorStop(0.62, 'rgba(222, 205, 174, 0.20)');
-      colGrad.addColorStop(1, 'rgba(155, 132, 95, 0.26)');
-      ctx.fillStyle = colGrad;
-      ctx.fillRect(cx - colW / 2, topY, colW, height);
-
-      // Fluted vertical grooves
-      const flutes = 5;
-      ctx.strokeStyle = 'rgba(150, 124, 82, 0.14)';
-      ctx.lineWidth = 1;
-      for (let f = 1; f < flutes; f++) {
-        const fx = cx - colW / 2 + (colW * f) / flutes;
-        ctx.beginPath();
-        ctx.moveTo(fx, 44);
-        ctx.lineTo(fx, height - 34);
-        ctx.stroke();
-      }
-      // Capital echinus & abacus crown
-      ctx.fillStyle = 'rgba(188, 152, 88, 0.22)';
-      ctx.fillRect(cx - colW * 0.68, 22, colW * 1.36, 10);
-      ctx.fillRect(cx - colW * 0.58, 32, colW * 1.16, 8);
-      // Base plinth
-      ctx.fillRect(cx - colW * 0.66, height - 26, colW * 1.32, 10);
-      ctx.fillRect(cx - colW * 0.76, height - 16, colW * 1.52, 16);
-    }
-
-    function drawMeanderStrip(y, alpha) {
-      const unit = 18;
-      ctx.strokeStyle = `rgba(168, 126, 46, ${alpha})`;
-      ctx.lineWidth = 1.25;
-      ctx.beginPath();
-      for (let x = 0; x < width + unit; x += unit) {
-        ctx.moveTo(x, y + 8);
-        ctx.lineTo(x + 12, y + 8);
-        ctx.lineTo(x + 12, y + 2);
-        ctx.lineTo(x + 5, y + 2);
-        ctx.lineTo(x + 5, y + 5);
-        ctx.lineTo(x + 8, y + 5);
-        ctx.moveTo(x + 12, y + 8);
-        ctx.lineTo(x + unit, y + 8);
-      }
-      ctx.stroke();
-    }
 
     return {
       resize() { init(); },
       step(dt, t) {
-        // Warm Carrara marble gradient backdrop
-        const bg = ctx.createLinearGradient(0, 0, width * 0.35, height);
-        bg.addColorStop(0, '#f7f1e3');
-        bg.addColorStop(0.52, '#f1e7d3');
-        bg.addColorStop(1, '#e6d7bc');
-        ctx.fillStyle = bg;
-        ctx.fillRect(0, 0, width, height);
+        if (backdropCanvas) ctx.drawImage(backdropCanvas, 0, 0, width, height);
 
-        // Subtle Carrara marble mineral veining
-        ctx.lineWidth = 1.2;
-        for (let i = 0; i < veins.length; i++) {
-          const v = veins[i];
-          ctx.strokeStyle = i % 2 === 0 ? 'rgba(172, 152, 120, 0.12)' : 'rgba(140, 38, 51, 0.045)';
-          ctx.beginPath();
-          for (let x = 0; x <= width; x += 28) {
-            const y = v.y0 + Math.sin(x * v.freq + v.phase) * v.amp + Math.cos(x * v.freq * 2.1 - v.phase) * (v.amp * 0.35);
-            if (x === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
-          ctx.stroke();
-        }
+        // Volumetric Roman Pantheon oculus sunbeam sweeping gently like a sundial
+        const ox = width * 0.62;
+        const oy = height * 0.09;
+        const oculusR = Math.min(width, height) * 0.115;
+        const driftX = Math.sin(t * 0.14) * width * 0.06;
+        const endX = width * 0.24 + driftX;
+        const endY = height * 1.06;
+        const spread = Math.max(150, width * 0.19);
 
-        // Pantheon oculus sunbeams drifting diagonally
         ctx.save();
-        for (let b = 0; b < 3; b++) {
-          const bx = width * (0.28 + b * 0.24) + Math.sin(t * 0.22 + b * 1.7) * 32;
-          const beamW = 90 + b * 36;
-          const beamGrad = ctx.createLinearGradient(bx, 0, bx + 180, height);
-          const alpha = 0.085 + 0.03 * Math.sin(t * 0.65 + b);
-          beamGrad.addColorStop(0, `rgba(255, 222, 148, ${(alpha * 1.5).toFixed(3)})`);
-          beamGrad.addColorStop(0.6, `rgba(246, 206, 122, ${alpha.toFixed(3)})`);
-          beamGrad.addColorStop(1, 'rgba(246, 206, 122, 0)');
-          ctx.fillStyle = beamGrad;
-          ctx.beginPath();
-          ctx.moveTo(bx - beamW * 0.4, 0);
-          ctx.lineTo(bx + beamW * 0.6, 0);
-          ctx.lineTo(bx + beamW * 1.55, height);
-          ctx.lineTo(bx + beamW * 0.25, height);
-          ctx.closePath();
-          ctx.fill();
-        }
+        const beamGrad = ctx.createLinearGradient(ox, oy, endX, endY);
+        const pulse = 0.88 + 0.12 * Math.sin(t * 0.55);
+        beamGrad.addColorStop(0, `rgba(255, 246, 214, ${(0.30 * pulse).toFixed(3)})`);
+        beamGrad.addColorStop(0.35, `rgba(255, 232, 174, ${(0.16 * pulse).toFixed(3)})`);
+        beamGrad.addColorStop(0.75, `rgba(246, 212, 138, ${(0.07 * pulse).toFixed(3)})`);
+        beamGrad.addColorStop(1, 'rgba(246, 212, 138, 0)');
+        ctx.fillStyle = beamGrad;
+        ctx.beginPath();
+        ctx.moveTo(ox - oculusR * 0.85, oy + oculusR * 0.18);
+        ctx.lineTo(ox + oculusR * 0.85, oy + oculusR * 0.18);
+        ctx.lineTo(endX + spread, endY);
+        ctx.lineTo(endX - spread * 0.75, endY);
+        ctx.closePath();
+        ctx.fill();
+
+        // Secondary crisp inner sunbeam core
+        const coreGrad = ctx.createLinearGradient(ox, oy, endX, endY);
+        coreGrad.addColorStop(0, `rgba(255, 252, 236, ${(0.24 * pulse).toFixed(3)})`);
+        coreGrad.addColorStop(0.55, `rgba(255, 238, 188, ${(0.09 * pulse).toFixed(3)})`);
+        coreGrad.addColorStop(1, 'rgba(255, 238, 188, 0)');
+        ctx.fillStyle = coreGrad;
+        ctx.beginPath();
+        ctx.moveTo(ox - oculusR * 0.42, oy + oculusR * 0.22);
+        ctx.lineTo(ox + oculusR * 0.42, oy + oculusR * 0.22);
+        ctx.lineTo(endX + spread * 0.45, endY);
+        ctx.lineTo(endX - spread * 0.35, endY);
+        ctx.closePath();
+        ctx.fill();
         ctx.restore();
 
-        // Architectural flanking Doric columns
-        const colW = Math.max(32, Math.min(54, width * 0.036));
-        drawColumn(colW * 0.9, colW);
-        drawColumn(width - colW * 0.9, colW);
-        if (width > 1100) {
-          drawColumn(width - colW * 3.1, colW * 0.78);
-        }
-
-        // Subtle Greek key (meander) frieze along bottom edge
-        drawMeanderStrip(height - 14, 0.22);
-
-        // Gently drifting golden laurel leaves
-        for (const lf of leaves) {
-          lf.x += (lf.vx + Math.sin(t * 0.9 + lf.phase) * 6) * dt;
-          lf.y += (lf.vy + Math.cos(t * 0.7 + lf.phase) * 3) * dt;
-          lf.rot += lf.vrot * dt;
-          if (lf.x > width + 24) lf.x = -20;
-          if (lf.y > height + 24) { lf.y = -18; lf.x = Math.random() * width; }
-          ctx.save();
-          ctx.translate(lf.x, lf.y);
-          ctx.rotate(lf.rot);
-          ctx.fillStyle = 'rgba(164, 124, 46, 0.22)';
-          ctx.beginPath();
-          ctx.ellipse(0, 0, lf.size, lf.size * 0.38, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
-        }
-
-        // Shimmering gold-leaf dust motes
+        // Atmospheric dust motes — subtly visible in shade, brilliantly golden inside the sunbeam cone
         for (const m of motes) {
-          m.x += (m.vx + Math.sin(t * 1.3 + m.phase) * 6) * dt;
+          m.x += (m.vx + Math.sin(t * 0.85 + m.phase) * 4.5) * dt;
           m.y += m.vy * dt;
-          if (m.y < -10) { m.y = height + 8; m.x = Math.random() * width; }
-          if (m.x > width + 10) m.x = -8;
-          const glint = 0.28 + 0.42 * (0.5 + 0.5 * Math.sin(t * 2.4 + m.phase));
-          ctx.fillStyle = m.gold
-            ? `rgba(186, 138, 36, ${glint.toFixed(2)})`
-            : `rgba(140, 38, 51, ${(glint * 0.55).toFixed(2)})`;
+          if (m.y < -8) { m.y = height + 8; m.x = Math.random() * width; }
+          if (m.x > width + 8) m.x = -8;
+          const prog = Math.max(0, Math.min(1, (m.y - oy) / Math.max(1, endY - oy)));
+          const beamCenterX = ox + (endX - ox) * prog;
+          const beamHalfW = oculusR * 0.85 + (spread - oculusR * 0.85) * prog;
+          const inBeam = Math.max(0, 1 - Math.abs(m.x - beamCenterX) / Math.max(40, beamHalfW));
+          const shimmer = 0.55 + 0.45 * Math.sin(t * 2.1 + m.phase);
+          const alpha = (0.08 + inBeam * 0.52) * shimmer;
+          ctx.fillStyle = inBeam > 0.25
+            ? `rgba(218, 168, 62, ${alpha.toFixed(2)})`
+            : `rgba(148, 122, 84, ${alpha.toFixed(2)})`;
           ctx.beginPath();
-          ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+          ctx.arc(m.x, m.y, m.r * (0.85 + inBeam * 0.45), 0, Math.PI * 2);
           ctx.fill();
         }
       }
