@@ -34,8 +34,9 @@ export function analyzeUserHistory(tasks = [], getEvents = () => []) {
 
     const events = getEvents(task.id) || [];
     for (const ev of events) {
-      if (ev?.type === 'user.message' && typeof ev.content === 'string') {
-        const text = ev.content.trim();
+      if (ev?.type === 'user.message') {
+        const rawMsg = ev.data?.message ?? ev.data?.content ?? ev.content ?? '';
+        const text = typeof rawMsg === 'string' ? rawMsg.trim() : '';
         if (text.length >= 8) prompts.push(text);
       }
       if (prompts.length >= 160) break;
@@ -247,9 +248,8 @@ export class OverseerTwinManager {
       ? tasks.find(t => t.id === taskId)
       : tasks.find(t => !String(t.title || '').startsWith('☾ '));
 
-    const latestReply = targetTask
-      ? String(this.runtime?.store?.latestModelResponse?.(targetTask.id)?.content || '').trim()
-      : '';
+    const latestResp = targetTask ? this.runtime?.store?.latestModelResponse?.(targetTask.id) : null;
+    const latestReply = String(latestResp?.text || latestResp?.content || latestResp?.summary || '').trim();
     const directives = this.state.profile?.styleDirectives || [];
     const topDirective = directives[0] || 'Keep it concise and verify end-to-end.';
 

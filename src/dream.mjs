@@ -732,7 +732,7 @@ export class DreamManager {
 
           const done = await this.runtime.run(task.id);
           const latest = this.runtime.store?.latestModelResponse?.(task.id);
-          const rawReply = String(latest?.content || done?.summary || '').trim();
+          const rawReply = String(latest?.text || latest?.content || latest?.summary || done?.summary || '').trim();
           const snippet = rawReply.slice(0, 900);
           const summaryLine = rawReply.split(/\r?\n/).find(l => l.trim().length > 8)?.replace(/^#+\s*/, '').slice(0, 180) || 'Cycle completed.';
 
