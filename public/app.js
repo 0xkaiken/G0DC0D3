@@ -1160,16 +1160,18 @@ function renderHomeDashCardData(id) {
   return null;
 }
 
-function renderHomeDashboard() {
+function renderHomeDashboard({ tickOnly = false } = {}) {
   const grid = $('#welcome-dash-grid');
   const presetsWrap = $('#welcome-dash-presets');
   const headlineInput = $('#welcome-dash-headline-input');
-  if (headlineInput && document.activeElement !== headlineInput) headlineInput.value = homeDashState.customHeadline || '';
-  if (presetsWrap) {
-    presetsWrap.innerHTML = HOME_DASH_PRESETS.map(p => {
-      const on = homeDashState.presets.includes(p.id);
-      return `<button type="button" class="welcome-dash-preset-pill${on ? ' active' : ''}" data-dash-preset="${escapeHTML(p.id)}" aria-pressed="${on}"><span>${p.icon}</span><span>${escapeHTML(p.title)}</span></button>`;
-    }).join('');
+  if (!tickOnly) {
+    if (headlineInput && document.activeElement !== headlineInput) headlineInput.value = homeDashState.customHeadline || '';
+    if (presetsWrap) {
+      presetsWrap.innerHTML = HOME_DASH_PRESETS.map(p => {
+        const on = homeDashState.presets.includes(p.id);
+        return `<button type="button" class="welcome-dash-preset-pill${on ? ' active' : ''}" data-dash-preset="${escapeHTML(p.id)}" aria-pressed="${on}"><span>${p.icon}</span><span>${escapeHTML(p.title)}</span></button>`;
+      }).join('');
+    }
   }
   if (!grid) return;
   const cards = [];
@@ -1225,7 +1227,7 @@ function renderHomeDashboard() {
           if (st.remaining === 0) { st.running = false; toast('Focus timer complete!'); }
         }
       }
-      renderHomeDashboard();
+      renderHomeDashboard({ tickOnly: true });
     }, 1000);
   } else if (!needsTick && homeDashTick) {
     clearInterval(homeDashTick);
@@ -1253,6 +1255,7 @@ function wireHomeDashboard() {
     btn.setAttribute('aria-expanded', String(next));
     if (next) renderHomeDashboard();
   });
+  pop.addEventListener('click', (event) => { event.stopPropagation(); });
   document.addEventListener('click', (event) => {
     if (!pop.classList.contains('hidden') && !pop.contains(event.target) && event.target !== btn) {
       pop.classList.add('hidden');
