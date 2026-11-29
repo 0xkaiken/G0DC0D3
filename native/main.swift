@@ -597,7 +597,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         runtimeStdinPipe = stdinPipe
         runtimeProcess = process
         loadingTitle.stringValue = "Starting the portable runtime"
-        loadingDetail.stringValue = "Local state: \(data.path)\nIf macOS asks for Keychain access, it is only unlocking your own saved API keys on this device — click Always Allow so you won't be asked again."
+        loadingDetail.stringValue = "Local state: \(data.path)\nEncrypted local vault ready."
     }
 
     private func waitForRuntime(epoch: Int, remaining: Int) {
@@ -617,8 +617,8 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
                 }
             }
             if remaining == 442 {
-                self.loadingTitle.stringValue = "Waiting for macOS Keychain…"
-                self.loadingDetail.stringValue = "Local state: \(self.environment["G0D_DATA_DIR"] ?? "~/Library/Application Support/G0DC0D3")\nIf a macOS Keychain popup appeared, click Always Allow to unlock your saved API keys and open the workspace."
+                self.loadingTitle.stringValue = "Starting local workspace…"
+                self.loadingDetail.stringValue = "Local state: \(self.environment["G0D_DATA_DIR"] ?? "~/Library/Application Support/G0DC0D3")\nWarming up local runtime and encrypted vault."
             }
             if remaining <= 0 { self.showError("The runtime is taking longer than expected", "Inspect native-runtime.log in the configured data directory, then retry. G0DM0D3 has not created a second server."); return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.waitForRuntime(epoch: epoch, remaining: remaining - 1) }
