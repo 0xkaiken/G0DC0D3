@@ -131,47 +131,64 @@ html[data-theme-animated="true"] .welcome {
 /* ── 3. Alabaster Light ────────────────────────────────────────────────────── */
 /* Inherits :root[data-theme="light"] cleanly from styles.css & workspace.css. */
 
-/* ── 4. Dragon Realm (Animated winged dragons + molten embers) ─────────────── */
-:root[data-theme-skin="dragons"] {
-  --bg: #11090b;
-  --panel: #170c0f;
-  --panel-raised: #241216;
-  --panel-soft: #1c0f12;
-  --surface-solid: #1a0d10;
-  --bg-elevated: #140a0d;
-  --line: #49232a;
-  --line-subtle: #33171d;
-  --control-line: #7a363f;
-  --text: #fdf4e7;
-  --text-secondary: #e8cfa9;
-  --muted: #b6907e;
-  --subtle: #b6907e;
-  --code: #fde6c4;
-  --signal: #fbbf24;
-  --signal-surface: rgba(245, 158, 11, 0.14);
-  --signal-line: rgba(251, 191, 36, 0.45);
-  --violet: #f97316;
-  --violet-dark: #431814;
-  --lime: #fbbf24;
+/* ── 4. Nocturne (Deep Obsidian & Imperial Purple with Oxblood Crimson & Cobalt Accents) ── */
+:root[data-theme-skin="nocturne"] {
+  --bg: #07050c;
+  --panel: #0d0916;
+  --panel-raised: #161026;
+  --panel-soft: #110c1d;
+  --surface-solid: #0f0a19;
+  --bg-elevated: #0a0712;
+  --line: #2a1e44;
+  --line-subtle: #1d1430;
+  --control-line: #493274;
+  --text: #f5f2fc;
+  --text-secondary: #d4cae8;
+  --muted: #9182b0;
+  --subtle: #8273a3;
+  --code: #e4d8ff;
+  --signal: #e11d48;
+  --signal-surface: rgba(159, 18, 57, 0.18);
+  --signal-line: rgba(225, 29, 72, 0.44);
+  --violet: #a78bfa;
+  --violet-dark: #2a184d;
+  --lime: #60a5fa;
   --red: #fb7185;
-  --amber: #f59e0b;
-  --blue: #fda4af;
-  --on-accent: #1c0b09;
-  --glass-header: rgba(20, 10, 12, 0.72);
-  --glass-sidebar: rgba(18, 9, 11, 0.78);
-  --glass-canvas-tint: rgba(14, 6, 8, 0.34);
-  --glass-card: rgba(26, 12, 15, 0.86);
-  --glass-welcome: rgba(20, 9, 11, 0.56);
+  --amber: #c084fc;
+  --blue: #60a5fa;
+  --on-accent: #090612;
 }
-:root[data-theme-skin="dragons"] .composer-form {
-  border-color: rgba(249, 115, 22, 0.48);
-  box-shadow: 0 0 28px rgba(234, 88, 12, 0.18);
+:root[data-theme-skin="nocturne"] .composer-form {
+  background: linear-gradient(180deg, #130d21 0%, #0e0918 100%);
+  border-color: rgba(124, 58, 237, 0.36);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(159, 18, 57, 0.16);
 }
-:root[data-theme-skin="dragons"] .new-thread-button {
-  box-shadow: 0 0 18px rgba(245, 158, 11, 0.14);
+:root[data-theme-skin="nocturne"] .composer-form:focus-within {
+  border-color: rgba(190, 18, 60, 0.62);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.56), 0 0 24px rgba(159, 18, 57, 0.18), 0 0 18px rgba(59, 130, 246, 0.10);
 }
-:root[data-theme-skin="dragons"] .wordmark {
-  text-shadow: 0 0 14px rgba(249, 115, 22, 0.55);
+:root[data-theme-skin="nocturne"] .message-user .message-body {
+  background: #140e24;
+  border-color: #2f204e;
+}
+:root[data-theme-skin="nocturne"] .ultra-switch.enabled,
+:root[data-theme-skin="nocturne"] .ultra-switch[aria-checked="true"] {
+  background: linear-gradient(135deg, rgba(159, 18, 57, 0.30) 0%, rgba(109, 40, 217, 0.34) 100%);
+  border-color: rgba(225, 29, 72, 0.55);
+  color: #fff1f5;
+  box-shadow: 0 0 16px rgba(159, 18, 57, 0.24);
+}
+:root[data-theme-skin="nocturne"] .inline-file-link {
+  color: #93c5fd;
+  border-color: rgba(59, 130, 246, 0.38);
+  background: rgba(59, 130, 246, 0.10);
+}
+:root[data-theme-skin="nocturne"] .composer-send:not(:disabled):not(.is-stop-mode) {
+  background: linear-gradient(135deg, #9f1239 0%, #6d28d9 100%);
+  color: #ffffff;
+}
+:root[data-theme-skin="nocturne"] .wordmark {
+  text-shadow: 0 0 18px rgba(167, 139, 250, 0.32), 0 0 8px rgba(159, 18, 57, 0.26);
 }
 
 /* ── 5. Psychedelic Melt (Animated liquid plasma & iridescent spectrum) ─────── */
@@ -736,8 +753,9 @@ html[data-theme-animated="true"] .welcome {
   background: linear-gradient(135deg, #f6f5f2 0%, #ffffff 60%, #205c36 100%);
   border-color: rgba(0, 0, 0, 0.14);
 }
-.theme-swatch-dragons {
-  background: linear-gradient(135deg, #16090b 0%, #7c1d18 52%, #f59e0b 100%);
+.theme-swatch-nocturne {
+  background: linear-gradient(135deg, #07050c 0%, #2e1065 44%, #9f1239 78%, #3b82f6 100%);
+  border-color: rgba(190, 18, 60, 0.42);
 }
 .theme-swatch-psychedelic {
   background: linear-gradient(125deg, #1b0536 0%, #ff2a9d 28%, #ffb830 52%, #00f5d4 76%, #7b2cbf 100%);

@@ -3,24 +3,34 @@
 (function initG0DThemes() {
   const THEMES = [
     {
-      id: 'obsidian',
-      name: 'Obsidian',
-      short: 'Obsidian',
-      emoji: '',
-      base: 'dark',
-      animated: false,
-      badge: 'Default',
-      desc: 'Classic G0DM0D3 dark obsidian, violet & sage.'
-    },
-    {
       id: 'minimal',
       name: 'Minimal',
       short: 'Minimal',
       emoji: '',
       base: 'dark',
       animated: false,
-      badge: 'Calm',
+      badge: 'Default',
       desc: 'Ultra-clean matte monochrome dark studio UI.'
+    },
+    {
+      id: 'nocturne',
+      name: 'Nocturne',
+      short: 'Nocturne',
+      emoji: '',
+      base: 'dark',
+      animated: false,
+      badge: 'Signature',
+      desc: 'Deep imperial purple & obsidian with oxblood crimson and cobalt accents.'
+    },
+    {
+      id: 'obsidian',
+      name: 'Obsidian',
+      short: 'Obsidian',
+      emoji: '',
+      base: 'dark',
+      animated: false,
+      badge: 'Classic',
+      desc: 'Classic GODMODƎ dark obsidian, violet & sage.'
     },
     {
       id: 'light',
@@ -33,14 +43,14 @@
       desc: 'Crisp warm paper & ink daylight workspace.'
     },
     {
-      id: 'dragons',
-      name: 'Dragons',
-      short: 'Dragons',
+      id: 'volcano',
+      name: 'Vesuvian',
+      short: 'Vesuvian',
       emoji: '',
       base: 'dark',
       animated: true,
       badge: 'Live',
-      desc: 'Animated winged dragons soaring through molten embers.'
+      desc: 'Mount Vesuvius caldera, flowing magma fissures & volcanic ash.'
     },
     {
       id: 'psychedelic',
@@ -73,16 +83,6 @@
       desc: 'Scrolling 3D Outrun neon laser grid & retrowave sunset.'
     },
     {
-      id: 'volcano',
-      name: 'Vesuvian',
-      short: 'Vesuvian',
-      emoji: '',
-      base: 'dark',
-      animated: true,
-      badge: 'Live',
-      desc: 'Mount Vesuvius caldera, flowing magma fissures & Plinian sparks.'
-    },
-    {
       id: 'ancient',
       name: 'Ancient',
       short: 'Ancient',
@@ -109,7 +109,7 @@
   let motionPaused = (() => {
     try { return JSON.parse(localStorage.getItem('g0dc0d3.qol.v1') || '{}')?.pauseBackdrop === true; } catch { return false; }
   })();
-  let activeId = 'obsidian';
+  let activeId = 'minimal';
   let rafId = null;
   let canvas = null;
   let ctx = null;
@@ -800,10 +800,73 @@
     };
   }
 
-  /* ── 5. Plinian Vesuvius Engine: rising volcanic sparks, lava glow & ash ── */
+  /* ── 5. Vesuvian Engine: Mount Vesuvius caldera, magma fissures, volcanic ash (+ rare dragon easter egg) ── */
   function createVolcanoEngine() {
     const sparks = [];
     const ash = [];
+    let easterDragon = null;
+    let nextDragonCooldown = 14 + Math.random() * 10;
+
+    function spawnEasterDragon() {
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      const scale = 0.58 + Math.random() * 0.34;
+      return {
+        x: dir === 1 ? -140 * scale : width + 140 * scale,
+        y: Math.max(64, height * (0.16 + Math.random() * 0.26)),
+        dir,
+        scale,
+        speed: (62 + Math.random() * 34) * scale,
+        phase: Math.random() * Math.PI * 2,
+        wingSpeed: 5.2 + Math.random() * 1.6,
+        amp: 14 + Math.random() * 16,
+      };
+    }
+
+    function drawEasterDragon(d, t) {
+      const s = d.scale;
+      const wing = Math.sin(t * d.wingSpeed + d.phase);
+      const headX = d.x;
+      const headY = d.y + Math.sin(t * 1.5 + d.phase) * d.amp;
+      ctx.save();
+      const segs = 11;
+      const pts = [];
+      for (let i = 0; i < segs; i++) {
+        pts.push({
+          x: headX - d.dir * i * 10.5 * s,
+          y: headY + Math.sin(t * 3.0 + d.phase - i * 0.36) * (4 + i * 0.7) * s,
+        });
+      }
+      const shoulder = pts[2];
+      const flap = wing * 34 * s;
+      // Back & front silhouette wings backlit by caldera glow
+      ctx.fillStyle = 'rgba(20, 8, 9, 0.82)';
+      ctx.strokeStyle = 'rgba(255, 146, 56, 0.42)';
+      ctx.lineWidth = 1.2 * s;
+      ctx.beginPath();
+      ctx.moveTo(shoulder.x, shoulder.y);
+      ctx.quadraticCurveTo(shoulder.x - d.dir * 20 * s, shoulder.y - 44 * s + flap * 0.75, shoulder.x - d.dir * 52 * s, shoulder.y - 22 * s + flap);
+      ctx.quadraticCurveTo(shoulder.x - d.dir * 28 * s, shoulder.y - 4 * s + flap * 0.3, pts[5].x, pts[5].y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      for (let i = segs - 1; i >= 1; i--) {
+        ctx.strokeStyle = 'rgba(22, 9, 10, 0.90)';
+        ctx.lineWidth = Math.max(1.8, (11 - i * 0.85)) * s;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(pts[i].x, pts[i].y);
+        ctx.lineTo(pts[i - 1].x, pts[i - 1].y);
+        ctx.stroke();
+      }
+      // Subtle amber eye glint
+      ctx.fillStyle = 'rgba(255, 198, 92, 0.88)';
+      ctx.beginPath();
+      ctx.arc(headX + d.dir * 3 * s, headY - 1.5 * s, 1.5 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     function init() {
       sparks.length = 0;
       ash.length = 0;
@@ -928,6 +991,19 @@
           ctx.beginPath();
           ctx.arc(a.x, a.y, a.r, 0, Math.PI * 2);
           ctx.fill();
+        }
+
+        // Rare dragon easter egg gliding across the backlit Vesuvius plume
+        if (!easterDragon) {
+          nextDragonCooldown -= dt;
+          if (nextDragonCooldown <= 0) easterDragon = spawnEasterDragon();
+        } else {
+          easterDragon.x += easterDragon.dir * easterDragon.speed * dt;
+          drawEasterDragon(easterDragon, t);
+          if ((easterDragon.dir === 1 && easterDragon.x > width + 200) || (easterDragon.dir === -1 && easterDragon.x < -200)) {
+            easterDragon = null;
+            nextDragonCooldown = 16 + Math.random() * 14;
+          }
         }
 
         // Magma sparks
@@ -1417,7 +1493,8 @@
   }
 
   function apply(id, { persist = true, notify = false } = {}) {
-    const resolved = byId.has(id) ? id : 'obsidian';
+    const normalized = id === 'dragons' ? 'volcano' : id;
+    const resolved = byId.has(normalized) ? normalized : 'minimal';
     const theme = byId.get(resolved);
     activeId = resolved;
 
@@ -1459,13 +1536,14 @@
 
   function resolveSavedTheme() {
     try {
-      const skin = localStorage.getItem('g0dc0d3.themeSkin');
+      const rawSkin = localStorage.getItem('g0dc0d3.themeSkin');
+      const skin = rawSkin === 'dragons' ? 'volcano' : rawSkin;
       if (skin && byId.has(skin)) return skin;
       const legacy = localStorage.getItem('g0dc0d3.theme');
       if (legacy === 'light') return 'light';
-      if (legacy === 'dark') return 'obsidian';
+      if (legacy === 'dark') return 'minimal';
     } catch {}
-    return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'obsidian';
+    return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'minimal';
   }
 
   function togglePopover(force) {
@@ -1551,7 +1629,8 @@
     matchByQuery(q) {
       const s = String(q || '').trim().toLowerCase();
       if (!s) return null;
-      if (['vesuvius', 'vesuvian', 'plinian', 'lava', 'magma', 'volcano'].includes(s)) return byId.get('volcano');
+      if (['nocturne', 'oxblood', 'crimson', 'royal', 'amethyst', 'purple', 'cobalt'].includes(s)) return byId.get('nocturne');
+      if (['vesuvius', 'vesuvian', 'plinian', 'lava', 'magma', 'volcano', 'dragon', 'dragons'].includes(s)) return byId.get('volcano');
       if (['roman', 'greek', 'greco', 'greco-roman', 'marble', 'classical', 'rome', 'athens', 'spqr'].includes(s)) return byId.get('ancient');
       if (['astral', 'cosmos', 'cosmic', 'space', 'stars', 'galaxy', 'nebula', 'observatory', 'astrolabe'].includes(s)) return byId.get('celestial');
       return THEMES.find(t => t.id === s || t.short.toLowerCase() === s || t.name.toLowerCase().includes(s)) || null;
