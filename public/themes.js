@@ -20,7 +20,7 @@
       base: 'dark',
       animated: false,
       badge: 'Signature',
-      desc: 'Inky midnight indigo-purple & obsidian with deep oxblood wine and cobalt accents.'
+      desc: 'Velvet deep oxblood & obsidian wine ground with rich grape-purple and cobalt-indigo accents.'
     },
     {
       id: 'obsidian',

@@ -131,64 +131,64 @@ html[data-theme-animated="true"] .welcome {
 /* ── 3. Alabaster Light ────────────────────────────────────────────────────── */
 /* Inherits :root[data-theme="light"] cleanly from styles.css & workspace.css. */
 
-/* ── 4. Nocturne (Inky Midnight Indigo & Obsidian with Deep Oxblood / Wine-Red Accents) ── */
+/* ── 4. Vino (Velvet Deep Oxblood & Black-Cherry Ground with Liberal Grape & Indigo Accents) ── */
 :root[data-theme-skin="nocturne"] {
-  --bg: #05060f;
-  --panel: #090b1a;
-  --panel-raised: #11142c;
-  --panel-soft: #0d1023;
-  --surface-solid: #0b0e20;
-  --bg-elevated: #070916;
-  --line: #23274d;
-  --line-subtle: #161935;
-  --control-line: #383e73;
-  --text: #f3f1f8;
-  --text-secondary: #cbc8de;
-  --muted: #8486a8;
-  --subtle: #6e7194;
-  --code: #d7daf8;
-  --signal: #9b1c31;
-  --signal-surface: rgba(100, 16, 32, 0.28);
-  --signal-line: rgba(155, 28, 49, 0.56);
-  --violet: #818cf8;
-  --violet-dark: #1d204a;
-  --lime: #6366f1;
-  --red: #be2a42;
-  --amber: #c08497;
+  --bg: #090406;
+  --panel: #110609;
+  --panel-raised: #1a0a0f;
+  --panel-soft: #14080c;
+  --surface-solid: #12070a;
+  --bg-elevated: #0d0508;
+  --line: #2e131c;
+  --line-subtle: #1f0c13;
+  --control-line: #492136;
+  --text: #f7f1f3;
+  --text-secondary: #d8c5cc;
+  --muted: #987a86;
+  --subtle: #7f626e;
+  --code: #e4d4fc;
+  --signal: #8b5cf6;
+  --signal-surface: rgba(109, 40, 217, 0.24);
+  --signal-line: rgba(139, 92, 246, 0.52);
+  --violet: #a78bfa;
+  --violet-dark: #2a1444;
+  --lime: #818cf8;
+  --red: #c4556a;
+  --amber: #c084fc;
   --blue: #818cf8;
-  --on-accent: #faf5f7;
+  --on-accent: #ffffff;
 }
 :root[data-theme-skin="nocturne"] .composer-form {
-  background: linear-gradient(180deg, #0e1126 0%, #090b1a 100%);
-  border-color: rgba(99, 102, 241, 0.28);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.54), 0 0 0 1px rgba(127, 29, 45, 0.22);
+  background: linear-gradient(180deg, #16080d 0%, #100509 100%);
+  border-color: rgba(139, 92, 246, 0.34);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(109, 40, 217, 0.16);
 }
 :root[data-theme-skin="nocturne"] .composer-form:focus-within {
-  border-color: rgba(155, 28, 49, 0.72);
-  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.62), 0 0 24px rgba(100, 16, 32, 0.28), 0 0 18px rgba(79, 70, 229, 0.14);
+  border-color: rgba(167, 139, 250, 0.68);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.64), 0 0 24px rgba(109, 40, 217, 0.24), 0 0 18px rgba(99, 102, 241, 0.14);
 }
 :root[data-theme-skin="nocturne"] .message-user .message-body {
-  background: #10132a;
-  border-color: #272c58;
+  background: #17090f;
+  border-color: #36172a;
 }
 :root[data-theme-skin="nocturne"] .ultra-switch.enabled,
 :root[data-theme-skin="nocturne"] .ultra-switch[aria-checked="true"] {
-  background: linear-gradient(135deg, rgba(100, 16, 32, 0.46) 0%, rgba(49, 46, 129, 0.42) 100%);
-  border-color: rgba(155, 28, 49, 0.68);
-  color: #fdf2f4;
-  box-shadow: 0 0 16px rgba(100, 16, 32, 0.30);
+  background: linear-gradient(135deg, rgba(109, 40, 217, 0.42) 0%, rgba(67, 56, 202, 0.38) 100%);
+  border-color: rgba(167, 139, 250, 0.64);
+  color: #f5f3ff;
+  box-shadow: 0 0 18px rgba(109, 40, 217, 0.28);
 }
 :root[data-theme-skin="nocturne"] .inline-file-link {
-  color: #a5b4fc;
-  border-color: rgba(99, 102, 241, 0.38);
-  background: rgba(67, 56, 202, 0.14);
+  color: #c4b5fd;
+  border-color: rgba(129, 140, 248, 0.42);
+  background: rgba(79, 70, 229, 0.16);
 }
 :root[data-theme-skin="nocturne"] .composer-send:not(:disabled):not(.is-stop-mode) {
-  background: linear-gradient(135deg, #7f1d2d 0%, #3730a3 100%);
+  background: linear-gradient(135deg, #6d28d9 0%, #4338ca 100%);
   color: #ffffff;
 }
 :root[data-theme-skin="nocturne"] .wordmark {
-  text-shadow: 0 0 18px rgba(99, 102, 241, 0.28), 0 0 10px rgba(127, 29, 45, 0.38);
+  text-shadow: 0 0 18px rgba(139, 92, 246, 0.36), 0 0 10px rgba(99, 102, 241, 0.22);
 }
 
 /* ── 5. Psychedelic Melt (Animated liquid plasma & iridescent spectrum) ─────── */
@@ -754,8 +754,8 @@ html[data-theme-animated="true"] .welcome {
   border-color: rgba(0, 0, 0, 0.14);
 }
 .theme-swatch-nocturne {
-  background: linear-gradient(135deg, #05060f 0%, #1e1b4b 44%, #641020 76%, #9b1c31 100%);
-  border-color: rgba(155, 28, 49, 0.48);
+  background: linear-gradient(135deg, #120408 0%, #3b0a18 46%, #5b21b6 78%, #6366f1 100%);
+  border-color: rgba(139, 92, 246, 0.48);
 }
 .theme-swatch-psychedelic {
   background: linear-gradient(125deg, #1b0536 0%, #ff2a9d 28%, #ffb830 52%, #00f5d4 76%, #7b2cbf 100%);
@@ -795,11 +795,11 @@ html[data-theme-animated="true"] .welcome {
   --caret-color: #fafafa;
 }
 :root[data-theme-skin="nocturne"] {
-  --scrollbar-thumb: rgba(127, 29, 45, 0.56);
-  --scrollbar-thumb-hover: rgba(155, 28, 49, 0.84);
-  --selection-bg: rgba(100, 16, 32, 0.68);
-  --selection-fg: #fdf2f4;
-  --caret-color: #be2a42;
+  --scrollbar-thumb: rgba(124, 58, 237, 0.44);
+  --scrollbar-thumb-hover: rgba(167, 139, 250, 0.72);
+  --selection-bg: rgba(109, 40, 217, 0.56);
+  --selection-fg: #f8f5ff;
+  --caret-color: #a78bfa;
 }
 :root[data-theme-skin="obsidian"] {
   --scrollbar-thumb: rgba(140, 122, 176, 0.32);
