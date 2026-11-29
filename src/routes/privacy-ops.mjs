@@ -1,6 +1,13 @@
+import { promises as fs } from 'node:fs';
 import { PERMISSION_PRESETS } from '../permissions.mjs';
 import { discoverHooks } from '../hooks.mjs';
 import { discoverSkills, saveUserSkill, deleteUserSkill } from '../skills.mjs';
+
+async function canonicalProjectScope(rawPath) {
+  const clean = String(rawPath || '').trim();
+  if (!clean) return 'global';
+  try { return `project:${await fs.realpath(clean)}`; } catch { return `project:${clean}`; }
+}
 
 export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOptionalBody = readBody, send, runtime, dataDir, modelCatalog, previews, sseClients }) {
   const isEphemeral = () => runtime.getPrivacy().settings.ephemeralSession === true;
@@ -139,12 +146,12 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     let projectScope = null;
     if (taskId) {
       const task = runtime.getTask(taskId);
-      projectScope = `project:${task.sourcePath || task.workspace}`;
+      projectScope = await canonicalProjectScope(task.sourcePath || task.workspace);
     }
     let scope = null, includeGlobal = true;
     if (rawScope === 'global') { scope = 'global'; includeGlobal = false; }
     else if (rawScope === 'project') { scope = projectScope || 'global'; includeGlobal = false; }
-    else if (rawScope && rawScope.startsWith('project:')) { scope = rawScope; includeGlobal = false; }
+    else if (rawScope && rawScope.startsWith('project:')) { scope = await canonicalProjectScope(rawScope.slice(8)); includeGlobal = false; }
     else if (projectScope) { scope = projectScope; includeGlobal = true; }
     const result = (q.trim() || projectScope)
       ? runtime.memory.searchMemories({ query: q, scope, includeGlobal, limit: limit || 20 })
@@ -162,7 +169,9 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     if (scope === 'project') {
       if (typeof body.taskId !== 'string' || !body.taskId) throw Object.assign(new Error('Provide taskId or an explicit "project:<path>" scope.'), { status: 400, code: 'INVALID_MEMORY' });
       const task = runtime.getTask(body.taskId);
-      scope = `project:${task.sourcePath || task.workspace}`;
+      scope = await canonicalProjectScope(task.sourcePath || task.workspace);
+    } else if (typeof scope === 'string' && scope.startsWith('project:')) {
+      scope = await canonicalProjectScope(scope.slice(8));
     }
     const result = runtime.memory.saveMemory({
       title: body.title,

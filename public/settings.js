@@ -1381,7 +1381,11 @@ async function cyclePermissionMode() {
   await applyPermissionPreset(next, task);
 }
 
+let memoryLoadSeq = 0;
+let skillsLoadSeq = 0;
+
 async function loadMemorySettings(queryOverride) {
+  const seq = ++memoryLoadSeq;
   const input = $('#memory-search');
   if (typeof queryOverride === 'string' && input) input.value = queryOverride;
   const q = (input?.value || '').trim();
@@ -1399,6 +1403,7 @@ async function loadMemorySettings(queryOverride) {
   }
   try {
     const res = await api(`/api/memory${params.toString() ? `?${params.toString()}` : ''}`);
+    if (seq !== memoryLoadSeq) return;
     const memories = Array.isArray(res.memories) ? res.memories : [];
     const fileEl = $('#memory-file-path');
     if (fileEl) {
@@ -1408,11 +1413,17 @@ async function loadMemorySettings(queryOverride) {
     }
     const list = $('#memory-list');
     if (!list) return;
+    const filterBanner = q
+      ? `<div class="memory-filter-bar"><span class="field-help">Filtered by “${escapeHTML(q)}”</span><button type="button" class="button button-quiet" data-clear-memory-search>Clear filter</button></div>`
+      : '';
+    const consolidateBar = !q && memories.length >= 2
+      ? `<div class="memory-filter-bar"><span class="field-help">${memories.length} memories loaded</span><button type="button" class="button button-quiet" data-consolidate-memory title="Merge duplicate or stale memories cleanly">Consolidate</button></div>`
+      : '';
     if (!memories.length) {
-      list.innerHTML = `<p class="field-help">${q ? 'No matching memories found.' : 'No saved memories yet. Use /remember &lt;note&gt; or Add memory below.'}</p>`;
+      list.innerHTML = `${filterBanner}<p class="field-help">${q ? 'No matching memories found.' : 'No saved memories yet. Use /remember &lt;note&gt; or Add memory below.'}</p>`;
       return;
     }
-    list.innerHTML = memories.map(mem => {
+    list.innerHTML = filterBanner + consolidateBar + memories.map(mem => {
       const isProject = typeof mem.scope === 'string' && mem.scope.startsWith('project:');
       const scopeText = isProject ? `Project · ${mem.scope.slice('project:'.length).split(/[\\/]/).filter(Boolean).at(-1) || 'workspace'}` : 'Global';
       const tagsHtml = Array.isArray(mem.tags) && mem.tags.length
@@ -1421,13 +1432,16 @@ async function loadMemorySettings(queryOverride) {
       return `<article class="memory-card"><div class="memory-card-top"><strong>${escapeHTML(mem.title)}</strong><span class="meta-chip ${isProject ? 'memory-scope-project' : 'memory-scope-global'}">${escapeHTML(scopeText)}</span><button type="button" class="button button-quiet memory-delete-btn" data-delete-memory="${escapeHTML(mem.id)}" aria-label="Delete memory ${escapeHTML(mem.title)}">Delete</button></div><p class="memory-card-body">${escapeHTML(mem.content)}</p><div class="memory-card-meta">${tagsHtml}<time title="${escapeHTML(mem.updatedAt)}">${escapeHTML(shortDate(mem.updatedAt))}</time></div></article>`;
     }).join('');
   } catch (error) {
+    if (seq !== memoryLoadSeq) return;
     setText('#memory-list', error.message);
   }
 }
 
 async function loadSkillsSettings() {
+  const seq = ++skillsLoadSeq;
   try {
     const skills = typeof loadSkills === 'function' ? await loadSkills(selectedId) : (await api(`/api/skills${selectedId ? `?taskId=${encodeURIComponent(selectedId)}` : ''}`)).skills || [];
+    if (seq !== skillsLoadSeq) return;
     const list = $('#skills-list');
     if (!list) return;
     if (!skills.length) {
@@ -1440,9 +1454,33 @@ async function loadSkillsSettings() {
       return `<article class="skill-card"><div class="skill-card-top"><code class="skill-command">${escapeHTML(skill.command || `/${skill.name}`)}</code><span class="meta-chip ${skill.scope === 'project' ? 'skill-scope-project' : ''}">${escapeHTML(scopeLabel)}</span>${skill.mode ? `<span class="meta-chip">${escapeHTML(skill.mode)}</span>` : ''}${deletable ? `<button type="button" class="button button-quiet memory-delete-btn" data-delete-skill="${escapeHTML(skill.name)}" aria-label="Delete skill ${escapeHTML(skill.name)}">Delete</button>` : `<span class="skill-source-note">${escapeHTML(skill.source || '')}</span>`}</div>${skill.description ? `<p class="skill-card-desc">${escapeHTML(skill.description)}</p>` : ''}<details class="skill-body-preview"><summary>Instructions</summary><pre>${escapeHTML(skill.body || '')}</pre></details></article>`;
     }).join('');
   } catch (error) {
+    if (seq !== skillsLoadSeq) return;
     setText('#skills-list', error.message);
   }
 }
+
+$('#memory-list')?.addEventListener('click', async event => {
+  if (event.target.closest('[data-clear-memory-search]')) {
+    const inp = $('#memory-search');
+    if (inp) inp.value = '';
+    await loadMemorySettings('');
+    return;
+  }
+  const consolidateBtn = event.target.closest('[data-consolidate-memory]');
+  if (consolidateBtn) {
+    consolidateBtn.disabled = true;
+    try {
+      const res = await api('/api/memory/consolidate', { method: 'POST', body: '{}' });
+      const merged = Number(res.merged || res.archived || 0);
+      toast(merged ? `Consolidated ${merged} duplicate or stale memories.` : 'Memories are already clean and deduplicated.');
+      await loadMemorySettings();
+    } catch (err) {
+      toast(err?.message || 'Could not consolidate memories.');
+    } finally {
+      consolidateBtn.disabled = false;
+    }
+  }
+});
 
 function zdrBadgeClass(zdrClass) {
   if (zdrClass === 'local-only' || zdrClass === 'local-lan') return 'zdr-local';
@@ -3056,9 +3094,10 @@ $('#lab-reset-btn')?.addEventListener('click', () => resetTransparencyAction({ s
 $('#trans-reset-prompts')?.addEventListener('click', () => resetTransparencyAction({ scope: 'prompts' }, 'All system prompts reset to defaults.'));
 $('#trans-reset-tools')?.addEventListener('click', () => resetTransparencyAction({ scope: 'tools' }, 'All tool schemas reset to defaults.'));
 $('#transparency-reset-all')?.addEventListener('click', async () => {
+  const toolCount = Array.isArray(transparencyData?.tools) ? transparencyData.tools.length : (Array.isArray(state?.tools) ? state.tools.length : 30);
   const ok = await confirmModal({
     title: 'Reset all System Lab overrides?',
-    message: 'Restores all system prompts, 27 tool schemas, and Prefills & Message Shaping back to factory defaults.',
+    message: `Restores all system prompts, ${toolCount} tool schemas, and Prefills & Message Shaping back to factory defaults.`,
     confirmLabel: 'Reset all defaults',
     danger: true,
   });
@@ -3339,6 +3378,9 @@ $('#sched-list')?.addEventListener('click', async event => {
       toast('Scheduled job started.');
       await loadSchedulesSettings();
       if (typeof refresh === 'function') setTimeout(() => void refresh(), 500);
+      [1400, 3200, 6000].forEach(ms => setTimeout(() => {
+        if ($('#settings-dialog')?.open && currentSettingsPane === 'schedules') void loadSchedulesSettings();
+      }, ms));
     } catch (error) {
       settingsFeedback(error.message, true);
       runBtn.disabled = false;
@@ -3607,7 +3649,13 @@ function renderImportSessions() {
     return;
   }
 
-  listEl.innerHTML = sessions.map(s => {
+  const totalForFilter = importHarnessFilter
+    ? (harnesses.find(h => h.id === importHarnessFilter)?.count || sessions.length)
+    : (Number(importDiscoveryData.totalDiscovered) || sessions.length);
+  const truncNote = totalForFilter > sessions.length
+    ? `<p class="field-help import-trunc-note">Showing latest ${sessions.length} of ${totalForFilter} sessions — narrow with search or a harness filter.</p>`
+    : '';
+  listEl.innerHTML = truncNote + sessions.map(s => {
     const checked = importSelectedIds.has(s.id);
     const metaParts = [
       `${s.messageCount} msg${s.messageCount === 1 ? '' : 's'}`,

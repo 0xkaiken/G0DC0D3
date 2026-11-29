@@ -2381,7 +2381,7 @@ export class Runtime {
           });
           return this._status(id, epoch, 'blocked', {
             code: privacyGate.code || 'PRIVACY_LOCAL_ONLY',
-            message: `${privacyGate.message} Switch to a local model or disable Airgap/Strict ZDR in Settings → Permissions & Privacy.`,
+            message: privacyGate.message,
           });
         }
       }
@@ -5347,12 +5347,13 @@ export class Runtime {
       const posture = classifyProviderZdr(provider);
       const gate = checkProviderPrivacyAllowed(provider, settings);
       return {
+        ...posture,
+        postureLabel: posture.label,
         id: provider.id,
         label: provider.label,
         kind: provider.kind,
         tier: provider.tier || 'standard',
         available: provider.available !== false,
-        ...posture,
         allowedByPolicy: gate.allowed
       };
     });
@@ -6320,7 +6321,8 @@ export class Runtime {
     const followups = original ? [] : task.followups.slice(0, index + 1).map((item, i) => {
       if (i !== index) return item;
       const { originalMessage: _dropped, ...rest } = item;
-      return { ...rest, message, contractVersion };
+      const ts = rest.createdAt || anchor?.time || new Date().toISOString();
+      return { ...rest, message, createdAt: ts, appliedAt: rest.appliedAt || ts, contractVersion };
     });
     return this.store.updateTask(id, current => {
       const ensured = this._ensureLiveProviderTask(current);

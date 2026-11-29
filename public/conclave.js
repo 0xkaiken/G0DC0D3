@@ -3130,9 +3130,9 @@
               <div class="roster-stat-grid">
                 <span>SWE <strong>${esc(r.swe ?? 80)}</strong></span>
                 <span>UI <strong>${esc(r.ui ?? 78)}</strong></span>
-                <span>MTH <strong>${esc(r.math ?? 78)}</strong></span>
+                <span>MATH <strong>${esc(r.math ?? 78)}</strong></span>
                 <span>SEC <strong>${esc(r.sec ?? 75)}</strong></span>
-                <span>WRI <strong>${esc(r.prose ?? 78)}</strong></span>
+                <span>PROSE <strong>${esc(r.prose ?? 78)}</strong></span>
                 <span>AGY <strong>${esc(r.agency ?? 72)}</strong></span>
               </div>
             </div>
@@ -3253,7 +3253,7 @@
         </div>
         <div class="conclave-ranks-actions">
           ${streakBanner}
-          <button type="button" class="button button-quiet" id="conclave-ranks-refresh">Refresh</button>
+          <button type="button" class="button button-secondary" id="conclave-ranks-refresh">Refresh</button>
         </div>
       </div>
       ${rows.length ? `<ol class="conclave-ranks-list">${rows.map((r, i) => `

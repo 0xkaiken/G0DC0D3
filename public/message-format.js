@@ -4,27 +4,93 @@ function messageEscape(value) {
 }
 
 const TEX_SYMBOLS = Object.freeze({
-  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', theta: 'θ',
-  lambda: 'λ', mu: 'μ', pi: 'π', sigma: 'σ', tau: 'τ', phi: 'φ', omega: 'ω',
-  Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Pi: 'Π', Sigma: 'Σ', Omega: 'Ω',
-  rightarrow: '→', to: '→', leftarrow: '←', Rightarrow: '⇒', Leftarrow: '⇐', leftrightarrow: '↔',
-  leq: '≤', le: '≤', geq: '≥', ge: '≥', neq: '≠', ne: '≠', approx: '≈', equiv: '≡',
-  times: '×', cdot: '·', pm: '±', mp: '∓', infty: '∞', sum: '∑', prod: '∏', int: '∫',
-  partial: '∂', nabla: '∇', forall: '∀', exists: '∃', in: '∈', notin: '∉', subset: '⊂',
-  cup: '∪', cap: '∩', sqrt: '√', deg: '°', ldots: '…', cdots: '⋯'
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε', theta: 'θ',
+  lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
+  Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+  rightarrow: '→', to: '→', mapsto: '↦', leftarrow: '←', Rightarrow: '⇒', Leftarrow: '⇐', leftrightarrow: '↔', Leftrightarrow: '⇔',
+  leq: '≤', le: '≤', geq: '≥', ge: '≥', neq: '≠', ne: '≠', approx: '≈', equiv: '≡', sim: '∼', propto: '∝',
+  times: '×', div: '÷', cdot: '·', pm: '±', mp: '∓', infty: '∞', sum: '∑', prod: '∏', int: '∫',
+  partial: '∂', nabla: '∇', forall: '∀', exists: '∃', in: '∈', notin: '∉', subset: '⊂', subseteq: '⊆',
+  cup: '∪', cap: '∩', sqrt: '√', deg: '°', ldots: '…', cdots: '⋯', top: '⊤', bot: '⊥', perp: '⊥',
+  langle: '⟨', rangle: '⟩', ell: 'ℓ', hbar: 'ℏ', Re: 'ℜ', Im: 'ℑ'
 });
 
-function formatMathTex(raw) {
-  let out = messageEscape(String(raw || '').trim());
+const TEX_BLACKBOARD = Object.freeze({ R: 'ℝ', N: 'ℕ', Z: 'ℤ', Q: 'ℚ', C: 'ℂ', E: '𝔼', P: 'ℙ', F: '𝔽' });
+
+function readBalancedBraces(str, startIdx) {
+  if (str[startIdx] !== '{') return null;
+  let depth = 0;
+  for (let i = startIdx; i < str.length; i++) {
+    if (str[i] === '{') depth++;
+    else if (str[i] === '}') {
+      depth--;
+      if (depth === 0) return { content: str.slice(startIdx + 1, i), end: i + 1 };
+    }
+  }
+  return null;
+}
+
+function replaceTexCommand1(str, cmd, render) {
+  let out = '', i = 0;
+  const needle = `\\${cmd}{`;
+  while (i < str.length) {
+    const idx = str.indexOf(needle, i);
+    if (idx < 0) { out += str.slice(i); break; }
+    out += str.slice(i, idx);
+    const arg = readBalancedBraces(str, idx + needle.length - 1);
+    if (!arg) { out += needle; i = idx + needle.length; continue; }
+    out += render(arg.content);
+    i = arg.end;
+  }
+  return out;
+}
+
+function replaceTexFrac(str) {
+  let out = '', i = 0;
+  const needle = '\\frac{';
+  while (i < str.length) {
+    const idx = str.indexOf(needle, i);
+    if (idx < 0) { out += str.slice(i); break; }
+    out += str.slice(i, idx);
+    const num = readBalancedBraces(str, idx + needle.length - 1);
+    if (!num) { out += needle; i = idx + needle.length; continue; }
+    let nextIdx = num.end;
+    while (nextIdx < str.length && /\s/.test(str[nextIdx])) nextIdx++;
+    const den = readBalancedBraces(str, nextIdx);
+    if (!den) { out += str.slice(idx, num.end); i = num.end; continue; }
+    out += `<span class="md-math-frac"><span class="md-math-num">${formatMathTexInner(num.content)}</span><span class="md-math-den">${formatMathTexInner(den.content)}</span></span>`;
+    i = den.end;
+  }
+  return out;
+}
+
+function formatMathTexInner(escaped) {
+  let out = String(escaped || '');
+  out = out.replace(/\\(?:left|right)\s*([()[\]|.]|\\[{}|])/g, (_, d) => d === '.' ? '' : d.replace(/^\\/, ''));
+  out = out.replace(/\\[!,:;]|\\q?quad\b/g, ' ');
+  out = replaceTexCommand1(out, 'mathbb', c => c.split('').map(ch => TEX_BLACKBOARD[ch] || ch).join(''));
+  out = replaceTexCommand1(out, 'operatorname', c => `<span class="md-math-op">${c}</span>`);
+  out = replaceTexCommand1(out, 'text', c => `<span class="md-math-text">${c}</span>`);
+  out = replaceTexCommand1(out, 'mathrm', c => `<span class="md-math-op">${c}</span>`);
+  out = replaceTexCommand1(out, 'mathbf', c => `<strong>${c}</strong>`);
+  out = replaceTexFrac(out);
+  out = replaceTexCommand1(out, 'sqrt', c => `<span class="md-math-sqrt">√<span class="md-math-radicand">${formatMathTexInner(c)}</span></span>`);
   out = out.replace(/\\([A-Za-z]+)/g, (m, name) => Object.hasOwn(TEX_SYMBOLS, name) ? TEX_SYMBOLS[name] : m);
-  out = out.replace(/\^\{([^}]+)\}/g, '<sup>$1</sup>').replace(/\^([A-Za-z0-9+-])/g, '<sup>$1</sup>');
+  out = out.replace(/\^\{([^}]+)\}/g, '<sup>$1</sup>').replace(/\^([A-Za-z0-9+-⊤⊥])/g, '<sup>$1</sup>');
   out = out.replace(/_\{([^}]+)\}/g, '<sub>$1</sub>').replace(/_([A-Za-z0-9])/g, '<sub>$1</sub>');
   return out;
 }
 
+function formatMathTex(raw) {
+  return formatMathTexInner(messageEscape(String(raw || '').trim()));
+}
+
 function messageInline(text, depth = 0) {
   if (depth > 2) return messageEscape(text);
-  const source = String(text);
+  // Protect escaped literal dollar signs (\$ -> sentinel) before inline math tokenization so currency like \$1.50 never breaks downstream $...$ math.
+  const ESC_DOLLAR = '\uE001';
+  const source = String(text).replace(/\\\$/g, ESC_DOLLAR);
+  const unesc = str => messageEscape(str).replaceAll(ESC_DOLLAR, '$');
   // Single linear pass: index every maximal backtick run, then link each run
   // to the next run of the same length so code-span closers are O(1) lookups.
   const runs = [], runAt = new Map();
@@ -41,13 +107,14 @@ function messageInline(text, depth = 0) {
     closer[r] = lastByLen.get(runs[r][1]);
     lastByLen.set(runs[r][1], r);
   }
-  const spans = /(`+)|\*\*((?:`[^`\n]+`|[^*`\n]|\*(?!\*))+)\*\*|\*([^*\n]+)\*|~~([^~\n]+)~~|\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)|(?<![\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g;
+  const spans = /(`+)|\*\*((?:`[^`\n]+`|[^*`\n]|\*(?!\*))+)\*\*|\*([^*\n]+)\*|(?<![A-Za-z0-9_])_([^_\n]+?)_(?![A-Za-z0-9_])|~~([^~\n]+)~~|\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)|(?<![\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g;
   let html = '', end = 0, newline = -1, match;
   while ((match = spans.exec(source))) {
-    const [whole, ticks, strong, em, strike, label, url, inlineMath] = match;
+    const [whole, ticks, strong, emStar, emUnder, strike, label, url, inlineMath] = match;
+    const em = emStar !== undefined ? emStar : emUnder;
     if (inlineMath !== undefined) {
       // Skip likely currency spans (e.g. "$100 and $200") that contain no math operators or LaTeX macros.
-      if (/^\d[\d,.\s]*(?:[kKmMbB])?$/.test(inlineMath) || (!/[\\^_=+\-*/<>α-ωΑ-Ω]/.test(inlineMath) && /\s/.test(inlineMath))) {
+      if (/^\d[\d,.\s]*(?:[kKmMbB])?$/.test(inlineMath) || (!/[\\^_=+\-*/<>()α-ωΑ-Ω]/.test(inlineMath) && /\s/.test(inlineMath))) {
         spans.lastIndex = match.index + 1;
         continue;
       }
@@ -68,22 +135,22 @@ function messageInline(text, depth = 0) {
       }
       const close = closer[runAt.get(match.index)];
       if (close === undefined || runs[close][0] > newline || runs[close][0] === open) continue;
-      let code = source.slice(open, runs[close][0]);
+      let code = source.slice(open, runs[close][0]).replaceAll(ESC_DOLLAR, '\\$');
       if (ticks.length > 1 && code.length > 2 && code[0] === ' ' && code[code.length - 1] === ' ' && code.trim()) code = code.slice(1, -1);
-      html += messageEscape(source.slice(end, match.index)) + '<code>' + messageEscape(code) + '</code>';
+      html += unesc(source.slice(end, match.index)) + '<code>' + messageEscape(code) + '</code>';
       end = runs[close][0] + ticks.length;
       spans.lastIndex = end;
       continue;
     }
-    html += messageEscape(source.slice(end, match.index));
-    if (strong !== undefined) html += '<strong>' + messageInline(strong, depth + 1) + '</strong>';
-    else if (em !== undefined) html += '<em>' + messageInline(em, depth + 1) + '</em>';
-    else if (strike !== undefined) html += '<del>' + messageInline(strike, depth + 1) + '</del>';
-    else if (inlineMath !== undefined) html += '<span class="md-math-inline">' + formatMathTex(inlineMath) + '</span>';
-    else html += '<a href="' + messageEscape(url) + '" target="_blank" rel="noopener noreferrer">' + messageEscape(label) + '</a>';
+    html += unesc(source.slice(end, match.index));
+    if (strong !== undefined) html += '<strong>' + messageInline(strong.replaceAll(ESC_DOLLAR, '\\$'), depth + 1) + '</strong>';
+    else if (em !== undefined) html += '<em>' + messageInline(em.replaceAll(ESC_DOLLAR, '\\$'), depth + 1) + '</em>';
+    else if (strike !== undefined) html += '<del>' + messageInline(strike.replaceAll(ESC_DOLLAR, '\\$'), depth + 1) + '</del>';
+    else if (inlineMath !== undefined) html += '<span class="md-math-inline">' + formatMathTex(inlineMath.replaceAll(ESC_DOLLAR, '$')) + '</span>';
+    else html += '<a href="' + messageEscape(url) + '" target="_blank" rel="noopener noreferrer">' + unesc(label) + '</a>';
     end = match.index + whole.length;
   }
-  return html + messageEscape(source.slice(end));
+  return html + unesc(source.slice(end));
 }
 
 const CODE_LANG_ALIASES = Object.freeze({
@@ -147,11 +214,11 @@ function highlightCodeLine(line, language) {
   return messageEscape(line);
 }
 
-function wrapCodeLines(highlightedHtml) {
+function splitHighlightedLines(highlightedHtml) {
   const rawLines = String(highlightedHtml).split('\n');
   if (rawLines.length > 1 && rawLines[rawLines.length - 1] === '') rawLines.pop();
   const openTags = [];
-  const wrapped = rawLines.map(line => {
+  return rawLines.map(line => {
     const prefix = openTags.join('');
     const tagRe = /<\/?span\b[^>]*>/gi;
     let m;
@@ -160,10 +227,12 @@ function wrapCodeLines(highlightedHtml) {
       else openTags.push(m[0]);
     }
     const suffix = openTags.length ? '</span>'.repeat(openTags.length) : '';
-    const content = line ? `${prefix}${line}${suffix}` : '';
-    return `<span class="code-line">${content}</span>`;
+    return line ? `${prefix}${line}${suffix}` : '';
   });
-  return wrapped.join('\n');
+}
+
+function wrapCodeLines(highlightedHtml) {
+  return splitHighlightedLines(highlightedHtml).map(content => `<span class="code-line">${content}</span>`).join('\n');
 }
 
 function messageMarkdown(text) {
@@ -172,6 +241,9 @@ function messageMarkdown(text) {
   for (let i = 0; i < lines.length;) {
     const line = lines[i];
     if (!line.trim()) { i++; continue; }
+
+    // Strip raw standalone protocol markers (e.g. PLAN_READY) from rendered assistant prose
+    if (/^\s*PLAN_READY\s*$/.test(line)) { i++; continue; }
 
     // Horizontal rule
     if (/^(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { blocks.push('<hr>'); i++; continue; }
@@ -289,7 +361,7 @@ function messageMarkdown(text) {
       }
       const headHtml = headers.map((h, j) => `<th class="md-align-${aligns[j] || 'left'}">${messageInline(h)}</th>`).join('');
       const bodyHtml = rows.map(row => `<tr>${row.map((c, j) => `<td class="md-align-${aligns[j] || 'left'}">${messageInline(c)}</td>`).join('')}</tr>`).join('');
-      blocks.push(`<table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table>`); continue;
+      blocks.push(`<div class="md-table-scroll"><table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></div>`); continue;
     }
 
     // Paragraph

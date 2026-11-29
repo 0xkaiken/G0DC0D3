@@ -440,16 +440,20 @@ function errorIn(selector, error) {
   target.textContent = msg;
   target.classList.remove('hidden');
 }
+let toastHideTimer = null;
 function toast(message) {
   const el = $('#toast');
   if (!el) return;
+  clearTimeout(toastTimer);
+  clearTimeout(toastHideTimer);
   el.textContent = message;
   el.classList.remove('hidden');
   try { if (typeof el.showPopover === 'function' && !el.matches(':popover-open')) el.showPopover(); } catch {}
-  clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    try { if (typeof el.hidePopover === 'function' && el.matches(':popover-open')) el.hidePopover(); } catch {}
     el.classList.add('hidden');
+    toastHideTimer = setTimeout(() => {
+      try { if (el.classList.contains('hidden') && typeof el.hidePopover === 'function' && el.matches(':popover-open')) el.hidePopover(); } catch {}
+    }, 240);
   }, 4000);
 }
 
@@ -542,10 +546,14 @@ function resizeComposer() {
   input.style.height = `${Math.min(180, Math.max(48, input.scrollHeight))}px`;
 }
 
+let autoFollowPinned = true;
 function updateLatestButton() {
   const scroller = $('#task-content');
-  setVisible('#jump-latest', Boolean(selectedId) && currentTab === 'timeline'
-    && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 95);
+  if (!scroller) return;
+  const distFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+  if (distFromBottom <= 28) autoFollowPinned = true;
+  else if (distFromBottom > 95) autoFollowPinned = false;
+  setVisible('#jump-latest', Boolean(selectedId) && currentTab === 'timeline' && distFromBottom > 95);
 }
 
 function extractDraftFileMentions(text, files) {
@@ -859,9 +867,9 @@ async function setEffortLevel(task, level) {
 function renderPlanReadyBanner(task, loading = false) {
   const banner = $('#plan-ready-banner');
   if (!banner) return;
-  const pausedOrWaiting = Boolean(task && task.planMode === true && !ACTIVE.has(task.status) && !TERMINAL.has(task.status) && !task.draining && task.status !== 'queued');
+  const planActuallyReady = Boolean(task && task.planMode === true && task.blocker?.code === 'PLAN_READY' && !ACTIVE.has(task.status) && !TERMINAL.has(task.status) && !task.draining && task.status !== 'queued');
   const dismissed = Boolean(task && planBannerDismissedVersion.get(task.id) === Number(task.version));
-  const show = pausedOrWaiting && !dismissed;
+  const show = planActuallyReady && !dismissed;
   setVisible('#plan-ready-banner', show);
   if (!show) return;
   const approveBtn = $('#plan-approve-build');
@@ -2258,6 +2266,7 @@ function chooseTab(name) {
     tabScrollPositions.set(`${scopeKey}:${currentTab}`, scroller.scrollTop);
   }
   currentTab = name;
+  document.body.dataset.workspaceTab = name;
   $$('.workspace-tab').forEach((element) => { const active = element.dataset.tab === name; element.classList.toggle('active', active); element.setAttribute('aria-selected', String(active)); element.tabIndex = active ? 0 : -1; });
   ['timeline', 'changes', 'files', 'commands', 'activity'].forEach((tab) => setVisible(`#panel-${tab}`, tab === name));
   scroller?.setAttribute('aria-label', `${name === 'timeline' ? 'Conversation' : humanize(name)} content`);
@@ -4387,28 +4396,51 @@ async function disconnectCli(id) {
   }
 }
 
+const PINNED_TASKS_KEY = 'g0dc0d3.pinnedTasks.v1';
+const pinnedTaskIds = new Set((() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PINNED_TASKS_KEY) || '[]');
+    return Array.isArray(raw) ? raw.filter(id => typeof id === 'string') : [];
+  } catch { return []; }
+})());
+function togglePinTask(id) {
+  if (!id) return false;
+  let pinned;
+  if (pinnedTaskIds.has(id)) { pinnedTaskIds.delete(id); pinned = false; }
+  else { pinnedTaskIds.add(id); pinned = true; }
+  try { localStorage.setItem(PINNED_TASKS_KEY, JSON.stringify([...pinnedTaskIds])); } catch {}
+  renderTasks(true);
+  toast(pinned ? 'Pinned conversation.' : 'Unpinned conversation.');
+  return pinned;
+}
+
 function renderTasks(force = false) {
   if ($('#task-list .inline-rename-input')) return;
   const query = $('#task-search').value.trim().toLowerCase();
-  const signature = JSON.stringify([state.tasks.map(task => [task.id, task.title, task.status, task.updatedAt, task.outcome?.label, Boolean(task.pendingApproval), projectLabel(task)]), selectedId, query]);
+  const signature = JSON.stringify([state.tasks.map(task => [task.id, task.title, task.status, task.updatedAt, task.outcome?.label, Boolean(task.pendingApproval), projectLabel(task), pinnedTaskIds.has(task.id)]), selectedId, query]);
   if (!force && signature === listSignature) return;
   listSignature = signature;
   setText('#task-count', state.tasks.length);
   const tasks = state.tasks.filter(task => `${task.title ?? ''} ${projectLabel(task)} ${task.id}`.toLowerCase().includes(query));
   const groups = new Map();
-  for (const task of tasks) {
+  const pinnedList = tasks.filter(t => pinnedTaskIds.has(t.id));
+  const unpinnedList = tasks.filter(t => !pinnedTaskIds.has(t.id));
+  if (pinnedList.length) groups.set('__pinned__', { label: 'Pinned', tasks: pinnedList, pinned: true });
+  for (const task of unpinnedList) {
     const key = task.sourcePath || task.fixtureId || 'conversations';
-    if (!groups.has(key)) groups.set(key, { label: projectLabel(task) || 'Recent', tasks: [] });
+    if (!groups.has(key)) groups.set(key, { label: projectLabel(task) || 'Recent', tasks: [], pinned: false });
     groups.get(key).tasks.push(task);
   }
   const showGroupHeadings = groups.size > 1 || [...groups.keys()].some(k => k !== 'conversations');
+  const pinSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 3.5 4 4-2 2 .8 4.2-2.8-2.8-3.8 3.8-1-1 3.8-3.8-2.8-2.8L12.5 3.5ZM4.5 15.5 8 12"/></svg>';
   const retitleSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 16.5 12 8m-2-2 2 2m1.8-4.8v2.2m0 4.4V12m-2.2-2.2h2.2m2.2 0h2.2"/></svg>';
   const renameSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 3.5a2.1 2.1 0 0 1 3 3L7 16l-4 1 1-4 9.5-9.5Z"/></svg>';
   const deleteSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 6h10M8 6V4h4v2M6.5 6l.7 10h5.6l.7-10"/></svg>';
-  $('#task-list').innerHTML = tasks.length ? [...groups.values()].map(group => `<section class="task-project-group">${showGroupHeadings ? `<h3 class="task-project-heading" title="${escapeHTML(group.label)}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5l2 2h7v9H3z"/></svg><span>${escapeHTML(group.label)}</span></h3>` : ''}${group.tasks.map(task => {
+  $('#task-list').innerHTML = tasks.length ? [...groups.values()].map(group => `<section class="task-project-group${group.pinned ? ' is-pinned-group' : ''}">${showGroupHeadings ? `<h3 class="task-project-heading" title="${escapeHTML(group.label)}">${group.pinned ? pinSvg : '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5l2 2h7v9H3z"/></svg>'}<span>${escapeHTML(group.label)}</span></h3>` : ''}${group.tasks.map(task => {
     const busy = ACTIVE.has(task.status) || task.draining;
     const isRetitling = retitlingTasks.has(task.id);
-    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}" data-task-row="${escapeHTML(task.id)}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${escapeHTML(task.id)}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${escapeHTML(task.title || 'Untitled task')} — ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${escapeHTML(task.title || 'Untitled task')}</span>${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pip" title="Approval required">!</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions">${!task.fixtureId ? `<button type="button" class="icon-button task-row-action task-row-retitle" data-retitle-task="${escapeHTML(task.id)}" ${isRetitling ? 'disabled' : ''} title="${isRetitling ? 'Generating title…' : 'Auto-title with flair (/retitle)'}" aria-label="Auto-title ${escapeHTML(task.title || 'conversation')}">${retitleSvg}</button>` : ''}<button type="button" class="icon-button task-row-action" data-rename-task="${escapeHTML(task.id)}" title="Rename conversation" aria-label="Rename ${escapeHTML(task.title || 'conversation')}">${renameSvg}</button>${!busy ? `<button type="button" class="icon-button task-row-action task-row-delete" data-delete-task="${escapeHTML(task.id)}" title="Delete conversation" aria-label="Delete ${escapeHTML(task.title || 'conversation')}">${deleteSvg}</button>` : ''}</span></div>`;
+    const isPinned = pinnedTaskIds.has(task.id);
+    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}${isPinned ? ' is-pinned' : ''}" data-task-row="${escapeHTML(task.id)}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${escapeHTML(task.id)}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${escapeHTML(task.title || 'Untitled task')} — ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${escapeHTML(task.title || 'Untitled task')}</span>${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pip" title="Approval required">!</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action task-row-pin${isPinned ? ' is-active' : ''}" data-pin-task="${escapeHTML(task.id)}" aria-pressed="${isPinned ? 'true' : 'false'}" title="${isPinned ? 'Unpin conversation' : 'Pin conversation'}" aria-label="${isPinned ? 'Unpin' : 'Pin'} ${escapeHTML(task.title || 'conversation')}">${pinSvg}</button>${!task.fixtureId ? `<button type="button" class="icon-button task-row-action task-row-retitle" data-retitle-task="${escapeHTML(task.id)}" ${isRetitling ? 'disabled' : ''} title="${isRetitling ? 'Generating title…' : 'Auto-title with flair (/retitle)'}" aria-label="Auto-title ${escapeHTML(task.title || 'conversation')}">${retitleSvg}</button>` : ''}<button type="button" class="icon-button task-row-action" data-rename-task="${escapeHTML(task.id)}" title="Rename conversation" aria-label="Rename ${escapeHTML(task.title || 'conversation')}">${renameSvg}</button>${!busy ? `<button type="button" class="icon-button task-row-action task-row-delete" data-delete-task="${escapeHTML(task.id)}" title="Delete conversation" aria-label="Delete ${escapeHTML(task.title || 'conversation')}">${deleteSvg}</button>` : ''}</span></div>`;
   }).join('')}</section>`).join('') : `<p class="sidebar-empty">${query ? 'No matching conversations.' : 'Your conversations will appear here.'}</p>`;
 }
 
@@ -4605,7 +4637,7 @@ function eventDescription(event) {
     'tools.superseded': ['Remaining tools superseded', '·', '', data.reason ?? ''],
     'task.status': [`Task ${humanize(data.status ?? data.to ?? '')}`, '·', '', data.reason ?? data.message ?? ''],
     'race.dispatched': [data.stage==='grade'?'Grading anonymous drafts':'Drafting in parallel','↗','',(data.models || []).join(' · ')],
-    'race.result': [data.stage==='grade'?'Judge finished':'Writer finished','↙','',data.providerId+' · '+data.status+' · '+duration(data.durationMs)],
+    'race.result': [data.stage==='grade'?'Judge finished':'Writer finished','↙','',[data.providerId || 'model', data.status || (data.ok === false ? (data.error || 'failed') : 'done'), duration(data.durationMs)].filter(Boolean).join(' · ')],
     'model.request': ['Model request', '↗', '', [data.providerId ?? data.provider ?? data.model, data.strategy ? `strategy: ${data.strategy}` : '', data.call ? `call ${data.call}` : ''].filter(Boolean).join(' · ')],
     'model.response': [data.superseded ? 'Response superseded by new instructions' : 'Model response', '↙', '', data.superseded ? data.reason : data.text ?? data.response?.text ?? data.response?.message ?? data.message ?? ''],
     'model.interrupted': ['Model request interrupted', '■', '', `${data.providerId} · ${data.reason} after ${data.durationMs} ms`],
@@ -4684,8 +4716,9 @@ function conversationMessage({ role, text, time, provider, key, raw, outcome, th
   const long = role === 'user' && String(text).length > 1800;
   const expandedKey = `message-${key}`;
   const thinkingKey = `thinking-${key}`;
+  const thinkingOpen = openDetails.has(thinkingKey) || (qolPrefs.expandThinking && !userClosedDetails.has(thinkingKey));
   const thinkingHtml = role === 'assistant' && typeof thinking === 'string' && thinking.trim()
-    ? `<details class="thinking-block" data-disclosure="${escapeHTML(thinkingKey)}" ${(openDetails.has(thinkingKey) || qolPrefs.expandThinking) ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span>Reasoning</span><span class="thinking-meta">${escapeHTML(thinking.trim().length.toLocaleString())} chars</span></summary><pre class="thinking-body" tabindex="0" role="region" aria-label="Model reasoning">${escapeHTML(thinking.trim())}</pre></details>`
+    ? `<details class="thinking-block" data-disclosure="${escapeHTML(thinkingKey)}" ${thinkingOpen ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span>Reasoning</span><span class="thinking-meta">${escapeHTML(thinking.trim().length.toLocaleString())} chars</span></summary><pre class="thinking-body" tabindex="0" role="region" aria-label="Model reasoning">${escapeHTML(thinking.trim())}</pre></details>`
     : '';
   const attList = role === 'user' && Array.isArray(attachments) ? attachments.filter(a => typeof a?.dataUrl === 'string' && /^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(a.dataUrl)) : [];
   const attachmentsHtml = attList.length
@@ -4956,7 +4989,8 @@ function conversationWork(events, openDetails) {
     const toolName = String(d.name || '');
     const args = d.args || {};
     const res = d.result || {};
-    const rawDisclosure = `<details class="live-rail-raw"><summary>Raw payload</summary><pre class="live-rail-peek" tabindex="0">${escapeHTML(pretty(d))}</pre></details>`;
+    const rawKey = `raw-tool-${ev?.id ?? ev?.seq ?? toolName}`;
+    const rawDisclosure = `<details class="live-rail-raw" data-disclosure="${escapeHTML(rawKey)}" ${openDetails.has(rawKey) ? 'open' : ''}><summary>Raw payload</summary><pre class="live-rail-peek" tabindex="0">${escapeHTML(pretty(d))}</pre></details>`;
     if (toolName === 'repo.read' && typeof res.content === 'string') {
       const filePath = String(res.path || args.path || 'file');
       const ext = filePath.includes('.') ? filePath.split('.').pop().toLowerCase() : '';
@@ -5015,15 +5049,26 @@ function conversationWork(events, openDetails) {
   return `<details class="work-group work-group-rail" data-disclosure="${escapeHTML(key)}" ${openDetails.has(key) ? 'open' : ''}><summary class="work-group-summary"><span class="work-group-title">${escapeHTML(title)}</span><span class="work-group-outcome">${escapeHTML(summary)}</span></summary>${fileChips}<div class="live-rail-list work-group-body">${rowsHtml}</div></details>`;
 }
 
+const userClosedDetails = new Set();
+
 function renderTimeline(events, total, task) {
   const panel = $('#panel-timeline');
   const openDetails = new Set($$('details[open][data-disclosure]', panel).map((element) => element.dataset.disclosure));
+  $$('details[data-disclosure]:not([open])', panel).forEach(el => {
+    if (el.dataset.userToggled === '1') userClosedDetails.add(el.dataset.disclosure);
+  });
+  openDetails.forEach(k => userClosedDetails.delete(k));
   const codeBlockStates = new Map();
+  const codeBlockWrapStates = new Map();
   panel.querySelectorAll('.message[data-message]').forEach(msgEl => {
     const mKey = msgEl.dataset.message;
     msgEl.querySelectorAll('.message-code-block').forEach((blk, idx) => {
       if (blk.querySelector('[data-collapse-code]')) {
         codeBlockStates.set(`${mKey}::${idx}`, blk.classList.contains('is-collapsed'));
+      }
+      const pre = blk.querySelector('pre.message-code');
+      if (pre?.classList.contains('is-wrapped')) {
+        codeBlockWrapStates.set(`${mKey}::${idx}`, true);
       }
     });
   });
@@ -5034,14 +5079,21 @@ function renderTimeline(events, total, task) {
     ? [event, ...(event.data?.ids || []).map(id => followupById.get(id)).filter(Boolean).map(followup => ({ type: 'user.message', time: followup.appliedAt, data: followup }))]
     : [event]);
   const visibleFollowups = new Set(conversationEvents.filter((event) => event.type === 'user.message').map((event) => event.data?.id));
-  // A POST can return the updated task before polling returns its newer events.
-  // Merge missing canonical messages by time so an older reply cannot appear to
-  // answer a newly submitted instruction. Keep the existing ledger order intact.
+  // Merge missing canonical messages (e.g. immediately after POST or after conversation.rewound hides old user.message)
+  // anchoring rewound turns right at their conversation.rewound slot so regenerated replies always render AFTER the edited prompt.
   for (const followup of followups) {
     if (visibleFollowups.has(followup.id)) continue;
-    const time = followup.appliedAt || followup.createdAt;
+    const rewindIdx = conversationEvents.findIndex(ev => ev.type === 'conversation.rewound' && ev.data?.messageId === followup.id);
+    const time = followup.appliedAt || followup.createdAt || (rewindIdx >= 0 ? conversationEvents[rewindIdx].time : undefined);
     const synthetic = { type: 'user.message', time, data: followup };
-    const index = conversationEvents.findIndex((event) => Date.parse(event.time) > Date.parse(time));
+    if (rewindIdx >= 0) {
+      conversationEvents.splice(rewindIdx + 1, 0, synthetic);
+      continue;
+    }
+    const parsedTime = Date.parse(time);
+    const index = Number.isFinite(parsedTime)
+      ? conversationEvents.findIndex((event) => Date.parse(event.time) > parsedTime)
+      : -1;
     if (index < 0) conversationEvents.push(synthetic);
     else conversationEvents.splice(index, 0, synthetic);
   }
@@ -5276,38 +5328,85 @@ function renderTimeline(events, total, task) {
     messages.push(`<div class="report-refusal-bar">${showKeepRolling ? `<button type="button" class="button button-primary report-refusal-btn" data-continue-output="${escapeHTML(task.id)}" title="Continue seamlessly from where the output stopped">Keep rolling →</button>` : ''}${replyProv ? `<button type="button" class="button button-quiet report-refusal-btn" data-model-pref="pin" data-pref-id="${escapeHTML(replyProv)}" title="Pin ${escapeHTML(replyLabel)} higher in your waterfall">★ Prefer</button><button type="button" class="button button-quiet report-refusal-btn" data-model-pref="demote" data-pref-id="${escapeHTML(replyProv)}" title="Demote ${escapeHTML(replyLabel)} lower in your waterfall">⊘ Demote</button>` : ''}<button type="button" class="button button-quiet report-refusal-btn" data-report-refusal="${escapeHTML(task.id)}" title="Flag the last reply as a missed refusal to trigger G0DM0D3 retry/switch and train local refusal detection">↻ Missed refusal? Retry / Switch</button></div>`);
   }
   panel.innerHTML = `<div class="conversation">${messages.join('')}</div>`;
-  if (codeBlockStates.size) {
+  if (codeBlockStates.size || codeBlockWrapStates.size) {
     panel.querySelectorAll('.message[data-message]').forEach(msgEl => {
       const mKey = msgEl.dataset.message;
       msgEl.querySelectorAll('.message-code-block').forEach((blk, idx) => {
         const key = `${mKey}::${idx}`;
-        if (!codeBlockStates.has(key)) return;
-        const shouldCollapse = codeBlockStates.get(key);
-        blk.classList.toggle('is-collapsed', shouldCollapse);
-        const btn = blk.querySelector('[data-collapse-code]');
-        if (btn) {
-          btn.setAttribute('aria-expanded', String(!shouldCollapse));
-          btn.textContent = shouldCollapse ? 'Expand' : 'Collapse';
+        if (codeBlockStates.has(key)) {
+          const shouldCollapse = codeBlockStates.get(key);
+          blk.classList.toggle('is-collapsed', shouldCollapse);
+          const btn = blk.querySelector('[data-collapse-code]');
+          if (btn) {
+            btn.setAttribute('aria-expanded', String(!shouldCollapse));
+            btn.textContent = shouldCollapse ? 'Expand' : 'Collapse';
+          }
+        }
+        if (codeBlockWrapStates.get(key)) {
+          const pre = blk.querySelector('pre.message-code');
+          const wrapBtn = blk.querySelector('[data-wrap-code]');
+          pre?.classList.add('is-wrapped');
+          if (wrapBtn) {
+            wrapBtn.setAttribute('aria-pressed', 'true');
+            wrapBtn.classList.add('is-active');
+          }
         }
       });
     });
   }
   const knownFiles = new Set((selectedData?.files || []).map(f => f.path));
   if (knownFiles.size) {
+    const makeFileLinkBtn = (label, basePath, lineNum) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'inline-file-link';
+      btn.dataset.openWorkspaceFile = basePath;
+      if (Number.isInteger(lineNum) && lineNum > 0) btn.dataset.openWorkspaceLine = String(lineNum);
+      btn.title = lineNum ? `Open ${basePath} at line ${lineNum} in Files` : `Open ${basePath} in Files`;
+      btn.textContent = label;
+      return btn;
+    };
     panel.querySelectorAll('.message-assistant .message-body :not(pre) > code').forEach(codeEl => {
       const raw = codeEl.textContent.trim();
       const cleaned = raw.replace(/^\.\//, '');
+      const lineMatch = /:L?(\d+)(?:[-–]L?\d+)?$/.exec(cleaned);
       const basePath = cleaned.replace(/:L?\d+(?:[-–]L?\d+)?$/, '');
       if (knownFiles.has(basePath)) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'inline-file-link';
-        btn.dataset.openWorkspaceFile = basePath;
-        btn.title = `Open ${basePath} in Files`;
-        btn.textContent = raw;
-        codeEl.replaceWith(btn);
+        codeEl.replaceWith(makeFileLinkBtn(raw, basePath, lineMatch ? Number(lineMatch[1]) : null));
       }
     });
+    // Also linkify @path or @path:L10 diff-comment tokens in user & assistant text nodes
+    const walker = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.includes('@')) return NodeFilter.FILTER_REJECT;
+        const p = node.parentElement;
+        if (!p || !p.closest('.message-body') || p.closest('pre, code, button, a, summary')) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    const textNodes = [];
+    while (walker.nextNode()) textNodes.push(walker.currentNode);
+    const mentionRe = /(^|[\s([{"'])@((?:\.\/)?[A-Za-z0-9._/@-]+?)(?::L?(\d+)(?:[-–]L?\d+)?)?(?=$|[\s.,:;!?)\]}'"])/g;
+    for (const node of textNodes) {
+      const text = node.nodeValue;
+      let last = 0, m, changed = false;
+      const frag = document.createDocumentFragment();
+      while ((m = mentionRe.exec(text)) !== null) {
+        const prefix = m[1];
+        const basePath = m[2].replace(/^\.\//, '');
+        if (!knownFiles.has(basePath)) continue;
+        changed = true;
+        const start = m.index + prefix.length;
+        if (start > last) frag.append(text.slice(last, start));
+        const tokenLabel = m[0].slice(prefix.length);
+        frag.append(makeFileLinkBtn(tokenLabel, basePath, m[3] ? Number(m[3]) : null));
+        last = m.index + m[0].length;
+      }
+      if (changed) {
+        if (last < text.length) frag.append(text.slice(last));
+        node.replaceWith(frag);
+      }
+    }
   }
 }
 
@@ -6206,9 +6305,14 @@ function initPanelSplitters() {
     onApply: px => applyComposerHeight(px),
   });
 
-  // 4) Adaptive auto-compact observers for composer & task workspace
+  // 4) Adaptive auto-compact observers for composer & task workspace (RAF-deferred to prevent ResizeObserver loop warnings)
   if (typeof ResizeObserver === 'function') {
-    const adaptiveRO = new ResizeObserver(() => syncAdaptiveCompactUI());
+    let adaptiveRaf = 0;
+    const scheduleAdaptive = () => {
+      if (adaptiveRaf) return;
+      adaptiveRaf = requestAnimationFrame(() => { adaptiveRaf = 0; syncAdaptiveCompactUI(); });
+    };
+    const adaptiveRO = new ResizeObserver(scheduleAdaptive);
     if ($('#composer-shell')) adaptiveRO.observe($('#composer-shell'));
     if ($('#task-workspace')) adaptiveRO.observe($('#task-workspace'));
   }
@@ -6877,9 +6981,16 @@ function syncArtifactDockForTask(data, taskChanged) {
 
 let splitPaneFile = null;
 const sourceViewFiles = new Set();
+let fileJumpTarget = null;
 function renderFilePreview() {
   const file = selectedData?.files?.find(file => file.path === fileSelections.get(selectedId));
   if (!file) return;
+  const targetLine = (fileJumpTarget && fileJumpTarget.path === file.path) ? fileJumpTarget.line : null;
+  const highlightSlice = (sliceLines, ext) => {
+    if (typeof highlightCode !== 'function') return sliceLines.map(l => escapeHTML(l));
+    const html = highlightCode(sliceLines.join('\n'), ext);
+    return typeof splitHighlightedLines === 'function' ? splitHighlightedLines(html) : html.split('\n');
+  };
   const renderPane = (f, paneId) => {
     if (f.content === null) {
       return `<div class="editor-pane" id="${paneId}"><header class="file-preview-header"><code title="${escapeHTML(f.path)}">${escapeHTML(f.path)}</code>${paneId === 'pane-right' ? `<button type="button" class="button button-quiet" data-close-split>Close</button>` : ''}</header><div class="panel-empty"><div><h3>Binary file</h3><p>${Number.isFinite(f.bytes) ? `${f.bytes.toLocaleString()} bytes` : 'Binary content'} · text preview unavailable.</p></div></div></div>`;
@@ -6891,8 +7002,8 @@ function renderFilePreview() {
     const start = page * pageSize;
     const ext = f.path.includes('.') ? f.path.split('.').pop().toLowerCase() : '';
     const sliceLines = lines.slice(start, start + pageSize);
-    const hlLines = (typeof highlightCode === 'function' ? highlightCode(sliceLines.join('\n'), ext).split('\n') : sliceLines.map(l => escapeHTML(l)));
-    return `<div class="editor-pane" id="${paneId}"><header class="file-preview-header"><code title="${escapeHTML(f.path)}">${escapeHTML(f.path)}</code><button type="button" class="button button-quiet" data-copy-file>Copy</button>${paneId === 'pane-right' ? `<button type="button" class="button button-quiet" data-close-split>Close</button>` : `<button type="button" class="button button-quiet" data-split-view title="Open in split view">Split</button>`}</header><div class="file-code" tabindex="0" role="region" aria-label="File contents"><pre>${sliceLines.map((line, i) => `<span class="code-line"><span class="line-number" aria-hidden="true">${start + i + 1}</span><span class="line-content">${hlLines[i] || ' '}</span></span>`).join('')}</pre></div><footer class="file-preview-footer"><span>${lines.length > pageSize ? `Lines ${start + 1}–${Math.min(start + pageSize, lines.length)} of ${lines.length}` : `${lines.length} lines`} · Read only</span>${lines.length > pageSize ? `<div><button type="button" class="button button-quiet" data-file-page="-1" data-pane="${paneId}" ${page === 0 ? 'disabled' : ''}>Prev</button><button type="button" class="button button-quiet" data-file-page="1" data-pane="${paneId}" ${start + pageSize >= lines.length ? 'disabled' : ''}>Next</button></div>` : ''}</footer></div>`;
+    const hlLines = highlightSlice(sliceLines, ext);
+    return `<div class="editor-pane" id="${paneId}"><header class="file-preview-header"><code title="${escapeHTML(f.path)}">${escapeHTML(f.path)}</code><button type="button" class="button button-quiet" data-mention-file="${escapeHTML(f.path)}" title="Mention @${escapeHTML(f.path)} in chat">@ Mention</button><button type="button" class="button button-quiet" data-copy-file>Copy</button>${paneId === 'pane-right' ? `<button type="button" class="button button-quiet" data-close-split>Close</button>` : `<button type="button" class="button button-quiet" data-split-view title="Open in split view">Split</button>`}</header><div class="file-code" tabindex="0" role="region" aria-label="File contents"><pre>${sliceLines.map((line, i) => { const ln = start + i + 1; return `<span class="code-line${targetLine === ln ? ' is-target-line' : ''}" data-file-line="${ln}"><span class="line-number" aria-hidden="true">${ln}</span><span class="line-content">${hlLines[i] || ' '}</span></span>`; }).join('')}</pre></div><footer class="file-preview-footer"><span>${lines.length > pageSize ? `Lines ${start + 1}–${Math.min(start + pageSize, lines.length)} of ${lines.length}` : `${lines.length} lines`} · Read only</span>${lines.length > pageSize ? `<div><button type="button" class="button button-quiet" data-file-page="-1" data-pane="${paneId}" ${page === 0 ? 'disabled' : ''}>Prev</button><button type="button" class="button button-quiet" data-file-page="1" data-pane="${paneId}" ${start + pageSize >= lines.length ? 'disabled' : ''}>Next</button></div>` : ''}</footer></div>`;
   };
   const splitFile = splitPaneFile && selectedData?.files?.find(f => f.path === splitPaneFile);
   if (splitFile && splitFile.path !== file.path) {
@@ -6914,14 +7025,14 @@ function renderFilePreview() {
       : '';
     const ext = file.path.includes('.') ? file.path.split('.').pop().toLowerCase() : '';
     const sliceLines = lines.slice(start, start + pageSize);
-    const hlLines = (typeof highlightCode === 'function' ? highlightCode(sliceLines.join('\n'), ext).split('\n') : sliceLines.map(l => escapeHTML(l)));
-    $('#file-preview').innerHTML = `<header class="file-preview-header"><code title="${escapeHTML(file.path)}">${escapeHTML(file.path)}</code>${livePreviewBtn}<button type="button" class="button button-quiet" data-copy-file>Copy file</button><button type="button" class="button button-quiet" data-split-view title="Open another file in split view">Split</button></header><div class="file-code" tabindex="0" role="region" aria-label="File contents"><pre>${sliceLines.map((line, i) => `<span class="code-line"><span class="line-number" aria-hidden="true">${start + i + 1}</span><span class="line-content">${hlLines[i] || ' '}</span></span>`).join('')}</pre></div><footer class="file-preview-footer"><span>${lines.length > pageSize ? `Lines ${start + 1}–${Math.min(start + pageSize, lines.length)} of ${lines.length}` : `${lines.length} lines`} · Read only</span>${lines.length > pageSize ? `<div><button type="button" class="button button-quiet" data-file-page="-1" ${page === 0 ? 'disabled' : ''}>Previous</button><button type="button" class="button button-quiet" data-file-page="1" ${start + pageSize >= lines.length ? 'disabled' : ''}>Next</button></div>` : ''}</footer>`;
+    const hlLines = highlightSlice(sliceLines, ext);
+    $('#file-preview').innerHTML = `<header class="file-preview-header"><code title="${escapeHTML(file.path)}">${escapeHTML(file.path)}</code>${livePreviewBtn}<button type="button" class="button button-quiet" data-mention-file="${escapeHTML(file.path)}" title="Mention @${escapeHTML(file.path)} in chat">@ Mention</button><button type="button" class="button button-quiet" data-copy-file>Copy file</button><button type="button" class="button button-quiet" data-split-view title="Open another file in split view">Split</button></header><div class="file-code" tabindex="0" role="region" aria-label="File contents"><pre>${sliceLines.map((line, i) => { const ln = start + i + 1; return `<span class="code-line${targetLine === ln ? ' is-target-line' : ''}" data-file-line="${ln}"><span class="line-number" aria-hidden="true">${ln}</span><span class="line-content">${hlLines[i] || ' '}</span></span>`; }).join('')}</pre></div><footer class="file-preview-footer"><span>${lines.length > pageSize ? `Lines ${start + 1}–${Math.min(start + pageSize, lines.length)} of ${lines.length}` : `${lines.length} lines`} · Read only</span>${lines.length > pageSize ? `<div><button type="button" class="button button-quiet" data-file-page="-1" ${page === 0 ? 'disabled' : ''}>Previous</button><button type="button" class="button button-quiet" data-file-page="1" ${start + pageSize >= lines.length ? 'disabled' : ''}>Next</button></div>` : ''}</footer>`;
     if (typeof file.content === 'string' && richDocument(file.path) && !/\.html?$/i.test(file.path)) {
-      const sourceMode = sourceViewFiles.has(key);
+      const sourceMode = sourceViewFiles.has(key) || Boolean(targetLine);
       const toggle = document.createElement('button');
       toggle.type = 'button'; toggle.className = 'button button-quiet';
       toggle.textContent = sourceMode ? 'Preview' : 'Source';
-      toggle.onclick = () => { if (sourceMode) sourceViewFiles.delete(key); else sourceViewFiles.add(key); renderFilePreview(); };
+      toggle.onclick = () => { if (sourceMode) sourceViewFiles.delete(key); else sourceViewFiles.add(key); fileJumpTarget = null; renderFilePreview(); };
       $('#file-preview .file-preview-header').append(toggle);
       if (!sourceMode) {
         const pane = $('#file-preview .file-code');
@@ -6930,6 +7041,12 @@ function renderFilePreview() {
         $('#file-preview .file-preview-footer').hidden = true;
       }
     }
+  }
+  if (targetLine) {
+    requestAnimationFrame(() => {
+      const lineEl = $(`#file-preview [data-file-line="${targetLine}"]`);
+      lineEl?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
   }
 }
 
@@ -7034,6 +7151,7 @@ function renderCommands() {
     { kind: 'action', title: 'Sounds & Notifications Settings', detail: 'Configure optional chimes, sound packs, volume & OS notifications (/alerts)', keywords: 'sound chime audio notification alert banner bell volume dock /alerts /sounds /notifications', run: () => openSettings('notifications') },
     { kind: 'action', title: window.G0DAlerts?.get?.().muted ? 'Unmute Sounds & Notifications' : 'Mute Sounds & Notifications', detail: window.G0DAlerts?.get?.().muted ? 'Resume optional chimes and desktop alerts (/mute)' : 'Silence all chimes and desktop notifications — Do Not Disturb (/mute)', keywords: 'mute unmute silence quiet dnd do not disturb sound alert notification /mute', run: () => { if (!window.G0DAlerts) return; const next = !window.G0DAlerts.get().muted; window.G0DAlerts.update({ muted: next }); toast(next ? 'Sounds & notifications muted.' : 'Sounds & notifications unmuted.'); } },
     ...(task ? [
+      { kind: 'action', title: pinnedTaskIds.has(task.id) ? 'Unpin conversation' : 'Pin conversation', detail: pinnedTaskIds.has(task.id) ? 'Remove from Pinned group at top of sidebar' : 'Float this conversation to the top of your sidebar', keywords: 'pin unpin star favorite top sidebar', run: () => togglePinTask(task.id) },
       { kind: 'action', title: 'Rename conversation', detail: 'Edit the current conversation title', keywords: 'rename title name /rename', run: () => startInlineRename(task, $('#selected-title')) },
       { kind: 'action', title: 'Auto-title conversation (/retitle)', detail: 'Generate a fresh, witty title from this chat', keywords: 'retitle auto title name sparkle flair /retitle', run: () => retitleTaskAction(task) },
       { kind: 'action', title: 'Fork current task', detail: 'Branch into a new conversation', keywords: 'branch clone duplicate /fork', run: () => forkTaskAction(task) },
@@ -7431,11 +7549,21 @@ function buildStreamPreviewHtml(openDetails = null) {
   return `<div class="stream-preview"><div class="message message-assistant"><div class="message-avatar" aria-hidden="true"></div><div class="message-main">${thinkingPart}${textPart}${footPart}</div></div></div>`;
 }
 
+let streamFlushRaf = 0;
+function scheduleStreamFlush() {
+  if (streamFlushRaf) return;
+  streamFlushRaf = requestAnimationFrame(() => {
+    streamFlushRaf = 0;
+    updateLiveStreamSlot();
+  });
+}
+
 function updateLiveStreamSlot() {
   const slot = $('#stream-slot');
   if (!slot) return;
   const scroller = $('#task-content');
-  const wasNearBottom = Boolean(scroller && (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 140));
+  const distBefore = scroller ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) : 0;
+  const shouldFollow = Boolean(scroller && autoFollowPinned && distBefore < 95);
   if (!streamText && !streamThinking) { slot.innerHTML = ''; updateLatestButton(); return; }
   const existingThinking = $('.stream-thinking-body', slot);
   const existingCode = $('.stream-code-body', slot);
@@ -7495,7 +7623,7 @@ function updateLiveStreamSlot() {
     const rateEl = $('.stream-live-rate', slot);
     if (rateEl && streamText) rateEl.textContent = formatStreamVelocity();
   }
-  if (scroller && wasNearBottom) {
+  if (scroller && shouldFollow) {
     scroller.scrollTop = scroller.scrollHeight;
   }
   updateLatestButton();
@@ -7517,6 +7645,10 @@ function syncLiveElapsedTimer(active) {
   }
 }
 
+let streamBackoffMs = 0;
+let streamRetryUntil = 0;
+let streamLastTaskId = null;
+
 function manageStream(task) {
   const isActive = Boolean(task && ACTIVE.has(task.status));
   syncLiveElapsedTimer(isActive);
@@ -7531,6 +7663,8 @@ function manageStream(task) {
   }
   syncEnginePresence(task);
   if (shouldStream && streamTaskId !== task.id) {
+    if (streamLastTaskId === task.id && Date.now() < streamRetryUntil) return;
+    if (streamLastTaskId !== task.id) { streamBackoffMs = 0; streamRetryUntil = 0; streamLastTaskId = task.id; }
     disconnectStream();
     streamTaskId = task.id;
     streamText = '';
@@ -7545,6 +7679,8 @@ function manageStream(task) {
       let hadStreamError = false;
       source.onopen = () => {
         if (streamSource !== source || streamTaskId !== task.id) return;
+        streamBackoffMs = 0;
+        streamRetryUntil = 0;
         if (!hadStreamError) return;
         hadStreamError = false;
         streamText = '';
@@ -7586,13 +7722,13 @@ function manageStream(task) {
               ticker.textContent = snippet;
               ticker.classList.toggle('hidden', !snippet);
             }
-            updateLiveStreamSlot();
+            scheduleStreamFlush();
             syncEnginePresence(selectedData?.task || task);
           } else if (delta.type === 'text' && delta.text) {
             if (!streamText) streamTextStartedAt = Date.now();
             streamText += delta.text;
             streamToolName = '';
-            updateLiveStreamSlot();
+            scheduleStreamFlush();
             syncEnginePresence(selectedData?.task || task);
           } else if (delta.type === 'tool.start') {
             streamToolName = delta.name || '';
@@ -7667,8 +7803,11 @@ function manageStream(task) {
       };
       source.onerror = () => {
         if (streamSource !== source) return;
-        if (source.readyState === EventSource.CLOSED) disconnectStream();
-        else hadStreamError = true;
+        if (source.readyState === EventSource.CLOSED) {
+          streamBackoffMs = Math.min(15000, Math.max(1500, (streamBackoffMs || 750) * 2));
+          streamRetryUntil = Date.now() + streamBackoffMs;
+          disconnectStream();
+        } else hadStreamError = true;
       };
     } catch { disconnectStream(); }
   } else if (!shouldStream) {
@@ -8292,6 +8431,12 @@ document.addEventListener('click', (event) => {
     if (t && nameEl) startInlineRename(t, nameEl);
     return;
   }
+  const pinRowBtn = event.target.closest('[data-pin-task]');
+  if (pinRowBtn) {
+    event.stopPropagation();
+    togglePinTask(pinRowBtn.dataset.pinTask);
+    return;
+  }
   const deleteRowBtn = event.target.closest('[data-delete-task]');
   if (deleteRowBtn) {
     event.stopPropagation();
@@ -8430,9 +8575,34 @@ document.addEventListener('click', (event) => {
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     return;
   }
+  const mentionFileBtn = event.target.closest('[data-mention-file]');
+  if (mentionFileBtn) {
+    const filePath = mentionFileBtn.dataset.mentionFile;
+    const input = $('#composer-input');
+    if (filePath && input) {
+      const prefix = input.value && !/\s$/.test(input.value) ? ' ' : '';
+      input.value = `${input.value}${prefix}@${filePath} `;
+      captureComposerDraft();
+      resizeComposer();
+      renderComposer();
+      input.focus();
+      toast(`Mentioned @${filePath}`);
+    }
+    return;
+  }
   const openFileBtn = event.target.closest('[data-open-workspace-file]');
   if (openFileBtn && selectedId) {
-    fileSelections.set(selectedId, openFileBtn.dataset.openWorkspaceFile);
+    const filePath = openFileBtn.dataset.openWorkspaceFile;
+    const lineNum = Number(openFileBtn.dataset.openWorkspaceLine || 0);
+    fileSelections.set(selectedId, filePath);
+    if (Number.isInteger(lineNum) && lineNum > 0) {
+      const page = Math.floor((lineNum - 1) / 300);
+      filePages.set(`${selectedId}:${filePath}`, page);
+      filePages.set(`${selectedId}:${filePath}:pane-left`, page);
+      fileJumpTarget = { path: filePath, line: lineNum };
+    } else {
+      fileJumpTarget = null;
+    }
     renderFileTree();
     renderFilePreview();
     chooseTab('files');
@@ -9345,8 +9515,9 @@ function loadRecentProjects() {
   const seen = new Set();
   const pushItem = (rawPath, name, mode, lastUsed) => {
     const clean = normalizeProjectPath(rawPath);
-    if (!clean || seen.has(clean)) return;
-    seen.add(clean);
+    const dedupeKey = clean.replace(/^\/private\/(tmp|var)\//, '/$1/');
+    if (!clean || seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
     merged.push({
       path: clean,
       name: name || projectBaseName(clean),
@@ -9702,13 +9873,39 @@ $('#project-popover')?.addEventListener('click', event => {
   }
 });
 
-$('#project-popover')?.addEventListener('submit', event => {
+$('#project-popover')?.addEventListener('submit', async event => {
   const form = event.target.closest('[data-project-quick-form]');
   if (!form) return;
   event.preventDefault();
   const val = normalizeProjectPath(form.querySelector('[data-project-quick-input]')?.value || '');
   if (!val) return;
+  const submitBtn = form.querySelector('button[type="submit"]');
+  const showInlineErr = (msg) => {
+    let errEl = form.parentElement?.querySelector('.project-pop-inline-error');
+    if (!errEl) {
+      errEl = document.createElement('p');
+      errEl.className = 'project-pop-preview is-error project-pop-inline-error';
+      errEl.setAttribute('role', 'alert');
+      form.insertAdjacentElement('afterend', errEl);
+    }
+    errEl.textContent = msg;
+    toast(msg);
+  };
   const task = selectedData?.task;
+  if (task && task.workspaceKind !== 'conversation') {
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      await api('/api/workspaces/preview', { method: 'POST', body: JSON.stringify({ sourcePath: val }) });
+    } catch (err) {
+      if (submitBtn) submitBtn.disabled = false;
+      showInlineErr(err?.message || 'Could not inspect that project directory.');
+      return;
+    }
+    if (submitBtn) submitBtn.disabled = false;
+    closeProjectPopover();
+    openCreate(undefined, { source: 'project', sourcePath: val, objective: $('#composer-input').value, composerOrigin: selectedId || 'welcome' });
+    return;
+  }
   closeProjectPopover();
   if (task?.workspaceKind === 'conversation' && typeof window.openChatCode === 'function') {
     recordRecentProject(val, 'worktree');
@@ -9716,8 +9913,6 @@ $('#project-popover')?.addEventListener('submit', event => {
       const input = $('#tree-folder');
       if (input) input.value = val;
     });
-  } else if (task) {
-    openCreate(undefined, { source: 'project', sourcePath: val, objective: $('#composer-input').value, composerOrigin: selectedId || 'welcome' });
   } else {
     setPendingProject(val, pendingProject?.mode || 'copy', { notify: true });
     $('#composer-input')?.focus();
@@ -10692,11 +10887,27 @@ $('#godcode-open-fixtures')?.addEventListener('click', () => openCreate());
 $('#task-search').title = 'Find a task (⌘K / Ctrl+K)';
 $('#task-search').setAttribute('aria-keyshortcuts', 'Meta+K Control+K');
 $('#task-search').addEventListener('input', () => renderTasks(true));
+$('#panel-timeline')?.addEventListener('toggle', event => {
+  const det = event.target;
+  if (det?.matches?.('details[data-disclosure]')) {
+    det.dataset.userToggled = '1';
+    if (det.open) userClosedDetails.delete(det.dataset.disclosure);
+    else userClosedDetails.add(det.dataset.disclosure);
+  }
+}, true);
+$('#task-content').addEventListener('wheel', event => {
+  if (event.deltaY < 0) autoFollowPinned = false;
+}, { passive: true });
 $('#task-content').addEventListener('scroll', updateLatestButton, { passive: true });
-const latestResizeObs = new ResizeObserver(updateLatestButton);
+let latestResizeRaf = 0;
+const latestResizeObs = new ResizeObserver(() => {
+  if (latestResizeRaf) return;
+  latestResizeRaf = requestAnimationFrame(() => { latestResizeRaf = 0; updateLatestButton(); });
+});
 latestResizeObs.observe($('#task-content'));
 if ($('#panel-timeline')) latestResizeObs.observe($('#panel-timeline'));
 $('#jump-latest').addEventListener('click', () => {
+  autoFollowPinned = true;
   const scroller = $('#task-content');
   scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
   scroller.focus({ preventScroll: true });
@@ -11429,6 +11640,9 @@ function renderModelPicker() {
     resultsEl.scrollTop = prevScroll;
   }
   highlightPickerModel(Math.max(0, pickerModels.findIndex(p => p.id === previous)));
+  requestAnimationFrame(() => {
+    $('#model-picker-results [aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  });
   positionModelPicker();
 }
 

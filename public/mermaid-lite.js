@@ -28,7 +28,60 @@
     return null;
   }
 
-  function renderFlowchart(lines, dirRaw) {
+  function paletteFor(theme) {
+    const isLight = theme === 'light' || (theme !== 'dark' && typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'light');
+    return isLight
+      ? {
+          bg: '#faf9f7',
+          edge: '#2563eb',
+          edgeLblBg: '#ffffff',
+          edgeLblBorder: '#cbd5e1',
+          edgeLblText: '#334155',
+          nodeRectBg: '#f1f5f9',
+          nodeRectBorder: '#4f46e5',
+          nodeRoundBg: '#ecfdf5',
+          nodeRoundBorder: '#059669',
+          nodeCircleBg: '#eff6ff',
+          nodeCircleBorder: '#0284c7',
+          nodeDiamondBg: '#faf5ff',
+          nodeDiamondBorder: '#9333ea',
+          text: '#0f172a',
+          lifeline: '#94a3b8',
+          actorBg: '#eef2ff',
+          actorBorder: '#6366f1',
+          actorText: '#1e1b4b',
+          noteBg: '#fefce8',
+          noteBorder: '#ca8a04',
+          noteText: '#713f12',
+          msgText: '#1e293b',
+        }
+      : {
+          bg: '#0b0f1a',
+          edge: '#38bdf8',
+          edgeLblBg: '#0f172a',
+          edgeLblBorder: '#475569',
+          edgeLblText: '#cbd5e1',
+          nodeRectBg: '#181c2e',
+          nodeRectBorder: '#818cf8',
+          nodeRoundBg: '#12263a',
+          nodeRoundBorder: '#34d399',
+          nodeCircleBg: '#172554',
+          nodeCircleBorder: '#38bdf8',
+          nodeDiamondBg: '#2b1742',
+          nodeDiamondBorder: '#c084fc',
+          text: '#f8fafc',
+          lifeline: '#334155',
+          actorBg: '#1e1b4b',
+          actorBorder: '#8b5cf6',
+          actorText: '#f5f3ff',
+          noteBg: '#1e293b',
+          noteBorder: '#eab308',
+          noteText: '#fef08a',
+          msgText: '#e2e8f0',
+        };
+  }
+
+  function renderFlowchart(lines, dirRaw, pal) {
     const dir = /^(LR|RL)$/i.test(dirRaw) ? dirRaw.toUpperCase() : 'TD';
     const horiz = dir === 'LR' || dir === 'RL';
     const nodes = new Map();
@@ -144,34 +197,34 @@
       const sw = e.style === '==>' ? '3.2' : '2';
       const marker = e.style === '---' ? '' : ' marker-end="url(#m-arrow)"';
       const lbl = e.label
-        ? `<rect x="${mx - e.label.length * 4 - 8}" y="${my - 11}" width="${e.label.length * 8 + 16}" height="22" rx="6" fill="#0f172a" stroke="#475569" stroke-width="1"/><text x="${mx}" y="${my + 4}" text-anchor="middle" fill="#cbd5e1" font-size="11" font-family="system-ui, sans-serif">${esc(e.label)}</text>`
+        ? `<rect x="${mx - e.label.length * 4 - 8}" y="${my - 11}" width="${e.label.length * 8 + 16}" height="22" rx="6" fill="${pal.edgeLblBg}" stroke="${pal.edgeLblBorder}" stroke-width="1"/><text x="${mx}" y="${my + 4}" text-anchor="middle" fill="${pal.edgeLblText}" font-size="11" font-family="system-ui, sans-serif">${esc(e.label)}</text>`
         : '';
-      return `<path d="${d}" fill="none" stroke="#38bdf8" stroke-width="${sw}"${dash}${marker}/>${lbl}`;
+      return `<path d="${d}" fill="none" stroke="${pal.edge}" stroke-width="${sw}"${dash}${marker}/>${lbl}`;
     }).join('');
 
     const nodeSvg = [...coords.values()].map(({ x, y, w, h, cx, cy, node }) => {
       let shapeEl;
       if (node.shape === 'diamond') {
-        shapeEl = `<polygon points="${cx},${y} ${x + w},${cy} ${cx},${y + h} ${x},${cy}" fill="#2b1742" stroke="#c084fc" stroke-width="2.2"/>`;
+        shapeEl = `<polygon points="${cx},${y} ${x + w},${cy} ${cx},${y + h} ${x},${cy}" fill="${pal.nodeDiamondBg}" stroke="${pal.nodeDiamondBorder}" stroke-width="2.2"/>`;
       } else if (node.shape === 'circle') {
         const r = Math.min(w, h) / 2;
-        shapeEl = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="#172554" stroke="#38bdf8" stroke-width="2.2"/>`;
+        shapeEl = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${pal.nodeCircleBg}" stroke="${pal.nodeCircleBorder}" stroke-width="2.2"/>`;
       } else if (node.shape === 'stadium' || node.shape === 'round') {
-        shapeEl = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${node.shape === 'stadium' ? h / 2 : 12}" fill="#12263a" stroke="#34d399" stroke-width="2.2"/>`;
+        shapeEl = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${node.shape === 'stadium' ? h / 2 : 12}" fill="${pal.nodeRoundBg}" stroke="${pal.nodeRoundBorder}" stroke-width="2.2"/>`;
       } else {
-        shapeEl = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="#181c2e" stroke="#818cf8" stroke-width="2.2"/>`;
+        shapeEl = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${pal.nodeRectBg}" stroke="${pal.nodeRectBorder}" stroke-width="2.2"/>`;
       }
-      return `${shapeEl}<text x="${cx}" y="${cy + 5}" text-anchor="middle" fill="#f8fafc" font-size="13.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">${esc(node.label)}</text>`;
+      return `${shapeEl}<text x="${cx}" y="${cy + 5}" text-anchor="middle" fill="${pal.text}" font-size="13.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">${esc(node.label)}</text>`;
     }).join('');
 
-    return `<svg viewBox="0 0 ${svgW} ${svgH}" xmlns="http://www.w3.org/2000/svg"><title>Mermaid Flowchart</title><defs><marker id="m-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/></marker></defs><rect width="${svgW}" height="${svgH}" rx="16" fill="#0b0f1a"/>${edgeSvg}${nodeSvg}</svg>`;
+    return `<svg viewBox="0 0 ${svgW} ${svgH}" xmlns="http://www.w3.org/2000/svg"><title>Mermaid Flowchart</title><defs><marker id="m-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${pal.edge}"/></marker></defs><rect width="${svgW}" height="${svgH}" rx="16" fill="${pal.bg}"/>${edgeSvg}${nodeSvg}</svg>`;
   }
 
-  function renderSequence(lines) {
+  function renderSequence(lines, pal) {
     const actors = [];
     const actorIndex = new Map();
     const actorLabels = new Map();
-    const msgs = [];
+    const items = [];
     const addActor = (id, label) => {
       const cleanId = String(id || '').trim();
       const cleanLabel = String(label || cleanId).trim();
@@ -188,13 +241,20 @@
       if (!line) continue;
       const p = /^(?:participant|actor)\s+([^\s]+)(?:\s+as\s+(.+))?$/i.exec(line);
       if (p) { addActor(p[1], p[2] || p[1]); continue; }
+      const note = /^Note\s+(over|left\s+of|right\s+of)\s+([^:]+?)\s*:\s*(.*)$/i.exec(line);
+      if (note) {
+        const targets = note[2].split(',').map(s => s.trim()).filter(Boolean);
+        targets.forEach(t => addActor(t));
+        if (targets.length) items.push({ kind: 'note', pos: note[1].toLowerCase(), targets, text: note[3].trim() });
+        continue;
+      }
       const m = /^([^:\-]+?)\s*(-->>|->>|-->|->)\s*([^:]+?)\s*:\s*(.*)$/.exec(line);
       if (m) {
         const from = m[1].trim();
         const to = m[3].trim();
         if (from && to) {
           addActor(from); addActor(to);
-          msgs.push({ from, arrow: m[2], to, text: m[4].trim() });
+          items.push({ kind: 'msg', from, arrow: m[2], to, text: m[4].trim() });
         }
       }
     }
@@ -202,30 +262,39 @@
 
     const colW = 190, padX = 50, topY = 34, boxW = 136, boxH = 40, stepY = 56;
     const svgW = Math.max(520, padX * 2 + (actors.length - 1) * colW + boxW);
-    const svgH = Math.max(240, topY + boxH + (msgs.length + 1) * stepY + 34);
+    const svgH = Math.max(240, topY + boxH + (items.length + 1) * stepY + 34);
     const xOf = name => padX + boxW / 2 + actorIndex.get(name) * colW;
 
     const lifelines = actors.map(a => {
       const cx = xOf(a);
       const label = actorLabels.get(a) || a;
-      return `<line x1="${cx}" y1="${topY + boxH}" x2="${cx}" y2="${svgH - 28}" stroke="#334155" stroke-width="2" stroke-dasharray="6 5"/><rect x="${cx - boxW / 2}" y="${topY}" width="${boxW}" height="${boxH}" rx="10" fill="#1e1b4b" stroke="#8b5cf6" stroke-width="2"/><text x="${cx}" y="${topY + 25}" text-anchor="middle" fill="#f5f3ff" font-size="13.5" font-weight="600" font-family="system-ui, sans-serif">${esc(label)}</text>`;
+      return `<line x1="${cx}" y1="${topY + boxH}" x2="${cx}" y2="${svgH - 28}" stroke="${pal.lifeline}" stroke-width="2" stroke-dasharray="6 5"/><rect x="${cx - boxW / 2}" y="${topY}" width="${boxW}" height="${boxH}" rx="10" fill="${pal.actorBg}" stroke="${pal.actorBorder}" stroke-width="2"/><text x="${cx}" y="${topY + 25}" text-anchor="middle" fill="${pal.actorText}" font-size="13.5" font-weight="600" font-family="system-ui, sans-serif">${esc(label)}</text>`;
     }).join('');
 
-    const arrows = msgs.map((m, i) => {
-      const x1 = xOf(m.from), x2 = xOf(m.to), y = topY + boxH + 38 + i * stepY;
+    const bodySvg = items.map((m, i) => {
+      const y = topY + boxH + 38 + i * stepY;
+      if (m.kind === 'note') {
+        const xs = m.targets.map(t => xOf(t));
+        const minX = Math.min(...xs), maxX = Math.max(...xs);
+        const cx = m.pos.startsWith('left') ? minX - 78 : m.pos.startsWith('right') ? maxX + 78 : (minX + maxX) / 2;
+        const w = Math.max(150, Math.min(340, m.text.length * 7.2 + 28));
+        const x = Math.max(14, Math.min(svgW - w - 14, cx - w / 2));
+        return `<rect x="${x}" y="${y - 16}" width="${w}" height="30" rx="8" fill="${pal.noteBg}" stroke="${pal.noteBorder}" stroke-width="1.5"/><text x="${x + w / 2}" y="${y + 4}" text-anchor="middle" fill="${pal.noteText}" font-size="12" font-weight="500" font-family="system-ui, sans-serif">${esc(m.text)}</text>`;
+      }
+      const x1 = xOf(m.from), x2 = xOf(m.to);
       const dash = m.arrow.startsWith('--') ? ' stroke-dasharray="6 4"' : '';
       if (m.from === m.to) {
         const loopW = 46, loopH = 22;
-        return `<path d="M ${x1} ${y - 8} H ${x1 + loopW} V ${y + loopH - 8} H ${x1 + 4}" fill="none" stroke="#38bdf8" stroke-width="2.2"${dash} marker-end="url(#s-arrow)"/><text x="${x1 + loopW + 8}" y="${y + 6}" text-anchor="start" fill="#e2e8f0" font-size="12.5" font-family="system-ui, sans-serif">${esc(m.text)}</text>`;
+        return `<path d="M ${x1} ${y - 8} H ${x1 + loopW} V ${y + loopH - 8} H ${x1 + 4}" fill="none" stroke="${pal.edge}" stroke-width="2.2"${dash} marker-end="url(#s-arrow)"/><text x="${x1 + loopW + 8}" y="${y + 6}" text-anchor="start" fill="${pal.msgText}" font-size="12.5" font-family="system-ui, sans-serif">${esc(m.text)}</text>`;
       }
       const mx = (x1 + x2) / 2;
-      return `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="#38bdf8" stroke-width="2.2"${dash} marker-end="url(#s-arrow)"/><text x="${mx}" y="${y - 9}" text-anchor="middle" fill="#e2e8f0" font-size="12.5" font-family="system-ui, sans-serif">${esc(m.text)}</text>`;
+      return `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${pal.edge}" stroke-width="2.2"${dash} marker-end="url(#s-arrow)"/><text x="${mx}" y="${y - 9}" text-anchor="middle" fill="${pal.msgText}" font-size="12.5" font-family="system-ui, sans-serif">${esc(m.text)}</text>`;
     }).join('');
 
-    return `<svg viewBox="0 0 ${svgW} ${svgH}" xmlns="http://www.w3.org/2000/svg"><title>Mermaid Sequence Diagram</title><defs><marker id="s-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/></marker></defs><rect width="${svgW}" height="${svgH}" rx="16" fill="#0b0f1a"/>${lifelines}${arrows}</svg>`;
+    return `<svg viewBox="0 0 ${svgW} ${svgH}" xmlns="http://www.w3.org/2000/svg"><title>Mermaid Sequence Diagram</title><defs><marker id="s-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${pal.edge}"/></marker></defs><rect width="${svgW}" height="${svgH}" rx="16" fill="${pal.bg}"/>${lifelines}${bodySvg}</svg>`;
   }
 
-  function renderStateDiagram(lines) {
+  function renderStateDiagram(lines, pal) {
     const converted = [];
     for (const raw of lines) {
       const line = raw.replace(/%%.*$/, '').trim();
@@ -236,19 +305,20 @@
         converted.push(m[3] ? `${a} -->|${m[3].trim()}| ${b}` : `${a} --> ${b}`);
       }
     }
-    return converted.length ? renderFlowchart(converted, 'LR') : null;
+    return converted.length ? renderFlowchart(converted, 'LR', pal) : null;
   }
 
-  function renderMermaidToSvg(code) {
+  function renderMermaidToSvg(code, opts = {}) {
     const lines = String(code || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     if (!lines.length) return null;
+    const pal = paletteFor(opts.theme);
     const head = lines[0];
     const body = lines.slice(1);
     const flow = /^(?:flowchart|graph)\s+(TD|TB|LR|RL|BT)?/i.exec(head);
-    if (flow) return renderFlowchart(body, flow[1] || 'TD');
-    if (/^sequenceDiagram\b/i.test(head)) return renderSequence(body);
-    if (/^stateDiagram(?:-v2)?\b/i.test(head)) return renderStateDiagram(body);
-    return renderFlowchart(lines, 'TD');
+    if (flow) return renderFlowchart(body, flow[1] || 'TD', pal);
+    if (/^sequenceDiagram\b/i.test(head)) return renderSequence(body, pal);
+    if (/^stateDiagram(?:-v2)?\b/i.test(head)) return renderStateDiagram(body, pal);
+    return renderFlowchart(lines, 'TD', pal);
   }
 
   window.renderMermaidToSvg = renderMermaidToSvg;

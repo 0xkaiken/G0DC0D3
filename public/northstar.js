@@ -15,6 +15,7 @@
   let createSubmitting = false;
   let createFeedback = '';
   let lastTemplatesKey = '';
+  let lastLiveRenderSig = '';
   const diffByRun = new Map();
 
   function captureSteerDraft(liveRegion) {
@@ -186,6 +187,7 @@
             pollTimer = null;
             return;
           }
+          if (document.hidden) return;
           refresh().catch(() => {});
         }, 3500);
       } else if ((!anyRunning || !settingsOpen) && pollTimer) {
@@ -252,25 +254,36 @@
         ${activeRun.pauseReason ? `<p class="field-help">${esc(activeRun.pauseReason)}</p>` : ''}
         <div class="ns-mc-actions">
           ${activeRun.status === 'running'
-            ? `<button type="button" class="button button-secondary" data-ns-action="pause" data-ns-id="${esc(activeRun.id)}">Pause</button>`
+            ? `<button type="button" class="button button-secondary" data-ns-action="pause" data-ns-id="${esc(activeRun.id)}">Pause / Stop</button>`
             : activeRun.status !== 'completed'
               ? `<button type="button" class="button button-primary" data-ns-action="start" data-ns-id="${esc(activeRun.id)}">${activeRun.iterations > 0 ? 'Resume Run →' : 'Start Run →'}</button>`
               : ''}
           <button type="button" class="button button-secondary" data-ns-action="diff" data-ns-id="${esc(activeRun.id)}">Inspect Champion Diff</button>
-          <button type="button" class="button button-secondary" data-ns-action="apply" data-ns-id="${esc(activeRun.id)}" ${activeRun.status === 'running' ? 'disabled' : ''}>Apply to Repo</button>
+          <button type="button" class="button button-secondary" data-ns-action="apply" data-ns-id="${esc(activeRun.id)}" ${(activeRun.status === 'running' || activeRun.status === 'failed' || !(Number(activeRun.keptCount || 0) > 0)) ? 'disabled' : ''}>Apply to Repo</button>
           <button type="button" class="button button-quiet" data-ns-action="delete" data-ns-id="${esc(activeRun.id)}">Delete</button>
         </div>
         <form class="ns-steer-form" id="ns-steer-form" data-ns-id="${esc(activeRun.id)}" autocomplete="off">
-          <input type="text" id="ns-steer-input" placeholder="Steer next iteration mid-flight (e.g. try batching or cache lookups)…" aria-label="Steer next North Star iteration" maxlength="1000">
-          <button type="submit" class="button button-secondary">Queue Steer</button>
+          <input type="text" id="ns-steer-input" placeholder="${['running', 'paused', 'queued'].includes(activeRun.status) ? 'Steer next iteration mid-flight (e.g. try batching or cache lookups)…' : 'Steering available while run is active or paused'}" aria-label="Steer next North Star iteration" maxlength="1000" ${['running', 'paused', 'queued'].includes(activeRun.status) ? '' : 'disabled'}>
+          <button type="submit" class="button button-secondary" ${['running', 'paused', 'queued'].includes(activeRun.status) ? '' : 'disabled'}>Queue Steer</button>
         </form>
         <pre id="ns-diff-output" class="wire-pre${savedDiff ? '' : ' hidden'}" tabindex="0">${savedDiff ? esc(savedDiff) : ''}</pre>
-        ${selectedExps.length ? `<div class="ns-exp-tape" aria-label="Experiment tape">${selectedExps.slice(-12).reverse().map(e => `<div class="ns-exp-row status-${esc(e.status)}"><span class="ns-exp-tag">${e.status === 'kept' ? '✓' : e.status === 'reverted' ? '✗' : '⚠'} #${esc(e.iteration)}</span><span class="ns-exp-hyp">${esc(e.hypothesis)}</span><span class="ns-exp-score">${e.score !== null && e.score !== undefined ? esc(e.score) : esc(e.status)}</span></div>`).join('')}</div>` : ''}
+        ${selectedExps.length ? `<div class="ns-exp-tape" aria-label="Experiment tape">${selectedExps.slice(-12).reverse().map(e => {
+          const cleanHyp = String(e.hypothesis || '').replace(/\*\*|__|`/g, '').replace(/\s+/g, ' ').trim();
+          const detailText = [cleanHyp, e.notes || e.error || e.output || ''].filter(Boolean).join('\n\n');
+          return `<details class="ns-exp-row status-${esc(e.status)}"><summary class="ns-exp-summary"><span class="ns-exp-tag">${e.status === 'kept' ? '✓' : e.status === 'reverted' ? '✗' : '⚠'} #${esc(e.iteration)}</span><span class="ns-exp-hyp">${esc(cleanHyp)}</span><span class="ns-exp-score">${e.score !== null && e.score !== undefined ? esc(e.score) : esc(e.status)}</span></summary><pre class="ns-exp-detail" tabindex="0">${esc(detailText || 'No additional output recorded.')}</pre></details>`;
+        }).join('')}</div>` : ''}
       </div>` : '';
 
     if (liveRegion) {
-      liveRegion.innerHTML = `${runsListHtml}${activeCardHtml}`;
-      restoreSteerDraft(liveRegion, steerSnap);
+      const nextHtml = `${runsListHtml}${activeCardHtml}`;
+      if (nextHtml !== lastLiveRenderSig) {
+        const prevDiffScroll = liveRegion.querySelector('#ns-diff-output')?.scrollTop || 0;
+        lastLiveRenderSig = nextHtml;
+        liveRegion.innerHTML = nextHtml;
+        restoreSteerDraft(liveRegion, steerSnap);
+        const nextDiffEl = liveRegion.querySelector('#ns-diff-output');
+        if (nextDiffEl && prevDiffScroll) nextDiffEl.scrollTop = prevDiffScroll;
+      }
     }
   }
 

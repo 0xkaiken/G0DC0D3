@@ -2818,15 +2818,17 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
+  max-width: 100%;
+  box-sizing: border-box;
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   background: var(--surface-raised, rgba(255, 255, 255, 0.04));
 }
 .diff-comment-ref { font-family: var(--mono); font-size: .74rem; color: var(--violet); font-weight: 600; }
-.diff-comment-input { flex: 1; min-width: 180px; }
-.diff-split-table { display: flex; flex-direction: column; font-family: var(--mono); font-size: .78rem; }
-.diff-split-row { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid rgba(128, 128, 128, 0.08); }
-.diff-split-cell { display: flex; align-items: baseline; min-width: 0; overflow-x: auto; padding: 1px 6px; white-space: pre; }
+.diff-comment-input { flex: 1 1 160px; min-width: 120px; }
+.diff-split-table { display: flex; flex-direction: column; overflow-x: auto; font-family: var(--mono); font-size: .78rem; }
+.diff-split-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-width: max-content; width: 100%; border-bottom: 1px solid rgba(128, 128, 128, 0.08); }
+.diff-split-cell { display: flex; align-items: baseline; min-width: 0; padding: 1px 6px; white-space: pre; }
 .diff-split-cell:first-child { border-right: 1px solid var(--line); }
 .diff-split-cell.diff-pad { background: rgba(128, 128, 128, 0.06); }
 
@@ -10495,4 +10497,223 @@ body[data-engine-phase="tool"] .jump-latest:not(.hidden)::before {
 :root[data-theme-motion="paused"] .task-item .status-dot::after,
 :root[data-theme-motion="paused"] .header-conclave-btn.is-active-swarm .conclave-btn-sigil {
   animation: none !important;
+}
+
+/* ── Pass 4 Antigravity Parity, 10-Theme Craft & Layout Polish ── */
+.md-table-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 10px 0;
+  border-radius: 8px;
+}
+.md-table-scroll table {
+  width: max-content;
+  min-width: 100%;
+  margin: 0;
+}
+.md-table-scroll th {
+  white-space: nowrap;
+}
+.md-math-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 .18em;
+  line-height: 1.15;
+  font-size: .92em;
+}
+.md-math-num {
+  padding: 0 .22em .1em;
+  border-bottom: 1px solid currentColor;
+}
+.md-math-den {
+  padding: .1em .22em 0;
+}
+.md-math-op {
+  font-style: normal;
+  font-family: var(--font);
+  letter-spacing: -.01em;
+}
+.md-math-text {
+  font-style: normal;
+  font-family: var(--font);
+}
+.md-math-sqrt {
+  display: inline-flex;
+  align-items: baseline;
+}
+.md-math-radicand {
+  border-top: 1px solid currentColor;
+  padding: 0 .15em;
+  margin-left: .04em;
+}
+
+/* Clickable file line jump target highlight */
+.code-line.is-target-line {
+  background: color-mix(in srgb, var(--violet) 18%, transparent);
+  border-radius: 3px;
+}
+
+/* Give Changes / Files views maximum vertical breathing room */
+body[data-workspace-tab="changes"] #todo-strip,
+body[data-workspace-tab="files"] #todo-strip {
+  display: none;
+}
+
+/* Sticky hunk accept/reject actions & crisp light-theme contrast */
+.diff-hunk-header {
+  position: relative;
+}
+.hunk-actions {
+  position: sticky;
+  right: 8px;
+  background: var(--panel-soft);
+  padding: 1px 4px;
+  border-radius: 5px;
+}
+:root[data-theme="light"] .hunk-accept { color: #15803d; }
+:root[data-theme="light"] .hunk-reject { color: #b91c1c; }
+
+/* Live Canvas toolbar clean wrapping at ~500px dock width */
+.artifact-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: 100%;
+}
+
+/* Welcome & standard modals never clip off-right */
+.modal.welcome-modal,
+.modal.tour-modal {
+  max-width: min(680px, calc(100vw - 32px));
+}
+
+/* Keep "While working" queue strip compact single-row to eliminate 100px composer jumps */
+.composer-queue-bar,
+.composer-working-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+  white-space: nowrap;
+}
+.composer-queue-bar select,
+.composer-working-bar select {
+  height: 28px;
+  min-height: 28px;
+  padding: 2px 24px 2px 8px;
+  font-size: .78rem;
+}
+
+/* Sidebar Pinned section & compact hover icon spacing (never occludes row center) */
+.task-item-row:hover .task-item,
+.task-item-row:focus-within .task-item {
+  padding-right: 98px;
+}
+.task-item-actions {
+  gap: 1px;
+  padding-left: 8px;
+}
+.task-row-action {
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 3px;
+}
+.task-row-pin.is-active {
+  color: var(--violet);
+  opacity: 1;
+}
+
+/* Opaque code & diff surfaces on Live animated themes so sun/waves never reduce legibility */
+:root[data-theme-skin="synthwave"] .diff-viewer,
+:root[data-theme-skin="synthwave"] .diff-file-list,
+:root[data-theme-skin="synthwave"] .diff-hunk,
+:root[data-theme-skin="synthwave"] .file-preview,
+:root[data-theme-skin="synthwave"] .message-code-block,
+:root[data-theme-skin="psychedelic"] .diff-viewer,
+:root[data-theme-skin="psychedelic"] .diff-file-list,
+:root[data-theme-skin="psychedelic"] .diff-hunk,
+:root[data-theme-skin="psychedelic"] .file-preview,
+:root[data-theme-skin="psychedelic"] .message-code-block,
+:root[data-theme-skin="celestial"] .diff-viewer,
+:root[data-theme-skin="celestial"] .diff-file-list,
+:root[data-theme-skin="celestial"] .diff-hunk,
+:root[data-theme-skin="celestial"] .file-preview {
+  background: color-mix(in srgb, var(--panel) 95%, #09080f) !important;
+}
+
+/* Ancient marble theme consistency (diff sidebar + warm toast) */
+:root[data-theme-skin="ancient"] {
+  --surface-subtle: rgba(120, 92, 64, 0.06);
+  --surface-alt: rgba(120, 92, 64, 0.09);
+}
+:root[data-theme-skin="ancient"] .diff-file-list,
+:root[data-theme-skin="ancient"] .diff-viewer {
+  background: var(--panel-soft);
+}
+:root[data-theme-skin="ancient"] .toast {
+  background: rgba(248, 243, 234, 0.96);
+  border-color: rgba(154, 114, 72, 0.34);
+  color: #2c2119;
+}
+
+/* Alabaster light theme inactive mode-switcher AA legibility */
+:root[data-theme-skin="light"] .mode-switch-tab:not(.active) {
+  color: #464252;
+}
+
+/* Theme & Overseer popovers never clip bottom controls at 900px viewport */
+.theme-popover {
+  max-height: min(78vh, 660px);
+  overflow-y: auto;
+}
+.overseer-popover {
+  max-height: min(82vh, 640px);
+  overflow-y: auto;
+}
+.overseer-pop-seg button {
+  white-space: nowrap;
+  font-size: .72rem;
+  padding: 5px 7px;
+}
+
+/* Eliminate 3+1 orphan 4th cards in Conclave Workflow Mode & Settings Router */
+.conclave-mode-grid,
+.router-mode-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* Memory filter & Consolidate bar + expandable North Star experiment rows */
+.memory-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.ns-exp-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.ns-exp-summary::-webkit-details-marker { display: none; }
+.ns-exp-detail {
+  margin: 6px 0 2px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  font-size: .74rem;
+  white-space: pre-wrap;
+  max-height: 180px;
+  overflow: auto;
+}
+#settings-pane-schedules {
+  padding-top: 8px;
 }

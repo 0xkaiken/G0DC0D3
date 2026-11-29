@@ -378,7 +378,7 @@ export function checkProviderPrivacyAllowed(provider, privacy = DEFAULT_PRIVACY_
       allowed: false,
       code: 'PRIVACY_LOCAL_ONLY',
       posture,
-      message: `Local-Only Airgap Mode is enabled. Blocked non-local provider "${provider?.label || provider?.id || 'unknown'}". Switch to a local loopback model (e.g. Ollama) or disable Local-Only Mode in Settings → Privacy.`
+      message: `Local-Only Airgap Mode is enabled. Blocked non-local provider "${provider?.label || provider?.id || 'unknown'}". Switch to a local loopback model (e.g. Ollama) or disable Local-Only Mode in Settings → Permissions & Privacy.`
     };
   }
   if (settings.strictZdr && !posture.strictZdrEligible) {
@@ -386,7 +386,7 @@ export function checkProviderPrivacyAllowed(provider, privacy = DEFAULT_PRIVACY_
       allowed: false,
       code: 'PRIVACY_STRICT_ZDR',
       posture,
-      message: `Strict ZDR Gate is enabled. Blocked provider "${provider?.label || provider?.id || 'unknown'}" (${posture.label}). Use a Local, Venice (Native ZDR), or OpenRouter (ZDR-routed) model, or relax Strict ZDR in Settings → Privacy.`
+      message: `Strict ZDR Gate is enabled. Blocked provider "${provider?.label || provider?.id || 'unknown'}" (${posture.label}). Use a Local, Venice (Native ZDR), or OpenRouter (ZDR-routed) model, or relax Strict ZDR in Settings → Permissions & Privacy.`
     };
   }
   return { allowed: true, code: null, posture, message: null };

@@ -1017,7 +1017,7 @@ export async function runOverwatchSweep({
           ? `Warning — ${cleanFindings.length} high-priority security signal${cleanFindings.length === 1 ? '' : 's'} detected.`
           : `Critical — ${cleanFindings.length} urgent security finding${cleanFindings.length === 1 ? '' : 's'} require attention.`,
     summary: deterministicStatus === 'all_clear'
-      ? `Audited ${counts.tasksAudited} tasks (${counts.eventsAudited} events), ${counts.memoriesAudited} memories, ${counts.filesScanned} workspace files, and ${counts.persistenceChecked} persistence entries with zero malicious patterns found.`
+      ? `Audited ${counts.tasksAudited} task${counts.tasksAudited === 1 ? '' : 's'} (${counts.eventsAudited} event${counts.eventsAudited === 1 ? '' : 's'}), ${counts.memoriesAudited} ${counts.memoriesAudited === 1 ? 'memory' : 'memories'}, ${counts.filesScanned} workspace file${counts.filesScanned === 1 ? '' : 's'}, and ${counts.persistenceChecked} persistence ${counts.persistenceChecked === 1 ? 'entry' : 'entries'} with zero malicious patterns found.`
       : `Detected ${cleanFindings.filter(f => f.severity === 'critical').length} critical, ${cleanFindings.filter(f => f.severity === 'high').length} high, and ${cleanFindings.filter(f => f.severity === 'medium').length} medium signals across ${counts.tasksAudited} tasks and ${counts.filesScanned} scanned files.`,
     recommendedActions: [],
     overseerReview: null,
