@@ -11,6 +11,11 @@ cp native/Info.plist "$app/Contents/Info.plist"
 version="$(node -p "require('./package.json').version" 2>/dev/null || echo '0.3.2')"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist" >/dev/null 2>&1 || true
 cp native/G0DC0D3.icns "$app/Contents/Resources/GodModeIcon.icns"
+if xcrun --find actool >/dev/null 2>&1 && [ -d native/Assets.xcassets ]; then
+  xcrun actool native/Assets.xcassets --compile "$app/Contents/Resources" --platform macosx --minimum-deployment-target 12.0 --app-icon AppIcon --output-partial-info-plist "$cache/assetcatalog_info.plist" >/dev/null
+elif [ -f native/Assets.car ]; then
+  cp native/Assets.car "$app/Contents/Resources/Assets.car"
+fi
 cp LICENSE THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
 plutil -lint "$app/Contents/Info.plist"
 plutil -lint native/G0DM0D3.entitlements

@@ -6,6 +6,7 @@
   <key>CFBundleIdentifier</key><string>local.g0dc0d3.operator</string>
   <key>CFBundleExecutable</key><string>G0DM0D3</string>
   <key>CFBundleIconFile</key><string>GodModeIcon</string>
+  <key>CFBundleIconName</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.3.2</string>
   <key>CFBundleVersion</key><string>10</string>
