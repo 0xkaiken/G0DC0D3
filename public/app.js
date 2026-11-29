@@ -191,54 +191,62 @@ function isCodingWorkspaceTask(task) {
   return task.workspaceKind !== 'conversation' || Boolean(task.sourcePath) || Boolean(task.fixtureId) || Boolean(task.codeWorkspace);
 }
 
-function applyAppMode(mode, { persist = true, notify = false, switchView = false } = {}) {
-  const next = mode === 'godcode' ? 'godcode' : 'godmode';
+function syncWorkspaceContext(taskOverride = undefined) {
+  const activeTask = taskOverride !== undefined
+    ? taskOverride
+    : (selectedData?.task?.id === selectedId ? selectedData.task : null);
+  const hasWorkspace = Boolean(activeTask ? isCodingWorkspaceTask(activeTask) : pendingProject?.path);
+  const next = hasWorkspace ? 'godcode' : 'godmode';
   appMode = next;
   document.body.dataset.appMode = next;
-  if (persist) {
-    try { localStorage.setItem('g0dc0d3.appMode', next); } catch {}
-  }
-  for (const tab of $$('#app-mode-switcher [data-app-mode]')) {
-    const active = tab.dataset.appMode === next;
-    tab.classList.toggle('active', active);
-    tab.setAttribute('aria-selected', String(active));
-  }
-  const isCode = next === 'godcode';
+  document.body.dataset.hasWorkspace = String(hasWorkspace);
   const brandWordmark = $('#sidebar-brand-wordmark');
   if (brandWordmark) {
-    brandWordmark.textContent = isCode ? 'GODCODƎ' : 'GODMODƎ';
-    brandWordmark.setAttribute('aria-label', isCode ? 'GodCode' : 'GodMode');
+    brandWordmark.textContent = 'GODMODƎ';
+    brandWordmark.setAttribute('aria-label', 'GodMode');
   }
-  $('#sidebar-brand')?.setAttribute('aria-label', isCode ? 'GODCODƎ home' : 'GODMODƎ home');
-  setText('#sidebar-list-label', isCode ? 'Threads' : 'Chats');
-  setText('#new-thread-label', isCode ? 'New thread' : 'New chat');
+  $('#sidebar-brand')?.setAttribute('aria-label', 'GODMODƎ home');
+  setText('#sidebar-list-label', 'Chats');
+  setText('#new-thread-label', 'New chat');
   const headline = $('#welcome-headline');
   if (headline) {
-    headline.innerHTML = isCode
+    headline.innerHTML = hasWorkspace
       ? 'What are we building<span class="welcome-punctuation">?</span>'
       : 'What can we do<span class="welcome-punctuation">?</span>';
   }
   setVisible('#welcome-godcode-sub', false);
   renderStarterSuggestions();
   syncAdaptiveCompactUI();
-  if (!isCode) {
+  if (!hasWorkspace) {
     draftPlanMode = false;
     window.closeChatCode?.();
   }
-  if (switchView && !isCode && selectedData?.task && isCodingWorkspaceTask(selectedData.task)) {
-    newConversation();
-  } else {
-    if (!selectedId) {
-      setText('#workspace-context', isCode ? 'GODCODƎ' : 'GODMODƎ');
-      setText('#workspace-subcontext', isCode ? 'New thread' : 'New chat');
+  if (!selectedId) {
+    setText('#workspace-context', hasWorkspace && pendingProject?.name ? pendingProject.name : 'GODMODƎ');
+    setText('#workspace-subcontext', hasWorkspace ? 'Project workspace' : 'New chat');
+  }
+  renderComposer();
+}
+
+function applyAppMode(mode, { notify = false, switchView = false } = {}) {
+  if (mode === 'godcode') {
+    if (!selectedId && !pendingProject?.path) {
+      toggleProjectPopover();
+      if (notify) toast('Attach a folder or repository to unlock coding tools.');
+      return;
     }
-    renderComposer();
+    syncWorkspaceContext();
+    if (notify) toast('Coding tools active for this workspace.');
+    return;
   }
-  if (notify) {
-    toast(isCode
-      ? 'GODCODƎ — autonomous coding workspace, repos & git worktrees.'
-      : 'GODMODƎ — sovereign local chat, browser & live canvas.');
+  if (switchView && selectedData?.task && isCodingWorkspaceTask(selectedData.task)) {
+    newConversation();
+  } else if (!selectedId && pendingProject?.path) {
+    setPendingProject(null, 'copy', { notify: false });
+  } else {
+    syncWorkspaceContext();
   }
+  if (notify) toast('GODMODƎ — sovereign local workspace.');
 }
 let effortBusy = false;
 let stripActionBusy = false;
@@ -630,7 +638,7 @@ function renderComposer() {
   const queueing = task && (ACTIVE.has(task.status) || task.pendingMessages?.length || task.deferredMessages?.length);
   if (typeof renderConversationControls === 'function') renderConversationControls(task);
   input.placeholder = !selectedId
-    ? (appMode === 'godcode' ? 'Describe a coding task, or attach a repository…' : 'Ask anything…')
+    ? (pendingProject?.name ? `Work in ${pendingProject.name}…` : 'Ask anything…')
     : queueing ? 'Add instructions…'
     : task?.codeWorkspace ? 'Follow up, or type /build to propose an edit…' : 'Follow up…';
   const hasPayload = Boolean(input.value.trim() || composerAttachments.length || composerFileAttachments.length);
@@ -656,9 +664,9 @@ function renderComposer() {
   $('#composer-model').disabled = loading || createBusy;
   document.body.classList.toggle('is-home-view', !selectedId);
   const label = projectLabel(task);
-  const attachedPending = !task && appMode === 'godcode' && pendingProject?.path ? pendingProject : null;
+  const attachedPending = !task && pendingProject?.path ? pendingProject : null;
   setVisible('#composer-code-prefix', Boolean(task?.codeWorkspace));
-  setText('#composer-project-label', task?.codeWorkspace ? task.codeWorkspace.repository : label || attachedPending?.name || 'Project');
+  setText('#composer-project-label', task?.codeWorkspace ? task.codeWorkspace.repository : label || attachedPending?.name || 'Folder');
   $('#composer-project').classList.toggle('has-project', Boolean(task?.codeWorkspace || task?.sourcePath || attachedPending));
   const preferred = providerById(newConversationProviders()[0]);
   const race = task ? task.answerRace : RecoveryUI.preferences().answerRace;
@@ -2600,7 +2608,7 @@ async function startConversation(raw, message = raw.trim()) {
   try {
     let preferences = {};
     try { preferences = JSON.parse(localStorage.getItem('g0dc0d3.defaults') || '{}'); } catch {}
-    const attached = appMode === 'godcode' && pendingProject?.path ? pendingProject : null;
+    const attached = pendingProject?.path ? pendingProject : null;
     if (attached && attached.mode === 'copy') {
       let preview = pendingProjectPreview && pendingProjectPreview.sourceInput === attached.path && pendingProjectPreview.snapshotHash
         ? pendingProjectPreview
@@ -2637,7 +2645,7 @@ async function startConversation(raw, message = raw.trim()) {
       await refresh();
       return;
     }
-    const { task } = await api('/api/conversations', { method: 'POST', body: JSON.stringify({ objective: message, providerIds, generation: generationDefaults(), answerRace:preferences.answerRace || null, ultraplinian: Boolean(preferences.answerRace), persona: preferences.persona || 'plinian', effort: draftEffort, policy: RecoveryUI.policy(null), planMode: appMode === 'godcode' ? draftPlanMode : false, ...(composerAttachments.length ? { attachments: composerAttachments.slice(0, 4) } : {}) }) });
+    const { task } = await api('/api/conversations', { method: 'POST', body: JSON.stringify({ objective: message, providerIds, generation: generationDefaults(), answerRace:preferences.answerRace || null, ultraplinian: Boolean(preferences.answerRace), persona: preferences.persona || 'plinian', effort: draftEffort, policy: RecoveryUI.policy(null), planMode: Boolean(attached) ? draftPlanMode : false, ...(composerAttachments.length ? { attachments: composerAttachments.slice(0, 4) } : {}) }) });
     createdId = task.id;
     if (attached && attached.mode === 'worktree') {
       try {
@@ -4564,14 +4572,34 @@ function togglePinTask(id) {
   return pinned;
 }
 
+let sidebarFilter = 'all';
+
 function renderTasks(force = false) {
   if ($('#task-list .inline-rename-input')) return;
   const query = $('#task-search').value.trim().toLowerCase();
-  const signature = JSON.stringify([state.tasks.map(task => [task.id, task.title, task.status, task.updatedAt, task.outcome?.label, Boolean(task.pendingApproval), projectLabel(task), pinnedTaskIds.has(task.id)]), selectedId, query]);
+  const hasChats = state.tasks.some(t => !isCodingWorkspaceTask(t));
+  const hasProjects = state.tasks.some(t => isCodingWorkspaceTask(t));
+  const showFilterBar = hasChats && hasProjects;
+  if (!showFilterBar && sidebarFilter !== 'all') sidebarFilter = 'all';
+  const filterBar = $('#sidebar-filter-bar');
+  if (filterBar) {
+    filterBar.classList.toggle('hidden', !showFilterBar);
+    filterBar.querySelectorAll('[data-sidebar-filter]').forEach(btn => {
+      const on = btn.dataset.sidebarFilter === sidebarFilter;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', String(on));
+    });
+  }
+  const signature = JSON.stringify([state.tasks.map(task => [task.id, task.title, task.status, task.updatedAt, task.outcome?.label, Boolean(task.pendingApproval), projectLabel(task), pinnedTaskIds.has(task.id)]), selectedId, query, sidebarFilter, showFilterBar]);
   if (!force && signature === listSignature) return;
   listSignature = signature;
-  setText('#task-count', state.tasks.length);
-  const tasks = state.tasks.filter(task => `${task.title ?? ''} ${projectLabel(task)} ${task.id}`.toLowerCase().includes(query));
+  const filteredByType = state.tasks.filter(task => {
+    if (sidebarFilter === 'chats') return !isCodingWorkspaceTask(task);
+    if (sidebarFilter === 'projects') return isCodingWorkspaceTask(task);
+    return true;
+  });
+  setText('#task-count', filteredByType.length);
+  const tasks = filteredByType.filter(task => `${task.title ?? ''} ${projectLabel(task)} ${task.id}`.toLowerCase().includes(query));
   const groups = new Map();
   const pinnedList = tasks.filter(t => pinnedTaskIds.has(t.id));
   const unpinnedList = tasks.filter(t => !pinnedTaskIds.has(t.id));
@@ -7476,8 +7504,8 @@ function renderCommands() {
   const idle = task && !ACTIVE.has(task.status) && !task.draining && task.status !== 'cancelled' && !isCrewBusy(task);
   const actions = [
     { kind: 'action', title: 'New chat / task', detail: 'Start a fresh conversation', keywords: 'new chat conversation thread', run: newConversation },
-    { kind: 'action', title: appMode === 'godcode' ? 'Switch to GODMODƎ (Chat)' : 'Switch to GODCODƎ (Code)', detail: appMode === 'godcode' ? 'Sovereign local chat, browser & live canvas (⌘⇧G)' : 'Autonomous coding workspace, repos & git worktrees (⌘⇧G)', keywords: 'godmode godcode mode switch chat code workspace /godmode /godcode', run: () => applyAppMode(appMode === 'godcode' ? 'godmode' : 'godcode', { persist: true, notify: true, switchView: true }) },
-    { kind: 'action', title: 'Open Git Worktrees', detail: 'Compare multi-model patches on isolated branches', keywords: 'worktree git branch diff race godcode', run: () => { applyAppMode('godcode', { persist: true }); $('#open-worktrees')?.click(); } },
+    { kind: 'action', title: 'Attach folder / repository…', detail: 'Unlock coding tools, diffs, files & worktrees in this chat (⌘⇧G)', keywords: 'folder repo project attach godcode workspace /godcode', run: () => toggleProjectPopover() },
+    { kind: 'action', title: 'Open Git Worktrees', detail: 'Compare multi-model patches on isolated branches', keywords: 'worktree git branch diff race godcode', run: () => { $('#open-worktrees')?.click(); } },
     { kind: 'action', title: 'Explore a finished change', detail: 'Offline GodCode patch review', keywords: 'example demo patch review', run: openFinishedChange },
     { kind: 'action', title: 'Open project', detail: 'Work in a local source copy', keywords: 'import folder workspace', run: () => openCreate(undefined, { source: 'project' }) },
     { kind: 'action', title: 'Prompt commands', detail: 'Create and edit ! shortcuts', keywords: 'prompts bang shortcuts', run: () => openSettings('prompts') },
@@ -7701,9 +7729,7 @@ function renderSelected(data, force = false, opts = {}) {
     }
   }
   selectedData = data;
-  if (isCodingWorkspaceTask(task) && appMode !== 'godcode') {
-    applyAppMode('godcode', { persist: false, notify: false, switchView: false });
-  }
+  syncWorkspaceContext(task);
   const project = projectLabel(task);
   if (project) projectLabels.set(task.id, project);
   setText('#workspace-context', task.codeWorkspace?.repository || project || (task.workspaceKind === 'conversation' ? 'Conversation' : 'Local workspace'));
@@ -8243,8 +8269,9 @@ function renderEmpty() {
   renderPolicy(null);
   $('#evidence').innerHTML = '<div class="inspector-empty"><span aria-hidden="true">◎</span><p>Select a task.</p></div>';
   loadCheckpoints(null);
-  setText('#workspace-context', appMode === 'godcode' ? 'GODCODƎ' : 'GODMODƎ');
-  setText('#workspace-subcontext', appMode === 'godcode' ? 'New thread' : 'New chat');
+  setText('#workspace-context', pendingProject?.name || 'GODMODƎ');
+  setText('#workspace-subcontext', pendingProject?.path ? 'Project workspace' : 'New chat');
+  syncWorkspaceContext(null);
   renderStarterSuggestions();
   setText('#workspace-path', 'Select a task.');
   $('#workspace-path').removeAttribute('title');
@@ -10289,7 +10316,7 @@ function setPendingProject(folderPath, mode = 'copy', { notify = false } = {}) {
     pendingProjectPreview = null;
     pendingProjectPreviewSeq += 1;
     try { localStorage.removeItem(PENDING_PROJECT_KEY); } catch {}
-    renderComposer();
+    syncWorkspaceContext(null);
     renderProjectPopover();
     if (notify) toast('Detached project.');
     return;
@@ -10310,7 +10337,7 @@ function setPendingProject(folderPath, mode = 'copy', { notify = false } = {}) {
     recordRecentProject(clean, normalizedMode);
     if (notify) toast(`Attached ${pendingProject.name} (Git Worktree).`);
   }
-  renderComposer();
+  syncWorkspaceContext(null);
   renderProjectPopover();
 }
 
@@ -11400,7 +11427,7 @@ document.addEventListener('keydown', (event) => {
   if ($('dialog[open]:not(#code-dock dialog)')) return;
   if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'g') {
     event.preventDefault();
-    applyAppMode(appMode === 'godcode' ? 'godmode' : 'godcode', { persist: true, notify: true, switchView: true });
+    toggleProjectPopover();
     return;
   }
   if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p') {
@@ -11586,12 +11613,13 @@ $('#welcome-create')?.addEventListener('click', () => {
   if ($('#settings-dialog')?.open) $('#settings-dialog').close();
   openCreate();
 });
-$('#app-mode-switcher')?.addEventListener('click', (event) => {
-  const btn = event.target.closest('[data-app-mode]');
+$('#sidebar-filter-bar')?.addEventListener('click', (event) => {
+  const btn = event.target.closest('[data-sidebar-filter]');
   if (!btn) return;
-  const next = btn.dataset.appMode;
-  if (next === appMode) return;
-  applyAppMode(next, { persist: true, notify: true, switchView: true });
+  const next = btn.dataset.sidebarFilter;
+  if (!['all', 'chats', 'projects'].includes(next) || next === sidebarFilter) return;
+  sidebarFilter = next;
+  renderTasks(true);
 });
 $('#godcode-open-repo')?.addEventListener('click', () => {
   openCreate(undefined, { source: 'project', objective: $('#composer-input')?.value || '', composerOrigin: selectedId || 'welcome' });
@@ -11815,7 +11843,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
 window.addEventListener('online', refresh);
 try {
   syncPanels();
-  applyAppMode(appMode, { persist: false, notify: false });
+  syncWorkspaceContext(null);
   syncComposerShortcutHints();
   renderComposer();
 } catch (error) {

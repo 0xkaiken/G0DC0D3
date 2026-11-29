@@ -9923,9 +9923,6 @@ body[data-app-mode="godmode"].is-home-view #composer-effort {
 body[data-app-mode="godmode"] #composer-permissions {
   display: none;
 }
-body[data-app-mode="godmode"] #composer-project:not(.has-project) {
-  display: none;
-}
 .task-row-retitle {
   font-size: .78rem;
   line-height: 1;
@@ -11549,4 +11546,56 @@ body[data-workspace-tab="files"] #todo-strip {
   top: 0;
   z-index: 4;
   background: var(--panel);
+}
+
+/* ── Unified GODMODƎ Workspace: Subtle Folder Pill + Auto-Hidden Sidebar Filter ── */
+.sidebar-filter-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  margin: 0 2px 8px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  background: color-mix(in srgb, var(--bg) 55%, var(--panel));
+}
+.sidebar-filter-bar.hidden {
+  display: none;
+}
+.sidebar-filter-btn {
+  border: 0;
+  border-radius: 6px;
+  padding: 4px 4px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: .71rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background .14s ease, color .14s ease;
+}
+.sidebar-filter-btn:hover:not(.active) {
+  color: var(--text-secondary);
+}
+.sidebar-filter-btn.active {
+  background: var(--panel-soft, rgba(255, 255, 255, .08));
+  color: var(--text);
+  font-weight: 600;
+}
+#composer-project:not(.has-project) {
+  opacity: .76;
+}
+#composer-project:not(.has-project):hover {
+  opacity: 1;
+}
+#composer-project.has-project {
+  opacity: 1;
+  border: 1px solid rgba(193, 175, 255, .42);
+  background: rgba(148, 114, 245, .12);
+  color: var(--text);
+}
+:root[data-theme="light"] #composer-project.has-project {
+  border-color: #b79ce6;
+  background: #f1eafd;
+  color: #34196b;
 }
