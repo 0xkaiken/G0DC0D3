@@ -892,6 +892,10 @@ export class MemoryStore {
     const nextTags = patch.tags !== undefined
       ? normalizeTags(patch.tags.map(t => redactOutboundText(String(t), secrets).text))
       : existing.tags;
+    const poisonVerdict = detectMemoryPoisoning(nextTitle, `${nextContent}\n${nextTags.join(' ')}`);
+    if (poisonVerdict.blocked) {
+      throw Object.assign(error('MEMORY_ADMISSION_BLOCKED', poisonVerdict.reason), { status: 400 });
+    }
     let nextImportance = patch.importance !== undefined
       ? normalizeImportance(patch.importance, nextKind)
       : existing.importance;
