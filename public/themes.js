@@ -44,8 +44,8 @@
     },
     {
       id: 'volcano',
-      name: 'Vesuvian',
-      short: 'Vesuvian',
+      name: 'Caldera',
+      short: 'Caldera',
       emoji: '',
       base: 'dark',
       animated: true,
@@ -1440,7 +1440,7 @@
       if (['absinthe', 'sage', 'dark sage', 'classic', 'verdigris', 'wormwood'].includes(s)) return byId.get('obsidian');
       if (['vino', 'wine', 'nocturne', 'oxblood', 'bordeaux', 'burgundy', 'cabernet', 'barolo', 'crimson', 'aubergine'].includes(s)) return byId.get('nocturne');
       if (['bone', 'alabaster', 'light', 'daylight', 'paper', 'ivory'].includes(s)) return byId.get('light');
-      if (['vesuvius', 'vesuvian', 'plinian', 'lava', 'magma', 'volcano', 'dragon', 'dragons'].includes(s)) return byId.get('volcano');
+      if (['caldera', 'vulcan', 'vesuvius', 'vesuvian', 'plinian', 'lava', 'magma', 'volcano', 'dragon', 'dragons'].includes(s)) return byId.get('volcano');
       if (['acid', 'chroma', 'psychedelic', 'melt', 'plasma'].includes(s)) return byId.get('psychedelic');
       if (['phosphor', 'hacker', 'matrix', 'crt', 'terminal', 'cipher'].includes(s)) return byId.get('hacker');
       if (['vapor', 'vaporwave', 'synthwave', 'outrun', 'retrowave', 'laser'].includes(s)) return byId.get('synthwave');

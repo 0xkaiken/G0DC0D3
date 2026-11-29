@@ -144,7 +144,7 @@ test('pass21: Dragons is consolidated into Vesuvian as an unannounced easter egg
 
   const vesuvian = list.find((t) => t.id === 'volcano');
   assert.ok(vesuvian, 'Vesuvian theme should exist');
-  assert.equal(vesuvian.name, 'Vesuvian');
+  assert.equal(vesuvian.name, 'Caldera');
   assert.doesNotMatch(vesuvian.desc, /plinian/i, 'Vesuvian description must not mention Plinian sparks');
   assert.doesNotMatch(vesuvian.desc, /dragon/i, 'Dragon should remain a hidden easter egg, not spoiled in description');
 
