@@ -209,6 +209,14 @@ function extractFileWrites(text) {
 }
 const terminal = new Set(['completed', 'cancelled']);
 const turnFinished = task => task.status === 'completed' || (task.status === 'waiting_input' && task.blocker?.code === 'UNREGISTERED_ACCEPTANCE');
+function reconcileTodosForStatus(todos, status, blockerCode = null) {
+  if (!Array.isArray(todos) || !todos.length) return todos;
+  const finished = status === 'completed' || (status === 'waiting_input' && blockerCode === 'UNREGISTERED_ACCEPTANCE');
+  if (finished) return todos.map(item => (item.status === 'done' ? item : { ...item, status: 'done' }));
+  const isActive = status === 'running' || status === 'recovering' || status === 'verifying' || status === 'queued';
+  if (!isActive) return todos.map(item => (item.status === 'in_progress' ? { ...item, status: 'pending' } : item));
+  return todos;
+}
 // Catalog models share the same Venice connection within a conversation.
 const catalogWaitKey = 'venice:direct-chat';
 const modes = new Set(['adaptive', 'hybrid', 'switch_model', 'prompt_strategies', 'ask']);
@@ -3246,6 +3254,7 @@ export class Runtime {
                             current.status = 'completed'; current.completionKind = 'verified';
                             current.completedAt = new Date().toISOString(); current.blocker = null;
                             current.verification = probeResult;
+                            current.todos = reconcileTodosForStatus(current.todos, 'completed');
                             return current;
                           }, 'task.completed', { completionKind: 'verified', trigger: 'periodic_probe' });
                           return this.getTask(id);
@@ -3350,6 +3359,7 @@ export class Runtime {
                             current.status = 'completed'; current.completionKind = 'verified';
                             current.completedAt = new Date().toISOString(); current.blocker = null;
                             current.verification = probeResult;
+                            current.todos = reconcileTodosForStatus(current.todos, 'completed');
                             return current;
                           }, 'task.completed', { completionKind: 'verified', trigger: 'readonly_probe' });
                           return this.getTask(id);
@@ -3503,7 +3513,7 @@ export class Runtime {
             if (outcome?.kind !== 'declined') this._learnCompletion(id);
             if (outcome?.kind !== 'declined') this._recordAutoTuneSignal(id, 'clean_completion');
             else this._recordAutoTuneSignal(id, 'user_refusal');
-            return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'answered'; current.replyOutcome = outcome; current.verification = null; current.completedAt = new Date().toISOString(); current.blocker = null; return current; }, 'task.completed', { completionKind: 'answered', replyOutcome: outcome, independentVerification: 'not_applicable' });
+            return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'answered'; current.replyOutcome = outcome; current.verification = null; current.completedAt = new Date().toISOString(); current.blocker = null; current.todos = reconcileTodosForStatus(current.todos, 'completed'); return current; }, 'task.completed', { completionKind: 'answered', replyOutcome: outcome, independentVerification: 'not_applicable' });
           }
           await this._recover(id, epoch, { code: 'INVALID_RESPONSE', message: 'A conversation answer must contain text and a final completion marker.' });
           continue;
@@ -3532,7 +3542,7 @@ export class Runtime {
           }
         }
         this._learnCompletion(id);
-        return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'verified'; current.completedAt = new Date().toISOString(); current.blocker = null; return current; }, 'task.completed', { completionKind: 'verified', snapshotHash: evaluation.snapshotHash });
+        return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'verified'; current.completedAt = new Date().toISOString(); current.blocker = null; current.todos = reconcileTodosForStatus(current.todos, 'completed'); return current; }, 'task.completed', { completionKind: 'verified', snapshotHash: evaluation.snapshotHash });
       }
       const pending = this.getTask(id);
       if (evaluation.status === 'unknown' && (!pending.fixtureId || pending.followups?.length) && pending.acceptance?.mode === 'owner' && response.finish !== 'continue') return this._status(id, epoch, 'waiting_input', { code: 'UNREGISTERED_ACCEPTANCE', message: 'No independent executable acceptance checks are registered for the current task requirements. Review the current changes, then accept this snapshot or continue the task.', snapshotHash: evaluation.snapshotHash });
@@ -3595,7 +3605,12 @@ export class Runtime {
   }
   _status(id, epoch, status, blocker = null) {
     if (this.getTask(id).epoch !== epoch) return this.getTask(id);
-    return this.store.updateTask(id, task => { task.status = status; task.blocker = blocker; return task; }, 'task.status', { status, blocker });
+    return this.store.updateTask(id, task => {
+      task.status = status;
+      task.blocker = blocker;
+      task.todos = reconcileTodosForStatus(task.todos, status, blocker?.code || null);
+      return task;
+    }, 'task.status', { status, blocker });
   }
   async _waitForRetry(id, epoch, signal) {
     while (this._current(id, epoch, signal)) {
@@ -4375,7 +4390,7 @@ export class Runtime {
       this.runs.get(id)?.controller.abort();
       return task;
     }
-    const changed = this.store.updateTask(id, current => { current.status = 'paused'; current.epoch += 1; return current; }, 'task.status', { status: 'paused' });
+    const changed = this.store.updateTask(id, current => { current.status = 'paused'; current.epoch += 1; current.todos = reconcileTodosForStatus(current.todos, 'paused'); return current; }, 'task.status', { status: 'paused' });
     this.runs.get(id)?.controller.abort(); return changed;
   }
   cancel(id) {
@@ -4399,6 +4414,7 @@ export class Runtime {
       current.epoch += 1;
       current.pendingApproval = null;
       current.approvedOnceCall = null;
+      current.todos = reconcileTodosForStatus(current.todos, 'cancelled');
       return current;
     }, 'task.status', { status: 'cancelled' });
     this.runs.get(id)?.controller.abort();
@@ -6687,7 +6703,12 @@ export class Runtime {
     const current = this.getTask(id);
     if (active.has(current.status) || this.runs.has(id) || this.broker.locks.has(id)) throw fault('TASK_ACTIVE', 'Task started while acceptance was capturing its snapshot; pause and settle it first.');
     if (current.version !== task.version || current.epoch !== task.epoch || current.status !== task.status) throw fault('ACCEPTANCE_STALE', 'Task changed while acceptance was capturing its snapshot; review its current state and retry.');
-    return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'user_accepted'; current.acceptedSnapshotHash = snapshot.snapshotHash; current.completedAt = new Date().toISOString(); return current; }, 'task.completed', { completionKind: 'user_accepted', snapshotHash: snapshot.snapshotHash, independentVerification: task.verification?.status || 'unknown' });
+    return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'user_accepted'; current.acceptedSnapshotHash = snapshot.snapshotHash; current.completedAt = new Date().toISOString(); current.todos = reconcileTodosForStatus(current.todos, 'completed'); return current; }, 'task.completed', { completionKind: 'user_accepted', snapshotHash: snapshot.snapshotHash, independentVerification: task.verification?.status || 'unknown' });
+  }
+  clearTodos(id) {
+    this.getTask(id);
+    const summary = { count: 0, done: 0, inProgress: 0, pending: 0, items: [] };
+    return this.store.updateTask(id, current => { current.todos = []; return current; }, 'task.todo', summary);
   }
   listScheduledJobs() { return this.cron.listJobs(); }
   getScheduledJob(id) { return this.cron.getJob(id); }

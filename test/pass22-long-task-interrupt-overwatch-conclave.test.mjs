@@ -240,4 +240,47 @@ test('pass22: Settings Custom Conclave dropdowns stay clickable and SSE reconnec
   assert.match(appJs, /id="overwatch-sweep-model"/);
   assert.match(appJs, /id="overwatch-network-toggle"/);
   assert.match(appJs, /data-reconcile-unknown=/);
+  assert.match(appJs, /#todo-strip-dismiss/);
+  assert.match(appJs, /delta\.type === 'task\.todo'/);
+});
+
+test('pass22: Plan progress todos reconcile on pause, completion (UNREGISTERED_ACCEPTANCE), and clearTodos()', async () => {
+  await withTempDir(async (dir) => {
+    const stubProvider = { id: 'stub', label: 'Stub', kind: 'openai', model: 'gpt-6.2-astra', available: true, tier: 'frontier', async turn() { return { type: 'message', text: 'ok', finish: 'done' }; }, async close() {} };
+    const runtime = new Runtime({ dataDir: path.join(dir, 'state'), providers: new Map([['stub', stubProvider]]) });
+    try {
+      const ws = path.join(dir, 'ws');
+      await fs.mkdir(ws, { recursive: true });
+      const task = await runtime.createTask({ objective: 'Build chemistry simulator', workspace: ws, providers: ['stub'] });
+      runtime.store.updateTask(task.id, (c) => {
+        c.status = 'running';
+        c.todos = [
+          { id: '1', text: 'Build renderer', status: 'in_progress' },
+          { id: '2', text: 'Wire physics', status: 'pending' },
+          { id: '3', text: 'Verify UI', status: 'pending' }
+        ];
+        return c;
+      });
+      // Pausing demotes in_progress -> pending so no fake spinner hangs
+      const paused = runtime.pause(task.id);
+      assert.equal(paused.todos[0].status, 'pending');
+      assert.equal(paused.todos[1].status, 'pending');
+
+      // Completing via UNREGISTERED_ACCEPTANCE marks remaining todos done
+      runtime.store.updateTask(task.id, (c) => {
+        c.status = 'running';
+        c.todos[0].status = 'in_progress';
+        return c;
+      });
+      const currentEpoch = runtime.getTask(task.id).epoch;
+      const finished = runtime._status(task.id, currentEpoch, 'waiting_input', { code: 'UNREGISTERED_ACCEPTANCE', message: 'Review changes' });
+      assert.ok(finished.todos.every((t) => t.status === 'done'), 'all todos must be marked done when turn finishes cleanly');
+
+      // Explicit clearTodos() removes the checklist completely
+      const cleared = runtime.clearTodos(task.id);
+      assert.deepEqual(cleared.todos, []);
+    } finally {
+      await runtime.close();
+    }
+  });
 });

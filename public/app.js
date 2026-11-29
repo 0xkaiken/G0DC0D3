@@ -1026,6 +1026,8 @@ async function resolveApprovalAction(task, decision) {
   }
 }
 
+const todoStripUiState = { userToggled: new Map(), programmatic: false };
+
 function renderTodoStrip(task) {
   const strip = $('#todo-strip');
   if (!strip) return;
@@ -1035,14 +1037,37 @@ function renderTodoStrip(task) {
     if ($('#todo-strip-list')) $('#todo-strip-list').innerHTML = '';
     return;
   }
+  const isActive = ['running', 'recovering', 'verifying', 'queued'].includes(task?.status);
   const doneCount = todos.filter(item => item.status === 'done').length;
-  const activeItem = todos.find(item => item.status === 'in_progress');
-  setText('#todo-strip-title', `Plan progress: ${doneCount}/${todos.length} done`);
+  const allDone = doneCount === todos.length;
+  const activeItem = isActive ? todos.find(item => item.status === 'in_progress') : null;
+  const title = allDone
+    ? `✓ Plan complete: ${doneCount}/${todos.length} done`
+    : !isActive
+      ? (task?.blocker?.code === 'PLAN_READY' ? `Plan ready: ${todos.length} steps` : `Plan paused: ${doneCount}/${todos.length} done`)
+      : `Plan progress: ${doneCount}/${todos.length} done`;
+  setText('#todo-strip-title', title);
   setText('#todo-strip-active', activeItem ? activeItem.text : '');
+  strip.classList.toggle('is-complete', allDone);
+  const dismissBtn = $('#todo-strip-dismiss');
+  if (dismissBtn) dismissBtn.classList.toggle('hidden', isActive);
+  const phase = (isActive && !allDone) ? 'active' : 'settled';
+  const toggleKey = `${task.id || 'none'}:${phase}`;
+  strip.dataset.toggleKey = toggleKey;
+  const desiredOpen = todoStripUiState.userToggled.has(toggleKey)
+    ? todoStripUiState.userToggled.get(toggleKey)
+    : (isActive && !allDone);
+  if (strip.open !== desiredOpen) {
+    todoStripUiState.programmatic = true;
+    strip.open = desiredOpen;
+    const sum = strip.querySelector('summary');
+    if (sum) sum.setAttribute('aria-expanded', String(desiredOpen));
+    todoStripUiState.programmatic = false;
+  }
   const list = $('#todo-strip-list');
   if (list) {
     const html = todos.map(item => {
-      const status = item.status === 'done' ? 'done' : item.status === 'in_progress' ? 'in_progress' : 'pending';
+      const status = item.status === 'done' ? 'done' : (isActive && item.status === 'in_progress') ? 'in_progress' : 'pending';
       const glyph = status === 'done' ? '✓' : status === 'in_progress' ? '◉' : '○';
       return `<li class="todo-row todo-${status}"><span class="todo-glyph" aria-hidden="true">${glyph}</span><span class="todo-text">${escapeHTML(item.text || '')}</span></li>`;
     }).join('');
@@ -8318,7 +8343,11 @@ function manageStream(task) {
             if (delta.ok && ['repo.write', 'repo.patch', 'repo.delete', 'repo.move', 'git.commit', 'task.todo'].includes(delta.name)) {
               setTimeout(refresh, 350);
             }
-          } else if (delta.type === 'permission.requested' || delta.type === 'todos.updated') {
+          } else if (delta.type === 'permission.requested' || delta.type === 'todos.updated' || delta.type === 'task.todo') {
+            if ((delta.type === 'task.todo' || delta.type === 'todos.updated') && Array.isArray(delta.items) && selectedData?.task?.id === task.id) {
+              selectedData.task.todos = delta.items;
+              renderTodoStrip(selectedData.task);
+            }
             window.G0DConclave?.ingestStreamEvent(delta);
             setTimeout(refresh, 150);
           } else if (delta.type === 'browser.frame' || delta.type === 'browser.activity' || delta.type === 'browser.status' || delta.type === 'browser.closed') {
@@ -10028,8 +10057,23 @@ $('#sidebar-brand')?.addEventListener('click', (event) => {
 });
 $('#header-airgap-pill')?.addEventListener('click', () => openSettings('tools'));
 $('#todo-strip')?.addEventListener('toggle', (event) => {
-  const sum = event.currentTarget.querySelector('summary');
-  if (sum) sum.setAttribute('aria-expanded', String(event.currentTarget.open));
+  const el = event.currentTarget;
+  const sum = el.querySelector('summary');
+  if (sum) sum.setAttribute('aria-expanded', String(el.open));
+  if (!todoStripUiState.programmatic && el.dataset.toggleKey) {
+    todoStripUiState.userToggled.set(el.dataset.toggleKey, el.open);
+  }
+});
+$('#todo-strip-dismiss')?.addEventListener('click', async (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+  const taskId = selectedData?.task?.id || selectedId;
+  if (!taskId) return;
+  setVisible('#todo-strip', false);
+  if (selectedData?.task) selectedData.task.todos = [];
+  try {
+    await api(`/api/tasks/${encodeURIComponent(taskId)}/todos-clear`, { method: 'POST', body: '{}' });
+  } catch {}
 });
 $('#panel-timeline')?.addEventListener('click', (event) => {
   const forkBtn = event.target.closest('[data-fork-from-seq]');

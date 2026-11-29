@@ -1321,7 +1321,11 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 .todo-strip-title { font-weight: 600; color: var(--text); flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .todo-strip-active { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--violet); font-size: .75rem; }
 .todo-strip[open] .todo-strip-active { display: none; }
-.todo-strip-summary .details-caret { margin-left: auto; color: var(--muted); transition: transform .15s; }
+.todo-strip-summary .details-caret { color: var(--muted); transition: transform .15s; flex-shrink: 0; }
+.todo-strip-dismiss { margin-left: auto; border: 0; background: transparent; color: var(--muted); font-size: .92rem; line-height: 1; padding: 2px 6px; border-radius: 5px; cursor: pointer; flex-shrink: 0; }
+.todo-strip-dismiss:hover { background: rgba(255, 255, 255, .07); color: var(--text); }
+.todo-strip-dismiss.hidden + .details-caret { margin-left: auto; }
+.todo-strip.is-complete .todo-strip-title { color: var(--text-secondary); }
 .todo-strip[open] .details-caret { transform: rotate(180deg); }
 .todo-strip-list { list-style: none; margin: 0; padding: 4px 12px 9px; border-top: 1px solid var(--line-subtle); display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; scrollbar-width: thin; }
 .todo-row { display: flex; align-items: baseline; gap: 8px; font-size: .78rem; line-height: 1.5; }
