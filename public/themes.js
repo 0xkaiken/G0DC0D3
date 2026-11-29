@@ -4,8 +4,8 @@
   const THEMES = [
     {
       id: 'minimal',
-      name: 'Minimal',
-      short: 'Minimal',
+      name: 'Obsidian',
+      short: 'Obsidian',
       emoji: '',
       base: 'dark',
       animated: false,
@@ -20,17 +20,17 @@
       base: 'dark',
       animated: false,
       badge: 'Signature',
-      desc: 'Velvet deep oxblood & obsidian wine ground with rich grape-purple and cobalt-indigo accents.'
+      desc: 'Deep garnet-espresso wine ground with Cabernet crimson accents and dark aubergine undertones.'
     },
     {
       id: 'obsidian',
-      name: 'Obsidian',
-      short: 'Obsidian',
+      name: 'Absinthe',
+      short: 'Absinthe',
       emoji: '',
       base: 'dark',
       animated: false,
       badge: 'Classic',
-      desc: 'Classic GODMODƎ dark obsidian, violet & sage.'
+      desc: 'Dark botanical sage-mint and twilight violet on charcoal.'
     },
     {
       id: 'light',
@@ -1340,7 +1340,9 @@
     matchByQuery(q) {
       const s = String(q || '').trim().toLowerCase();
       if (!s) return null;
-      if (['vino', 'wine', 'nocturne', 'oxblood', 'bordeaux', 'burgundy', 'indigo', 'crimson', 'royal', 'amethyst', 'purple', 'cobalt'].includes(s)) return byId.get('nocturne');
+      if (['obsidian', 'minimal', 'noir', 'mono', 'monochrome'].includes(s)) return byId.get('minimal');
+      if (['absinthe', 'sage', 'dark sage', 'classic', 'verdigris', 'wormwood'].includes(s)) return byId.get('obsidian');
+      if (['vino', 'wine', 'nocturne', 'oxblood', 'bordeaux', 'burgundy', 'cabernet', 'barolo', 'crimson', 'aubergine'].includes(s)) return byId.get('nocturne');
       if (['vesuvius', 'vesuvian', 'plinian', 'lava', 'magma', 'volcano', 'dragon', 'dragons'].includes(s)) return byId.get('volcano');
       if (['roman', 'greek', 'greco', 'greco-roman', 'marble', 'classical', 'rome', 'athens', 'spqr'].includes(s)) return byId.get('ancient');
       if (['astral', 'cosmos', 'cosmic', 'space', 'stars', 'galaxy', 'nebula', 'observatory', 'astrolabe'].includes(s)) return byId.get('celestial');

@@ -84,10 +84,10 @@ html[data-theme-animated="true"] .welcome {
   -webkit-backdrop-filter: blur(8px);
 }
 
-/* ── 1. Obsidian (Default) ─────────────────────────────────────────────────── */
+/* ── 1. Absinthe (Classic — dark charcoal, botanical sage-mint & twilight violet) ── */
 /* Uses root tokens from styles.css with zero overhead. */
 
-/* ── 2. Minimalist Noir (Calm, clean monochromatic dark studio) ────────────── */
+/* ── 2. Obsidian (Default — calm, clean monochromatic volcanic-glass studio) ── */
 :root[data-theme-skin="minimal"] {
   --bg: #0b0b0c;
   --panel: #0f0f11;

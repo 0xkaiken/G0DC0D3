@@ -86,19 +86,28 @@ async function loadThemesModule() {
   return { api: context.window.G0DThemes, attrs, storage, src };
 }
 
-test('pass21: Minimal is the default dark theme and first in the theme studio', async () => {
+test('pass21: Obsidian (id minimal) is the default dark theme and Absinthe (id obsidian) is Classic', async () => {
   const { api, attrs } = await loadThemesModule();
   assert.ok(api, 'window.G0DThemes should be registered');
   const list = api.list();
   assert.equal(list.length, 10, 'should preserve 10 curated studio themes');
-  assert.equal(list[0].id, 'minimal', 'Minimal should be first');
-  assert.equal(list[0].badge, 'Default', 'Minimal should carry Default badge');
-  assert.equal(api.current()?.id, 'minimal', 'Minimal should be the active default theme');
+  assert.equal(list[0].id, 'minimal', 'Obsidian (minimal) should be first');
+  assert.equal(list[0].name, 'Obsidian');
+  assert.equal(list[0].badge, 'Default', 'Obsidian should carry Default badge');
+  assert.equal(api.current()?.id, 'minimal', 'Obsidian (minimal) should be the active default theme');
   assert.equal(attrs.themeSkin, 'minimal');
   assert.equal(attrs.theme, 'dark');
+
+  const absinthe = list.find((t) => t.id === 'obsidian');
+  assert.ok(absinthe, 'Absinthe (obsidian) theme should be listed');
+  assert.equal(absinthe.name, 'Absinthe');
+  assert.equal(absinthe.badge, 'Classic');
+  assert.equal(api.matchByQuery('obsidian')?.id, 'minimal');
+  assert.equal(api.matchByQuery('absinthe')?.id, 'obsidian');
+  assert.equal(api.matchByQuery('sage')?.id, 'obsidian');
 });
 
-test('pass21: Nocturne signature theme exists in JS & CSS with obsidian/purple/oxblood/cobalt palette', async () => {
+test('pass21: Vino signature theme exists in JS & CSS with wine-first Cabernet & aubergine palette', async () => {
   const { api, attrs } = await loadThemesModule();
   const css = await fs.readFile(path.join(ROOT, 'public/themes.css'), 'utf8');
   const nocturne = api.list().find((t) => t.id === 'nocturne');
@@ -106,14 +115,14 @@ test('pass21: Nocturne signature theme exists in JS & CSS with obsidian/purple/o
   assert.equal(nocturne.name, 'Vino');
   assert.equal(nocturne.badge, 'Signature');
   assert.equal(nocturne.base, 'dark');
-  assert.match(nocturne.desc, /purple/i);
-  assert.match(nocturne.desc, /obsidian/i);
-  assert.match(nocturne.desc, /oxblood/i);
-  assert.match(nocturne.desc, /cobalt/i);
+  assert.match(nocturne.desc, /wine/i);
+  assert.match(nocturne.desc, /cabernet/i);
+  assert.match(nocturne.desc, /aubergine/i);
 
+  assert.equal(api.matchByQuery('vino')?.id, 'nocturne');
   assert.equal(api.matchByQuery('nocturne')?.id, 'nocturne');
   assert.equal(api.matchByQuery('oxblood')?.id, 'nocturne');
-  assert.equal(api.matchByQuery('cobalt')?.id, 'nocturne');
+  assert.equal(api.matchByQuery('cabernet')?.id, 'nocturne');
 
   const applied = api.apply('nocturne', { persist: true, notify: false });
   assert.equal(applied.id, 'nocturne');
