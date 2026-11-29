@@ -165,7 +165,29 @@ try {
       }
       assert.notEqual(seen.minimal.thumb, seen.nocturne.thumb, 'Nocturne must have distinct oxblood scrollbar thumb');
       assert.notEqual(seen.nocturne.thumb, seen.light.thumb, 'Alabaster must have distinct daylight scrollbar thumb');
-      return `Obsidian (${seen.minimal.caret}) · Vino (${seen.nocturne.caret}) · Bone (${seen.light.caret})`;
+      // Icon-button visibility invariant: no visible utility/header/toolbar button may render completely blank
+      const blankButtons = await ev(`(() => {
+        window.G0DThemes?.apply?.('minimal', { persist: false, notify: false });
+        const btns = [...document.querySelectorAll('.sidebar-utility-strip button, .app-header button, .composer-toolbar button')];
+        const blank = [];
+        for (const b of btns) {
+          const br = b.getBoundingClientRect();
+          if (br.width === 0 || br.height === 0) continue;
+          const hasVisibleSvg = [...b.querySelectorAll('svg')].some(s => {
+            const sr = s.getBoundingClientRect();
+            return sr.width > 0 && sr.height > 0 && getComputedStyle(s).display !== 'none';
+          });
+          const visibleText = [...b.querySelectorAll('span, kbd')].some(el => {
+            if (el.classList.contains('visually-hidden')) return false;
+            const er = el.getBoundingClientRect();
+            return er.width > 0 && er.height > 0 && el.textContent.trim().length > 0;
+          }) || [...b.childNodes].some(n => n.nodeType === 3 && n.textContent.trim().length > 0);
+          if (!hasVisibleSvg && !visibleText) blank.push(b.id || b.className);
+        }
+        return blank;
+      })()`);
+      assert.deepEqual(blankButtons, [], `Visible buttons rendered completely blank (missing icon/label): ${blankButtons.join(', ')}`);
+      return `Obsidian (${seen.minimal.caret}) · Vino (${seen.nocturne.caret}) · Bone (${seen.light.caret}) · 0 blank buttons`;
     });
 
     await runCheck('Layer 6 · Home Dashboard Widget System (12 Presets + AI Widget Builder + Interactive Timers)', async () => {

@@ -1263,9 +1263,7 @@
     const label = document.getElementById('theme-label');
     if (label) label.textContent = `Theme · ${theme.short}`;
     const iconDark = document.getElementById('theme-icon-dark');
-    const iconLight = document.getElementById('theme-icon-light');
-    if (iconDark) iconDark.classList.toggle('hidden', theme.base === 'dark');
-    if (iconLight) iconLight.classList.toggle('hidden', theme.base !== 'dark');
+    if (iconDark) iconDark.classList.remove('hidden');
 
     const popGrid = document.getElementById('theme-popover-grid');
     if (popGrid) popGrid.innerHTML = THEMES.map(cardMarkup).join('');
