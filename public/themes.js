@@ -14,8 +14,8 @@
     },
     {
       id: 'nocturne',
-      name: 'Nocturne',
-      short: 'Nocturne',
+      name: 'Vino',
+      short: 'Vino',
       emoji: '',
       base: 'dark',
       animated: false,
@@ -148,306 +148,6 @@
     if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (engine?.resize) engine.resize(width, height);
     if (engine && rafId === null) engine.step(0.25, 1.2);
-  }
-
-  /* ── 1. Dragon Realm Engine: articulated winged dragons + fire breath + embers ── */
-  function createDragonsEngine() {
-    const dragons = [];
-    const embers = [];
-    const flames = [];
-
-    function spawnDragon(initial = false) {
-      const dir = Math.random() < 0.5 ? 1 : -1;
-      const scale = 0.52 + Math.random() * 0.72;
-      const speed = (48 + Math.random() * 58) * scale;
-      return {
-        x: initial ? Math.random() * width : (dir === 1 ? -180 * scale : width + 180 * scale),
-        y: 70 + Math.random() * Math.max(120, height - 180),
-        baseY: 0,
-        dir,
-        scale,
-        speed,
-        phase: Math.random() * Math.PI * 2,
-        wingSpeed: 4.8 + Math.random() * 2.4,
-        amp: 16 + Math.random() * 28,
-        hue: Math.random() < 0.35 ? 12 : (Math.random() < 0.5 ? 28 : 352),
-        breathCooldown: 2.5 + Math.random() * 5,
-        breathTimer: 0
-      };
-    }
-
-    function init() {
-      dragons.length = 0;
-      embers.length = 0;
-      flames.length = 0;
-      for (let i = 0; i < 6; i++) {
-        const d = spawnDragon(true);
-        d.baseY = d.y;
-        dragons.push(d);
-      }
-      for (let i = 0; i < 65; i++) {
-        embers.push({
-          x: Math.random() * width,
-          y: Math.random() * height,
-          vx: (Math.random() - 0.5) * 18,
-          vy: -(16 + Math.random() * 38),
-          r: 1 + Math.random() * 2.4,
-          life: Math.random()
-        });
-      }
-    }
-    init();
-
-    function drawDragon(d, t) {
-      const s = d.scale;
-      const wingCycle = Math.sin(t * d.wingSpeed + d.phase);
-      const bob = Math.sin(t * 1.4 + d.phase) * d.amp;
-      const headX = d.x;
-      const headY = d.baseY + bob;
-
-      ctx.save();
-      // Undulating spine from head backward
-      const segs = 13;
-      const pts = [];
-      for (let i = 0; i < segs; i++) {
-        const lag = i * 0.38;
-        const sx = headX - d.dir * i * 11.5 * s;
-        const sy = headY + Math.sin(t * 3.1 + d.phase - lag) * (5 + i * 0.8) * s + (i > 2 ? Math.sin(t * d.wingSpeed + d.phase - 0.4) * 3 * s : 0);
-        pts.push({ x: sx, y: sy });
-      }
-
-      // Back wing (far side, darker)
-      const shoulder = pts[2];
-      const flapBack = wingCycle * 36 * s;
-      ctx.fillStyle = `hsla(${d.hue}, 70%, 16%, 0.72)`;
-      ctx.strokeStyle = `hsla(${d.hue + 18}, 90%, 56%, 0.45)`;
-      ctx.lineWidth = 1.4 * s;
-      ctx.beginPath();
-      ctx.moveTo(shoulder.x, shoulder.y);
-      ctx.quadraticCurveTo(shoulder.x - d.dir * 18 * s, shoulder.y - 46 * s + flapBack * 0.8, shoulder.x - d.dir * 54 * s, shoulder.y - 26 * s + flapBack);
-      ctx.quadraticCurveTo(shoulder.x - d.dir * 32 * s, shoulder.y - 6 * s + flapBack * 0.35, pts[5].x, pts[5].y);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // Serpentine torso & tail
-      for (let i = segs - 1; i >= 1; i--) {
-        const p0 = pts[i];
-        const p1 = pts[i - 1];
-        const thickness = (i < 4 ? (8 + i * 1.6) : Math.max(2, 13 - i * 0.92)) * s;
-        ctx.strokeStyle = `hsla(${d.hue}, 62%, ${14 + (segs - i) * 0.8}%, 0.92)`;
-        ctx.lineWidth = thickness;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(p0.x, p0.y);
-        ctx.lineTo(p1.x, p1.y);
-        ctx.stroke();
-
-        // Dorsal glowing scale ridge
-        if (i % 2 === 1 && i < 10) {
-          ctx.fillStyle = `hsla(${d.hue + 22}, 95%, 60%, 0.72)`;
-          ctx.beginPath();
-          ctx.moveTo(p1.x, p1.y - thickness * 0.45);
-          ctx.lineTo(p1.x - d.dir * 5 * s, p1.y - thickness * 0.95);
-          ctx.lineTo(p0.x, p0.y - thickness * 0.4);
-          ctx.closePath();
-          ctx.fill();
-        }
-      }
-
-      // Tail spade
-      const tail = pts[segs - 1];
-      ctx.fillStyle = `hsla(${d.hue + 16}, 88%, 52%, 0.85)`;
-      ctx.beginPath();
-      ctx.moveTo(tail.x, tail.y);
-      ctx.lineTo(tail.x - d.dir * 14 * s, tail.y - 7 * s);
-      ctx.lineTo(tail.x - d.dir * 9 * s, tail.y);
-      ctx.lineTo(tail.x - d.dir * 14 * s, tail.y + 7 * s);
-      ctx.closePath();
-      ctx.fill();
-
-      // Front wing (articulated multi-rib bat-wing with scalloped membrane)
-      const flapFront = wingCycle * 52 * s;
-      const shoulderX = shoulder.x;
-      const shoulderY = shoulder.y;
-      const wristX = shoulderX - d.dir * 26 * s;
-      const wristY = shoulderY - 56 * s + flapFront * 0.72;
-      const tip1X = shoulderX - d.dir * 78 * s;
-      const tip1Y = shoulderY - 38 * s + flapFront;
-      const tip2X = shoulderX - d.dir * 60 * s;
-      const tip2Y = shoulderY - 8 * s + flapFront * 0.65;
-      const tip3X = shoulderX - d.dir * 38 * s;
-      const tip3Y = shoulderY + 12 * s + flapFront * 0.35;
-      const wingGrad = ctx.createLinearGradient(shoulderX, shoulderY, tip1X, tip1Y);
-      wingGrad.addColorStop(0, `hsla(${d.hue}, 78%, 18%, 0.94)`);
-      wingGrad.addColorStop(0.6, `hsla(${d.hue + 14}, 88%, 34%, 0.82)`);
-      wingGrad.addColorStop(1, `hsla(${d.hue + 24}, 96%, 54%, 0.65)`);
-      ctx.fillStyle = wingGrad;
-      ctx.strokeStyle = `hsla(${d.hue + 26}, 98%, 66%, 0.85)`;
-      ctx.lineWidth = 1.7 * s;
-      ctx.beginPath();
-      ctx.moveTo(shoulderX, shoulderY);
-      ctx.quadraticCurveTo(shoulderX - d.dir * 10 * s, shoulderY - 34 * s + flapFront * 0.4, wristX, wristY);
-      ctx.lineTo(tip1X, tip1Y);
-      ctx.quadraticCurveTo(shoulderX - d.dir * 64 * s, shoulderY - 22 * s + flapFront * 0.8, tip2X, tip2Y);
-      ctx.quadraticCurveTo(shoulderX - d.dir * 46 * s, shoulderY - 2 * s + flapFront * 0.45, tip3X, tip3Y);
-      ctx.quadraticCurveTo(shoulderX - d.dir * 20 * s, shoulderY + 4 * s, pts[5].x, pts[5].y);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // Articulated finger ribs inside the wing membrane
-      ctx.strokeStyle = `hsla(${d.hue + 24}, 95%, 62%, 0.52)`;
-      ctx.lineWidth = 1.1 * s;
-      ctx.beginPath();
-      ctx.moveTo(wristX, wristY); ctx.lineTo(tip2X, tip2Y);
-      ctx.moveTo(wristX, wristY); ctx.lineTo(tip3X, tip3Y);
-      ctx.stroke();
-
-      // Head, snout, horns & molten eye
-      ctx.fillStyle = `hsla(${d.hue}, 66%, 18%, 0.96)`;
-      ctx.strokeStyle = `hsla(${d.hue + 22}, 94%, 58%, 0.78)`;
-      ctx.lineWidth = 1.4 * s;
-      ctx.beginPath();
-      ctx.moveTo(headX + d.dir * 22 * s, headY + 1 * s);
-      ctx.lineTo(headX + d.dir * 6 * s, headY - 9 * s);
-      ctx.lineTo(headX - d.dir * 12 * s, headY - 14 * s); // horn
-      ctx.lineTo(headX - d.dir * 4 * s, headY - 5 * s);
-      ctx.lineTo(headX - d.dir * 10 * s, headY + 6 * s);
-      ctx.lineTo(headX + d.dir * 16 * s, headY + 7 * s);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // Glowing eye
-      ctx.fillStyle = '#fde047';
-      ctx.shadowColor = '#f97316';
-      ctx.shadowBlur = 10 * s;
-      ctx.beginPath();
-      ctx.arc(headX + d.dir * 8 * s, headY - 2 * s, 2.3 * s, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      return { mouthX: headX + d.dir * 22 * s, mouthY: headY + 2 * s };
-    }
-
-    return {
-      resize() {
-        const minY = 70;
-        const maxY = Math.max(190, height - 110);
-        for (const d of dragons) {
-          d.baseY = Math.max(minY, Math.min(maxY, d.baseY));
-          d.y = d.baseY;
-          if (d.x > width + 240 * d.scale) d.x = Math.random() * width;
-        }
-        for (const e of embers) {
-          e.x = Math.random() * width;
-          e.y = Math.random() * height;
-        }
-      },
-      step(dt, t) {
-        const bg = ctx.createLinearGradient(0, 0, 0, height);
-        bg.addColorStop(0, '#0a0507');
-        bg.addColorStop(0.65, '#17090d');
-        bg.addColorStop(1, '#2b0d10');
-        ctx.fillStyle = bg;
-        ctx.fillRect(0, 0, width, height);
-
-        // Blood-gold eclipsed moon & volcanic horizon glow
-        const moonX = width * 0.80;
-        const moonY = height * 0.22;
-        const moonR = Math.min(width, height) * 0.095;
-        const glow = ctx.createRadialGradient(moonX, moonY, moonR * 0.3, moonX, moonY, Math.max(width, height) * 0.42);
-        glow.addColorStop(0, 'rgba(251, 146, 60, 0.32)');
-        glow.addColorStop(0.35, 'rgba(185, 28, 28, 0.14)');
-        glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = glow;
-        ctx.fillRect(0, 0, width, height);
-
-        ctx.save();
-        const moonGrad = ctx.createRadialGradient(moonX - moonR * 0.25, moonY - moonR * 0.2, 4, moonX, moonY, moonR);
-        moonGrad.addColorStop(0, 'rgba(254, 215, 170, 0.55)');
-        moonGrad.addColorStop(0.6, 'rgba(234, 88, 12, 0.32)');
-        moonGrad.addColorStop(1, 'rgba(153, 27, 27, 0.08)');
-        ctx.fillStyle = moonGrad;
-        ctx.beginPath();
-        ctx.arc(moonX, moonY, moonR, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-
-        // Distant jagged obsidian dragon-crag peaks along lower horizon
-        ctx.save();
-        ctx.fillStyle = '#0e0507';
-        ctx.strokeStyle = 'rgba(249, 115, 22, 0.26)';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(0, height);
-        const crags = [[0, 0.88], [0.12, 0.78], [0.22, 0.85], [0.34, 0.72], [0.46, 0.84], [0.62, 0.76], [0.76, 0.67], [0.87, 0.79], [0.95, 0.73], [1, 0.83]];
-        for (const [px, py] of crags) ctx.lineTo(width * px, height * py);
-        ctx.lineTo(width, height);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-
-        // Rising embers
-        for (const e of embers) {
-          e.x += (e.vx + Math.sin(t * 1.5 + e.life * 10) * 10) * dt;
-          e.y += e.vy * dt;
-          e.life += dt * 0.25;
-          if (e.y < -12) { e.y = height + 10; e.x = Math.random() * width; }
-          const alpha = 0.25 + 0.55 * Math.abs(Math.sin(e.life * 4));
-          ctx.fillStyle = `rgba(251, 146, 60, ${alpha.toFixed(2)})`;
-          ctx.beginPath();
-          ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        // Update & draw dragons
-        for (let i = 0; i < dragons.length; i++) {
-          const d = dragons[i];
-          d.x += d.dir * d.speed * dt;
-          d.breathCooldown -= dt;
-          if (d.breathCooldown <= 0) {
-            d.breathTimer = 0.75;
-            d.breathCooldown = 3.5 + Math.random() * 5.5;
-          }
-          const mouth = drawDragon(d, t);
-          if (d.breathTimer > 0) {
-            d.breathTimer -= dt;
-            for (let k = 0; k < 2; k++) {
-              flames.push({
-                x: mouth.mouthX,
-                y: mouth.mouthY,
-                vx: d.dir * (110 + Math.random() * 110) * d.scale,
-                vy: (Math.random() - 0.5) * 44 * d.scale,
-                r: (3 + Math.random() * 4.5) * d.scale,
-                life: 1
-              });
-            }
-          }
-          if ((d.dir === 1 && d.x > width + 240 * d.scale) || (d.dir === -1 && d.x < -240 * d.scale)) {
-            const next = spawnDragon(false);
-            next.baseY = next.y;
-            dragons[i] = next;
-          }
-        }
-
-        // Render fire-breath particles
-        for (let i = flames.length - 1; i >= 0; i--) {
-          const f = flames[i];
-          f.x += f.vx * dt;
-          f.y += f.vy * dt;
-          f.life -= dt * 1.7;
-          if (f.life <= 0) { flames.splice(i, 1); continue; }
-          const g = Math.round(90 + f.life * 145);
-          ctx.fillStyle = `rgba(255, ${g}, 28, ${(f.life * 0.75).toFixed(2)})`;
-          ctx.beginPath();
-          ctx.arc(f.x, f.y, f.r * (1.4 - f.life * 0.5), 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    };
   }
 
   /* ── 2. Psychedelic Melt Engine: silky liquid-light oil projector + iridescent metaballs + sacred mandala ── */
@@ -1420,8 +1120,7 @@
     const theme = byId.get(id);
     if (!theme || !theme.animated) return;
     ensureCanvas();
-    if (id === 'dragons') engine = createDragonsEngine();
-    else if (id === 'psychedelic') engine = createPsychedelicEngine();
+    if (id === 'psychedelic') engine = createPsychedelicEngine();
     else if (id === 'hacker') engine = createHackerEngine();
     else if (id === 'synthwave') engine = createSynthwaveEngine();
     else if (id === 'volcano') engine = createVolcanoEngine();
@@ -1432,13 +1131,13 @@
     // Always paint an immediate initial frame (even under prefers-reduced-motion or user pause!)
     engine.step(0.25, 1.2);
     document.documentElement.dataset.themeMotion = (reducedMotion.matches || motionPaused) ? 'paused' : 'live';
-    if (reducedMotion.matches || motionPaused) return;
+    if (reducedMotion.matches || motionPaused || document.hidden) return;
 
     let last = performance.now();
     let simTime = 1.2;
     const loop = now => {
+      if (document.hidden) { rafId = null; return; }
       rafId = requestAnimationFrame(loop);
-      if (document.hidden) { last = now; return; }
       const dt = Math.min(0.06, Math.max(0.008, (now - last) / 1000));
       // Pace psychedelic & hacker smoothly around ~30fps to stay feather-light on laptops
       if ((id === 'psychedelic' || id === 'hacker') && now - last < 30) return;
@@ -1601,7 +1300,19 @@
       }
     });
 
-    window.addEventListener('resize', resizeCanvas);
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => { resizeTimer = null; resizeCanvas(); }, 80);
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!byId.get(activeId)?.animated) return;
+      if (document.hidden) {
+        if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+      } else if (rafId === null && !reducedMotion.matches && !motionPaused) {
+        startEngine(activeId);
+      }
+    });
     reducedMotion.addEventListener('change', () => {
       if (byId.get(activeId)?.animated) startEngine(activeId);
     });
@@ -1629,7 +1340,7 @@
     matchByQuery(q) {
       const s = String(q || '').trim().toLowerCase();
       if (!s) return null;
-      if (['nocturne', 'oxblood', 'wine', 'bordeaux', 'burgundy', 'indigo', 'crimson', 'royal', 'amethyst', 'purple', 'cobalt'].includes(s)) return byId.get('nocturne');
+      if (['vino', 'wine', 'nocturne', 'oxblood', 'bordeaux', 'burgundy', 'indigo', 'crimson', 'royal', 'amethyst', 'purple', 'cobalt'].includes(s)) return byId.get('nocturne');
       if (['vesuvius', 'vesuvian', 'plinian', 'lava', 'magma', 'volcano', 'dragon', 'dragons'].includes(s)) return byId.get('volcano');
       if (['roman', 'greek', 'greco', 'greco-roman', 'marble', 'classical', 'rome', 'athens', 'spqr'].includes(s)) return byId.get('ancient');
       if (['astral', 'cosmos', 'cosmic', 'space', 'stars', 'galaxy', 'nebula', 'observatory', 'astrolabe'].includes(s)) return byId.get('celestial');

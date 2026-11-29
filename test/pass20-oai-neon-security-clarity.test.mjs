@@ -62,7 +62,8 @@ test('pass20 (OAI & Neon Protocol): wire-protocol guards for Responses reasoning
   assert.ok(appJs.includes("airgapBlocked ? 'Airgap blocked' : ''"), 'Model picker must badge cloud models when Airgap is active');
   assert.ok(appJs.includes('lastReq?.data?.contextByteLimit'), 'Context meter must use real contextByteLimit, not hardcoded 128 KiB');
   assert.ok(wsCss.includes('.diff-split-cell { display: flex; align-items: baseline; min-width: 0; padding: 1px 6px; white-space: pre-wrap;'), 'Split diff must not put horizontal scrollbars on every line');
-  assert.ok(wsCss.includes(':root[data-theme="light"] ::-webkit-scrollbar-thumb'), 'Light theme must style subtle light scrollbars');
+  const themesCss = await fs.readFile(path.join(ROOT, 'public/themes.css'), 'utf8');
+  assert.ok(themesCss.includes(':root[data-theme-skin="light"]') && themesCss.includes('--scrollbar-thumb'), 'Light theme must style subtle light scrollbars');
   assert.ok(wsCss.includes(':root[data-theme-skin="synthwave"] .message-assistant'), 'Synthwave scrim must target data-theme-skin="synthwave"');
   assert.ok(!/\bstyle\s*=/i.test(indexHtml), 'index.html must keep strict CSP (0 inline style=)');
 

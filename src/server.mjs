@@ -8,10 +8,11 @@ import { randomUUID } from 'node:crypto';
 import { promises as fs, constants as fsConstants, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { Runtime } from './runtime.mjs';
 import { NorthStarManager } from './northstar.mjs';
 import { evaluateTask } from './evaluator.mjs';
-import { environmentProviders, HttpProvider } from './providers.mjs';
+import { environmentProviders } from './providers.mjs';
 import { createProviderSettings, linuxSecretToolKeychain, nativeKeychain } from './provider-settings.mjs';
 import { createLocalProviderManager } from './local-providers.mjs';
 import { isSandboxSupportedPlatform } from './runner.mjs';
@@ -46,6 +47,64 @@ import { handleImportRoutes } from './routes/import.mjs';
 
 const projectDir = fileURLToPath(new URL('../',import.meta.url));
 const publicDir = path.join(projectDir,'public');
+const STATIC_FILES = Object.freeze({
+  '/': ['index.html', 'text/html'],
+  '/index.html': ['index.html', 'text/html'],
+  '/app.js': ['app.js', 'text/javascript'],
+  '/settings.js': ['settings.js', 'text/javascript'],
+  '/styles.css': ['styles.css', 'text/css'],
+  '/workspace.css': ['workspace.css', 'text/css'],
+  '/desktop.css': ['desktop.css', 'text/css'],
+  '/desktop.js': ['desktop.js', 'text/javascript'],
+  '/themes.js': ['themes.js', 'text/javascript'],
+  '/themes.css': ['themes.css', 'text/css'],
+  '/conversation-controls.js': ['conversation-controls.js', 'text/javascript'],
+  '/message-format.js': ['message-format.js', 'text/javascript'],
+  '/recovery.js': ['recovery.js', 'text/javascript'],
+  '/file-preview.js': ['file-preview.js', 'text/javascript'],
+  '/dictation.js': ['dictation.js', 'text/javascript'],
+  '/prompt-commands.js': ['prompt-commands.js', 'text/javascript'],
+  '/setup.js': ['setup.js', 'text/javascript'],
+  '/mermaid-lite.js': ['mermaid-lite.js', 'text/javascript'],
+  '/conclave.js': ['conclave.js', 'text/javascript'],
+  '/northstar.js': ['northstar.js', 'text/javascript'],
+  '/browser-live.js': ['browser-live.js', 'text/javascript'],
+  '/alerts.js': ['alerts.js', 'text/javascript'],
+  '/lysios-mark-canonical-ink.svg': ['lysios-mark-canonical-ink.svg', 'image/svg+xml'],
+  '/lysios-mark-reverse-white.svg': ['lysios-mark-reverse-white.svg', 'image/svg+xml'],
+  '/brand-wordmark.ttf': ['brand-wordmark.ttf', 'font/ttf'],
+});
+const STATIC_ASSET_CACHE = new Map();
+async function serveStaticAsset(req, res, filePath, mime, cacheControl) {
+  let st;
+  try { st = await fs.stat(filePath); } catch { return false; }
+  if (!st.isFile()) return false;
+  let entry = STATIC_ASSET_CACHE.get(filePath);
+  if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
+    const raw = await fs.readFile(filePath);
+    const compressible = !mime.startsWith('font/') && raw.length >= 1024;
+    const gzip = compressible ? gzipSync(raw, { level: 6 }) : null;
+    const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+    entry = { mtimeMs: st.mtimeMs, size: st.size, etag, raw, gzip };
+    STATIC_ASSET_CACHE.set(filePath, entry);
+  }
+  const contentType = mime.startsWith('font/') ? mime : `${mime}; charset=utf-8`;
+  if (req.headers['if-none-match'] === entry.etag) {
+    res.writeHead(304, { etag: entry.etag, 'cache-control': cacheControl });
+    res.end();
+    return true;
+  }
+  const acceptsGzip = entry.gzip && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+  const headers = {
+    'content-type': contentType,
+    'cache-control': cacheControl,
+    etag: entry.etag,
+    ...(acceptsGzip ? { 'content-encoding': 'gzip', vary: 'accept-encoding' } : {}),
+  };
+  res.writeHead(200, headers);
+  res.end(acceptsGzip ? entry.gzip : entry.raw);
+  return true;
+}
 export const capabilities = [
   'Durable SQLite tasks, Git checkpoint rewind, and adaptive model recovery',
   'Brokered file, search, patch, browser, memory, and sandboxed command tools',
@@ -273,7 +332,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         openrouterConnectionId:[...providers.values()].find(provider=>provider.baseUrl==='https://openrouter.ai/api/v1' && provider.available && !provider.closed)?.id || null,
         connectedApiProviders:providerSettings.connectedProfiles(),
         localProviders:localProviders.list(),
-        tasks:runtime.listTasks().map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
+        tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
         fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),autotune:runtime.getAutoTune(),schedulesSummary:runtime.getSchedulesSummary(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta:modelCatalog.meta()
       });
       }
@@ -624,7 +683,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, runtime.broker.browser.getStatus(taskId));
         }
       }
-      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|fork|transcript|commit|title|retitle))?$/);
+      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|fork|transcript|commit|title|retitle))?$/);
       if(match) {
         const [,id,action]=match;
         if(mutation&&runtime.getTask(id).crewMember)throw Object.assign(new Error('Control crew workers through their parent conversation.'),{code:'CREW_MEMBER'});
@@ -656,7 +715,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         if(req.method==='GET'&&action==='export') {
           const task=runtime.getTask(id);
-          const crews=runtime.store.listCrews().filter(crew=>crew.parentId===id).map(crew=>({crew,workers:Object.values(crew.members).map(workerId=>({task:runtime.getTask(workerId),events:runtime.getEvents(workerId),operations:runtime.getOperations(workerId)}))}));
+          const crews=runtime.store.listCrewsForParent(id).map(crew=>({crew,workers:Object.values(crew.members).map(workerId=>({task:runtime.getTask(workerId),events:runtime.getEvents(workerId),operations:runtime.getOperations(workerId)}))}));
           res.setHeader('Content-Disposition',`attachment; filename="g0dc0d3-${task.id}.json"`);
           return send(res,200,redact({task,events:runtime.getEvents(id),operations:runtime.getOperations(id),crews,exportNote:'Recognized credentials redacted. Review source and logs before sharing; arbitrary secrets may remain.'}));
         }
@@ -952,24 +1011,15 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         })().catch(error=>{benchmark={status:'failed',error:error.message,report:null};});
         return send(res,202,{started:true});
       }
-      const staticFiles={'/conversation-controls.js':['conversation-controls.js','text/javascript'],'/lysios-mark-canonical-ink.svg':['lysios-mark-canonical-ink.svg','image/svg+xml'],'/lysios-mark-reverse-white.svg':['lysios-mark-reverse-white.svg','image/svg+xml'],'/dictation.js':['dictation.js','text/javascript'],'/file-preview.js':['file-preview.js','text/javascript'],'/desktop.js':['desktop.js','text/javascript'],'/desktop.css':['desktop.css','text/css'],'/':['index.html','text/html'],'/index.html':['index.html','text/html'],'/message-format.js':['message-format.js','text/javascript'],'/recovery.js':['recovery.js','text/javascript'],'/app.js':['app.js','text/javascript'],'/settings.js':['settings.js','text/javascript'],'/styles.css':['styles.css','text/css'],'/workspace.css':['workspace.css','text/css']};
-      staticFiles['/prompt-commands.js'] = ['prompt-commands.js','text/javascript'];
-      staticFiles['/setup.js'] = ['setup.js','text/javascript'];
-      staticFiles['/themes.js'] = ['themes.js','text/javascript'];
-      staticFiles['/themes.css'] = ['themes.css','text/css'];
-      staticFiles['/mermaid-lite.js'] = ['mermaid-lite.js','text/javascript'];
-      staticFiles['/conclave.js'] = ['conclave.js','text/javascript'];
-      staticFiles['/northstar.js'] = ['northstar.js','text/javascript'];
-      staticFiles['/browser-live.js'] = ['browser-live.js','text/javascript'];
-      staticFiles['/alerts.js'] = ['alerts.js','text/javascript'];
-      staticFiles['/brand-wordmark.ttf'] = ['brand-wordmark.ttf', 'font/ttf'];
-      if(req.method==='GET'&&staticFiles[url.pathname]) {
-        const [filename,mime]=staticFiles[url.pathname],body=await fs.readFile(path.join(publicDir,filename));
-        res.writeHead(200,{'content-type':`${mime}; charset=utf-8`,'cache-control':'no-store'});res.end(body);return;
+      if(req.method==='GET'&&STATIC_FILES[url.pathname]) {
+        const [filename,mime]=STATIC_FILES[url.pathname];
+        const served = await serveStaticAsset(req, res, path.join(publicDir, filename), mime, 'no-cache');
+        if (served) return;
       }
       if(req.method==='GET'&&/^\/vendor\/[\w.-]+\.(js|css)$/.test(url.pathname)) {
         const vendorFile=path.join(publicDir,url.pathname.slice(1));
-        try{const body=await fs.readFile(vendorFile);const mime=url.pathname.endsWith('.css')?'text/css':'text/javascript';res.writeHead(200,{'content-type':`${mime}; charset=utf-8`,'cache-control':'public, max-age=86400'});res.end(body);return;}catch{}
+        const mime=url.pathname.endsWith('.css')?'text/css':'text/javascript';
+        try { const served = await serveStaticAsset(req, res, vendorFile, mime, 'public, max-age=86400'); if (served) return; } catch {}
       }
       return send(res,404,{error:'Not found'});
     } catch(error) {

@@ -102,8 +102,8 @@ test('pass21: Nocturne signature theme exists in JS & CSS with obsidian/purple/o
   const { api, attrs } = await loadThemesModule();
   const css = await fs.readFile(path.join(ROOT, 'public/themes.css'), 'utf8');
   const nocturne = api.list().find((t) => t.id === 'nocturne');
-  assert.ok(nocturne, 'Nocturne theme should be listed');
-  assert.equal(nocturne.name, 'Nocturne');
+  assert.ok(nocturne, 'Vino (nocturne) theme should be listed');
+  assert.equal(nocturne.name, 'Vino');
   assert.equal(nocturne.badge, 'Signature');
   assert.equal(nocturne.base, 'dark');
   assert.match(nocturne.desc, /purple/i);

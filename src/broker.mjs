@@ -319,6 +319,11 @@ export async function scopedPath(workspace, relative, { writing = false, withSta
   return withStat ? { target: current, stat: finalStat } : current;
 }
 
+// Stat-keyed workspace file cache: skips redundant disk reads, UTF-8 decodes, and SHA-256 hashing
+// for unchanged files while preserving full realpath + lstat symlink/redirect security checks.
+const SNAPSHOT_FILE_CACHE = new Map();
+const MAX_SNAPSHOT_CACHE_ENTRIES = 2000;
+
 export async function snapshotWorkspace(workspace, limits = {}) {
   const { maxFiles = 200, maxFileBytes = 256 * 1024, maxTotalBytes = 2 * 1024 * 1024, expectedRoot } = limits;
   const root = await fs.realpath(workspace);
@@ -340,11 +345,37 @@ export async function snapshotWorkspace(workspace, limits = {}) {
       const filename = path.join(root, name);
       if (await fs.realpath(filename) !== filename) throw error('SNAPSHOT_CHANGED', 'A snapshot file was redirected.');
       const inspected = await fs.lstat(filename);
+      const cached = SNAPSHOT_FILE_CACHE.get(filename);
+      if (
+        cached
+        && cached.dev === inspected.dev
+        && cached.ino === inspected.ino
+        && cached.size === inspected.size
+        && cached.mtimeMs === inspected.mtimeMs
+        && cached.ctimeMs === inspected.ctimeMs
+        && cached.bytes <= maxFileBytes
+      ) {
+        totalBytes += cached.bytes;
+        if (cached.bytes > maxFileBytes || totalBytes > maxTotalBytes || files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', 'Project exceeds this MVP snapshot limit.');
+        files.push({ path: name, content: cached.content, sha256: cached.sha256, bytes: cached.bytes });
+        continue;
+      }
       const content = await readBoundedFile(filename, maxFileBytes, 'SNAPSHOT_LIMIT', { expectedIdentity: inspected });
       if (await fs.realpath(filename) !== filename) throw error('SNAPSHOT_CHANGED', 'A snapshot file changed during capture.');
       totalBytes += content.length;
       if (content.length > maxFileBytes || totalBytes > maxTotalBytes || files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', 'Project exceeds this MVP snapshot limit.');
-      files.push({ path: name, content: decodeText(content), sha256: sha256(content), bytes: content.length });
+      const decoded = decodeText(content);
+      const digest = sha256(content);
+      if (SNAPSHOT_FILE_CACHE.size >= MAX_SNAPSHOT_CACHE_ENTRIES) {
+        const oldestKey = SNAPSHOT_FILE_CACHE.keys().next().value;
+        if (oldestKey !== undefined) SNAPSHOT_FILE_CACHE.delete(oldestKey);
+      }
+      SNAPSHOT_FILE_CACHE.set(filename, {
+        dev: inspected.dev, ino: inspected.ino, size: inspected.size,
+        mtimeMs: inspected.mtimeMs, ctimeMs: inspected.ctimeMs,
+        content: decoded, sha256: digest, bytes: content.length,
+      });
+      files.push({ path: name, content: decoded, sha256: digest, bytes: content.length });
     }
   };
   await visit('');

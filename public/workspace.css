@@ -1109,11 +1109,7 @@ dialog::backdrop { animation: backdropIn .2s ease-out; }
 /* File card line count badge */
 .file-card-lines { font-size: .6875rem; color: var(--muted); flex-shrink: 0; font-variant-numeric: tabular-nums; }
 
-/* Better scrollbar for conversation */
-.task-content::-webkit-scrollbar { width: 6px; }
-.task-content::-webkit-scrollbar-track { background: transparent; }
-.task-content::-webkit-scrollbar-thumb { background: #3d3845; border-radius: 3px; }
-.task-content::-webkit-scrollbar-thumb:hover { background: #554d5e; }
+/* Scrollbars are themed globally per skin in themes.css */
 
 /* Work group smooth content reveal */
 .work-group-body { animation: workReveal .2s ease-out; }
@@ -1140,9 +1136,7 @@ dialog::backdrop { animation: backdropIn .2s ease-out; }
 
 /* Smoother sidebar task list scroll */
 .task-list { scroll-behavior: smooth; }
-.task-list::-webkit-scrollbar { width: 4px; }
-.task-list::-webkit-scrollbar-track { background: transparent; }
-.task-list::-webkit-scrollbar-thumb { background: #3d3845; border-radius: 2px; }
+.task-list::-webkit-scrollbar { width: 5px; }
 
 /* Conversation panel subtle top/bottom vignette */
 .conversation-panel::before { content: ''; position: sticky; top: 0; display: block; height: 0; margin-bottom: 0; box-shadow: 0 8px 24px 8px rgba(32, 32, 34, .6); pointer-events: none; z-index: 1; }
@@ -11662,24 +11656,7 @@ body[data-workspace-tab="files"] #todo-strip {
   word-break: normal;
   padding: 7px 10px;
 }
-/* 4) Theme-aware subtle scrollbars (eliminate heavy #454545 dark tracks in Light mode) */
-:root[data-theme="light"] *,
-:root[data-theme="light"] .task-list,
-:root[data-theme="light"] .thinking-body,
-:root[data-theme="light"] .message-body pre,
-:root[data-theme="light"] .file-code {
-  scrollbar-color: rgba(24, 22, 32, .22) transparent;
-}
-:root[data-theme="light"] ::-webkit-scrollbar-track {
-  background: transparent;
-}
-:root[data-theme="light"] ::-webkit-scrollbar-thumb {
-  background: rgba(24, 22, 32, .20);
-  border-radius: 999px;
-}
-:root[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
-  background: rgba(24, 22, 32, .34);
-}
+/* 4) Scrollbars are now universally themed per skin via CSS variables in themes.css */
 /* 5) Preserve Split File pane filenames & keep Split Diff inline comment Cancel visible */
 .editor-pane .file-preview-header {
   flex-wrap: wrap;

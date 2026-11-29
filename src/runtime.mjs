@@ -2598,9 +2598,16 @@ export class Runtime {
           ? 'Venice reached its output limit. The partial reply is saved — send "continue" to keep generating.'
           : 'Provider reached its output limit after auto-continuations. The partial reply is saved — send "continue" to keep generating.',
       });
-      const hasNativeFileEdits = this.getEvents(id).some(e => e.type === 'tool.completed' && (e.data?.name === 'repo.write' || e.data?.name === 'repo.patch'));
-      const allowTextFallbackExtract = !provider.capabilities?.nativeTools || (provider.tier === 'local' && !hasNativeFileEdits);
-      if (response.type === 'message' && allowTextFallbackExtract && !hasNativeFileEdits && !provider.directChat && response.finish !== 'refusal' && task.crewMember?.role !== 'challenger' && !task.planMode && !conversationWithoutChecks(task)) {
+      const needsTextFallbackCheck = response.type === 'message'
+        && (!provider.capabilities?.nativeTools || provider.tier === 'local')
+        && !provider.directChat
+        && response.finish !== 'refusal'
+        && task.crewMember?.role !== 'challenger'
+        && !task.planMode
+        && !conversationWithoutChecks(task);
+      const hasNativeFileEdits = needsTextFallbackCheck ? this.store.hasNativeFileEdits(id) : false;
+      const allowTextFallbackExtract = needsTextFallbackCheck && (!provider.capabilities?.nativeTools || (provider.tier === 'local' && !hasNativeFileEdits));
+      if (allowTextFallbackExtract && !hasNativeFileEdits) {
         const extracted = extractFileWrites(response.text || '');
         if (extracted.length > 0) {
           response = { ...response, type: 'tool', calls: extracted.map((file, i) => ({
@@ -6404,7 +6411,7 @@ export class Runtime {
         if (known.message !== message) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to different text.');
         return { task, queued: Boolean([...(task.pendingMessages || []), ...(task.deferredMessages || [])].some(item => item.id === messageId)), duplicate: true };
       }
-      if (this.getEvents(id).some(event => event.type === 'user.message.removed' && event.data.id === messageId)) throw fault('MESSAGE_REMOVED', 'This message was removed. Send it again with a new message ID.');
+      if (this.store.hasRemovedMessage(id, messageId)) throw fault('MESSAGE_REMOVED', 'This message was removed. Send it again with a new message ID.');
     }
     if (isRunning || task.pendingMessages?.length || task.deferredMessages?.length) {
       if (task.status === 'cancelled') {

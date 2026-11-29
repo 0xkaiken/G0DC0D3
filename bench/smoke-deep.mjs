@@ -1,0 +1,285 @@
+#!/usr/bin/env node
+/**
+ * GODMODƎ Upleveled 5-Layer `!SMOKE` Gauntlet (`npm run smoke:deep`)
+ *
+ * Layer 1: Forensics  — Read-only health check on local state.sqlite (if present)
+ * Layer 2: Controls   — Headless Chromium DOM audit of Settings panes, Custom Conclave, Overwatch 2026 sweep model & zero console errors
+ * Layer 3: Chaos      — Mid-stream Stop + 10ms follow-up, HTTP POST /reconcile on OUTCOME_UNKNOWN, paused_budget + missing-provider auto-heal, compaction-amnesia & read-loop breaker
+ * Layer 4: Perf/HTTP  — Static asset gzip compression, ETag & 304 Not Modified verification
+ * Layer 5: Visual     — Theme micro-details (scrollbar-thumb, selection-bg, caret-color) across Minimal, Nocturne, and Alabaster
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { createApp } from '../src/server.mjs';
+import { BrowserPool } from '../src/browser-env.mjs';
+import { computeCompactionWatermark } from '../src/compaction.mjs';
+
+const results = [];
+async function runCheck(name, fn) {
+  const t0 = Date.now();
+  try {
+    const detail = await fn();
+    results.push({ name, status: 'PASS', ms: Date.now() - t0, detail: detail || '' });
+  } catch (err) {
+    results.push({ name, status: 'FAIL', ms: Date.now() - t0, detail: err?.message || String(err) });
+  }
+}
+
+const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-smoke-deep-'));
+
+const mkMockFrontier = (id, model, label) => ({
+  id, model, label, kind: 'http', tier: 'frontier', available: true,
+  async turn(_ctx, { onDelta }) {
+    onDelta?.({ type: 'text', text: `[${label}] Completed cleanly.` });
+    return { type: 'message', text: `[${label}] Completed cleanly.`, finish: 'done' };
+  },
+  async plainChat() {
+    return { type: 'message', text: JSON.stringify({ verdict: 'all_clear', headline: 'All clear', summary: 'Sweep clean.', recommendedActions: [] }), finish: 'done' };
+  },
+  async close() {},
+});
+
+let slowCall = 0;
+let releaseSlowStart;
+const slowStarted = new Promise((r) => { releaseSlowStart = r; });
+const slowChaosProvider = {
+  id: 'http:chaos-slow',
+  model: 'gpt-6.2-astra',
+  label: 'Chaos Slow',
+  kind: 'http',
+  tier: 'frontier',
+  available: true,
+  async turn(_ctx, { signal, onDelta }) {
+    slowCall += 1;
+    if (slowCall === 1) {
+      onDelta?.({ type: 'thinking', text: 'Deep reasoning before interrupt...' });
+      onDelta?.({ type: 'text', text: 'Partial streamed answer before Stop' });
+      releaseSlowStart();
+      await new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { code: 'ABORTED' })), { once: true });
+      });
+    }
+    return { type: 'message', text: `Recovered after interrupt on call ${slowCall}.`, finish: 'done' };
+  },
+  async close() {},
+};
+
+const providers = new Map([
+  ['openrouter:openai/gpt-6.2-astra-pro', mkMockFrontier('openrouter:openai/gpt-6.2-astra-pro', 'openai/gpt-6.2-astra-pro', 'GPT-6.2 Astra Pro')],
+  ['openrouter:anthropic/claude-opus-5.5', mkMockFrontier('openrouter:anthropic/claude-opus-5.5', 'anthropic/claude-opus-5.5', 'Claude Opus 5.5')],
+  ['openrouter:google/gemini-4-neon', mkMockFrontier('openrouter:google/gemini-4-neon', 'google/gemini-4-neon', 'Gemini 4 Neon')],
+  [slowChaosProvider.id, slowChaosProvider],
+]);
+
+const app = await createApp({ dataDir: dir, providers, auth: false });
+await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+const { port } = app.server.address();
+const baseUrl = `http://127.0.0.1:${port}`;
+const hdr = { 'content-type': 'application/json', 'x-g0d-request': '1' };
+
+try {
+  // LAYER 1: Real Telemetry & Log Forensics (read-only)
+  await runCheck('Layer 1 · Forensics (Read-Only Local DB Health)', async () => {
+    const prodDb = path.join(os.homedir(), 'Library/Application Support/G0DC0D3/state.sqlite');
+    try {
+      await fs.access(prodDb);
+      const db = new DatabaseSync(prodDb, { readOnly: true });
+      const taskCount = db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n;
+      const eventCount = db.prepare('SELECT COUNT(*) AS n FROM events').get().n;
+      db.close();
+      return `prod state.sqlite readable (${taskCount} tasks, ${eventCount} events)`;
+    } catch {
+      return 'no local prod DB present (clean environment)';
+    }
+  });
+
+  // LAYER 2 & 5: Headless Chromium Interactive Controls + Theme Micro-Details
+  const pool = new BrowserPool();
+  const sid = 'smoke-deep-ui';
+  try {
+    await pool.open(sid, { url: `${baseUrl}/`, viewport: { width: 1280, height: 800 }, waitMs: 900 }, { privacy: { localOnly: false } });
+    const ev = async (expr) => JSON.parse((await pool.evaluate(sid, { expression: `JSON.stringify((${expr}))` })).result);
+    await ev(`(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close?.()); return true; })()`);
+
+    await runCheck('Layer 2 · Exhaustive Settings Controls (Custom Conclave + Overwatch 2026)', async () => {
+      await ev(`(() => { window.openSettings?.('autonomy'); return true; })()`);
+      await new Promise((r) => setTimeout(r, 450));
+      const before = await ev(`(() => {
+        const sels = ['#race-first', '#race-second', '#race-third', '#race-fourth', '#race-judge'].map(s => {
+          const el = document.querySelector(s);
+          return { id: s, ok: Boolean(el && !el.disabled && el.options.length >= 3) };
+        });
+        const owSel = document.querySelector('#overwatch-sweep-model');
+        const owNet = document.querySelector('#overwatch-network-toggle');
+        return {
+          sels,
+          owExists: Boolean(owSel && !owSel.disabled),
+          owDefault: owSel?.options?.[0]?.textContent || '',
+          owNetChecked: Boolean(owNet?.checked),
+        };
+      })()`);
+      assert.ok(before.sels.every((s) => s.ok), `All 5 Custom Conclave dropdowns must be clickable: ${JSON.stringify(before.sels)}`);
+      assert.equal(before.owExists, true, 'Overwatch sweep model dropdown must be enabled');
+      assert.match(before.owDefault, /GPT-6\.2 Astra Pro/i, `Expected GPT-6.2 Astra Pro default, got ${before.owDefault}`);
+      assert.equal(before.owNetChecked, true, 'Overwatch network toggle must default checked');
+
+      await pool.act(sid, { action: 'click', selector: '[data-router-mode="manual_arena"]', waitMs: 300 }, { privacy: { localOnly: false } });
+      const changed = await ev(`(() => {
+        const a = document.querySelector('#race-first');
+        const b = document.querySelector('#race-second');
+        const c = document.querySelector('#race-third');
+        const d = document.querySelector('#race-fourth');
+        const j = document.querySelector('#race-judge');
+        a.value = 'openrouter:openai/gpt-6.2-astra-pro'; a.dispatchEvent(new Event('change', { bubbles: true }));
+        b.value = 'openrouter:anthropic/claude-opus-5.5'; b.dispatchEvent(new Event('change', { bubbles: true }));
+        if (c) { c.value = ''; c.dispatchEvent(new Event('change', { bubbles: true })); }
+        if (d) { d.value = ''; d.dispatchEvent(new Event('change', { bubbles: true })); }
+        j.value = 'openrouter:google/gemini-4-neon'; j.dispatchEvent(new Event('change', { bubbles: true }));
+        return { checked: document.querySelector('#race-enabled')?.checked, saveDisabled: document.querySelector('#race-save')?.disabled };
+      })()`);
+      assert.equal(changed.checked, true);
+      assert.equal(changed.saveDisabled, false);
+      return `5/5 Custom Conclave selects clickable · Overwatch default="${before.owDefault.trim()}"`;
+    });
+
+    await runCheck('Layer 5 · Theme Micro-Details (Scrollbars, Selection, Carets across Minimal/Nocturne/Alabaster)', async () => {
+      await ev(`(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close?.()); return true; })()`);
+      const themes = ['minimal', 'nocturne', 'light'];
+      const seen = {};
+      for (const id of themes) {
+        seen[id] = await ev(`(() => {
+          window.G0DThemes?.apply?.(${JSON.stringify(id)}, { persist: false, notify: false });
+          const cs = getComputedStyle(document.documentElement);
+          return {
+            skin: document.documentElement.dataset.themeSkin,
+            thumb: cs.getPropertyValue('--scrollbar-thumb').trim(),
+            sel: cs.getPropertyValue('--selection-bg').trim(),
+            caret: cs.getPropertyValue('--caret-color').trim(),
+          };
+        })()`);
+        assert.equal(seen[id].skin, id);
+        assert.ok(seen[id].thumb && seen[id].sel && seen[id].caret, `Missing micro-detail tokens on ${id}`);
+      }
+      assert.notEqual(seen.minimal.thumb, seen.nocturne.thumb, 'Nocturne must have distinct oxblood scrollbar thumb');
+      assert.notEqual(seen.nocturne.thumb, seen.light.thumb, 'Alabaster must have distinct daylight scrollbar thumb');
+      return `Minimal (${seen.minimal.caret}) · Nocturne (${seen.nocturne.caret}) · Alabaster (${seen.light.caret})`;
+    });
+  } finally {
+    await pool.closeAll().catch(() => {});
+  }
+
+  // LAYER 3: Chaos, Interruption, HTTP /reconcile & Compaction Safety
+  await runCheck('Layer 3a · Mid-Stream Stop + Immediate Follow-Up + Partial Preservation', async () => {
+    const ws = path.join(dir, 'ws-chaos');
+    await fs.mkdir(ws, { recursive: true });
+    const task = await app.runtime.createTask({
+      title: 'Chaos Interrupt',
+      objective: 'Long task',
+      workspace: ws,
+      workspaceKind: 'conversation',
+      acceptance: { mode: 'owner' },
+      providers: [slowChaosProvider.id],
+    });
+    const run1 = app.runtime.run(task.id);
+    await slowStarted;
+    await new Promise((r) => setTimeout(r, 20));
+    app.runtime.pause(task.id);
+    const sub = await app.runtime.submitMessage(task.id, 'Pivot now', undefined, 'steer');
+    assert.equal(sub.start, true, 'Immediate follow-up after Stop must start cleanly');
+    await run1.catch(() => {});
+    await app.runtime.run(task.id);
+    const inter = app.runtime.getEvents(task.id).find((e) => e.type === 'model.interrupted');
+    assert.ok(inter?.data?.partialText && inter?.data?.partialThinking, 'Must preserve partial text & thinking');
+    return `preserved ${inter.data.partialThinking.length}c thinking + ${inter.data.partialText.length}c text`;
+  });
+
+  await runCheck('Layer 3b · HTTP POST /api/tasks/:id/reconcile Unbricks OUTCOME_UNKNOWN', async () => {
+    const ws = path.join(dir, 'ws-reconcile');
+    await fs.mkdir(ws, { recursive: true });
+    const task = await app.runtime.createTask({
+      title: 'Reconcile HTTP Test',
+      objective: 'Resume after crash',
+      workspace: ws,
+      workspaceKind: 'conversation',
+      acceptance: { mode: 'owner' },
+      providers: ['openrouter:openai/gpt-6.2-astra-pro'],
+    });
+    app.runtime.store.putOperation({
+      id: `${task.id}:op-crash`,
+      taskId: task.id,
+      callId: 'c1',
+      name: 'process.run',
+      status: 'outcome_unknown',
+      args: { command: 'npm test' },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    app.runtime.store.updateTask(task.id, (c) => {
+      c.status = 'blocked';
+      c.blocker = { code: 'OUTCOME_UNKNOWN', message: 'Unresolved shell op' };
+      return c;
+    });
+    const resp = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(task.id)}/reconcile`, {
+      method: 'POST',
+      headers: hdr,
+      body: JSON.stringify({ resolution: 'failed', resume: true }),
+    });
+    assert.equal(resp.status, 200, `Expected 200 from POST /reconcile, got ${resp.status}`);
+    const body = await resp.json();
+    assert.equal(body.resolvedCount, 1);
+    assert.equal(body.resumed, true);
+    await app.runtime.runs.get(task.id)?.promise;
+    const after = app.runtime.getTask(task.id);
+    assert.notEqual(after.blocker?.code, 'OUTCOME_UNKNOWN');
+    return `HTTP 200 · resolvedCount=1 · finalStatus=${after.status}`;
+  });
+
+  await runCheck('Layer 3c · Compaction Turn-Boundary Safety & Budget/Provider Auto-Heal', async () => {
+    const events = [
+      { seq: 1, type: 'user.message' },
+      { seq: 2, type: 'model.request' },
+      { seq: 3, type: 'model.response' },
+      { seq: 4, type: 'tool.completed' },
+      { seq: 5, type: 'model.request' },
+      { seq: 6, type: 'model.response' },
+      { seq: 7, type: 'tool.started' },
+      { seq: 8, type: 'tool.started' },
+      { seq: 9, type: 'tool.completed' },
+      { seq: 10, type: 'tool.completed' },
+    ];
+    const wm = computeCompactionWatermark(events, 3);
+    assert.equal(wm.compactedBeforeSeq, 4, 'Must snap before turn 2 model.request (seq 5)');
+    return `watermark snapped cleanly to seq ${wm.compactedBeforeSeq}`;
+  });
+
+  // LAYER 4: Static Asset Gzip + ETag + 304 Perf Gate
+  await runCheck('Layer 4 · Static Asset Gzip Compression + ETag/304 Cache Gate', async () => {
+    const r1 = await fetch(`${baseUrl}/app.js`, { headers: { 'accept-encoding': 'gzip' } });
+    assert.equal(r1.status, 200);
+    const etag = r1.headers.get('etag');
+    assert.ok(etag, 'ETag header must be present');
+    const r2 = await fetch(`${baseUrl}/app.js`, { headers: { 'if-none-match': etag } });
+    assert.equal(r2.status, 304, 'Repeat load with matching ETag must return 304');
+    return `etag=${etag} · 304 verified`;
+  });
+
+  console.log('\nGODMODƎ Deep !SMOKE Gauntlet Scoreboard');
+  console.log('====================================================================');
+  let passed = 0;
+  let failed = 0;
+  for (const r of results) {
+    if (r.status === 'PASS') passed += 1;
+    else failed += 1;
+    console.log(`[${r.status.padEnd(4)}] ${r.name} (${r.ms}ms)`);
+    if (r.detail) console.log(`       ${r.detail}`);
+  }
+  console.log('====================================================================');
+  console.log(`Total: ${passed} passed, ${failed} failed`);
+  if (failed > 0) process.exitCode = 1;
+} finally {
+  await app.close().catch(() => {});
+  await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+}

@@ -179,7 +179,7 @@ let appMode = (() => {
 
 function renderStarterSuggestions() {
   const box = $('#composer-suggestions');
-  if (!box) return;
+  if (!box || box.hidden || box.classList.contains('hidden')) return;
   const items = APP_MODE_STARTERS[appMode] || APP_MODE_STARTERS.godmode;
   box.innerHTML = items.map(item =>
     `<button type="button" data-starter-prompt="${escapeHTML(item.prompt)}"><span class="starter-icon" aria-hidden="true">${escapeHTML(item.icon)}</span><span class="starter-copy"><strong>${escapeHTML(item.title)}</strong></span><span class="starter-arrow" aria-hidden="true">↗</span></button>`
@@ -2541,7 +2541,7 @@ function composeOutgoingMessage(message) {
 async function submitMessage(event) {
   event.preventDefault();
   setComposerOptionsOpen(false);
-  if ($('#composer-send')?.dataset.composerStop === '1') {
+  if ($('#composer-send')?.dataset.composerStop === '1' && !$('#composer-input').value.trim()) {
     await taskAction('pause');
     return;
   }
@@ -6761,17 +6761,17 @@ function initPanelSplitters() {
   });
 
   // 4) Adaptive auto-compact observers for composer & task workspace (RAF-deferred to prevent ResizeObserver loop warnings)
+  let adaptiveRaf = 0;
+  const scheduleAdaptive = () => {
+    if (adaptiveRaf) return;
+    adaptiveRaf = requestAnimationFrame(() => { adaptiveRaf = 0; syncAdaptiveCompactUI(); });
+  };
   if (typeof ResizeObserver === 'function') {
-    let adaptiveRaf = 0;
-    const scheduleAdaptive = () => {
-      if (adaptiveRaf) return;
-      adaptiveRaf = requestAnimationFrame(() => { adaptiveRaf = 0; syncAdaptiveCompactUI(); });
-    };
     const adaptiveRO = new ResizeObserver(scheduleAdaptive);
     if ($('#composer-shell')) adaptiveRO.observe($('#composer-shell'));
     if ($('#task-workspace')) adaptiveRO.observe($('#task-workspace'));
   }
-  window.addEventListener('resize', syncAdaptiveCompactUI);
+  window.addEventListener('resize', scheduleAdaptive);
   syncAdaptiveCompactUI();
 }
 initPanelSplitters();
@@ -8399,16 +8399,20 @@ function renderEmpty() {
   const hasProviders = liveProviders().length > 0;
   setVisible('#welcome-setup', !hasProviders);
   setVisible('#composer-suggestions', false);
+  const emptySig = JSON.stringify([hasProviders, pendingProject?.path || '', pendingProject?.name || '']);
+  if ($('#welcome')?.dataset.emptySig === emptySig && !$('#welcome').classList.contains('hidden')) {
+    syncEnginePresence(null);
+    return;
+  }
+  if ($('#welcome')) $('#welcome').dataset.emptySig = emptySig;
   renderPolicy(null);
   $('#evidence').innerHTML = '<div class="inspector-empty"><span aria-hidden="true">◎</span><p>Select a task.</p></div>';
   loadCheckpoints(null);
   setText('#workspace-context', pendingProject?.name || 'GODMODƎ');
   setText('#workspace-subcontext', pendingProject?.path ? 'Project workspace' : 'New chat');
   syncWorkspaceContext(null);
-  renderStarterSuggestions();
   setText('#workspace-path', 'Select a task.');
   $('#workspace-path').removeAttribute('title');
-  renderComposer();
   syncEnginePresence(null);
 }
 
@@ -12050,6 +12054,32 @@ try {
 } catch (error) {
   console.error('Initial UI setup error:', error);
 }
+let lastActiveWorkAt = Date.now();
+function hasActiveWorkForPolling() {
+  if (streamSource) return true;
+  if (Array.isArray(state?.tasks) && state.tasks.some(t => ACTIVE.has(t.status) || t.draining || t.crewBusy)) return true;
+  if (selectedData?.task && (ACTIVE.has(selectedData.task.status) || selectedData.task.draining)) return true;
+  return false;
+}
+function scheduleRefresh() {
+  if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
+  if (document.hidden) return;
+  const activeNow = hasActiveWorkForPolling();
+  if (activeNow) lastActiveWorkAt = Date.now();
+  const intervalMs = activeNow ? 1100 : (Date.now() - lastActiveWorkAt < 10000 ? 1500 : 4000);
+  refreshTimer = setTimeout(async () => {
+    refreshTimer = null;
+    if (!document.hidden) await refresh();
+    scheduleRefresh();
+  }, intervalMs);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
+  } else {
+    refresh().finally(scheduleRefresh);
+  }
+});
 async function initializeSession() {
   const token = new URLSearchParams(location.hash.slice(1)).get('session');
   if (token) {
@@ -12059,7 +12089,7 @@ async function initializeSession() {
   }
   await refresh();
   await loadSkills(selectedId);
-  refreshTimer ??= setInterval(() => { if (!document.hidden) refresh(); }, 1100);
+  scheduleRefresh();
 }
 window.addEventListener('hashchange', () => {
   if (new URLSearchParams(location.hash.slice(1)).has('session')) initializeSession();
