@@ -436,7 +436,7 @@ export class Broker {
         for (let i = 0; i < text.length; i++) if (text[i] === '\n') lineStarts.push(i + 1);
         const totalLines = text.length === 0 ? 0 : (text.endsWith('\n') ? lineStarts.length - 1 : lineStarts.length);
         const startLine = call.args.startLine ?? 1;
-        const maxEndLine = startLine + 499;
+        const maxEndLine = startLine + 749;
         const requestedEnd = call.args.endLine !== undefined ? Math.min(call.args.endLine, maxEndLine) : maxEndLine;
         if (totalLines === 0 || startLine > totalLines) {
           return {
@@ -463,7 +463,7 @@ export class Broker {
           startLine, endLine: actualEndLine, totalLines
         };
       }
-      const offset = call.args.offset || 0, limit = call.args.limit || 8192;
+      const offset = call.args.offset || 0, limit = call.args.limit || 32768;
       const end = Math.min(offset + limit, text.length);
       return { ok: true, path: call.args.path, content: text.slice(offset, end), sha256: sha256(data), offset, totalChars: text.length, nextOffset: end < text.length ? end : null, truncated: offset > 0 || end < text.length };
     }

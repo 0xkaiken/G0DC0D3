@@ -3005,7 +3005,14 @@ export class Runtime {
           const signature = sha256(stableJson([snapshot.snapshotHash, response.calls.map(({ name, args }) => ({ name, args }))]));
           const readOnlyCallNames = new Set(['repo.read', 'repo.list', 'repo.search', 'repo.glob', 'repo.symbols', 'git.status', 'git.diff', 'git.log', 'task.history']);
           const allReadOnlyTurn = response.calls.length > 0 && response.calls.every(c => readOnlyCallNames.has(c.name));
-          const readTargets = allReadOnlyTurn ? response.calls.map(c => `${c.name}:${String(c.args?.path || c.args?.file || c.args?.pattern || '')}`).sort() : [];
+          const readTargets = allReadOnlyTurn ? response.calls.map(c => {
+            const a = c.args || {};
+            const loc = String(a.path || a.file || a.pattern || a.query || '').slice(0, 120);
+            const slice = (a.startLine !== undefined || a.endLine !== undefined)
+              ? `@L${a.startLine ?? 1}-${a.endLine ?? ''}`
+              : (a.offset !== undefined ? `@B${a.offset}` : '');
+            return `${c.name}:${loc}${slice}`;
+          }).sort() : [];
           const productiveNoWrite = response.calls.some(c => [
             'process.run', 'check.run', 'agent.spawn', 'agent.message', 'agent.wait', 'agent.adopt', 'task.todo', 'git.commit',
             'browser.open', 'browser.act', 'browser.eval', 'browser.snapshot', 'browser.screenshot', 'browser.close',
@@ -3040,32 +3047,49 @@ export class Runtime {
             this.store.updateTask(id, current => { current.stallTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
             await this._recover(id, epoch, { code: 'NO_PROGRESS', message: 'Equivalent tool actions repeated without changing the project or producing new evidence.' });
           } else if (!stalled.planMode && (stalled.repeatedReadTurns || 0) >= repeatedReadThreshold && callsSinceSwitch >= 3) {
-            const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_read_loop');
-            this.store.updateTask(id, current => { current.repeatedReadTurns = 0; current.recentReadTargets = []; current.noWriteTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_read_loop', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
-            await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model repeatedly re-read the same file(s) without making progress after ${repeatedReadThreshold} turns; rotating or intervening.` });
+            // Nudge the model in-context first instead of prematurely compacting & aborting the user's turn.
+            const alreadyNudged = Boolean(stalled.routing?.readLoopNudgedAtCall && (stalled.calls - stalled.routing.readLoopNudgedAtCall) <= repeatedReadThreshold);
+            if (!alreadyNudged) {
+              this.store.updateTask(id, current => {
+                current.repeatedReadTurns = Math.max(0, repeatedReadThreshold - 3);
+                current.routing ||= {};
+                current.routing.readLoopNudgedAtCall = current.calls;
+                current.routing.overseerGuidance = 'You already inspected these exact file slices/queries. Stop re-reading and directly synthesize your final answer or apply your concrete edit now.';
+                current.routing.overseerGuidanceStickyOnce = true;
+                return current;
+              });
+            } else {
+              const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_read_loop');
+              this.store.updateTask(id, current => { current.repeatedReadTurns = 0; current.recentReadTargets = []; current.noWriteTurns = 0; if (current.routing) delete current.routing.readLoopNudgedAtCall; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_read_loop', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
+              await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model repeatedly re-read identical file slices without making progress after ${repeatedReadThreshold} turns; rotating or intervening.` });
+            }
           } else if (!stalled.planMode && !(stalled.workspaceKind === 'conversation' && !stalled.sourcePath && !stalled.fixtureId) && stalled.noWriteTurns >= noWriteThreshold && callsSinceSwitch >= 3) {
             const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_no_write');
             this.store.updateTask(id, current => { current.noWriteTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_no_write', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
             await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model engaged with read tools without writing files after ${noWriteThreshold} turns; rotating to a different model.` });
           } else if (!stalled.fixtureId && stalled.calls > 0 && stalled.calls % 24 === 0 && (stalled.noWriteTurns || 0) < 4 && (stalled.workingSummary?.calls || 0) < stalled.calls) {
-            // Periodic healthy-progress compaction every 24 calls (skipped during active read-only passes so we never wipe freshly read file chunks!)
-            const compacted = await this._compactHybrid(id, stalled, after, 'periodic_checkpoint', {
-              signal: controller.signal,
-              allowSemantic: true,
-              provider,
-            });
-            const ws = compacted?.workingSummary;
-            if (ws) {
-              this.store.appendEvent(id, 'task.compacted', {
-                reason: 'periodic_checkpoint',
-                calls: stalled.calls,
-                compactedBeforeSeq: ws.compactedBeforeSeq || 0,
-                foldedEvents: ws.foldedEventCount || 0,
-                semanticDistilled: Boolean(ws.semantic),
-                modifiedFiles: ws.modifiedFiles?.length || 0,
-                failingChecks: ws.latestFailingChecks?.length || 0,
-                source: 'controller',
+            // Only compact periodically when context utilization is genuinely high (>= 68%) to preserve prefix cache & avoid mid-chat noise.
+            const latestReq = [...this.getRecentEvents(id, 20)].reverse().find(e => e.type === 'model.request');
+            const utilPct = Number(latestReq?.data?.utilizationPct || 0);
+            if (utilPct >= 68) {
+              const compacted = await this._compactHybrid(id, stalled, after, 'periodic_checkpoint', {
+                signal: controller.signal,
+                allowSemantic: true,
+                provider,
               });
+              const ws = compacted?.workingSummary;
+              if (ws) {
+                this.store.appendEvent(id, 'task.compacted', {
+                  reason: 'periodic_checkpoint',
+                  calls: stalled.calls,
+                  compactedBeforeSeq: ws.compactedBeforeSeq || 0,
+                  foldedEvents: ws.foldedEventCount || 0,
+                  semanticDistilled: Boolean(ws.semantic),
+                  modifiedFiles: ws.modifiedFiles?.length || 0,
+                  failingChecks: ws.latestFailingChecks?.length || 0,
+                  source: 'controller',
+                });
+              }
             }
           }
           // Proactive Overseer mid-run trajectory coaching every 6 turns on long non-fixture runs
