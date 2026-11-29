@@ -1310,8 +1310,8 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 .approval-tool { padding: 1px 7px; border-radius: 5px; background: rgba(0, 0, 0, .28); border: 1px solid rgba(232, 202, 152, .28); color: var(--text); font-size: .78rem; }
 .approval-target { display: block; padding: 5px 8px; margin-top: 2px; border-radius: 6px; background: rgba(0, 0, 0, .28); border: 1px solid rgba(255, 255, 255, .08); color: var(--code); font-size: .75rem; overflow-wrap: anywhere; max-height: 72px; overflow-y: auto; }
 .approval-reason { margin: 2px 0 0; color: var(--text-secondary); font-size: .8125rem; line-height: 1.45; }
-.approval-banner-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
-.approval-banner-actions .button { min-height: 2rem; padding: 5px 11px; font-size: .8125rem; }
+.approval-banner-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; max-width: 100%; min-width: 0; }
+.approval-banner-actions .button { min-height: 2rem; padding: 5px 11px; font-size: .8125rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
 /* ── Live Agent Todo Checklist Strip ───────────────────────── */
 .todo-strip { margin-bottom: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-soft); overflow: hidden; animation: panelIn .16s ease-out; }
@@ -5302,14 +5302,26 @@ body[data-app-mode="godcode"] .composer-options #composer-project {
   flex-shrink: 1;
   min-width: 64px;
 }
+body[data-app-mode="godcode"] .composer-options #composer-project {
+  max-width: 145px;
+  flex-shrink: 1;
+  min-width: 72px;
+}
 body[data-app-mode="godcode"] .composer-options #composer-model {
   max-width: 185px;
   flex-shrink: 1;
   min-width: 84px;
 }
 body[data-app-mode="godcode"] .composer-options #composer-permissions {
+  max-width: 132px;
   flex-shrink: 1;
   min-width: 64px;
+  overflow: hidden;
+}
+body[data-app-mode="godcode"] .composer-options #composer-permissions > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 body[data-app-mode="godcode"] .composer-options .composer-option {
   padding: 0 7px;

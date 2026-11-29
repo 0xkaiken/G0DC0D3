@@ -12406,6 +12406,7 @@ $('#about-open').addEventListener('click', () => { dismissDrawers(); renderAbout
 $('#security-posture-pill')?.addEventListener('click', () => { toggleOverseerPopover(false); openSettings('privacy'); });
 $('#loops-sidebar-btn')?.addEventListener('click', () => {
   toggleOverseerPopover(false);
+  closeAllRightDocks();
   if (narrowLayout.matches) setSidebar(false);
   window.G0DLoops?.open?.();
 });
