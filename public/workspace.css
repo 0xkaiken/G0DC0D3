@@ -192,6 +192,7 @@ body[data-app-mode="godmode"] .welcome-mode-sub { display: none !important; }
 .header-actions { display: flex; align-items: center; gap: 13px; margin-left: auto; flex-shrink: 0; }
 .connection { display: flex; align-items: center; gap: 8px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 3px; font-family: var(--mono); color: var(--muted); font-size: .6875rem; }
 .connection-dot { width: 6px; height: 6px; border-radius: 1px; background: var(--amber); }
+.connection.online { display: none; }
 .connection.online .connection-dot { background: var(--signal); }
 .connection.offline .connection-dot { background: var(--red); }
 .details-button { font-size: .8125rem; }

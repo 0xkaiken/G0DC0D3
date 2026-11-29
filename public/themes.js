@@ -1334,7 +1334,11 @@
     const btn = document.getElementById('theme-toggle');
     if (!pop) return;
     const open = typeof force === 'boolean' ? force : pop.classList.contains('hidden');
-    if (open) window.closeAllPopovers?.('theme-popover');
+    if (open) {
+      window.closeAllPopovers?.('theme-popover');
+      document.getElementById('welcome-dash-popover')?.classList.add('hidden');
+      document.getElementById('welcome-dash-customize-btn')?.setAttribute('aria-expanded', 'false');
+    }
     pop.classList.toggle('hidden', !open);
     btn?.setAttribute('aria-expanded', String(open));
     if (open) {

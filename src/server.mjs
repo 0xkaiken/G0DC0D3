@@ -3,6 +3,7 @@ import { APP_VERSION } from './version.mjs';
 import { VISUALIZER_CSP } from './visualizer.mjs';
 import http from 'node:http';
 import { createPromptCommands, revisePromptCommand, generateHomeWidget } from './prompt-commands.mjs';
+import { discoverEcosystem, importEcosystem } from './import-ecosystem.mjs';
 import { WorktreeProjects } from './worktree-projects.mjs';
 import { randomUUID } from 'node:crypto';
 import { promises as fs, constants as fsConstants, realpathSync } from 'node:fs';
@@ -324,6 +325,14 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         return send(res,200,await revisePromptCommand(providers,await readBody(req),{ ...runtime.outboundOptions(), overseerProvider: runtime._resolveOverseer?.()?.provider || null }));
       if (req.method === 'POST' && url.pathname === '/api/widgets/generate')
         return send(res,200,await generateHomeWidget(providers,await readBody(req),{ ...runtime.outboundOptions(), overseerProvider: runtime._resolveOverseer?.()?.provider || null }));
+      if (req.method === 'GET' && url.pathname === '/api/ecosystem/discover') {
+        const resDisc = await discoverEcosystem();
+        return send(res, 200, { sources: resDisc.sources, skills: resDisc.skills, mcpServers: resDisc.mcpServers });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/ecosystem/import') {
+        const body = await readOptionalBody(req);
+        return send(res, 200, await importEcosystem({ dataDir, skillNames: body.skillNames || null, includeMcp: body.includeMcp !== false }));
+      }
       if(req.method==='GET' && url.pathname==='/api/state') {
         const sortBy = url.searchParams.get('sort') || null;
         const learning = runtime.getLearning();

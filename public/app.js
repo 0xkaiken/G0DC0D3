@@ -1251,6 +1251,10 @@ function wireHomeDashboard() {
   btn.addEventListener('click', (event) => {
     event.stopPropagation();
     const next = pop.classList.contains('hidden');
+    if (next) {
+      window.closeAllPopovers?.('welcome-dash-popover');
+      $('#theme-popover')?.classList.add('hidden');
+    }
     pop.classList.toggle('hidden', !next);
     btn.setAttribute('aria-expanded', String(next));
     if (next) renderHomeDashboard();

@@ -100,7 +100,6 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
         <fieldset class="setting-row plain-fieldset"><legend class="visually-hidden">Send message shortcut</legend><div><h3>Send message shortcut</h3><p>Choose whether <strong>Enter</strong> sends immediately or inserts a newline (so <strong>⌘/Ctrl+Enter</strong> sends).</p></div><div class="segmented">${choice('qol-send-key','enter','Enter')}${choice('qol-send-key','mod_enter','⌘ / Ctrl + Enter')}</div></fieldset>
         <div class="setting-row"><label for="qol-auto-preview">Auto-open Live Preview Canvas<small>Automatically slide open the split-screen preview dock when a model finishes an HTML5, SVG, or Mermaid artifact.</small></label><input type="checkbox" role="switch" class="toggle" id="qol-auto-preview" data-qol="autoOpenPreview"></div>
         <div class="setting-row"><label for="qol-expand-thinking">Auto-expand reasoning blocks<small>Show completed model <code>Reasoning</code> sections expanded by default instead of collapsed.</small></label><input type="checkbox" role="switch" class="toggle" id="qol-expand-thinking" data-qol="expandThinking"></div>
-        <div class="setting-row"><label for="qol-completion-chime">Completion &amp; approval chime<small>Play optional sounds when builds finish or pause for approval. Customize packs, volume, and OS banners in <strong>Sounds &amp; Alerts</strong>.</small></label><div class="setting-row-controls"><button type="button" class="button button-quiet settings-test-chime" id="qol-open-alerts">Configure…</button><button type="button" class="button button-quiet settings-test-chime" id="qol-test-chime">Test</button><input type="checkbox" role="switch" class="toggle" id="qol-completion-chime" data-qol="completionChime"></div></div>
         <div class="setting-row"><label for="qol-pause-backdrop">Pause animated theme backdrops<small>Freeze live animated themes on a static art frame to save battery and GPU while keeping full theme colors.</small></label><input type="checkbox" role="switch" class="toggle" id="qol-pause-backdrop" data-qol="pauseBackdrop"></div>
         <fieldset class="setting-row plain-fieldset"><legend class="visually-hidden">Default diff layout</legend><div><h3>Default diff viewer layout</h3><p>Preferred layout inside GODCODƎ’s <strong>Changes</strong> tab.</p></div><div class="segmented">${choice('qol-diff-mode','unified','Unified')}${choice('qol-diff-mode','split','Side-by-side')}</div></fieldset>
       </div>
@@ -785,7 +784,9 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
             <h4>Skills &amp; custom /slash commands</h4>
             <p class="field-help">Markdown skills show up in <code>/</code> autocomplete and <code>⌘K</code>. Use <code>$ARGUMENTS</code> inside instructions to pass text after the command.</p>
           </div>
+          <button type="button" class="button button-secondary" id="ecosystem-import-btn" title="Import existing skills &amp; MCP server configs from Claude Code, Cursor, Codex, and Gemini CLI">Import Skills &amp; MCPs</button>
         </div>
+        <div id="ecosystem-import-status" class="field-help hidden" role="status"></div>
         <div id="skills-list" class="skills-list"></div>
         <details class="memory-add-disclosure" id="skill-add-disclosure">
           <summary>+ Save reusable skill <span aria-hidden="true">⌄</span></summary>
@@ -2230,6 +2231,33 @@ $('#settings-dialog').addEventListener('click', async event => {
       delMem.disabled = false;
       settingsFeedback(error.message, true);
       toast(error.message);
+    }
+    return;
+  }
+  if (event.target.closest('#ecosystem-import-btn')) {
+    const btn = $('#ecosystem-import-btn');
+    const status = $('#ecosystem-import-status');
+    if (btn) btn.disabled = true;
+    if (status) { status.textContent = 'Scanning Claude Code, Cursor, Codex & Gemini CLI…'; status.classList.remove('hidden'); }
+    try {
+      const disc = await api('/api/ecosystem/discover');
+      const total = (disc.skills?.length || 0) + (disc.mcpServers?.length || 0);
+      if (!total) {
+        if (status) status.textContent = 'No external skills or MCP configs found in ~/.claude, ~/.cursor, ~/.codex, or ~/.gemini.';
+        settingsFeedback('No external skills or MCP configs found.');
+      } else {
+        const res = await api('/api/ecosystem/import', { method: 'POST', body: JSON.stringify({ includeMcp: true }) });
+        await loadSkillsSettings();
+        const msg = `Imported ${res.importedSkills?.length || 0} skill(s) and ${res.importedMcpCount || 0} MCP server config(s) from ${(disc.sources || []).join(', ')}.`;
+        if (status) status.textContent = msg;
+        settingsFeedback(msg);
+        toast(msg);
+      }
+    } catch (error) {
+      if (status) status.textContent = error.message;
+      settingsFeedback(error.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
     }
     return;
   }

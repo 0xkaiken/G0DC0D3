@@ -721,7 +721,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   for (const event of [...recent].reverse()) {
     if (event.type !== 'tool.completed') continue;
     const name = event.data?.name;
-    if (['repo.read', 'repo.search', 'repo.glob', 'task.history', 'web.search', 'web.fetch'].includes(name)) {
+    if (['repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history', 'web.search', 'web.fetch'].includes(name)) {
       const readPath = name === 'repo.read' ? String(event.data?.result?.path || event.data?.args?.path || '') : '';
       const readRes = event.data?.result;
       const readArgs = event.data?.args;
@@ -2636,6 +2636,7 @@ export class Runtime {
         const streamArgsFor = call => call.name === 'repo.read' || call.name === 'repo.write' || call.name === 'repo.patch' || call.name === 'repo.delete' ? { path: call.args?.path }
           : call.name === 'repo.move' ? { from: call.args?.from, to: call.args?.to }
             : call.name === 'repo.glob' ? { pattern: call.args?.pattern }
+            : call.name === 'repo.symbols' ? { path: call.args?.path, query: call.args?.query }
               : call.name === 'process.run' ? { command: String(call.args?.command || '').slice(0, 200) }
                 : call.name === 'repo.search' ? { query: call.args?.query }
                   : call.name === 'git.commit' ? { message: String(call.args?.message || '').slice(0, 120) }
@@ -3002,7 +3003,7 @@ export class Runtime {
           const after = await taskSnapshot(this.getTask(id).workspace);
           if (!this._current(id, epoch, controller.signal)) break;
           const signature = sha256(stableJson([snapshot.snapshotHash, response.calls.map(({ name, args }) => ({ name, args }))]));
-          const readOnlyCallNames = new Set(['repo.read', 'repo.list', 'repo.search', 'repo.glob', 'git.status', 'git.diff', 'git.log', 'task.history']);
+          const readOnlyCallNames = new Set(['repo.read', 'repo.list', 'repo.search', 'repo.glob', 'repo.symbols', 'git.status', 'git.diff', 'git.log', 'task.history']);
           const allReadOnlyTurn = response.calls.length > 0 && response.calls.every(c => readOnlyCallNames.has(c.name));
           const readTargets = allReadOnlyTurn ? response.calls.map(c => `${c.name}:${String(c.args?.path || c.args?.file || c.args?.pattern || '')}`).sort() : [];
           const productiveNoWrite = response.calls.some(c => [

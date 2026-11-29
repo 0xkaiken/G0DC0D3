@@ -621,7 +621,7 @@ html[data-theme-animated="true"] .welcome {
   left: 14px;
   bottom: 92px;
   width: min(336px, calc(100vw - 28px));
-  max-height: calc(100dvh - 112px);
+  max-height: min(72dvh, 560px);
   overflow-y: auto;
   z-index: 920;
   padding: 12px;

@@ -14,7 +14,7 @@ import { fileDiff } from './workspaces.mjs';
 import { createGitPatch } from './patch-export.mjs';
 import { detectRefusal } from './routing.mjs';
 
-const SUBAGENT_READ_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'git.diff', 'git.log', 'memory.search']);
+const SUBAGENT_READ_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'memory.search']);
 const SUBAGENT_WORKTREE_WRITE_TOOLS = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
 const MAX_SUBAGENT_HISTORY_BYTES = 64 * 1024;
 const MAX_SUBAGENT_WRITE_BYTES = 256 * 1024;
