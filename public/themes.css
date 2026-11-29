@@ -159,6 +159,11 @@ html[data-theme-animated="true"] .welcome {
   background: rgba(255, 255, 255, 0.08);
   border-color: rgba(255, 255, 255, 0.22);
 }
+:root[data-theme-skin="minimal"] .acp-proto-badge {
+  color: #d4d4d8;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.16);
+}
 
 /* ── 3. Alabaster Light ────────────────────────────────────────────────────── */
 /* Inherits :root[data-theme="light"] cleanly from styles.css & workspace.css. */
