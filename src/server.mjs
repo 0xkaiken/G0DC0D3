@@ -794,7 +794,10 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const sinceSeq = url.searchParams.get('sinceEventSeq');
           const sinceEp = url.searchParams.get('sinceEpoch');
           const sinceCrew = url.searchParams.get('sinceCrew');
-          const crewSig = `${crewBusyNow ? 1 : 0}:${crewSummary?.status || ''}:${sourceApps.length}`;
+          const isDrainingNow = !['running','recovering','verifying'].includes(task.status) && Boolean(runtime?.runs.has(id) || runtime?.broker.locks.has(id));
+          const pendingLen = Array.isArray(task.pendingMessages) ? task.pendingMessages.length : 0;
+          const deferredLen = Array.isArray(task.deferredMessages) ? task.deferredMessages.length : 0;
+          const crewSig = `${crewBusyNow ? 1 : 0}:${crewSummary?.status || ''}:${sourceApps.length}:${isDrainingNow ? 1 : 0}:${pendingLen}:${deferredLen}`;
           if (sinceV !== null && sinceSeq !== null && sinceEp !== null
               && Number(sinceV) === Number(task.version ?? 0)
               && Number(sinceSeq) === Number(task.eventSeq ?? 0)

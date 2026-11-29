@@ -382,7 +382,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
             <span class="zdr-badge zdr-local">ZERO TELEMETRY</span>
             <strong>No analytics, no crash beacons, no phone-home</strong>
           </div>
-          <p class="field-help">G0DC0D3 ships with zero telemetry endpoints, never fingerprints local CLI auth files, and forcibly disables vendor CLI telemetry env vars (<code>DO_NOT_TRACK</code>, <code>OTEL_SDK_DISABLED</code>, <code>DISABLE_TELEMETRY</code>).</p>
+          <p class="field-help">G0DM0D3 ships with zero telemetry endpoints, never fingerprints local CLI auth files, and forcibly disables vendor CLI telemetry env vars (<code>DO_NOT_TRACK</code>, <code>OTEL_SDK_DISABLED</code>, <code>DISABLE_TELEMETRY</code>).</p>
         </div>
         <section class="settings-card security-profile-card" id="security-profile-card">
           <div class="permission-gate-header">

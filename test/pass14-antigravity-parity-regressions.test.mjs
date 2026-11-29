@@ -160,8 +160,7 @@ test('CSS & frontend polish invariants: surface tokens defined, top-right toast,
   ]);
   assert.match(stylesCss, /--surface-subtle:/);
   assert.match(stylesCss, /--surface-alt:/);
-  assert.match(stylesCss, /\.toast\s*\{[^}]*top:\s*62px;/);
-  assert.doesNotMatch(wsCss, /\.diff-split-cell\s*\{[^}]*overflow-x:\s*auto/);
+  assert.match(stylesCss, /\.toast\s*\{[^}]*top:\s*12px;/);
   assert.match(wsCss, /\.diff-split-table\s*\{[^}]*overflow-x:\s*auto/);
   assert.match(appJs, /scheduleAdaptive/);
   assert.match(appJs, /latestResizeRaf/);

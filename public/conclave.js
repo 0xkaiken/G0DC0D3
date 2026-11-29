@@ -2332,16 +2332,18 @@
     // Verdict / live phase banner neatly anchored below all lanes
     if (arena.note) {
       const bannerY = Math.min(h - 46, topStart + totalH + 26);
-      ctx.fillStyle = pal.isLight ? 'rgba(255,255,255,0.82)' : 'rgba(255,255,255,0.035)';
+      const bannerX = Math.max(12, leftX - 10);
+      const bannerW = Math.max(160, w - bannerX * 2);
+      ctx.fillStyle = pal.isLight ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.045)';
       ctx.strokeStyle = arena.winnerId ? pal.gold : pal.line;
       ctx.lineWidth = 1;
-      drawRoundedRect(ctx, leftX - 10, bannerY - 14, w - leftX * 2 + 20, 28, 8);
+      drawRoundedRect(ctx, bannerX, bannerY - 14, bannerW, 28, 8);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = arena.winnerId ? pal.gold : pal.text;
       ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(arena.note.slice(0, 82), w / 2, bannerY + 1);
+      ctx.fillText(arena.note.slice(0, 96), w / 2, bannerY + 1, Math.max(120, bannerW - 20));
     }
     ctx.restore();
   }

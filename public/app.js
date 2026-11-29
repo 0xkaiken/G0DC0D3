@@ -4583,14 +4583,16 @@ function renderTasks(force = false) {
   }
   const showGroupHeadings = groups.size > 1 || [...groups.keys()].some(k => k !== 'conversations');
   const pinSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 3.5 4 4-2 2 .8 4.2-2.8-2.8-3.8 3.8-1-1 3.8-3.8-2.8-2.8L12.5 3.5ZM4.5 15.5 8 12"/></svg>';
-  const retitleSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 16.5 12 8m-2-2 2 2m1.8-4.8v2.2m0 4.4V12m-2.2-2.2h2.2m2.2 0h2.2"/></svg>';
+  const moreSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4.5" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="15.5" cy="10" r="1.4" fill="currentColor" stroke="none"/></svg>';
   const renameSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 3.5a2.1 2.1 0 0 1 3 3L7 16l-4 1 1-4 9.5-9.5Z"/></svg>';
   const deleteSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 6h10M8 6V4h4v2M6.5 6l.7 10h5.6l.7-10"/></svg>';
   $('#task-list').innerHTML = tasks.length ? [...groups.values()].map(group => `<section class="task-project-group${group.pinned ? ' is-pinned-group' : ''}">${showGroupHeadings ? `<h3 class="task-project-heading" title="${escapeHTML(group.label)}">${group.pinned ? pinSvg : '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5l2 2h7v9H3z"/></svg>'}<span>${escapeHTML(group.label)}</span></h3>` : ''}${group.tasks.map(task => {
     const busy = ACTIVE.has(task.status) || task.draining;
-    const isRetitling = retitlingTasks.has(task.id);
     const isPinned = pinnedTaskIds.has(task.id);
-    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}${isPinned ? ' is-pinned' : ''}" data-task-row="${escapeHTML(task.id)}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${escapeHTML(task.id)}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${escapeHTML(task.title || 'Untitled task')} — ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${escapeHTML(task.title || 'Untitled task')}</span>${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pip" title="Approval required">!</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action task-row-pin${isPinned ? ' is-active' : ''}" data-pin-task="${escapeHTML(task.id)}" aria-pressed="${isPinned ? 'true' : 'false'}" title="${isPinned ? 'Unpin conversation' : 'Pin conversation'}" aria-label="${isPinned ? 'Unpin' : 'Pin'} ${escapeHTML(task.title || 'conversation')}">${pinSvg}</button>${!task.fixtureId ? `<button type="button" class="icon-button task-row-action task-row-retitle" data-retitle-task="${escapeHTML(task.id)}" ${isRetitling ? 'disabled' : ''} title="${isRetitling ? 'Generating title…' : 'Auto-title with flair (/retitle)'}" aria-label="Auto-title ${escapeHTML(task.title || 'conversation')}">${retitleSvg}</button>` : ''}<button type="button" class="icon-button task-row-action" data-rename-task="${escapeHTML(task.id)}" title="Rename conversation" aria-label="Rename ${escapeHTML(task.title || 'conversation')}">${renameSvg}</button>${!busy ? `<button type="button" class="icon-button task-row-action task-row-delete" data-delete-task="${escapeHTML(task.id)}" title="Delete conversation" aria-label="Delete ${escapeHTML(task.title || 'conversation')}">${deleteSvg}</button>` : ''}</span></div>`;
+    const tid = escapeHTML(task.id);
+    const tLabel = escapeHTML(task.title || 'Untitled task');
+    const menuHtml = `<div class="task-row-menu hidden" role="menu" aria-label="Actions for ${tLabel}" data-task-menu-panel="${tid}"><button type="button" class="task-row-menu-item" role="menuitem" data-pin-task="${tid}">${pinSvg}<span>${isPinned ? 'Unpin' : 'Pin'}</span></button><button type="button" class="task-row-menu-item" role="menuitem" data-rename-task="${tid}">${renameSvg}<span>Rename</span></button>${!busy ? `<button type="button" class="task-row-menu-item is-danger" role="menuitem" data-delete-task="${tid}">${deleteSvg}<span>Delete</span></button>` : ''}</div>`;
+    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}${isPinned ? ' is-pinned' : ''}" data-task-row="${tid}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${tid}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${tLabel} — ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · Right-click for Pin, Rename, Delete"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${tLabel}</span>${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pip" title="Approval required">!</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action task-row-more" data-task-menu-trigger="${tid}" aria-haspopup="menu" aria-expanded="false" title="Pin, rename, or delete (or right-click)" aria-label="Actions for ${tLabel}">${moreSvg}</button></span>${menuHtml}</div>`;
   }).join('')}</section>`).join('') : `<p class="sidebar-empty">${query ? 'No matching conversations.' : 'Your conversations will appear here.'}</p>`;
 }
 
@@ -7720,7 +7722,9 @@ function renderSelected(data, force = false, opts = {}) {
     (data.files || []).length, (data.diff || []).length, (data.sourceApplications || []).length,
     task.pendingApproval?.id || null, task.blocker?.code || null, task.blocker?.message || null,
     (task.todos || []).map(t => `${t.id}:${t.status}:${t.text}`).join('|'),
+    Boolean(task.draining),
     (task.pendingMessages || []).length,
+    (task.deferredMessages || []).length,
     Boolean(state.privacy?.settings?.localOnly),
     Boolean(state.privacy?.settings?.ephemeralSession),
   ]);
@@ -7807,14 +7811,27 @@ function renderSelected(data, force = false, opts = {}) {
   syncArtifactDockForTask(data, taskChanged);
 }
 
+function findTrailingUnclosedFence(text) {
+  const re = /```([a-zA-Z0-9_.-]*)\r?\n|```/g;
+  let open = null, m;
+  while ((m = re.exec(text)) !== null) {
+    if (open) {
+      open = null;
+    } else {
+      open = { index: m.index, len: m[0].length, lang: m[1] || 'code' };
+    }
+  }
+  return open;
+}
+
 function renderStreamTextMarkup(text) {
   // Keep huge streaming fenced code blocks (like 40KB HTML artifacts) inside a bounded live card
   // instead of flooding the entire chat viewport with raw HTML while streaming.
-  const fenceMatch = /```([a-zA-Z0-9_.-]*)\r?\n/.exec(text);
-  if (fenceMatch && text.length - fenceMatch.index > 1200) {
-    const before = text.slice(0, fenceMatch.index).trim();
-    const lang = (fenceMatch[1] || 'code').toUpperCase();
-    const codeBody = text.slice(fenceMatch.index + fenceMatch[0].length).replace(/\r?\n```\s*$/, '');
+  const openFence = findTrailingUnclosedFence(text);
+  if (openFence && text.length - openFence.index > 1200) {
+    const before = text.slice(0, openFence.index).trim();
+    const lang = openFence.lang.toUpperCase();
+    const codeBody = text.slice(openFence.index + openFence.len);
     const tail = codeBody.length > 4000 ? '…\n' + codeBody.slice(-4000) : codeBody;
     return `<div class="message-body">${before ? `<div class="stream-md-prose">${formatMessageBody(before, true)}</div>` : ''}<div class="stream-code-card"><div class="stream-code-head"><span>${escapeHTML(lang)}</span><span class="stream-code-meta">streaming · ${escapeHTML(codeBody.length.toLocaleString())} chars</span></div><pre class="stream-code-body">${escapeHTML(tail)}<span class="stream-cursor" aria-hidden="true"></span></pre></div></div>`;
   }
@@ -7917,7 +7934,8 @@ function updateLiveStreamSlot() {
   const existingThinking = $('.stream-thinking-body', slot);
   const existingCode = $('.stream-code-body', slot);
   const existingMd = $('.stream-md-body', slot);
-  const wantsCodeCard = Boolean(streamText && /```[a-zA-Z0-9_.-]*\r?\n/.test(streamText) && (streamText.length - streamText.search(/```[a-zA-Z0-9_.-]*\r?\n/) > 1200));
+  const openFenceCheck = findTrailingUnclosedFence(streamText);
+  const wantsCodeCard = Boolean(streamText && openFenceCheck && (streamText.length - openFenceCheck.index > 1200));
   const needsStructure = (Boolean(streamThinking) !== Boolean(existingThinking))
     || (Boolean(streamText) !== Boolean(existingMd || existingCode))
     || (wantsCodeCard !== Boolean(existingCode));
@@ -7944,8 +7962,8 @@ function updateLiveStreamSlot() {
       }
     }
     if (existingCode) {
-      const fenceMatch = /```([a-zA-Z0-9_.-]*)\r?\n/.exec(streamText);
-      const codeBody = fenceMatch ? streamText.slice(fenceMatch.index + fenceMatch[0].length).replace(/\r?\n```\s*$/, '') : streamText;
+      const openF = findTrailingUnclosedFence(streamText);
+      const codeBody = openF ? streamText.slice(openF.index + openF.len) : streamText;
       const tail = codeBody.length > 4000 ? '…\n' + codeBody.slice(-4000) : codeBody;
       const metaEl = $('.stream-code-meta', slot);
       if (metaEl) metaEl.textContent = `streaming · ${codeBody.length.toLocaleString()} chars`;
@@ -8327,7 +8345,7 @@ async function refresh() {
       const version = selectionVersion;
       const curTask = selectedData?.task?.id === id ? selectedData.task : null;
       const qs = curTask
-        ? `?sinceVersion=${encodeURIComponent(curTask.version ?? 0)}&sinceEventSeq=${encodeURIComponent(curTask.eventSeq ?? 0)}&sinceEpoch=${encodeURIComponent(curTask.epoch ?? 0)}&sinceCrew=${encodeURIComponent(`${selectedData.crewBusy ? 1 : 0}:${selectedData.crew?.status || ''}:${(selectedData.sourceApplications || []).length}`)}`
+        ? `?sinceVersion=${encodeURIComponent(curTask.version ?? 0)}&sinceEventSeq=${encodeURIComponent(curTask.eventSeq ?? 0)}&sinceEpoch=${encodeURIComponent(curTask.epoch ?? 0)}&sinceCrew=${encodeURIComponent(`${selectedData.crewBusy ? 1 : 0}:${selectedData.crew?.status || ''}:${(selectedData.sourceApplications || []).length}:${curTask.draining ? 1 : 0}:${(curTask.pendingMessages || []).length}:${(curTask.deferredMessages || []).length}`)}`
         : '';
       const resp = await fetch(`/api/tasks/${encodeURIComponent(id)}${qs}`, {
         headers: { 'Content-Type': 'application/json', 'X-G0D-Request': '1' },
@@ -8852,9 +8870,15 @@ document.addEventListener('click', (event) => {
     if (t) retitleTaskAction(t);
     return;
   }
+  const dismissRowMenus = () => {
+    $$('.task-row-menu:not(.hidden)').forEach(m => m.classList.add('hidden'));
+    $$('.task-item-row.menu-open').forEach(r => r.classList.remove('menu-open'));
+    $$('[data-task-menu-trigger][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+  };
   const renameRowBtn = event.target.closest('[data-rename-task]');
   if (renameRowBtn) {
     event.stopPropagation();
+    dismissRowMenus();
     const t = state.tasks.find(item => item.id === renameRowBtn.dataset.renameTask);
     const nameEl = renameRowBtn.closest('.task-item-row')?.querySelector('.task-item-name');
     if (t && nameEl) startInlineRename(t, nameEl);
@@ -8863,12 +8887,14 @@ document.addEventListener('click', (event) => {
   const pinRowBtn = event.target.closest('[data-pin-task]');
   if (pinRowBtn) {
     event.stopPropagation();
+    dismissRowMenus();
     togglePinTask(pinRowBtn.dataset.pinTask);
     return;
   }
   const deleteRowBtn = event.target.closest('[data-delete-task]');
   if (deleteRowBtn) {
     event.stopPropagation();
+    dismissRowMenus();
     const t = state.tasks.find(item => item.id === deleteRowBtn.dataset.deleteTask);
     if (t) purgeTaskAction(t);
     return;
@@ -9032,9 +9058,9 @@ document.addEventListener('click', (event) => {
     } else {
       fileJumpTarget = null;
     }
+    chooseTab('files');
     renderFileTree();
     renderFilePreview();
-    chooseTab('files');
     return;
   }
   const toggleDockBtn = event.target.closest('[data-toggle-artifact-dock]');
@@ -9265,6 +9291,33 @@ document.addEventListener('click', (event) => {
   }
   const close = event.target.closest('[data-close]');
   if (close) { document.getElementById(close.dataset.close)?.close(); return; }
+  function closeAllTaskRowMenus() {
+    $$('.task-row-menu:not(.hidden)').forEach(m => m.classList.add('hidden'));
+    $$('.task-item-row.menu-open').forEach(r => r.classList.remove('menu-open'));
+    $$('[data-task-menu-trigger][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+  }
+  function openTaskRowMenu(row) {
+    if (!row) return;
+    const menu = row.querySelector('.task-row-menu');
+    const trigger = row.querySelector('[data-task-menu-trigger]');
+    if (!menu) return;
+    const wasOpen = !menu.classList.contains('hidden');
+    closeAllTaskRowMenus();
+    if (wasOpen) return;
+    menu.classList.remove('hidden');
+    row.classList.add('menu-open');
+    trigger?.setAttribute('aria-expanded', 'true');
+    menu.querySelector('.task-row-menu-item')?.focus({ preventScroll: true });
+  }
+  const menuTrigger = event.target.closest('[data-task-menu-trigger]');
+  if (menuTrigger) {
+    event.stopPropagation();
+    openTaskRowMenu(menuTrigger.closest('.task-item-row'));
+    return;
+  }
+  if (!event.target.closest('.task-row-menu')) {
+    closeAllTaskRowMenus();
+  }
   const taskButton = event.target.closest('[data-select-task]');
   if (taskButton) { selectTask(taskButton.dataset.selectTask); return; }
   const starter = event.target.closest('[data-starter-prompt]');
@@ -11272,8 +11325,21 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   const editing = event.target?.closest?.('input, textarea, select, [contenteditable="true"]');
+  let shortcutsReturnFocus = null;
   if (event.key === '?' && !editing && !event.metaKey && !event.ctrlKey && !event.altKey) {
-    event.preventDefault(); dismissDrawers(); if (!$('#shortcuts-dialog').open) $('#shortcuts-dialog').showModal(); return;
+    event.preventDefault();
+    dismissDrawers();
+    const sd = $('#shortcuts-dialog');
+    if (sd && !sd.open) {
+      shortcutsReturnFocus = document.activeElement;
+      sd.showModal();
+      sd.querySelector('.dialog-close')?.focus();
+      sd.addEventListener('close', () => {
+        shortcutsReturnFocus?.focus?.({ preventScroll: true });
+        shortcutsReturnFocus = null;
+      }, { once: true });
+    }
+    return;
   }
   if (!editing && !event.metaKey && !event.ctrlKey && !event.altKey && /^[1-5]$/.test(event.key)) {
     const visibleTabs = $$('.workspace-tab:not(.hidden)');
@@ -11323,6 +11389,16 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     event.stopPropagation();
   };
+  const openRowMenu = $('.task-row-menu:not(.hidden)');
+  if (openRowMenu) {
+    const trig = openRowMenu.closest('.task-item-row')?.querySelector('[data-task-menu-trigger]');
+    $$('.task-row-menu:not(.hidden)').forEach(m => m.classList.add('hidden'));
+    $$('.task-item-row.menu-open').forEach(r => r.classList.remove('menu-open'));
+    $$('[data-task-menu-trigger][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+    trig?.focus();
+    consumeEsc();
+    return;
+  }
   if (!$('#overseer-popover')?.classList.contains('hidden')) {
     toggleOverseerPopover(false);
     $('#overseer-toggle')?.focus();
@@ -11383,7 +11459,28 @@ document.addEventListener('keydown', (event) => {
   if (activeTaskNow && ACTIVE.has(activeTaskNow.status) && !$('#composer-input')?.value?.trim()) {
     event.preventDefault();
     taskAction('pause');
+    return;
   }
+  if (document.activeElement === $('#composer-input')) {
+    event.preventDefault();
+    $('#composer-input').blur();
+  }
+});
+
+$('#task-list')?.addEventListener('contextmenu', (event) => {
+  const row = event.target.closest('.task-item-row');
+  if (!row || row.classList.contains('is-renaming')) return;
+  event.preventDefault();
+  const menu = row.querySelector('.task-row-menu');
+  const trigger = row.querySelector('[data-task-menu-trigger]');
+  if (!menu) return;
+  $$('.task-row-menu:not(.hidden)').forEach(m => m.classList.add('hidden'));
+  $$('.task-item-row.menu-open').forEach(r => r.classList.remove('menu-open'));
+  $$('[data-task-menu-trigger][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+  menu.classList.remove('hidden');
+  row.classList.add('menu-open');
+  trigger?.setAttribute('aria-expanded', 'true');
+  menu.querySelector('.task-row-menu-item')?.focus({ preventScroll: true });
 });
 narrowLayout.addEventListener('change', (event) => {
   if (!event.matches) document.body.classList.remove('sidebar-open');
@@ -11812,6 +11909,8 @@ window.toast = toast;
     acTokenRange = null;
   }
 
+  let suppressNextInput = false;
+
   function acceptItem(index) {
     const item = acItems[index];
     if (!item) return;
@@ -11821,6 +11920,7 @@ window.toast = toast;
       input.value = before + item.value + after;
       const nextPos = before.length + item.value.length;
       hidePopup();
+      suppressNextInput = true;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.focus();
       try { input.setSelectionRange(nextPos, nextPos); } catch {}
@@ -11828,8 +11928,10 @@ window.toast = toast;
     }
     input.value = item.value;
     hidePopup();
+    suppressNextInput = true;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.focus();
+    try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
   }
 
   composerAutocompleteState.hide = hidePopup;
@@ -11878,6 +11980,7 @@ window.toast = toast;
   };
 
   function updateCompletions() {
+    if (suppressNextInput) { suppressNextInput = false; return; }
     const text = input.value;
     if (!text.trim()) { hidePopup(); return; }
     const cursorPos = typeof input.selectionStart === 'number' ? input.selectionStart : text.length;
@@ -11980,7 +12083,8 @@ function positionModelPicker() {
 }
 
 function highlightPickerModel(index, scroll = false) {
-  pickerIndex = Math.max(0, Math.min(index, pickerModels.length - 1));
+  if (!pickerModels.length) { pickerIndex = 0; return; }
+  pickerIndex = ((index % pickerModels.length) + pickerModels.length) % pickerModels.length;
   $$('#model-picker-results [role="option"]').forEach((row, i) => row.classList.toggle('highlighted', i === pickerIndex));
   const row = $$('#model-picker-results [role="option"]')[pickerIndex];
   if (row) $('#model-picker-search').setAttribute('aria-activedescendant', row.id);
