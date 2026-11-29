@@ -42,13 +42,20 @@ test('pass20 (OAI & Neon Protocol): wire-protocol guards for Responses reasoning
   ]);
 
   assert.ok(providersMjs.includes("body.reasoning = { effort: apiEffort, summary: 'auto' }"), 'OpenAI Responses must request reasoning summaries');
-  assert.ok(providersMjs.includes("body.prompt_cache_key = `g0d:"), 'OpenAI Responses must set prompt_cache_key for multi-step cache hits');
-  assert.ok(providersMjs.includes("thinking_config: { include_thoughts: true, thinking_level: gLevel }"), 'Direct Gemini OpenAI-compat must send thinking_config');
+  assert.ok(providersMjs.includes("!privacy?.ephemeralSession && !privacy?.strictZdr"), 'prompt_cache_key must check ephemeralSession & strictZdr');
+  assert.ok(providersMjs.includes("const formatThinking = value =>"), 'formatThinking must be module-scoped so CodexProvider.turn() never throws ReferenceError');
+  assert.ok(providersMjs.includes("thinking_config: { include_thoughts: true, thinking_level: gLevel }"), 'Direct Gemini 3/4 OpenAI-compat must send thinking_config');
   assert.ok(!providersMjs.includes('thought_signature.slice(0, 8192)') && !providersMjs.includes('rawSig.slice(0, 8192)'), 'thoughtSignature must not truncate at 8192 bytes');
   assert.ok(providersMjs.includes('const modelHasEffortSuffix = /(?:-(?:low|medium|high|xhigh|minimal))$/i.test'), 'AntigravityCliProvider must not downgrade -high/-xhigh Neon models to medium');
-  assert.ok(providersMjs.includes('!useDelta && Array.isArray(context.task?.attachments)'), 'AntigravityCliProvider must forward user image attachments to ACP');
+  assert.ok(providersMjs.includes("attachmentsSig !== cached?.attachmentsSig"), 'AntigravityCliProvider must forward Turn 2+ user image attachments to warm ACP sessions');
   assert.ok(providersMjs.includes("imgFlags = imagePaths.flatMap(p => ['--image', p])"), 'CodexProvider must forward images via --image');
+  assert.ok(providersMjs.includes("new StringDecoder('utf8')"), 'CodexProvider stdout streaming must use StringDecoder');
   assert.ok(compactionMjs.includes('const targetTokens = isReasoningCompactor ? 2400 : 900;'), 'Compaction must not starve reasoning models at 900 tokens');
+
+  // Verify runner.mjs does NOT mount ~/.cargo root (which contains credentials.toml)
+  const runnerMjs = await fs.readFile(path.join(ROOT, 'src/runner.mjs'), 'utf8');
+  assert.ok(!runnerMjs.includes("path.join(USER_HOME, '.cargo'),"), 'runner.mjs must never mount ~/.cargo root (credentials.toml risk)');
+  assert.ok(runnerMjs.includes("path.join(USER_HOME, '.cargo', 'bin')"), 'runner.mjs must mount ~/.cargo/bin safely');
 
   // UI & Clarity checks
   assert.ok(appJs.includes("OAI reasoning low · Gemini thinking low"), 'Effort popover must document OAI & Gemini mapping');
@@ -56,6 +63,7 @@ test('pass20 (OAI & Neon Protocol): wire-protocol guards for Responses reasoning
   assert.ok(appJs.includes('lastReq?.data?.contextByteLimit'), 'Context meter must use real contextByteLimit, not hardcoded 128 KiB');
   assert.ok(wsCss.includes('.diff-split-cell { display: flex; align-items: baseline; min-width: 0; padding: 1px 6px; white-space: pre-wrap;'), 'Split diff must not put horizontal scrollbars on every line');
   assert.ok(wsCss.includes(':root[data-theme="light"] ::-webkit-scrollbar-thumb'), 'Light theme must style subtle light scrollbars');
+  assert.ok(wsCss.includes(':root[data-theme-skin="synthwave"] .message-assistant'), 'Synthwave scrim must target data-theme-skin="synthwave"');
   assert.ok(!/\bstyle\s*=/i.test(indexHtml), 'index.html must keep strict CSP (0 inline style=)');
 
   const vizHtml = buildFallbackVisualizerHtml({ task: { title: 'Test', status: 'running' } });
@@ -65,8 +73,11 @@ test('pass20 (OAI & Neon Protocol): wire-protocol guards for Responses reasoning
 test('pass20 (Security): Local-Only Airgap clamps shell network=false, sh -c hard-deny unwraps, and versioned interpreters blocked from wildcards', async () => {
   // 1) Permissions hardening
   assert.equal(evaluatePermission(HARD_DENY_SHELL_RULES, 'process.run', { command: 'sh -c "rm -rf /"' }).action, 'deny', 'sh -c wrapped destructive rm must be hard-denied');
+  assert.equal(evaluatePermission(HARD_DENY_SHELL_RULES, 'process.run', { command: 'sh -c "echo ok" && sh -c "rm -r -f /"' }).action, 'deny', 'chained second sh -c destructive rm must be hard-denied');
   assert.equal(evaluatePermission(HARD_DENY_SHELL_RULES, 'process.run', { command: 'bash -lc "sudo whoami"' }).action, 'deny', 'bash -lc wrapped sudo must be hard-denied');
   assert.equal(evaluatePermission(HARD_DENY_SHELL_RULES, 'process.run', { command: 'git push origin :main' }).action, 'deny', 'git push refspec deletion must be hard-denied');
+  assert.equal(evaluatePermission(HARD_DENY_SHELL_RULES, 'process.run', { command: 'git push -uf origin main' }).action, 'deny', 'git push combined -uf flag must be hard-denied');
+  assert.equal(evaluatePermission(HARD_DENY_SHELL_RULES, 'process.run', { command: 'git push origin -d main' }).action, 'deny', 'git push -d must be hard-denied');
   assert.notEqual(evaluatePermission(HARD_DENY_SHELL_RULES, 'process.run', { command: 'git push --force-with-lease origin feat' }).action, 'deny', '--force-with-lease should not be hard-denied');
   assert.equal(derivePatternRule('process.run', { command: 'python3.12 script.py' }), null, 'Versioned python3.12 must not derive wildcard allow rule');
   assert.equal(derivePatternRule('process.run', { command: 'node20 index.js' }), null, 'Versioned node20 must not derive wildcard allow rule');
@@ -122,6 +133,7 @@ test('pass20 (Capability): repo.patch 3-tier fuzzy matcher handles CRLF/whitespa
     assert.equal(patchRes.ok, true, `3-tier fuzzy matcher must match CRLF/trailing-whitespace hunks cleanly: ${JSON.stringify(patchRes)}`);
     const updated = await fs.readFile(path.join(ws, 'app.js'), 'utf8');
     assert.ok(updated.includes('godmode'));
+    assert.ok(updated.includes('return "godmode";\r\n'), 'Fuzzy patch must preserve CRLF line endings in CRLF files');
 
     // Missing hunk returns distinct PATCH_NOT_FOUND (not PATCH_AMBIGUOUS)
     const missRes = await broker.execute(task.id, {

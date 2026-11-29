@@ -559,8 +559,10 @@ function updateLatestButton() {
   const scroller = $('#task-content');
   if (!scroller) return;
   const distFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-  if (distFromBottom <= 28) autoFollowPinned = true;
-  else if (distFromBottom > 95) autoFollowPinned = false;
+  if (currentTab === 'timeline') {
+    if (distFromBottom <= 28) autoFollowPinned = true;
+    else if (distFromBottom > 95) autoFollowPinned = false;
+  }
   setVisible('#jump-latest', Boolean(selectedId) && currentTab === 'timeline' && distFromBottom > 95);
 }
 
@@ -1604,9 +1606,10 @@ function computeTaskUsageSummary(task, events) {
     if (ev.type !== 'model.response') continue;
     const usage = ev.data?.response?.usage || ev.data?.usage;
     if (!usage || typeof usage !== 'object') continue;
-    const inTok = Number(usage.input_tokens ?? usage.prompt_tokens ?? usage.inputTokens ?? 0) || 0;
+    const isAnthropicAdditive = usage.cache_read_input_tokens !== undefined || usage.cache_creation_input_tokens !== undefined;
+    const rawIn = Number(usage.input_tokens ?? usage.prompt_tokens ?? usage.inputTokens ?? 0) || 0;
     const outTok = Number(usage.output_tokens ?? usage.completion_tokens ?? usage.outputTokens ?? 0) || 0;
-    const cachedTok = Number(
+    const cacheReadTok = Number(
       usage.cached_input_tokens
       ?? usage.input_tokens_details?.cached_tokens
       ?? usage.prompt_tokens_details?.cached_tokens
@@ -1614,6 +1617,10 @@ function computeTaskUsageSummary(task, events) {
       ?? usage.cache_read_tokens
       ?? 0
     ) || 0;
+    const cacheWriteTok = isAnthropicAdditive ? (Number(usage.cache_creation_input_tokens ?? 0) || 0) : 0;
+    const effectiveIn = isAnthropicAdditive ? (rawIn + cacheReadTok + cacheWriteTok) : rawIn;
+    const uncachedIn = isAnthropicAdditive ? rawIn : Math.max(0, rawIn - Math.min(rawIn, cacheReadTok));
+    const clampedCached = isAnthropicAdditive ? cacheReadTok : Math.min(rawIn, cacheReadTok);
     const reasonTok = Number(
       usage.reasoning_tokens
       ?? usage.output_tokens_details?.reasoning_tokens
@@ -1622,17 +1629,15 @@ function computeTaskUsageSummary(task, events) {
       ?? usage.reasoningTokens
       ?? 0
     ) || 0;
-    totalIn += inTok;
+    totalIn += effectiveIn;
     totalOut += outTok;
-    totalCached += Math.min(inTok, cachedTok);
+    totalCached += clampedCached;
     totalReasoning += reasonTok;
     const pid = ev.data?.providerId || task?.providerId;
     const pricing = pricingForProviderId(pid);
     if (pricing) {
-      const clampedCached = Math.min(inTok, cachedTok);
-      const uncachedIn = Math.max(0, inTok - clampedCached);
       const cachedRate = Number.isFinite(pricing.cachedInputPer1M) ? pricing.cachedInputPer1M : (pricing.inputPer1M * 0.1);
-      estCostUsd += (uncachedIn * pricing.inputPer1M + clampedCached * cachedRate + outTok * pricing.outputPer1M) / 1_000_000;
+      estCostUsd += (uncachedIn * pricing.inputPer1M + clampedCached * cachedRate + cacheWriteTok * pricing.inputPer1M * 1.25 + outTok * pricing.outputPer1M) / 1_000_000;
       pricedTurns += 1;
     }
   }
@@ -2453,7 +2458,6 @@ function chooseTab(name) {
   $$('.workspace-tab').forEach((element) => { const active = element.dataset.tab === name; element.classList.toggle('active', active); element.setAttribute('aria-selected', String(active)); element.tabIndex = active ? 0 : -1; });
   ['timeline', 'changes', 'files', 'commands', 'activity'].forEach((tab) => setVisible(`#panel-${tab}`, tab === name));
   flushDirtyTab(name);
-  updateLatestButton();
   scroller?.setAttribute('aria-label', `${name === 'timeline' ? 'Conversation' : humanize(name)} content`);
   if (changed && scroller) {
     const saved = tabScrollPositions.get(`${scopeKey}:${name}`);
@@ -12786,6 +12790,11 @@ window.G0DVisualizer = (function initG0DVisualizer() {
       generate(tid, instr, input);
     });
     $('#viz-iframe')?.addEventListener('load', () => {
+      const iframe = $('#viz-iframe');
+      if (iframe?.contentWindow) {
+        const activeTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+        try { iframe.contentWindow.postMessage({ type: 'g0d:viz', theme: activeTheme }, '*'); } catch {}
+      }
       pushTelemetryNow();
     });
     return dock;

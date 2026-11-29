@@ -315,10 +315,9 @@ function matchSemanticHardDeny(command, depth = 0) {
   if (depth > 3) return null;
   const norm = normalizeShellForDeny(command);
   if (!norm) return null;
-  // Unwrap subshell invocations like `sh -c "..."`, `bash -lc '...'`, `zsh -c ...`
-  const subshellMatch = command.match(/(?:^|[;&|]\s*)(?:\/[^\s]*\/)?(?:sh|bash|zsh|dash|ksh)\s+(?:-[a-z]*c[a-z]*)\s+(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))/i);
-  if (subshellMatch) {
-    const innerCmd = subshellMatch[1] || subshellMatch[2] || subshellMatch[3] || '';
+  // Unwrap ALL chained subshell invocations like `sh -c "..." && bash -lc '...'`
+  for (const subMatch of command.matchAll(/(?:^|[;&|\n(]\s*)(?:(?:env|command|exec|nohup|time|nice)\s+)*(?:\/[^\s]*\/)?(?:sh|bash|zsh|dash|ksh)\s+(?:-[a-z]*c[a-z]*)\s+(?:--\s+)?(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))/gi)) {
+    const innerCmd = subMatch[1] || subMatch[2] || subMatch[3] || '';
     const innerDeny = matchSemanticHardDeny(innerCmd, depth + 1);
     if (innerDeny) return innerDeny;
   }
@@ -352,7 +351,7 @@ function matchSemanticHardDeny(command, depth = 0) {
       const pushIdx = tokens.indexOf('push');
       if (pushIdx > 0) {
         const pushArgs = tokens.slice(pushIdx + 1);
-        if (pushArgs.some(a => a === '-f' || a === '--force' || a === '--delete' || a.startsWith('+') || /^:[^\s]+$/.test(a))) {
+        if (pushArgs.some(a => a === '-f' || a === '--force' || a === '--delete' || a.startsWith('+') || /^:[^\s]+$/.test(a) || (a.startsWith('-') && !a.startsWith('--') && /[fd]/.test(a.slice(1))))) {
           return 'Block force push or remote branch deletion';
         }
       }

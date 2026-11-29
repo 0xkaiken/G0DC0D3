@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { TOOLS } from './broker.mjs';
 import { STRICT_DEFAULT_PRESET } from './permissions.mjs';
 import { resolveCatalogEntry } from './model-catalog.mjs';
@@ -168,6 +169,10 @@ function providerCapabilities(nativeTools, instructionRole) {
   return { tools: true, nativeTools, portableContext: true, nativeToolReplay: false,
     toolNames: canonicalTools.map(tool => tool.name), instructionRole, promptVersion: PROMPT_VERSION };
 }
+
+const MAX_THINKING_CHARS = 24000;
+const appendThinking = (cur, chunk) => cur.length >= MAX_THINKING_CHARS ? cur : (cur + chunk).slice(0, MAX_THINKING_CHARS);
+const formatThinking = value => typeof value === 'string' && value.trim() ? { thinking: value.slice(0, MAX_THINKING_CHARS) } : {};
 
 function retryAfterMilliseconds(value) {
   if (typeof value !== 'string' || !value.trim()) return undefined;
@@ -543,7 +548,7 @@ export class HttpProvider {
     if(credential!==undefined&&(typeof credential!=='string'||!credential.length||credential.length>8192||/[\r\n\0]/.test(credential)))throw Object.assign(new Error('Provider credential is invalid.'),{code:'provider_configuration',retryable:false});
     const resolvedTier = inferProviderTier({ id, baseUrl, model, tier });
     if(credential!==undefined)httpCredentials.set(this,credential);
-    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers,timeoutMs,tier:resolvedTier});
+    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers,timeoutMs,tier:resolvedTier,allowPrivateHttp:Boolean(allowPrivateHttp)});
     const catalogSpec = resolveCatalogEntry({ id, model, baseUrl: endpoint.href });
     const effectiveCeiling = Math.min(200000, Math.max(maxOutputTokensCeiling, Number(catalogSpec?.maxOutput || 0)));
     this.modelMetadata = {
@@ -565,6 +570,9 @@ export class HttpProvider {
   cloneWithModel({ id, label, model }) {
     if (this.closed) throw Object.assign(new Error('Provider connection is closed.'), { status: 400 });
     const cred = httpCredentials.get(this);
+    const clonedSpec = resolveCatalogEntry({ id, model, baseUrl: this.baseUrl });
+    const clonedCeiling = Math.min(200000, Math.max(16000, Number(clonedSpec?.maxOutput || 64000)));
+    const clonedInitial = Math.min(this.maxOutputTokens, clonedCeiling);
     return new HttpProvider({
       id,
       label: label || `${model} · ${this.label}`,
@@ -574,8 +582,9 @@ export class HttpProvider {
       ...(cred !== undefined ? { credential: cred } : { apiKeyEnv: this.apiKeyEnv }),
       headers: { ...this.headers },
       timeoutMs: this.timeoutMs,
-      maxOutputTokens: this.maxOutputTokens,
-      maxOutputTokensCeiling: this.maxOutputTokensCeiling,
+      maxOutputTokens: clonedInitial,
+      maxOutputTokensCeiling: clonedCeiling,
+      allowPrivateHttp: this.allowPrivateHttp,
     });
   }
   async draft(messages, signal, draftLimit = 4096, parameters = {}, opts = {}) {
@@ -1202,8 +1211,8 @@ export class HttpProvider {
     }
     const taskEffort = String(context.task?.effort || 'medium').toLowerCase();
     const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|gemini[-_.]?(?:2\.5|3|4)|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
-    const supportsXhigh = /(?:gpt-5\.(?:3|4)|gpt-6|codex)/i.test(String(this.model || ''));
-    if (this.protocol === 'openai-responses' && context.task?.id && !privacy?.ephemeral) {
+    const supportsXhigh = /(?:gpt-5\.[234]|gpt-6)/i.test(String(this.model || ''));
+    if (this.protocol === 'openai-responses' && context.task?.id && !privacy?.ephemeralSession && !privacy?.strictZdr) {
       body.prompt_cache_key = `g0d:${String(context.task.id).slice(0, 48)}`;
     }
     if (isReasoningModel) {
@@ -1212,8 +1221,8 @@ export class HttpProvider {
       if (this.protocol === 'openai-responses' && !body.reasoning) {
         body.reasoning = { effort: apiEffort, summary: 'auto' };
       } else if (this.protocol === 'openai-chat') {
-        const isDirectGeminiCompat = /generativelanguage\.googleapis\.com/i.test(this.baseUrl);
-        if (isDirectGeminiCompat) {
+        const isDirectGemini34 = /generativelanguage\.googleapis\.com/i.test(this.baseUrl) && /gemini[-_.]?(?:3|4)/i.test(String(this.model || ''));
+        if (isDirectGemini34) {
           const gLevel = apiEffort === 'low' ? 'low' : apiEffort === 'medium' ? 'medium' : 'high';
           body.extra_body = { ...(body.extra_body || {}), google: { ...(body.extra_body?.google || {}), thinking_config: { include_thoughts: true, thinking_level: gLevel } } };
         } else if (apiEffort !== 'medium' && !body.reasoning_effort) {
@@ -1230,7 +1239,21 @@ export class HttpProvider {
     const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
-    // Defensive HTTP 400 fallback: if an endpoint rejects injected reasoning_effort / reasoning / extra_body / prompt_cache_key / stream_options / assistant prefill / incompatible sampling params, retry once cleanly.
+    // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body was rejected.
+    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body)) {
+      await response.body?.cancel?.().catch(() => {});
+      const softBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
+      if (softBody.reasoning) {
+        softBody.reasoning = { effort: softBody.reasoning.effort === 'xhigh' ? 'high' : softBody.reasoning.effort };
+      }
+      if (softBody.extra_body) {
+        const gLevel = softBody.extra_body?.google?.thinking_config?.thinking_level;
+        delete softBody.extra_body;
+        if (gLevel && !softBody.reasoning_effort) softBody.reasoning_effort = gLevel;
+      }
+      response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(softBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+    }
+    // Stage-2 defensive HTTP 400 fallback: strip all injected reasoning/cache/stream/prefill/sampling params and retry cleanly.
     if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
       let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
@@ -1251,9 +1274,6 @@ export class HttpProvider {
         response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
       }
     }
-    const MAX_THINKING_CHARS=24000;
-    const appendThinking=(cur,chunk)=>cur.length>=MAX_THINKING_CHARS?cur:(cur+chunk).slice(0,MAX_THINKING_CHARS);
-    const formatThinking=value=>typeof value==='string'&&value.trim()?{thinking:value.slice(0,MAX_THINKING_CHARS)}:{};
     if(body.stream&&response.ok&&response.body&&!(response.headers?.get('content-type')||'').toLowerCase().includes('application/json')) {
       let text='',thinking='',refusal=false,incomplete=false,outputLimited=false,usage=null,modelId=this.model,lineBuf='',bytes=0,currentEvent='',streamError=null;
       let calls=[];
@@ -1934,6 +1954,8 @@ export class CodexProvider {
       const child=spawn(this.binary,args,{stdio:['pipe','pipe','pipe'],env:environment,detached:process.platform!=='win32'});
       const outChunks=[],errChunks=[];
       let outBytes=0,errBytes=0,settled=false,killTimer,terminating=false,closed=false,resolveExit,streamBuf='';
+      const streamDecoder = new StringDecoder('utf8');
+      const emittedReasoningLen = new Map();
       const exited=new Promise(resolve=>{resolveExit=resolve;});
       const kill=()=>{
         // A reaped leader may still have descendants holding its inherited pipes.
@@ -1956,17 +1978,25 @@ export class CodexProvider {
         if(outBytes>16*1024*1024){kill();done(Object.assign(new Error('Codex bridge output limit'),{code:'tool_protocol'}));return;}
         outChunks.push(b);
         if (onDelta) {
-          streamBuf += b.toString('utf8');
+          streamBuf += streamDecoder.write(b);
           const lines = streamBuf.split('\n');
           streamBuf = lines.pop();
           for (const line of lines) {
             if (!line.trim()) continue;
             try {
               const ev = JSON.parse(line);
-              const rText = (ev.type === 'item.completed' || ev.type === 'item.updated') && ev.item?.type === 'reasoning'
-                ? (typeof ev.item.text === 'string' ? ev.item.text : Array.isArray(ev.item.summary) ? ev.item.summary.map(s => s?.text || s || '').join('\n') : '')
-                : (ev.type === 'reasoning.delta' && typeof ev.delta === 'string' ? ev.delta : '');
-              if (rText) { try { onDelta({ type: 'thinking', text: rText + (ev.type === 'item.completed' ? '\n' : '') }); } catch {} }
+              if (ev.type === 'reasoning.delta' && typeof ev.delta === 'string' && ev.delta) {
+                try { onDelta({ type: 'thinking', text: ev.delta }); } catch {}
+              } else if ((ev.type === 'item.completed' || ev.type === 'item.updated') && ev.item?.type === 'reasoning') {
+                const fullText = typeof ev.item.text === 'string' ? ev.item.text : Array.isArray(ev.item.summary) ? ev.item.summary.map(s => s?.text || s || '').join('\n') : '';
+                const itemKey = String(ev.item.id || 'reasoning');
+                const prevLen = emittedReasoningLen.get(itemKey) || 0;
+                if (fullText.length > prevLen) {
+                  const suffix = fullText.slice(prevLen);
+                  emittedReasoningLen.set(itemKey, fullText.length);
+                  try { onDelta({ type: 'thinking', text: suffix + (ev.type === 'item.completed' ? '\n' : '') }); } catch {}
+                }
+              }
             } catch {}
           }
         }
@@ -2770,8 +2800,13 @@ export class AntigravityCliProvider extends CodexProvider {
           && entry.sessionId === cached.conversationId
         );
         const promptText = useDelta ? buildAntigravityDeltaPayload(context, cached) : buildFullPayload();
+        const taskAttachList = Array.isArray(context.task?.attachments) ? context.task.attachments : [];
+        const attachmentsSig = taskAttachList.length
+          ? createHash('sha256').update(taskAttachList.map(a => String(a?.dataUrl || '').slice(0, 256) + ':' + String(a?.dataUrl || '').length).join('|')).digest('hex').slice(0, 16)
+          : '';
+        const includeTaskImages = Boolean(taskAttachList.length && (!useDelta || attachmentsSig !== cached?.attachmentsSig));
         const rawImgList = [
-          ...(!useDelta && Array.isArray(context.task?.attachments) ? context.task.attachments : []),
+          ...(includeTaskImages ? taskAttachList : []),
           ...(Array.isArray(context.visualObservations) ? context.visualObservations : []),
         ];
         const images = rawImgList.slice(0, 8).map(obs => {
@@ -2869,6 +2904,10 @@ export class AntigravityCliProvider extends CodexProvider {
           const fileSnapshots = new Map(
             (context.files || []).map(f => [f.path, { sha256: f.sha256, hasContent: typeof f.content === 'string' }])
           );
+          const curAttach = Array.isArray(context.task?.attachments) ? context.task.attachments : [];
+          const storedAttachSig = curAttach.length
+            ? createHash('sha256').update(curAttach.map(a => String(a?.dataUrl || '').slice(0, 256) + ':' + String(a?.dataUrl || '').length).join('|')).digest('hex').slice(0, 16)
+            : '';
           this.sessions.set(taskId, {
             conversationId: result.nextConversationId,
             transport: result.transport || 'subprocess',
@@ -2882,6 +2921,7 @@ export class AntigravityCliProvider extends CodexProvider {
             recoveries,
             toolSig,
             contractSig,
+            attachmentsSig: storedAttachSig,
           });
           if (this.sessions.size > 200) {
             const oldestKey = this.sessions.keys().next().value;

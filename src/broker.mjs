@@ -681,7 +681,7 @@ export class Broker {
             const tgtLines = target.replace(/\r\n/g, '\n').split('\n');
             if (tgtLines.length && tgtLines[tgtLines.length - 1] === '' && target.endsWith('\n')) tgtLines.pop();
             if (!tgtLines.length || tgtLines.length > srcLines.length) return { notFound: true };
-            const matchWith = (normFn) => {
+            const matchWith = (normFn, tier) => {
               const normTgt = tgtLines.map(normFn);
               const hits = [];
               for (let i = 0; i <= srcLines.length - normTgt.length; i++) {
@@ -694,13 +694,17 @@ export class Broker {
                   const lastIdx = i + normTgt.length - 1;
                   const lastRaw = srcLines[lastIdx];
                   const end = offsets[lastIdx] + (target.endsWith('\n') ? lastRaw.length : lastRaw.replace(/\r?\n$/, '').length);
-                  hits.push({ start, end });
+                  hits.push({ start, end, tier, startLine: i });
                 }
               }
               return hits;
             };
-            for (const norm of [s => s.replace(/\r$/, '').replace(/[ \t]+$/, ''), s => s.trim()]) {
-              const hits = matchWith(norm);
+            const tiers = [
+              { fn: s => s.replace(/\r$/, '').replace(/[ \t]+$/, ''), tier: 'ws' },
+              { fn: s => s.trim(), tier: 'trim' },
+            ];
+            for (const { fn, tier } of tiers) {
+              const hits = matchWith(fn, tier);
               if (hits.length === 1) return hits[0];
               if (hits.length > 1) return { ambiguous: true };
             }
@@ -716,7 +720,25 @@ export class Broker {
             if (found.notFound) {
               throw error('PATCH_NOT_FOUND', hasEdits ? `edits[${i}].oldText was not found in the current file.` : 'oldText was not found in the current file.');
             }
-            spans.push({ start: found.start, end: found.end, newText: hunk.newText });
+            let replacement = hunk.newText;
+            const matchedOriginal = text.slice(found.start, found.end);
+            if (found.tier === 'trim') {
+              const origFirst = matchedOriginal.split(/\r?\n/).find(l => l.trim().length > 0) || '';
+              const oldFirst = hunk.oldText.split(/\r?\n/).find(l => l.trim().length > 0) || '';
+              const origIndent = (origFirst.match(/^[ \t]*/) || [''])[0];
+              const oldIndent = (oldFirst.match(/^[ \t]*/) || [''])[0];
+              if (origIndent !== oldIndent) {
+                replacement = replacement.split('\n').map(line => {
+                  if (!line.trim()) return line;
+                  if (oldIndent && line.startsWith(oldIndent)) return origIndent + line.slice(oldIndent.length);
+                  return origIndent + line.replace(/^[ \t]*/, '');
+                }).join('\n');
+              }
+            }
+            if (matchedOriginal.includes('\r\n') && !replacement.includes('\r\n') && replacement.includes('\n')) {
+              replacement = replacement.replace(/\n/g, '\r\n');
+            }
+            spans.push({ start: found.start, end: found.end, newText: replacement });
           }
           spans.sort((a, b) => a.start - b.start);
           for (let i = 1; i < spans.length; i++) {

@@ -20,15 +20,18 @@ export function executionBoundaryForPlatform(platform = process.platform, { read
 }
 
 const USER_HOME = os.homedir();
+// Strictly binary/runtime subdirectories only — NEVER mount ~/.cargo root (which holds credentials.toml) or top-level tool config dirs!
 const USER_TOOLCHAIN_DIRS = USER_HOME ? [
-  path.join(USER_HOME, '.cargo'),
-  path.join(USER_HOME, '.rustup'),
+  path.join(USER_HOME, '.cargo', 'bin'),
+  path.join(USER_HOME, '.rustup', 'toolchains'),
   path.join(USER_HOME, 'go', 'bin'),
   path.join(USER_HOME, '.local', 'bin'),
-  path.join(USER_HOME, '.bun'),
-  path.join(USER_HOME, '.nvm'),
-  path.join(USER_HOME, '.pyenv'),
-  path.join(USER_HOME, '.volta'),
+  path.join(USER_HOME, '.bun', 'bin'),
+  path.join(USER_HOME, '.nvm', 'versions'),
+  path.join(USER_HOME, '.pyenv', 'shims'),
+  path.join(USER_HOME, '.pyenv', 'versions'),
+  path.join(USER_HOME, '.volta', 'bin'),
+  path.join(USER_HOME, '.volta', 'tools'),
 ] : [];
 const MACOS_TOOLCHAIN_READ_CANDIDATES = ['/opt/homebrew', '/usr/local/bin', '/usr/local/lib', '/Library/Developer/CommandLineTools', ...USER_TOOLCHAIN_DIRS];
 const LINUX_TOOLCHAIN_READ_CANDIDATES = ['/usr/local/bin', '/usr/local/lib', '/snap/bin', ...USER_TOOLCHAIN_DIRS];
@@ -715,8 +718,8 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         ...runtime, runtimeFileEntries, toolchainRoots, systemEntries, resolvConfRealPath, maskedDirs, maskedFiles, readOnlyPaths,
         env, network: effectiveNetwork,
       };
-      // Real launch probe (cached per platform+network): fails closed if user namespaces / AppArmor deny bwrap entry.
-      const linuxProbeKey = `linux:${effectiveNetwork ? 1 : 0}`;
+      // Real launch probe (cached per platform+network+bwrap+workspace, bounded): fails closed if user namespaces / AppArmor deny bwrap entry.
+      const linuxProbeKey = `linux:${effectiveNetwork ? 1 : 0}:${bwrap}:${root}`;
       if (!verifiedSandboxProbes.has(linuxProbeKey)) {
         const probeArgs = bwrapCommandArgs({ ...common, command: [node, '-e', 'process.exit(0)'] });
         const probe = await spawnBounded(bwrap, probeArgs, { cwd: directory, env, timeoutMs: 2500, signal, sampleDescendants: false });
@@ -726,6 +729,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
             `Could not enter Linux bwrap sandbox (exit ${probe.exitCode}, signal ${probe.signal}, timeout ${probe.timedOut}): ${probe.stderr.slice(0, 300)}`
           );
         }
+        if (verifiedSandboxProbes.size >= 64) verifiedSandboxProbes.clear();
         verifiedSandboxProbes.add(linuxProbeKey);
       }
       if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
@@ -741,11 +745,12 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
 
     const profile = sandboxProfile({ workspace: root, scratch, homeDir: home, tmpDir: temporary, ...runtime, toolchainRoots, network: effectiveNetwork });
     const profileFile = path.join(scratch, 'runner.sb'); await fs.writeFile(profileFile, profile, { mode: 0o600 });
-    // Real launch probe (cached per platform+network): fails closed when Seatbelt cannot be entered.
-    const macProbeKey = `darwin:${effectiveNetwork ? 1 : 0}`;
+    // Real launch probe (cached per platform+network+workspace, bounded): fails closed when Seatbelt cannot be entered.
+    const macProbeKey = `darwin:${effectiveNetwork ? 1 : 0}:${root}`;
     if (!verifiedSandboxProbes.has(macProbeKey)) {
       const probe = await spawnBounded('/usr/bin/sandbox-exec', ['-f', profileFile, node, '-e', 'process.exit(0)'], { cwd: directory, env, timeoutMs: 2000, signal });
       if (probe.exitCode !== 0 || probe.timedOut || probe.cancelled) throw fault(probe.cancelled ? 'EXECUTION_CANCELLED' : 'ISOLATION_UNAVAILABLE', `Could not enter the required OS sandbox (exit ${probe.exitCode}, signal ${probe.signal}, timeout ${probe.timedOut}): ${probe.stderr.slice(0, 300)}`);
+      if (verifiedSandboxProbes.size >= 64) verifiedSandboxProbes.clear();
       verifiedSandboxProbes.add(macProbeKey);
     }
     if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');

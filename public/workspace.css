@@ -11696,12 +11696,19 @@ body[data-workspace-tab="files"] #todo-strip {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.file-code .code-line {
+  min-width: 0;
+}
+.file-code .line-content {
+  min-width: 0;
+  flex: 1;
+}
 .diff-inline-comment-form {
   flex-wrap: wrap;
 }
 /* 6) Synthwave backdrop scrim for crisp message header/timestamp legibility */
-:root[data-theme-skin="live"] .message-assistant,
-:root[data-theme-skin="live"] .message-user {
+:root[data-theme-skin="synthwave"] .message-assistant,
+:root[data-theme-skin="synthwave"] .message-user {
   background: rgba(14, 10, 28, .76);
   backdrop-filter: blur(10px);
   border-radius: 12px;
