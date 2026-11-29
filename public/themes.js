@@ -34,13 +34,13 @@
     },
     {
       id: 'light',
-      name: 'Alabaster',
-      short: 'Alabaster',
+      name: 'Bone',
+      short: 'Bone',
       emoji: '',
       base: 'light',
       animated: false,
       badge: 'Daylight',
-      desc: 'Crisp warm paper & ink daylight workspace.'
+      desc: 'Crisp warm bone paper & ink daylight workspace.'
     },
     {
       id: 'volcano',
@@ -54,8 +54,8 @@
     },
     {
       id: 'psychedelic',
-      name: 'Psychedelic',
-      short: 'Psychedelic',
+      name: 'Acid',
+      short: 'Acid',
       emoji: '',
       base: 'dark',
       animated: true,
@@ -64,28 +64,28 @@
     },
     {
       id: 'hacker',
-      name: 'Hacker',
-      short: 'Hacker',
+      name: 'Phosphor',
+      short: 'Phosphor',
       emoji: '',
       base: 'dark',
       animated: true,
       badge: 'Live',
-      desc: 'Matrix katakana/hex rain, monospace & CRT scanlines.'
+      desc: 'Matrix katakana/hex rain, monospace & green phosphor CRT scanlines.'
     },
     {
       id: 'synthwave',
-      name: 'Synthwave',
-      short: 'Synthwave',
+      name: 'Vapor',
+      short: 'Vapor',
       emoji: '',
       base: 'dark',
       animated: true,
       badge: 'Live',
-      desc: 'Scrolling 3D Outrun neon laser grid & retrowave sunset.'
+      desc: 'Scrolling 3D neon laser grid & retrowave sunset.'
     },
     {
       id: 'ancient',
-      name: 'Ancient',
-      short: 'Ancient',
+      name: 'Pantheon',
+      short: 'Pantheon',
       emoji: '',
       base: 'light',
       animated: true,
@@ -94,8 +94,8 @@
     },
     {
       id: 'celestial',
-      name: 'Celestial',
-      short: 'Celestial',
+      name: 'Nebula',
+      short: 'Nebula',
       emoji: '',
       base: 'dark',
       animated: true,
@@ -1343,9 +1343,13 @@
       if (['obsidian', 'minimal', 'noir', 'mono', 'monochrome'].includes(s)) return byId.get('minimal');
       if (['absinthe', 'sage', 'dark sage', 'classic', 'verdigris', 'wormwood'].includes(s)) return byId.get('obsidian');
       if (['vino', 'wine', 'nocturne', 'oxblood', 'bordeaux', 'burgundy', 'cabernet', 'barolo', 'crimson', 'aubergine'].includes(s)) return byId.get('nocturne');
+      if (['bone', 'alabaster', 'light', 'daylight', 'paper', 'ivory'].includes(s)) return byId.get('light');
       if (['vesuvius', 'vesuvian', 'plinian', 'lava', 'magma', 'volcano', 'dragon', 'dragons'].includes(s)) return byId.get('volcano');
-      if (['roman', 'greek', 'greco', 'greco-roman', 'marble', 'classical', 'rome', 'athens', 'spqr'].includes(s)) return byId.get('ancient');
-      if (['astral', 'cosmos', 'cosmic', 'space', 'stars', 'galaxy', 'nebula', 'observatory', 'astrolabe'].includes(s)) return byId.get('celestial');
+      if (['acid', 'chroma', 'psychedelic', 'melt', 'plasma'].includes(s)) return byId.get('psychedelic');
+      if (['phosphor', 'hacker', 'matrix', 'crt', 'terminal', 'cipher'].includes(s)) return byId.get('hacker');
+      if (['vapor', 'vaporwave', 'synthwave', 'outrun', 'retrowave', 'laser'].includes(s)) return byId.get('synthwave');
+      if (['pantheon', 'ancient', 'roman', 'greek', 'greco', 'greco-roman', 'marble', 'classical', 'rome', 'athens', 'spqr'].includes(s)) return byId.get('ancient');
+      if (['nebula', 'celestial', 'astral', 'cosmos', 'cosmic', 'space', 'stars', 'galaxy', 'observatory', 'astrolabe'].includes(s)) return byId.get('celestial');
       return THEMES.find(t => t.id === s || t.short.toLowerCase() === s || t.name.toLowerCase().includes(s)) || null;
     }
   };

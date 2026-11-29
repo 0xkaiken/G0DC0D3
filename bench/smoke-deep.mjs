@@ -145,7 +145,7 @@ try {
       return `5/5 Custom Conclave selects clickable · Overwatch default="${before.owDefault.trim()}"`;
     });
 
-    await runCheck('Layer 5 · Theme Micro-Details (Scrollbars, Selection, Carets across Obsidian/Vino/Alabaster)', async () => {
+    await runCheck('Layer 5 · Theme Micro-Details (Scrollbars, Selection, Carets across Obsidian/Vino/Bone)', async () => {
       await ev(`(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close?.()); return true; })()`);
       const themes = ['minimal', 'nocturne', 'light'];
       const seen = {};
@@ -165,7 +165,7 @@ try {
       }
       assert.notEqual(seen.minimal.thumb, seen.nocturne.thumb, 'Nocturne must have distinct oxblood scrollbar thumb');
       assert.notEqual(seen.nocturne.thumb, seen.light.thumb, 'Alabaster must have distinct daylight scrollbar thumb');
-      return `Obsidian (${seen.minimal.caret}) · Vino (${seen.nocturne.caret}) · Alabaster (${seen.light.caret})`;
+      return `Obsidian (${seen.minimal.caret}) · Vino (${seen.nocturne.caret}) · Bone (${seen.light.caret})`;
     });
   } finally {
     await pool.closeAll().catch(() => {});
