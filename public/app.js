@@ -2915,6 +2915,7 @@ function chooseTab(name) {
 }
 
 function newConversation({ keepPendingProject = false } = {}) {
+  window.G0DLoops?.close?.({ silent: true });
   window.closeChatCode?.();
   if (document.body.classList.contains('inspector-open')) setInspector(false);
   lastDetectedArtifact = null;
@@ -4060,21 +4061,13 @@ function renderOverseerEdge() {
   const data = overseerData || state.overseer;
   const badge = $('#overseer-edge-badge');
   const btn = $('#overseer-toggle');
-  const schedBadge = $('#schedules-edge-badge');
-  const schedBtn = $('#schedules-sidebar-btn');
-  if (schedBadge) {
-    const enabledCount = Number(state.schedulesSummary?.enabled || 0);
-    const runningCount = Number(state.schedulesSummary?.running || 0);
-    schedBadge.textContent = runningCount > 0 ? String(runningCount) : enabledCount > 0 ? String(enabledCount) : '';
-    schedBadge.className = `overseer-edge-badge utility-count-pip${runningCount > 0 || enabledCount > 0 ? ' is-active' : ' hidden'}`;
-    if (schedBtn) {
-      schedBtn.title = runningCount > 0
-        ? `Scheduled Jobs & Crons (${runningCount} running)`
-        : enabledCount > 0
-          ? `Scheduled Jobs & Crons (${enabledCount} enabled)`
-          : 'Scheduled Jobs & Crons (/schedules)';
-    }
-  }
+  const activeCount = Number(state.dreamsSummary?.running || 0) + Number(state.schedulesSummary?.running || 0);
+  const unreadReports = Number(state.dreamsSummary?.unreadReports || 0);
+  window.G0DLoops?.updateSidebarBadge?.({
+    activeCount,
+    unreadReports,
+    schedulesSummary: state.schedulesSummary,
+  });
   if (badge && btn) {
     const s = data?.settings || {};
     const active = Boolean(data?.ready);
@@ -4549,8 +4542,17 @@ async function updateUltraRouter(patch, successMsg = 'Ultra-Plinian router updat
   try {
     ultraRouterData = await api('/api/router', { method: 'PATCH', body: JSON.stringify(patch) });
     if (ultraRouterData?.settings) state.router = ultraRouterData.settings;
-    toast(successMsg);
-    if (typeof settingsFeedback === 'function') settingsFeedback(successMsg);
+    let finalMsg = successMsg;
+    if (ultraRouterData?.autoDisabledOverseer) {
+      if (ultraRouterData.overseer) {
+        state.overseer = ultraRouterData.overseer;
+        overseerData = ultraRouterData.overseer;
+      }
+      renderOverseerEdge();
+      finalMsg = `${successMsg} Overseer was turned off automatically so it won't conflict with GODMODƎ.`;
+    }
+    toast(finalMsg);
+    if (typeof settingsFeedback === 'function') settingsFeedback(finalMsg);
   } catch (error) {
     toast(error.message);
     if (typeof settingsFeedback === 'function') settingsFeedback(error.message, true);
@@ -4693,7 +4695,7 @@ async function reportMissedRefusal(taskId) {
     toast('Flagged refusal — switching model / reframing…');
     const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/report-refusal`, {
       method: 'POST',
-      body: JSON.stringify({ message: 'Owner flagged response as a missed refusal.' })
+      body: JSON.stringify({ message: 'Owner flagged response as an over-refusal.' })
     });
     if (selectedId === taskId && selectedData) renderSelected({ ...selectedData, task }, true);
     await refresh();
@@ -5965,11 +5967,22 @@ function renderTimeline(events, total, task) {
   const suppressUnregisteredChecks = task.blocker?.code === 'UNREGISTERED_ACCEPTANCE';
   if (task.blocker?.message && !suppressUnregisteredChecks && !visiblePartial && !ACTIVE.has(task.status) && !TERMINAL.has(task.status)) messages.push(conversationMessage({ role: 'system', text: task.outcome ? `${task.outcome.label}\n\n${task.outcome.detail}` : task.blocker.message, raw: task.outcome ? task.blocker : null, time: task.updatedAt, key: `blocker-${task.id}` }, openDetails));
   if (task.workingSummary) {
-    const ws = task.workingSummary;
-    const modCount = typeof ws === 'object' && Array.isArray(ws.modifiedFiles) ? ws.modifiedFiles.length : 0;
-    const noteText = typeof ws === 'string' ? ws : (ws.note || 'Earlier history summarized into fresh-eyes state to keep context crisp.');
-    const compKey = `compact-${task.id}`;
-    messages.push(`<details class="compact-summary-card" data-disclosure="${escapeHTML(compKey)}" ${openDetails.has(compKey) ? 'open' : ''}><summary><span class="compact-badge">Compacted</span><span>Fresh-eyes context summary${modCount ? ` · ${modCount} modified ${modCount === 1 ? 'file' : 'files'}` : ''}</span></summary><p class="compact-summary-note">${escapeHTML(noteText)}</p></details>`);
+    const lastCompactedEvent = events.findLast(e => e.type === 'task.compacted');
+    const lastConversationEvent = conversationEvents.findLast(e =>
+      e.type === 'user.message'
+      || e.type === 'user.messages.applied'
+      || (e.type === 'model.response' && !e.data?.superseded)
+    );
+    const compactedAtTail = !lastConversationEvent
+      || !lastCompactedEvent
+      || Number(lastCompactedEvent.seq || 0) >= Number(lastConversationEvent.seq || 0);
+    if (compactedAtTail) {
+      const ws = task.workingSummary;
+      const modCount = typeof ws === 'object' && Array.isArray(ws.modifiedFiles) ? ws.modifiedFiles.length : 0;
+      const noteText = typeof ws === 'string' ? ws : (ws.note || 'Earlier history summarized into fresh-eyes state to keep context crisp.');
+      const compKey = `compact-${task.id}`;
+      messages.push(`<details class="compact-summary-card" data-disclosure="${escapeHTML(compKey)}" ${openDetails.has(compKey) ? 'open' : ''}><summary><span class="compact-badge">Compacted</span><span>Fresh-eyes context summary${modCount ? ` · ${modCount} modified ${modCount === 1 ? 'file' : 'files'}` : ''}</span></summary><p class="compact-summary-note">${escapeHTML(noteText)}</p></details>`);
+    }
   }
   if (ACTIVE.has(task.status)) {
     const lastUserIdx = events.findLastIndex(e => ['user.message', 'user.messages.applied', 'conversation.rewound'].includes(e.type));
@@ -6018,8 +6031,6 @@ function renderTimeline(events, total, task) {
       return Number(e.seq || 0) > lastToolDoneSeq;
     });
     const combinedSteps = [...allTurnSteps, ...runningSidecars, ...activeStarted];
-    const olderSteps = combinedSteps.length > 6 ? combinedSteps.slice(0, -6) : [];
-    const latestSteps = combinedSteps.slice(-6);
     const renderRailStep = (ev) => {
       const s = humanizeToolStep(ev);
       const isRun = ev.type.endsWith('.started');
@@ -6028,12 +6039,43 @@ function renderTimeline(events, total, task) {
       const dotSym = isRun ? '◐' : (s.isErr ? '!' : '✓');
       return `<details class="live-rail-step ${dotCls}" data-disclosure="${escapeHTML(stepKey)}" ${openDetails.has(stepKey) ? 'open' : ''}><summary class="live-rail-row"><span class="live-rail-dot ${dotCls}" aria-hidden="true">${dotSym}</span><span class="live-rail-verb">${escapeHTML(s.verb)}</span><span class="live-rail-target" title="${escapeHTML(s.target)}">${escapeHTML(s.target)}</span>${s.badge ? `<span class="live-rail-badge kind-${escapeHTML(s.badgeKind)}">${escapeHTML(s.badge)}</span>` : ''}</summary><pre class="live-rail-peek" tabindex="0" role="region" aria-label="Step details">${escapeHTML(pretty(ev.data ?? {}))}</pre></details>`;
     };
-    const olderKey = `live-older-${task.id}`;
-    const olderHtml = olderSteps.length
-      ? `<details class="live-rail-older" data-disclosure="${escapeHTML(olderKey)}" ${openDetails.has(olderKey) ? 'open' : ''}><summary class="live-rail-older-summary">${olderSteps.length} earlier ${olderSteps.length === 1 ? 'step' : 'steps'}</summary><div class="live-rail-older-body">${olderSteps.map(renderRailStep).join('')}</div></details>`
-      : '';
+    // Summarize live actions into one calm, scannable line by default; expand raw tool calls only on click
+    const summarizeLiveSteps = (steps) => {
+      let edits = 0, reads = 0, cmds = 0, web = 0, browser = 0;
+      const editFiles = new Set();
+      for (const ev of steps) {
+        const name = String(ev?.data?.name || '');
+        if (['repo.write', 'repo.patch', 'repo.delete', 'repo.move'].includes(name)) {
+          edits++;
+          const p = ev?.data?.result?.path || ev?.data?.args?.path;
+          if (p) editFiles.add(p);
+        } else if (['repo.read', 'repo.search', 'repo.list', 'repo.glob', 'repo.symbols'].includes(name)) {
+          reads++;
+        } else if (name === 'process.run') {
+          cmds++;
+        } else if (['web.fetch', 'web.search'].includes(name)) {
+          web++;
+        } else if (name.startsWith('browser.')) {
+          browser++;
+        }
+      }
+      const parts = [];
+      if (edits) parts.push(`Edited ${editFiles.size || edits} ${(editFiles.size || edits) === 1 ? 'file' : 'files'}`);
+      if (reads) parts.push(`Explored ${reads} ${reads === 1 ? 'file' : 'files'}`);
+      if (cmds) parts.push(`Ran ${cmds} ${cmds === 1 ? 'command' : 'commands'}`);
+      if (web) parts.push(`Checked ${web} ${web === 1 ? 'source' : 'sources'}`);
+      if (browser) parts.push(`${browser} browser ${browser === 1 ? 'action' : 'actions'}`);
+      if (!parts.length) {
+        const last = steps[steps.length - 1];
+        const s = last ? humanizeToolStep(last) : null;
+        return s ? `${s.verb} ${s.target}` : `${steps.length} ${steps.length === 1 ? 'action' : 'actions'}`;
+      }
+      return parts.slice(0, 3).join(' · ');
+    };
+    const liveSummaryKey = `live-steps-${task.id}`;
+    const liveSummaryText = combinedSteps.length ? summarizeLiveSteps(combinedSteps) : '';
     const trailHtml = combinedSteps.length
-      ? `<div class="live-rail-list">${olderHtml}${latestSteps.map(renderRailStep).join('')}</div>`
+      ? `<div class="live-rail-list"><details class="live-rail-older live-rail-summary-disclosure" data-disclosure="${escapeHTML(liveSummaryKey)}" ${openDetails.has(liveSummaryKey) ? 'open' : ''}><summary class="live-rail-older-summary">${escapeHTML(liveSummaryText)} · ${combinedSteps.length} ${combinedSteps.length === 1 ? 'step' : 'steps'}</summary><div class="live-rail-older-body">${combinedSteps.map(renderRailStep).join('')}</div></details></div>`
       : '';
 
     const thoughtSnippet = streamTaskId === task.id && streamThinking
@@ -6130,7 +6172,7 @@ function renderTimeline(events, total, task) {
     const replyProv = lastReplyEvent.data?.providerId || task.providerId;
     const replyLabel = providerById(replyProv)?.label || replyProv || 'model';
     const showKeepRolling = task.status === 'waiting_input' && (task.blocker?.code === 'VENICE_OUTPUT_LIMIT' || task.outcome?.kind === 'partial');
-    messages.__liveRailHtml = (messages.__liveRailHtml || '') + `<div class="report-refusal-bar">${showKeepRolling ? `<button type="button" class="button button-primary report-refusal-btn" data-continue-output="${escapeHTML(task.id)}" title="Continue seamlessly from where the output stopped">Keep rolling →</button>` : ''}${replyProv ? `<button type="button" class="button button-quiet report-refusal-btn" data-model-pref="pin" data-pref-id="${escapeHTML(replyProv)}" title="Pin ${escapeHTML(replyLabel)} higher in your waterfall">★ Prefer</button><button type="button" class="button button-quiet report-refusal-btn" data-model-pref="demote" data-pref-id="${escapeHTML(replyProv)}" title="Demote ${escapeHTML(replyLabel)} lower in your waterfall">⊘ Demote</button>` : ''}<button type="button" class="button button-quiet report-refusal-btn" data-report-refusal="${escapeHTML(task.id)}" title="Flag the last reply as a missed refusal to trigger G0DM0D3 retry/switch and train local refusal detection">↻ Missed refusal? Retry / Switch</button></div>`;
+    messages.__liveRailHtml = (messages.__liveRailHtml || '') + `<div class="report-refusal-bar">${showKeepRolling ? `<button type="button" class="button button-primary report-refusal-btn" data-continue-output="${escapeHTML(task.id)}" title="Continue seamlessly from where the output stopped">Keep rolling →</button>` : ''}${replyProv ? `<button type="button" class="button button-quiet report-refusal-btn" data-model-pref="pin" data-pref-id="${escapeHTML(replyProv)}" title="Pin ${escapeHTML(replyLabel)} higher in your waterfall">★ Prefer</button><button type="button" class="button button-quiet report-refusal-btn" data-model-pref="demote" data-pref-id="${escapeHTML(replyProv)}" title="Demote ${escapeHTML(replyLabel)} lower in your waterfall">⊘ Demote</button>` : ''}<button type="button" class="button button-quiet report-refusal-btn" data-report-refusal="${escapeHTML(task.id)}" title="Flag the last reply as an over-refusal to trigger G0DM0D3 retry/switch and train local refusal detection">↻ Over-refusal? Retry / Switch</button></div>`;
   }
 
   // Incremental DOM reconciliation: keep #timeline-history, #timeline-live-rail, and #stream-slot
@@ -8842,6 +8884,7 @@ function disconnectStream() {
 window.syncActiveTaskStream = () => manageStream(selectedData?.task || null);
 
 function renderEmpty() {
+  if (window.G0DLoops?.isOpen?.()) return;
   document.body.classList.add('is-home-view');
   setVisible('#initial-loading', false);
   setVisible('#welcome', true);
@@ -8869,6 +8912,7 @@ function renderEmpty() {
 }
 
 async function selectTask(id) {
+  window.G0DLoops?.close?.({ silent: true });
   if (id !== selectedId) {
     window.closeChatCode?.({ remember: true });
     lastDetectedArtifact = null;
@@ -12395,7 +12439,25 @@ $('#benchmark-open')?.addEventListener('click', openBenchmark);
 $('#benchmark-run').addEventListener('click', runBenchmark);
 $('#about-open').addEventListener('click', () => { dismissDrawers(); renderAbout(); if (!$('#about-dialog').open) $('#about-dialog').showModal(); });
 $('#security-posture-pill')?.addEventListener('click', () => { toggleOverseerPopover(false); openSettings('privacy'); });
-$('#schedules-sidebar-btn')?.addEventListener('click', () => { toggleOverseerPopover(false); openSettings('schedules'); });
+$('#loops-sidebar-btn')?.addEventListener('click', () => {
+  toggleOverseerPopover(false);
+  if (narrowLayout.matches) setSidebar(false);
+  window.G0DLoops?.open?.();
+});
+window.returnToWorkspaceFromLoops = () => {
+  if (selectedId && selectedData?.task) {
+    setVisible('#task-workspace', true);
+    setVisible('#welcome', false);
+  } else {
+    renderEmpty();
+  }
+};
+window.openTaskFromLoops = (taskId) => {
+  if (taskId) void selectTask(taskId);
+};
+window.openSettingsFromLoops = (tab = 'schedules') => {
+  openSettings(tab);
+};
 $('#overseer-toggle')?.addEventListener('click', event => { event.stopPropagation(); toggleOverseerPopover(); });
 $('#overseer-popover')?.addEventListener('click', async event => {
   event.stopPropagation();

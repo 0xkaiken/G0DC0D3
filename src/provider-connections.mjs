@@ -415,7 +415,8 @@ export async function createCliConnections({ dataDir, providers, environment = p
       const binary = await discover(id, environment, home);
       if (!binary) { setAvailableForKind(false); return { id, binary: null, installed: false, authenticated: false, detail: `CLI not installed. ${definition.loginHint}` }; }
       const env = id === 'claude-code' ? claudeSubscriptionEnvironment(environment) : id === 'antigravity-cli' ? antigravitySubscriptionEnvironment(environment) : id === 'gemini-cli' ? geminiSubscriptionEnvironment(environment) : id === 'copilot-cli' ? copilotSubscriptionEnvironment(environment) : codexEnvironment(environment);
-      const result = await probe(binary, definition.args, env, probeTimeoutMs);
+      const effectiveTimeoutMs = id === 'antigravity-cli' ? Math.max(probeTimeoutMs, 20000) : probeTimeoutMs;
+      const result = await probe(binary, definition.args, env, effectiveTimeoutMs);
       let authenticated = false, signInDetected = false;
       if (result.code === 0) {
         if (id === 'codex-cli') authenticated = /logged in.*chatgpt/i.test(result.output);
@@ -429,7 +430,7 @@ export async function createCliConnections({ dataDir, providers, environment = p
           for (const rawLine of cleanOut.split('\n')) {
             // Keep only the final overwritten frame after any carriage-return spinner updates
             const line = rawLine.split('\r').at(-1).trim();
-            const m = line.match(/^([a-zA-Z0-9][a-zA-Z0-9._:/-]{2,80})\s{2,}\S/);
+            const m = line.match(/^([a-zA-Z0-9][a-zA-Z0-9._:/-]{2,80})(?:\t|\s{2,})\S/);
             if (!m) continue;
             const slug = m[1];
             if (HEADER_WORDS.has(slug.toLowerCase())) continue;

@@ -52,8 +52,13 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
   }
   if (req.method === 'GET' && url.pathname === '/api/router') { send(res, 200, await runtime.getRouterState()); return true; }
   if (req.method === 'PATCH' && url.pathname === '/api/router') {
-    runtime.updateRouterSettings(await readBody(req));
-    send(res, 200, await runtime.getRouterState());
+    const updated = runtime.updateRouterSettings(await readBody(req));
+    const routerState = await runtime.getRouterState();
+    send(res, 200, {
+      ...routerState,
+      autoDisabledOverseer: Boolean(updated?.autoDisabledOverseer),
+      ...(updated?.autoDisabledOverseer ? { overseer: runtime.getOverseer() } : {}),
+    });
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/router/preview') { send(res, 200, await runtime.previewUltraRoute(await readBody(req))); return true; }
@@ -215,13 +220,74 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     send(res, 200, result);
     return true;
   }
-  const memoryDeleteMatch = url.pathname.match(/^\/api\/memory\/([^/]+)$/);
-  if (memoryDeleteMatch && req.method === 'DELETE') {
+  if (req.method === 'GET' && url.pathname === '/api/memory/overview') {
+    const q = url.searchParams.get('q') || '';
+    const scope = url.searchParams.get('scope') || null;
+    const kind = url.searchParams.get('kind') || null;
+    const status = url.searchParams.get('status') || 'all';
+    const ov = runtime.memory.getOverview({ query: q, scope, kind, status });
+    const tasks = runtime.store?.listTasks?.() || [];
+    const twinSamples = runtime.twin?.getState?.()?.profile?.sampleCount || 0;
+    const dreamsCount = runtime.dreams?.summary?.()?.total || 0;
+    send(res, 200, {
+      ...ov,
+      dataVault: {
+        memoriesCount: ov.stats.total,
+        tasksCount: tasks.length,
+        twinSamples,
+        dreamsCount,
+      },
+    });
+    return true;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/memory/export') {
+    const format = url.searchParams.get('format') || 'json';
+    const exported = runtime.memory.exportMemories({ format });
+    res.writeHead(200, {
+      'content-type': exported.contentType,
+      'content-disposition': `attachment; filename="${exported.filename}"`,
+      'cache-control': 'no-store',
+    });
+    res.end(exported.body);
+    return true;
+  }
+  if (req.method === 'PATCH' && url.pathname === '/api/memory/policy') {
     if (isEphemeral()) {
       send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
       return true;
     }
-    const result = runtime.memory.deleteMemory(decodeURIComponent(memoryDeleteMatch[1]));
+    const body = await readBody(req);
+    const policy = runtime.memory.updateControlPolicy(body);
+    send(res, 200, { policy });
+    return true;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/memory/bulk') {
+    if (isEphemeral()) {
+      send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
+      return true;
+    }
+    const body = await readBody(req);
+    const result = runtime.memory.bulkAction(body.ids, body.action);
+    send(res, 200, result);
+    return true;
+  }
+  const memoryIdMatch = url.pathname.match(/^\/api\/memory\/([^/]+)$/);
+  if (memoryIdMatch && req.method === 'PATCH') {
+    if (isEphemeral()) {
+      send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
+      return true;
+    }
+    const body = await readBody(req);
+    const result = runtime.memory.updateMemory(decodeURIComponent(memoryIdMatch[1]), body);
+    send(res, 200, result);
+    return true;
+  }
+  if (memoryIdMatch && req.method === 'DELETE') {
+    if (isEphemeral()) {
+      send(res, 403, { error: 'Ephemeral engagement mode is active; persistent memory mutations are paused.', code: 'EPHEMERAL_SESSION' });
+      return true;
+    }
+    const result = runtime.memory.deleteMemory(decodeURIComponent(memoryIdMatch[1]));
     if (!result.deleted) { send(res, 404, { error: 'Memory not found', code: 'MEMORY_NOT_FOUND' }); return true; }
     send(res, 200, result);
     return true;

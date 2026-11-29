@@ -42,6 +42,9 @@ import { loadDotEnv } from './env-loader.mjs';
 import { handleNorthStarRoutes } from './routes/northstar.mjs';
 import { handleConclaveRoutes } from './routes/conclave.mjs';
 import { handleScheduleRoutes } from './routes/schedules.mjs';
+import { handleLoopsRoutes } from './routes/loops.mjs';
+import { DreamManager } from './dream.mjs';
+import { OverseerTwinManager } from './overseer-twin.mjs';
 import { handlePrivacyOpsRoutes } from './routes/privacy-ops.mjs';
 import { handleProviderRoutes } from './routes/providers.mjs';
 import { handleImportRoutes } from './routes/import.mjs';
@@ -69,6 +72,7 @@ const STATIC_FILES = Object.freeze({
   '/mermaid-lite.js': ['mermaid-lite.js', 'text/javascript'],
   '/conclave.js': ['conclave.js', 'text/javascript'],
   '/northstar.js': ['northstar.js', 'text/javascript'],
+  '/loops.js': ['loops.js', 'text/javascript'],
   '/browser-live.js': ['browser-live.js', 'text/javascript'],
   '/alerts.js': ['alerts.js', 'text/javascript'],
   '/lysios-mark-canonical-ink.svg': ['lysios-mark-canonical-ink.svg', 'image/svg+xml'],
@@ -203,6 +207,12 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   const northStar = new NorthStarManager({ dataDir, runtime });
   await northStar.init();
   runtime.northStar = northStar;
+  const dreams = new DreamManager({ dataDir, runtime, localProviders, providers });
+  await dreams.init();
+  runtime.dreams = dreams;
+  const twin = new OverseerTwinManager({ dataDir, runtime });
+  await twin.init();
+  runtime.twin = twin;
   const previews = createPreviewRegistry(runtime);
   async function loadSelected(ids) {
     if (Array.isArray(ids) && ids.some(id => isCatalogModel(id) || providers.get(id)?.baseUrl === veniceEndpoint)) await catalog.list();
@@ -344,18 +354,19 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         connectedApiProviders:providerSettings.connectedProfiles(),
         localProviders:localProviders.list(),
         tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
-        fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),autotune:runtime.getAutoTune(),schedulesSummary:runtime.getSchedulesSummary(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta:modelCatalog.meta()
+        fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),autotune:runtime.getAutoTune(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary:dreams.summary(),twinState:twin.getState(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta:modelCatalog.meta()
       });
       }
       const routeCtx = {
         req, res, url, readBody, readOptionalBody, send,
-        runtime, northStar, providers, providerSettings, localProviders,
+        runtime, northStar, dreams, twin, providers, providerSettings, localProviders,
         cliConnections, modelCatalog, catalog, serviceStatus, setup, cliDiscovery,
         dataDir, importHomeDir, loadSelected, publicTask, previews, sseClients,
       };
       if (await handleConclaveRoutes(routeCtx)) return;
       if (await handleNorthStarRoutes(routeCtx)) return;
       if (await handleScheduleRoutes(routeCtx)) return;
+      if (await handleLoopsRoutes(routeCtx)) return;
       if (await handlePrivacyOpsRoutes(routeCtx)) return;
       if (await handleProviderRoutes(routeCtx)) return;
       if (await handleImportRoutes(routeCtx)) return;
@@ -1059,6 +1070,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       server.closeIdleConnections();
       server.closeAllConnections?.();
       closePromise=(async()=>{
+        await dreams.shutdown();
         await northStar.close();
         await worktrees.close();
         const outcomes=await Promise.allSettled([new Promise(resolve=>server.close(()=>resolve())),runtime.close(),benchmarkPromise]);

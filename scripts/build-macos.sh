@@ -11,6 +11,7 @@ cp native/Info.plist "$app/Contents/Info.plist"
 version="$(node -p "require('./package.json').version" 2>/dev/null || echo '0.3.2')"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist" >/dev/null 2>&1 || true
 cp native/G0DC0D3.icns "$app/Contents/Resources/GodModeIcon.icns"
+rm -f "$app/Contents/Resources/Assets.car"
 cp LICENSE THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
 plutil -lint "$app/Contents/Info.plist"
 plutil -lint native/G0DM0D3.entitlements

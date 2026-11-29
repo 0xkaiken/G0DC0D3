@@ -47,7 +47,7 @@ test('v0.3.1 Phase 1 Declutter: 7-tab Settings consolidation, aliases, unified c
 
   // Compact 2-row sidebar utility strip preserved with all IDs
   assert.ok(indexHtml.includes('class="sidebar-utility-strip"'));
-  for (const id of ['theme-toggle', 'overseer-toggle', 'schedules-sidebar-btn', 'about-open', 'settings-open']) {
+  for (const id of ['theme-toggle', 'overseer-toggle', 'loops-sidebar-btn', 'about-open', 'settings-open']) {
     assert.ok(indexHtml.includes(`id="${id}"`), `Sidebar control #${id} must remain in DOM`);
   }
 

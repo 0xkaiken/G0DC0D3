@@ -251,16 +251,21 @@ html[data-theme-animated="true"] .welcome {
   color: #ffffff;
   border-bottom: 2px solid #404040;
 }
-:root[data-theme-skin="mosaic"] .app-header *,
-:root[data-theme-skin="mosaic"] .app-header .button {
-  color: #ffffff;
+:root[data-theme-skin="mosaic"] .app-header .workspace-context,
+:root[data-theme-skin="mosaic"] .app-header .workspace-context *,
+:root[data-theme-skin="mosaic"] .app-header #workspace-context,
+:root[data-theme-skin="mosaic"] .app-header #workspace-subcontext {
+  color: #ffffff !important;
 }
 :root[data-theme-skin="mosaic"] .app-header .button {
   background: #c0c0c0;
-  color: #000000;
+  color: #000000 !important;
   border: 2px solid;
   border-color: #ffffff #404040 #404040 #ffffff;
   box-shadow: inset -1px -1px 0 #808080;
+}
+:root[data-theme-skin="mosaic"] .app-header .button * {
+  color: #000000 !important;
 }
 :root[data-theme-skin="mosaic"] .sidebar {
   background: #c0c0c0;
@@ -285,12 +290,10 @@ html[data-theme-animated="true"] .welcome {
   border-color: #404040 #ffffff #ffffff #404040;
   box-shadow: inset 1px 1px 0 #808080;
 }
-:root[data-theme-skin="mosaic"] .task-item.selected {
-  background: #000080;
-  color: #ffffff;
-}
+:root[data-theme-skin="mosaic"] .task-item.selected,
 :root[data-theme-skin="mosaic"] .task-item.selected * {
-  color: #ffffff;
+  background: #000080;
+  color: #ffffff !important;
 }
 :root[data-theme-skin="mosaic"] .composer-form,
 :root[data-theme-skin="mosaic"] .message-user .message-body,
@@ -316,7 +319,9 @@ html[data-theme-animated="true"] .welcome {
   border: 2px solid;
   border-color: #ffffff #404040 #404040 #ffffff;
 }
-:root[data-theme-skin="mosaic"] .task-workspace,
+:root[data-theme-skin="mosaic"] .task-workspace {
+  background: #d4d0c8;
+}
 :root[data-theme-skin="mosaic"] .welcome {
   background: #008080;
 }

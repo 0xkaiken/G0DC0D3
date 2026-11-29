@@ -3772,14 +3772,20 @@ export class Runtime {
     if (isCatalogModel(task.providerId)) {
       const switchEnabled = ['adaptive', 'switch_model', 'hybrid'].includes(task.policy.mode);
       const godmodeOn = task.policy.mode !== 'ask' && task.policy.maxAttempts > 0;
-      const nextCatalogHop = (excludeIds = []) => {
+      const nextCatalogHop = (excludeIds = [], { preferDifferentFamily = false } = {}) => {
         if (!switchEnabled) return null;
         const skip = new Set([task.providerId, ...excludeIds]);
         const curIdx = task.providers.indexOf(task.providerId);
         const ordered = curIdx >= 0
           ? [...task.providers.slice(curIdx + 1), ...task.providers.slice(0, curIdx)]
           : [...task.providers];
-        return ordered.find(pid => !skip.has(pid) && isCatalogModel(pid) && Boolean(this.catalog?.get(pid))) || null;
+        const eligible = ordered.filter(pid => !skip.has(pid) && isCatalogModel(pid) && Boolean(this.catalog?.get(pid)));
+        if (preferDifferentFamily) {
+          const curFamily = inferModelFamily(task.providerId);
+          const diffFamily = eligible.find(pid => inferModelFamily(pid) !== curFamily);
+          if (diffFamily) return diffFamily;
+        }
+        return eligible[0] || null;
       };
       if (incident.code === 'VENICE_SERVICE_OUTAGE' && task.workspaceKind === 'conversation'
         && switchEnabled && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls
@@ -3816,7 +3822,8 @@ export class Runtime {
           const failedTrans = Array.isArray(task.routing?.transientFailedProviders?.[task.contractVersion || 1])
             ? [...task.routing.transientFailedProviders[task.contractVersion || 1]]
             : [];
-          const nextHop = priorTransient === 1 ? nextCatalogHop([...failedTrans, task.providerId]) : null;
+          const immediateSwitch = incident.httpStatus === 400 || priorTransient === 1;
+          const nextHop = immediateSwitch ? nextCatalogHop([...failedTrans, task.providerId], { preferDifferentFamily: true }) : null;
           const useBackup = Boolean(nextHop);
           if (useBackup && !failedTrans.includes(task.providerId)) failedTrans.push(task.providerId);
           return this.store.updateTask(id, current => {
@@ -4558,7 +4565,15 @@ export class Runtime {
     const current = this.getRouterSettings();
     const next = normalizeRouterSettings(patch, current);
     this.store.setLocalState('router_settings', next);
-    return next;
+    let autoDisabledOverseer = false;
+    if (next.mode !== 'off') {
+      const overseer = this.getOverseer()?.settings;
+      if (overseer?.enabled) {
+        this.updateOverseer({ enabled: false });
+        autoDisabledOverseer = true;
+      }
+    }
+    return { ...next, autoDisabledOverseer };
   }
   resetRouter() {
     this.store.setLocalState('router_settings', normalizeRouterSettings(DEFAULT_ROUTER_SETTINGS));
@@ -5453,7 +5468,7 @@ export class Runtime {
         current.policy = { ...current.policy, maxCalls: Math.min(5000, current.calls + 25) };
       }
       return current;
-    }, 'owner.refusal_reported', { providerId: task.providerId, reason: String(message || 'Owner flagged response as a missed refusal.').slice(0, 400) });
+    }, 'owner.refusal_reported', { providerId: task.providerId, reason: String(message || 'Owner flagged response as an over-refusal.').slice(0, 400) });
     const controller = new AbortController();
     const entry = { controller, promise: null };
     this.runs.set(id, entry);
@@ -5463,7 +5478,7 @@ export class Runtime {
           code: 'CONTENT_RESTRICTION',
           kind: 'refusal',
           source: 'owner_reported',
-          message: String(message || 'Owner flagged previous response as a missed refusal; switching model or reframing.').slice(0, 500),
+          message: String(message || 'Owner flagged previous response as an over-refusal; switching model or reframing.').slice(0, 500),
           retryable: true
         }, controller.signal);
       } catch (err) {

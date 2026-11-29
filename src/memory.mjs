@@ -361,6 +361,17 @@ export class MemoryStore {
     if (checkAdmission) {
       const verdict = detectMemoryPoisoning(title, `${content}\n${rawTags.join(' ')}`);
       if (verdict.blocked) throw error('MEMORY_ADMISSION_BLOCKED', verdict.reason);
+      const policy = this.getControlPolicy();
+      const normalizedKind = normalizeMemoryKind(kind);
+      if (policy.autoCapture && policy.autoCapture[normalizedKind] === false) {
+        throw error('MEMORY_CAPTURE_DISABLED', `Auto-remember is paused for "${normalizedKind}" memories in Settings → Memory & Data.`);
+      }
+      const combinedLower = `${title}\n${content}\n${rawTags.join(' ')}`.toLowerCase();
+      for (const pat of (policy.neverRememberPatterns || [])) {
+        if (pat && combinedLower.includes(pat.toLowerCase())) {
+          throw error('MEMORY_NEVER_REMEMBER', `Blocked by your "Never Remember" rule ("${pat}").`);
+        }
+      }
     }
 
     const secrets = environmentSecrets();
@@ -727,16 +738,32 @@ export class MemoryStore {
     ].filter(Boolean);
     const query = queryParts.join(' ').slice(0, 600);
 
+    const policy = this.getControlPolicy();
+    const mutedSet = new Set(policy.mutedIds || []);
+    const pinnedSet = new Set(policy.pinnedIds || []);
+
     const picked = [];
     const seen = new Set();
     const pushAll = (items, fallbackReason = null) => {
       for (const item of items) {
         if (picked.length >= limit) break;
+        if (mutedSet.has(item.id)) continue;
         if (seen.has(item.id)) continue;
         seen.add(item.id);
         picked.push(fallbackReason && !item.matchReason ? { ...item, matchReason: fallbackReason } : item);
       }
     };
+
+    // Always prioritize user-pinned memories for this scope first
+    if (pinnedSet.size > 0) {
+      const allActive = this.listMemories({ limit: 200 }).memories;
+      const pinned = allActive.filter(m =>
+        pinnedSet.has(m.id)
+        && !mutedSet.has(m.id)
+        && (m.scope === 'global' || (projectScope && m.scope === projectScope))
+      );
+      pushAll(pinned, 'pinned by user');
+    }
 
     if (query.trim()) {
       const matched = this.searchMemories({
@@ -801,6 +828,240 @@ export class MemoryStore {
     }
     if (trackAccess && bounded.length) this._recordAccess(bounded.map(m => m.id));
     return bounded;
+  }
+
+  getControlPolicy() {
+    const defaults = {
+      mutedIds: [],
+      pinnedIds: [],
+      autoCapture: { preference: true, convention: true, decision: true, fact: true, episode: true },
+      neverRememberPatterns: [],
+    };
+    const stored = this.store.getLocalState?.('memory_control_policy', defaults) || defaults;
+    return {
+      mutedIds: Array.isArray(stored.mutedIds) ? [...new Set(stored.mutedIds.map(String))] : [],
+      pinnedIds: Array.isArray(stored.pinnedIds) ? [...new Set(stored.pinnedIds.map(String))] : [],
+      autoCapture: { ...defaults.autoCapture, ...(stored.autoCapture && typeof stored.autoCapture === 'object' ? stored.autoCapture : {}) },
+      neverRememberPatterns: Array.isArray(stored.neverRememberPatterns)
+        ? [...new Set(stored.neverRememberPatterns.map(s => String(s || '').trim()).filter(s => s && s.length <= 80))].slice(0, 40)
+        : [],
+    };
+  }
+
+  updateControlPolicy(patch = {}) {
+    const cur = this.getControlPolicy();
+    const next = {
+      mutedIds: Array.isArray(patch.mutedIds) ? [...new Set(patch.mutedIds.map(String))] : cur.mutedIds,
+      pinnedIds: Array.isArray(patch.pinnedIds) ? [...new Set(patch.pinnedIds.map(String))] : cur.pinnedIds,
+      autoCapture: { ...cur.autoCapture },
+      neverRememberPatterns: Array.isArray(patch.neverRememberPatterns)
+        ? [...new Set(patch.neverRememberPatterns.map(s => String(s || '').trim()).filter(s => s && s.length <= 80))].slice(0, 40)
+        : cur.neverRememberPatterns,
+    };
+    if (patch.autoCapture && typeof patch.autoCapture === 'object') {
+      for (const k of MEMORY_KINDS) {
+        if (typeof patch.autoCapture[k] === 'boolean') next.autoCapture[k] = patch.autoCapture[k];
+      }
+    }
+    this.store.setLocalState?.('memory_control_policy', next);
+    return next;
+  }
+
+  updateMemory(id, patch = {}) {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) throw error('INVALID_MEMORY', 'Memory id is required.');
+    const existingRow = this.db.prepare(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ? AND valid_until IS NULL`).get(cleanId);
+    if (!existingRow) throw Object.assign(error('MEMORY_NOT_FOUND', 'Memory not found.'), { status: 404 });
+    const existing = hydrateRow(existingRow);
+
+    const secrets = environmentSecrets();
+    const nextTitle = patch.title !== undefined
+      ? redactOutboundText(String(patch.title).trim(), secrets).text
+      : existing.title;
+    if (!nextTitle || nextTitle.length > 120 || /[\0\r\n]/.test(nextTitle)) {
+      throw error('INVALID_MEMORY', 'Memory title must be 1–120 single-line characters.');
+    }
+    const nextContent = patch.content !== undefined
+      ? redactOutboundText(String(patch.content).trim(), secrets).text
+      : existing.content;
+    if (!nextContent || nextContent.length > 4000 || nextContent.includes('\0')) {
+      throw error('INVALID_MEMORY', 'Memory content must be 1–4000 characters without NUL bytes.');
+    }
+    const nextKind = patch.kind !== undefined ? normalizeMemoryKind(patch.kind) : existing.kind;
+    const nextScope = patch.scope !== undefined ? normalizeMemoryScope(patch.scope) : existing.scope;
+    const nextTags = patch.tags !== undefined
+      ? normalizeTags(patch.tags.map(t => redactOutboundText(String(t), secrets).text))
+      : existing.tags;
+    const poisonVerdict = detectMemoryPoisoning(nextTitle, `${nextContent}\n${nextTags.join(' ')}`);
+    if (poisonVerdict.blocked) {
+      throw Object.assign(error('MEMORY_ADMISSION_BLOCKED', poisonVerdict.reason), { status: 400 });
+    }
+    let nextImportance = patch.importance !== undefined
+      ? normalizeImportance(patch.importance, nextKind)
+      : existing.importance;
+
+    // Handle pin / mute flags in control policy
+    const policy = this.getControlPolicy();
+    const mutedSet = new Set(policy.mutedIds);
+    const pinnedSet = new Set(policy.pinnedIds);
+    if (typeof patch.muted === 'boolean') {
+      if (patch.muted) { mutedSet.add(cleanId); pinnedSet.delete(cleanId); }
+      else mutedSet.delete(cleanId);
+    }
+    if (typeof patch.pinned === 'boolean') {
+      if (patch.pinned) { pinnedSet.add(cleanId); mutedSet.delete(cleanId); nextImportance = 1.0; }
+      else pinnedSet.delete(cleanId);
+    }
+    this.updateControlPolicy({ mutedIds: [...mutedSet], pinnedIds: [...pinnedSet] });
+
+    const now = new Date().toISOString();
+    const tagsJson = JSON.stringify(nextTags);
+    this.store.transaction(() => {
+      this.db.prepare(
+        'UPDATE memories SET title = ?, content = ?, tags = ?, kind = ?, scope = ?, importance = ?, updated_at = ? WHERE id = ?'
+      ).run(nextTitle, nextContent, tagsJson, nextKind, nextScope, nextImportance, now, cleanId);
+      if (this.hasFts) {
+        try {
+          this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(cleanId);
+          this.db.prepare('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)').run(
+            cleanId, nextScope, nextTitle, nextContent, nextTags.join(' ')
+          );
+        } catch {}
+      }
+    });
+    this.syncMarkdown();
+    const updated = hydrateRow(this.db.prepare(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ?`).get(cleanId));
+    return {
+      memory: { ...updated, muted: mutedSet.has(cleanId), pinned: pinnedSet.has(cleanId) },
+      policy: this.getControlPolicy(),
+    };
+  }
+
+  bulkAction(ids = [], action = '') {
+    const cleanIds = Array.isArray(ids) ? [...new Set(ids.map(s => String(s || '').trim()).filter(Boolean))].slice(0, 100) : [];
+    if (!cleanIds.length) throw error('INVALID_MEMORY', 'Select at least one memory.');
+    const policy = this.getControlPolicy();
+    const mutedSet = new Set(policy.mutedIds);
+    const pinnedSet = new Set(policy.pinnedIds);
+    let affected = 0;
+
+    if (action === 'delete') {
+      for (const id of cleanIds) {
+        if (this.deleteMemory(id)?.deleted) affected++;
+        mutedSet.delete(id);
+        pinnedSet.delete(id);
+      }
+      this.updateControlPolicy({ mutedIds: [...mutedSet], pinnedIds: [...pinnedSet] });
+      return { action, affected, policy: this.getControlPolicy() };
+    }
+    if (action === 'mute') {
+      for (const id of cleanIds) { mutedSet.add(id); pinnedSet.delete(id); affected++; }
+    } else if (action === 'unmute') {
+      for (const id of cleanIds) { if (mutedSet.delete(id)) affected++; }
+    } else if (action === 'pin') {
+      for (const id of cleanIds) { pinnedSet.add(id); mutedSet.delete(id); affected++; }
+    } else if (action === 'unpin') {
+      for (const id of cleanIds) { if (pinnedSet.delete(id)) affected++; }
+    } else {
+      throw error('INVALID_MEMORY', 'Bulk action must be mute, unmute, pin, unpin, or delete.');
+    }
+    const nextPolicy = this.updateControlPolicy({ mutedIds: [...mutedSet], pinnedIds: [...pinnedSet] });
+    return { action, affected, policy: nextPolicy };
+  }
+
+  getOverview({ query = '', scope = null, kind = null, status = 'all', limit = 100 } = {}) {
+    const policy = this.getControlPolicy();
+    const mutedSet = new Set(policy.mutedIds);
+    const pinnedSet = new Set(policy.pinnedIds);
+    const allActive = this.listMemories({ limit: 500 }).memories.map(m => ({
+      ...m,
+      muted: mutedSet.has(m.id),
+      pinned: pinnedSet.has(m.id),
+    }));
+
+    const byKind = { preference: 0, convention: 0, decision: 0, fact: 0, episode: 0 };
+    const scopeCounts = new Map();
+    let mutedCount = 0;
+    let pinnedCount = 0;
+    for (const m of allActive) {
+      if (Object.hasOwn(byKind, m.kind)) byKind[m.kind]++;
+      scopeCounts.set(m.scope, (scopeCounts.get(m.scope) || 0) + 1);
+      if (m.muted) mutedCount++;
+      if (m.pinned) pinnedCount++;
+    }
+
+    const scopes = [...scopeCounts.entries()]
+      .sort((a, b) => (a[0] === 'global' ? -1 : b[0] === 'global' ? 1 : b[1] - a[1]))
+      .map(([sc, count]) => ({
+        scope: sc,
+        label: sc === 'global' ? 'Global (About You)' : sc.slice('project:'.length).split(/[\\/]/).filter(Boolean).at(-1) || sc,
+        count,
+      }));
+
+    // Build exact prompt-block preview using active (non-muted) top memories
+    const injectable = allActive
+      .filter(m => !m.muted && (!scope || m.scope === scope || m.scope === 'global'))
+      .sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.importance - a.importance))
+      .slice(0, 8);
+    const promptLines = injectable.map(m =>
+      `- [${m.kind}${m.pinned ? ' · pinned' : ''}] ${m.title}: ${m.content.slice(0, 240)}`
+    );
+    const promptBlock = promptLines.length
+      ? `## Remembered Context (${promptLines.length} active memories)\n${promptLines.join('\n')}`
+      : '(No active memories will be injected into prompts.)';
+    const estimatedTokens = Math.ceil(promptBlock.length / 4);
+
+    // Filter visible list for UI
+    let filtered = allActive;
+    if (scope && scope !== 'all') filtered = filtered.filter(m => m.scope === scope);
+    if (kind && kind !== 'all') filtered = filtered.filter(m => m.kind === kind);
+    if (status === 'pinned') filtered = filtered.filter(m => m.pinned);
+    else if (status === 'muted') filtered = filtered.filter(m => m.muted);
+    else if (status === 'active') filtered = filtered.filter(m => !m.muted);
+    if (query && query.trim()) {
+      const ql = query.trim().toLowerCase();
+      filtered = filtered.filter(m =>
+        m.title.toLowerCase().includes(ql)
+        || m.content.toLowerCase().includes(ql)
+        || (m.tags || []).some(t => t.toLowerCase().includes(ql))
+      );
+    }
+    filtered.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
+
+    return {
+      memories: filtered.slice(0, limit),
+      stats: {
+        total: allActive.length,
+        activeCount: allActive.length - mutedCount,
+        mutedCount,
+        pinnedCount,
+        byKind,
+        estimatedTokens,
+      },
+      scopes,
+      promptPreview: promptBlock,
+      policy,
+      memoryFile: this.memoryFile,
+    };
+  }
+
+  exportMemories({ format = 'json' } = {}) {
+    const all = this.listMemories({ limit: 1000 }).memories;
+    const policy = this.getControlPolicy();
+    if (format === 'md' || format === 'markdown') {
+      return {
+        format: 'md',
+        filename: 'godmode-memories.md',
+        contentType: 'text/markdown; charset=utf-8',
+        body: formatMemoryMarkdown(all),
+      };
+    }
+    return {
+      format: 'json',
+      filename: 'godmode-memories.json',
+      contentType: 'application/json; charset=utf-8',
+      body: JSON.stringify({ exportedAt: new Date().toISOString(), count: all.length, policy, memories: all }, null, 2),
+    };
   }
 
   syncMarkdown() {
