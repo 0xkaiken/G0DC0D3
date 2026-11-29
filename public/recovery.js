@@ -167,7 +167,7 @@ const RecoveryUI = (() => {
     const switchMode = ['adaptive','hybrid','switch_model'].includes(value.mode);
     const enabled = value.mode !== 'ask' && value.maxAttempts > 0 && (!direct || (switchMode && !locked));
     const label = value.mode === 'adaptive' || value.mode === 'ask' ? 'G0DM0D3' : 'Custom recovery';
-    let state = enabled ? 'ENABLED' : 'OFF', detail = enabled ? 'Recovery enabled' : 'Ask before retrying';
+    let state = enabled ? 'ON' : 'OFF', detail = enabled ? 'Recovery enabled' : 'Ask before retrying';
     if (direct) detail = locked ? 'Direct Venice chat · no outage backup selected' : enabled ? 'Venice outage backup ready' : 'Venice outage backup off';
     else if (enabled && single) detail = 'One model selected · no fallback';
     else if (enabled && switchMode && route.length > 1) detail = (route.length - 1) + (route.length === 2 ? ' fallback selected' : ' fallbacks selected');

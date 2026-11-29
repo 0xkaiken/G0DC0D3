@@ -1760,14 +1760,20 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
   height: 2px;
   background: linear-gradient(90deg, transparent, #ff7197 26%, #ffb65c 58%, transparent);
 }
-.ultra-active .ultra-switch {
-  color: #311520;
-  background: var(--ultra-spectrum);
-  border-color: transparent;
+.ultra-active .ultra-switch.enabled {
+  color: #f6f2ff;
+  background: linear-gradient(135deg, rgba(164, 120, 255, .30), rgba(124, 77, 232, .20));
+  border-color: rgba(206, 186, 255, .72);
+  box-shadow: 0 0 0 1px rgba(206, 186, 255, .18), 0 0 14px rgba(164, 120, 255, .28);
   font-weight: 650;
 }
-.ultra-active .ultra-switch:hover { box-shadow: 0 0 0 2px #ff91654d; }
-.ultra-active #composer-ultra-state { border-color: #70372e66; }
+.ultra-active .ultra-switch.enabled:hover {
+  background: linear-gradient(135deg, rgba(174, 132, 255, .36), rgba(134, 88, 240, .25));
+  border-color: rgba(220, 205, 255, .86);
+}
+.ultra-active .ultra-switch.enabled #composer-ultra-state {
+  border-left-color: rgba(206, 186, 255, .42);
+}
 
 @media (prefers-reduced-motion: no-preference) {
   .ultra-active .v-plume {
@@ -5250,20 +5256,6 @@ body[data-app-mode="godcode"] #composer-ultra-state {
 body[data-app-mode="godcode"] .composer-options .ultra-switch {
   padding: 0 9px;
   gap: 6px;
-}
-body[data-app-mode="godcode"] .composer-options .ultra-switch::after {
-  content: '';
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: currentColor;
-  opacity: .42;
-  flex-shrink: 0;
-}
-body[data-app-mode="godcode"] .composer-options .ultra-switch.enabled::after {
-  background: var(--violet);
-  opacity: 1;
-  box-shadow: 0 0 6px color-mix(in srgb, var(--violet) 75%, transparent);
 }
 body[data-app-mode="godcode"] .composer-options #composer-race {
   padding: 0 9px;
@@ -10716,4 +10708,100 @@ body[data-workspace-tab="files"] #todo-strip {
 }
 #settings-pane-schedules {
   padding-top: 8px;
+}
+
+/* ── Unmistakable GODMODƎ ON / OFF Hardware Switch (Obsidian Violet, Zero Yellow) ── */
+.composer-options .ultra-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  color: var(--muted);
+  opacity: .76;
+  box-shadow: none;
+  transition: background .16s ease, border-color .16s ease, color .16s ease, box-shadow .18s ease, opacity .16s ease;
+}
+.composer-options .ultra-switch::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: transparent;
+  border: 1.5px solid currentColor;
+  opacity: .68;
+  transition: background .16s ease, border-color .16s ease, box-shadow .18s ease, opacity .16s ease;
+}
+.composer-options .ultra-switch:hover {
+  opacity: .96;
+  background: color-mix(in srgb, var(--panel-soft) 65%, transparent);
+  border-color: var(--control-line);
+  color: var(--text-secondary);
+}
+.composer-options .ultra-switch #composer-ultra-state {
+  color: inherit;
+  opacity: .8;
+  border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  padding-left: 6px;
+}
+.composer-options .ultra-switch.enabled,
+.composer-options .ultra-switch[aria-checked="true"] {
+  opacity: 1;
+  color: #f4f0ff;
+  background: linear-gradient(135deg, rgba(148, 114, 245, .24), rgba(110, 76, 218, .15));
+  border-color: rgba(193, 175, 255, .64);
+  box-shadow: 0 0 0 1px rgba(193, 175, 255, .15), 0 0 12px rgba(150, 114, 248, .22);
+}
+.composer-options .ultra-switch.enabled::before,
+.composer-options .ultra-switch[aria-checked="true"]::before {
+  background: #c8b6ff;
+  border-color: #e4dbff;
+  opacity: 1;
+  box-shadow: 0 0 7px rgba(196, 178, 255, .88);
+}
+.composer-options .ultra-switch.enabled:hover,
+.composer-options .ultra-switch[aria-checked="true"]:hover {
+  background: linear-gradient(135deg, rgba(160, 126, 255, .30), rgba(120, 86, 228, .20));
+  border-color: rgba(210, 194, 255, .82);
+  color: #ffffff;
+}
+.composer-options .ultra-switch.enabled #composer-ultra-state,
+.composer-options .ultra-switch[aria-checked="true"] #composer-ultra-state {
+  color: #dfd4ff;
+  opacity: 1;
+  border-left-color: rgba(193, 175, 255, .38);
+}
+:root[data-theme="light"] .composer-options .ultra-switch {
+  background: transparent;
+  border-color: #d6d1e0;
+  color: #7c768a;
+  opacity: .80;
+  box-shadow: none;
+}
+:root[data-theme="light"] .composer-options .ultra-switch:hover {
+  opacity: 1;
+  background: #f4f1fa;
+  border-color: #b7aec9;
+  color: #3f3850;
+}
+:root[data-theme="light"] .composer-options .ultra-switch.enabled,
+:root[data-theme="light"] .composer-options .ultra-switch[aria-checked="true"] {
+  opacity: 1;
+  background: linear-gradient(135deg, #eee5ff, #e4d7fc);
+  border-color: #845bd6;
+  color: #34196b;
+  box-shadow: 0 1px 8px rgba(114, 72, 206, .16);
+}
+:root[data-theme="light"] .composer-options .ultra-switch.enabled::before,
+:root[data-theme="light"] .composer-options .ultra-switch[aria-checked="true"]::before {
+  background: #6d3fd1;
+  border-color: #6d3fd1;
+  box-shadow: 0 0 6px rgba(109, 63, 209, .45);
+}
+:root[data-theme="light"] .composer-options .ultra-switch.enabled #composer-ultra-state,
+:root[data-theme="light"] .composer-options .ultra-switch[aria-checked="true"] #composer-ultra-state {
+  color: #552ea8;
+  border-left-color: rgba(109, 63, 209, .30);
 }
