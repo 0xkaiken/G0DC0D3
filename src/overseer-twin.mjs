@@ -320,7 +320,7 @@ export class OverseerTwinManager {
     }
 
     const twinTaggedPrompt = `[Overseer Twin · Bounded Autopilot Turn ${this.state.turnsUsedToday + 1}/${this.state.maxAutopilotTurns}]\n${prompt}`;
-    await this.runtime.sendUserMessage(task.id, twinTaggedPrompt);
+    await this.runtime.addMessage(task.id, twinTaggedPrompt);
     this.state.turnsUsedToday += 1;
     this.state.recentActions = [
       ...(this.state.recentActions || []).slice(-19),

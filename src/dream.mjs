@@ -707,16 +707,24 @@ export class DreamManager {
         const prompt = buildDreamCyclePrompt(dream, cycleIndex);
         let cycleRecord;
         try {
+          const fallbackWorkDir = path.join(this.dataDir, 'dream-workspaces', `${dream.id}-c${cycleIndex}`);
+          const workspace = dream.sourceDir || fallbackWorkDir;
+          if (!dream.sourceDir) {
+            await fs.mkdir(workspace, { recursive: true });
+          }
+          const availableProviders = this.providers ? [...this.providers.keys()] : [...(this.runtime?.providers?.keys?.() || [])];
+          const taskProviders = dream.localOnly
+            ? [dream.providerId]
+            : dream.providerId
+              ? [dream.providerId, ...availableProviders.filter(p => p !== dream.providerId && !String(p).startsWith('scripted'))]
+              : availableProviders.filter(p => !String(p).startsWith('scripted'));
           const taskOpts = {
             title: `☾ ${dream.title} · Cycle ${cycleIndex}`,
             objective: prompt,
-            mode: dream.sourceDir ? 'godcode' : 'godmode',
+            workspace,
+            ...(!dream.sourceDir ? { workspaceKind: 'conversation' } : {}),
             effort: dream.effort || 'medium',
-            ...(dream.sourceDir ? { sourceDir: dream.sourceDir } : {}),
-            ...(dream.providerId ? {
-              providerId: dream.providerId,
-              fallbackProviderIds: dream.localOnly ? [] : undefined,
-            } : {}),
+            ...(taskProviders.length ? { providers: taskProviders } : {}),
           };
           const task = await this.runtime.createTask(taskOpts);
           dream.lastTaskId = task.id;
