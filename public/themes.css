@@ -131,64 +131,64 @@ html[data-theme-animated="true"] .welcome {
 /* ── 3. Alabaster Light ────────────────────────────────────────────────────── */
 /* Inherits :root[data-theme="light"] cleanly from styles.css & workspace.css. */
 
-/* ── 4. Vino (Velvet Deep Oxblood & Black-Cherry Ground with Muted Dusty Plum & Slate-Indigo Accents) ── */
+/* ── 4. Vino — Barolo Velvet (Deep Garnet-Espresso Ground with Smoky Grape & Twilight Indigo Accents) ── */
 :root[data-theme-skin="nocturne"] {
-  --bg: #0a0406;
-  --panel: #12070a;
-  --panel-raised: #1c0c12;
-  --panel-soft: #16090e;
-  --surface-solid: #14080c;
-  --bg-elevated: #0e0508;
-  --line: #321620;
-  --line-subtle: #220e15;
-  --control-line: #4b2538;
-  --text: #f6f0f2;
-  --text-secondary: #d5c2c9;
-  --muted: #967a85;
-  --subtle: #7d626d;
-  --code: #ddd2ec;
-  --signal: #7e5a9b;
-  --signal-surface: rgba(110, 76, 138, 0.22);
-  --signal-line: rgba(142, 106, 172, 0.44);
-  --violet: #9b7bb8;
-  --violet-dark: #281938;
-  --lime: #6f7aa8;
-  --red: #b55466;
-  --amber: #a87b8c;
-  --blue: #7b87b8;
+  --bg: #0e0508;
+  --panel: #16080d;
+  --panel-raised: #220d15;
+  --panel-soft: #1b0a10;
+  --surface-solid: #18090e;
+  --bg-elevated: #12060a;
+  --line: #3a1926;
+  --line-subtle: #28101a;
+  --control-line: #542840;
+  --text: #f6eff1;
+  --text-secondary: #d8c6cd;
+  --muted: #a68c97;
+  --subtle: #8c707d;
+  --code: #dfd4f0;
+  --signal: #8463a8;
+  --signal-surface: rgba(118, 84, 156, 0.24);
+  --signal-line: rgba(146, 112, 184, 0.48);
+  --violet: #9f80c0;
+  --violet-dark: #2c1a3f;
+  --lime: #6d7fb5;
+  --red: #c25b6e;
+  --amber: #b48598;
+  --blue: #7d90c7;
   --on-accent: #faf7fc;
 }
 :root[data-theme-skin="nocturne"] .composer-form {
-  background: linear-gradient(180deg, #17090f 0%, #11060a 100%);
-  border-color: rgba(126, 90, 155, 0.34);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(110, 76, 138, 0.16);
+  background: linear-gradient(180deg, #1d0b12 0%, #15080d 100%);
+  border-color: rgba(132, 99, 168, 0.38);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.54), 0 0 0 1px rgba(109, 127, 181, 0.16);
 }
 :root[data-theme-skin="nocturne"] .composer-form:focus-within {
-  border-color: rgba(155, 123, 184, 0.58);
-  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.64), 0 0 22px rgba(110, 76, 138, 0.20), 0 0 16px rgba(111, 122, 168, 0.12);
+  border-color: rgba(159, 128, 192, 0.64);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.62), 0 0 22px rgba(132, 99, 168, 0.24), 0 0 16px rgba(109, 127, 181, 0.16);
 }
 :root[data-theme-skin="nocturne"] .message-user .message-body {
-  background: #180a10;
-  border-color: #361826;
+  background: #1f0c14;
+  border-color: #3f1d2e;
 }
 :root[data-theme-skin="nocturne"] .ultra-switch.enabled,
 :root[data-theme-skin="nocturne"] .ultra-switch[aria-checked="true"] {
-  background: linear-gradient(135deg, rgba(102, 68, 132, 0.38) 0%, rgba(74, 80, 128, 0.34) 100%);
-  border-color: rgba(155, 123, 184, 0.54);
-  color: #f4effa;
-  box-shadow: 0 0 14px rgba(102, 68, 132, 0.22);
+  background: linear-gradient(135deg, rgba(112, 78, 148, 0.42) 0%, rgba(78, 94, 148, 0.38) 100%);
+  border-color: rgba(159, 128, 192, 0.58);
+  color: #f6f2fb;
+  box-shadow: 0 0 16px rgba(112, 78, 148, 0.24);
 }
 :root[data-theme-skin="nocturne"] .inline-file-link {
-  color: #b7aed4;
-  border-color: rgba(123, 135, 184, 0.38);
-  background: rgba(84, 92, 142, 0.16);
+  color: #b7c3e6;
+  border-color: rgba(109, 127, 181, 0.44);
+  background: rgba(84, 100, 152, 0.18);
 }
 :root[data-theme-skin="nocturne"] .composer-send:not(:disabled):not(.is-stop-mode) {
-  background: linear-gradient(135deg, #62437d 0%, #484c7a 100%);
+  background: linear-gradient(135deg, #6b4c8c 0%, #4b5c91 100%);
   color: #faf7fc;
 }
 :root[data-theme-skin="nocturne"] .wordmark {
-  text-shadow: 0 0 16px rgba(126, 90, 155, 0.30), 0 0 8px rgba(111, 122, 168, 0.18);
+  text-shadow: 0 0 16px rgba(132, 99, 168, 0.34), 0 0 9px rgba(109, 127, 181, 0.22);
 }
 
 /* ── 5. Psychedelic Melt (Animated liquid plasma & iridescent spectrum) ─────── */
@@ -754,8 +754,8 @@ html[data-theme-animated="true"] .welcome {
   border-color: rgba(0, 0, 0, 0.14);
 }
 .theme-swatch-nocturne {
-  background: linear-gradient(135deg, #120408 0%, #3a0d19 46%, #5a3b73 78%, #535c8a 100%);
-  border-color: rgba(142, 106, 172, 0.44);
+  background: linear-gradient(135deg, #16080d 0%, #451424 44%, #6b4c8c 76%, #56689e 100%);
+  border-color: rgba(146, 112, 184, 0.48);
 }
 .theme-swatch-psychedelic {
   background: linear-gradient(125deg, #1b0536 0%, #ff2a9d 28%, #ffb830 52%, #00f5d4 76%, #7b2cbf 100%);
@@ -795,11 +795,11 @@ html[data-theme-animated="true"] .welcome {
   --caret-color: #fafafa;
 }
 :root[data-theme-skin="nocturne"] {
-  --scrollbar-thumb: rgba(138, 102, 168, 0.48);
-  --scrollbar-thumb-hover: rgba(164, 130, 194, 0.74);
-  --selection-bg: rgba(108, 74, 138, 0.52);
-  --selection-fg: #f7f3fb;
-  --caret-color: #9b7bb8;
+  --scrollbar-thumb: rgba(146, 112, 184, 0.50);
+  --scrollbar-thumb-hover: rgba(125, 144, 199, 0.76);
+  --selection-bg: rgba(118, 84, 156, 0.54);
+  --selection-fg: #f8f5fc;
+  --caret-color: #9f80c0;
 }
 :root[data-theme-skin="obsidian"] {
   --scrollbar-thumb: rgba(140, 122, 176, 0.32);
