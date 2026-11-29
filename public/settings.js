@@ -1192,14 +1192,18 @@ function renderTaskSettings(task) {
       const errMsg = result.error?.message || '';
       const output = [stdout, stderr, errMsg].filter(Boolean).join('\n') || (op.status === 'dispatching' ? 'Running…' : '');
       const ansi = typeof ansiToHtml === 'function' ? ansiToHtml(output) : escapeHTML(output);
-      const tailOutput = output.length > 600 ? output.slice(-600) : output;
+      const plainOutput = output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '');
+      const tailOutput = plainOutput.length > 600 ? plainOutput.slice(-600) : plainOutput;
       const rerunBtn = `<button type="button" class="terminal-action-btn" data-cmd-rerun="${escapeHTML(cmd)}" title="Queue this command in composer to re-run" aria-label="Re-run command">↻ Re-run</button>`;
       const fixBtn = !ok && op.status !== 'dispatching'
         ? `<button type="button" class="terminal-action-btn terminal-fix-btn" data-cmd-fix="${escapeHTML(cmd)}" data-cmd-exit="${escapeHTML(String(exitCode))}" data-cmd-output="${escapeHTML(tailOutput)}" title="Send this failing command and output to the agent to fix" aria-label="Fix failing command with agent">✦ Fix</button>`
         : '';
-      const copyBtn = output ? `<button type="button" class="terminal-copy-btn" data-copy-text="${escapeHTML(output)}" aria-label="Copy command output">Copy</button>` : '';
+      const copyBtn = output ? `<button type="button" class="terminal-copy-btn" data-copy-text="${escapeHTML(plainOutput)}" aria-label="Copy command output">Copy</button>` : '';
       return `<div class="terminal-block ${ok ? '' : 'terminal-error'}"><div class="terminal-prompt"><span class="terminal-ps1">$</span><span class="terminal-cmd">${escapeHTML(cmd)}</span><span class="terminal-exit ${ok ? 'exit-ok' : 'exit-fail'}">${escapeHTML(String(exitCode))}</span>${result.durationMs != null ? `<span class="terminal-duration">${escapeHTML(duration(result.durationMs))}</span>` : ''}${fixBtn}${rerunBtn}${copyBtn}</div>${output ? `<pre class="terminal-output">${ansi}</pre>` : ''}</div>`;
     }).join('')}</div>` : '<div class="panel-empty"><div><h3>No commands yet.</h3><p>Shell commands executed by the agent appear here.</p><button type="button" class="button button-secondary" data-command-settings>Command settings</button></div></div>';
+    if (!ACTIVE.has(task?.status)) {
+      panel.querySelectorAll('.terminal-live-block').forEach(el => el.remove());
+    }
     if (panel.dataset.lastHtml !== nextHtml) {
       const liveBlock = ACTIVE.has(task?.status) ? panel.querySelector('.terminal-live-block') : null;
       if (liveBlock) liveBlock.remove();

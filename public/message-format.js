@@ -75,6 +75,7 @@ function formatMathTexInner(escaped) {
   out = replaceTexCommand1(out, 'mathbf', c => `<strong>${c}</strong>`);
   out = replaceTexFrac(out);
   out = replaceTexCommand1(out, 'sqrt', c => `<span class="md-math-sqrt">√<span class="md-math-radicand">${formatMathTexInner(c)}</span></span>`);
+  out = out.replace(/\\(log|ln|lg|exp|sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|sinh|cosh|tanh|min|max|sup|inf|lim|limsup|liminf|arg|det|dim|ker|deg|gcd|lcm|Pr|mod|bmod|pmod)\b/g, (_, op) => `<span class="md-math-op">${op}</span>`);
   out = out.replace(/\\([A-Za-z]+)/g, (m, name) => Object.hasOwn(TEX_SYMBOLS, name) ? TEX_SYMBOLS[name] : m);
   out = out.replace(/\^\{([^}]+)\}/g, '<sup>$1</sup>').replace(/\^([A-Za-z0-9+-⊤⊥])/g, '<sup>$1</sup>');
   out = out.replace(/_\{([^}]+)\}/g, '<sub>$1</sub>').replace(/_([A-Za-z0-9])/g, '<sub>$1</sub>');
@@ -452,7 +453,10 @@ function formatMessageBody(text, markdown = false) {
     if (inlineMermaidSvg) {
       return `<div class="message-code-block mermaid-inline-block" data-mermaid-mode="diagram"><div class="message-code-header"><span class="code-lang-group"><span class="message-code-lang">mermaid</span>${lineLabel}</span><span class="code-header-actions"><span class="mermaid-tab-group" role="tablist" aria-label="Mermaid view"><button type="button" class="code-action-btn is-active" data-mermaid-tab="diagram" role="tab" aria-selected="true">Diagram</button><button type="button" class="code-action-btn" data-mermaid-tab="source" role="tab" aria-selected="false">Source</button></span><button type="button" class="code-action-btn code-preview-btn" data-preview-code data-preview-lang="mermaid" aria-label="Open Mermaid diagram in Live Artifact Dock">▶ Dock</button><button type="button" class="code-copy" data-copy-code aria-label="Copy Mermaid source">Copy</button></span></div><div class="mermaid-inline-canvas" role="img" aria-label="Rendered Mermaid diagram">${inlineMermaidSvg}</div><pre class="message-code hljs${numberedCls} hidden" tabindex="0" role="region" aria-label="Mermaid source"><code>${numbered}</code></pre></div>`;
     }
-    const isPreviewable = isMermaid || /^(?:html?|svg)$/i.test(baseLang) || (/^xml$/i.test(baseLang) && /^\s*<(?:!doctype\s+html|html|svg)/i.test(content));
+    if (isMermaid && !content.trim()) {
+      return `<div class="message-code-block mermaid-empty-block"><div class="message-code-header"><span class="code-lang-group"><span class="message-code-lang">mermaid</span></span></div><div class="mermaid-empty-note">Empty Mermaid diagram block.</div></div>`;
+    }
+    const isPreviewable = (isMermaid && Boolean(content.trim())) || /^(?:html?|svg)$/i.test(baseLang) || (/^xml$/i.test(baseLang) && /^\s*<(?:!doctype\s+html|html|svg)/i.test(content));
     const previewCodeBtn = isPreviewable ? `<button type="button" class="code-action-btn code-preview-btn" data-preview-code data-preview-lang="${messageEscape(baseLang || 'html')}" aria-label="${isMermaid ? 'Render Mermaid diagram' : 'Run live preview'}">${isMermaid ? '▶ Diagram' : '▶ Preview'}</button>` : '';
     const collapseBtn = isCollapsible ? `<button type="button" class="code-action-btn" data-collapse-code aria-expanded="${startCollapsed ? 'false' : 'true'}" aria-label="${startCollapsed ? 'Expand' : 'Collapse'} code block">${startCollapsed ? 'Expand' : 'Collapse'}</button>` : '';
     const wrapBtn = `<button type="button" class="code-action-btn" data-wrap-code aria-pressed="false" aria-label="Toggle word wrap">Wrap</button>`;

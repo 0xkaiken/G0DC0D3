@@ -11331,3 +11331,77 @@ body[data-workspace-tab="files"] #todo-strip {
   border-color: #34d399;
   background: #f0fdf8;
 }
+
+/* ── Pass 5 Gauntlet Polish: Responsive 1024px Docks, Expanded Top Clearance, Bottom-Right Jump Pill, Empty Mermaid ── */
+.mermaid-empty-note {
+  padding: 12px 14px;
+  font-size: .8rem;
+  color: var(--muted);
+  font-style: italic;
+}
+.branch-node-deleted {
+  cursor: default;
+  opacity: .72;
+  border-style: dashed;
+}
+.branch-node-deleted:hover {
+  background: color-mix(in srgb, var(--bg) 45%, var(--panel));
+  border-color: color-mix(in srgb, var(--line) 75%, transparent);
+}
+.conclave-dock.is-expanded,
+.browser-dock.is-expanded,
+.visualizer-dock.is-expanded {
+  inset: 52px 14px 14px 14px;
+}
+.jump-latest {
+  left: auto;
+  right: 20px;
+  transform: none;
+}
+.jump-latest.hidden {
+  transform: translateY(8px);
+}
+.jump-latest:not(.hidden) {
+  transform: none;
+}
+.jump-latest:hover {
+  transform: translateY(-2px);
+}
+:root[data-theme-skin="minimal"] .composer-options .ultra-switch:not(.enabled):not([aria-checked="true"]) {
+  opacity: .88;
+  color: var(--text-secondary);
+}
+@media (max-width: 1180px) {
+  .app-header {
+    padding: 8px 12px;
+    gap: 6px;
+  }
+  .header-actions {
+    gap: 5px;
+  }
+  .header-actions .button {
+    padding: 4px 7px;
+    font-size: .76rem;
+  }
+  #workspace-context {
+    max-width: 120px;
+  }
+}
+@media (max-width: 1180px) and (min-width: 901px) {
+  body.sidebar-collapsed.conclave-open .app-shell,
+  body.sidebar-collapsed.browser-open .app-shell,
+  body.sidebar-collapsed.visualizer-open .app-shell,
+  body.sidebar-collapsed.artifact-open .app-shell {
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 44vw);
+  }
+  body.sidebar-collapsed.conclave-open .conclave-dock,
+  body.sidebar-collapsed.browser-open .browser-dock,
+  body.sidebar-collapsed.visualizer-open .visualizer-dock,
+  body.sidebar-collapsed.artifact-open .artifact-dock {
+    width: 100%;
+    min-width: 0;
+  }
+  body.sidebar-collapsed.inspector-open .app-shell {
+    grid-template-columns: minmax(0, 1fr) clamp(260px, 34vw, 340px);
+  }
+}

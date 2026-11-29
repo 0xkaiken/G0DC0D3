@@ -1146,6 +1146,7 @@ async function renameTaskAction(task, nextTitle) {
         selectedData.task = updated;
         setText('#selected-title', updated.title);
         setText('#workspace-subcontext', updated.title);
+        renderBranchLineage(updated);
       }
       renderTasks(true);
       toast('Conversation renamed.');
@@ -1397,7 +1398,17 @@ function renderBranchLineage(task) {
     rows.push({ node, depth: Math.min(4, depth) });
     for (const child of (childrenOf.get(id) || [])) walk(child.id, depth + 1);
   };
-  walk(rootId, 0);
+  const missingParentId = byId.get(rootId)?.parentTaskId && !byId.has(byId.get(rootId).parentTaskId)
+    ? byId.get(rootId).parentTaskId
+    : null;
+  if (missingParentId) {
+    const orphanSiblings = [...byId.values()]
+      .filter(t => t.parentTaskId === missingParentId)
+      .sort((a, b) => Date.parse(a.createdAt || 0) - Date.parse(b.createdAt || 0));
+    for (const sib of orphanSiblings) walk(sib.id, 1);
+  } else {
+    walk(rootId, 0);
+  }
 
   if (rows.length <= 1) {
     section.classList.add('hidden');
@@ -1407,7 +1418,10 @@ function renderBranchLineage(task) {
   section.classList.remove('hidden');
   if (countEl) countEl.textContent = `${rows.length} branches`;
   const idle = !ACTIVE.has(task.status) && !task.draining && !isCrewBusy(task);
-  listEl.innerHTML = `<ol class="branch-tree" role="list">${rows.map(({ node, depth }) => {
+  const orphanHead = missingParentId
+    ? '<li class="branch-tree-item branch-depth-0"><div class="branch-node branch-node-deleted"><span class="branch-marker" aria-hidden="true">◌</span><span class="branch-copy"><span class="branch-title">Deleted parent</span><span class="branch-meta">Surviving sibling branches</span></span></div></li>'
+    : '';
+  listEl.innerHTML = `<ol class="branch-tree" role="list">${orphanHead}${rows.map(({ node, depth }) => {
     const isCurrent = node.id === task.id;
     const provLabel = providerById(node.providerId)?.label || node.providerId || '';
     const marker = depth === 0 ? '●' : '↳';
@@ -2154,6 +2168,9 @@ function closeAllRightDocks({ except = null } = {}) {
   if (except !== 'inspector' && document.body.classList.contains('inspector-open')) {
     document.body.classList.remove('inspector-open');
     syncPanels();
+  }
+  if (except && window.innerWidth <= 1220 && !document.body.classList.contains('sidebar-collapsed')) {
+    setSidebar(false);
   }
 }
 window.closeAllRightDocks = closeAllRightDocks;
@@ -3486,6 +3503,8 @@ async function updateOverseerSettings(patch) {
 }
 
 function syncSecurityPostureChrome(privacyData = null) {
+  if (privacyData) state.privacy = privacyData;
+  if (selectedData?.task) renderSovereigntySummary(selectedData.task, selectedData.events || []);
   const pill = $('#security-posture-pill');
   const headerAirgap = $('#header-airgap-pill');
   const s = (privacyData || state.privacy)?.settings || {};
@@ -5515,9 +5534,13 @@ function renderTimeline(events, total, task) {
     }
 
     const stepCountChip = combinedSteps.length ? `<span class="live-rail-count">${combinedSteps.length} ${combinedSteps.length === 1 ? 'step' : 'steps'}</span>` : '';
+    const existingElapsedEl = panel.querySelector('.live-work-elapsed[data-turn-started]');
+    const existingAnchor = Number(existingElapsedEl?.dataset?.turnStarted || 0);
     const parsedTurnStart = fullTurnEvents[0]?.time ? Date.parse(fullTurnEvents[0].time) : NaN;
     const parsedUpdated = task.updatedAt ? Date.parse(task.updatedAt) : NaN;
-    const turnAnchorTime = Number.isFinite(parsedTurnStart) ? parsedTurnStart : (streamTurnStartedAt || (Number.isFinite(parsedUpdated) ? parsedUpdated : Date.now()));
+    const turnAnchorTime = (existingAnchor > 0 && panel.querySelector(':scope > .conversation')?.dataset?.taskId === task.id)
+      ? existingAnchor
+      : (Number.isFinite(parsedTurnStart) ? parsedTurnStart : (streamTurnStartedAt || (Number.isFinite(parsedUpdated) ? parsedUpdated : Date.now())));
     const elapsedSec = Math.max(0, Math.floor((Date.now() - turnAnchorTime) / 1000));
     const elapsedLabel = elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s` : `${elapsedSec}s`;
     let liveRailHtml = '';
@@ -5554,13 +5577,14 @@ function renderTimeline(events, total, task) {
     for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
     return `${str.length}:${(h >>> 0).toString(36)}`;
   };
+  const renderedMessages = messages.filter(m => typeof m === 'string' && m.trim().length > 0);
   const knownFiles = new Set((selectedData?.files || []).map(f => f.path));
   const filesSig = knownFiles.size ? `${knownFiles.size}` : '0';
   const isPlanReview = Boolean(task.planMode === true && task.blocker?.code === 'PLAN_READY' && !ACTIVE.has(task.status) && !TERMINAL.has(task.status) && !task.draining);
   let lastAssistantIdx = -1;
   if (isPlanReview) {
-    for (let j = messages.length - 1; j >= 0; j--) {
-      if (typeof messages[j] === 'string' && messages[j].includes('message-assistant')) {
+    for (let j = renderedMessages.length - 1; j >= 0; j--) {
+      if (renderedMessages[j].includes('message-assistant')) {
         lastAssistantIdx = j;
         break;
       }
@@ -5678,8 +5702,8 @@ function renderTimeline(events, total, task) {
   };
 
   const existingChildren = [...historyEl.children];
-  for (let i = 0; i < messages.length; i++) {
-    const html = messages[i];
+  for (let i = 0; i < renderedMessages.length; i++) {
+    const html = renderedMessages[i];
     const isPlanCard = isPlanReview && i === lastAssistantIdx;
     const hash = `${filesSig}:${isPlanCard ? 'P' : 'N'}:${quickHash(html)}`;
     const prev = existingChildren[i];
@@ -5693,7 +5717,7 @@ function renderTimeline(events, total, task) {
     if (prev) historyEl.replaceChild(nextNode, prev);
     else historyEl.appendChild(nextNode);
   }
-  while (historyEl.children.length > messages.length) {
+  while (historyEl.children.length > renderedMessages.length) {
     historyEl.lastElementChild.remove();
   }
 
@@ -6745,6 +6769,7 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
     if (window.G0DConclave?.isOpen?.()) window.G0DConclave.close();
     if (window.G0DVisualizer?.isOpen?.()) window.G0DVisualizer.close();
     if (typeof setInspector === 'function') setInspector(false);
+    if (window.innerWidth <= 1220 && !document.body.classList.contains('sidebar-collapsed')) setSidebar(false);
     if (artifactDockState.onMessage) window.removeEventListener('message', artifactDockState.onMessage);
     if (artifactDockState.onKey) window.removeEventListener('keydown', artifactDockState.onKey);
 
@@ -7264,6 +7289,9 @@ function syncArtifactDockForTask(data, taskChanged) {
   const artifact = detectTaskArtifact(data);
   lastDetectedArtifact = artifact;
   renderTaskMetaStrip(task);
+  if (taskChanged && artifactDockState.open && artifactDockState.taskId && artifactDockState.taskId !== task.id) {
+    closeArtifactDock({ recordDismiss: false });
+  }
   if (!artifact) {
     if (taskChanged && artifactDockState.open) closeArtifactDock({ recordDismiss: false });
     return;
@@ -7273,6 +7301,8 @@ function syncArtifactDockForTask(data, taskChanged) {
   if (artifactDockState.open && artifactDockState.manualOverrideForKey === artifact.artifactKey) return;
   if (artifactDismissedKeys.has(artifact.artifactKey)) return;
   if (!qolPrefs.autoOpenPreview) return;
+  // Inline Mermaid renders right in the timeline (with ▶ Dock on demand), and narrow viewports stay spacious.
+  if (artifact.entry === 'diagram.svg' || window.innerWidth < 1280) return;
   if (window.G0DVisualizer?.isOpen?.() || window.G0DConclave?.isOpen?.() || window.G0DBrowserLive?.isOpen?.()) return;
   if (artifact.source === 'workspace') {
     openLivePreview({ taskId: task.id, entry: artifact.entry, title: artifact.title, artifactKey: artifact.artifactKey, auto: true });
@@ -7691,6 +7721,8 @@ function renderSelected(data, force = false, opts = {}) {
     task.pendingApproval?.id || null, task.blocker?.code || null, task.blocker?.message || null,
     (task.todos || []).map(t => `${t.id}:${t.status}:${t.text}`).join('|'),
     (task.pendingMessages || []).length,
+    Boolean(state.privacy?.settings?.localOnly),
+    Boolean(state.privacy?.settings?.ephemeralSession),
   ]);
   if (!force && signature === detailSignature) return;
   window.G0DConclave?.syncTask(task);
@@ -8286,6 +8318,7 @@ async function refresh() {
       aboutBtn.setAttribute('aria-label', `About G0DM0D3 (${verStr})`);
     }
     renderTasks();
+    if (selectedData?.task) renderBranchLineage(selectedData.task);
     renderFixtures();
     if (!selectedId && state.tasks.length && !welcomeRequested) {
       await selectTask(state.tasks[0].id);
@@ -9091,10 +9124,15 @@ document.addEventListener('click', (event) => {
   if (saveTurnSkillBtn && selectedData?.task) {
     const msgEl = saveTurnSkillBtn.closest('.message-assistant');
     const msgText = msgEl?.querySelector('.copy-response[data-copy-text]')?.dataset.copyText || msgEl?.querySelector('.message-body')?.innerText || '';
-    const firstHeading = msgText.split('\n').map(l => l.replace(/^#+\s*/, '').trim()).find(Boolean) || '';
+    const stripMd = s => String(s || '').replace(/^#+\s*/, '').replace(/[*_`~]/g, '').replace(/\s+/g, ' ').trim();
+    const firstHeading = msgText.split('\n').map(stripMd).find(Boolean) || '';
+    const taskTitleClean = stripMd(selectedData.task.title || '');
+    const preferredSlug = (firstHeading.length <= 42 && !/^response from\b/i.test(firstHeading))
+      ? firstHeading
+      : (taskTitleClean || firstHeading || 'saved-playbook');
     saveTaskAsSkillAction(selectedData.task, '', {
-      name: firstHeading.slice(0, 36) || selectedData.task.title || 'saved-playbook',
-      description: firstHeading.slice(0, 140) || selectedData.task.title || '',
+      name: preferredSlug.slice(0, 36),
+      description: (firstHeading && !/^response from\b/i.test(firstHeading) ? firstHeading : taskTitleClean || firstHeading).slice(0, 140),
       instructions: msgText.trim(),
     });
     return;
@@ -9108,8 +9146,10 @@ document.addEventListener('click', (event) => {
       if (input) {
         input.value = `Re-run \`${cmd}\` and report the result.`;
         input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.focus();
-        try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
+        requestAnimationFrame(() => {
+          input.focus();
+          try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
+        });
         toast('Command loaded into composer — press Enter to re-run.');
       }
     }
@@ -9119,15 +9159,17 @@ document.addEventListener('click', (event) => {
   if (cmdFixBtn) {
     const cmd = String(cmdFixBtn.dataset.cmdFix || '').trim();
     const exitCode = String(cmdFixBtn.dataset.cmdExit || '?');
-    const tail = String(cmdFixBtn.dataset.cmdOutput || '').trim();
+    const tail = String(cmdFixBtn.dataset.cmdOutput || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trim();
     if (cmd) {
       chooseTab('timeline');
       const input = $('#composer-input');
       if (input) {
         input.value = `Fix the failing command \`${cmd}\` (exit ${exitCode})${tail ? `:\n\`\`\`\n${tail}\n\`\`\`` : '.'}`;
         input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.focus();
-        try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
+        requestAnimationFrame(() => {
+          input.focus();
+          try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
+        });
         toast('Failing command loaded into composer — press Enter to fix.');
       }
     }
@@ -9172,13 +9214,20 @@ document.addEventListener('click', (event) => {
     const msgEl = previewCodeBtn.closest('.message-assistant');
     const codeEl = blockEl?.querySelector('pre code');
     if (codeEl) {
+      const sourceText = String(codeEl.textContent || '');
+      if (!sourceText.trim()) {
+        toast('Nothing to preview — code block is empty.');
+        return;
+      }
       const lang = (previewCodeBtn.dataset.previewLang || 'html').toLowerCase();
-      if (lang === 'mermaid' && typeof window.renderMermaidToSvg === 'function') {
-        const svg = window.renderMermaidToSvg(codeEl.textContent);
-        if (svg) {
-          openLivePreview({ html: svg, files: { 'diagram.mmd': codeEl.textContent, 'diagram.svg': svg }, entry: 'diagram.svg', title: 'Mermaid Diagram', auto: false });
+      if (lang === 'mermaid') {
+        const svg = typeof window.renderMermaidToSvg === 'function' ? window.renderMermaidToSvg(sourceText) : null;
+        if (!svg) {
+          toast('Could not render Mermaid diagram — check diagram syntax.');
           return;
         }
+        openLivePreview({ html: svg, files: { 'diagram.mmd': sourceText, 'diagram.svg': svg }, entry: 'diagram.svg', title: 'Mermaid Diagram', auto: false });
+        return;
       }
       const rawMsgText = msgEl?.querySelector('.copy-response')?.dataset.copyText || '';
       const bundle = lang === 'svg'

@@ -162,19 +162,44 @@
       groups.get(l).push(nodes.get(id));
     }
     const maxLayer = Math.max(...groups.keys());
-    const boxW = 176, boxH = 52, gapX = 76, gapY = 74, pad = 42;
+    const minBoxW = 148, maxBoxW = 248, boxH = 52, gapX = 96, gapY = 74, pad = 42;
+    const displayLabelFor = lbl => {
+      const s = String(lbl || '').trim();
+      return s.length > 26 ? `${s.slice(0, 25)}…` : s;
+    };
+    const widthForNode = node => {
+      const dl = displayLabelFor(node.label);
+      const base = Math.max(minBoxW, Math.min(maxBoxW, Math.round(dl.length * 8.6 + 38)));
+      return node.shape === 'diamond' ? Math.min(maxBoxW, base + 22) : base;
+    };
+
+    // Compute per-layer max column widths so wide nodes never collide with edge labels
+    const layerWidths = [];
+    for (let l = 0; l <= maxLayer; l++) {
+      const list = groups.get(l) || [];
+      layerWidths[l] = list.reduce((m, n) => Math.max(m, widthForNode(n)), minBoxW);
+    }
+    const colOffsets = [];
+    let accX = pad;
+    for (let rank = 0; rank <= maxLayer; rank++) {
+      const l = dir === 'RL' ? (maxLayer - rank) : rank;
+      colOffsets[rank] = accX;
+      accX += (layerWidths[l] || minBoxW) + gapX;
+    }
 
     const coords = new Map();
     let maxW = 0, maxH = 0;
     for (let l = 0; l <= maxLayer; l++) {
       const list = groups.get(l) || [];
       const rank = dir === 'RL' ? (maxLayer - l) : l;
+      let vertRowX = pad;
       list.forEach((node, idx) => {
-        const w = Math.max(boxW, Math.min(240, node.label.length * 8.4 + 36));
-        const h = node.shape === 'diamond' ? 66 : boxH;
-        const cx = horiz ? pad + rank * (boxW + gapX) + w / 2 : pad + idx * (boxW + gapX) + w / 2;
+        const w = widthForNode(node);
+        const h = node.shape === 'diamond' ? 66 : (node.shape === 'circle' ? 56 : boxH);
+        const cx = horiz ? colOffsets[rank] + (layerWidths[l] || w) / 2 : vertRowX + w / 2;
         const cy = horiz ? pad + idx * (boxH + gapY) + h / 2 : pad + rank * (boxH + gapY) + h / 2;
-        coords.set(node.id, { x: cx - w / 2, y: cy - h / 2, w, h, cx, cy, node });
+        if (!horiz) vertRowX += w + gapX;
+        coords.set(node.id, { x: cx - w / 2, y: cy - h / 2, w, h, cx, cy, node, displayLabel: displayLabelFor(node.label) });
         maxW = Math.max(maxW, cx + w / 2 + pad);
         maxH = Math.max(maxH, cy + h / 2 + pad);
       });
@@ -204,19 +229,18 @@
       return `<path d="${d}" fill="none" stroke="${pal.edge}" stroke-width="${sw}"${dash}${marker}/>${lbl}`;
     }).join('');
 
-    const nodeSvg = [...coords.values()].map(({ x, y, w, h, cx, cy, node }) => {
+    const nodeSvg = [...coords.values()].map(({ x, y, w, h, cx, cy, node, displayLabel }) => {
       let shapeEl;
       if (node.shape === 'diamond') {
         shapeEl = `<polygon points="${cx},${y} ${x + w},${cy} ${cx},${y + h} ${x},${cy}" fill="${pal.nodeDiamondBg}" stroke="${pal.nodeDiamondBorder}" stroke-width="2.2"/>`;
       } else if (node.shape === 'circle') {
-        const r = Math.min(w, h) / 2;
-        shapeEl = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${pal.nodeCircleBg}" stroke="${pal.nodeCircleBorder}" stroke-width="2.2"/>`;
+        shapeEl = `<ellipse cx="${cx}" cy="${cy}" rx="${Math.round(w / 2)}" ry="${Math.round(h / 2)}" fill="${pal.nodeCircleBg}" stroke="${pal.nodeCircleBorder}" stroke-width="2.2"/>`;
       } else if (node.shape === 'stadium' || node.shape === 'round') {
         shapeEl = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${node.shape === 'stadium' ? h / 2 : 12}" fill="${pal.nodeRoundBg}" stroke="${pal.nodeRoundBorder}" stroke-width="2.2"/>`;
       } else {
         shapeEl = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${pal.nodeRectBg}" stroke="${pal.nodeRectBorder}" stroke-width="2.2"/>`;
       }
-      return `${shapeEl}<text x="${cx}" y="${cy + 5}" text-anchor="middle" fill="${pal.text}" font-size="13.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">${esc(node.label)}</text>`;
+      return `<g><title>${esc(node.label)}</title>${shapeEl}<text x="${cx}" y="${cy + 5}" text-anchor="middle" fill="${pal.text}" font-size="13" font-weight="600" font-family="system-ui, -apple-system, sans-serif">${esc(displayLabel || node.label)}</text></g>`;
     }).join('');
 
     return `<svg viewBox="0 0 ${svgW} ${svgH}" xmlns="http://www.w3.org/2000/svg"><title>Mermaid Flowchart</title><defs><marker id="${arrowId}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${pal.edge}"/></marker></defs><rect width="${svgW}" height="${svgH}" rx="16" fill="${pal.bg}"/>${edgeSvg}${nodeSvg}</svg>`;
