@@ -1448,6 +1448,9 @@
     }
 
     syncThemeUI();
+    try {
+      window.dispatchEvent(new CustomEvent('godmode:theme-change', { detail: { id: theme.id, base: theme.base } }));
+    } catch {}
     if (notify && typeof window.toast === 'function') {
       window.toast(`Theme: ${theme.name}`);
     }

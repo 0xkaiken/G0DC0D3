@@ -4,6 +4,7 @@
  * Supports: flowchart / graph (TD, TB, LR, RL), sequenceDiagram, stateDiagram / stateDiagram-v2. */
 (function initMermaidLite() {
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  let markerSeq = 0;
 
   function parseNodeToken(raw) {
     const s = String(raw || '').trim();
@@ -181,6 +182,7 @@
 
     const svgW = Math.max(520, Math.round(maxW));
     const svgH = Math.max(260, Math.round(maxH));
+    const arrowId = `m-arrow-${++markerSeq}`;
 
     const edgeSvg = edges.map(e => {
       const a = coords.get(e.from), b = coords.get(e.to);
@@ -195,7 +197,7 @@
         : `M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`;
       const dash = e.style === '-.->' ? ' stroke-dasharray="6 5"' : '';
       const sw = e.style === '==>' ? '3.2' : '2';
-      const marker = e.style === '---' ? '' : ' marker-end="url(#m-arrow)"';
+      const marker = e.style === '---' ? '' : ` marker-end="url(#${arrowId})"`;
       const lbl = e.label
         ? `<rect x="${mx - e.label.length * 4 - 8}" y="${my - 11}" width="${e.label.length * 8 + 16}" height="22" rx="6" fill="${pal.edgeLblBg}" stroke="${pal.edgeLblBorder}" stroke-width="1"/><text x="${mx}" y="${my + 4}" text-anchor="middle" fill="${pal.edgeLblText}" font-size="11" font-family="system-ui, sans-serif">${esc(e.label)}</text>`
         : '';
@@ -217,7 +219,7 @@
       return `${shapeEl}<text x="${cx}" y="${cy + 5}" text-anchor="middle" fill="${pal.text}" font-size="13.5" font-weight="600" font-family="system-ui, -apple-system, sans-serif">${esc(node.label)}</text>`;
     }).join('');
 
-    return `<svg viewBox="0 0 ${svgW} ${svgH}" xmlns="http://www.w3.org/2000/svg"><title>Mermaid Flowchart</title><defs><marker id="m-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${pal.edge}"/></marker></defs><rect width="${svgW}" height="${svgH}" rx="16" fill="${pal.bg}"/>${edgeSvg}${nodeSvg}</svg>`;
+    return `<svg viewBox="0 0 ${svgW} ${svgH}" xmlns="http://www.w3.org/2000/svg"><title>Mermaid Flowchart</title><defs><marker id="${arrowId}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${pal.edge}"/></marker></defs><rect width="${svgW}" height="${svgH}" rx="16" fill="${pal.bg}"/>${edgeSvg}${nodeSvg}</svg>`;
   }
 
   function renderSequence(lines, pal) {
@@ -271,6 +273,7 @@
       return `<line x1="${cx}" y1="${topY + boxH}" x2="${cx}" y2="${svgH - 28}" stroke="${pal.lifeline}" stroke-width="2" stroke-dasharray="6 5"/><rect x="${cx - boxW / 2}" y="${topY}" width="${boxW}" height="${boxH}" rx="10" fill="${pal.actorBg}" stroke="${pal.actorBorder}" stroke-width="2"/><text x="${cx}" y="${topY + 25}" text-anchor="middle" fill="${pal.actorText}" font-size="13.5" font-weight="600" font-family="system-ui, sans-serif">${esc(label)}</text>`;
     }).join('');
 
+    const seqArrowId = `s-arrow-${++markerSeq}`;
     const bodySvg = items.map((m, i) => {
       const y = topY + boxH + 38 + i * stepY;
       if (m.kind === 'note') {
@@ -285,13 +288,13 @@
       const dash = m.arrow.startsWith('--') ? ' stroke-dasharray="6 4"' : '';
       if (m.from === m.to) {
         const loopW = 46, loopH = 22;
-        return `<path d="M ${x1} ${y - 8} H ${x1 + loopW} V ${y + loopH - 8} H ${x1 + 4}" fill="none" stroke="${pal.edge}" stroke-width="2.2"${dash} marker-end="url(#s-arrow)"/><text x="${x1 + loopW + 8}" y="${y + 6}" text-anchor="start" fill="${pal.msgText}" font-size="12.5" font-family="system-ui, sans-serif">${esc(m.text)}</text>`;
+        return `<path d="M ${x1} ${y - 8} H ${x1 + loopW} V ${y + loopH - 8} H ${x1 + 4}" fill="none" stroke="${pal.edge}" stroke-width="2.2"${dash} marker-end="url(#${seqArrowId})"/><text x="${x1 + loopW + 8}" y="${y + 6}" text-anchor="start" fill="${pal.msgText}" font-size="12.5" font-family="system-ui, sans-serif">${esc(m.text)}</text>`;
       }
       const mx = (x1 + x2) / 2;
-      return `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${pal.edge}" stroke-width="2.2"${dash} marker-end="url(#s-arrow)"/><text x="${mx}" y="${y - 9}" text-anchor="middle" fill="${pal.msgText}" font-size="12.5" font-family="system-ui, sans-serif">${esc(m.text)}</text>`;
+      return `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${pal.edge}" stroke-width="2.2"${dash} marker-end="url(#${seqArrowId})"/><text x="${mx}" y="${y - 9}" text-anchor="middle" fill="${pal.msgText}" font-size="12.5" font-family="system-ui, sans-serif">${esc(m.text)}</text>`;
     }).join('');
 
-    return `<svg viewBox="0 0 ${svgW} ${svgH}" xmlns="http://www.w3.org/2000/svg"><title>Mermaid Sequence Diagram</title><defs><marker id="s-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${pal.edge}"/></marker></defs><rect width="${svgW}" height="${svgH}" rx="16" fill="${pal.bg}"/>${lifelines}${bodySvg}</svg>`;
+    return `<svg viewBox="0 0 ${svgW} ${svgH}" xmlns="http://www.w3.org/2000/svg"><title>Mermaid Sequence Diagram</title><defs><marker id="${seqArrowId}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${pal.edge}"/></marker></defs><rect width="${svgW}" height="${svgH}" rx="16" fill="${pal.bg}"/>${lifelines}${bodySvg}</svg>`;
   }
 
   function renderStateDiagram(lines, pal) {

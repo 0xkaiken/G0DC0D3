@@ -1352,6 +1352,126 @@ async function commitWorkspaceAction(task, message = '') {
   }
 }
 
+function renderBranchLineage(task) {
+  const section = $('#branches-section');
+  const listEl = $('#branches-list');
+  const countEl = $('#branches-count');
+  if (!section || !listEl) return;
+  if (!task?.id) {
+    section.classList.add('hidden');
+    listEl.innerHTML = '';
+    return;
+  }
+  const byId = new Map();
+  for (const t of (state.tasks || [])) {
+    if (t?.id) byId.set(t.id, t);
+  }
+  byId.set(task.id, { ...(byId.get(task.id) || {}), ...task });
+
+  let rootId = task.id;
+  const seenUp = new Set([rootId]);
+  while (byId.get(rootId)?.parentTaskId && byId.has(byId.get(rootId).parentTaskId)) {
+    const parentId = byId.get(rootId).parentTaskId;
+    if (seenUp.has(parentId)) break;
+    seenUp.add(parentId);
+    rootId = parentId;
+  }
+
+  const childrenOf = new Map();
+  for (const t of byId.values()) {
+    if (!t.parentTaskId || !byId.has(t.parentTaskId)) continue;
+    if (!childrenOf.has(t.parentTaskId)) childrenOf.set(t.parentTaskId, []);
+    childrenOf.get(t.parentTaskId).push(t);
+  }
+  for (const arr of childrenOf.values()) {
+    arr.sort((a, b) => Date.parse(a.createdAt || 0) - Date.parse(b.createdAt || 0));
+  }
+
+  const rows = [];
+  const visited = new Set();
+  const walk = (id, depth) => {
+    if (visited.has(id) || rows.length >= 24) return;
+    visited.add(id);
+    const node = byId.get(id);
+    if (!node) return;
+    rows.push({ node, depth: Math.min(4, depth) });
+    for (const child of (childrenOf.get(id) || [])) walk(child.id, depth + 1);
+  };
+  walk(rootId, 0);
+
+  if (rows.length <= 1) {
+    section.classList.add('hidden');
+    listEl.innerHTML = '';
+    return;
+  }
+  section.classList.remove('hidden');
+  if (countEl) countEl.textContent = `${rows.length} branches`;
+  const idle = !ACTIVE.has(task.status) && !task.draining && !isCrewBusy(task);
+  listEl.innerHTML = `<ol class="branch-tree" role="list">${rows.map(({ node, depth }) => {
+    const isCurrent = node.id === task.id;
+    const provLabel = providerById(node.providerId)?.label || node.providerId || '';
+    const marker = depth === 0 ? '●' : '↳';
+    const title = String(node.title || node.objective || node.id).slice(0, 68);
+    const statusText = node.status === 'recovering' ? 'Recovering' : humanize(node.status);
+    return `<li class="branch-tree-item branch-depth-${depth}"><button type="button" class="branch-node${isCurrent ? ' is-current' : ''}" data-select-task="${escapeHTML(node.id)}"${isCurrent ? ' aria-current="page"' : ''}><span class="branch-marker" aria-hidden="true">${marker}</span><span class="branch-copy"><span class="branch-title">${escapeHTML(title)}</span><span class="branch-meta">${escapeHTML(statusText)}${provLabel ? ` · ${escapeHTML(provLabel)}` : ''}</span></span>${isCurrent ? '<span class="branch-current-pill">active</span>' : ''}</button></li>`;
+  }).join('')}</ol>${idle ? '<div class="branch-tree-foot"><button type="button" class="button button-quiet" data-strip-action="fork">+ Fork current branch</button></div>' : ''}`;
+}
+
+function renderSovereigntySummary(task, events = []) {
+  const el = $('#sovereignty-summary');
+  if (!el) return;
+  if (!task) { el.innerHTML = ''; return; }
+  const priv = state.privacy || {};
+  const privSettings = priv.settings || {};
+  const privProviders = new Map((priv.providers || []).map(p => [p.id, p]));
+  let localTurns = 0, zdrTurns = 0, cloudTurns = 0;
+  for (const ev of events) {
+    if (ev.type !== 'model.response' || ev.data?.superseded) continue;
+    const pid = ev.data?.providerId || task.providerId || '';
+    const pp = privProviders.get(pid);
+    const prov = providerById(pid);
+    const isLocal = pp?.local === true || pp?.tier === 'local' || prov?.kind === 'local' || /^(?:ollama|lmstudio|vllm|llamacpp|local)\b/i.test(String(pid));
+    const isZdr = !isLocal && (pp?.zeroRetention === true || pp?.tier === 'zdr' || /venice|zdr/i.test(String(pp?.postureLabel || pid)));
+    if (isLocal) localTurns++;
+    else if (isZdr) zdrTurns++;
+    else cloudTurns++;
+  }
+  const totalTurns = localTurns + zdrTurns + cloudTurns;
+  const auditList = Array.isArray(priv.audit) ? priv.audit : [];
+  const scrubbedCount = auditList.reduce((acc, entry) => acc + (Number(entry?.redactions || entry?.secretsRedacted || 0) || 0), 0);
+  const blockedCount = auditList.filter(e => e?.blocked).length;
+
+  let postureTitle = 'Zero Telemetry · Sovereign';
+  let postureTone = 'is-sovereign';
+  if (privSettings.localOnly) {
+    postureTitle = 'Airgapped · Local-Only';
+    postureTone = 'is-local';
+  } else if (privSettings.ephemeralSession) {
+    postureTitle = 'Ephemeral · Burn Bag';
+    postureTone = 'is-ephemeral';
+  } else if (totalTurns > 0 && localTurns === totalTurns) {
+    postureTitle = '100% On-Device';
+    postureTone = 'is-local';
+  } else if (totalTurns > 0 && cloudTurns === 0) {
+    postureTitle = 'Local + ZDR Sovereign';
+    postureTone = 'is-local';
+  } else if (localTurns > 0 && cloudTurns > 0) {
+    postureTitle = 'Hybrid Local + Cloud';
+    postureTone = 'is-hybrid';
+  }
+
+  const chips = [
+    `<span class="sov-chip${localTurns > 0 ? ' is-lit' : ''}" title="Turns executed on local on-device models">Local <strong>${localTurns}</strong></span>`,
+    ...(zdrTurns > 0 ? [`<span class="sov-chip is-lit" title="Turns on Zero-Data-Retention providers">ZDR <strong>${zdrTurns}</strong></span>`] : []),
+    `<span class="sov-chip" title="Turns sent to standard cloud API providers">Cloud <strong>${cloudTurns}</strong></span>`,
+    `<span class="sov-chip" title="Secrets redacted before outbound egress">Scrubbed <strong>${scrubbedCount}</strong></span>`,
+    ...(blockedCount > 0 ? [`<span class="sov-chip is-lit" title="Cloud egress calls blocked by Airgap">Blocked <strong>${blockedCount}</strong></span>`] : []),
+    '<span class="sov-chip is-lit" title="Product analytics & telemetry bytes sent">Telemetry <strong>0 B</strong></span>',
+  ].join('');
+
+  el.innerHTML = `<div class="sov-card ${postureTone}"><div class="sov-head"><span class="sov-badge"><span aria-hidden="true">◈</span> ${escapeHTML(postureTitle)}</span><button type="button" class="button button-quiet sov-privacy-btn" data-open-privacy-settings>Privacy →</button></div><div class="sov-chips">${chips}</div></div>`;
+}
+
 function renderCheckpoints(task) {
   const container = $('#checkpoints-list');
   if (!container) return;
@@ -2257,6 +2377,16 @@ function setInspector(open, focus = false) {
   if (focus || narrowLayout.matches) (open ? $('#inspector-close') : $('#inspector-toggle'))?.focus();
 }
 
+const dirtyTabs = { activity: false, changes: false, files: false };
+
+function flushDirtyTab(name) {
+  if (!selectedData?.task || !dirtyTabs[name]) return;
+  dirtyTabs[name] = false;
+  if (name === 'activity') renderActivity(selectedData.events || [], selectedData.eventCount ?? (selectedData.events || []).length);
+  else if (name === 'changes') renderChanges(selectedData.diff || []);
+  else if (name === 'files') renderFiles(selectedData.files || []);
+}
+
 function chooseTab(name) {
   if (!['timeline', 'changes', 'files', 'commands', 'activity'].includes(name)) return;
   const scroller = $('#task-content');
@@ -2269,6 +2399,7 @@ function chooseTab(name) {
   document.body.dataset.workspaceTab = name;
   $$('.workspace-tab').forEach((element) => { const active = element.dataset.tab === name; element.classList.toggle('active', active); element.setAttribute('aria-selected', String(active)); element.tabIndex = active ? 0 : -1; });
   ['timeline', 'changes', 'files', 'commands', 'activity'].forEach((tab) => setVisible(`#panel-${tab}`, tab === name));
+  flushDirtyTab(name);
   scroller?.setAttribute('aria-label', `${name === 'timeline' ? 'Conversation' : humanize(name)} content`);
   if (changed && scroller) {
     const saved = tabScrollPositions.get(`${scopeKey}:${name}`);
@@ -4735,6 +4866,9 @@ function conversationMessage({ role, text, time, provider, key, raw, outcome, th
   const crownedForThisRace = score?.raceId ? (crownedByRace[score.raceId]?.winnerId || score.crownedWinnerId || null) : (score?.crownedWinnerId || null);
   const scorecard = score ? `<details class="race-scorecard" data-disclosure="${escapeHTML(scoreKey)}" ${openDetails.has(scoreKey)?'open':''}><summary>${scoreTitle}</summary>${score.note ? `<p>${escapeHTML(score.note)}</p>` : `<p>Tastemaker Judge · ${escapeHTML(providerById(score.judgeId)?.label || score.judgeId)}</p>`}${(score.grades || []).map(g=>{ const isCrowned = crownedForThisRace === g.providerId; return `<div class="scorecard-contender-row"><div class="scorecard-contender-top"><strong>${escapeHTML(providerById(g.providerId)?.label || g.providerId)} · ${escapeHTML(g.total)}/15${g.providerId===score.winnerId?' · ♛ winner':''}</strong><button type="button" class="button button-quiet race-crown-inline" data-inline-crown="${escapeHTML(g.providerId)}" data-inline-race-id="${escapeHTML(score.raceId || '')}"${isCrowned ? ' disabled' : ''} title="Crown this answer as your pick (+local Elo)">${isCrowned ? '👑 Crowned' : '👑 Crown'}</button></div><small>Fidelity ${escapeHTML(g.fidelity)} · Completeness ${escapeHTML(g.completeness)} · Clarity ${escapeHTML(g.clarity)}</small><p>${escapeHTML(g.reason)}</p></div>`; }).join('')}${scoreOutcomes}</details>` : '';
   const copyBtn = text ? `<button type="button" class="copy-response" data-copy-text="${escapeHTML(text)}" title="${role === 'user' ? 'Copy message' : 'Copy response'}" aria-label="${role === 'user' ? 'Copy message' : 'Copy response'}"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6" y="6" width="10" height="11" rx="2"/><path d="M12 6V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg></button>` : '';
+  const saveSkillBtn = role === 'assistant' && text && selectedData?.task
+    ? `<button type="button" class="copy-response save-turn-skill-btn" data-save-turn-skill title="Save this response as a reusable /skill" aria-label="Save response as reusable /skill"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 3.5h9a1.5 1.5 0 0 1 1.5 1.5v11.5l-6-3.4-6 3.4V5a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="M10 6.5v4M8 8.5h4"/></svg></button>`
+    : '';
   const turnSeq = Number.isInteger(raw?.__turnSeq) ? raw.__turnSeq : null;
   const forkHereBtn = role === 'assistant' && turnSeq && selectedData?.task && !ACTIVE.has(selectedData.task.status)
     ? `<button type="button" class="copy-response fork-here-btn" data-fork-from-seq="${turnSeq}" title="Fork conversation from this turn" aria-label="Fork conversation from this turn"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="14" cy="5" r="2"/><circle cx="10" cy="15" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h2a3 3 0 0 0 3-3V7M10 12v1"/></svg></button>`
@@ -4743,7 +4877,7 @@ function conversationMessage({ role, text, time, provider, key, raw, outcome, th
     ? `<button type="button" class="copy-response regenerate-response" data-regenerate-last title="Regenerate response" aria-label="Regenerate response"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 10a5.5 5.5 0 1 1-1.6-3.9M15.5 4.5v3h-3"/></svg></button>`
     : '';
   const avatarInner = role === 'user' ? 'U' : role === 'assistant' ? '' : '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 6.5v4.5M10 13.5v.5"/></svg>';
-  return `<article class="message message-${role}" data-message="${escapeHTML(key)}"><div class="message-avatar" aria-hidden="true">${avatarInner}</div><div class="message-main"><header class="message-header"><strong class="message-author">${title}</strong>${provider ? `<span class="message-provider">${escapeHTML(provider)}</span>` : ''}<time class="message-time" title="${escapeHTML(time)}">${escapeHTML(shortDate(time))}</time>${regenBtn}${forkHereBtn}${copyBtn}${role === 'user' && selectedData?.task?.workspaceKind === 'conversation' && /^(objective|followup)-/.test(key) ? `<button type="button" class="button button-quiet edit-chat" data-edit-chat="${escapeHTML(key)}" aria-label="Edit or rewind this message">Edit / rewind</button>` : ''}</header>${['declined','partial'].includes(outcome?.kind) ? `<p class="reply-outcome" title="${outcome.source === 'text_heuristic' ? 'Detected from reply wording; no retry decision is made by this label.' : 'Reported by provider'}">${escapeHTML(outcome.label)}</p>` : ''}${thinkingHtml}${attachmentsHtml}<div class="message-body">${body}</div>${scorecard}${raw ? `<details class="message-raw" data-disclosure="raw-${escapeHTML(key)}" ${openDetails.has(`raw-${key}`) ? 'open' : ''}><summary>Response details</summary><pre tabindex="0" role="region" aria-label="Model response details">${escapeHTML(pretty(raw))}</pre></details>` : ''}</div></article>`;
+  return `<article class="message message-${role}" data-message="${escapeHTML(key)}"><div class="message-avatar" aria-hidden="true">${avatarInner}</div><div class="message-main"><header class="message-header"><strong class="message-author">${title}</strong>${provider ? `<span class="message-provider">${escapeHTML(provider)}</span>` : ''}<time class="message-time" title="${escapeHTML(time)}">${escapeHTML(shortDate(time))}</time>${regenBtn}${forkHereBtn}${saveSkillBtn}${copyBtn}${role === 'user' && selectedData?.task?.workspaceKind === 'conversation' && /^(objective|followup)-/.test(key) ? `<button type="button" class="button button-quiet edit-chat" data-edit-chat="${escapeHTML(key)}" aria-label="Edit or rewind this message">Edit / rewind</button>` : ''}</header>${['declined','partial'].includes(outcome?.kind) ? `<p class="reply-outcome" title="${outcome.source === 'text_heuristic' ? 'Detected from reply wording; no retry decision is made by this label.' : 'Reported by provider'}">${escapeHTML(outcome.label)}</p>` : ''}${thinkingHtml}${attachmentsHtml}<div class="message-body">${body}</div>${scorecard}${raw ? `<details class="message-raw" data-disclosure="raw-${escapeHTML(key)}" ${openDetails.has(`raw-${key}`) ? 'open' : ''}><summary>Response details</summary><pre tabindex="0" role="region" aria-label="Model response details">${escapeHTML(pretty(raw))}</pre></details>` : ''}</div></article>`;
 }
 
 function shortUrlLabel(rawUrl) {
@@ -5180,12 +5314,17 @@ function renderTimeline(events, total, task) {
       const specNames = (cd.specialists || []).map(s => `${s.sigil || '✦'} ${s.name || s.slug}`).join(' · ');
       const bbHtml = entries.map(e => `<div class="conclave-bb-entry"><div class="conclave-bb-head"><strong>R${escapeHTML(e.round)} · ${escapeHTML(e.agentName || e.role)}</strong><span class="conclave-bb-kind">${escapeHTML(e.kind || 'finding')} · ${escapeHTML(e.modelLabel || 'Auto')}</span></div><p class="conclave-bb-excerpt">${escapeHTML(String(e.excerpt || '').slice(0, 600))}</p></div>`).join('');
       messages.push(`<details class="overseer-receipt conclave-verdict-receipt" data-disclosure="${escapeHTML(cKey)}" ${openDetails.has(cKey) ? 'open' : ''}><summary><span aria-hidden="true">✦</span><span class="overseer-receipt-title">Conclave · ${escapeHTML(cd.modeLabel || cd.mode || 'Council')} (${escapeHTML(cd.rounds || 2)} rounds)</span><span>${escapeHTML(specNames || `${entries.length} specialist contributions`)}${cd.durationMs ? ` · ${escapeHTML(duration(cd.durationMs))}` : ''}</span></summary><div class="overseer-receipt-body">${bbHtml || '<p class="field-help">No blackboard notes recorded.</p>'}</div></details>`);
-    } else if (event.type === 'subagent.completed' && event.data?.ok && event.data?.summary) {
+    } else if (event.type === 'subagent.completed' && event.data) {
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
       const sa = event.data;
       const key = `subagent-${event.id ?? event.seq}`;
-      messages.push(`<details class="subagent-card" data-disclosure="${escapeHTML(key)}" ${openDetails.has(key) ? 'open' : ''}><summary class="subagent-card-summary"><span class="subagent-badge">${escapeHTML(sa.role || 'explore')}</span><span class="subagent-provider">${escapeHTML(providerById(sa.providerId)?.label || sa.providerId || 'model')}</span><span class="subagent-meta">${escapeHTML(`${sa.calls || 1} call${sa.calls === 1 ? '' : 's'} · ${duration(sa.durationMs || 0)}`)}</span></summary><div class="subagent-card-body">${formatMessageBody(sa.summary, true)}</div></details>`);
+      const ok = sa.ok !== false;
+      const statusDot = ok ? '<span class="inline-worker-dot is-ok" aria-hidden="true">✓</span>' : '<span class="inline-worker-dot is-err" aria-hidden="true">!</span>';
+      const bodyMarkup = sa.summary
+        ? formatMessageBody(sa.summary, true)
+        : `<p class="field-help">${escapeHTML(sa.error || (ok ? 'Subagent completed with no summary.' : 'Subagent exited early.'))}</p>`;
+      messages.push(`<details class="subagent-card ${ok ? 'is-ok' : 'is-err'}" data-disclosure="${escapeHTML(key)}" ${openDetails.has(key) ? 'open' : ''}><summary class="subagent-card-summary">${statusDot}<span class="subagent-badge">${escapeHTML(sa.role || 'explore')}</span><span class="subagent-provider">${escapeHTML(providerById(sa.providerId)?.label || sa.providerId || 'model')}</span><span class="subagent-meta">${escapeHTML(`${sa.calls || 1} call${sa.calls === 1 ? '' : 's'} · ${duration(sa.durationMs || 0)}`)}</span></summary><div class="subagent-card-body">${bodyMarkup}<div class="subagent-card-foot"><button type="button" class="button button-quiet inline-worker-conclave-btn" data-open-conclave="1">Inspect in Conclave ↗</button></div></div></details>`);
     } else if (event.type === 'advisor.interjection' && event.data?.title) {
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
@@ -5312,101 +5451,264 @@ function renderTimeline(events, total, task) {
       ? `<div class="live-rail-thought" id="live-rail-thought">${escapeHTML(thoughtSnippet)}</div>`
       : '<div class="live-rail-thought hidden" id="live-rail-thought"></div>';
 
+    // Inline Parallel Subagent Pills & Live Worker Peek right inside active timeline
+    const workerMap = new Map();
+    for (const ev of fullTurnEvents) {
+      if (ev.type === 'subagent.started' && ev.data) {
+        const wid = String(ev.data.workerId || ev.id || ev.seq);
+        workerMap.set(wid, {
+          id: wid,
+          role: ev.data.role || 'explore',
+          providerId: ev.data.providerId || task.providerId || '',
+          prompt: String(ev.data.prompt || '').trim(),
+          status: 'running',
+          progress: 'Working…',
+          calls: 0,
+          durationMs: 0,
+          summary: '',
+        });
+      } else if (ev.type === 'subagent.progress' && ev.data) {
+        const wid = String(ev.data.workerId || '');
+        const w = workerMap.get(wid);
+        if (w) {
+          w.progress = String(ev.data.message || ev.data.tool || ev.data.status || w.progress).slice(0, 140);
+          if (Number.isFinite(ev.data.calls)) w.calls = ev.data.calls;
+        }
+      } else if (ev.type === 'subagent.completed' && ev.data) {
+        const wid = String(ev.data.workerId || ev.id || ev.seq);
+        const w = workerMap.get(wid) || {
+          id: wid,
+          role: ev.data.role || 'explore',
+          providerId: ev.data.providerId || '',
+          prompt: '',
+          calls: 0,
+          durationMs: 0,
+          summary: '',
+        };
+        w.status = ev.data.ok === false ? 'err' : 'ok';
+        w.providerId = ev.data.providerId || w.providerId;
+        w.calls = ev.data.calls || w.calls;
+        w.durationMs = ev.data.durationMs || 0;
+        w.summary = String(ev.data.summary || ev.data.error || '').trim();
+        w.progress = w.status === 'ok'
+          ? `${w.calls || 1} call${w.calls === 1 ? '' : 's'} · ${duration(w.durationMs)}`
+          : (ev.data.error || 'Exited');
+        workerMap.set(wid, w);
+      }
+    }
+    const turnWorkers = [...workerMap.values()];
+    let workersHtml = '';
+    if (turnWorkers.length) {
+      const activeWorkers = turnWorkers.filter(w => w.status === 'running').length;
+      const doneWorkers = turnWorkers.length - activeWorkers;
+      const workerPills = turnWorkers.map(w => {
+        const wKey = `worker-pill-${w.id}`;
+        const dotCls = w.status === 'running' ? 'is-running' : (w.status === 'err' ? 'is-err' : 'is-ok');
+        const dotSym = w.status === 'running' ? '◐' : (w.status === 'err' ? '!' : '✓');
+        const provLabel = providerById(w.providerId)?.label || w.providerId || 'Auto';
+        const peekBody = w.summary
+          ? formatMessageBody(w.summary, true)
+          : `<p class="inline-worker-prompt">${escapeHTML(w.prompt || 'Running parallel research…')}</p>`;
+        return `<details class="inline-worker-pill ${dotCls}" data-disclosure="${escapeHTML(wKey)}" ${openDetails.has(wKey) ? 'open' : ''}><summary class="inline-worker-summary"><span class="inline-worker-dot ${dotCls}" aria-hidden="true">${dotSym}</span><span class="subagent-badge">${escapeHTML(w.role)}</span><span class="inline-worker-model">${escapeHTML(provLabel)}</span><span class="inline-worker-status">${escapeHTML(w.progress)}</span></summary><div class="inline-worker-peek">${peekBody}</div></details>`;
+      }).join('');
+      workersHtml = `<div class="inline-worker-strip" aria-label="Parallel subagent workers"><div class="inline-worker-strip-head"><span class="inline-worker-strip-title"><span aria-hidden="true">⑂</span> Parallel workers · ${activeWorkers ? `${activeWorkers} running` : 'all finished'}${doneWorkers && activeWorkers ? ` · ${doneWorkers} done` : ''}</span><button type="button" class="button button-quiet inline-worker-conclave-btn" data-open-conclave="1">Conclave ↗</button></div><div class="inline-worker-grid">${workerPills}</div></div>`;
+    }
+
     const stepCountChip = combinedSteps.length ? `<span class="live-rail-count">${combinedSteps.length} ${combinedSteps.length === 1 ? 'step' : 'steps'}</span>` : '';
     const parsedTurnStart = fullTurnEvents[0]?.time ? Date.parse(fullTurnEvents[0].time) : NaN;
     const parsedUpdated = task.updatedAt ? Date.parse(task.updatedAt) : NaN;
     const turnAnchorTime = Number.isFinite(parsedTurnStart) ? parsedTurnStart : (streamTurnStartedAt || (Number.isFinite(parsedUpdated) ? parsedUpdated : Date.now()));
     const elapsedSec = Math.max(0, Math.floor((Date.now() - turnAnchorTime) / 1000));
     const elapsedLabel = elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s` : `${elapsedSec}s`;
-    messages.push(`<section class="live-work-rail" aria-label="Active agent progress"><div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span></span><div class="live-rail-head-right">${stepCountChip}<span class="live-work-elapsed" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span><span>Visualize</span></button></div></div>${thoughtTickerHtml}${planHtml}${trailHtml}</section><div id="stream-slot">${streamTaskId === task.id ? buildStreamPreviewHtml(openDetails) : ''}</div>`);
-  } else if (task.draining) messages.push('<div class="conversation-state">Stopping the previous request…</div>');
+    let liveRailHtml = '';
+    liveRailHtml = `<section class="live-work-rail" aria-label="Active agent progress"><div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span></span><div class="live-rail-head-right">${stepCountChip}<span class="live-work-elapsed" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span><span>Visualize</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}</section>`;
+    messages.__liveRailHtml = liveRailHtml;
+  } else if (task.draining) {
+    messages.__liveRailHtml = '<div class="conversation-state">Stopping the previous request…</div>';
+  }
   const lastReplyEvent = conversationEvents.findLast(e => e.type === 'model.response' && !e.data?.superseded && typeof (e.data?.response?.text || e.data?.text) === 'string');
   if (lastReplyEvent && !ACTIVE.has(task.status) && !task.draining && task.status !== 'cancelled') {
     const replyProv = lastReplyEvent.data?.providerId || task.providerId;
     const replyLabel = providerById(replyProv)?.label || replyProv || 'model';
     const showKeepRolling = task.status === 'waiting_input' && (task.blocker?.code === 'VENICE_OUTPUT_LIMIT' || task.outcome?.kind === 'partial');
-    messages.push(`<div class="report-refusal-bar">${showKeepRolling ? `<button type="button" class="button button-primary report-refusal-btn" data-continue-output="${escapeHTML(task.id)}" title="Continue seamlessly from where the output stopped">Keep rolling →</button>` : ''}${replyProv ? `<button type="button" class="button button-quiet report-refusal-btn" data-model-pref="pin" data-pref-id="${escapeHTML(replyProv)}" title="Pin ${escapeHTML(replyLabel)} higher in your waterfall">★ Prefer</button><button type="button" class="button button-quiet report-refusal-btn" data-model-pref="demote" data-pref-id="${escapeHTML(replyProv)}" title="Demote ${escapeHTML(replyLabel)} lower in your waterfall">⊘ Demote</button>` : ''}<button type="button" class="button button-quiet report-refusal-btn" data-report-refusal="${escapeHTML(task.id)}" title="Flag the last reply as a missed refusal to trigger G0DM0D3 retry/switch and train local refusal detection">↻ Missed refusal? Retry / Switch</button></div>`);
+    messages.__liveRailHtml = (messages.__liveRailHtml || '') + `<div class="report-refusal-bar">${showKeepRolling ? `<button type="button" class="button button-primary report-refusal-btn" data-continue-output="${escapeHTML(task.id)}" title="Continue seamlessly from where the output stopped">Keep rolling →</button>` : ''}${replyProv ? `<button type="button" class="button button-quiet report-refusal-btn" data-model-pref="pin" data-pref-id="${escapeHTML(replyProv)}" title="Pin ${escapeHTML(replyLabel)} higher in your waterfall">★ Prefer</button><button type="button" class="button button-quiet report-refusal-btn" data-model-pref="demote" data-pref-id="${escapeHTML(replyProv)}" title="Demote ${escapeHTML(replyLabel)} lower in your waterfall">⊘ Demote</button>` : ''}<button type="button" class="button button-quiet report-refusal-btn" data-report-refusal="${escapeHTML(task.id)}" title="Flag the last reply as a missed refusal to trigger G0DM0D3 retry/switch and train local refusal detection">↻ Missed refusal? Retry / Switch</button></div>`;
   }
-  panel.innerHTML = `<div class="conversation">${messages.join('')}</div>`;
-  if (codeBlockStates.size || codeBlockWrapStates.size) {
-    panel.querySelectorAll('.message[data-message]').forEach(msgEl => {
-      const mKey = msgEl.dataset.message;
-      msgEl.querySelectorAll('.message-code-block').forEach((blk, idx) => {
-        const key = `${mKey}::${idx}`;
-        if (codeBlockStates.has(key)) {
-          const shouldCollapse = codeBlockStates.get(key);
-          blk.classList.toggle('is-collapsed', shouldCollapse);
-          const btn = blk.querySelector('[data-collapse-code]');
-          if (btn) {
-            btn.setAttribute('aria-expanded', String(!shouldCollapse));
-            btn.textContent = shouldCollapse ? 'Expand' : 'Collapse';
-          }
-        }
-        if (codeBlockWrapStates.get(key)) {
-          const pre = blk.querySelector('pre.message-code');
-          const wrapBtn = blk.querySelector('[data-wrap-code]');
-          pre?.classList.add('is-wrapped');
-          if (wrapBtn) {
-            wrapBtn.setAttribute('aria-pressed', 'true');
-            wrapBtn.classList.add('is-active');
-          }
-        }
-      });
-    });
+
+  // Incremental DOM reconciliation: keep #timeline-history, #timeline-live-rail, and #stream-slot
+  // as persistent siblings so historical nodes & active streaming are never torn down on poll ticks.
+  let convEl = panel.querySelector(':scope > .conversation');
+  let historyEl = convEl?.querySelector(':scope > #timeline-history');
+  let liveRailEl = convEl?.querySelector(':scope > #timeline-live-rail');
+  let streamSlotEl = convEl?.querySelector(':scope > #stream-slot');
+  const sameTaskShell = Boolean(convEl && historyEl && liveRailEl && streamSlotEl && convEl.dataset.taskId === task.id);
+  if (!sameTaskShell) {
+    panel.innerHTML = `<div class="conversation" data-task-id="${escapeHTML(task.id)}"><div id="timeline-history"></div><div id="timeline-live-rail"></div><div id="stream-slot"></div></div>`;
+    convEl = panel.querySelector(':scope > .conversation');
+    historyEl = convEl.querySelector(':scope > #timeline-history');
+    liveRailEl = convEl.querySelector(':scope > #timeline-live-rail');
+    streamSlotEl = convEl.querySelector(':scope > #stream-slot');
   }
+
+  const quickHash = str => {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return `${str.length}:${(h >>> 0).toString(36)}`;
+  };
   const knownFiles = new Set((selectedData?.files || []).map(f => f.path));
-  if (knownFiles.size) {
-    const makeFileLinkBtn = (label, basePath, lineNum) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'inline-file-link';
-      btn.dataset.openWorkspaceFile = basePath;
-      if (Number.isInteger(lineNum) && lineNum > 0) btn.dataset.openWorkspaceLine = String(lineNum);
-      btn.title = lineNum ? `Open ${basePath} at line ${lineNum} in Files` : `Open ${basePath} in Files`;
-      btn.textContent = label;
-      return btn;
-    };
-    panel.querySelectorAll('.message-assistant .message-body :not(pre) > code').forEach(codeEl => {
-      const raw = codeEl.textContent.trim();
-      const cleaned = raw.replace(/^\.\//, '');
-      const lineMatch = /:L?(\d+)(?:[-–]L?\d+)?$/.exec(cleaned);
-      const basePath = cleaned.replace(/:L?\d+(?:[-–]L?\d+)?$/, '');
-      if (knownFiles.has(basePath)) {
-        codeEl.replaceWith(makeFileLinkBtn(raw, basePath, lineMatch ? Number(lineMatch[1]) : null));
-      }
-    });
-    // Also linkify @path or @path:L10 diff-comment tokens in user & assistant text nodes
-    const walker = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        if (!node.nodeValue || !node.nodeValue.includes('@')) return NodeFilter.FILTER_REJECT;
-        const p = node.parentElement;
-        if (!p || !p.closest('.message-body') || p.closest('pre, code, button, a, summary')) return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_ACCEPT;
-      }
-    });
-    const textNodes = [];
-    while (walker.nextNode()) textNodes.push(walker.currentNode);
-    const mentionRe = /(^|[\s([{"'])@((?:\.\/)?[A-Za-z0-9._/@-]+?)(?::L?(\d+)(?:[-–]L?\d+)?)?(?=$|[\s.,:;!?)\]}'"])/g;
-    for (const node of textNodes) {
-      const text = node.nodeValue;
-      let last = 0, m, changed = false;
-      const frag = document.createDocumentFragment();
-      while ((m = mentionRe.exec(text)) !== null) {
-        const prefix = m[1];
-        const basePath = m[2].replace(/^\.\//, '');
-        if (!knownFiles.has(basePath)) continue;
-        changed = true;
-        const start = m.index + prefix.length;
-        if (start > last) frag.append(text.slice(last, start));
-        const tokenLabel = m[0].slice(prefix.length);
-        frag.append(makeFileLinkBtn(tokenLabel, basePath, m[3] ? Number(m[3]) : null));
-        last = m.index + m[0].length;
-      }
-      if (changed) {
-        if (last < text.length) frag.append(text.slice(last));
-        node.replaceWith(frag);
+  const filesSig = knownFiles.size ? `${knownFiles.size}` : '0';
+  const isPlanReview = Boolean(task.planMode === true && task.blocker?.code === 'PLAN_READY' && !ACTIVE.has(task.status) && !TERMINAL.has(task.status) && !task.draining);
+  let lastAssistantIdx = -1;
+  if (isPlanReview) {
+    for (let j = messages.length - 1; j >= 0; j--) {
+      if (typeof messages[j] === 'string' && messages[j].includes('message-assistant')) {
+        lastAssistantIdx = j;
+        break;
       }
     }
+  }
+  const enhanceMessageNode = (node, isPlanCard = false) => {
+    if (!node || node.nodeType !== 1) return;
+    if (isPlanCard && node.classList.contains('message-assistant')) {
+      node.classList.add('is-plan-card');
+      const bodyEl = node.querySelector('.message-body');
+      if (bodyEl && !bodyEl.querySelector(':scope > .plan-card-badge')) {
+        const badge = document.createElement('div');
+        badge.className = 'plan-card-badge';
+        badge.innerHTML = '<span class="plan-card-badge-dot" aria-hidden="true">◈</span><span>Implementation Plan — hover any step to leave a note</span>';
+        bodyEl.prepend(badge);
+        const candidates = bodyEl.querySelectorAll('li, h2, h3, h4');
+        let added = 0;
+        for (const el of candidates) {
+          if (added >= 40) break;
+          if (el.closest('pre, code, .plan-card-badge, .message-code-block')) continue;
+          const rawLine = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          if (rawLine.length < 8) continue;
+          el.classList.add('plan-review-line');
+          const snippet = rawLine.slice(0, 88) + (rawLine.length > 88 ? '…' : '');
+          const noteBtn = document.createElement('button');
+          noteBtn.type = 'button';
+          noteBtn.className = 'plan-comment-btn';
+          noteBtn.dataset.planComment = snippet;
+          noteBtn.setAttribute('aria-label', `Add note on: ${snippet}`);
+          noteBtn.textContent = '+ Note';
+          el.appendChild(noteBtn);
+          added++;
+        }
+      }
+    }
+    if (codeBlockStates.size || codeBlockWrapStates.size) {
+      const msgEls = node.matches?.('.message[data-message]') ? [node] : [...node.querySelectorAll('.message[data-message]')];
+      msgEls.forEach(msgEl => {
+        const mKey = msgEl.dataset.message;
+        msgEl.querySelectorAll('.message-code-block').forEach((blk, idx) => {
+          const key = `${mKey}::${idx}`;
+          if (codeBlockStates.has(key)) {
+            const shouldCollapse = codeBlockStates.get(key);
+            blk.classList.toggle('is-collapsed', shouldCollapse);
+            const btn = blk.querySelector('[data-collapse-code]');
+            if (btn) {
+              btn.setAttribute('aria-expanded', String(!shouldCollapse));
+              btn.textContent = shouldCollapse ? 'Expand' : 'Collapse';
+            }
+          }
+          if (codeBlockWrapStates.get(key)) {
+            const pre = blk.querySelector('pre.message-code');
+            const wrapBtn = blk.querySelector('[data-wrap-code]');
+            pre?.classList.add('is-wrapped');
+            if (wrapBtn) {
+              wrapBtn.setAttribute('aria-pressed', 'true');
+              wrapBtn.classList.add('is-active');
+            }
+          }
+        });
+      });
+    }
+    if (knownFiles.size) {
+      const makeFileLinkBtn = (label, basePath, lineNum) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'inline-file-link';
+        btn.dataset.openWorkspaceFile = basePath;
+        if (Number.isInteger(lineNum) && lineNum > 0) btn.dataset.openWorkspaceLine = String(lineNum);
+        btn.title = lineNum ? `Open ${basePath} at line ${lineNum} in Files` : `Open ${basePath} in Files`;
+        btn.textContent = label;
+        return btn;
+      };
+      node.querySelectorAll('.message-assistant .message-body :not(pre) > code').forEach(codeEl => {
+        const raw = codeEl.textContent.trim();
+        const cleaned = raw.replace(/^\.\//, '');
+        const lineMatch = /:L?(\d+)(?:[-–]L?\d+)?$/.exec(cleaned);
+        const basePath = cleaned.replace(/:L?\d+(?:[-–]L?\d+)?$/, '');
+        if (knownFiles.has(basePath)) {
+          codeEl.replaceWith(makeFileLinkBtn(raw, basePath, lineMatch ? Number(lineMatch[1]) : null));
+        }
+      });
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, {
+        acceptNode(tn) {
+          if (!tn.nodeValue || !tn.nodeValue.includes('@')) return NodeFilter.FILTER_REJECT;
+          const p = tn.parentElement;
+          if (!p || !p.closest('.message-body') || p.closest('pre, code, button, a, summary')) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      });
+      const textNodes = [];
+      while (walker.nextNode()) textNodes.push(walker.currentNode);
+      const mentionRe = /(^|[\s([{"'])@((?:\.\/)?[A-Za-z0-9._/@-]+?)(?::L?(\d+)(?:[-–]L?\d+)?)?(?=$|[\s.,:;!?)\]}'"])/g;
+      for (const tn of textNodes) {
+        const text = tn.nodeValue;
+        let last = 0, m, changed = false;
+        const frag = document.createDocumentFragment();
+        while ((m = mentionRe.exec(text)) !== null) {
+          const prefix = m[1];
+          const basePath = m[2].replace(/^\.\//, '');
+          if (!knownFiles.has(basePath)) continue;
+          changed = true;
+          const start = m.index + prefix.length;
+          if (start > last) frag.append(text.slice(last, start));
+          const tokenLabel = m[0].slice(prefix.length);
+          frag.append(makeFileLinkBtn(tokenLabel, basePath, m[3] ? Number(m[3]) : null));
+          last = m.index + m[0].length;
+        }
+        if (changed) {
+          if (last < text.length) frag.append(text.slice(last));
+          tn.replaceWith(frag);
+        }
+      }
+    }
+  };
+
+  const existingChildren = [...historyEl.children];
+  for (let i = 0; i < messages.length; i++) {
+    const html = messages[i];
+    const isPlanCard = isPlanReview && i === lastAssistantIdx;
+    const hash = `${filesSig}:${isPlanCard ? 'P' : 'N'}:${quickHash(html)}`;
+    const prev = existingChildren[i];
+    if (prev && prev.dataset.tlHash === hash) continue;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html.trim();
+    const nextNode = tpl.content.firstElementChild;
+    if (!nextNode) continue;
+    nextNode.dataset.tlHash = hash;
+    enhanceMessageNode(nextNode, isPlanCard);
+    if (prev) historyEl.replaceChild(nextNode, prev);
+    else historyEl.appendChild(nextNode);
+  }
+  while (historyEl.children.length > messages.length) {
+    historyEl.lastElementChild.remove();
+  }
+
+  const nextLiveHtml = messages.__liveRailHtml || '';
+  const liveHash = quickHash(nextLiveHtml);
+  if (liveRailEl.dataset.tlHash !== liveHash) {
+    liveRailEl.dataset.tlHash = liveHash;
+    liveRailEl.innerHTML = nextLiveHtml;
+  }
+
+  const isStreamingThisTask = Boolean(ACTIVE.has(task.status) && streamTaskId === task.id && (streamText || streamThinking));
+  if (!isStreamingThisTask) {
+    if (streamSlotEl.innerHTML) streamSlotEl.innerHTML = '';
+  } else if (!streamSlotEl.firstElementChild) {
+    streamSlotEl.innerHTML = buildStreamPreviewHtml(openDetails);
   }
 }
 
@@ -7381,7 +7683,15 @@ function renderSelected(data, force = false, opts = {}) {
   document.body.classList.remove('is-home-view');
   manageStream(task);
   window.G0DBrowserLive?.syncTask(task);
-  const signature = JSON.stringify(data);
+  const signature = JSON.stringify([
+    task.id, task.version, task.eventSeq, task.epoch, task.status, task.updatedAt,
+    task.planMode, task.effort, task.providerId, task.title, task.completionKind,
+    Boolean(data.crewBusy), data.crew?.status || '',
+    (data.files || []).length, (data.diff || []).length, (data.sourceApplications || []).length,
+    task.pendingApproval?.id || null, task.blocker?.code || null, task.blocker?.message || null,
+    (task.todos || []).map(t => `${t.id}:${t.status}:${t.text}`).join('|'),
+    (task.pendingMessages || []).length,
+  ]);
   if (!force && signature === detailSignature) return;
   window.G0DConclave?.syncTask(task);
   window.G0DVisualizer?.onTaskChanged?.(task?.id);
@@ -7418,6 +7728,8 @@ function renderSelected(data, force = false, opts = {}) {
   const tierCounter = provider?.tier ? `<span title="Active provider tier"><strong>${escapeHTML(provider.tier)}</strong> tier</span>` : '';
   const modeCounter = `<span title="Execution mode"><strong>${escapeHTML(task.planMode ? 'Plan' : 'Build')}</strong> mode</span>`;
   $('#task-counters').innerHTML = `<span title="Model requests used / call limit"><strong>${escapeHTML(task.calls ?? 0)} / ${escapeHTML(task.policy?.maxCalls ?? '—')}</strong> calls</span><span title="Recovery attempts used / limit"><strong>${escapeHTML(task.recoveries ?? 0)} / ${escapeHTML(task.policy?.maxAttempts ?? '—')}</strong> recoveries</span>${tierCounter}${modeCounter}${usageHtml}`;
+  renderSovereigntySummary(task, events);
+  renderBranchLineage(task);
   const files = Array.isArray(data.files) ? data.files : [];
   const diff = Array.isArray(data.diff) ? data.diff : [];
   const eventCount = data.eventCount ?? events.length;
@@ -7436,9 +7748,12 @@ function renderSelected(data, force = false, opts = {}) {
   const progress = $('#task-progress');
   if (progress) progress.classList.toggle('hidden', !ACTIVE.has(task.status));
   renderTimeline(events, eventCount, task);
-  renderActivity(events, eventCount);
-  renderChanges(diff);
-  renderFiles(files);
+  if (currentTab === 'activity') { dirtyTabs.activity = false; renderActivity(events, eventCount); }
+  else dirtyTabs.activity = true;
+  if (currentTab === 'changes') { dirtyTabs.changes = false; renderChanges(diff); }
+  else dirtyTabs.changes = true;
+  if (currentTab === 'files') { dirtyTabs.files = false; renderFiles(files); }
+  else dirtyTabs.files = true;
   renderEvidence(task);
   loadCheckpoints(task);
   renderPolicy(task);
@@ -7469,9 +7784,9 @@ function renderStreamTextMarkup(text) {
     const lang = (fenceMatch[1] || 'code').toUpperCase();
     const codeBody = text.slice(fenceMatch.index + fenceMatch[0].length).replace(/\r?\n```\s*$/, '');
     const tail = codeBody.length > 4000 ? '…\n' + codeBody.slice(-4000) : codeBody;
-    return `<div class="message-body">${before ? `<p class="stream-text stream-prose">${escapeHTML(before)}</p>` : ''}<div class="stream-code-card"><div class="stream-code-head"><span>${escapeHTML(lang)}</span><span class="stream-code-meta">streaming · ${escapeHTML(codeBody.length.toLocaleString())} chars</span></div><pre class="stream-code-body">${escapeHTML(tail)}<span class="stream-cursor" aria-hidden="true"></span></pre></div></div>`;
+    return `<div class="message-body">${before ? `<div class="stream-md-prose">${formatMessageBody(before, true)}</div>` : ''}<div class="stream-code-card"><div class="stream-code-head"><span>${escapeHTML(lang)}</span><span class="stream-code-meta">streaming · ${escapeHTML(codeBody.length.toLocaleString())} chars</span></div><pre class="stream-code-body">${escapeHTML(tail)}<span class="stream-cursor" aria-hidden="true"></span></pre></div></div>`;
   }
-  return `<div class="message-body"><p class="stream-text">${escapeHTML(text)}<span class="stream-cursor" aria-hidden="true"></span></p></div>`;
+  return `<div class="message-body"><div class="stream-md-body">${formatMessageBody(text, true)}<span class="stream-cursor" aria-hidden="true"></span></div></div>`;
 }
 
 function formatLiveThinkingMeta(thinkingText, isActivelyThinking, isOpen) {
@@ -7558,6 +7873,8 @@ function scheduleStreamFlush() {
   });
 }
 
+let streamMdLastRenderAt = 0;
+let streamMdTrailTimer = null;
 function updateLiveStreamSlot() {
   const slot = $('#stream-slot');
   if (!slot) return;
@@ -7567,16 +7884,17 @@ function updateLiveStreamSlot() {
   if (!streamText && !streamThinking) { slot.innerHTML = ''; updateLatestButton(); return; }
   const existingThinking = $('.stream-thinking-body', slot);
   const existingCode = $('.stream-code-body', slot);
-  const existingText = $('.stream-text:not(.stream-prose)', slot);
+  const existingMd = $('.stream-md-body', slot);
   const wantsCodeCard = Boolean(streamText && /```[a-zA-Z0-9_.-]*\r?\n/.test(streamText) && (streamText.length - streamText.search(/```[a-zA-Z0-9_.-]*\r?\n/) > 1200));
   const needsStructure = (Boolean(streamThinking) !== Boolean(existingThinking))
-    || (Boolean(streamText) !== Boolean(existingText || existingCode))
+    || (Boolean(streamText) !== Boolean(existingMd || existingCode))
     || (wantsCodeCard !== Boolean(existingCode));
   if (needsStructure) {
     const liveDetails = $('.thinking-block.thinking-live', slot);
     const keepOpen = liveDetails ? liveDetails.open : streamThinkingExpanded;
     streamThinkingExpanded = keepOpen;
     slot.innerHTML = buildStreamPreviewHtml();
+    streamMdLastRenderAt = Date.now();
     const nextDetails = $('.thinking-block.thinking-live', slot);
     if (nextDetails) nextDetails.open = keepOpen;
   } else {
@@ -7606,19 +7924,16 @@ function updateLiveStreamSlot() {
       span.setAttribute('aria-hidden', 'true');
       existingCode.appendChild(span);
       if (nearInnerCode) existingCode.scrollTop = existingCode.scrollHeight;
-    } else if (existingText) {
-      const streamBody = existingText.closest('.stream-preview .message-body');
-      const nearInnerBody = !streamBody || (streamBody.scrollHeight - streamBody.scrollTop - streamBody.clientHeight < 60);
-      const cursor = $('.stream-cursor', existingText);
-      existingText.textContent = streamText;
-      if (cursor) existingText.appendChild(cursor);
-      else {
-        const span = document.createElement('span');
-        span.className = 'stream-cursor';
-        span.setAttribute('aria-hidden', 'true');
-        existingText.appendChild(span);
+    } else if (existingMd) {
+      const now = Date.now();
+      if (now - streamMdLastRenderAt >= 75 || streamText.length < 240) {
+        clearTimeout(streamMdTrailTimer);
+        streamMdTrailTimer = null;
+        streamMdLastRenderAt = now;
+        existingMd.innerHTML = `${formatMessageBody(streamText, true)}<span class="stream-cursor" aria-hidden="true"></span>`;
+      } else if (!streamMdTrailTimer) {
+        streamMdTrailTimer = setTimeout(() => { streamMdTrailTimer = null; scheduleStreamFlush(); }, 80);
       }
-      if (streamBody && nearInnerBody) streamBody.scrollTop = streamBody.scrollHeight;
     }
     const rateEl = $('.stream-live-rate', slot);
     if (rateEl && streamText) rateEl.textContent = formatStreamVelocity();
@@ -7977,8 +8292,20 @@ async function refresh() {
     } else if (selectedId) {
       const id = selectedId;
       const version = selectionVersion;
-      const detail = await api(`/api/tasks/${encodeURIComponent(id)}`);
-      if (id === selectedId && version === selectionVersion) renderSelected(detail);
+      const curTask = selectedData?.task?.id === id ? selectedData.task : null;
+      const qs = curTask
+        ? `?sinceVersion=${encodeURIComponent(curTask.version ?? 0)}&sinceEventSeq=${encodeURIComponent(curTask.eventSeq ?? 0)}&sinceEpoch=${encodeURIComponent(curTask.epoch ?? 0)}&sinceCrew=${encodeURIComponent(`${selectedData.crewBusy ? 1 : 0}:${selectedData.crew?.status || ''}:${(selectedData.sourceApplications || []).length}`)}`
+        : '';
+      const resp = await fetch(`/api/tasks/${encodeURIComponent(id)}${qs}`, {
+        headers: { 'Content-Type': 'application/json', 'X-G0D-Request': '1' },
+        cache: 'no-store',
+      });
+      if (resp.status !== 304) {
+        const type = resp.headers.get('content-type') ?? '';
+        const detail = type.includes('json') ? await resp.json() : { error: await resp.text() };
+        if (!resp.ok) throw Object.assign(new Error(typeof detail.error === 'string' ? detail.error : detail.error?.message ?? detail.message ?? `Request failed (${resp.status}).`), { status: resp.status });
+        if (id === selectedId && version === selectionVersion) renderSelected(detail);
+      }
     } else renderEmpty();
     if ($('#benchmark-dialog').open) renderBenchmark(state.benchmark);
     if ($('#about-dialog').open) renderAbout();
@@ -8260,33 +8587,102 @@ function renderBenchmark(value, force = false) {
   $('#benchmark-content').innerHTML = html;
 }
 
-async function saveTaskAsSkillAction(task, explicitName = '') {
-  if (!task?.id || stripActionBusy) return;
-  const defaultSlug = String(explicitName || task.title || task.objective || 'saved-workflow')
-    .toLowerCase()
-    .replace(/^✦\s*conclave\s*:\s*/i, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 36) || 'saved-workflow';
-  const chosen = explicitName || window.prompt('Save this run as a reusable slash skill (lowercase letters, digits, - or _):', defaultSlug);
-  if (!chosen || !chosen.trim()) return;
+let saveSkillTargetTask = null;
+
+async function submitSaveTaskSkill(task, { name, description = '', mode = '', instructions = '' }) {
+  if (!task?.id || stripActionBusy) return false;
+  const cleanName = String(name || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+  if (!cleanName) throw new Error('Enter a valid slash skill name (lowercase letters, digits, - or _).');
   stripActionBusy = true;
   renderTaskMetaStrip(task);
   try {
     const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/save-skill`, {
       method: 'POST',
-      body: JSON.stringify({ name: chosen.trim() }),
+      body: JSON.stringify({
+        name: cleanName,
+        description: String(description || '').trim(),
+        mode: mode || null,
+        instructions: String(instructions || '').trim(),
+      }),
     });
     await loadSkills(task.id);
     await refresh();
-    toast(`✦ Saved reusable skill ${res.skill?.command || `/${chosen.trim()}`} — type it in any chat!`);
-  } catch (err) {
-    toast(err?.message || 'Could not save skill.');
+    toast(`✦ Saved reusable skill ${res.skill?.command || `/${cleanName}`} — type it in any chat!`);
+    return true;
   } finally {
     stripActionBusy = false;
     if (selectedData?.task) renderTaskMetaStrip(selectedData.task);
   }
 }
+
+async function saveTaskAsSkillAction(task, explicitName = '', prefill = null) {
+  if (!task?.id || stripActionBusy) return;
+  const defaultSlug = String(explicitName || prefill?.name || task.title || task.objective || 'saved-workflow')
+    .toLowerCase()
+    .replace(/^✦\s*conclave\s*:\s*/i, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36) || 'saved-workflow';
+  if (explicitName && explicitName.trim()) {
+    try {
+      await submitSaveTaskSkill(task, {
+        name: explicitName.trim(),
+        description: prefill?.description || '',
+        mode: prefill?.mode || '',
+        instructions: prefill?.instructions || '',
+      });
+    } catch (err) {
+      toast(err?.message || 'Could not save skill.');
+    }
+    return;
+  }
+  const dlg = $('#save-skill-dialog');
+  if (!dlg) return;
+  saveSkillTargetTask = task;
+  const slugEl = $('#save-skill-slug');
+  const descEl = $('#save-skill-desc');
+  const modeEl = $('#save-skill-mode');
+  const instEl = $('#save-skill-instructions');
+  const errEl = $('#save-skill-error');
+  if (slugEl) slugEl.value = defaultSlug;
+  if (descEl) descEl.value = String(prefill?.description || task.title || task.objective || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+  if (modeEl) modeEl.value = prefill?.mode || '';
+  if (instEl) instEl.value = String(prefill?.instructions || '').trim().slice(0, 6000);
+  if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+  dismissDrawers();
+  if (!dlg.open) dlg.showModal();
+  slugEl?.focus();
+  slugEl?.select();
+}
+
+$('#save-skill-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const task = saveSkillTargetTask || selectedData?.task;
+  const errEl = $('#save-skill-error');
+  const submitBtn = $('#save-skill-submit');
+  if (!task) return;
+  if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+  if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Saving…'; }
+  try {
+    await submitSaveTaskSkill(task, {
+      name: $('#save-skill-slug')?.value || '',
+      description: $('#save-skill-desc')?.value || '',
+      mode: $('#save-skill-mode')?.value || '',
+      instructions: $('#save-skill-instructions')?.value || '',
+    });
+    $('#save-skill-dialog')?.close();
+    saveSkillTargetTask = null;
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err?.message || 'Could not save skill.';
+      errEl.classList.remove('hidden');
+    } else {
+      toast(err?.message || 'Could not save skill.');
+    }
+  } finally {
+    if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = 'Save /skill'; }
+  }
+});
 
 async function openBenchmark() {
   dismissDrawers();
@@ -8681,6 +9077,93 @@ document.addEventListener('click', (event) => {
       toast(err.message || 'Could not regenerate response.');
       regenBtn.disabled = false;
     });
+    return;
+  }
+  if (event.target.closest('[data-open-conclave]')) {
+    window.G0DConclave?.open?.();
+    return;
+  }
+  if (event.target.closest('[data-open-privacy-settings]')) {
+    openSettings('privacy');
+    return;
+  }
+  const saveTurnSkillBtn = event.target.closest('[data-save-turn-skill]');
+  if (saveTurnSkillBtn && selectedData?.task) {
+    const msgEl = saveTurnSkillBtn.closest('.message-assistant');
+    const msgText = msgEl?.querySelector('.copy-response[data-copy-text]')?.dataset.copyText || msgEl?.querySelector('.message-body')?.innerText || '';
+    const firstHeading = msgText.split('\n').map(l => l.replace(/^#+\s*/, '').trim()).find(Boolean) || '';
+    saveTaskAsSkillAction(selectedData.task, '', {
+      name: firstHeading.slice(0, 36) || selectedData.task.title || 'saved-playbook',
+      description: firstHeading.slice(0, 140) || selectedData.task.title || '',
+      instructions: msgText.trim(),
+    });
+    return;
+  }
+  const cmdRerunBtn = event.target.closest('[data-cmd-rerun]');
+  if (cmdRerunBtn) {
+    const cmd = String(cmdRerunBtn.dataset.cmdRerun || '').trim();
+    if (cmd) {
+      chooseTab('timeline');
+      const input = $('#composer-input');
+      if (input) {
+        input.value = `Re-run \`${cmd}\` and report the result.`;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+        try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
+        toast('Command loaded into composer — press Enter to re-run.');
+      }
+    }
+    return;
+  }
+  const cmdFixBtn = event.target.closest('[data-cmd-fix]');
+  if (cmdFixBtn) {
+    const cmd = String(cmdFixBtn.dataset.cmdFix || '').trim();
+    const exitCode = String(cmdFixBtn.dataset.cmdExit || '?');
+    const tail = String(cmdFixBtn.dataset.cmdOutput || '').trim();
+    if (cmd) {
+      chooseTab('timeline');
+      const input = $('#composer-input');
+      if (input) {
+        input.value = `Fix the failing command \`${cmd}\` (exit ${exitCode})${tail ? `:\n\`\`\`\n${tail}\n\`\`\`` : '.'}`;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+        try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
+        toast('Failing command loaded into composer — press Enter to fix.');
+      }
+    }
+    return;
+  }
+  const mermaidTabBtn = event.target.closest('[data-mermaid-tab]');
+  if (mermaidTabBtn) {
+    const blockEl = mermaidTabBtn.closest('.mermaid-inline-block');
+    const mode = mermaidTabBtn.dataset.mermaidTab === 'source' ? 'source' : 'diagram';
+    if (blockEl) {
+      blockEl.dataset.mermaidMode = mode;
+      blockEl.querySelectorAll('[data-mermaid-tab]').forEach(btn => {
+        const active = btn.dataset.mermaidTab === mode;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', String(active));
+      });
+      const canvasEl = blockEl.querySelector('.mermaid-inline-canvas');
+      const preEl = blockEl.querySelector('pre.message-code');
+      canvasEl?.classList.toggle('hidden', mode !== 'diagram');
+      preEl?.classList.toggle('hidden', mode !== 'source');
+    }
+    return;
+  }
+  const planCommentBtn = event.target.closest('[data-plan-comment]');
+  if (planCommentBtn) {
+    const snippet = String(planCommentBtn.dataset.planComment || '').trim();
+    const input = $('#composer-input');
+    if (input && snippet) {
+      const prefix = `Regarding plan step "${snippet}": `;
+      const existing = input.value.trim();
+      input.value = existing ? `${existing}\n${prefix}` : prefix;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+      try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
+      toast('Added plan note to composer — refine or approve when ready.');
+    }
     return;
   }
   const previewCodeBtn = event.target.closest('[data-preview-code]');
@@ -12164,6 +12647,18 @@ window.G0DVisualizer = (function initG0DVisualizer() {
 
   return { open, close, toggle, generate, scheduleTelemetryPush, onReadyEvent, onTaskChanged, isOpen: () => isOpen };
 })();
+
+window.addEventListener('godmode:theme-change', (event) => {
+  if (typeof window.renderMermaidToSvg !== 'function') return;
+  const baseTheme = event?.detail?.base || document.documentElement?.dataset?.theme || 'dark';
+  document.querySelectorAll('.mermaid-inline-block').forEach(blockEl => {
+    const codeEl = blockEl.querySelector('pre code');
+    const canvasEl = blockEl.querySelector('.mermaid-inline-canvas');
+    if (!codeEl || !canvasEl) return;
+    const svg = window.renderMermaidToSvg(codeEl.textContent, { theme: baseTheme });
+    if (svg) canvasEl.innerHTML = svg;
+  });
+});
 
 window.G0DApp = Object.freeze({
   getState: () => state,

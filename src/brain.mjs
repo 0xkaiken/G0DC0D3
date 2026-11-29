@@ -169,12 +169,20 @@ export function extractEpisodicMemories(task, events = [], { extraSecrets = null
 /**
  * Distills a completed task or Conclave run into a clean, reusable slash-command Skill (`/<slug>`).
  */
-export function distillTaskToSkill({ task, events = [], name = '', description = '', mode = null, extraSecrets = null } = {}) {
+export function distillTaskToSkill({ task, events = [], name = '', description = '', mode = null, instructions = '', extraSecrets = null } = {}) {
   if (!task) throw Object.assign(new Error('Task is required to create a skill.'), { code: 'INVALID_SKILL', status: 400 });
   const list = Array.isArray(events) ? events : [];
   const slug = slugifySkillName(name || task.title || task.objective || 'custom-workflow');
   const rawDesc = String(description || task.title || task.objective || '').replace(/\s+/g, ' ').trim();
   const cleanDesc = scrub(rawDesc, extraSecrets).slice(0, 180) || `Reusable workflow distilled from ${slug}`;
+  const customBody = scrub(String(instructions || '').trim(), extraSecrets).slice(0, 6000);
+  if (customBody) {
+    const effectiveMode = mode || (task.planMode ? 'plan' : (task.workspaceKind === 'conversation' ? 'any' : 'build'));
+    const body = customBody.includes('$ARGUMENTS')
+      ? customBody
+      : `# ${scrub(task.title || slug, extraSecrets)}\n\n## Target Input\n$ARGUMENTS\n\n## Instructions\n${customBody}`;
+    return { name: slug, description: cleanDesc, mode: effectiveMode, body };
+  }
 
   const toolsUsed = [...new Set(
     list

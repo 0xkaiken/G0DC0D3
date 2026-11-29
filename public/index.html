@@ -26,8 +26,8 @@
   <script src="/vendor/hljs-dockerfile.min.js"></script>
   <script src="/vendor/hljs-markdown.min.js"></script>
   <script src="/vendor/hljs-extra.js"></script>
-  <script src="/message-format.js" defer></script>
   <script src="/mermaid-lite.js" defer></script>
+  <script src="/message-format.js" defer></script>
   <script src="/file-preview.js" defer></script>
   <script src="/recovery.js" defer></script>
   <script src="/alerts.js" defer></script>
@@ -334,7 +334,8 @@
       <div class="inspector-title"><span>Task details</span><button type="button" class="icon-button" id="inspector-close" aria-label="Close task details">×</button></div>
       <section class="inspector-section evidence-section"><div class="section-title"><h2>Checks</h2></div><div id="evidence"><div class="inspector-empty"><span aria-hidden="true">◎</span><p>Select a task.</p></div></div></section>
       <section class="inspector-section instructions-section"><details class="task-contract"><summary>Task instructions <span aria-hidden="true">⌄</span></summary><p class="task-objective" id="selected-objective" tabindex="0" role="region" aria-label="Task objective. Scroll to read the full text."></p><div class="task-meta" id="task-meta"></div><div class="task-breadcrumb"><span>Task</span><code id="selected-id"></code><button class="icon-button copy-button" type="button" id="copy-id" aria-label="Copy task ID" title="Copy task ID"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6" y="6" width="10" height="11" rx="2"/><path d="M12 6V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg></button></div></details></section>
-      <section class="inspector-section usage-section"><h2>Usage</h2><div class="task-counters" id="task-counters"></div></section>
+      <section class="inspector-section usage-section"><h2>Usage &amp; Sovereignty</h2><div class="task-counters" id="task-counters"></div><div class="sovereignty-summary" id="sovereignty-summary" aria-label="Sovereignty and privacy summary"></div></section>
+      <section class="inspector-section branches-section hidden" id="branches-section"><div class="section-title"><h2>Branches</h2><span class="branches-count" id="branches-count"></span></div><div id="branches-list"></div></section>
       <section class="inspector-section checkpoints-section"><div class="section-title"><h2>Checkpoints</h2></div><div id="checkpoints-list"><p class="small-copy muted">Select a task.</p></div></section>
       <section class="inspector-section recovery-section"><h2>Recovery</h2><p id="inspector-recovery-state" class="small-copy"></p><button type="button" class="button button-secondary" id="inspector-recovery-settings">Recovery settings</button></section>
       <section class="inspector-section workspace-location"><h2>Working copy</h2><code id="workspace-path"></code></section>
@@ -580,6 +581,46 @@
     <div class="model-picker-footer"><button type="button" id="model-picker-manage">Manage models</button><span id="model-picker-count" role="status"></span><kbd>esc</kbd></div>
   </dialog>
   <dialog id="project-dialog" class="modal project-modal" aria-labelledby="project-dialog-title"><div class="modal-header"><h2 id="project-dialog-title">Project</h2><button type="button" class="icon-button" data-close="project-dialog" aria-label="Close project">×</button></div><div id="project-location"></div><div class="modal-footer"><button type="button" class="button button-secondary" id="project-new-task">New task in a project</button></div></dialog>
+  <dialog id="save-skill-dialog" class="modal save-skill-modal" aria-labelledby="save-skill-title">
+    <div class="modal-header">
+      <h2 id="save-skill-title">Save as reusable /skill</h2>
+      <button type="button" class="icon-button" data-close="save-skill-dialog" aria-label="Close Save as skill dialog">×</button>
+    </div>
+    <form id="save-skill-form" class="save-skill-form">
+      <div class="save-skill-field">
+        <label for="save-skill-slug">Slash command</label>
+        <div class="save-skill-slug-wrap">
+          <span class="save-skill-slash" aria-hidden="true">/</span>
+          <input id="save-skill-slug" class="input" type="text" required pattern="[a-z0-9][a-z0-9_-]{0,47}" placeholder="security-audit" autocomplete="off" spellcheck="false">
+        </div>
+        <p class="field-help">Lowercase letters, digits, hyphens, or underscores. Invoke it in any chat via <code>/name</code>.</p>
+      </div>
+      <div class="save-skill-row">
+        <div class="save-skill-field save-skill-field-grow">
+          <label for="save-skill-desc">Short description</label>
+          <input id="save-skill-desc" class="input" type="text" maxlength="180" placeholder="What this reusable workflow does">
+        </div>
+        <div class="save-skill-field">
+          <label for="save-skill-mode">Mode</label>
+          <select id="save-skill-mode" class="input">
+            <option value="">Auto</option>
+            <option value="any">Any</option>
+            <option value="plan">Plan</option>
+            <option value="build">Build</option>
+          </select>
+        </div>
+      </div>
+      <div class="save-skill-field">
+        <label for="save-skill-instructions">Instructions <span class="field-help-inline">(optional — leave blank to auto-distill full run)</span></label>
+        <textarea id="save-skill-instructions" class="input save-skill-textarea" rows="6" placeholder="Leave blank to automatically distill this task’s tools, commands, and playbook, or paste/edit exact instructions…"></textarea>
+      </div>
+      <p class="form-error hidden" id="save-skill-error" role="alert"></p>
+      <div class="modal-footer">
+        <button type="button" class="button button-quiet" data-close="save-skill-dialog">Cancel</button>
+        <button type="submit" class="button button-primary" id="save-skill-submit">Save /skill</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="command-palette-dialog" class="modal command-modal palette-modal" data-legacy-id="command-dialog" aria-label="Command palette">
     <div class="command-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><input id="palette-input" type="search" placeholder="Search actions, skills, or conversations…" aria-label="Search actions, skills, or conversations" role="combobox" aria-expanded="true" aria-controls="command-results" aria-autocomplete="list" autocomplete="off"><button type="button" class="icon-button" data-close="command-palette-dialog" aria-label="Close command palette">×</button></div>
     <div id="command-results" role="listbox" aria-label="Command palette results"></div><div class="command-footer"><span>↑ ↓ navigate</span><span>↵ open / run</span><span>esc close</span></div>

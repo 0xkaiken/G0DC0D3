@@ -787,13 +787,29 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         if(req.method==='GET'&&!action) {
           const task=runtime.getTask(id);
+          const crewSummary = runtime.crew.summary(id);
+          const crewBusyNow = runtime.crew.busy(id);
+          const sourceApps = runtime.sourceChanges.summaries(id);
+          const sinceV = url.searchParams.get('sinceVersion');
+          const sinceSeq = url.searchParams.get('sinceEventSeq');
+          const sinceEp = url.searchParams.get('sinceEpoch');
+          const sinceCrew = url.searchParams.get('sinceCrew');
+          const crewSig = `${crewBusyNow ? 1 : 0}:${crewSummary?.status || ''}:${sourceApps.length}`;
+          if (sinceV !== null && sinceSeq !== null && sinceEp !== null
+              && Number(sinceV) === Number(task.version ?? 0)
+              && Number(sinceSeq) === Number(task.eventSeq ?? 0)
+              && Number(sinceEp) === Number(task.epoch ?? 0)
+              && (sinceCrew === null || sinceCrew === crewSig)) {
+            res.writeHead(304, { 'cache-control': 'no-store' });
+            return res.end();
+          }
           let snapshot, workspaceExpired=false, snapshotWarning=null;
           try { snapshot=await runtime.snapshotTask(id); } catch(e) {
             if (e.code === 'ENOENT') { snapshot = { files: [], snapshotHash: '' }; workspaceExpired = true; }
             else if (e.code === 'SNAPSHOT_LIMIT' || e.code === 'SNAPSHOT_UNSUPPORTED') { snapshot = { files: [], snapshotHash: '' }; snapshotWarning = e.message; }
             else throw e;
           }
-          return send(res,200,{task:publicTask(task,runtime),crew:runtime.crew.summary(id),crewBusy:runtime.crew.busy(id),sourceApplications:runtime.sourceChanges.summaries(id),events:displayOutcomes(runtime.getRecentEvents(id,200)).map(value=>displayValue(value)),eventCount:task.eventSeq,displayLimits:{events:200,stringCharacters:32000,messageCharacters:200000,exportUrl:`/api/tasks/${id}/export`},operations:runtime.getOperations(id).slice(-100).map(value=>displayValue(value)),files:snapshot.files,diff:(workspaceExpired||snapshotWarning)?[]:fileDiff(task.initialSnapshot.files,snapshot.files),workspaceExpired,...(snapshotWarning?{snapshotWarning}:{})});
+          return send(res,200,{task:publicTask(task,runtime),crew:crewSummary,crewBusy:crewBusyNow,sourceApplications:sourceApps,events:displayOutcomes(runtime.getRecentEvents(id,200)).map(value=>displayValue(value)),eventCount:task.eventSeq,displayLimits:{events:200,stringCharacters:32000,messageCharacters:200000,exportUrl:`/api/tasks/${id}/export`},operations:runtime.getOperations(id).slice(-100).map(value=>displayValue(value)),files:snapshot.files,diff:(workspaceExpired||snapshotWarning)?[]:fileDiff(task.initialSnapshot.files,snapshot.files),workspaceExpired,...(snapshotWarning?{snapshotWarning}:{})});
         }
         if(req.method==='DELETE'&&!action) {
           await readBody(req);
@@ -896,7 +912,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         if(req.method==='POST'&&action==='save-skill') {
           const body=await readBody(req);
-          const result=await runtime.saveTaskAsSkill(id,{name:body.name||'',description:body.description||'',mode:body.mode||null});
+          const result=await runtime.saveTaskAsSkill(id,{name:body.name||'',description:body.description||'',mode:body.mode||null,instructions:body.instructions||''});
           return send(res,201,result);
         }
         if(req.method==='POST'&&['run','pause','resume','cancel','accept'].includes(action)) {

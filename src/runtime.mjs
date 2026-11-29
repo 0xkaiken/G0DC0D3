@@ -1806,7 +1806,7 @@ export class Runtime {
     this.store.appendEvent(id, 'memory.auto_learned', { count: savedTitles.length, titles: savedTitles, source: 'brain_v3' });
     return { learned: savedTitles.length, titles: savedTitles };
   }
-  async saveTaskAsSkill(id, { name = '', description = '', mode = null } = {}) {
+  async saveTaskAsSkill(id, { name = '', description = '', mode = null, instructions = '' } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const privacy = this.getPrivacy().settings || {};
     if (privacy.ephemeralSession === true) {
@@ -1820,6 +1820,7 @@ export class Runtime {
       name,
       description,
       mode,
+      instructions,
       extraSecrets: this.outboundSecrets?.(),
     });
     const skill = await saveUserSkill(this.store.dataDir, draft);

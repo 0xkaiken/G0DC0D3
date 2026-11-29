@@ -795,7 +795,12 @@
     const dock = dockEl();
     dock?.classList.toggle('is-expanded', isExpanded);
     const btn = document.getElementById('conclave-expand');
-    if (btn) btn.setAttribute('aria-pressed', String(isExpanded));
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(isExpanded));
+      btn.textContent = isExpanded ? '⤡' : '⤢';
+      btn.title = isExpanded ? 'Restore Conclave panel (Esc)' : 'Expand Conclave stage';
+      btn.setAttribute('aria-label', isExpanded ? 'Restore Conclave panel' : 'Expand Conclave stage');
+    }
     requestAnimationFrame(() => {
       if (activeLens === 'stage') drawStage();
       if (activeLens === 'timeline') drawTimeline();
@@ -1020,6 +1025,13 @@
       dock.classList.remove('is-expanded');
     }
     isExpanded = false;
+    const expBtn = document.getElementById('conclave-expand');
+    if (expBtn) {
+      expBtn.setAttribute('aria-pressed', 'false');
+      expBtn.textContent = '⤢';
+      expBtn.title = 'Expand Conclave stage';
+      expBtn.setAttribute('aria-label', 'Expand Conclave stage');
+    }
     document.body.classList.remove('conclave-open');
     updateHeaderBadge();
   }
