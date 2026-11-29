@@ -809,7 +809,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
           <form id="prompt-editor" hidden>
             <label for="prompt-tag">Command tag</label><input id="prompt-tag" placeholder="!GRADE" required maxlength="33" spellcheck="false" autocomplete="off">
             <label for="prompt-body">Instructions</label><textarea id="prompt-body" rows="7" maxlength="6000" required></textarea>
-            <details id="prompt-revision"><summary>Revise with Venice</summary>
+            <details id="prompt-revision"><summary>Draft with Overseer</summary>
               <label for="prompt-request">What should change?</label><textarea id="prompt-request" rows="2" maxlength="2000" placeholder="Give each criterion a score out of five."></textarea>
               <button type="button" id="prompt-propose" class="button button-secondary">Draft revision</button>
               <div id="prompt-proposal" hidden><label for="prompt-proposed">Suggested instructions</label><textarea id="prompt-proposed" rows="5" maxlength="6000"></textarea><button type="button" id="prompt-accept" class="button button-secondary">Use revision</button></div>

@@ -321,7 +321,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
       }
       if (req.method === 'POST' && url.pathname === '/api/prompt-commands/revise')
-        return send(res,200,await revisePromptCommand(providers,await readBody(req),runtime.outboundOptions()));
+        return send(res,200,await revisePromptCommand(providers,await readBody(req),{ ...runtime.outboundOptions(), overseerProvider: runtime._resolveOverseer?.()?.provider || null }));
       if(req.method==='GET' && url.pathname==='/api/state') {
         const sortBy = url.searchParams.get('sort') || null;
         const learning = runtime.getLearning();

@@ -56,14 +56,35 @@ export function createPromptCommands(store) {
 
 export async function revisePromptCommand(providers, body, outboundOpts = {}) {
   const prompt = field(body.prompt,'Prompt',6000), instruction = field(body.instruction,'Revision request',2000);
-  const provider = [...providers.values()].find(p => p.baseUrl === veniceEndpoint && p.protocol === 'openai-chat' && p.available && !p.closed && p.catalogChat);
-  if (!provider) throw fail('Connect Venice in Models to draft a revision.', 409);
-  const objective = 'Edit the reusable prompt in the following JSON according to the revision request. Return only the revised instructions as plain text. Do not carry out the prompt itself.\n' + JSON.stringify({prompt, instruction});
-  const choice = { ...provider, model: provider.model, maxOutputTokens: Math.min(provider.maxOutputTokens, 2000) };
-  const result = await provider.catalogChat(choice, { task: { objective, persona: 'focused' }, history: [] }, AbortSignal.timeout(60000), outboundOpts);
-  if (result.type !== 'message' || result.finish !== 'done') {
-    const status = result.code === 'PRIVACY_LOCAL_ONLY' || result.code === 'PRIVACY_STRICT_ZDR' ? 403 : 502;
-    throw fail(result.message || 'Venice could not return a complete revision.', status);
+  const all = [...providers.values()].filter(p => p && p.kind !== 'scripted' && p.available !== false && !p.closed && (typeof p.plainChat === 'function' || typeof p.catalogChat === 'function'));
+  const overseer = outboundOpts?.overseerProvider;
+  const provider = (overseer && overseer.available !== false && !overseer.closed && (typeof overseer.plainChat === 'function' || typeof overseer.catalogChat === 'function'))
+    ? overseer
+    : (all.find(p => p.baseUrl === veniceEndpoint && p.protocol === 'openai-chat' && p.catalogChat) || all[0]);
+  if (!provider) throw fail('Connect a model in Settings → Models (or configure Overseer) to draft a revision.', 409);
+  const systemPrompt = 'Edit the reusable prompt in the user JSON according to the revision request. Return ONLY the revised instructions as plain text. Do not carry out the prompt itself.';
+  const objective = `${systemPrompt}\n${JSON.stringify({prompt, instruction})}`;
+  const signal = AbortSignal.timeout(60000);
+  let result;
+  if (typeof provider.catalogChat === 'function' && provider.baseUrl === veniceEndpoint) {
+    const choice = { ...provider, model: provider.model, maxOutputTokens: Math.min(provider.maxOutputTokens || 2000, 2000) };
+    result = await provider.catalogChat(choice, { task: { objective, persona: 'focused' }, history: [] }, signal, outboundOpts);
+  } else {
+    result = await provider.plainChat({
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: JSON.stringify({ prompt, instruction }) },
+      ],
+      maxTokens: Math.min(provider.maxOutputTokens || 2000, 2000),
+      signal,
+      privacy: outboundOpts?.privacy,
+      onOutbound: outboundOpts?.onOutbound,
+      extraSecrets: outboundOpts?.extraSecrets,
+    });
   }
-  return {prompt:field(result.text,'Proposed prompt',6000), model:provider.model};
+  if (!result || result.type !== 'message' || (result.finish && result.finish !== 'done')) {
+    const status = result?.code === 'PRIVACY_LOCAL_ONLY' || result?.code === 'PRIVACY_STRICT_ZDR' ? 403 : 502;
+    throw fail(result?.message || 'Overseer could not return a complete revision.', status);
+  }
+  return {prompt:field(result.text,'Proposed prompt',6000), model:provider.label || provider.model || provider.id};
 }
