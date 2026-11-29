@@ -1203,10 +1203,15 @@ function renderTaskSettings(task) {
     }).join('')}</div>` : '<div class="panel-empty"><div><h3>No commands yet.</h3><p>Shell commands executed by the agent appear here.</p><button type="button" class="button button-secondary" data-command-settings>Command settings</button></div></div>';
     if (!ACTIVE.has(task?.status)) {
       panel.querySelectorAll('.terminal-live-block').forEach(el => el.remove());
+    } else {
+      panel.querySelectorAll('.terminal-live-block').forEach(el => {
+        if (el.dataset.taskId && el.dataset.taskId !== task?.id) el.remove();
+      });
     }
     if (panel.dataset.lastHtml !== nextHtml) {
-      const liveBlock = ACTIVE.has(task?.status) ? panel.querySelector('.terminal-live-block') : null;
-      if (liveBlock) liveBlock.remove();
+      const candidateLive = ACTIVE.has(task?.status) ? panel.querySelector('.terminal-live-block') : null;
+      const liveBlock = candidateLive && (!candidateLive.dataset.taskId || candidateLive.dataset.taskId === task?.id) ? candidateLive : null;
+      if (candidateLive) candidateLive.remove();
       panel.dataset.lastHtml = nextHtml;
       panel.innerHTML = nextHtml;
       if (liveBlock) {

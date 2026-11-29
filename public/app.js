@@ -241,7 +241,7 @@ function applyAppMode(mode, { notify = false, switchView = false } = {}) {
   }
   if (switchView && selectedData?.task && isCodingWorkspaceTask(selectedData.task)) {
     newConversation();
-  } else if (!selectedId && pendingProject?.path) {
+  } else if (pendingProject?.path) {
     setPendingProject(null, 'copy', { notify: false });
   } else {
     syncWorkspaceContext();
@@ -525,7 +525,7 @@ function syncAdaptiveCompactUI() {
   if (shell) {
     const w = Math.round(shell.getBoundingClientRect().width);
     const wasCompact = shell.classList.contains('composer-compact');
-    const enterThreshold = appMode === 'godcode' ? 680 : 540;
+    const enterThreshold = appMode === 'godcode' ? 720 : (selectedId ? 635 : 535);
     const exitThreshold = enterThreshold + 24;
     const manuallySquished = manualComposerHeight !== null && manualComposerHeight <= 72;
     const isCompact = manuallySquished || (w > 0 && (wasCompact ? w < exitThreshold : w < enterThreshold));
@@ -2433,12 +2433,18 @@ function chooseTab(name) {
   updateLatestButton();
 }
 
-function newConversation() {
+function newConversation({ keepPendingProject = false } = {}) {
   window.closeChatCode?.();
   if (document.body.classList.contains('inspector-open')) setInspector(false);
   lastDetectedArtifact = null;
   closeArtifactDock({ recordDismiss: false });
   composerAutocompleteState.hide?.();
+  if (!keepPendingProject && pendingProject) {
+    pendingProject = null;
+    pendingProjectPreview = null;
+    pendingProjectPreviewSeq += 1;
+    try { localStorage.removeItem(PENDING_PROJECT_KEY); } catch {}
+  }
   if (selectedId) captureComposerDraft();
   saveComposerDraft('welcome', '');
   const composerEl = $('#composer-input');
@@ -2454,6 +2460,7 @@ function newConversation() {
   commitFormOpen = false;
   splitPaneFile = null;
   diffCommentTarget = null;
+  fileJumpTarget = null;
   try { localStorage.setItem('g0dc0d3.selectedTask', 'welcome'); } catch { /* Optional preference. */ }
   chooseTab('timeline');
   renderTasks(true);
@@ -2636,6 +2643,10 @@ async function startConversation(raw, message = raw.trim()) {
       });
       createdId = task.id;
       recordRecentProject(attached.path, 'copy');
+      pendingProject = null;
+      pendingProjectPreview = null;
+      pendingProjectPreviewSeq += 1;
+      try { localStorage.removeItem(PENDING_PROJECT_KEY); } catch {}
       if (composerScope === 'welcome') clearComposerAttachments();
       if (composerDrafts.get('welcome') === raw) saveComposerDraft('welcome', '');
       if (composerScope === 'welcome' && $('#composer-input').value === raw) { $('#composer-input').value = ''; resizeComposer(); }
@@ -2654,13 +2665,23 @@ async function startConversation(raw, message = raw.trim()) {
       } catch (wtErr) {
         toast(`Chat started — worktree note: ${wtErr.message}`);
       }
+      pendingProject = null;
+      pendingProjectPreview = null;
+      pendingProjectPreviewSeq += 1;
+      try { localStorage.removeItem(PENDING_PROJECT_KEY); } catch {}
     }
     if (composerScope === 'welcome') clearComposerAttachments();
     if (composerDrafts.get('welcome') === raw) saveComposerDraft('welcome', '');
     if (composerScope === 'welcome' && $('#composer-input').value === raw) { $('#composer-input').value = ''; resizeComposer(); }
     state.tasks.unshift(task);
     if (!selectedId && version === selectionVersion) await selectTask(task.id);
-    await api(`/api/tasks/${encodeURIComponent(task.id)}/run`, { method: 'POST', body: '{}' });
+    const runRes = await api(`/api/tasks/${encodeURIComponent(task.id)}/run`, { method: 'POST', body: '{}' });
+    if (runRes?.task && selectedId === task.id && selectedData?.task?.id === task.id) {
+      selectedData = { ...selectedData, task: runRes.task };
+      renderControls(runRes.task);
+      renderComposer();
+      manageStream(runRes.task);
+    }
     await refresh();
   } catch (error) {
     composerErrors.set(createdId || 'welcome', error.message);
@@ -4576,11 +4597,13 @@ let sidebarFilter = 'all';
 
 function renderTasks(force = false) {
   if ($('#task-list .inline-rename-input')) return;
+  if (!force && $('#task-list .task-row-menu:not(.hidden)')) return;
   const query = $('#task-search').value.trim().toLowerCase();
   const hasChats = state.tasks.some(t => !isCodingWorkspaceTask(t));
   const hasProjects = state.tasks.some(t => isCodingWorkspaceTask(t));
   const showFilterBar = hasChats && hasProjects;
   if (!showFilterBar && sidebarFilter !== 'all') sidebarFilter = 'all';
+  setText('#sidebar-list-label', sidebarFilter === 'projects' ? 'Projects' : sidebarFilter === 'chats' ? 'Chats' : (showFilterBar ? 'Threads' : (hasProjects && !hasChats ? 'Projects' : 'Chats')));
   const filterBar = $('#sidebar-filter-bar');
   if (filterBar) {
     filterBar.classList.toggle('hidden', !showFilterBar);
@@ -5762,7 +5785,7 @@ function renderTimeline(events, total, task) {
   if (!isStreamingThisTask) {
     if (streamSlotEl.innerHTML) streamSlotEl.innerHTML = '';
   } else if (!streamSlotEl.firstElementChild) {
-    streamSlotEl.innerHTML = buildStreamPreviewHtml(openDetails);
+    streamSlotEl.innerHTML = buildStreamPreviewHtml();
     wireLiveThinkingScroll(streamSlotEl);
   }
 }
@@ -7406,6 +7429,7 @@ function renderFilePreview() {
     }
   }
   if (targetLine) {
+    fileJumpTarget = null;
     requestAnimationFrame(() => {
       const lineEl = $(`#file-preview [data-file-line="${targetLine}"]`);
       lineEl?.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -7987,6 +8011,7 @@ function updateLiveStreamSlot() {
     const liveDetails = $('.thinking-block.thinking-live', slot);
     const prevThinkPre = $('.stream-thinking-body', slot);
     const prevThinkScroll = prevThinkPre ? prevThinkPre.scrollTop : null;
+    const prevThinkHeight = prevThinkPre ? prevThinkPre.style.height : '';
     const keepOpen = liveDetails ? liveDetails.open : streamThinkingExpanded;
     streamThinkingExpanded = keepOpen;
     slot.innerHTML = buildStreamPreviewHtml();
@@ -7995,9 +8020,12 @@ function updateLiveStreamSlot() {
     if (nextDetails) nextDetails.open = keepOpen;
     wireLiveThinkingScroll(slot);
     const nextThinkPre = $('.stream-thinking-body', slot);
-    if (nextThinkPre && keepOpen) {
-      if (!streamThinkingPinned && prevThinkScroll !== null) nextThinkPre.scrollTop = prevThinkScroll;
-      else nextThinkPre.scrollTop = nextThinkPre.scrollHeight;
+    if (nextThinkPre) {
+      if (prevThinkHeight) nextThinkPre.style.height = prevThinkHeight;
+      if (keepOpen) {
+        if (!streamThinkingPinned && prevThinkScroll !== null) nextThinkPre.scrollTop = prevThinkScroll;
+        else nextThinkPre.scrollTop = nextThinkPre.scrollHeight;
+      }
     }
   } else {
     if (existingThinking) {
@@ -8076,19 +8104,23 @@ let streamLastTaskId = null;
 
 function manageStream(task) {
   const isActive = Boolean(task && ACTIVE.has(task.status));
-  syncLiveElapsedTimer(isActive);
   const shouldStream = Boolean(task && (isActive || window.G0DBrowserLive?.isOpen?.()));
   if (!isActive && (streamText || streamThinking || streamToolName)) {
     streamText = '';
     streamThinking = '';
     streamToolName = '';
     streamTextStartedAt = 0;
+    streamThinkingPinned = true;
+    streamThinkingTall = false;
     const slot = $('#stream-slot');
     if (slot) slot.innerHTML = '';
   }
   syncEnginePresence(task);
   if (shouldStream && streamTaskId !== task.id) {
-    if (streamLastTaskId === task.id && Date.now() < streamRetryUntil) return;
+    if (streamLastTaskId === task.id && Date.now() < streamRetryUntil) {
+      syncLiveElapsedTimer(isActive);
+      return;
+    }
     if (streamLastTaskId !== task.id) { streamBackoffMs = 0; streamRetryUntil = 0; streamLastTaskId = task.id; }
     disconnectStream();
     streamTaskId = task.id;
@@ -8096,8 +8128,10 @@ function manageStream(task) {
     streamThinking = '';
     streamThinkingExpanded = Boolean(qolPrefs.expandThinking);
     streamThinkingPinned = true;
+    streamThinkingTall = false;
     streamTurnStartedAt = Date.now();
     streamTextStartedAt = 0;
+    syncLiveElapsedTimer(isActive);
     syncEnginePresence(task);
     try {
       const source = new EventSource(`/api/tasks/${encodeURIComponent(task.id)}/stream`);
@@ -8113,6 +8147,8 @@ function manageStream(task) {
         streamThinking = '';
         streamToolName = '';
         streamTextStartedAt = 0;
+        streamThinkingPinned = true;
+        streamThinkingTall = false;
         updateLiveStreamSlot();
         syncEnginePresence(selectedData?.task || task);
         refresh();
@@ -8127,6 +8163,8 @@ function manageStream(task) {
             streamText = '';
             streamThinking = '';
             streamThinkingExpanded = Boolean(qolPrefs.expandThinking);
+            streamThinkingPinned = true;
+            streamThinkingTall = false;
             streamToolName = '';
             streamTurnStartedAt = Date.now();
             streamTextStartedAt = 0;
@@ -8160,7 +8198,10 @@ function manageStream(task) {
             streamToolName = delta.name || '';
             streamText = '';
             streamThinking = '';
+            streamThinkingPinned = true;
+            streamThinkingTall = false;
             streamTextStartedAt = 0;
+            $('#panel-commands')?.querySelectorAll('.terminal-live-block').forEach(el => el.remove());
             const ticker1 = $('#live-rail-thought');
             if (ticker1) { ticker1.textContent = ''; ticker1.classList.add('hidden'); }
             updateLiveStreamSlot();
@@ -8169,12 +8210,17 @@ function manageStream(task) {
             if (phaseEl) phaseEl.textContent = toolPhaseLabel(delta.name, delta.args).replace(/…$/, '');
           } else if (delta.type === 'command.chunk' && delta.text) {
             const panel = $('#panel-commands');
-            if (panel) {
+            if (panel && selectedId === task.id) {
               let live = panel.querySelector('.terminal-live-block');
+              if (live && live.dataset.taskId && live.dataset.taskId !== task.id) {
+                live.remove();
+                live = null;
+              }
               if (!live) {
                 const emu = panel.querySelector('.terminal-emulator') || (() => { panel.innerHTML = '<div class="terminal-emulator" role="log" aria-label="Terminal output"></div>'; return panel.querySelector('.terminal-emulator'); })();
                 live = document.createElement('div');
                 live.className = 'terminal-block terminal-live-block';
+                live.dataset.taskId = task.id;
                 live.innerHTML = `<div class="terminal-prompt"><span class="terminal-ps1">$</span><span class="terminal-cmd">${escapeHTML(delta.command || 'command')}</span><span class="terminal-exit">running…</span></div><pre class="terminal-output"></pre>`;
                 emu.append(live);
               }
@@ -8189,6 +8235,7 @@ function manageStream(task) {
             window.G0DVisualizer?.onReadyEvent(task.id, delta);
           } else if (delta.type === 'tool.completed') {
             streamToolName = '';
+            $('#panel-commands')?.querySelectorAll('.terminal-live-block').forEach(el => el.remove());
             syncEnginePresence(selectedData?.task || task);
             window.G0DVisualizer?.scheduleTelemetryPush(task.id);
             const phaseEl = $('.activity-phase-text') || $('.activity-label');
@@ -8238,6 +8285,8 @@ function manageStream(task) {
     } catch { disconnectStream(); }
   } else if (!shouldStream) {
     disconnectStream();
+  } else {
+    syncLiveElapsedTimer(isActive);
   }
 }
 function disconnectStream() {
@@ -8246,12 +8295,15 @@ function disconnectStream() {
   streamText = '';
   streamThinking = '';
   streamThinkingExpanded = false;
+  streamThinkingTall = false;
+  streamThinkingPinned = true;
   streamToolName = '';
   streamTurnStartedAt = 0;
   streamTextStartedAt = 0;
   syncLiveElapsedTimer(false);
   const slot = $('#stream-slot');
   if (slot) slot.innerHTML = '';
+  $('#panel-commands')?.querySelectorAll('.terminal-live-block').forEach(el => el.remove());
   syncEnginePresence(null);
 }
 window.syncActiveTaskStream = () => manageStream(selectedData?.task || null);
@@ -8285,6 +8337,7 @@ async function selectTask(id) {
     lastDetectedArtifact = null;
     splitPaneFile = null;
     diffCommentTarget = null;
+    fileJumpTarget = null;
     closeArtifactDock({ recordDismiss: false });
     window.G0DVisualizer?.onTaskChanged?.(id);
     composerAutocompleteState.hide?.();
@@ -8407,7 +8460,7 @@ async function refresh() {
       const version = selectionVersion;
       const curTask = selectedData?.task?.id === id ? selectedData.task : null;
       const qs = curTask
-        ? `?sinceVersion=${encodeURIComponent(curTask.version ?? 0)}&sinceEventSeq=${encodeURIComponent(curTask.eventSeq ?? 0)}&sinceEpoch=${encodeURIComponent(curTask.epoch ?? 0)}&sinceCrew=${encodeURIComponent(`${selectedData.crewBusy ? 1 : 0}:${selectedData.crew?.status || ''}:${(selectedData.sourceApplications || []).length}:${curTask.draining ? 1 : 0}:${(curTask.pendingMessages || []).length}:${(curTask.deferredMessages || []).length}`)}`
+        ? `?sinceVersion=${encodeURIComponent(curTask.version ?? 0)}&sinceEventSeq=${encodeURIComponent(curTask.eventSeq ?? 0)}&sinceEpoch=${encodeURIComponent(curTask.epoch ?? 0)}&sinceCrew=${encodeURIComponent(`${selectedData.crewBusy ? 1 : 0}:${selectedData.crew?.status || ''}:${(selectedData.sourceApplications || []).length}:${curTask.draining ? 1 : 0}:${(curTask.pendingMessages || []).length}:${(curTask.deferredMessages || []).length}:${curTask.sourceBusy ? 1 : 0}`)}`
         : '';
       const resp = await fetch(`/api/tasks/${encodeURIComponent(id)}${qs}`, {
         headers: { 'Content-Type': 'application/json', 'X-G0D-Request': '1' },
@@ -8775,10 +8828,18 @@ $('#save-skill-form')?.addEventListener('submit', async (event) => {
   const submitBtn = $('#save-skill-submit');
   if (!task) return;
   if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+  const rawSlug = ($('#save-skill-slug')?.value || '').trim();
+  if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(rawSlug)) {
+    const msg = 'Use lowercase letters, numbers, hyphens, or underscores (e.g. security-audit).';
+    if (errEl) { errEl.textContent = msg; errEl.classList.remove('hidden'); }
+    else toast(msg);
+    $('#save-skill-slug')?.focus();
+    return;
+  }
   if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Saving…'; }
   try {
     await submitSaveTaskSkill(task, {
-      name: $('#save-skill-slug')?.value || '',
+      name: rawSlug,
       description: $('#save-skill-desc')?.value || '',
       mode: $('#save-skill-mode')?.value || '',
       instructions: $('#save-skill-instructions')?.value || '',
@@ -8829,14 +8890,59 @@ function renderAbout() {
   el.innerHTML = nextHtml;
 }
 
+function closeAllTaskRowMenus() {
+  $$('.task-row-menu:not(.hidden)').forEach(m => {
+    m.classList.add('hidden');
+    m.style.top = '';
+    m.style.left = '';
+  });
+  $$('.task-item-row.menu-open').forEach(r => r.classList.remove('menu-open'));
+  $$('[data-task-menu-trigger][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+}
+
+function openTaskRowMenu(row, anchorPoint = null) {
+  if (!row) return;
+  const menu = row.querySelector('.task-row-menu');
+  const trigger = row.querySelector('[data-task-menu-trigger]');
+  if (!menu) return;
+  const wasOpen = !menu.classList.contains('hidden');
+  closeAllTaskRowMenus();
+  if (wasOpen && !anchorPoint) return;
+  menu.classList.remove('hidden');
+  row.classList.add('menu-open');
+  trigger?.setAttribute('aria-expanded', 'true');
+  const rect = (trigger && trigger.getBoundingClientRect().width > 0 ? trigger : row).getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const menuW = Math.max(152, Math.ceil(menuRect.width || 156));
+  const menuH = Math.max(84, Math.ceil(menuRect.height || 112));
+  const margin = 10;
+  let left = anchorPoint ? anchorPoint.x : (rect.right - menuW);
+  let top = anchorPoint ? anchorPoint.y : (rect.bottom + 4);
+  if (top + menuH > window.innerHeight - margin) {
+    top = anchorPoint ? Math.max(margin, anchorPoint.y - menuH - 4) : Math.max(margin, rect.top - menuH - 4);
+  }
+  if (left + menuW > window.innerWidth - margin) left = window.innerWidth - menuW - margin;
+  if (left < margin) left = margin;
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  menu.querySelector('.task-row-menu-item')?.focus({ preventScroll: true });
+}
+
+document.addEventListener('click', (event) => {
+  if (!event.target.closest('.task-row-menu') && !event.target.closest('[data-task-menu-trigger]')) {
+    closeAllTaskRowMenus();
+  }
+}, true);
+
 document.addEventListener('click', (event) => {
   $$('.task-more[open]').forEach(menu=>{if(!menu.contains(event.target)||event.target.closest('button,a'))menu.open=false;});
   const command = event.target.closest('[data-command-index]');
-  if (command) { runCommand(Number(command.dataset.commandIndex)); return; }
+  if (command) { event.stopPropagation(); event.stopImmediatePropagation(); runCommand(Number(command.dataset.commandIndex)); return; }
   const fileButton = event.target.closest('[data-open-file]');
-  if (fileButton) { fileSelections.set(selectedId,fileButton.dataset.openFile); renderFileTree(); renderFilePreview(); $$('.file-tree-item').find(item => item.dataset.openFile === fileSelections.get(selectedId))?.focus({preventScroll:true}); return; }
+  if (fileButton) { fileJumpTarget = null; fileSelections.set(selectedId,fileButton.dataset.openFile); renderFileTree(); renderFilePreview(); $$('.file-tree-item').find(item => item.dataset.openFile === fileSelections.get(selectedId))?.focus({preventScroll:true}); return; }
   const pageButton = event.target.closest('[data-file-page]');
   if (pageButton) {
+    fileJumpTarget = null;
     const pane = pageButton.dataset.pane || '';
     const path = pane === 'pane-right' ? splitPaneFile : fileSelections.get(selectedId);
     const key = pane ? `${selectedId}:${path}:${pane}` : `${selectedId}:${path}`;
@@ -8932,11 +9038,7 @@ document.addEventListener('click', (event) => {
     if (t) retitleTaskAction(t);
     return;
   }
-  const dismissRowMenus = () => {
-    $$('.task-row-menu:not(.hidden)').forEach(m => m.classList.add('hidden'));
-    $$('.task-item-row.menu-open').forEach(r => r.classList.remove('menu-open'));
-    $$('[data-task-menu-trigger][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
-  };
+  const dismissRowMenus = () => closeAllTaskRowMenus();
   const renameRowBtn = event.target.closest('[data-rename-task]');
   if (renameRowBtn) {
     event.stopPropagation();
@@ -9281,8 +9383,12 @@ document.addEventListener('click', (event) => {
       expandThinkBtn.title = nextTall ? 'Restore thinking box height' : 'Expand thinking box height';
       expandThinkBtn.setAttribute('aria-label', nextTall ? 'Restore thinking box height' : 'Expand thinking box height');
       const body = block.querySelector('.thinking-body');
-      if (body && block.classList.contains('thinking-live') && streamThinkingPinned) {
-        body.scrollTop = body.scrollHeight;
+      if (body) {
+        body.style.height = '';
+        if (block.classList.contains('thinking-live') && streamThinkingPinned) {
+          body.scrollTop = body.scrollHeight;
+          requestAnimationFrame(() => { if (streamThinkingPinned) body.scrollTop = body.scrollHeight; });
+        }
       }
     }
     return;
@@ -9308,10 +9414,20 @@ document.addEventListener('click', (event) => {
       liveDetails.open = true;
       liveDetails.classList.add('is-tall');
       const expBtn = liveDetails.querySelector('[data-expand-thinking]');
-      if (expBtn) { expBtn.setAttribute('aria-pressed', 'true'); expBtn.textContent = '⤡'; }
+      if (expBtn) {
+        expBtn.setAttribute('aria-pressed', 'true');
+        expBtn.textContent = '⤡';
+        expBtn.title = 'Restore thinking box height';
+        expBtn.setAttribute('aria-label', 'Restore thinking box height');
+      }
+      liveDetails.querySelector('[data-thinking-follow]')?.classList.add('hidden');
       liveDetails.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       const pre = liveDetails.querySelector('.thinking-body');
-      if (pre) pre.scrollTop = pre.scrollHeight;
+      if (pre) {
+        pre.style.height = '';
+        pre.scrollTop = pre.scrollHeight;
+        requestAnimationFrame(() => { if (streamThinkingPinned) pre.scrollTop = pre.scrollHeight; });
+      }
     }
     return;
   }
@@ -9405,32 +9521,11 @@ document.addEventListener('click', (event) => {
   }
   const close = event.target.closest('[data-close]');
   if (close) { document.getElementById(close.dataset.close)?.close(); return; }
-  function closeAllTaskRowMenus() {
-    $$('.task-row-menu:not(.hidden)').forEach(m => m.classList.add('hidden'));
-    $$('.task-item-row.menu-open').forEach(r => r.classList.remove('menu-open'));
-    $$('[data-task-menu-trigger][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
-  }
-  function openTaskRowMenu(row) {
-    if (!row) return;
-    const menu = row.querySelector('.task-row-menu');
-    const trigger = row.querySelector('[data-task-menu-trigger]');
-    if (!menu) return;
-    const wasOpen = !menu.classList.contains('hidden');
-    closeAllTaskRowMenus();
-    if (wasOpen) return;
-    menu.classList.remove('hidden');
-    row.classList.add('menu-open');
-    trigger?.setAttribute('aria-expanded', 'true');
-    menu.querySelector('.task-row-menu-item')?.focus({ preventScroll: true });
-  }
   const menuTrigger = event.target.closest('[data-task-menu-trigger]');
   if (menuTrigger) {
     event.stopPropagation();
     openTaskRowMenu(menuTrigger.closest('.task-item-row'));
     return;
-  }
-  if (!event.target.closest('.task-row-menu')) {
-    closeAllTaskRowMenus();
   }
   const taskButton = event.target.closest('[data-select-task]');
   if (taskButton) { selectTask(taskButton.dataset.selectTask); return; }
@@ -10303,7 +10398,7 @@ async function scanPendingProjectPreview(folderPath, { notifyOnResult = false } 
       pendingProject = null;
       try { localStorage.removeItem(PENDING_PROJECT_KEY); } catch {}
     }
-    renderComposer();
+    syncWorkspaceContext(null);
     if (notifyOnResult) toast(msg);
   }
   renderProjectPopover();
@@ -10367,8 +10462,7 @@ function handleDroppedFolderPath(folderPath) {
     toast(`Ready to attach ${projectBaseName(clean)} worktree.`);
     return;
   }
-  if (appMode !== 'godcode') applyAppMode('godcode', { persist: true, notify: false, switchView: false });
-  if (selectedId) newConversation();
+  if (selectedId) newConversation({ keepPendingProject: true });
   setPendingProject(clean, pendingProject?.mode || 'copy', { notify: true });
   $('#composer-input')?.focus();
 }
@@ -10386,7 +10480,7 @@ window.G0DAttachProjectFromPicker = (folder) => {
     });
     return;
   }
-  if (appMode !== 'godcode') applyAppMode('godcode', { persist: true, notify: false, switchView: false });
+  if (selectedId) newConversation({ keepPendingProject: true });
   setPendingProject(clean, pendingProject?.mode || 'copy', { notify: true });
   closeProjectPopover();
   $('#composer-input')?.focus();
@@ -11561,6 +11655,7 @@ document.addEventListener('keydown', (event) => {
     }
     return;
   }
+  if ($('.task-row-menu:not(.hidden)')) { closeAllTaskRowMenus(); consumeEsc(); return; }
   if (window.G0DVisualizer?.isOpen?.()) { window.G0DVisualizer.close(); consumeEsc(); return; }
   if (window.G0DConclave?.isOpen?.()) {
     if (!window.G0DConclave.handleEscape?.()) window.G0DConclave.close();
@@ -11585,17 +11680,9 @@ $('#task-list')?.addEventListener('contextmenu', (event) => {
   const row = event.target.closest('.task-item-row');
   if (!row || row.classList.contains('is-renaming')) return;
   event.preventDefault();
-  const menu = row.querySelector('.task-row-menu');
-  const trigger = row.querySelector('[data-task-menu-trigger]');
-  if (!menu) return;
-  $$('.task-row-menu:not(.hidden)').forEach(m => m.classList.add('hidden'));
-  $$('.task-item-row.menu-open').forEach(r => r.classList.remove('menu-open'));
-  $$('[data-task-menu-trigger][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
-  menu.classList.remove('hidden');
-  row.classList.add('menu-open');
-  trigger?.setAttribute('aria-expanded', 'true');
-  menu.querySelector('.task-row-menu-item')?.focus({ preventScroll: true });
+  openTaskRowMenu(row, { x: event.clientX, y: event.clientY });
 });
+$('#task-list')?.addEventListener('scroll', () => closeAllTaskRowMenus(), { passive: true });
 narrowLayout.addEventListener('change', (event) => {
   if (!event.matches) document.body.classList.remove('sidebar-open');
   syncPanels();

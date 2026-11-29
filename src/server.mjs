@@ -75,8 +75,10 @@ function publicTask(task,runtime) {
   return {...rest,pendingApproval:rest.pendingApproval||null,permissionRules:rest.permissionRules??null,todos:Array.isArray(rest.todos)?rest.todos:[],outcome:outcomeFor(task,runtime),crewBusy:Boolean(runtime?.crew.busy(task.id)),sourceBusy:Boolean(runtime?.sourceChanges.busy(task.id)),draining:!['running','recovering','verifying'].includes(task.status)&&Boolean(runtime?.runs.has(task.id)||runtime?.broker.locks.has(task.id))};
 }
 function taskSummary(task,runtime) {
-  const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,planMode,parentTaskId,version,eventSeq,importedFrom}=task;
-  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,importedFrom:importedFrom||null,outcome:outcomeFor(task,runtime)};
+  const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,planMode,parentTaskId,version,eventSeq,importedFrom,codeWorkspace}=task;
+  const cw = codeWorkspace ? { id: codeWorkspace.id || null, repository: codeWorkspace.repository || null, branch: codeWorkspace.branch || null } : null;
+  const draining = !['running','recovering','verifying'].includes(status) && Boolean(runtime?.runs.has(id) || runtime?.broker.locks.has(id));
+  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,codeWorkspace:cw,draining,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,importedFrom:importedFrom||null,outcome:outcomeFor(task,runtime)};
 }
 const DISPLAY_TEXT_KEYS = new Set(['text', 'message', 'thinking']);
 function displayValue(value, depth = 0, key = '') {
@@ -795,9 +797,10 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const sinceEp = url.searchParams.get('sinceEpoch');
           const sinceCrew = url.searchParams.get('sinceCrew');
           const isDrainingNow = !['running','recovering','verifying'].includes(task.status) && Boolean(runtime?.runs.has(id) || runtime?.broker.locks.has(id));
+          const sourceBusyNow = Boolean(runtime?.sourceChanges.busy(id));
           const pendingLen = Array.isArray(task.pendingMessages) ? task.pendingMessages.length : 0;
           const deferredLen = Array.isArray(task.deferredMessages) ? task.deferredMessages.length : 0;
-          const crewSig = `${crewBusyNow ? 1 : 0}:${crewSummary?.status || ''}:${sourceApps.length}:${isDrainingNow ? 1 : 0}:${pendingLen}:${deferredLen}`;
+          const crewSig = `${crewBusyNow ? 1 : 0}:${crewSummary?.status || ''}:${sourceApps.length}:${isDrainingNow ? 1 : 0}:${pendingLen}:${deferredLen}:${sourceBusyNow ? 1 : 0}`;
           if (sinceV !== null && sinceSeq !== null && sinceEp !== null
               && Number(sinceV) === Number(task.version ?? 0)
               && Number(sinceSeq) === Number(task.eventSeq ?? 0)

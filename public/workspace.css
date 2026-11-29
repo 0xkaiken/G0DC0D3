@@ -137,7 +137,7 @@ body[data-app-mode="godmode"] .welcome-mode-sub { display: none !important; }
 .sidebar-section-title { display: flex; align-items: center; gap: 7px; min-height: 2rem; margin: 0 9px 6px; color: var(--muted); font-size: .75rem; font-weight: 500; }
 .number-badge { margin-right: auto; font-size: .75rem; font-variant-numeric: tabular-nums; color: var(--muted); }
 .sidebar-section-title .icon-button { margin-right: -5px; min-width: 1.875rem; min-height: 1.875rem; width: 1.875rem; height: 1.875rem; font-size: 1.125rem; }
-.task-list { min-height: 7rem; flex: 1 1 auto; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #414145 transparent; }
+.task-list { min-height: 7rem; flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: #414145 transparent; }
 .task-item { display: flex; align-items: center; gap: 8px; width: 100%; margin: 2px 0; padding: 10px; border: 1px solid transparent; border-radius: 7px; background: transparent; text-align: left; }
 .task-item:hover { background: #232325; }
 .task-item.selected { background: #303034; }
@@ -371,8 +371,9 @@ body[data-app-mode="godmode"] .welcome-mode-sub { display: none !important; }
 .thinking-icon { color: var(--violet); font-size: .75rem; transition: transform .15s ease-out; }
 .thinking-block[open] .thinking-icon { transform: rotate(90deg); }
 .thinking-meta { margin-left: auto; color: var(--muted); font-size: .6875rem; font-variant-numeric: tabular-nums; }
-.thinking-body { margin: 0; padding: 8px 12px 10px; border-top: 1px solid var(--line-subtle); max-height: 240px; min-height: 88px; overflow-y: auto; overscroll-behavior: contain; resize: vertical; scrollbar-width: thin; white-space: pre-wrap; overflow-wrap: anywhere; font: .78rem/1.6 var(--mono); color: var(--text-secondary); transition: max-height .18s ease; }
-.thinking-block.is-tall .thinking-body { max-height: min(62vh, 640px); min-height: 220px; }
+.thinking-body { margin: 0; padding: 8px 12px 10px; border-top: 1px solid var(--line-subtle); min-height: 88px; max-height: min(82vh, 800px); overflow-y: auto; overscroll-behavior: contain; resize: vertical; scrollbar-width: thin; white-space: pre-wrap; overflow-wrap: anywhere; font: .78rem/1.6 var(--mono); color: var(--text-secondary); }
+.thinking-body:not([style*="height"]) { max-height: 220px; }
+.thinking-block.is-tall .thinking-body:not([style*="height"]) { max-height: min(62vh, 640px); min-height: 220px; }
 .thinking-expand-btn,
 .thinking-follow-btn {
   display: inline-flex;
@@ -403,6 +404,11 @@ body[data-app-mode="godmode"] .welcome-mode-sub { display: none !important; }
   background: rgba(148, 114, 245, .16);
   color: #e4dbff;
   font-weight: 500;
+}
+:root[data-theme="light"] .thinking-follow-btn {
+  border-color: rgba(109, 40, 217, .42);
+  background: rgba(124, 58, 237, .12);
+  color: #5b21b6;
 }
 .thinking-follow-btn.hidden {
   display: none;
@@ -11469,11 +11475,11 @@ body[data-workspace-tab="files"] #todo-strip {
   pointer-events: auto;
 }
 .task-row-menu {
-  position: absolute;
-  top: calc(100% + 2px);
-  right: 6px;
-  z-index: 65;
-  min-width: 148px;
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 260;
+  min-width: 152px;
   padding: 4px;
   border: 1px solid var(--control-line, var(--line));
   border-radius: 10px;

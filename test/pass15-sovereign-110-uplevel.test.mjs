@@ -42,7 +42,7 @@ test('server: GET /api/tasks/:id returns 304 Not Modified when version/seq/epoch
   const firstRes = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(taskId)}`, { headers: { 'X-G0D-Request': '1' } });
   assert.equal(firstRes.status, 200);
   const snap1 = await firstRes.json();
-  const crewSig = `${snap1.crewBusy ? 1 : 0}:${snap1.crew?.status || ''}:${(snap1.sourceApplications || []).length}:${snap1.task.draining ? 1 : 0}:${(snap1.task.pendingMessages || []).length}:${(snap1.task.deferredMessages || []).length}`;
+  const crewSig = `${snap1.crewBusy ? 1 : 0}:${snap1.crew?.status || ''}:${(snap1.sourceApplications || []).length}:${snap1.task.draining ? 1 : 0}:${(snap1.task.pendingMessages || []).length}:${(snap1.task.deferredMessages || []).length}:${snap1.task.sourceBusy ? 1 : 0}`;
   const q = new URLSearchParams({
     sinceVersion: String(snap1.task.version),
     sinceEventSeq: String(snap1.task.eventSeq),
