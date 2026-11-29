@@ -11,7 +11,7 @@ body { overflow: hidden; }
 .brand-name { color: var(--text); font-size: 1.28rem; line-height: 1; letter-spacing: .04em; display: inline-flex; align-items: center; transform: translateY(.5px); white-space: nowrap; }
 @font-face {
   font-family: "GodMode Display";
-  src: url("/brand-wordmark.ttf?v=2") format("truetype");
+  src: url("/brand-wordmark.ttf?v=3") format("truetype");
   font-weight: 700;
   font-display: swap;
 }
@@ -266,7 +266,7 @@ body[data-app-mode="godmode"] .welcome-mode-sub { display: none !important; }
 .message-user .message-avatar { color: var(--text-secondary); background: var(--panel-raised); border-color: var(--line); }
 .message-system .message-avatar { color: var(--muted); background: transparent; border-color: transparent; }
 .message-main { min-width: 0; flex: 1; }
-.message-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 25px; margin-bottom: 8px; }
+.message-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; max-width: 74ch; min-height: 25px; margin-bottom: 8px; }
 .message-author { color: var(--text); font-size: .8125rem; font-weight: 600; }
 .message-provider { min-width: 0; max-width: 100%; color: var(--muted); font-size: .6875rem; overflow-wrap: anywhere; }
 .message-time { margin-left: auto; color: var(--muted); font-size: .6875rem; font-variant-numeric: tabular-nums; }
@@ -1059,16 +1059,21 @@ dialog::backdrop { animation: backdropIn .2s ease-out; }
 /* Reply outcomes remain distinct from verified code completion. */
 .reply-outcome { color: var(--muted); font-size: .82rem; margin: 0 0 .65rem; font-weight: 600; }
 
-/* Copy response button */
+/* Message action cluster: calm hover-reveal aligned flush with message right edge */
 .message.message-assistant { position: relative; }
-.copy-response { position: static; width: 26px; height: 26px; padding: 4px; border: none; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; opacity: .55; transition: opacity .15s, background .15s, color .15s; flex: none; margin-left: 0; }
-.message-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-left: 6px; }
+.copy-response { position: static; width: 26px; height: 26px; padding: 4px; border: none; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; opacity: .72; transition: opacity .15s, background .15s, color .15s; flex: none; margin-left: 0; }
+.message-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-left: 6px; opacity: 0; transition: opacity .15s ease; }
 .message-actions .edit-chat { margin-left: 2px; padding: 3px 8px; font-size: .75rem; }
+.message:hover .message-actions,
+.message:focus-within .message-actions { opacity: 1; }
 .message:hover .copy-response,
-.message:focus-within .copy-response { opacity: .9; }
+.message:focus-within .copy-response { opacity: .82; }
 .copy-response:hover { opacity: 1 !important; background: rgba(193, 175, 255, .1); color: var(--text); }
 .copy-response svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .copy-response.copied { color: var(--lime); opacity: 1 !important; }
+@media (hover: none) {
+  .message-actions { opacity: 1; }
+}
 
 /* Hunk accept/reject buttons */
 .diff-hunk-header { display: flex; align-items: center; justify-content: space-between; }

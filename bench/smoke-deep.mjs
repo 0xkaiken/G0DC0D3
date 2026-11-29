@@ -318,9 +318,11 @@ try {
           if (msgs.length < 2) return null;
           let maxActionGap = 0;
           let maxActionYDrift = 0;
+          let maxHeaderOverhang = 0;
           let actionButtonsChecked = 0;
           const emptyBubbles = [];
           for (const msg of msgs) {
+            const hdrEl = msg.querySelector('.message-header');
             const btns = [...msg.querySelectorAll('.message-header button')].filter(b => {
               const r = b.getBoundingClientRect();
               return r.width > 0 && r.height > 0;
@@ -339,6 +341,10 @@ try {
             const body = msg.querySelector('.message-body');
             if (body) {
               const br = body.getBoundingClientRect();
+              if (hdrEl && br.width > 120) {
+                const overhang = Math.round(hdrEl.getBoundingClientRect().right - br.right);
+                if (overhang > maxHeaderOverhang) maxHeaderOverhang = overhang;
+              }
               if (br.height > 20 && !body.textContent.trim() && !body.querySelector('img, svg, canvas')) {
                 emptyBubbles.push(msg.dataset.message || 'unknown');
               }
@@ -410,7 +416,7 @@ try {
           }
           // Stylesheet load integrity
           const loadedSheets = [...document.styleSheets].filter(s => { try { return s.cssRules.length > 0; } catch { return true; } }).length;
-          return { msgs: msgs.length, actionButtonsChecked, maxActionGap, maxActionYDrift, emptyBubbles, stripUnusedPx, stripHeightSpread, tinyBtns, unlabeledIconBtns, collapsedSvgs, brokenImgs, dupIds, hdrHeight, composerOverflowBtns, microFonts, loadedSheets };
+          return { msgs: msgs.length, actionButtonsChecked, maxActionGap, maxActionYDrift, maxHeaderOverhang, emptyBubbles, stripUnusedPx, stripHeightSpread, tinyBtns, unlabeledIconBtns, collapsedSvgs, brokenImgs, dupIds, hdrHeight, composerOverflowBtns, microFonts, loadedSheets };
         })()`);
         if (geo) break;
         await new Promise((r) => setTimeout(r, 100));
@@ -419,6 +425,7 @@ try {
       assert.ok(geo.actionButtonsChecked >= 4, `Expected >=4 header action buttons rendered, got ${geo.actionButtonsChecked}`);
       assert.ok(geo.maxActionGap <= 12, `Message header action buttons scattered with ${geo.maxActionGap}px gap (max allowed 12px)`);
       assert.ok(geo.maxActionYDrift <= 4, `Message header action buttons vertically misaligned by ${geo.maxActionYDrift}px (max allowed 4px)`);
+      assert.ok(geo.maxHeaderOverhang <= 4, `Message header protrudes ${geo.maxHeaderOverhang}px past message bubble right edge (max allowed 4px)`);
       assert.deepEqual(geo.emptyBubbles, [], `Empty visible message bubbles found: ${geo.emptyBubbles.join(', ')}`);
       assert.ok(geo.stripUnusedPx <= 10, `Sidebar utility strip has ${geo.stripUnusedPx}px empty trailing gap (max allowed 10px)`);
       assert.ok(geo.stripHeightSpread <= 2, `Sidebar utility strip buttons uneven heights (${geo.stripHeightSpread}px spread)`);
