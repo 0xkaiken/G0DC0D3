@@ -738,7 +738,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if (browserCtrlMatch) {
         const taskId = decodeURIComponent(browserCtrlMatch[1]);
         const sub = browserCtrlMatch[2];
-        runtime.getTask(taskId);
+        const bTask = runtime.getTask(taskId);
+        if (mutation && bTask.crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
         if (req.method === 'GET' && sub === 'status') {
           return send(res, 200, runtime.broker.browser.getStatus(taskId));
         }
@@ -1190,10 +1191,12 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       server.closeIdleConnections();
       server.closeAllConnections?.();
       closePromise=(async()=>{
-        autopilot.close();
-        await dreams.shutdown();
-        await northStar.close();
-        await worktrees.close();
+        try { autopilot.close(); } catch {}
+        await Promise.allSettled([
+          Promise.resolve().then(() => dreams.shutdown()),
+          Promise.resolve().then(() => northStar.close()),
+          Promise.resolve().then(() => worktrees.close()),
+        ]);
         const outcomes=await Promise.allSettled([new Promise(resolve=>server.close(()=>resolve())),runtime.close(),benchmarkPromise]);
         await session.close();
         const failure=outcomes.find(value=>value.status==='rejected');if(failure)throw failure.reason;

@@ -1384,15 +1384,16 @@ try {
       await new Promise((r) => setTimeout(r, 250));
 
       const twinBefore = await ev(`(() => {
-        document.querySelector('#settings-toggle')?.click();
+        document.querySelector('#settings-open')?.click();
+        const dlgOpen = Boolean(document.querySelector('#settings-dialog')?.open);
         document.querySelector('[data-settings-tab="autonomy"]')?.click();
         const chk = document.querySelector('#settings-autopilot-default-twin');
-        if (!chk) return { ok: false, reason: 'missing checkbox' };
+        if (!chk) return { ok: false, dlgOpen, reason: 'missing checkbox' };
         const before = chk.checked;
         chk.click();
-        return { ok: true, before };
+        return { ok: dlgOpen, dlgOpen, before };
       })()`);
-      assert.equal(twinBefore.ok, true, `Settings defaultUseTwin missing: ${JSON.stringify(twinBefore)}`);
+      assert.equal(twinBefore.ok, true, `Settings dialog must open and expose defaultUseTwin: ${JSON.stringify(twinBefore)}`);
       await new Promise((r) => setTimeout(r, 350));
       const twinAfter = await ev(`(() => {
         const after = window.G0DApp?.getState?.()?.autopilotSettings?.defaultUseTwin;

@@ -527,9 +527,9 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             check.standardOutput = FileHandle.nullDevice
             check.standardError = FileHandle.nullDevice
             do {
-                try check.run()
                 let probeDone = DispatchSemaphore(value: 0)
                 check.terminationHandler = { _ in probeDone.signal() }
+                try check.run()
                 if probeDone.wait(timeout: .now() + 5.0) == .timedOut {
                     check.terminate()
                     continue
@@ -606,14 +606,25 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         process.standardError = runtimeLog
         process.terminationHandler = { [weak self] process in
             DispatchQueue.main.async {
-                guard let self = self, !self.quitting, self.runtimeProcess === process else { return }
-                self.runtimeProcess = nil
+                guard let self = self else { return }
+                if self.runtimeProcess === process {
+                    try? self.runtimeLog?.close()
+                    self.runtimeLog = nil
+                    self.runtimeStdinPipe = nil
+                    self.runtimeProcess = nil
+                }
+                guard !self.quitting else { return }
                 self.connectionEpoch += 1
-                self.runtimeStdinPipe = nil
                 self.showError("The local runtime stopped", "Exit status \(process.terminationStatus). Its diagnostic log is at \(log.path). Retry to restart from the saved task state.")
             }
         }
-        try process.run()
+        do {
+            try process.run()
+        } catch {
+            try? runtimeLog?.close()
+            runtimeLog = nil
+            throw error
+        }
         runtimeStdinPipe = stdinPipe
         runtimeProcess = process
         loadingTitle.stringValue = "Starting the portable runtime"

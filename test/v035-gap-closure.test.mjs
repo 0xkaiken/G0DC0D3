@@ -1517,6 +1517,22 @@ test('v0.3.6 Wave 6 Behavioral Regressions: draft() sampling clamping, nativeRep
       const css = await fs.readFile(path.resolve('public', f), 'utf8');
       assert.equal(/var\(--(danger|sans|accent|ok)\b/.test(css), false, `Undefined CSS token found in public/${f}`);
     }
+
+    // 12. safeWebSearch must redact Keychain/vault extraSecrets before outbound query leaves localhost
+    const { safeWebSearch } = await import('../src/web-fetch.mjs');
+    let capturedSearchUrl = '';
+    await safeWebSearch(
+      { query: 'debug mykey_super_secret_vault_token_9911 issue', limit: 1 },
+      {
+        privacy: { localOnly: false, redactOutboundSecrets: true },
+        extraSecrets: ['mykey_super_secret_vault_token_9911'],
+        fetchImpl: async (u) => {
+          capturedSearchUrl = String(u);
+          return new Response('<html><body></body></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+        },
+      }
+    );
+    assert.equal(capturedSearchUrl.includes('mykey_super_secret_vault_token_9911'), false, 'safeWebSearch must redact extraSecrets from outbound query URL');
   } finally {
     if (appSrv) await appSrv.close();
     await new Promise(resolve => wireSrv.close(resolve));

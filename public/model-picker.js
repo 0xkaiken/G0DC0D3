@@ -1123,4 +1123,8 @@ window.G0DApp = Object.freeze({
 });
 
 
-initializeSession();
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => initializeSession(), { once: true });
+} else {
+  initializeSession();
+}

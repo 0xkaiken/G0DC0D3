@@ -54,11 +54,14 @@ jobs:
           fi
 
       - name: Verify release tag matches package.json version
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' || inputs.tag != ''
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           pkg_ver="v$(node -p 'require("./package.json").version')"
-          if [ "${GITHUB_REF_NAME}" != "$pkg_ver" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${pkg_ver}" >&2
+          target_tag="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          if [ "$target_tag" != "$pkg_ver" ]; then
+            echo "Tag ${target_tag} does not match package.json version ${pkg_ver}" >&2
             exit 1
           fi
 
@@ -272,7 +275,7 @@ jobs:
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           notes_file="$RUNNER_TEMP/release-notes.md"
-          cat > "$notes_file" <<EOF
+          sed 's/^          //' > "$notes_file" <<EOF
           ## GODMODƎ ${TAG} (with GODCODƎ built in)
 
           Self-contained builds with Node.js 22 bundled — zero npm dependencies, zero telemetry.

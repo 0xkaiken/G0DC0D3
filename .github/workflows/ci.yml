@@ -42,7 +42,7 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          for f in src/*.mjs src/routes/*.mjs fixtures/*.mjs fixtures/probes/*.mjs public/*.js bench/*.mjs scripts/*.mjs test/*.test.mjs; do
+          for f in src/*.mjs src/routes/*.mjs fixtures/*.mjs fixtures/probes/*.mjs public/*.js bench/*.mjs scripts/*.mjs test/*.test.mjs test/helpers/*.mjs; do
             node --check "$f"
           done
           sh -n scripts/build-macos.sh scripts/package-macos.sh scripts/package-linux.sh

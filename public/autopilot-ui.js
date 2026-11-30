@@ -78,7 +78,8 @@
     const ap = task?.autopilot;
     if (!task || !ap?.active) {
       banner.classList.add('hidden');
-      if (banner.dataset.lastHtml !== '') {
+      if (banner.dataset.taskId !== '') {
+        banner.dataset.taskId = '';
         banner.dataset.lastHtml = '';
         banner.innerHTML = '';
       }
@@ -89,16 +90,21 @@
     const turns = `${Number(ap.turnsCompleted || 0)}/${Number(ap.maxTurns || 40)} turns`;
     const modeTag = ap.useTwin ? 'Overseer Twin' : 'Goal prompter';
     const milestoneClip = ap.milestone ? ` · Target: ${ap.milestone.length > 68 ? ap.milestone.slice(0, 65) + '…' : ap.milestone}` : '';
-    const html =
-      `<span class="autopilot-live-dot" aria-hidden="true"></span>` +
-      `<span class="autopilot-live-title">∞ Autopilot</span>` +
-      `<span class="autopilot-live-meta">${esc(`${modeTag} · ${rem} left · ${turns}${milestoneClip}`)}</span>` +
-      `<span class="autopilot-live-actions">` +
-        `<button type="button" class="button button-quiet autopilot-banner-btn" data-autopilot-task="${esc(task.id)}">Configure</button>` +
-        `<button type="button" class="button button-secondary autopilot-banner-btn is-danger" data-stop-autopilot-task="${esc(task.id)}">Stop</button>` +
-      `</span>`;
+    const metaText = `${modeTag} · ${rem} left · ${turns}${milestoneClip}`;
     banner.classList.remove('hidden');
-    if (banner.dataset.lastHtml !== html) {
+    const existingMeta = banner.dataset.taskId === task.id ? banner.querySelector('.autopilot-live-meta') : null;
+    if (existingMeta) {
+      if (existingMeta.textContent !== metaText) existingMeta.textContent = metaText;
+    } else {
+      const html =
+        `<span class="autopilot-live-dot" aria-hidden="true"></span>` +
+        `<span class="autopilot-live-title">∞ Autopilot</span>` +
+        `<span class="autopilot-live-meta">${esc(metaText)}</span>` +
+        `<span class="autopilot-live-actions">` +
+          `<button type="button" class="button button-quiet autopilot-banner-btn" data-autopilot-task="${esc(task.id)}">Configure</button>` +
+          `<button type="button" class="button button-secondary autopilot-banner-btn is-danger" data-stop-autopilot-task="${esc(task.id)}">Stop</button>` +
+        `</span>`;
+      banner.dataset.taskId = task.id;
       banner.dataset.lastHtml = html;
       banner.innerHTML = html;
     }
@@ -283,7 +289,8 @@
 
   $('#autopilot-form')?.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (!dialogTaskId) return;
+    const targetTaskId = dialogTaskId;
+    if (!targetTaskId) return;
     const errEl = $('#autopilot-error');
     const submitBtn = $('#autopilot-submit');
     if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
@@ -301,12 +308,12 @@
         stopCommand: ($('#autopilot-stop-cmd')?.value || '').trim(),
         pauseOnUserMessage: Boolean($('#autopilot-pause-human')?.checked),
       };
-      const res = await window.G0DApp.api(`/api/tasks/${encodeURIComponent(dialogTaskId)}/autopilot`, {
+      const res = await window.G0DApp.api(`/api/tasks/${encodeURIComponent(targetTaskId)}/autopilot`, {
         method: 'POST',
         body: JSON.stringify(payload),
       });
       $('#autopilot-dialog')?.close();
-      if (window.G0DApp.getSelectedId() === dialogTaskId && res?.task) {
+      if (window.G0DApp.getSelectedId() === targetTaskId && res?.task) {
         window.G0DApp.updateSelectedTask?.(res.task);
         renderBanner(res.task);
       }

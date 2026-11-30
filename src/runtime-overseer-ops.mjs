@@ -1140,17 +1140,23 @@ export class RuntimeOverseerOpsMixin {
         ]);
       }
       // Wipe persistent memories (including FTS5 shadow index & plaintext memory.md), scheduled jobs/runs,
-      // and both disk + in-memory Dreams & NorthStar state on full Burn Bag wipe.
-      try {
-        this.store.db.exec('DELETE FROM memories; DELETE FROM memories_fts; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;');
-      } catch {
-        try { this.store.db.exec('DELETE FROM memories; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;'); } catch {}
-      }
+      // benchmark artifacts, native runtime logs, and both disk + in-memory Dreams & NorthStar state on full Burn Bag wipe.
+      this.store.transaction(() => {
+        try {
+          this.store.db.exec('DELETE FROM memories; DELETE FROM memories_fts; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;');
+        } catch {
+          try { this.store.db.exec('DELETE FROM memories; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;'); } catch {}
+        }
+      });
       await fs.rm(join(this.store.dataDir, 'memory.md'), { force: true }).catch(() => {});
       await fs.rm(join(this.store.dataDir, 'dreams.json'), { force: true }).catch(() => {});
       await fs.rm(join(this.store.dataDir, 'dreams'), { recursive: true, force: true }).catch(() => {});
       await fs.rm(join(this.store.dataDir, 'dream-workspaces'), { recursive: true, force: true }).catch(() => {});
       await fs.rm(join(this.store.dataDir, 'northstar'), { recursive: true, force: true }).catch(() => {});
+      await fs.rm(join(this.store.dataDir, 'latest-benchmark.json'), { force: true }).catch(() => {});
+      await fs.rm(join(this.store.dataDir, 'benchmarks'), { recursive: true, force: true }).catch(() => {});
+      await fs.rm(join(this.store.dataDir, 'native-runtime.log'), { force: true }).catch(() => {});
+      await fs.rm(join(this.store.dataDir, 'native-runtime.log.prev'), { force: true }).catch(() => {});
       try { await this.dreams?.clearAll?.(); } catch {}
       try { await this.northStar?.clearAll?.(); } catch {}
       try { this.autopilot?.clearAll?.(); } catch {}

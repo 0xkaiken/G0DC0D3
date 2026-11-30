@@ -505,11 +505,15 @@ export class DreamManager {
 
   _persist() {
     const payload = JSON.stringify({ version: 1, dreams: [...this.dreams.values()] }, null, 2);
-    const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+    const tmpPath = `${this.filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
     this._saveQueue = this._saveQueue.then(async () => {
       await fs.mkdir(this.dataDir, { recursive: true });
-      await fs.writeFile(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
-      await fs.rename(tmpPath, this.filePath);
+      try {
+        await fs.writeFile(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+        await fs.rename(tmpPath, this.filePath);
+      } finally {
+        await fs.rm(tmpPath, { force: true }).catch(() => {});
+      }
     }).catch(() => {});
     return this._saveQueue;
   }
@@ -596,6 +600,9 @@ export class DreamManager {
   }
 
   async createDream(input = {}, { autoStart = false } = {}) {
+    if (this.runtime?.getPrivacy?.()?.settings?.ephemeralSession === true) {
+      throw dreamError('Overnight Dreams are disabled while Ephemeral / Burn Bag mode is active.', 'EPHEMERAL_SESSION', 400);
+    }
     if (this.dreams.size >= MAX_DREAMS) {
       throw dreamError(`Maximum of ${MAX_DREAMS} dreams reached. Delete an older dream first.`);
     }
@@ -616,8 +623,12 @@ export class DreamManager {
       if (!path.isAbsolute(sourceDir)) {
         throw dreamError('sourceDir must be an absolute directory path.', 'INVALID_SOURCE_DIR', 400);
       }
-      const resolvedSrc = path.resolve(sourceDir);
-      const resolvedData = path.resolve(this.dataDir);
+      let resolvedSrc;
+      try { resolvedSrc = await fs.realpath(sourceDir); } catch {
+        throw dreamError('sourceDir does not exist.', 'INVALID_SOURCE_DIR', 400);
+      }
+      let resolvedData = path.resolve(this.dataDir);
+      try { resolvedData = await fs.realpath(this.dataDir); } catch {}
       if (resolvedSrc === path.parse(resolvedSrc).root || resolvedSrc === resolvedData || resolvedSrc.startsWith(resolvedData + path.sep)) {
         throw dreamError('sourceDir cannot be the filesystem root or inside the GODMODƎ data directory.', 'INVALID_SOURCE_DIR', 400);
       }
@@ -680,6 +691,9 @@ export class DreamManager {
   }
 
   startDream(id) {
+    if (this.runtime?.getPrivacy?.()?.settings?.ephemeralSession === true) {
+      throw dreamError('Overnight Dreams cannot start while Ephemeral / Burn Bag mode is active.', 'EPHEMERAL_SESSION', 400);
+    }
     const dream = this.getDream(id);
     if (dream.status === 'running') return dream;
     const prevLoop = this.activeLoops.get(dream.id);
@@ -822,19 +836,26 @@ export class DreamManager {
         try {
           const workspace = path.join(this.dataDir, 'dream-workspaces', `${dream.id}-c${cycleIndex}`);
           await fs.mkdir(workspace, { recursive: true });
-          const excludedDirs = new Set(['.git', 'node_modules', '.g0dc0d3', 'dist', 'build', '.venv', 'venv', 'target', 'coverage', '.next', '.cache']);
+          const excludedDirs = new Set(['.git', 'node_modules', '.g0dc0d3', '.claude', '.opencode', 'dist', 'build', '.venv', 'venv', 'target', 'coverage', '.next', '.cache']);
           if (dream.sourceDir) {
             await fs.cp(dream.sourceDir, workspace, {
               recursive: true,
               filter: (src) => !excludedDirs.has(path.basename(src).toLowerCase()),
             });
           }
+          if (controller.abort || dream.status !== 'running' || !this.dreams.has(id)) {
+            await fs.rm(workspace, { recursive: true, force: true }).catch(() => {});
+            break;
+          }
           // Prune older cycle workspaces (keep current and previous cycle only) to prevent unbounded disk growth
           if (cycleIndex > 2) {
             const staleWs = path.join(this.dataDir, 'dream-workspaces', `${dream.id}-c${cycleIndex - 2}`);
             await fs.rm(staleWs, { recursive: true, force: true }).catch(() => {});
           }
-          const availableProviders = this.providers ? [...this.providers.keys()] : [...(this.runtime?.providers?.keys?.() || [])];
+          const provMap = this.providers || this.runtime?.providers;
+          const availableProviders = provMap
+            ? [...provMap.entries()].filter(([, p]) => p && p.available !== false && !p.closed).map(([pid]) => pid)
+            : [];
           const taskProviders = dream.localOnly
             ? [dream.providerId]
             : dream.providerId
@@ -852,6 +873,7 @@ export class DreamManager {
           dream.lastTaskId = task.id;
           await this._persist();
 
+          if (controller.abort || dream.status !== 'running' || !this.dreams.has(id)) break;
           const done = await this.runtime.run(task.id);
           if (controller.abort || dream.status !== 'running') break;
           const latest = this.runtime.store?.latestModelResponse?.(task.id);

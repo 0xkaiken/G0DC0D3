@@ -240,7 +240,8 @@ export class Runtime {
   listTasks() { return this.store.listTasks().filter(task => !task.crewMember); }
   getEvents(id, after = 0) { return this.store.getEvents(id, after); }
   getRecentEvents(id, limit = 80) {
-    const task = this.getTask(id);
+    const task = this.store._getTaskSlim ? this.store._getTaskSlim(id) : this.getTask(id);
+    if (!task) throw fault('TASK_NOT_FOUND', `Unknown task ${id}`);
     return task.historyExclusions?.length ? activeHistory(task, this.getEvents(id)).slice(-limit) : this.store.getRecentEvents(id, limit);
   }
   getOperations(id) { return this.store.getOperations(id); }
@@ -635,7 +636,18 @@ export class Runtime {
           ...(Array.isArray(message.attachments) && message.attachments.length ? { attachments: message.attachments } : {}),
         };
         const deferredProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
-        buildContext({ task: proposed, provider: deferredProvider, history: this.getRecentEvents(id, 120), totalHistoryCount: current.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(proposed), transparency: current.fixtureId ? null : this.getTransparencyConfig() });
+        const buildQueuedContext = (candidateTask) => buildContext({ task: candidateTask, provider: deferredProvider, history: this.getRecentEvents(id, 120), totalHistoryCount: current.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(candidateTask), transparency: current.fixtureId ? null : this.getTransparencyConfig() });
+        try {
+          buildQueuedContext(proposed);
+        } catch (ctxErr) {
+          if (ctxErr?.code === 'CONTEXT_LIMIT' && !current.fixtureId && typeof this._compactHybrid === 'function') {
+            const compacted = await this._compactHybrid(id, current, snapshot, 'followup_context_recovery', { allowSemantic: false, provider: deferredProvider });
+            if (compacted?.workingSummary) proposed.workingSummary = compacted.workingSummary;
+            buildQueuedContext(proposed);
+          } else {
+            throw ctxErr;
+          }
+        }
         this.store.updateTask(id, () => proposed, 'user.messages.applied', { ids: [message.id], contractVersion: proposed.contractVersion, source: 'owner', ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}) });
       } while (!controller.signal.aborted);
       this._promotePendingProviders(id);

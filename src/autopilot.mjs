@@ -404,16 +404,19 @@ export class ConversationAutopilotManager {
         summary: `Stop command blocked by permission gate (${perm?.action || 'deny'}): ${perm?.reason || 'requires explicit allow'}`,
       };
     }
+    const execStopCmd = () => runCommand(
+      task,
+      {
+        command: cmd,
+        cwd: '.',
+        timeoutMs: Math.min(60000, Number(task.execution?.timeoutMs) || 30000),
+      },
+      { privacy: this.runtime.getPrivacy().settings }
+    );
     try {
-      const res = await runCommand(
-        task,
-        {
-          command: cmd,
-          cwd: '.',
-          timeoutMs: Math.min(60000, Number(task.execution?.timeoutMs) || 30000),
-        },
-        { privacy: this.runtime.getPrivacy().settings }
-      );
+      const res = typeof this.runtime.broker?.serialize === 'function'
+        ? await this.runtime.broker.serialize(task.id, execStopCmd)
+        : await execStopCmd();
       return {
         ok: res.exitCode === 0 && !res.timedOut && !res.cancelled,
         exitCode: res.exitCode,
@@ -687,7 +690,19 @@ export class ConversationAutopilotManager {
         { turn: nextTurnNum, maxTurns: latest.autopilot.maxTurns, usedTwin: Boolean(decision.usedTwin), reason: decision.reason || '' }
       );
 
-      this.runtime.run(task.id).catch(() => {});
+      if (this._closed || !this._activeIds.has(task.id)) {
+        return { skipped: true, reason: 'stopped_mid_dispatch' };
+      }
+
+      this.runtime.run(task.id).catch((err) => {
+        try {
+          const cur = this.runtime.getTask(task.id);
+          if (cur?.status === 'queued') {
+            this.runtime.store.updateTask(task.id, c => { c.status = 'paused'; return c; });
+          }
+        } catch {}
+        this._recordFailureOrStop(task.id, err?.message || 'Autopilot run failed to start');
+      });
       return { continued: true, turn: nextTurnNum, prompt: decision.prompt, usedTwin: Boolean(decision.usedTwin), source: decision.source };
     } finally {
       this._inFlight.delete(taskId);

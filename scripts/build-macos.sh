@@ -17,7 +17,11 @@ cp LICENSE THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
 plutil -lint "$app/Contents/Info.plist"
 plutil -lint native/G0DM0D3.entitlements
 sign_identity="${G0D_CODESIGN_IDENTITY:--}"
-codesign --force --options runtime --entitlements native/G0DM0D3.entitlements --sign "$sign_identity" "$app"
+if [ "$sign_identity" = "-" ]; then
+  codesign --force --options runtime --entitlements native/G0DM0D3.entitlements --sign "$sign_identity" "$app"
+else
+  codesign --force --options runtime --timestamp --entitlements native/G0DM0D3.entitlements --sign "$sign_identity" "$app"
+fi
 codesign --verify --deep --strict "$app"
 # Finder caches bundle icons by path. Mark the rebuilt package as changed.
 touch "$app"
