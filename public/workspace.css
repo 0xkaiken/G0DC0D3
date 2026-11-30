@@ -1397,6 +1397,7 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 .welcome-dash-card-head { display: flex; align-items: center; gap: 6px; font-size: .68rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 .welcome-dash-card-icon { color: var(--signal, var(--violet)); font-size: .78rem; }
 .welcome-dash-card-val { font-size: 1.02rem; font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.welcome-dash-card[data-dash-kind="quote"] .welcome-dash-card-val { font-size: .84rem; font-weight: 550; line-height: 1.32; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .welcome-dash-card-sub { font-size: .72rem; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .welcome-dash-card-rm { position: absolute; top: 6px; right: 6px; opacity: 0; border: 0; background: transparent; color: var(--muted); font-size: .82rem; line-height: 1; padding: 2px 5px; border-radius: 5px; cursor: pointer; transition: opacity .14s ease, color .14s ease, background .14s ease; }
 .welcome-dash-card:hover .welcome-dash-card-rm,

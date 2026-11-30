@@ -1413,10 +1413,23 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
       const mm = String(Math.floor(st.remaining / 60)).padStart(2, '0');
       const ss = String(st.remaining % 60).padStart(2, '0');
       value = `${mm}:${ss}`;
-      sub = st.running ? 'Running · click to pause' : 'Click to start · dbl-click reset';
+      sub = st.running ? 'Running · click to pause' : (cw.sub || 'Click to start · dbl-click reset');
     } else if (cw.kind === 'counter') {
       const n = Number(cw.config?.count || 0);
-      value = cw.config?.unit ? `${n} ${cw.config.unit}` : String(n);
+      const goal = Number(cw.config?.goal || 0);
+      const unit = cw.config?.unit ? ` ${cw.config.unit}` : '';
+      value = goal > 0 ? `${n} / ${goal}${unit}` : `${n}${unit}`;
+    } else if (cw.kind === 'checklist') {
+      const items = Array.isArray(cw.config?.items) ? cw.config.items : [];
+      const doneCount = items.filter(it => it?.done).length;
+      const nextItem = items.find(it => it && !it.done);
+      value = `${doneCount} / ${items.length} done`;
+      sub = nextItem ? `Next: ${nextItem.text}` : 'All done · right-click reset';
+    } else if (cw.kind === 'quote' && Array.isArray(cw.config?.quotes) && cw.config.quotes.length) {
+      const idx = Math.max(0, Number(cw.config.index || 0)) % cw.config.quotes.length;
+      const q = cw.config.quotes[idx];
+      value = q.text || value;
+      sub = q.author ? `${q.author}${cw.config.quotes.length > 1 ? ' · click next' : ''}` : (cw.config.quotes.length > 1 ? 'Click for next quote' : sub);
     }
     cards.push({ id: cw.id, title: cw.title, icon: cw.icon || '✦', value, sub, kind: cw.kind, isPreset: false });
   }
@@ -1626,11 +1639,32 @@ function wireHomeDashboard() {
     } else if (cw.kind === 'counter') {
       cw.config = cw.config || {};
       cw.config.count = Number(cw.config.count || 0) + 1;
+      if (cw.config.goal && cw.config.count === Number(cw.config.goal)) {
+        toast(`${cw.title}: goal reached (${cw.config.goal})!`);
+      }
+      saveHomeDashState();
+      renderHomeDashboard();
+    } else if (cw.kind === 'checklist') {
+      cw.config = cw.config || {};
+      const items = Array.isArray(cw.config.items) ? cw.config.items : [];
+      const next = items.find(it => it && !it.done);
+      if (next) {
+        next.done = true;
+        if (items.every(it => it?.done)) toast(`${cw.title}: all items complete!`);
+      } else {
+        items.forEach(it => { if (it) it.done = false; });
+      }
+      saveHomeDashState();
+      renderHomeDashboard();
+    } else if (cw.kind === 'quote' && Array.isArray(cw.config?.quotes) && cw.config.quotes.length > 1) {
+      cw.config.index = (Number(cw.config.index || 0) + 1) % cw.config.quotes.length;
       saveHomeDashState();
       renderHomeDashboard();
     } else if (cw.kind === 'prompt_shortcut' && cw.config?.prompt) {
       const inp = $('#composer-input');
       if (inp) { inp.value = cw.config.prompt; inp.focus(); resizeComposer(); renderComposer(); }
+    } else if (cw.value) {
+      navigator.clipboard?.writeText?.(cw.value).then(() => toast(`Copied "${cw.title}"`)).catch(() => {});
     }
   });
   grid?.addEventListener('dblclick', (event) => {
@@ -1660,6 +1694,11 @@ function wireHomeDashboard() {
       event.preventDefault();
       cw.config = cw.config || {};
       cw.config.count = Math.max(0, Number(cw.config.count || 0) - 1);
+      saveHomeDashState();
+      renderHomeDashboard();
+    } else if (cw?.kind === 'checklist' && Array.isArray(cw.config?.items)) {
+      event.preventDefault();
+      cw.config.items.forEach(it => { if (it) it.done = false; });
       saveHomeDashState();
       renderHomeDashboard();
     }
