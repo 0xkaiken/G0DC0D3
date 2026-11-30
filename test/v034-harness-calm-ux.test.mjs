@@ -1,3 +1,4 @@
+import { readAppBundleJs } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -69,7 +70,7 @@ test('v0.3.4 sequential reads of different line ranges in a large file never tri
 
 test('v0.3.4 broker repo.read default window handles 32 KiB offset reads and 750-line slices + calm UX contracts', async () => {
   const brokerSrc = await fs.readFile(new URL('../src/broker.mjs', import.meta.url), 'utf8');
-  const appSrc = await fs.readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const appSrc = await readAppBundleJs();
   assert.ok(brokerSrc.includes('startLine + 749'), 'lineMode window should allow up to 750 lines per read');
   assert.ok(brokerSrc.includes('limit = call.args.limit || 32768'), 'offset mode default should be 32 KiB');
   assert.ok(!appSrc.includes('class="compact-summary-card"'), 'Main chat prose must not splash Compacted cards');

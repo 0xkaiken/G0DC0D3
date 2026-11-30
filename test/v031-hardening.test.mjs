@@ -1,3 +1,4 @@
+import { readAppBundleJs } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
@@ -444,7 +445,7 @@ test('v0.3.1 Wave 4: frontend prototype-safe language lookup, mermaid empty-acto
 test('v0.3.1 Projects UX uplevel: unified popover, native Browse…, auto-preview, recent/sticky state, and Finder folder drop', async () => {
   const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
   const html = await fs.readFile(path.join(repoRoot, 'public/index.html'), 'utf8');
-  const appJs = await fs.readFile(path.join(repoRoot, 'public/app.js'), 'utf8');
+  const appJs = await readAppBundleJs();
   const desktopJs = await fs.readFile(path.join(repoRoot, 'public/desktop.js'), 'utf8');
   const swift = await fs.readFile(path.join(repoRoot, 'native/main.swift'), 'utf8');
 

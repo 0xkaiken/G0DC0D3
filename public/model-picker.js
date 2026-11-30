@@ -1,0 +1,1126 @@
+/* G0DC0D3 Autocomplete, Unified Model Picker, Live Visualizer & App Bootstrap (split from app.js) */
+'use strict';
+
+
+/* ── Tab completion / autocomplete (/commands & @file) ────── */
+(function initTabComplete() {
+  const popup = $('#autocomplete-popup');
+  const input = $('#composer-input');
+  if (!popup || !input) return;
+
+  let acItems = [];
+  let acIndex = -1;
+  let acVisible = false;
+  let acTokenRange = null;
+
+  const SLASH_COMMANDS = [
+    { cmd: '/godmode', hint: 'Switch to GODMODƎ sovereign local chat interface' },
+    { cmd: '/godcode', hint: 'Switch to GODCODƎ autonomous coding & worktree workspace' },
+    { cmd: '/system', hint: 'Inspect & edit all system prompts and tool schemas' },
+    { cmd: '/prefill', hint: 'Open Prefills & Message Shaping (chat & reasoning prefills)' },
+    { cmd: '/models', hint: 'Model connections' },
+    { cmd: '/prompts', hint: 'Prompt library' },
+    { cmd: '/rewind', hint: 'Edit or rewind this conversation' },
+    { cmd: '/plan', hint: 'Switch to read-only Plan Mode' },
+    { cmd: '/build', hint: 'Switch to Build Mode (allow edits)' },
+    { cmd: '/effort', hint: 'Set thinking & planning effort (/effort fast | medium | high | max)' },
+    { cmd: '/fast', hint: 'Switch to Fast / Instant mode (skip todo planning)' },
+    { cmd: '/compact', hint: 'Compact context into fresh-eyes summary' },
+    { cmd: '/diff', hint: 'View workspace changes' },
+    { cmd: '/undo', hint: 'Rewind last git checkpoint (/undo [steps])' },
+    { cmd: '/rename', hint: 'Rename the current conversation (/rename New Title)' },
+    { cmd: '/fork', hint: 'Fork this conversation into a new task (/fork [title])' },
+    { cmd: '/export', hint: 'Copy Markdown transcript to clipboard' },
+    { cmd: '/import', hint: 'Migrate chat history from Claude Code, Codex, Antigravity, Gemini or exports' },
+    { cmd: '/overwatch', hint: 'Configure Overseer Overwatch security sweeps (Off / Daily / Active)' },
+    { cmd: '/sweep', hint: 'Run an immediate Overseer Overwatch security sweep' },
+    { cmd: '/advise', hint: 'Overseer Advisor — review or generate prompt, /skill & framework upgrades' },
+    { cmd: '/remember', hint: 'Save a note to persistent memory (/remember <note>)' },
+    { cmd: '/memory', hint: 'Search or manage persistent memory (/memory [query])' },
+    { cmd: '/skill', hint: 'Save reusable skill (/skill save <name> <instructions>)' },
+    { cmd: '/privacy', hint: 'Open Privacy & ZDR Shield (zero telemetry & egress controls)' },
+    { cmd: '/schedules', hint: 'Open Scheduled Jobs & Cron Automations (/cron)' },
+    { cmd: '/northstar', hint: 'Launch a multi-hour North Star AutoResearch hill-climb (/climb)' },
+    { cmd: '/autopilot', hint: 'Put this conversation on time-boxed or milestone Autopilot (1h–12h · Overseer Twin)' },
+    { cmd: '/cron', hint: 'Manage recurring cron jobs & timers' },
+    { cmd: '/alerts', hint: 'Configure optional sounds & desktop notifications' },
+    { cmd: '/mute', hint: 'Toggle Do Not Disturb (mute / unmute sounds & alerts)' },
+    { cmd: '/schemas', hint: 'Inspect & edit all 27 JSON tool schemas' },
+    { cmd: '/inject', hint: 'Open Prefills & Message Shaping lab' },
+    { cmd: '/model', hint: 'Choose or switch model route' },
+    { cmd: '/review', hint: 'Review current changes for bugs & tests' },
+    { cmd: '/test', hint: 'Run targeted tests & checks' },
+    { cmd: '/help', hint: 'Show available slash commands & shortcuts' },
+    { cmd: '/ultra', hint: 'Toggle Ultra-Plinian mode' },
+    { cmd: '/fixtures', hint: 'Browse test fixtures' },
+    { cmd: '/theme', hint: 'Switch UI theme (/theme obsidian | minimal | alabaster | dragons | psychedelic | hacker | synthwave | vesuvian | ancient | celestial)' },
+    { cmd: '/settings', hint: 'Open settings' },
+    { cmd: '/forge', hint: 'Forge a task-specific Megaprompt & rubric into the composer (/forge <prompt>)' },
+    { cmd: '/visualize', hint: 'Open bespoke Live Sidecar Visualizer for what the agent is doing (/visualize [refinement])' },
+    { cmd: '/browser', hint: 'Open Live Browser mirror (/browser window | headless | close)' },
+    { cmd: '/conclave', hint: 'Open The Conclave or launch directly (/conclave <mission> | roster | demo | forge)' },
+    { cmd: '/swarm', hint: 'Open The Conclave multi-agent swarm visualizer' },
+    { cmd: '/benchmark', hint: 'Run offline harness diagnostics' },
+    { cmd: '/clear', hint: 'Start a new conversation' },
+  ];
+
+  function formatFileBytes(bytes) {
+    if (!Number.isFinite(bytes)) return '';
+    return bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
+  }
+
+  function getCompletions(text, cursorPos) {
+    acTokenRange = null;
+    const beforeCursor = text.slice(0, cursorPos);
+    const atMatch = beforeCursor.match(/(?:^|\s)(@([^\s]*))$/);
+    if (atMatch) {
+      const token = atMatch[1];
+      const query = atMatch[2].toLowerCase();
+      const files = Array.isArray(selectedData?.files) ? selectedData.files : [];
+      if (files.length) {
+        acTokenRange = { start: cursorPos - token.length, end: cursorPos };
+        return files
+          .filter(f => !query || f.path.toLowerCase().includes(query))
+          .slice(0, 12)
+          .map(f => ({ value: `@${f.path} `, label: f.path, hint: formatFileBytes(f.bytes), kind: '@' }));
+      }
+      return [];
+    }
+    const trimmed = text.trimStart();
+    if (/^![A-Z0-9_+-]*$/i.test(trimmed)) return promptLibrary.filter(c=>c.tag.startsWith(trimmed.toUpperCase())).slice(0,12).map(c=>({value:c.tag+' ',label:c.tag,hint:c.prompt,kind:'!'}));
+    if (trimmed.startsWith('/') && !trimmed.includes(' ')) {
+      const query = trimmed.toLowerCase();
+      const builtIns = SLASH_COMMANDS
+        .filter(c => c.cmd.startsWith(query))
+        .map(c => ({ value: c.cmd, label: c.cmd, hint: c.hint, kind: '/' }));
+      const builtInSet = new Set(SLASH_COMMANDS.map(c => c.cmd));
+      const dynamicSkills = (state.skills || [])
+        .map(skill => {
+          const cmd = (skill.command || `/${skill.name}`).toLowerCase();
+          return {
+            value: `${cmd} `,
+            label: cmd,
+            hint: `${skill.scope === 'project' ? 'project' : 'skill'}${skill.description ? ` · ${skill.description}` : ''}`,
+            kind: 'skill',
+            scope: skill.scope || 'global',
+          };
+        })
+        .filter(s => !builtInSet.has(s.label) && (s.label.startsWith(query) || s.hint.toLowerCase().includes(query.slice(1))));
+      return [...dynamicSkills, ...builtIns].slice(0, 30);
+    }
+    return [];
+  }
+
+  function renderPopup() {
+    if (!acItems.length) { hidePopup(); return; }
+    popup.innerHTML = acItems.map((item, i) => {
+      const isFile = item.kind === '@';
+      const isSkill = item.kind === 'skill';
+      const kindPill = isFile
+        ? '<span class="ac-kind ac-kind-file">FILE</span>'
+        : isSkill
+          ? `<span class="ac-kind ac-kind-skill">${item.scope === 'project' ? 'PROJ' : 'SKILL'}</span>`
+          : '<span class="ac-kind ac-kind-cmd">CMD</span>';
+      let labelHtml;
+      if (isFile) {
+        const slash = item.label.lastIndexOf('/');
+        if (slash >= 0) {
+          const dir = item.label.slice(0, slash + 1);
+          const name = item.label.slice(slash + 1);
+          labelHtml = `<span class="ac-dir">${escapeHTML(dir)}</span><span class="ac-name">${escapeHTML(name)}</span>`;
+        } else {
+          labelHtml = `<span class="ac-name">${escapeHTML(item.label)}</span>`;
+        }
+      } else {
+        labelHtml = `<span class="ac-name">${escapeHTML(item.label)}</span>`;
+      }
+      return `<button type="button" class="autocomplete-item" role="option" data-ac-index="${i}" id="ac-option-${i}" tabindex="-1" aria-selected="${i === acIndex}">`
+        + kindPill
+        + `<span class="ac-label">${labelHtml}</span>`
+        + `<span class="ac-hint">${escapeHTML(item.hint)}</span></button>`;
+    }).join('');
+    popup.classList.remove('hidden');
+    popup.removeAttribute('aria-hidden');
+    acVisible = true;
+    composerAutocompleteState.visible = true;
+    input.setAttribute('aria-expanded', 'true');
+    input.setAttribute('aria-activedescendant','ac-option-'+acIndex);
+    popup.children[acIndex]?.scrollIntoView({block:'nearest'});
+  }
+
+  function hidePopup() {
+    popup.classList.add('hidden');
+    popup.setAttribute('aria-hidden', 'true');
+    acVisible = false;
+    composerAutocompleteState.visible = false;
+    acIndex = -1;
+    input.setAttribute('aria-expanded','false');
+    input.removeAttribute('aria-activedescendant');
+    acTokenRange = null;
+  }
+
+  let suppressNextInput = false;
+
+  function acceptItem(index) {
+    const item = acItems[index];
+    if (!item) return;
+    if (item.kind === '@' && acTokenRange) {
+      const before = input.value.slice(0, acTokenRange.start);
+      const after = input.value.slice(acTokenRange.end);
+      input.value = before + item.value + after;
+      const nextPos = before.length + item.value.length;
+      hidePopup();
+      suppressNextInput = true;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+      try { input.setSelectionRange(nextPos, nextPos); } catch {}
+      return;
+    }
+    input.value = item.value;
+    hidePopup();
+    suppressNextInput = true;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+    try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
+  }
+
+  composerAutocompleteState.hide = hidePopup;
+  composerAutocompleteState.accept = () => { if (acItems.length) acceptItem(acIndex >= 0 && acIndex < acItems.length ? acIndex : 0); };
+  composerAutocompleteState.shouldDeferEnter = () => {
+    if (!acVisible || !acItems.length) return false;
+    const item = acItems[acIndex >= 0 && acIndex < acItems.length ? acIndex : 0];
+    if (!item) return false;
+    if (item.kind === '@') return true;
+    if (item.kind === '/' || item.kind === 'skill') {
+      // If user already typed the exact slash command, let Enter submit & execute it.
+      return input.value.trim().toLowerCase() !== item.label.toLowerCase();
+    }
+    return false;
+  };
+  composerAutocompleteState.handleKeydown = (event) => {
+    if (!acVisible || !acItems.length || event.isComposing || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return false;
+    const activeIdx = acIndex >= 0 && acIndex < acItems.length ? acIndex : 0;
+    const activeItem = acItems[activeIdx];
+    const isExactSlash = (activeItem?.kind === '/' || activeItem?.kind === 'skill')
+      && input.value.trim().toLowerCase() === activeItem.label.toLowerCase();
+    if (event.key === 'Tab' || (event.key === 'Enter' && ['!', '/', '@', 'skill'].includes(activeItem?.kind) && !isExactSlash)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      acceptItem(activeIdx);
+      return true;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      acIndex = (activeIdx + (event.key === 'ArrowDown' ? 1 : -1) + acItems.length) % acItems.length;
+      renderPopup();
+      return true;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      hidePopup();
+      return true;
+    }
+    if (event.key === 'Enter') {
+      hidePopup();
+      return false;
+    }
+    return false;
+  };
+
+  function updateCompletions() {
+    if (suppressNextInput) { suppressNextInput = false; return; }
+    const text = input.value;
+    if (!text.trim()) { hidePopup(); return; }
+    const cursorPos = typeof input.selectionStart === 'number' ? input.selectionStart : text.length;
+    acItems = getCompletions(text, cursorPos);
+    acIndex = acItems.length ? 0 : -1;
+    renderPopup();
+  }
+
+  input.addEventListener('input', updateCompletions);
+  input.addEventListener('blur',()=>{ if (!popup.matches(':hover')) hidePopup(); });
+  document.addEventListener('close',hidePopup,true);
+
+  popup.addEventListener('mousedown', (event) => {
+    if (event.target.closest('[data-ac-index]')) event.preventDefault();
+  });
+  popup.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-ac-index]');
+    if (btn) acceptItem(Number(btn.dataset.acIndex));
+  });
+
+  document.addEventListener('click', (event) => {
+    if (acVisible && !popup.contains(event.target) && event.target !== input) hidePopup();
+  });
+})();
+
+/* One selection surface for the composer and Settings. */
+let pickerScope = null;
+let pickerReturnFocus = null;
+let pickerModels = [];
+let pickerIndex = 0;
+let pickerLoading = false;
+let pickerProviderFilter = 'all';
+let recentModels = [];
+try { const saved = JSON.parse(localStorage.getItem('g0dc0d3.recentModels') || '[]'); if (Array.isArray(saved)) recentModels = saved.filter(id => typeof id === 'string').slice(0, 5); } catch {}
+
+function modelSelectionLock(task) {
+  if (!task) return '';
+  if (isCrewBusy(task)) return 'Finish or dismiss the crew to change models.';
+  if (task.draining) return 'Workspace work is still settling; try again in a moment.';
+  if (TERMINAL.has(task.status) && !(task.workspaceKind === 'conversation' && ['answered', 'imported'].includes(task.completionKind))) return 'Send a follow-up to continue this task before changing models.';
+  return '';
+}
+
+function pickerTask() { return pickerScope && selectedData?.task?.id === pickerScope ? selectedData.task : null; }
+function selectableModels(task) {
+  const configured = state.providers.filter(p => p.available !== false && (task?.fixtureId || p.kind !== 'scripted'));
+  const configuredIds = new Set(configured.map(p => p.id));
+  const catalog = !task || task.workspaceKind === 'conversation' ? veniceCatalog.models : [];
+  // The catalog and configured Venice connections can refer to the same model.
+  const catalogModels = new Set(catalog.map(model => model.model));
+  // Hide bare CLI subscription alias when per-model entries (e.g. codex-cli:gpt-5.4) are already present,
+  // unless it is the active model for this task.
+  const cliSubIdsWithChildren = new Set(
+    configured
+      .filter(p => ['codex', 'claude', 'antigravity-cli', 'gemini-cli', 'copilot-cli'].includes(p.kind) && p.id.includes(':'))
+      .map(p => p.id.split(':')[0])
+  );
+  const base = [
+    ...catalog,
+    ...configured.filter(p => {
+      if (catalogModels.has(p.model) && /venice/i.test(p.id)) return false;
+      if (cliSubIdsWithChildren.has(p.id) && task?.providerId !== p.id) return false;
+      return true;
+    })
+  ];
+  if (!task?.fixtureId && openrouterCatalog.connected && Array.isArray(openrouterCatalog.models) && openrouterCatalog.models.length) {
+    const existingIds = new Set(base.map(p => p.id));
+    const existingOpenRouterModels = new Set(base.filter(p => p.id?.startsWith('openrouter:')).map(p => p.model).filter(Boolean));
+    for (const m of openrouterCatalog.models) {
+      if (existingIds.has(m.id) || existingOpenRouterModels.has(m.model)) continue;
+      base.push({ ...m, kind: 'http', catalogAdd: true, catalogProvider: 'openrouter' });
+    }
+  }
+  if (!task?.fixtureId) {
+    for (const prov of DIRECT_CATALOG_KEYS) {
+      const dcat = directCatalogs[prov];
+      if (!dcat?.connected || !Array.isArray(dcat.models) || !dcat.models.length) continue;
+      const existingIds = new Set(base.map(p => p.id));
+      const existingModels = new Set(base.filter(p => p.id?.startsWith(`${prov}:`)).map(p => p.model).filter(Boolean));
+      for (const m of dcat.models) {
+        if (existingIds.has(m.id) || existingModels.has(m.model) || configuredIds.has(m.id)) continue;
+        base.push({ ...m, kind: 'http', catalogAdd: true, catalogProvider: prov });
+      }
+    }
+  }
+  return base;
+}
+
+function positionModelPicker() {
+  const dialog = $('#model-picker');
+  if (!dialog.open) return;
+  const anchor = pickerReturnFocus?.getBoundingClientRect();
+  const inSettings = $('#settings-dialog').open;
+  dialog.style.width = `${Math.min(400, window.innerWidth - 24)}px`;
+  dialog.style.maxHeight = `${Math.min(510, window.innerHeight - 32)}px`;
+  const left = inSettings || !anchor ? (window.innerWidth - dialog.offsetWidth) / 2 : anchor.left;
+  const top = inSettings || !anchor ? (window.innerHeight - dialog.offsetHeight) / 2 : anchor.top - dialog.offsetHeight - 8;
+  dialog.style.left = `${Math.max(12, Math.min(left, window.innerWidth - dialog.offsetWidth - 12))}px`;
+  dialog.style.top = `${Math.max(16, Math.min(top, window.innerHeight - dialog.offsetHeight - 16))}px`;
+}
+
+function highlightPickerModel(index, scroll = false) {
+  if (!pickerModels.length) { pickerIndex = 0; return; }
+  pickerIndex = ((index % pickerModels.length) + pickerModels.length) % pickerModels.length;
+  $$('#model-picker-results [role="option"]').forEach((row, i) => row.classList.toggle('highlighted', i === pickerIndex));
+  const row = $$('#model-picker-results [role="option"]')[pickerIndex];
+  if (row) $('#model-picker-search').setAttribute('aria-activedescendant', row.id);
+  else $('#model-picker-search').removeAttribute('aria-activedescendant');
+  if (scroll) row?.scrollIntoView({block:'nearest'});
+}
+
+function modelMetaById(id) {
+  if (!id || !Array.isArray(state.modelGroups)) return null;
+  const all = state.modelGroups.find(g => g.id === 'all-smartest');
+  const fromAll = all?.models?.find(m => m.id === id);
+  if (fromAll) return fromAll;
+  for (const g of state.modelGroups) {
+    const found = g.models?.find(m => m.id === id);
+    if (found) return found;
+  }
+  return null;
+}
+
+function pickerBucketOf(p) {
+  const id = String(p?.id || '');
+  if (p?.kind === 'codex' || id === 'codex-cli' || id.startsWith('codex-cli:')) return 'codex-cli';
+  if (p?.kind === 'claude' || id === 'claude-code' || id.startsWith('claude-code:')) return 'claude-code';
+  if (p?.kind === 'antigravity-cli' || p?.kind === 'antigravity' || id === 'antigravity-cli' || id.startsWith('antigravity-cli:') || id.startsWith('antigravity:')) return 'antigravity-cli';
+  if (p?.kind === 'gemini-cli' || id === 'gemini-cli' || id.startsWith('gemini-cli:')) return 'gemini-cli';
+  if (p?.kind === 'copilot-cli' || id === 'copilot-cli' || id.startsWith('copilot-cli:')) return 'copilot-cli';
+  if (p?.catalogProvider === 'openrouter' || id.startsWith('openrouter:')) return 'openrouter';
+  if (catalogId(id) || id.startsWith('venice:') || /venice/i.test(id)) return 'venice';
+  if (p?.catalogProvider === 'anthropic' || id.startsWith('anthropic:')) return 'anthropic';
+  if (p?.catalogProvider === 'openai' || id.startsWith('openai:')) return 'openai';
+  if (p?.catalogProvider === 'xai' || id.startsWith('xai:')) return 'xai';
+  if (p?.catalogProvider === 'gemini' || id.startsWith('gemini:')) return 'gemini';
+  if (p?.catalogProvider === 'meta' || id.startsWith('meta:')) return 'meta';
+  if (id.startsWith('nous:')) return 'nous';
+  if (p?.tier === 'local' || id.startsWith('local:')) return 'local';
+  if (p?.kind === 'cli') return 'cli';
+  return 'other';
+}
+
+const PICKER_BUCKET_BRANDS = {
+  'codex-cli': 'openai',
+  'claude-code': 'anthropic',
+  'antigravity-cli': 'google',
+  'gemini-cli': 'google',
+  'copilot-cli': 'copilot',
+  openrouter: 'openrouter',
+  venice: 'venice',
+  anthropic: 'anthropic',
+  openai: 'openai',
+  xai: 'xai',
+  gemini: 'google',
+  meta: 'meta',
+  nous: 'nous',
+  local: 'ollama',
+};
+
+const PICKER_BUCKET_LABELS = {
+  all: 'All',
+  'codex-cli': 'Codex',
+  'claude-code': 'Claude Code',
+  'antigravity-cli': 'Antigravity',
+  'gemini-cli': 'Gemini CLI',
+  'copilot-cli': 'Copilot',
+  openrouter: 'OpenRouter',
+  venice: 'Venice',
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  xai: 'Grok (xAI)',
+  gemini: 'Gemini',
+  meta: 'Meta / Muse',
+  nous: 'Nous',
+  local: 'Local',
+  cli: 'CLI',
+  other: 'Other',
+};
+
+function renderModelPicker() {
+  if (!$('#model-picker').open) return;
+  const task = pickerTask();
+  const isTaskActive = Boolean(task && ACTIVE.has(task.status));
+  const pendingNext = task && Array.isArray(task.pendingProviders) && task.pendingProviders.length ? task.pendingProviders[0] : null;
+  const selected = pendingNext || task?.providerId || newConversationProviders()[0];
+  const previous = pickerModels[pickerIndex]?.id;
+  const rawQuery = $('#model-picker-search').value.trim();
+  const query = rawQuery.toLowerCase();
+  const models = selectableModels(task);
+  // Keep the actual active connection visible even when a catalog alias exists.
+  if (selected && !models.some(p => p.id === selected)) {
+    const active = providerById(selected);
+    if (active && active.available !== false) models.unshift(active);
+  }
+  const bucketCounts = new Map();
+  for (const m of models) {
+    const b = pickerBucketOf(m);
+    bucketCounts.set(b, (bucketCounts.get(b) || 0) + 1);
+  }
+  if (pickerProviderFilter !== 'all' && !bucketCounts.has(pickerProviderFilter)) {
+    pickerProviderFilter = 'all';
+  }
+  const filterBar = $('#model-picker-filters');
+  if (filterBar) {
+    if (bucketCounts.size >= 2) {
+      filterBar.classList.remove('hidden');
+      const order = ['codex-cli', 'claude-code', 'antigravity-cli', 'gemini-cli', 'copilot-cli', 'openai', 'anthropic', 'xai', 'gemini', 'meta', 'openrouter', 'venice', 'nous', 'local', 'cli', 'other'].filter(b => bucketCounts.has(b));
+      const chips = [
+        `<button type="button" class="model-filter-chip${pickerProviderFilter === 'all' ? ' active' : ''}" data-picker-filter="all" aria-pressed="${pickerProviderFilter === 'all'}">All · ${models.length}</button>`,
+        ...order.map(b => {
+          const chipIcon = PICKER_BUCKET_BRANDS[b] ? modelBrandSvg(PICKER_BUCKET_BRANDS[b], 12) : '';
+          return `<button type="button" class="model-filter-chip${pickerProviderFilter === b ? ' active' : ''}" data-picker-filter="${b}" aria-pressed="${pickerProviderFilter === b}">${chipIcon}<span>${escapeHTML(PICKER_BUCKET_LABELS[b] || b)} · ${bucketCounts.get(b)}</span></button>`;
+        })
+      ];
+      filterBar.innerHTML = chips.join('');
+    } else {
+      filterBar.classList.add('hidden');
+      filterBar.innerHTML = '';
+    }
+  }
+  const rank = p => {
+    if (p.id === selected) return -3;
+    if (recentModels.includes(p.id)) return recentModels.indexOf(p.id) - 2;
+    if (p.catalogAdd) return query ? 12 : 20;
+    return 10;
+  };
+  const metaOf = p => p?.meta || modelMetaById(p?.id);
+  const iqOf = p => {
+    const m = metaOf(p);
+    return Number(m?.effectiveIntelligence ?? m?.intelligence ?? 0);
+  };
+  models.sort((a,b) => rank(a) - rank(b) || (iqOf(b) - iqOf(a)) || (a.label || a.id).localeCompare(b.label || b.id));
+  const scoped = pickerProviderFilter === 'all' ? models : models.filter(p => pickerBucketOf(p) === pickerProviderFilter);
+  const matched = scoped.filter(p => `${p.label || ''} ${p.name || ''} ${p.model || ''} ${p.id}`.toLowerCase().includes(query));
+  // If OpenRouter is connected and the user typed a custom org/model slug not yet listed, offer 1-click add.
+  if (!task?.fixtureId && openrouterCatalog.connected && /^[a-zA-Z0-9][a-zA-Z0-9._-]+\/[a-zA-Z0-9][a-zA-Z0-9:._/+~-]{0,120}$/.test(rawQuery)) {
+    const exactExists = matched.some(p => p.model?.toLowerCase() === query && p.id?.startsWith('openrouter:'));
+    if (!exactExists) {
+      matched.push({
+        id: 'openrouter:' + rawQuery.replaceAll('/', '-'),
+        model: rawQuery,
+        label: `${rawQuery} · OpenRouter`,
+        kind: 'http',
+        catalogAdd: true,
+        catalogProvider: 'openrouter',
+        customSlug: true
+      });
+    }
+  }
+  const totalMatches = matched.length;
+  const maxVisible = 80;
+  pickerModels = matched.slice(0, maxVisible);
+  const lock = modelSelectionLock(task);
+  setText('#model-picker-scope', task ? 'This chat' : 'New chats');
+  setText('#model-picker-count', pickerLoading ? 'Loading…' : `${totalMatches} ${totalMatches === 1 ? 'model' : 'models'}`);
+  const race = task ? task.answerRace : RecoveryUI.preferences().answerRace;
+  const activeNote = isTaskActive
+    ? (pendingNext
+        ? `Queued for your next message: ${providerById(pendingNext)?.label || pendingNext}. Current turn finishes on ${providerById(task.providerId)?.label || task.providerId}.`
+        : 'Response in progress — pick a model for your next message.')
+    : null;
+  setText('#model-picker-note', lock || activeNote || (race ? 'Ultra-Plinian is on. This selects the model used when comparison is off.' : task ? 'Select a model for your next message.' : 'Select the default for new chats.'));
+  const rowsHtml = pickerModels.map((p,i) => {
+    const name = p.label || p.model || p.id;
+    const isOr = p.id?.startsWith('openrouter:') || p.catalogProvider === 'openrouter';
+    const isOpenAi = p.id?.startsWith('openai:') || p.catalogProvider === 'openai';
+    const isAnthropic = p.id?.startsWith('anthropic:') || p.catalogProvider === 'anthropic';
+    const isXai = p.id?.startsWith('xai:') || p.catalogProvider === 'xai';
+    const isGemini = p.id?.startsWith('gemini:') || p.catalogProvider === 'gemini';
+    const isMeta = p.id?.startsWith('meta:') || p.catalogProvider === 'meta';
+    const connection = catalogId(p.id) || /venice/i.test(p.id)
+      ? 'Venice'
+      : isOr ? 'OpenRouter'
+      : isOpenAi ? 'OpenAI API'
+      : isAnthropic ? 'Anthropic API'
+      : isXai ? 'xAI (Grok)'
+      : isGemini ? 'Gemini API'
+      : isMeta ? 'Meta AI'
+      : kindLabel(p.kind || 'http');
+    const meta = metaOf(p);
+    const isAirgapOn = Boolean(state.privacy?.settings?.localOnly);
+    const isLocalModel = p.tier === 'local' || p.kind === 'local' || p.id?.startsWith('ollama:') || p.id?.startsWith('local:');
+    const airgapBlocked = isAirgapOn && !isLocalModel;
+    const rawDetail = [
+      connection,
+      airgapBlocked ? 'Airgap blocked' : '',
+      p.customSlug ? 'Add custom OpenRouter model' : '',
+      meta?.tier ? `Est. ${meta.tier}·${meta.intelligence}` : '',
+      meta?.priceLabel || formatOpenRouterPrice(p.pricing) || '',
+      meta?.contextLabel || formatOpenRouterContext(p.contextWindow) || '',
+      meta?.zdr?.label || '',
+      isTaskActive && pendingNext && p.id === task.providerId ? 'Running now' : '',
+      isTaskActive && pendingNext && p.id === pendingNext ? 'Queued next' : '',
+      recentModels.includes(p.id) && p.id !== selected ? 'Recent' : ''
+    ].filter(Boolean);
+    const seenParts = new Set();
+    const detail = rawDetail.filter(part => {
+      const k = String(part).trim().toLowerCase();
+      if (!k || seenParts.has(k)) return false;
+      seenParts.add(k);
+      return true;
+    }).join(' · ');
+    const badge = p.id === selected ? '✓' : p.catalogAdd ? '+' : '';
+    const badgeTitle = p.catalogAdd ? `Click to add and select from ${humanize(p.catalogProvider || 'catalog')}` : '';
+    const brandIcon = modelBrandSvg(meta?.brand ? { ...p, meta } : p, 14);
+    const brandName = window.G0DModelIcons ? window.G0DModelIcons.label(meta?.brand ? { ...p, meta } : p) : '';
+    return `<button type="button" id="model-picker-option-${i}" class="model-picker-option ${p.catalogAdd ? 'is-catalog-add' : ''}" role="option" aria-selected="${p.id === selected}" data-pick-model="${escapeHTML(p.id)}" ${lock || routeBusy ? 'disabled' : ''}><span class="model-picker-brand" aria-hidden="true" ${brandName ? `title="${escapeHTML(brandName)}"` : ''}>${brandIcon}</span><span class="model-picker-name"><strong>${escapeHTML(name)}</strong><small>${escapeHTML(detail)}</small></span><span class="model-picker-check ${p.catalogAdd ? 'is-add' : ''}" aria-hidden="true" ${badgeTitle ? `title="${escapeHTML(badgeTitle)}"` : ''}>${badge}</span></button>`;
+  }).join('');
+  const overflowNote = totalMatches > pickerModels.length
+    ? `<p class="model-picker-empty model-picker-more">Showing top ${pickerModels.length} of ${totalMatches} models — type to filter…</p>`
+    : '';
+  const emptyPickerHtml = pickerLoading
+    ? '<p class="model-picker-empty">Loading connected models…</p>'
+    : query && pickerProviderFilter !== 'all'
+      ? `<p class="model-picker-empty">No matches in this provider filter. <button type="button" class="text-button" data-picker-reset-filter>Search all providers</button></p>`
+      : query
+        ? '<p class="model-picker-empty">No matching models. Try another name.</p>'
+        : '<p class="model-picker-empty">Connect a provider to choose a model.</p>';
+  const resultsEl = $('#model-picker-results');
+  const nextPickerHtml = pickerModels.length ? rowsHtml + overflowNote : emptyPickerHtml;
+  if (resultsEl && resultsEl.dataset.lastHtml !== nextPickerHtml) {
+    const prevScroll = resultsEl.scrollTop;
+    resultsEl.dataset.lastHtml = nextPickerHtml;
+    resultsEl.innerHTML = nextPickerHtml;
+    resultsEl.scrollTop = prevScroll;
+  }
+  highlightPickerModel(Math.max(0, pickerModels.findIndex(p => p.id === previous)));
+  requestAnimationFrame(() => {
+    $('#model-picker-results [aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  });
+  positionModelPicker();
+}
+
+async function openModelPicker(scope = selectedId, anchor = document.activeElement) {
+  pickerScope = scope;
+  pickerReturnFocus = anchor;
+  pickerModels = [];
+  pickerIndex = 0;
+  $('#model-picker-search').value = '';
+  setText('#model-picker-error', '');
+  pickerLoading = true;
+  $('#model-picker').showModal();
+  $('#composer-model').setAttribute('aria-expanded', 'true');
+  renderModelPicker();
+  $('#model-picker-search').focus();
+  const activeApis = new Set((state.connectedApiProviders || []).filter(c => c.enabled !== false).map(c => c.provider));
+  await Promise.all([
+    loadVeniceCatalog(),
+    state.openrouterConnectionId && (openrouterCatalog.stale || openrouterCatalog.models.length <= 20) ? loadOpenRouterCatalog() : Promise.resolve(),
+    ...DIRECT_CATALOG_KEYS.map(prov => activeApis.has(prov) && (!directCatalogs[prov].connected || directCatalogs[prov].stale) ? loadDirectProviderCatalog(prov) : Promise.resolve()),
+    Array.isArray(state.modelGroups) && state.modelGroups.length ? Promise.resolve() : loadModelGroups()
+  ]);
+  pickerLoading = false;
+  renderModelPicker();
+}
+$('#model-picker-results')?.addEventListener('click', event => {
+  if (event.target.closest('[data-picker-reset-filter]')) {
+    pickerProviderFilter = 'all';
+    pickerIndex = 0;
+    renderModelPicker();
+    $('#model-picker-search')?.focus();
+  }
+});
+$('#model-picker-filters')?.addEventListener('click', event => {
+  const chip = event.target.closest('[data-picker-filter]');
+  if (!chip) return;
+  pickerProviderFilter = chip.dataset.pickerFilter || 'all';
+  pickerIndex = 0;
+  renderModelPicker();
+  $('#model-picker-search')?.focus();
+});
+
+async function selectModel(id, {scope = pickerScope, backup} = {}) {
+  if (!id || routeBusy) return false;
+  const task = scope ? selectedData?.task : null;
+  if (scope && task?.id !== scope) throw new Error('The selected chat changed. Open the model picker again.');
+  const lock = modelSelectionLock(task);
+  if (lock) throw new Error(lock);
+  const previous = task ? taskProviders(task) : newConversationProviders();
+  const pol = task ? RecoveryUI.policy(task) : RecoveryUI.policy(null);
+  const godmodeOn = pol.mode !== 'ask' && (pol.maxAttempts || 0) > 0;
+  let fallbacks = backup === undefined
+    ? previous.slice(1).filter(other => other !== id && catalogId(other) === catalogId(id))
+    : backup
+      ? (catalogId(id) && godmodeOn
+          ? [...new Set([backup, ...previous.slice(1).filter(other => other !== id && other !== backup && catalogId(other))])].slice(0, 5)
+          : [backup])
+      : [];
+  if (catalogId(id) && backup === undefined) {
+    if (godmodeOn) {
+      const stack = (RecoveryUI.buildGodmodeLiberatedStack?.(liveProviders(), state.veniceConnectionId, veniceCatalog.models, 6) || [])
+        .filter(other => catalogId(other) && other !== id);
+      const savedForPrimary = preferredVeniceBackup?.primary === id ? preferredVeniceBackup.id : undefined;
+      if (savedForPrimary === null) fallbacks = [];
+      else fallbacks = [...new Set([...(savedForPrimary ? [savedForPrimary] : []), ...stack, ...fallbacks])].filter(other => other !== id && catalogId(other)).slice(0, 5);
+    } else if (id !== previous[0]) {
+      const savedForPrimary = preferredVeniceBackup?.primary === id ? preferredVeniceBackup.id : undefined;
+      const automatic = savedForPrimary !== undefined ? savedForPrimary : RecoveryUI.recommendedBackup(veniceCatalog.models, id);
+      fallbacks = automatic && automatic !== id ? [automatic] : [];
+    }
+  } else if (!catalogId(id) && backup === undefined) {
+    if (godmodeOn && Array.isArray(state.modelGroups)) {
+      const allGroup = state.modelGroups.find(g => g.id === 'all-smartest');
+      if (allGroup?.providerIds?.length) {
+        fallbacks = [...new Set([...fallbacks, ...allGroup.providerIds])].filter(other => other !== id && !catalogId(other));
+      }
+    }
+  }
+  const providerIds = [id, ...fallbacks.filter(other => other !== id)].slice(0, catalogId(id) ? 6 : 10);
+  routeBusy = true;
+  renderModelPicker();
+  try {
+    let queuedNext = false;
+    let keptActive = false;
+    if (task) {
+      const wasActive = ACTIVE.has(task.status);
+      const response = await api(`/api/tasks/${encodeURIComponent(scope)}/providers`, {method:'PATCH', body:JSON.stringify({providerIds})});
+      if (selectedId === scope && selectedData) { routeDirty = false; renderSelected({...selectedData,task:response.task},true); }
+      queuedNext = wasActive && Boolean(response.task?.pendingProviders?.length);
+      keptActive = wasActive && !queuedNext;
+    } else {
+      preferredProvider = id;
+      preferredVeniceBackup = catalogId(id) ? {primary:id,id:providerIds[1] || null} : null;
+      try {
+        localStorage.setItem('g0dc0d3.preferredProvider', id);
+        localStorage.setItem('g0dc0d3.veniceBackup', JSON.stringify(preferredVeniceBackup));
+      } catch {}
+    }
+    recentModels = [id,...recentModels.filter(other => other !== id)].slice(0,5);
+    try { localStorage.setItem('g0dc0d3.recentModels',JSON.stringify(recentModels)); } catch {}
+    renderComposer();
+    const pickedLabel = providerById(id)?.label || id;
+    if (queuedNext) toast(`Queued ${pickedLabel} for your next message.`);
+    else if (keptActive) toast(`Kept ${pickedLabel} for your next message.`);
+    if ($('#settings-dialog').open) {
+      renderModelSettings();
+      const fbCount = Math.max(0, providerIds.length - 1);
+      const msg = queuedNext
+        ? `Queued ${pickedLabel} for your next message.`
+        : fbCount > 0 ? `Selected ${pickedLabel} (+${fbCount} fallback${fbCount === 1 ? '' : 's'}).` : `Selected ${pickedLabel}.`;
+      setModelFeedback(msg);
+    }
+    return true;
+  } finally {
+    routeBusy = false;
+    if ($('#settings-dialog').open) renderModelSettings();
+    renderModelPicker();
+  }
+}
+
+async function choosePickerModel(id) {
+  setText('#model-picker-error','');
+  try {
+    let targetId = id;
+    const entry = pickerModels.find(p => p.id === id);
+    if (entry?.catalogAdd && entry.model) {
+      routeBusy = true;
+      setText('#model-picker-note', `Adding ${entry.model}…`);
+      renderModelPicker();
+      try {
+        const result = await api('/api/providers/models', {
+          method: 'POST',
+          body: JSON.stringify({ provider: entry.catalogProvider || 'openrouter', models: [entry.model] })
+        });
+        targetId = result.added?.[0] || id;
+        if (Array.isArray(result.connectedApiProviders)) state.connectedApiProviders = result.connectedApiProviders;
+        await refresh();
+        if (entry.catalogProvider === 'openrouter') await loadOpenRouterCatalog();
+        else if (Object.hasOwn(directCatalogs, entry.catalogProvider)) await loadDirectProviderCatalog(entry.catalogProvider);
+      } finally {
+        routeBusy = false;
+      }
+    }
+    if (await selectModel(targetId)) {
+      const fromSettings = $('#settings-dialog').open;
+      if (!fromSettings) pickerReturnFocus = $('#composer-input');
+      $('#model-picker').close();
+    }
+  } catch (error) { setText('#model-picker-error',error.message); positionModelPicker(); }
+}
+
+$('#model-picker-search').addEventListener('input', () => {pickerModels = []; renderModelPicker();});
+$('#model-picker').addEventListener('keydown', event => {
+  if (!['ArrowDown','ArrowUp','Enter'].includes(event.key) || !event.target.closest('#model-picker-search, #model-picker-results')) return;
+  if (event.key === 'Enter') {
+    // Buttons handle their own Enter key; the search field selects its active row.
+    if (event.target.id !== 'model-picker-search') return;
+    event.preventDefault();
+    if (pickerModels[pickerIndex]) choosePickerModel(pickerModels[pickerIndex].id);
+  } else {
+    event.preventDefault();
+    highlightPickerModel(pickerIndex + (event.key === 'ArrowDown' ? 1 : -1), true);
+    $('#model-picker-search').focus();
+  }
+});
+$('#model-picker-results').addEventListener('click', event => {
+  const row = event.target.closest('[data-pick-model]');
+  if (row) choosePickerModel(row.dataset.pickModel);
+});
+$('#model-picker').addEventListener('close', () => {
+  $('#composer-model').setAttribute('aria-expanded','false');
+  pickerReturnFocus?.focus({preventScroll:true});
+});
+$('#model-picker').addEventListener('click', event => {
+  if (event.target !== event.currentTarget) return;
+  const rect = event.currentTarget.getBoundingClientRect();
+  if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) event.currentTarget.close();
+});
+$('#model-picker-manage').addEventListener('click', () => {$('#model-picker').close(); openSettings('models');});
+$('#settings-pick-model').addEventListener('click', event => openModelPicker(settingsTaskId,event.currentTarget));
+window.addEventListener('resize',positionModelPicker);
+
+/* ── Live Sidecar Visualizer Dock (✦ Visualize) ─────────────────────────────── */
+window.G0DVisualizer = (function initG0DVisualizer() {
+  let isOpen = false;
+  let isExpanded = false;
+  let activeTaskId = null;
+  let mountedTaskId = null;
+  let generating = false;
+  let genSeq = 0;
+  let genAbort = null;
+  let lastMountedUrl = '';
+  let lastMountedAt = 0;
+  let telemetryTimer = null;
+  let pollInterval = null;
+  let versionNonce = 0;
+
+  const dockEl = () => $('#visualizer-dock');
+  const btnEl = () => $('#visualizer-toggle-btn');
+
+  function ensureShell() {
+    const dock = dockEl();
+    if (!dock || dock.dataset.vizInit) return dock;
+    dock.dataset.vizInit = '1';
+    dock.innerHTML = `
+      <header class="viz-header">
+        <div class="viz-title-wrap">
+          <span class="viz-sigil" aria-hidden="true">◈</span>
+          <div class="viz-title-copy">
+            <h2 class="viz-title">LIVE VISUALIZER</h2>
+            <p class="viz-subtitle" id="viz-subtitle">Isolated sidecar telemetry dashboard</p>
+          </div>
+        </div>
+        <div class="viz-actions">
+          <span class="viz-status-chip" id="viz-status-chip">Ready</span>
+          <button type="button" class="button button-secondary viz-regen-btn" id="viz-regen-btn" title="Regenerate bespoke visualizer for the current task">↻ Refresh</button>
+          <button type="button" class="icon-button" id="viz-expand-btn" title="Expand or restore visualizer" aria-label="Expand visualizer" aria-pressed="false">⤢</button>
+          <button type="button" class="icon-button" id="viz-close-btn" title="Close visualizer" aria-label="Close visualizer">×</button>
+        </div>
+      </header>
+      <div class="viz-stage" id="viz-stage">
+        <div class="viz-empty" id="viz-empty">
+          <p class="viz-empty-title">Live Agent Visualizer</p>
+          <p class="viz-empty-copy">Generates an isolated, live-updating HTML/SVG dashboard tailored to what your agent is doing — without polluting the agent’s context.</p>
+          <button type="button" class="button button-primary" id="viz-empty-start">◈ Generate Visualizer</button>
+        </div>
+        <iframe id="viz-iframe" class="viz-iframe hidden" title="Live agent visualizer" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+      </div>
+      <form class="viz-refine-bar" id="viz-refine-form">
+        <input type="text" class="input viz-refine-input" id="viz-refine-input" placeholder="Refine visual (e.g. “show dependency graph + pass/fail bars”)" aria-label="Refine live visualizer">
+        <button type="submit" class="button button-secondary" id="viz-refine-submit">Refine</button>
+      </form>
+    `;
+
+    $('#viz-close-btn')?.addEventListener('click', () => close());
+    $('#viz-expand-btn')?.addEventListener('click', () => {
+      isExpanded = !isExpanded;
+      dock.classList.toggle('is-expanded', isExpanded);
+      const eb = $('#viz-expand-btn');
+      if (eb) {
+        eb.setAttribute('aria-pressed', String(isExpanded));
+        eb.textContent = isExpanded ? '⤡' : '⤢';
+        eb.title = isExpanded ? 'Restore visualizer panel' : 'Expand visualizer';
+        eb.setAttribute('aria-label', isExpanded ? 'Restore visualizer panel' : 'Expand visualizer');
+      }
+    });
+    $('#viz-regen-btn')?.addEventListener('click', () => {
+      const tid = activeTaskId || selectedId;
+      if (tid) generate(tid, '');
+    });
+    $('#viz-empty-start')?.addEventListener('click', () => {
+      const tid = activeTaskId || selectedId;
+      if (tid) generate(tid, '');
+      else toast('Start or select a task first to visualize it.');
+    });
+    $('#viz-refine-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = $('#viz-refine-input');
+      const instr = input?.value?.trim() || '';
+      const tid = activeTaskId || selectedId;
+      if (!tid) { toast('Select a task first.'); return; }
+      generate(tid, instr, input);
+    });
+    $('#viz-iframe')?.addEventListener('load', () => {
+      const iframe = $('#viz-iframe');
+      if (iframe?.contentWindow) {
+        const activeTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+        try { iframe.contentWindow.postMessage({ type: 'g0d:viz', theme: activeTheme }, '*'); } catch {}
+      }
+      pushTelemetryNow();
+    });
+    return dock;
+  }
+
+  function setStatus(label, busy = false, isError = false) {
+    const chip = $('#viz-status-chip');
+    if (chip) {
+      chip.textContent = label;
+      chip.classList.toggle('is-busy', busy);
+      chip.classList.toggle('is-error', isError);
+    }
+    const regen = $('#viz-regen-btn');
+    if (regen) regen.disabled = busy;
+    const refBtn = $('#viz-refine-submit');
+    if (refBtn) refBtn.disabled = busy;
+    const refInput = $('#viz-refine-input');
+    if (refInput) refInput.disabled = busy;
+    const emptyBtn = $('#viz-empty-start');
+    if (emptyBtn) {
+      emptyBtn.disabled = busy;
+      emptyBtn.textContent = busy ? 'Forging Visualizer…' : '◈ Generate Visualizer';
+    }
+  }
+
+  function syncButton() {
+    const btn = btnEl();
+    if (!btn) return;
+    btn.classList.toggle('is-open', isOpen);
+    btn.setAttribute('aria-pressed', String(isOpen));
+  }
+
+  function resetStage() {
+    mountedTaskId = null;
+    lastMountedUrl = '';
+    lastMountedAt = 0;
+    const iframe = $('#viz-iframe');
+    if (iframe) {
+      iframe.classList.add('hidden');
+      iframe.removeAttribute('srcdoc');
+      iframe.src = 'about:blank';
+    }
+    $('#viz-empty')?.classList.remove('hidden');
+    const sub = $('#viz-subtitle');
+    if (sub) sub.textContent = 'Isolated sidecar telemetry dashboard';
+  }
+
+  function mountIframe(taskId, vizUrl = null) {
+    const iframe = $('#viz-iframe');
+    const empty = $('#viz-empty');
+    if (!iframe) return;
+    versionNonce += 1;
+    const base = vizUrl || `/api/tasks/${encodeURIComponent(taskId)}/visualizer`;
+    const sep = base.includes('?') ? '&' : '?';
+    mountedTaskId = taskId;
+    lastMountedUrl = base;
+    lastMountedAt = Date.now();
+    iframe.removeAttribute('srcdoc');
+    iframe.src = `${base}${sep}v=${versionNonce}`;
+    iframe.classList.remove('hidden');
+    empty?.classList.add('hidden');
+  }
+
+  async function pushTelemetryNow() {
+    if (!isOpen || !activeTaskId || mountedTaskId !== activeTaskId) return;
+    const tid = activeTaskId;
+    const iframe = $('#viz-iframe');
+    if (!iframe || iframe.classList.contains('hidden') || !iframe.contentWindow) return;
+    try {
+      const payload = await api(`/api/tasks/${encodeURIComponent(tid)}/visualizer-telemetry`);
+      if (!isOpen || activeTaskId !== tid || mountedTaskId !== tid) return;
+      const iframeNow = $('#viz-iframe');
+      if (payload && typeof payload === 'object' && iframeNow?.contentWindow) {
+        const { visualizerUrl: _omitTokenUrl, ...safePayload } = payload;
+        const activeTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+        iframeNow.contentWindow.postMessage({ ...safePayload, theme: activeTheme, type: 'g0d:viz' }, '*');
+        const sub = $('#viz-subtitle');
+        if (sub && payload?.task) {
+          const ops = Object.values(payload.toolCounts || {}).reduce((a, b) => a + Number(b || 0), 0);
+          sub.textContent = `${payload.task.status || 'active'} · ${ops} ops${payload.metrics ? ' · live metrics' : ''}`;
+        }
+      }
+    } catch {}
+  }
+
+  function scheduleTelemetryPush() {
+    if (!isOpen || !activeTaskId) return;
+    if (telemetryTimer) return;
+    telemetryTimer = setTimeout(() => {
+      telemetryTimer = null;
+      pushTelemetryNow();
+    }, 350);
+  }
+
+  async function generate(taskId, instruction = '', refineInputEl = null) {
+    if (!taskId) return;
+    activeTaskId = taskId;
+    if (!isOpen) await open(taskId, { autoGenerate: false });
+    if (mountedTaskId && mountedTaskId !== taskId) resetStage();
+    genAbort?.abort();
+    const ac = new AbortController();
+    genAbort = ac;
+    const seq = ++genSeq;
+    generating = true;
+    const savedInstr = instruction;
+    if (refineInputEl && savedInstr) refineInputEl.value = '';
+    setStatus(instruction ? 'Refining…' : 'Forging…', true, false);
+    try {
+      const res = await api(`/api/tasks/${encodeURIComponent(taskId)}/visualize`, {
+        method: 'POST',
+        body: JSON.stringify({ instruction }),
+        signal: ac.signal,
+      });
+      if (seq !== genSeq || !isOpen || activeTaskId !== taskId) return;
+      mountIframe(taskId, res?.url || null);
+      setStatus(res?.generatedBy && res.generatedBy !== 'deterministic_fallback' ? 'Live · AI' : 'Live', false, false);
+    } catch (err) {
+      if (err?.name === 'AbortError' || seq !== genSeq) return;
+      if (refineInputEl && savedInstr && !refineInputEl.value) refineInputEl.value = savedInstr;
+      if (isOpen && activeTaskId === taskId) {
+        setStatus('Error', false, true);
+        toast(err.message || 'Could not generate visualizer.');
+      }
+    } finally {
+      if (seq === genSeq) {
+        generating = false;
+        if (genAbort === ac) genAbort = null;
+        const regen = $('#viz-regen-btn');
+        if (regen) regen.disabled = false;
+        const refBtn = $('#viz-refine-submit');
+        if (refBtn) refBtn.disabled = false;
+        const refInput = $('#viz-refine-input');
+        if (refInput) refInput.disabled = false;
+        const emptyBtn = $('#viz-empty-start');
+        if (emptyBtn) { emptyBtn.disabled = false; emptyBtn.textContent = '◈ Generate Visualizer'; }
+      }
+    }
+  }
+
+  async function open(taskId, { autoGenerate = true, instruction = '' } = {}) {
+    const tid = taskId || selectedId;
+    if (!tid) {
+      toast('Start or select a task to visualize what the agent is doing.');
+      return;
+    }
+    ensureShell();
+    closeAllRightDocks({ except: 'visualizer' });
+
+    if (mountedTaskId !== tid) {
+      genAbort?.abort();
+      genAbort = null;
+      genSeq += 1;
+      generating = false;
+      resetStage();
+      setStatus('Ready', false, false);
+    }
+
+    activeTaskId = tid;
+    isOpen = true;
+    dockEl()?.classList.remove('hidden');
+    document.body.classList.add('visualizer-open');
+    syncButton();
+
+    if (pollInterval) clearInterval(pollInterval);
+    pollInterval = setInterval(() => {
+      if (isOpen && activeTaskId && selectedData?.task?.id === activeTaskId && ACTIVE.has(selectedData.task.status)) {
+        pushTelemetryNow();
+      }
+    }, 3500);
+
+    if (instruction) {
+      await generate(tid, instruction);
+      return;
+    }
+
+    // Check if a visualizer already exists for this task; if so mount via capability-tokenized URL
+    try {
+      const tel = await api(`/api/tasks/${encodeURIComponent(tid)}/visualizer-telemetry`);
+      if (!isOpen || activeTaskId !== tid) return;
+      if (tel?.visualizerUrl) {
+        mountIframe(tid, tel.visualizerUrl);
+        setStatus('Live', false, false);
+        return;
+      }
+    } catch {}
+
+    if (!isOpen || activeTaskId !== tid) return;
+    if (autoGenerate) {
+      await generate(tid, '');
+    } else {
+      resetStage();
+      setStatus('Ready', false, false);
+    }
+  }
+
+  function close() {
+    genAbort?.abort();
+    genAbort = null;
+    genSeq += 1;
+    generating = false;
+    isOpen = false;
+    isExpanded = false;
+    activeTaskId = null;
+    resetStage();
+    const dock = dockEl();
+    if (dock) {
+      dock.classList.add('hidden');
+      dock.classList.remove('is-expanded');
+    }
+    const eb = $('#viz-expand-btn');
+    if (eb) {
+      eb.setAttribute('aria-pressed', 'false');
+      eb.textContent = '⤢';
+      eb.title = 'Expand visualizer';
+      eb.setAttribute('aria-label', 'Expand visualizer');
+    }
+    document.body.classList.remove('visualizer-open');
+    if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+    if (telemetryTimer) { clearTimeout(telemetryTimer); telemetryTimer = null; }
+    syncButton();
+  }
+
+  function toggle(taskId) {
+    if (isOpen && (!taskId || taskId === activeTaskId)) close();
+    else open(taskId || selectedId, { autoGenerate: true });
+  }
+
+  function onReadyEvent(taskId, delta) {
+    if (isOpen && activeTaskId === taskId && !generating) {
+      const nextUrl = delta?.url || `/api/tasks/${encodeURIComponent(taskId)}/visualizer`;
+      if (mountedTaskId === taskId && lastMountedUrl === nextUrl && Date.now() - lastMountedAt < 2500) {
+        scheduleTelemetryPush();
+        return;
+      }
+      mountIframe(taskId, delta?.url || null);
+      setStatus('Live', false, false);
+    }
+  }
+
+  function onTaskChanged(taskId) {
+    if (!isOpen) return;
+    if (!taskId) { close(); return; }
+    if (taskId !== activeTaskId) {
+      open(taskId, { autoGenerate: false });
+    }
+  }
+
+  $('#visualizer-toggle-btn')?.addEventListener('click', () => toggle(selectedId));
+  document.addEventListener('click', (event) => {
+    const trigger = event.target.closest('[data-open-visualizer]');
+    if (!trigger) return;
+    event.preventDefault();
+    open(selectedId, { autoGenerate: true });
+  });
+  window.addEventListener('pagehide', close);
+
+  return { open, close, toggle, generate, scheduleTelemetryPush, onReadyEvent, onTaskChanged, isOpen: () => isOpen };
+})();
+
+window.addEventListener('godmode:theme-change', (event) => {
+  if (window.G0DVisualizer?.isOpen?.()) window.G0DVisualizer.scheduleTelemetryPush?.();
+  if (typeof window.renderMermaidToSvg !== 'function') return;
+  const baseTheme = event?.detail?.base || document.documentElement?.dataset?.theme || 'dark';
+  document.querySelectorAll('.mermaid-inline-block').forEach(blockEl => {
+    const codeEl = blockEl.querySelector('pre code');
+    const canvasEl = blockEl.querySelector('.mermaid-inline-canvas');
+    if (!codeEl || !canvasEl) return;
+    const svg = window.renderMermaidToSvg(codeEl.textContent, { theme: baseTheme });
+    if (svg) canvasEl.innerHTML = svg;
+  });
+});
+
+window.G0DApp = Object.freeze({
+  getState: () => state,
+  getSelectedId: () => selectedId,
+  getSelectedData: () => selectedData,
+  getPendingProject: () => pendingProject,
+  updateSelectedTask: (task) => {
+    if (selectedData && task && selectedData.task?.id === task.id) {
+      selectedData = { ...selectedData, task };
+    }
+  },
+  renderTasks,
+  syncEnginePresence,
+  triggerGodmodeSurge,
+  escapeHTML,
+  toast,
+  refresh,
+  api,
+});
+
+
+initializeSession();

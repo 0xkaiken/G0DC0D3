@@ -1,3 +1,4 @@
+import { readAppBundleJs, readWorkspaceBundleCss } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -8,8 +9,8 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 test('pass18: unified GODMODƎ workspace removes manual mode wall and uses progressive disclosure via Folder pill & sidebar filter', async () => {
   const [indexHtml, appJs, wsCss] = await Promise.all([
     fs.readFile(path.join(ROOT, 'public/index.html'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/app.js'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/workspace.css'), 'utf8'),
+    readAppBundleJs(),
+    readWorkspaceBundleCss(),
   ]);
 
   // 1) Manual GODMODƎ/GODCODƎ top-left switcher is gone; brand stays GODMODƎ

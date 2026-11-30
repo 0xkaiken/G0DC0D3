@@ -1,3 +1,4 @@
+import { readAppBundleJs, readWorkspaceBundleCss } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -36,8 +37,8 @@ test('pass20 (OAI & Neon Protocol): wire-protocol guards for Responses reasoning
   const [providersMjs, compactionMjs, appJs, wsCss, indexHtml] = await Promise.all([
     fs.readFile(path.join(ROOT, 'src/providers.mjs'), 'utf8'),
     fs.readFile(path.join(ROOT, 'src/compaction.mjs'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/app.js'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/workspace.css'), 'utf8'),
+    readAppBundleJs(),
+    readWorkspaceBundleCss(),
     fs.readFile(path.join(ROOT, 'public/index.html'), 'utf8'),
   ]);
 

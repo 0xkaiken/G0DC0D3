@@ -1,3 +1,4 @@
+import { readAppBundleJs } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -226,7 +227,7 @@ test('frontend invariants: backdrop inside app-shell, airgap pill, strict CSP, S
   const root = path.resolve(import.meta.dirname, '..');
   const [html, appJs] = await Promise.all([
     fs.readFile(path.join(root, 'public', 'index.html'), 'utf8'),
-    fs.readFile(path.join(root, 'public', 'app.js'), 'utf8'),
+    readAppBundleJs(),
   ]);
 
   assert.doesNotMatch(html, /\sstyle=/i, 'public/index.html must contain zero inline style= attributes');

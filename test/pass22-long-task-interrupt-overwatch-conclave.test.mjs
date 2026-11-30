@@ -1,3 +1,4 @@
+import { readAppBundleJs } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -233,7 +234,7 @@ test('pass22: mid-stream Stop preserves partial text/thinking, drains immediate 
 
 test('pass22: Settings Custom Conclave dropdowns stay clickable and SSE reconnects on 304', async () => {
   const settingsJs = await fs.readFile(path.join(ROOT, 'public/settings.js'), 'utf8');
-  const appJs = await fs.readFile(path.join(ROOT, 'public/app.js'), 'utf8');
+  const appJs = await readAppBundleJs();
   assert.doesNotMatch(settingsJs, /\$\$\('\.race-selectors select'\)\.forEach\(el => el\.disabled = locked \|\| !enabled\)/, 'Custom Conclave dropdowns must NOT be disabled when unchecked');
   assert.match(settingsJs, /if \(event\?\.target\?\.matches\?\.\('\.race-selectors select'\) && !locked\)/, 'Selecting any writer/judge auto-enables Custom Conclave lineup');
   assert.match(appJs, /Re-attach SSE stream even on 304 Not Modified/);

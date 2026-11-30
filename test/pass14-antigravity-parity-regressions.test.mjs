@@ -1,3 +1,4 @@
+import { readAppBundleJs, readWorkspaceBundleCss } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -155,8 +156,8 @@ test('memory API: canonicalizes symlinked project paths (/tmp vs realpath) clean
 test('CSS & frontend polish invariants: surface tokens defined, top-right toast, shared split-diff scroll, RAF ResizeObserver', async () => {
   const [stylesCss, wsCss, appJs] = await Promise.all([
     fs.readFile(path.join(ROOT, 'public', 'styles.css'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public', 'workspace.css'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public', 'app.js'), 'utf8'),
+    readWorkspaceBundleCss(),
+    readAppBundleJs(),
   ]);
   assert.match(stylesCss, /--surface-subtle:/);
   assert.match(stylesCss, /--surface-alt:/);
