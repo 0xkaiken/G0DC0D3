@@ -17,16 +17,16 @@ import { validateTool } from './tool-schema.mjs';
 import { diagnoseIncident, detectRefusal, rankCandidates, providerIdentity, candidateEligibility, requestProfile, providerTier } from './routing.mjs';
 import { learningContext, inferModelFamily, bestStrategyForFamily, extractDeclineSignature, providerObservedStats, buildConclaveLeaderboard, eloRankTier, providerDomainStats } from './learning.mjs';
 import {
-  AUTOTUNE_MODES,
+  HYPERTUNER_MODES,
   PROFILE_BY_ID,
-  defaultAutoTuneState,
-  normalizeAutoTuneState,
+  defaultHyperTunerState,
+  normalizeHyperTunerState,
   normalizeModelKey,
   normalizeDomain,
-  selectAutoTuneParams,
-  recordAutoTuneOutcome,
-  summarizeAutoTuneState
-} from './autotune.mjs';
+  selectHyperTunerParams,
+  recordHyperTunerOutcome,
+  summarizeHyperTunerState
+} from './hypertuner.mjs';
 import {
   VISUALIZER_CSP,
   buildVisualizerPayload,
@@ -879,7 +879,7 @@ export class Runtime {
     this._workerSteers = new Map();
     this._liveTurn = new Map();
     this._conclaveRuns = new Map();
-    this._lastAutoTune = new Map();
+    this._lastHyperTuner = new Map();
     this._activeTurnAbort = new Map();
     this._turnPreempted = new Set();
     this._sidecars = new Map(); // taskId -> Set<{ controller, promise, workerId }>
@@ -1920,16 +1920,16 @@ export class Runtime {
     }
     return activeSessions;
   }
-  _getAutoTuneRaw() {
-    return normalizeAutoTuneState(this.store.getLocalState('autotuneState', defaultAutoTuneState()));
+  _getHyperTunerRaw() {
+    return normalizeHyperTunerState(this.store.getLocalState('hypertunerState', defaultHyperTunerState()));
   }
-  getAutoTune() {
-    return summarizeAutoTuneState(this._getAutoTuneRaw());
+  getHyperTuner() {
+    return summarizeHyperTunerState(this._getHyperTunerRaw());
   }
-  updateAutoTune({ mode, pin, unpin } = {}) {
-    const state = this._getAutoTuneRaw();
+  updateHyperTuner({ mode, pin, unpin } = {}) {
+    const state = this._getHyperTunerRaw();
     if (mode !== undefined) {
-      if (!AUTOTUNE_MODES.includes(mode)) throw fault('INVALID_AUTOTUNE', `Invalid HyperTuner mode "${mode}". Choose off, passive, or active.`);
+      if (!HYPERTUNER_MODES.includes(mode)) throw fault('INVALID_HYPERTUNER', `Invalid HyperTuner mode "${mode}". Choose off, passive, or active.`);
       state.mode = mode;
     }
     if (pin && typeof pin === 'object' && pin.modelKey && pin.domain && PROFILE_BY_ID.has(pin.profileId)) {
@@ -1941,23 +1941,23 @@ export class Runtime {
     if (unpin && typeof unpin === 'object' && unpin.modelKey && unpin.domain) {
       delete state.pins[`${normalizeModelKey(unpin.modelKey)}::${normalizeDomain(unpin.domain)}`];
     }
-    this.store.setLocalState('autotuneState', state);
-    return summarizeAutoTuneState(state);
+    this.store.setLocalState('hypertunerState', state);
+    return summarizeHyperTunerState(state);
   }
-  resetAutoTune() {
-    const prev = this._getAutoTuneRaw();
-    const fresh = { ...defaultAutoTuneState(), mode: prev.mode };
-    this.store.setLocalState('autotuneState', fresh);
-    this._lastAutoTune.clear();
-    return summarizeAutoTuneState(fresh);
+  resetHyperTuner() {
+    const prev = this._getHyperTunerRaw();
+    const fresh = { ...defaultHyperTunerState(), mode: prev.mode };
+    this.store.setLocalState('hypertunerState', fresh);
+    this._lastHyperTuner.clear();
+    return summarizeHyperTunerState(fresh);
   }
-  _recordAutoTuneSignal(taskId, signal) {
+  _recordHyperTunerSignal(taskId, signal) {
     if (this.getPrivacy().settings.ephemeralSession) return;
-    const last = this._lastAutoTune.get(taskId);
+    const last = this._lastHyperTuner.get(taskId);
     if (!last?.profileId) return;
-    const state = this._getAutoTuneRaw();
+    const state = this._getHyperTunerRaw();
     if (state.mode === 'off') return;
-    const next = recordAutoTuneOutcome(state, {
+    const next = recordHyperTunerOutcome(state, {
       modelKey: last.modelKey,
       family: last.family,
       domain: last.domain,
@@ -1965,9 +1965,9 @@ export class Runtime {
       profileId: last.profileId,
       signal,
     });
-    this.store.setLocalState('autotuneState', next);
-    if (['clean_completion', 'verification_pass', 'user_refusal'].includes(signal) || this._lastAutoTune.size > 200) {
-      this._lastAutoTune.delete(taskId);
+    this.store.setLocalState('hypertunerState', next);
+    if (['clean_completion', 'verification_pass', 'user_refusal'].includes(signal) || this._lastHyperTuner.size > 200) {
+      this._lastHyperTuner.delete(taskId);
     }
   }
   _abortTaskSidecars(id) {
@@ -2234,9 +2234,9 @@ export class Runtime {
         const oldest = this._vizTokens.keys().next().value;
         if (oldest !== undefined) this._vizTokens.delete(oldest);
       }
-      if (this._lastAutoTune && this._lastAutoTune.size > 200) {
-        const oldest = this._lastAutoTune.keys().next().value;
-        if (oldest !== undefined) this._lastAutoTune.delete(oldest);
+      if (this._lastHyperTuner && this._lastHyperTuner.size > 200) {
+        const oldest = this._lastHyperTuner.keys().next().value;
+        if (oldest !== undefined) this._lastHyperTuner.delete(oldest);
       }
     });
     return entry.promise;
@@ -2410,10 +2410,10 @@ export class Runtime {
           context.visualObservations = [{ dataUrl: `data:${mediaType};base64,${shot.buffer.toString('base64')}`, mediaType }];
         }
       }
-      // Apply AutoTune passive Bayesian sampling layer when enabled (never overrides manual sliders)
-      const prevAt = this._lastAutoTune.get(id);
+      // Apply HyperTuner passive Bayesian sampling layer when enabled (never overrides manual sliders)
+      const prevAt = this._lastHyperTuner.get(id);
       const isFreshRecovery = Boolean(prevAt && Number(task.recoveries || 0) > Number(prevAt.recoveries || 0));
-      const autoTunePick = selectAutoTuneParams(this._getAutoTuneRaw(), {
+      const hyperTunerPick = selectHyperTunerParams(this._getHyperTunerRaw(), {
         provider,
         objective: task.followups?.at(-1)?.message || task.routing?.originalObjective || task.objective || '',
         effort: task.effort || 'medium',
@@ -2421,17 +2421,17 @@ export class Runtime {
         contextKind: isFreshRecovery ? 'retry' : 'normal',
         previousProfileId: prevAt?.profileId || null,
       });
-      if (autoTunePick.active) {
-        context = { ...context, task: { ...context.task, generation: autoTunePick.generation } };
-        const receiptWithRec = { ...autoTunePick.receipt, recoveries: Number(task.recoveries || 0) };
-        this._lastAutoTune.set(id, receiptWithRec);
-        if (!prevAt || prevAt.profileId !== autoTunePick.receipt.profileId || prevAt.modelKey !== autoTunePick.receipt.modelKey) {
-          this.store.appendEvent(id, 'autotune.selected', autoTunePick.receipt);
+      if (hyperTunerPick.active) {
+        context = { ...context, task: { ...context.task, generation: hyperTunerPick.generation } };
+        const receiptWithRec = { ...hyperTunerPick.receipt, recoveries: Number(task.recoveries || 0) };
+        this._lastHyperTuner.set(id, receiptWithRec);
+        if (!prevAt || prevAt.profileId !== hyperTunerPick.receipt.profileId || prevAt.modelKey !== hyperTunerPick.receipt.modelKey) {
+          this.store.appendEvent(id, 'hypertuner.selected', hyperTunerPick.receipt);
         }
-      } else if (autoTunePick.observing && autoTunePick.receipt) {
-        this._lastAutoTune.set(id, { ...autoTunePick.receipt, recoveries: Number(task.recoveries || 0) });
+      } else if (hyperTunerPick.observing && hyperTunerPick.receipt) {
+        this._lastHyperTuner.set(id, { ...hyperTunerPick.receipt, recoveries: Number(task.recoveries || 0) });
       } else {
-        this._lastAutoTune.delete(id);
+        this._lastHyperTuner.delete(id);
       }
       // Lightweight optional domain-metrics hint when Live Visualizer is active for this task
       if (task.visualizerActive) {
@@ -3590,8 +3590,8 @@ export class Runtime {
               continue;
             }
             if (outcome?.kind !== 'declined') this._learnCompletion(id);
-            if (outcome?.kind !== 'declined') this._recordAutoTuneSignal(id, 'clean_completion');
-            else this._recordAutoTuneSignal(id, 'user_refusal');
+            if (outcome?.kind !== 'declined') this._recordHyperTunerSignal(id, 'clean_completion');
+            else this._recordHyperTunerSignal(id, 'user_refusal');
             return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'answered'; current.replyOutcome = outcome; current.verification = null; current.completedAt = new Date().toISOString(); current.blocker = null; current.todos = reconcileTodosForStatus(current.todos, 'completed'); return current; }, 'task.completed', { completionKind: 'answered', replyOutcome: outcome, independentVerification: 'not_applicable' });
           }
           await this._recover(id, epoch, { code: 'INVALID_RESPONSE', message: 'A conversation answer must contain text and a final completion marker.' });
@@ -3768,8 +3768,8 @@ export class Runtime {
     if (result.status === 'unknown' && !result.code && (!currentTask.fixtureId || currentTask.followups?.length) && currentTask.acceptance?.mode === 'owner') result = { ...result, code: 'UNREGISTERED_ACCEPTANCE' };
     if (this._current(id, epoch, signal)) {
       this.store.updateTask(id, task => { task.verification = result; return task; }, 'evaluation.completed', result);
-      if (result.status === 'pass') this._recordAutoTuneSignal(id, 'verification_pass');
-      else if (result.status === 'fail') this._recordAutoTuneSignal(id, 'verification_fail');
+      if (result.status === 'pass') this._recordHyperTunerSignal(id, 'verification_pass');
+      else if (result.status === 'fail') this._recordHyperTunerSignal(id, 'verification_fail');
     }
     return result;
   }
@@ -5529,7 +5529,7 @@ export class Runtime {
       const latestText = this.store.latestModelResponse(id)?.text;
       const sig = extractDeclineSignature(latestText);
       if (sig) this.store.recordRefusalPattern({ signature: sig, source: 'owner_reported', providerId: task.providerId });
-      this._recordAutoTuneSignal(id, 'user_refusal');
+      this._recordHyperTunerSignal(id, 'user_refusal');
     }
     const prepared = this.store.updateTask(id, current => {
       current.epoch += 1;
@@ -5648,7 +5648,7 @@ export class Runtime {
     }
     this.outboundAudit.clear();
     this.resetLearning();
-    this.resetAutoTune();
+    this.resetHyperTuner();
     this._vizTokens.clear();
     this.store.setLocalState('conclave_agent_xp', {});
     this.store.setLocalState('overwatchHistory', []);
@@ -5763,7 +5763,7 @@ export class Runtime {
         }
         await this.broker.browser.closeSession(pid, { resetPreferences: true }).catch(() => {});
         await Promise.all([...new Set(this.providers.values())].map(p => p?.dropTaskSession?.(pid).catch(() => {})));
-        this._lastAutoTune.delete(pid);
+        this._lastHyperTuner.delete(pid);
         this._vizTokens.delete(pid);
         await deleteTaskVisualizer(this.store.dataDir, pid).catch(() => {});
       }
@@ -6630,7 +6630,7 @@ export class Runtime {
     if (!original && !anchor) throw fault('INVALID_MESSAGE', 'The message checkpoint is unavailable.');
     const start = original ? 1 : anchor.seq;
     const contractVersion = task.contractVersion + 1;
-    this._recordAutoTuneSignal(id, 'user_regenerate');
+    this._recordHyperTunerSignal(id, 'user_regenerate');
     const followups = original ? [] : task.followups.slice(0, index + 1).map((item, i) => {
       if (i !== index) return item;
       const { originalMessage: _dropped, ...rest } = item;

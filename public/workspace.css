@@ -9498,7 +9498,7 @@ body.browser-open.sidebar-collapsed .browser-dock { grid-column: 2; }
   gap: 2px;
   padding-top: 3px;
 }
-.autotune-receipt {
+.hypertuner-receipt {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -9510,7 +9510,7 @@ body.browser-open.sidebar-collapsed .browser-dock { grid-column: 2; }
   font-size: .72rem;
   color: var(--text-secondary);
 }
-.autotune-receipt strong { color: var(--violet, #c4b5fd); font-weight: 600; }
+.hypertuner-receipt strong { color: var(--violet, #c4b5fd); font-weight: 600; }
 
 /* ── Live Sidecar Visualizer Dock (◈ Visualize) ──────────────────────────── */
 .header-viz-btn {
@@ -9547,7 +9547,7 @@ body.browser-open.sidebar-collapsed .browser-dock { grid-column: 2; }
   min-height: 26px;
   padding: 2px 8px;
 }
-body:is(.visualizer-open, .conclave-open, .browser-open, .artifact-open) :is(.live-work-rail, .work-group-rail, .autotune-receipt) {
+body:is(.visualizer-open, .conclave-open, .browser-open, .artifact-open) :is(.live-work-rail, .work-group-rail, .hypertuner-receipt) {
   margin-left: 0;
 }
 .conversation-panel { padding-bottom: 52px; }
@@ -9631,7 +9631,7 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
 }
 @media (max-width: 780px) {
   .live-work-rail,
-  .autotune-receipt { margin-left: 0; }
+  .hypertuner-receipt { margin-left: 0; }
 }
 .viz-header {
   display: flex;
@@ -9754,35 +9754,35 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
 }
 
 /* ── HyperTuner Hyperparameter Card (Settings -> Models -> Routing & Arena) ── */
-.autotune-card-head {
+.hypertuner-card-head {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
 }
-.autotune-card-head > div {
+.hypertuner-card-head > div {
   min-width: 0;
   flex: 1 1 240px;
 }
-.autotune-mode-bar {
+.hypertuner-mode-bar {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 6px;
   margin: 8px 0 4px;
 }
-.button.autotune-mode-btn.is-active,
-.button.autotune-mode-btn.is-active:hover:not(:disabled) {
+.button.hypertuner-mode-btn.is-active,
+.button.hypertuner-mode-btn.is-active:hover:not(:disabled) {
   border-color: rgba(167, 139, 250, .55);
   background: rgba(167, 139, 250, .2);
   color: var(--text);
 }
-.autotune-table {
+.hypertuner-table {
   display: grid;
   gap: 6px;
   margin: 8px 0 4px;
 }
-.autotune-row {
+.hypertuner-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -9794,7 +9794,7 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   background: var(--panel-soft, rgba(255, 255, 255, .02));
   font-size: .78rem;
 }
-.autotune-row-main {
+.hypertuner-row-main {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -9802,13 +9802,13 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   gap: 6px;
   min-width: 0;
 }
-.autotune-row-main strong {
+.hypertuner-row-main strong {
   color: var(--text);
   font-size: .8rem;
   overflow-wrap: anywhere;
   max-width: 100%;
 }
-.autotune-domain-pill {
+.hypertuner-domain-pill {
   padding: 1px 7px;
   border-radius: 999px;
   border: 1px solid var(--line);
@@ -9816,13 +9816,13 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   font-size: .68rem;
   color: var(--muted);
 }
-.autotune-row-meta {
+.hypertuner-row-meta {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 7px;
 }
-.autotune-profile-pill {
+.hypertuner-profile-pill {
   padding: 2px 7px;
   border-radius: 999px;
   font-family: var(--mono);
@@ -9831,12 +9831,12 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   background: rgba(167, 139, 250, .14);
   color: var(--violet, #c4b5fd);
 }
-.autotune-stat {
+.hypertuner-stat {
   font-family: var(--mono);
   font-size: .71rem;
   color: var(--lime, #4ade80);
 }
-.autotune-pin-select {
+.hypertuner-pin-select {
   width: auto;
   max-width: 148px;
   font-size: .74rem;
@@ -9847,7 +9847,7 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   background: var(--bg);
   color: var(--text);
 }
-.autotune-empty { margin: 4px 0 0; }
+.hypertuner-empty { margin: 4px 0 0; }
 
 /* Light theme overrides for Live Rail, Visualizer, HyperTuner */
 :root[data-theme="light"] .live-work-rail {
@@ -9866,12 +9866,12 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
 :root[data-theme="light"] .live-rail-badge.kind-accent { color: var(--signal); border-color: var(--signal-line); }
 :root[data-theme="light"] .live-viz-btn { color: var(--text-secondary); border-color: var(--line); background: var(--panel-raised); }
 :root[data-theme="light"] .button.live-viz-btn:hover:not(:disabled) { color: var(--text); border-color: var(--signal-line); background: var(--signal-surface); }
-:root[data-theme="light"] .autotune-receipt { background: var(--panel-soft); border-color: var(--line); color: var(--text-secondary); }
-:root[data-theme="light"] .autotune-receipt strong { color: var(--signal); }
-:root[data-theme="light"] .button.autotune-mode-btn.is-active,
-:root[data-theme="light"] .button.autotune-mode-btn.is-active:hover:not(:disabled) { background: #ede9fe; color: #4c1d95; border-color: #a78bfa; }
-:root[data-theme="light"] .autotune-profile-pill { background: #ede9fe; color: #5b21b6; }
-:root[data-theme="light"] .autotune-stat { color: #166534; }
+:root[data-theme="light"] .hypertuner-receipt { background: var(--panel-soft); border-color: var(--line); color: var(--text-secondary); }
+:root[data-theme="light"] .hypertuner-receipt strong { color: var(--signal); }
+:root[data-theme="light"] .button.hypertuner-mode-btn.is-active,
+:root[data-theme="light"] .button.hypertuner-mode-btn.is-active:hover:not(:disabled) { background: #ede9fe; color: #4c1d95; border-color: #a78bfa; }
+:root[data-theme="light"] .hypertuner-profile-pill { background: #ede9fe; color: #5b21b6; }
+:root[data-theme="light"] .hypertuner-stat { color: #166534; }
 :root[data-theme="light"] .viz-status-chip { background: #dcfce7; color: #166534; border-color: #86efac; }
 :root[data-theme="light"] .viz-status-chip.is-busy { background: #ede9fe; color: #5b21b6; border-color: #c4b5fd; }
 :root[data-theme="light"] .viz-status-chip.is-error { background: #fee2e2; color: #b91c1c; border-color: #fca5a5; }
@@ -9888,12 +9888,12 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   :root:not([data-theme="dark"]) .live-rail-badge.kind-accent { color: var(--signal); border-color: var(--signal-line); }
   :root:not([data-theme="dark"]) .live-viz-btn { color: var(--text-secondary); border-color: var(--line); background: var(--panel-raised); }
   :root:not([data-theme="dark"]) .button.live-viz-btn:hover:not(:disabled) { color: var(--text); border-color: var(--signal-line); background: var(--signal-surface); }
-  :root:not([data-theme="dark"]) .autotune-receipt { background: var(--panel-soft); border-color: var(--line); color: var(--text-secondary); }
-  :root:not([data-theme="dark"]) .autotune-receipt strong { color: #5b21b6; }
-  :root:not([data-theme="dark"]) .button.autotune-mode-btn.is-active,
-  :root:not([data-theme="dark"]) .button.autotune-mode-btn.is-active:hover:not(:disabled) { background: #ede9fe; color: #4c1d95; border-color: #a78bfa; }
-  :root:not([data-theme="dark"]) .autotune-profile-pill { background: #ede9fe; color: #5b21b6; }
-  :root:not([data-theme="dark"]) .autotune-stat { color: #166534; }
+  :root:not([data-theme="dark"]) .hypertuner-receipt { background: var(--panel-soft); border-color: var(--line); color: var(--text-secondary); }
+  :root:not([data-theme="dark"]) .hypertuner-receipt strong { color: #5b21b6; }
+  :root:not([data-theme="dark"]) .button.hypertuner-mode-btn.is-active,
+  :root:not([data-theme="dark"]) .button.hypertuner-mode-btn.is-active:hover:not(:disabled) { background: #ede9fe; color: #4c1d95; border-color: #a78bfa; }
+  :root:not([data-theme="dark"]) .hypertuner-profile-pill { background: #ede9fe; color: #5b21b6; }
+  :root:not([data-theme="dark"]) .hypertuner-stat { color: #166534; }
   :root:not([data-theme="dark"]) .viz-status-chip { background: #dcfce7; color: #166534; border-color: #86efac; }
   :root:not([data-theme="dark"]) .viz-status-chip.is-busy { background: #ede9fe; color: #5b21b6; border-color: #c4b5fd; }
   :root:not([data-theme="dark"]) .viz-status-chip.is-error { background: #fee2e2; color: #b91c1c; border-color: #fca5a5; }

@@ -538,7 +538,7 @@ test('Pass 5 hardening: prototype guards, sampling sanitization, Venice metadata
 test('Pass 6 hardening: shell evasion hard-deny, shared-object privacy redaction, HyperTuner frontend_ui, North Star metrics, and cron preset guard', async () => {
   const { evaluatePermission, HARD_DENY_SHELL_RULES } = await import('../src/permissions.mjs');
   const { redactOutboundValue, redactDiagnostics } = await import('../src/privacy.mjs');
-  const { normalizeDomain, normalizeAutoTuneState } = await import('../src/autotune.mjs');
+  const { normalizeDomain, normalizeHyperTunerState } = await import('../src/hypertuner.mjs');
   const { extractMetric } = await import('../src/northstar.mjs');
   const { normalizeScheduledJobInput } = await import('../src/cron.mjs');
 
@@ -569,7 +569,7 @@ test('Pass 6 hardening: shell evasion hard-deny, shared-object privacy redaction
   // 3. HyperTuner routes frontend_ui to ui (not swe) and blocks prototype keys
   assert.equal(normalizeDomain('frontend_ui'), 'ui');
   assert.equal(normalizeDomain('constructor'), 'general');
-  const cleanAt = normalizeAutoTuneState(JSON.parse('{"cells":{"__proto__":{"arms":{}},"m:ui":{"arms":{}}}}'));
+  const cleanAt = normalizeHyperTunerState(JSON.parse('{"cells":{"__proto__":{"arms":{}},"m:ui":{"arms":{}}}}'));
   assert.equal(Object.hasOwn(cleanAt.cells, '__proto__'), false);
 
   // 4. North Star extractMetric does not coerce null/false/"" to 0 and respects exitCode

@@ -171,7 +171,7 @@ export function collectAdvisorSignals({ store, runtime = null, focusTaskId = nul
     .slice(0, 4)
     .map(([providerId, count]) => ({ providerId, count }));
 
-  const autotune = runtime?.getAutoTune?.() || null;
+  const hypertuner = runtime?.getHyperTuner?.() || null;
   const overwatch = runtime?.getOverwatch?.() || null;
   const transparency = runtime?.getTransparencyConfig?.() || {};
   const memoryCount = runtime?.memory?.listMemories?.({ limit: 5 })?.total ?? 0;
@@ -191,7 +191,7 @@ export function collectAdvisorSignals({ store, runtime = null, focusTaskId = nul
     topRefusalProviders,
     corrections: corrections.slice(0, 8),
     repeatedWorkflows,
-    autotuneMode: autotune?.mode || 'passive',
+    hypertunerMode: hypertuner?.mode || 'passive',
     overwatchMode: overwatch?.settings?.mode || 'off',
     hasCustomAppend: Boolean(String(transparency?.prompts?.customAppend || '').trim()),
     memoryCount,

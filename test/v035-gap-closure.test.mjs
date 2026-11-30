@@ -9,7 +9,7 @@ import { previewWorkspace, publishablePath } from '../src/workspaces.mjs';
 import { Store } from '../src/store.mjs';
 import { compileInstructionBlocks } from '../src/prompts.mjs';
 import { HttpProvider } from '../src/providers.mjs';
-import { clampProfileToProvider } from '../src/autotune.mjs';
+import { clampProfileToProvider } from '../src/hypertuner.mjs';
 import { assertBrowserUrlDnsAllowed } from '../src/browser-env.mjs';
 import { evaluatePermission } from '../src/permissions.mjs';
 import { extractMetric, runShellCommand } from '../src/northstar.mjs';

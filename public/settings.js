@@ -34,7 +34,7 @@ const SETTINGS_GROUPS = [
 const SETTINGS_TAB_ALIASES = Object.freeze({
   notifications: { pane: 'general', scrollTo: '#settings-section-notifications' },
   shortcuts: { pane: 'general', scrollTo: '#settings-section-shortcuts' },
-  hypertuner: { pane: 'autonomy', scrollTo: '#autotune-card' },
+  hypertuner: { pane: 'autonomy', scrollTo: '#hypertuner-card' },
   overwatch: { pane: 'autonomy', scrollTo: '#overwatch-panel' },
   advisor: { pane: 'autonomy', scrollTo: '#advisor-panel' },
   recovery: { pane: 'autonomy', scrollTo: '#settings-section-recovery' },
@@ -917,22 +917,22 @@ $('#model-controls').hidden = false;
   $('#model-controls')?.append(acpCard);
 
   const atCard = document.createElement('section');
-  atCard.id = 'autotune-card';
-  atCard.className = 'settings-card autotune-card';
-  atCard.innerHTML = `<div class="settings-card-head autotune-card-head">
+  atCard.id = 'hypertuner-card';
+  atCard.className = 'settings-card hypertuner-card';
+  atCard.innerHTML = `<div class="settings-card-head hypertuner-card-head">
     <div>
       <h4>HyperTuner Hyperparameter Layer <span class="acp-proto-badge">Empirical Bayes</span></h4>
       <p>Passively learns optimal sampling archetypes (temperature, top_p, min_p, penalties) per model × task domain × reasoning effort from real verification, Conclave, Overseer, and user outcomes. Never overrides manual Model Controls sliders.</p>
     </div>
-    <button type="button" class="button button-secondary" id="autotune-reset-btn">Reset learned</button>
+    <button type="button" class="button button-secondary" id="hypertuner-reset-btn">Reset learned</button>
   </div>
-  <div class="autotune-mode-bar" role="group" aria-label="HyperTuner mode">
-    <button type="button" class="button button-secondary autotune-mode-btn" data-autotune-mode="off" aria-pressed="false">Off</button>
-    <button type="button" class="button button-secondary autotune-mode-btn" data-autotune-mode="passive" aria-pressed="false">Passive (Conservative)</button>
-    <button type="button" class="button button-secondary autotune-mode-btn" data-autotune-mode="active" aria-pressed="false">Active (Explore)</button>
+  <div class="hypertuner-mode-bar" role="group" aria-label="HyperTuner mode">
+    <button type="button" class="button button-secondary hypertuner-mode-btn" data-hypertuner-mode="off" aria-pressed="false">Off</button>
+    <button type="button" class="button button-secondary hypertuner-mode-btn" data-hypertuner-mode="passive" aria-pressed="false">Passive (Conservative)</button>
+    <button type="button" class="button button-secondary hypertuner-mode-btn" data-hypertuner-mode="active" aria-pressed="false">Active (Explore)</button>
   </div>
-  <p id="autotune-summary" class="field-help">Loading HyperTuner telemetry…</p>
-  <div id="autotune-learned-list" class="autotune-learned-list"></div>`;
+  <p id="hypertuner-summary" class="field-help">Loading HyperTuner telemetry…</p>
+  <div id="hypertuner-learned-list" class="hypertuner-learned-list"></div>`;
   $('#settings-pane-autonomy')?.append(atCard);
   for (const autonomyId of ['#ultra-router-section', '#model-groups-section', '#race-options', '#overseer-section']) {
     const node = $(autonomyId);
@@ -944,30 +944,30 @@ $('#model-controls').hidden = false;
   }
 }
 
-let autoTuneState = null;
-let autoTuneReqSeq = 0;
-async function loadAutoTuneSettings() {
-  const sumEl = $('#autotune-summary');
-  const listEl = $('#autotune-learned-list');
+let hyperTunerState = null;
+let hyperTunerReqSeq = 0;
+async function loadHyperTunerSettings() {
+  const sumEl = $('#hypertuner-summary');
+  const listEl = $('#hypertuner-learned-list');
   if (!sumEl || !listEl) return;
-  const seq = ++autoTuneReqSeq;
+  const seq = ++hyperTunerReqSeq;
   try {
     const data = await api('/api/hypertuner');
-    if (seq !== autoTuneReqSeq) return;
-    autoTuneState = data;
-    renderAutoTuneCard(data);
+    if (seq !== hyperTunerReqSeq) return;
+    hyperTunerState = data;
+    renderHyperTunerCard(data);
   } catch (err) {
-    if (seq !== autoTuneReqSeq) return;
+    if (seq !== hyperTunerReqSeq) return;
     sumEl.textContent = `Could not load HyperTuner: ${err?.message || 'error'}`;
   }
 }
-function renderAutoTuneCard(data) {
-  const sumEl = $('#autotune-summary');
-  const listEl = $('#autotune-learned-list');
+function renderHyperTunerCard(data) {
+  const sumEl = $('#hypertuner-summary');
+  const listEl = $('#hypertuner-learned-list');
   if (!sumEl || !listEl || !data) return;
-  autoTuneState = data;
-  $$('.autotune-mode-btn').forEach(btn => {
-    const active = btn.dataset.autotuneMode === data.mode;
+  hyperTunerState = data;
+  $$('.hypertuner-mode-btn').forEach(btn => {
+    const active = btn.dataset.hypertunerMode === data.mode;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-pressed', String(active));
   });
@@ -976,7 +976,7 @@ function renderAutoTuneCard(data) {
   const pinsObj = data.pins && typeof data.pins === 'object' ? data.pins : {};
   const profilesList = Array.isArray(data.profiles) ? data.profiles : [];
   const profileById = new Map(profilesList.map(p => [p.id, p]));
-  const resetBtn = $('#autotune-reset-btn');
+  const resetBtn = $('#hypertuner-reset-btn');
   if (resetBtn) resetBtn.disabled = obs === 0 && rows.length === 0 && !Object.keys(pinsObj).length;
   const modeDesc = data.mode === 'off'
     ? 'Disabled — models use their provider defaults or manual sliders.'
@@ -996,30 +996,30 @@ function renderAutoTuneCard(data) {
   const displayRows = [...visibleRows, ...orphanPins];
 
   if (!displayRows.length) {
-    listEl.innerHTML = '<p class="field-help autotune-empty">No learned model × domain cells yet — HyperTuner observes passively on cold start and adapts automatically as tasks verify and complete.</p>';
+    listEl.innerHTML = '<p class="field-help hypertuner-empty">No learned model × domain cells yet — HyperTuner observes passively on cold start and adapts automatically as tasks verify and complete.</p>';
     return;
   }
   const profileOpts = profilesList.map(p => `<option value="${escapeHTML(p.id)}">${escapeHTML(p.label)}</option>`).join('');
-  listEl.innerHTML = `<div class="autotune-table">${displayRows.map(r => {
+  listEl.innerHTML = `<div class="hypertuner-table">${displayRows.map(r => {
     const pinnedMeta = r.pinnedProfile ? profileById.get(r.pinnedProfile) : null;
     const shownLabel = pinnedMeta ? `Pinned: ${pinnedMeta.label}` : r.bestLabel;
     const shownTemp = pinnedMeta?.params?.temperature ?? r.bestParams?.temperature;
     const tVal = shownTemp !== undefined ? `T=${shownTemp}` : 'default';
-    return `<div class="autotune-row">
-      <div class="autotune-row-main">
+    return `<div class="hypertuner-row">
+      <div class="hypertuner-row-main">
         <strong>${escapeHTML(r.modelKey)}</strong>
-        <span class="autotune-domain-pill">${escapeHTML(r.domain)} · ${escapeHTML(r.effort)}</span>
+        <span class="hypertuner-domain-pill">${escapeHTML(r.domain)} · ${escapeHTML(r.effort)}</span>
       </div>
-      <div class="autotune-row-meta">
-        <span class="autotune-profile-pill">${escapeHTML(shownLabel)} (${escapeHTML(tVal)})</span>
-        <span class="autotune-stat">${escapeHTML(String(r.winRatePct))}% · ${escapeHTML(String(r.observations))}n</span>
-        <select class="autotune-pin-select" data-at-model="${escapeHTML(r.modelKey)}" data-at-domain="${escapeHTML(r.domain)}" title="Pin a fixed sampling archetype for this model &amp; domain" aria-label="Pin sampling profile for ${escapeHTML(r.modelKey)} ${escapeHTML(r.domain)}">
+      <div class="hypertuner-row-meta">
+        <span class="hypertuner-profile-pill">${escapeHTML(shownLabel)} (${escapeHTML(tVal)})</span>
+        <span class="hypertuner-stat">${escapeHTML(String(r.winRatePct))}% · ${escapeHTML(String(r.observations))}n</span>
+        <select class="hypertuner-pin-select" data-at-model="${escapeHTML(r.modelKey)}" data-at-domain="${escapeHTML(r.domain)}" title="Pin a fixed sampling archetype for this model &amp; domain" aria-label="Pin sampling profile for ${escapeHTML(r.modelKey)} ${escapeHTML(r.domain)}">
           <option value="">Pin: Auto</option>${profileOpts}
         </select>
       </div>
     </div>`;
   }).join('')}</div>`;
-  listEl.querySelectorAll('.autotune-pin-select').forEach((sel, idx) => {
+  listEl.querySelectorAll('.hypertuner-pin-select').forEach((sel, idx) => {
     const row = displayRows[idx];
     if (row?.pinnedProfile) sel.value = row.pinnedProfile;
     sel.addEventListener('change', async () => {
@@ -1027,45 +1027,45 @@ function renderAutoTuneCard(data) {
       const body = val
         ? { pin: { modelKey: sel.dataset.atModel, domain: sel.dataset.atDomain, profileId: val } }
         : { unpin: { modelKey: sel.dataset.atModel, domain: sel.dataset.atDomain } };
-      const seq = ++autoTuneReqSeq;
+      const seq = ++hyperTunerReqSeq;
       sel.disabled = true;
       try {
         const updated = await api('/api/hypertuner', { method: 'PATCH', body: JSON.stringify(body) });
-        if (seq !== autoTuneReqSeq) return;
-        renderAutoTuneCard(updated);
+        if (seq !== hyperTunerReqSeq) return;
+        renderHyperTunerCard(updated);
         settingsFeedback(val ? `Pinned ${val} profile for ${sel.dataset.atModel} (${sel.dataset.atDomain}).` : `Restored HyperTuner Auto selection for ${sel.dataset.atModel} (${sel.dataset.atDomain}).`);
       } catch (err) {
-        if (seq !== autoTuneReqSeq) return;
+        if (seq !== hyperTunerReqSeq) return;
         settingsFeedback(err?.message || 'Could not update HyperTuner pin.', true);
-        if (autoTuneState) renderAutoTuneCard(autoTuneState);
+        if (hyperTunerState) renderHyperTunerCard(hyperTunerState);
       } finally {
         sel.disabled = false;
       }
     });
   });
 }
-$$('.autotune-mode-btn').forEach(btn => {
+$$('.hypertuner-mode-btn').forEach(btn => {
   btn.addEventListener('click', async () => {
-    const mode = btn.dataset.autotuneMode;
-    const allModeBtns = $$('.autotune-mode-btn');
-    const seq = ++autoTuneReqSeq;
+    const mode = btn.dataset.hypertunerMode;
+    const allModeBtns = $$('.hypertuner-mode-btn');
+    const seq = ++hyperTunerReqSeq;
     allModeBtns.forEach(b => { b.disabled = true; });
     try {
       const updated = await api('/api/hypertuner', { method: 'PATCH', body: JSON.stringify({ mode }) });
-      if (seq !== autoTuneReqSeq) return;
-      renderAutoTuneCard(updated);
+      if (seq !== hyperTunerReqSeq) return;
+      renderHyperTunerCard(updated);
       settingsFeedback(`HyperTuner set to ${mode}.`);
       updateSettingsNavBadges();
     } catch (err) {
-      if (seq !== autoTuneReqSeq) return;
+      if (seq !== hyperTunerReqSeq) return;
       settingsFeedback(err?.message || 'Could not update HyperTuner mode.', true);
-      if (autoTuneState) renderAutoTuneCard(autoTuneState);
+      if (hyperTunerState) renderHyperTunerCard(hyperTunerState);
     } finally {
       allModeBtns.forEach(b => { b.disabled = false; });
     }
   });
 });
-$('#autotune-reset-btn')?.addEventListener('click', async () => {
+$('#hypertuner-reset-btn')?.addEventListener('click', async () => {
   const ok = await confirmModal({
     title: 'Reset HyperTuner learned profiles?',
     message: 'This clears all learned sampling posteriors and model × domain pins. HyperTuner mode stays unchanged.',
@@ -1073,16 +1073,16 @@ $('#autotune-reset-btn')?.addEventListener('click', async () => {
     danger: true,
   });
   if (!ok) return;
-  const resetBtn = $('#autotune-reset-btn');
-  const seq = ++autoTuneReqSeq;
+  const resetBtn = $('#hypertuner-reset-btn');
+  const seq = ++hyperTunerReqSeq;
   if (resetBtn) resetBtn.disabled = true;
   try {
     const updated = await api('/api/hypertuner', { method: 'DELETE', body: '{}' });
-    if (seq !== autoTuneReqSeq) return;
-    renderAutoTuneCard(updated);
+    if (seq !== hyperTunerReqSeq) return;
+    renderHyperTunerCard(updated);
     settingsFeedback('HyperTuner learned profiles reset.');
   } catch (err) {
-    if (seq !== autoTuneReqSeq) return;
+    if (seq !== hyperTunerReqSeq) return;
     settingsFeedback(err?.message || 'Could not reset HyperTuner.', true);
     if (resetBtn) resetBtn.disabled = false;
   }
@@ -2111,7 +2111,7 @@ function updateSettingsNavBadges() {
   setBadge('settings-badge-models', liveCount > 0 ? String(liveCount) : '0', liveCount > 0 ? 'is-ok' : 'is-warn');
   const task = settingsTask();
   const view = RecoveryUI.presentation(task, Date.now(), newConversationProviders());
-  const htMode = String(autoTuneState?.mode || state.autotune?.mode || 'passive').toLowerCase();
+  const htMode = String(hyperTunerState?.mode || state.hypertuner?.mode || 'passive').toLowerCase();
   setBadge('settings-badge-autonomy', view.enabled ? (htMode === 'active' ? 'ON · HT' : 'ON') : 'OFF', view.enabled ? 'is-accent' : '');
   const { rules } = activePermissionRulesForScope();
   const preset = detectPermissionPreset(rules);
@@ -2272,7 +2272,7 @@ async function selectSettingsPane(pane, options = {}) {
   if (pane === 'general') { window.G0DAlerts?.refreshNativePermission?.(); renderAlertsSettings(); }
   if (pane === 'autonomy') {
     await Promise.all([
-      loadAutoTuneSettings(),
+      loadHyperTunerSettings(),
       typeof loadModelGroups === 'function' ? loadModelGroups() : Promise.resolve(),
       typeof loadOverseer === 'function' ? loadOverseer() : Promise.resolve(),
       typeof loadOverwatch === 'function' ? loadOverwatch() : Promise.resolve(),
