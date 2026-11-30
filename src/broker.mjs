@@ -29,11 +29,15 @@ export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'autopi
 const challengerTools = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history']);
 const mutatingFileOps = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
 const execTools = new Set(['process.run', 'process.start', 'process.logs', 'process.stop']);
+const daemonTools = new Set(['process.start', 'process.logs', 'process.stop']);
 export const conversationWithoutChecks = task => task?.workspaceKind === 'conversation' && !task.fixtureId && !task.sourcePath && !task.checks?.length;
 export const taskTools = task => {
-  const base = task?.crewMember?.role === 'challenger' ? TOOLS.filter(tool => challengerTools.has(tool.name))
+  let base = task?.crewMember?.role === 'challenger' ? TOOLS.filter(tool => challengerTools.has(tool.name))
     : task?.planMode === true ? TOOLS.filter(tool => PLAN_MODE_TOOLS.has(tool.name))
       : conversationWithoutChecks(task) ? TOOLS.filter(tool => tool.name !== 'check.run') : TOOLS;
+  if (process.platform !== 'darwin') {
+    base = base.filter(tool => !daemonTools.has(tool.name));
+  }
   return (task && task.execution && task.execution.enabled === false)
     ? base.filter(tool => !execTools.has(tool.name))
     : base;

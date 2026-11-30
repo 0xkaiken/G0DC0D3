@@ -414,6 +414,7 @@ $('#settings-dialog').addEventListener('click', async event => {
       } else {
         const res = await api('/api/ecosystem/import', { method: 'POST', body: JSON.stringify({ includeMcp: true }) });
         await loadSkillsSettings();
+        if (typeof loadMcpRegistry === 'function') await loadMcpRegistry();
         const msg = `Imported ${res.importedSkills?.length || 0} skill(s) and ${res.importedMcpCount || 0} MCP server config(s) from ${(disc.sources || []).join(', ')}.`;
         if (status) status.textContent = msg;
         settingsFeedback(msg);

@@ -675,6 +675,8 @@ export class Runtime {
         const settled = this.store.getTask(id);
         if (settled && ['completed', 'cancelled', 'failed'].includes(settled.status)) {
           this._cleanupTaskSubagents(id).catch(() => {});
+          this.broker?.daemons?.stopAllForTask?.(id).catch(() => {});
+          this.broker?.clearReadImages?.(id);
         }
       } catch {}
       if (this._vizTokens && this._vizTokens.size > 200) {

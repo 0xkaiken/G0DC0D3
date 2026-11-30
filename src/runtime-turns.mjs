@@ -1418,7 +1418,7 @@ export class RuntimeTurnsMixin {
       }
       const pending = this.getTask(id);
       if (evaluation.status === 'unknown' && (!pending.fixtureId || pending.followups?.length) && pending.acceptance?.mode === 'owner' && response.finish !== 'continue') return this._status(id, epoch, 'waiting_input', { code: 'UNREGISTERED_ACCEPTANCE', message: 'No independent executable acceptance checks are registered for the current task requirements. Review the current changes, then accept this snapshot or continue the task.', snapshotHash: evaluation.snapshotHash });
-      if (evaluation.status === 'unknown' && !pending.fixtureId && !(pending.checks?.length) && response.finish !== 'continue' && typeof response.text === 'string' && response.text.trim()) {
+      if (evaluation.status === 'unknown' && !pending.fixtureId && !(pending.checks?.length && pending.checksContractVersion === (pending.contractVersion || 1)) && response.finish !== 'continue' && typeof response.text === 'string' && response.text.trim()) {
         const outcome = replyOutcome(response);
         if (outcome?.kind !== 'declined') {
           this._learnCompletion(id);

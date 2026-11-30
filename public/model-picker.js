@@ -47,7 +47,7 @@
     { cmd: '/cron', hint: 'Manage recurring cron jobs & timers' },
     { cmd: '/alerts', hint: 'Configure optional sounds & desktop notifications' },
     { cmd: '/mute', hint: 'Toggle Do Not Disturb (mute / unmute sounds & alerts)' },
-    { cmd: '/schemas', hint: 'Inspect & edit all 33 JSON tool schemas' },
+    { cmd: '/schemas', hint: 'Inspect & edit all JSON tool schemas' },
     { cmd: '/inject', hint: 'Open Prefills & Message Shaping lab' },
     { cmd: '/model', hint: 'Choose or switch model route' },
     { cmd: '/review', hint: 'Review current changes for bugs & tests' },

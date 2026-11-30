@@ -541,7 +541,16 @@ $('#model-groups-section')?.addEventListener('click', event => {
   const prioPinBtn = event.target.closest('[data-priority-pin]');
   if (prioPinBtn) {
     const id = prioPinBtn.dataset.priorityPin;
-    const pinned = window.G0DModelPriority?.togglePin?.(selectedPriorityMode, id);
+    const wasServerPinned = (state?.models || []).some(m => m.id === id && m.preference === 'pin');
+    const wasLocalPinned = Boolean(window.G0DModelPriority?.isPinned?.(selectedPriorityMode, id));
+    let pinned;
+    if (wasServerPinned && !wasLocalPinned) {
+      setModelPreference(id, 'reset');
+      pinned = false;
+    } else {
+      pinned = window.G0DModelPriority?.togglePin?.(selectedPriorityMode, id);
+      if (!pinned && wasServerPinned) setModelPreference(id, 'reset');
+    }
     const label = providerById(id)?.label || id;
     toast(`${pinned ? 'Pinned' : 'Unpinned'} ${label} in ${selectedPriorityMode === 'godmode' ? 'GODMODƎ' : 'Regular'} order.`);
     renderModelGroups();

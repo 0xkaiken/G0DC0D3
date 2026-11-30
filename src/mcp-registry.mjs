@@ -253,6 +253,23 @@ async function persistMcpServers(dataDir, servers) {
 }
 
 /**
+ * Strip secret env values before returning MCP server records over HTTP API.
+ * @param {McpServerConfig} server
+ */
+export function redactMcpServerForApi(server) {
+  return {
+    name: server.name,
+    command: server.command,
+    args: Array.isArray(server.args) ? [...server.args] : [],
+    envKeys: server.env && typeof server.env === 'object' ? Object.keys(server.env) : [],
+    enabled: server.enabled !== false,
+    source: server.source || 'manual',
+    description: server.description || '',
+    addedAt: server.addedAt || '',
+  };
+}
+
+/**
  * @param {string} dataDir
  * @param {{ id?: string, name?: string, command?: string, args?: string[], env?: Record<string, string>, enabled?: boolean, source?: string, description?: string }} input
  * @returns {Promise<McpServerConfig>}
@@ -261,8 +278,9 @@ export async function upsertMcpServer(dataDir, input) {
   const catalogEntry = input?.id ? MCP_CATALOG.find(c => c.id === input.id) : null;
   const name = sanitizeMcpName(input?.name || catalogEntry?.id || '');
   const command = String(input?.command || catalogEntry?.command || '').trim();
-  if (!command || /[\r\n\0]/.test(command)) {
-    throw Object.assign(new Error('MCP server command is required.'), { status: 400, code: 'INVALID_MCP_COMMAND' });
+  const baseCmd = path.basename(command);
+  if (!command || /[\r\n\0]/.test(command) || !ALLOWED_COMMANDS.has(baseCmd)) {
+    throw Object.assign(new Error(`Unsupported MCP server command "${baseCmd || command}". Allowed: ${[...ALLOWED_COMMANDS].join(', ')}.`), { status: 400, code: 'INVALID_MCP_COMMAND' });
   }
   const args = Array.isArray(input?.args)
     ? input.args.map(a => String(a)).slice(0, 40)

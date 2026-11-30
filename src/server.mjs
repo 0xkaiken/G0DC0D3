@@ -4,7 +4,7 @@ import { VISUALIZER_CSP } from './visualizer.mjs';
 import http from 'node:http';
 import { createPromptCommands, revisePromptCommand, generateHomeWidget } from './prompt-commands.mjs';
 import { discoverEcosystem, importEcosystem } from './import-ecosystem.mjs';
-import { MCP_CATALOG, loadMcpServers, upsertMcpServer, updateMcpServer, deleteMcpServer, probeMcpServer } from './mcp-registry.mjs';
+import { MCP_CATALOG, loadMcpServers, upsertMcpServer, updateMcpServer, deleteMcpServer, probeMcpServer, redactMcpServerForApi } from './mcp-registry.mjs';
 import { WorktreeProjects } from './worktree-projects.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs, constants as fsConstants, realpathSync } from 'node:fs';
@@ -402,35 +402,37 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           loadMcpServers(dataDir),
           discoverEcosystem({ homeDir: importHomeDir }).catch(() => ({ mcpServers: [], sources: [] })),
         ]);
-        return send(res, 200, { catalog: MCP_CATALOG, servers: Object.values(servers), discovered: disc.mcpServers || [] });
+        return send(res, 200, { catalog: MCP_CATALOG, servers: Object.values(servers).map(redactMcpServerForApi), discovered: (disc.mcpServers || []).map(redactMcpServerForApi) });
       }
       if (url.pathname === '/api/mcp/servers' && req.method === 'POST') {
         const body = await readBody(req);
         const server = await upsertMcpServer(dataDir, body);
-        return send(res, 201, { server, servers: Object.values(await loadMcpServers(dataDir)) });
+        return send(res, 201, { server: redactMcpServerForApi(server), servers: Object.values(await loadMcpServers(dataDir)).map(redactMcpServerForApi) });
       }
       if (url.pathname === '/api/mcp/discover' && req.method === 'POST') {
         const imported = await importEcosystem({ dataDir, homeDir: importHomeDir, skillNames: [], includeMcp: true });
-        return send(res, 200, { ...imported, servers: Object.values(await loadMcpServers(dataDir)) });
+        return send(res, 200, { ...imported, servers: Object.values(await loadMcpServers(dataDir)).map(redactMcpServerForApi) });
       }
       const mcpMatch = url.pathname.match(/^\/api\/mcp\/servers\/([^/]+?)(?:\/(probe))?$/);
       if (mcpMatch) {
-        const mcpName = decodeURIComponent(mcpMatch[1]);
+        let mcpName;
+        try { mcpName = decodeURIComponent(mcpMatch[1]); }
+        catch { return send(res, 400, { error: 'Malformed MCP server name.' }); }
         const mcpAction = mcpMatch[2] || '';
         if (mcpAction === 'probe' && req.method === 'POST') {
           const servers = await loadMcpServers(dataDir);
           const target = servers[mcpName];
           if (!target) return send(res, 404, { error: `MCP server "${mcpName}" not found.` });
-          return send(res, 200, { name: mcpName, ...(await probeMcpServer(target)) });
+          return send(res, 200, { name: mcpName, ...(await probeMcpServer(target, 4000, { privacy: runtime.outboundOptions().privacy })) });
         }
         if (!mcpAction && req.method === 'PATCH') {
           const body = await readBody(req);
           const server = await updateMcpServer(dataDir, mcpName, body);
-          return send(res, 200, { server, servers: Object.values(await loadMcpServers(dataDir)) });
+          return send(res, 200, { server: redactMcpServerForApi(server), servers: Object.values(await loadMcpServers(dataDir)).map(redactMcpServerForApi) });
         }
         if (!mcpAction && req.method === 'DELETE') {
           const del = await deleteMcpServer(dataDir, mcpName);
-          return send(res, 200, { ...del, servers: Object.values(await loadMcpServers(dataDir)) });
+          return send(res, 200, { ...del, servers: Object.values(await loadMcpServers(dataDir)).map(redactMcpServerForApi) });
         }
       }
       if(req.method==='GET' && url.pathname==='/api/state') {
