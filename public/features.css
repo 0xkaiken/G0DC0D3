@@ -22,6 +22,15 @@ svg.model-brand-icon.is-stroke {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+.api-toggle-title,
+.service-tile-name,
+.local-saved-meta strong,
+.subagent-provider,
+#settings-pick-model-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .composer-model-icon {
   display: inline-flex;
   align-items: center;

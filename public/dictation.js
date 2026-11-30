@@ -11,9 +11,21 @@
     'percent', 'first', 'second', 'third', 'am', 'pm', 'clock'
   ]);
 
+  const wordSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'word' })
+    : null;
+
   function normalizeWords(text) {
-    return String(text || '')
-      .toLowerCase()
+    const raw = String(text || '').toLowerCase();
+    if (!raw.trim()) return [];
+    if (wordSegmenter && /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(raw)) {
+      const out = [];
+      for (const seg of wordSegmenter.segment(raw)) {
+        if (seg.isWordLike) out.push(seg.segment);
+      }
+      if (out.length) return out;
+    }
+    return raw
       .split(/[^\p{L}\p{N}]+/u)
       .filter(Boolean);
   }

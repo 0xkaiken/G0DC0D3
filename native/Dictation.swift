@@ -24,6 +24,7 @@ final class Dictation {
     private var consecutiveErrors = 0
     private var rotationTimer: Timer?
     private var finishTimer: Timer?
+    private var configDebounceTimer: Timer?
     private var lastLevelAt: TimeInterval = 0
 
     private var reportHandler: ((String, Bool, String?) -> Void)?
@@ -183,21 +184,27 @@ final class Dictation {
             queue: .main
         ) { [weak self] _ in
             guard let self = self, self.sessionGen == current, self.isListening else { return }
-            // Hardware route changed (e.g. AirPods connected/disconnected) — lock words and re-arm mic cleanly!
-            self.commitCurrentSegment()
-            do {
-                try self.installTapAndStartEngine(session: current)
-                self.beginRecognitionTask(session: current, gracefulOverlap: false)
-            } catch {
-                let finalText = self.combinedText()
-                let cb = self.reportHandler
-                self.cancel()
-                cb?(finalText, true, "Microphone changed: \(error.localizedDescription)")
+            // Debounce AirPods/Bluetooth route bursts (150ms) before re-arming mic cleanly.
+            self.configDebounceTimer?.invalidate()
+            self.configDebounceTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in
+                guard let self = self, self.sessionGen == current, self.isListening else { return }
+                self.commitCurrentSegment()
+                do {
+                    try self.installTapAndStartEngine(session: current)
+                    self.beginRecognitionTask(session: current, gracefulOverlap: false)
+                } catch {
+                    let finalText = self.combinedText()
+                    let cb = self.reportHandler
+                    self.cancel()
+                    cb?(finalText, true, "Microphone changed: \(error.localizedDescription)")
+                }
             }
         }
     }
 
     private func removeConfigObserver() {
+        configDebounceTimer?.invalidate()
+        configDebounceTimer = nil
         if let obs = configObserver {
             NotificationCenter.default.removeObserver(obs)
             configObserver = nil

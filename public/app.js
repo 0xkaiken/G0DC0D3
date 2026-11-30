@@ -3455,7 +3455,7 @@ function renderApiToggles() {
       : `Paused (${count} ${count === 1 ? 'model' : 'models'} hidden · key kept in ${storageLabel.toLowerCase()})`;
     return `<div class="api-toggle-row ${enabled ? '' : 'is-disabled'}">
       <div class="api-toggle-info">
-        <span class="api-toggle-title"><span class="svc-dot ${enabled ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span>${escapeHTML(p.label || humanize(p.provider))}</span>
+        <span class="api-toggle-title"><span class="svc-dot ${enabled ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span>${modelBrandSvg({ id: `${p.provider}:`, label: p.label || p.provider }, 13)}<span>${escapeHTML(p.label || humanize(p.provider))}</span></span>
         <span class="api-toggle-meta">${escapeHTML(meta)}</span>
       </div>
       <button type="button" class="api-switch" role="switch" aria-checked="${enabled ? 'true' : 'false'}" data-toggle-api-provider="${escapeHTML(p.provider)}" data-toggle-enabled="${enabled ? 'false' : 'true'}" ${busy ? 'disabled' : ''}>
@@ -3466,7 +3466,7 @@ function renderApiToggles() {
   });
   const cliRows = liveCli.map(p => `<div class="api-toggle-row">
     <div class="api-toggle-info">
-      <span class="api-toggle-title"><span class="svc-dot svc-connected" aria-hidden="true"></span>${escapeHTML(p.name)}</span>
+      <span class="api-toggle-title"><span class="svc-dot svc-connected" aria-hidden="true"></span>${modelBrandSvg({ id: p.id, label: p.name }, 13)}<span>${escapeHTML(p.name)}</span></span>
       <span class="api-toggle-meta">${p.count} ${p.count === 1 ? 'model' : 'models'} · CLI subscription · active</span>
     </div>
     <button type="button" class="button button-quiet svc-action-btn" data-disconnect-cli-quick="${escapeHTML(p.id)}" ${connectionBusy ? 'disabled' : ''}>Disconnect</button>
@@ -3698,7 +3698,7 @@ function renderServiceTile(svc) {
         : '';
   return `<article class="service-tile ${cls}" title="${escapeHTML(svc.detail || '')}">
     <div class="service-tile-top">
-      <div class="service-tile-name"><span class="svc-dot ${cls}" aria-hidden="true"></span><strong>${escapeHTML(svc.name)}</strong></div>
+      <div class="service-tile-name"><span class="svc-dot ${cls}" aria-hidden="true"></span>${modelBrandSvg({ id: svc.id || svc.provider || '', model: svc.model || '', label: svc.name || '' }, 13)}<strong>${escapeHTML(svc.name)}</strong></div>
       <span class="svc-status-pill ${cls}">${escapeHTML(svc.statusLabel)}</span>
     </div>
     <p class="service-tile-detail">${escapeHTML(svc.detail || '')}</p>
@@ -4908,7 +4908,12 @@ function renderModelSettings() {
     const isGodmodeDefault = !preferredProvider && route[0] && /(?:abliterat|heretic|uncensored|nousresearch[-_/.]hermes[-_.]?4[-_.]?405b)/i.test(`${route[0]} ${providerById(route[0])?.model || ''} ${providerById(route[0])?.label || ''}`);
     setText('#model-current', formatRouteSummary(route, isGodmodeDefault ? 'New chats (G0DM0D3 default)' : 'New chats'));
   }
-  setText('#settings-pick-model-label', providerById(task?.providerId || newConversationProviders()[0])?.label || 'Choose model');
+  const settingsPickLabel = $('#settings-pick-model-label');
+  if (settingsPickLabel) {
+    const activeProvId = task?.providerId || newConversationProviders()[0];
+    const activeProv = providerById(activeProvId);
+    settingsPickLabel.innerHTML = `${modelBrandSvg(activeProv || activeProvId, 13)}<span>${escapeHTML(activeProv?.label || 'Choose model')}</span>`;
+  }
 }
 
 let connectionConsent = null;
@@ -5938,6 +5943,14 @@ function renderTimeline(events, total, task) {
       }
     }
   }
+  let activeTurnStartSeq = 0;
+  for (let idx = conversationEvents.length - 1; idx >= 0; idx--) {
+    if (conversationEvents[idx]?.type === 'user.message') {
+      activeTurnStartSeq = Number(conversationEvents[idx].seq || 0);
+      break;
+    }
+  }
+  const inActiveTurn = (ev) => ACTIVE.has(task.status) && Number(ev?.seq || 0) >= activeTurnStartSeq;
   for (const event of conversationEvents) {
     const assistantText = event.data?.response?.text || (event.data?.response?.type === 'error' && event.data.replyOutcome ? event.data.response.message || event.data.replyOutcome.label : event.data?.text);
     if (event.type === 'user.message') {
@@ -5987,6 +6000,7 @@ function renderTimeline(events, total, task) {
       // Keep routing metadata calm & tucked inside Activity/Details instead of interrupting chat prose
       work.push(event);
     } else if (event.type === 'conclave.completed' && event.data) {
+      if (inActiveTurn(event)) { work.push(event); continue; }
       flush();
       const cd = event.data;
       const cKey = `conclave-done-${event.id ?? event.seq}`;
@@ -5995,6 +6009,7 @@ function renderTimeline(events, total, task) {
       const bbHtml = entries.map(e => `<div class="conclave-bb-entry"><div class="conclave-bb-head"><strong>R${escapeHTML(e.round)} · ${escapeHTML(e.agentName || e.role)}</strong><span class="conclave-bb-kind">${escapeHTML(e.kind || 'finding')} · ${escapeHTML(e.modelLabel || 'Auto')}</span></div><p class="conclave-bb-excerpt">${escapeHTML(String(e.excerpt || '').slice(0, 600))}</p></div>`).join('');
       messages.push(`<details class="overseer-receipt conclave-verdict-receipt" data-disclosure="${escapeHTML(cKey)}" ${openDetails.has(cKey) ? 'open' : ''}><summary><span aria-hidden="true">✦</span><span class="overseer-receipt-title">Conclave · ${escapeHTML(cd.modeLabel || cd.mode || 'Council')} (${escapeHTML(cd.rounds || 2)} rounds)</span><span>${escapeHTML(specNames || `${entries.length} specialist contributions`)}${cd.durationMs ? ` · ${escapeHTML(duration(cd.durationMs))}` : ''}</span></summary><div class="overseer-receipt-body">${bbHtml || '<p class="field-help">No blackboard notes recorded.</p>'}</div></details>`);
     } else if (event.type === 'subagent.completed' && event.data) {
+      if (inActiveTurn(event)) { work.push(event); continue; }
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
       const sa = event.data;
@@ -6004,8 +6019,9 @@ function renderTimeline(events, total, task) {
       const bodyMarkup = sa.summary
         ? formatMessageBody(sa.summary, true)
         : `<p class="field-help">${escapeHTML(sa.error || (ok ? 'Subagent completed with no summary.' : 'Subagent exited early.'))}</p>`;
-      messages.push(`<details class="subagent-card ${ok ? 'is-ok' : 'is-err'}" data-disclosure="${escapeHTML(key)}" ${openDetails.has(key) ? 'open' : ''}><summary class="subagent-card-summary">${statusDot}<span class="subagent-badge">${escapeHTML(sa.role || 'explore')}</span><span class="subagent-provider">${escapeHTML(providerById(sa.providerId)?.label || sa.providerId || 'model')}</span><span class="subagent-meta">${escapeHTML(`${sa.calls || 1} call${sa.calls === 1 ? '' : 's'} · ${duration(sa.durationMs || 0)}`)}</span></summary><div class="subagent-card-body">${bodyMarkup}<div class="subagent-card-foot"><button type="button" class="button button-quiet inline-worker-conclave-btn" data-open-conclave="1">Inspect in Conclave ↗</button></div></div></details>`);
+      messages.push(`<details class="subagent-card ${ok ? 'is-ok' : 'is-err'}" data-disclosure="${escapeHTML(key)}" ${openDetails.has(key) ? 'open' : ''}><summary class="subagent-card-summary">${statusDot}<span class="subagent-badge">${escapeHTML(sa.role || 'explore')}</span><span class="subagent-provider">${modelBrandSvg(sa.providerId, 12)}<span>${escapeHTML(providerById(sa.providerId)?.label || sa.providerId || 'model')}</span></span><span class="subagent-meta">${escapeHTML(`${sa.calls || 1} call${sa.calls === 1 ? '' : 's'} · ${duration(sa.durationMs || 0)}`)}</span></summary><div class="subagent-card-body">${bodyMarkup}<div class="subagent-card-foot"><button type="button" class="button button-quiet inline-worker-conclave-btn" data-open-conclave="1">Inspect in Conclave ↗</button></div></div></details>`);
     } else if (event.type === 'advisor.interjection' && event.data?.title) {
+      if (inActiveTurn(event)) { work.push(event); continue; }
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
       const ad = event.data;
@@ -12029,7 +12045,7 @@ function renderLocalScanResults() {
       const detail = [m.stackName, m.parameterSize, m.quantization].filter(Boolean).join(' · ');
       return `<div class="local-scan-row">
         <div class="local-saved-meta">
-          <strong>${escapeHTML(m.model)}</strong>
+          <strong>${modelBrandSvg({ id: `ollama:${m.model}`, model: m.model, label: m.model }, 13)}<span>${escapeHTML(m.model)}</span></strong>
           <small>${escapeHTML(detail || m.baseUrl)}</small>
         </div>
         ${m.alreadyRegistered
@@ -12051,7 +12067,7 @@ function renderLocalModelsList() {
     const netLabel = item.networkClass === 'loopback' ? 'LOCAL ONLY' : item.networkClass === 'lan' ? 'LOCAL LAN' : 'CUSTOM';
     return `<div class="local-saved-row">
       <div class="local-saved-meta">
-        <strong>${escapeHTML(item.label || item.model)}</strong>
+        <strong>${modelBrandSvg({ id: item.id, model: item.model, label: item.label || item.model }, 13)}<span>${escapeHTML(item.label || item.model)}</span></strong>
         <small><code>${escapeHTML(item.model)}</code> · ${escapeHTML(item.baseUrl)} · <span class="meta-chip">${escapeHTML(netLabel)}</span>${item.hasApiKey ? ' · <span class="meta-chip">Bearer key</span>' : ''}</small>
       </div>
       <button type="button" class="button button-quiet local-remove-btn" data-remove-local-model="${escapeHTML(item.id)}">Remove</button>

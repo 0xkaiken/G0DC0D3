@@ -201,6 +201,36 @@
     }
   });
 
+  // Single-source matcher compiler: prefers live server-supplied `window.__G0D_MODEL_BRANDS`
+  // (loaded directly from data/model-benchmarks.json via /api/state), falling back to static
+  // matchers only prior to bootstrap.
+  const AGGREGATOR_IDS = new Set(['venice', 'ollama', 'openrouter', 'generic']);
+  let cachedBrandsRef = null;
+  let compiledFamilyMatchers = FAMILY_MATCHERS;
+  let compiledAggregatorMatchers = AGGREGATOR_MATCHERS;
+
+  function getActiveMatchers() {
+    const serverBrands = global.__G0D_MODEL_BRANDS;
+    if (serverBrands && typeof serverBrands === 'object' && serverBrands !== cachedBrandsRef) {
+      const fam = [];
+      const agg = [];
+      for (const [id, info] of Object.entries(serverBrands)) {
+        if (!info?.match) continue;
+        try {
+          const rx = new RegExp(info.match, 'i');
+          if (AGGREGATOR_IDS.has(id)) agg.push([id, rx]);
+          else fam.push([id, rx]);
+        } catch {}
+      }
+      if (fam.length) {
+        cachedBrandsRef = serverBrands;
+        compiledFamilyMatchers = fam;
+        compiledAggregatorMatchers = agg.length ? agg : AGGREGATOR_MATCHERS;
+      }
+    }
+    return { family: compiledFamilyMatchers, aggregator: compiledAggregatorMatchers };
+  }
+
   function resolveBrand(input) {
     if (!input) return 'generic';
     if (typeof input === 'string') {
@@ -213,6 +243,7 @@
       return explicit;
     }
 
+    const { family, aggregator } = getActiveMatchers();
     const rawId = String(obj?.id || '').trim();
     const rawModel = String(obj?.model || '').trim();
     const rawLabel = String(obj?.label || obj?.name || '').trim();
@@ -224,17 +255,17 @@
     if (rawModel.includes('/')) {
       const vendorSlug = rawModel.split('/')[0].trim();
       if (vendorSlug) {
-        for (const [id, rx] of FAMILY_MATCHERS) {
+        for (const [id, rx] of family) {
           if (rx.test(vendorSlug)) return id;
         }
       }
     }
 
     if (modelText) {
-      for (const [id, rx] of FAMILY_MATCHERS) {
+      for (const [id, rx] of family) {
         if (rx.test(modelText)) return id;
       }
-      for (const [id, rx] of AGGREGATOR_MATCHERS) {
+      for (const [id, rx] of aggregator) {
         if (rx.test(modelText)) return id;
       }
     }
@@ -248,10 +279,10 @@
     }
     const fullText = `${rawId} ${rawModel} ${rawLabel}`.trim();
     if (fullText) {
-      for (const [id, rx] of FAMILY_MATCHERS) {
+      for (const [id, rx] of family) {
         if (rx.test(fullText)) return id;
       }
-      for (const [id, rx] of AGGREGATOR_MATCHERS) {
+      for (const [id, rx] of aggregator) {
         if (rx.test(fullText)) return id;
       }
     }

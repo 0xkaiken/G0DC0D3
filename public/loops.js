@@ -471,33 +471,17 @@
         <div class="loops-card-head">
           <div>
             <h3>◈ Overseer Twin (Prompting Persona)</h3>
-            <p>100% local voice &amp; engineering-standards profile learned from your chat history. Used automatically by <strong>Conversation Autopilot</strong> when Twin prompting is enabled, or for Shadow next-prompt suggestions below.</p>
+            <p>100% local voice &amp; engineering-standards profile learned from your chat history. Powers <strong>Conversation Autopilot</strong> above whenever Twin prompting is enabled, and previews in-voice next prompts below.</p>
           </div>
-          <span class="loops-pill ${twin.enabled ? 'is-ok' : ''}">${esc(twin.mode === 'off' ? 'persona ready' : twin.mode)}</span>
+          <span class="loops-pill ${Number(profile.sampleCount || 0) > 0 || twin.lastSynthesizedAt ? 'is-ok' : ''}">${Number(profile.sampleCount || 0) > 0 || twin.lastSynthesizedAt ? 'persona ready' : 'not synthesized'}</span>
         </div>
 
         <div class="loops-controls-row">
-          <div class="loops-control-group">
-            <span class="loops-control-label">Mode</span>
-            <div class="loops-seg" role="group" aria-label="Overseer Twin mode">
-              <button type="button" class="loops-seg-btn ${twin.mode === 'off' ? 'is-active' : ''}" data-twin-mode="off">Off</button>
-              <button type="button" class="loops-seg-btn ${twin.mode === 'shadow' ? 'is-active' : ''}" data-twin-mode="shadow">Shadow</button>
-              <button type="button" class="loops-seg-btn ${twin.mode === 'autopilot' ? 'is-active' : ''}" data-twin-mode="autopilot">Autopilot</button>
-            </div>
-          </div>
-          <label class="loops-inline-num">
-            <span>Turn cap</span>
-            <input type="number" id="loops-twin-cap" min="1" max="10" value="${esc(twinCapDraft ?? twin.maxAutopilotTurns ?? 3)}">
-          </label>
           <button type="button" class="button loops-outline-btn loops-mini-btn" data-loops-action="twin-synthesize" ${twinBusy ? 'disabled' : ''}>
             ${twinBusy ? 'Analyzing…' : '✦ Synthesize My Style'}
           </button>
-        </div>
-
-        <div class="loops-twin-stats">
           <span class="loops-pill">Samples: ${esc(profile.sampleCount || 0)}</span>
           <span class="loops-pill">Effort: ${esc(profile.preferredEffort || 'medium')}</span>
-          <span class="loops-pill">Turns today: ${esc(twin.turnsUsedToday || 0)} / ${esc(twin.maxAutopilotTurns || 3)}</span>
           ${(profile.favoriteCommands || []).map(c => `<span class="loops-pill">${esc(c)}</span>`).join('')}
         </div>
 
@@ -525,10 +509,7 @@
                   <span class="loops-pill">${esc(s.label)}</span>
                   <p>${esc(s.prompt)}</p>
                 </div>
-                ${twin.mode === 'autopilot' && twinSuggestions.taskId
-                  ? `<button type="button" class="button button-primary loops-mini-btn" data-twin-send="${idx}">Send Twin Turn</button>`
-                  : `<button type="button" class="button button-quiet loops-mini-btn" data-twin-copy="${idx}">Copy</button>`
-                }
+                <button type="button" class="button button-quiet loops-mini-btn" data-twin-copy="${idx}">Copy</button>
               </div>
             `).join('')}
           </div>
