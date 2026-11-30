@@ -532,7 +532,6 @@ export class RuntimeLifecycleMixin {
     validateMessage(message, messageId);
     const validAttachments = validateAttachments(attachments);
     if (!['steer', 'queue', 'parallel'].includes(mode)) throw fault('INVALID_MESSAGE', 'Choose steer, queue, or parallel.');
-    this.autopilot?.onUserMessage?.(id);
     let task = this.getTask(id);
     // If a task just paused or completed and its run() promise is still finishing teardown/memory hooks,
     // wait boundedly so the follow-up doesn't strand on a paused task or falsely reject with TASK_TERMINAL.
@@ -554,6 +553,7 @@ export class RuntimeLifecycleMixin {
       if (task.status === 'cancelled' || (isRunning && terminal.has(task.status))) {
         throw fault('TASK_TERMINAL', 'This task cannot receive parallel instructions.');
       }
+      this.autopilot?.onUserMessage?.(id);
       const sidecar = await this.runParallelSidecar(id, message, validAttachments);
       return { task: this.getTask(id), queued: false, parallel: true, workerId: sidecar.workerId };
     }
@@ -561,6 +561,7 @@ export class RuntimeLifecycleMixin {
     // If a Crew run is active and the user steers, forward cleanly to active non-verifier crew workers without recursing!
     if (this.crew.busy(id)) {
       if (mode === 'steer') {
+        this.autopilot?.onUserMessage?.(id);
         const crewRec = this.crew.record?.(id);
         const targets = Object.entries(crewRec?.members || {})
           .filter(([role, workerTaskId]) => role !== 'verifier' && typeof workerTaskId === 'string' && workerTaskId)
@@ -593,6 +594,8 @@ export class RuntimeLifecycleMixin {
       if (!active.has(task.status) && this.runs.has(id)) {
         throw fault('RUN_DRAINING', 'Previous work is still settling; retry shortly.');
       }
+    }
+    if (isRunning || task.pendingMessages?.length || task.deferredMessages?.length) {
       const shouldStart = !isRunning;
       if (shouldStart) {
         if (this.sourceChanges.busy(id)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
@@ -601,6 +604,7 @@ export class RuntimeLifecycleMixin {
           throw fault('OUTCOME_UNKNOWN', 'Reconcile unresolved operations before changing the task requirements.');
         }
       }
+      this.autopilot?.onUserMessage?.(id);
       const pending = {
         id: messageId || randomUUID(),
         message,
@@ -737,7 +741,6 @@ export class RuntimeLifecycleMixin {
     };
   }
   async addMessage(id, message, messageId, attachments, opts = {}) {
-    if (!opts?.fromAutopilot) this.autopilot?.onUserMessage?.(id);
     const assertIdle = task => {
       if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
       this.crew.assertIdle(id);
@@ -838,11 +841,16 @@ export class RuntimeLifecycleMixin {
         throw ctxErr;
       }
     }
-    return this.store.updateTask(id, current => {
+    const updated = this.store.updateTask(id, current => {
       assertIdle(current);
       if (current.version !== task.version || current.epoch !== task.epoch || current.eventSeq !== task.eventSeq) throw fault('MESSAGE_STALE', 'Task changed while preparing the follow-up. Review its current state and submit again.');
       return proposed;
     }, 'user.message', { ...followup, source: fromAutopilot ? 'autopilot' : 'owner' });
+    if (!fromAutopilot && this.autopilot?.onUserMessage) {
+      this.autopilot.onUserMessage(id);
+      return this.getTask(id);
+    }
+    return updated;
   }
   setAnswerRace(id, value) {
     const task=this._assertOwnerSettingsIdle(id);

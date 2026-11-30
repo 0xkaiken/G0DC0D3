@@ -62,7 +62,14 @@ export class Runtime {
     // Existing fixture checks cannot certify requirements added by an owner.
     // Apply the same contract gate to final verification and brokered check.run.
     this.evaluator = async (task, options) => {
-      if (task.followups?.length && !(task.checks?.length && task.checksContractVersion === task.contractVersion)) return { status: 'unknown', code: 'UNREGISTERED_ACCEPTANCE', contractVersion: task.contractVersion, snapshotHash: (await taskSnapshot(task.workspace)).snapshotHash, checks: [{ name: 'Follow-up acceptance', status: 'unknown', detail: 'The owner added requirements after the original acceptance contract. Review and accept the current changes; earlier fixture checks do not certify this follow-up.' }] };
+      if (task.followups?.length && !(task.checks?.length && task.checksContractVersion === task.contractVersion)) {
+        const detail = task.fixtureId
+          ? 'The owner added requirements after the original acceptance contract. Review and accept the current changes; earlier fixture checks do not certify this follow-up.'
+          : task.checks?.length
+            ? 'The owner added requirements after the original acceptance contract. Review and accept the current changes; earlier registered checks do not certify this follow-up.'
+            : 'The owner added follow-up requirements with no registered acceptance checks. Review and accept the current changes.';
+        return { status: 'unknown', code: 'UNREGISTERED_ACCEPTANCE', contractVersion: task.contractVersion, snapshotHash: (await taskSnapshot(task.workspace)).snapshotHash, checks: [{ name: 'Follow-up acceptance', status: 'unknown', detail }] };
+      }
       if (evaluator) return evaluator(task, { ...options, privacy: this.outboundOptions().privacy });
       return { status: 'unknown', snapshotHash: (await taskSnapshot(task.workspace)).snapshotHash, checks: [{ name: 'acceptance', status: 'unknown', detail: 'No independent evaluator configured.' }] };
     };

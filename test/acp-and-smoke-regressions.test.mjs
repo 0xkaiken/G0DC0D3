@@ -6,6 +6,8 @@ import fs from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { AcpClient } from '../src/acp-client.mjs';
+import { Runtime } from '../src/runtime.mjs';
+import { extractEpisodicMemories } from '../src/brain.mjs';
 
 const execFileAsync = promisify(execFile);
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -159,4 +161,108 @@ test('bench/smoke-deep.mjs exits nonzero and reports incomplete checks when brow
   }
   assert.notEqual(exitCode, 0, `smoke-deep.mjs must exit nonzero on browser startup failure; got 0 (stdout=${stdout})`);
   assert.match(stderr, /Deep !SMOKE checks did not complete/i, `Expected clear incomplete-checks error in stderr, got: ${stderr}`);
+});
+
+test('submitMessage deduplicates and rejects conflicting retries BEFORE pausing Autopilot', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-autopilot-dedup-'));
+  const dataDir = path.join(dir, 'data');
+  let wsDir = path.join(dir, 'ws');
+  await fs.mkdir(dataDir, { recursive: true });
+  await fs.mkdir(wsDir, { recursive: true });
+  wsDir = await fs.realpath(wsDir);
+
+  const mockProvider = {
+    id: 'mock-ap',
+    label: 'Mock',
+    available: true,
+    async turn() { return { type: 'message', finish: 'done', text: 'Done.' }; },
+  };
+  const runtime = new Runtime({ dataDir, providers: new Map([['mock-ap', mockProvider]]) });
+  let pausedCount = 0;
+  runtime.autopilot = { onUserMessage() { pausedCount += 1; } };
+  try {
+    const task = await runtime.createTask({
+      title: 'Autopilot Dedup Test',
+      objective: 'Initial task',
+      workspace: wsDir,
+      providers: ['mock-ap'],
+    });
+    await runtime.run(task.id);
+
+    // 1. Accepted new message pauses Autopilot once
+    const first = await runtime.submitMessage(task.id, 'First follow-up', 'msg-1');
+    assert.equal(Boolean(first.duplicate), false);
+    assert.equal(pausedCount, 1);
+
+    // 2. Retrying the exact same messageId returns duplicate:true and does NOT pause Autopilot again
+    const dup = await runtime.submitMessage(task.id, 'First follow-up', 'msg-1');
+    assert.equal(dup.duplicate, true);
+    assert.equal(pausedCount, 1, 'Duplicate message retry must NOT pause Autopilot');
+
+    // 3. Conflicting retry throws MESSAGE_ID_CONFLICT and does NOT pause Autopilot
+    await assert.rejects(
+      () => runtime.submitMessage(task.id, 'Different conflicting text', 'msg-1'),
+      (err) => err?.code === 'MESSAGE_ID_CONFLICT',
+    );
+    assert.equal(pausedCount, 1, 'Conflicting message retry must NOT pause Autopilot');
+  } finally {
+    runtime.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('extractEpisodicMemories ignores questions ("Do I prefer ...?") while capturing declarative preferences', () => {
+  const q1 = extractEpisodicMemories({
+    id: 't-q1',
+    title: 'Question check',
+    objective: 'Do I prefer concise explanations?',
+    followups: [{ message: 'Should we always use tabs instead of spaces?' }],
+  });
+  assert.equal(q1.filter((m) => m.kind === 'preference').length, 0, `Questions must never be saved as preferences: ${JSON.stringify(q1)}`);
+
+  const decl = extractEpisodicMemories({
+    id: 't-d1',
+    title: 'Preference statement',
+    objective: 'I prefer concise explanations with direct code examples.',
+    followups: [],
+  });
+  assert.equal(decl.filter((m) => m.kind === 'preference').length, 1, 'Declarative preference must still be captured');
+});
+
+test('Follow-up verification wording omits "earlier fixture checks" on conversations without registered checks', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-verif-wording-'));
+  const dataDir = path.join(dir, 'data');
+  let wsDir = path.join(dir, 'ws');
+  await fs.mkdir(dataDir, { recursive: true });
+  await fs.mkdir(wsDir, { recursive: true });
+  wsDir = await fs.realpath(wsDir);
+  await fs.writeFile(path.join(wsDir, 'a.txt'), 'hi\n', 'utf8');
+
+  const runtime = new Runtime({ dataDir, providers: new Map() });
+  try {
+    const convEval = await runtime.evaluator({
+      workspace: wsDir,
+      contractVersion: 2,
+      checks: [],
+      followups: [{ message: 'Also add error handling' }],
+    });
+    assert.equal(convEval.status, 'unknown');
+    assert.equal(convEval.code, 'UNREGISTERED_ACCEPTANCE');
+    assert.equal(/fixture checks/i.test(convEval.checks[0].detail), false, `Conversation without checks should not mention fixture checks: ${convEval.checks[0].detail}`);
+    assert.match(convEval.checks[0].detail, /no registered acceptance checks/i);
+
+    const fixEval = await runtime.evaluator({
+      workspace: wsDir,
+      fixtureId: 'task-board',
+      contractVersion: 2,
+      checks: [{ name: 'old', command: 'true' }],
+      checksContractVersion: 1,
+      followups: [{ message: 'Extra requirement' }],
+    });
+    assert.equal(fixEval.status, 'unknown');
+    assert.match(fixEval.checks[0].detail, /earlier fixture checks/i);
+  } finally {
+    runtime.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

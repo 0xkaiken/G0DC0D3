@@ -71,25 +71,35 @@ export function extractEpisodicMemories(task, events = [], { extraSecrets = null
     stripUntrustedBlocks(task.objective || ''),
     ...(Array.isArray(task.followups) ? task.followups.map(f => stripUntrustedBlocks(f?.message || '')) : []),
   ].filter(Boolean);
+  const INTERROGATIVE_PREFIX_RE = /^(?:do|does|did|should|would|could|can|will|what|which|why|how|when|where|who|is|are|am|have|has|if|whether)\b/i;
   for (const raw of userTexts) {
     const cleanRaw = scrub(raw, extraSecrets);
-    for (const re of PREFERENCE_PATTERNS) {
-      const m = re.exec(cleanRaw);
-      if (!m) continue;
-      const statement = m[0].trim();
-      if (statement.length < 14 || statement.length > 220) continue;
-      // Skip ephemeral references like "always return JSON" from internal prompts
-      if (/planner|decision envelope|agent\.spawn/i.test(statement)) continue;
-      const shortTopic = (m[1] || statement).trim().split(/\s+/).slice(0, 6).join(' ');
-      add({
-        scope,
-        kind: 'preference',
-        importance: 0.85,
-        title: `Preference: ${shortTopic}`,
-        content: `Owner preference observed in "${task.title || 'session'}": ${statement}.`,
-        tags: ['auto-learned', 'preference'],
-      });
-      break;
+    // Split into sentences preserving terminal punctuation so questions ("Do I prefer ...?") are never saved as durable assertions.
+    const sentences = cleanRaw.match(/[^.!?\n]+[.!?\n]*/g) || [cleanRaw];
+    let matchedPref = false;
+    for (const rawSentence of sentences) {
+      const sentence = rawSentence.trim();
+      if (!sentence || sentence.endsWith('?') || INTERROGATIVE_PREFIX_RE.test(sentence)) continue;
+      for (const re of PREFERENCE_PATTERNS) {
+        const m = re.exec(sentence);
+        if (!m) continue;
+        const statement = m[0].trim();
+        if (statement.length < 14 || statement.length > 220) continue;
+        // Skip ephemeral references like "always return JSON" from internal prompts
+        if (/planner|decision envelope|agent\.spawn/i.test(statement)) continue;
+        const shortTopic = (m[1] || statement).trim().split(/\s+/).slice(0, 6).join(' ');
+        add({
+          scope,
+          kind: 'preference',
+          importance: 0.85,
+          title: `Preference: ${shortTopic}`,
+          content: `Owner preference observed in "${task.title || 'session'}": ${statement}.`,
+          tags: ['auto-learned', 'preference'],
+        });
+        matchedPref = true;
+        break;
+      }
+      if (matchedPref) break;
     }
   }
 
