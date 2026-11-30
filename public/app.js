@@ -5457,8 +5457,25 @@ function conversationMessage({ role, text, time, provider, key, raw, outcome, th
   const regenBtn = role === 'assistant' && Boolean(raw?.__isLatestRegeneratable)
     ? `<button type="button" class="copy-response regenerate-response" data-regenerate-last title="Regenerate response" aria-label="Regenerate response"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 10a5.5 5.5 0 1 1-1.6-3.9M15.5 4.5v3h-3"/></svg></button>`
     : '';
-  const avatarInner = role === 'user' ? 'U' : role === 'assistant' ? '' : '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 6.5v4.5M10 13.5v.5"/></svg>';
-  return `<article class="message message-${role}" data-message="${escapeHTML(key)}"><div class="message-avatar" aria-hidden="true">${avatarInner}</div><div class="message-main"><header class="message-header"><strong class="message-author">${title}</strong>${provider ? `<span class="message-provider">${escapeHTML(provider)}</span>` : ''}<time class="message-time" title="${escapeHTML(time)}">${escapeHTML(shortDate(time))}</time>${regenBtn}${forkHereBtn}${saveSkillBtn}${copyBtn}${role === 'user' && selectedData?.task?.workspaceKind === 'conversation' && /^(objective|followup)-/.test(key) ? `<button type="button" class="button button-quiet edit-chat" data-edit-chat="${escapeHTML(key)}" aria-label="Edit or rewind this message">Edit / rewind</button>` : ''}</header>${['declined','partial'].includes(outcome?.kind) ? `<p class="reply-outcome" title="${outcome.source === 'text_heuristic' ? 'Detected from reply wording; no retry decision is made by this label.' : 'Reported by provider'}">${escapeHTML(outcome.label)}</p>` : ''}${thinkingHtml}${attachmentsHtml}<div class="message-body">${body}</div>${scorecard}${raw ? `<details class="message-raw" data-disclosure="raw-${escapeHTML(key)}" ${openDetails.has(`raw-${key}`) ? 'open' : ''}><summary>Response details</summary><pre tabindex="0" role="region" aria-label="Model response details">${escapeHTML(pretty(raw))}</pre></details>` : ''}</div></article>`;
+  const isConclave = role === 'assistant' && Boolean(score);
+  const avatarHtml = role === 'system'
+    ? '<div class="message-avatar" aria-hidden="true"><svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 6.5v4.5M10 13.5v.5"/></svg></div>'
+    : '';
+  const authorHtml = isConclave
+    ? `<span class="conclave-msg-badge" title="Multi-model Conclave result">◈ Conclave</span>${provider ? `<strong class="message-author">${escapeHTML(provider)}</strong>` : ''}`
+    : role === 'system'
+      ? `<strong class="message-author">${title}</strong>`
+      : '';
+  const providerHtml = !isConclave && role === 'assistant' && provider
+    ? `<span class="message-provider">${escapeHTML(provider)}</span>`
+    : '';
+  const editChatBtn = role === 'user' && selectedData?.task?.workspaceKind === 'conversation' && /^(objective|followup)-/.test(key)
+    ? `<button type="button" class="button button-quiet edit-chat" data-edit-chat="${escapeHTML(key)}" aria-label="Edit or rewind this message">Edit / rewind</button>`
+    : '';
+  const actionsHtml = (regenBtn || forkHereBtn || saveSkillBtn || copyBtn || editChatBtn)
+    ? `<span class="message-actions">${regenBtn}${forkHereBtn}${saveSkillBtn}${copyBtn}${editChatBtn}</span>`
+    : '';
+  return `<article class="message message-${role}${isConclave ? ' is-conclave-message' : ''}" data-message="${escapeHTML(key)}">${avatarHtml}<div class="message-main"><header class="message-header">${authorHtml}${providerHtml}<time class="message-time" title="${escapeHTML(time)}">${escapeHTML(shortDate(time))}</time>${actionsHtml}</header>${['declined','partial'].includes(outcome?.kind) ? `<p class="reply-outcome" title="${outcome.source === 'text_heuristic' ? 'Detected from reply wording; no retry decision is made by this label.' : 'Reported by provider'}">${escapeHTML(outcome.label)}</p>` : ''}${thinkingHtml}${attachmentsHtml}<div class="message-body">${body}</div>${scorecard}${raw ? `<details class="message-raw" data-disclosure="raw-${escapeHTML(key)}" ${openDetails.has(`raw-${key}`) ? 'open' : ''}><summary>Response details</summary><pre tabindex="0" role="region" aria-label="Model response details">${escapeHTML(pretty(raw))}</pre></details>` : ''}</div></article>`;
 }
 
 function shortUrlLabel(rawUrl) {
@@ -5891,15 +5908,8 @@ function renderTimeline(events, total, task) {
         thinking: event.data.partialThinking || undefined,
       }, openDetails));
     } else if (event.type === 'router.selected' && event.data?.selected) {
-      flush();
-      const rd = event.data;
-      const sel = rd.selected;
-      const rKey = `router-${event.id ?? event.seq}`;
-      const riskPct = Math.round((rd.refusalRisk || 0) * 100);
-      const runners = Array.isArray(rd.runnerUps) ? rd.runnerUps : [];
-      const mc = rd.metacognition;
-      const mcHtml = mc ? `<div class="router-receipt-metacog"><div class="router-receipt-metacog-head"><strong>${escapeHTML(mc.title || '✦ Metacognition Brief')}</strong><span>${escapeHTML(`${mc.tier === 'forged' ? 'LLM Forged' : '0ms Smart'} · ${mc.modelFamily || 'auto'}`)}</span></div>${mc.intentLock ? `<p class="router-receipt-metacog-intent">${escapeHTML(mc.intentLock)}</p>` : ''}${Array.isArray(mc.rubric) && mc.rubric.length ? `<ul class="router-receipt-metacog-rubric">${mc.rubric.slice(0, 4).map(r => `<li>${escapeHTML(r)}</li>`).join('')}</ul>` : ''}</div>` : '';
-      messages.push(`<details class="router-receipt" data-disclosure="${escapeHTML(rKey)}" ${openDetails.has(rKey) ? 'open' : ''}><summary><span class="router-receipt-badge">✦ Ultra-Plinian · ${escapeHTML(rd.domainLabel || rd.domain || 'auto')}${mc ? ` · ${mc.tier === 'forged' ? 'Forged' : 'Framed'}` : ''}</span><span class="router-receipt-summary">${escapeHTML(sel.label || rd.selectedId)}</span><span>Bench ${escapeHTML(sel.benchmarkPrior)} · Elo ${escapeHTML(sel.userElo)} · Comp ${escapeHTML(sel.compliance)}%${riskPct >= 40 ? ` · Risk ${riskPct}%` : ''}</span></summary><div class="router-receipt-body">${[sel, ...runners].map((r, idx) => `<div class="router-receipt-row"><strong>#${idx + 1} ${escapeHTML(r.label || r.id)}</strong><span>Score ${escapeHTML(r.totalScore)} · Bench ${escapeHTML(r.benchmarkPrior)} · Elo ${escapeHTML(r.userElo)} · Comp ${escapeHTML(r.compliance)}%</span></div>`).join('')}${mcHtml}</div></details>`);
+      // Keep routing metadata calm & tucked inside Activity/Details instead of interrupting chat prose
+      work.push(event);
     } else if (event.type === 'conclave.completed' && event.data) {
       flush();
       const cd = event.data;
@@ -5934,25 +5944,10 @@ function renderTimeline(events, total, task) {
           ? `<button type="button" class="button button-primary svc-action-btn" data-advisor-apply-inline="${escapeHTML(ad.proposalId)}" ${advisorBusy ? 'disabled' : ''}>Apply 1-click</button>`
           : '<span class="field-help">Dismissed</span>';
       messages.push(`<details class="overseer-receipt advisor-interject-receipt" data-disclosure="${escapeHTML(aKey)}" ${openDetails.has(aKey) ? 'open' : ''}><summary><span aria-hidden="true">✦</span><span class="overseer-receipt-title">Overseer Advisor · ${escapeHTML(ad.title)}</span><span>${escapeHTML(ad.kind || 'suggestion')} · ${escapeHTML(ad.impact || 'medium')}</span></summary><div class="overseer-receipt-body"><p class="overseer-receipt-guidance">${escapeHTML(ad.rationale || '')}</p><div class="advisor-interject-actions">${applyBtnHtml}<button type="button" class="button button-quiet svc-action-btn" data-advisor-open-panel>Review all in Settings →</button></div></div></details>`);
-    } else if (['overseer.advised', 'overseer.audited', 'overseer.coached'].includes(event.type)) {
-      flush();
-      lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
-      const description = eventDescription(event);
-      const od = event.data || {};
-      const oKey = `overseer-${event.id ?? event.seq}`;
-      const guidance = od.guidance || '';
-      const bullets = Array.isArray(od.nextActions) && od.nextActions.length
-        ? od.nextActions
-        : (Array.isArray(od.missingItems) && od.missingItems.length ? od.missingItems : []);
-      if (guidance || bullets.length) {
-        messages.push(`<details class="overseer-receipt" data-disclosure="${escapeHTML(oKey)}" ${openDetails.has(oKey) ? 'open' : ''}><summary><span aria-hidden="true">✦</span><span class="overseer-receipt-title">${escapeHTML(description[0])}</span><span>${escapeHTML(description[3])}</span></summary><div class="overseer-receipt-body">${guidance ? `<p class="overseer-receipt-guidance">${escapeHTML(guidance)}</p>` : ''}${bullets.length ? `<ul class="overseer-receipt-list">${bullets.slice(0, 6).map(item => `<li>${escapeHTML(item)}</li>`).join('')}</ul>` : ''}</div></details>`);
-      } else {
-        messages.push(`<div class="recovery-event"><span aria-hidden="true">✦</span><span><strong>${escapeHTML(description[0])}</strong> ${escapeHTML(description[3])}</span></div>`);
-      }
-    } else if (['autotune.selected', 'providers.updated', 'permission.auto_approved', 'memory.auto_learned'].includes(event.type)) {
-      // Fold quiet telemetry/routing metadata into the Activity tab instead of interrupting chat prose
+    } else if (['overseer.advised', 'overseer.audited', 'overseer.coached', 'overseer.judged', 'autotune.selected', 'providers.updated', 'permission.auto_approved', 'memory.auto_learned', 'routing.retry_scheduled', 'routing.strategy_changed', 'routing.profile_changed', 'routing.reframe_retry'].includes(event.type)) {
+      // Fold quiet internal routing, coaching, and telemetry into Activity/Details instead of interrupting chat prose
       work.push(event);
-    } else if (['model.switched', 'routing.retry_scheduled', 'routing.strategy_changed', 'routing.profile_changed', 'routing.reframe_retry', 'overseer.judged', 'owner.refusal_reported', 'hook.blocked', 'skill.created'].includes(event.type)) {
+    } else if (['model.switched', 'owner.refusal_reported', 'hook.blocked', 'skill.created'].includes(event.type)) {
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
       const description = eventDescription(event);
@@ -5966,24 +5961,7 @@ function renderTimeline(events, total, task) {
   const visiblePartial = task.outcome?.kind === 'partial' && conversationEvents.findLast(e => e.type === 'model.response' && !e.data?.superseded)?.data?.replyOutcome?.kind === 'partial';
   const suppressUnregisteredChecks = task.blocker?.code === 'UNREGISTERED_ACCEPTANCE';
   if (task.blocker?.message && !suppressUnregisteredChecks && !visiblePartial && !ACTIVE.has(task.status) && !TERMINAL.has(task.status)) messages.push(conversationMessage({ role: 'system', text: task.outcome ? `${task.outcome.label}\n\n${task.outcome.detail}` : task.blocker.message, raw: task.outcome ? task.blocker : null, time: task.updatedAt, key: `blocker-${task.id}` }, openDetails));
-  if (task.workingSummary) {
-    const lastCompactedEvent = events.findLast(e => e.type === 'task.compacted');
-    const lastConversationEvent = conversationEvents.findLast(e =>
-      e.type === 'user.message'
-      || e.type === 'user.messages.applied'
-      || (e.type === 'model.response' && !e.data?.superseded)
-    );
-    const compactedAtTail = !lastConversationEvent
-      || !lastCompactedEvent
-      || Number(lastCompactedEvent.seq || 0) >= Number(lastConversationEvent.seq || 0);
-    if (compactedAtTail) {
-      const ws = task.workingSummary;
-      const modCount = typeof ws === 'object' && Array.isArray(ws.modifiedFiles) ? ws.modifiedFiles.length : 0;
-      const noteText = typeof ws === 'string' ? ws : (ws.note || 'Earlier history summarized into fresh-eyes state to keep context crisp.');
-      const compKey = `compact-${task.id}`;
-      messages.push(`<details class="compact-summary-card" data-disclosure="${escapeHTML(compKey)}" ${openDetails.has(compKey) ? 'open' : ''}><summary><span class="compact-badge">Compacted</span><span>Fresh-eyes context summary${modCount ? ` · ${modCount} modified ${modCount === 1 ? 'file' : 'files'}` : ''}</span></summary><p class="compact-summary-note">${escapeHTML(noteText)}</p></details>`);
-    }
-  }
+  // Keep background context compaction silent in main chat prose (auditable in Activity/Details inspector)
   if (ACTIVE.has(task.status)) {
     const lastUserIdx = events.findLastIndex(e => ['user.message', 'user.messages.applied', 'conversation.rewound'].includes(e.type));
     const lastUserSeq = lastUserIdx >= 0 ? Number(events[lastUserIdx]?.seq || 0) : 0;
@@ -6078,12 +6056,11 @@ function renderTimeline(events, total, task) {
       ? `<div class="live-rail-list"><details class="live-rail-older live-rail-summary-disclosure" data-disclosure="${escapeHTML(liveSummaryKey)}" ${openDetails.has(liveSummaryKey) ? 'open' : ''}><summary class="live-rail-older-summary">${escapeHTML(liveSummaryText)} · ${combinedSteps.length} ${combinedSteps.length === 1 ? 'step' : 'steps'}</summary><div class="live-rail-older-body">${combinedSteps.map(renderRailStep).join('')}</div></details></div>`
       : '';
 
-    const thoughtSnippet = streamTaskId === task.id && streamThinking
-      ? streamThinking.trim().split('\n').filter(Boolean).slice(-2).join(' ').slice(-180)
-      : '';
-    const thoughtTickerHtml = thoughtSnippet
-      ? `<button type="button" class="live-rail-thought" id="live-rail-thought" data-open-live-thinking title="Click to expand &amp; scroll live thinking">${escapeHTML(thoughtSnippet)}</button>`
-      : '<button type="button" class="live-rail-thought hidden" id="live-rail-thought" data-open-live-thinking title="Click to expand &amp; scroll live thinking"></button>';
+    // Keep live reasoning calm: show a quiet clickable "View thinking" trigger instead of flashing raw truncated thought fragments
+    const hasLiveThought = streamTaskId === task.id && Boolean(streamThinking && streamThinking.trim());
+    const thoughtTickerHtml = hasLiveThought
+      ? '<button type="button" class="live-rail-thought" id="live-rail-thought" data-open-live-thinking title="Click to inspect live thinking">Thinking… (click to inspect)</button>'
+      : '<button type="button" class="live-rail-thought hidden" id="live-rail-thought" data-open-live-thinking title="Click to inspect live thinking"></button>';
 
     // Inline Parallel Subagent Pills & Live Worker Peek right inside active timeline
     const workerMap = new Map();
@@ -8531,7 +8508,7 @@ function buildStreamPreviewHtml(openDetails = null) {
   const footPart = paceLabel
     ? `<div class="stream-live-foot"><span class="stream-live-dot" aria-hidden="true"></span><span class="stream-live-rate">${escapeHTML(paceLabel)}</span></div>`
     : '';
-  return `<div class="stream-preview"><div class="message message-assistant"><div class="message-avatar" aria-hidden="true"></div><div class="message-main">${thinkingPart}${textPart}${footPart}</div></div></div>`;
+  return `<div class="stream-preview"><div class="message message-assistant"><div class="message-main">${thinkingPart}${textPart}${footPart}</div></div></div>`;
 }
 
 function wireLiveThinkingScroll(slot) {
@@ -8747,9 +8724,8 @@ function manageStream(task) {
             streamToolName = '';
             const ticker = $('#live-rail-thought');
             if (ticker) {
-              const snippet = streamThinking.trim().split('\n').filter(Boolean).slice(-2).join(' ').slice(-180);
-              ticker.textContent = snippet;
-              ticker.classList.toggle('hidden', !snippet);
+              ticker.textContent = 'Thinking… (click to inspect)';
+              ticker.classList.remove('hidden');
             }
             scheduleStreamFlush();
             syncEnginePresence(selectedData?.task || task);
@@ -12441,6 +12417,7 @@ $('#about-open').addEventListener('click', () => { dismissDrawers(); renderAbout
 $('#security-posture-pill')?.addEventListener('click', () => { toggleOverseerPopover(false); openSettings('privacy'); });
 $('#loops-sidebar-btn')?.addEventListener('click', () => {
   toggleOverseerPopover(false);
+  closeAllRightDocks();
   if (narrowLayout.matches) setSidebar(false);
   window.G0DLoops?.open?.();
 });

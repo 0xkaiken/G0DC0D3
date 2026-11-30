@@ -2541,7 +2541,8 @@ function buildAntigravityDeltaPayload(context, cached) {
     ...(newFollowups.length ? { newFollowups } : {}),
     ...(task.overseerGuidance ? { overseerGuidance: String(task.overseerGuidance).slice(0, 600) } : {}),
   };
-  return `Continue the task. CRITICAL: planner-only JSON bridge — DO NOT invoke any Antigravity CLI built-in tools. Return ONLY one raw JSON decision envelope (no markdown fences, no prose): {"type":"tool"|"message","calls":[{"id":"unique","name":"tool.name","arguments":"JSON string"}],"text":"","finish":"continue"|"done"|"refusal"}.\n` +
+  return `Continue the task using the HOST-MEDIATED JSON TOOL BRIDGE.\n` +
+    `PROTOCOL CLARITY: Do NOT invoke your native CLI/host tools (read_file, write_file, run_command, etc. — those point to an isolated scratch dir and are intentionally disabled). Instead, execute all real workspace actions (repo.read, repo.write, repo.patch, process.run, etc.) by returning ONE raw JSON object matching {"type":"tool"|"message","calls":[{"id":"unique","name":"tool.name","arguments":"JSON string"}],"text":"","finish":"continue"|"done"|"refusal"} (no markdown fences, no prose). Emitting that JSON object IS how you invoke tools here; there is no tool-access conflict.\n` +
     `EFFICIENCY: Calls in calls:[...] execute sequentially in order — batch repo.write/repo.patch AND verification (process.run / check.run) in ONE turn. Omit expectedHash on repo.write. Clean up any temporary test files inside the same shell command. Once verified, immediately return type="message", finish="done".\n\n` +
     `Delta since your last turn (JSON):\n${JSON.stringify(delta)}`;
 }
@@ -2675,7 +2676,7 @@ export class AntigravityCliProvider extends CodexProvider {
           await this.acpPool.drop(draftKey);
         }
       } catch (err) {
-        if (this.closed || signal?.aborted || ['cancelled', 'PROVIDER_CLOSED', 'ETIMEDOUT', 'quota_exhausted', 'rate_limit'].includes(err?.code)) {
+        if (this.closed || signal?.aborted || ['cancelled', 'PROVIDER_CLOSED', 'ETIMEDOUT', 'STREAM_IDLE_TIMEOUT', 'PROVIDER_TIMEOUT', 'THINKING_LOOP_TIMEOUT', 'quota_exhausted', 'rate_limit'].includes(err?.code)) {
           return { type: 'error', code: signal?.aborted ? 'cancelled' : (err?.code || 'acp_error'), message: err?.message || 'Antigravity ACP draft interrupted.', retryable: Boolean(err?.retryable), ...(err?.retryAfterMs ? { retryAfterMs: err.retryAfterMs } : {}) };
         }
         // Only permanently disable ACP if it has never succeeded on this binary and handshake failed.
@@ -2801,7 +2802,11 @@ export class AntigravityCliProvider extends CodexProvider {
         return args;
       };
       const buildFullPayload = () =>
-        `CRITICAL: You are running inside a planner-only JSON bridge. DO NOT invoke any Antigravity CLI built-in tools (no read_file, write_file, run_command, etc.). Return ONLY one raw JSON object matching the decision envelope below (no markdown fences, no prose).\n` +
+        `OUTPUT PROTOCOL (HOST-MEDIATED JSON TOOL BRIDGE):\n` +
+        `You are acting as the planning brain for an external host orchestrator (GODMODƎ).\n` +
+        `- Your native CLI/host tools (read_file, write_file, run_command, etc.) belong to an isolated empty scratch dir and are intentionally disabled here; DO NOT invoke them.\n` +
+        `- Instead, you execute real actions in the user's workspace (repo.read, repo.write, repo.patch, process.run, etc.) by returning ONE raw JSON object matching the decision envelope below (no markdown fences, no prose). The host orchestrator executes your JSON tool calls in the real workspace and sends back results on the next turn.\n` +
+        `- There is NO conflict between your host plan-mode sandbox and emitting JSON tool calls — emitting {"type":"tool","calls":[...]} IS the exact sanctioned way to invoke workspace tools here.\n` +
         `EFFICIENCY RULES:\n` +
         `- Files already shown with content in your workspace snapshot below are ALREADY loaded — do NOT waste a turn calling repo.list or repo.read on them.\n` +
         `- Calls in calls:[...] execute sequentially in order: batch all independent repo.write/repo.patch edits AND your verification process.run (or check.run if configured) in the SAME type="tool" turn whenever possible.\n` +
@@ -2918,7 +2923,7 @@ export class AntigravityCliProvider extends CodexProvider {
               this.sessions.delete(taskId);
               await this.acpPool.drop(`task:${taskId}`).catch(() => {});
               const remainingMs = turnBudgetMs - (Date.now() - turnStartedAt);
-              if (err?.code === 'cancelled' || err?.code === 'PROVIDER_CLOSED' || err?.code === 'ETIMEDOUT' || err?.code === 'quota_exhausted' || err?.code === 'rate_limit' || signal?.aborted || this.closed || remainingMs < 15000) throw err;
+              if (err?.code === 'cancelled' || err?.code === 'PROVIDER_CLOSED' || err?.code === 'ETIMEDOUT' || err?.code === 'STREAM_IDLE_TIMEOUT' || err?.code === 'PROVIDER_TIMEOUT' || err?.code === 'THINKING_LOOP_TIMEOUT' || err?.code === 'quota_exhausted' || err?.code === 'rate_limit' || signal?.aborted || this.closed || remainingMs < 15000) throw err;
               result = await invokeViaAcp(false, remainingMs);
             }
           } else {
@@ -2933,7 +2938,7 @@ export class AntigravityCliProvider extends CodexProvider {
             }
           }
         } catch (acpErr) {
-          if (acpErr?.code === 'cancelled' || acpErr?.code === 'PROVIDER_CLOSED' || acpErr?.code === 'ETIMEDOUT' || acpErr?.code === 'quota_exhausted' || acpErr?.code === 'rate_limit' || signal?.aborted || this.closed) {
+          if (acpErr?.code === 'cancelled' || acpErr?.code === 'PROVIDER_CLOSED' || acpErr?.code === 'ETIMEDOUT' || acpErr?.code === 'STREAM_IDLE_TIMEOUT' || acpErr?.code === 'PROVIDER_TIMEOUT' || acpErr?.code === 'THINKING_LOOP_TIMEOUT' || acpErr?.code === 'quota_exhausted' || acpErr?.code === 'rate_limit' || signal?.aborted || this.closed) {
             throw acpErr;
           }
           // Only latch _acpUnsupported when ACP has never succeeded on this binary and handshake failed.

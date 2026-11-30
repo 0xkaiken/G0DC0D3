@@ -2207,6 +2207,7 @@ export class Runtime {
     if (isCatalogModel(task.providerId) || task.answerRace) await this.catalog?.list();
     const unknown = await this.broker.reconcileTask(id);
     if (unknown.length) return this._status(id, epoch, 'blocked', { code: 'OUTCOME_UNKNOWN', message: 'Inspect unresolved operation effects before continuing.' });
+    let lastTurnProvider = null;
     while (this._current(id, epoch, controller.signal)) {
       task = this.getTask(id);
       if (task.calls >= task.policy.maxCalls) return this._status(id, epoch, 'paused_budget', { code: 'CALL_BUDGET', message: 'Call budget exhausted; update policy to resume.' });
@@ -2239,7 +2240,14 @@ export class Runtime {
         await runAnswerRace(this,task,epoch,controller.signal);
         continue;
       }
+      const prevProvider = provider;
       provider = this.selectedProvider(task.providerId, task.workspaceKind);
+      for (const oldProvider of new Set([lastTurnProvider, prevProvider])) {
+        if (oldProvider && provider && oldProvider !== provider && typeof oldProvider.dropTaskSession === 'function') {
+          oldProvider.dropTaskSession(id).catch(() => {});
+        }
+      }
+      lastTurnProvider = provider;
       const profile = requestProfile(task, provider);
       let context;
       const buildTurnContext = currentTask => buildContext({
@@ -2458,7 +2466,7 @@ export class Runtime {
           if (cause.code === 'PROVIDER_TIMEOUT') break;
           const errCode = cause.code || cause.cause?.code || '';
           const errMsg = String(cause.message || cause.cause?.message || '');
-          const isTimeout = cause.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT|STREAM_IDLE_TIMEOUT|UND_ERR_BODY_TIMEOUT/i.test(errCode);
+          const isTimeout = cause.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT|STREAM_IDLE_TIMEOUT|THINKING_LOOP_TIMEOUT|UND_ERR_BODY_TIMEOUT/i.test(errCode);
           const isTransient = isTimeout
             || /ECONN|ENET|EAI_|FETCH|EPIPE|UND_ERR_|PREMATURE_CLOSE/i.test(errCode)
             || (cause.name === 'TypeError' && /fetch failed|terminated/i.test(errMsg));
@@ -2471,6 +2479,9 @@ export class Runtime {
         }
       }
       if (turnPreemptedBySteer) {
+        if (typeof provider?.dropTaskSession === 'function') {
+          await provider.dropTaskSession(id).catch(() => {});
+        }
         this.store.appendEvent(id, 'model.interrupted', { providerId: task.providerId, reason: 'steer_preempted', durationMs: Math.max(0, Math.round(performance.now() - turnStartedAt)) });
         continue;
       }
@@ -3005,7 +3016,15 @@ export class Runtime {
           const signature = sha256(stableJson([snapshot.snapshotHash, response.calls.map(({ name, args }) => ({ name, args }))]));
           const readOnlyCallNames = new Set(['repo.read', 'repo.list', 'repo.search', 'repo.glob', 'repo.symbols', 'git.status', 'git.diff', 'git.log', 'task.history']);
           const allReadOnlyTurn = response.calls.length > 0 && response.calls.every(c => readOnlyCallNames.has(c.name));
-          const readTargets = allReadOnlyTurn ? response.calls.map(c => `${c.name}:${String(c.args?.path || c.args?.file || c.args?.pattern || '')}`).sort() : [];
+          const readTargets = allReadOnlyTurn ? response.calls.map(c => {
+            const a = c.args || {};
+            const loc = String(a.path || a.file || a.pattern || a.glob || '').slice(0, 120);
+            const q = a.query ? `?q=${String(a.query).slice(0, 80)}` : '';
+            const slice = (a.startLine !== undefined || a.endLine !== undefined)
+              ? `@L${a.startLine ?? 1}-${a.endLine ?? ''}`
+              : (a.offset !== undefined ? `@B${a.offset}` : (a.afterSeq !== undefined ? `@S${a.afterSeq}` : ''));
+            return `${c.name}:${loc}${q}${slice}`;
+          }).sort() : [];
           const productiveNoWrite = response.calls.some(c => [
             'process.run', 'check.run', 'agent.spawn', 'agent.message', 'agent.wait', 'agent.adopt', 'task.todo', 'git.commit',
             'browser.open', 'browser.act', 'browser.eval', 'browser.snapshot', 'browser.screenshot', 'browser.close',
@@ -3015,6 +3034,10 @@ export class Runtime {
             if (snapshot.snapshotHash !== after.snapshotHash) {
               current.stallSignature = null; current.stallTurns = 0; current.noWriteTurns = 0;
               current.repeatedReadTurns = 0; current.recentReadTargets = [];
+              if (current.routing?.readLoopNudgedAtCall) {
+                delete current.routing.readLoopNudgedAtCall;
+                delete current.routing.overseerGuidance;
+              }
             } else {
               current.stallTurns = current.stallSignature === signature ? (current.stallTurns || 0) + 1 : 1; current.stallSignature = signature;
               current.noWriteTurns = (writes || productiveNoWrite || current.planMode) ? 0 : (current.noWriteTurns || 0) + 1;
@@ -3040,32 +3063,47 @@ export class Runtime {
             this.store.updateTask(id, current => { current.stallTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
             await this._recover(id, epoch, { code: 'NO_PROGRESS', message: 'Equivalent tool actions repeated without changing the project or producing new evidence.' });
           } else if (!stalled.planMode && (stalled.repeatedReadTurns || 0) >= repeatedReadThreshold && callsSinceSwitch >= 3) {
-            const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_read_loop');
-            this.store.updateTask(id, current => { current.repeatedReadTurns = 0; current.recentReadTargets = []; current.noWriteTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_read_loop', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
-            await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model repeatedly re-read the same file(s) without making progress after ${repeatedReadThreshold} turns; rotating or intervening.` });
+            // Nudge the model in-context first instead of prematurely compacting & aborting the user's turn.
+            const alreadyNudged = Boolean(stalled.routing?.readLoopNudgedAtCall && (stalled.calls - stalled.routing.readLoopNudgedAtCall) <= repeatedReadThreshold);
+            if (!alreadyNudged) {
+              this.store.updateTask(id, current => {
+                current.repeatedReadTurns = Math.max(0, repeatedReadThreshold - 3);
+                current.routing ||= {};
+                current.routing.readLoopNudgedAtCall = current.calls;
+                current.routing.overseerGuidance = 'You already inspected these exact file slices/queries. Stop re-reading and directly synthesize your final answer or apply your concrete edit now.';
+                return current;
+              });
+            } else {
+              const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_read_loop');
+              this.store.updateTask(id, current => { current.repeatedReadTurns = 0; current.recentReadTargets = []; current.noWriteTurns = 0; if (current.routing) { delete current.routing.readLoopNudgedAtCall; delete current.routing.overseerGuidance; } current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_read_loop', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
+              await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model repeatedly re-read identical file slices without making progress after ${repeatedReadThreshold} turns; rotating or intervening.` });
+            }
           } else if (!stalled.planMode && !(stalled.workspaceKind === 'conversation' && !stalled.sourcePath && !stalled.fixtureId) && stalled.noWriteTurns >= noWriteThreshold && callsSinceSwitch >= 3) {
             const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_no_write');
             this.store.updateTask(id, current => { current.noWriteTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_no_write', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
             await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model engaged with read tools without writing files after ${noWriteThreshold} turns; rotating to a different model.` });
           } else if (!stalled.fixtureId && stalled.calls > 0 && stalled.calls % 24 === 0 && (stalled.noWriteTurns || 0) < 4 && (stalled.workingSummary?.calls || 0) < stalled.calls) {
-            // Periodic healthy-progress compaction every 24 calls (skipped during active read-only passes so we never wipe freshly read file chunks!)
-            const compacted = await this._compactHybrid(id, stalled, after, 'periodic_checkpoint', {
-              signal: controller.signal,
-              allowSemantic: true,
-              provider,
-            });
-            const ws = compacted?.workingSummary;
-            if (ws) {
-              this.store.appendEvent(id, 'task.compacted', {
-                reason: 'periodic_checkpoint',
-                calls: stalled.calls,
-                compactedBeforeSeq: ws.compactedBeforeSeq || 0,
-                foldedEvents: ws.foldedEventCount || 0,
-                semanticDistilled: Boolean(ws.semantic),
-                modifiedFiles: ws.modifiedFiles?.length || 0,
-                failingChecks: ws.latestFailingChecks?.length || 0,
-                source: 'controller',
+            // Only compact periodically when context utilization is genuinely high (>= 68%) to preserve prefix cache & avoid mid-chat noise.
+            const utilPct = Number(context?.manifest?.utilizationPct || 0);
+            if (utilPct >= 68) {
+              const compacted = await this._compactHybrid(id, stalled, after, 'periodic_checkpoint', {
+                signal: controller.signal,
+                allowSemantic: true,
+                provider,
               });
+              const ws = compacted?.workingSummary;
+              if (ws) {
+                this.store.appendEvent(id, 'task.compacted', {
+                  reason: 'periodic_checkpoint',
+                  calls: stalled.calls,
+                  compactedBeforeSeq: ws.compactedBeforeSeq || 0,
+                  foldedEvents: ws.foldedEventCount || 0,
+                  semanticDistilled: Boolean(ws.semantic),
+                  modifiedFiles: ws.modifiedFiles?.length || 0,
+                  failingChecks: ws.latestFailingChecks?.length || 0,
+                  source: 'controller',
+                });
+              }
             }
           }
           // Proactive Overseer mid-run trajectory coaching every 6 turns on long non-fixture runs

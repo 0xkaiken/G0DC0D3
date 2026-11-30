@@ -60,9 +60,9 @@ test('pass16: Chromium /v-safe #save-skill-slug pattern, empty-string-safe timel
   assert.ok(settingsJs.includes("panel.querySelectorAll('.terminal-live-block').forEach(el => el.remove())"), 'Commands panel must clear stale live blocks when task is no longer active');
   assert.ok(settingsJs.includes('plainOutput'), 'Commands tab must strip ANSI escapes from Fix prompt payload');
 
-  // 5) Right docks auto-collapse sidebar <= 1220px, expanded docks clear topbar (inset: 52px), jump-latest docked bottom-right
+  // 5) Right docks auto-collapse sidebar <= 1220px, expanded docks clear topbar (inset: 52px), jump-latest centered cleanly
   assert.ok(appJs.includes('window.innerWidth <= 1220') && appJs.includes('setSidebar(false)'), 'Opening right docks <= 1220px must auto-collapse sidebar cleanly');
   assert.ok(appJs.includes("artifact.entry === 'diagram.svg' || window.innerWidth < 1280"), 'Inline Mermaid and narrow viewports must not auto-open preview dock');
   assert.ok(css.includes('inset: 52px 14px 14px 14px;'), 'Expanded docks must clear top header bar');
-  assert.ok(css.includes('right: 20px;'), 'Jump-to-latest pill must dock cleanly to bottom-right');
+  assert.ok(css.includes('left: 50%;') && css.includes('transform: translateX(-50%);'), 'Jump-to-latest pill must center cleanly above composer without colliding with thinking block');
 });

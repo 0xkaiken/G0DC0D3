@@ -127,6 +127,43 @@ html[data-theme-animated="true"] .welcome {
   color: #fafafa;
   box-shadow: none;
 }
+:root[data-theme-skin="minimal"] .setting-switch[aria-checked="true"] {
+  background: #e4e4e7;
+  color: #09090b;
+  border-color: #e4e4e7;
+}
+:root[data-theme-skin="minimal"] .settings-modal input.toggle:checked,
+:root[data-theme-skin="minimal"] .toggle:checked {
+  background: #e4e4e7;
+  border-color: #e4e4e7;
+}
+:root[data-theme-skin="minimal"] .settings-modal input.toggle:checked::before,
+:root[data-theme-skin="minimal"] .toggle:checked::before {
+  background: #09090b;
+}
+:root[data-theme-skin="minimal"] #command-results [role="option"]:hover,
+:root[data-theme-skin="minimal"] #command-results [aria-selected="true"],
+:root[data-theme-skin="minimal"] .command-result:hover {
+  background: #1f1f24;
+  color: #fafafa;
+}
+:root[data-theme-skin="minimal"] .palette-kind-action,
+:root[data-theme-skin="minimal"] .palette-kind-task,
+:root[data-theme-skin="minimal"] .palette-kind-skill {
+  color: #d4d4d8;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+:root[data-theme-skin="minimal"] .settings-nav-badge.is-accent {
+  color: #e4e4e7;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+:root[data-theme-skin="minimal"] .acp-proto-badge {
+  color: #d4d4d8;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.16);
+}
 
 /* ── 3. Alabaster Light ────────────────────────────────────────────────────── */
 /* Inherits :root[data-theme="light"] cleanly from styles.css & workspace.css. */
@@ -251,20 +288,24 @@ html[data-theme-animated="true"] .welcome {
   color: #ffffff;
   border-bottom: 2px solid #404040;
 }
+:root[data-theme-skin="mosaic"] .app-header .header-context,
+:root[data-theme-skin="mosaic"] .app-header .header-context *,
 :root[data-theme-skin="mosaic"] .app-header .workspace-context,
 :root[data-theme-skin="mosaic"] .app-header .workspace-context *,
 :root[data-theme-skin="mosaic"] .app-header #workspace-context,
 :root[data-theme-skin="mosaic"] .app-header #workspace-subcontext {
   color: #ffffff !important;
 }
-:root[data-theme-skin="mosaic"] .app-header .button {
+:root[data-theme-skin="mosaic"] .app-header .button,
+:root[data-theme-skin="mosaic"] .app-header .icon-button {
   background: #c0c0c0;
   color: #000000 !important;
   border: 2px solid;
   border-color: #ffffff #404040 #404040 #ffffff;
   box-shadow: inset -1px -1px 0 #808080;
 }
-:root[data-theme-skin="mosaic"] .app-header .button * {
+:root[data-theme-skin="mosaic"] .app-header .button *,
+:root[data-theme-skin="mosaic"] .app-header .icon-button * {
   color: #000000 !important;
 }
 :root[data-theme-skin="mosaic"] .sidebar {
@@ -306,6 +347,13 @@ html[data-theme-animated="true"] .welcome {
   border: 2px solid;
   border-color: #404040 #ffffff #ffffff #404040;
   box-shadow: inset 1px 1px 0 #808080;
+}
+:root[data-theme-skin="mosaic"] .message-assistant .message-body,
+:root[data-theme-skin="mosaic"] .message-user .message-body {
+  padding: 12px 16px;
+}
+:root[data-theme-skin="mosaic"] .conversation-panel::before {
+  box-shadow: none;
 }
 :root[data-theme-skin="mosaic"] .inline-file-link {
   color: #0000ee;
@@ -635,10 +683,26 @@ html[data-theme-animated="true"] .welcome {
   color: #8c2633;
   border-color: rgba(140, 38, 51, 0.45);
 }
-:root[data-theme-skin="ancient"] .ultra-switch.enabled {
+:root[data-theme-skin="ancient"] .ultra-switch.enabled,
+:root[data-theme-skin="ancient"] .composer-options .ultra-switch.enabled {
   color: #741e29;
-  background: rgba(140, 38, 51, 0.1);
+  background: #f3e4d6;
   border-color: rgba(140, 38, 51, 0.42);
+}
+:root[data-theme-skin="ancient"] .task-item.selected,
+:root[data-theme-skin="ancient"] .task-item-row.selected {
+  background: #efe3c7;
+  border-color: #c7a257;
+  border-left-color: #8c2633;
+}
+:root[data-theme-skin="ancient"] .task-item-row.selected .task-item-name {
+  color: #2b1e0c;
+}
+:root[data-theme-skin="ancient"] .message-markdown :not(pre) > code:not(.inline-file-link),
+:root[data-theme-skin="ancient"] .message-body :not(pre) > code:not(.inline-file-link) {
+  background: #efe6d4;
+  border-color: #d6c299;
+  color: #7a212d;
 }
 :root[data-theme-skin="ancient"] #composer-ultra-state {
   border-color: rgba(140, 38, 51, 0.35);
