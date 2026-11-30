@@ -575,7 +575,8 @@ async function openModelPicker(scope = selectedId, anchor = document.activeEleme
   $('#model-picker-search').value = '';
   setText('#model-picker-error', '');
   pickerLoading = true;
-  $('#model-picker').showModal();
+  const pickerDlg = $('#model-picker');
+  if (pickerDlg && !pickerDlg.open) pickerDlg.showModal();
   $('#composer-model').setAttribute('aria-expanded', 'true');
   renderModelPicker();
   $('#model-picker-search').focus();

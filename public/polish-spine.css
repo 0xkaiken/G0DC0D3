@@ -46,20 +46,6 @@
 .diff-file-filter:focus:not(:focus-visible) {
   outline: none;
 }
-/* Responsive safety: hide phantom sidebar splitter <= 900px & protect Conclave/Browser grid */
-@media (max-width: 900px) {
-  .sidebar-splitter { display: none !important; }
-  body.conclave-open .app-shell,
-  body.browser-open .app-shell {
-    grid-template-columns: minmax(0, 1fr) !important;
-  }
-  body.conclave-open .app-header,
-  body.browser-open .app-header,
-  body.conclave-open .workspace,
-  body.browser-open .workspace {
-    grid-column: 1 !important;
-  }
-}
 /* Keep header actions from clipping on narrow split widths */
 .app-header {
   grid-column: 2;
@@ -75,6 +61,25 @@
   border-bottom: 1px solid var(--line);
   background: var(--panel);
   container-type: inline-size;
+}
+/* Responsive safety: hide phantom sidebar splitter <= 900px & protect Conclave/Browser grid */
+@media (max-width: 900px) {
+  .sidebar-splitter { display: none !important; }
+  .app-header,
+  body.sidebar-collapsed .app-header {
+    grid-column: 1;
+    padding-inline: 12px;
+  }
+  body.conclave-open .app-shell,
+  body.browser-open .app-shell {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  body.conclave-open .app-header,
+  body.browser-open .app-header,
+  body.conclave-open .workspace,
+  body.browser-open .workspace {
+    grid-column: 1 !important;
+  }
 }
 @container (max-width: 580px) {
   .header-context { display: none; }

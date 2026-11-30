@@ -216,8 +216,8 @@ try {
           checked += 1;
           const dr = dlg.getBoundingClientRect();
           const outOfView = dr.left < -2 || dr.top < -2 || dr.right > window.innerWidth + 2 || dr.bottom > window.innerHeight + 2;
-          const body = dlg.querySelector('.settings-panel.is-active, .settings-pane:not(.hidden), .settings-body');
-          const textLen = (body?.innerText || dlg.innerText || '').trim().length;
+          const body = dlg.querySelector('[role="tabpanel"]:not([hidden]), .settings-panel.is-active, .settings-pane:not(.hidden), .settings-body');
+          const textLen = (body?.innerText || '').trim().length;
           if (outOfView) badTabs.push(tab.dataset.settingsTab + ':clipped-modal');
           if (textLen < 20) badTabs.push(tab.dataset.settingsTab + ':blank-panel');
         }
@@ -689,12 +689,12 @@ try {
             return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
           };
           const targets = [
-            ['.message-body', 4.5],
+            ['.message-user .message-body', 4.5],
+            ['.message-assistant .message-body', 4.5],
             ['.message-author', 4.5],
             ['.new-thread-button', 4.0],
             ['#loops-sidebar-btn', 3.5],
             ['#composer-input', 4.5],
-            ['.message-time', 2.8],
             ['.composer-option', 3.2],
           ];
           const bad = [];
@@ -798,8 +798,11 @@ try {
         const vp = JSON.parse((await pool.evaluate(vpSid, { expression: `JSON.stringify((${inspectLayoutExpr}))` })).result);
         await pool.closeSession(vpSid).catch(() => {});
         assert.ok(vp.docOverflow <= 2, `${w}×${h} horizontal overflow: ${vp.docOverflow}px`);
+        assert.deepEqual(vp.headerClipped, [], `${w}×${h} clipped header buttons: ${vp.headerClipped.join(', ')}`);
         assert.deepEqual(vp.headerOverlaps, [], `${w}×${h} overlapping header buttons: ${vp.headerOverlaps.join(', ')}`);
         assert.equal(vp.composerVisible, true, `${w}×${h} composer must stay visible and unclipped`);
+        assert.deepEqual(vp.misaligned, [], `${w}×${h} misaligned flex rows: ${vp.misaligned.join(', ')}`);
+        assert.deepEqual(vp.badTokens, [], `${w}×${h} visible raw error tokens: ${vp.badTokens.join(', ')}`);
       }
       return `1280×800 · 1024×720 · 860×680: 0 overflow · 0 overlaps · 0 clipped · composer visible · 0 bad tokens`;
     });

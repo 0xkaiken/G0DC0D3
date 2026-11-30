@@ -558,6 +558,7 @@
     // Preserve active textarea draft, scrollTop, and focused control across re-renders
     const existingGoal = document.getElementById('loops-dream-goal');
     if (existingGoal) goalDraft = existingGoal.value;
+    const prevViewScroll = view.scrollTop || 0;
     const prevBodyScroll = view.querySelector('.loops-body')?.scrollTop || 0;
     const prevReportScroll = view.querySelector('.loops-report-pre')?.scrollTop || 0;
     let restoreFocusSelector = '';
@@ -605,6 +606,7 @@
         </div>
       </div>
     `;
+    if (prevViewScroll > 0) view.scrollTop = prevViewScroll;
     const newBody = view.querySelector('.loops-body');
     if (newBody && prevBodyScroll > 0) newBody.scrollTop = prevBodyScroll;
     const newReport = view.querySelector('.loops-report-pre');

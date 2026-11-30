@@ -1325,6 +1325,10 @@ function closeAllPopovers(exceptId = null) {
     $('#project-popover')?.classList.add('hidden');
     $('#composer-project')?.setAttribute('aria-expanded', 'false');
   }
+  if (exceptId !== 'welcome-dash-popover') {
+    $('#welcome-dash-popover')?.classList.add('hidden');
+    $('#welcome-dash-customize-btn')?.setAttribute('aria-expanded', 'false');
+  }
   if (exceptId !== 'composer-options') {
     setComposerOptionsOpen(false);
   }
@@ -1601,6 +1605,7 @@ async function submitMessage(event) {
 async function startConversation(raw, message = raw.trim()) {
   const providerIds = newConversationProviders();
   if (!providerIds.length) {
+    messageBusyTasks.delete('welcome');
     composerErrors.set('welcome', 'Connect a model to send your message.');
     renderComposer();
     return;

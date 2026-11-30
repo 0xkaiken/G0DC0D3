@@ -504,12 +504,15 @@ export class DreamManager {
   }
 
   _persist() {
+    const epoch = this._clearEpoch || 0;
     const payload = JSON.stringify({ version: 1, dreams: [...this.dreams.values()] }, null, 2);
     const tmpPath = `${this.filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
     this._saveQueue = this._saveQueue.then(async () => {
+      if ((this._clearEpoch || 0) !== epoch) return;
       await fs.mkdir(this.dataDir, { recursive: true });
       try {
         await fs.writeFile(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+        if ((this._clearEpoch || 0) !== epoch) return;
         await fs.rename(tmpPath, this.filePath);
       } finally {
         await fs.rm(tmpPath, { force: true }).catch(() => {});
@@ -548,6 +551,7 @@ export class DreamManager {
   }
 
   async clearAll() {
+    this._clearEpoch = (this._clearEpoch || 0) + 1;
     for (const [, loop] of this.activeLoops) {
       loop.abort = true;
       if (loop.timer) clearTimeout(loop.timer);
@@ -556,8 +560,11 @@ export class DreamManager {
     this.activeLoops.clear();
     this.dreams.clear();
     this._syncCaffeinate();
-    await fs.rm(this.filePath, { force: true }).catch(() => {});
-    await fs.rm(path.join(this.dataDir, 'dream-workspaces'), { recursive: true, force: true }).catch(() => {});
+    this._saveQueue = this._saveQueue.then(async () => {
+      await fs.rm(this.filePath, { force: true }).catch(() => {});
+      await fs.rm(path.join(this.dataDir, 'dream-workspaces'), { recursive: true, force: true }).catch(() => {});
+    }).catch(() => {});
+    await this._saveQueue;
   }
 
   getDream(id) {
@@ -853,7 +860,9 @@ export class DreamManager {
             });
           }
           if (controller.abort || dream.status !== 'running' || !this.dreams.has(id)) {
+            dream.currentCycle = Math.max(0, cycleIndex - 1);
             await fs.rm(workspace, { recursive: true, force: true }).catch(() => {});
+            if (this.dreams.has(id)) await this._persist();
             break;
           }
           // Prune older cycle workspaces (keep current and previous cycle only) to prevent unbounded disk growth
@@ -882,9 +891,17 @@ export class DreamManager {
           dream.lastTaskId = task.id;
           await this._persist();
 
-          if (controller.abort || dream.status !== 'running' || !this.dreams.has(id)) break;
+          if (controller.abort || dream.status !== 'running' || !this.dreams.has(id)) {
+            dream.currentCycle = Math.max(0, cycleIndex - 1);
+            if (this.dreams.has(id)) await this._persist();
+            break;
+          }
           const done = await this.runtime.run(task.id);
-          if (controller.abort || dream.status !== 'running') break;
+          if (controller.abort || dream.status !== 'running') {
+            dream.currentCycle = Math.max(0, cycleIndex - 1);
+            if (this.dreams.has(id)) await this._persist();
+            break;
+          }
           const latest = this.runtime.store?.latestModelResponse?.(task.id);
           const rawReply = String(latest?.text || latest?.content || latest?.summary || done?.summary || '').trim();
           let cycleCostUsd = Number(done?.usage?.costUsd ?? done?.accounting?.costUsd ?? done?.costUsd ?? 0);

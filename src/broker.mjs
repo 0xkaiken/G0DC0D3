@@ -328,6 +328,11 @@ const MAX_SNAPSHOT_CACHE_ENTRIES = 8000;
 const MAX_SNAPSHOT_CACHE_BYTES = 64 * 1024 * 1024;
 let snapshotCacheBytes = 0;
 
+export function clearSnapshotFileCache() {
+  SNAPSHOT_FILE_CACHE.clear();
+  snapshotCacheBytes = 0;
+}
+
 function setSnapshotCacheEntry(key, entry) {
   const prev = SNAPSHOT_FILE_CACHE.get(key);
   if (prev) {

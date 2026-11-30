@@ -246,6 +246,9 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   let benchmark = {status:'idle',report:null}, benchmarkPromise = null;
   const benchmarkFile=path.join(dataDir,'latest-benchmark.json');
   try {benchmark={status:'completed',report:JSON.parse(await fs.readFile(benchmarkFile,'utf8'))};}catch{}
+  runtime._onBurnSession = ({ includeTasks } = {}) => {
+    if (includeTasks) benchmark = { status: 'idle', report: null };
+  };
   let closing=false, closePromise, sessionReady = !auth;
   const sseClients = new Set();
   const activeRaceTimers = new Set();

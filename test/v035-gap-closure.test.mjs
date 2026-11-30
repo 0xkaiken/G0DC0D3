@@ -1559,6 +1559,17 @@ test('v0.3.6 Wave 6 Behavioral Regressions: draft() sampling clamping, nativeRep
     });
     assert.equal(await fs.readFile(path.join(symDst, 'ok.txt'), 'utf8'), 'hello');
     await assert.rejects(() => fs.lstat(path.join(symDst, 'broken-link')), 'broken symlink must not be copied');
+
+    // 15. DreamManager.clearAll() must not race with queued _persist() writes
+    const { DreamManager } = await import('../src/dream.mjs');
+    const dmDir = path.join(dir, 'dream-clear-race');
+    const dm = new DreamManager({ dataDir: dmDir, runtime: appSrv.runtime });
+    await dm.init();
+    const d = await dm.createDream({ goal: 'Race test', autoStart: false });
+    const persistP = dm._persist();
+    await dm.clearAll();
+    await persistP;
+    await assert.rejects(() => fs.stat(path.join(dmDir, 'dreams.json')), 'dreams.json must stay deleted after clearAll()');
   } finally {
     if (appSrv) await appSrv.close();
     await new Promise(resolve => wireSrv.close(resolve));

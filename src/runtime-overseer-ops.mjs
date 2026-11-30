@@ -2,7 +2,7 @@
 import { isCatalogModel } from './venice-catalog.mjs';
 import { join, resolve, sep } from 'node:path';
 import { promises as fs } from 'node:fs';
-import { sha256, taskTools, stableJson } from './broker.mjs';
+import { sha256, taskTools, stableJson, clearSnapshotFileCache } from './broker.mjs';
 import { DEFAULT_BROWSER_SETTINGS, normalizeBrowserSettings, findChromiumBinary } from './browser-env.mjs';
 import { providerIdentity } from './routing.mjs';
 import { extractDeclineSignature, buildConclaveLeaderboard, eloRankTier, providerDomainStats } from './learning.mjs';
@@ -1174,7 +1174,9 @@ export class RuntimeOverseerOpsMixin {
         }
       }
       this.store.shredAndCompact();
+      clearSnapshotFileCache();
     }
+    try { this._onBurnSession?.({ includeTasks }); } catch {}
     return {
       burned: true,
       cleared: { audit: true, learning: true, browsers: true, tasksPurged, tasksSkipped },
