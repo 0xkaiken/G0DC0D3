@@ -35,6 +35,8 @@
   let selectedLocalProviderId = '';
   let pace = 'quiet';
   let maxCycles = 12;
+  let maxHoursDraft = '6';
+  let maxBudgetDraft = '1';
   let goalDraft = '';
   let creatingDream = false;
   let expandedReportId = null;
@@ -300,9 +302,9 @@
           </div>
           <label class="loops-inline-num">
             <span class="loops-control-label">Max hrs</span>
-            <input type="number" id="loops-dream-hours" min="0.25" max="24" step="0.5" value="6" aria-label="Max Dream hours">
+            <input type="number" id="loops-dream-hours" min="0.25" max="24" step="0.5" value="${esc(maxHoursDraft)}" aria-label="Max Dream hours">
           </label>
-          ${!localOnly ? `<label class="loops-inline-num"><span class="loops-control-label">Max USD</span><input type="number" id="loops-dream-budget" min="0.1" max="50" step="0.5" value="1" aria-label="Max Dream budget in USD"></label>` : ''}
+          ${!localOnly ? `<label class="loops-inline-num"><span class="loops-control-label">Max USD</span><input type="number" id="loops-dream-budget" min="0.1" max="50" step="0.5" value="${esc(maxBudgetDraft)}" aria-label="Max Dream budget in USD"></label>` : ''}
           <button type="button" class="button button-primary loops-start-btn" id="loops-start-dream-btn" ${creatingDream ? 'disabled' : ''}>
             ${creatingDream ? 'Starting…' : '☾ Start Dreaming'}
           </button>
@@ -630,6 +632,10 @@
   document.addEventListener('input', (event) => {
     if (event.target?.id === 'loops-dream-goal') {
       goalDraft = event.target.value;
+    } else if (event.target?.id === 'loops-dream-hours') {
+      maxHoursDraft = event.target.value;
+    } else if (event.target?.id === 'loops-dream-budget') {
+      maxBudgetDraft = event.target.value;
     } else if (event.target?.id === 'loops-twin-summary') {
       twinSummaryDraft = event.target.value;
     } else if (event.target?.id === 'loops-twin-directives') {
@@ -706,11 +712,11 @@
         window.toast?.('Enter a goal for your Dream loop.');
         return;
       }
+      const maxHours = Math.max(0.25, Math.min(24, Number(document.getElementById('loops-dream-hours')?.value || maxHoursDraft) || 6));
+      const maxBudgetUsd = localOnly ? 0 : Math.max(0.1, Math.min(50, Number(document.getElementById('loops-dream-budget')?.value || maxBudgetDraft) || 1.0));
       creatingDream = true;
       render();
       try {
-        const maxHours = Math.max(0.25, Math.min(24, Number(document.getElementById('loops-dream-hours')?.value) || 6));
-        const maxBudgetUsd = localOnly ? 0 : Math.max(0.1, Math.min(50, Number(document.getElementById('loops-dream-budget')?.value) || 1.0));
         await req('/api/dreams', {
           method: 'POST',
           body: JSON.stringify({

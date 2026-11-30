@@ -606,13 +606,11 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         process.standardError = runtimeLog
         process.terminationHandler = { [weak self] process in
             DispatchQueue.main.async {
-                guard let self = self else { return }
-                if self.runtimeProcess === process {
-                    try? self.runtimeLog?.close()
-                    self.runtimeLog = nil
-                    self.runtimeStdinPipe = nil
-                    self.runtimeProcess = nil
-                }
+                guard let self = self, self.runtimeProcess === process else { return }
+                try? self.runtimeLog?.close()
+                self.runtimeLog = nil
+                self.runtimeStdinPipe = nil
+                self.runtimeProcess = nil
                 guard !self.quitting else { return }
                 self.connectionEpoch += 1
                 self.showError("The local runtime stopped", "Exit status \(process.terminationStatus). Its diagnostic log is at \(log.path). Retry to restart from the saved task state.")
