@@ -1641,7 +1641,7 @@ body[data-app-mode="godcode"] .composer-options #composer-race {
   50% { opacity: .68; transform: scale(1.06); }
 }
 body.conclave-open .app-shell {
-  grid-template-columns: var(--sidebar-split-width, 184px) minmax(320px, 1fr) clamp(430px, 44vw, 640px);
+  grid-template-columns: var(--sidebar-split-width, 184px) minmax(280px, 1fr) clamp(380px, 44vw, 640px);
 }
 body.conclave-open.sidebar-collapsed .app-shell {
   grid-template-columns: minmax(340px, 1fr) clamp(440px, 48vw, 680px);

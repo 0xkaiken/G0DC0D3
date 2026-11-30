@@ -840,7 +840,16 @@ export class DreamManager {
           if (dream.sourceDir) {
             await fs.cp(dream.sourceDir, workspace, {
               recursive: true,
-              filter: (src) => !excludedDirs.has(path.basename(src).toLowerCase()),
+              filter: async (src) => {
+                if (excludedDirs.has(path.basename(src).toLowerCase())) return false;
+                try {
+                  const st = await fs.lstat(src);
+                  if (st.isSymbolicLink()) return false;
+                } catch {
+                  return false;
+                }
+                return true;
+              },
             });
           }
           if (controller.abort || dream.status !== 'running' || !this.dreams.has(id)) {

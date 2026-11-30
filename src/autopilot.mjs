@@ -620,6 +620,9 @@ export class ConversationAutopilotManager {
 
       // Optional sandboxed shell stop-command check
       const stopCmdResult = await this._runStopCommandCheck(task, ap);
+      if (this._closed || !this._activeIds.has(task.id)) {
+        return { skipped: true, reason: 'stopped_during_stop_check' };
+      }
       if (stopCmdResult?.ok && !ap.milestone) {
         this.stop(task.id, {
           status: 'completed_milestone',
@@ -691,6 +694,14 @@ export class ConversationAutopilotManager {
       );
 
       if (this._closed || !this._activeIds.has(task.id)) {
+        if (!this.runtime.closed && !this.runtime.runs.has(task.id)) {
+          try {
+            const cur = this.runtime.getTask(task.id);
+            if (cur?.status === 'queued') {
+              this.runtime.store.updateTask(task.id, c => { c.status = 'paused'; return c; });
+            }
+          } catch {}
+        }
         return { skipped: true, reason: 'stopped_mid_dispatch' };
       }
 

@@ -1180,7 +1180,7 @@ function renderHomeDashCardData(id) {
     return { id, title: 'Active Fleet', icon: '◈', value: `${avail.length} connected`, sub: primary };
   }
   if (id === 'overwatch') {
-    const airgap = Boolean(state.privacy?.localOnly);
+    const airgap = Boolean(state.privacy?.settings?.localOnly);
     return { id, title: 'Overwatch', icon: '⛨', value: airgap ? 'Airgap ON' : 'Seatbelt Active', sub: airgap ? 'Local-only egress blocked' : 'OS sandbox & sweep ready' };
   }
   if (id === 'conclave') {
@@ -1215,8 +1215,7 @@ function renderHomeDashCardData(id) {
     return { id, title: 'Theme Studio', icon: '◐', value: cur?.name || 'Obsidian', sub: 'Click to cycle · right-click picker' };
   }
   if (id === 'schedules') {
-    const badgeText = $('#schedules-edge-badge')?.textContent?.trim();
-    const count = badgeText && /^\d+$/.test(badgeText) ? Number(badgeText) : 0;
+    const count = Number(state.schedulesSummary?.enabled || 0);
     return { id, title: 'Schedules', icon: '⟳', value: count ? `${count} active` : 'Automations', sub: 'Cron & North Star runs' };
   }
   if (id === 'audit') {
@@ -1292,10 +1291,12 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
     }
   } else {
     grid.innerHTML = cards.map(c => (
-      `<div class="welcome-dash-card" role="button" tabindex="0" data-dash-card="${escapeHTML(c.id)}" data-dash-kind="${escapeHTML(c.kind || c.id)}">`
-      + `<div class="welcome-dash-card-head"><span class="welcome-dash-card-icon" aria-hidden="true">${escapeHTML(c.icon)}</span><span>${escapeHTML(c.title)}</span></div>`
-      + `<div class="welcome-dash-card-val">${escapeHTML(c.value)}</div>`
-      + (c.sub ? `<div class="welcome-dash-card-sub">${escapeHTML(c.sub)}</div>` : '')
+      `<div class="welcome-dash-card" data-dash-card="${escapeHTML(c.id)}" data-dash-kind="${escapeHTML(c.kind || c.id)}">`
+      + `<button type="button" class="welcome-dash-card-btn">`
+      + `<span class="welcome-dash-card-head"><span class="welcome-dash-card-icon" aria-hidden="true">${escapeHTML(c.icon)}</span><span>${escapeHTML(c.title)}</span></span>`
+      + `<span class="welcome-dash-card-val">${escapeHTML(c.value)}</span>`
+      + (c.sub ? `<span class="welcome-dash-card-sub">${escapeHTML(c.sub)}</span>` : '')
+      + `</button>`
       + `<button type="button" class="welcome-dash-card-rm" data-dash-remove="${escapeHTML(c.id)}" data-dash-preset-rm="${c.isPreset ? '1' : '0'}" title="Remove widget" aria-label="Remove ${escapeHTML(c.title)}">×</button>`
       + `</div>`
     )).join('');
@@ -1416,7 +1417,7 @@ function wireHomeDashboard() {
     if (!card) return;
     const id = card.dataset.dashCard;
     if (id === 'fleet') return openSettings('models');
-    if (id === 'overwatch') return openSettings('security');
+    if (id === 'overwatch') return openSettings('overwatch');
     if (id === 'conclave') return $('#conclave-toggle-btn')?.click();
     if (id === 'memory') return openSettings('memory');
     if (id === 'threads' && state.tasks?.[0]?.id) return selectTask(state.tasks[0].id);
@@ -1514,17 +1515,11 @@ function wireHomeDashboard() {
       renderHomeDashboard();
     }
   });
-  grid?.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    const card = event.target.closest('[data-dash-card]');
-    if (!card || event.target.closest('[data-dash-remove]')) return;
-    event.preventDefault();
-    card.click();
-  });
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && !pop.classList.contains('hidden')) {
       pop.classList.add('hidden');
       btn.setAttribute('aria-expanded', 'false');
+      btn.focus?.();
     }
   });
   renderHomeDashboard();

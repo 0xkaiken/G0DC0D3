@@ -1533,6 +1533,32 @@ test('v0.3.6 Wave 6 Behavioral Regressions: draft() sampling clamping, nativeRep
       }
     );
     assert.equal(capturedSearchUrl.includes('mykey_super_secret_vault_token_9911'), false, 'safeWebSearch must redact extraSecrets from outbound query URL');
+
+    // 13. eval wrapper must not bypass semantic hard-deny even under permissive rules
+    const evalRm = evaluatePermission([], 'process.run', { command: 'eval "rm -r -f /"' });
+    assert.equal(evalRm.action, 'deny', 'eval "rm -r -f /" must be hard-denied');
+    const evalPush = evaluatePermission([], 'process.run', { command: 'eval "git push --force origin main"' });
+    assert.equal(evalPush.action, 'deny', 'eval "git push --force origin main" must be hard-denied');
+
+    // 14. Dream workspace copy filter skips broken symlinks cleanly
+    const symSrc = path.join(dir, 'dream-sym-src');
+    const symDst = path.join(dir, 'dream-sym-dst');
+    await fs.mkdir(symSrc, { recursive: true });
+    await fs.writeFile(path.join(symSrc, 'ok.txt'), 'hello', 'utf8');
+    await fs.symlink('/nonexistent/broken/target', path.join(symSrc, 'broken-link'));
+    await fs.cp(symSrc, symDst, {
+      recursive: true,
+      filter: async (src) => {
+        try {
+          const st = await fs.lstat(src);
+          return !st.isSymbolicLink();
+        } catch {
+          return false;
+        }
+      },
+    });
+    assert.equal(await fs.readFile(path.join(symDst, 'ok.txt'), 'utf8'), 'hello');
+    await assert.rejects(() => fs.lstat(path.join(symDst, 'broken-link')), 'broken symlink must not be copied');
   } finally {
     if (appSrv) await appSrv.close();
     await new Promise(resolve => wireSrv.close(resolve));

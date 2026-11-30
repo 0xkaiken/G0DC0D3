@@ -985,6 +985,12 @@ async function executeSlashCommand(raw) {
     }
     return { handled: true };
   }
+  if (cmd === '/loops' || cmd === '/dreams' || cmd === '/dream') {
+    clearInput();
+    if (window.G0DLoops?.open) window.G0DLoops.open(arg.trim() || undefined);
+    else openSettings('schedules');
+    return { handled: true };
+  }
   if (cmd === '/schedules' || cmd === '/schedule' || cmd === '/cron' || cmd === '/crons') {
     clearInput();
     openSettings('schedules');
@@ -1120,15 +1126,6 @@ async function executeSlashCommand(raw) {
     if (!task) { composerErrors.set(key, 'Select a task before running /save-skill.'); renderComposer(); return { handled: true }; }
     clearInput();
     await saveTaskAsSkillAction(task, arg.trim());
-    return { handled: true };
-  }
-  if (cmd === '/northstar') {
-    clearInput();
-    if (window.G0DNorthStar?.openLauncher) {
-      window.G0DNorthStar.openLauncher(arg.trim());
-    } else if (typeof openSettings === 'function') {
-      openSettings('schedules');
-    }
     return { handled: true };
   }
   if (cmd === '/benchmark') {

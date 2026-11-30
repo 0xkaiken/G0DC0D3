@@ -1392,7 +1392,10 @@
     window.addEventListener('keydown', event => {
       if (event.key === 'Escape') {
         const pop = document.getElementById('theme-popover');
-        if (pop && !pop.classList.contains('hidden')) togglePopover(false);
+        if (pop && !pop.classList.contains('hidden')) {
+          togglePopover(false);
+          document.getElementById('theme-toggle')?.focus?.();
+        }
       }
     });
 

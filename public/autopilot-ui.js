@@ -196,8 +196,11 @@
     milestoneInput?.focus({ preventScroll: true });
   }
 
+  const inFlightTasks = new Set();
+
   async function quickStart(taskId, durationMinutes = 120) {
-    if (!taskId) return;
+    if (!taskId || inFlightTasks.has(taskId)) return;
+    inFlightTasks.add(taskId);
     const mins = Math.max(1, Math.min(1440, Math.round(Number(durationMinutes) || 120)));
     try {
       const state = window.G0DApp?.getState?.();
@@ -222,11 +225,14 @@
       if (window.G0DLoops?.isOpen?.()) window.G0DLoops.refresh?.();
     } catch (err) {
       window.G0DApp?.toast?.(err?.message || 'Could not start Autopilot.');
+    } finally {
+      inFlightTasks.delete(taskId);
     }
   }
 
   async function stop(taskId) {
-    if (!taskId) return;
+    if (!taskId || inFlightTasks.has(taskId)) return;
+    inFlightTasks.add(taskId);
     try {
       const res = await window.G0DApp.api(`/api/tasks/${encodeURIComponent(taskId)}/autopilot`, {
         method: 'DELETE',
@@ -241,6 +247,8 @@
       if (window.G0DLoops?.isOpen?.()) window.G0DLoops.refresh?.();
     } catch (err) {
       window.G0DApp?.toast?.(err?.message || 'Could not stop Autopilot.');
+    } finally {
+      inFlightTasks.delete(taskId);
     }
   }
 

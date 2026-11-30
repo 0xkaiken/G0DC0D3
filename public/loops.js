@@ -40,6 +40,16 @@
   let goalDraft = '';
   let creatingDream = false;
   let expandedReportId = null;
+  const busyActions = new Set();
+  async function runLocked(key, fn) {
+    if (busyActions.has(key)) return;
+    busyActions.add(key);
+    try {
+      return await fn();
+    } finally {
+      busyActions.delete(key);
+    }
+  }
 
   // Twin state
   let twinSummaryDraft = null;
@@ -336,7 +346,9 @@
                   <div class="loops-item-actions">
                     ${d.status === 'running'
                       ? `<button type="button" class="button button-quiet loops-mini-btn" data-dream-pause="${esc(d.id)}">Pause</button>`
-                      : `<button type="button" class="button button-quiet loops-mini-btn" data-dream-resume="${esc(d.id)}">Resume</button>`
+                      : (d.status !== 'completed'
+                        ? `<button type="button" class="button button-quiet loops-mini-btn" data-dream-resume="${esc(d.id)}">Resume</button>`
+                        : '')
                     }
                     ${d.morningReport ? `<button type="button" class="button button-quiet loops-mini-btn" data-dream-report="${esc(d.id)}">${expandedReportId === d.id ? 'Hide Report' : 'Morning Report'}</button>` : ''}
                     ${d.lastTaskId ? `<button type="button" class="button button-quiet loops-mini-btn" data-loops-open-task="${esc(d.lastTaskId)}">Open Thread</button>` : ''}
@@ -556,6 +568,13 @@
       else if (activeEl.dataset?.loopsPreset) restoreFocusSelector = `[data-loops-preset="${CSS.escape(activeEl.dataset.loopsPreset)}"]`;
       else if (activeEl.dataset?.loopsPace) restoreFocusSelector = `[data-loops-pace="${CSS.escape(activeEl.dataset.loopsPace)}"]`;
       else if (activeEl.dataset?.loopsCycles) restoreFocusSelector = `[data-loops-cycles="${CSS.escape(activeEl.dataset.loopsCycles)}"]`;
+      else if (activeEl.dataset?.dreamPause) restoreFocusSelector = `[data-dream-pause="${CSS.escape(activeEl.dataset.dreamPause)}"], [data-dream-resume="${CSS.escape(activeEl.dataset.dreamPause)}"]`;
+      else if (activeEl.dataset?.dreamResume) restoreFocusSelector = `[data-dream-resume="${CSS.escape(activeEl.dataset.dreamResume)}"], [data-dream-pause="${CSS.escape(activeEl.dataset.dreamResume)}"]`;
+      else if (activeEl.dataset?.dreamReport) restoreFocusSelector = `[data-dream-report="${CSS.escape(activeEl.dataset.dreamReport)}"]`;
+      else if (activeEl.dataset?.schedToggle) restoreFocusSelector = `[data-sched-toggle="${CSS.escape(activeEl.dataset.schedToggle)}"]`;
+      else if (activeEl.dataset?.schedRun) restoreFocusSelector = `[data-sched-run="${CSS.escape(activeEl.dataset.schedRun)}"]`;
+      else if (activeEl.dataset?.nsPause) restoreFocusSelector = `[data-ns-pause="${CSS.escape(activeEl.dataset.nsPause)}"], [data-ns-resume="${CSS.escape(activeEl.dataset.nsPause)}"]`;
+      else if (activeEl.dataset?.nsResume) restoreFocusSelector = `[data-ns-resume="${CSS.escape(activeEl.dataset.nsResume)}"], [data-ns-pause="${CSS.escape(activeEl.dataset.nsResume)}"]`;
     }
 
     view.innerHTML = `
@@ -745,42 +764,51 @@
 
     const pauseDreamId = event.target.closest('[data-dream-pause]')?.dataset.dreamPause;
     if (pauseDreamId) {
-      await req(`/api/dreams/${encodeURIComponent(pauseDreamId)}/pause`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
-      await refresh();
+      await runLocked(`dream:${pauseDreamId}`, async () => {
+        await req(`/api/dreams/${encodeURIComponent(pauseDreamId)}/pause`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
+        await refresh();
+      });
       return;
     }
 
     const resumeDreamId = event.target.closest('[data-dream-resume]')?.dataset.dreamResume;
     if (resumeDreamId) {
-      await req(`/api/dreams/${encodeURIComponent(resumeDreamId)}/resume`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
-      await refresh();
+      await runLocked(`dream:${resumeDreamId}`, async () => {
+        await req(`/api/dreams/${encodeURIComponent(resumeDreamId)}/resume`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
+        await refresh();
+      });
       return;
     }
 
     const reportDreamId = event.target.closest('[data-dream-report]')?.dataset.dreamReport;
     if (reportDreamId) {
       expandedReportId = expandedReportId === reportDreamId ? null : reportDreamId;
-      await req(`/api/dreams/${encodeURIComponent(reportDreamId)}/read-report`, { method: 'POST', body: '{}' }).catch(() => {});
-      await refresh();
+      render();
+      await runLocked(`report:${reportDreamId}`, async () => {
+        await req(`/api/dreams/${encodeURIComponent(reportDreamId)}/read-report`, { method: 'POST', body: '{}' }).catch(() => {});
+        await refresh();
+      });
       return;
     }
 
     const delDreamId = event.target.closest('[data-dream-delete]')?.dataset.dreamDelete;
     if (delDreamId) {
-      const dreamList = Array.isArray(overview?.dreams) ? overview.dreams : (overview?.dreams?.items || []);
-      const targetDream = dreamList.find(d => d.id === delDreamId);
-      const ok = typeof window.confirmAction === 'function'
-        ? await window.confirmAction({ title: 'Delete Dream?', message: `Permanently delete "${targetDream?.title || 'this Dream'}" and its Morning Report?`, confirmLabel: 'Delete', danger: true })
-        : window.confirm(`Permanently delete "${targetDream?.title || 'this Dream'}" and its Morning Report?`);
-      if (!ok) return;
-      try {
-        await req(`/api/dreams/${encodeURIComponent(delDreamId)}`, { method: 'DELETE', body: '{}' });
-        if (expandedReportId === delDreamId) expandedReportId = null;
-        window.toast?.('Dream deleted.');
-        await refresh();
-      } catch (e) {
-        window.toast?.(e?.message || 'Could not delete Dream.');
-      }
+      await runLocked(`dream:${delDreamId}`, async () => {
+        const dreamList = Array.isArray(overview?.dreams) ? overview.dreams : (overview?.dreams?.items || []);
+        const targetDream = dreamList.find(d => d.id === delDreamId);
+        const ok = typeof window.confirmAction === 'function'
+          ? await window.confirmAction({ title: 'Delete Dream?', message: `Permanently delete "${targetDream?.title || 'this Dream'}" and its Morning Report?`, confirmLabel: 'Delete', danger: true })
+          : window.confirm(`Permanently delete "${targetDream?.title || 'this Dream'}" and its Morning Report?`);
+        if (!ok) return;
+        try {
+          await req(`/api/dreams/${encodeURIComponent(delDreamId)}`, { method: 'DELETE', body: '{}' });
+          if (expandedReportId === delDreamId) expandedReportId = null;
+          window.toast?.('Dream deleted.');
+          await refresh();
+        } catch (e) {
+          window.toast?.(e?.message || 'Could not delete Dream.');
+        }
+      });
       return;
     }
 
@@ -799,13 +827,15 @@
 
     const apStopTaskId = event.target.closest('[data-loops-ap-stop]')?.dataset.loopsApStop;
     if (apStopTaskId) {
-      if (typeof window.G0DAutopilot?.stop === 'function') {
-        await window.G0DAutopilot.stop(apStopTaskId);
-      } else {
-        await req(`/api/tasks/${encodeURIComponent(apStopTaskId)}/autopilot`, { method: 'DELETE', body: '{}' }).catch(e => window.toast?.(e.message));
-        window.toast?.('Conversation Autopilot stopped.');
-        await refresh();
-      }
+      await runLocked(`ap-stop:${apStopTaskId}`, async () => {
+        if (typeof window.G0DAutopilot?.stop === 'function') {
+          await window.G0DAutopilot.stop(apStopTaskId);
+        } else {
+          await req(`/api/tasks/${encodeURIComponent(apStopTaskId)}/autopilot`, { method: 'DELETE', body: '{}' }).catch(e => window.toast?.(e.message));
+          window.toast?.('Conversation Autopilot stopped.');
+          await refresh();
+        }
+      });
       return;
     }
 
@@ -813,34 +843,42 @@
     if (schedToggleBtn) {
       const id = schedToggleBtn.dataset.schedToggle;
       const enabled = schedToggleBtn.dataset.schedEnabled === '1';
-      await req(`/api/schedules/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ enabled: !enabled }) }).catch(e => window.toast?.(e.message));
-      await refresh();
+      await runLocked(`sched:${id}`, async () => {
+        await req(`/api/schedules/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ enabled: !enabled }) }).catch(e => window.toast?.(e.message));
+        await refresh();
+      });
       return;
     }
 
     const schedRunId = event.target.closest('[data-sched-run]')?.dataset.schedRun;
     if (schedRunId) {
-      try {
-        await req(`/api/schedules/${encodeURIComponent(schedRunId)}/run`, { method: 'POST', body: '{}' });
-        window.toast?.('Scheduled job triggered.');
-        await refresh();
-      } catch (e) {
-        window.toast?.(e?.message || 'Could not trigger scheduled job.');
-      }
+      await runLocked(`sched-run:${schedRunId}`, async () => {
+        try {
+          await req(`/api/schedules/${encodeURIComponent(schedRunId)}/run`, { method: 'POST', body: '{}' });
+          window.toast?.('Scheduled job triggered.');
+          await refresh();
+        } catch (e) {
+          window.toast?.(e?.message || 'Could not trigger scheduled job.');
+        }
+      });
       return;
     }
 
     const nsPauseId = event.target.closest('[data-ns-pause]')?.dataset.nsPause;
     if (nsPauseId) {
-      await req(`/api/northstar/${encodeURIComponent(nsPauseId)}/pause`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
-      await refresh();
+      await runLocked(`ns:${nsPauseId}`, async () => {
+        await req(`/api/northstar/${encodeURIComponent(nsPauseId)}/pause`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
+        await refresh();
+      });
       return;
     }
 
     const nsResumeId = event.target.closest('[data-ns-resume]')?.dataset.nsResume;
     if (nsResumeId) {
-      await req(`/api/northstar/${encodeURIComponent(nsResumeId)}/resume`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
-      await refresh();
+      await runLocked(`ns:${nsResumeId}`, async () => {
+        await req(`/api/northstar/${encodeURIComponent(nsResumeId)}/resume`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
+        await refresh();
+      });
       return;
     }
 
@@ -862,13 +900,15 @@
     if (action === 'close-loops') {
       close();
     } else if (action === 'pause-all') {
-      try {
-        await req('/api/loops/pause-all', { method: 'POST', body: '{}' });
-        window.toast?.('Paused all active Loops.');
-        await refresh();
-      } catch (e) {
-        window.toast?.(e?.message || 'Could not pause active Loops.');
-      }
+      await runLocked('pause-all', async () => {
+        try {
+          await req('/api/loops/pause-all', { method: 'POST', body: '{}' });
+          window.toast?.('Paused all active Loops.');
+          await refresh();
+        } catch (e) {
+          window.toast?.(e?.message || 'Could not pause active Loops.');
+        }
+      });
     } else if (action === 'refresh-hw') {
       await loadHardware(true);
     } else if (action === 'open-schedules-settings') {
@@ -876,6 +916,7 @@
     } else if (action === 'open-northstar-settings') {
       window.openSettingsFromLoops?.('schedules');
     } else if (action === 'twin-synthesize') {
+      if (twinBusy) return;
       twinBusy = true;
       render();
       try {
@@ -891,32 +932,36 @@
         render();
       }
     } else if (action === 'twin-save') {
-      const summary = document.getElementById('loops-twin-summary')?.value || '';
-      const directives = (document.getElementById('loops-twin-directives')?.value || '')
-        .split(/\r?\n/)
-        .map(s => s.trim())
-        .filter(Boolean);
-      try {
-        const res = await req('/api/twin', {
-          method: 'PATCH',
-          body: JSON.stringify({
-            profile: { personaSummary: summary, styleDirectives: directives },
-          }),
-        });
-        if (res?.twin) window.G0DAutopilot?.syncTwinState?.(res.twin);
-        twinSummaryDraft = null; twinDirectivesDraft = null;
-        window.toast?.('Saved Overseer Twin profile.');
-        await refresh();
-      } catch (err) {
-        window.toast?.(err?.message || 'Could not save Overseer Twin profile.');
-      }
+      await runLocked('twin-save', async () => {
+        const summary = document.getElementById('loops-twin-summary')?.value || '';
+        const directives = (document.getElementById('loops-twin-directives')?.value || '')
+          .split(/\r?\n/)
+          .map(s => s.trim())
+          .filter(Boolean);
+        try {
+          const res = await req('/api/twin', {
+            method: 'PATCH',
+            body: JSON.stringify({
+              profile: { personaSummary: summary, styleDirectives: directives },
+            }),
+          });
+          if (res?.twin) window.G0DAutopilot?.syncTwinState?.(res.twin);
+          twinSummaryDraft = null; twinDirectivesDraft = null;
+          window.toast?.('Saved Overseer Twin profile.');
+          await refresh();
+        } catch (err) {
+          window.toast?.(err?.message || 'Could not save Overseer Twin profile.');
+        }
+      });
     } else if (action === 'twin-suggest') {
-      try {
-        twinSuggestions = await req('/api/twin/suggest', { method: 'POST', body: JSON.stringify({}) });
-        render();
-      } catch (err) {
-        window.toast?.(err.message || 'Could not generate suggestions.');
-      }
+      await runLocked('twin-suggest', async () => {
+        try {
+          twinSuggestions = await req('/api/twin/suggest', { method: 'POST', body: JSON.stringify({}) });
+          render();
+        } catch (err) {
+          window.toast?.(err.message || 'Could not generate suggestions.');
+        }
+      });
     }
   });
 

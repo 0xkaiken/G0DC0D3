@@ -247,7 +247,7 @@ function normalizeShellForDeny(command) {
     .toLowerCase();
 }
 
-const SHELL_WRAPPERS = new Set(['env', 'command', 'exec', 'nohup', 'time', 'nice', 'builtin']);
+const SHELL_WRAPPERS = new Set(['env', 'command', 'exec', 'nohup', 'time', 'nice', 'builtin', 'eval']);
 
 function stripUnmatchedWrappers(token) {
   let t = token;

@@ -901,7 +901,7 @@ try {
         const msgCountBefore = document.querySelectorAll('.conversation .message').length;
         inp.value = '   ';
         inp.dispatchEvent(new Event('input', { bubbles: true }));
-        document.getElementById('composer')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        document.getElementById('composer-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
         const msgCountAfterBlank = document.querySelectorAll('.conversation .message').length;
         inp.value = '/';
         inp.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1045,8 +1045,8 @@ try {
         if (!pop || pop.classList.contains('hidden')) return { open: false };
         const pr = pop.getBoundingClientRect();
         const fits = pr.left >= -2 && pr.top >= -2 && pr.right <= window.innerWidth + 2 && pr.bottom <= window.innerHeight + 2;
-        const cards = [...pop.querySelectorAll('[data-theme-pick], .theme-card, button')].filter(b => b.getBoundingClientRect().width > 40);
-        const vinoBtn = pop.querySelector('[data-theme-id="nocturne"], [data-theme-pick="nocturne"]');
+        const cards = [...pop.querySelectorAll('[data-select-theme], .theme-card, button')].filter(b => b.getBoundingClientRect().width > 40);
+        const vinoBtn = pop.querySelector('[data-select-theme="nocturne"]');
         vinoBtn?.click();
         const switchedSkin = document.documentElement.dataset.themeSkin;
         window.G0DThemes?.apply?.('minimal', { persist: false, notify: false });
@@ -1057,6 +1057,7 @@ try {
       assert.equal(themePop.open, true, 'Theme popover must open');
       assert.equal(themePop.fits, true, 'Theme popover must stay completely inside viewport');
       assert.ok(themePop.cardCount >= 4, `Expected >=4 theme cards in popover, got ${themePop.cardCount}`);
+      assert.equal(themePop.switchedSkin, 'nocturne', `Clicking nocturne theme card must switch skin, got "${themePop.switchedSkin}"`);
       assert.equal(themePop.closed, true, 'Close button must dismiss Theme popover');
 
       // 2. Model Picker dialog: opens inside viewport, search filters, closes cleanly
@@ -1651,6 +1652,7 @@ try {
   console.log(`Total: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exitCode = 1;
 } finally {
-  await app.close().catch(() => {});
+  await Promise.race([app.close().catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  process.exit(process.exitCode || 0);
 }

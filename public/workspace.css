@@ -1390,7 +1390,9 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 .welcome-dash-customize-btn:hover,
 .welcome-dash-customize-btn[aria-expanded="true"] { opacity: 1; color: var(--text); border-color: var(--signal-line, var(--control-line)); background: var(--panel-raised); }
 .welcome-dash-grid { width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(156px, 1fr)); gap: 8px; }
-.welcome-dash-card { position: relative; display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line-subtle); background: var(--panel-soft); color: var(--text); text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease, transform .12s ease; user-select: none; }
+.welcome-dash-card { position: relative; display: flex; flex-direction: column; border-radius: 12px; border: 1px solid var(--line-subtle); background: var(--panel-soft); color: var(--text); text-align: left; transition: border-color .15s ease, background .15s ease, transform .12s ease; user-select: none; }
+.welcome-dash-card-btn { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 10px 12px; border: 0; border-radius: 11px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.welcome-dash-card-btn:focus-visible { outline: 2px solid var(--signal, var(--violet)); outline-offset: -2px; }
 .welcome-dash-card:hover { border-color: var(--signal-line, var(--control-line)); background: var(--panel-raised); transform: translateY(-1px); }
 .welcome-dash-card-head { display: flex; align-items: center; gap: 6px; font-size: .68rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 .welcome-dash-card-icon { color: var(--signal, var(--violet)); font-size: .78rem; }
