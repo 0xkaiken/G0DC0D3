@@ -326,6 +326,37 @@ export async function scopedPath(workspace, relative, { writing = false, withSta
   return withStat ? { target: current, stat: finalStat } : current;
 }
 
+/** Validate a repository-relative file OR directory prefix for read-only search (supports "src", "src/", "./src", "."). */
+export async function scopedSearchPath(workspace, rawPath) {
+  if (typeof rawPath !== 'string' || rawPath.includes('\0') || path.isAbsolute(rawPath) || rawPath.includes('\\')) {
+    throw error('PATH_DENIED', 'Use a repository-relative search path.');
+  }
+  const trimmed = rawPath.replace(/^\.\/+/, '').replace(/\/+$/, '');
+  if (!trimmed || trimmed === '.') return { normalized: '', isDir: true };
+  const components = trimmed.split('/');
+  if (components.some(part => {
+    const lower = part.toLowerCase();
+    return !part || part === '.' || part === '..' || excluded.has(lower) || lower.startsWith('.g0d-write-');
+  })) throw error('PATH_DENIED', 'Path contains a protected or traversal component.');
+  const root = await fs.realpath(workspace);
+  if (path.resolve(workspace) !== root) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
+  let current = root;
+  let finalStat = null;
+  for (let i = 0; i < components.length; i++) {
+    current = path.join(current, components[i]);
+    const stat = await fs.lstat(current);
+    if (stat.isSymbolicLink()) throw error('SYMLINK_DENIED', 'Symbolic links are not supported by scoped tools.');
+    if (i < components.length - 1 && !stat.isDirectory()) throw error('PATH_DENIED', 'A parent path is not a directory.');
+    if (i === components.length - 1) finalStat = stat;
+  }
+  if (!current.startsWith(root + path.sep)) throw error('PATH_DENIED', 'Path escapes workspace.');
+  const realTarget = await fs.realpath(current);
+  if (realTarget !== current || !realTarget.startsWith(root + path.sep)) {
+    throw error('SYMLINK_DENIED', 'An ancestor directory was redirected via symbolic link.');
+  }
+  return { normalized: components.join('/'), isDir: Boolean(finalStat?.isDirectory()) };
+}
+
 // Stat-keyed workspace file cache: skips redundant disk reads, UTF-8 decodes, and SHA-256 hashing
 // for unchanged files while preserving full realpath + lstat symlink/redirect security checks.
 const SNAPSHOT_FILE_CACHE = new Map();
@@ -504,11 +535,11 @@ export class Broker {
       return { ok: true, path: call.args.path, content: text.slice(offset, end), sha256: sha256(data), offset, totalChars: text.length, nextOffset: end < text.length ? end : null, truncated: offset > 0 || end < text.length };
     }
     if (call.name === 'repo.search') {
-      if (call.args.path) await scopedPath(task.workspace, call.args.path);
+      const searchScope = call.args.path ? await scopedSearchPath(task.workspace, call.args.path) : null;
       const globMatcher = call.args.glob ? compileGlob(call.args.glob) : null;
       const snapshot = await snapshotWorkspace(task.workspace, { expectedRoot: task.workspace });
       const files = snapshot.files.filter(file => file.content !== null
-        && (!call.args.path || file.path === call.args.path)
+        && (!searchScope || !searchScope.normalized || (searchScope.isDir ? (file.path === searchScope.normalized || file.path.startsWith(searchScope.normalized + '/')) : file.path === searchScope.normalized))
         && (!globMatcher || globMatcher(file.path)));
       const matches = [], limit = call.args.limit ?? 40; let truncated = false;
       if (call.args.regex) return regexSearch(files, call.args.query, limit, { signal });
