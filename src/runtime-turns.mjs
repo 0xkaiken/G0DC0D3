@@ -379,6 +379,10 @@ export class RuntimeTurnsMixin {
         let mergedUsage = response.usage ? { ...response.usage } : undefined;
         let hops = 0;
         while (contFinish === 'length' && hops < maxContHops && this._current(id, epoch, controller.signal) && !this.getTask(id).pendingMessages?.length) {
+          if (mergedUsage) {
+            this._emitStream(id, { type: 'usage_checkpoint', providerId: task.providerId, usage: mergedUsage, hop: hops });
+            if (!this._current(id, epoch, controller.signal)) break;
+          }
           const cur = this.getTask(id);
           if (cur.calls >= cur.policy.maxCalls) break;
           const nextHop = hops + 1;

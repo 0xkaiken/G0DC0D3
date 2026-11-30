@@ -1265,9 +1265,9 @@ export class Broker {
           } else operation.status = 'outcome_unknown';
         }
       } catch { operation.status = 'outcome_unknown'; }
-    } else if ((operation.name === 'process.run' || operation.customCommands) && operation.status !== 'prepared') {
+    } else if ((operation.name === 'process.run' || operation.name === 'mcp.call' || operation.customCommands) && operation.status !== 'prepared') {
       operation.status = 'outcome_unknown';
-      operation.result = { ok: false, error: { code: 'OUTCOME_UNKNOWN', message: 'Command may have changed files before interruption. Never replay automatically; inspect the workspace and resolve the operation.' } };
+      operation.result = { ok: false, error: { code: 'OUTCOME_UNKNOWN', message: operation.name === 'mcp.call' ? 'MCP tool call may have executed side effects before interruption. Never replay automatically; inspect and resolve the operation.' : 'Command may have changed files before interruption. Never replay automatically; inspect the workspace and resolve the operation.' } };
     } else if (operation.status === 'prepared' || !mutatingFileOps.has(operation.name)) {
       operation.status = 'failed';
       operation.result = { ok: false, error: { code: 'INTERRUPTED', message: 'Read-only operation interrupted before a recorded result.' }, reconciled: true };

@@ -43,7 +43,7 @@ export function computeTaskSpendUsd(taskEvents, fallbackProvider = null, fallbac
   let outTok = 0;
   let costUsd = 0;
   for (const ev of taskEvents) {
-    if (ev?.type !== 'model.response') continue;
+    if (ev?.type !== 'model.response' && ev?.type !== 'model.interrupted') continue;
     const evBody = ev?.data || ev?.payload;
     if (!evBody) continue;
     const u = normalizeUsageTokens(evBody.response?.usage || evBody.usage);
@@ -954,9 +954,12 @@ export class DreamManager {
           const unsubBudget = (!dream.localOnly && Number(dream.maxBudgetUsd) > 0 && typeof this.runtime?.subscribeStream === 'function')
             ? this.runtime.subscribeStream(task.id, (delta) => {
                 if (midRunBudgetHit || !delta) return;
-                if (delta.type === 'turn_start' || delta.type === 'tool.completed') {
+                if (delta.type === 'turn_start' || delta.type === 'tool.completed' || delta.type === 'usage_checkpoint') {
                   const liveEvents = this.runtime.store?.getEvents?.(task.id) || [];
-                  const { costUsd } = computeTaskSpendUsd(liveEvents, activeProvider, task.providerId || dream.providerId, provMap);
+                  const eventsForCheck = delta.type === 'usage_checkpoint' && delta.usage
+                    ? [...liveEvents, { type: 'model.response', data: { providerId: delta.providerId || task.providerId || dream.providerId, response: { usage: delta.usage } } }]
+                    : liveEvents;
+                  const { costUsd } = computeTaskSpendUsd(eventsForCheck, activeProvider, task.providerId || dream.providerId, provMap);
                   if ((Number(dream.spentUsd || 0) + costUsd) >= Number(dream.maxBudgetUsd)) {
                     midRunBudgetHit = true;
                     try { this.runtime.pause(task.id); } catch {}

@@ -1033,6 +1033,84 @@ rl.on('line', (line) => {
     assert.equal(wrote, 'mutated-before-crash');
   } finally {
     store.close();
+  }
+
+  // Reopen store after simulated restart and reconcile: outcome_unknown MUST persist
+  const reopenedStore = new Store(dataDir);
+  try {
+    const reopenedBroker = new Broker({ store: reopenedStore });
+    const unresolved = await reopenedBroker.reconcileTask('task-mcp-crash');
+    assert.equal(unresolved.length, 1, 'Dispatched MCP crash must remain unresolved after restart reconciliation');
+    assert.equal(reopenedStore.getOperation('task-mcp-crash:op-crash-1')?.status, 'outcome_unknown');
+  } finally {
+    reopenedStore.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+// ── [Audit-3b] Dream budget watchdog stops BEFORE continuation calls without double-counting ──
+test('[Audit-3b] Dream budget cap pauses before continuation calls and records exact spend without double-counting', async () => {
+  const dir = await makeTempDir('g0d-audit-dream-cont-budget-');
+  const dataDir = path.join(dir, 'data');
+  await fs.mkdir(dataDir, { recursive: true });
+
+  let turnCalls = 0;
+  let contCalls = 0;
+  const contProvider = {
+    id: 'cont-budget-mock',
+    label: 'Cont Budget Mock',
+    pricing: { inputPer1M: 10, outputPer1M: 20 },
+    available: true,
+    async turn() {
+      turnCalls++;
+      // 100k input ($1.00) + 10k output ($0.20) = $1.20 (> $1.00 cap), with finish='length'
+      return {
+        type: 'message',
+        finish: 'length',
+        text: 'Long response part 1 that would trigger continuations...',
+        usage: { input_tokens: 100_000, output_tokens: 10_000 },
+      };
+    },
+    async continueChat() {
+      contCalls++;
+      return {
+        type: 'message',
+        finish: contCalls >= 2 ? 'done' : 'length',
+        text: ` continuation part ${contCalls}`,
+        usage: { input_tokens: 40_000, output_tokens: 20_000 }, // +$0.80 each
+      };
+    },
+  };
+
+  const providers = new Map([['cont-budget-mock', contProvider]]);
+  const runtime = new Runtime({ providers, dataDir });
+  const dreams = new DreamManager({ dataDir, runtime, providers });
+  await dreams.init();
+  try {
+    const created = await dreams.createDream({
+      title: 'Continuation Budget Cap Dream',
+      objective: 'Stop before continuation hops exceed $1 cap',
+      providerId: 'cont-budget-mock',
+      maxCycles: 3,
+      maxBudgetUsd: 1.0,
+      pace: 'full_send',
+    });
+    await dreams.startDream(created.id);
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const cur = dreams.getDream(created.id);
+      if (cur.status === 'completed') break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    const finalDream = dreams.getDream(created.id);
+    assert.equal(turnCalls, 1, 'Should make only 1 initial turn call');
+    assert.equal(contCalls, 0, `Budget cap must prevent continuation calls after $1.20 spend; got ${contCalls}`);
+    assert.equal(Math.round(finalDream.spentUsd * 100) / 100, 1.2, `Expected exact $1.20 spend without double-counting, got $${finalDream.spentUsd}`);
+    assert.equal(finalDream.cycles[0]?.status, 'paused_budget');
+    assert.equal(runtime.store.getTask(finalDream.lastTaskId)?.status, 'paused');
+  } finally {
+    await dreams.shutdown();
+    runtime.close();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
