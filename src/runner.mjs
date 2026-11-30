@@ -122,6 +122,7 @@ export function bwrapCommandArgs({
   runtimeFiles = [],
   runtimeFileEntries = null,
   toolchainRoots = [],
+  extraReadOnlyRoots = [],
   systemEntries = [],
   resolvConfRealPath = null,
   maskedDirs = [],
@@ -167,6 +168,7 @@ export function bwrapCommandArgs({
     bound.add('/etc/resolv.conf');
   }
   for (const root of toolchainRoots) addRoBind(root);
+  for (const root of extraReadOnlyRoots) addRoBind(root);
   if (npmRoot) addRoBind(npmRoot);
   addRoBind(nodeFile);
   if (Array.isArray(runtimeFileEntries) && runtimeFileEntries.length) {
@@ -275,8 +277,8 @@ function sbRegexEscape(value) {
 }
 
 /** A deny-by-default Seatbelt profile. Grants contain only canonical task/runtime paths. */
-export function sandboxProfile({ workspace, scratch, homeDir = null, tmpDir = null, nodeFile, npmRoot = null, runtimeFiles = [], toolchainRoots = [], network = false }) {
-  const readRoots = ['/System/Library', '/System/Cryptexes', '/usr/bin', '/usr/lib', '/usr/libexec', '/usr/share', '/bin', '/sbin', '/Library/Apple', ...(npmRoot ? [npmRoot] : []), ...toolchainRoots, workspace, scratch];
+export function sandboxProfile({ workspace, scratch, homeDir = null, tmpDir = null, nodeFile, npmRoot = null, runtimeFiles = [], toolchainRoots = [], extraReadOnlyRoots = [], network = false }) {
+  const readRoots = ['/System/Library', '/System/Cryptexes', '/usr/bin', '/usr/lib', '/usr/libexec', '/usr/share', '/bin', '/sbin', '/Library/Apple', ...(npmRoot ? [npmRoot] : []), ...toolchainRoots, ...extraReadOnlyRoots, workspace, scratch];
   if (typeof nodeFile !== 'string' || !path.isAbsolute(nodeFile)) throw fault('ISOLATION_UNAVAILABLE', 'A canonical Node executable is required.');
   const ancestors = new Set(); for (const root of [...readRoots, nodeFile, ...runtimeFiles]) { let part = path.dirname(root); while (part !== path.dirname(part)) { ancestors.add(part); part = path.dirname(part); } }
   const writeRoots = homeDir && tmpDir ? [workspace, homeDir, tmpDir] : [workspace, scratch];
@@ -599,6 +601,41 @@ async function releaseLinuxPlaceholder(candidate) {
 
 const verifiedSandboxProbes = new Set();
 
+/**
+ * When an imported project has a verified non-symlink `node_modules` directory on the host,
+ * expose it strictly read-only into the sandbox via NODE_PATH + PATH (.bin) so offline
+ * `npm test` / `node --test` / `tsc` / `eslint` work without ever allowing writes to sourcePath.
+ */
+async function resolveReadOnlySourceNodeModules(task, workspaceRoot) {
+  const sourcePath = typeof task?.sourcePath === 'string' ? task.sourcePath.trim() : '';
+  if (!sourcePath || !path.isAbsolute(sourcePath)) return null;
+  try {
+    await fs.lstat(path.join(workspaceRoot, 'node_modules'));
+    return null; // Task copy already has its own node_modules.
+  } catch (err) {
+    if (err?.code !== 'ENOENT') return null;
+  }
+  try {
+    const realSource = await fs.realpath(sourcePath);
+    const srcStat = await fs.lstat(realSource);
+    if (srcStat.isSymbolicLink() || !srcStat.isDirectory()) return null;
+    const candidate = path.join(realSource, 'node_modules');
+    const nmStat = await fs.lstat(candidate);
+    if (nmStat.isSymbolicLink() || !nmStat.isDirectory()) return null;
+    const realNm = await fs.realpath(candidate);
+    if (realNm !== candidate || !realNm.startsWith(realSource + path.sep)) return null;
+    let binDir = null;
+    try {
+      const binCandidate = path.join(realNm, '.bin');
+      const binStat = await fs.lstat(binCandidate);
+      if (!binStat.isSymbolicLink() && binStat.isDirectory()) binDir = binCandidate;
+    } catch {}
+    return { dir: realNm, binDir };
+  } catch {
+    return null;
+  }
+}
+
 /** No host fallback: unsupported or denied isolation is an explicit failure. */
 export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, { signal, onOutput, extraEnv = null, maxTimeoutOverrideMs = null, privacy = null } = {}) {
   const effectiveMaxTimeoutMs = Number.isInteger(maxTimeoutOverrideMs) && maxTimeoutOverrideMs >= RUNNER_LIMITS.maxTimeoutMs && maxTimeoutOverrideMs <= 3_600_000
@@ -615,7 +652,12 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
   const { root, cwd: directory } = await resolveDirectory(task.workspace, cwd);
   const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0dc0d3-run-')));
   try {
-    const [runtime, toolchainRoots] = await Promise.all([nodeRuntimePaths(), existingToolchainRoots()]);
+    const [runtime, toolchainRoots, sourceDeps] = await Promise.all([
+      nodeRuntimePaths(),
+      existingToolchainRoots(),
+      resolveReadOnlySourceNodeModules(task, root)
+    ]);
+    const extraReadOnlyRoots = sourceDeps ? [sourceDeps.dir] : [];
     const node = runtime.nodeFile;
     // Home, npm cache, temporary files and configuration are private to this call.
     const home = path.join(scratch, 'home'), temporary = path.join(scratch, 'tmp');
@@ -630,7 +672,8 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     ] : [];
     const binCandidates = process.platform === 'linux' ? ['/usr/local/bin', '/snap/bin', ...userBinCandidates] : ['/opt/homebrew/bin', '/usr/local/bin', ...userBinCandidates];
     const extraBins = binCandidates.filter(b => toolchainRoots.some(r => b === r || b.startsWith(r + '/')));
-    const env = { PATH: [path.dirname(node), ...extraBins, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'), HOME: home, TMPDIR: temporary, TMP: temporary, TEMP: temporary, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', NO_COLOR: '1', TERM: 'dumb', CI: '1', npm_config_cache: path.join(home, 'npm-cache'), npm_config_userconfig: path.join(home, 'npmrc'), npm_config_globalconfig: path.join(home, 'global-npmrc'), npm_config_prefix: path.join(home, 'npm-prefix'), npm_config_update_notifier: 'false', DO_NOT_TRACK: '1', G0DC0D3_EXECUTION: 'sandboxed' };
+    const pathEntries = [path.dirname(node), ...(sourceDeps?.binDir ? [sourceDeps.binDir] : []), ...extraBins, '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+    const env = { PATH: pathEntries.join(':'), ...(sourceDeps ? { NODE_PATH: sourceDeps.dir } : {}), HOME: home, TMPDIR: temporary, TMP: temporary, TEMP: temporary, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', NO_COLOR: '1', TERM: 'dumb', CI: '1', npm_config_cache: path.join(home, 'npm-cache'), npm_config_userconfig: path.join(home, 'npmrc'), npm_config_globalconfig: path.join(home, 'global-npmrc'), npm_config_prefix: path.join(home, 'npm-prefix'), npm_config_update_notifier: 'false', DO_NOT_TRACK: '1', G0DC0D3_EXECUTION: 'sandboxed' };
     if (extraEnv && typeof extraEnv === 'object' && !Array.isArray(extraEnv)) {
       for (const [k, v] of Object.entries(extraEnv)) {
         if (/^G0D_HOOK_[A-Z0-9_]+$/.test(k) && typeof v === 'string' && !v.includes('\0')) {
@@ -715,11 +758,11 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       }
       const common = {
         workspace: root, cwd: directory, scratch, homeDir: home, tmpDir: temporary, deniedDir, deniedFile,
-        ...runtime, runtimeFileEntries, toolchainRoots, systemEntries, resolvConfRealPath, maskedDirs, maskedFiles, readOnlyPaths,
+        ...runtime, runtimeFileEntries, toolchainRoots, extraReadOnlyRoots, systemEntries, resolvConfRealPath, maskedDirs, maskedFiles, readOnlyPaths,
         env, network: effectiveNetwork,
       };
       // Real launch probe (cached per platform+network+bwrap+workspace, bounded): fails closed if user namespaces / AppArmor deny bwrap entry.
-      const linuxProbeKey = `linux:${effectiveNetwork ? 1 : 0}:${bwrap}:${root}`;
+      const linuxProbeKey = `linux:${effectiveNetwork ? 1 : 0}:${bwrap}:${root}:${sourceDeps?.dir || ''}`;
       if (!verifiedSandboxProbes.has(linuxProbeKey)) {
         const probeArgs = bwrapCommandArgs({ ...common, command: [node, '-e', 'process.exit(0)'] });
         const probe = await spawnBounded(bwrap, probeArgs, { cwd: directory, env, timeoutMs: 2500, signal, sampleDescendants: false });
@@ -743,10 +786,10 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       }
     }
 
-    const profile = sandboxProfile({ workspace: root, scratch, homeDir: home, tmpDir: temporary, ...runtime, toolchainRoots, network: effectiveNetwork });
+    const profile = sandboxProfile({ workspace: root, scratch, homeDir: home, tmpDir: temporary, ...runtime, toolchainRoots, extraReadOnlyRoots, network: effectiveNetwork });
     const profileFile = path.join(scratch, 'runner.sb'); await fs.writeFile(profileFile, profile, { mode: 0o600 });
     // Real launch probe (cached per platform+network+workspace, bounded): fails closed when Seatbelt cannot be entered.
-    const macProbeKey = `darwin:${effectiveNetwork ? 1 : 0}:${root}`;
+    const macProbeKey = `darwin:${effectiveNetwork ? 1 : 0}:${root}:${sourceDeps?.dir || ''}`;
     if (!verifiedSandboxProbes.has(macProbeKey)) {
       const probe = await spawnBounded('/usr/bin/sandbox-exec', ['-f', profileFile, node, '-e', 'process.exit(0)'], { cwd: directory, env, timeoutMs: 2000, signal });
       if (probe.exitCode !== 0 || probe.timedOut || probe.cancelled) throw fault(probe.cancelled ? 'EXECUTION_CANCELLED' : 'ISOLATION_UNAVAILABLE', `Could not enter the required OS sandbox (exit ${probe.exitCode}, signal ${probe.signal}, timeout ${probe.timedOut}): ${probe.stderr.slice(0, 300)}`);

@@ -5,7 +5,7 @@ import http from 'node:http';
 import { createPromptCommands, revisePromptCommand, generateHomeWidget } from './prompt-commands.mjs';
 import { discoverEcosystem, importEcosystem } from './import-ecosystem.mjs';
 import { WorktreeProjects } from './worktree-projects.mjs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs, constants as fsConstants, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -346,16 +346,24 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if(req.method==='GET' && url.pathname==='/api/state') {
         const sortBy = url.searchParams.get('sort') || null;
         const learning = runtime.getLearning();
-        return send(res,200,{
-        setup:setup.state(),
-        promptCommandRevision:promptCommands.revision,
-        veniceConnectionId:[...providers.values()].find(provider=>provider.baseUrl===veniceEndpoint && provider.available && !provider.closed)?.id || null,
-        openrouterConnectionId:[...providers.values()].find(provider=>provider.baseUrl==='https://openrouter.ai/api/v1' && provider.available && !provider.closed)?.id || null,
-        connectedApiProviders:providerSettings.connectedProfiles(),
-        localProviders:localProviders.list(),
-        tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
-        fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary:dreams.summary(),twinState:twin.getState(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta:modelCatalog.meta()
-      });
+        const statePayload = {
+          setup:setup.state(),
+          promptCommandRevision:promptCommands.revision,
+          veniceConnectionId:[...providers.values()].find(provider=>provider.baseUrl===veniceEndpoint && provider.available && !provider.closed)?.id || null,
+          openrouterConnectionId:[...providers.values()].find(provider=>provider.baseUrl==='https://openrouter.ai/api/v1' && provider.available && !provider.closed)?.id || null,
+          connectedApiProviders:providerSettings.connectedProfiles(),
+          localProviders:localProviders.list(),
+          tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
+          fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary:dreams.summary(),twinState:twin.getState(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta:modelCatalog.meta()
+        };
+        const rawJson = JSON.stringify(statePayload);
+        const etag = `W/"${createHash('sha256').update(rawJson).digest('hex').slice(0, 20)}"`;
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, { etag, 'cache-control': 'no-store' });
+          return res.end();
+        }
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', etag });
+        return res.end(rawJson);
       }
       const routeCtx = {
         req, res, url, readBody, readOptionalBody, send,
@@ -906,7 +914,20 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             else if (e.code === 'SNAPSHOT_LIMIT' || e.code === 'SNAPSHOT_UNSUPPORTED') { snapshot = { files: [], snapshotHash: '' }; snapshotWarning = e.message; }
             else throw e;
           }
-          return send(res,200,{task:publicTask(task,runtime),crew:crewSummary,crewBusy:crewBusyNow,sourceApplications:sourceApps,events:displayOutcomes(runtime.getRecentEvents(id,200)).map(value=>displayValue(value)),eventCount:task.eventSeq,displayLimits:{events:200,stringCharacters:32000,messageCharacters:200000,exportUrl:`/api/tasks/${id}/export`},operations:runtime.getOperations(id).slice(-100).map(value=>displayValue(value)),files:snapshot.files,diff:(workspaceExpired||snapshotWarning)?[]:fileDiff(task.initialSnapshot.files,snapshot.files),workspaceExpired,...(snapshotWarning?{snapshotWarning}:{})});
+          const diffList = (workspaceExpired||snapshotWarning)?[]:fileDiff(task.initialSnapshot.files,snapshot.files);
+          const changedPaths = new Set(diffList.map(entry => entry.path));
+          let inlineFileBytes = 0;
+          const MAX_INLINE_TASK_FILE_BYTES = 4 * 1024 * 1024;
+          const responseFiles = snapshot.files.map(file => {
+            if (file.content === null || typeof file.content !== 'string') return file;
+            const fileBytes = Buffer.byteLength(file.content);
+            if (changedPaths.has(file.path) || inlineFileBytes + fileBytes <= MAX_INLINE_TASK_FILE_BYTES) {
+              inlineFileBytes += fileBytes;
+              return file;
+            }
+            return { path: file.path, sha256: file.sha256, bytes: file.bytes ?? fileBytes, content: null, omitted: true };
+          });
+          return send(res,200,{task:publicTask(task,runtime),crew:crewSummary,crewBusy:crewBusyNow,sourceApplications:sourceApps,events:displayOutcomes(runtime.getRecentEvents(id,200)).map(value=>displayValue(value)),eventCount:task.eventSeq,displayLimits:{events:200,stringCharacters:32000,messageCharacters:200000,exportUrl:`/api/tasks/${id}/export`},operations:runtime.getOperations(id).slice(-100).map(value=>displayValue(value)),files:responseFiles,diff:diffList,workspaceExpired,...(snapshotWarning?{snapshotWarning}:{})});
         }
         if(req.method==='DELETE'&&!action) {
           await readBody(req);

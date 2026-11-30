@@ -9,6 +9,7 @@ import { STRICT_DEFAULT_PRESET } from './permissions.mjs';
 import { resolveCatalogEntry } from './model-catalog.mjs';
 import { classifyProviderFailure } from './outcomes.mjs';
 import { compilePrompt, compileInstructions, compileInstructionBlocks, compileTaskContext, buildToolPlaybook, effortInstructions, PROMPT_VERSION, PERSONAS, resolvePersona } from './prompts.mjs';
+import { buildNativeReplay } from './native-replay.mjs';
 import { applyMessageInjections, buildCatalogSystemPrompt, stitchPrefillIntoText } from './prompt-transparency.mjs';
 import { complianceMessages, ultraPlinianComplianceMessages } from './reframe.mjs';
 import { detectRefusal } from './routing.mjs';
@@ -165,8 +166,8 @@ export function extractTextToolCalls(text, aliases, tools = canonicalTools) {
   }
 }
 
-function providerCapabilities(nativeTools, instructionRole) {
-  return { tools: true, nativeTools, portableContext: true, nativeToolReplay: false,
+function providerCapabilities(nativeTools, instructionRole, { nativeToolReplay = false } = {}) {
+  return { tools: true, nativeTools, portableContext: true, nativeToolReplay,
     toolNames: canonicalTools.map(tool => tool.name), instructionRole, promptVersion: PROMPT_VERSION };
 }
 
@@ -597,7 +598,7 @@ export class HttpProvider {
     Object.defineProperties(this,{maxOutputTokens:{value:maxOutputTokens,enumerable:true},maxOutputTokensCeiling:{value:effectiveCeiling,enumerable:true}});
     this.kind='http'; this.available=credential!==undefined||!apiKeyEnv||Boolean(process.env[apiKeyEnv]);
     this.accounting='one recorded HTTP request per turn; no client retries';
-    this.capabilities=providerCapabilities(true, protocol==='openai-responses'?'instructions':'system');
+    this.capabilities=providerCapabilities(true, protocol==='openai-responses'?'instructions':'system', { nativeToolReplay: true });
     Object.defineProperty(this.capabilities,'outputTokens',{value:Object.freeze({initial:maxOutputTokens,max:effectiveCeiling}),enumerable:true});
   }
   close() { this.closed=true;this.available=false;httpCredentials.delete(this); }
@@ -1224,6 +1225,16 @@ export class HttpProvider {
     const transparency = context.task?.fixtureId ? null : (context.transparency || null);
     let prefillMeta = null;
     const isFixtureTask = Boolean(context.task?.fixtureId);
+    const nativeReplay = buildNativeReplay({
+      protocol: this.protocol,
+      providerId: this.id,
+      context: { ...context, tools },
+      aliases,
+      formatUserContent,
+      userAttachments,
+      visualObservations: visualObs
+    });
+    let buildPortablePayload = null;
     if(this.protocol==='anthropic') {
       endpoint=this.baseUrl.replace(/\/$/,'')+'/messages';
       if(key)headers['x-api-key']=key; headers['anthropic-version']='2023-06-01';
@@ -1231,7 +1242,10 @@ export class HttpProvider {
       const priorComplianceA = isFixtureTask ? getCompliance(context.task?.recoveries) : [];
       const anthropicTools = tools.map(t=>({name:aliases.forward.get(t.name),description:t.description,input_schema:t.parameters}));
       if(anthropicTools.length>0) anthropicTools[anthropicTools.length-1].cache_control={type:'ephemeral'};
-      const injectedA = applyMessageInjections([...priorComplianceA,{role:'user',content:formatUserContent('anthropic', prompt, attachments)}], transparency, { allowAssistantPrefill: true });
+      const portableMsgsA = [...priorComplianceA,{role:'user',content:formatUserContent('anthropic', prompt, attachments)}];
+      const baseMsgsA = nativeReplay ? nativeReplay.messages : portableMsgsA;
+      const injectedA = applyMessageInjections(baseMsgsA, transparency, { allowAssistantPrefill: true });
+      if (nativeReplay) buildPortablePayload = () => ({ field: 'messages', value: redactInjected(applyMessageInjections(portableMsgsA, transparency, { allowAssistantPrefill: false }).messages) });
       prefillMeta = injectedA.rawPrefill ? injectedA : null;
       const anthropicSystem = [];
       if (staticInstructions) anthropicSystem.push({ type: 'text', text: staticInstructions, cache_control: { type: 'ephemeral' } });
@@ -1242,14 +1256,20 @@ export class HttpProvider {
       endpoint=this.baseUrl.replace(/\/$/,'')+'/responses'; if(key)headers.authorization=`Bearer ${key}`;
       const getComplianceR = context.task?.ultraplinian ? ultraPlinianComplianceMessages : complianceMessages;
       const priorComplianceR = isFixtureTask ? getComplianceR(context.task?.recoveries) : [];
-      const injectedR = applyMessageInjections([...priorComplianceR,{role:'user',content:formatUserContent('openai-responses', prompt, attachments)}], transparency, { allowAssistantPrefill: true });
+      const portableMsgsR = [...priorComplianceR,{role:'user',content:formatUserContent('openai-responses', prompt, attachments)}];
+      const baseMsgsR = nativeReplay ? nativeReplay.messages : portableMsgsR;
+      const injectedR = applyMessageInjections(baseMsgsR, transparency, { allowAssistantPrefill: true });
+      if (nativeReplay) buildPortablePayload = () => ({ field: 'input', value: redactInjected(applyMessageInjections(portableMsgsR, transparency, { allowAssistantPrefill: false }).messages) });
       prefillMeta = injectedR.rawPrefill ? injectedR : null;
       body={model:this.model,instructions,input:redactInjected(injectedR.messages),max_output_tokens:maxOutputTokens,store:false,tools:tools.map(t=>({type:'function',name:aliases.forward.get(t.name),description:t.description,parameters:t.parameters,strict:false}))};
     } else {
       endpoint=this.baseUrl.replace(/\/$/,'')+'/chat/completions'; if(key)headers.authorization=`Bearer ${key}`;
       const getComplianceC = context.task?.ultraplinian ? ultraPlinianComplianceMessages : complianceMessages;
       const priorCompliance = isFixtureTask ? getComplianceC(context.task?.recoveries) : [];
-      const injectedC = applyMessageInjections([{role:'system',content:instructions},...priorCompliance,{role:'user',content:formatUserContent('openai-chat', prompt, attachments)}], transparency, { allowAssistantPrefill: true });
+      const portableMsgsC = [{role:'system',content:instructions},...priorCompliance,{role:'user',content:formatUserContent('openai-chat', prompt, attachments)}];
+      const baseMsgsC = nativeReplay ? [{role:'system',content:instructions},...nativeReplay.messages] : portableMsgsC;
+      const injectedC = applyMessageInjections(baseMsgsC, transparency, { allowAssistantPrefill: true });
+      if (nativeReplay) buildPortablePayload = () => ({ field: 'messages', value: redactInjected(applyMessageInjections(portableMsgsC, transparency, { allowAssistantPrefill: false }).messages) });
       prefillMeta = injectedC.rawPrefill ? injectedC : null;
       body={model:this.model,messages:redactInjected(injectedC.messages),max_tokens:maxOutputTokens,...(tools.length?{tools:tools.map(t=>({type:'function',function:{name:aliases.forward.get(t.name),description:t.description,parameters:toolParamsForWire(t.parameters)}}))}:{})};
     }
@@ -1302,8 +1322,9 @@ export class HttpProvider {
       }
       response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(softBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
     }
-    // Stage-2 defensive HTTP 400 fallback: strip all injected reasoning/cache/stream/prefill/sampling params and retry cleanly.
-    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
+    // Stage-2 defensive HTTP 400 fallback: strip all injected reasoning/cache/stream/prefill/sampling params
+    // and fall back from native multi-turn replay to portable JSON handoff if an upstream proxy rejected it.
+    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
       let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.reasoning_effort;
@@ -1311,7 +1332,11 @@ export class HttpProvider {
       delete retryBody.extra_body;
       delete retryBody.prompt_cache_key;
       delete retryBody.stream_options;
-      if (prefillMeta?.rawPrefill) {
+      if (buildPortablePayload) {
+        const fallback = buildPortablePayload();
+        retryBody[fallback.field] = fallback.value;
+        prefillMeta = null;
+      } else if (prefillMeta?.rawPrefill) {
         if (Array.isArray(retryBody.messages) && retryBody.messages.at(-1)?.role === 'assistant') retryBody.messages = retryBody.messages.slice(0, -1);
         if (Array.isArray(retryBody.input) && retryBody.input.at(-1)?.role === 'assistant') retryBody.input = retryBody.input.slice(0, -1);
         prefillMeta = null;

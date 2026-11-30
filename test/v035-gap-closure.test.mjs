@@ -5,7 +5,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Broker, snapshotWorkspace } from '../src/broker.mjs';
-import { previewWorkspace, publishablePath } from '../src/workspaces.mjs';
+import { createImportedTask, previewWorkspace, publishablePath } from '../src/workspaces.mjs';
+import { runCommand } from '../src/runner.mjs';
+import { createApp } from '../src/server.mjs';
 import { Store } from '../src/store.mjs';
 import { buildContext } from '../src/runtime.mjs';
 import { compileInstructionBlocks } from '../src/prompts.mjs';
@@ -252,6 +254,63 @@ test('v0.3.5 Cycle 1: 300KiB file works in repo.glob/read/patch, 2500-file repo 
   } finally {
     await broker.close();
     store.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('v0.3.5 Cycle 2: imported repo runs offline tests via read-only node_modules bridge without write access + /api/state ETag 304', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-v035-c2-'));
+  const srcRepo = path.join(dir, 'source-repo');
+  const dataDir = path.join(dir, 'data');
+  let srv;
+  try {
+    await fs.mkdir(path.join(srcRepo, 'node_modules', 'helper-pkg'), { recursive: true });
+    await fs.mkdir(path.join(srcRepo, 'node_modules', '.bin'), { recursive: true });
+    await fs.writeFile(path.join(srcRepo, 'package.json'), JSON.stringify({ name: 'demo', scripts: { test: 'node test.cjs' } }));
+    await fs.writeFile(path.join(srcRepo, 'test.cjs'), "const h = require('helper-pkg'); if (h.answer !== 42) process.exit(1); console.log('HELPER_OK=' + h.answer);\n");
+    await fs.writeFile(path.join(srcRepo, 'node_modules', 'helper-pkg', 'package.json'), JSON.stringify({ name: 'helper-pkg', main: 'index.js' }));
+    await fs.writeFile(path.join(srcRepo, 'node_modules', 'helper-pkg', 'index.js'), 'module.exports = { answer: 42 };\n');
+    const cliPath = path.join(srcRepo, 'node_modules', '.bin', 'helper-cli');
+    await fs.writeFile(cliPath, '#!/bin/sh\necho BIN_CLI_OK\n', { mode: 0o755 });
+
+    const capture = await previewWorkspace(srcRepo, { includeContent: true });
+    const rawWs = path.join(dataDir, 'ws-dep-bridge');
+    await fs.mkdir(rawWs, { recursive: true });
+    for (const file of capture.files) {
+      const full = path.join(rawWs, file.path);
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      await fs.writeFile(full, file.content, { mode: file.executable ? 0o700 : 0o600 });
+    }
+    const task = {
+      id: 'task-dep-bridge',
+      workspace: await fs.realpath(rawWs),
+      sourcePath: capture.sourcePath,
+      execution: { enabled: true, network: false, timeoutMs: 15000 }
+    };
+
+    // 1. Offline execution inside OS sandbox resolves sourcePath/node_modules + .bin cleanly
+    const okRun = await runCommand(task, { command: 'node test.cjs && helper-cli' });
+    assert.equal(okRun.exitCode, 0, `Expected offline dep bridge to pass, stderr=${okRun.stderr}`);
+    assert.ok(okRun.stdout.includes('HELPER_OK=42'), okRun.stdout);
+    assert.ok(okRun.stdout.includes('BIN_CLI_OK'), okRun.stdout);
+
+    // 2. Sandbox strictly prevents writing into sourcePath/node_modules
+    const roRun = await runCommand(task, { command: 'echo pwn > "$NODE_PATH/pwn.txt"' });
+    assert.notEqual(roRun.exitCode, 0, 'Sandboxed command must NEVER be able to write to sourcePath/node_modules');
+    await assert.rejects(fs.access(path.join(srcRepo, 'node_modules', 'pwn.txt')));
+
+    // 3. GET /api/state returns weak ETag and 304 Not Modified on matching If-None-Match
+    srv = await createApp({ dataDir: path.join(dir, 'srv-data'), providers: new Map(), auth: false, startScheduler: false });
+    await new Promise(resolve => srv.server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${srv.server.address().port}`;
+    const r1 = await fetch(`${base}/api/state`);
+    assert.equal(r1.status, 200);
+    const etag = r1.headers.get('etag');
+    assert.ok(etag && etag.startsWith('W/"'), `Expected weak ETag on /api/state, got ${etag}`);
+    const r2 = await fetch(`${base}/api/state`, { headers: { 'if-none-match': etag } });
+    assert.equal(r2.status, 304);
+  } finally {
+    if (srv) await srv.close();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

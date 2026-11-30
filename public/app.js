@@ -3412,7 +3412,7 @@ function renderApiToggles() {
         : p.provider === 'venice' && enabled && veniceCatalog.models.length > count
           ? `${veniceCatalog.models.length} catalog`
           : `${count} ${count === 1 ? 'model' : 'models'}`;
-    const storageLabel = p.storage === 'keychain' ? 'Keychain' : p.storage === 'env' ? 'Env' : 'Session';
+    const storageLabel = p.storage === 'keychain' ? 'Local Vault' : p.storage === 'env' ? 'Env' : 'Session';
     const meta = enabled
       ? `${catalogNote} · ${storageLabel}`
       : `Paused (${count} ${count === 1 ? 'model' : 'models'} hidden · key kept in ${storageLabel.toLowerCase()})`;
@@ -3719,7 +3719,7 @@ function renderServicesHub() {
         <div class="service-grid">${(servicesData.devtools || []).map(renderServiceTile).join('')}</div>
       </div>
       <div class="service-group">
-        <div class="service-group-label">Direct API Providers (Keychain / Env)</div>
+        <div class="service-group-label">Direct API Providers (Local Vault / Env)</div>
         <div class="service-grid">${(servicesData.apis || []).map(renderServiceTile).join('')}</div>
       </div>
     </details>`;
@@ -6771,7 +6771,7 @@ async function inspectSourceApplication(applicationId) {
 }
 
 function renderFiles(files) {
-  const signature = JSON.stringify([selectedId, files.map(file => [file.path, file.sha256, file.content])]);
+  const signature = JSON.stringify([selectedId, files.map(file => [file.path, file.sha256, file.bytes ?? 0, Boolean(file.omitted)])]);
   if (signature === fileSignature && filePanelTaskId === selectedId) return;
   fileSignature = signature;
   filePanelTaskId = selectedId;
@@ -11689,7 +11689,7 @@ async function submitApiKey(inputOrKey, feedbackEl, provider = '') {
       if (feedbackEl === '#welcome-key-feedback' && $('#welcome-key-input')) $('#welcome-key-input').value = '';
     }
     const providerName = humanize(result.provider || provider || 'provider');
-    const storageNote = result.storage === 'keychain' ? ' Key saved in device keychain.' : '';
+    const storageNote = result.storage === 'keychain' ? ' Key saved in encrypted local vault.' : '';
     setText(feedbackEl, `Connected ${result.registered.length} ${providerName} model${result.registered.length === 1 ? '' : 's'}.${storageNote}`);
     if (result.registered.length && (!preferredProvider || !state.providers.some(p => p.id === preferredProvider && p.available !== false))) {
       preferredProvider = result.registered[0];
