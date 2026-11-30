@@ -1070,6 +1070,7 @@ function renderTodoStrip(task) {
   const todos = Array.isArray(task?.todos) ? task.todos : [];
   if (!todos.length) {
     setVisible('#todo-strip', false);
+    setVisible('#todo-strip-dismiss', false);
     if ($('#todo-strip-list')) $('#todo-strip-list').innerHTML = '';
     return;
   }

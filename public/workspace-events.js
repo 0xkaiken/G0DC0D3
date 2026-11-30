@@ -1113,6 +1113,7 @@ $('#todo-strip-dismiss')?.addEventListener('click', async (event) => {
   const taskId = selectedData?.task?.id || selectedId;
   if (!taskId) return;
   setVisible('#todo-strip', false);
+  setVisible('#todo-strip-dismiss', false);
   if (selectedData?.task) selectedData.task.todos = [];
   try {
     await api(`/api/tasks/${encodeURIComponent(taskId)}/todos-clear`, { method: 'POST', body: '{}' });

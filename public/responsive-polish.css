@@ -545,8 +545,8 @@ body[data-engine-phase="tool"] .jump-latest:not(.hidden)::before {
   border-radius: 3px;
 }
 /* Give Changes / Files views maximum vertical breathing room */
-body[data-workspace-tab="changes"] #todo-strip,
-body[data-workspace-tab="files"] #todo-strip {
+body[data-workspace-tab="changes"] .todo-strip-wrap,
+body[data-workspace-tab="files"] .todo-strip-wrap {
   display: none;
 }
 /* Sticky hunk accept/reject actions & crisp light-theme contrast */
@@ -1606,6 +1606,9 @@ body[data-workspace-tab="files"] #todo-strip {
   top: 7px;
   right: 28px;
   z-index: 2;
+}
+.todo-strip.hidden + .todo-strip-dismiss {
+  display: none;
 }
 .inspector .inspector-title {
   position: sticky;
