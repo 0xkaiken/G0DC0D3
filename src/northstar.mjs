@@ -283,20 +283,24 @@ export async function runShellCommand(command, cwd, { timeoutMs = 120_000, signa
   }
   return new Promise((resolve) => {
     const shell = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';
-    const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-lc', command];
-    // Strip provider API keys & secret tokens even when sandbox: false (e.g. local GPU/CUDA runs)
-    const scrubbedEnv = {};
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v === undefined) continue;
-      if (/(?:API_KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL|AUTH|PRIVATE_KEY|COOKIE|SESSION_KEY)$/i.test(k)) continue;
-      if (/^(?:OPENAI|ANTHROPIC|GEMINI|GOOGLE_API|OPENROUTER|VENICE|XAI|NOUS|META_AI|HF_TOKEN|HUGGING_?FACE|GITHUB_TOKEN|GH_TOKEN|AWS_SECRET|AWS_SESSION)/i.test(k)) continue;
-      scrubbedEnv[k] = v;
+    // Use non-login -c (not -lc) so ~/.profile never re-exports scrubbed API keys/secrets.
+    const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command];
+    // Strict allowlist environment (never leaks SSH_AUTH_SOCK, GOOGLE_APPLICATION_CREDENTIALS, AWS_*, DATABASE_URL, API keys)
+    const ALLOWED_HOST_ENV = new Set([
+      'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE',
+      'TMPDIR', 'TEMP', 'TMP', 'TERM', 'COLORTERM', 'TZ',
+      'CUDA_VISIBLE_DEVICES', 'HIP_VISIBLE_DEVICES', 'PYTORCH_ENABLE_MPS_FALLBACK',
+      'VIRTUAL_ENV', 'CONDA_PREFIX', 'GOPATH', 'CARGO_HOME', 'RUSTUP_HOME', 'NODE_ENV',
+    ]);
+    const safeEnv = {};
+    for (const key of ALLOWED_HOST_ENV) {
+      if (process.env[key] !== undefined) safeEnv[key] = process.env[key];
     }
     const child = spawn(shell, args, {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
-      env: { ...scrubbedEnv, CI: '1', DO_NOT_TRACK: '1', OTEL_SDK_DISABLED: '1' },
+      env: { ...safeEnv, CI: '1', DO_NOT_TRACK: '1', OTEL_SDK_DISABLED: '1', DISABLE_TELEMETRY: '1' },
     });
     let stdout = '';
     let stderr = '';

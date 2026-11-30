@@ -694,8 +694,32 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     .map(({ name, description, parameters }) => ({ name, description, parameters }));
   const effectiveTransparency = !task.fixtureId ? transparency : null;
   const advertisedTools = applyToolOverrides(rawAdvertisedTools, effectiveTransparency);
+  // Prioritize @path/to/file references from objective & owner follow-ups so they
+  // are never dropped in favor of opportunistic files on large repos.
+  const prioritizedPaths = extractFileMentions([task.objective, ...(task.followups || []).map(f => f?.message)], files);
+  const prioritizedSet = new Set(prioritizedPaths);
+  if (prioritizedPaths.length) manifest.prioritizedFiles = prioritizedPaths;
+  // For large repos (>150 files), keep context.files bounded to prioritized + top 120 index entries
+  // and summarize the remaining directory tree in manifest so 1,000–2,500-file repos never hit Turn-1 CONTEXT_LIMIT.
+  const isLargeFileTree = files.length > 150;
+  let indexedSourceFiles = files;
+  if (isLargeFileTree) {
+    const dirCounts = new Map();
+    for (const f of files) {
+      const slash = f.path.indexOf('/');
+      const dirKey = slash >= 0 ? f.path.slice(0, slash + 1) : './';
+      dirCounts.set(dirKey, (dirCounts.get(dirKey) || 0) + 1);
+    }
+    manifest.totalWorkspaceFiles = files.length;
+    manifest.directorySummary = Object.fromEntries([...dirCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 32));
+    const prioFiles = files.filter(f => prioritizedSet.has(f.path));
+    const remainingCap = Math.max(40, 120 - prioFiles.length);
+    const nonPrioFiles = files.filter(f => !prioritizedSet.has(f.path)).slice(0, remainingCap);
+    indexedSourceFiles = [...prioFiles, ...nonPrioFiles];
+    manifest.unindexedFileCount = Math.max(0, files.length - indexedSourceFiles.length);
+  }
   // Keep transparency metadata off `context` until after byte-budgeting since taskContextData() never serializes it.
-  const context = { task: projected, history: [], files: files.map(({ path, sha256, bytes }) => ({ path, sha256, bytes, content: null, omitted: true })), tools: advertisedTools, strategy: task.strategy, remainingCalls: task.policy.maxCalls - task.calls, snapshotHash, manifest, learning: learningContext(learning, task.policy.learning !== false), memories: !task.fixtureId && Array.isArray(memories) ? memories : [] };
+  const context = { task: projected, history: [], files: indexedSourceFiles.map(({ path, sha256, bytes }) => ({ path, sha256, bytes, content: null, omitted: true })), tools: advertisedTools, strategy: task.strategy, remainingCalls: task.policy.maxCalls - task.calls, snapshotHash, manifest, learning: learningContext(learning, task.policy.learning !== false), memories: !task.fixtureId && Array.isArray(memories) ? memories : [] };
   const hotHistory = compactedBeforeSeq
     ? visibleHistory.filter(event => !Number.isInteger(event.seq) || event.seq > compactedBeforeSeq)
     : visibleHistory;
@@ -715,9 +739,9 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     approxBytes += delta;
     included.add(event);
   };
-  // Prefix-cache-stable Observation Masking Cascade:
-  // Mask older retrieval outputs in stable 8-event windows (bucketed by total recent retrievals)
-  // rather than shifting the exact cutoff every single turn, preserving OpenAI/Gemini/Anthropic prefix caches.
+  // Observation Masking Cascade (The Complexity Trap / Factory.ai SOTA):
+  // Keep the freshest 6 retrieval outputs verbatim at tier 0 (deduplicating identical path/slice reads),
+  // while masking older bulky retrieval outputs into compact tier-1 audit stubs.
   let keptBrowserSnapshots = 0;
   let keptRetrievals = 0;
   let maskedToolCount = 0;
@@ -746,20 +770,15 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
       keptBrowserSnapshots += 1;
     }
   }
-  // Prioritize @path/to/file references from objective & owner follow-ups so they
-  // are never dropped in favor of opportunistic files on large repos.
   // Cap opportunistic (unmentioned) files tightly so static repo dumps don't trigger premature auto-compaction.
-  const prioritizedPaths = extractFileMentions([task.objective, ...(task.followups || []).map(f => f?.message)], files);
-  const prioritizedSet = new Set(prioritizedPaths);
-  if (prioritizedPaths.length) manifest.prioritizedFiles = prioritizedPaths;
-  const fileIndexByPath = new Map(files.map((file, idx) => [file.path, idx]));
+  const fileIndexByPath = new Map(indexedSourceFiles.map((file, idx) => [file.path, idx]));
   const orderedFileIndices = [
     ...prioritizedPaths.map(p => fileIndexByPath.get(p)).filter(idx => idx !== undefined),
-    ...files.map((_, idx) => idx).filter(idx => !prioritizedSet.has(files[idx].path))
+    ...indexedSourceFiles.map((_, idx) => idx).filter(idx => !prioritizedSet.has(indexedSourceFiles[idx].path))
   ];
   const opportunisticCap = task.fixtureId ? byteLimit * 0.7 : byteLimit * 0.42;
   for (const i of orderedFileIndices) {
-    const file = files[i];
+    const file = indexedSourceFiles[i];
     if (file.content === null) continue;
     const next = { ...file };
     const previous = context.files[i];
@@ -785,10 +804,16 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   }
   context.history.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
   if (maskedToolCount > 0) manifest.maskedToolCount = maskedToolCount;
-  const originalByPath = new Map(files.map(original => [original.path, original]));
+  const originalByPath = new Map(indexedSourceFiles.map(original => [original.path, original]));
   const refreshManifest = () => {
     manifest.includedFiles = context.files.filter(file => !file.omitted && file.content !== null).map(file => file.path);
-    manifest.omittedFiles = context.files.filter(file => file.omitted || file.content === null).map(file => ({ path: file.path, reason: originalByPath.get(file.path)?.content === null ? 'binary content unsupported in model context' : 'context byte budget' }));
+    const allOmitted = context.files.filter(file => file.omitted || file.content === null).map(file => ({ path: file.path, reason: originalByPath.get(file.path)?.content === null ? 'binary content unsupported in model context' : 'context byte budget' }));
+    if (isLargeFileTree) {
+      manifest.omittedFileCount = allOmitted.length + (manifest.unindexedFileCount || 0);
+      manifest.omittedFiles = allOmitted.slice(0, 40);
+    } else {
+      manifest.omittedFiles = allOmitted;
+    }
     manifest.includedEventIds = context.history.map(event => event.id);
     manifest.omittedEventCount = Math.max(0, totalHistoryCount - context.history.length);
   };
@@ -870,7 +895,7 @@ export class Runtime {
     this.runs = new Map();
     this.closed = false;
     this.sourceChanges = new SourceChanges(this);
-    for (const task of this.store.listTasks()) if (active.has(task.status)) this.store.updateTask(task.id, current => { current.status = 'paused'; current.epoch += 1; current.blocker = { code: 'RESTART_RECONCILIATION', message: 'Interrupted runtime. Resume will reconcile pending operations.' }; current.todos = reconcileTodosForStatus(current.todos, 'paused'); return current; }, 'task.restarted', { previousStatus: task.status });
+    for (const task of this.store.listTaskSummaries()) if (active.has(task.status)) this.store.updateTask(task.id, current => { current.status = 'paused'; current.epoch += 1; current.blocker = { code: 'RESTART_RECONCILIATION', message: 'Interrupted runtime. Resume will reconcile pending operations.' }; current.todos = reconcileTodosForStatus(current.todos, 'paused'); return current; }, 'task.restarted', { previousStatus: task.status });
     fs.rm(join(dataDir, 'subagents'), { recursive: true, force: true }).catch(() => {});
     this.crew = new CrewController(this);
     this.outboundAudit = new OutboundAuditLog({ maxEntries: 100 });
@@ -1770,7 +1795,7 @@ export class Runtime {
     for (const id of new Set([...providerIds, ...(answerRace?.models || [])])) parametersFor(this.selectedProvider(id, input.workspaceKind), input.generation);
     if (typeof input.workspace !== 'string') throw fault('INVALID_TASK', 'Workspace path is required.');
     const workspace = await fs.realpath(resolve(input.workspace));
-    if (this.store.listTasks().some(task => task.workspace === workspace && !terminal.has(task.status))) throw fault('WORKSPACE_BUSY', 'Another unfinished task owns this workspace.');
+    if (this.store.listTaskSummaries().some(task => task.workspace === workspace && !terminal.has(task.status))) throw fault('WORKSPACE_BUSY', 'Another unfinished task owns this workspace.');
     const constraints = input.constraints || [];
     if (!Array.isArray(constraints) || constraints.some(value => typeof value !== 'string') || JSON.stringify(constraints).length > 20000) throw fault('INVALID_TASK', 'Constraints must be a bounded string array.');
     const initial = await taskSnapshot(workspace);
@@ -5733,7 +5758,7 @@ export class Runtime {
     if (task.crewMember) throw fault('CREW_MEMBER', 'Purge crew workers through their parent conversation.');
     if (task.codeWorkspace) throw fault('WORKTREE_ATTACHED', 'Remove this chat’s GodCode worktree before deleting the chat.');
     this.crew.assertIdle(id);
-    const childTasks = this.store.listTasks().filter(child => child.crewMember?.parentId === id);
+    const childTasks = this.store.listTaskSummaries().filter(child => child.crewMember?.parentId === id);
     for (const child of childTasks) {
       if (active.has(child.status) || this.runs.has(child.id) || this.broker.locks.has(child.id)) {
         throw fault('TASK_ACTIVE', 'Wait for crew workers to finish settling before purging this chat.');
@@ -6679,7 +6704,7 @@ export class Runtime {
       if (task.pendingMessages?.length) throw fault('PENDING_MESSAGES', 'Resume or remove queued instructions before adding an immediate follow-up.');
       if (!['queued', 'paused', 'blocked', 'waiting_input', 'paused_budget', 'failed', 'completed'].includes(task.status)) throw fault('TASK_TERMINAL', 'This task cannot receive a follow-up.');
       if (this.getOperations(id).some(operation => !['succeeded', 'failed'].includes(operation.status))) throw fault('OUTCOME_UNKNOWN', 'Reconcile unresolved operations before changing the task requirements.');
-      for (const other of this.store.listTasks()) {
+      for (const other of this.store.listTaskSummaries()) {
         if (other.id === id) continue;
         const overlaps = other.workspace === task.workspace || other.workspace.startsWith(task.workspace + sep) || task.workspace.startsWith(other.workspace + sep);
         if (overlaps && (!terminal.has(other.status) || this.getOperations(other.id).some(operation => !['succeeded', 'failed'].includes(operation.status)))) throw fault('WORKSPACE_BUSY', 'Another unfinished task owns this workspace or an overlapping directory.');

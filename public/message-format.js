@@ -429,9 +429,9 @@ function renderFileCard(file) {
 const FORMAT_BODY_CACHE = new Map();
 const FORMAT_BODY_CACHE_MAX = 400;
 
-function formatMessageBody(text, markdown = false) {
+function formatMessageBody(text, markdown = false, { cache = true } = {}) {
   const raw = String(text ?? '');
-  const canCache = raw.length <= 65536 && !raw.includes('```mermaid');
+  const canCache = Boolean(cache && raw.length <= 65536 && !/```\s*mermaid\b/i.test(raw));
   const cacheKey = canCache ? `${markdown ? '1' : '0'}:${raw}` : '';
   if (canCache) {
     const hit = FORMAT_BODY_CACHE.get(cacheKey);
@@ -442,6 +442,7 @@ function formatMessageBody(text, markdown = false) {
       return hit;
     }
   }
+  let hasFileCard = false;
   const rendered = raw.split(/(```[\s\S]*?(?:```|$))/g).filter(Boolean).map(part => {
     if (!part.startsWith('```')) return markdown ? messageMarkdown(part) : `<div class="message-text">${messageEscape(part)}</div>`;
     const match = /^```([^\n]*)\n?/.exec(part);
@@ -449,7 +450,7 @@ function formatMessageBody(text, markdown = false) {
     const displayLang = language || 'code';
     const content = part.slice(match[0].length).replace(/```$/, '');
     const fileWrite = tryFileWrite(content, language);
-    if (fileWrite) return renderFileCard(fileWrite);
+    if (fileWrite) { hasFileCard = true; return renderFileCard(fileWrite); }
     const highlighted = highlightCode(content, language);
     const lineCount = content ? content.replace(/\n$/, '').split('\n').length : 0;
     const isCollapsible = lineCount >= 2;
@@ -478,7 +479,7 @@ function formatMessageBody(text, markdown = false) {
     const collapsedCls = startCollapsed ? ' is-collapsed' : '';
     return `<div class="message-code-block${collapsedCls}"><div class="message-code-header"><span class="code-lang-group"><span class="message-code-lang">${messageEscape(displayLang)}</span>${lineLabel}</span><span class="code-header-actions">${previewCodeBtn}${collapseBtn}${wrapBtn}<button type="button" class="code-copy" data-copy-code aria-label="Copy code block">Copy</button></span></div><pre class="message-code hljs${numberedCls}" tabindex="0" role="region" aria-label="Code block"><code>${numbered}</code></pre></div>`;
   }).join('');
-  if (canCache) {
+  if (canCache && !hasFileCard) {
     if (FORMAT_BODY_CACHE.size >= FORMAT_BODY_CACHE_MAX) {
       const oldest = FORMAT_BODY_CACHE.keys().next().value;
       if (oldest !== undefined) FORMAT_BODY_CACHE.delete(oldest);

@@ -207,6 +207,15 @@ export class Store {
     }
     return task;
   }
+  _getTaskSlim(id) {
+    const row = this._stmt('SELECT data, event_seq FROM tasks WHERE id=?').get(id);
+    return this._hydrateTaskRow(row, { includeSnapshots: false });
+  }
+  _loadTaskSnapshotField(taskId, column) {
+    const row = this._stmt(`SELECT ${column} AS val FROM task_snapshots WHERE task_id=?`).get(taskId);
+    if (!row?.val) return undefined;
+    try { return JSON.parse(row.val); } catch { return undefined; }
+  }
   getTask(id) {
     const row = this._stmt('SELECT t.data, t.event_seq, s.initial_snapshot, s.import_manifest FROM tasks t LEFT JOIN task_snapshots s ON s.task_id=t.id WHERE t.id=?').get(id);
     return this._hydrateTaskRow(row, { includeSnapshots: true });
@@ -254,10 +263,10 @@ export class Store {
     });
   }
   _appendEvent(taskId, type, data = {}, time = new Date().toISOString()) {
-    // Fast path: increment dedicated tasks.event_seq without reading, parsing, or rewriting tasks.data blob!
-    const row = this._stmt("SELECT event_seq, COALESCE(json_extract(data,'$.eventSeq'),0) AS jseq FROM tasks WHERE id=?").get(taskId);
+    // Fast path: increment dedicated tasks.event_seq with zero tasks.data JSON parsing or blob rewrite.
+    const row = this._stmt('SELECT event_seq FROM tasks WHERE id=?').get(taskId);
     if (!row) throw Object.assign(new Error('Task not found'), { code: 'TASK_NOT_FOUND' });
-    const seq = Math.max(Number(row.event_seq || 0), Number(row.jseq || 0)) + 1;
+    const seq = Number(row.event_seq || 0) + 1;
     const event = { taskId, seq, type, time, data };
     const inserted = this._stmt('INSERT INTO events(task_id,seq,type,data) VALUES(?,?,?,?)').run(taskId, seq, type, json(event));
     this._stmt('UPDATE tasks SET event_seq=? WHERE id=?').run(seq, taskId);
@@ -274,10 +283,42 @@ export class Store {
   }
   updateTask(id, mutate, type, data = {}) {
     return this.transaction(() => {
-      const task = this.requireTask(id);
+      // Load slim task row without LEFT JOINing multi-MB task_snapshots.
+      // Attach lazy getters/setters so task_snapshots is ONLY read if mutate() accesses it,
+      // and ONLY written if mutate() actually sets/replaces initialSnapshot or importManifest!
+      const task = this._getTaskSlim(id);
+      if (!task) throw Object.assign(new Error('Task not found'), { code: 'TASK_NOT_FOUND' });
+      let initLoaded = Object.hasOwn(task, 'initialSnapshot');
+      let initVal = task.initialSnapshot;
+      let initDirty = initLoaded; // migrate legacy inline initialSnapshot out of tasks.data if present
+      let manifestLoaded = Object.hasOwn(task, 'importManifest');
+      let manifestVal = task.importManifest;
+      let manifestDirty = manifestLoaded;
+      Object.defineProperty(task, 'initialSnapshot', {
+        configurable: true,
+        enumerable: false,
+        get: () => {
+          if (!initLoaded) { initVal = this._loadTaskSnapshotField(id, 'initial_snapshot'); initLoaded = true; }
+          return initVal;
+        },
+        set: (v) => { initVal = v; initLoaded = true; initDirty = true; },
+      });
+      Object.defineProperty(task, 'importManifest', {
+        configurable: true,
+        enumerable: false,
+        get: () => {
+          if (!manifestLoaded) { manifestVal = this._loadTaskSnapshotField(id, 'import_manifest'); manifestLoaded = true; }
+          return manifestVal;
+        },
+        set: (v) => { manifestVal = v; manifestLoaded = true; manifestDirty = true; },
+      });
+      const prevVersion = task.version || 0;
       const updated = mutate(task) || task;
+      const returnedDifferent = updated !== task;
+      const nextInit = returnedDifferent && Object.hasOwn(updated, 'initialSnapshot') ? updated.initialSnapshot : (initDirty ? initVal : undefined);
+      const nextManifest = returnedDifferent && Object.hasOwn(updated, 'importManifest') ? updated.importManifest : (manifestDirty ? manifestVal : undefined);
       updated.id = id;
-      updated.version = (task.version || 0) + 1;
+      updated.version = prevVersion + 1;
       updated.updatedAt = new Date().toISOString();
       if (type) {
         const seq = (updated.eventSeq || 0) + 1;
@@ -286,10 +327,17 @@ export class Store {
         this._stmt('INSERT INTO events(task_id,seq,type,data) VALUES(?,?,?,?)').run(id, seq, type, json(event));
         updated.eventSeq = seq;
       }
-      const { slim, initialSnapshot, importManifest } = this._splitTaskForStorage(updated);
+      const { slim } = this._splitTaskForStorage(updated);
       this._stmt('UPDATE tasks SET data=?, event_seq=? WHERE id=?').run(json(slim), Number(updated.eventSeq || 0), id);
-      this._persistTaskSnapshots(id, initialSnapshot, importManifest);
-      return updated;
+      if (nextInit !== undefined || nextManifest !== undefined) {
+        this._persistTaskSnapshots(id, nextInit, nextManifest);
+      }
+      // Return plain object with lazy-safe snapshot access if caller inspects it immediately
+      if (nextInit !== undefined) slim.initialSnapshot = nextInit;
+      else if (initLoaded && initVal !== undefined) slim.initialSnapshot = initVal;
+      if (nextManifest !== undefined) slim.importManifest = nextManifest;
+      else if (manifestLoaded && manifestVal !== undefined) slim.importManifest = manifestVal;
+      return slim;
     });
   }
   getEvents(taskId, after = 0) {
@@ -339,9 +387,8 @@ export class Store {
   }
   _writeTask(task) {
     task.version = (task.version || 0) + 1; task.updatedAt = new Date().toISOString();
-    const { slim, initialSnapshot, importManifest } = this._splitTaskForStorage(task);
+    const { slim } = this._splitTaskForStorage(task);
     this._stmt('UPDATE tasks SET data=?, event_seq=? WHERE id=?').run(json(slim), Number(task.eventSeq || 0), task.id);
-    this._persistTaskSnapshots(task.id, initialSnapshot, importManifest);
     return task;
   }
   putCrew(crew, eventType) {

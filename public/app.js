@@ -6300,16 +6300,23 @@ function renderTimeline(events, total, task) {
   for (let i = 0; i < renderedMessages.length; i++) {
     const html = renderedMessages[i];
     const isPlanCard = isPlanReview && i === lastAssistantIdx;
-    // Decouple filesSig from historical message identity so creating/deleting a file never replaces
-    // untouched message DOM nodes or destroys active user text selection.
+    // Decouple filesSig from historical message replacement so creating/deleting a file never replaces
+    // untouched message DOM nodes or drops active user text selection; instead linkify incrementally in-place.
     const hash = `${isPlanCard ? 'P' : 'N'}:${quickHash(html)}`;
     const prev = existingChildren[i];
-    if (prev && prev.dataset.tlHash === hash) continue;
+    if (prev && prev.dataset.tlHash === hash) {
+      if (prev.dataset.tlFilesSig !== filesSig) {
+        prev.dataset.tlFilesSig = filesSig;
+        if (knownFiles.size) enhanceMessageNode(prev, isPlanCard);
+      }
+      continue;
+    }
     const tpl = document.createElement('template');
     tpl.innerHTML = html.trim();
     const nextNode = tpl.content.firstElementChild;
     if (!nextNode) continue;
     nextNode.dataset.tlHash = hash;
+    nextNode.dataset.tlFilesSig = filesSig;
     enhanceMessageNode(nextNode, isPlanCard);
     if (prev) historyEl.replaceChild(nextNode, prev);
     else historyEl.appendChild(nextNode);
@@ -8428,9 +8435,9 @@ function renderStreamTextMarkup(text) {
     const lang = openFence.lang.toUpperCase();
     const codeBody = text.slice(openFence.index + openFence.len);
     const tail = codeBody.length > 4000 ? '…\n' + codeBody.slice(-4000) : codeBody;
-    return `<div class="message-body">${before ? `<div class="stream-md-prose">${formatMessageBody(before, true)}</div>` : ''}<div class="stream-code-card"><div class="stream-code-head"><span>${escapeHTML(lang)}</span><span class="stream-code-meta">streaming · ${escapeHTML(codeBody.length.toLocaleString())} chars</span></div><pre class="stream-code-body">${escapeHTML(tail)}<span class="stream-cursor" aria-hidden="true"></span></pre></div></div>`;
+    return `<div class="message-body">${before ? `<div class="stream-md-prose">${formatMessageBody(before, true, { cache: false })}</div>` : ''}<div class="stream-code-card"><div class="stream-code-head"><span>${escapeHTML(lang)}</span><span class="stream-code-meta">streaming · ${escapeHTML(codeBody.length.toLocaleString())} chars</span></div><pre class="stream-code-body">${escapeHTML(tail)}<span class="stream-cursor" aria-hidden="true"></span></pre></div></div>`;
   }
-  return `<div class="message-body"><div class="stream-md-body">${formatMessageBody(text, true)}<span class="stream-cursor" aria-hidden="true"></span></div></div>`;
+  return `<div class="message-body"><div class="stream-md-body">${formatMessageBody(text, true, { cache: false })}<span class="stream-cursor" aria-hidden="true"></span></div></div>`;
 }
 
 function formatLiveThinkingMeta(thinkingText, isActivelyThinking, isOpen) {
@@ -8612,7 +8619,7 @@ function updateLiveStreamSlot() {
         clearTimeout(streamMdTrailTimer);
         streamMdTrailTimer = null;
         streamMdLastRenderAt = now;
-        existingMd.innerHTML = `${formatMessageBody(streamText, true)}<span class="stream-cursor" aria-hidden="true"></span>`;
+        existingMd.innerHTML = `${formatMessageBody(streamText, true, { cache: false })}<span class="stream-cursor" aria-hidden="true"></span>`;
       } else if (!streamMdTrailTimer) {
         streamMdTrailTimer = setTimeout(() => { streamMdTrailTimer = null; scheduleStreamFlush(); }, 80);
       }

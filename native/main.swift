@@ -636,8 +636,8 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         do {
             // A changed session fragment alone is same-document navigation in
             // WebKit: it does not re-run bootstrap or call didFinish. Give each
-            // connection its own document URL and clear only WebKit's HTTP disk/memory
-            // asset cache (preserving cookies & localStorage) so updated scripts load cleanly.
+            // connection its own document URL while keeping WebKit's HTTP cache
+            // warm via server ETag/304 revalidation.
             let target = try resolvedURL ?? launchURL()
             var components = URLComponents(url: target, resolvingAgainstBaseURL: false)!
             components.queryItems = [URLQueryItem(name: "desktopConnection", value: UUID().uuidString)]

@@ -12,7 +12,7 @@
 - **Path, Repository & Prompt-Injection Safety**: Case-insensitive exclusion of `.git`, `.g0dc0d3`, and `node_modules` across broker tools, symlink/traversal checks, glob complexity caps (ReDoS mitigation), safe Git flags (`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `--no-ext-diff`, `GIT_CONFIG_NOSYSTEM=1`), `Safe` default permission gate (auto-allowing workspace edits while confirming shell commands/deletes and denying destructive patterns like `rm -rf /`, `git push --force`, and `curl|sh`), and `untrustedExternalContent` boundary tagging on external web/browser tool outputs.
 - **Loopback HTTP & Session Hardening**: Strict `Host` / `Origin` / `X-G0D-Request` checks, timing-safe 256-bit session tokens (`HttpOnly; SameSite=Strict`), `/api/session` rate limiting, strict zero-inline-`style=` CSP, sandboxed preview iframe CSP, `X-Frame-Options: DENY`, and `0o700`/`0o600` local state permissions.
 - **Contained Agent Browser & Web Fetch**: Ephemeral headless Chromium profile wiped on close, DNS-pinned HTTP(S) `web.fetch` with per-hop redirect SSRF revalidation, canonical IPv4/IPv6/NAT64/6to4 private-range blocking, cross-origin loopback/iframe isolation, and pre-request CDP `Fetch.requestPaused` interception enforcing Local-Only and URL rules before redirects execute.
-- **Credential Storage**: Device-only macOS Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, non-synchronizable) on macOS and GNOME Keyring (`secret-tool`) on Linux.
+- **Credential Storage**: Device-bound AES-256-GCM local secret vault (HKDF-SHA256 key derived from `IOPlatformUUID` + per-vault random `.salt`, `0600` perms, non-synchronizable) on macOS and GNOME Keyring (`secret-tool`) on Linux. Note: on macOS this protects against raw disk/backup transfer to another machine; full per-app Keychain ACL isolation requires Developer-ID-signed builds with macOS Data Protection Keychain.
 
 ## Reporting a Vulnerability
 
@@ -23,5 +23,5 @@ Instead, report vulnerabilities privately via **GitHub Security Advisories** on 
 ## Non-Goals
 
 - **Third-Party Model Behavior**: Outputs, refusals, or policy enforcement by third-party AI APIs or local models are outside the harness's security boundary; users remain responsible for compliance with applicable laws and provider Terms of Service.
-- **Ad-Hoc Developer Builds**: Local macOS builds created via `npm run desktop:build` without `G0D_CODESIGN_IDENTITY` are ad-hoc signed, so rebuilding rotates the Mach-O CDHash and may cause macOS Keychain to re-prompt.
+- **Ad-Hoc Developer Builds**: Local macOS builds created via `npm run desktop:build` without `G0D_CODESIGN_IDENTITY` are ad-hoc signed (`-`) and unnotarized; for distribution without Gatekeeper prompts, sign and notarize with an Apple Developer ID certificate.
 - **Owner-Granted Commands**: When a user explicitly enables command execution and/or network access for a workspace, commands execute inside the OS sandbox within those granted permissions.

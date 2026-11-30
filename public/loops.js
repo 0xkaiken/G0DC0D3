@@ -106,10 +106,11 @@
       overview = await req('/api/loops/overview');
       updateSidebarBadge(overview);
       if (isOpen) {
-        // Never wipe user edits or steal keyboard focus during background 5s poll
+        // Never wipe user typing or steal keyboard focus during background 5s poll (allow checkboxes/buttons to stay live)
         const view = rootEl();
         const active = document.activeElement;
-        const userEditing = Boolean(fromPoll && view && active && view.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName));
+        const isTextInput = active && (active.tagName === 'TEXTAREA' || (active.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit'].includes(active.type)));
+        const userEditing = Boolean(fromPoll && view && isTextInput && view.contains(active));
         if (!userEditing) render();
       }
     } catch {
@@ -791,16 +792,20 @@
         .map(s => s.trim())
         .filter(Boolean);
       const cap = Number(document.getElementById('loops-twin-cap')?.value) || 3;
-      await req('/api/twin', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          maxAutopilotTurns: cap,
-          profile: { personaSummary: summary, styleDirectives: directives },
-        }),
-      }).catch(e => window.toast?.(e.message));
-      twinSummaryDraft = null; twinDirectivesDraft = null; twinCapDraft = null;
-      window.toast?.('Saved Overseer Twin profile.');
-      await refresh();
+      try {
+        await req('/api/twin', {
+          method: 'PATCH',
+          body: JSON.stringify({
+            maxAutopilotTurns: cap,
+            profile: { personaSummary: summary, styleDirectives: directives },
+          }),
+        });
+        twinSummaryDraft = null; twinDirectivesDraft = null; twinCapDraft = null;
+        window.toast?.('Saved Overseer Twin profile.');
+        await refresh();
+      } catch (err) {
+        window.toast?.(err?.message || 'Could not save Overseer Twin profile.');
+      }
     } else if (action === 'twin-suggest') {
       try {
         twinSuggestions = await req('/api/twin/suggest', { method: 'POST', body: JSON.stringify({}) });

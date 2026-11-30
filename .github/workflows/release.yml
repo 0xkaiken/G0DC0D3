@@ -22,9 +22,13 @@ permissions:
 
 jobs:
   verify:
-    name: Gate · Tests & Smoke
-    runs-on: ubuntu-latest
+    name: Gate · Tests & Deep Smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,14 +39,15 @@ jobs:
           node-version: '22'
 
       - name: Install Linux bubblewrap sandbox
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / -- true
 
-      - name: Run test & smoke suite
-        run: npm test && npm run smoke
+      - name: Run full test, smoke, deep browser & self-opt suites
+        run: npm test && npm run smoke && npm run smoke:deep && npm run bench:self-opt
 
   build-macos:
     name: Package macOS (${{ matrix.arch }})

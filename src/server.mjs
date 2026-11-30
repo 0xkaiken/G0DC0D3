@@ -585,7 +585,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         const MAX_SSE_BUFFER_BYTES = 2 * 1024 * 1024;
         const safeWrite = chunk => {
           if (cleaned || res.writableEnded || res.destroyed) return;
-          if (res.writableLength > MAX_SSE_BUFFER_BYTES) {
+          const queuedBytes = (res.writableLength || 0) + (res.socket?.writableLength || 0);
+          if (queuedBytes > MAX_SSE_BUFFER_BYTES) {
             cleanup();
             try { res.destroy(); } catch {}
             return;
@@ -830,12 +831,12 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,200,result);
         }
         if(req.method==='POST'&&action==='hunk') {
-          const body=await readBody(req, 384 * 1024);
+          const body=await readBody(req, 1280 * 1024);
           const filePath=body.path, content=body.content;
           if(typeof filePath!=='string'||typeof content!=='string')
             throw Object.assign(new Error('Provide path (string) and content (string).'),{status:400});
           if(content.includes('\0')) throw Object.assign(new Error('Hunk content cannot contain NUL bytes.'),{status:400});
-          if(Buffer.byteLength(content)>256*1024)throw Object.assign(new Error('Content exceeds 256 KiB.'),{status:400});
+          if(Buffer.byteLength(content)>1024*1024)throw Object.assign(new Error('Content exceeds 1 MiB.'),{status:400});
           const task=runtime.getTask(id);
           runtime.crew.assertIdle(id);
           if(runtime.sourceChanges.busy(id))throw Object.assign(new Error('Source changes are still settling.'),{status:409});
@@ -1045,7 +1046,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if(req.method==='GET'&&/^\/vendor\/[\w.-]+\.(js|css)$/.test(url.pathname)) {
         const vendorFile=path.join(publicDir,url.pathname.slice(1));
         const mime=url.pathname.endsWith('.css')?'text/css':'text/javascript';
-        try { const served = await serveStaticAsset(req, res, vendorFile, mime, 'public, max-age=86400'); if (served) return; } catch {}
+        try { const served = await serveStaticAsset(req, res, vendorFile, mime, 'no-cache'); if (served) return; } catch {}
       }
       return send(res,404,{error:'Not found'});
     } catch(error) {

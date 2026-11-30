@@ -4,9 +4,10 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { snapshotWorkspace } from '../src/broker.mjs';
+import { Broker, snapshotWorkspace } from '../src/broker.mjs';
 import { previewWorkspace, publishablePath } from '../src/workspaces.mjs';
 import { Store } from '../src/store.mjs';
+import { buildContext } from '../src/runtime.mjs';
 import { compileInstructionBlocks } from '../src/prompts.mjs';
 import { HttpProvider } from '../src/providers.mjs';
 import { clampProfileToProvider } from '../src/hypertuner.mjs';
@@ -166,15 +167,91 @@ test('v0.3.5 Security Hardening: browser fail-closed DNS & daemon ports, custom-
 
   const prevSecret = process.env.OPENAI_API_KEY;
   const prevCustom = process.env.MY_CUSTOM_TOKEN;
+  const prevSsh = process.env.SSH_AUTH_SOCK;
+  const prevGcp = process.env.GOOGLE_APPLICATION_CREDENTIALS;
   process.env.OPENAI_API_KEY = 'sk-should-not-leak-northstar';
   process.env.MY_CUSTOM_TOKEN = 'tok-should-not-leak';
+  process.env.SSH_AUTH_SOCK = '/tmp/fake-ssh-agent.sock';
+  process.env.GOOGLE_APPLICATION_CREDENTIALS = '/tmp/fake-gcp-creds.json';
   try {
-    const res = await runShellCommand('echo "KEY=$OPENAI_API_KEY|TOK=$MY_CUSTOM_TOKEN"', os.tmpdir(), { sandbox: false, timeoutMs: 5000 });
+    const res = await runShellCommand('echo "KEY=$OPENAI_API_KEY|TOK=$MY_CUSTOM_TOKEN|SSH=$SSH_AUTH_SOCK|GCP=$GOOGLE_APPLICATION_CREDENTIALS"', os.tmpdir(), { sandbox: false, timeoutMs: 5000 });
     assert.equal(res.exitCode, 0);
     assert.equal(res.stdout.includes('sk-should-not-leak-northstar'), false, 'OPENAI_API_KEY must be scrubbed in North Star host mode');
     assert.equal(res.stdout.includes('tok-should-not-leak'), false, '*_TOKEN env vars must be scrubbed in North Star host mode');
+    assert.equal(res.stdout.includes('fake-ssh-agent'), false, 'SSH_AUTH_SOCK must be scrubbed in North Star host mode');
+    assert.equal(res.stdout.includes('fake-gcp-creds'), false, 'GOOGLE_APPLICATION_CREDENTIALS must be scrubbed in North Star host mode');
   } finally {
     if (prevSecret === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = prevSecret;
     if (prevCustom === undefined) delete process.env.MY_CUSTOM_TOKEN; else process.env.MY_CUSTOM_TOKEN = prevCustom;
+    if (prevSsh === undefined) delete process.env.SSH_AUTH_SOCK; else process.env.SSH_AUTH_SOCK = prevSsh;
+    if (prevGcp === undefined) delete process.env.GOOGLE_APPLICATION_CREDENTIALS; else process.env.GOOGLE_APPLICATION_CREDENTIALS = prevGcp;
+  }
+
+  // 4. Semantic hard-deny fires even when custom ruleset has ZERO deny rules
+  const allowAllOnly = [{ tool: 'process.run', action: 'allow', pattern: '*' }];
+  assert.equal(evaluatePermission(allowAllOnly, 'process.run', { command: 'rm -rf /' }).action, 'deny');
+});
+
+test('v0.3.5 Cycle 1: 300KiB file works in repo.glob/read/patch, 2500-file repo fits 128KiB Turn-1 context, and updateTask skips snapshot rewrite', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-v035-c1-'));
+  const rawWs = path.join(dir, 'ws');
+  await fs.mkdir(rawWs, { recursive: true });
+  const ws = await fs.realpath(rawWs);
+  const store = new Store(path.join(dir, 'data'));
+  const broker = new Broker({ store });
+  try {
+    // 1. 300 KiB file works end-to-end across snapshot, repo.glob, repo.read, repo.patch
+    const bigBody = '// header\n' + 'const line = "0123456789";\n'.repeat(12000) + 'export const tail = 1;\n';
+    assert.ok(Buffer.byteLength(bigBody) > 300 * 1024);
+    await fs.writeFile(path.join(ws, 'large.mjs'), bigBody);
+    const snap = await snapshotWorkspace(ws);
+    const task = store.createTask({
+      id: 't-big-1', title: 'Big File Test', objective: 'Edit large.mjs', workspace: ws,
+      status: 'running', epoch: 1, version: 1, eventSeq: 0, calls: 0,
+      policy: { maxCalls: 20, maxContextBytes: 128 * 1024 },
+      initialSnapshot: snap,
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    });
+    const globRes = await broker.execute('t-big-1', { id: 'c1', name: 'repo.glob', args: { pattern: '**/*.mjs' } }, { epoch: 1 });
+    assert.equal(globRes.ok, true, `repo.glob must handle 300KiB file: ${JSON.stringify(globRes)}`);
+    assert.ok(globRes.files.some(f => f.path === 'large.mjs'));
+    const readRes = await broker.execute('t-big-1', { id: 'c2', name: 'repo.read', args: { path: 'large.mjs', startLine: 1, endLine: 5 } }, { epoch: 1 });
+    assert.equal(readRes.ok, true, `repo.read must handle 300KiB file: ${JSON.stringify(readRes)}`);
+    const patchRes = await broker.execute('t-big-1', { id: 'c3', name: 'repo.patch', args: { path: 'large.mjs', oldText: 'export const tail = 1;', newText: 'export const tail = 2;', expectedHash: readRes.sha256 } }, { epoch: 1 });
+    assert.equal(patchRes.ok, true, `repo.patch must handle 300KiB file: ${JSON.stringify(patchRes)}`);
+
+    // 2. updateTask() does NOT rewrite task_snapshots when initialSnapshot is untouched
+    let persistCalls = 0;
+    const origPersist = store._persistTaskSnapshots.bind(store);
+    store._persistTaskSnapshots = (...args) => { persistCalls++; return origPersist(...args); };
+    store.updateTask('t-big-1', t => { t.calls += 1; return t; }, 'task.tick', { n: 1 });
+    assert.equal(persistCalls, 0, 'updateTask() must NOT call _persistTaskSnapshots when snapshots were not mutated');
+    store._persistTaskSnapshots = origPersist;
+
+    // 3. 2,500-file repo builds a Turn-1 context cleanly inside a tight 128 KiB budget
+    const fakeFiles = Array.from({ length: 2500 }, (_, i) => ({
+      path: `src/dir${i % 25}/file_${String(i).padStart(4, '0')}.mjs`,
+      sha256: 'a'.repeat(64),
+      bytes: 512,
+      content: `export const f${i} = ${i};\n`,
+    }));
+    const ctx = buildContext({
+      task: { ...task, objective: 'Inspect @src/dir0/file_0000.mjs across this 2500-file repo' },
+      provider: { id: 'local:test', model: 'qwen', kind: 'http', maxContextBytes: 128 * 1024 },
+      history: [],
+      totalHistoryCount: 0,
+      files: fakeFiles,
+      snapshotHash: 'b'.repeat(64),
+      learning: null,
+      memories: [],
+    });
+    assert.ok(ctx.manifest.bytes <= 128 * 1024, `2500-file context exceeded 128 KiB: ${ctx.manifest.bytes}`);
+    assert.equal(ctx.manifest.totalWorkspaceFiles, 2500);
+    assert.ok(ctx.manifest.directorySummary && ctx.manifest.directorySummary['src/'] === 2500);
+    assert.ok(ctx.manifest.includedFiles.includes('src/dir0/file_0000.mjs'), 'Prioritized @file must still be included');
+  } finally {
+    await broker.close();
+    store.close();
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });

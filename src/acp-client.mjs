@@ -11,7 +11,7 @@ import { runCommand } from './runner.mjs';
 
 const ACP_PROTOCOL_VERSION = 1;
 const MAX_STDERR_BYTES = 8192;
-const MAX_WRITE_BYTES = 256 * 1024;
+const MAX_WRITE_BYTES = 1024 * 1024;
 const MAX_TERMINAL_OUTPUT_BYTES = 65536;
 const MAX_ACTIVE_TERMINALS = 4;
 const MAX_TRACKED_TERMINALS = 16;

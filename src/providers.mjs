@@ -1675,12 +1675,14 @@ export class HttpProvider {
     const maxOutputTokens = Math.min(boosted, parameterLimits(this).fields.max_tokens.max);
     const tools = context.tools ?? canonicalTools;
     let prompt = compileTaskContext({ ...context, tools });
-    let instructions = compileInstructions(context);
+    let { staticPrefix: staticInstructions, dynamicTail: dynamicInstructions } = compileInstructionBlocks(context);
+    let instructions = `${staticInstructions}${dynamicInstructions}`;
     let partial = String(partialText || '');
     let secretsRedacted = 0;
     if (!gate.posture.skipSecretRedaction && privacy?.redactOutboundSecrets !== false) {
-      const cleaned = redactOutboundValue([prompt, instructions, partial], extraSecrets || environmentSecrets());
-      [prompt, instructions, partial] = cleaned.value;
+      const cleaned = redactOutboundValue([prompt, staticInstructions, dynamicInstructions, partial], extraSecrets || environmentSecrets());
+      [prompt, staticInstructions, dynamicInstructions, partial] = cleaned.value;
+      instructions = `${staticInstructions}${dynamicInstructions}`;
       secretsRedacted = cleaned.count;
     }
     const headers = { 'content-type': 'application/json', ...this.headers };
@@ -1690,9 +1692,13 @@ export class HttpProvider {
       endpoint = this.baseUrl.replace(/\/$/, '') + '/messages';
       if (key) headers['x-api-key'] = key;
       headers['anthropic-version'] = '2023-06-01';
+      const anthropicSystem = [];
+      if (staticInstructions) anthropicSystem.push({ type: 'text', text: staticInstructions, cache_control: { type: 'ephemeral' } });
+      if (dynamicInstructions) anthropicSystem.push({ type: 'text', text: dynamicInstructions });
+      if (!anthropicSystem.length) anthropicSystem.push({ type: 'text', text: instructions, cache_control: { type: 'ephemeral' } });
       body = {
         model: this.model, max_tokens: maxOutputTokens,
-        system: [{ type: 'text', text: instructions, cache_control: { type: 'ephemeral' } }],
+        system: anthropicSystem,
         messages: [
           { role: 'user', content: prompt },
           { role: 'assistant', content: partial },

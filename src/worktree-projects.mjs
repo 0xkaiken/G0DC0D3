@@ -117,7 +117,7 @@ export class WorktreeProjects {
     const task = this.store.requireTask(chatId);
     if (task.workspaceKind !== 'conversation' || typeof message !== 'string' || !message.trim() || message.length > 12000 ||
         typeof messageId !== 'string' || !/^[\w-]{1,120}$/.test(messageId)) throw new Error('Choose a chat and enter a build request.');
-    const prior = this.db.prepare("SELECT json_extract(data,'$.data.message') AS message FROM events WHERE task_id=? AND json_extract(data,'$.type')='code.intent' AND json_extract(data,'$.data.id')=? LIMIT 1").get(chatId, messageId);
+    const prior = this.db.prepare("SELECT json_extract(data,'$.data.message') AS message FROM events WHERE task_id=? AND type='code.intent' AND json_extract(data,'$.data.id')=? LIMIT 1").get(chatId, messageId);
     if (prior) {
       if (prior.message !== message.trim()) throw conflict('This message ID belongs to a different build request.');
       return task;
