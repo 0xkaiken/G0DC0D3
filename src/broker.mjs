@@ -102,10 +102,11 @@ export function compileGlob(pattern) {
   if (typeof pattern !== 'string' || !pattern.length || pattern.length > 200 || pattern.includes('\0') || pattern.includes('\\') || pattern.startsWith('/')) {
     throw error('INVALID_TOOL', 'Glob pattern must be a bounded repository-relative pattern without backslashes or NUL bytes.');
   }
-  if (pattern.split('/').some(segment => segment === '..')) {
+  const stripped = pattern.replace(/^(?:\.\/)+/, '');
+  if (!stripped || stripped.split('/').some(segment => segment === '..')) {
     throw error('INVALID_TOOL', 'Glob pattern cannot contain parent directory traversal.');
   }
-  const normalized = pattern.replace(/(?:\*\*\/)+/g, '**/').replace(/\*{3,}/g, '**');
+  const normalized = stripped.replace(/(?:\*\*\/)+/g, '**/').replace(/\*{3,}/g, '**');
   let wildcardCount = 0;
   const validateSegment = (segment, allowBraces) => {
     for (let i = 0; i < segment.length; i++) {
@@ -294,7 +295,9 @@ export async function evaluateBounded(evaluator, task, { signal, timeoutMs = eva
 
 export async function scopedPath(workspace, relative, { writing = false, withStat = false } = {}) {
   if (typeof relative !== 'string' || !relative || relative.includes('\0') || path.isAbsolute(relative) || relative.includes('\\')) throw error('PATH_DENIED', 'Use a nonempty repository-relative path.');
-  const components = relative.split('/');
+  const cleaned = relative.replace(/^(?:\.\/)+/, '');
+  if (!cleaned) throw error('PATH_DENIED', 'Use a nonempty repository-relative path.');
+  const components = cleaned.split('/');
   if (components.some(part => {
     const lower = part.toLowerCase();
     return !part || part === '.' || part === '..' || excluded.has(lower) || lower.startsWith('.g0d-write-');
@@ -886,7 +889,7 @@ export class Broker {
         const inspected = await scopedPath(task.workspace, call.args.path, { withStat: true });
         const previous = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
         const preHash = sha256(previous);
-        if (call.args.expectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed since the expected snapshot; read it again.');
+        if (call.args.expectedHash !== undefined && call.args.expectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed since the expected snapshot; read it again.');
         operation.preHash = preHash;
         operation.postHash = null;
         this.store.putOperation(operation);
@@ -916,7 +919,7 @@ export class Broker {
         if (dst.stat && !isCaseOnlyRename) throw error('PATH_EXISTS', 'Destination file already exists.');
         const previous = await readBoundedFile(src.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: src.stat });
         const preHash = sha256(previous);
-        if (call.args.expectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'Source file changed since the expected snapshot; read it again.');
+        if (call.args.expectedHash !== undefined && call.args.expectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'Source file changed since the expected snapshot; read it again.');
         operation.preHash = preHash;
         operation.postHash = preHash;
         operation.bytes = previous.length;
