@@ -1078,6 +1078,7 @@ export class Broker {
           timeoutMs: call.args.timeoutMs || 15000,
           signal,
           privacy: outbound?.privacy || null,
+          writablePaths: task?.workspace ? [task.workspace] : [],
         });
         if (!callRes.ok) {
           throw error(callRes.error?.code || 'MCP_TOOL_ERROR', callRes.error?.message || 'MCP tool call failed.');

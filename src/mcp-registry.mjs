@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { existsSync, promises as fs, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, promises as fs, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 
 /**
  * @typedef {Object} McpCatalogEntry
@@ -187,14 +187,18 @@ function killChildGroup(child) {
 /**
  * Wrap an MCP stdio process launch in an OS-enforced deny-network sandbox when Airgap (`localOnly`)
  * is active. Fails closed if no OS network sandbox is available on the host platform.
+ * On Linux (`bwrap`), explicitly bind-mounts server scripts/files read-only and authorized
+ * directories (directory args + caller `writablePaths`) read-write while retaining `--unshare-net`.
  * @param {string} command
  * @param {string[]} args
  * @param {boolean} localOnly
+ * @param {{ platform?: string, bwrapPath?: string, writablePaths?: string[], readablePaths?: string[] }} [opts]
  * @returns {{ ok: true, command: string, args: string[] } | { ok: false, code: string, message: string }}
  */
-function resolveMcpSpawnCommand(command, args, localOnly) {
+export function resolveMcpSpawnCommand(command, args, localOnly, opts = {}) {
   if (!localOnly) return { ok: true, command, args };
-  if (process.platform === 'darwin') {
+  const platform = opts.platform || process.platform;
+  if (platform === 'darwin') {
     if (!existsSync('/usr/bin/sandbox-exec')) {
       return { ok: false, code: 'ISOLATION_UNAVAILABLE', message: 'Airgap MCP execution requires macOS sandbox-exec (not found).' };
     }
@@ -204,18 +208,54 @@ function resolveMcpSpawnCommand(command, args, localOnly) {
       args: ['-p', '(version 1)(allow default)(deny network*)', command, ...args],
     };
   }
-  if (process.platform === 'linux') {
-    const bwrap = ['/usr/bin/bwrap', '/bin/bwrap'].find(p => existsSync(p));
+  if (platform === 'linux') {
+    const bwrap = opts.bwrapPath || ['/usr/bin/bwrap', '/bin/bwrap'].find(p => existsSync(p));
     if (!bwrap) {
       return { ok: false, code: 'ISOLATION_UNAVAILABLE', message: 'Airgap MCP execution requires Linux bubblewrap (bwrap).' };
     }
-    return {
-      ok: true,
-      command: bwrap,
-      args: ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--unshare-net', '--die-with-parent', '--', command, ...args],
+    /** @type {string[]} */
+    const bwrapArgs = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp'];
+    /** @type {Map<string, 'ro' | 'rw'>} */
+    const mounts = new Map();
+    /**
+     * @param {string} rawPath
+     * @param {'ro' | 'rw'} mode
+     */
+    const addMount = (rawPath, mode) => {
+      if (typeof rawPath !== 'string' || !rawPath || !path.isAbsolute(rawPath)) return;
+      const normalized = path.resolve(rawPath);
+      if (normalized === '/' || normalized === '/dev' || normalized === '/proc' || normalized === '/tmp') return;
+      if (!existsSync(normalized)) return;
+      if (mounts.get(normalized) === 'rw') return;
+      mounts.set(normalized, mode);
+      try {
+        const real = realpathSync(normalized);
+        if (real && real !== normalized && real !== '/' && real !== '/tmp' && mounts.get(real) !== 'rw') {
+          mounts.set(real, mode);
+        }
+      } catch {}
     };
+    // Explicitly mount server script/file arguments read-only and directory arguments read-write
+    for (const candidate of [command, ...args]) {
+      if (typeof candidate !== 'string' || !path.isAbsolute(candidate) || !existsSync(candidate)) continue;
+      try {
+        const st = statSync(candidate);
+        addMount(candidate, st.isDirectory() ? 'rw' : 'ro');
+      } catch {}
+    }
+    if (Array.isArray(opts.readablePaths)) {
+      for (const p of opts.readablePaths) addMount(p, 'ro');
+    }
+    if (Array.isArray(opts.writablePaths)) {
+      for (const p of opts.writablePaths) addMount(p, 'rw');
+    }
+    for (const [mountPath, mode] of mounts.entries()) {
+      bwrapArgs.push(mode === 'rw' ? '--bind' : '--ro-bind', mountPath, mountPath);
+    }
+    bwrapArgs.push('--unshare-net', '--die-with-parent', '--', command, ...args);
+    return { ok: true, command: bwrap, args: bwrapArgs };
   }
-  return { ok: false, code: 'ISOLATION_UNAVAILABLE', message: `Airgap MCP network isolation is unavailable on platform "${process.platform}".` };
+  return { ok: false, code: 'ISOLATION_UNAVAILABLE', message: `Airgap MCP network isolation is unavailable on platform "${platform}".` };
 }
 
 /**
@@ -536,10 +576,10 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
  * @param {McpServerConfig} server
  * @param {string} toolName
  * @param {Record<string, any>} [toolArgs]
- * @param {{ timeoutMs?: number, signal?: AbortSignal | null, privacy?: any }} [opts]
+ * @param {{ timeoutMs?: number, signal?: AbortSignal | null, privacy?: any, writablePaths?: string[] }} [opts]
  * @returns {Promise<{ ok: boolean, content?: string, isError?: boolean, error?: { code: string, message: string } }>}
  */
-export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeoutMs = 15000, signal = null, privacy = null } = {}) {
+export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeoutMs = 15000, signal = null, privacy = null, writablePaths = [] } = {}) {
   const baseCmd = path.basename(String(server?.command || ''));
   if (!baseCmd || !ALLOWED_COMMANDS.has(baseCmd)) {
     return { ok: false, error: { code: 'MCP_INVALID_COMMAND', message: `Unsupported MCP command "${baseCmd || server?.command}".` } };
@@ -553,7 +593,7 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
   if (signal?.aborted) {
     return { ok: false, error: { code: 'MCP_CANCELLED', message: 'MCP tool call cancelled before dispatch.' } };
   }
-  const launch = resolveMcpSpawnCommand(server.command, Array.isArray(server.args) ? server.args : [], Boolean(privacy?.localOnly));
+  const launch = resolveMcpSpawnCommand(server.command, Array.isArray(server.args) ? server.args : [], Boolean(privacy?.localOnly), { writablePaths });
   if (launch.ok === false) {
     return { ok: false, error: { code: launch.code, message: launch.message } };
   }

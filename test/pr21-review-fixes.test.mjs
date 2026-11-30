@@ -11,6 +11,7 @@ import {
   probeMcpServer,
   callMcpServerTool,
   upsertMcpServer,
+  resolveMcpSpawnCommand,
 } from '../src/mcp-registry.mjs';
 import { Broker } from '../src/broker.mjs';
 import { Store } from '../src/store.mjs';
@@ -577,6 +578,213 @@ test('[P2-1] Release packaging includes bin/g0d wrapper and /api/cli/g0d-status 
     assert.ok(body.binTarget && (body.binTarget.endsWith('g0d.mjs') || body.binTarget.endsWith('g0d')));
   } finally {
     await app.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+// ── [P1 Follow-Up] Dream per-response provider pricing across provider switches ──
+test('[P1 Follow-Up] Dream spend accounting prices each response by its own provider across switches', async () => {
+  const expensive = { id: 'exp-prov', label: 'Expensive', pricing: { inputPer1M: 10, outputPer1M: 0 } };
+  const cheap = { id: 'cheap-prov', label: 'Cheap', pricing: { inputPer1M: 1, outputPer1M: 0 } };
+  const providersMap = new Map([['exp-prov', expensive], ['cheap-prov', cheap]]);
+
+  const mixedEvents = [
+    { type: 'model.response', data: { providerId: 'exp-prov', response: { usage: { input_tokens: 1_000_000, output_tokens: 0 } } } }, // $10
+    { type: 'model.response', data: { providerId: 'cheap-prov', response: { usage: { input_tokens: 1_000_000, output_tokens: 0 } } } }, // $1
+  ];
+  // Even when final/fallback provider is the cheap one, total must be $11 (not $2!)
+  const { costUsd, inTok } = computeTaskSpendUsd(mixedEvents, cheap, 'cheap-prov', providersMap);
+  assert.equal(inTok, 2_000_000);
+  assert.equal(Math.round(costUsd * 100) / 100, 11.0, `Expected $11.00 across mixed providers, got $${costUsd}`);
+
+  // End-to-end fallback between providers: expensive turn 1 ($10) -> fallback to cheap provider -> watchdog/final accounting records >=$10 and stops at $5 budget
+  const dir = await makeTempDir('g0d-p1-dream-mixed-');
+  const dataDir = path.join(dir, 'data');
+  await fs.mkdir(dataDir, { recursive: true });
+  let expCalls = 0;
+  let cheapCalls = 0;
+  const runtimeProviders = new Map([
+    ['exp-prov', {
+      id: 'exp-prov',
+      label: 'Expensive',
+      pricing: { inputPer1M: 10, outputPer1M: 0 },
+      available: true,
+      async turn() {
+        expCalls++;
+        if (expCalls === 1) {
+          return {
+            type: 'tool',
+            calls: [{ id: 't1', name: 'repo.list', args: {} }],
+            usage: { input_tokens: 400_000, output_tokens: 0 }, // $4.00 (below $5 cap)
+          };
+        }
+        const err = new Error('Simulated provider outage');
+        err.code = 'PROVIDER_UNAVAILABLE';
+        throw err;
+      },
+    }],
+    ['cheap-prov', {
+      id: 'cheap-prov',
+      label: 'Cheap',
+      pricing: { inputPer1M: 1, outputPer1M: 0 },
+      available: true,
+      async turn() {
+        cheapCalls++;
+        return {
+          type: 'message',
+          finish: 'done',
+          text: 'Completed after fallback.',
+          usage: { input_tokens: 1_500_000, output_tokens: 0 }, // $1.50 -> total $5.50 >= $5.00 cap
+        };
+      },
+    }],
+  ]);
+
+  const runtime = new Runtime({ providers: runtimeProviders, dataDir });
+  const dreams = new DreamManager({ dataDir, runtime, providers: runtimeProviders });
+  await dreams.init();
+  try {
+    const created = await dreams.createDream({
+      title: 'Mixed Provider Budget Dream',
+      objective: 'Test per-response pricing across provider fallback',
+      providerId: 'exp-prov',
+      maxCycles: 3,
+      maxBudgetUsd: 5.0,
+      pace: 'full_send',
+    });
+    await dreams.startDream(created.id);
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const cur = dreams.getDream(created.id);
+      if (cur.status === 'completed') break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    const finalDream = dreams.getDream(created.id);
+    assert.equal(finalDream.status, 'completed');
+    assert.equal(finalDream.currentCycle, 1, 'Should stop after Cycle 1 once combined $5.50 spend hits $5 cap');
+    assert.ok(cheapCalls >= 1, 'Should have fallen back to cheap-prov');
+    assert.ok(finalDream.spentUsd >= 5.4 && finalDream.spentUsd <= 5.6, `Expected ~$5.50 mixed spend, got $${finalDream.spentUsd}`);
+  } finally {
+    await dreams.shutdown();
+    runtime.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+// ── [P2 Follow-Up] Dream imports preserve executable permissions ──
+test('[P2 Follow-Up] Dreams preserve executable bit on imported scripts (e.g. ./build.sh)', async () => {
+  const dir = await makeTempDir('g0d-p2-dream-exec-');
+  const sourceDir = path.join(dir, 'source');
+  const dataDir = path.join(dir, 'data');
+  await fs.mkdir(sourceDir, { recursive: true });
+  await fs.mkdir(dataDir, { recursive: true });
+
+  const scriptSrc = path.join(sourceDir, 'build.sh');
+  await fs.writeFile(scriptSrc, '#!/bin/sh\necho "build-ok"\n', { encoding: 'utf8', mode: 0o755 });
+  await fs.chmod(scriptSrc, 0o755);
+  await fs.writeFile(path.join(sourceDir, 'README.md'), '# Repo\n', { encoding: 'utf8', mode: 0o644 });
+
+  const providers = new Map([
+    ['mock-exec', {
+      id: 'mock-exec',
+      label: 'Mock',
+      available: true,
+      async turn() {
+        return { type: 'message', finish: 'done', text: 'Done.', usage: { input_tokens: 10, output_tokens: 5 } };
+      },
+    }],
+  ]);
+  const runtime = new Runtime({ providers, dataDir });
+  const dreams = new DreamManager({ dataDir, runtime, providers });
+  await dreams.init();
+  try {
+    const created = await dreams.createDream({
+      title: 'Exec Bit Dream',
+      objective: 'Verify executable scripts stay executable',
+      sourceDir,
+      providerId: 'mock-exec',
+      maxCycles: 1,
+      maxBudgetUsd: 5,
+      pace: 'full_send',
+    });
+    await dreams.startDream(created.id);
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const cur = dreams.getDream(created.id);
+      if (cur.status === 'completed' || cur.cycles.length >= 1) break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    const importedScript = path.join(dataDir, 'dream-workspaces', created.id, 'build.sh');
+    const st = await fs.stat(importedScript);
+    assert.ok((st.mode & 0o100) !== 0, `Expected owner-executable bit on build.sh, got mode ${(st.mode & 0o777).toString(8)}`);
+    const { stdout } = await execFileAsync(importedScript, []);
+    assert.equal(stdout.trim(), 'build-ok');
+  } finally {
+    await dreams.shutdown();
+    runtime.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+// ── [P2 Follow-Up] Linux bwrap mounts server files + authorized writable dirs while keeping --unshare-net ──
+test('[P2 Follow-Up] Linux MCP Airgap mounts server scripts ro and writable dirs rw alongside --unshare-net', async () => {
+  const dir = await makeTempDir('g0d-p2-bwrap-mounts-');
+  const workDir = path.join(dir, 'workspace');
+  await fs.mkdir(workDir, { recursive: true });
+  const scriptPath = path.join(dir, 'fs-mcp.mjs');
+  const code = `
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+const workDir = process.argv[2];
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fs-mcp', version: '1.0.0' } } }) + '\\n');
+  } else if (msg.method === 'tools/call') {
+    const filePath = path.join(workDir, 'out.txt');
+    fs.writeFileSync(filePath, 'written-in-airgap', 'utf8');
+    const readBack = fs.readFileSync(filePath, 'utf8');
+    let netBlocked = false;
+    try {
+      await fetch('http://127.0.0.1:9/', { signal: AbortSignal.timeout(500) });
+    } catch {
+      netBlocked = true;
+    }
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify({ readBack, netBlocked }) }] } }) + '\\n');
+  }
+});
+`;
+  await fs.writeFile(scriptPath, code, 'utf8');
+
+  try {
+    // Verify Linux bwrap args explicitly mount scriptPath (--ro-bind), workDir (--bind), and --unshare-net
+    const linuxLaunch = resolveMcpSpawnCommand('node', [scriptPath, workDir], true, {
+      platform: 'linux',
+      bwrapPath: '/usr/bin/bwrap',
+      writablePaths: [workDir],
+    });
+    assert.equal(linuxLaunch.ok, true);
+    assert.ok(linuxLaunch.args.includes('--unshare-net'), 'Linux bwrap must retain --unshare-net');
+    const roIdx = linuxLaunch.args.indexOf(scriptPath);
+    assert.ok(roIdx > 0 && linuxLaunch.args[roIdx - 1] === '--ro-bind', `Expected --ro-bind for scriptPath in ${JSON.stringify(linuxLaunch.args)}`);
+    const rwIdx = linuxLaunch.args.indexOf(workDir);
+    assert.ok(rwIdx > 0 && linuxLaunch.args[rwIdx - 1] === '--bind', `Expected --bind for writable workDir in ${JSON.stringify(linuxLaunch.args)}`);
+
+    // Live execution on host OS (macOS Seatbelt or Linux bwrap): local read/write succeeds while network is blocked
+    const res = await callMcpServerTool(
+      { name: 'fs-mcp', command: 'node', args: [scriptPath, workDir] },
+      'fs_roundtrip',
+      {},
+      { privacy: { localOnly: true }, writablePaths: [workDir] },
+    );
+    assert.equal(res.ok, true, `Airgap local FS tool should succeed: ${JSON.stringify(res)}`);
+    const parsed = JSON.parse(res.content);
+    assert.equal(parsed.readBack, 'written-in-airgap');
+    assert.equal(parsed.netBlocked, true);
+  } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

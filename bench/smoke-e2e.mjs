@@ -424,7 +424,7 @@ async function stageHttpServer(rootDir) {
     const staticPaths = [
       ['/', 'text/html', 'plan-ready-banner'],
       ['/app.js', 'text/javascript', 'approvePlanAndBuild'],
-      ['/workspace.css', 'text/css', '.plan-ready-banner'],
+      ['/responsive-polish.css', 'text/css', '.plan-ready-banner'],
       ['/message-format.js', 'text/javascript', 'md-task-item'],
       ['/styles.css', 'text/css', '--violet']
     ];

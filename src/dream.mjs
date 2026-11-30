@@ -31,19 +31,36 @@ function resolveModelPricing(provider, providerId) {
   return { inputPer1M: 2.5, outputPer1M: 10.0 };
 }
 
-export function computeTaskSpendUsd(taskEvents, provider, providerId) {
-  const { inputPer1M, outputPer1M } = resolveModelPricing(provider, providerId);
+function lookupProvider(providersMap, id) {
+  if (!providersMap || !id) return null;
+  if (typeof providersMap.get === 'function') return providersMap.get(id) || null;
+  if (typeof providersMap === 'object') return providersMap[id] || null;
+  return null;
+}
+
+export function computeTaskSpendUsd(taskEvents, fallbackProvider = null, fallbackProviderId = '', providersMap = null) {
   let inTok = 0;
   let outTok = 0;
+  let costUsd = 0;
   for (const ev of taskEvents) {
     if (ev?.type !== 'model.response') continue;
     const evBody = ev?.data || ev?.payload;
     if (!evBody) continue;
     const u = normalizeUsageTokens(evBody.response?.usage || evBody.usage);
+    if (u.input === 0 && u.output === 0) continue;
     inTok += u.input;
     outTok += u.output;
+    const evProviderId = String(evBody.providerId || evBody.response?.providerId || fallbackProviderId || '');
+    const evModel = String(evBody.model || evBody.response?.model || '');
+    const matchedProvider = lookupProvider(providersMap, evProviderId)
+      || (fallbackProvider && (!evProviderId || evProviderId === fallbackProviderId || evProviderId === fallbackProvider?.id) ? fallbackProvider : null);
+    const effectiveProvider = evModel
+      ? { ...(matchedProvider || {}), id: evProviderId || matchedProvider?.id || '', model: evModel }
+      : (matchedProvider || { id: evProviderId, model: evModel });
+    const { inputPer1M, outputPer1M } = resolveModelPricing(effectiveProvider, evProviderId);
+    costUsd += ((u.input * inputPer1M) + (u.output * outputPer1M)) / 1_000_000;
   }
-  return { inTok, outTok, costUsd: ((inTok * inputPer1M) + (outTok * outputPer1M)) / 1_000_000 };
+  return { inTok, outTok, costUsd };
 }
 
 const execFileAsync = promisify(execFile);
@@ -894,7 +911,7 @@ export class DreamManager {
               for (const file of preview.files) {
                 const dest = path.join(workspace, file.path);
                 await fs.mkdir(path.dirname(dest), { recursive: true });
-                await fs.writeFile(dest, file.content, 'utf8');
+                await fs.writeFile(dest, file.content, { encoding: 'utf8', mode: file.executable ? 0o700 : 0o600 });
               }
             }
             await gitInit(workspace).catch(() => {});
@@ -939,7 +956,7 @@ export class DreamManager {
                 if (midRunBudgetHit || !delta) return;
                 if (delta.type === 'turn_start' || delta.type === 'tool.completed') {
                   const liveEvents = this.runtime.store?.getEvents?.(task.id) || [];
-                  const { costUsd } = computeTaskSpendUsd(liveEvents, activeProvider, task.providerId || dream.providerId);
+                  const { costUsd } = computeTaskSpendUsd(liveEvents, activeProvider, task.providerId || dream.providerId, provMap);
                   if ((Number(dream.spentUsd || 0) + costUsd) >= Number(dream.maxBudgetUsd)) {
                     midRunBudgetHit = true;
                     try { this.runtime.pause(task.id); } catch {}
@@ -967,7 +984,7 @@ export class DreamManager {
           let cycleCostUsd = Number(done?.usage?.costUsd ?? done?.accounting?.costUsd ?? done?.costUsd ?? 0);
           if ((!Number.isFinite(cycleCostUsd) || cycleCostUsd <= 0) && !dream.localOnly) {
             const taskEvents = this.runtime.store?.getEvents?.(task.id) || [];
-            const computed = computeTaskSpendUsd(taskEvents, usedProvider, usedProviderId);
+            const computed = computeTaskSpendUsd(taskEvents, usedProvider, usedProviderId, provMap);
             if (computed.inTok === 0 && computed.outTok === 0 && (prompt.length || rawReply.length)) {
               const { inputPer1M, outputPer1M } = resolveModelPricing(usedProvider, usedProviderId);
               cycleCostUsd = ((Math.ceil(prompt.length / 4) * inputPer1M) + (Math.ceil(rawReply.length / 4) * outputPer1M)) / 1_000_000;
