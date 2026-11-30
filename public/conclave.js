@@ -1546,7 +1546,7 @@
             <span class="conclave-role-chip">Contender ${esc(c.slot)}</span>
             <span class="conclave-status-pill tone-${isWinner ? 'gold' : c.status === 'completed' ? 'sage' : 'violet'}">${esc(isCrowned ? '👑 Crowned' : isWinner ? '♛ Winner' : c.status)}</span>
           </header>
-          <strong class="conclave-card-model">${esc(displayName)}</strong>
+          <strong class="conclave-card-model">${!hideNames && window.G0DModelIcons ? window.G0DModelIcons.svg({ id: c.providerId, label: c.label }, { size: 14 }) : ''}<span>${esc(displayName)}</span></strong>
           <p class="conclave-card-meta">${fmtMs(c.durationMs)}${c.grade ? ` · Score ${c.grade.total}/15 (F${c.grade.fidelity} C${c.grade.completeness} L${c.grade.clarity})` : ''}</p>
           ${c.grade?.reason ? `<p class="conclave-card-tail">${esc(c.grade.reason)}</p>` : ''}
           ${canCrown ? `<footer class="conclave-card-foot"><button type="button" class="button ${isCrowned ? 'button-primary' : 'button-secondary'} race-crown-btn" data-conclave-crown="${esc(c.providerId)}" data-conclave-race-id="${esc(raceId)}">${isCrowned ? '👑 Crowned (+Elo)' : '👑 Crown Winner'}</button></footer>` : ''}
@@ -1557,7 +1557,7 @@
             <span class="conclave-role-chip">Tastemaker Judge</span>
             <span class="conclave-status-pill tone-amber">${esc(arena.judge.status)}</span>
           </header>
-          <strong class="conclave-card-model">${esc(hideNames ? 'Blind Judge' : arena.judge.label)}</strong>
+          <strong class="conclave-card-model">${!hideNames && window.G0DModelIcons ? window.G0DModelIcons.svg({ id: arena.judge.providerId, label: arena.judge.label }, { size: 14 }) : ''}<span>${esc(hideNames ? 'Blind Judge' : arena.judge.label)}</span></strong>
           <p class="conclave-card-tail">${esc(arena.note || 'Evaluates drafts blindly for fidelity, completeness, and clarity.')}</p>
         </article>` : ''}</div>`);
       return;
@@ -1614,7 +1614,7 @@
           </div>
           <span class="conclave-status-pill tone-${st.tone}">${esc(w.tool && st.active ? w.tool : st.label)}</span>
         </header>
-        <strong class="conclave-card-model">${esc(shortModel(w.modelLabel || w.providerId || 'Auto'))}</strong>
+        <strong class="conclave-card-model">${window.G0DModelIcons ? window.G0DModelIcons.svg({ id: w.providerId, label: w.modelLabel }, { size: 14 }) : ''}<span>${esc(shortModel(w.modelLabel || w.providerId || 'Auto'))}</span></strong>
         <p class="conclave-card-meta">${esc(`${w.calls || 0} call${w.calls === 1 ? '' : 's'} · ${fmtMs(w.durationMs)}${costBits}`)}</p>
         <p class="conclave-card-tail">${esc(snippet.slice(0, 180))}</p>
         ${files.length ? `<div class="conclave-file-chips">${files.map(f => `<span class="conclave-file-chip ${conflictFiles.has(f) ? 'is-conflict' : ''}">${esc(f.split('/').pop())}</span>`).join('')}</div>` : ''}

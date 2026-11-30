@@ -410,6 +410,14 @@ function providerById(id) {
     || openrouterCatalog.models.find(model => model.id === id)
     || DIRECT_CATALOG_KEYS.map(k => directCatalogs[k].models.find(model => model.id === id)).find(Boolean);
 }
+function modelBrandSvg(input, size = 14, className = '') {
+  if (!window.G0DModelIcons) return '';
+  if (state.modelBrands && window.__G0D_MODEL_BRANDS !== state.modelBrands) {
+    window.__G0D_MODEL_BRANDS = state.modelBrands;
+  }
+  const resolved = typeof input === 'string' ? (providerById(input) || input) : input;
+  return window.G0DModelIcons.svg(resolved, { size, className });
+}
 function liveProviders() { return state.providers.filter(provider => provider.kind !== 'scripted' && provider.available !== false); }
 function newConversationProviders() {
   const live = liveProviders();
@@ -683,6 +691,19 @@ function renderComposer() {
   const pendingNextId = task && Array.isArray(task.pendingProviders) && task.pendingProviders.length ? task.pendingProviders[0] : null;
   const currentModelLabel = task ? providerById(task.providerId)?.label || task.providerId || preferred?.label || 'Auto' : preferred?.label || 'Connect model';
   const pendingNextLabel = pendingNextId ? (providerById(pendingNextId)?.label || pendingNextId) : '';
+  const activeModelObj = race
+    ? 'conclave'
+    : pendingNextId
+      ? (providerById(pendingNextId) || pendingNextId)
+      : (task ? (providerById(task.providerId) || task.providerId || preferred) : preferred);
+  const composerModelIconEl = $('#composer-model-icon');
+  if (composerModelIconEl && window.G0DModelIcons) {
+    const brandId = window.G0DModelIcons.resolveBrand(activeModelObj);
+    if (composerModelIconEl.dataset.brandKey !== brandId) {
+      composerModelIconEl.dataset.brandKey = brandId;
+      composerModelIconEl.innerHTML = window.G0DModelIcons.svg(brandId, { size: 14 });
+    }
+  }
   setText('#composer-model-label', race ? `${race.models?.length || 2} Conclave writers` : pendingNextLabel ? `Next: ${pendingNextLabel}` : currentModelLabel);
   $('#composer-model').classList.toggle('is-queued-model', Boolean(pendingNextLabel && !race));
   $('#composer-project').title = attachedPending
@@ -3297,7 +3318,7 @@ function renderOpenRouterCatalog() {
     const actions = isAdded
       ? `<button type="button" class="button button-secondary openrouter-row-btn" data-or-use="${escapeHTML(m.id)}" ${busy || routeBusy ? 'disabled' : ''}>Use</button>${addedCount > 1 ? `<button type="button" class="button button-quiet openrouter-row-btn" data-or-remove="${escapeHTML(m.model)}" ${busy ? 'disabled' : ''}>Remove</button>` : ''}`
       : `<button type="button" class="button button-secondary openrouter-row-btn" data-or-add="${escapeHTML(m.model)}" ${busy ? 'disabled' : ''}>${busy ? 'Adding…' : '+ Add'}</button>`;
-    return `<div class="openrouter-row ${isAdded ? 'is-added' : ''}"><div class="openrouter-row-info"><strong>${escapeHTML(m.name || m.model)}</strong><small>${escapeHTML(metaParts)}</small></div><div class="openrouter-row-actions">${actions}</div></div>`;
+    return `<div class="openrouter-row ${isAdded ? 'is-added' : ''}"><div class="openrouter-row-info"><strong>${modelBrandSvg(m, 14)}<span>${escapeHTML(m.name || m.model)}</span></strong><small>${escapeHTML(metaParts)}</small></div><div class="openrouter-row-actions">${actions}</div></div>`;
   }).join('');
   const tail = filtered.length > limit ? `<p class="field-help openrouter-list-more">Showing ${limit} of ${filtered.length} matching models — type to narrow the list.</p>` : '';
   listEl.innerHTML = rows + tail;
@@ -3366,7 +3387,7 @@ function renderDirectProviderCatalog(provider) {
     const actions = isAdded
       ? `<button type="button" class="button button-secondary openrouter-row-btn" data-direct-use="${escapeHTML(m.id)}" ${busy || routeBusy ? 'disabled' : ''}>Use</button>${addedCount > 1 ? `<button type="button" class="button button-quiet openrouter-row-btn" data-direct-remove="${escapeHTML(m.model)}" data-direct-provider="${escapeHTML(provider)}" ${busy ? 'disabled' : ''}>Remove</button>` : ''}`
       : `<button type="button" class="button button-secondary openrouter-row-btn" data-direct-add="${escapeHTML(m.model)}" data-direct-provider="${escapeHTML(provider)}" ${busy ? 'disabled' : ''}>${busy ? 'Adding…' : '+ Add'}</button>`;
-    return `<div class="openrouter-row ${isAdded ? 'is-added' : ''}"><div class="openrouter-row-info"><strong>${escapeHTML(m.name || m.model)}</strong><small>${escapeHTML(metaParts)}</small></div><div class="openrouter-row-actions">${actions}</div></div>`;
+    return `<div class="openrouter-row ${isAdded ? 'is-added' : ''}"><div class="openrouter-row-info"><strong>${modelBrandSvg(m, 14)}<span>${escapeHTML(m.name || m.model)}</span></strong><small>${escapeHTML(metaParts)}</small></div><div class="openrouter-row-actions">${actions}</div></div>`;
   }).join('');
   const tail = filtered.length > limit ? `<p class="field-help openrouter-list-more">Showing ${limit} of ${filtered.length} matching models — type to narrow the list.</p>` : '';
   listEl.innerHTML = rows + tail;
@@ -4751,7 +4772,7 @@ function renderModelGroups() {
         return `<li class="waterfall-item ${isCurrent ? 'is-active-model' : ''}">
           <button type="button" class="waterfall-pick-btn" data-select-waterfall-model="${escapeHTML(m.id)}" ${modelLock || routeBusy ? 'disabled' : ''} title="${isCurrent ? 'Currently selected model' : escapeHTML(`Click to select ${m.label || m.id} as your active model`)}">
             <span class="waterfall-rank">#${idx + 1}</span>
-            <span class="waterfall-name">${escapeHTML(m.label || m.id)}${isCurrent ? ' <span class="active-model-pill">Active</span>' : ''}</span>
+            <span class="waterfall-name">${modelBrandSvg(m, 14)}<span>${escapeHTML(m.label || m.id)}</span>${isCurrent ? ' <span class="active-model-pill">Active</span>' : ''}</span>
             <span class="waterfall-meta">
               <span class="tier-badge ${tierBadgeClass(m.tier)}" title="${escapeHTML(scoreTitle)}">Est. ${escapeHTML(m.tier || 'B')} · ${escapeHTML(m.intelligence)}</span>
               ${m.observed?.samples ? `<span class="win-badge" title="${escapeHTML(`Observed locally: ${m.observed.wins} wins / ${m.observed.samples} runs (${m.observed.refusals} refusals)`)}">Win ${escapeHTML(m.observed.winRate)}%</span>` : ''}
@@ -5425,7 +5446,7 @@ function renderActivity(events, total = events.length) {
   }).join('');
 }
 
-function conversationMessage({ role, text, time, provider, key, raw, outcome, thinking, attachments }, openDetails) {
+function conversationMessage({ role, text, time, provider, providerObj, key, raw, outcome, thinking, attachments }, openDetails) {
   const title = role === 'user' ? 'You' : '<span class="wordmark" role="img" aria-label="GodMode">GODMODƎ</span>';
   const long = role === 'user' && String(text).length > 1800;
   const expandedKey = `message-${key}`;
@@ -5463,13 +5484,14 @@ function conversationMessage({ role, text, time, provider, key, raw, outcome, th
   const avatarHtml = role === 'system'
     ? '<div class="message-avatar" aria-hidden="true"><svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 6.5v4.5M10 13.5v.5"/></svg></div>'
     : '';
+  const brandTarget = providerObj || provider;
   const authorHtml = isConclave
-    ? `<span class="conclave-msg-badge" title="Multi-model Conclave result">◈ Conclave</span>${provider ? `<strong class="message-author">${escapeHTML(provider)}</strong>` : ''}`
+    ? `<span class="conclave-msg-badge" title="Multi-model Conclave result">◈ Conclave</span>${provider ? `<strong class="message-author">${modelBrandSvg(brandTarget, 12)}<span>${escapeHTML(provider)}</span></strong>` : ''}`
     : role === 'system'
       ? `<strong class="message-author">${title}</strong>`
       : '';
   const providerHtml = !isConclave && role === 'assistant' && provider
-    ? `<span class="message-provider">${escapeHTML(provider)}</span>`
+    ? `<span class="message-provider">${modelBrandSvg(brandTarget, 12)}<span>${escapeHTML(provider)}</span></span>`
     : '';
   const editChatBtn = role === 'user' && selectedData?.task?.workspaceKind === 'conversation' && /^(objective|followup)-/.test(key)
     ? `<button type="button" class="button button-quiet edit-chat" data-edit-chat="${escapeHTML(key)}" aria-label="Edit or rewind this message">Edit / rewind</button>`
@@ -5919,7 +5941,7 @@ function renderTimeline(events, total, task) {
         continue;
       }
       const rawData = { ...(event.data || {}), ...(event === lastAssistantEvent ? { __isLatestRegeneratable: true } : {}), ...(Number.isInteger(event.seq) ? { __turnSeq: event.seq } : {}) };
-      messages.push(conversationMessage({ role: 'assistant', text: assistantText, time: event.time, provider: provider ? provider.label : id, key: `assistant-${event.id ?? event.seq}`, raw: rawData, outcome: event.data.replyOutcome, thinking: event.data.response?.thinking }, openDetails));
+      messages.push(conversationMessage({ role: 'assistant', text: assistantText, time: event.time, provider: provider ? provider.label : id, providerObj: provider || id, key: `assistant-${event.id ?? event.seq}`, raw: rawData, outcome: event.data.replyOutcome, thinking: event.data.response?.thinking }, openDetails));
     } else if (event.type === 'model.interrupted' && (typeof event.data?.partialText === 'string' && event.data.partialText.trim() || typeof event.data?.partialThinking === 'string' && event.data.partialThinking.trim())) {
       flush();
       const id = event.data.providerId;
@@ -5930,6 +5952,7 @@ function renderTimeline(events, total, task) {
         text: pText,
         time: event.time,
         provider: `${provider ? provider.label : id || 'model'} · Stopped`,
+        providerObj: provider || id,
         key: `interrupted-${event.id ?? event.seq}`,
         thinking: event.data.partialThinking || undefined,
       }, openDetails));
@@ -9606,7 +9629,7 @@ function renderAbout() {
   const capabilities = Array.isArray(state.capabilities) ? state.capabilities : [];
   const limitations = Array.isArray(state.limitations) ? state.limitations : [];
   const list = (items) => items.map((item) => `<li>${escapeHTML(typeof item === 'string' ? item : pretty(item))}</li>`).join('');
-  const nextHtml = `<p class="modal-intro"><span class="wordmark" role="img" aria-label="GodMode">GODMODƎ</span> ${escapeHTML(state.version ?? 'MVP')} · local-first experimental research demo. Provided AS IS without warranty of any kind.</p><section class="about-section"><h3>LICENSE &amp; LEGAL NOTICE</h3><ul><li><strong>License:</strong> Dual-licensed under GNU AGPL-3.0 (open source) or Commercial license. Bundles Highlight.js (BSD-3-Clause) and GodMode Display / JetBrains Mono (SIL OFL 1.1).</li><li><strong>No Warranty &amp; User Responsibility:</strong> Experimental research software provided &ldquo;AS IS&rdquo; with no warranty or author liability. You are solely responsible for complying with applicable local laws and the Terms of Service of any third-party AI providers, CLI subscriptions, or websites you access.</li><li><strong>Trademarks:</strong> Third-party names (Anthropic, Claude, OpenAI, ChatGPT, Codex, Google, Gemini, GitHub, Copilot, OpenRouter, Venice, Nous, Ollama, Apple) belong to their respective owners; this independent project is not affiliated with or endorsed by them.</li></ul></section><section class="about-section"><h3>REPORTED CAPABILITIES</h3>${capabilities.length ? `<ul>${list(capabilities)}</ul>` : '<p class="small-copy muted">The runtime has not returned a capability list.</p>'}</section><section class="about-section"><h3>REPORTED LIMITATIONS</h3>${limitations.length ? `<ul>${list(limitations)}</ul>` : '<p class="small-copy muted">The runtime has not returned a limitation list. This is an early build; do not infer production guarantees.</p>'}</section><section class="about-section"><h3>EVIDENCE LABELS</h3><ul><li>Scripted providers produce deterministic responses for testing the controller.</li><li>Live providers send requests to the configured model service. Availability is reported by the server.</li><li>Benchmark passes report scripted fault checks, not universal recovery or live coding quality.</li></ul></section>`;
+  const nextHtml = `<p class="modal-intro"><span class="wordmark" role="img" aria-label="GodMode">GODMODƎ</span> ${escapeHTML(state.version ?? 'MVP')} · local-first experimental research demo. Provided AS IS without warranty of any kind.</p><section class="about-section"><h3>LICENSE &amp; LEGAL NOTICE</h3><ul><li><strong>License:</strong> Dual-licensed under GNU AGPL-3.0 (open source) or Commercial license. Bundles Highlight.js (BSD-3-Clause) and GodMode Display / JetBrains Mono (SIL OFL 1.1).</li><li><strong>No Warranty &amp; User Responsibility:</strong> Experimental research software provided &ldquo;AS IS&rdquo; with no warranty or author liability. You are solely responsible for complying with applicable local laws and the Terms of Service of any third-party AI providers, CLI subscriptions, or websites you access.</li><li><strong>Trademarks:</strong> Third-party names and identifying marks (Anthropic, Claude, OpenAI, ChatGPT, Codex, Google, Gemini, Gemma, xAI, Grok, Meta, Llama, DeepSeek, Alibaba, Qwen, Mistral, Zhipu/Z.ai, GLM, Moonshot, Kimi, MiniMax, NVIDIA, Cohere, Perplexity, GitHub, Copilot, OpenRouter, Venice, Nous, Ollama, Apple) belong to their respective owners and are used solely for nominative model identification; this independent project is not affiliated with or endorsed by them.</li></ul></section><section class="about-section"><h3>REPORTED CAPABILITIES</h3>${capabilities.length ? `<ul>${list(capabilities)}</ul>` : '<p class="small-copy muted">The runtime has not returned a capability list.</p>'}</section><section class="about-section"><h3>REPORTED LIMITATIONS</h3>${limitations.length ? `<ul>${list(limitations)}</ul>` : '<p class="small-copy muted">The runtime has not returned a limitation list. This is an early build; do not infer production guarantees.</p>'}</section><section class="about-section"><h3>EVIDENCE LABELS</h3><ul><li>Scripted providers produce deterministic responses for testing the controller.</li><li>Live providers send requests to the configured model service. Availability is reported by the server.</li><li>Benchmark passes report scripted fault checks, not universal recovery or live coding quality.</li></ul></section>`;
   if (el.dataset.lastHtml === nextHtml) return;
   el.dataset.lastHtml = nextHtml;
   el.innerHTML = nextHtml;
@@ -13143,6 +13166,23 @@ function pickerBucketOf(p) {
   return 'other';
 }
 
+const PICKER_BUCKET_BRANDS = {
+  'codex-cli': 'openai',
+  'claude-code': 'anthropic',
+  'antigravity-cli': 'google',
+  'gemini-cli': 'google',
+  'copilot-cli': 'copilot',
+  openrouter: 'openrouter',
+  venice: 'venice',
+  anthropic: 'anthropic',
+  openai: 'openai',
+  xai: 'xai',
+  gemini: 'google',
+  meta: 'meta',
+  nous: 'nous',
+  local: 'ollama',
+};
+
 const PICKER_BUCKET_LABELS = {
   all: 'All',
   'codex-cli': 'Codex',
@@ -13193,7 +13233,10 @@ function renderModelPicker() {
       const order = ['codex-cli', 'claude-code', 'antigravity-cli', 'gemini-cli', 'copilot-cli', 'openai', 'anthropic', 'xai', 'gemini', 'meta', 'openrouter', 'venice', 'nous', 'local', 'cli', 'other'].filter(b => bucketCounts.has(b));
       const chips = [
         `<button type="button" class="model-filter-chip${pickerProviderFilter === 'all' ? ' active' : ''}" data-picker-filter="all" aria-pressed="${pickerProviderFilter === 'all'}">All · ${models.length}</button>`,
-        ...order.map(b => `<button type="button" class="model-filter-chip${pickerProviderFilter === b ? ' active' : ''}" data-picker-filter="${b}" aria-pressed="${pickerProviderFilter === b}">${escapeHTML(PICKER_BUCKET_LABELS[b] || b)} · ${bucketCounts.get(b)}</button>`)
+        ...order.map(b => {
+          const chipIcon = PICKER_BUCKET_BRANDS[b] ? modelBrandSvg(PICKER_BUCKET_BRANDS[b], 12) : '';
+          return `<button type="button" class="model-filter-chip${pickerProviderFilter === b ? ' active' : ''}" data-picker-filter="${b}" aria-pressed="${pickerProviderFilter === b}">${chipIcon}<span>${escapeHTML(PICKER_BUCKET_LABELS[b] || b)} · ${bucketCounts.get(b)}</span></button>`;
+        })
       ];
       filterBar.innerHTML = chips.join('');
     } else {
@@ -13285,7 +13328,9 @@ function renderModelPicker() {
     }).join(' · ');
     const badge = p.id === selected ? '✓' : p.catalogAdd ? '+' : '';
     const badgeTitle = p.catalogAdd ? `Click to add and select from ${humanize(p.catalogProvider || 'catalog')}` : '';
-    return `<button type="button" id="model-picker-option-${i}" class="model-picker-option ${p.catalogAdd ? 'is-catalog-add' : ''}" role="option" aria-selected="${p.id === selected}" data-pick-model="${escapeHTML(p.id)}" ${lock || routeBusy ? 'disabled' : ''}><span class="model-picker-name"><strong>${escapeHTML(name)}</strong><small>${escapeHTML(detail)}</small></span><span class="model-picker-check ${p.catalogAdd ? 'is-add' : ''}" aria-hidden="true" ${badgeTitle ? `title="${escapeHTML(badgeTitle)}"` : ''}>${badge}</span></button>`;
+    const brandIcon = modelBrandSvg(meta?.brand ? { ...p, meta } : p, 14);
+    const brandName = window.G0DModelIcons ? window.G0DModelIcons.label(meta?.brand ? { ...p, meta } : p) : '';
+    return `<button type="button" id="model-picker-option-${i}" class="model-picker-option ${p.catalogAdd ? 'is-catalog-add' : ''}" role="option" aria-selected="${p.id === selected}" data-pick-model="${escapeHTML(p.id)}" ${lock || routeBusy ? 'disabled' : ''}><span class="model-picker-brand" aria-hidden="true" ${brandName ? `title="${escapeHTML(brandName)}"` : ''}>${brandIcon}</span><span class="model-picker-name"><strong>${escapeHTML(name)}</strong><small>${escapeHTML(detail)}</small></span><span class="model-picker-check ${p.catalogAdd ? 'is-add' : ''}" aria-hidden="true" ${badgeTitle ? `title="${escapeHTML(badgeTitle)}"` : ''}>${badge}</span></button>`;
   }).join('');
   const overflowNote = totalMatches > pickerModels.length
     ? `<p class="model-picker-empty model-picker-more">Showing top ${pickerModels.length} of ${totalMatches} models — type to filter…</p>`

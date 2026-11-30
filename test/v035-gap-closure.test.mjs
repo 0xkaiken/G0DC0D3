@@ -426,3 +426,64 @@ test('v0.3.5 Call Budget: generous 600 default, automatic +300 headroom on follo
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('v0.3.5 Master Model Brands: single-source JSON brands, family-over-aggregator resolution, and monochrome SVG icon parity', async () => {
+  const { resolveModelBrand, MODEL_BRANDS } = await import('../src/model-catalog.mjs');
+  const { classifyModel } = await import('../src/model-groups.mjs');
+  const rawJson = JSON.parse(await fs.readFile(path.resolve('data/model-benchmarks.json'), 'utf8'));
+
+  assert.ok(rawJson.brands && typeof rawJson.brands === 'object', 'data/model-benchmarks.json must declare a top-level brands map');
+  assert.ok(Object.keys(rawJson.brands).length >= 15, 'brands map should include major model families');
+  for (const m of rawJson.models) {
+    assert.ok(typeof m.brand === 'string' && Object.hasOwn(rawJson.brands, m.brand), `Model "${m.id}" must declare a valid brand in data/model-benchmarks.json`);
+  }
+
+  // Family-over-aggregator resolution (OpenRouter / Venice / Ollama / CLI subscriptions)
+  const cases = [
+    [{ id: 'openrouter:anthropic-claude-sonnet-4-6', model: 'anthropic/claude-sonnet-4.6', label: 'Claude Sonnet 4.6 · OpenRouter' }, 'anthropic'],
+    [{ id: 'venice-catalog:claude-opus-4-6', model: 'claude-opus-4-6', label: 'Claude Opus 4.6 · Venice' }, 'anthropic'],
+    [{ id: 'openai:gpt-5.4', model: 'gpt-5.4', label: 'GPT-5.4' }, 'openai'],
+    [{ id: 'codex-cli', kind: 'codex', label: 'OpenAI Codex' }, 'openai'],
+    [{ id: 'claude-code', kind: 'claude', label: 'Claude Code' }, 'anthropic'],
+    [{ id: 'antigravity-cli', kind: 'antigravity-cli', label: 'Google Antigravity' }, 'google'],
+    [{ id: 'copilot-cli', kind: 'copilot-cli', label: 'GitHub Copilot' }, 'copilot'],
+    [{ id: 'openrouter:deepseek-deepseek-r1', model: 'deepseek/deepseek-r1', label: 'DeepSeek R1 · OpenRouter' }, 'deepseek'],
+    [{ id: 'ollama:qwen2.5-coder:32b', model: 'qwen2.5-coder:32b', label: 'qwen2.5-coder:32b · Ollama' }, 'qwen'],
+    [{ id: 'openrouter:x-ai-grok-4', model: 'x-ai/grok-4', label: 'Grok 4 · OpenRouter' }, 'xai'],
+    [{ id: 'openrouter:meta-llama-llama-4-maverick', model: 'meta-llama/llama-4-maverick', label: 'Llama 4 Maverick · OpenRouter' }, 'meta'],
+    [{ id: 'meta:muse-spark', model: 'muse-spark', label: 'Meta Muse Spark' }, 'meta'],
+    [{ id: 'openrouter:mistralai-devstral', model: 'mistralai/devstral-small', label: 'Devstral · OpenRouter' }, 'mistral'],
+    [{ id: 'openrouter:z-ai-glm-5', model: 'z-ai/glm-5', label: 'GLM 5 · OpenRouter' }, 'glm'],
+    [{ id: 'openrouter:moonshotai-kimi-k3', model: 'moonshotai/kimi-k3', label: 'Kimi K3 · OpenRouter' }, 'kimi'],
+    [{ id: 'openrouter:minimax-minimax-m2', model: 'minimax/minimax-m2', label: 'MiniMax M2 · OpenRouter' }, 'minimax'],
+    [{ id: 'nous:Hermes-4-405B', model: 'Hermes-4-405B', label: 'Hermes 4 405B · Nous' }, 'nous'],
+    [{ id: 'venice-catalog:venice-uncensored', model: 'venice-uncensored', label: 'Venice Uncensored · Venice' }, 'venice'],
+    [{ id: 'openrouter:nvidia-nemotron-4', model: 'nvidia/nemotron-4', label: 'Nemotron 4 · OpenRouter' }, 'nvidia'],
+    [{ id: 'openrouter:cohere-command-r-plus', model: 'cohere/command-r-plus', label: 'Command R+ · OpenRouter' }, 'cohere'],
+    [{ id: 'openrouter:perplexity-sonar-pro', model: 'perplexity/sonar-pro', label: 'Sonar Pro · OpenRouter' }, 'perplexity'],
+    [{ id: 'ollama:my-custom-finetune:latest', model: 'my-custom-finetune:latest', label: 'Custom · Ollama' }, 'ollama']
+  ];
+  for (const [provider, expected] of cases) {
+    assert.equal(resolveModelBrand(provider), expected, `Expected ${provider.id} -> ${expected}`);
+    const meta = classifyModel(provider);
+    assert.equal(meta.brand, expected, `classifyModel(${provider.id}).brand must be ${expected}`);
+    assert.ok(meta.brandLabel && MODEL_BRANDS[expected], `classifyModel(${provider.id}) must include brandLabel`);
+  }
+
+  // Frontend icon registry parity + strict CSP & zero-external-URL guarantees
+  const iconsSrc = await fs.readFile(path.resolve('public/model-icons.js'), 'utf8');
+  assert.equal(/\sstyle\s*=\s*["']/.test(iconsSrc), false, 'public/model-icons.js must contain 0 inline style= attributes');
+  assert.equal(/https?:\/\//i.test(iconsSrc), false, 'public/model-icons.js must contain 0 external URLs');
+  const iconSandbox = { window: {}, globalThis: {} };
+  iconSandbox.window = iconSandbox;
+  iconSandbox.globalThis = iconSandbox;
+  vm.runInNewContext(iconsSrc, iconSandbox);
+  const icons = iconSandbox.G0DModelIcons;
+  assert.ok(icons && typeof icons.svg === 'function', 'window.G0DModelIcons must expose svg()');
+  for (const brandId of Object.keys(rawJson.brands)) {
+    assert.ok(icons.BRAND_IDS.includes(brandId), `public/model-icons.js must define an SVG icon for master brand "${brandId}"`);
+    const markup = icons.svg(brandId, { size: 14 });
+    assert.ok(markup.includes('<svg ') && markup.includes('aria-hidden="true"') && markup.includes('width="14"') && markup.includes('height="14"'), `Invalid SVG markup for brand "${brandId}"`);
+    assert.equal(/\sstyle\s*=/i.test(markup), false, `SVG markup for "${brandId}" must not use inline style=`);
+  }
+});

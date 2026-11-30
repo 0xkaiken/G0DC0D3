@@ -1,7 +1,117 @@
-import { promises as fs, constants } from 'node:fs';
+import { promises as fs, readFileSync, constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { checkProviderPrivacyAllowed, DEFAULT_PRIVACY_SETTINGS } from './privacy.mjs';
+
+const MASTER_BENCHMARKS_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'model-benchmarks.json');
+
+function loadMasterBrandRegistry() {
+  try {
+    const raw = JSON.parse(readFileSync(MASTER_BENCHMARKS_FILE, 'utf8'));
+    const brands = raw?.brands && typeof raw.brands === 'object' ? raw.brands : {};
+    const modelMatchers = (Array.isArray(raw?.models) ? raw.models : [])
+      .filter(m => m?.match && m?.brand && m.brand !== 'generic')
+      .map(m => {
+        try { return { id: m.id, brand: m.brand, regex: new RegExp(m.match, 'i') }; } catch { return null; }
+      })
+      .filter(Boolean);
+    const AGGREGATOR_BRANDS = new Set(['venice', 'ollama', 'openrouter', 'generic']);
+    const familyMatchers = [];
+    const aggregatorMatchers = [];
+    for (const [id, info] of Object.entries(brands)) {
+      if (!info?.match) continue;
+      let regex = null;
+      try { regex = new RegExp(info.match, 'i'); } catch {}
+      if (!regex) continue;
+      const item = { id, label: info.label || id, regex };
+      if (AGGREGATOR_BRANDS.has(id)) aggregatorMatchers.push(item);
+      else familyMatchers.push(item);
+    }
+    return { brands: Object.freeze(brands), modelMatchers, familyMatchers, aggregatorMatchers };
+  } catch {
+    return { brands: Object.freeze({ generic: { label: 'Model', match: '' } }), modelMatchers: [], familyMatchers: [], aggregatorMatchers: [] };
+  }
+}
+
+const MASTER_REGISTRY = loadMasterBrandRegistry();
+export const MODEL_BRANDS = MASTER_REGISTRY.brands;
+
+const KIND_BRAND_FALLBACK = Object.freeze({
+  claude: 'anthropic',
+  codex: 'openai',
+  'antigravity-cli': 'google',
+  'gemini-cli': 'google',
+  'copilot-cli': 'copilot',
+  ollama: 'ollama'
+});
+
+const PREFIX_BRAND_FALLBACK = Object.freeze({
+  anthropic: 'anthropic',
+  claude: 'anthropic',
+  openai: 'openai',
+  codex: 'openai',
+  gemini: 'google',
+  google: 'google',
+  antigravity: 'google',
+  xai: 'xai',
+  meta: 'meta',
+  deepseek: 'deepseek',
+  qwen: 'qwen',
+  mistral: 'mistral',
+  glm: 'glm',
+  kimi: 'kimi',
+  minimax: 'minimax',
+  nous: 'nous',
+  nvidia: 'nvidia',
+  cohere: 'cohere',
+  perplexity: 'perplexity',
+  copilot: 'copilot',
+  venice: 'venice',
+  'venice-catalog': 'venice',
+  ollama: 'ollama',
+  openrouter: 'openrouter'
+});
+
+export function resolveModelBrand(input) {
+  if (!input) return 'generic';
+  const obj = typeof input === 'string' ? { id: input, model: input, label: input } : input;
+  const explicit = obj?.meta?.brand || obj?.brand;
+  if (explicit && Object.hasOwn(MODEL_BRANDS, explicit) && explicit !== 'generic') return explicit;
+
+  const rawId = String(obj?.id || '').trim();
+  const rawModel = String(obj?.model || '').trim();
+  const rawLabel = String(obj?.label || obj?.name || '').trim();
+  const strippedId = rawId.replace(/^(?:openrouter|venice-catalog|venice|ollama|local|cli|openai|anthropic|gemini|xai|meta|nous):/i, '');
+  const strippedLabel = rawLabel.replace(/\s*[·|-]\s*(?:openrouter|venice(?:\s+catalog)?|ollama|local|api|cli)\s*$/i, '');
+  const modelText = `${rawModel} ${strippedId} ${strippedLabel}`.trim();
+
+  if (modelText) {
+    for (const entry of MASTER_REGISTRY.modelMatchers) {
+      if (entry.regex.test(modelText)) return entry.brand;
+    }
+    for (const entry of MASTER_REGISTRY.familyMatchers) {
+      if (entry.regex.test(modelText)) return entry.id;
+    }
+    for (const entry of MASTER_REGISTRY.aggregatorMatchers) {
+      if (entry.regex.test(modelText)) return entry.id;
+    }
+  }
+
+  const fullText = `${rawId} ${rawModel} ${rawLabel}`.trim();
+  const prefix = rawId.includes(':') ? rawId.split(':')[0].toLowerCase() : '';
+  if (prefix && Object.hasOwn(PREFIX_BRAND_FALLBACK, prefix)) return PREFIX_BRAND_FALLBACK[prefix];
+  if (obj?.kind && Object.hasOwn(KIND_BRAND_FALLBACK, obj.kind)) return KIND_BRAND_FALLBACK[obj.kind];
+  if (fullText) {
+    for (const entry of MASTER_REGISTRY.familyMatchers) {
+      if (entry.regex.test(fullText)) return entry.id;
+    }
+    for (const entry of MASTER_REGISTRY.aggregatorMatchers) {
+      if (entry.regex.test(fullText)) return entry.id;
+    }
+  }
+  return 'generic';
+}
 
 /**
  * G0DC0D3 Estimated Model Catalog & Live OpenRouter Pricing.
@@ -569,8 +679,11 @@ export function resolveCatalogEntry(provider, liveMap = null) {
   }
 
   const intelligence = Math.round(coding * 0.65 + reasoning * 0.35);
+  const brand = resolveModelBrand(provider);
   return {
     family: matched?.family || provider?.model || provider?.label || provider?.id || 'Model',
+    brand,
+    brandLabel: MODEL_BRANDS[brand]?.label || 'Model',
     coding,
     reasoning,
     intelligence,

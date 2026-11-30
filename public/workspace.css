@@ -11951,3 +11951,118 @@ body[data-workspace-tab="files"] #todo-strip {
   font-size: .78rem;
   font-weight: 500;
 }
+
+/* Monochrome model-family brand icons (zero external URLs, currentColor, all themes) */
+svg.model-brand-icon {
+  display: inline-block;
+  flex: 0 0 auto;
+  vertical-align: -0.14em;
+  color: currentColor;
+  pointer-events: none;
+}
+svg.model-brand-icon.is-fill {
+  fill: currentColor;
+  stroke: none;
+}
+svg.model-brand-icon.is-stroke {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.composer-model-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  color: var(--text-secondary);
+  opacity: .92;
+}
+.composer-options #composer-model:hover .composer-model-icon,
+.composer-options #composer-model[aria-expanded="true"] .composer-model-icon {
+  color: var(--text);
+  opacity: 1;
+}
+.composer-option .composer-model-icon svg.model-brand-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+.model-picker-brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  background: color-mix(in srgb, var(--panel-soft) 84%, transparent);
+  color: var(--text-secondary);
+  transition: color .14s ease, border-color .14s ease, background .14s ease;
+}
+.model-picker-option:hover .model-picker-brand,
+.model-picker-option.highlighted .model-picker-brand,
+.model-picker-option[aria-selected="true"] .model-picker-brand {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--control-line) 85%, transparent);
+  background: color-mix(in srgb, var(--panel) 88%, var(--panel-raised));
+}
+.model-picker-brand svg.model-brand-icon {
+  width: 14px;
+  height: 14px;
+}
+.model-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.model-filter-chip svg.model-brand-icon {
+  width: 12px;
+  height: 12px;
+  opacity: .84;
+}
+.waterfall-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.waterfall-name svg.model-brand-icon {
+  width: 14px;
+  height: 14px;
+  opacity: .86;
+}
+.openrouter-row-info strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.openrouter-row-info strong svg.model-brand-icon {
+  width: 14px;
+  height: 14px;
+  opacity: .86;
+}
+.message-provider {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.message-provider svg.model-brand-icon,
+.message-author svg.model-brand-icon {
+  width: 12px;
+  height: 12px;
+  opacity: .84;
+}
+.conclave-card-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.conclave-card-model svg.model-brand-icon {
+  width: 14px;
+  height: 14px;
+  opacity: .88;
+}

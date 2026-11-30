@@ -4,6 +4,7 @@ import { checkForUpdates } from '../updates.mjs';
 import { veniceEndpoint } from '../venice-catalog.mjs';
 import { parameterLimits, intersectParameterLimits } from '../conversation-controls.mjs';
 import { classifyModel, MODEL_SORT_MODES } from '../model-groups.mjs';
+import { resolveModelBrand } from '../model-catalog.mjs';
 import { discoverAcpHarnesses } from '../acp-client.mjs';
 
 export async function handleProviderRoutes({
@@ -34,7 +35,11 @@ export async function handleProviderRoutes({
       send(res, 200, { connected: false, disabled: true, models: [], fetchedAt: null, stale: false, warning: '' });
       return true;
     }
-    send(res, 200, await catalog.list(url.searchParams.get('refresh') === '1'));
+    const veniceList = await catalog.list(url.searchParams.get('refresh') === '1');
+    if (Array.isArray(veniceList?.models)) {
+      veniceList.models = veniceList.models.map(m => ({ ...m, brand: resolveModelBrand(m) }));
+    }
+    send(res, 200, veniceList);
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/providers/openrouter-models') {
