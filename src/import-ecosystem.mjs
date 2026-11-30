@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseSkillMarkdown, saveUserSkill } from './skills.mjs';
+import { ALLOWED_COMMANDS, sanitizeMcpName, loadMcpServers, persistMcpServers } from './mcp-registry.mjs';
 
 const MAX_SKILL_BYTES = 64 * 1024;
 const MAX_MCP_JSON_BYTES = 10 * 1024 * 1024;
@@ -173,29 +174,29 @@ export async function importEcosystem({ dataDir, homeDir = os.homedir(), skillNa
 
   let importedMcpCount = 0;
   if (includeMcp && discovered._fullMcp.length) {
-    const outPath = path.join(dataDir, 'mcp-servers.json');
-    const existing = (await readJsonSafe(outPath)) || { mcpServers: {} };
-    const servers = existing.mcpServers && typeof existing.mcpServers === 'object' && !Array.isArray(existing.mcpServers)
-      ? Object.assign(Object.create(null), existing.mcpServers)
-      : Object.create(null);
+    const servers = await loadMcpServers(dataDir);
     for (const srv of discovered._fullMcp) {
-      if (FORBIDDEN_KEYS.has(srv.name) || Object.hasOwn(servers, srv.name)) continue;
-      servers[srv.name] = {
-        ...(srv.command ? { command: srv.command, args: srv.args } : {}),
-        ...(srv.url ? { url: srv.url } : {}),
-        source: srv.source,
-        importedAt: new Date().toISOString()
+      let cleanName;
+      try { cleanName = sanitizeMcpName(srv.name); } catch { continue; }
+      if (Object.hasOwn(servers, cleanName)) continue;
+      const cmd = typeof srv.command === 'string' ? srv.command.trim() : '';
+      const baseCmd = path.basename(cmd);
+      if (!cmd || /[\r\n\0]/.test(cmd) || !ALLOWED_COMMANDS.has(baseCmd)) continue;
+      servers[cleanName] = {
+        name: cleanName,
+        command: cmd,
+        args: Array.isArray(srv.args) ? srv.args.map(String).slice(0, 40) : [],
+        env: {},
+        enabled: true,
+        source: String(srv.source || 'import'),
+        description: `Imported from ${srv.source || 'external config'}`,
+        addedAt: new Date().toISOString(),
       };
       importedMcpCount += 1;
     }
-    await fs.mkdir(dataDir, { recursive: true, mode: 0o700 });
-    try {
-      const st = await fs.lstat(outPath);
-      if (st.isSymbolicLink()) throw new Error('Refusing to overwrite symlinked mcp-servers.json');
-    } catch (e) { if (e?.code !== 'ENOENT') throw e; }
-    const tmpPath = path.join(dataDir, `.mcp-servers.${process.pid}.${Date.now()}.tmp`);
-    await fs.writeFile(tmpPath, JSON.stringify({ mcpServers: servers }, null, 2), { mode: 0o600, flag: 'wx' });
-    await fs.rename(tmpPath, outPath);
+    if (importedMcpCount > 0) {
+      await persistMcpServers(dataDir, servers);
+    }
   }
 
   return {

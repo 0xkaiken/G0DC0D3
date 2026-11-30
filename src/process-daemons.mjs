@@ -12,9 +12,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   RUNNER_LIMITS,
+  existingToolchainRoots,
   isSandboxSupportedPlatform,
   nodeRuntimePaths,
   resolveDirectory,
+  resolveReadOnlySourceNodeModules,
   sandboxProfile,
   validateExecution,
 } from './runner.mjs';
@@ -74,12 +76,12 @@ export class ProcessDaemonPool {
     await fs.mkdir(home);
     await fs.mkdir(temporary);
 
-    const runtime = await nodeRuntimePaths();
-    const extraBins = ['/opt/homebrew/bin', '/usr/local/bin'];
-    const toolchainRoots = [];
-    for (const candidate of extraBins) {
-      try { toolchainRoots.push(await fs.realpath(candidate)); } catch {}
-    }
+    const [runtime, toolchainRoots, sourceDeps] = await Promise.all([
+      nodeRuntimePaths(),
+      existingToolchainRoots(),
+      resolveReadOnlySourceNodeModules(task, root),
+    ]);
+    const extraReadOnlyRoots = sourceDeps ? [sourceDeps.dir] : [];
     const profile = sandboxProfile({
       workspace: root,
       scratch,
@@ -87,15 +89,24 @@ export class ProcessDaemonPool {
       tmpDir: temporary,
       ...runtime,
       toolchainRoots,
+      extraReadOnlyRoots,
       network: effectiveNetwork,
       allowLoopback: true,
     });
     const profileFile = path.join(scratch, 'daemon.sb');
     await fs.writeFile(profileFile, profile, { mode: 0o600 });
 
-    const pathEntries = [path.dirname(runtime.nodeFile), ...toolchainRoots, '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+    const userHome = os.homedir();
+    const binCandidates = [
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      ...(userHome ? [path.join(userHome, '.bun', 'bin'), path.join(userHome, '.cargo', 'bin'), path.join(userHome, '.local', 'bin'), path.join(userHome, '.volta', 'bin')] : []),
+    ];
+    const extraBins = binCandidates.filter(b => toolchainRoots.some(r => b === r || b.startsWith(r + '/')));
+    const pathEntries = [path.dirname(runtime.nodeFile), ...(sourceDeps?.binDir ? [sourceDeps.binDir] : []), ...extraBins, '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
     const env = {
       PATH: pathEntries.join(':'),
+      ...(sourceDeps ? { NODE_PATH: sourceDeps.dir } : {}),
       HOME: home,
       TMPDIR: temporary,
       TMP: temporary,

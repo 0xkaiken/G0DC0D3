@@ -46,7 +46,7 @@ const LINUX_WORKER_READ_CANDIDATES = [
   '/etc/ld.so.cache', '/etc/ld.so.conf', '/etc/ld.so.conf.d', '/etc/localtime'
 ];
 
-async function existingToolchainRoots(platform = process.platform) {
+export async function existingToolchainRoots(platform = process.platform) {
   const candidates = platform === 'linux' ? LINUX_TOOLCHAIN_READ_CANDIDATES : MACOS_TOOLCHAIN_READ_CANDIDATES;
   const roots = [];
   for (const candidate of candidates) {
@@ -623,7 +623,7 @@ const verifiedSandboxProbes = new Set();
  * expose it strictly read-only into the sandbox via NODE_PATH + PATH (.bin) so offline
  * `npm test` / `node --test` / `tsc` / `eslint` work without ever allowing writes to sourcePath.
  */
-async function resolveReadOnlySourceNodeModules(task, workspaceRoot) {
+export async function resolveReadOnlySourceNodeModules(task, workspaceRoot) {
   const sourcePath = typeof task?.sourcePath === 'string' ? task.sourcePath.trim() : '';
   if (!sourcePath || !path.isAbsolute(sourcePath)) return null;
   try {

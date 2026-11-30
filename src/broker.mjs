@@ -1053,6 +1053,9 @@ export class Broker {
         if (this.faultInjector) await this.faultInjector('after_effect', { taskId, operation });
       } else if (call.name === 'process.start') {
         this.assertCurrent(taskId, epoch, signal);
+        if (this.store.requireTask(taskId).verification) {
+          this.store.updateTask(taskId, current => { current.verification = null; return current; });
+        }
         result = await this.daemons.start(task, call.args || {}, { privacy: outbound?.privacy || null });
       } else if (call.name === 'process.stop') {
         this.assertCurrent(taskId, epoch, signal);

@@ -143,7 +143,7 @@ export const MCP_CATALOG = Object.freeze([
 ]);
 
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const ALLOWED_COMMANDS = new Set(['npx', 'uvx', 'node', 'python', 'python3', 'deno', 'bun', 'docker']);
+export const ALLOWED_COMMANDS = new Set(['npx', 'uvx', 'node', 'python', 'python3', 'deno', 'bun', 'docker']);
 const NETWORK_LAUNCHERS = new Set(['npx', 'uvx']);
 const SAFE_HOST_ENV_KEYS = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'NO_COLOR', 'TERM'];
 const MAX_MCP_STDOUT_BUF = 256 * 1024;
@@ -234,7 +234,7 @@ export async function loadMcpServers(dataDir) {
  * @param {string} dataDir
  * @param {Record<string, McpServerConfig>} servers
  */
-async function persistMcpServers(dataDir, servers) {
+export async function persistMcpServers(dataDir, servers) {
   await fs.mkdir(dataDir, { recursive: true });
   const filePath = path.join(dataDir, 'mcp-servers.json');
   try {

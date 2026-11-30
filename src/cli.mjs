@@ -201,21 +201,27 @@ async function runChat(runtime, providers) {
               for (const check of result.checks || []) out(`  [${check.status}] ${check.name}: ${check.detail || ''}`);
             }
           } else if (cmd === '/model') {
+            const liveIds = [...providers.values()].filter(p => p && p.available !== false).map(p => p.id);
             if (!arg) {
-              out(`Active: ${task?.providerId || providerIds[0]}\nAvailable: ${providerIds.join(', ')}`);
-            } else if (!providers.has(arg)) {
-              out(`Unknown model "${arg}". Available: ${[...providers.keys()].slice(0, 15).join(', ')}`);
+              out(`Active: ${task?.providerId || providerIds[0]}\nAvailable: ${liveIds.slice(0, 20).join(', ')}`);
+            } else if (!providers.has(arg) || providers.get(arg)?.available === false) {
+              out(`Unavailable or unknown model "${arg}". Available: ${liveIds.slice(0, 15).join(', ')}`);
             } else {
               providerIds = [arg, ...providerIds.filter(id => id !== arg)];
               if (task) task = await runtime.updateTaskProviders(task.id, providerIds);
               out(`Switched active model to ${arg}.`);
             }
           } else if (cmd === '/godmode') {
-            godmodeOn = arg === 'off' ? false : arg === 'on' ? true : !godmodeOn;
-            policy.mode = godmodeOn ? 'adaptive' : 'ask';
-            policy.maxAttempts = godmodeOn ? Math.max(4, policy.maxAttempts || 6) : 0;
-            if (task) task = runtime.updatePolicy(task.id, { mode: policy.mode, maxAttempts: policy.maxAttempts });
-            out(`GODMODƎ automatic recovery ${godmodeOn ? 'ON' : 'OFF'}.`);
+            const norm = arg.toLowerCase();
+            if (norm && norm !== 'on' && norm !== 'off') {
+              out('Usage: /godmode [on|off]');
+            } else {
+              godmodeOn = norm === 'off' ? false : norm === 'on' ? true : !godmodeOn;
+              policy.mode = godmodeOn ? 'adaptive' : 'ask';
+              policy.maxAttempts = godmodeOn ? Math.max(4, policy.maxAttempts || 6) : 0;
+              if (task) task = runtime.updatePolicy(task.id, { mode: policy.mode, maxAttempts: policy.maxAttempts });
+              out(`GODMODƎ automatic recovery ${godmodeOn ? 'ON' : 'OFF'}.`);
+            }
           } else if (cmd === '/clear') {
             task = null;
             out('Started fresh conversation.');

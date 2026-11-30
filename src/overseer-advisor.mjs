@@ -145,10 +145,10 @@ export function collectAdvisorSignals({ store, runtime = null, focusTaskId = nul
         };
         retryTrace.push(pendingRetryEntry);
       } else if (ev.type === 'routing.retry_scheduled') {
-        retries += 1;
-        const trigger = String(ev.data?.triggerCode || ev.data?.diagnosis || 'transport_retry');
+        const trigger = String(ev.data?.triggerCode || ev.data?.diagnosis || ev.data?.reason || 'transport_retry');
         retryTriggers.set(trigger, (retryTriggers.get(trigger) || 0) + 1);
-        const backoffTag = ev.data?.backoffMs ? `backoff:${ev.data.backoffMs}ms` : 'backoff_retry';
+        const ms = ev.data?.backoffMs ?? ev.data?.retryAfterMs;
+        const backoffTag = ms ? `backoff:${ms}ms` : 'backoff_retry';
         retryChanges.add('backoff_retry');
         if (pendingRetryEntry) {
           pendingRetryEntry.changed.push(backoffTag);
@@ -175,8 +175,11 @@ export function collectAdvisorSignals({ store, runtime = null, focusTaskId = nul
       } else if (ev.type === 'context.compacted') {
         retryChanges.add('compacted');
         if (pendingRetryEntry) pendingRetryEntry.changed.push('compacted');
-      } else if (ev.type === 'model.response' && pendingRetryEntry && !ev.data?.error) {
-        pendingRetryEntry.advanced = true;
+      } else if (ev.type === 'model.response' && pendingRetryEntry) {
+        const resp = ev.data?.response;
+        const okResp = !ev.data?.error && !ev.data?.superseded && (!resp || (resp.type !== 'error' && resp.finish !== 'refusal'));
+        if (okResp) pendingRetryEntry.advanced = true;
+        pendingRetryEntry = null;
       }
     }
 

@@ -33,9 +33,29 @@ function detectGitRoot(dir) {
 
 const hasExplicitSource = args.some(a => a === '--source' || a.startsWith('--source=') || a === '--fixture' || a.startsWith('--fixture=') || a === '--no-source');
 
+const BOOLEAN_FLAGS = new Set(['--plan', '--no-source', '--godmode-off', '--yes', '-y', '--json']);
+
+function splitFlagsAndPrompt(argv) {
+  const flags = [];
+  const promptParts = [];
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i];
+    if (tok.startsWith('-')) {
+      flags.push(tok);
+      if (!tok.includes('=') && !BOOLEAN_FLAGS.has(tok) && argv[i + 1] && !argv[i + 1].startsWith('-')) {
+        flags.push(argv[++i]);
+      }
+    } else {
+      promptParts.push(tok);
+    }
+  }
+  return { flags, prompt: promptParts.join(' ').trim() };
+}
+
 if (!first || first.startsWith('-')) {
   if (first !== '--help' && first !== '-h' && first !== '--version' && first !== '-v') {
-    const injected = ['tui', ...args];
+    const { flags, prompt } = splitFlagsAndPrompt(args);
+    const injected = ['tui', ...(prompt ? ['--prompt', prompt] : []), ...flags];
     if (!hasExplicitSource) {
       const repoRoot = detectGitRoot(process.cwd());
       if (repoRoot) injected.push('--source', repoRoot);
@@ -44,19 +64,8 @@ if (!first || first.startsWith('-')) {
   }
 } else if (!SUBCOMMANDS.has(first)) {
   // One-shot prompt: `g0d "fix the failing tests"`
-  const flags = [];
-  const promptParts = [];
-  for (let i = 0; i < args.length; i++) {
-    if (args[i].startsWith('--')) {
-      flags.push(args[i]);
-      if (!args[i].includes('=') && args[i + 1] && !args[i + 1].startsWith('--') && !['--plan', '--no-source', '--godmode-off'].includes(args[i])) {
-        flags.push(args[++i]);
-      }
-    } else {
-      promptParts.push(args[i]);
-    }
-  }
-  const injected = ['tui', '--prompt', promptParts.join(' '), ...flags];
+  const { flags, prompt } = splitFlagsAndPrompt(args);
+  const injected = ['tui', '--prompt', prompt, ...flags];
   if (!hasExplicitSource) {
     const repoRoot = detectGitRoot(process.cwd());
     if (repoRoot) injected.push('--source', repoRoot);

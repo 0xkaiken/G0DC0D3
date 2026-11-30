@@ -541,7 +541,7 @@ $('#model-groups-section')?.addEventListener('click', event => {
   const prioPinBtn = event.target.closest('[data-priority-pin]');
   if (prioPinBtn) {
     const id = prioPinBtn.dataset.priorityPin;
-    const wasServerPinned = (state?.models || []).some(m => m.id === id && m.preference === 'pin');
+    const wasServerPinned = typeof modelMetaById === 'function' && modelMetaById(id)?.preference === 'pin';
     const wasLocalPinned = Boolean(window.G0DModelPriority?.isPinned?.(selectedPriorityMode, id));
     let pinned;
     if (wasServerPinned && !wasLocalPinned) {
