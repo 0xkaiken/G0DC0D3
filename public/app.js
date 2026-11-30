@@ -1534,7 +1534,10 @@ function wireHomeDashboard() {
         homeDashState.custom.push(res.widget);
         saveHomeDashState();
         if (genInput) genInput.value = '';
-        if (genStatus) genStatus.textContent = `Added "${res.widget.title}"`;
+        if (genStatus) {
+          const via = res.fallback ? 'local template' : (res.model || 'AI');
+          genStatus.textContent = `Added "${res.widget.title}" (${via})`;
+        }
         renderHomeDashboard();
       }
     } catch (err) {

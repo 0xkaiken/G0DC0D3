@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { veniceEndpoint } from './venice-catalog.mjs';
+import { checkProviderPrivacyAllowed } from './privacy.mjs';
 
 const starters = [
   ['!GRADE', 'Evaluate the work against the supplied rubric. If there is no rubric, state the criteria first. Score each criterion, cite evidence, and suggest the most valuable revision.'],
@@ -54,34 +55,70 @@ export function createPromptCommands(store) {
   return {list, change, get revision() { return revision; }};
 }
 
+function isTextCapableProvider(p, privacy) {
+  if (!p || p.kind === 'scripted' || p.available === false || p.closed) return false;
+  if (typeof p.draft !== 'function' && typeof p.plainChat !== 'function' && typeof p.catalogChat !== 'function') return false;
+  if (privacy && !checkProviderPrivacyAllowed(p, privacy).allowed) return false;
+  return true;
+}
+
+function pickTextProvider(providers, outboundOpts = {}) {
+  const privacy = outboundOpts?.privacy || null;
+  const overseer = outboundOpts?.overseerProvider;
+  if (isTextCapableProvider(overseer, privacy)) return overseer;
+  const all = [...providers.values()].filter(p => isTextCapableProvider(p, privacy));
+  return all.find(p => typeof p.draft === 'function')
+    || all.find(p => p.baseUrl === veniceEndpoint && p.protocol === 'openai-chat' && typeof p.catalogChat === 'function')
+    || all[0]
+    || null;
+}
+
+async function callTextProvider(provider, systemPrompt, userPrompt, { maxTokens = 800, signal, outboundOpts = {} } = {}) {
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: userPrompt },
+  ];
+  const bound = Math.min(provider.maxOutputTokens || maxTokens, maxTokens);
+  if (typeof provider.draft === 'function') {
+    return provider.draft(messages, signal, bound, { temperature: 0.3 }, outboundOpts);
+  }
+  const choice = { ...provider, model: provider.model, maxOutputTokens: bound };
+  if (typeof provider.catalogChat === 'function' && provider.baseUrl === veniceEndpoint) {
+    return provider.catalogChat(choice, { task: { objective: `${systemPrompt}\n${userPrompt}`, persona: 'focused' }, history: [] }, signal, outboundOpts);
+  }
+  return provider.plainChat(choice, messages, signal, { max_tokens: bound, temperature: 0.3 }, outboundOpts);
+}
+
+function extractJsonObject(raw) {
+  const cleaned = String(raw || '').trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    const direct = JSON.parse(cleaned);
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) return direct;
+  } catch {}
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    const sliced = cleaned.slice(start, end + 1);
+    const parsed = JSON.parse(sliced);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  }
+  throw new Error('No valid JSON object in widget response');
+}
+
 export async function revisePromptCommand(providers, body, outboundOpts = {}) {
   const prompt = field(body.prompt,'Prompt',6000), instruction = field(body.instruction,'Revision request',2000);
-  const all = [...providers.values()].filter(p => p && p.kind !== 'scripted' && p.available !== false && !p.closed && (typeof p.plainChat === 'function' || typeof p.catalogChat === 'function'));
-  const overseer = outboundOpts?.overseerProvider;
-  const provider = (overseer && overseer.available !== false && !overseer.closed && (typeof overseer.plainChat === 'function' || typeof overseer.catalogChat === 'function'))
-    ? overseer
-    : (all.find(p => p.baseUrl === veniceEndpoint && p.protocol === 'openai-chat' && p.catalogChat) || all[0]);
+  const provider = pickTextProvider(providers, outboundOpts);
   if (!provider) throw fail('Connect a model in Settings → Models (or configure Overseer) to draft a revision.', 409);
   const systemPrompt = 'Edit the reusable prompt in the user JSON according to the revision request. Return ONLY the revised instructions as plain text. Do not carry out the prompt itself.';
-  const objective = `${systemPrompt}\n${JSON.stringify({prompt, instruction})}`;
   const signal = AbortSignal.timeout(60000);
-  let result;
-  if (typeof provider.catalogChat === 'function' && provider.baseUrl === veniceEndpoint) {
-    const choice = { ...provider, model: provider.model, maxOutputTokens: Math.min(provider.maxOutputTokens || 2000, 2000) };
-    result = await provider.catalogChat(choice, { task: { objective, persona: 'focused' }, history: [] }, signal, outboundOpts);
-  } else {
-    result = await provider.plainChat({
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: JSON.stringify({ prompt, instruction }) },
-      ],
-      maxTokens: Math.min(provider.maxOutputTokens || 2000, 2000),
-      signal,
-      privacy: outboundOpts?.privacy,
-      onOutbound: outboundOpts?.onOutbound,
-      extraSecrets: outboundOpts?.extraSecrets,
-    });
-  }
+  const result = await callTextProvider(provider, systemPrompt, JSON.stringify({ prompt, instruction }), {
+    maxTokens: 2000,
+    signal,
+    outboundOpts,
+  });
   if (!result || result.type !== 'message' || (result.finish && result.finish !== 'done')) {
     const status = result?.code === 'PRIVACY_LOCAL_ONLY' || result?.code === 'PRIVACY_STRICT_ZDR' ? 403 : 502;
     throw fail(result?.message || 'Overseer could not return a complete revision.', status);
@@ -209,13 +246,9 @@ function fallbackWidgetFromPrompt(prompt) {
 
 export async function generateHomeWidget(providers, body, outboundOpts = {}) {
   const prompt = field(body?.prompt, 'Widget idea', 800);
-  const all = [...providers.values()].filter(p => p && p.kind !== 'scripted' && p.available !== false && !p.closed && (typeof p.plainChat === 'function' || typeof p.catalogChat === 'function'));
-  const overseer = outboundOpts?.overseerProvider;
-  const provider = (overseer && overseer.available !== false && !overseer.closed && (typeof overseer.plainChat === 'function' || typeof overseer.catalogChat === 'function'))
-    ? overseer
-    : (all.find(p => p.baseUrl === veniceEndpoint && p.protocol === 'openai-chat' && p.catalogChat) || all[0]);
+  const provider = pickTextProvider(providers, outboundOpts);
   if (!provider) {
-    return { widget: fallbackWidgetFromPrompt(prompt), model: 'local-fallback' };
+    return { widget: fallbackWidgetFromPrompt(prompt), model: 'local-fallback', fallback: true };
   }
   const todayIso = new Date().toISOString().slice(0, 10);
   const systemPrompt = [
@@ -227,28 +260,17 @@ export async function generateHomeWidget(providers, body, outboundOpts = {}) {
   ].join(' ');
   const signal = AbortSignal.timeout(30000);
   try {
-    let result;
-    if (typeof provider.catalogChat === 'function' && provider.baseUrl === veniceEndpoint) {
-      const choice = { ...provider, model: provider.model, maxOutputTokens: 400 };
-      result = await provider.catalogChat(choice, { task: { objective: `${systemPrompt}\nRequest: ${prompt}`, persona: 'focused' }, history: [] }, signal, outboundOpts);
-    } else {
-      result = await provider.plainChat({
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: prompt },
-        ],
-        maxTokens: 400,
-        signal,
-        privacy: outboundOpts?.privacy,
-        onOutbound: outboundOpts?.onOutbound,
-        extraSecrets: outboundOpts?.extraSecrets,
-      });
+    const result = await callTextProvider(provider, systemPrompt, prompt, {
+      maxTokens: 450,
+      signal,
+      outboundOpts,
+    });
+    if (!result || result.type === 'error' || !result.text) {
+      throw new Error(result?.message || 'Empty widget response');
     }
-    const text = String(result?.text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-    const parsed = JSON.parse(text);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid widget JSON');
-    return { widget: sanitizeWidgetSpec(parsed, prompt), model: provider.label || provider.model || provider.id };
+    const parsed = extractJsonObject(result.text);
+    return { widget: sanitizeWidgetSpec(parsed, prompt), model: provider.label || provider.model || provider.id, fallback: false };
   } catch {
-    return { widget: fallbackWidgetFromPrompt(prompt), model: 'local-fallback' };
+    return { widget: fallbackWidgetFromPrompt(prompt), model: 'local-fallback', fallback: true };
   }
 }

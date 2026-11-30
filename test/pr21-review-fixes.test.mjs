@@ -17,6 +17,7 @@ import { Broker } from '../src/broker.mjs';
 import { Store } from '../src/store.mjs';
 import { Runtime } from '../src/runtime.mjs';
 import { DreamManager, computeTaskSpendUsd } from '../src/dream.mjs';
+import { generateHomeWidget } from '../src/prompt-commands.mjs';
 import { createApp } from '../src/server.mjs';
 import { previewWorkspace } from '../src/workspaces.mjs';
 
@@ -787,4 +788,35 @@ rl.on('line', async (line) => {
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+// ── Custom Widget Generation uses provider.draft() across all protocols & extracts JSON robustly ──
+test('generateHomeWidget uses provider.draft() with positional args and parses fenced/prose JSON', async () => {
+  let receivedArgs = null;
+  const providers = new Map([
+    ['anthropic-mock', {
+      id: 'anthropic-mock',
+      label: 'Claude Sonnet',
+      protocol: 'anthropic',
+      available: true,
+      async draft(messages, signal, draftLimit, params, opts) {
+        receivedArgs = { messages, signal, draftLimit, params, opts };
+        return {
+          type: 'message',
+          finish: 'done',
+          text: 'Here is your widget:\n```json\n{"title":"Deep Work","kind":"pomodoro","icon":"⏱","value":"50:00","sub":"50m sprint","config":{"minutes":50}}\n```',
+        };
+      },
+    }],
+  ]);
+
+  const res = await generateHomeWidget(providers, { prompt: '50 minute deep work sprint timer' });
+  assert.ok(Array.isArray(receivedArgs?.messages), 'draft() must receive messages array as 1st positional arg');
+  assert.equal(receivedArgs.messages[0].role, 'system');
+  assert.equal(receivedArgs.messages[1].role, 'user');
+  assert.equal(res.fallback, false);
+  assert.equal(res.model, 'Claude Sonnet');
+  assert.equal(res.widget.kind, 'pomodoro');
+  assert.equal(res.widget.title, 'Deep Work');
+  assert.equal(res.widget.config.minutes, 50);
 });
