@@ -179,6 +179,117 @@ window.G0DQol = {
   clearRecentModels,
   playChime: playCompletionChime,
 };
+
+// Dual persisted model priority & pin store: separate lists for GODMODƎ ON (fallback order) and Regular (GODMODƎ OFF).
+let modelPriorityState = (() => {
+  const empty = () => ({ order: [], pinned: [] });
+  try {
+    const raw = JSON.parse(localStorage.getItem('g0dc0d3.modelPriority.v1') || '{}');
+    const clean = (src) => ({
+      order: Array.isArray(src?.order) ? [...new Set(src.order.filter(x => typeof x === 'string' && x.trim()))].slice(0, 120) : [],
+      pinned: Array.isArray(src?.pinned) ? [...new Set(src.pinned.filter(x => typeof x === 'string' && x.trim()))].slice(0, 40) : [],
+    });
+    return { godmode: clean(raw?.godmode), regular: clean(raw?.regular) };
+  } catch {
+    return { godmode: empty(), regular: empty() };
+  }
+})();
+function saveModelPriorityState() {
+  try { localStorage.setItem('g0dc0d3.modelPriority.v1', JSON.stringify(modelPriorityState)); } catch {}
+}
+window.G0DModelPriority = {
+  activeMode(task = null) {
+    const pol = typeof RecoveryUI !== 'undefined' ? RecoveryUI.policy(task) : { mode: 'adaptive', maxAttempts: 4 };
+    return (pol.mode !== 'ask' && (pol.maxAttempts || 0) > 0) ? 'godmode' : 'regular';
+  },
+  get(mode = 'godmode') {
+    const key = mode === 'regular' ? 'regular' : 'godmode';
+    const cur = modelPriorityState[key] || { order: [], pinned: [] };
+    return { order: [...cur.order], pinned: [...cur.pinned] };
+  },
+  isPinned(mode, id) {
+    const key = mode === 'regular' ? 'regular' : 'godmode';
+    return Boolean(id && modelPriorityState[key]?.pinned?.includes(id));
+  },
+  togglePin(mode, id) {
+    if (!id) return false;
+    const key = mode === 'regular' ? 'regular' : 'godmode';
+    const cur = modelPriorityState[key] || { order: [], pinned: [] };
+    const idx = cur.pinned.indexOf(id);
+    let nowPinned = false;
+    if (idx >= 0) {
+      cur.pinned.splice(idx, 1);
+    } else {
+      cur.pinned = [id, ...cur.pinned.filter(x => x !== id)].slice(0, 40);
+      cur.order = [id, ...cur.order.filter(x => x !== id)].slice(0, 120);
+      nowPinned = true;
+    }
+    modelPriorityState[key] = cur;
+    saveModelPriorityState();
+    return nowPinned;
+  },
+  setOrder(mode, ids) {
+    const key = mode === 'regular' ? 'regular' : 'godmode';
+    const cur = modelPriorityState[key] || { order: [], pinned: [] };
+    const next = Array.isArray(ids) ? [...new Set(ids.filter(x => typeof x === 'string' && x.trim()))].slice(0, 120) : [];
+    cur.order = next;
+    // Keep pinned list sorted in the same relative order as next
+    if (cur.pinned.length > 1 && next.length) {
+      cur.pinned.sort((a, b) => {
+        const ia = next.indexOf(a);
+        const ib = next.indexOf(b);
+        if (ia < 0 && ib < 0) return 0;
+        if (ia < 0) return 1;
+        if (ib < 0) return -1;
+        return ia - ib;
+      });
+    }
+    modelPriorityState[key] = cur;
+    saveModelPriorityState();
+    return [...cur.order];
+  },
+  move(mode, fromId, toId, baseIds = []) {
+    if (!fromId || !toId || fromId === toId) return null;
+    const key = mode === 'regular' ? 'regular' : 'godmode';
+    const merged = this.applyOrder(key, baseIds.length ? baseIds : [fromId, toId]);
+    const fromIdx = merged.indexOf(fromId);
+    const toIdx = merged.indexOf(toId);
+    if (fromIdx < 0 || toIdx < 0) return null;
+    merged.splice(fromIdx, 1);
+    merged.splice(toIdx, 0, fromId);
+    return this.setOrder(key, merged);
+  },
+  reset(mode) {
+    const key = mode === 'regular' ? 'regular' : 'godmode';
+    modelPriorityState[key] = { order: [], pinned: [] };
+    saveModelPriorityState();
+  },
+  hasCustom(mode) {
+    const key = mode === 'regular' ? 'regular' : 'godmode';
+    const cur = modelPriorityState[key];
+    return Boolean(cur && (cur.order.length || cur.pinned.length));
+  },
+  applyOrder(mode, ids) {
+    const list = Array.isArray(ids) ? [...ids] : [];
+    const { order, pinned } = this.get(mode);
+    if (!order.length && !pinned.length) return list;
+    const set = new Set(list);
+    const out = [];
+    const push = (id) => { if (set.has(id)) { out.push(id); set.delete(id); } };
+    for (const id of pinned) push(id);
+    for (const id of order) push(id);
+    for (const id of list) push(id);
+    return out;
+  },
+  rankOf(mode, id) {
+    const { order, pinned } = this.get(mode);
+    const pIdx = pinned.indexOf(id);
+    if (pIdx >= 0) return -200 + pIdx;
+    const oIdx = order.indexOf(id);
+    if (oIdx >= 0) return -100 + Math.min(oIdx, 95);
+    return 0;
+  },
+};
 window.addEventListener('godcode-alerts-changed', ev => {
   const detail = ev?.detail;
   if (detail && typeof detail === 'object') {
@@ -437,30 +548,41 @@ function newConversationProviders() {
   const live = liveProviders();
   const pol = RecoveryUI.policy(null);
   const godmodeOn = pol.mode !== 'ask' && (pol.maxAttempts || 0) > 0;
+  const prioMode = godmodeOn ? 'godmode' : 'regular';
+  const prio = window.G0DModelPriority?.get?.(prioMode) || { order: [], pinned: [] };
+  const liveIds = new Set(live.map(p => p.id));
+  const customChain = [...new Set([...prio.pinned, ...prio.order])].filter(id => liveIds.has(id) || catalogId(id));
   const allGroup = Array.isArray(state.modelGroups) ? state.modelGroups.find(g => g.id === 'all-smartest') : null;
   const godmodeDefault = godmodeOn
     ? (RecoveryUI.findVeniceUncensored?.(live, state.veniceConnectionId, veniceCatalog.models) || RecoveryUI.findOpenRouterGodmode?.(live))
     : null;
   const gemini4Neon = !godmodeOn ? RecoveryUI.findGemini4Neon(live, state.veniceConnectionId, veniceCatalog.models) : null;
-  const defaultChoice = preferredProvider || godmodeDefault || gemini4Neon || (allGroup?.providerIds?.length ? allGroup.providerIds[0] : null);
+  const defaultChoice = preferredProvider || customChain[0] || godmodeDefault || gemini4Neon || (allGroup?.providerIds?.length ? allGroup.providerIds[0] : null);
   const base = RecoveryUI.initialChatRoute(live, defaultChoice, state.veniceConnectionId, preferredVeniceBackup, veniceCatalog.models, { godmodeWaterfall: godmodeOn });
-  if (!base.length || base[0]?.startsWith('venice-catalog:')) return base;
+  if (!base.length || base[0]?.startsWith('venice-catalog:')) {
+    if (godmodeOn && customChain.length && base.length) {
+      const veniceCustom = customChain.filter(id => catalogId(id) && id !== base[0]);
+      if (veniceCustom.length) return [...new Set([base[0], ...veniceCustom, ...base.slice(1)])].slice(0, 6);
+    }
+    return base;
+  }
   if (!godmodeOn) return base;
   const liveLiberated = (RecoveryUI.buildGodmodeLiberatedStack?.(live, state.veniceConnectionId, [], 6) || []).filter(id => !catalogId(id));
+  const nonCatalogCustom = customChain.filter(id => !catalogId(id) && liveIds.has(id));
   try {
     const groupId = localStorage.getItem('g0dc0d3.waterfallGroup');
     if (groupId && Array.isArray(state.modelGroups)) {
       const group = state.modelGroups.find(g => g.id === groupId);
       if (group?.providerIds?.length && group.providerIds.includes(base[0])) {
-        return [...new Set([base[0], ...group.providerIds, ...liveLiberated])].slice(0, 10);
+        return [...new Set([base[0], ...nonCatalogCustom, ...group.providerIds, ...liveLiberated])].slice(0, 10);
       }
     }
   } catch {}
   if (allGroup?.providerIds?.length) {
     const liveGodmode = godmodeDefault && !catalogId(godmodeDefault) ? [godmodeDefault] : [];
-    return [...new Set([...base, ...liveLiberated, ...allGroup.providerIds, ...liveGodmode])].slice(0, 10);
+    return [...new Set([...base, ...nonCatalogCustom, ...liveLiberated, ...allGroup.providerIds, ...liveGodmode])].slice(0, 10);
   }
-  return liveLiberated.length ? [...new Set([...base, ...liveLiberated])].slice(0, 10) : base;
+  return (nonCatalogCustom.length || liveLiberated.length) ? [...new Set([...base, ...nonCatalogCustom, ...liveLiberated])].slice(0, 10) : base;
 }
 function taskProviders(task) { return task.providers ?? task.providerIds ?? (task.providerId ? [task.providerId] : []); }
 function projectLabel(task) {

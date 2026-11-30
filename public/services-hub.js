@@ -465,13 +465,19 @@ async function refreshModelCatalog() {
   }
 }
 
+let selectedPriorityMode = 'godmode'; // 'godmode' | 'regular'
+
 function orderedModelsForGroup(group) {
   const models = Array.isArray(group?.models) ? group.models : [];
-  const custom = customWaterfallOrder.get(group?.id);
-  if (!custom || !custom.length) return models;
+  if (!models.length) return models;
   const byId = new Map(models.map(m => [m.id, m]));
+  const baseIds = models.map(m => m.id);
+  const custom = customWaterfallOrder.get(`${selectedPriorityMode}:${group?.id}`);
+  const mergedIds = custom && custom.length
+    ? custom
+    : (window.G0DModelPriority?.applyOrder?.(selectedPriorityMode, baseIds) || baseIds);
   const ordered = [];
-  for (const id of custom) {
+  for (const id of mergedIds) {
     if (byId.has(id)) {
       ordered.push(byId.get(id));
       byId.delete(id);
@@ -490,8 +496,10 @@ function moveWaterfallModel(groupId, providerId, direction) {
   const target = direction === 'up' ? idx - 1 : idx + 1;
   if (idx < 0 || target < 0 || target >= ids.length) return;
   [ids[idx], ids[target]] = [ids[target], ids[idx]];
-  customWaterfallOrder.set(groupId, ids);
+  customWaterfallOrder.set(`${selectedPriorityMode}:${groupId}`, ids);
+  window.G0DModelPriority?.setOrder?.(selectedPriorityMode, ids);
   renderModelGroups();
+  if ($('#model-picker')?.open) renderModelPicker();
 }
 
 function tierBadgeClass(tier) {
@@ -1443,13 +1451,16 @@ function renderModelGroups() {
   const activeModelId = activeTask?.pendingProviders?.[0] || activeTask?.providerId || newConversationProviders()[0] || null;
   const modelLock = modelSelectionLock(activeTask);
   const ordered = orderedModelsForGroup(active);
-  const hasCustomOrder = customWaterfallOrder.has(active.id);
+  const hasCustomOrder = customWaterfallOrder.has(`${selectedPriorityMode}:${active.id}`) || Boolean(window.G0DModelPriority?.hasCustom?.(selectedPriorityMode));
+  const isGodmodeList = selectedPriorityMode === 'godmode';
   const previewRows = ordered.length
-    ? `<ol class="waterfall-list">${ordered.slice(0, 10).map((m, idx, arr) => {
+    ? `<ol class="waterfall-list" data-waterfall-group-list="${escapeHTML(active.id)}">${ordered.slice(0, 15).map((m, idx, arr) => {
         const isCurrent = m.id === activeModelId;
+        const isLocalPin = Boolean(window.G0DModelPriority?.isPinned?.(selectedPriorityMode, m.id)) || m.preference === 'pin';
         const scoreTitle = `Estimated coding ${m.coding ?? m.intelligence} · Reasoning ${m.reasoning ?? m.intelligence} · Value ${m.valueScore ?? m.intelligence} · ~${m.tokPerSec || 75} tok/s · Pricing: ${m.pricingSource || 'catalog'}`;
         const priceTitle = m.billing === 'api' && m.pricing ? `API: $${m.pricing.inputPer1M}/1M in · $${m.pricing.outputPer1M}/1M out` : (m.billing === 'subscription' ? 'Uses your existing account; plan limits and charges apply' : 'On-device inference; hardware and energy costs apply');
-        return `<li class="waterfall-item ${isCurrent ? 'is-active-model' : ''}">
+        return `<li class="waterfall-item ${isCurrent ? 'is-active-model' : ''}${isLocalPin ? ' is-pinned' : ''}" draggable="true" data-waterfall-row-id="${escapeHTML(m.id)}" data-waterfall-group="${escapeHTML(active.id)}">
+          <span class="waterfall-drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>
           <button type="button" class="waterfall-pick-btn" data-select-waterfall-model="${escapeHTML(m.id)}" ${modelLock || routeBusy ? 'disabled' : ''} title="${isCurrent ? 'Currently selected model' : escapeHTML(`Click to select ${m.label || m.id} as your active model`)}">
             <span class="waterfall-rank">#${idx + 1}</span>
             <span class="waterfall-name">${modelBrandSvg(m, 14)}<span>${escapeHTML(m.label || m.id)}</span>${isCurrent ? ' <span class="active-model-pill">Active</span>' : ''}</span>
@@ -1463,7 +1474,7 @@ function renderModelGroups() {
             </span>
           </button>
           <span class="waterfall-reorder">
-            <button type="button" class="waterfall-move-btn ${m.preference === 'pin' ? 'pref-pin-active' : ''}" data-model-pref="${m.preference === 'pin' ? 'reset' : 'pin'}" data-pref-id="${escapeHTML(m.id)}" aria-label="${m.preference === 'pin' ? 'Unpin' : 'Pin'} ${escapeHTML(m.label || m.id)}" title="${m.preference === 'pin' ? 'Pinned (+8 boost) · Click to reset' : 'Pin higher in waterfall (+8 boost)'}">★</button>
+            <button type="button" class="waterfall-move-btn ${isLocalPin ? 'pref-pin-active' : ''}" data-priority-pin="${escapeHTML(m.id)}" aria-label="${isLocalPin ? 'Unpin' : 'Pin'} ${escapeHTML(m.label || m.id)}" aria-pressed="${isLocalPin}" title="${isLocalPin ? 'Pinned to top of this list · Click to unpin' : 'Pin to top of this list'}">★</button>
             <button type="button" class="waterfall-move-btn ${m.preference === 'demote' ? 'pref-demote-active' : ''}" data-model-pref="${m.preference === 'demote' ? 'reset' : 'demote'}" data-pref-id="${escapeHTML(m.id)}" aria-label="${m.preference === 'demote' ? 'Undemote' : 'Demote'} ${escapeHTML(m.label || m.id)}" title="${m.preference === 'demote' ? 'Demoted (-10) · Click to reset' : 'Demote lower in waterfall (-10)'}">⊘</button>
             <button type="button" class="waterfall-move-btn" data-waterfall-move="up" data-waterfall-group="${escapeHTML(active.id)}" data-waterfall-id="${escapeHTML(m.id)}" aria-label="Move ${escapeHTML(m.label || m.id)} up" title="Move up" ${idx === 0 ? 'disabled' : ''}>↑</button>
             <button type="button" class="waterfall-move-btn" data-waterfall-move="down" data-waterfall-group="${escapeHTML(active.id)}" data-waterfall-id="${escapeHTML(m.id)}" aria-label="Move ${escapeHTML(m.label || m.id)} down" title="Move down" ${idx === arr.length - 1 ? 'disabled' : ''}>↓</button>
@@ -1475,20 +1486,26 @@ function renderModelGroups() {
   container.innerHTML = `
     <div class="model-groups-head">
       <div>
-        <h3>Models &amp; G0DM0D3 Fallback Order</h3>
-        <p class="field-help">Click any model below to select it immediately. On a decline or outage, G0DM0D3 steps down the list and sticks with the working model.</p>
+        <h3>Model Priority &amp; Fallback Order</h3>
+        <p class="field-help">${isGodmodeList
+          ? 'Drag models, pin favorites (★), or use ↑/↓. When <strong>GODMODƎ is ON</strong>, automatic failover steps down this exact list.'
+          : 'Drag models, pin favorites (★), or use ↑/↓. When <strong>GODMODƎ is OFF</strong>, this sets your default model picker &amp; chat priority order.'}</p>
       </div>
       <div class="model-groups-controls">
         <label class="sort-label"><span>Sort</span><select id="model-group-sort" aria-label="Sort models in waterfall">${sortOptions}</select></label>
         <button type="button" class="button button-quiet" data-refresh-catalog ${catalogRefreshBusy ? 'disabled' : ''} title="${escapeHTML(catalogNote)}">${catalogRefreshBusy ? 'Syncing…' : 'Sync pricing'}</button>
       </div>
     </div>
+    <div class="priority-mode-tabs" role="group" aria-label="Model priority list mode">
+      <button type="button" class="priority-mode-tab${isGodmodeList ? ' is-active' : ''}" data-priority-mode="godmode" aria-pressed="${isGodmodeList}">⚡ GODMODƎ ON · Fallback Order</button>
+      <button type="button" class="priority-mode-tab${!isGodmodeList ? ' is-active' : ''}" data-priority-mode="regular" aria-pressed="${!isGodmodeList}">◈ Regular (GODMODƎ OFF) · Priority Order</button>
+    </div>
     <div class="model-group-chips" role="group" aria-label="Model capability groups">${chips}</div>
     <div class="model-group-detail">
       <div class="model-group-detail-head">
         <div><strong>${escapeHTML(active.name)}</strong><p class="field-help">${escapeHTML(active.description)} · ${escapeHTML(catalogNote)}</p></div>
         <div class="waterfall-actions">
-          ${hasCustomOrder ? `<button type="button" class="button button-quiet" data-reset-waterfall="${escapeHTML(active.id)}">Reset order</button>` : ''}
+          ${hasCustomOrder ? `<button type="button" class="button button-quiet" data-reset-waterfall="${escapeHTML(active.id)}">Reset ${isGodmodeList ? 'GODMODƎ' : 'Regular'} order</button>` : ''}
           <button type="button" class="button button-secondary" data-apply-model-group="${escapeHTML(active.id)}" ${modelGroupBusy || !active.count ? 'disabled' : ''}>${modelGroupBusy ? 'Applying…' : applyLabel}</button>
         </div>
       </div>

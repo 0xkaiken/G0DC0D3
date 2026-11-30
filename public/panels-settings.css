@@ -894,6 +894,43 @@
   margin-bottom: 10px;
 }
 .model-group-detail-head .field-help { margin: 2px 0 0; }
+.priority-mode-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.priority-mode-tab {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-soft);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: .78rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color .14s ease, background .14s ease, color .14s ease;
+}
+.priority-mode-tab:hover { border-color: var(--signal, var(--violet)); color: var(--text); }
+.priority-mode-tab.is-active {
+  background: var(--signal-surface, rgba(187, 165, 245, 0.16));
+  border-color: var(--signal, #bba5f5);
+  color: var(--text);
+}
+.waterfall-drag {
+  color: var(--muted);
+  font-size: .8rem;
+  padding: 0 2px 0 4px;
+  cursor: grab;
+  opacity: .45;
+  user-select: none;
+  flex-shrink: 0;
+}
+.waterfall-item:hover .waterfall-drag,
+.waterfall-item:focus-within .waterfall-drag { opacity: .9; }
+.waterfall-item.is-dragging { opacity: .45; }
+.waterfall-item.is-drag-over { border-top: 2px solid var(--signal, #bba5f5); }
 .waterfall-list {
   list-style: none;
   margin: 0;

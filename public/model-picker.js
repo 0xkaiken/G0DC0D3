@@ -454,7 +454,10 @@ function renderModelPicker() {
       filterBar.innerHTML = '';
     }
   }
+  const prioMode = window.G0DModelPriority?.activeMode?.(task) || 'godmode';
   const rank = p => {
+    const customRank = window.G0DModelPriority?.rankOf?.(prioMode, p.id) || 0;
+    if (customRank < 0) return customRank;
     if (p.id === selected) return -3;
     if (recentModels.includes(p.id)) return recentModels.indexOf(p.id) - 2;
     if (p.catalogAdd) return query ? 12 : 20;
@@ -540,7 +543,13 @@ function renderModelPicker() {
     const badgeTitle = p.catalogAdd ? `Click to add and select from ${humanize(p.catalogProvider || 'catalog')}` : '';
     const brandIcon = modelBrandSvg(meta?.brand ? { ...p, meta } : p, 14);
     const brandName = window.G0DModelIcons ? window.G0DModelIcons.label(meta?.brand ? { ...p, meta } : p) : '';
-    return `<button type="button" id="model-picker-option-${i}" class="model-picker-option ${p.catalogAdd ? 'is-catalog-add' : ''}" role="option" aria-selected="${p.id === selected}" data-pick-model="${escapeHTML(p.id)}" ${lock || routeBusy ? 'disabled' : ''}><span class="model-picker-brand" aria-hidden="true" ${brandName ? `title="${escapeHTML(brandName)}"` : ''}>${brandIcon}</span><span class="model-picker-name"><strong>${escapeHTML(name)}</strong><small>${escapeHTML(detail)}</small></span><span class="model-picker-check ${p.catalogAdd ? 'is-add' : ''}" aria-hidden="true" ${badgeTitle ? `title="${escapeHTML(badgeTitle)}"` : ''}>${badge}</span></button>`;
+    const isPinned = Boolean(window.G0DModelPriority?.isPinned?.(prioMode, p.id));
+    const canDrag = !query && !p.catalogAdd && !lock && !routeBusy;
+    const pinLabel = `${isPinned ? 'Unpin' : 'Pin'} ${name} (${prioMode === 'godmode' ? 'GODMODƎ' : 'Regular'} order)`;
+    const pinBtn = !p.catalogAdd
+      ? `<button type="button" class="model-picker-pin${isPinned ? ' is-pinned' : ''}" data-picker-pin="${escapeHTML(p.id)}" aria-label="${escapeHTML(pinLabel)}" aria-pressed="${isPinned}" title="${isPinned ? 'Pinned to top · click to unpin' : 'Pin to top of this list'}">★</button>`
+      : '';
+    return `<div class="model-picker-row${isPinned ? ' is-pinned' : ''}" draggable="${canDrag ? 'true' : 'false'}" data-picker-row-id="${escapeHTML(p.id)}">${canDrag ? '<span class="model-picker-drag" aria-hidden="true" title="Drag to reorder priority">⋮⋮</span>' : ''}<button type="button" id="model-picker-option-${i}" class="model-picker-option ${p.catalogAdd ? 'is-catalog-add' : ''}" role="option" aria-selected="${p.id === selected}" data-pick-model="${escapeHTML(p.id)}" ${lock || routeBusy ? 'disabled' : ''}><span class="model-picker-brand" aria-hidden="true" ${brandName ? `title="${escapeHTML(brandName)}"` : ''}>${brandIcon}</span><span class="model-picker-name"><strong>${escapeHTML(name)}</strong><small>${escapeHTML(detail)}</small></span><span class="model-picker-check ${p.catalogAdd ? 'is-add' : ''}" aria-hidden="true" ${badgeTitle ? `title="${escapeHTML(badgeTitle)}"` : ''}>${badge}</span></button>${pinBtn}</div>`;
   }).join('');
   const overflowNote = totalMatches > pickerModels.length
     ? `<p class="model-picker-empty model-picker-more">Showing top ${pickerModels.length} of ${totalMatches} models — type to filter…</p>`
@@ -623,13 +632,15 @@ async function selectModel(id, {scope = pickerScope, backup} = {}) {
           ? [...new Set([backup, ...previous.slice(1).filter(other => other !== id && other !== backup && catalogId(other))])].slice(0, 5)
           : [backup])
       : [];
+  const customPrio = window.G0DModelPriority?.get?.(godmodeOn ? 'godmode' : 'regular') || { order: [], pinned: [] };
+  const customStack = [...new Set([...customPrio.pinned, ...customPrio.order])].filter(other => other !== id);
   if (catalogId(id) && backup === undefined) {
     if (godmodeOn) {
       const stack = (RecoveryUI.buildGodmodeLiberatedStack?.(liveProviders(), state.veniceConnectionId, veniceCatalog.models, 6) || [])
         .filter(other => catalogId(other) && other !== id);
       const savedForPrimary = preferredVeniceBackup?.primary === id ? preferredVeniceBackup.id : undefined;
       if (savedForPrimary === null) fallbacks = [];
-      else fallbacks = [...new Set([...(savedForPrimary ? [savedForPrimary] : []), ...stack, ...fallbacks])].filter(other => other !== id && catalogId(other)).slice(0, 5);
+      else fallbacks = [...new Set([...(savedForPrimary ? [savedForPrimary] : []), ...customStack.filter(other => catalogId(other)), ...stack, ...fallbacks])].filter(other => other !== id && catalogId(other)).slice(0, 5);
     } else if (id !== previous[0]) {
       const savedForPrimary = preferredVeniceBackup?.primary === id ? preferredVeniceBackup.id : undefined;
       const automatic = savedForPrimary !== undefined ? savedForPrimary : RecoveryUI.recommendedBackup(veniceCatalog.models, id);
@@ -638,8 +649,10 @@ async function selectModel(id, {scope = pickerScope, backup} = {}) {
   } else if (!catalogId(id) && backup === undefined) {
     if (godmodeOn && Array.isArray(state.modelGroups)) {
       const allGroup = state.modelGroups.find(g => g.id === 'all-smartest');
-      if (allGroup?.providerIds?.length) {
-        fallbacks = [...new Set([...fallbacks, ...allGroup.providerIds])].filter(other => other !== id && !catalogId(other));
+      const liveSet = new Set(liveProviders().map(p => p.id));
+      const customNonCat = customStack.filter(other => !catalogId(other) && liveSet.has(other));
+      if (customNonCat.length || allGroup?.providerIds?.length) {
+        fallbacks = [...new Set([...customNonCat, ...fallbacks, ...(allGroup?.providerIds || [])])].filter(other => other !== id && !catalogId(other));
       }
     }
   }
@@ -731,8 +744,66 @@ $('#model-picker').addEventListener('keydown', event => {
   }
 });
 $('#model-picker-results').addEventListener('click', event => {
+  const pinBtn = event.target.closest('[data-picker-pin]');
+  if (pinBtn) {
+    event.stopPropagation();
+    const id = pinBtn.dataset.pickerPin;
+    const mode = window.G0DModelPriority?.activeMode?.(pickerTask()) || 'godmode';
+    const pinned = window.G0DModelPriority?.togglePin?.(mode, id);
+    const label = providerById(id)?.label || id;
+    toast(`${pinned ? 'Pinned' : 'Unpinned'} ${label} in ${mode === 'godmode' ? 'GODMODƎ' : 'Regular'} order.`);
+    renderModelPicker();
+    if (typeof renderModelGroups === 'function' && $('#settings-dialog')?.open) renderModelGroups();
+    return;
+  }
   const row = event.target.closest('[data-pick-model]');
   if (row) choosePickerModel(row.dataset.pickModel);
+});
+let pickerDragId = null;
+$('#model-picker-results').addEventListener('dragstart', event => {
+  const row = event.target.closest('.model-picker-row[draggable="true"]');
+  if (!row) return;
+  pickerDragId = row.dataset.pickerRowId || null;
+  row.classList.add('is-dragging');
+  if (event.dataTransfer && pickerDragId) {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', pickerDragId);
+  }
+});
+$('#model-picker-results').addEventListener('dragover', event => {
+  if (!pickerDragId) return;
+  const row = event.target.closest('.model-picker-row[draggable="true"]');
+  if (!row || row.dataset.pickerRowId === pickerDragId) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  $$('#model-picker-results .model-picker-row.is-drag-over').forEach(el => { if (el !== row) el.classList.remove('is-drag-over'); });
+  row.classList.add('is-drag-over');
+});
+$('#model-picker-results').addEventListener('dragleave', event => {
+  const row = event.target.closest('.model-picker-row');
+  if (row && !row.contains(event.relatedTarget)) row.classList.remove('is-drag-over');
+});
+$('#model-picker-results').addEventListener('dragend', () => {
+  pickerDragId = null;
+  $$('#model-picker-results .model-picker-row.is-dragging, #model-picker-results .model-picker-row.is-drag-over')
+    .forEach(el => el.classList.remove('is-dragging', 'is-drag-over'));
+});
+$('#model-picker-results').addEventListener('drop', event => {
+  if (!pickerDragId) return;
+  const targetRow = event.target.closest('.model-picker-row[draggable="true"]');
+  const fromId = pickerDragId;
+  pickerDragId = null;
+  $$('#model-picker-results .model-picker-row.is-dragging, #model-picker-results .model-picker-row.is-drag-over')
+    .forEach(el => el.classList.remove('is-dragging', 'is-drag-over'));
+  if (!targetRow) return;
+  event.preventDefault();
+  const toId = targetRow.dataset.pickerRowId;
+  if (!toId || toId === fromId) return;
+  const mode = window.G0DModelPriority?.activeMode?.(pickerTask()) || 'godmode';
+  const visibleIds = pickerModels.filter(m => !m.catalogAdd).map(m => m.id);
+  window.G0DModelPriority?.move?.(mode, fromId, toId, visibleIds);
+  renderModelPicker();
+  if (typeof renderModelGroups === 'function' && $('#settings-dialog')?.open) renderModelGroups();
 });
 $('#model-picker').addEventListener('close', () => {
   $('#composer-model').setAttribute('aria-expanded','false');

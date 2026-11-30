@@ -515,6 +515,12 @@ $('#connected-services-hub')?.addEventListener('click', event => {
   }
 });
 $('#model-groups-section')?.addEventListener('click', event => {
+  const modeBtn = event.target.closest('[data-priority-mode]');
+  if (modeBtn) {
+    selectedPriorityMode = modeBtn.dataset.priorityMode === 'regular' ? 'regular' : 'godmode';
+    renderModelGroups();
+    return;
+  }
   const sel = event.target.closest('[data-select-model-group]');
   if (sel) { selectedModelGroupId = sel.dataset.selectModelGroup; renderModelGroups(); return; }
   const pickModel = event.target.closest('[data-select-waterfall-model]');
@@ -532,6 +538,16 @@ $('#model-groups-section')?.addEventListener('click', event => {
       });
     return;
   }
+  const prioPinBtn = event.target.closest('[data-priority-pin]');
+  if (prioPinBtn) {
+    const id = prioPinBtn.dataset.priorityPin;
+    const pinned = window.G0DModelPriority?.togglePin?.(selectedPriorityMode, id);
+    const label = providerById(id)?.label || id;
+    toast(`${pinned ? 'Pinned' : 'Unpinned'} ${label} in ${selectedPriorityMode === 'godmode' ? 'GODMODƎ' : 'Regular'} order.`);
+    renderModelGroups();
+    if ($('#model-picker')?.open) renderModelPicker();
+    return;
+  }
   const prefBtn = event.target.closest('[data-model-pref]');
   if (prefBtn) {
     setModelPreference(prefBtn.dataset.prefId, prefBtn.dataset.modelPref);
@@ -544,8 +560,11 @@ $('#model-groups-section')?.addEventListener('click', event => {
   }
   const resetBtn = event.target.closest('[data-reset-waterfall]');
   if (resetBtn) {
-    customWaterfallOrder.delete(resetBtn.dataset.resetWaterfall);
+    customWaterfallOrder.delete(`${selectedPriorityMode}:${resetBtn.dataset.resetWaterfall}`);
+    window.G0DModelPriority?.reset?.(selectedPriorityMode);
     renderModelGroups();
+    if ($('#model-picker')?.open) renderModelPicker();
+    toast(`Reset ${selectedPriorityMode === 'godmode' ? 'GODMODƎ' : 'Regular'} model priority order.`);
     return;
   }
   if (event.target.closest('[data-refresh-catalog]')) {
@@ -554,6 +573,54 @@ $('#model-groups-section')?.addEventListener('click', event => {
   }
   const apply = event.target.closest('[data-apply-model-group]');
   if (apply) { applyModelGroup(apply.dataset.applyModelGroup); }
+});
+let waterfallDragId = null;
+$('#model-groups-section')?.addEventListener('dragstart', event => {
+  const row = event.target.closest('.waterfall-item[draggable="true"]');
+  if (!row) return;
+  waterfallDragId = row.dataset.waterfallRowId || null;
+  row.classList.add('is-dragging');
+  if (event.dataTransfer && waterfallDragId) {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', waterfallDragId);
+  }
+});
+$('#model-groups-section')?.addEventListener('dragover', event => {
+  if (!waterfallDragId) return;
+  const row = event.target.closest('.waterfall-item[draggable="true"]');
+  if (!row || row.dataset.waterfallRowId === waterfallDragId) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  $$('#model-groups-section .waterfall-item.is-drag-over').forEach(el => { if (el !== row) el.classList.remove('is-drag-over'); });
+  row.classList.add('is-drag-over');
+});
+$('#model-groups-section')?.addEventListener('dragleave', event => {
+  const row = event.target.closest('.waterfall-item');
+  if (row && !row.contains(event.relatedTarget)) row.classList.remove('is-drag-over');
+});
+$('#model-groups-section')?.addEventListener('dragend', () => {
+  waterfallDragId = null;
+  $$('#model-groups-section .waterfall-item.is-dragging, #model-groups-section .waterfall-item.is-drag-over')
+    .forEach(el => el.classList.remove('is-dragging', 'is-drag-over'));
+});
+$('#model-groups-section')?.addEventListener('drop', event => {
+  if (!waterfallDragId) return;
+  const targetRow = event.target.closest('.waterfall-item[draggable="true"]');
+  const fromId = waterfallDragId;
+  waterfallDragId = null;
+  $$('#model-groups-section .waterfall-item.is-dragging, #model-groups-section .waterfall-item.is-drag-over')
+    .forEach(el => el.classList.remove('is-dragging', 'is-drag-over'));
+  if (!targetRow) return;
+  event.preventDefault();
+  const toId = targetRow.dataset.waterfallRowId;
+  const groupId = targetRow.dataset.waterfallGroup;
+  if (!toId || toId === fromId) return;
+  const group = (state.modelGroups || []).find(g => g.id === groupId);
+  const baseIds = group ? orderedModelsForGroup(group).map(m => m.id) : [];
+  const next = window.G0DModelPriority?.move?.(selectedPriorityMode, fromId, toId, baseIds);
+  if (next && groupId) customWaterfallOrder.set(`${selectedPriorityMode}:${groupId}`, next);
+  renderModelGroups();
+  if ($('#model-picker')?.open) renderModelPicker();
 });
 $('#model-groups-section')?.addEventListener('change', event => {
   if (event.target?.id === 'model-group-sort') {

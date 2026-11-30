@@ -413,7 +413,16 @@ body.code-open .inspector { display: none; }
 .model-picker-search input { width: 100%; min-width: 0; padding: 0; color: var(--text); background: transparent; border: 0; outline: 0; box-shadow: none; font: inherit; font-size: .875rem; }
 .model-picker-note { margin: .6rem 1rem; color: var(--muted); font-size: .75rem; line-height: 1.45; flex-shrink: 0; }
 #model-picker-results { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 .45rem .45rem; scrollbar-width: thin; }
-.model-picker-option { display: flex; align-items: center; gap: .65rem; width: 100%; min-height: 54px; padding: .55rem .65rem; text-align: left; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text); cursor: pointer; }
+.model-picker-row { display: flex; align-items: center; gap: .25rem; border-radius: 8px; border: 1px solid transparent; }
+.model-picker-row.is-dragging { opacity: .45; }
+.model-picker-row.is-drag-over { border-top: 2px solid var(--signal); }
+.model-picker-drag { color: var(--muted); font-size: .78rem; padding: 0 .15rem 0 .3rem; cursor: grab; opacity: .35; user-select: none; flex-shrink: 0; }
+.model-picker-row:hover .model-picker-drag, .model-picker-row:focus-within .model-picker-drag { opacity: .85; }
+.model-picker-option { display: flex; align-items: center; gap: .65rem; flex: 1; min-width: 0; min-height: 50px; padding: .5rem .55rem; text-align: left; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text); cursor: pointer; }
+.model-picker-pin { width: 28px; height: 28px; flex-shrink: 0; margin-right: .2rem; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: .82rem; cursor: pointer; opacity: .35; transition: opacity .12s ease, color .12s ease, background .12s ease; }
+.model-picker-row:hover .model-picker-pin, .model-picker-row:focus-within .model-picker-pin, .model-picker-pin.is-pinned { opacity: 1; }
+.model-picker-pin.is-pinned { color: var(--amber, #f59e0b); }
+.model-picker-pin:hover, .model-picker-pin:focus-visible { background: var(--panel-raised); color: var(--amber, #f59e0b); outline: 1px solid var(--signal); }
 .model-picker-option.highlighted, .model-picker-option:hover, .model-picker-option:focus-visible { background: var(--panel-raised); }
 .model-picker-option[aria-selected="true"] { background: var(--signal-surface); }
 .model-picker-option:focus-visible { outline: 1px solid var(--signal); outline-offset: -1px; }
