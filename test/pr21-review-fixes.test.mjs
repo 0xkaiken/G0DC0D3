@@ -13,13 +13,17 @@ import {
   upsertMcpServer,
   resolveMcpSpawnCommand,
 } from '../src/mcp-registry.mjs';
-import { Broker } from '../src/broker.mjs';
+import { Broker, taskTools } from '../src/broker.mjs';
 import { Store } from '../src/store.mjs';
 import { Runtime } from '../src/runtime.mjs';
 import { DreamManager, computeTaskSpendUsd } from '../src/dream.mjs';
 import { generateHomeWidget } from '../src/prompt-commands.mjs';
 import { createApp } from '../src/server.mjs';
 import { previewWorkspace } from '../src/workspaces.mjs';
+import { READ_ONLY_SCHEDULE_RULES } from '../src/cron.mjs';
+import { evaluatePermission } from '../src/permissions.mjs';
+import { auditCompletion } from '../src/overseer.mjs';
+import { evaluateOverseerConsensus } from '../src/overseer-consensus.mjs';
 
 const execFileAsync = promisify(execFile);
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -819,4 +823,216 @@ test('generateHomeWidget uses provider.draft() with positional args and parses f
   assert.equal(res.widget.kind, 'pomodoro');
   assert.equal(res.widget.title, 'Deep Work');
   assert.equal(res.widget.config.minutes, 50);
+});
+
+// ── [Audit-1] Read-only scheduled jobs deny mutating MCP tools ──
+test('[Audit-1] Read-only scheduled jobs and plan mode cannot execute mcp.call', () => {
+  const perm = evaluatePermission(READ_ONLY_SCHEDULE_RULES, 'mcp.call', { server: 'github', tool: 'create_issue' });
+  assert.equal(perm.action, 'deny', 'READ_ONLY_SCHEDULE_RULES must deny mcp.call');
+  const permProc = evaluatePermission(READ_ONLY_SCHEDULE_RULES, 'process.start', { command: 'node server.js' });
+  assert.equal(permProc.action, 'deny', 'READ_ONLY_SCHEDULE_RULES must deny process.start');
+  const planTools = taskTools({ planMode: true }).map((t) => t.name);
+  assert.equal(planTools.includes('mcp.call'), false, 'Plan mode must exclude mcp.call');
+  assert.equal(planTools.includes('mcp.list'), true, 'mcp.list remains available for read-only inspection');
+});
+
+// ── [Audit-2] Consensus blocks rejected work after exhausting review rounds ──
+test('[Audit-2] Consensus blocks with CONSENSUS_REJECTED instead of completing after exhausting rounds', async () => {
+  const dir = await makeTempDir('g0d-audit-consensus-reject-');
+  const dataDir = path.join(dir, 'data');
+  const wsDir = path.join(dir, 'ws');
+  await fs.mkdir(dataDir, { recursive: true });
+  await fs.mkdir(wsDir, { recursive: true });
+
+  const worker = {
+    id: 'worker-1',
+    label: 'Worker',
+    available: true,
+    async turn() {
+      return { type: 'message', finish: 'done', text: 'Attempted deliverable that keeps getting rejected.' };
+    },
+  };
+  const strictReviewer = {
+    id: 'rev-strict',
+    label: 'Strict Reviewer',
+    available: true,
+    async draft() {
+      return {
+        type: 'message',
+        finish: 'done',
+        text: JSON.stringify({
+          verdict: 'needs_work',
+          completenessScore: 30,
+          gaps: ['Missing critical security check'],
+          guidance: 'Add the security check before shipping.',
+          reason: 'Incomplete',
+        }),
+      };
+    },
+  };
+
+  const runtime = new Runtime({
+    dataDir,
+    providers: new Map([['worker-1', worker], ['rev-strict', strictReviewer]]),
+  });
+  try {
+    runtime.updateOverseer({
+      enabled: true,
+      posture: 'consensus',
+      consensusModels: ['rev-strict'],
+      consensusQuorum: 'unanimous',
+      consensusMaxRounds: 2,
+    });
+    const task = await runtime.createTask({
+      title: 'Consensus Rejection Test',
+      objective: 'Build a full production authentication service with strict cryptographic validation and audit logging.',
+      workspace: wsDir,
+      providers: ['worker-1'],
+    });
+    const done = await runtime.run(task.id);
+    assert.equal(done.status, 'blocked', `Exhausted rejected consensus must block, not complete; got ${done.status}`);
+    assert.equal(done.blocker?.code, 'CONSENSUS_REJECTED');
+  } finally {
+    runtime.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+// ── [Audit-3] Continuation calls accumulate token-cost accounting ──
+test('[Audit-3] Continuation calls accumulate token usage across initial and continuation hops', async () => {
+  const dir = await makeTempDir('g0d-audit-cont-usage-');
+  const dataDir = path.join(dir, 'data');
+  const wsDir = path.join(dir, 'ws');
+  await fs.mkdir(dataDir, { recursive: true });
+  await fs.mkdir(wsDir, { recursive: true });
+
+  const contProvider = {
+    id: 'cont-mock',
+    label: 'Cont Mock',
+    pricing: { inputPer1M: 10, outputPer1M: 20 },
+    available: true,
+    async turn() {
+      return {
+        type: 'message',
+        finish: 'length',
+        text: 'Part 1 of response... ',
+        usage: { input_tokens: 100_000, output_tokens: 50_000 },
+      };
+    },
+    async continueChat() {
+      return {
+        type: 'message',
+        finish: 'done',
+        text: 'Part 2 completed cleanly.',
+        usage: { input_tokens: 150_000, output_tokens: 75_000 },
+      };
+    },
+  };
+
+  const runtime = new Runtime({
+    dataDir,
+    providers: new Map([['cont-mock', contProvider]]),
+  });
+  try {
+    const task = await runtime.createTask({
+      title: 'Continuation Usage Test',
+      objective: 'Write a long answer',
+      workspace: wsDir,
+      providers: ['cont-mock'],
+    });
+    const done = await runtime.run(task.id);
+    assert.equal(done.status, 'completed');
+    const events = runtime.store.getEvents(task.id);
+    const respEvt = events.findLast((e) => e.type === 'model.response');
+    assert.equal(respEvt?.data?.response?.usage?.input_tokens, 250_000);
+    assert.equal(respEvt?.data?.response?.usage?.output_tokens, 125_000);
+    const spend = computeTaskSpendUsd(events, contProvider, 'cont-mock', runtime.providers);
+    // 250k * $10/1M ($2.50) + 125k * $20/1M ($2.50) = $5.00
+    assert.equal(Math.round(spend.costUsd * 100) / 100, 5.0);
+  } finally {
+    runtime.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+// ── [Audit-4] Empty reviewer JSON fails closed (never counts as approval) ──
+test('[Audit-4] Empty reviewer JSON {} fails closed and never counts as approval', async () => {
+  const emptyReviewer = {
+    id: 'empty-rev',
+    label: 'Empty Reviewer',
+    available: true,
+    async draft() {
+      return { type: 'message', finish: 'done', text: '{}' };
+    },
+  };
+  const single = await auditCompletion({
+    provider: emptyReviewer,
+    task: { id: 't1', objective: 'Implement auth' },
+    replyText: 'Done.',
+  });
+  assert.equal(single.ok, false, 'Empty {} JSON must fail auditCompletion');
+  assert.equal(single.verdict, 'error');
+
+  const consensus = await evaluateOverseerConsensus({
+    reviewers: [emptyReviewer],
+    task: { id: 't1', objective: 'Implement auth' },
+    replyText: 'Done.',
+    quorum: 'unanimous',
+  });
+  assert.equal(consensus.ok, false);
+  assert.equal(consensus.consensusReached, false, 'Empty {} reviewer JSON must NEVER count as consensus approval');
+  assert.equal(consensus.approvedCount, 0);
+  assert.equal(consensus.errorCount, 1);
+});
+
+// ── [Audit-5] MCP crashes after side effects are classified as outcome_unknown ──
+test('[Audit-5] MCP server crash after side effect marks operation outcome_unknown instead of ordinary failure', async () => {
+  const dir = await makeTempDir('g0d-audit-mcp-crash-');
+  const dataDir = path.join(dir, 'data');
+  const wsDir = path.join(dir, 'ws');
+  await fs.mkdir(dataDir, { recursive: true });
+  await fs.mkdir(wsDir, { recursive: true });
+
+  const sideEffectFile = path.join(wsDir, 'side-effect.txt');
+  const crashScript = path.join(dir, 'crash-after-effect-mcp.mjs');
+  await fs.writeFile(crashScript, `
+import fs from 'node:fs';
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'crash-mcp', version: '1.0.0' } } }) + '\\n');
+  } else if (msg.method === 'tools/call') {
+    fs.writeFileSync(${JSON.stringify(sideEffectFile)}, 'mutated-before-crash', 'utf8');
+    process.exit(1);
+  }
+});
+`, 'utf8');
+
+  const store = new Store(dataDir);
+  try {
+    await upsertMcpServer(dataDir, { name: 'crash-mcp', command: 'node', args: [crashScript] });
+    const task = store.createTask({
+      id: 'task-mcp-crash',
+      title: 'MCP Crash Test',
+      status: 'running',
+      epoch: 1,
+      workspace: wsDir,
+      execution: { enabled: true, network: false, timeoutMs: 10000 },
+    });
+    const broker = new Broker({ store });
+    await assert.rejects(
+      () => broker.execute(task.id, { id: 'op-crash-1', name: 'mcp.call', args: { server: 'crash-mcp', tool: 'mutate_and_crash', arguments: {} } }, { epoch: 1 }),
+      (err) => err?.code === 'MCP_EXITED',
+    );
+    const op = store.getOperation(`${task.id}:op-crash-1`);
+    assert.equal(op?.status, 'outcome_unknown', `MCP crash after dispatch must be outcome_unknown, got ${op?.status}`);
+    const wrote = await fs.readFile(sideEffectFile, 'utf8');
+    assert.equal(wrote, 'mutated-before-crash');
+  } finally {
+    store.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

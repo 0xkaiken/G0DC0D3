@@ -1074,6 +1074,8 @@ export class Broker {
         if (!srv || srv.enabled === false) {
           throw error('MCP_NOT_FOUND', `No enabled MCP server named "${call.args.server}" is configured in Settings -> Tools.`);
         }
+        operation.status = 'dispatching';
+        this.store.putOperation(operation);
         const callRes = await callMcpServerTool(srv, call.args.tool, call.args.arguments || {}, {
           timeoutMs: call.args.timeoutMs || 15000,
           signal,
@@ -1195,7 +1197,7 @@ export class Broker {
       this.store.putOperation(operation, 'tool.completed', { operationId: id, name: operation.name, result });
       return result;
     } catch (cause) {
-      const preDispatchFailure = ['EXECUTION_DENIED', 'ISOLATION_UNAVAILABLE', 'INVALID_EXECUTION', 'INVALID_TOOL', 'PATH_DENIED', 'WORKSPACE_CHANGED', 'EXECUTION_CANCELLED'].includes(cause.code);
+      const preDispatchFailure = ['EXECUTION_DENIED', 'ISOLATION_UNAVAILABLE', 'INVALID_EXECUTION', 'INVALID_TOOL', 'PATH_DENIED', 'WORKSPACE_CHANGED', 'EXECUTION_CANCELLED', 'MCP_NOT_FOUND', 'MCP_INVALID_COMMAND', 'LOCAL_ONLY_BLOCKED', 'MCP_SPAWN_ERROR', 'MCP_TOOL_ERROR'].includes(cause.code);
       const uncertain = operation.effectObserved || operation.status === 'dispatching' && !preDispatchFailure || (call.name === 'process.run' || operation.customCommands) && operation.status === 'effect_recorded';
       operation.status = uncertain ? 'outcome_unknown' : 'failed';
       operation.result = { ok: false, error: { code: cause.code || 'TOOL_ERROR', message: cause.message } };

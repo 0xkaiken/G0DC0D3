@@ -111,7 +111,7 @@ export async function evaluateOverseerConsensus({
         extraSecrets,
         signal,
       });
-      if (!res?.ok) {
+      if (!res?.ok || (res.verdict !== 'approve' && res.verdict !== 'needs_work')) {
         return /** @type {ConsensusVote} */ ({
           providerId: reviewer.id,
           label: String(reviewer.label || reviewer.id),
@@ -119,10 +119,10 @@ export async function evaluateOverseerConsensus({
           completenessScore: null,
           gaps: [],
           feedback: '',
-          reason: String(res?.reason || 'Reviewer unavailable').slice(0, 200),
+          reason: String(res?.reason || 'Reviewer returned invalid or empty verdict').slice(0, 200),
         });
       }
-      const verdict = res.verdict === 'needs_work' ? 'needs_work' : 'approve';
+      const verdict = res.verdict;
       return /** @type {ConsensusVote} */ ({
         providerId: reviewer.id,
         label: String(reviewer.label || reviewer.id),
@@ -150,10 +150,10 @@ export async function evaluateOverseerConsensus({
   const errorCount = settled.filter(v => v.verdict === 'error').length;
   const validCount = approvedCount + rejectedCount;
 
-  // Fail-open ONLY if every reviewer errored (so provider outage doesn't brick the user's task);
+  // Fail closed if zero valid votes were returned (e.g. empty/malformed JSON or all reviewers errored);
   // otherwise enforce strict unanimous or majority quorum across all valid votes.
   const consensusReached = validCount === 0
-    ? true
+    ? false
     : effectiveQuorum === 'majority'
       ? approvedCount > validCount / 2
       : rejectedCount === 0;

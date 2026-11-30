@@ -22,6 +22,26 @@ import { effectiveTurnTimeoutMs, normalizeEffort, extractFileWrites, buildContex
 import { checkProviderPrivacyAllowed } from './privacy.mjs';
 import { active, reconcileTodosForStatus, catalogWaitKey, fault, taskSnapshot } from './runtime-helpers.mjs';
 
+function mergeTokenUsage(baseUsage, nextUsage) {
+  if (!nextUsage || typeof nextUsage !== 'object') return baseUsage || undefined;
+  if (!baseUsage || typeof baseUsage !== 'object') return { ...nextUsage };
+  const merged = { ...baseUsage };
+  const numericFields = [
+    'input_tokens', 'output_tokens', 'total_tokens',
+    'inputTokens', 'outputTokens', 'totalTokens',
+    'prompt_tokens', 'completion_tokens', 'promptTokens', 'completionTokens',
+    'cache_read_input_tokens', 'cache_creation_input_tokens',
+  ];
+  for (const key of numericFields) {
+    const a = Number(baseUsage[key]);
+    const b = Number(nextUsage[key]);
+    if (Number.isFinite(a) || Number.isFinite(b)) {
+      merged[key] = (Number.isFinite(a) ? a : 0) + (Number.isFinite(b) ? b : 0);
+    }
+  }
+  return merged;
+}
+
 export class RuntimeTurnsMixin {
   async _run(id, controller) {
     let task = this.store.updateTask(id, current => { current.status = 'running'; current.epoch += 1; current.blocker = null; return current; }, 'task.status', { status: 'running' });
@@ -356,6 +376,7 @@ export class RuntimeTurnsMixin {
         && task.policy.autoContinue !== false && maxContHops > 0 && continuationFn) {
         let stitched = response.text;
         let contFinish = 'length';
+        let mergedUsage = response.usage ? { ...response.usage } : undefined;
         let hops = 0;
         while (contFinish === 'length' && hops < maxContHops && this._current(id, epoch, controller.signal) && !this.getTask(id).pendingMessages?.length) {
           const cur = this.getTask(id);
@@ -398,6 +419,7 @@ export class RuntimeTurnsMixin {
             }
           }
           if (!this._current(id, epoch, controller.signal)) break;
+          if (contRes?.usage) mergedUsage = mergeTokenUsage(mergedUsage, contRes.usage);
           if (!contRes || contRes.type !== 'message' || contRes.finish === 'refusal' || typeof contRes.text !== 'string' || !contRes.text.trim()) {
             if (contRes?.finish === 'done') contFinish = 'done';
             break;
@@ -413,10 +435,17 @@ export class RuntimeTurnsMixin {
             reason: this.getTask(id).status,
             ...(stitched && stitched.trim() ? { partialText: stitched.slice(0, 65536) } : {}),
             ...(hops > 0 ? { continuations: hops } : {}),
+            ...(mergedUsage ? { usage: mergedUsage } : {}),
           });
           break;
         }
-        response = { ...response, text: stitched, finish: contFinish, ...(hops > 0 ? { continuations: hops } : {}) };
+        response = {
+          ...response,
+          text: stitched,
+          finish: contFinish,
+          ...(hops > 0 ? { continuations: hops } : {}),
+          ...(mergedUsage ? { usage: mergedUsage } : {}),
+        };
       }
       // Save the deadline with the receipt, even if newer owner input supersedes this response.
       const retryAt = provider.directChat && Number.isFinite(response?.retryAfterMs)
@@ -1306,6 +1335,12 @@ export class RuntimeTurnsMixin {
           const hasSubstance = ev.modifiedFiles.length > 0 || ev.recentToolTrace.length > 0 || String(task.objective || '').length >= 80;
           const maxRounds = cSettings.consensusMaxRounds || 3;
           const prevRounds = Number(task.routing?.consensusContract === (task.contractVersion || 1) ? (task.routing?.consensusRounds || 0) : 0);
+          if (hasSubstance && prevRounds >= maxRounds) {
+            return this._status(id, epoch, 'blocked', {
+              code: 'CONSENSUS_REJECTED',
+              message: `Overseer Consensus was not reached after ${maxRounds} review round(s). Inspect reviewer feedback before shipping.`,
+            });
+          }
           if (hasSubstance && prevRounds < maxRounds) {
             ranConsensusGate = true;
             // Optional Budget Boost Mode: scale call budget headroom for multi-round consensus revisions
@@ -1359,9 +1394,20 @@ export class RuntimeTurnsMixin {
                 votes: consensus.votes.map(v => ({ providerId: v.providerId, label: v.label, verdict: v.verdict, completenessScore: v.completenessScore, gaps: v.gaps, reason: v.reason })),
                 feedback: consensus.mergedFeedback || null,
               });
-              if (!consensus.consensusReached && consensus.mergedFeedback && task.calls < (this.getTask(id).policy?.maxCalls || 0)) {
-                continue;
+              if (!consensus.consensusReached) {
+                if (round < maxRounds && consensus.mergedFeedback && task.calls < (this.getTask(id).policy?.maxCalls || 0)) {
+                  continue;
+                }
+                return this._status(id, epoch, 'blocked', {
+                  code: 'CONSENSUS_REJECTED',
+                  message: `Overseer Consensus rejected the deliverable after round ${round}/${maxRounds} (${consensus.approvedCount}/${consensus.approvedCount + consensus.rejectedCount} approved; ${consensus.quorum} required).`,
+                });
               }
+            } else {
+              return this._status(id, epoch, 'blocked', {
+                code: 'CONSENSUS_UNAVAILABLE',
+                message: 'Overseer Consensus received no valid reviewer verdicts; refusing to ship unapproved work.',
+              });
             }
           }
         }

@@ -612,7 +612,10 @@ export async function auditCompletion({
     return { ok: false, verdict: 'approve', completenessScore: 100, gaps: [], guidance: null, reason: res.error || 'Overseer audit unavailable; allowing completion.' };
   }
   const j = res.json;
-  const verdict = j.verdict === 'needs_work' ? 'needs_work' : 'approve';
+  if (j.verdict !== 'approve' && j.verdict !== 'needs_work') {
+    return { ok: false, verdict: 'error', completenessScore: null, gaps: [], guidance: null, reason: 'Overseer returned malformed or empty verdict JSON.' };
+  }
+  const verdict = j.verdict;
   const rawScore = Number(j.completenessScore);
   const completenessScore = Number.isFinite(rawScore) ? Math.max(0, Math.min(100, Math.round(rawScore))) : (verdict === 'approve' ? 95 : 55);
   const gaps = Array.isArray(j.gaps) ? j.gaps.map(g => String(g || '').trim().slice(0, 180)).filter(Boolean).slice(0, 5) : [];

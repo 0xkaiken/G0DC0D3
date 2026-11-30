@@ -628,7 +628,7 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
     child.stdout?.on('data', (chunk) => {
       buffer += chunk.toString('utf8');
       if (buffer.length > MAX_MCP_STDOUT_BUF) {
-        finish({ ok: false, error: { code: 'MCP_TOOL_ERROR', message: 'MCP server exceeded stdout buffer limit.' } });
+        finish({ ok: false, error: { code: 'MCP_STDOUT_OVERFLOW', message: 'MCP server exceeded stdout buffer limit.' } });
         return;
       }
       const lines = buffer.split(/\r?\n/);
