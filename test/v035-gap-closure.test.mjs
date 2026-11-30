@@ -797,3 +797,152 @@ test('v0.3.5 Re-Audit P1 Regressions: Turn-1 persistent memories under nativePre
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('v0.3.6 Wave 4 Real-Wire & Edge Hardening: Anthropic + Responses draft(), stopCommand gate, 3-strike breaker, 19+ followups, Web Speech + pointerdown + CJK Intl.Segmenter', async () => {
+  const { HttpProvider } = await import('../src/providers.mjs');
+
+  // 1. Real loopback HTTP tests for BOTH anthropic AND openai-responses HttpProvider.draft()!
+  const mockSrv = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const urlPath = req.url || '';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      const verdict = JSON.stringify({ action: 'continue', milestoneMet: false, reason: 'Keep iterating', prompt: 'Tighten edge tests.' });
+      if (urlPath.includes('/messages')) {
+        // Anthropic Messages API response shape
+        res.end(JSON.stringify({ content: [{ type: 'text', text: verdict }], usage: { input_tokens: 40, output_tokens: 20 } }));
+      } else {
+        // OpenAI Responses API response shape
+        res.end(JSON.stringify({ output_text: verdict, output: [{ type: 'message', content: [{ type: 'output_text', text: verdict }] }], usage: { input_tokens: 40, output_tokens: 20 } }));
+      }
+    });
+  });
+  await new Promise(resolve => mockSrv.listen(0, '127.0.0.1', resolve));
+  const port = mockSrv.address().port;
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-v036-w4-'));
+  let appSrv;
+  try {
+    const anthropicProv = new HttpProvider({
+      id: 'anthropic:claude-wire-test',
+      label: 'Anthropic Wire',
+      protocol: 'anthropic',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      credential: 'sk-ant-test',
+      model: 'claude-sonnet-4-6',
+    });
+    const responsesProv = new HttpProvider({
+      id: 'openai:responses-wire-test',
+      label: 'OpenAI Responses Wire',
+      protocol: 'openai-responses',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      credential: 'sk-oai-test',
+      model: 'gpt-5.4',
+    });
+
+    const antDraft = await anthropicProv.draft([{ role: 'user', content: 'Return JSON verdict.' }], new AbortController().signal, 300);
+    assert.match(antDraft.text || '', /Tighten edge tests\./, 'Anthropic HttpProvider.draft() must decode real Messages API response');
+    const respDraft = await responsesProv.draft([{ role: 'user', content: 'Return JSON verdict.' }], new AbortController().signal, 300);
+    assert.match(respDraft.text || '', /Tighten edge tests\./, 'OpenAI Responses HttpProvider.draft() must decode real Responses API response');
+
+    // 2. _runStopCommandCheck() permission gate + planMode gate + 3-strike consecutiveErrors circuit breaker + 19+ human followups
+    appSrv = await createApp({ dataDir: path.join(dir, 'data'), providers: new Map([[anthropicProv.id, anthropicProv]]), auth: false, startScheduler: false });
+    const ws = path.join(dir, 'ws');
+    await fs.mkdir(ws, { recursive: true });
+    const realWs = await fs.realpath(ws);
+    const task = await appSrv.runtime.createTask({
+      title: 'Wave 4 Hardening', objective: 'Test gates', workspace: realWs, workspaceKind: 'conversation',
+      providers: [anthropicProv.id], acceptance: { mode: 'owner' }, fixtureId: null,
+      execution: { enabled: true, network: false, timeoutMs: 10000 },
+    });
+
+    // Plan mode MUST block stopCommand even with permissive rule
+    appSrv.runtime.store.updateTask(task.id, c => { c.planMode = true; c.permissionRules = [{ tool: 'process.run', action: 'allow', pattern: 'echo *' }]; return c; });
+    const planBlock = await appSrv.autopilot._runStopCommandCheck(appSrv.runtime.getTask(task.id), { stopCommand: 'echo ok' });
+    assert.equal(planBlock.blocked, true, 'Plan mode must block Autopilot stopCommand');
+
+    // Non-allow rule MUST block stopCommand
+    appSrv.runtime.store.updateTask(task.id, c => { c.planMode = false; c.permissionRules = [{ tool: 'process.run', action: 'ask', pattern: '*' }]; return c; });
+    const askBlock = await appSrv.autopilot._runStopCommandCheck(appSrv.runtime.getTask(task.id), { stopCommand: 'echo ok' });
+    assert.equal(askBlock.blocked, true, 'Ask rule must block Autopilot stopCommand');
+
+    // Explicit allow rule succeeds inside sandbox
+    appSrv.runtime.store.updateTask(task.id, c => { c.permissionRules = [{ tool: 'process.run', action: 'allow', pattern: 'echo *' }]; return c; });
+    const okCmd = await appSrv.autopilot._runStopCommandCheck(appSrv.runtime.getTask(task.id), { stopCommand: 'echo stop-pass' });
+    assert.equal(okCmd.ok, true, 'Explicitly allowed stopCommand must execute cleanly');
+
+    // 3-strike consecutiveErrors circuit breaker
+    appSrv.runtime.store.updateTask(task.id, c => { c.status = 'failed'; return c; });
+    appSrv.autopilot.configure(task.id, { durationMinutes: 60, cooldownSec: 0, useTwin: false }, { source: 'user' });
+    const f1 = await appSrv.autopilot.stepTask(task.id);
+    assert.notEqual(f1.stopped, true);
+    await appSrv.runtime.runs.get(task.id)?.promise?.catch?.(() => {});
+    appSrv.runtime.store.updateTask(task.id, c => { c.status = 'failed'; return c; });
+    const f2 = await appSrv.autopilot.stepTask(task.id);
+    assert.notEqual(f2.stopped, true);
+    await appSrv.runtime.runs.get(task.id)?.promise?.catch?.(() => {});
+    appSrv.runtime.store.updateTask(task.id, c => { c.status = 'failed'; return c; });
+    const f3 = await appSrv.autopilot.stepTask(task.id);
+    assert.equal(f3.stopped, true, '3 consecutive failed turns must trip Autopilot circuit breaker');
+    assert.equal(f3.status, 'stopped_error');
+
+    // 19+ existing human followups + Autopilot turn must NEVER throw MESSAGE_LIMIT
+    appSrv.runtime.store.updateTask(task.id, c => {
+      c.status = 'completed';
+      c.followups = Array.from({ length: 20 }, (_, i) => ({
+        id: `human-f-${i}`, message: `Human turn ${i + 1}`, contractVersion: i + 2, createdAt: new Date().toISOString()
+      }));
+      return c;
+    });
+    const rolled = await appSrv.runtime.addMessage(task.id, '[Autopilot · Turn 1/10]\nContinue cleanly', undefined, undefined, { fromAutopilot: true });
+    assert.equal(rolled.followups.length, 20, 'Autopilot on a 20-human-followup thread must safely preserve capacity without MESSAGE_LIMIT');
+    assert.equal(rolled.followups.at(-1).source, 'autopilot');
+
+    // 3. Web Speech SpeechRecognition path + pointerdown sidebar switch + unspaced Japanese CJK Intl.Segmenter
+    const dictSrc = await fs.readFile(path.resolve('public/dictation.js'), 'utf8');
+    let scopeId = 'chat-X';
+    let lastRecInstance = null;
+    class MockSpeechRecognition {
+      constructor() { lastRecInstance = this; this.started = false; this.stopped = false; }
+      start() { this.started = true; }
+      stop() { this.stopped = true; this.onend?.(); }
+      abort() { this.stopped = true; }
+    }
+    const win = new EventTarget();
+    win.SpeechRecognition = MockSpeechRecognition;
+    win.G0DApp = { getSelectedId: () => scopeId, getState: () => ({ privacy: { settings: { localOnly: false } } }) };
+    const doc = new EventTarget();
+    const els = new Map();
+    doc.getElementById = (id) => { if (!els.has(id)) els.set(id, new EventTarget()); return els.get(id); };
+    const input = doc.getElementById('composer-input');
+    Object.assign(input, { id: 'composer-input', value: '', selectionStart: 0, selectionEnd: 0, isConnected: true, focus() {}, closest: () => null, parentElement: { insertBefore() {} } });
+    const btn = { dataset: { dictate: 'composer-input' }, setAttribute(k, v) { this[k] = v; }, classList: { toggle() {}, add() {}, remove() {} } };
+    doc.querySelectorAll = () => [btn];
+    doc.querySelector = () => null;
+    doc.createElement = () => ({ className: '', innerHTML: '', setAttribute() {}, querySelector: () => ({ textContent: '', setAttribute() {}, classList: { toggle() {}, add() {}, remove() {} }, style: {} }), remove() {} });
+    vm.runInNewContext(dictSrc, { window: win, document: doc, navigator: { language: 'en-US' }, crypto, Event, Intl, setInterval: () => 1, clearInterval() {}, setTimeout: (fn) => { fn(); return 1; }, clearTimeout() {}, toast: () => {} });
+
+    // Unspaced CJK Intl.Segmenter word segmentation check
+    const cjkWords = win.G0DDictationCore.normalizeWords('東京タワーに行く');
+    assert.ok(cjkWords.length >= 2, `Intl.Segmenter must split unspaced CJK into multiple words, got ${JSON.stringify(cjkWords)}`);
+
+    // Start Web Speech dictation, emit partial, then simulate pointerdown on sidebar chat switch
+    btn.onclick();
+    assert.ok(lastRecInstance && lastRecInstance.started, 'Web Speech SpeechRecognition must start');
+    lastRecInstance.onresult?.({ resultIndex: 0, results: [{ isFinal: false, 0: { transcript: 'keep this speech' } }] });
+    assert.equal(input.value, 'keep this speech');
+    const sidebarEvent = new Event('pointerdown');
+    Object.defineProperty(sidebarEvent, 'target', { value: { closest: (sel) => sel.includes('[data-select-task]') ? {} : null } });
+    doc.dispatchEvent(sidebarEvent);
+    assert.equal(lastRecInstance.stopped, true, 'pointerdown on sidebar chat switch must commit & stop Web Speech before switching');
+    scopeId = 'chat-Y';
+    input.value = 'chat Y draft';
+    lastRecInstance.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'late chat X leak' } }] });
+    assert.equal(input.value, 'chat Y draft', 'Late Web Speech event after chat switch must NEVER corrupt Chat Y');
+  } finally {
+    if (appSrv) await appSrv.close();
+    await new Promise(resolve => mockSrv.close(resolve));
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

@@ -1299,37 +1299,51 @@ try {
       const liveState = await ev(`(() => {
         const bannerVisible = !document.querySelector('#autopilot-live-banner')?.classList.contains('hidden');
         const sidebarBadge = Boolean(document.querySelector('[data-task-row=' + JSON.stringify(${JSON.stringify(apTid)}) + '] .task-autopilot-badge'));
+        const stripIcon = document.querySelector('#task-meta-strip svg.model-brand-icon');
+        const stripW = stripIcon ? Math.round(stripIcon.getBoundingClientRect().width) : 0;
         window.G0DLoops?.open?.('twin');
-        return { bannerVisible, sidebarBadge };
+        return { bannerVisible, sidebarBadge, stripW };
       })()`);
       assert.equal(liveState.bannerVisible, true, 'Autopilot live banner did not appear');
       assert.equal(liveState.sidebarBadge, true, 'Sidebar Autopilot badge did not render');
+      assert.ok(liveState.stripW >= 10, `Task meta strip brand SVG collapsed: ${liveState.stripW}px`);
       await new Promise((r) => setTimeout(r, 400));
 
-      const cardStyled = await ev(`(() => {
+      const cardCheck = await ev(`(() => {
         const loopsCard = document.querySelector('#loops-view .loops-autopilot-list .loops-item');
         const cardStyle = loopsCard ? getComputedStyle(loopsCard) : null;
         const styled = Boolean(cardStyle && parseFloat(cardStyle.paddingTop) > 0 && parseFloat(cardStyle.borderRadius) > 0);
+        const noLegacyTwinMode = !document.querySelector('#loops-view [data-twin-mode]');
         window.G0DLoops?.close?.({ silent: true });
         window.G0DAutopilot.stop(${JSON.stringify(apTid)});
-        return styled;
+        return { styled, noLegacyTwinMode };
       })()`);
-      assert.equal(cardStyled, true, 'Loops Autopilot card must use real styled .loops-item CSS');
+      assert.equal(cardCheck.styled, true, 'Loops Autopilot card must use real styled .loops-item CSS');
+      assert.equal(cardCheck.noLegacyTwinMode, true, 'Legacy competing Twin mode switcher must be retired from Loops');
       await new Promise((r) => setTimeout(r, 250));
 
-      // 3. Voice Dictation 2.0 core & hotkey sanity in live browser context
+      // 3. Voice Dictation 2.0 live DOM + core + aria-live check in real Chromium
       const voiceCheck = await ev(`(() => {
         const core = window.G0DDictationCore;
-        if (!core) return { ok: false };
+        if (!core) return { ok: false, reason: 'missing core' };
         const s = core.createSessionState({ before: 'Check', after: '' });
         core.applyUpdate(s, 'one hundred dollars', { isFinal: false });
         core.applyUpdate(s, '$100', { isFinal: false });
         core.applyUpdate(s, 'and verify tests', { isFinal: true });
-        return { ok: core.composeValue(s).value === 'Check $100 and verify tests', val: core.composeValue(s).value };
+        const coreOk = core.composeValue(s).value === 'Check $100 and verify tests';
+        // Verify non-greedy number guard in live Chromium
+        const s2 = core.createSessionState();
+        core.applyUpdate(s2, 'fix step one', { isFinal: false });
+        core.applyUpdate(s2, 'error 500 on login', { isFinal: true });
+        const nonGreedyOk = core.composeValue(s2).value === 'fix step one error 500 on login';
+        // Verify dictate button exists in composer DOM and exposes accessible label
+        const micBtn = document.querySelector('[data-dictate="composer-input"]');
+        const micPresent = Boolean(micBtn && micBtn.getAttribute('aria-label'));
+        return { ok: coreOk && nonGreedyOk && micPresent, coreOk, nonGreedyOk, micPresent, val: core.composeValue(s).value };
       })()`);
-      assert.equal(voiceCheck.ok, true, `Voice core live browser check failed: ${voiceCheck.val}`);
+      assert.equal(voiceCheck.ok, true, `Voice live browser check failed: ${JSON.stringify(voiceCheck)}`);
 
-      return `brands(${brandCheck.pickerCount}, 0 collapsed) · Autopilot(dlg+banner+badge+Loops .loops-item) · Voice core OK`;
+      return `brands(${brandCheck.pickerCount}+strip, 0 collapsed) · Autopilot(dlg+banner+badge+Loops .loops-item, unified Twin) · Voice DOM+core OK`;
     });
 
     await runCheck('Layer 15 · Zero-Tolerance Runtime Hygiene (Console Errors, Uncaught Exceptions & CSP Violations)', async () => {
