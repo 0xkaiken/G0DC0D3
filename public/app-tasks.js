@@ -130,7 +130,7 @@ async function retitleTaskAction(task) {
     });
     const updated = res.task;
     if (!res.ok) {
-      toast(res.reason === 'ephemeral' ? 'Auto-titling is paused in Ephemeral / Burn Bag mode.' : res.busy ? 'Already generating a title…' : 'Could not auto-title this conversation.');
+      toast(res.reason === 'ephemeral' ? 'Auto-titling is paused in Ephemeral Session mode.' : res.busy ? 'Already generating a title…' : 'Could not auto-title this conversation.');
       return null;
     }
     if (updated) {
@@ -419,7 +419,7 @@ function renderSovereigntySummary(task, events = []) {
     postureTitle = 'Airgapped · Local-Only';
     postureTone = 'is-local';
   } else if (privSettings.ephemeralSession) {
-    postureTitle = 'Ephemeral · Burn Bag';
+    postureTitle = 'Ephemeral Session';
     postureTone = 'is-ephemeral';
   } else if (totalTurns > 0 && localTurns === totalTurns) {
     postureTitle = '100% On-Device';

@@ -102,7 +102,7 @@ const APP_MODE_STARTERS = Object.freeze({
   ],
 });
 let qolPrefs = (() => {
-  const defaults = { sendKey: 'enter', autoOpenPreview: true, expandThinking: false, pauseBackdrop: false, completionChime: true };
+  const defaults = { sendKey: 'enter', autoOpenPreview: true, expandThinking: false, pauseBackdrop: false, completionChime: true, chatAutocorrect: false };
   try {
     const raw = JSON.parse(localStorage.getItem('g0dc0d3.qol.v1') || '{}');
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
@@ -112,6 +112,7 @@ let qolPrefs = (() => {
         expandThinking: raw.expandThinking === true,
         pauseBackdrop: raw.pauseBackdrop === true,
         completionChime: raw.completionChime !== false,
+        chatAutocorrect: raw.chatAutocorrect === true,
       };
     }
   } catch {}
@@ -125,6 +126,7 @@ function updateQolPrefs(patch = {}) {
     ...(patch.expandThinking !== undefined ? { expandThinking: Boolean(patch.expandThinking) } : {}),
     ...(patch.pauseBackdrop !== undefined ? { pauseBackdrop: Boolean(patch.pauseBackdrop) } : {}),
     ...(patch.completionChime !== undefined ? { completionChime: Boolean(patch.completionChime) } : {}),
+    ...(patch.chatAutocorrect !== undefined ? { chatAutocorrect: Boolean(patch.chatAutocorrect) } : {}),
   };
   try { localStorage.setItem('g0dc0d3.qol.v1', JSON.stringify(qolPrefs)); } catch {}
   if (patch.completionChime !== undefined && window.G0DAlerts) {
@@ -146,7 +148,14 @@ function syncComposerShortcutHints() {
   const keys = $('#composer-keys');
   const mod = qolPrefs.sendKey === 'mod_enter';
   const msg = mod ? 'Press / to focus. ⌘/Ctrl + Enter to send. Enter for a new line.' : 'Press / to focus. Enter to send. Shift + Enter for a new line.';
-  if (input) input.title = msg;
+  if (input) {
+    input.title = msg;
+    const ac = qolPrefs.chatAutocorrect === true;
+    input.spellcheck = ac;
+    input.setAttribute('spellcheck', ac ? 'true' : 'false');
+    input.setAttribute('autocorrect', ac ? 'on' : 'off');
+    input.setAttribute('autocapitalize', ac ? 'sentences' : 'off');
+  }
   if (keys) keys.textContent = mod ? '⌘/Ctrl + Enter to send. Enter for a new line.' : 'Enter to send. Shift + Enter for a new line.';
 }
 function resetPanelLayout() {

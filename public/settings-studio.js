@@ -631,15 +631,15 @@ $('#privacy-scope-save')?.addEventListener('click', () => {
 });
 $('#privacy-burn-btn')?.addEventListener('click', async () => {
   const ok = await confirmModal({
-    title: 'Burn session data?',
+    title: 'Clear Session?',
     message: 'Clears outbound audit logs, local routing learning, learned refusal patterns, and closes all ephemeral browser profiles. Your saved chats remain intact.',
-    confirmLabel: 'Burn session data',
+    confirmLabel: 'Clear Session',
     danger: true,
   });
   if (!ok) return;
   const btn = $('#privacy-burn-btn');
   if (btn) btn.disabled = true;
-  settingsFeedback('Burning session telemetry, learning, and ephemeral browser profiles…');
+  settingsFeedback('Clearing session telemetry, learning, and ephemeral browser profiles…');
   try {
     const res = await api('/api/privacy/burn', { method: 'POST', body: JSON.stringify({ includeTasks: false }) });
     if (res.privacy) renderPrivacySettings(res.privacy);
@@ -650,8 +650,39 @@ $('#privacy-burn-btn')?.addEventListener('click', async () => {
     if (typeof refresh === 'function') await refresh().catch(() => {});
     if (typeof renderOverseerSection === 'function') renderOverseerSection();
     if (typeof renderOverseerEdge === 'function') renderOverseerEdge();
-    settingsFeedback('Session burned: cleared outbound audit, local learning, refusal patterns & ephemeral browsers.');
-    toast('Session burned cleanly.');
+    settingsFeedback('Session cleared: wiped outbound audit, local learning, refusal patterns & ephemeral browsers.');
+    toast('Session cleared cleanly.');
+  } catch (error) {
+    settingsFeedback(error.message, true);
+    toast(error.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+$('#privacy-shred-all-btn')?.addEventListener('click', async () => {
+  const ok = await confirmModal({
+    title: 'Shred All Data?',
+    message: 'Permanently shreds all saved chats, memories, Dreams, schedules, diagnostic logs, and RAM caches, then compacts SQLite (VACUUM). This cannot be undone.',
+    confirmLabel: 'Shred All Data',
+    danger: true,
+  });
+  if (!ok) return;
+  const btn = $('#privacy-shred-all-btn');
+  if (btn) btn.disabled = true;
+  settingsFeedback('Shredding all local chats, memories, caches, and logs…');
+  try {
+    const res = await api('/api/privacy/burn', { method: 'POST', body: JSON.stringify({ includeTasks: true }) });
+    if (res.privacy) renderPrivacySettings(res.privacy);
+    if (res.overseer && typeof overseerData !== 'undefined') {
+      overseerData = res.overseer;
+      state.overseer = res.overseer;
+    }
+    if (typeof newConversation === 'function') newConversation();
+    if (typeof refresh === 'function') await refresh().catch(() => {});
+    if (typeof renderOverseerSection === 'function') renderOverseerSection();
+    if (typeof renderOverseerEdge === 'function') renderOverseerEdge();
+    settingsFeedback('All local data shredded and database compacted.');
+    toast('All local data permanently shredded.');
   } catch (error) {
     settingsFeedback(error.message, true);
     toast(error.message);

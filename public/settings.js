@@ -100,6 +100,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
           <p>Everyday composer behavior, live preview canvas, diff viewer, and subtle completion alerts.</p>
         </div>
         <fieldset class="setting-row plain-fieldset"><legend class="visually-hidden">Send message shortcut</legend><div><h3>Send message shortcut</h3><p>Choose whether <strong>Enter</strong> sends immediately or inserts a newline (so <strong>⌘/Ctrl+Enter</strong> sends).</p></div><div class="segmented">${choice('qol-send-key','enter','Enter')}${choice('qol-send-key','mod_enter','⌘ / Ctrl + Enter')}</div></fieldset>
+        <div class="setting-row"><label for="qol-chat-autocorrect">Autocorrect &amp; spellcheck in chat box<small>Off by default so code, flags, and slash commands are never mangled while typing.</small></label><input type="checkbox" role="switch" class="toggle" id="qol-chat-autocorrect" data-qol="chatAutocorrect"></div>
         <div class="setting-row"><label for="qol-auto-preview">Auto-open Live Preview Canvas<small>Automatically slide open the split-screen preview dock when a model finishes an HTML5, SVG, or Mermaid artifact.</small></label><input type="checkbox" role="switch" class="toggle" id="qol-auto-preview" data-qol="autoOpenPreview"></div>
         <div class="setting-row"><label for="qol-expand-thinking">Auto-expand reasoning blocks<small>Show completed model <code>Reasoning</code> sections expanded by default instead of collapsed.</small></label><input type="checkbox" role="switch" class="toggle" id="qol-expand-thinking" data-qol="expandThinking"></div>
         <div class="setting-row"><label for="qol-pause-backdrop">Pause animated theme backdrops<small>Freeze live animated themes on a static art frame to save battery and GPU while keeping full theme colors.</small></label><input type="checkbox" role="switch" class="toggle" id="qol-pause-backdrop" data-qol="pauseBackdrop"></div>
@@ -407,7 +408,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
               <span>Zero cloud egress (local models only) + Ask Every Action gate + Ephemeral engagement.</span>
             </button>
           </div>
-          <div class="setting-row"><label for="privacy-ephemeral-session">Ephemeral Engagement ("Burn Bag")<small>Pauses cross-session memory saves and local outcome learning so sensitive engagement artifacts stay strictly scoped.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-ephemeral-session" data-privacy-toggle="ephemeralSession"></div>
+          <div class="setting-row"><label for="privacy-ephemeral-session">Ephemeral Session<small>Pauses cross-session memory saves and local outcome learning so sensitive work stays strictly scoped.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-ephemeral-session" data-privacy-toggle="ephemeralSession"></div>
           <div class="scope-guard-block">
             <div class="scope-guard-head">
               <h5>Rules-of-Engagement Target Scope (Optional)</h5>
@@ -420,7 +421,8 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
             </div>
             <div class="burn-bag-row">
               <button type="button" class="button button-secondary" id="privacy-scope-save">Save target scope</button>
-              <button type="button" class="button button-quiet burn-bag-btn" id="privacy-burn-btn" title="Clear outbound audit log, local learning, learned refusal signatures, and close ephemeral browser sessions">Burn session data</button>
+              <button type="button" class="button button-quiet burn-bag-btn" id="privacy-burn-btn" title="Clear outbound audit log, local learning, refusal patterns, and ephemeral browser profiles (keeps saved chats)">Clear Session</button>
+              <button type="button" class="button button-quiet burn-bag-btn" id="privacy-shred-all-btn" title="Permanently shred all chats, memories, dreams, schedules, logs, and RAM caches (cannot be undone)">Shred All Data</button>
             </div>
           </div>
         </section>
@@ -1967,7 +1969,7 @@ async function updatePrivacySetting(key, value) {
       strictZdr: 'Strict ZDR enforcement',
       localOnly: 'Local-Only airgap',
       redactOutboundSecrets: 'Outbound secret scrubbing',
-      ephemeralSession: 'Ephemeral engagement (Burn Bag)',
+      ephemeralSession: 'Ephemeral session',
     };
     const label = payload.applyProfile
       ? `Security posture set to ${payload.applyProfile === 'lockdown' ? 'Airgap Lockdown' : payload.applyProfile === 'hardened' ? 'Hardened (Red Team / Bounty)' : 'Standard'}.`
@@ -2022,8 +2024,9 @@ function renderSettingsValues() {
   if ($('#settings-sticky-refusal')) $('#settings-sticky-refusal').checked = view.policy.stickyOnRefusal !== false;
   if ($('#settings-auto-continue')) $('#settings-auto-continue').checked = view.policy.autoContinue !== false;
   $('#settings-learning').checked = view.policy.learning;
-  const qol = window.G0DQol?.get?.() || { sendKey: 'enter', autoOpenPreview: true, expandThinking: false, pauseBackdrop: false, completionChime: true };
+  const qol = window.G0DQol?.get?.() || { sendKey: 'enter', autoOpenPreview: true, expandThinking: false, pauseBackdrop: false, completionChime: true, chatAutocorrect: false };
   $$('[name="qol-send-key"]').forEach(el => el.checked = el.value === qol.sendKey);
+  if ($('#qol-chat-autocorrect')) $('#qol-chat-autocorrect').checked = qol.chatAutocorrect === true;
   if ($('#qol-auto-preview')) $('#qol-auto-preview').checked = qol.autoOpenPreview !== false;
   if ($('#qol-expand-thinking')) $('#qol-expand-thinking').checked = qol.expandThinking === true;
   if ($('#qol-completion-chime')) $('#qol-completion-chime').checked = qol.completionChime !== false;
