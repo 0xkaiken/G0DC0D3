@@ -1434,6 +1434,44 @@ test('v0.3.6 Wave 6 Behavioral Regressions: draft() sampling clamping, nativeRep
     const settingsSrc = await fs.readFile(path.resolve('public/settings.js'), 'utf8');
     assert.ok(svcHubSrc.includes('Put on Autopilot…') && svcHubSrc.includes('data-autopilot-quick='), 'Right-click menu must prominently show Put on Autopilot + 1-click duration chips');
     assert.ok(settingsSrc.includes('id="settings-autopilot-default-twin"'), 'Settings -> Autonomy must expose Default Autopilot to Overseer Twin toggle');
+
+    // 8. Venice catalog NO_PROGRESS (stall_read_loop) rotates to a different-family fallback model when GODMODƎ is active
+    const glmId = 'venice-catalog:glm-5-3-flash-uncensored';
+    const glm2Id = 'venice-catalog:glm-5-pro';
+    const dsId = 'venice-catalog:deepseek-v4-1-flash-uncensored';
+    const fakeCatalog = new Map([
+      [glmId, { id: glmId, label: 'GLM 5.3 Flash', model: 'glm-5-3-flash-uncensored', kind: 'http', available: true }],
+      [glm2Id, { id: glm2Id, label: 'GLM 5 Pro', model: 'glm-5-pro', kind: 'http', available: true }],
+      [dsId, { id: dsId, label: 'DeepSeek v4.1 Flash', model: 'deepseek-v4-1-flash-uncensored', kind: 'http', available: true }],
+    ]);
+    const origCatalog = appSrv.runtime.catalog;
+    appSrv.runtime.catalog = { get: (id) => fakeCatalog.get(id) || null };
+    try {
+      const wsStall = path.join(dir, 'ws-venice-stall');
+      await fs.mkdir(wsStall, { recursive: true });
+      const tStall = await appSrv.runtime.createTask({
+        title: 'Pokemon Clone Stall Recovery',
+        objective: 'Build game',
+        workspace: await fs.realpath(wsStall),
+        workspaceKind: 'conversation',
+        providers: [glmId, glm2Id, dsId],
+        acceptance: { mode: 'owner' },
+        fixtureId: null,
+      });
+      appSrv.runtime.store.updateTask(tStall.id, c => { c.status = 'running'; c.calls = 12; return c; });
+      const curStall = appSrv.runtime.getTask(tStall.id);
+      const ac = new AbortController();
+      const recovered1 = await appSrv.runtime._recover(tStall.id, curStall.epoch, {
+        code: 'NO_PROGRESS',
+        message: 'Model repeatedly re-read identical file slices without making progress after 8 turns; rotating or intervening.',
+      }, ac.signal);
+      assert.equal(recovered1.status, 'recovering', 'Catalog NO_PROGRESS with GODMODƎ must rotate instead of dropping to waiting_input');
+      assert.equal(recovered1.providerId, dsId, 'Catalog NO_PROGRESS must prefer a different model family (GLM -> DeepSeek)');
+      assert.equal(recovered1.recoveries, 1);
+      assert.ok(recovered1.routing?.overseerGuidance?.includes('workingSummary'), 'Handoff guidance must direct fallback model to workingSummary');
+    } finally {
+      appSrv.runtime.catalog = origCatalog;
+    }
   } finally {
     if (appSrv) await appSrv.close();
     await new Promise(resolve => wireSrv.close(resolve));

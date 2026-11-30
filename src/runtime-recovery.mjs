@@ -272,6 +272,46 @@ export class RuntimeRecoveryMixin {
         this.store.appendEvent(id, 'routing.reframe_retry', { providerId: currentId, pass, level: reframed.level, reason: 'No alternate fallback available; retrying with reframed objective.' });
         return this.getTask(id);
       }
+      // Catalog NO_PROGRESS recovery (stall / read-loop / no-write-loop):
+      // Rotate to a different-family fallback model (or any remaining configured provider)
+      // instead of dropping straight to waiting_input with recoveries=0 while GODMODƎ is active!
+      if (incident.code === 'NO_PROGRESS' && godmodeOn && switchEnabled
+        && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls
+        && !task.pendingMessages?.length) {
+        const stallKey = `${task.contractVersion || 1}`;
+        const stalledProviders = Array.isArray(task.routing?.stalledProviders?.[stallKey])
+          ? [...task.routing.stalledProviders[stallKey]]
+          : [];
+        if (!stalledProviders.includes(task.providerId)) stalledProviders.push(task.providerId);
+        const curIdx = task.providers.indexOf(task.providerId);
+        const orderedAll = curIdx >= 0
+          ? [...task.providers.slice(curIdx + 1), ...task.providers.slice(0, curIdx)]
+          : [...task.providers];
+        const skipSet = new Set([task.providerId, ...stalledProviders]);
+        const nextHop = nextCatalogHop(stalledProviders, { preferDifferentFamily: true })
+          || orderedAll.find(pid => !skipSet.has(pid) && Boolean(this.selectedProvider(pid, task.workspaceKind)))
+          || null;
+        if (nextHop) {
+          const from = task.providerId;
+          return this.store.updateTask(id, current => {
+            current.routing ||= {};
+            current.routing.stalledProviders ||= {};
+            current.routing.stalledProviders[stallKey] = stalledProviders;
+            current.routing.excursion = { providerId: nextHop, from, category: 'stalled', startedCall: current.calls, snapshotHash: current.lastSnapshotHash };
+            current.routing.overseerGuidance = 'Previous model stalled repeating read-only calls without making edits. Anchor on workingSummary and directly apply the next concrete edit or finish cleanly — do not re-read unchanged files.';
+            current.providerId = nextHop;
+            current.providerIndex = current.providers.indexOf(nextHop);
+            current.repeatedReadTurns = 0;
+            current.recentReadTargets = [];
+            current.noWriteTurns = 0;
+            current.stallTurns = 0;
+            current.lastIncident = { ...incident, diagnosis: 'stalled' };
+            current.recoveries += 1;
+            current.status = 'recovering';
+            return current;
+          }, 'model.switched', { from, to: nextHop, reason: 'NO_PROGRESS' });
+        }
+      }
       // Recoverable tool errors (e.g. BROWSER_EVAL_ERROR, BROWSER_ELEMENT_NOT_FOUND,
       // WEB_FETCH_ERROR, INVALID_TOOL, DOOM_LOOP) must NOT pause the chat into waiting_input;
       // keep running so the model sees the { ok: false, error } role:tool result and adapts!
