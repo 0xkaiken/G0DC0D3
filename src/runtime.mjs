@@ -6128,7 +6128,8 @@ export class Runtime {
       routing: { primaryId: nextRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
     };
   }
-  async addMessage(id, message, messageId, attachments) {
+  async addMessage(id, message, messageId, attachments, opts = {}) {
+    if (!opts?.fromAutopilot) this.autopilot?.onUserMessage?.(id);
     const assertIdle = task => {
       if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
       this.crew.assertIdle(id);

@@ -14,6 +14,7 @@ export async function handleLoopsRoutes({
   northStar,
   dreams,
   twin,
+  autopilot,
   localProviders,
   providers,
   dataDir,
@@ -22,9 +23,11 @@ export async function handleLoopsRoutes({
     const dreamSummary = dreams.summary();
     const schedSummary = runtime.getSchedulesSummary();
     const nsSummary = northStar.summary();
+    const autopilotSummary = autopilot?.summary?.() || { running: 0, total: 0 };
     const activeCount = (dreamSummary.running || 0)
       + (nsSummary.running || 0)
-      + (schedSummary.running || 0);
+      + (schedSummary.running || 0)
+      + (autopilotSummary.running || 0);
     send(res, 200, {
       dreams: dreams.listDreams(),
       dreamSummary,
@@ -34,6 +37,8 @@ export async function handleLoopsRoutes({
       northstar: northStar.listRuns(),
       northstarSummary: nsSummary,
       twin: twin.getState(),
+      autopilots: autopilot?.listTasks?.() || [],
+      autopilotSummary,
       activeCount,
       unreadReports: dreamSummary.unreadReports || 0,
       serverTime: new Date().toISOString(),
@@ -41,9 +46,18 @@ export async function handleLoopsRoutes({
     return true;
   }
 
+  if (req.method === 'GET' && url.pathname === '/api/autopilot') {
+    send(res, 200, {
+      autopilots: autopilot?.listTasks?.() || [],
+      summary: autopilot?.summary?.() || { running: 0, total: 0 },
+    });
+    return true;
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/loops/pause-all') {
     await readBody(req);
     const pausedDreams = await dreams.pauseAll('Paused via Loops kill switch');
+    const pausedAutopilots = autopilot?.pauseAll?.('Paused via Loops kill switch') || [];
     const pausedNorthStar = [];
     for (const run of northStar.listRuns()) {
       if (run.status === 'running') {
@@ -56,8 +70,10 @@ export async function handleLoopsRoutes({
     send(res, 200, {
       pausedDreams,
       pausedNorthStar,
+      pausedAutopilots,
       dreamSummary: dreams.summary(),
       northstarSummary: northStar.summary(),
+      autopilotSummary: autopilot?.summary?.() || { running: 0, total: 0 },
     });
     return true;
   }

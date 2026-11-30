@@ -420,8 +420,49 @@
     const twin = overview?.twin || { enabled: false, mode: 'off', maxAutopilotTurns: 3, turnsUsedToday: 0, profile: {} };
     const profile = twin.profile || {};
     const directivesText = (profile.styleDirectives || []).join('\n');
+    const autopilots = Array.isArray(overview?.autopilots) ? overview.autopilots : [];
+    const activeApCount = autopilots.filter(a => a.autopilot?.active).length;
+
+    const apCardHtml = `
+      <section class="loops-card">
+        <div class="loops-card-head">
+          <div>
+            <h3>∞ Conversation Autopilots</h3>
+            <p>Right-click any conversation in the sidebar (or type <code>/autopilot</code> or ask your agent) to self-prompt for 1h–12h or until a milestone is met.</p>
+          </div>
+          <span class="loops-pill ${activeApCount > 0 ? 'is-ok' : ''}">${activeApCount} active</span>
+        </div>
+        ${!autopilots.length
+          ? '<p class="loops-empty">No conversation autopilots configured yet. Right-click any chat in the sidebar → <strong>Autopilot…</strong> to start one.</p>'
+          : `<div class="loops-autopilot-list">${autopilots.map(item => {
+              const ap = item.autopilot || {};
+              const remMs = Date.parse(ap.expiresAt || '') - Date.now();
+              const remMin = Number.isFinite(remMs) && remMs > 0 ? Math.ceil(remMs / 60000) : 0;
+              const remLabel = remMin >= 60 ? `${Math.floor(remMin / 60)}h ${remMin % 60}m` : `${remMin}m`;
+              return `<article class="loops-dream-item ${ap.active ? 'is-running' : ''}">
+                <div class="loops-dream-top">
+                  <strong>${esc(item.title)}</strong>
+                  <span class="loops-pill ${ap.active ? 'is-ok' : ''}">${esc(ap.active ? `Running · ${remLabel} left` : ap.status || 'stopped')}</span>
+                </div>
+                <p class="loops-dream-goal">${esc(ap.milestone || `Time-boxed ${ap.durationMinutes || 60}m continuous improvement loop`)}</p>
+                <div class="loops-twin-stats">
+                  <span class="loops-pill">Turns: ${esc(ap.turnsCompleted || 0)} / ${esc(ap.maxTurns || 40)}</span>
+                  <span class="loops-pill">${ap.useTwin ? '◈ Overseer Twin' : 'Goal Prompter'}</span>
+                  ${ap.stopReason ? `<span class="loops-pill">${esc(ap.stopReason)}</span>` : ''}
+                </div>
+                <div class="loops-controls-row">
+                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-open-task="${esc(item.taskId)}">Open Chat ↗</button>
+                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-ap-config="${esc(item.taskId)}">Configure</button>
+                  ${ap.active ? `<button type="button" class="button button-secondary loops-mini-btn" data-loops-ap-stop="${esc(item.taskId)}">Stop</button>` : ''}
+                </div>
+              </article>`;
+            }).join('')}</div>`
+        }
+      </section>
+    `;
 
     return `
+      ${apCardHtml}
       <section class="loops-card">
         <div class="loops-card-head">
           <div>
@@ -689,6 +730,20 @@
     if (openTaskId) {
       close({ silent: true });
       window.openTaskFromLoops?.(openTaskId);
+      return;
+    }
+
+    const apConfigTaskId = event.target.closest('[data-loops-ap-config]')?.dataset.loopsApConfig;
+    if (apConfigTaskId) {
+      window.G0DAutopilot?.open?.(apConfigTaskId);
+      return;
+    }
+
+    const apStopTaskId = event.target.closest('[data-loops-ap-stop]')?.dataset.loopsApStop;
+    if (apStopTaskId) {
+      await req(`/api/tasks/${encodeURIComponent(apStopTaskId)}/autopilot`, { method: 'DELETE', body: '{}' }).catch(e => window.toast?.(e.message));
+      window.toast?.('Conversation Autopilot stopped.');
+      await refresh();
       return;
     }
 

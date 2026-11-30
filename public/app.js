@@ -729,6 +729,7 @@ function renderComposer() {
         : task ? 'Change model for this chat' : 'Choose or connect a model';
   setVisible('#composer-connect', !task && Boolean(composerErrors.get(key)) && !preferred);
   renderRecoveryControl(task, loading || !online);
+  renderAutopilotBanner(task);
   renderPlanModeControl(task, loading || !online);
   renderEffortControl(task, loading || !online);
   const optToggle = $('#composer-options-toggle');
@@ -2516,6 +2517,18 @@ async function executeSlashCommand(raw) {
     clearInput();
     if (window.G0DNorthStar?.openLauncher) window.G0DNorthStar.openLauncher(arg);
     else openSettings('schedules');
+    return { handled: true };
+  }
+  if (cmd === '/autopilot') {
+    clearInput();
+    if (!selectedId) {
+      toast('Open or start a conversation first, then launch Autopilot (or right-click any conversation in the sidebar).');
+      return { handled: true };
+    }
+    const hrsMatch = String(arg || '').trim().match(/^(\d+(?:\.\d+)?)\s*h(?:ours?)?$/i);
+    const minMatch = String(arg || '').trim().match(/^(\d+)\s*m(?:in(?:utes?)?)?$/i);
+    const presetMin = hrsMatch ? Math.round(Number(hrsMatch[1]) * 60) : minMatch ? Number(minMatch[1]) : null;
+    openAutopilotDialog(selectedId, presetMin ? { durationMinutes: presetMin } : undefined);
     return { handled: true };
   }
   if (cmd === '/alerts' || cmd === '/notifications' || cmd === '/sounds') {
@@ -5167,15 +5180,18 @@ function renderTasks(force = false) {
   const showGroupHeadings = groups.size > 1 || [...groups.keys()].some(k => k !== 'conversations');
   const pinSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 3.5 4 4-2 2 .8 4.2-2.8-2.8-3.8 3.8-1-1 3.8-3.8-2.8-2.8L12.5 3.5ZM4.5 15.5 8 12"/></svg>';
   const moreSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4.5" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.4" fill="currentColor" stroke="none"/><circle cx="15.5" cy="10" r="1.4" fill="currentColor" stroke="none"/></svg>';
+  const autopilotSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.2 7.2a3.3 3.3 0 1 0 0 5.6c1.6-1 3.8-4.6 5.6-5.6a3.3 3.3 0 1 1 0 5.6c-1.8-1-4-4.6-5.6-5.6Z"/></svg>';
   const renameSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 3.5a2.1 2.1 0 0 1 3 3L7 16l-4 1 1-4 9.5-9.5Z"/></svg>';
   const deleteSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 6h10M8 6V4h4v2M6.5 6l.7 10h5.6l.7-10"/></svg>';
   $('#task-list').innerHTML = tasks.length ? [...groups.values()].map(group => `<section class="task-project-group${group.pinned ? ' is-pinned-group' : ''}">${showGroupHeadings ? `<h3 class="task-project-heading" title="${escapeHTML(group.label)}">${group.pinned ? pinSvg : '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5l2 2h7v9H3z"/></svg>'}<span>${escapeHTML(group.label)}</span></h3>` : ''}${group.tasks.map(task => {
     const busy = ACTIVE.has(task.status) || task.draining;
     const isPinned = pinnedTaskIds.has(task.id);
+    const apActive = Boolean(task.autopilot?.active);
+    const apRem = apActive ? formatAutopilotRemaining(task.autopilot.expiresAt) : '';
     const tid = escapeHTML(task.id);
     const tLabel = escapeHTML(task.title || 'Untitled task');
-    const menuHtml = `<div class="task-row-menu hidden" role="menu" aria-label="Actions for ${tLabel}" data-task-menu-panel="${tid}"><button type="button" class="task-row-menu-item" role="menuitem" data-pin-task="${tid}">${pinSvg}<span>${isPinned ? 'Unpin' : 'Pin'}</span></button><button type="button" class="task-row-menu-item" role="menuitem" data-rename-task="${tid}">${renameSvg}<span>Rename</span></button>${!busy ? `<button type="button" class="task-row-menu-item is-danger" role="menuitem" data-delete-task="${tid}">${deleteSvg}<span>Delete</span></button>` : ''}</div>`;
-    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}${isPinned ? ' is-pinned' : ''}" data-task-row="${tid}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${tid}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${tLabel} — ${escapeHTML(task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · Right-click for Pin, Rename, Delete"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${tLabel}</span>${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pip" title="Approval required">!</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action task-row-more" data-task-menu-trigger="${tid}" aria-haspopup="menu" aria-expanded="false" title="Pin, rename, or delete (or right-click)" aria-label="Actions for ${tLabel}">${moreSvg}</button></span>${menuHtml}</div>`;
+    const menuHtml = `<div class="task-row-menu hidden" role="menu" aria-label="Actions for ${tLabel}" data-task-menu-panel="${tid}"><button type="button" class="task-row-menu-item" role="menuitem" data-autopilot-task="${tid}">${autopilotSvg}<span>${apActive ? 'Autopilot settings…' : 'Autopilot…'}</span></button>${apActive ? `<button type="button" class="task-row-menu-item is-danger" role="menuitem" data-stop-autopilot-task="${tid}">${autopilotSvg}<span>Stop Autopilot</span></button>` : ''}<button type="button" class="task-row-menu-item" role="menuitem" data-pin-task="${tid}">${pinSvg}<span>${isPinned ? 'Unpin' : 'Pin'}</span></button><button type="button" class="task-row-menu-item" role="menuitem" data-rename-task="${tid}">${renameSvg}<span>Rename</span></button>${!busy ? `<button type="button" class="task-row-menu-item is-danger" role="menuitem" data-delete-task="${tid}">${deleteSvg}<span>Delete</span></button>` : ''}</div>`;
+    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}${isPinned ? ' is-pinned' : ''}${apActive ? ' is-autopilot' : ''}" data-task-row="${tid}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${tid}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${tLabel} — ${escapeHTML(apActive ? `Autopilot active (${apRem} left)` : task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · Right-click for Autopilot, Pin, Rename, Delete"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${tLabel}</span>${apActive ? `<span class="task-autopilot-badge" title="${escapeHTML(`Autopilot active · ${apRem} left${task.autopilot.useTwin ? ' · Overseer Twin' : ''}`)}">∞ ${escapeHTML(apRem)}</span>` : ''}${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pip" title="Approval required">!</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action task-row-more" data-task-menu-trigger="${tid}" aria-haspopup="menu" aria-expanded="false" title="Autopilot, pin, rename, or delete (or right-click)" aria-label="Actions for ${tLabel}">${moreSvg}</button></span>${menuHtml}</div>`;
   }).join('')}</section>`).join('') : `<p class="sidebar-empty">${query ? 'No matching conversations.' : 'Your conversations will appear here.'}</p>`;
 }
 
@@ -5398,6 +5414,9 @@ function eventDescription(event) {
     'overseer.coached': [data.manual ? 'Overseer consulted' : 'Overseer trajectory check', '✦', data.status === 'stuck' ? 'warning' : 'info', `${data.status || 'checked'} — ${data.diagnosis || data.reason || ''}`],
     'memory.auto_learned': ['Brain 2.0 learned memory', '✦', 'info', Array.isArray(data.titles) && data.titles.length ? data.titles.join(' · ') : `${data.count || 1} episodic memory saved`],
     'skill.created': ['Saved reusable skill', '✦', 'success', `${data.command || `/${data.name || 'skill'}`}${data.description ? ` — ${data.description}` : ''}`],
+    'autopilot.started': ['Autopilot started', '∞', 'info', `${data.durationMinutes || 60}m · ${data.useTwin ? 'Overseer Twin' : 'Goal prompter'}${data.milestone ? ` · Milestone: ${String(data.milestone).slice(0, 90)}` : ''}`],
+    'autopilot.turn': ['Autopilot prompted next turn', '∞', 'info', `Turn ${data.turn || 1}/${data.maxTurns || 40}${data.usedTwin ? ' · Overseer Twin' : ''}${data.reason ? ` — ${data.reason}` : ''}`],
+    'autopilot.stopped': ['Autopilot finished', '∞', data.status === 'stopped_error' ? 'warning' : 'success', data.reason || humanize(data.status || 'stopped')],
     'owner.refusal_reported': ['Refusal flagged by you', '↻', '', data.reason || 'Retrying with recovery / fallback.'],
     'routing.reframe_retry': ['G0DM0D3 reframed retry', '↻', '', `${providerById(data.providerId)?.label || data.providerId || 'Model'} (pass ${data.pass || 1} · ${data.level || 'reframe'})`],
     'evaluation.completed': ['Evaluation recorded', '◎', (data.status ?? data.result?.status) === 'pass' ? 'success' : 'warning', data.status ? humanize(data.status) : data.result?.status ? humanize(data.result.status) : 'Inspect the check results for this snapshot.'],
@@ -9784,6 +9803,20 @@ document.addEventListener('click', (event) => {
     return;
   }
   const dismissRowMenus = () => closeAllTaskRowMenus();
+  const autopilotRowBtn = event.target.closest('[data-autopilot-task]');
+  if (autopilotRowBtn) {
+    event.stopPropagation();
+    dismissRowMenus();
+    openAutopilotDialog(autopilotRowBtn.dataset.autopilotTask);
+    return;
+  }
+  const stopAutopilotRowBtn = event.target.closest('[data-stop-autopilot-task]');
+  if (stopAutopilotRowBtn) {
+    event.stopPropagation();
+    dismissRowMenus();
+    stopAutopilotForTask(stopAutopilotRowBtn.dataset.stopAutopilotTask);
+    return;
+  }
   const renameRowBtn = event.target.closest('[data-rename-task]');
   if (renameRowBtn) {
     event.stopPropagation();
@@ -12834,6 +12867,7 @@ window.toast = toast;
     { cmd: '/privacy', hint: 'Open Privacy & ZDR Shield (zero telemetry & egress controls)' },
     { cmd: '/schedules', hint: 'Open Scheduled Jobs & Cron Automations (/cron)' },
     { cmd: '/northstar', hint: 'Launch a multi-hour North Star AutoResearch hill-climb (/climb)' },
+    { cmd: '/autopilot', hint: 'Put this conversation on time-boxed or milestone Autopilot (1h–12h · Overseer Twin)' },
     { cmd: '/cron', hint: 'Manage recurring cron jobs & timers' },
     { cmd: '/alerts', hint: 'Configure optional sounds & desktop notifications' },
     { cmd: '/mute', hint: 'Toggle Do Not Disturb (mute / unmute sounds & alerts)' },
@@ -13893,6 +13927,214 @@ window.addEventListener('godmode:theme-change', (event) => {
     const svg = window.renderMermaidToSvg(codeEl.textContent, { theme: baseTheme });
     if (svg) canvasEl.innerHTML = svg;
   });
+});
+
+// ── Conversation Autopilot UI Controller ───────────────────────────────────
+let autopilotDialogTaskId = null;
+
+function formatAutopilotRemaining(expiresAt) {
+  const ms = Date.parse(expiresAt || '') - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return '<1m';
+  const totalMin = Math.ceil(ms / 60000);
+  if (totalMin < 60) return `${totalMin}m`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+function renderAutopilotBanner(task) {
+  const banner = $('#autopilot-live-banner');
+  if (!banner) return;
+  const ap = task?.autopilot;
+  if (!task || !ap?.active) {
+    banner.classList.add('hidden');
+    if (banner.dataset.lastHtml !== '') {
+      banner.dataset.lastHtml = '';
+      banner.innerHTML = '';
+    }
+    return;
+  }
+  const rem = formatAutopilotRemaining(ap.expiresAt);
+  const turns = `${Number(ap.turnsCompleted || 0)}/${Number(ap.maxTurns || 40)} turns`;
+  const modeTag = ap.useTwin ? 'Overseer Twin' : 'Goal prompter';
+  const milestoneClip = ap.milestone ? ` · Target: ${ap.milestone.length > 68 ? ap.milestone.slice(0, 65) + '…' : ap.milestone}` : '';
+  const html =
+    `<span class="autopilot-live-dot" aria-hidden="true"></span>` +
+    `<span class="autopilot-live-title">∞ Autopilot</span>` +
+    `<span class="autopilot-live-meta">${escapeHTML(`${modeTag} · ${rem} left · ${turns}${milestoneClip}`)}</span>` +
+    `<span class="autopilot-live-actions">` +
+      `<button type="button" class="button button-quiet autopilot-banner-btn" data-autopilot-task="${escapeHTML(task.id)}">Configure</button>` +
+      `<button type="button" class="button button-secondary autopilot-banner-btn is-danger" data-stop-autopilot-task="${escapeHTML(task.id)}">Stop</button>` +
+    `</span>`;
+  banner.classList.remove('hidden');
+  if (banner.dataset.lastHtml !== html) {
+    banner.dataset.lastHtml = html;
+    banner.innerHTML = html;
+  }
+}
+
+function syncAutopilotPresetChips(minutes) {
+  const n = Number(minutes) || 120;
+  $$('#autopilot-dialog [data-ap-preset]').forEach(btn => {
+    const active = Number(btn.dataset.apPreset) === n;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function updateAutopilotTwinStatus() {
+  const statusEl = $('#autopilot-twin-status');
+  const synthBtn = $('#autopilot-twin-synth-btn');
+  const twin = state.twinState;
+  const samples = Number(twin?.profile?.sampleCount || 0);
+  if (statusEl) {
+    statusEl.textContent = samples > 0
+      ? `Overseer Twin ready (${samples} local prompt samples · ${twin.profile.preferredEffort || 'medium'} effort).`
+      : 'No Twin profile synthesized yet — click Synthesize now to learn your local prompting cadence.';
+  }
+  if (synthBtn) {
+    synthBtn.textContent = samples > 0 ? '↻ Refresh Twin' : '✦ Synthesize now';
+  }
+}
+
+function openAutopilotDialog(taskId, overrides = {}) {
+  const dlg = $('#autopilot-dialog');
+  if (!dlg || !taskId) return;
+  autopilotDialogTaskId = taskId;
+  const task = (selectedData?.task?.id === taskId ? selectedData.task : null)
+    || state.tasks.find(t => t.id === taskId);
+  const ap = task?.autopilot || null;
+  const title = task?.title || 'this conversation';
+  setText('#autopilot-dialog-target', `Auto-prompt "${title}" for a set time window or until your stop condition is met.`);
+  const durationMinutes = Number(overrides.durationMinutes ?? ap?.durationMinutes ?? 120);
+  const minutesInput = $('#autopilot-minutes');
+  if (minutesInput) minutesInput.value = String(durationMinutes);
+  syncAutopilotPresetChips(durationMinutes);
+  const milestoneInput = $('#autopilot-milestone');
+  if (milestoneInput) milestoneInput.value = ap?.milestone || '';
+  const hasTwin = Number(state.twinState?.profile?.sampleCount || 0) > 0;
+  const useTwinEl = $('#autopilot-use-twin');
+  if (useTwinEl) useTwinEl.checked = ap ? Boolean(ap.useTwin) : hasTwin;
+  const maxTurnsEl = $('#autopilot-max-turns');
+  if (maxTurnsEl) maxTurnsEl.value = String(ap?.maxTurns || Math.min(120, Math.max(12, Math.round(durationMinutes / 3))));
+  const cooldownEl = $('#autopilot-cooldown');
+  if (cooldownEl) cooldownEl.value = String(ap?.cooldownSec ?? 4);
+  const stopCmdEl = $('#autopilot-stop-cmd');
+  if (stopCmdEl) stopCmdEl.value = ap?.stopCommand || '';
+  const pauseHumanEl = $('#autopilot-pause-human');
+  if (pauseHumanEl) pauseHumanEl.checked = ap?.pauseOnUserMessage !== false;
+  const stopBtn = $('#autopilot-stop-btn');
+  if (stopBtn) stopBtn.classList.toggle('hidden', !ap?.active);
+  const submitBtn = $('#autopilot-submit');
+  if (submitBtn) submitBtn.textContent = ap?.active ? 'Update Autopilot' : 'Start Autopilot';
+  const errEl = $('#autopilot-error');
+  if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+  updateAutopilotTwinStatus();
+  if (!dlg.open) dlg.showModal();
+  milestoneInput?.focus({ preventScroll: true });
+}
+
+async function stopAutopilotForTask(taskId) {
+  if (!taskId) return;
+  try {
+    const res = await api(`/api/tasks/${encodeURIComponent(taskId)}/autopilot`, {
+      method: 'DELETE',
+      body: JSON.stringify({ reason: 'Stopped by user' }),
+    });
+    if (selectedId === taskId && selectedData && res?.task) {
+      selectedData = { ...selectedData, task: res.task };
+      renderAutopilotBanner(res.task);
+    }
+    toast('Conversation Autopilot stopped.');
+    await refresh();
+  } catch (err) {
+    toast(err?.message || 'Could not stop Autopilot.');
+  }
+}
+
+$('#autopilot-dialog')?.addEventListener('click', async (event) => {
+  const presetBtn = event.target.closest('[data-ap-preset]');
+  if (presetBtn) {
+    const mins = Number(presetBtn.dataset.apPreset) || 120;
+    const minEl = $('#autopilot-minutes');
+    if (minEl) minEl.value = String(mins);
+    const maxEl = $('#autopilot-max-turns');
+    if (maxEl) maxEl.value = String(Math.min(120, Math.max(12, Math.round(mins / 3))));
+    syncAutopilotPresetChips(mins);
+    return;
+  }
+  if (event.target.closest('#autopilot-stop-btn') && autopilotDialogTaskId) {
+    const tid = autopilotDialogTaskId;
+    $('#autopilot-dialog')?.close();
+    await stopAutopilotForTask(tid);
+    return;
+  }
+  if (event.target.closest('#autopilot-twin-synth-btn')) {
+    const btn = $('#autopilot-twin-synth-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Analyzing…'; }
+    try {
+      const res = await api('/api/twin/synthesize', { method: 'POST', body: '{}' });
+      if (res?.twin) state.twinState = res.twin;
+      const useTwinEl = $('#autopilot-use-twin');
+      if (useTwinEl) useTwinEl.checked = true;
+      updateAutopilotTwinStatus();
+      toast('Overseer Twin profile synthesized from your local chat history.');
+    } catch (err) {
+      toast(err?.message || 'Could not synthesize Twin profile.');
+    } finally {
+      if (btn) btn.disabled = false;
+      updateAutopilotTwinStatus();
+    }
+  }
+});
+
+$('#autopilot-minutes')?.addEventListener('input', (event) => {
+  syncAutopilotPresetChips(Number(event.target.value));
+});
+
+$('#autopilot-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!autopilotDialogTaskId) return;
+  const errEl = $('#autopilot-error');
+  const submitBtn = $('#autopilot-submit');
+  if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+  if (submitBtn) submitBtn.disabled = true;
+  try {
+    const durationMinutes = Math.max(1, Math.min(1440, Math.round(Number($('#autopilot-minutes')?.value) || 120)));
+    const payload = {
+      durationMinutes,
+      milestone: ($('#autopilot-milestone')?.value || '').trim(),
+      useTwin: Boolean($('#autopilot-use-twin')?.checked),
+      maxTurns: Math.max(1, Math.min(200, Math.round(Number($('#autopilot-max-turns')?.value) || 40))),
+      cooldownSec: Math.max(0, Math.min(300, Math.round(Number($('#autopilot-cooldown')?.value) || 4))),
+      stopCommand: ($('#autopilot-stop-cmd')?.value || '').trim(),
+      pauseOnUserMessage: Boolean($('#autopilot-pause-human')?.checked),
+    };
+    const res = await api(`/api/tasks/${encodeURIComponent(autopilotDialogTaskId)}/autopilot`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    $('#autopilot-dialog')?.close();
+    if (selectedId === autopilotDialogTaskId && selectedData && res?.task) {
+      selectedData = { ...selectedData, task: res.task };
+      renderAutopilotBanner(res.task);
+    }
+    const hrsLabel = durationMinutes >= 60 && durationMinutes % 60 === 0 ? `${durationMinutes / 60}h` : `${durationMinutes}m`;
+    toast(`Autopilot active for ${hrsLabel}${payload.useTwin ? ' (Overseer Twin)' : ''}.`);
+    await refresh();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err?.message || 'Could not start Autopilot.';
+      errEl.classList.remove('hidden');
+    }
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+});
+
+window.G0DAutopilot = Object.freeze({
+  open: openAutopilotDialog,
+  stop: stopAutopilotForTask,
 });
 
 window.G0DApp = Object.freeze({

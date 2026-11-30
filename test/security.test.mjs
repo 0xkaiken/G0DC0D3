@@ -164,6 +164,8 @@ test('every registered tool returns valid evidence on a disposable Git project',
     assert.equal((await call('agent.message', { workerId: 'w1', message: 'Check tests' })).error.code, 'SUBAGENT_RUNTIME_REQUIRED');
     assert.equal((await call('agent.wait', { workerIds: ['w1'], timeoutMs: 0 })).error.code, 'SUBAGENT_RUNTIME_REQUIRED');
     assert.equal((await call('agent.adopt', { workerId: 'w1' })).error.code, 'SUBAGENT_RUNTIME_REQUIRED');
+    assert.equal((await call('autopilot.configure', { duration_minutes: 60 })).error.code, 'AUTOPILOT_UNAVAILABLE');
+    assert.equal((await call('autopilot.stop', { reason: 'done' })).error.code, 'AUTOPILOT_UNAVAILABLE');
     assert.deepEqual([...covered].sort(), TOOLS.map(x => x.name).sort());
   } finally {
     store.close();

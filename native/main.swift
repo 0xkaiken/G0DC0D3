@@ -320,7 +320,9 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         } else if message.name == "dictation", let body = message.body as? [String:String], let id = body["id"] {
             switch body["action"] {
             case "start":
-                dictation.start { text, final, error in
+                dictation.start(onLevel: { level in
+                    self.emit("godcode-dictation-level", ["id": id, "level": level] as [String: Any])
+                }) { text, final, error in
                     self.emit("godcode-dictation", ["id":id, "text":text, "final":final, "error":error ?? ""] as [String:Any])
                 }
             case "stop":

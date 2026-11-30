@@ -487,3 +487,149 @@ test('v0.3.5 Master Model Brands: single-source JSON brands, family-over-aggrega
     assert.equal(/\sstyle\s*=/i.test(markup), false, `SVG markup for "${brandId}" must not use inline style=`);
   }
 });
+
+test('v0.3.5 Voice Dictation 2.0: pause-reset accumulation, smart spacing, and strict CSP', async () => {
+  const dictSrc = await fs.readFile(path.resolve('public/dictation.js'), 'utf8');
+  assert.equal(/\sstyle\s*=\s*["']/.test(dictSrc), false, 'public/dictation.js must contain 0 inline style= attributes');
+  assert.equal(/https?:\/\//i.test(dictSrc), false, 'public/dictation.js must contain 0 external URLs');
+  const sb = { window: {}, globalThis: {} };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.runInNewContext(dictSrc, sb);
+  const core = sb.G0DDictationCore;
+  assert.ok(core && typeof core.applyUpdate === 'function', 'G0DDictationCore must be exported');
+
+  // Simulate dictating into an existing draft, pausing (Apple clears / resets formattedString), then speaking two more thoughts
+  const st = core.createSessionState({ before: 'Please fix', after: 'right away.' });
+  core.applyUpdate(st, 'the microphone pause bug in dictation', { isFinal: false });
+  assert.equal(core.composeValue(st).value, 'Please fix the microphone pause bug in dictation right away.');
+
+  // Pause 1: Apple Speech emits empty string
+  core.applyUpdate(st, '', { isFinal: false });
+  assert.equal(core.composeValue(st).value, 'Please fix the microphone pause bug in dictation right away.', 'Empty pause update must never erase previous words');
+
+  // Pause 2: Apple Speech resets formattedString to a brand-new short phrase without prefix overlap
+  core.applyUpdate(st, 'and add live waveform bars', { isFinal: false });
+  assert.equal(core.composeValue(st).value, 'Please fix the microphone pause bug in dictation and add live waveform bars right away.');
+
+  // Pause 3: another reset directly from live utterance (no empty event in between)
+  core.applyUpdate(st, 'plus escape to stop', { isFinal: true });
+  assert.equal(
+    core.composeValue(st).value,
+    'Please fix the microphone pause bug in dictation and add live waveform bars plus escape to stop right away.'
+  );
+});
+
+test('v0.3.5 Conversation Autopilot: HTTP API, Twin prompter turns, milestone auto-stop, manual-message auto-pause, and agent tools', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-v035-autopilot-'));
+  let srv;
+  try {
+    let prompterCallCount = 0;
+    const seenObjectives = [];
+    const prov = {
+      id: 'openai:mock-ap', label: 'Mock Autopilot', model: 'gpt-5.4', kind: 'http', available: true,
+      async turn(req) {
+        if (String(req?.systemPromptOverride || '').includes('autopilot supervisor')) {
+          prompterCallCount += 1;
+          seenObjectives.push(req.objective);
+          if (prompterCallCount === 1) {
+            return {
+              type: 'message', finish: 'done',
+              text: JSON.stringify({ action: 'continue', milestoneMet: false, reason: 'Run full verification next', prompt: 'Verify all edge cases and run the test suite.' })
+            };
+          }
+          return {
+            type: 'message', finish: 'done',
+            text: JSON.stringify({ action: 'stop', milestoneMet: true, reason: 'All tests and edge cases verified green', prompt: '' })
+          };
+        }
+        return { type: 'message', finish: 'done', text: 'Completed the requested step and verified tests pass.' };
+      }
+    };
+    srv = await createApp({ dataDir: path.join(dir, 'data'), providers: new Map([[prov.id, prov]]), auth: false, startScheduler: false });
+    const base = await srv.listen(0);
+
+    // Synthesize Twin profile so Twin directives get injected
+    await srv.runtime.twin.updateSettings({
+      profile: {
+        personaSummary: 'Direct builder who verifies empirically.',
+        styleDirectives: ['Always verify with real tests before shipping.'],
+        avoidPatterns: ['Never ship bloated fluff.'],
+      }
+    });
+
+    const ws = path.join(dir, 'ws');
+    await fs.mkdir(ws, { recursive: true });
+    const realWs = await fs.realpath(ws);
+    const created = await srv.runtime.createTask({
+      title: 'Autopilot Test Chat', objective: 'Build feature X', workspace: realWs, workspaceKind: 'conversation',
+      providers: [prov.id], acceptance: { mode: 'owner' }, fixtureId: null,
+    });
+    srv.runtime.store.updateTask(created.id, c => { c.status = 'completed'; return c; });
+
+    // 1. Configure Autopilot via HTTP API (2h window + milestone + Overseer Twin)
+    const startRes = await fetch(`${base}/api/tasks/${created.id}/autopilot`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: base, 'x-g0d-request': '1' },
+      body: JSON.stringify({ durationMinutes: 120, milestone: 'All tests verified green', useTwin: true, cooldownSec: 0 }),
+    });
+    assert.equal(startRes.status, 200);
+    const startBody = await startRes.json();
+    assert.equal(startBody.autopilot.active, true);
+    assert.equal(startBody.autopilot.durationMinutes, 120);
+    assert.equal(startBody.autopilot.useTwin, true);
+
+    // Confirm /api/state exposes autopilot summary for sidebar pills
+    const stateBody = await (await fetch(`${base}/api/state`)).json();
+    const taskSum = stateBody.tasks.find(t => t.id === created.id);
+    assert.equal(taskSum?.autopilot?.active, true);
+    assert.equal(stateBody.autopilotSummary?.running, 1);
+
+    // 2. Step 1: prompter injects Overseer Twin voice & sends Turn 1 without tripping pauseOnUserMessage
+    const step1 = await srv.autopilot.stepTask(created.id);
+    assert.equal(step1.continued, true);
+    assert.equal(step1.turn, 1);
+    assert.equal(step1.usedTwin, true);
+    assert.ok(seenObjectives[0].includes('Always verify with real tests before shipping.'), 'Twin style directives must be passed to prompter');
+    await new Promise(r => setTimeout(r, 120));
+    const afterTurn1 = srv.runtime.getTask(created.id);
+    assert.equal(afterTurn1.autopilot.active, true, 'Autopilot-originated message must NOT trigger pauseOnUserMessage');
+
+    // 3. Step 2: prompter returns milestoneMet=true -> clean auto-stop
+    srv.runtime.store.updateTask(created.id, c => { c.status = 'completed'; return c; });
+    const step2 = await srv.autopilot.stepTask(created.id);
+    assert.equal(step2.stopped, true);
+    assert.equal(step2.status, 'completed_milestone');
+    assert.equal(srv.runtime.getTask(created.id).autopilot.active, false);
+
+    // 4. Re-arm Autopilot, then human sends manual message -> auto-pauses immediately
+    srv.autopilot.configure(created.id, { durationMinutes: 60, useTwin: false, pauseOnUserMessage: true }, { source: 'agent_tool' });
+    assert.equal(srv.runtime.getTask(created.id).autopilot.active, true);
+    await srv.runtime.addMessage(created.id, 'Hold on, let me steer manually.');
+    const afterHuman = srv.runtime.getTask(created.id);
+    assert.equal(afterHuman.autopilot.active, false, 'Manual human message must auto-pause active Autopilot');
+    assert.equal(afterHuman.autopilot.status, 'paused');
+
+    // 5. Broker tool execution (autopilot.configure & autopilot.stop)
+    srv.runtime.store.updateTask(created.id, c => { c.status = 'running'; return c; });
+    const tNow = srv.runtime.getTask(created.id);
+    const cfgRes = await srv.runtime.broker.execute(
+      created.id,
+      { id: 'call-ap-1', name: 'autopilot.configure', args: { duration_minutes: 180, milestone: 'Clean build', use_twin: true } },
+      { epoch: tNow.epoch }
+    );
+    assert.equal(cfgRes.ok, true);
+    assert.equal(cfgRes.active, true);
+    assert.equal(cfgRes.durationMinutes, 180);
+    const stopToolRes = await srv.runtime.broker.execute(
+      created.id,
+      { id: 'call-ap-2', name: 'autopilot.stop', args: { reason: 'Milestone met via tool' } },
+      { epoch: srv.runtime.getTask(created.id).epoch }
+    );
+    assert.equal(stopToolRes.ok, true);
+    assert.equal(stopToolRes.active, false);
+  } finally {
+    if (srv) await srv.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

@@ -45,6 +45,7 @@ import { handleScheduleRoutes } from './routes/schedules.mjs';
 import { handleLoopsRoutes } from './routes/loops.mjs';
 import { DreamManager } from './dream.mjs';
 import { OverseerTwinManager } from './overseer-twin.mjs';
+import { ConversationAutopilotManager, summarizeAutopilot } from './autopilot.mjs';
 import { handlePrivacyOpsRoutes } from './routes/privacy-ops.mjs';
 import { handleProviderRoutes } from './routes/providers.mjs';
 import { handleImportRoutes } from './routes/import.mjs';
@@ -143,7 +144,7 @@ function taskSummary(task,runtime) {
   const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,planMode,parentTaskId,version,eventSeq,importedFrom,codeWorkspace}=task;
   const cw = codeWorkspace ? { id: codeWorkspace.id || null, repository: codeWorkspace.repository || null, branch: codeWorkspace.branch || null } : null;
   const draining = !['running','recovering','verifying'].includes(status) && Boolean(runtime?.runs.has(id) || runtime?.broker.locks.has(id));
-  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,codeWorkspace:cw,draining,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,importedFrom:importedFrom||null,outcome:outcomeFor(task,runtime)};
+  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,codeWorkspace:cw,draining,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,importedFrom:importedFrom||null,autopilot:summarizeAutopilot(task.autopilot),outcome:outcomeFor(task,runtime)};
 }
 const DISPLAY_TEXT_KEYS = new Set(['text', 'message', 'thinking']);
 function displayValue(value, depth = 0, key = '') {
@@ -214,6 +215,9 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   const twin = new OverseerTwinManager({ dataDir, runtime });
   await twin.init();
   runtime.twin = twin;
+  const autopilot = new ConversationAutopilotManager({ runtime, twin, providers, startTimer: startScheduler });
+  runtime.autopilot = autopilot;
+  runtime.broker.autopilot = autopilot;
   const previews = createPreviewRegistry(runtime);
   async function loadSelected(ids) {
     if (Array.isArray(ids) && ids.some(id => isCatalogModel(id) || providers.get(id)?.baseUrl === veniceEndpoint)) await catalog.list();
@@ -355,7 +359,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           connectedApiProviders:providerSettings.connectedProfiles(),
           localProviders:localProviders.list(),
           tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).filter(task=>!task.crewMember).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
-          fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary:dreams.summary(),twinState:twin.getState(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta:modelCatalog.meta(),modelBrands:MODEL_BRANDS
+          fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary:dreams.summary(),twinState:twin.getState(),autopilotSummary:autopilot.summary(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta:modelCatalog.meta(),modelBrands:MODEL_BRANDS
         };
         const rawJson = JSON.stringify(statePayload);
         const etag = `W/"${createHash('sha256').update(rawJson).digest('hex').slice(0, 20)}"`;
@@ -368,7 +372,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       const routeCtx = {
         req, res, url, readBody, readOptionalBody, send,
-        runtime, northStar, dreams, twin, providers, providerSettings, localProviders,
+        runtime, northStar, dreams, twin, autopilot, providers, providerSettings, localProviders,
         cliConnections, modelCatalog, catalog, serviceStatus, setup, cliDiscovery,
         dataDir, importHomeDir, loadSelected, publicTask, previews, sseClients,
       };
@@ -721,10 +725,23 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, runtime.broker.browser.getStatus(taskId));
         }
       }
-      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|todos-clear|fork|transcript|commit|title|retitle|file))?$/);
+      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|todos-clear|fork|transcript|commit|title|retitle|file|autopilot))?$/);
       if(match) {
         const [,id,action]=match;
         if(mutation&&runtime.getTask(id).crewMember)throw Object.assign(new Error('Control crew workers through their parent conversation.'),{code:'CREW_MEMBER'});
+        if(action==='autopilot') {
+          if(req.method==='GET') return send(res,200,{autopilot:runtime.getTask(id).autopilot||null});
+          if(req.method==='POST') {
+            const body=await readBody(req);
+            const task=autopilot.configure(id,body,{source:'user'});
+            return send(res,200,{task:publicTask(task,runtime),autopilot:task.autopilot});
+          }
+          if(req.method==='DELETE') {
+            const body=await readOptionalBody(req);
+            const task=autopilot.stop(id,{status:'stopped_user',reason:body?.reason||'Stopped by user'});
+            return send(res,200,{task:publicTask(task,runtime),autopilot:task.autopilot});
+          }
+        }
         if(req.method==='POST'&&['apply-preview','apply-source','inspect-apply','undo-apply'].includes(action)) {
           const body=await readBody(req),key=action==='apply-source'?'previewId':action==='apply-preview'?null:'applicationId';
           if(Object.keys(body).some(name=>name!==key&&!(action==='apply-source'&&name==='paths'))||key&&typeof body[key]!=='string')throw Object.assign(new Error('Unexpected source-application request fields'),{status:400});
@@ -1094,7 +1111,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
     }
   });
   server.requestTimeout=15000;server.headersTimeout=10000;
-  return {server,runtime,get benchmark(){return benchmark;},get accessUrl(){return session.accessUrl(baseUrl);},
+  return {server,runtime,autopilot,get benchmark(){return benchmark;},get accessUrl(){return session.accessUrl(baseUrl);},
     async listen(port=Number(process.env.G0D_PORT||4317)) {
       await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',()=>{server.off('error',reject);resolve();});});
       baseUrl=`http://127.0.0.1:${server.address().port}`;
@@ -1110,6 +1127,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       server.closeIdleConnections();
       server.closeAllConnections?.();
       closePromise=(async()=>{
+        autopilot.close();
         await dreams.shutdown();
         await northStar.close();
         await worktrees.close();

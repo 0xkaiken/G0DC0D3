@@ -23,7 +23,7 @@ const excluded = new Set(['.git', '.g0dc0d3', '.claude', '.opencode', 'node_modu
 const error = (code, message) => Object.assign(new Error(message), { code });
 const activeStates = new Set(['running', 'recovering', 'verifying']);
 export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot']);
-export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
+export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'autopilot.configure', 'autopilot.stop', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
 const challengerTools = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history']);
 const mutatingFileOps = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
 export const conversationWithoutChecks = task => task?.workspaceKind === 'conversation' && !task.fixtureId && !task.sourcePath && !task.checks?.length;
@@ -964,6 +964,32 @@ export class Broker {
         result = res?.ok ? { ...res, untrustedExternalContent: true } : res;
       } else if (call.name === 'browser.close') {
         result = await this.browser.closeSession(taskId);
+      } else if (call.name === 'autopilot.configure') {
+        this.assertCurrent(taskId, epoch, signal);
+        if (!this.autopilot) {
+          result = { ok: false, error: { code: 'AUTOPILOT_UNAVAILABLE', message: 'Conversation Autopilot manager is unavailable.' } };
+        } else {
+          const updated = this.autopilot.configure(taskId, call.args || {}, { source: 'agent_tool' });
+          const ap = updated.autopilot;
+          result = {
+            ok: true,
+            active: Boolean(ap?.active),
+            durationMinutes: Number(ap?.durationMinutes) || 60,
+            expiresAt: String(ap?.expiresAt || ''),
+            maxTurns: Number(ap?.maxTurns) || 20,
+            useTwin: Boolean(ap?.useTwin),
+            milestone: String(ap?.milestone || ''),
+          };
+        }
+      } else if (call.name === 'autopilot.stop') {
+        this.assertCurrent(taskId, epoch, signal);
+        if (!this.autopilot) {
+          result = { ok: false, error: { code: 'AUTOPILOT_UNAVAILABLE', message: 'Conversation Autopilot manager is unavailable.' } };
+        } else {
+          const reason = String(call.args?.reason || 'Stopped by agent tool').trim().slice(0, 300);
+          this.autopilot.stop(taskId, { status: 'completed_milestone', reason });
+          result = { ok: true, active: false, reason };
+        }
       } else if (call.name === 'agent.spawn' || call.name === 'agent.message' || call.name === 'agent.wait' || call.name === 'agent.adopt') {
         result = { ok: false, error: { code: 'SUBAGENT_RUNTIME_REQUIRED', message: `${call.name} requires an active Runtime controller.` } };
       } else if (unavailableCheck) {

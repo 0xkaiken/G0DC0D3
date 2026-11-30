@@ -12066,3 +12066,269 @@ svg.model-brand-icon.is-stroke {
   height: 14px;
   opacity: .88;
 }
+
+/* Voice Dictation 2.0: live waveform bar, pulsing mic, zero inline styles */
+.dictation[aria-pressed='true'],
+.composer-toolbar .dictation[aria-pressed='true'] {
+  color: var(--red, #f87171);
+  border-color: color-mix(in srgb, var(--red, #f87171) 55%, transparent);
+  background: color-mix(in srgb, var(--red, #f87171) 14%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--red, #f87171) 18%, transparent);
+}
+.dictation-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  background: color-mix(in srgb, var(--red, #f87171) 8%, var(--panel-soft));
+  font-size: .75rem;
+  color: var(--text);
+  flex-wrap: wrap;
+}
+.dictation-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--red, #f87171);
+  flex: 0 0 8px;
+  animation: dictation-pulse 1.3s ease-in-out infinite;
+}
+@keyframes dictation-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .45; transform: scale(.82); }
+}
+.dictation-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+  padding: 0 2px;
+}
+.dictation-bar-col {
+  width: 2.5px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--red, #f87171);
+  opacity: .55;
+  transition: height .09s ease, opacity .09s ease;
+}
+.dictation-meter[data-level="1"] .dictation-bar-col:nth-child(3) { height: 7px; opacity: .8; }
+.dictation-meter[data-level="2"] .dictation-bar-col:nth-child(2),
+.dictation-meter[data-level="2"] .dictation-bar-col:nth-child(4) { height: 7px; opacity: .78; }
+.dictation-meter[data-level="2"] .dictation-bar-col:nth-child(3) { height: 10px; opacity: .9; }
+.dictation-meter[data-level="3"] .dictation-bar-col:nth-child(1),
+.dictation-meter[data-level="3"] .dictation-bar-col:nth-child(5) { height: 6px; opacity: .72; }
+.dictation-meter[data-level="3"] .dictation-bar-col:nth-child(2),
+.dictation-meter[data-level="3"] .dictation-bar-col:nth-child(4) { height: 10px; opacity: .88; }
+.dictation-meter[data-level="3"] .dictation-bar-col:nth-child(3) { height: 13px; opacity: .95; }
+.dictation-meter[data-level="4"] .dictation-bar-col:nth-child(1),
+.dictation-meter[data-level="4"] .dictation-bar-col:nth-child(5) { height: 9px; opacity: .82; }
+.dictation-meter[data-level="4"] .dictation-bar-col:nth-child(2),
+.dictation-meter[data-level="4"] .dictation-bar-col:nth-child(4) { height: 12px; opacity: .94; }
+.dictation-meter[data-level="4"] .dictation-bar-col:nth-child(3) { height: 14px; opacity: 1; }
+.dictation-meter[data-level="5"] .dictation-bar-col { height: 14px; opacity: 1; }
+.dictation-status-text {
+  font-weight: 500;
+  color: var(--text);
+}
+.dictation-meta {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.dictation-bar-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.dictation-discard-btn,
+.dictation-done-btn {
+  min-height: 24px;
+  padding: 2px 9px;
+  font-size: .72rem;
+}
+
+/* Conversation Autopilot: sidebar pill, live banner, and config modal */
+.task-autopilot-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--signal) 42%, transparent);
+  background: color-mix(in srgb, var(--signal) 14%, transparent);
+  color: var(--signal);
+  font-size: .64rem;
+  font-weight: 600;
+  letter-spacing: .01em;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.autopilot-live-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--signal) 38%, var(--line));
+  background: color-mix(in srgb, var(--signal) 10%, var(--panel));
+  font-size: .76rem;
+  color: var(--text);
+}
+.autopilot-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--signal);
+  flex: 0 0 8px;
+  animation: dictation-pulse 1.5s ease-in-out infinite;
+}
+.autopilot-live-title {
+  font-weight: 620;
+  color: var(--text);
+}
+.autopilot-live-meta {
+  color: var(--text-secondary);
+  min-width: 0;
+  flex: 1 1 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.autopilot-live-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.autopilot-banner-btn {
+  min-height: 24px;
+  padding: 2px 9px;
+  font-size: .72rem;
+}
+.autopilot-modal {
+  width: min(520px, calc(100vw - 32px));
+}
+.autopilot-form {
+  display: grid;
+  gap: 12px;
+}
+.autopilot-field {
+  display: grid;
+  gap: 5px;
+  font-size: .8rem;
+}
+.autopilot-field label,
+.autopilot-field > span {
+  font-weight: 560;
+  color: var(--text);
+}
+.autopilot-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.autopilot-preset-chip {
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--control-line);
+  background: var(--panel-soft);
+  color: var(--text-secondary);
+  font: 560 .78rem/1 var(--sans);
+  cursor: pointer;
+  transition: background .12s ease, border-color .12s ease, color .12s ease;
+}
+.autopilot-preset-chip:hover {
+  background: var(--panel-raised);
+  color: var(--text);
+}
+.autopilot-preset-chip.is-active {
+  border-color: var(--signal);
+  background: var(--signal-surface);
+  color: var(--text);
+}
+.autopilot-custom-min {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: .76rem;
+  color: var(--muted);
+}
+.autopilot-custom-min input {
+  width: 72px;
+  min-height: 30px;
+  padding: 3px 7px;
+  font-size: .78rem;
+}
+.autopilot-twin-box {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel-soft) 80%, transparent);
+}
+.autopilot-check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: .8rem;
+  color: var(--text);
+  cursor: pointer;
+}
+.autopilot-twin-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.autopilot-twin-synth {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: .74rem;
+}
+.autopilot-advanced {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 11px;
+  background: color-mix(in srgb, var(--panel-soft) 50%, transparent);
+}
+.autopilot-advanced summary {
+  font-size: .78rem;
+  font-weight: 560;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.autopilot-advanced[open] summary {
+  margin-bottom: 10px;
+}
+.autopilot-adv-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.autopilot-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.autopilot-footer-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.loops-autopilot-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
