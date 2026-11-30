@@ -1075,3 +1075,303 @@ test('v0.3.6 Wave 5 Regressions: BUG-1 droppedCallIds + tool.reconciled replay, 
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('v0.3.6 Wave 6 Behavioral Regressions: draft() sampling clamping, nativeReplay projectGuidance, /api/state audit cache invalidation, live timeline VM, cooldown=0, joinSegments boundary & live brand recompilation', async () => {
+  const { buildNativeReplay } = await import('../src/native-replay.mjs');
+
+  // 1. Real loopback HTTP wire test: draft() clamps max_tokens on Anthropic & maps max_tokens->max_output_tokens on OpenAI Responses (never sends illegal max_tokens or overrides model)
+  const receivedBodies = [];
+  const wireSrv = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      receivedBodies.push({ url: req.url, body });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (req.url.includes('/messages')) {
+        res.end(JSON.stringify({ content: [{ type: 'text', text: 'anth ok' }], stop_reason: 'end_turn' }));
+      } else {
+        res.end(JSON.stringify({ output_text: 'resp ok', status: 'completed' }));
+      }
+    });
+  });
+  await new Promise(resolve => wireSrv.listen(0, '127.0.0.1', resolve));
+  const wirePort = wireSrv.address().port;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-v036-w6-'));
+  let appSrv;
+  try {
+    const anthProv = new HttpProvider({ id: 'anthropic:claude-sonnet-4-6', label: 'Claude', protocol: 'anthropic', baseUrl: `http://127.0.0.1:${wirePort}`, model: 'claude-sonnet-4-6', apiKey: 'test-key' });
+    const respProv = new HttpProvider({ id: 'openai:gpt-4.1', label: 'GPT-4.1', protocol: 'openai-responses', baseUrl: `http://127.0.0.1:${wirePort}`, model: 'gpt-4.1', apiKey: 'test-key' });
+    const rAnth = await anthProv.draft([{ role: 'user', content: 'hi' }], null, 500, { temperature: 0.4, max_tokens: 99999, model: 'hijack-model', frequency_penalty: 0.5 });
+    assert.equal(rAnth.text, 'anth ok');
+    const rResp = await respProv.draft([{ role: 'user', content: 'hi' }], null, 500, { temperature: 0.3, max_tokens: 99999, model: 'hijack-model', top_k: 40 });
+    assert.equal(rResp.text, 'resp ok');
+    const anthReq = receivedBodies.find(b => b.url.includes('/messages'))?.body;
+    const respReq = receivedBodies.find(b => b.url.includes('/responses'))?.body;
+    assert.equal(anthReq.model, 'claude-sonnet-4-6', 'Anthropic draft() must not allow parameters to override model');
+    assert.equal(anthReq.max_tokens, 500, 'Anthropic draft() must clamp max_tokens to bound');
+    assert.equal(anthReq.frequency_penalty, undefined, 'Anthropic draft() must strip unsupported OpenAI params');
+    assert.equal(respReq.model, 'gpt-4.1', 'Responses draft() must not allow parameters to override model');
+    assert.equal(respReq.max_tokens, undefined, 'Responses draft() must NEVER send illegal max_tokens to /responses');
+    assert.equal(respReq.max_output_tokens, 500, 'Responses draft() must clamp max_output_tokens to bound');
+    assert.equal(respReq.top_k, undefined, 'Responses draft() must strip unsupported Anthropic top_k');
+
+    // 2. Turn 2+ native replay preserves detectedStack & projectGuidance in volatile tail while keeping stable contract immutable
+    const taskId = 'task-w6-guidance';
+    const ctx = buildContext({
+      task: { id: taskId, objective: 'Inspect repo', constraints: [], checks: [], calls: 2, recoveries: 0, contractVersion: 1, providerId: 'anthropic:claude-sonnet-4-6', workspaceKind: 'project', policy: { maxCalls: 600 } },
+      provider: { id: 'anthropic:claude-sonnet-4-6', protocol: 'anthropic', capabilities: { nativeToolReplay: true } },
+      history: [
+        { id: 1, seq: 1, type: 'model.response', data: { providerId: 'anthropic:claude-sonnet-4-6', response: { type: 'tool', calls: [{ id: 'c1', name: 'repo.read', args: { path: 'index.js' } }] } } },
+        { id: 2, seq: 2, type: 'tool.completed', data: { operationId: `${taskId}:c1`, name: 'repo.read', result: { ok: true, content: 'export const x = 1;' } } },
+      ],
+      totalHistoryCount: 2,
+      files: [
+        { path: 'package.json', content: '{"name":"demo"}', bytes: 15, sha256: 'a' },
+        { path: 'AGENTS.md', content: 'ALWAYS_OBEY_W6_RULE', bytes: 19, sha256: 'b' },
+      ],
+    });
+    const replay = buildNativeReplay({
+      context: ctx,
+      protocol: 'anthropic',
+      providerId: 'anthropic:claude-sonnet-4-6',
+      aliases: { forward: new Map([['repo.read', 'repo_read']]) },
+      formatUserContent: (_protocol, text) => [{ type: 'text', text: String(text) }],
+    });
+    assert.ok(replay, 'buildNativeReplay must succeed');
+    const tailText = replay.messages.at(-1).content.map(b => b.text || '').join('\n');
+    assert.ok(tailText.includes('ALWAYS_OBEY_W6_RULE'), 'Turn 2+ native replay volatile tail must retain AGENTS.md projectGuidance');
+    assert.ok(tailText.includes('Node.js (package.json)'), 'Turn 2+ native replay volatile tail must retain detectedStack');
+
+    // 3. /api/state O(1) cache returns 304 on idle poll AND immediately invalidates when in-memory outboundAudit changes
+    const prov = { id: 'mock:w6', label: 'Mock', model: 'mock', kind: 'http', available: true, async turn() { return { type: 'message', finish: 'done', text: 'ok' }; } };
+    appSrv = await createApp({ dataDir: path.join(dir, 'data'), providers: new Map([[prov.id, prov]]), auth: false, startScheduler: false });
+    const baseUrl = await appSrv.listen(0);
+    const r1 = await fetch(`${baseUrl}/api/state`);
+    assert.equal(r1.status, 200);
+    const etag1 = r1.headers.get('etag');
+    const r2 = await fetch(`${baseUrl}/api/state`, { headers: { 'if-none-match': etag1 } });
+    assert.equal(r2.status, 304, 'Idle /api/state poll must hit O(1) cache and return 304');
+    appSrv.runtime.outboundAudit.record({ providerId: 'mock:w6', host: '127.0.0.1', protocol: 'openai-chat', zdrClass: 'local-only', blocked: false });
+    const r3 = await fetch(`${baseUrl}/api/state`, { headers: { 'if-none-match': etag1 } });
+    assert.equal(r3.status, 200, 'Recording outbound audit must immediately invalidate /api/state cache');
+    const body3 = await r3.json();
+    assert.equal(body3.privacy.audit.length, 1);
+    const etag3 = r3.headers.get('etag');
+    const clearRes = await fetch(`${baseUrl}/api/privacy/audit`, { method: 'DELETE', headers: { 'content-type': 'application/json', 'x-g0d-request': '1' }, body: '{}' });
+    assert.equal(clearRes.status, 200);
+    const r4 = await fetch(`${baseUrl}/api/state`, { headers: { 'if-none-match': etag3 } });
+    assert.equal(r4.status, 200, 'Clearing outbound audit must invalidate /api/state cache');
+    const body4 = await r4.json();
+    assert.equal(body4.privacy.audit.length, 0);
+
+    // 4. Real VM execution of public/timeline.js renderTimeline()
+    const timelineSrc = await fs.readFile(path.resolve('public/timeline.js'), 'utf8');
+    const tlOpen = new Set();
+    const tlClosed = new Set();
+    let capturedHistoryHtml = [];
+    let capturedCoreHtml = '';
+    const mkEl = () => ({
+      dataset: {},
+      children: [],
+      classList: { contains: () => false, add() {}, remove() {}, toggle() {} },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      appendChild(node) { this.children.push(node); return node; },
+      replaceChild(next, prev) { const i = this.children.indexOf(prev); if (i >= 0) this.children[i] = next; },
+      remove() {},
+      set innerHTML(v) { this._html = v; },
+      get innerHTML() { return this._html || ''; },
+    });
+    const historyEl = mkEl();
+    const coreEl = {
+      dataset: {},
+      querySelector: () => null,
+      set innerHTML(v) { capturedCoreHtml = String(v || ''); this._html = v; },
+      get innerHTML() { return this._html || ''; },
+    };
+    const reasonEl = mkEl();
+    const railSection = { querySelector: (sel) => sel.includes('live-rail-core') ? coreEl : sel.includes('live-rail-reasoning') ? reasonEl : null };
+    const liveRailEl = {
+      dataset: {},
+      querySelector: (sel) => sel.includes('live-work-rail') ? railSection : null,
+      set innerHTML(v) { this._html = v; },
+      get innerHTML() { return this._html || ''; },
+    };
+    const streamSlotEl = mkEl();
+    const convEl = {
+      dataset: { taskId: '' },
+      querySelector: (sel) => sel.includes('timeline-history') ? historyEl : sel.includes('timeline-live-rail') ? liveRailEl : sel.includes('stream-slot') ? streamSlotEl : null,
+    };
+    const panelEl = {
+      dataset: {},
+      scrollTop: 0, scrollHeight: 0, clientHeight: 400,
+      querySelector: (sel) => sel.includes('.conversation') ? convEl : null,
+      querySelectorAll: () => [],
+      set innerHTML(v) { this._html = v; },
+    };
+    const tlSandbox = {
+      ACTIVE: new Set(['running', 'recovering', 'verifying']),
+      TERMINAL: new Set(['completed', 'failed', 'cancelled']),
+      qolPrefs: { expandThinking: false },
+      streamTaskId: null,
+      streamText: '',
+      streamThinking: '',
+      streamToolName: '',
+      advisorData: null,
+      advisorBusy: false,
+      selectedData: { files: [] },
+      state: { advisor: null, tasks: [] },
+      $: (sel) => sel === '#panel-timeline' ? panelEl : null,
+      $$: (sel) => {
+        if (sel === 'details[open][data-disclosure]') return [...tlOpen].map(k => ({ dataset: { disclosure: k } }));
+        if (sel === 'details[data-disclosure]:not([open])') return [...tlClosed].map(k => ({ dataset: { disclosure: k, userToggled: '1' } }));
+        return [];
+      },
+      escapeHTML: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      formatMessageBody: (t) => `<p>${String(t || '')}</p>`,
+      duration: (ms) => `${ms}ms`,
+      pretty: (v) => JSON.stringify(v),
+      providerById: (id) => ({ id, label: String(id || 'Model') }),
+      isCrewBusy: () => false,
+      eventDescription: (ev) => [ev.type, '', '', ev.data?.name || ''],
+      toolPhaseLabel: (n) => `Running ${n}`,
+      formatCompactBytes: (b) => `${b}B`,
+      formatBytes: (b) => `${b}B`,
+      shortUrlLabel: (u) => String(u || ''),
+      formatTime: () => '12:00',
+      shortDate: () => '12:00',
+      formatDate: () => '12:00',
+      renderConversationQueue: () => '',
+      modelBrandIconHtml: () => '',
+      modelBrandSvg: () => '',
+      renderInlineAttachments: () => '',
+      setVisible: () => {},
+      setText: () => {},
+      requestAnimationFrame: (fn) => fn(),
+      quickHash: (s) => String(s).length + ':' + String(s).slice(0, 64),
+      scrollTimelineToBottom: () => {},
+      syncTimelineScrollCue: () => {},
+      window: { G0DModelIcons: { html: () => '' }, getSelection: () => null },
+      document: {
+        querySelector: () => null,
+        addEventListener: () => {},
+        createElement: (tag) => {
+          if (tag === 'template') {
+            return {
+              content: { firstElementChild: null },
+              set innerHTML(v) {
+                capturedHistoryHtml.push(String(v));
+                const node = mkEl();
+                node._rawHtml = String(v);
+                this.content.firstElementChild = node;
+              },
+            };
+          }
+          return mkEl();
+        },
+      },
+      Date, Math, Number, String, Array, Object, Set, Map, Boolean, JSON,
+    };
+    vm.runInNewContext(timelineSrc, tlSandbox);
+    const runRender = (task, events) => {
+      capturedHistoryHtml = [];
+      capturedCoreHtml = '';
+      historyEl.children = [];
+      coreEl.dataset = {};
+      tlSandbox.renderTimeline(events, events.length, task);
+      return { history: capturedHistoryHtml, core: capturedCoreHtml };
+    };
+    // 4a. Active Turn 2 with synthetic followup (seq: undefined): Turn-1 conclave.completed MUST stay rendered, Turn-2 skill.created stays in spine, overseer.coached appears in live spine
+    const turn2Task = {
+      id: 'tl-t1', status: 'running', workspaceKind: 'project', objective: 'Initial task', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:01:00Z',
+      providerId: 'mock:w6', calls: 3, recoveries: 0,
+      followups: [{ id: 'f2', message: 'Second turn', createdAt: '2026-01-01T00:00:30Z' }],
+    };
+    const turn2Events = [
+      { id: 1, seq: 1, type: 'conclave.completed', time: '2026-01-01T00:00:10Z', data: { mode: 'council', rounds: 2, entries: [{ round: 1, role: 'reviewer', excerpt: 'Turn 1 council finding' }] } },
+      { id: 2, seq: 2, type: 'model.response', time: '2026-01-01T00:00:15Z', data: { providerId: 'mock:w6', response: { type: 'message', text: 'Turn 1 answer' } } },
+      { id: 3, seq: 3, type: 'overseer.coached', time: '2026-01-01T00:00:40Z', data: { guidance: 'Check edge cases' } },
+      { id: 4, seq: 4, type: 'skill.created', time: '2026-01-01T00:00:45Z', data: { name: 'custom-lint' } },
+    ];
+    const rT2 = runRender(turn2Task, turn2Events);
+    assert.ok(rT2.history.some(m => m.includes('conclave-verdict-receipt') && m.includes('Turn 1 council finding')), 'Turn-1 conclave.completed must stay visible during Turn 2');
+    assert.equal(rT2.history.some(m => m.includes('recovery-event') && m.includes('custom-lint')), false, 'Active Turn-2 skill.created must not jump out as a separate recovery-event banner');
+    assert.ok(rT2.core.includes('Check edge cases'), 'overseer.coached must render inside the live spine');
+
+    // 4b. Coding/project task hands off open #live-rail-reasoning to finished <details open>
+    tlOpen.clear(); tlClosed.clear();
+    tlOpen.add('thinking-live-tl-code');
+    const codeTask = { id: 'tl-code', status: 'completed', workspaceKind: 'project', objective: 'Fix bug', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:10Z', providerId: 'mock:w6' };
+    const codeEvents = [{ id: 10, seq: 10, type: 'model.response', time: '2026-01-01T00:00:10Z', data: { providerId: 'mock:w6', response: { type: 'message', text: 'Patched', thinking: 'Analyzed root cause' } } }];
+    const rCode = runRender(codeTask, codeEvents);
+    assert.ok(rCode.history.some(m => m.includes('data-disclosure="thinking-assistant-10" open')), 'Project/coding task must hand off open live reasoning to finished <details>');
+
+    // 4c. Live-closed reasoning stays closed even when qolPrefs.expandThinking === true
+    tlOpen.clear(); tlClosed.clear();
+    tlSandbox.qolPrefs.expandThinking = true;
+    tlClosed.add('thinking-live-tl-closed');
+    const closedTask = { id: 'tl-closed', status: 'completed', workspaceKind: 'conversation', objective: 'Explain', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:10Z', providerId: 'mock:w6' };
+    const closedEvents = [{ id: 20, seq: 20, type: 'model.response', time: '2026-01-01T00:00:10Z', data: { providerId: 'mock:w6', response: { type: 'message', text: 'Done', thinking: 'Secret thoughts' } } }];
+    const rClosed = runRender(closedTask, closedEvents);
+    assert.equal(rClosed.history.some(m => m.includes('data-disclosure="thinking-assistant-20" open')), false, 'Live-closed reasoning must stay closed even when expandThinking=true');
+
+    // 5. Real VM execution of public/autopilot-ui.js: cooldownSec = 0 is preserved (not coerced to 4)
+    const apUiSrc = await fs.readFile(path.resolve('public/autopilot-ui.js'), 'utf8');
+    let submittedPayload = null;
+    const apEls = {
+      '#autopilot-form': Object.assign(new EventTarget(), {}),
+      '#autopilot-dialog': Object.assign(new EventTarget(), { open: false, showModal() { this.open = true; }, close() { this.open = false; } }),
+      '#autopilot-minutes': Object.assign(new EventTarget(), { value: '60' }),
+      '#autopilot-milestone': Object.assign(new EventTarget(), { value: 'All green', focus() {} }),
+      '#autopilot-use-twin': Object.assign(new EventTarget(), { checked: false }),
+      '#autopilot-max-turns': Object.assign(new EventTarget(), { value: '20' }),
+      '#autopilot-cooldown': Object.assign(new EventTarget(), { value: '0' }),
+      '#autopilot-stop-cmd': Object.assign(new EventTarget(), { value: '' }),
+      '#autopilot-pause-human': Object.assign(new EventTarget(), { checked: true }),
+      '#autopilot-error': { textContent: '', classList: { add() {}, remove() {} } },
+      '#autopilot-submit': { disabled: false },
+      '#autopilot-live-banner': Object.assign(new EventTarget(), { classList: { add() {}, remove() {} }, innerHTML: '' }),
+    };
+    const apWin = {
+      G0DApp: {
+        getSelectedId: () => 't-ap',
+        getState: () => ({ tasks: [{ id: 't-ap', title: 'Test', status: 'completed' }], twinState: { profile: {} } }),
+        api: async (url, opts) => { if (opts?.method === 'POST') submittedPayload = JSON.parse(opts.body); return { task: { id: 't-ap', autopilot: { active: true } } }; },
+        toast: () => {},
+        refresh: async () => {},
+        updateSelectedTask: () => {},
+      },
+    };
+    const apDoc = { querySelector: (sel) => apEls[sel] || null, querySelectorAll: () => [], addEventListener: () => {} };
+    vm.runInNewContext(apUiSrc, { window: apWin, document: apDoc, setInterval: () => 1, clearInterval() {}, Number, Math, String, Boolean, JSON, Date, encodeURIComponent });
+    apWin.G0DAutopilot.open('t-ap');
+    apEls['#autopilot-cooldown'].value = '0';
+    const subEv = new Event('submit');
+    subEv.preventDefault = () => {};
+    apEls['#autopilot-form'].dispatchEvent(subEv);
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(submittedPayload?.cooldownSec, 0, 'Autopilot UI must preserve cooldownSec=0 instead of coercing to 4');
+
+    // 6. Real boundary-safe joinSegments() & live __G0D_MODEL_BRANDS recompilation
+    const dictCoreWin = new EventTarget();
+    const dictCoreDoc = new EventTarget();
+    dictCoreDoc.querySelectorAll = () => [];
+    dictCoreDoc.querySelector = () => null;
+    dictCoreDoc.getElementById = () => null;
+    vm.runInNewContext(await fs.readFile(path.resolve('public/dictation.js'), 'utf8'), { window: dictCoreWin, document: dictCoreDoc, navigator: { language: 'en-US' }, crypto, Event, Intl, setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {} });
+    assert.equal(dictCoreWin.G0DDictationCore.joinSegments('banana', 'a'), 'banana a', 'joinSegments must not drop suffix substring across mid-word boundary');
+    assert.equal(dictCoreWin.G0DDictationCore.joinSegments('go', 'good morning'), 'go good morning', 'joinSegments must not drop prefix substring across mid-word boundary');
+    assert.equal(dictCoreWin.G0DDictationCore.joinSegments('hello world', 'world'), 'hello world', 'joinSegments still deduplicates whole-word overlap');
+
+    const iconsWin = { __G0D_MODEL_BRANDS: { anthropic: { label: 'Anthropic', match: ['custom-claudex'] } } };
+    vm.runInNewContext(await fs.readFile(path.resolve('public/model-icons.js'), 'utf8'), { window: iconsWin, RegExp, Map, Array, Object, String, Boolean });
+    assert.equal(iconsWin.G0DModelIcons.resolveBrand('custom-claudex-9'), 'anthropic', 'G0DModelIcons must compile brand matchers dynamically from window.__G0D_MODEL_BRANDS');
+    iconsWin.__G0D_MODEL_BRANDS = { google: { label: 'Google', match: ['custom-gemx'] } };
+    assert.equal(iconsWin.G0DModelIcons.resolveBrand('custom-gemx-ultra'), 'google', 'G0DModelIcons must recompile dynamically when window.__G0D_MODEL_BRANDS updates');
+  } finally {
+    if (appSrv) await appSrv.close();
+    await new Promise(resolve => wireSrv.close(resolve));
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

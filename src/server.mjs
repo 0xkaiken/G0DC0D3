@@ -56,10 +56,12 @@ const STATIC_FILES = Object.freeze({
   '/': ['index.html', 'text/html'],
   '/index.html': ['index.html', 'text/html'],
   '/app.js': ['app.js', 'text/javascript'],
+  '/app-tasks.js': ['app-tasks.js', 'text/javascript'],
   '/services-hub.js': ['services-hub.js', 'text/javascript'],
   '/timeline.js': ['timeline.js', 'text/javascript'],
   '/workspace-docks.js': ['workspace-docks.js', 'text/javascript'],
   '/workspace-events.js': ['workspace-events.js', 'text/javascript'],
+  '/workspace-actions.js': ['workspace-actions.js', 'text/javascript'],
   '/model-picker.js': ['model-picker.js', 'text/javascript'],
   '/settings.js': ['settings.js', 'text/javascript'],
   '/settings-studio.js': ['settings-studio.js', 'text/javascript'],
@@ -85,6 +87,7 @@ const STATIC_FILES = Object.freeze({
   '/prompt-commands.js': ['prompt-commands.js', 'text/javascript'],
   '/setup.js': ['setup.js', 'text/javascript'],
   '/mermaid-lite.js': ['mermaid-lite.js', 'text/javascript'],
+  '/conclave-stage.js': ['conclave-stage.js', 'text/javascript'],
   '/conclave.js': ['conclave.js', 'text/javascript'],
   '/northstar.js': ['northstar.js', 'text/javascript'],
   '/loops.js': ['loops.js', 'text/javascript'],
@@ -377,13 +380,25 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           .map(p => `${p.id}:${p.label || ''}:${p.model || ''}:${p.available === false ? 0 : 1}:${p.closed ? 1 : 0}:${p.tier || ''}:${p.baseUrl || ''}`)
           .join('|');
         const activeRunSig = `${[...(runtime.runs?.keys?.() || [])].sort().join(',')}|${[...(runtime.broker?.locks?.keys?.() || [])].sort().join(',')}`;
+        const liveInMemorySig = [
+          runtime.outboundAudit?.revision || 0,
+          Number(Boolean(runtime._overwatchSweepRunning)),
+          Number(Boolean(runtime._advisorRunning)),
+          runtime.cron?._running?.size || 0,
+          benchmark?.status || '',
+          benchmark?.startedAt || '',
+          benchmark?.progress ? JSON.stringify(benchmark.progress) : '',
+          benchmark?.report?.completedAt || benchmark?.report?.finishedAt || '',
+          benchmark?.error || ''
+        ].join('|');
         const cacheFingerprint = [
           sortBy || '',
           runtime.store.mutationVersion || 0,
           promptCommands.revision || 0,
           activeRunSig,
+          liveInMemorySig,
           providerSig,
-          JSON.stringify([setupState, connectedApiProviders, localProviderList, dreamsSummary, northstarSummary, twinState, autopilotSummary, catalogMeta, benchmark?.completedAt || benchmark?.status || null])
+          JSON.stringify([setupState, connectedApiProviders, localProviderList, dreamsSummary, northstarSummary, twinState, autopilotSummary, catalogMeta])
         ].join('\x1f');
         const cacheSlot = sortBy || '__default__';
         let cached = stateResponseCache.get(cacheSlot);

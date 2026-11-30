@@ -14,30 +14,31 @@
   - `src/runtime-overseer-ops.mjs` (~1.4K LOC) — Model groups, Privacy/Permissions/Browser, Overseer/Overwatch/Advisor, `burnSession`, `purgeTask`, `resolveApproval`, `reportRefusal`.
   - `src/runtime-lifecycle.mjs` (~1.1K LOC) — `autoTitleTask`, `forkTask`, hybrid compaction, `rewindTask`, `submitMessage`, `addMessage` (in-place chronological autopilot rolling), Cron Scheduler.
 - **Providers, Context & Tooling:**
-  - `src/providers.mjs` (barrel) → `src/providers-http.mjs` (`HttpProvider` for `anthropic`, `openai-responses`, `openai-chat`, forwarding `parameters` through `sanitizeSamplingParams` in `draft()`) + `src/providers-cli.mjs` (Codex, Claude, Gemini, Antigravity, ACP, Copilot CLI bridges).
-  - `src/context-builder.mjs` + `src/prompts.mjs` + `src/native-replay.mjs` — Byte-budgeted context assembly, turn-invariant KV-cache-stable `system` prompt under `nativePrefixStable`, atomic `(model.response + tool.completed/failed/reconciled)` trimming matching both raw `call.id` and `${task.id}:${call.id}`.
+  - `src/providers.mjs` (barrel) → `src/providers-http.mjs` (`HttpProvider` for `anthropic`, `openai-responses`, `openai-chat`, protocol-whitelisted `draft()` sampling + `max_tokens`/`max_output_tokens` clamping) + `src/providers-cli.mjs` (Codex, Claude, Gemini, Antigravity, ACP, Copilot CLI bridges).
+  - `src/context-builder.mjs` + `src/prompts.mjs` + `src/native-replay.mjs` — Byte-budgeted context assembly, turn-invariant KV-cache-stable `system` prompt under `nativePrefixStable` (with `detectedStack` & `projectGuidance` preserved in `buildVolatileStateTail()` across Turn 2+), bijective `reconcileNativeToolPairs()` matching both raw `call.id` and `${task.id}:${call.id}`.
   - `src/broker.mjs` + `src/tool-schema.mjs` + `src/permissions.mjs` + `src/runner.mjs` — Sandboxed tool execution (Seatbelt/bwrap), JSON Schema contracts, 5 permission presets + semantic `HARD_DENY_SHELL_RULES`.
-  - `src/store.mjs` + `src/memory.mjs` + `src/worktree-projects.mjs` — SQLite WAL (`PRAGMA synchronous=NORMAL`, 100% cached `_stmt()` runtime queries across all 3 stores, `task_snapshots` split table, `listTaskSummaries()`).
+  - `src/store.mjs` + `src/memory.mjs` + `src/worktree-projects.mjs` — SQLite WAL (`PRAGMA synchronous=NORMAL`, 100% cached `_stmt()` runtime queries across all 3 stores, `Store.mutationVersion`, `task_snapshots` split table, `listTaskSummaries()`).
 - **Autonomy & Model Metadata:**
   - `src/autopilot.mjs` — Conversation Autopilot (O(1) idle tick via `_activeIds`, O(1) `summary()` via `_activeIds`/`_configuredIds` synced on `purgeTask`/`burnSession`, real `provider.draft()`, boot auto-pause `init()`, double-layer `stop_command` defense + `planMode` gate).
   - `src/overseer-twin.mjs` — Local prompting persona profile (feeds Conversation Autopilot + Shadow suggestions; `_saveQueue`-chained `reset()`).
   - `src/dream.mjs` + `src/northstar.mjs` — Overnight Dreams & Git-atomic North Star AutoResearch (sandboxed evals, `realpathSync` root/home/dotdir guard, 4K-file / 128 MiB secret/symlink-filtered snapshots).
   - `data/model-benchmarks.json` + `src/model-catalog.mjs` — Single source of truth for model families, brand regexes (`brands`), and benchmarks.
-  - `src/server.mjs` + `src/routes/*.mjs` — Local HTTP/SSE server, `STATIC_FILES` whitelist, modular route handlers.
+  - `src/server.mjs` + `src/routes/*.mjs` — Local HTTP/SSE server, `STATIC_FILES` whitelist, O(1) fingerprint-cached `/api/state` ETag/304 responses, modular route handlers.
 
-### Frontend (`public/` — Zero-Bundler Strict-CSP Modules)
+### Frontend (`public/` — Zero-Bundler Strict-CSP Modules, every `.js` <2.5K LOC)
 - **JavaScript (loaded in deterministic `<script defer>` order via `public/index.html`):**
   - `public/model-icons.js` — Monochrome `currentColor` SVG brand icons dynamically compiled from `window.__G0D_MODEL_BRANDS` (synced eagerly on `/api/state` load).
-  - `public/app.js` — Core state, API client, Home Dashboard, Composer, Slash Commands, Conclave quick-launch, OpenRouter list.
-  - `public/services-hub.js` — Connected Services Hub, Direct Catalogs, API/CLI toggles, Overseer/Overwatch/Advisor/Router panels, Sidebar `renderTasks()`, Event Descriptions.
-  - `public/timeline.js` — Activity ledger, Conversation Messages, Unified Calm Spine (`conversationWork` + `renderTimeline` with index-based `inActiveTurn`), Diff/Files/Checks/Inspector.
-  - `public/workspace-docks.js` — Panel Splitters, Live Artifact/Game Canvas Dock, Command Palette (`⌘K`), `renderSelected`, SSE Streaming, `refresh()`, Save-as-Skill, Benchmark, About.
-  - `public/workspace-events.js` — Task row menus, Drag-and-Drop/Attachments, Project Popover, Local/HF Stack, DOM Event Bindings, `initializeSession` definition.
+  - `public/app.js` (~1.5K) + `public/app-tasks.js` (~1.8K) — Core state, API client, Home Dashboard, Composer + Task Actions, Checkpoints, Usage Strip, Slash Commands, OpenRouter list.
+  - `public/services-hub.js` (~2.1K) — Connected Services Hub, Direct Catalogs, API/CLI toggles, Overseer/Overwatch/Advisor/Router panels, Sidebar `renderTasks()`, Event Descriptions.
+  - `public/timeline.js` (~1.8K) — Activity ledger, Conversation Messages, Unified Calm Spine (`conversationWork` + `renderTimeline` with index-based `inActiveTurn` & cross-mode reasoning handoff), Diff/Files/Checks/Inspector.
+  - `public/workspace-docks.js` (~2.5K) — Panel Splitters, Live Artifact/Game Canvas Dock, Command Palette (`⌘K`), `renderSelected`, SSE Streaming, `refresh()`, Save-as-Skill, Benchmark, About.
+  - `public/workspace-events.js` (~1.4K) + `public/workspace-actions.js` (~1.7K) — Task row menus, Ultra/Effort popovers + Recent Projects, Project Popover, Local/HF Stack, DOM Event Bindings, `initializeSession`.
   - `public/model-picker.js` — `/commands` & `@file` Autocomplete, Unified Model Picker, `G0DVisualizer` live sidecar dock, `window.G0DApp` bridge & boot `initializeSession()`.
-  - `public/settings.js` + `public/settings-studio.js` — Settings Studio split into connections/routing/models + search/transparency/schedules/memory/privacy.
+  - `public/settings.js` (~2.1K) + `public/settings-studio.js` (~2.2K) — Settings Studio split into connections/routing/models + search/transparency/schedules/memory/privacy.
+  - `public/conclave-stage.js` (~1.1K) + `public/conclave.js` (~2.3K) — Conclave presets, demo state, radar & canvas stage drawers + Conclave arena UI & roster builder.
   - `public/autopilot-ui.js` — Right-click Autopilot dialog, live countdown banner, 15s 304-proof ticker, Twin profile & Loops cross-sync.
-  - `public/dictation.js` — Voice Dictation 2.0 (pause-reset accumulation, `Intl.Segmenter` CJK words & spacing, non-greedy number guard, P0-4/P0-5 Backspace & chat-switch isolation via `pointerdown` + `selectTask` `G0DDictation.flushAndStop()`, modal-safe `⌘⇧M` / `Esc`).
-  - `public/loops.js`, `public/conclave.js`, `public/northstar.js`, `public/browser-live.js`, `public/themes.js`, `public/message-format.js`.
+  - `public/dictation.js` — Voice Dictation 2.0 (pause-reset accumulation, `Intl.Segmenter` CJK words & spacing, boundary-safe segment dedupe, non-greedy number guard, Backspace & chat-switch isolation via `pointerdown` + `G0DDictation.flushAndStop()`, modal-safe `⌘⇧M` / `Esc`).
+  - `public/loops.js`, `public/northstar.js`, `public/browser-live.js`, `public/themes.js`, `public/message-format.js`.
 - **Stylesheets (modularized by domain; flat duplicate workspace rules merged):**
   - `public/styles.css` — Design tokens & primitives.
   - `public/workspace.css` (~1.4K) — Core layout, sidebar, header, composer, diff/files/code, light theme base.

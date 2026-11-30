@@ -403,13 +403,13 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
         const snippet = `Element \`${sel}\`${detail ? ` (${detail})` : ''} in ${session.entry || label}:\n`;
         const input = $('#composer-input');
         if (input) {
+          window.G0DDictation?.flushAndStop?.();
           const cur = input.value;
           input.value = cur ? `${cur.replace(/\s+$/, '')}\n${snippet}` : snippet;
           input.focus();
           input.selectionStart = input.selectionEnd = input.value.length;
           resizeComposer();
-          window.G0DDictation?.flushAndStop?.();
-  captureComposerDraft();
+          captureComposerDraft();
           renderComposer();
         }
         toast(`Picked ${sel} — describe your edit.`);
@@ -1075,11 +1075,11 @@ function renderCommands() {
       run: () => {
         const composer = $('#composer-input');
         if (composer) {
+          window.G0DDictation?.flushAndStop?.();
           composer.value = `${cmd} `;
           composer.focus();
           resizeComposer();
-          window.G0DDictation?.flushAndStop?.();
-  captureComposerDraft();
+          captureComposerDraft();
           renderComposer();
           toast(`Loaded ${cmd} — add arguments or press Enter to send.`);
         }

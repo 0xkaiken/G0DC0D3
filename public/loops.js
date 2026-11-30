@@ -418,7 +418,7 @@
   }
 
   function renderTwinTab() {
-    const twin = overview?.twin || { enabled: false, mode: 'off', maxAutopilotTurns: 3, turnsUsedToday: 0, profile: {} };
+    const twin = overview?.twin || { profile: {} };
     const profile = twin.profile || {};
     const directivesText = (profile.styleDirectives || []).join('\n');
     const autopilots = Array.isArray(overview?.autopilots) ? overview.autopilots : [];
@@ -728,8 +728,8 @@
       } else {
         await req(`/api/tasks/${encodeURIComponent(apStopTaskId)}/autopilot`, { method: 'DELETE', body: '{}' }).catch(e => window.toast?.(e.message));
         window.toast?.('Conversation Autopilot stopped.');
+        await refresh();
       }
-      await refresh();
       return;
     }
 

@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const native = window.webkit?.messageHandlers?.dictation;
-  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const getSpeechRecognitionCtor = () => window.SpeechRecognition || window.webkitSpeechRecognition || null;
 
   const SPOKEN_NUMBER_WORDS = new Set([
     'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine',
@@ -49,8 +49,16 @@
     if (!b) return a;
     const al = a.toLowerCase();
     const bl = b.toLowerCase();
-    if (al.endsWith(bl)) return a;
-    if (bl.startsWith(al)) return b;
+    const isWordChar = (ch) => Boolean(ch && /[\p{L}\p{N}]/u.test(ch) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(ch));
+    if (al === bl) return a;
+    if (al.endsWith(bl)) {
+      const beforeChar = al.length > bl.length ? al[al.length - bl.length - 1] : '';
+      if (!beforeChar || !isWordChar(beforeChar) || !isWordChar(bl[0])) return a;
+    }
+    if (bl.startsWith(al)) {
+      const afterChar = bl.length > al.length ? bl[al.length] : '';
+      if (!afterChar || !isWordChar(afterChar) || !isWordChar(al[al.length - 1])) return b;
+    }
     const cjkBoundary = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u.test(a)
       && /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(b);
     const joiner = (/^[,.;:!?。、！？)]/.test(b) || cjkBoundary) ? '' : ' ';
@@ -389,7 +397,9 @@
       stop({ discard: false, immediate: true, preserveDomValue: true });
       return;
     }
-    const speech = new Recognition();
+    const RecognitionCtor = getSpeechRecognitionCtor();
+    if (!RecognitionCtor) return;
+    const speech = new RecognitionCtor();
     session.recognition = speech;
     session.resultCommittedUpTo = 0;
     speech.continuous = true;
@@ -522,7 +532,7 @@
       if (active) stop({ discard: false, immediate: true, preserveDomValue: true });
       input.focus();
 
-      if (!native && !Recognition) {
+      if (!native && !getSpeechRecognitionCtor()) {
         if (typeof toast === 'function') {
           toast('Use system dictation in this field, or open the Mac app for microphone input.');
         }

@@ -153,8 +153,7 @@ export class WorktreeProjects {
     return project;
   }
   list() {
-    return this.db
-      .prepare('SELECT data FROM desktop_worktrees ORDER BY rowid DESC')
+    return this._stmt('SELECT data FROM desktop_worktrees ORDER BY rowid DESC')
       .all()
       .map((row) => {
         const { id, repository, branch, base, root, chatId } = JSON.parse(row.data);

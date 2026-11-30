@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/responsive-polish.css">
   <link rel="stylesheet" href="/features.css">
   <link rel="stylesheet" href="/themes.css">
+  <link rel="stylesheet" href="/desktop.css">
   <link rel="stylesheet" href="/vendor/hljs-theme.css">
   <script src="/vendor/highlight.min.js" defer></script>
   <script src="/vendor/hljs-javascript.min.js" defer></script>
@@ -39,22 +40,24 @@
   <script src="/alerts.js" defer></script>
   <script src="/model-icons.js" defer></script>
   <script src="/app.js" defer></script>
+  <script src="/app-tasks.js" defer></script>
   <script src="/services-hub.js" defer></script>
   <script src="/timeline.js" defer></script>
   <script src="/workspace-docks.js" defer></script>
   <script src="/workspace-events.js" defer></script>
+  <script src="/workspace-actions.js" defer></script>
   <script src="/model-picker.js" defer></script>
   <script src="/autopilot-ui.js" defer></script>
   <script src="/conversation-controls.js" defer></script>
   <script src="/settings.js" defer></script>
   <script src="/settings-studio.js" defer></script>
+  <script src="/conclave-stage.js" defer></script>
   <script src="/conclave.js" defer></script>
   <script src="/northstar.js" defer></script>
   <script src="/loops.js" defer></script>
   <script src="/browser-live.js" defer></script>
   <script src="/themes.js" defer></script>
   <script src="/setup.js" defer></script>
-  <link rel="stylesheet" href="/desktop.css">
   <script src="/prompt-commands.js" defer></script>
   <script src="/desktop.js" defer></script>
   <script src="/dictation.js" defer></script>
@@ -224,7 +227,7 @@
           <ul class="todo-strip-list" id="todo-strip-list"></ul>
         </details>
         <div class="autocomplete-popup hidden" id="autocomplete-popup" role="listbox" aria-label="Suggestions"></div>
-        <div id="autopilot-live-banner" class="autopilot-live-banner hidden" role="status" aria-live="polite"></div>
+        <div id="autopilot-live-banner" class="autopilot-live-banner hidden" role="region" aria-label="Conversation Autopilot status"></div>
         <form id="composer-form" class="composer-form">
           <div id="composer-splitter" class="panel-splitter-h composer-splitter" role="separator" aria-orientation="horizontal" aria-label="Resize message input" title="Drag up or down to resize input · Double-click to auto-size" tabindex="0"></div>
           <div class="conversation-controls"><label id="composer-delivery-label" hidden>While working <select id="composer-delivery" aria-label="Delivery of follow-up messages"><option value="steer">Steer now (preempt)</option><option value="queue">Queue next turn</option><option value="parallel">Parallel (sidecar)</option></select></label><button type="button" class="button button-quiet" id="composer-parameters" aria-haspopup="dialog" aria-expanded="false">Model controls</button><span id="composer-delivery-help"></span></div>

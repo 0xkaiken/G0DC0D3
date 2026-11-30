@@ -425,7 +425,7 @@ export class ConversationAutopilotManager {
       timeout.unref?.();
       try {
         const limits = parameterLimits(provider);
-        const tempSupported = limits?.temperature?.supported !== false;
+        const tempSupported = limits?.fields?.temperature?.supported !== false;
         const params = tempSupported ? { temperature: 0.35 } : {};
         const resp = await provider.draft(
           [

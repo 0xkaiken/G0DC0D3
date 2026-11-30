@@ -13,6 +13,7 @@ import { forgeTaskMegaprompt } from '../src/metacognition.mjs';
 import { createModelCatalog } from '../src/model-catalog.mjs';
 import { scoreOverseerSuitability } from '../src/overseer.mjs';
 import { gitInit, gitCommit } from '../src/git.mjs';
+import { readAppBundleJs, readSettingsBundleJs, readConclaveBundleJs } from './helpers/frontend-sources.mjs';
 
 async function withTempDir(fn) {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-v031-suite-'));
@@ -23,11 +24,11 @@ async function withTempDir(fn) {
 test('v0.3.1 Phase 1 Declutter: 7-tab Settings consolidation, aliases, unified catalog & zero inline style=', async () => {
   const repoRoot = path.resolve(new URL('..', import.meta.url).pathname);
   const [settingsJs, indexHtml, conclaveJs, northstarJs, appJs] = await Promise.all([
-    fs.readFile(path.join(repoRoot, 'public', 'settings.js'), 'utf8'),
+    readSettingsBundleJs(),
     fs.readFile(path.join(repoRoot, 'public', 'index.html'), 'utf8'),
-    fs.readFile(path.join(repoRoot, 'public', 'conclave.js'), 'utf8'),
+    readConclaveBundleJs(),
     fs.readFile(path.join(repoRoot, 'public', 'northstar.js'), 'utf8'),
-    fs.readFile(path.join(repoRoot, 'public', 'app.js'), 'utf8'),
+    readAppBundleJs(),
   ]);
 
   // Top-level Settings panes (consolidated + Import History)

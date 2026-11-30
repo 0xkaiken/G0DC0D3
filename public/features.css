@@ -72,13 +72,9 @@ svg.model-brand-icon.is-stroke {
   background: color-mix(in srgb, var(--panel) 88%, var(--panel-raised));
 }
 .model-picker-brand svg.model-brand-icon { width: 14px; height: 14px; }
-.model-filter-chip { display: inline-flex; align-items: center; gap: 5px; }
 .model-filter-chip svg.model-brand-icon { width: 12px; height: 12px; opacity: .84; }
-.waterfall-name { display: inline-flex; align-items: center; gap: 7px; }
 .waterfall-name svg.model-brand-icon { width: 14px; height: 14px; opacity: .86; }
-.openrouter-row-info strong { display: inline-flex; align-items: center; gap: 6px; }
 .openrouter-row-info strong svg.model-brand-icon { width: 14px; height: 14px; opacity: .86; }
-.message-provider { display: inline-flex; align-items: center; gap: 5px; }
 .message-provider svg.model-brand-icon,
 .message-author svg.model-brand-icon,
 .strip-model-name svg.model-brand-icon,

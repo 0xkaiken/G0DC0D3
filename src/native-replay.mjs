@@ -1,4 +1,4 @@
-import { RECOVERY_STRATEGIES } from './prompts.mjs';
+import { RECOVERY_STRATEGIES, detectWorkspaceStack, extractProjectGuidance } from './prompts.mjs';
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -95,6 +95,14 @@ function buildVolatileStateTail(context, emittedUserTexts = new Set()) {
       path, content, sha256, bytes, omitted, truncated, nextOffset
     })),
     indexedFileCount: files.length,
+    ...(() => {
+      const stack = Array.isArray(context?.detectedStack) && context.detectedStack.length ? context.detectedStack : detectWorkspaceStack(files);
+      const guidance = context?.projectGuidance || extractProjectGuidance(files);
+      return {
+        ...(stack.length ? { detectedStack: stack } : {}),
+        ...(guidance ? { projectGuidance: guidance } : {}),
+      };
+    })(),
     ...(Array.isArray(context?.memories) && context.memories.length ? {
       memories: context.memories.slice(0, 8).map(m => ({
         title: String(m?.title || '').slice(0, 120),

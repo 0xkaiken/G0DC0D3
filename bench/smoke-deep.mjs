@@ -1336,10 +1336,11 @@ try {
         core.applyUpdate(s2, 'error 500 on login', { isFinal: true });
         const nonGreedyOk = core.composeValue(s2).value === 'fix step one error 500 on login';
 
-        // Exercise real live DOM: click [data-dictate="composer-input"] via SpeechRecognition stub in Chromium
+        // Exercise real live DOM: wire SmokeSpeechRec into window.SpeechRecognition, click mic, emit onresult,
+        // verify aria-live & Backspace survival against late ASR, then click [data-dictate-done] for clean unmount.
         const micBtn = document.querySelector('[data-dictate="composer-input"]');
         const comp = document.querySelector('#composer-input');
-        let domBarMounted = false, ariaLiveCorrect = false, backspacePreserved = false, doneCleaned = false;
+        let domBarMounted = false, transcriptApplied = false, ariaLiveCorrect = false, backspacePreserved = false, doneCleaned = false;
         if (micBtn && comp) {
           const prevVal = comp.value;
           const prevRec = window.SpeechRecognition;
@@ -1350,13 +1351,14 @@ try {
             stop() { this.onend?.(); }
             abort() {}
           }
-          // Trigger live DOM flow by clicking mic button if Web Speech or native is wired
-          if (!micBtn.disabled) {
-            // Even when browser was booted without webkitSpeechRecognition, verify button & aria-label
-            if (typeof micBtn.onclick === 'function') {
+          window.SpeechRecognition = SmokeSpeechRec;
+          comp.value = '';
+          try {
+            if (!micBtn.disabled && typeof micBtn.onclick === 'function') {
+              // Session 1: click mic -> emit speech -> verify bar + aria-live -> Backspace edit survives late ASR
               micBtn.click();
               const bar = document.querySelector('.dictation-bar');
-              domBarMounted = Boolean(bar);
+              domBarMounted = Boolean(bar && recInst);
               const statusEl = bar?.querySelector('.dictation-status-text');
               const metaEl = bar?.querySelector('.dictation-meta');
               ariaLiveCorrect = Boolean(
@@ -1364,23 +1366,34 @@ try {
                 metaEl?.getAttribute('aria-hidden') === 'true' &&
                 !metaEl?.hasAttribute('aria-live')
               );
-              comp.value = 'manual backspace edit';
+              recInst?.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'build the server' } }] });
+              transcriptApplied = comp.value === 'build the server';
+              comp.value = 'build the';
               comp.dispatchEvent(new Event('input', { bubbles: true }));
-              backspacePreserved = comp.value === 'manual backspace edit';
-              window.G0DDictation?.flushAndStop?.();
-              doneCleaned = !document.querySelector('.dictation-bar');
+              // Late ASR after manual Backspace must NOT overwrite user edit
+              recInst?.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'build the server' } }] });
+              backspacePreserved = comp.value === 'build the';
+
+              // Session 2: click mic again -> click actual [data-dictate-done] button -> verify bar unmounts
+              micBtn.click();
+              const bar2 = document.querySelector('.dictation-bar');
+              const doneBtn = bar2?.querySelector('[data-dictate-done]');
+              if (doneBtn) doneBtn.click();
+              doneCleaned = Boolean(bar2 && doneBtn && !document.querySelector('.dictation-bar'));
             }
+          } finally {
+            window.G0DDictation?.flushAndStop?.();
+            comp.value = prevVal;
+            window.SpeechRecognition = prevRec;
           }
-          comp.value = prevVal;
-          window.SpeechRecognition = prevRec;
         }
         const micPresent = Boolean(micBtn && micBtn.getAttribute('aria-label'));
-        const ok = coreOk && nonGreedyOk && micPresent && (!domBarMounted || (ariaLiveCorrect && backspacePreserved && doneCleaned));
-        return { ok, coreOk, nonGreedyOk, micPresent, domBarMounted, ariaLiveCorrect, backspacePreserved, doneCleaned };
+        const ok = coreOk && nonGreedyOk && micPresent && domBarMounted && transcriptApplied && ariaLiveCorrect && backspacePreserved && doneCleaned;
+        return { ok, coreOk, nonGreedyOk, micPresent, domBarMounted, transcriptApplied, ariaLiveCorrect, backspacePreserved, doneCleaned };
       })()`);
       assert.equal(voiceCheck.ok, true, `Voice live browser check failed: ${JSON.stringify(voiceCheck)}`);
 
-      return `brands(${brandCheck.pickerCount}+strip, 0 collapsed) · Autopilot(dlg+banner+badge+Loops .loops-item, unified Twin) · Voice DOM(${voiceCheck.domBarMounted ? 'bar+aria+edit' : 'btn+core'}) OK`;
+      return `brands(${brandCheck.pickerCount}+strip, 0 collapsed) · Autopilot(dlg+banner+badge+Loops .loops-item, unified Twin) · Voice DOM(bar+asr+aria+backspace+done) OK`;
     });
 
     await runCheck('Layer 15 · Zero-Tolerance Runtime Hygiene (Console Errors, Uncaught Exceptions & CSP Violations)', async () => {

@@ -59,7 +59,7 @@ function buildProbeInstructions(probeProgress) {
   return `\n\nPROBE STATUS (${passed}/${total} passing, high-water ${highWater}):${regression}\nFailing checks:\n${failList}\nFocus on one root cause at a time and rerun verification after each targeted fix.`;
 }
 
-function detectWorkspaceStack(files = []) {
+export function detectWorkspaceStack(files = []) {
   const paths = new Set(files.map(file => file.path));
   const stack = [];
   if (paths.has('package.json')) stack.push('Node.js (package.json)');
@@ -80,7 +80,7 @@ function detectWorkspaceStack(files = []) {
   return stack;
 }
 
-function extractProjectGuidance(files = []) {
+export function extractProjectGuidance(files = []) {
   const sections = [];
   let remaining = 4000;
   for (const name of ['AGENTS.md', 'CLAUDE.md', '.g0dc0d3.md']) {
@@ -359,8 +359,8 @@ export function taskContextData(context) {
     ownerChecks: (task.checks || []).map(({ name, command }) => ({ name, command })),
     // When nativePrefixStable is true, volatile stack/guidance/memories are intentionally kept out of `system`
     // for 100% turn-invariant KV-cache hits; deliver them here so Turn 1 & non-tool chats still receive them!
-    ...(context.nativePrefixStable && files.length ? { detectedStack: detectWorkspaceStack(files) } : {}),
-    ...(context.nativePrefixStable && extractProjectGuidance(files) ? { projectGuidance: extractProjectGuidance(files).trim() } : {}),
+    ...(context.nativePrefixStable && (context.detectedStack?.length || files.length) ? { detectedStack: context.detectedStack?.length ? context.detectedStack : detectWorkspaceStack(files) } : {}),
+    ...(context.nativePrefixStable && (context.projectGuidance || extractProjectGuidance(files)) ? { projectGuidance: (context.projectGuidance || extractProjectGuidance(files)).trim() } : {}),
     ...(context.nativePrefixStable && Array.isArray(context.memories) && context.memories.length
       ? { persistentMemories: formatPersistentMemoryBlock(context.memories) }
       : {}),

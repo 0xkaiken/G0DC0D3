@@ -1,4 +1,4 @@
-import { readAppBundleJs, readWorkspaceBundleCss } from './helpers/frontend-sources.mjs';
+import { readAppBundleJs, readWorkspaceBundleCss, readConclaveBundleJs } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -28,7 +28,7 @@ test('pass17: P0 fixes — draining/deferred in 304 crewSig, chooseTab before fi
     readAppBundleJs(),
     readWorkspaceBundleCss(),
     fs.readFile(path.join(ROOT, 'public/styles.css'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/conclave.js'), 'utf8'),
+    readConclaveBundleJs(),
   ]);
 
   // 1) 304 crewSig includes draining + pending + deferred counts

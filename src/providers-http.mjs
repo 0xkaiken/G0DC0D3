@@ -678,7 +678,14 @@ export class HttpProvider {
       }
       const headers = { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', ...this.headers };
       if (key) headers['x-api-key'] = key;
-      const body = sanitizeSamplingParams(this.model, this.protocol, { model: this.model, max_tokens: bound, ...(parameters && typeof parameters === 'object' ? parameters : {}), ...(sys ? { system: sys } : {}), messages: anthMessages });
+      const safeAnthParams = {};
+      if (parameters && typeof parameters === 'object') {
+        if (typeof parameters.temperature === 'number' && Number.isFinite(parameters.temperature)) safeAnthParams.temperature = parameters.temperature;
+        if (typeof parameters.top_p === 'number' && Number.isFinite(parameters.top_p)) safeAnthParams.top_p = parameters.top_p;
+        if (typeof parameters.top_k === 'number' && Number.isFinite(parameters.top_k)) safeAnthParams.top_k = parameters.top_k;
+      }
+      const anthMaxTokens = Math.max(1, Math.min(Number.isFinite(parameters?.max_tokens) ? Math.trunc(parameters.max_tokens) : bound, bound));
+      const body = sanitizeSamplingParams(this.model, this.protocol, { ...safeAnthParams, model: this.model, max_tokens: anthMaxTokens, ...(sys ? { system: sys } : {}), messages: anthMessages });
       const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
       opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
       const res = await fetch(this.baseUrl + '/messages', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
@@ -698,10 +705,18 @@ export class HttpProvider {
     if (this.protocol === 'openai-responses') {
       const headers = { 'content-type': 'application/json', ...this.headers };
       if (key) headers.authorization = 'Bearer ' + key;
+      const safeRespParams = {};
+      if (parameters && typeof parameters === 'object') {
+        if (typeof parameters.temperature === 'number' && Number.isFinite(parameters.temperature)) safeRespParams.temperature = parameters.temperature;
+        if (typeof parameters.top_p === 'number' && Number.isFinite(parameters.top_p)) safeRespParams.top_p = parameters.top_p;
+      }
+      const reqMaxOut = Number.isFinite(parameters?.max_output_tokens) ? Math.trunc(parameters.max_output_tokens)
+        : (Number.isFinite(parameters?.max_tokens) ? Math.trunc(parameters.max_tokens) : bound);
+      const respMaxOutputTokens = Math.max(1, Math.min(reqMaxOut, bound));
       const body = sanitizeSamplingParams(this.model, this.protocol, {
+        ...safeRespParams,
         model: this.model,
-        max_output_tokens: bound,
-        ...(parameters && typeof parameters === 'object' ? parameters : {}),
+        max_output_tokens: respMaxOutputTokens,
         ...(opts.reasoningEffort ? { reasoning: { effort: opts.reasoningEffort } } : {}),
         ...(sys ? { instructions: sys } : {}),
         input: rest.map(m => ({ role: m.role, content: m.content }))

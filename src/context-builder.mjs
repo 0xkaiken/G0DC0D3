@@ -5,6 +5,7 @@ import { applyToolOverrides } from './prompt-transparency.mjs';
 import { validateExecution, validateChecks } from './runner.mjs';
 import { maskToolObservation, resolveContextByteLimit } from './compaction.mjs';
 import { redactDiagnostics } from './privacy.mjs';
+import { detectWorkspaceStack, extractProjectGuidance } from './prompts.mjs';
 
 const modes = new Set(['adaptive', 'hybrid', 'switch_model', 'prompt_strategies', 'ask']);
 const fault = (code, message) => Object.assign(new Error(message), { code });
@@ -716,5 +717,11 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
   if (manifest.bytes > byteLimit) throw fault('CONTEXT_LIMIT', `Mandatory task context and file manifest exceed the ${Math.round(byteLimit / 1024)} KiB context budget; narrow the task.`);
   if (effectiveTransparency) context.transparency = effectiveTransparency;
+  if (!task.fixtureId && Array.isArray(files) && files.length) {
+    const detectedStack = detectWorkspaceStack(files);
+    if (detectedStack.length) context.detectedStack = detectedStack;
+    const projectGuidance = extractProjectGuidance(files);
+    if (projectGuidance) context.projectGuidance = projectGuidance;
+  }
   return context;
 }

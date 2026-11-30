@@ -244,12 +244,14 @@
     if (submitBtn) submitBtn.disabled = true;
     try {
       const durationMinutes = Math.max(1, Math.min(1440, Math.round(Number($('#autopilot-minutes')?.value) || 120)));
+      const rawCdStr = String($('#autopilot-cooldown')?.value ?? '').trim();
+      const rawCd = rawCdStr === '' ? 4 : Number(rawCdStr);
       const payload = {
         durationMinutes,
         milestone: ($('#autopilot-milestone')?.value || '').trim(),
         useTwin: Boolean($('#autopilot-use-twin')?.checked),
         maxTurns: Math.max(1, Math.min(200, Math.round(Number($('#autopilot-max-turns')?.value) || 40))),
-        cooldownSec: Math.max(0, Math.min(300, Math.round(Number($('#autopilot-cooldown')?.value) || 4))),
+        cooldownSec: Math.max(0, Math.min(300, Math.round(Number.isFinite(rawCd) ? rawCd : 4))),
         stopCommand: ($('#autopilot-stop-cmd')?.value || '').trim(),
         pauseOnUserMessage: Boolean($('#autopilot-pause-human')?.checked),
       };

@@ -246,7 +246,7 @@ final class Dictation {
         rotationTimer = Timer.scheduledTimer(withTimeInterval: 48.0, repeats: false) { [weak self] _ in
             guard let self = self, self.sessionGen == current, self.taskGen == thisTaskGen, self.isListening else { return }
             self.finishingBaseCommitted = self.committedText
-            self.commitCurrentSegment()
+            self.commitCurrentSegment(retiring: true)
             self.beginRecognitionTask(session: current, gracefulOverlap: true)
         }
 
@@ -355,7 +355,11 @@ final class Dictation {
         }
     }
 
-    private func commitCurrentSegment() {
+    private func commitCurrentSegment(retiring: Bool = false) {
+        if !retiring {
+            finishingTaskGen = nil
+            finishingBaseCommitted = ""
+        }
         let trimmed = currentSegmentText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             currentSegmentText = ""
@@ -403,6 +407,11 @@ final class Dictation {
         return copy
     }
 
+    private static func isCjkScalar(_ scalar: UnicodeScalar) -> Bool {
+        let v = scalar.value
+        return (0x3040...0x30FF).contains(v) || (0x3400...0x9FFF).contains(v) || (0xF900...0xFAFF).contains(v) || (0x3000...0x303F).contains(v)
+    }
+
     private static func joinSegments(_ left: String, _ right: String) -> String {
         let a = left.trimmingCharacters(in: .whitespacesAndNewlines)
         let b = right.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -410,7 +419,9 @@ final class Dictation {
         if b.isEmpty { return a }
         if a.lowercased().hasSuffix(b.lowercased()) { return a }
         if b.lowercased().hasPrefix(a.lowercased()) { return b }
-        let joiner = (b.first.map { ",.!?;:".contains($0) } == true) ? "" : " "
+        let startsPunct = b.first.map { ",.!?;:。、！？".contains($0) } == true
+        let cjkBoundary = (a.unicodeScalars.last.map(isCjkScalar) == true) && (b.unicodeScalars.first.map(isCjkScalar) == true)
+        let joiner = (startsPunct || cjkBoundary) ? "" : " "
         return a + joiner + b
     }
 

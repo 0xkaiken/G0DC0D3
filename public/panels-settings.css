@@ -623,7 +623,7 @@
 }
 .openrouter-row.is-added { border-color: var(--signal-line, var(--signal)); }
 .openrouter-row-info { min-width: 0; display: grid; gap: .12rem; }
-.openrouter-row-info strong { font-size: .84rem; font-weight: 560; overflow-wrap: anywhere; }
+.openrouter-row-info strong { display: inline-flex; align-items: center; gap: 6px; font-size: .84rem; font-weight: 560; overflow-wrap: anywhere; }
 .openrouter-row-info small { color: var(--muted); font-size: .74rem; overflow-wrap: anywhere; }
 .openrouter-row-actions { display: flex; align-items: center; gap: .35rem; flex-shrink: 0; }
 .openrouter-row-btn { padding: .3rem .6rem; font-size: .76rem; min-height: 28px; }
@@ -908,7 +908,7 @@
   color: #bba5f5;
   min-width: 24px;
 }
-.waterfall-name { font-weight: 500; flex: 1 1 160px; min-width: 0; }
+.waterfall-name { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; flex: 1 1 160px; min-width: 0; }
 .waterfall-meta { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 :root[data-theme="light"] .model-group-chip.active { background: #ede9fe; border-color: #7c3aed; color: #3b0764; }
 :root[data-theme="light"] .model-group-count { background: rgba(0, 0, 0, 0.07); }
@@ -2178,7 +2178,7 @@ body.artifact-open.sidebar-collapsed .artifact-dock { grid-column: 3; }
 .api-switch[aria-checked="true"] .api-switch-track { background: var(--lime); }
 .api-switch[aria-checked="true"] .api-switch-thumb { transform: translateX(12px); background: #0f1310; }
 .model-picker-filters { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 12px 8px; }
-.model-filter-chip { padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-soft); color: var(--muted); font-size: .72rem; font-weight: 600; cursor: pointer; transition: background-color .12s, border-color .12s, color .12s; }
+.model-filter-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-soft); color: var(--muted); font-size: .72rem; font-weight: 600; cursor: pointer; transition: background-color .12s, border-color .12s, color .12s; }
 .model-filter-chip:hover { color: var(--text); border-color: var(--control-line); }
 .model-filter-chip.active { border-color: var(--violet); background: rgba(193, 175, 255, .15); color: var(--text); }
 /* ── Calm Single-Row Composer & Diff File Filter ────────────────── */

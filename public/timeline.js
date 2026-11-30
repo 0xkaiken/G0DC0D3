@@ -143,9 +143,10 @@ function humanizeToolStep(event) {
   if (event?.type === 'owner.refusal_reported') {
     return { verb: 'Over-refusal', target: 'Retrying via GODMODƎ fallback', badge: 'retry', badgeKind: 'recovery', isErr: false, isRecovery: true };
   }
-  if (event?.type === 'overseer.advised' || event?.type === 'overseer.judged') {
+  if (event?.type === 'overseer.advised' || event?.type === 'overseer.judged' || event?.type === 'overseer.coached' || event?.type === 'overseer.audited') {
     const detail = String(data.guidance || data.verdict || data.reason || 'Reviewed progress').slice(0, 60);
-    return { verb: 'Overseer', target: detail, badge: event.type === 'overseer.judged' ? 'judge' : 'coach', badgeKind: 'recovery', isErr: false, isRecovery: true };
+    const badge = event.type === 'overseer.judged' ? 'judge' : event.type === 'overseer.audited' ? 'audit' : 'coach';
+    return { verb: 'Overseer', target: detail, badge, badgeKind: 'recovery', isErr: false, isRecovery: true };
   }
   if (event?.type === 'hook.blocked') {
     return { verb: 'Hook blocked', target: String(data.reason || data.tool || 'Blocked by lifecycle hook').slice(0, 60), badge: 'hook', badgeKind: 'err', isErr: true };
@@ -300,7 +301,7 @@ function conversationWork(events, openDetails) {
   const stepEvents = events.filter((event) => [
     'tool.completed', 'tool.failed', 'evaluation.completed', 'model.switched',
     'recovery.started', 'recovery.attempt', 'routing.reframe_retry', 'routing.strategy_changed',
-    'routing.retry_scheduled', 'owner.refusal_reported', 'overseer.advised', 'hook.blocked',
+    'routing.retry_scheduled', 'owner.refusal_reported', 'overseer.advised', 'overseer.coached', 'overseer.audited', 'hook.blocked',
     'model.error', 'task.failed', 'task.cancelled', 'subagent.completed'
   ].includes(event.type));
   if (!stepEvents.length) return '';
@@ -464,18 +465,17 @@ function renderTimeline(events, total, task) {
       work = [];
     }
   };
-  let lastAssistantEvent = null;
-  const canRegen = task.workspaceKind === 'conversation' && !ACTIVE.has(task.status) && !task.draining && task.status !== 'cancelled' && !isCrewBusy(task);
-  if (canRegen) {
-    for (let idx = conversationEvents.length - 1; idx >= 0; idx--) {
-      const ev = conversationEvents[idx];
-      const txt = ev.data?.response?.text || ev.data?.text;
-      if (ev.type === 'model.response' && !ev.data?.superseded && typeof txt === 'string' && txt.trim()) {
-        lastAssistantEvent = ev;
-        break;
-      }
+  let finalAssistantEvent = null;
+  for (let idx = conversationEvents.length - 1; idx >= 0; idx--) {
+    const ev = conversationEvents[idx];
+    const txt = ev.data?.response?.text || ev.data?.text;
+    if (ev.type === 'model.response' && !ev.data?.superseded && typeof txt === 'string' && txt.trim()) {
+      finalAssistantEvent = ev;
+      break;
     }
   }
+  const canRegen = task.workspaceKind === 'conversation' && !ACTIVE.has(task.status) && !task.draining && task.status !== 'cancelled' && !isCrewBusy(task);
+  const lastAssistantEvent = canRegen ? finalAssistantEvent : null;
   const auditedDraftEvents = new Set();
   for (let idx = 0; idx < conversationEvents.length; idx++) {
     const ev = conversationEvents[idx];
@@ -526,8 +526,14 @@ function renderTimeline(events, total, task) {
         continue;
       }
       const assistantKey = `assistant-${event.id ?? event.seq}`;
-      if (event === lastAssistantEvent && !ACTIVE.has(task.status) && openDetails.has(`thinking-live-${task.id}`) && !userClosedDetails.has(`thinking-${assistantKey}`)) {
-        openDetails.add(`thinking-${assistantKey}`);
+      if (event === finalAssistantEvent && !ACTIVE.has(task.status)) {
+        const liveThinkKey = `thinking-live-${task.id}`;
+        if (userClosedDetails.has(liveThinkKey)) {
+          userClosedDetails.add(`thinking-${assistantKey}`);
+          userClosedDetails.delete(liveThinkKey);
+        } else if (openDetails.has(liveThinkKey) && !userClosedDetails.has(`thinking-${assistantKey}`)) {
+          openDetails.add(`thinking-${assistantKey}`);
+        }
       }
       const rawData = { ...(event.data || {}), ...(event === lastAssistantEvent ? { __isLatestRegeneratable: true } : {}), ...(Number.isInteger(event.seq) ? { __turnSeq: event.seq } : {}) };
       messages.push(conversationMessage({ role: 'assistant', text: assistantText, time: event.time, provider: provider ? provider.label : id, providerObj: provider || id, key: assistantKey, raw: rawData, outcome: event.data.replyOutcome, thinking: event.data.response?.thinking }, openDetails));
@@ -639,7 +645,7 @@ function renderTimeline(events, total, task) {
       return [
         'tool.completed', 'tool.failed', 'evaluation.completed', 'model.switched',
         'recovery.started', 'recovery.attempt', 'routing.reframe_retry', 'routing.strategy_changed',
-        'routing.retry_scheduled', 'overseer.advised', 'overseer.judged', 'owner.refusal_reported',
+        'routing.retry_scheduled', 'overseer.advised', 'overseer.coached', 'overseer.audited', 'overseer.judged', 'owner.refusal_reported',
         'hook.blocked', 'subagent.completed'
       ].includes(e.type);
     });
@@ -678,9 +684,12 @@ function renderTimeline(events, total, task) {
 
     const thoughtTickerHtml = '';
 
-    // Inline Parallel Subagent Pills & Live Worker Peek right inside active timeline
+    // Inline Parallel Subagent Pills & Live Worker Peek right inside active timeline (scoped strictly to current turn)
+    const activeTurnWorkerEvents = conversationEvents[activeTurnStartIdx]?.type === 'user.message'
+      ? conversationEvents.slice(activeTurnStartIdx + 1)
+      : turnSlice;
     const workerMap = new Map();
-    for (const ev of fullTurnEvents) {
+    for (const ev of activeTurnWorkerEvents) {
       if (ev.type === 'subagent.started' && ev.data) {
         const wid = String(ev.data.workerId || ev.id || ev.seq);
         workerMap.set(wid, {

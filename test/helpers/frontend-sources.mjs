@@ -6,12 +6,19 @@ const PUBLIC_DIR = fileURLToPath(new URL('../../public', import.meta.url));
 
 export const APP_JS_MODULES = Object.freeze([
   'app.js',
+  'app-tasks.js',
   'services-hub.js',
   'timeline.js',
   'workspace-docks.js',
   'workspace-events.js',
+  'workspace-actions.js',
   'model-picker.js',
   'autopilot-ui.js',
+]);
+
+export const CONCLAVE_JS_MODULES = Object.freeze([
+  'conclave-stage.js',
+  'conclave.js',
 ]);
 
 export const WORKSPACE_CSS_MODULES = Object.freeze([
@@ -28,6 +35,13 @@ export const SETTINGS_JS_MODULES = Object.freeze([
   'settings.js',
   'settings-studio.js',
 ]);
+
+export async function readConclaveBundleJs() {
+  const parts = await Promise.all(
+    CONCLAVE_JS_MODULES.map(f => fs.readFile(path.join(PUBLIC_DIR, f), 'utf8'))
+  );
+  return parts.join('\n');
+}
 
 export async function readSettingsBundleJs() {
   const parts = await Promise.all(
