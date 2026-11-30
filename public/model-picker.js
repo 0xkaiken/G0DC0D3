@@ -749,7 +749,6 @@ $('#model-picker').addEventListener('keydown', event => {
       const mode = window.G0DModelPriority?.activeMode?.(task) || 'godmode';
       const ids = pickerModels.filter(m => !m.catalogAdd).map(m => m.id);
       window.G0DModelPriority?.move?.(mode, cur.id, target.id, ids);
-      pickerIndex = targetIdx;
       renderModelPicker();
       if (typeof renderModelGroups === 'function' && $('#settings-dialog')?.open) renderModelGroups();
     }

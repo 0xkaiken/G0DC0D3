@@ -186,7 +186,6 @@ export async function importEcosystem({ dataDir, homeDir = os.homedir(), skillNa
         name: cleanName,
         command: cmd,
         args: Array.isArray(srv.args) ? srv.args.map(String).slice(0, 40) : [],
-        env: {},
         enabled: true,
         source: String(srv.source || 'import'),
         description: `Imported from ${srv.source || 'external config'}`,

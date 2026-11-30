@@ -398,6 +398,7 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
       detached: process.platform !== 'win32',
     });
     child.stderr?.resume();
+    child.stdin?.on('error', () => {});
     const finish = (/** @type {{ ok: boolean, serverInfo: any, toolCount: number, tools: string[], error?: string }} */ result) => {
       if (settled) return;
       settled = true;
@@ -491,6 +492,7 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
       detached: process.platform !== 'win32',
     });
     child.stderr?.resume();
+    child.stdin?.on('error', () => {});
     const onAbort = () => finish({ ok: false, error: { code: 'MCP_CANCELLED', message: 'MCP tool call cancelled.' } });
     /** @param {any} result */
     const finish = (result) => {
