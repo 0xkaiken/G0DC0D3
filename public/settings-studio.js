@@ -2215,3 +2215,117 @@ importFileInput?.addEventListener('change', (e) => {
   if (file) void handleImportUploadFile(file);
 });
 
+/* ── 1-Click MCP Server Registry & Auto-Discovery ── */
+let mcpRegistryData = null;
+let mcpBusy = false;
+
+async function loadMcpRegistry() {
+  const grid = $('#mcp-catalog-grid');
+  if (!grid) return;
+  try {
+    mcpRegistryData = await api('/api/mcp/registry');
+    renderMcpRegistry();
+  } catch (err) {
+    const fb = $('#mcp-feedback');
+    if (fb) fb.textContent = err?.message || 'Could not load MCP registry.';
+  }
+}
+
+function renderMcpRegistry() {
+  const connectedEl = $('#mcp-connected-list');
+  const grid = $('#mcp-catalog-grid');
+  const badge = $('#mcp-count-badge');
+  if (!connectedEl || !grid || !mcpRegistryData) return;
+  const servers = Array.isArray(mcpRegistryData.servers) ? mcpRegistryData.servers : [];
+  const catalog = Array.isArray(mcpRegistryData.catalog) ? mcpRegistryData.catalog : [];
+  const connectedNames = new Set(servers.map(s => s.name));
+  if (badge) badge.textContent = `${servers.length} connected`;
+  connectedEl.innerHTML = servers.length
+    ? servers.map(s => `
+      <div class="mcp-server-row">
+        <div class="mcp-server-info">
+          <strong>${escapeHTML(s.name)}</strong>
+          <code>${escapeHTML([s.command, ...(s.args || [])].join(' '))}</code>
+        </div>
+        <div class="mcp-server-actions">
+          <button type="button" class="button button-quiet" data-mcp-probe="${escapeHTML(s.name)}" ${mcpBusy ? 'disabled' : ''}>Test</button>
+          <button type="button" class="button button-quiet" data-mcp-toggle="${escapeHTML(s.name)}" data-mcp-enabled="${s.enabled !== false ? '1' : '0'}" ${mcpBusy ? 'disabled' : ''}>${s.enabled !== false ? 'Disable' : 'Enable'}</button>
+          <button type="button" class="button button-quiet" data-mcp-delete="${escapeHTML(s.name)}" ${mcpBusy ? 'disabled' : ''}>Remove</button>
+        </div>
+      </div>`).join('')
+    : '<p class="field-help">No MCP servers connected yet. Pick one below or click Auto-Discover.</p>';
+
+  grid.innerHTML = catalog.map(c => {
+    const installed = connectedNames.has(c.id);
+    return `
+      <div class="mcp-catalog-card${installed ? ' is-installed' : ''}">
+        <div class="mcp-catalog-head">
+          <strong>${escapeHTML(c.name)}</strong>
+          <span class="meta-chip">${escapeHTML(c.localOnlySafe ? 'Local' : c.category)}</span>
+        </div>
+        <p class="field-help">${escapeHTML(c.description)}</p>
+        <div class="mcp-catalog-foot">
+          <code>${escapeHTML(c.command)}</code>
+          <button type="button" class="button ${installed ? 'button-quiet' : 'button-secondary'}" data-mcp-install="${escapeHTML(c.id)}" ${installed || mcpBusy ? 'disabled' : ''}>${installed ? 'Connected ✓' : '+ Connect'}</button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+$('#mcp-registry-section')?.addEventListener('click', async (event) => {
+  const installId = event.target.closest('[data-mcp-install]')?.dataset.mcpInstall;
+  const probeName = event.target.closest('[data-mcp-probe]')?.dataset.mcpProbe;
+  const toggleBtn = event.target.closest('[data-mcp-toggle]');
+  const delName = event.target.closest('[data-mcp-delete]')?.dataset.mcpDelete;
+  const discoverBtn = event.target.closest('#mcp-discover-btn');
+  if (!installId && !probeName && !toggleBtn && !delName && !discoverBtn) return;
+  if (mcpBusy) return;
+  mcpBusy = true;
+  renderMcpRegistry();
+  const fb = $('#mcp-feedback');
+  try {
+    if (installId) {
+      const res = await api('/api/mcp/servers', { method: 'POST', body: JSON.stringify({ id: installId }) });
+      if (mcpRegistryData && Array.isArray(res.servers)) mcpRegistryData.servers = res.servers;
+      if (fb) fb.textContent = `Connected MCP server "${installId}".`;
+      toast(`Connected ${installId} MCP server.`);
+    } else if (probeName) {
+      if (fb) fb.textContent = `Probing "${probeName}" via stdio JSON-RPC…`;
+      const res = await api(`/api/mcp/servers/${encodeURIComponent(probeName)}/probe`, { method: 'POST', body: '{}' });
+      const msg = res.ok
+        ? `"${probeName}" healthy — ${res.toolCount} tool${res.toolCount === 1 ? '' : 's'} discovered.`
+        : `"${probeName}" probe failed: ${res.error || 'no response'}`;
+      if (fb) fb.textContent = msg;
+      toast(msg);
+    } else if (toggleBtn) {
+      const name = toggleBtn.dataset.mcpToggle;
+      const nextEnabled = toggleBtn.dataset.mcpEnabled !== '1';
+      const res = await api(`/api/mcp/servers/${encodeURIComponent(name)}`, { method: 'PATCH', body: JSON.stringify({ enabled: nextEnabled }) });
+      if (mcpRegistryData && Array.isArray(res.servers)) mcpRegistryData.servers = res.servers;
+      toast(`${nextEnabled ? 'Enabled' : 'Disabled'} ${name} MCP server.`);
+    } else if (delName) {
+      const res = await api(`/api/mcp/servers/${encodeURIComponent(delName)}`, { method: 'DELETE', body: '{}' });
+      if (mcpRegistryData && Array.isArray(res.servers)) mcpRegistryData.servers = res.servers;
+      toast(`Removed ${delName} MCP server.`);
+    } else if (discoverBtn) {
+      const res = await api('/api/mcp/discover', { method: 'POST', body: '{}' });
+      if (mcpRegistryData && Array.isArray(res.servers)) mcpRegistryData.servers = res.servers;
+      const count = res.importedMcpCount ?? res.totalDiscoveredMcp ?? 0;
+      const msg = count ? `Auto-discovered ${count} MCP server${count === 1 ? '' : 's'} from local configs.` : 'No new MCP servers found in Claude/Cursor configs.';
+      if (fb) fb.textContent = msg;
+      toast(msg);
+    }
+  } catch (err) {
+    if (fb) fb.textContent = err?.message || 'MCP action failed.';
+    toast(err?.message || 'MCP action failed.');
+  } finally {
+    mcpBusy = false;
+    renderMcpRegistry();
+  }
+});
+document.addEventListener('click', (event) => {
+  if (event.target.closest('[data-settings-tab="tools"], #settings-open')) {
+    if (!mcpRegistryData) void loadMcpRegistry();
+  }
+});
+

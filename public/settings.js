@@ -378,6 +378,22 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
         </div>
         <div id="hooks-list"></div>
       </section>
+
+      <section class="settings-card mcp-registry-section" id="mcp-registry-section">
+        <div class="permission-gate-header">
+          <div>
+            <h4>1-Click MCP Server Registry &amp; Discovery</h4>
+            <p class="field-help">Connect local stdio MCP servers (Filesystem, Git, GitHub, SQLite, Postgres, Playwright, Context7) or auto-import existing configs from Claude Code &amp; Cursor.</p>
+          </div>
+          <div class="mcp-header-actions">
+            <span class="meta-chip" id="mcp-count-badge">0 connected</span>
+            <button type="button" class="button button-quiet" id="mcp-discover-btn">Auto-Discover</button>
+          </div>
+        </div>
+        <div id="mcp-connected-list" class="mcp-connected-list"></div>
+        <div id="mcp-catalog-grid" class="mcp-catalog-grid"></div>
+        <p id="mcp-feedback" class="field-help" role="status" aria-live="polite"></p>
+      </section>
       <div id="settings-section-privacy" class="settings-subsection">
         <div class="privacy-hero" role="status">
           <div class="privacy-hero-head">

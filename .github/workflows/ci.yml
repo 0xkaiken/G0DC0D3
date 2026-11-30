@@ -42,10 +42,13 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          for f in src/*.mjs src/routes/*.mjs fixtures/*.mjs fixtures/probes/*.mjs public/*.js bench/*.mjs scripts/*.mjs test/*.test.mjs test/helpers/*.mjs; do
+          for f in bin/*.mjs src/*.mjs src/routes/*.mjs fixtures/*.mjs fixtures/probes/*.mjs public/*.js bench/*.mjs scripts/*.mjs test/*.test.mjs test/helpers/*.mjs; do
             node --check "$f"
           done
           sh -n scripts/build-macos.sh scripts/package-macos.sh scripts/package-linux.sh
+
+      - name: Static JSDoc typecheck (zero runtime deps)
+        run: npm run typecheck
 
       - name: Run full test suite
         run: npm test

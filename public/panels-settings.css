@@ -2888,3 +2888,17 @@ body.is-resizing-panel-h iframe { pointer-events: none; }
 .message-body li + li { margin-top: .28em; }
 .confirm-modal { max-width: 420px; }
 .workspace-tab.hidden { display: none !important; }
+
+/* ── 1-Click MCP Server Registry ── */
+.mcp-header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.mcp-connected-list { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 12px; }
+.mcp-server-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-soft); }
+.mcp-server-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mcp-server-info code { font-size: .72rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-server-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.mcp-catalog-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.mcp-catalog-card { display: flex; flex-direction: column; justify-content: space-between; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line-subtle); background: var(--panel-soft); }
+.mcp-catalog-card.is-installed { border-color: var(--signal-line, var(--control-line)); }
+.mcp-catalog-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.mcp-catalog-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
+.mcp-catalog-foot code { font-size: .72rem; color: var(--muted); }

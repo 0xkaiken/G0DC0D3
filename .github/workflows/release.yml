@@ -218,9 +218,54 @@ jobs:
             dist/release/*.deb
           if-no-files-found: error
 
+  build-windows:
+    name: Build Windows x64 (.zip + WebView2)
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Resolve release version
+        id: meta
+        shell: pwsh
+        env:
+          RAW_INPUT_TAG: ${{ inputs.tag }}
+          RAW_REF: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          $raw = if ($env:RAW_INPUT_TAG) { $env:RAW_INPUT_TAG } elseif ($env:REF_TYPE -eq 'tag') { $env:RAW_REF } else { '' }
+          if ($raw) {
+            if ($raw -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') { throw "Invalid release tag: $raw" }
+            $ver = $raw.Substring(1)
+          } else {
+            $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Build self-contained Windows .zip
+        shell: pwsh
+        env:
+          G0D_VERSION: ${{ steps.meta.outputs.version }}
+        run: pwsh -File scripts/package-windows.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: dist/release/*.zip
+          if-no-files-found: error
+
   publish:
     name: Publish Signed GitHub Release & SLSA Provenance
-    needs: [build-macos, build-linux]
+    needs: [build-macos, build-linux, build-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -258,7 +303,7 @@ jobs:
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
-          sha256sum *.dmg *.deb *.tar.gz > SHA256SUMS.txt
+          sha256sum *.dmg *.deb *.tar.gz *.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Generate GitHub Sigstore Build Provenance Attestations
@@ -268,6 +313,7 @@ jobs:
             release-assets/*.dmg
             release-assets/*.deb
             release-assets/*.tar.gz
+            release-assets/*.zip
             release-assets/SHA256SUMS.txt
 
       - name: Publish GitHub Release

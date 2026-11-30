@@ -1,0 +1,373 @@
+// @ts-check
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import { spawn } from 'node:child_process';
+
+/**
+ * @typedef {Object} McpCatalogEntry
+ * @property {string} id
+ * @property {string} name
+ * @property {string} description
+ * @property {'files'|'dev'|'data'|'web'|'reasoning'} category
+ * @property {string} command
+ * @property {string[]} args
+ * @property {string[]} envKeys
+ * @property {boolean} localOnlySafe
+ */
+
+/**
+ * @typedef {Object} McpServerConfig
+ * @property {string} name
+ * @property {string} command
+ * @property {string[]} args
+ * @property {Record<string, string>} [env]
+ * @property {boolean} [enabled]
+ * @property {string} [source]
+ * @property {string} [description]
+ * @property {string} [addedAt]
+ */
+
+/** @type {readonly McpCatalogEntry[]} */
+export const MCP_CATALOG = Object.freeze([
+  {
+    id: 'filesystem',
+    name: 'Filesystem',
+    description: 'Scoped local file read/write/search via the official MCP filesystem server.',
+    category: 'files',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-filesystem', '.'],
+    envKeys: [],
+    localOnlySafe: true,
+  },
+  {
+    id: 'git',
+    name: 'Git',
+    description: 'Inspect git status, diffs, commits, branches, and blame across local repos.',
+    category: 'dev',
+    command: 'uvx',
+    args: ['mcp-server-git'],
+    envKeys: [],
+    localOnlySafe: true,
+  },
+  {
+    id: 'github',
+    name: 'GitHub',
+    description: 'Manage issues, pull requests, branches, code search, and GitHub Actions.',
+    category: 'dev',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-github'],
+    envKeys: ['GITHUB_PERSONAL_ACCESS_TOKEN'],
+    localOnlySafe: false,
+  },
+  {
+    id: 'sqlite',
+    name: 'SQLite',
+    description: 'Query, inspect schemas, and analyze local SQLite databases.',
+    category: 'data',
+    command: 'uvx',
+    args: ['mcp-server-sqlite', '--db-path', './data.db'],
+    envKeys: [],
+    localOnlySafe: true,
+  },
+  {
+    id: 'postgres',
+    name: 'PostgreSQL',
+    description: 'Read-only schema inspection and SQL queries against a PostgreSQL instance.',
+    category: 'data',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-postgres', 'postgresql://localhost/mydb'],
+    envKeys: [],
+    localOnlySafe: true,
+  },
+  {
+    id: 'memory',
+    name: 'Knowledge Graph Memory',
+    description: 'Persistent entity/relation knowledge graph stored locally.',
+    category: 'reasoning',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-memory'],
+    envKeys: [],
+    localOnlySafe: true,
+  },
+  {
+    id: 'sequential-thinking',
+    name: 'Sequential Thinking',
+    description: 'Structured multi-step problem decomposition and revision tool.',
+    category: 'reasoning',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-sequential-thinking'],
+    envKeys: [],
+    localOnlySafe: true,
+  },
+  {
+    id: 'fetch',
+    name: 'Web Fetch',
+    description: 'Fetch and convert web pages to clean markdown for research.',
+    category: 'web',
+    command: 'uvx',
+    args: ['mcp-server-fetch'],
+    envKeys: [],
+    localOnlySafe: false,
+  },
+  {
+    id: 'playwright',
+    name: 'Playwright Browser',
+    description: 'Drive headless or visible browsers with accessibility snapshots & clicks.',
+    category: 'web',
+    command: 'npx',
+    args: ['-y', '@playwright/mcp@latest'],
+    envKeys: [],
+    localOnlySafe: false,
+  },
+  {
+    id: 'context7',
+    name: 'Context7 Docs',
+    description: 'Pull up-to-date library documentation and code examples on demand.',
+    category: 'dev',
+    command: 'npx',
+    args: ['-y', '@upstash/context7-mcp'],
+    envKeys: [],
+    localOnlySafe: false,
+  },
+  {
+    id: 'brave-search',
+    name: 'Brave Search',
+    description: 'Web and local search powered by the Brave Search API.',
+    category: 'web',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-brave-search'],
+    envKeys: ['BRAVE_API_KEY'],
+    localOnlySafe: false,
+  },
+]);
+
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ALLOWED_COMMANDS = new Set(['npx', 'uvx', 'node', 'python', 'python3', 'deno', 'bun', 'docker']);
+
+/**
+ * @param {string} name
+ * @returns {string}
+ */
+export function sanitizeMcpName(name) {
+  const clean = String(name || '').trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+  if (!clean || RESERVED_KEYS.has(clean)) {
+    throw Object.assign(new Error('Invalid MCP server name.'), { status: 400, code: 'INVALID_MCP_NAME' });
+  }
+  return clean;
+}
+
+/**
+ * @param {string} dataDir
+ * @returns {Promise<Record<string, McpServerConfig>>}
+ */
+export async function loadMcpServers(dataDir) {
+  const filePath = path.join(dataDir, 'mcp-servers.json');
+  try {
+    const st = await fs.lstat(filePath);
+    if (st.isSymbolicLink()) return Object.create(null);
+    const raw = JSON.parse(await fs.readFile(filePath, 'utf8'));
+    const map = raw?.mcpServers && typeof raw.mcpServers === 'object' && !Array.isArray(raw.mcpServers)
+      ? raw.mcpServers
+      : {};
+    /** @type {Record<string, McpServerConfig>} */
+    const out = Object.create(null);
+    for (const [k, v] of Object.entries(map)) {
+      if (RESERVED_KEYS.has(k) || !v || typeof v !== 'object') continue;
+      out[k] = {
+        name: k,
+        command: String(v.command || ''),
+        args: Array.isArray(v.args) ? v.args.map(String) : [],
+        env: v.env && typeof v.env === 'object' && !Array.isArray(v.env) ? Object.fromEntries(Object.entries(v.env).map(([ek, ev]) => [String(ek), String(ev)])) : {},
+        enabled: v.enabled !== false,
+        source: String(v.source || 'manual'),
+        description: String(v.description || ''),
+        addedAt: String(v.addedAt || ''),
+      };
+    }
+    return out;
+  } catch {
+    return Object.create(null);
+  }
+}
+
+/**
+ * @param {string} dataDir
+ * @param {Record<string, McpServerConfig>} servers
+ */
+async function persistMcpServers(dataDir, servers) {
+  await fs.mkdir(dataDir, { recursive: true });
+  const filePath = path.join(dataDir, 'mcp-servers.json');
+  try {
+    const st = await fs.lstat(filePath);
+    if (st.isSymbolicLink()) throw Object.assign(new Error('Refusing to overwrite symlinked mcp-servers.json'), { status: 400 });
+  } catch (err) {
+    if (/** @type {any} */ (err)?.code !== 'ENOENT') throw err;
+  }
+  const tmpPath = path.join(dataDir, `.mcp-servers.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
+  try {
+    await fs.writeFile(tmpPath, JSON.stringify({ mcpServers: servers }, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    await fs.rename(tmpPath, filePath);
+  } finally {
+    await fs.rm(tmpPath, { force: true }).catch(() => {});
+  }
+}
+
+/**
+ * @param {string} dataDir
+ * @param {{ id?: string, name?: string, command?: string, args?: string[], env?: Record<string, string>, enabled?: boolean, source?: string, description?: string }} input
+ * @returns {Promise<McpServerConfig>}
+ */
+export async function upsertMcpServer(dataDir, input) {
+  const catalogEntry = input?.id ? MCP_CATALOG.find(c => c.id === input.id) : null;
+  const name = sanitizeMcpName(input?.name || catalogEntry?.id || '');
+  const command = String(input?.command || catalogEntry?.command || '').trim();
+  if (!command || /[\r\n\0]/.test(command)) {
+    throw Object.assign(new Error('MCP server command is required.'), { status: 400, code: 'INVALID_MCP_COMMAND' });
+  }
+  const args = Array.isArray(input?.args)
+    ? input.args.map(a => String(a)).slice(0, 40)
+    : (catalogEntry ? [...catalogEntry.args] : []);
+  /** @type {Record<string, string>} */
+  const env = {};
+  if (input?.env && typeof input.env === 'object' && !Array.isArray(input.env)) {
+    for (const [k, v] of Object.entries(input.env)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k)) continue;
+      env[k] = String(v ?? '');
+    }
+  }
+  const servers = await loadMcpServers(dataDir);
+  /** @type {McpServerConfig} */
+  const record = {
+    name,
+    command,
+    args,
+    env,
+    enabled: input?.enabled !== false,
+    source: String(input?.source || (catalogEntry ? 'registry' : 'manual')),
+    description: String(input?.description || catalogEntry?.description || ''),
+    addedAt: servers[name]?.addedAt || new Date().toISOString(),
+  };
+  servers[name] = record;
+  await persistMcpServers(dataDir, servers);
+  return record;
+}
+
+/**
+ * @param {string} dataDir
+ * @param {string} rawName
+ * @param {{ enabled?: boolean, args?: string[], env?: Record<string, string> }} patch
+ * @returns {Promise<McpServerConfig>}
+ */
+export async function updateMcpServer(dataDir, rawName, patch = {}) {
+  const name = sanitizeMcpName(rawName);
+  const servers = await loadMcpServers(dataDir);
+  const existing = servers[name];
+  if (!existing) throw Object.assign(new Error(`MCP server "${name}" not found.`), { status: 404, code: 'MCP_NOT_FOUND' });
+  if (typeof patch.enabled === 'boolean') existing.enabled = patch.enabled;
+  if (Array.isArray(patch.args)) existing.args = patch.args.map(String).slice(0, 40);
+  if (patch.env && typeof patch.env === 'object' && !Array.isArray(patch.env)) {
+    existing.env = Object.fromEntries(
+      Object.entries(patch.env)
+        .filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k))
+        .map(([k, v]) => [k, String(v ?? '')])
+    );
+  }
+  servers[name] = existing;
+  await persistMcpServers(dataDir, servers);
+  return existing;
+}
+
+/**
+ * @param {string} dataDir
+ * @param {string} rawName
+ * @returns {Promise<{ deleted: boolean, name: string }>}
+ */
+export async function deleteMcpServer(dataDir, rawName) {
+  const name = sanitizeMcpName(rawName);
+  const servers = await loadMcpServers(dataDir);
+  if (!servers[name]) return { deleted: false, name };
+  delete servers[name];
+  await persistMcpServers(dataDir, servers);
+  return { deleted: true, name };
+}
+
+/**
+ * Live JSON-RPC 2.0 stdio handshake probe (`initialize` + `tools/list`).
+ * Bounded to `timeoutMs` and always terminates the child cleanly.
+ * @param {McpServerConfig} server
+ * @param {number} [timeoutMs]
+ * @returns {Promise<{ ok: boolean, serverInfo: any, toolCount: number, tools: string[], error?: string }>}
+ */
+export async function probeMcpServer(server, timeoutMs = 4000) {
+  const baseCmd = path.basename(String(server?.command || ''));
+  if (!baseCmd || (!ALLOWED_COMMANDS.has(baseCmd) && !path.isAbsolute(String(server?.command || '')))) {
+    return { ok: false, serverInfo: null, toolCount: 0, tools: [], error: `Unsupported probe command "${baseCmd || server?.command}".` };
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let buffer = '';
+    /** @type {any} */
+    let serverInfo = null;
+    /** @type {string[]} */
+    let tools = [];
+    const child = spawn(server.command, Array.isArray(server.args) ? server.args : [], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, ...(server.env || {}) },
+    });
+    const finish = (/** @type {{ ok: boolean, serverInfo: any, toolCount: number, tools: string[], error?: string }} */ result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { child.kill('SIGTERM'); } catch {}
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      finish({ ok: Boolean(serverInfo), serverInfo, toolCount: tools.length, tools, ...(serverInfo ? {} : { error: 'Timed out waiting for MCP initialize response.' }) });
+    }, Math.max(500, Math.min(15000, timeoutMs)));
+
+    child.on('error', (err) => {
+      finish({ ok: false, serverInfo: null, toolCount: 0, tools: [], error: err.message });
+    });
+    child.stdout?.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('{')) continue;
+        try {
+          const msg = JSON.parse(trimmed);
+          if (msg.id === 1 && msg.result) {
+            serverInfo = msg.result.serverInfo || { name: server.name };
+            child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
+            child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n');
+          } else if (msg.id === 2 && msg.result) {
+            const list = Array.isArray(msg.result.tools) ? msg.result.tools : [];
+            tools = list.map((/** @type {any} */ t) => String(t?.name || '')).filter(Boolean).slice(0, 60);
+            finish({ ok: true, serverInfo, toolCount: list.length, tools });
+          }
+        } catch {}
+      }
+    });
+    child.on('exit', (code) => {
+      if (!settled) {
+        finish({ ok: Boolean(serverInfo), serverInfo, toolCount: tools.length, tools, ...(serverInfo ? {} : { error: `Process exited with code ${code ?? 'unknown'}.` }) });
+      }
+    });
+    try {
+      child.stdin?.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'G0DM0D3', version: '0.3.6' },
+        },
+      }) + '\n');
+    } catch (err) {
+      finish({ ok: false, serverInfo: null, toolCount: 0, tools: [], error: /** @type {Error} */ (err).message });
+    }
+  });
+}

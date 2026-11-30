@@ -25,7 +25,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   process.stdout.write(`G0DM0D3 ${APP_VERSION}\n`);
   process.exit(0);
 }
-const BOOLEAN_FLAGS = new Set(['plan', 'help', 'h', 'respect-enabled', 'due-only']);
+const BOOLEAN_FLAGS = new Set(['plan', 'help', 'h', 'respect-enabled', 'due-only', 'no-source', 'godmode-off']);
 const parsedOptions = new Map();
 const parsedFlags = new Set();
 const positionals = [];
@@ -72,7 +72,9 @@ function buildCliPolicy(workflow) {
 
 function chatHelpText() {
   return [
-    'G0DC0D3 interactive chat commands:',
+    'G0DM0D3 interactive terminal commands:',
+    '  /model [id]     List connected models or switch active model',
+    '  /godmode [on|off] Toggle GODMODƎ automatic recovery & failover',
     '  /plan           Switch to read-only Plan Mode',
     '  /build          Switch to Build Mode (allow file edits & commands)',
     '  /compact        Compact context into a fresh-eyes working summary',
@@ -80,29 +82,55 @@ function chatHelpText() {
     '  /undo [steps]   Rewind workspace git checkpoints (default 1)',
     '  /verify         Run acceptance evaluator on current workspace',
     '  /status         Show task status, provider, tier, calls, and mode',
+    '  /clear          Start a fresh conversation',
     '  /help           Show this help message',
-    '  /quit           Exit chat cleanly'
+    '  /quit           Exit cleanly'
   ].join('\n');
 }
 
 async function runChat(runtime, providers) {
   const workflow = resolveCliWorkflow();
   const policy = buildCliPolicy(workflow);
-  const sourcePath = option('source') ? path.resolve(option('source')) : undefined;
+  if (hasFlag('godmode-off')) {
+    policy.mode = 'ask';
+    policy.maxAttempts = 0;
+  }
+  const sourcePath = !hasFlag('no-source') && option('source') ? path.resolve(option('source')) : undefined;
   const fixtureId = option('fixture');
+  const oneShotPrompt = option('prompt')?.trim() || '';
   const explicitProviders = option('providers')?.split(',').map(s => s.trim()).filter(Boolean);
   const liveProviders = [...providers.values()].filter(p => p.kind !== 'scripted' && p.available !== false).map(p => p.id);
-  const providerIds = explicitProviders?.length ? explicitProviders : (liveProviders.length ? liveProviders : ['scripted-primary', 'scripted-fallback']);
+  let providerIds = explicitProviders?.length ? explicitProviders : (liveProviders.length ? liveProviders : ['scripted-primary', 'scripted-fallback']);
   let planMode = hasFlag('plan');
+  let godmodeOn = policy.mode !== 'ask' && (policy.maxAttempts || 0) > 0;
   let task = null;
 
   const out = line => process.stdout.write(line + '\n');
   const isTTY = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  const promptText = () => `${planMode ? '[plan]' : '[build]'} g0dc0d3> `;
+  const useColor = isTTY && !process.env.NO_COLOR;
+  const c = {
+    dim: s => useColor ? `\x1b[2m${s}\x1b[0m` : s,
+    bold: s => useColor ? `\x1b[1m${s}\x1b[0m` : s,
+    cyan: s => useColor ? `\x1b[36m${s}\x1b[0m` : s,
+    magenta: s => useColor ? `\x1b[35m${s}\x1b[0m` : s,
+    green: s => useColor ? `\x1b[32m${s}\x1b[0m` : s,
+    yellow: s => useColor ? `\x1b[33m${s}\x1b[0m` : s,
+  };
+  const promptText = () => {
+    const modeTag = planMode ? c.yellow('plan') : c.green('build');
+    const gmTag = godmodeOn ? c.magenta('GODMODƎ') : c.dim('direct');
+    return `[${modeTag}·${gmTag}] ${c.bold('g0d>')} `;
+  };
 
-  out(`G0DC0D3 interactive chat (${planMode ? 'Plan Mode' : 'Build Mode'}${workflow ? ` · workflow:${workflow.name}` : ''}). Type /help for commands, /quit to exit.`);
-  if (!explicitProviders?.length && !liveProviders.length) {
-    out('Note: No live provider API keys detected in environment or .env — using offline scripted test doubles. Export ANTHROPIC_API_KEY / OPENAI_API_KEY / VENICE_API_KEY / OPENROUTER_API_KEY / GEMINI_API_KEY / NOUS_API_KEY or set .env for live models.');
+  if (!oneShotPrompt) {
+    const repoLabel = sourcePath ? path.basename(sourcePath) : 'chat';
+    out(c.bold(`╭─ GODMODƎ v${APP_VERSION} Terminal TUI ─────────────────────────╮`));
+    out(`│ ${c.cyan(providerIds[0])} · ${godmodeOn ? c.magenta('GODMODƎ ON') : c.dim('GODMODƎ OFF')} · ${planMode ? c.yellow('Plan') : c.green('Build')} · ${c.dim(repoLabel)}`);
+    out(c.bold(`╰──────────────────────────────────────────────────────╯`));
+    out(c.dim('Type /help for commands (/model, /godmode, /plan, /diff, /undo, /quit).'));
+    if (!explicitProviders?.length && !liveProviders.length) {
+      out(c.yellow('Note: No live provider API keys detected — using offline scripted test doubles. Export ANTHROPIC_API_KEY / OPENAI_API_KEY / VENICE_API_KEY / OPENROUTER_API_KEY or set .env for live models.'));
+    }
   }
   const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: isTTY });
   if (isTTY) { rl.setPrompt(promptText()); rl.prompt(); }
@@ -117,7 +145,8 @@ async function runChat(runtime, providers) {
   };
 
   try {
-    for await (const rawLine of rl) {
+    const lines = oneShotPrompt ? [oneShotPrompt] : rl;
+    for await (const rawLine of lines) {
       const line = rawLine.trim();
       if (!line) {
         if (isTTY) { rl.setPrompt(promptText()); rl.prompt(); }
@@ -171,6 +200,25 @@ async function runChat(runtime, providers) {
               out(`Verification: ${result.status} (${result.checks?.length || 0} check(s))`);
               for (const check of result.checks || []) out(`  [${check.status}] ${check.name}: ${check.detail || ''}`);
             }
+          } else if (cmd === '/model') {
+            if (!arg) {
+              out(`Active: ${task?.providerId || providerIds[0]}\nAvailable: ${providerIds.join(', ')}`);
+            } else if (!providers.has(arg)) {
+              out(`Unknown model "${arg}". Available: ${[...providers.keys()].slice(0, 15).join(', ')}`);
+            } else {
+              providerIds = [arg, ...providerIds.filter(id => id !== arg)];
+              if (task) task = await runtime.updateTaskProviders(task.id, providerIds);
+              out(`Switched active model to ${arg}.`);
+            }
+          } else if (cmd === '/godmode') {
+            godmodeOn = arg === 'off' ? false : arg === 'on' ? true : !godmodeOn;
+            policy.mode = godmodeOn ? 'adaptive' : 'ask';
+            policy.maxAttempts = godmodeOn ? Math.max(4, policy.maxAttempts || 6) : 0;
+            if (task) task = runtime.updatePolicy(task.id, { mode: policy.mode, maxAttempts: policy.maxAttempts });
+            out(`GODMODƎ automatic recovery ${godmodeOn ? 'ON' : 'OFF'}.`);
+          } else if (cmd === '/clear') {
+            task = null;
+            out('Started fresh conversation.');
           } else if (cmd === '/status') {
             if (!task) {
               out(`No task yet · mode=${planMode ? 'plan' : 'build'} · providers=${providerIds.join(',')}`);
@@ -309,7 +357,7 @@ else if (command === 'bench') {
   process.on('SIGINT', onSigInt);
   process.on('SIGTERM', onSigTerm);
   try {
-    if (command === 'chat') {
+    if (command === 'chat' || command === 'tui') {
       await runChat(runtime, providers);
     } else if (command === 'run') {
       const workflow = resolveCliWorkflow();
