@@ -31,6 +31,7 @@ export const DREAM_PRESETS = Object.freeze([
     icon: '✦',
     description: 'Iteratively polish UX, performance, edge cases, and code quality without breaking tests.',
     defaultGoal: 'Explore the codebase for high-leverage UX, reliability, or performance improvements, implement one clean improvement per cycle, verify with tests, and log concise findings.',
+    cycleDirective: 'Pick one concrete, user-visible UX, reliability, or performance improvement, implement it cleanly with minimal diff, and verify the test suite stays green.',
     recommendedEffort: 'medium',
     focusHint: 'coding',
   },
@@ -40,6 +41,7 @@ export const DREAM_PRESETS = Object.freeze([
     icon: '⊘',
     description: 'Passively audit for race conditions, auth/CSP flaws, crashes, and subtle edge-case bugs.',
     defaultGoal: 'Systematically hunt for real bugs, race conditions, security flaws, and unhandled edge cases. Reproduce or prove each finding with file/line evidence before proposing minimal fixes.',
+    cycleDirective: 'Focus on concrete, reproducible defects (race conditions, auth/CSP gaps, unhandled rejections, boundary crashes) with exact file:line evidence before patching.',
     recommendedEffort: 'medium',
     focusHint: 'coding',
   },
@@ -49,6 +51,7 @@ export const DREAM_PRESETS = Object.freeze([
     icon: '◎',
     description: 'Hill-climb a research question overnight: generate hypotheses, critique them, and synthesize a morning brief.',
     defaultGoal: 'Investigate the research direction deeply across cycles: map open questions, test competing hypotheses, hunt for counter-examples, and distill high-signal conclusions.',
+    cycleDirective: 'Advance the sharpest open question from the Dream Notebook: formulate a falsifiable hypothesis, test or critique it rigorously, and record key conclusions.',
     recommendedEffort: 'medium',
     focusHint: 'research',
   },
@@ -58,6 +61,7 @@ export const DREAM_PRESETS = Object.freeze([
     icon: '∑',
     description: 'Explore conjectures, test small cases computationally, search for counter-examples, and tighten proofs.',
     defaultGoal: 'Work toward proving or disproving the conjecture: test small/boundary cases, explore lemmas, search for counter-examples, and refine the strongest valid argument step by step.',
+    cycleDirective: 'Test small or boundary cases computationally, isolate one lemma or potential counter-example per cycle, and verify every logical step without hand-waving.',
     recommendedEffort: 'high',
     focusHint: 'reasoning',
   },
@@ -77,6 +81,7 @@ export const DREAM_PRESETS = Object.freeze([
     icon: '⌬',
     description: 'Untangle monoliths, eliminate dead code and duplication, sharpen module boundaries, and keep tests green.',
     defaultGoal: 'Audit the codebase for overgrown files, duplicated logic, leaky abstractions, and dead code. Execute one surgical, zero-regression simplification per cycle and verify the test suite stays green.',
+    cycleDirective: 'Eliminate one concrete pocket of duplication, dead code, or monolithic coupling per cycle while keeping public contracts and tests 100% intact.',
     recommendedEffort: 'medium',
     focusHint: 'coding',
   },
@@ -96,6 +101,7 @@ export const DREAM_PRESETS = Object.freeze([
     icon: '▤',
     description: 'Distill recent conversations, notes, and docs into crisp playbooks, decision logs, and reusable patterns.',
     defaultGoal: 'Review recent threads, workspace docs, and open questions to distill recurring patterns, architectural decisions, lessons learned, and actionable next-day playbooks with zero fluff.',
+    cycleDirective: 'Synthesize scattered notes, decisions, and recurring patterns into concise, structured playbooks and actionable references with zero filler.',
     recommendedEffort: 'fast',
     focusHint: 'research',
   },
@@ -502,7 +508,7 @@ export class DreamManager {
     const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
     this._saveQueue = this._saveQueue.then(async () => {
       await fs.mkdir(this.dataDir, { recursive: true });
-      await fs.writeFile(tmpPath, payload, 'utf8');
+      await fs.writeFile(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
       await fs.rename(tmpPath, this.filePath);
     }).catch(() => {});
     return this._saveQueue;
@@ -627,6 +633,8 @@ export class DreamManager {
       maxCycles,
       maxHours,
       maxBudgetUsd,
+      spentUsd: 0,
+      elapsedMs: 0,
       sourceDir,
       status: 'ready',
       pauseReason: '',
@@ -742,15 +750,23 @@ export class DreamManager {
   }
 
   async _runLoop(id, controller) {
-    const startMs = Date.now();
+    let runSegmentStartMs = Date.now();
     try {
       while (!controller.abort) {
         const dream = this.dreams.get(id);
         if (!dream || dream.status !== 'running') break;
 
-        const elapsedHours = (Date.now() - startMs) / (1000 * 60 * 60);
-        if (dream.currentCycle >= dream.maxCycles || elapsedHours >= dream.maxHours) {
+        const nowMs = Date.now();
+        const totalElapsedMs = (Number(dream.elapsedMs) || 0) + Math.max(0, nowMs - runSegmentStartMs);
+        dream.elapsedMs = totalElapsedMs;
+        runSegmentStartMs = nowMs;
+        const elapsedHours = totalElapsedMs / (1000 * 60 * 60);
+        const budgetReached = !dream.localOnly && Number(dream.maxBudgetUsd) > 0 && (Number(dream.spentUsd) || 0) >= Number(dream.maxBudgetUsd);
+        if (dream.currentCycle >= dream.maxCycles || elapsedHours >= dream.maxHours || budgetReached) {
           dream.status = 'completed';
+          if (budgetReached) {
+            dream.pauseReason = `Reached max budget cap ($${Number(dream.spentUsd || 0).toFixed(2)} / $${Number(dream.maxBudgetUsd).toFixed(2)}).`;
+          }
           dream.finishedAt = new Date().toISOString();
           dream.updatedAt = dream.finishedAt;
           dream.morningReport = buildMorningReport(dream);
@@ -792,6 +808,10 @@ export class DreamManager {
           await this._persist();
 
           const done = await this.runtime.run(task.id);
+          const cycleCostUsd = Number(done?.usage?.costUsd ?? done?.accounting?.costUsd ?? done?.costUsd ?? 0);
+          if (Number.isFinite(cycleCostUsd) && cycleCostUsd > 0) {
+            dream.spentUsd = Math.round(((Number(dream.spentUsd) || 0) + cycleCostUsd) * 100000) / 100000;
+          }
           const latest = this.runtime.store?.latestModelResponse?.(task.id);
           const rawReply = String(latest?.text || latest?.content || latest?.summary || done?.summary || '').trim();
           const snippet = rawReply.slice(0, 900);

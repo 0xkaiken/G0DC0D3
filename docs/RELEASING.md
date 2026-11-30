@@ -19,8 +19,8 @@ Outputs are written to `dist/release/`.
 Push a version tag matching `package.json`:
 
 ```sh
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.3.6
+git push origin v0.3.6
 ```
 
 Or run **Actions → Release → Run workflow** manually in GitHub.

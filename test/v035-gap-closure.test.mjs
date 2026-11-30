@@ -1474,10 +1474,29 @@ test('v0.3.6 Wave 6 Behavioral Regressions: draft() sampling clamping, nativeRep
       assert.equal(recovered1.status, 'recovering', 'Catalog NO_PROGRESS with GODMODƎ must rotate instead of dropping to waiting_input');
       assert.equal(recovered1.providerId, dsId, 'Catalog NO_PROGRESS must prefer a different model family (GLM -> DeepSeek)');
       assert.equal(recovered1.recoveries, 1);
+      assert.equal(recovered1.stallSignature, null, 'Catalog NO_PROGRESS rotation must reset stallSignature');
       assert.ok(recovered1.routing?.overseerGuidance?.includes('workingSummary'), 'Handoff guidance must direct fallback model to workingSummary');
     } finally {
       appSrv.runtime.catalog = origCatalog;
     }
+
+    // 9. DreamManager enforces maxBudgetUsd, persists elapsedMs across pause/resume, and all 9 presets define cycleDirective
+    const { DREAM_PRESETS } = await import('../src/dream.mjs');
+    assert.equal(DREAM_PRESETS.length, 9, 'Must expose all 9 Dream presets');
+    for (const preset of DREAM_PRESETS) {
+      assert.ok(typeof preset.cycleDirective === 'string' && preset.cycleDirective.length > 20, `Preset ${preset.id} must define a tailored cycleDirective`);
+    }
+
+    // 10. Autopilot getSettings() exposes explicitDefaultUseTwin and version parity across package.json/README/version.mjs/Info.plist
+    const apSettingsNow = appSrv.autopilot.getSettings();
+    assert.equal(apSettingsNow.explicitDefaultUseTwin, true, 'explicitDefaultUseTwin must be true after PATCH defaultUseTwin');
+    const pkgJson = JSON.parse(await fs.readFile(path.resolve('package.json'), 'utf8'));
+    const readmeTxt = await fs.readFile(path.resolve('README.md'), 'utf8');
+    const plistTxt = await fs.readFile(path.resolve('native/Info.plist'), 'utf8');
+    const { APP_VERSION } = await import('../src/version.mjs');
+    assert.equal(APP_VERSION, pkgJson.version, 'src/version.mjs must match package.json version');
+    assert.ok(readmeTxt.includes(`v${pkgJson.version}`), `README.md badge must match v${pkgJson.version}`);
+    assert.ok(plistTxt.includes(`<string>${pkgJson.version}</string>`), `native/Info.plist must match ${pkgJson.version}`);
   } finally {
     if (appSrv) await appSrv.close();
     await new Promise(resolve => wireSrv.close(resolve));

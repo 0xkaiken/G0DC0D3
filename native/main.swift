@@ -455,7 +455,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
                     let data = data,
                     let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                     json["app"] as? String == "g0dc0d3" {
-                let bundleVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.2"
+                let bundleVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.6"
                 let serverVer = json["version"] as? String ?? ""
                 let hasModernApi = json["veniceCatalog"] as? Bool == true && json["authRequired"] as? Bool == true && json["acp"] as? Bool == true
                 if hasModernApi && (serverVer == bundleVer || serverVer.isEmpty) {
@@ -701,6 +701,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             self.loadingView.isHidden = true
             webView.isHidden = false
             self.webViewReady = true
+            self.webContentRestarts = 0
             self.emit("godcode-app-focus", ["focused": NSApp.isActive])
             self.handleAlertMessage(action: "permissionStatus", body: [:])
             if let pending = self.pendingFocusDetail {
@@ -962,7 +963,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     @objc private func showAbout() {
         showWindow()
         let alert = NSAlert()
-        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.2"
+        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.6"
         alert.messageText = "G0DM0D3 \(ver)"
         alert.informativeText = "Local-first AI workspace & GODCODƎ coding harness\n\nNative AppKit/WKWebView client with self-contained Node.js 22 runtime, zero telemetry, zero npm dependencies, macOS Seatbelt command sandboxing, ACP v1 multi-harness coordination, Conclave, North Star AutoResearch, Brain 2.0, Live Browser 2.0, and HyperTuner.\n\nScripted fault checks and live model results are labeled separately."
         alert.beginSheetModal(for: window)

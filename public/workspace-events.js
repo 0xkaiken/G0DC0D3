@@ -45,6 +45,29 @@ document.addEventListener('click', (event) => {
   }
 }, true);
 
+document.addEventListener('keydown', (event) => {
+  const menu = event.target?.closest?.('.task-row-menu:not(.hidden)');
+  if (!menu) return;
+  const items = [...menu.querySelectorAll('[role="menuitem"]:not([disabled])')];
+  if (!items.length) return;
+  const idx = items.indexOf(document.activeElement);
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    items[(idx + 1) % items.length]?.focus();
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    items[(idx - 1 + items.length) % items.length]?.focus();
+  } else if (event.key === 'Home') {
+    event.preventDefault();
+    items[0]?.focus();
+  } else if (event.key === 'End') {
+    event.preventDefault();
+    items[items.length - 1]?.focus();
+  } else if (event.key === 'Tab') {
+    closeAllTaskRowMenus();
+  }
+});
+
 document.addEventListener('click', (event) => {
   $$('.task-more[open]').forEach(menu=>{if(!menu.contains(event.target)||event.target.closest('button,a'))menu.open=false;});
   const command = event.target.closest('[data-command-index]');

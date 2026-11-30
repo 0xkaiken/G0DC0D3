@@ -623,7 +623,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       const streamMatch=url.pathname.match(/^\/api\/tasks\/([^/]+)\/stream$/);
       if(streamMatch&&req.method==='GET') {
-        const taskId=streamMatch[1];
+        const taskId=decodeURIComponent(streamMatch[1]);
         runtime.getTask(taskId);
         req.setTimeout(0);res.setTimeout(0);
         res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache','connection':'keep-alive','x-accel-buffering':'no'});
@@ -784,7 +784,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|todos-clear|fork|transcript|commit|title|retitle|file|autopilot))?$/);
       if(match) {
-        const [,id,action]=match;
+        const id=decodeURIComponent(match[1]);
+        const action=match[2];
         if(mutation&&runtime.getTask(id).crewMember)throw Object.assign(new Error('Control crew workers through their parent conversation.'),{code:'CREW_MEMBER'});
         if(action==='autopilot') {
           if(req.method==='GET') return send(res,200,{autopilot:runtime.getTask(id).autopilot||null});

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * GODMODƎ Upleveled 19-Layer Discerning-Human `!SMOKE` Gauntlet (`npm run smoke:deep`)
+ * GODMODƎ Upleveled 20-Layer Discerning-Human `!SMOKE` Gauntlet (`npm run smoke:deep`)
  *
  * Layer 1:  Forensics      — Read-only health check on local state.sqlite (if present)
  * Layer 2:  Settings       — Custom Conclave 5-selects, Overwatch 2026 sweep model, & exhaustive walk of ALL Settings tabs
@@ -1286,6 +1286,31 @@ try {
       assert.ok(apTid, 'Need at least one task for Layer 14b Autopilot smoke check');
       await new Promise((r) => setTimeout(r, 200));
 
+      // 2a. Right-click context menu Autopilot UX + WAI-ARIA ArrowDown keyboard nav + 1-click quick-start chip
+      const ctxCheck = await ev(`(() => {
+        const row = document.querySelector('[data-task-row=' + JSON.stringify(${JSON.stringify(apTid)}) + ']');
+        if (!row) return { ok: false, reason: 'missing row' };
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 180 }));
+        const menu = row.querySelector('.task-row-menu:not(.hidden)');
+        const hasPutOn = Boolean(menu && /Put on Autopilot/.test(menu.textContent || ''));
+        const chips = menu ? [...menu.querySelectorAll('.task-row-ap-chip[role="menuitem"]')] : [];
+        const firstFocus = document.activeElement;
+        if (firstFocus && menu) {
+          firstFocus.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+        }
+        const movedFocus = document.activeElement !== firstFocus && menu?.contains(document.activeElement);
+        // Close menu cleanly before modal dialog test
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        const closedOnEsc = Boolean(row.querySelector('.task-row-menu.hidden'));
+        return { ok: true, hasPutOn, chipCount: chips.length, movedFocus, closedOnEsc };
+      })()`);
+      assert.equal(ctxCheck.ok, true, `Context menu check failed: ${JSON.stringify(ctxCheck)}`);
+      assert.equal(ctxCheck.hasPutOn, true, 'Right-click menu must show Put on Autopilot…');
+      assert.equal(ctxCheck.chipCount, 4, `Expected 4 role=menuitem Autopilot quick-start chips, got ${ctxCheck.chipCount}`);
+      assert.equal(ctxCheck.movedFocus, true, 'ArrowDown inside role=menu must move focus to next menuitem');
+      assert.equal(ctxCheck.closedOnEsc, true, 'Escape must close task context menu');
+
+      // 2b. Conversation Autopilot dialog, live banner, sidebar badge & Loops styled card
       const dlgOpen = await ev(`(() => {
         window.G0DAutopilot.open(${JSON.stringify(apTid)}, { durationMinutes: 180 });
         const open = Boolean(document.querySelector('#autopilot-dialog')?.open);
@@ -1321,6 +1346,24 @@ try {
       assert.equal(cardCheck.styled, true, 'Loops Autopilot card must use real styled .loops-item CSS');
       assert.equal(cardCheck.noLegacyTwinMode, true, 'Legacy competing Twin mode switcher must be retired from Loops');
       await new Promise((r) => setTimeout(r, 250));
+
+      // 2c. 9 Dream presets in 3x3 grid with aria-pressed & live description updates
+      const dreamPresetsCheck = await ev(`(() => {
+        window.G0DLoops?.open?.('dreams');
+        const btns = [...document.querySelectorAll('#loops-view .loops-preset-btn')];
+        const allHaveAriaPressed = btns.every(b => b.hasAttribute('aria-pressed'));
+        const descBefore = document.querySelector('#loops-view .loops-preset-desc')?.textContent || '';
+        const redTeamBtn = btns.find(b => b.dataset.loopsPreset === 'red_team');
+        redTeamBtn?.click();
+        const descAfter = document.querySelector('#loops-view .loops-preset-desc')?.textContent || '';
+        const redTeamPressed = document.querySelector('#loops-view .loops-preset-btn[data-loops-preset="red_team"]')?.getAttribute('aria-pressed');
+        window.G0DLoops?.close?.({ silent: true });
+        return { count: btns.length, allHaveAriaPressed, descChanged: descAfter.length > 10 && descAfter !== descBefore, redTeamPressed };
+      })()`);
+      assert.equal(dreamPresetsCheck.count, 9, `Expected 9 Dream preset buttons, got ${dreamPresetsCheck.count}`);
+      assert.equal(dreamPresetsCheck.allHaveAriaPressed, true, 'All 9 Dream preset buttons must have aria-pressed');
+      assert.equal(dreamPresetsCheck.descChanged, true, 'Clicking a Dream preset must update .loops-preset-desc live');
+      assert.equal(dreamPresetsCheck.redTeamPressed, 'true', 'Selected Dream preset must have aria-pressed="true"');
 
       // 3. Voice Dictation 2.0 real live-DOM click, .dictation-bar mount, aria-live check, Backspace preservation & Done cleanup
       const voiceCheck = await ev(`(() => {

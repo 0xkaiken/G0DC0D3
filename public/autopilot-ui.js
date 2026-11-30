@@ -155,11 +155,9 @@
     if (milestoneInput) milestoneInput.value = ap?.milestone || '';
     const useTwinEl = $('#autopilot-use-twin');
     if (useTwinEl) {
-      const defaultTwin = apSettings.defaultUseTwin === true
-        ? true
-        : apSettings.defaultUseTwin === false && Object.hasOwn(apSettings, 'defaultUseTwin')
-          ? false
-          : hasReadyTwinProfile(state?.twinState);
+      const defaultTwin = apSettings.explicitDefaultUseTwin
+        ? Boolean(apSettings.defaultUseTwin)
+        : hasReadyTwinProfile(state?.twinState);
       useTwinEl.checked = ap ? Boolean(ap.useTwin) : defaultTwin;
     }
     const maxTurnsEl = $('#autopilot-max-turns');
@@ -189,7 +187,7 @@
       const apSettings = state?.autopilotSettings || {};
       const payload = {
         durationMinutes: mins,
-        ...(typeof apSettings.defaultUseTwin === 'boolean' ? { useTwin: apSettings.defaultUseTwin } : {}),
+        ...(apSettings.explicitDefaultUseTwin && typeof apSettings.defaultUseTwin === 'boolean' ? { useTwin: apSettings.defaultUseTwin } : {}),
       };
       const res = await window.G0DApp.api(`/api/tasks/${encodeURIComponent(taskId)}/autopilot`, {
         method: 'POST',

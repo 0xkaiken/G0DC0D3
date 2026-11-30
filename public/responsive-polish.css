@@ -1516,7 +1516,10 @@ body[data-workspace-tab="files"] #todo-strip {
   border-color: var(--signal, var(--violet));
   background: color-mix(in srgb, var(--signal, var(--violet)) 18%, transparent);
   color: var(--text);
-  outline: none;
+}
+.task-row-ap-chip:focus-visible {
+  outline: 2px solid var(--signal, var(--violet));
+  outline-offset: -2px;
 }
 .task-row-menu-sep {
   height: 1px;
@@ -1558,15 +1561,18 @@ body[data-workspace-tab="files"] #todo-strip {
 .task-row-menu-item:focus-visible {
   background: color-mix(in srgb, var(--accent, #a78bfa) 16%, transparent);
   color: var(--text);
-  outline: none;
+}
+.task-row-menu-item:focus-visible {
+  outline: 2px solid var(--signal, var(--violet));
+  outline-offset: -2px;
 }
 .task-row-menu-item.is-danger {
-  color: #fda4af;
+  color: var(--danger, #fda4af);
 }
 .task-row-menu-item.is-danger:hover,
 .task-row-menu-item.is-danger:focus-visible {
-  background: rgba(244, 63, 94, .16);
-  color: #fecdd3;
+  background: color-mix(in srgb, var(--danger, #f43f5e) 16%, transparent);
+  color: var(--danger, #fecdd3);
 }
 :root[data-theme="light"] .task-row-menu {
   background: #ffffff;

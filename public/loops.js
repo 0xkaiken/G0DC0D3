@@ -260,7 +260,7 @@
 
         <div class="loops-preset-row" role="group" aria-label="Dream presets">
           ${presets.map(p => `
-            <button type="button" class="loops-preset-btn ${p.id === selectedPresetId ? 'is-selected' : ''}" data-loops-preset="${esc(p.id)}" title="${esc(p.description || '')}">
+            <button type="button" class="loops-preset-btn ${p.id === selectedPresetId ? 'is-selected' : ''}" data-loops-preset="${esc(p.id)}" aria-pressed="${p.id === selectedPresetId ? 'true' : 'false'}" title="${esc(p.description || '')}">
               <span aria-hidden="true">${esc(p.icon)}</span>
               <span>${esc(p.label)}</span>
             </button>
@@ -279,14 +279,14 @@
           <div class="loops-control-group">
             <span class="loops-control-label">Pace</span>
             <div class="loops-seg" role="group" aria-label="Dream pace">
-              <button type="button" class="loops-seg-btn ${pace === 'quiet' ? 'is-active' : ''}" data-loops-pace="quiet">Quiet</button>
-              <button type="button" class="loops-seg-btn ${pace === 'full_send' ? 'is-active' : ''}" data-loops-pace="full_send">Full Send</button>
+              <button type="button" class="loops-seg-btn ${pace === 'quiet' ? 'is-active' : ''}" data-loops-pace="quiet" aria-pressed="${pace === 'quiet' ? 'true' : 'false'}">Quiet</button>
+              <button type="button" class="loops-seg-btn ${pace === 'full_send' ? 'is-active' : ''}" data-loops-pace="full_send" aria-pressed="${pace === 'full_send' ? 'true' : 'false'}">Full Send</button>
             </div>
           </div>
           <div class="loops-control-group">
             <span class="loops-control-label">Cycles</span>
             <div class="loops-seg" role="group" aria-label="Max cycles">
-              ${[6, 12, 24].map(n => `<button type="button" class="loops-seg-btn ${maxCycles === n ? 'is-active' : ''}" data-loops-cycles="${n}">${n}</button>`).join('')}
+              ${[6, 12, 24].map(n => `<button type="button" class="loops-seg-btn ${maxCycles === n ? 'is-active' : ''}" data-loops-cycles="${n}" aria-pressed="${maxCycles === n ? 'true' : 'false'}">${n}</button>`).join('')}
             </div>
           </div>
           <button type="button" class="button button-primary loops-start-btn" id="loops-start-dream-btn" ${creatingDream ? 'disabled' : ''}>

@@ -977,6 +977,7 @@ $('#model-controls').hidden = false;
     }
   });
   $('#settings-autopilot-default-duration')?.addEventListener('change', async (event) => {
+    const prev = String(state?.autopilotSettings?.defaultDurationMinutes || 120);
     const mins = Math.max(1, Math.min(1440, Math.round(Number(event.target.value) || 120)));
     try {
       const res = await api('/api/autopilot/settings', { method: 'PATCH', body: JSON.stringify({ defaultDurationMinutes: mins }) });
@@ -984,6 +985,7 @@ $('#model-controls').hidden = false;
       const hrs = mins % 60 === 0 ? `${mins / 60}h` : `${mins}m`;
       toast(`Default Autopilot window set to ${hrs}.`);
     } catch (err) {
+      event.target.value = prev;
       toast(err?.message || 'Could not update default Autopilot duration.');
     }
   });

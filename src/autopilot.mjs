@@ -194,13 +194,24 @@ export class ConversationAutopilotManager {
 
   getSettings() {
     const stored = this.runtime?.store?.getLocalState?.('autopilotSettings', null);
-    return normalizeAutopilotSettings(stored || {}, DEFAULT_AUTOPILOT_SETTINGS);
+    const normalized = normalizeAutopilotSettings(stored || {}, DEFAULT_AUTOPILOT_SETTINGS);
+    const explicitDefaultUseTwin = Boolean(stored && typeof stored === 'object' && Object.hasOwn(stored, 'defaultUseTwin'));
+    return { ...normalized, explicitDefaultUseTwin };
   }
 
   updateSettings(patch = {}) {
+    const stored = this.runtime?.store?.getLocalState?.('autopilotSettings', null);
     const next = normalizeAutopilotSettings(patch, this.getSettings());
-    this.runtime?.store?.setLocalState?.('autopilotSettings', next);
-    return next;
+    const explicitDefaultUseTwin = Boolean(
+      (patch && typeof patch === 'object' && Object.hasOwn(patch, 'defaultUseTwin'))
+      || (stored && typeof stored === 'object' && Object.hasOwn(stored, 'defaultUseTwin'))
+    );
+    const persisted = {
+      defaultDurationMinutes: next.defaultDurationMinutes,
+      ...(explicitDefaultUseTwin ? { defaultUseTwin: next.defaultUseTwin } : {}),
+    };
+    this.runtime?.store?.setLocalState?.('autopilotSettings', persisted);
+    return { ...next, explicitDefaultUseTwin };
   }
 
   configure(taskId, input = {}, { source = 'user' } = {}) {
@@ -334,9 +345,13 @@ export class ConversationAutopilotManager {
 
   async tick() {
     if (this._closed || this._activeIds.size === 0) return;
-    const ids = [...this._activeIds].filter(id => !this._inFlight.has(id)).slice(0, 4);
-    if (!ids.length) return;
-    await Promise.allSettled(ids.map(id => this.stepTask(id)));
+    const all = [...this._activeIds].filter(id => !this._inFlight.has(id));
+    if (!all.length) return;
+    const offset = (this._tickOffset || 0) % all.length;
+    const rotated = offset > 0 ? [...all.slice(offset), ...all.slice(0, offset)] : all;
+    const batch = rotated.slice(0, 4);
+    this._tickOffset = (offset + batch.length) % all.length;
+    await Promise.allSettled(batch.map(id => this.stepTask(id)));
   }
 
   _pickPrompterProvider(task, ap) {

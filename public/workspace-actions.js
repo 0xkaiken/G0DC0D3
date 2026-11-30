@@ -1330,9 +1330,7 @@ document.addEventListener('keydown', (event) => {
   const openRowMenu = $('.task-row-menu:not(.hidden)');
   if (openRowMenu) {
     const trig = openRowMenu.closest('.task-item-row')?.querySelector('[data-task-menu-trigger]');
-    $$('.task-row-menu:not(.hidden)').forEach(m => m.classList.add('hidden'));
-    $$('.task-item-row.menu-open').forEach(r => r.classList.remove('menu-open'));
-    $$('[data-task-menu-trigger][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+    closeAllTaskRowMenus();
     trig?.focus();
     consumeEsc();
     return;
@@ -1385,7 +1383,6 @@ document.addEventListener('keydown', (event) => {
     }
     return;
   }
-  if ($('.task-row-menu:not(.hidden)')) { closeAllTaskRowMenus(); consumeEsc(); return; }
   if (window.G0DVisualizer?.isOpen?.()) { window.G0DVisualizer.close(); consumeEsc(); return; }
   if (window.G0DConclave?.isOpen?.()) {
     if (!window.G0DConclave.handleEscape?.()) window.G0DConclave.close();

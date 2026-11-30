@@ -5,13 +5,13 @@ import Darwin
 
 // Silent, device-bound AES-256-GCM local vault (0700 dir, 0600 files).
 // Zero macOS Keychain password prompts across rebuilds/updates while keeping all keys encrypted at rest.
-private func hardwarePlatformUUID() -> String {
+private func hardwarePlatformUUID() -> String? {
     let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
     defer { if service != 0 { IOObjectRelease(service) } }
     guard service != 0,
           let prop = IORegistryEntryCreateCFProperty(service, "IOPlatformUUID" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String,
           !prop.isEmpty else {
-        return "local.g0dc0d3.device.fallback"
+        return nil
     }
     return prop
 }
@@ -94,8 +94,9 @@ private func writeSecureAtomic(_ data: Data, to url: URL, in dir: URL) -> Bool {
 }
 
 private func deriveVaultKey(account: String, in dir: URL) -> SymmetricKey? {
-    guard let salt = loadOrCreateVaultSalt(in: dir) else { return nil }
-    let ikm = SymmetricKey(data: Data(hardwarePlatformUUID().utf8))
+    guard let uuid = hardwarePlatformUUID(),
+          let salt = loadOrCreateVaultSalt(in: dir) else { return nil }
+    let ikm = SymmetricKey(data: Data(uuid.utf8))
     let info = Data("local.g0dc0d3.vault.v1:\(account)".utf8)
     return HKDF<SHA256>.deriveKey(inputKeyMaterial: ikm, salt: salt, info: info, outputByteCount: 32)
 }
