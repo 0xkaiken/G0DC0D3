@@ -10,6 +10,7 @@ import { sha256, conversationWithoutChecks, bindVerification, stableJson, evalua
 import { diagnoseIncident, detectRefusal, rankCandidates, requestProfile } from './routing.mjs';
 import { extractDeclineSignature } from './learning.mjs';
 import { selectHyperTunerParams } from './hypertuner.mjs';
+import { hasEnabledMcpServersSync } from './mcp-registry.mjs';
 import { looksAmbiguousEvasion, judgeAmbiguousReply, judgePermissionRisk, auditCompletion, coachTrajectory } from './overseer.mjs';
 import { replyOutcome } from './outcomes.mjs';
 import { gitAutoCommit, hasGit } from './git.mjs';
@@ -79,7 +80,8 @@ export class RuntimeTurnsMixin {
         snapshotHash: snapshot.snapshotHash,
         learning: this.getLearning(),
         memories: this._memoriesForTask(currentTask, { trackAccess: currentTask.calls === 0 }),
-        transparency: currentTask.fixtureId ? null : this.getTransparencyConfig()
+        transparency: currentTask.fixtureId ? null : this.getTransparencyConfig(),
+        hasEnabledMcpServers: hasEnabledMcpServersSync(this.store?.dataDir)
       });
       try { context = buildTurnContext(task); }
       catch (cause) {

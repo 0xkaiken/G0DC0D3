@@ -16,6 +16,7 @@ declare const process: {
 
 declare module 'node:fs' {
   export function existsSync(p: string): boolean;
+  export function lstatSync(p: string): any;
   export function readFileSync(p: string | URL, enc?: string): any;
   export const promises: any;
 }

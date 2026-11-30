@@ -1,7 +1,7 @@
 // @ts-check
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { promises as fs, lstatSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 
 /**
@@ -194,6 +194,27 @@ export function sanitizeMcpName(name) {
     throw Object.assign(new Error('Invalid MCP server name.'), { status: 400, code: 'INVALID_MCP_NAME' });
   }
   return clean;
+}
+
+/**
+ * Fast synchronous check for whether any enabled MCP server is configured in `dataDir`.
+ * Used by Runtime/context-builder to prune `mcp.list`/`mcp.call` schemas when 0 servers exist.
+ * @param {string | null | undefined} dataDir
+ * @returns {boolean}
+ */
+export function hasEnabledMcpServersSync(dataDir) {
+  if (!dataDir) return false;
+  const filePath = path.join(dataDir, 'mcp-servers.json');
+  try {
+    const st = lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+    const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+    const map = raw?.mcpServers;
+    if (!map || typeof map !== 'object' || Array.isArray(map)) return false;
+    return Object.values(map).some((/** @type {any} */ s) => s && typeof s === 'object' && s.enabled !== false && typeof s.command === 'string' && s.command.trim().length > 0);
+  } catch {
+    return false;
+  }
 }
 
 /**

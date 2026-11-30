@@ -306,7 +306,17 @@ async function runChat(runtime, providers) {
         }
         while (task.pendingApproval && isTTY) {
           const ap = task.pendingApproval;
-          const ans = (await rl.question(yellow(`Approve ${ap.tool} (${ap.target || ''})? [y] once / [p] pattern / [a] always / [n] deny: `))).trim().toLowerCase();
+          let rawAns;
+          try {
+            rawAns = await rl.question(yellow(`Approve ${ap.tool} (${ap.target || ''})? [y] once / [p] pattern / [a] always / [n] deny: `));
+          } catch (qErr) {
+            if (qErr?.code === 'ABORT_ERR' || qErr?.code === 'ERR_USE_AFTER_CLOSE') {
+              runtime.resolveApproval(task.id, { decision: 'deny', resume: false });
+              return;
+            }
+            throw qErr;
+          }
+          const ans = rawAns.trim().toLowerCase();
           const decision = (ans === 'y' || ans === 'yes') ? 'once' : ans === 'p' ? 'always_pattern' : ans === 'a' ? 'always' : 'deny';
           const resolved = runtime.resolveApproval(task.id, { decision, resume: false });
           task = resolved.task;

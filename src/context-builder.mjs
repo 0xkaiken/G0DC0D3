@@ -340,7 +340,7 @@ export function extractFileMentions(texts = [], files = []) {
 }
 
 /** Byte-bounded observable context with dynamic model-window scaling and watermark folding. */
-export function buildContext({ task, history, files, snapshotHash, learning, memories = [], transparency = null, provider = null, byteLimit = resolveContextByteLimit(provider, task), totalHistoryCount = history.length }) {
+export function buildContext({ task, history, files, snapshotHash, learning, memories = [], transparency = null, provider = null, byteLimit = resolveContextByteLimit(provider, task), totalHistoryCount = history.length, hasEnabledMcpServers = true }) {
   history = activeHistory(task, history);
   const compactedBeforeSeq = Number.isInteger(task?.workingSummary?.compactedBeforeSeq) && task.workingSummary.compactedBeforeSeq > 0
     ? task.workingSummary.compactedBeforeSeq
@@ -459,6 +459,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   }
   const effort = normalizeEffort(task.effort);
   const rawAdvertisedTools = taskTools(task)
+    .filter(t => hasEnabledMcpServers || (t.name !== 'mcp.list' && t.name !== 'mcp.call'))
     .filter(t => !(effort === 'fast' && task.workspaceKind === 'conversation' && !task.sourcePath && (t.name === 'task.todo' || t.name === 'agent.spawn' || t.name === 'agent.message' || t.name === 'agent.wait' || t.name === 'agent.adopt')))
     .map(({ name, description, parameters }) => ({ name, description, parameters }));
   const effectiveTransparency = !task.fixtureId ? transparency : null;

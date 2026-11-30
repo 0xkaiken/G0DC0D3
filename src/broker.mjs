@@ -354,7 +354,12 @@ export async function scopedSearchPath(workspace, rawPath) {
   let finalStat = null;
   for (let i = 0; i < components.length; i++) {
     current = path.join(current, components[i]);
-    const stat = await fs.lstat(current);
+    let stat;
+    try { stat = await fs.lstat(current); }
+    catch (cause) {
+      if (cause?.code === 'ENOENT') throw error('ENOENT', `Search path "${rawPath}" does not exist in this workspace.`);
+      throw cause;
+    }
     if (stat.isSymbolicLink()) throw error('SYMLINK_DENIED', 'Symbolic links are not supported by scoped tools.');
     if (i < components.length - 1 && !stat.isDirectory()) throw error('PATH_DENIED', 'A parent path is not a directory.');
     if (i === components.length - 1) finalStat = stat;

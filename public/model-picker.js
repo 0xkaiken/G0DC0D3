@@ -490,7 +490,7 @@ function renderModelPicker() {
   const maxVisible = 80;
   pickerModels = matched.slice(0, maxVisible);
   const lock = modelSelectionLock(task);
-  setText('#model-picker-scope', task ? 'This chat' : 'New chats');
+  setText('#model-picker-scope', `${task ? 'This chat' : 'New chats'} · ${prioMode === 'godmode' ? '⚡ GODMODƎ' : '◈ Regular'}`);
   setText('#model-picker-count', pickerLoading ? 'Loading…' : `${totalMatches} ${totalMatches === 1 ? 'model' : 'models'}`);
   const race = task ? task.answerRace : RecoveryUI.preferences().answerRace;
   const activeNote = isTaskActive
@@ -543,7 +543,7 @@ function renderModelPicker() {
     const badgeTitle = p.catalogAdd ? `Click to add and select from ${humanize(p.catalogProvider || 'catalog')}` : '';
     const brandIcon = modelBrandSvg(meta?.brand ? { ...p, meta } : p, 14);
     const brandName = window.G0DModelIcons ? window.G0DModelIcons.label(meta?.brand ? { ...p, meta } : p) : '';
-    const isPinned = Boolean(window.G0DModelPriority?.isPinned?.(prioMode, p.id));
+    const isPinned = Boolean(window.G0DModelPriority?.isPinned?.(prioMode, p.id)) || meta?.preference === 'pin';
     const canDrag = !query && !p.catalogAdd && !lock && !routeBusy;
     const pinLabel = `${isPinned ? 'Unpin' : 'Pin'} ${name} (${prioMode === 'godmode' ? 'GODMODƎ' : 'Regular'} order)`;
     const pinBtn = !p.catalogAdd
@@ -737,6 +737,22 @@ $('#model-picker').addEventListener('keydown', event => {
     if (event.target.id !== 'model-picker-search') return;
     event.preventDefault();
     if (pickerModels[pickerIndex]) choosePickerModel(pickerModels[pickerIndex].id);
+  } else if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    event.preventDefault();
+    const cur = pickerModels[pickerIndex];
+    const targetIdx = pickerIndex + (event.key === 'ArrowDown' ? 1 : -1);
+    const target = pickerModels[targetIdx];
+    const task = pickerTask();
+    const lock = modelSelectionLock(task);
+    const query = ($('#model-picker-search')?.value || '').trim();
+    if (cur && target && !cur.catalogAdd && !target.catalogAdd && !query && !lock && !routeBusy) {
+      const mode = window.G0DModelPriority?.activeMode?.(task) || 'godmode';
+      const ids = pickerModels.filter(m => !m.catalogAdd).map(m => m.id);
+      window.G0DModelPriority?.move?.(mode, cur.id, target.id, ids);
+      pickerIndex = targetIdx;
+      renderModelPicker();
+      if (typeof renderModelGroups === 'function' && $('#settings-dialog')?.open) renderModelGroups();
+    }
   } else {
     event.preventDefault();
     highlightPickerModel(pickerIndex + (event.key === 'ArrowDown' ? 1 : -1), true);
@@ -749,7 +765,16 @@ $('#model-picker-results').addEventListener('click', event => {
     event.stopPropagation();
     const id = pinBtn.dataset.pickerPin;
     const mode = window.G0DModelPriority?.activeMode?.(pickerTask()) || 'godmode';
-    const pinned = window.G0DModelPriority?.togglePin?.(mode, id);
+    const wasServerPinned = typeof modelMetaById === 'function' && modelMetaById(id)?.preference === 'pin';
+    const wasLocalPinned = Boolean(window.G0DModelPriority?.isPinned?.(mode, id));
+    let pinned;
+    if (wasServerPinned && !wasLocalPinned) {
+      if (typeof setModelPreference === 'function') setModelPreference(id, 'reset');
+      pinned = false;
+    } else {
+      pinned = window.G0DModelPriority?.togglePin?.(mode, id);
+      if (!pinned && wasServerPinned && typeof setModelPreference === 'function') setModelPreference(id, 'reset');
+    }
     const label = providerById(id)?.label || id;
     toast(`${pinned ? 'Pinned' : 'Unpinned'} ${label} in ${mode === 'godmode' ? 'GODMODƎ' : 'Regular'} order.`);
     renderModelPicker();
