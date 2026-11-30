@@ -42,6 +42,7 @@ xcrun swiftc -swift-version 5 -O -target "${swift_arch}-apple-macosx12.0" \
 cp public/brand-wordmark.ttf public/brand-wordmark-LICENSE.txt "$app/Contents/Resources/Fonts/"
 cp native/Info.plist "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" "$app/Contents/Info.plist"
 cp native/G0DC0D3.icns "$app/Contents/Resources/GodModeIcon.icns"
 cp LICENSE THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
 

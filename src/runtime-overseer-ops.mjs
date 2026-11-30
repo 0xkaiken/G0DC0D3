@@ -1129,6 +1129,16 @@ export class RuntimeOverseerOpsMixin {
     let tasksPurged = 0;
     let tasksSkipped = 0;
     if (includeTasks === true) {
+      // Pause and drain active runs & crews first so Emergency Burn Bag wipes everything cleanly before VACUUM
+      for (const id of [...this.runs.keys()]) {
+        try { this.pause(id); } catch {}
+      }
+      if (this.runs.size > 0) {
+        await Promise.race([
+          Promise.allSettled([...this.runs.values()].map(e => e.promise)),
+          new Promise(r => setTimeout(r, 2500).unref?.()),
+        ]);
+      }
       // Wipe persistent memories (including FTS5 shadow index & plaintext memory.md), scheduled jobs/runs,
       // and both disk + in-memory Dreams & NorthStar state on full Burn Bag wipe.
       try {

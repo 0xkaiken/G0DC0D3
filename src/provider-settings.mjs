@@ -94,6 +94,7 @@ export function nativeKeychain(executable, dataDir) {
       return data ? JSON.parse(data) : null;
     },
     async write(provider, record) { await request('write', provider, JSON.stringify(record)); },
+    async delete(provider) { await request('delete', provider, ''); },
   };
 }
 

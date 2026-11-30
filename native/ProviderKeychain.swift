@@ -78,12 +78,17 @@ private func writeSecureAtomic(_ data: Data, to url: URL, in dir: URL) -> Bool {
         var offset = 0
         while remaining > 0 {
             let n = Darwin.write(fd, base.advanced(by: offset), remaining)
-            if n <= 0 { return false }
+            if n < 0 {
+                if errno == EINTR { continue }
+                return false
+            }
+            if n == 0 { return false }
             offset += n
             remaining -= n
         }
         return true
     }
+    if ok { _ = Darwin.fsync(fd) }
     close(fd)
     guard ok else { unlink(tmpURL.path); return false }
     if rename(tmpURL.path, url.path) != 0 {

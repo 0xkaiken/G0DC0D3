@@ -691,6 +691,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
         }
         if (req.method === 'POST' && subAction === 'run') {
+          if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
           const body = await readBody(req);
           const started = runtime.startConclaveRun(id, body, { recordUserMessage: true });
           return send(res, 202, { ok: true, task: publicTask(started.task, runtime), mode: started.mode, agents: started.agents, conclave: runtime.getConclaveState(id) });
@@ -760,7 +761,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           let parsed;
           try { parsed = new URL(rawUrl, `http://${expectedHost}`); }
           catch { throw Object.assign(new Error('Auto-QA only accepts local /preview/<token>/ URLs on this server.'), { status: 400, code: 'INVALID_QA_URL' }); }
-          if (!hosts.has(parsed.host) || !parsed.pathname.startsWith('/preview/')) {
+          if (parsed.protocol !== 'http:' || !hosts.has(parsed.host) || !parsed.pathname.startsWith('/preview/')) {
             throw Object.assign(new Error('Auto-QA only accepts local /preview/<token>/ URLs on this server.'), { status: 400, code: 'INVALID_QA_URL' });
           }
           const report = await runtime.broker.browser.runPreviewQa(taskId, parsed.toString(), runtime.outboundOptions());

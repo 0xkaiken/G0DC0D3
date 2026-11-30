@@ -822,14 +822,17 @@ export class DreamManager {
         try {
           const workspace = path.join(this.dataDir, 'dream-workspaces', `${dream.id}-c${cycleIndex}`);
           await fs.mkdir(workspace, { recursive: true });
+          const excludedDirs = new Set(['.git', 'node_modules', '.g0dc0d3', 'dist', 'build', '.venv', 'venv', 'target', 'coverage', '.next', '.cache']);
           if (dream.sourceDir) {
             await fs.cp(dream.sourceDir, workspace, {
               recursive: true,
-              filter: (src) => {
-                const base = path.basename(src);
-                return base !== '.git' && base !== 'node_modules' && base !== '.g0dc0d3';
-              },
+              filter: (src) => !excludedDirs.has(path.basename(src).toLowerCase()),
             });
+          }
+          // Prune older cycle workspaces (keep current and previous cycle only) to prevent unbounded disk growth
+          if (cycleIndex > 2) {
+            const staleWs = path.join(this.dataDir, 'dream-workspaces', `${dream.id}-c${cycleIndex - 2}`);
+            await fs.rm(staleWs, { recursive: true, force: true }).catch(() => {});
           }
           const availableProviders = this.providers ? [...this.providers.keys()] : [...(this.runtime?.providers?.keys?.() || [])];
           const taskProviders = dream.localOnly
@@ -850,6 +853,7 @@ export class DreamManager {
           await this._persist();
 
           const done = await this.runtime.run(task.id);
+          if (controller.abort || dream.status !== 'running') break;
           const latest = this.runtime.store?.latestModelResponse?.(task.id);
           const rawReply = String(latest?.text || latest?.content || latest?.summary || done?.summary || '').trim();
           let cycleCostUsd = Number(done?.usage?.costUsd ?? done?.accounting?.costUsd ?? done?.costUsd ?? 0);
@@ -875,19 +879,31 @@ export class DreamManager {
           const snippet = rawReply.slice(0, 900);
           const summaryLine = rawReply.split(/\r?\n/).find(l => l.trim().length > 8)?.replace(/^#+\s*/, '').slice(0, 180) || 'Cycle completed.';
 
+          const cycleFailed = !done || ['failed', 'blocked', 'paused_budget', 'cancelled'].includes(done.status);
           cycleRecord = {
             index: cycleIndex,
             taskId: task.id,
-            status: done?.status === 'failed' ? 'failed' : 'completed',
+            status: cycleFailed ? 'failed' : 'completed',
             providerId: done?.providerId || dream.providerId || 'auto',
             durationSec: Math.max(1, Math.round((Date.now() - cycleStarted) / 1000)),
-            summary: summaryLine,
+            summary: cycleFailed ? (done?.blocker?.message || summaryLine || `Cycle ended with status ${done?.status || 'failed'}.`) : summaryLine,
             at: new Date().toISOString(),
           };
           dream.cycles = [...(dream.cycles || []).slice(-(MAX_CYCLE_LOG - 1)), cycleRecord];
-          if (snippet) {
+          if (!cycleFailed && snippet) {
             const entry = `\n### Cycle ${cycleIndex}\n${snippet}\n`;
             dream.notebook = (`${dream.notebook || ''}${entry}`).slice(-MAX_NOTEBOOK_CHARS);
+          }
+          // Auto-pause after 2 consecutive failures (both thrown errors and resolved failed/blocked/budget tasks)
+          const recentTry = dream.cycles.slice(-2);
+          if (recentTry.length >= 2 && recentTry.every(c => c.status === 'failed')) {
+            dream.status = 'paused';
+            dream.pauseReason = `Auto-paused after 2 consecutive cycle failures: ${cycleRecord.summary}`;
+            dream.morningReport = buildMorningReport(dream);
+            dream.unreadReport = true;
+            dream.updatedAt = new Date().toISOString();
+            await this._persist();
+            break;
           }
           dream.morningReport = buildMorningReport(dream);
           dream.updatedAt = new Date().toISOString();

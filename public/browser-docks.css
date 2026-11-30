@@ -12,7 +12,7 @@
 .p-dot-violet { background: var(--violet, #a78bfa); }
 .p-dot-amber  { background: #f59e0b; }
 .p-dot-gold   { background: #fbbf24; }
-.p-dot-sage   { background: var(--ok, #34d399); }
+.p-dot-sage   { background: var(--green, #34d399); }
 .conclave-cards-view {
   overflow-y: auto;
   padding: 14px;
@@ -61,7 +61,7 @@
   color: var(--text-secondary);
 }
 .conclave-status-pill.tone-violet { color: var(--violet, #a78bfa); background: color-mix(in srgb, var(--violet, #a78bfa) 14%, transparent); }
-.conclave-status-pill.tone-sage   { color: var(--ok, #34d399); background: color-mix(in srgb, var(--ok, #34d399) 14%, transparent); }
+.conclave-status-pill.tone-sage   { color: var(--green, #34d399); background: color-mix(in srgb, var(--green, #34d399) 14%, transparent); }
 .conclave-status-pill.tone-amber  { color: #f59e0b; background: rgba(245, 158, 11, .14); }
 .conclave-status-pill.tone-gold   { color: #fbbf24; background: rgba(251, 191, 36, .16); }
 .conclave-status-pill.tone-coral  { color: #f87171; background: rgba(248, 113, 113, .14); }
@@ -351,7 +351,7 @@
   border-radius: 50%;
   background: var(--text-muted);
 }
-.roster-harness-pill.status-connected .rh-dot { background: var(--ok, #34d399); }
+.roster-harness-pill.status-connected .rh-dot { background: var(--green, #34d399); }
 .roster-harness-pill.status-installed .rh-dot { background: #f59e0b; }
 .pb-panel {
   display: grid;
@@ -785,11 +785,11 @@
 }
 .roster-xp-pill {
   font: 600 .64rem/1.2 var(--mono);
-  color: var(--ok, #34d399);
+  color: var(--green, #34d399);
   padding: 1px 6px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--ok, #34d399) 35%, var(--line));
-  background: color-mix(in srgb, var(--ok, #34d399) 10%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--green, #34d399) 35%, var(--line));
+  background: color-mix(in srgb, var(--green, #34d399) 10%, var(--panel));
 }
 .conclave-diff-actions {
   position: absolute;
@@ -1081,7 +1081,7 @@
 }
 .plt-row.tone-amber .plt-dot { background: #f59e0b; }
 .plt-row.tone-gold .plt-dot { background: #fbbf24; }
-.plt-row.tone-sage .plt-dot { background: var(--ok, #34d399); }
+.plt-row.tone-sage .plt-dot { background: var(--green, #34d399); }
 .plt-row.tone-coral .plt-dot { background: #f87171; }
 .plt-dot.is-pulsing {
   animation: plt-pulse 1.3s ease-in-out infinite;
@@ -1107,7 +1107,7 @@
 }
 .plt-row.tone-amber .plt-phase { color: #f59e0b; border-color: rgba(245, 158, 11, .35); }
 .plt-row.tone-gold .plt-phase { color: #fbbf24; border-color: rgba(251, 191, 36, .45); }
-.plt-row.tone-sage .plt-phase { color: var(--ok, #34d399); border-color: color-mix(in srgb, var(--ok, #34d399) 35%, var(--line)); }
+.plt-row.tone-sage .plt-phase { color: var(--green, #34d399); border-color: color-mix(in srgb, var(--green, #34d399) 35%, var(--line)); }
 .plt-thought {
   min-width: 0;
   overflow: hidden;

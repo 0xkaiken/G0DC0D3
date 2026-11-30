@@ -1318,11 +1318,10 @@ export class BrowserPool {
         const t = Number(sess?.lastUsedAt || 0);
         if (t < oldestAt) { oldestAt = t; victimId = id; }
       }
-      if (victimId) {
-        const victim = this.sessions.get(victimId);
-        this.sessions.delete(victimId);
-        await victim?.close?.().catch(() => {});
+      if (!victimId) {
+        throw fault('BROWSER_POOL_BUSY', `Maximum contained browser sessions (${MAX_SESSIONS}) are currently active in Human Takeover. Release one before opening another.`);
       }
+      await this.closeSession(victimId).catch(() => {});
     }
     const binaryPath = await findChromiumBinary();
     if (!binaryPath) {

@@ -683,12 +683,16 @@ export class RuntimeTurnsMixin {
                 current.status = 'paused';
                 current.epoch += 1;
                 current.pendingApproval = approval;
+                if (writes) current.verification = null;
                 current.blocker = {
                   code: 'APPROVAL_REQUIRED',
                   message: `Approval required for ${call.name}${perm.target ? `: ${perm.target.slice(0, 120)}` : ''}`
                 };
                 return current;
               }, 'permission.requested', approval);
+              if (writes) {
+                this.store.appendEvent(id, 'workspace.changed', { reason: 'partial_batch_before_approval' });
+              }
               this._emitStream(id, { type: 'permission.requested', approval });
               return paused;
             }

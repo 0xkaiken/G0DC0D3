@@ -212,6 +212,7 @@
       const usedTwin = Boolean(res?.autopilot?.useTwin ?? payload.useTwin);
       window.G0DApp.toast(`Autopilot active for ${hrsLabel}${usedTwin ? ' (Overseer Twin)' : ''} — click Configure to add a milestone.`);
       await window.G0DApp.refresh();
+      ensureCountdownTicker();
       if (window.G0DLoops?.isOpen?.()) window.G0DLoops.refresh?.();
     } catch (err) {
       window.G0DApp?.toast?.(err?.message || 'Could not start Autopilot.');
@@ -312,6 +313,7 @@
       const hrsLabel = durationMinutes >= 60 && durationMinutes % 60 === 0 ? `${durationMinutes / 60}h` : `${durationMinutes}m`;
       window.G0DApp.toast(`Autopilot active for ${hrsLabel}${payload.useTwin ? ' (Overseer Twin)' : ''}.`);
       await window.G0DApp.refresh();
+      ensureCountdownTicker();
       if (window.G0DLoops?.isOpen?.()) window.G0DLoops.refresh?.();
     } catch (err) {
       if (errEl) {

@@ -1590,13 +1590,22 @@ body[data-workspace-tab="files"] #todo-strip {
   gap: 10px 14px;
   margin-bottom: 10px;
   padding: 11px 14px;
-  border: 1px solid #796799;
+  border: 1px solid var(--signal-line, var(--line));
   border-radius: 12px;
   box-shadow: 0 4px 18px rgba(0, 0, 0, .22);
   animation: panelIn .18s ease-out;
-  background: color-mix(in srgb, var(--panel) 92%, #7c3aed);
+  background: color-mix(in srgb, var(--panel) 92%, var(--signal));
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
+}
+.todo-strip-wrap {
+  position: relative;
+}
+.todo-strip-wrap > .todo-strip-dismiss {
+  position: absolute;
+  top: 7px;
+  right: 28px;
+  z-index: 2;
 }
 .inspector .inspector-title {
   position: sticky;

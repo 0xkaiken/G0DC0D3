@@ -984,6 +984,9 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         dictation.cancel()
         connectionEpoch += 1
         guard let process = runtimeProcess, process.isRunning else { return .terminateNow }
+        // Close stdin pipe first to trigger --exit-on-stdin-eof alongside SIGTERM.
+        runtimeStdinPipe?.fileHandleForWriting.closeFile()
+        runtimeStdinPipe = nil
         // An attached server belongs to its original launcher and is left running.
         process.terminate()
         awaitTermination(process, attempts: 40)

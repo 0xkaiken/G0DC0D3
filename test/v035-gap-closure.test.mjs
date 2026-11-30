@@ -1512,10 +1512,10 @@ test('v0.3.6 Wave 6 Behavioral Regressions: draft() sampling clamping, nativeRep
       body: JSON.stringify({ goal: 'Test', sourceDir: '/' }),
     });
     assert.equal(badRootDream.status, 400, 'Dream sourceDir must reject filesystem root');
-    const cssFiles = ['responsive-polish.css', 'features.css', 'workspace.css', 'browser-docks.css', 'panels-settings.css'];
-    for (const f of cssFiles) {
+    const allPublicCss = (await fs.readdir(path.resolve('public'))).filter(f => f.endsWith('.css'));
+    for (const f of allPublicCss) {
       const css = await fs.readFile(path.resolve('public', f), 'utf8');
-      assert.equal(/var\(--(danger|sans|accent)\b/.test(css), false, `Undefined CSS token found in public/${f}`);
+      assert.equal(/var\(--(danger|sans|accent|ok)\b/.test(css), false, `Undefined CSS token found in public/${f}`);
     }
   } finally {
     if (appSrv) await appSrv.close();

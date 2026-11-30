@@ -1773,8 +1773,8 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   color: var(--violet);
 }
 .conclave-mode-pill.mode-crew {
-  border-color: color-mix(in srgb, var(--ok, #34d399) 50%, var(--line));
-  color: var(--ok, #34d399);
+  border-color: color-mix(in srgb, var(--green, #34d399) 50%, var(--line));
+  color: var(--green, #34d399);
 }
 .conclave-mode-pill.mode-arena {
   border-color: rgba(245, 158, 11, .5);

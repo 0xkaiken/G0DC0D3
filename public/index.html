@@ -217,15 +217,17 @@
             <button type="button" class="button button-danger" id="approval-deny" data-approval-decision="deny">Deny</button>
           </div>
         </div>
-        <details class="todo-strip hidden" id="todo-strip" aria-label="Agent todo checklist">
-          <summary class="todo-strip-summary" aria-expanded="false">
-            <span class="todo-strip-title" id="todo-strip-title">Plan progress: 0/0 done</span>
-            <span class="todo-strip-active" id="todo-strip-active"></span>
-            <button type="button" class="todo-strip-dismiss hidden" id="todo-strip-dismiss" title="Dismiss checklist" aria-label="Dismiss checklist">×</button>
-            <span class="details-caret" aria-hidden="true">⌄</span>
-          </summary>
-          <ul class="todo-strip-list" id="todo-strip-list"></ul>
-        </details>
+        <div class="todo-strip-wrap">
+          <details class="todo-strip hidden" id="todo-strip" aria-label="Agent todo checklist">
+            <summary class="todo-strip-summary" aria-expanded="false">
+              <span class="todo-strip-title" id="todo-strip-title">Plan progress: 0/0 done</span>
+              <span class="todo-strip-active" id="todo-strip-active"></span>
+              <span class="details-caret" aria-hidden="true">⌄</span>
+            </summary>
+            <ul class="todo-strip-list" id="todo-strip-list"></ul>
+          </details>
+          <button type="button" class="todo-strip-dismiss hidden" id="todo-strip-dismiss" title="Dismiss checklist" aria-label="Dismiss checklist">×</button>
+        </div>
         <div class="autocomplete-popup hidden" id="autocomplete-popup" role="listbox" aria-label="Suggestions"></div>
         <div id="autopilot-live-banner" class="autopilot-live-banner hidden" role="region" aria-label="Conversation Autopilot status"></div>
         <form id="composer-form" class="composer-form">

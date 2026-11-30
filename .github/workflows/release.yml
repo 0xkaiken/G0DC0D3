@@ -53,6 +53,15 @@ jobs:
             sudo apt-get update && sudo apt-get install -y chromium || sudo apt-get install -y chromium-browser
           fi
 
+      - name: Verify release tag matches package.json version
+        if: github.ref_type == 'tag'
+        run: |
+          pkg_ver="v$(node -p 'require("./package.json").version')"
+          if [ "${GITHUB_REF_NAME}" != "$pkg_ver" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${pkg_ver}" >&2
+            exit 1
+          fi
+
       - name: Run full test, smoke, deep browser & self-opt suites
         run: npm test && npm run smoke && npm run smoke:deep && npm run bench:self-opt
 

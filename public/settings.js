@@ -60,16 +60,18 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
       <button type="button" class="icon-button" data-close="settings-dialog" aria-label="Close settings">×</button>
     </div>
   </header>
-  <nav class="settings-tabs" role="tablist" aria-label="Settings categories">
+  <nav class="settings-tabs" aria-label="Settings categories">
     <div class="settings-search-box">
       <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>
       <input type="search" id="settings-global-search" placeholder="Search settings…" aria-label="Search all settings" autocomplete="off" spellcheck="false">
       <kbd aria-hidden="true">⌘F</kbd>
     </div>
-    ${SETTINGS_GROUPS.map((group, gIdx) => `<div class="settings-nav-group"><span class="settings-nav-group-label">${group.label}</span>${group.tabs.map((tab, tIdx) => {
+    <div role="tablist" aria-label="Settings sections">
+    ${SETTINGS_GROUPS.map((group, gIdx) => `<div class="settings-nav-group" role="presentation"><span class="settings-nav-group-label" role="presentation">${group.label}</span>${group.tabs.map((tab, tIdx) => {
       const first = gIdx === 0 && tIdx === 0;
       return `<button type="button" role="tab" id="settings-tab-${tab.id}" aria-controls="settings-pane-${tab.id}" aria-selected="${first}" tabindex="${first ? 0 : -1}" data-settings-tab="${tab.id}" title="${tab.hint}"><span class="settings-tab-icon" aria-hidden="true">${SETTINGS_ICONS[tab.id] || ''}</span><span class="settings-tab-text"><strong>${tab.label}</strong></span>${tab.badgeId ? `<span class="settings-nav-badge hidden" id="${tab.badgeId}"></span>` : ''}</button>`;
     }).join('')}</div>`).join('')}
+    </div>
   </nav>
   <div class="settings-body">
     <section id="settings-search-results" class="settings-search-results hidden" aria-label="Matching settings"></section>

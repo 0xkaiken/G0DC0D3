@@ -325,6 +325,8 @@ export class Store {
       updated.id = id;
       updated.version = prevVersion + 1;
       updated.updatedAt = new Date().toISOString();
+      const latestSeqRow = this._stmt('SELECT event_seq FROM tasks WHERE id=?').get(id);
+      updated.eventSeq = Math.max(Number(updated.eventSeq || 0), Number(latestSeqRow?.event_seq || 0));
       if (type) {
         const seq = (updated.eventSeq || 0) + 1;
         const payload = typeof data === 'function' ? data(updated) : data;

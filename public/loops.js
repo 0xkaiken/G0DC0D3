@@ -114,8 +114,10 @@
         const active = document.activeElement;
         const isTextInput = active && (active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || (active.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit'].includes(active.type)));
         const userEditing = Boolean(fromPoll && view && isTextInput && view.contains(active));
-        lastOverviewSig = nextSig;
-        if (!userEditing) render();
+        if (!userEditing) {
+          lastOverviewSig = nextSig;
+          render();
+        }
       } else {
         lastOverviewSig = nextSig;
       }
@@ -480,7 +482,7 @@
             <h3>◈ Overseer Twin (Prompting Persona)</h3>
             <p>100% local voice &amp; engineering-standards profile learned from your chat history. Powers <strong>Conversation Autopilot</strong> above whenever Twin prompting is enabled, and previews in-voice next prompts below.</p>
           </div>
-          <span class="loops-pill ${Number(profile.sampleCount || 0) > 0 || twin.lastSynthesizedAt ? 'is-ok' : ''}">${Number(profile.sampleCount || 0) > 0 || twin.lastSynthesizedAt ? 'persona ready' : 'not synthesized'}</span>
+          <span class="loops-pill ${window.G0DAutopilot?.hasReadyTwinProfile?.(twin) ? 'is-ok' : ''}">${window.G0DAutopilot?.hasReadyTwinProfile?.(twin) ? 'persona ready' : 'not synthesized'}</span>
         </div>
 
         <div class="loops-controls-row">
