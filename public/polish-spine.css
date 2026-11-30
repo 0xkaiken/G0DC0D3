@@ -1,6 +1,16 @@
 /* G0DC0D3 Unified Calm Spine, Visualizer Dock & HyperTuner */
 /* G0DC0D3 Unified Calm Spine, GODMODƎ Switch, Responsive & Theme Polish */
 /* ── UX Polish Pass: Bigger Home Composer, Stop Button, Responsive & Contrast ─ */
+.workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden) {
+  padding-top: 24px;
+  padding-bottom: clamp(44px, 8vh, 96px);
+}
+.workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden) #welcome {
+  margin-top: auto;
+}
+.workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden) .composer-shell {
+  margin-bottom: auto;
+}
 .workspace:has(#welcome:not(.hidden)) .welcome,
 .workspace:has(#welcome:not(.hidden)) .composer-shell {
   width: min(840px, calc(100% - 48px));

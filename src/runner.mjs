@@ -663,6 +663,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     ]);
     const extraReadOnlyRoots = sourceDeps ? [sourceDeps.dir] : [];
     const devNetworkEnv = {};
+    let realUserKeychains = null;
     if (effectiveNetwork && USER_HOME) {
       const ghConfigDir = path.join(USER_HOME, '.config', 'gh');
       try {
@@ -671,9 +672,12 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         devNetworkEnv.GH_CONFIG_DIR = realGh;
       } catch {}
       if (process.platform === 'darwin') {
-        for (const kcDir of [path.join(USER_HOME, 'Library', 'Keychains'), '/Library/Keychains']) {
-          try { extraReadOnlyRoots.push(await fs.realpath(kcDir)); } catch {}
-        }
+        try {
+          realUserKeychains = await fs.realpath(path.join(USER_HOME, 'Library', 'Keychains'));
+          extraReadOnlyRoots.push(realUserKeychains);
+        } catch {}
+        try { extraReadOnlyRoots.push(await fs.realpath('/Library/Keychains')); } catch {}
+        try { extraReadOnlyRoots.push(await fs.realpath(path.join(USER_HOME, 'Library', 'Preferences', 'com.apple.security.plist'))); } catch {}
       }
       if (process.env.GH_TOKEN) devNetworkEnv.GH_TOKEN = process.env.GH_TOKEN;
       if (process.env.GITHUB_TOKEN) devNetworkEnv.GITHUB_TOKEN = process.env.GITHUB_TOKEN;
@@ -682,6 +686,13 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     // Home, npm cache, temporary files and configuration are private to this call.
     const home = path.join(scratch, 'home'), temporary = path.join(scratch, 'tmp');
     await fs.mkdir(home); await fs.mkdir(temporary);
+    if (realUserKeychains) {
+      try {
+        await fs.mkdir(path.join(home, 'Library'), { recursive: true });
+        await fs.symlink(realUserKeychains, path.join(home, 'Library', 'Keychains'));
+      } catch {}
+      devNetworkEnv.XDG_STATE_HOME = path.join(home, '.local', 'state');
+    }
     const userBinCandidates = USER_HOME ? [
       path.join(USER_HOME, '.cargo', 'bin'),
       path.join(USER_HOME, '.bun', 'bin'),

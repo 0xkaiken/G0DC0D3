@@ -41,10 +41,12 @@ export function toolAliases(tools = canonicalTools) {
   const forward = new Map(), reverse = new Map();
   for (const tool of tools) {
     const alias = tool.name.replace(/[^a-zA-Z0-9_-]/g, '__');
+    const singleUnderscore = tool.name.replace(/[^a-zA-Z0-9_-]/g, '_');
     const legacyHash = 'g0d_' + createHash('sha256').update(tool.name).digest('hex').slice(0,48);
     if (reverse.has(alias)) throw new Error('Tool alias collision');
     forward.set(tool.name, alias);
     reverse.set(alias, tool.name);
+    if (singleUnderscore !== alias && !reverse.has(singleUnderscore)) reverse.set(singleUnderscore, tool.name);
     reverse.set(legacyHash, tool.name);
   }
   return { forward, reverse };
