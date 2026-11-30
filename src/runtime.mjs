@@ -1154,7 +1154,7 @@ export class Runtime {
         modelLabel: providerLabel(task.providerId) || 'Orchestrator',
         status: task.status,
         calls: task.calls || 0,
-        maxCalls: task.policy?.maxCalls || 250,
+        maxCalls: task.policy?.maxCalls || 600,
         recoveries: task.recoveries || 0
       },
       workers,
@@ -1705,7 +1705,7 @@ export class Runtime {
     let lastTurnProvider = null;
     while (this._current(id, epoch, controller.signal)) {
       task = this.getTask(id);
-      if (task.calls >= task.policy.maxCalls) return this._status(id, epoch, 'paused_budget', { code: 'CALL_BUDGET', message: 'Call budget exhausted; update policy to resume.' });
+      if (task.calls >= task.policy.maxCalls) return this._status(id, epoch, 'paused_budget', { code: 'CALL_BUDGET', message: 'Paused at this turn’s call checkpoint so runaway loops cannot spin forever. Click Continue (+300 calls) to keep going.' });
       let provider = this.selectedProvider(task.providerId, task.workspaceKind);
       if (!provider && !task.answerRace) {
         // Auto-heal stale/removed provider IDs on resumed long-form tasks by falling back to an available live provider.
@@ -3972,7 +3972,7 @@ export class Runtime {
     return this.store.updateTask(id, current => {
       const ensured = this._ensureLiveProviderTask(current);
       const nextPolicy = !current.fixtureId && current.status === 'paused_budget' && current.calls >= (current.policy?.maxCalls || 0)
-        ? { ...(current.policy || defaultPolicy), maxCalls: Math.min(5000, Math.max((current.policy?.maxCalls || 250), current.calls + 50)) }
+        ? { ...(current.policy || defaultPolicy), maxCalls: Math.min(10000, Math.max((current.policy?.maxCalls || 600), current.calls + 300)) }
         : ensured.policy;
       return {
         ...ensured,
@@ -4998,7 +4998,7 @@ export class Runtime {
         current.policy = { ...current.policy, maxAttempts: Math.min(100, current.recoveries + 3) };
       }
       if ((current.policy?.maxCalls || 0) <= current.calls) {
-        current.policy = { ...current.policy, maxCalls: Math.min(5000, current.calls + 25) };
+        current.policy = { ...current.policy, maxCalls: Math.min(10000, current.calls + 150) };
       }
       return current;
     }, 'owner.refusal_reported', { providerId: task.providerId, reason: String(message || 'Owner flagged response as an over-refusal.').slice(0, 400) });
@@ -6009,10 +6009,14 @@ export class Runtime {
         proposed.deferredMessages = restDeferred;
       }
       checkMessageLimit([...(task.followups || []), ...(proposed.pendingMessages || []), ...(proposed.deferredMessages || [])]);
-      if (shouldStart) {
-        if (task.status === 'paused_budget' && task.calls >= (task.policy?.maxCalls || 0)) {
-          proposed.policy = { ...(task.policy || defaultPolicy), maxCalls: Math.min(5000, Math.max((task.policy?.maxCalls || 250), task.calls + 50)) };
+      if (!task.fixtureId) {
+        const curMax = Number(task.policy?.maxCalls || 0);
+        const curCalls = Number(task.calls || 0);
+        if (curMax < 10000 && (curMax - curCalls) < 300) {
+          proposed.policy = { ...(task.policy || defaultPolicy), maxCalls: Math.min(10000, Math.max(curMax, curCalls + 300)) };
         }
+      }
+      if (shouldStart) {
         proposed.status = 'queued';
         proposed.blocker = null;
         proposed.pendingApproval = null;
@@ -6159,8 +6163,10 @@ export class Runtime {
           pendingProviders: null,
         }
       : task);
-    const bumpedPolicy = task.status === 'paused_budget' && task.calls >= (task.policy?.maxCalls || 0)
-      ? { ...(baseTask.policy || defaultPolicy), maxCalls: Math.min(5000, Math.max((baseTask.policy?.maxCalls || 250), task.calls + 50)) }
+    const curMaxCalls = Number(baseTask.policy?.maxCalls || 0);
+    const curCallsUsed = Number(task.calls || 0);
+    const bumpedPolicy = !task.fixtureId && curMaxCalls < 10000 && (curMaxCalls - curCallsUsed) < 300
+      ? { ...(baseTask.policy || defaultPolicy), maxCalls: Math.min(10000, Math.max(curMaxCalls, curCallsUsed + 300)) }
       : baseTask.policy;
     let proposed = {
       ...withFollowups(baseTask, followups),

@@ -393,3 +393,36 @@ test('v0.3.5 Cycle 3: empty-rules hard-deny, /api/state hides crewMember, /api/t
   assert.equal(FILE_COPY_STORE.size, sizeAfterFinal, '450 streaming ticks must not grow FILE_COPY_STORE');
   assert.equal(FILE_COPY_STORE.get(finalId), 'export const x = 1;', 'Earlier finalized message copy entry must remain intact');
 });
+
+test('v0.3.5 Call Budget: generous 600 default, automatic +300 headroom on follow-ups, and +300 on paused_budget resume', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-v035-budget-'));
+  let srv;
+  try {
+    const prov = {
+      id: 'mock:budget', label: 'Mock Budget', model: 'mock', kind: 'http', available: true,
+      async turn() { return { type: 'message', finish: 'done', text: 'ok' }; }
+    };
+    srv = await createApp({ dataDir: path.join(dir, 'data'), providers: new Map([[prov.id, prov]]), auth: false, startScheduler: false });
+    const ws = path.join(dir, 'ws');
+    await fs.mkdir(ws, { recursive: true });
+    const realWs = await fs.realpath(ws);
+    const created = await srv.runtime.createTask({
+      title: 'Long chat', objective: 'Start long chat', workspace: realWs, workspaceKind: 'conversation',
+      providers: [prov.id], acceptance: { mode: 'owner' }, fixtureId: null,
+    });
+    assert.equal(created.policy.maxCalls, 600, 'Default maxCalls should be 600');
+
+    // Simulate a chat that used 560/600 calls (40 remaining) -> new follow-up must top up to >= 860 (300 fresh headroom)
+    srv.runtime.store.updateTask(created.id, c => { c.status = 'completed'; c.calls = 560; return c; });
+    const afterFollowup = await srv.runtime.addMessage(created.id, 'Build the next big module');
+    assert.ok(afterFollowup.policy.maxCalls >= 860, `Expected >= 860 maxCalls after follow-up, got ${afterFollowup.policy.maxCalls}`);
+
+    // Simulate paused_budget at 860/860 -> resume must grant +300 calls (>= 1160)
+    srv.runtime.store.updateTask(created.id, c => { c.status = 'paused_budget'; c.calls = 860; c.policy.maxCalls = 860; return c; });
+    const afterResume = srv.runtime.resume(created.id);
+    assert.ok(afterResume.policy.maxCalls >= 1160, `Expected >= 1160 maxCalls after paused_budget resume, got ${afterResume.policy.maxCalls}`);
+  } finally {
+    if (srv) await srv.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

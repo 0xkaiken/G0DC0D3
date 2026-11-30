@@ -269,7 +269,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
           <summary>Advanced recovery limits, timeouts &amp; strategies</summary>
           <div class="settings-limits">
             <label>Retry limit<span class="settings-field-hint">Max recovery attempts before asking you</span><input id="settings-attempts" data-policy="maxAttempts" type="number" min="0" max="100" required></label>
-            <label>Model call limit<span class="settings-field-hint">Max total turns per task before pausing (default 250)</span><input id="settings-calls" data-policy="maxCalls" type="number" min="1" max="5000" required></label>
+            <label>Model call limit<span class="settings-field-hint">Max turns before checkpoint pause (default 600; auto-extends +300 on follow-ups)</span><input id="settings-calls" data-policy="maxCalls" type="number" min="1" max="10000" required></label>
           </div>
           <fieldset class="plain-fieldset"><legend>Recovery behavior</legend><div class="recovery-choices">${[['adaptive','GODMODƎ enabled (Recommended — adapts strategy & model)'],['ask','Ask me before switching or retrying'],['switch_model','Switch models only'],['prompt_strategies','Change prompt approach only'],['hybrid','Change approach first, then switch model']].map(([value,label])=>choice('settings-mode',value,label)).join('')}</div></fieldset>
           <div class="setting-row"><label for="settings-auto-continue">Auto-continue truncated replies<small>Automatically stitch follow-up continuations when a model hits its single-turn output token limit.</small></label><input type="checkbox" role="switch" class="toggle" id="settings-auto-continue" data-policy="autoContinue"></div>

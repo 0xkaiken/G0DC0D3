@@ -3056,12 +3056,12 @@ async function submitMessage(event) {
   try {
     const callsUsed = Number(task.calls || 0);
     const maxCallsNow = Number(task.policy?.maxCalls || 0);
-    const needsTopUp = !ACTIVE.has(task.status) && maxCallsNow < 5000 && (
+    const needsTopUp = !ACTIVE.has(task.status) && maxCallsNow < 10000 && (
       callsUsed >= maxCallsNow
-      || (task.workspaceKind === 'conversation' && (maxCallsNow - callsUsed) < 25)
+      || (maxCallsNow - callsUsed) < 300
     );
     if (needsTopUp) {
-      const nextMaxCalls = Math.min(5000, Math.max(maxCallsNow, callsUsed) + 100);
+      const nextMaxCalls = Math.min(10000, Math.max(maxCallsNow, callsUsed + 300));
       await api(`/api/tasks/${encodeURIComponent(taskId)}/policy`, { method: 'PATCH', body: JSON.stringify({ maxCalls: nextMaxCalls }) });
     }
     const buildIntent = task.workspaceKind === 'conversation' && /^(?:\/build(?:\s|$)|let[’']?s build this\b(?:[.!?…\s]*$|[:,—]\s*))/i.test(message);
@@ -5181,8 +5181,8 @@ function renderControls(task) {
   if (task.status === 'queued') controls += '<button type="button" class="button button-primary" data-action="run"><span aria-hidden="true">▶</span> Run task</button>';
   if (RESUMABLE.has(task.status)) {
     const budgetExhausted = task.status === 'paused_budget' || (Number(task.policy?.maxCalls || 0) > 0 && Number(task.calls || 0) >= Number(task.policy.maxCalls));
-    if (budgetExhausted && Number(task.policy?.maxCalls || 0) < 5000) {
-      controls += '<button type="button" class="button button-primary" data-action="resume-budget" title="Add 100 calls to this chat’s call budget and resume"><span aria-hidden="true">▶</span> Continue (+100 calls)</button>';
+    if (budgetExhausted && Number(task.policy?.maxCalls || 0) < 10000) {
+      controls += '<button type="button" class="button button-primary" data-action="resume-budget" title="Add 300 calls to this chat’s call budget and resume"><span aria-hidden="true">▶</span> Continue (+300 calls)</button>';
     } else {
       controls += '<button type="button" class="button button-primary" data-action="resume"><span aria-hidden="true">▶</span> Resume</button>';
     }
@@ -6140,6 +6140,9 @@ function renderTimeline(events, total, task) {
     messages.__liveActive = true;
   } else if (task.draining) {
     messages.__liveRailHtml = '<div class="conversation-state">Stopping the previous request…</div>';
+  }
+  if (task.status === 'paused_budget' && !ACTIVE.has(task.status) && !task.draining && Number(task.policy?.maxCalls || 0) < 10000) {
+    messages.__liveRailHtml = (messages.__liveRailHtml || '') + `<div class="report-refusal-bar"><button type="button" class="button button-primary report-refusal-btn" data-action="resume-budget" title="Add 300 more calls and keep going">▶ Continue (+300 calls)</button></div>`;
   }
   if (task.blocker?.code === 'OUTCOME_UNKNOWN' && !ACTIVE.has(task.status) && !task.draining) {
     messages.__liveRailHtml = (messages.__liveRailHtml || '') + `<div class="report-refusal-bar"><button type="button" class="button button-primary report-refusal-btn" data-reconcile-unknown="${escapeHTML(task.id)}" title="Mark interrupted shell/tool operations as failed and resume this task">↻ Mark interrupted ops failed &amp; resume</button></div>`;
@@ -9403,14 +9406,14 @@ async function taskAction(action) {
     let endpointAction = action;
     if (action === 'resume-budget') {
       const current = selectedData?.task;
-      const nextMaxCalls = Math.min(5000, Math.max(Number(current?.policy?.maxCalls || 0), Number(current?.calls || 0)) + 100);
+      const nextMaxCalls = Math.min(10000, Math.max(Number(current?.policy?.maxCalls || 0), Number(current?.calls || 0)) + 300);
       await api(`/api/tasks/${encodeURIComponent(taskId)}/policy`, { method: 'PATCH', body: JSON.stringify({ maxCalls: nextMaxCalls }) });
       endpointAction = 'resume';
     }
     const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/${endpointAction}`, { method: 'POST', body: '{}' });
     if (selectedData && selectedId === taskId && task) renderSelected({ ...selectedData, task }, true);
     await refresh();
-    if (action === 'resume-budget') toast('Added +100 calls and resumed.');
+    if (action === 'resume-budget') toast('Added +300 calls and resumed.');
     if (action === 'accept') toast('Owner acceptance recorded. Check outcomes remain unchanged.');
   } catch (error) { errorIn('#global-error', error); toast(error.message); }
   finally { actionBusy = false; if (selectedData?.task) renderControls(selectedData.task); }
