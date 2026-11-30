@@ -260,12 +260,13 @@
 
         <div class="loops-preset-row" role="group" aria-label="Dream presets">
           ${presets.map(p => `
-            <button type="button" class="loops-preset-btn ${p.id === selectedPresetId ? 'is-selected' : ''}" data-loops-preset="${esc(p.id)}">
+            <button type="button" class="loops-preset-btn ${p.id === selectedPresetId ? 'is-selected' : ''}" data-loops-preset="${esc(p.id)}" title="${esc(p.description || '')}">
               <span aria-hidden="true">${esc(p.icon)}</span>
               <span>${esc(p.label)}</span>
             </button>
           `).join('')}
         </div>
+        ${activePreset?.description ? `<p class="loops-preset-desc">${esc(activePreset.description)}</p>` : ''}
 
         <label class="loops-field">
           <span>What should GODMODƎ chase while you sleep?</span>

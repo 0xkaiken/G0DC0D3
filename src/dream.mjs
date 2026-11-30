@@ -16,6 +16,16 @@ const VALID_EFFORTS = new Set(['fast', 'medium', 'high']);
 
 export const DREAM_PRESETS = Object.freeze([
   {
+    id: 'free_roam',
+    label: 'Free Roam',
+    icon: '∞',
+    description: 'Unconstrained overnight exploration: follow curiosity, remix ideas, invent prototypes, and surface unexpected breakthroughs.',
+    defaultGoal: 'Roam freely across ideas, adjacent domains, or the active workspace. Follow the highest-leverage thread of curiosity each cycle, synthesize novel connections, prototype or stress-test wild hypotheses, and capture your sharpest surprises in the morning brief.',
+    cycleDirective: 'Follow genuine curiosity and divergent exploration — chase novel cross-domain connections, unexpected prototypes, or bold angles not yet explored in the Dream Notebook.',
+    recommendedEffort: 'medium',
+    focusHint: 'research',
+  },
+  {
     id: 'improve_app',
     label: 'Improve App',
     icon: '✦',
@@ -50,6 +60,44 @@ export const DREAM_PRESETS = Object.freeze([
     defaultGoal: 'Work toward proving or disproving the conjecture: test small/boundary cases, explore lemmas, search for counter-examples, and refine the strongest valid argument step by step.',
     recommendedEffort: 'high',
     focusHint: 'reasoning',
+  },
+  {
+    id: 'red_team',
+    label: 'Red Team & Stress',
+    icon: '⚑',
+    description: 'Adversarially probe defenses, edge-case inputs, parsers, and failure cascades to uncover real breakages.',
+    defaultGoal: 'Think like a skeptical adversary: probe edge-case inputs, boundary conditions, auth/sandbox assumptions, and failure cascades. Document concrete reproducers, impact, and hardened mitigations each cycle.',
+    cycleDirective: 'Adopt an adversarial security & reliability mindset — construct concrete reproducers or falsification tests for subtle assumptions before proposing fixes.',
+    recommendedEffort: 'high',
+    focusHint: 'reasoning',
+  },
+  {
+    id: 'refactor_arch',
+    label: 'Refactor & Simplify',
+    icon: '⌬',
+    description: 'Untangle monoliths, eliminate dead code and duplication, sharpen module boundaries, and keep tests green.',
+    defaultGoal: 'Audit the codebase for overgrown files, duplicated logic, leaky abstractions, and dead code. Execute one surgical, zero-regression simplification per cycle and verify the test suite stays green.',
+    recommendedEffort: 'medium',
+    focusHint: 'coding',
+  },
+  {
+    id: 'creative_lab',
+    label: 'Creative Lab',
+    icon: '◈',
+    description: 'Brainstorm original concepts, game mechanics, writing drafts, UI micro-interactions, or worldbuilding.',
+    defaultGoal: 'Explore bold creative variations across cycles: generate distinct concepts, critique them honestly on originality and craft, evolve the strongest directions, and leave polished artifacts or drafts by morning.',
+    cycleDirective: 'Prioritize originality, taste, and concrete creative output — push beyond obvious first drafts and refine the strongest direction each cycle.',
+    recommendedEffort: 'medium',
+    focusHint: 'research',
+  },
+  {
+    id: 'knowledge_synth',
+    label: 'Knowledge Synth',
+    icon: '▤',
+    description: 'Distill recent conversations, notes, and docs into crisp playbooks, decision logs, and reusable patterns.',
+    defaultGoal: 'Review recent threads, workspace docs, and open questions to distill recurring patterns, architectural decisions, lessons learned, and actionable next-day playbooks with zero fluff.',
+    recommendedEffort: 'fast',
+    focusHint: 'research',
   },
 ]);
 
@@ -379,7 +427,9 @@ function buildDreamCyclePrompt(dream, cycleNumber) {
   parts.push(
     '',
     '## Cycle Instructions',
-    '1. Pick ONE focused, concrete hypothesis, bug hunt, improvement, or proof step that has NOT already been tried in the Dream Notebook.',
+    preset.cycleDirective
+      ? `1. ${preset.cycleDirective}`
+      : '1. Pick ONE focused, concrete hypothesis, bug hunt, improvement, or proof step that has NOT already been tried in the Dream Notebook.',
     '2. Execute it cleanly with minimal wasted tool calls.',
     '3. End your reply with a compact structured summary using these exact headings:',
     '   - **Finding / Result**: What you achieved, proved, or discovered this cycle (1–3 crisp bullets).',

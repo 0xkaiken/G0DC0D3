@@ -66,6 +66,10 @@ test('v0.3.3 Loops API, Dream Local-Only guard, Twin lifecycle, and GODMOD auto-
     assert.equal(ovRes.status, 200);
     const ov = await ovRes.json();
     assert.equal(ov.presets.length, DREAM_PRESETS.length);
+    assert.equal(DREAM_PRESETS.length, 9, 'Dream presets should expose 9 distinct modes (3x3 grid)');
+    for (const id of ['free_roam', 'improve_app', 'hunt_bugs', 'deep_research', 'math_proof', 'red_team', 'refactor_arch', 'creative_lab', 'knowledge_synth']) {
+      assert.ok(ov.presets.some(p => p.id === id), `Expected Dream preset "${id}"`);
+    }
     assert.equal(ov.activeCount, 0);
     assert.equal(ov.twin.mode, 'off');
 
@@ -111,6 +115,18 @@ test('v0.3.3 Loops API, Dream Local-Only guard, Twin lifecycle, and GODMOD auto-
     assert.equal(steerRes.status, 200);
     const steered = await steerRes.json();
     assert.equal(steered.dream.steerNotes.length, 1);
+
+    // 5b. Free Roam Dream creates cleanly using its default exploration goal
+    const roamRes = await fetch(`${baseUrl}/api/dreams`, {
+      method: 'POST',
+      headers: mutHeaders,
+      body: JSON.stringify({ presetId: 'free_roam', autoStart: false }),
+    });
+    assert.equal(roamRes.status, 201);
+    const { dream: roamDream } = await roamRes.json();
+    assert.equal(roamDream.presetId, 'free_roam');
+    assert.ok(roamDream.goal.includes('Roam freely'));
+    await fetch(`${baseUrl}/api/dreams/${roamDream.id}`, { method: 'DELETE', headers: mutHeaders, body: '{}' });
 
     const delRes = await fetch(`${baseUrl}/api/dreams/${dream.id}`, {
       method: 'DELETE',
