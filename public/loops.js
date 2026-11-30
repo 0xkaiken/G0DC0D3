@@ -40,6 +40,9 @@
   let expandedReportId = null;
 
   // Twin state
+  let twinSummaryDraft = null;
+  let twinDirectivesDraft = null;
+  let twinCapDraft = null;
   let twinSuggestions = null;
   let twinBusy = false;
 
@@ -98,11 +101,17 @@
     }
   }
 
-  async function refresh() {
+  async function refresh({ fromPoll = false } = {}) {
     try {
       overview = await req('/api/loops/overview');
       updateSidebarBadge(overview);
-      if (isOpen) render();
+      if (isOpen) {
+        // Never wipe user edits or steal keyboard focus during background 5s poll
+        const view = rootEl();
+        const active = document.activeElement;
+        const userEditing = Boolean(fromPoll && view && active && view.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName));
+        if (!userEditing) render();
+      }
     } catch {
       // Quietly retry on next poll
     }
@@ -111,7 +120,7 @@
   function startPolling() {
     stopPolling();
     pollTimer = setInterval(() => {
-      if (isOpen && !document.hidden) void refresh();
+      if (isOpen && !document.hidden) void refresh({ fromPoll: true });
     }, 5000);
   }
 
@@ -432,7 +441,7 @@
           </div>
           <label class="loops-inline-num">
             <span>Turn cap</span>
-            <input type="number" id="loops-twin-cap" min="1" max="10" value="${esc(twin.maxAutopilotTurns || 3)}">
+            <input type="number" id="loops-twin-cap" min="1" max="10" value="${esc(twinCapDraft ?? twin.maxAutopilotTurns ?? 3)}">
           </label>
           <button type="button" class="button loops-outline-btn loops-mini-btn" data-loops-action="twin-synthesize" ${twinBusy ? 'disabled' : ''}>
             ${twinBusy ? 'Analyzing…' : '✦ Synthesize My Style'}
@@ -448,12 +457,12 @@
 
         <label class="loops-field">
           <span>Synthesized Persona Summary (editable)</span>
-          <textarea id="loops-twin-summary" rows="2">${esc(profile.personaSummary || '')}</textarea>
+          <textarea id="loops-twin-summary" rows="2">${esc(twinSummaryDraft ?? profile.personaSummary ?? '')}</textarea>
         </label>
 
         <label class="loops-field">
           <span>Style Directives (one per line)</span>
-          <textarea id="loops-twin-directives" rows="4">${esc(directivesText)}</textarea>
+          <textarea id="loops-twin-directives" rows="4">${esc(twinDirectivesDraft ?? directivesText)}</textarea>
         </label>
 
         <div class="loops-controls-row">
@@ -540,6 +549,12 @@
   document.addEventListener('input', (event) => {
     if (event.target?.id === 'loops-dream-goal') {
       goalDraft = event.target.value;
+    } else if (event.target?.id === 'loops-twin-summary') {
+      twinSummaryDraft = event.target.value;
+    } else if (event.target?.id === 'loops-twin-directives') {
+      twinDirectivesDraft = event.target.value;
+    } else if (event.target?.id === 'loops-twin-cap') {
+      twinCapDraft = event.target.value;
     }
   });
 
@@ -760,6 +775,7 @@
       render();
       try {
         await req('/api/twin/synthesize', { method: 'POST', body: '{}' });
+        twinSummaryDraft = null; twinDirectivesDraft = null; twinCapDraft = null;
         window.toast?.('Synthesized your local prompting style.');
         await refresh();
       } catch (err) {
@@ -782,6 +798,7 @@
           profile: { personaSummary: summary, styleDirectives: directives },
         }),
       }).catch(e => window.toast?.(e.message));
+      twinSummaryDraft = null; twinDirectivesDraft = null; twinCapDraft = null;
       window.toast?.('Saved Overseer Twin profile.');
       await refresh();
     } else if (action === 'twin-suggest') {

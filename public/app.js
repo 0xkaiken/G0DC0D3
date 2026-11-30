@@ -6300,7 +6300,9 @@ function renderTimeline(events, total, task) {
   for (let i = 0; i < renderedMessages.length; i++) {
     const html = renderedMessages[i];
     const isPlanCard = isPlanReview && i === lastAssistantIdx;
-    const hash = `${filesSig}:${isPlanCard ? 'P' : 'N'}:${quickHash(html)}`;
+    // Decouple filesSig from historical message identity so creating/deleting a file never replaces
+    // untouched message DOM nodes or destroys active user text selection.
+    const hash = `${isPlanCard ? 'P' : 'N'}:${quickHash(html)}`;
     const prev = existingChildren[i];
     if (prev && prev.dataset.tlHash === hash) continue;
     const tpl = document.createElement('template');

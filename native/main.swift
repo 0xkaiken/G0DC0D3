@@ -557,6 +557,13 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let log = data.appendingPathComponent("native-runtime.log")
         if !FileManager.default.fileExists(atPath: log.path) { FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: log.path),
+           let logSize = attrs[.size] as? UInt64, logSize > 5 * 1024 * 1024 {
+            let rotated = data.appendingPathComponent("native-runtime.log.prev")
+            try? FileManager.default.removeItem(at: rotated)
+            try? FileManager.default.moveItem(at: log, to: rotated)
+            FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
         runtimeLog = try FileHandle(forWritingTo: log)
         try runtimeLog?.seekToEnd()
         var processEnvironment = environment
@@ -635,13 +642,9 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             var components = URLComponents(url: target, resolvingAgainstBaseURL: false)!
             components.queryItems = [URLQueryItem(name: "desktopConnection", value: UUID().uuidString)]
             guard let finalURL = components.url else { return }
-            let epoch = connectionEpoch
             progress.stopAnimation(nil)
-            let cacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
-            webView.configuration.websiteDataStore.removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) { [weak self] in
-                guard let self = self, self.connectionEpoch == epoch, !self.quitting else { return }
-                self.webView.load(URLRequest(url: finalURL, cachePolicy: .reloadIgnoringLocalCacheData))
-            }
+            // Keep WebKit's HTTP cache warm — static assets use W/"..." ETags and 304 Not Modified revalidation.
+            self.webView.load(URLRequest(url: finalURL, cachePolicy: .useProtocolCachePolicy))
         } catch { showError("The local session could not be opened", error.localizedDescription) }
     }
 

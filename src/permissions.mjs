@@ -371,7 +371,9 @@ export function evaluatePermission(rules, toolName, args = {}) {
   if (!Array.isArray(rules) || !rules.length) {
     return { action: 'allow', rule: null, target, reason: null };
   }
-  const hasHardShellDeny = toolName === 'process.run' && rules.some(r => r?.action === 'deny' && globMatch(r.tool, 'process.run') && typeof r.pattern === 'string' && r.pattern.includes('rm -rf'));
+  // Always enforce semantic hard-deny shell invariants (rm -rf /, force-push, curl|sh) whenever process.run rules are evaluated,
+  // regardless of whether a custom ruleset happens to include the literal substring 'rm -rf'.
+  const hasHardShellDeny = toolName === 'process.run' && rules.some(r => r?.action === 'deny' && globMatch(r.tool, 'process.run'));
   let matched = null;
   for (const rule of rules) {
     if (!rule || typeof rule.tool !== 'string' || !VALID_ACTIONS.has(rule.action)) continue;

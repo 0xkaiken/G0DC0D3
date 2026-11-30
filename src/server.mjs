@@ -582,8 +582,14 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             runtime.broker.browser.setScreencastWatching(taskId, false).catch(() => {});
           }
         };
+        const MAX_SSE_BUFFER_BYTES = 2 * 1024 * 1024;
         const safeWrite = chunk => {
           if (cleaned || res.writableEnded || res.destroyed) return;
+          if (res.writableLength > MAX_SSE_BUFFER_BYTES) {
+            cleanup();
+            try { res.destroy(); } catch {}
+            return;
+          }
           try { res.write(chunk); } catch { cleanup(); }
         };
         sseClients.add(client);
@@ -836,10 +842,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           if(['running','recovering','verifying'].includes(task.status)||runtime.runs.has(id)||runtime.broker.locks.has(id))
             throw Object.assign(new Error('Pause and settle the task before editing hunks.'),{status:409});
           if(task.status==='cancelled')throw Object.assign(new Error('Cancelled task files cannot be edited.'),{status:409});
-          let releaseLock;
-          const lock = new Promise(resolve => { releaseLock = resolve; });
-          runtime.broker.locks.set(id, lock);
-          try {
+          const newDiff = await runtime.broker.serialize(id, async () => {
             const snapshot=await runtime.snapshotTask(id);
             const liveTask=runtime.getTask(id);
             if(liveTask.epoch!==task.epoch||['running','recovering','verifying','cancelled'].includes(liveTask.status)||runtime.runs.has(id))
@@ -870,12 +873,9 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             }
             runtime.store.updateTask(id,current=>{current.epoch+=1;current.verification=null;if(current.status==='completed'){current.status='paused';current.completionKind=null;delete current.completedAt;delete current.acceptedSnapshotHash;}return current;},'workspace.hunk_edited',{path:filePath,source:'owner'});
             const newSnapshot=await runtime.snapshotTask(id);
-            const newDiff=fileDiff(liveTask.initialSnapshot.files,newSnapshot.files);
-            return send(res,200,{diff:newDiff});
-          } finally {
-            if (runtime.broker.locks.get(id) === lock) runtime.broker.locks.delete(id);
-            releaseLock();
-          }
+            return fileDiff(liveTask.initialSnapshot.files,newSnapshot.files);
+          });
+          return send(res,200,{diff:newDiff});
         }
         if(req.method==='GET'&&!action) {
           const task=runtime.getTask(id);

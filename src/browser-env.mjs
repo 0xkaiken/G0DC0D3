@@ -165,15 +165,28 @@ export function assertBrowserUrlAllowed(rawUrl, { privacy = DEFAULT_PRIVACY_SETT
   return parsed.toString();
 }
 
+const BLOCKED_LOOPBACK_DAEMON_PORTS = new Set([11434, 1234, 6379, 5432, 27017, 9222, 9229, 2375, 2376]);
+
 export async function assertBrowserUrlDnsAllowed(rawUrl, outboundOpts = {}) {
   const safeUrl = assertBrowserUrlAllowed(rawUrl, outboundOpts);
-  const host = new URL(safeUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (isLoopbackHost(host) || net.isIP(host) !== 0) return safeUrl;
+  const parsed = new URL(safeUrl);
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (isLoopbackHost(host)) {
+    const port = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
+    if (BLOCKED_LOOPBACK_DAEMON_PORTS.has(port)) {
+      throw fault('SSRF_BLOCKED', `Blocked contained browser access to restricted local daemon port :${port}.`);
+    }
+    return safeUrl;
+  }
+  if (net.isIP(host) !== 0) return safeUrl;
   let records = [];
   try {
     records = await dns.lookup(host, { all: true });
-  } catch {
-    return safeUrl; // Let Chromium report NXDOMAIN/offline failures natively
+  } catch (err) {
+    throw fault('SSRF_BLOCKED', `Failed to verify DNS resolution for "${host}" (${err?.code || 'DNS_ERROR'}); failing closed to prevent DNS rebinding.`);
+  }
+  if (!Array.isArray(records) || !records.length) {
+    throw fault('SSRF_BLOCKED', `DNS returned no records for "${host}"; failing closed.`);
   }
   for (const rec of records) {
     if (rec?.address && (isBlockedPrivateHost(rec.address) || isLoopbackHost(rec.address))) {

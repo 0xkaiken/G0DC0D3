@@ -8,7 +8,7 @@ import { TOOLS } from './broker.mjs';
 import { STRICT_DEFAULT_PRESET } from './permissions.mjs';
 import { resolveCatalogEntry } from './model-catalog.mjs';
 import { classifyProviderFailure } from './outcomes.mjs';
-import { compilePrompt, compileInstructions, compileTaskContext, buildToolPlaybook, effortInstructions, PROMPT_VERSION, PERSONAS, resolvePersona } from './prompts.mjs';
+import { compilePrompt, compileInstructions, compileInstructionBlocks, compileTaskContext, buildToolPlaybook, effortInstructions, PROMPT_VERSION, PERSONAS, resolvePersona } from './prompts.mjs';
 import { applyMessageInjections, buildCatalogSystemPrompt, stitchPrefillIntoText } from './prompt-transparency.mjs';
 import { complianceMessages, ultraPlinianComplianceMessages } from './reframe.mjs';
 import { detectRefusal } from './routing.mjs';
@@ -1196,13 +1196,15 @@ export class HttpProvider {
     if(!this.available) return {type:'error',code:'authentication',message:`Set ${this.apiKeyEnv} in the server environment.`,retryable:false};
     const tools=context.tools??canonicalTools, aliases=toolAliases(tools);
     let prompt=compileTaskContext({...context,tools});
-    let instructions=compileInstructions(context);
+    let { staticPrefix: staticInstructions, dynamicTail: dynamicInstructions } = compileInstructionBlocks(context);
+    let instructions = `${staticInstructions}${dynamicInstructions}`;
     let secretsRedacted = 0;
     const shouldRedactTurn = !gate.posture.skipSecretRedaction && privacy?.redactOutboundSecrets !== false;
     const turnSecrets = shouldRedactTurn ? (extraSecrets || environmentSecrets()) : [];
     if (shouldRedactTurn) {
-      const cleaned = redactOutboundValue([prompt, instructions], turnSecrets);
-      [prompt, instructions] = cleaned.value;
+      const cleaned = redactOutboundValue([prompt, staticInstructions, dynamicInstructions], turnSecrets);
+      [prompt, staticInstructions, dynamicInstructions] = cleaned.value;
+      instructions = `${staticInstructions}${dynamicInstructions}`;
       secretsRedacted = cleaned.count;
     }
     const redactInjected = msgs => {
@@ -1231,7 +1233,11 @@ export class HttpProvider {
       if(anthropicTools.length>0) anthropicTools[anthropicTools.length-1].cache_control={type:'ephemeral'};
       const injectedA = applyMessageInjections([...priorComplianceA,{role:'user',content:formatUserContent('anthropic', prompt, attachments)}], transparency, { allowAssistantPrefill: true });
       prefillMeta = injectedA.rawPrefill ? injectedA : null;
-      body={model:this.model,max_tokens:maxOutputTokens,system:[{type:'text',text:instructions,cache_control:{type:'ephemeral'}}],messages:redactInjected(injectedA.messages),tools:anthropicTools};
+      const anthropicSystem = [];
+      if (staticInstructions) anthropicSystem.push({ type: 'text', text: staticInstructions, cache_control: { type: 'ephemeral' } });
+      if (dynamicInstructions) anthropicSystem.push({ type: 'text', text: dynamicInstructions });
+      if (!anthropicSystem.length) anthropicSystem.push({ type: 'text', text: instructions, cache_control: { type: 'ephemeral' } });
+      body={model:this.model,max_tokens:maxOutputTokens,system:anthropicSystem,messages:redactInjected(injectedA.messages),tools:anthropicTools};
     } else if(this.protocol==='openai-responses') {
       endpoint=this.baseUrl.replace(/\/$/,'')+'/responses'; if(key)headers.authorization=`Bearer ${key}`;
       const getComplianceR = context.task?.ultraplinian ? ultraPlinianComplianceMessages : complianceMessages;

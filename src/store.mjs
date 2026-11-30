@@ -24,8 +24,9 @@ export class Store {
       this.db = new DatabaseSync(join(this.dataDir, 'state.sqlite'));
       this._stmts = new Map();
       this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=67108864;
-      CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL, UNIQUE(task_id,seq));
+      CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL, event_seq INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS task_snapshots(task_id TEXT PRIMARY KEY, initial_snapshot TEXT, import_manifest TEXT);
+      CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, seq INTEGER NOT NULL, type TEXT, data TEXT NOT NULL, UNIQUE(task_id,seq));
       CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS local_state(key TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS learned_events(key TEXT PRIMARY KEY);
@@ -41,6 +42,20 @@ export class Store {
       CREATE INDEX IF NOT EXISTS source_applications_task ON source_applications(task_id);
       CREATE INDEX IF NOT EXISTS memories_scope_title ON memories(scope, lower(title));
       CREATE INDEX IF NOT EXISTS scheduled_runs_job ON scheduled_runs(job_id, started_at DESC);`);
+      // v0.3.5 safe additive migrations: dedicated tasks.event_seq + indexed events.type to eliminate monolithic blob write amplification & JSON-scan queries
+      try {
+        const taskCols = new Set(this.db.prepare('PRAGMA table_info(tasks)').all().map(c => c.name));
+        if (!taskCols.has('event_seq')) {
+          this.db.exec('ALTER TABLE tasks ADD COLUMN event_seq INTEGER NOT NULL DEFAULT 0;');
+          this.db.exec("UPDATE tasks SET event_seq = COALESCE(json_extract(data, '$.eventSeq'), 0) WHERE event_seq = 0;");
+        }
+        const evCols = new Set(this.db.prepare('PRAGMA table_info(events)').all().map(c => c.name));
+        if (!evCols.has('type')) {
+          this.db.exec('ALTER TABLE events ADD COLUMN type TEXT;');
+          this.db.exec("UPDATE events SET type = json_extract(data, '$.type') WHERE type IS NULL;");
+        }
+        this.db.exec('CREATE INDEX IF NOT EXISTS events_task_type_seq ON events(task_id, type, seq);');
+      } catch {}
       // Memory 3.0 safe additive migration for bi-temporal lifecycle, importance & access reinforcement
       try {
         const memCols = new Set(this.db.prepare('PRAGMA table_info(memories)').all().map(c => c.name));
@@ -162,23 +177,61 @@ export class Store {
     }
     return stmt;
   }
-  getTask(id) { return parse(this._stmt('SELECT data FROM tasks WHERE id=?').get(id)); }
+  _splitTaskForStorage(task) {
+    if (!task || typeof task !== 'object') return { slim: task, initialSnapshot: undefined, importManifest: undefined };
+    const { initialSnapshot, importManifest, ...slim } = task;
+    return { slim, initialSnapshot, importManifest };
+  }
+  _persistTaskSnapshots(taskId, initialSnapshot, importManifest) {
+    if (initialSnapshot === undefined && importManifest === undefined) return;
+    const prev = this._stmt('SELECT initial_snapshot, import_manifest FROM task_snapshots WHERE task_id=?').get(taskId);
+    const nextInit = initialSnapshot !== undefined ? (initialSnapshot === null ? null : json(initialSnapshot)) : (prev?.initial_snapshot ?? null);
+    const nextManifest = importManifest !== undefined ? (importManifest === null ? null : json(importManifest)) : (prev?.import_manifest ?? null);
+    this._stmt('INSERT INTO task_snapshots(task_id, initial_snapshot, import_manifest) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET initial_snapshot=excluded.initial_snapshot, import_manifest=excluded.import_manifest')
+      .run(taskId, nextInit, nextManifest);
+  }
+  _hydrateTaskRow(row, { includeSnapshots = true } = {}) {
+    if (!row) return undefined;
+    const task = safeParse(row);
+    if (!task) return undefined;
+    if (row.event_seq !== undefined && row.event_seq !== null) {
+      task.eventSeq = Math.max(Number(task.eventSeq || 0), Number(row.event_seq || 0));
+    }
+    if (includeSnapshots) {
+      if (task.initialSnapshot === undefined && row.initial_snapshot) {
+        try { task.initialSnapshot = JSON.parse(row.initial_snapshot); } catch {}
+      }
+      if (task.importManifest === undefined && row.import_manifest) {
+        try { task.importManifest = JSON.parse(row.import_manifest); } catch {}
+      }
+    }
+    return task;
+  }
+  getTask(id) {
+    const row = this._stmt('SELECT t.data, t.event_seq, s.initial_snapshot, s.import_manifest FROM tasks t LEFT JOIN task_snapshots s ON s.task_id=t.id WHERE t.id=?').get(id);
+    return this._hydrateTaskRow(row, { includeSnapshots: true });
+  }
   requireTask(id) { const task = this.getTask(id); if (!task) throw Object.assign(new Error('Task not found'), { code: 'TASK_NOT_FOUND' }); return task; }
-  listTasks() { return this._stmt('SELECT data FROM tasks ORDER BY rowid DESC').all().map(safeParse).filter(Boolean); }
+  listTasks() {
+    return this._stmt('SELECT t.data, t.event_seq, s.initial_snapshot, s.import_manifest FROM tasks t LEFT JOIN task_snapshots s ON s.task_id=t.id ORDER BY t.rowid DESC')
+      .all().map(row => this._hydrateTaskRow(row, { includeSnapshots: true })).filter(Boolean);
+  }
   listTaskSummaries() {
-    return this._stmt("SELECT json_remove(data, '$.initialSnapshot', '$.importManifest') AS data FROM tasks ORDER BY rowid DESC").all().map(safeParse).filter(Boolean);
+    return this._stmt("SELECT json_remove(data, '$.initialSnapshot', '$.importManifest') AS data, event_seq FROM tasks ORDER BY rowid DESC")
+      .all().map(row => this._hydrateTaskRow(row, { includeSnapshots: false })).filter(Boolean);
   }
   hasNativeFileEdits(taskId) {
-    return Boolean(this._stmt("SELECT 1 FROM events WHERE task_id=? AND json_extract(data,'$.type')='tool.completed' AND json_extract(data,'$.data.name') IN ('repo.write','repo.patch') LIMIT 1").get(taskId));
+    return Boolean(this._stmt("SELECT 1 FROM events WHERE task_id=? AND type='tool.completed' AND json_extract(data,'$.data.name') IN ('repo.write','repo.patch') LIMIT 1").get(taskId));
   }
   hasRemovedMessage(taskId, messageId) {
-    return Boolean(this._stmt("SELECT 1 FROM events WHERE task_id=? AND json_extract(data,'$.type')='user.message.removed' AND json_extract(data,'$.data.id')=? LIMIT 1").get(taskId, messageId));
+    return Boolean(this._stmt("SELECT 1 FROM events WHERE task_id=? AND type='user.message.removed' AND json_extract(data,'$.data.id')=? LIMIT 1").get(taskId, messageId));
   }
   createTask(task) {
     return this.transaction(() => {
-      // This check belongs in the same transaction as insertion: concurrent callers
-      // may both have awaited filesystem capture before arriving here.
-      for (const existing of this.listTasks()) {
+      // Lightweight indexed/columnar workspace-overlap check (never parses full task snapshots under BEGIN IMMEDIATE)
+      const existingRows = this._stmt("SELECT id, json_extract(data,'$.workspace') AS workspace, json_extract(data,'$.status') AS status FROM tasks").all();
+      for (const existing of existingRows) {
+        if (!existing.workspace) continue;
         const overlaps = existing.workspace === task.workspace || existing.workspace.startsWith(task.workspace + sep) || task.workspace.startsWith(existing.workspace + sep);
         if (!overlaps) continue;
         const unresolved = this.getOperations(existing.id).some(operation => !['succeeded', 'failed'].includes(operation.status));
@@ -192,18 +245,22 @@ export class Store {
         task.providerNotBefore = { ...(parent.providerNotBefore || {}) };
         this._writeCrew(crew);
       }
-      this.db.prepare('INSERT INTO tasks(id,data) VALUES(?,?)').run(task.id, json(task));
+      const { slim, initialSnapshot, importManifest } = this._splitTaskForStorage(task);
+      const initSeq = Number(slim.eventSeq || 0);
+      this._stmt('INSERT INTO tasks(id,data,event_seq) VALUES(?,?,?)').run(task.id, json(slim), initSeq);
+      this._persistTaskSnapshots(task.id, initialSnapshot, importManifest);
       this._appendEvent(task.id, 'task.created', { title: task.title });
       return this.getTask(task.id);
     });
   }
   _appendEvent(taskId, type, data = {}, time = new Date().toISOString()) {
-    const task = this.requireTask(taskId);
-    const seq = (task.eventSeq || 0) + 1;
+    // Fast path: increment dedicated tasks.event_seq without reading, parsing, or rewriting tasks.data blob!
+    const row = this._stmt("SELECT event_seq, COALESCE(json_extract(data,'$.eventSeq'),0) AS jseq FROM tasks WHERE id=?").get(taskId);
+    if (!row) throw Object.assign(new Error('Task not found'), { code: 'TASK_NOT_FOUND' });
+    const seq = Math.max(Number(row.event_seq || 0), Number(row.jseq || 0)) + 1;
     const event = { taskId, seq, type, time, data };
-    const inserted = this._stmt('INSERT INTO events(task_id,seq,data) VALUES(?,?,?)').run(taskId, seq, json(event));
-    task.eventSeq = seq;
-    this._stmt('UPDATE tasks SET data=? WHERE id=?').run(json(task), taskId);
+    const inserted = this._stmt('INSERT INTO events(task_id,seq,type,data) VALUES(?,?,?,?)').run(taskId, seq, type, json(event));
+    this._stmt('UPDATE tasks SET event_seq=? WHERE id=?').run(seq, taskId);
     return { id: Number(inserted.lastInsertRowid), ...event };
   }
   appendEvent(taskId, type, data = {}) { return this.transaction(() => this._appendEvent(taskId, type, data)); }
@@ -226,10 +283,12 @@ export class Store {
         const seq = (updated.eventSeq || 0) + 1;
         const payload = typeof data === 'function' ? data(updated) : data;
         const event = { taskId: id, seq, type, time: updated.updatedAt, data: payload };
-        this._stmt('INSERT INTO events(task_id,seq,data) VALUES(?,?,?)').run(id, seq, json(event));
+        this._stmt('INSERT INTO events(task_id,seq,type,data) VALUES(?,?,?,?)').run(id, seq, type, json(event));
         updated.eventSeq = seq;
       }
-      this._stmt('UPDATE tasks SET data=? WHERE id=?').run(json(updated), id);
+      const { slim, initialSnapshot, importManifest } = this._splitTaskForStorage(updated);
+      this._stmt('UPDATE tasks SET data=?, event_seq=? WHERE id=?').run(json(slim), Number(updated.eventSeq || 0), id);
+      this._persistTaskSnapshots(id, initialSnapshot, importManifest);
       return updated;
     });
   }
@@ -242,7 +301,7 @@ export class Store {
   }
   latestModelResponse(taskId) {
     const row = this._stmt(`SELECT json_extract(data,'$.data.response') AS reply FROM events
-      WHERE task_id=? AND json_extract(data,'$.type')='model.response'
+      WHERE task_id=? AND type='model.response'
       AND coalesce(json_extract(data,'$.data.superseded'),0)=0 ORDER BY seq DESC LIMIT 1`).get(taskId);
     return row?.reply ? JSON.parse(row.reply) : null;
   }
@@ -280,7 +339,9 @@ export class Store {
   }
   _writeTask(task) {
     task.version = (task.version || 0) + 1; task.updatedAt = new Date().toISOString();
-    this.db.prepare('UPDATE tasks SET data=? WHERE id=?').run(json(task), task.id);
+    const { slim, initialSnapshot, importManifest } = this._splitTaskForStorage(task);
+    this._stmt('UPDATE tasks SET data=?, event_seq=? WHERE id=?').run(json(slim), Number(task.eventSeq || 0), task.id);
+    this._persistTaskSnapshots(task.id, initialSnapshot, importManifest);
     return task;
   }
   putCrew(crew, eventType) {
@@ -494,6 +555,7 @@ export class Store {
     this.db.prepare('DELETE FROM crews WHERE parent_id=?').run(taskId);
     this.db.prepare('DELETE FROM operations WHERE task_id=?').run(taskId);
     this.db.prepare('DELETE FROM events WHERE task_id=?').run(taskId);
+    this.db.prepare('DELETE FROM task_snapshots WHERE task_id=?').run(taskId);
     this.db.prepare('DELETE FROM tasks WHERE id=?').run(taskId);
   }
   purgeTask(taskId) {

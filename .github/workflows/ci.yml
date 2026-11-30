@@ -51,6 +51,9 @@ jobs:
       - name: Run E2E smoke suite
         run: npm run smoke
 
+      - name: Run 19-layer deep browser UX, live thinking & WCAG smoke gauntlet
+        run: npm run smoke:deep
+
       - name: Run self-optimization & overseer benchmark
         run: npm run bench:self-opt
 

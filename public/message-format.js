@@ -426,8 +426,23 @@ function renderFileCard(file) {
   return `<div class="file-card"><div class="file-card-header"><span class="file-card-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h5.5L13 6v7.5H4z"/><path d="M9.5 2.5V6H13"/></svg></span><span class="file-card-path">${messageEscape(file.path)}</span>${lineCount}${truncNote}<span class="file-card-actions"><button type="button" class="code-copy" data-copy-code data-copy-full-id="${copyId}" aria-label="Copy file content">Copy</button>${previewBtn}</span></div><pre class="message-code hljs file-card-code" tabindex="0" role="region" aria-label="Contents of ${messageEscape(file.path)}"><code>${highlighted}</code></pre></div>`;
 }
 
+const FORMAT_BODY_CACHE = new Map();
+const FORMAT_BODY_CACHE_MAX = 400;
+
 function formatMessageBody(text, markdown = false) {
-  return String(text ?? '').split(/(```[\s\S]*?(?:```|$))/g).filter(Boolean).map(part => {
+  const raw = String(text ?? '');
+  const canCache = raw.length <= 65536 && !raw.includes('```mermaid');
+  const cacheKey = canCache ? `${markdown ? '1' : '0'}:${raw}` : '';
+  if (canCache) {
+    const hit = FORMAT_BODY_CACHE.get(cacheKey);
+    if (hit !== undefined) {
+      // Refresh LRU recency
+      FORMAT_BODY_CACHE.delete(cacheKey);
+      FORMAT_BODY_CACHE.set(cacheKey, hit);
+      return hit;
+    }
+  }
+  const rendered = raw.split(/(```[\s\S]*?(?:```|$))/g).filter(Boolean).map(part => {
     if (!part.startsWith('```')) return markdown ? messageMarkdown(part) : `<div class="message-text">${messageEscape(part)}</div>`;
     const match = /^```([^\n]*)\n?/.exec(part);
     const language = match[1].trim().slice(0, 32) || '';
@@ -463,4 +478,12 @@ function formatMessageBody(text, markdown = false) {
     const collapsedCls = startCollapsed ? ' is-collapsed' : '';
     return `<div class="message-code-block${collapsedCls}"><div class="message-code-header"><span class="code-lang-group"><span class="message-code-lang">${messageEscape(displayLang)}</span>${lineLabel}</span><span class="code-header-actions">${previewCodeBtn}${collapseBtn}${wrapBtn}<button type="button" class="code-copy" data-copy-code aria-label="Copy code block">Copy</button></span></div><pre class="message-code hljs${numberedCls}" tabindex="0" role="region" aria-label="Code block"><code>${numbered}</code></pre></div>`;
   }).join('');
+  if (canCache) {
+    if (FORMAT_BODY_CACHE.size >= FORMAT_BODY_CACHE_MAX) {
+      const oldest = FORMAT_BODY_CACHE.keys().next().value;
+      if (oldest !== undefined) FORMAT_BODY_CACHE.delete(oldest);
+    }
+    FORMAT_BODY_CACHE.set(cacheKey, rendered);
+  }
+  return rendered;
 }

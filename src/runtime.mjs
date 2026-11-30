@@ -705,18 +705,23 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   const recent = hotHistory.slice(-120);
   const recentCutoff = Math.max(0, recent.length - 30);
   const included = new Set();
+  // O(N) incremental byte accounting instead of O(N^2) full-context JSON.stringify per event/file
+  let approxBytes = size(context);
   const addEvent = (event, tier) => {
     const compacted = compactEvent(event, tier);
+    const delta = size(compacted) + 1;
+    if (approxBytes + delta > byteLimit - 2048) return;
     context.history.unshift(compacted);
-    if (size(context) > byteLimit - 2048) { context.history.shift(); return; }
+    approxBytes += delta;
     included.add(event);
   };
-  // Observation Masking Cascade (The Complexity Trap / Factory.ai SOTA):
-  // Keep the freshest 6 retrieval outputs verbatim at tier 0 (and at most 1 full read per path),
-  // while masking stale duplicate reads and older bulky tool outputs into compact audit stubs.
+  // Prefix-cache-stable Observation Masking Cascade:
+  // Mask older retrieval outputs in stable 8-event windows (bucketed by total recent retrievals)
+  // rather than shifting the exact cutoff every single turn, preserving OpenAI/Gemini/Anthropic prefix caches.
   let keptBrowserSnapshots = 0;
   let keptRetrievals = 0;
   let maskedToolCount = 0;
+  const retrievalWindow = 6;
   const seenReadPaths = new Set();
   for (const event of [...recent].reverse()) {
     if (event.type !== 'tool.completed') continue;
@@ -730,7 +735,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
         : '';
       const isDuplicateRead = Boolean(readKey && seenReadPaths.has(readKey));
       if (readKey) seenReadPaths.add(readKey);
-      const tier = (isDuplicateRead || keptRetrievals >= 6) ? 1 : 0;
+      const tier = (isDuplicateRead || keptRetrievals >= retrievalWindow) ? 1 : 0;
       if (tier === 1) maskedToolCount += 1;
       else keptRetrievals += 1;
       addEvent(event, tier);
@@ -758,32 +763,50 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     if (file.content === null) continue;
     const next = { ...file };
     const previous = context.files[i];
-    context.files[i] = next;
+    const delta = size(next) - size(previous);
     const cap = prioritizedSet.has(file.path) ? byteLimit * 0.78 : opportunisticCap;
-    if (size(context) > cap) context.files[i] = previous;
+    if (approxBytes + delta <= cap) {
+      context.files[i] = next;
+      approxBytes += delta;
+    }
   }
-  for (const event of [...recent].reverse()) {
+  for (let idx = recent.length - 1; idx >= 0; idx--) {
+    const event = recent[idx];
     if (included.has(event)) continue;
-    const idx = recent.indexOf(event);
     const tier = idx < recentCutoff ? 1 : 0;
     if (tier >= 1 && event.type === 'tool.completed') maskedToolCount += 1;
     const compacted = compactEvent(event, tier);
-    if (size(compacted) > 36 * 1024) continue;
+    const evBytes = size(compacted);
+    if (evBytes > 36 * 1024) continue;
+    if (approxBytes + evBytes + 1 > byteLimit - 2048) continue;
     context.history.unshift(compacted);
-    if (size(context) > byteLimit - 2048) { context.history.shift(); continue; }
+    approxBytes += evBytes + 1;
     included.add(event);
   }
   context.history.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
   if (maskedToolCount > 0) manifest.maskedToolCount = maskedToolCount;
+  const originalByPath = new Map(files.map(original => [original.path, original]));
   const refreshManifest = () => {
     manifest.includedFiles = context.files.filter(file => !file.omitted && file.content !== null).map(file => file.path);
-    manifest.omittedFiles = context.files.filter(file => file.omitted || file.content === null).map(file => ({ path: file.path, reason: files.find(original => original.path === file.path)?.content === null ? 'binary content unsupported in model context' : 'context byte budget' }));
+    manifest.omittedFiles = context.files.filter(file => file.omitted || file.content === null).map(file => ({ path: file.path, reason: originalByPath.get(file.path)?.content === null ? 'binary content unsupported in model context' : 'context byte budget' }));
     manifest.includedEventIds = context.history.map(event => event.id);
     manifest.omittedEventCount = Math.max(0, totalHistoryCount - context.history.length);
   };
   refreshManifest();
-  while (size(context) > byteLimit && context.history.length) { context.history.shift(); refreshManifest(); }
-  if (size(context) > byteLimit) {
+  let exactBytes = size(context);
+  if (exactBytes > byteLimit && context.history.length) {
+    while (exactBytes > byteLimit && context.history.length) {
+      const removed = context.history.shift();
+      exactBytes -= size(removed);
+      if (exactBytes <= byteLimit) {
+        refreshManifest();
+        exactBytes = size(context);
+      }
+    }
+    refreshManifest();
+    exactBytes = size(context);
+  }
+  if (exactBytes > byteLimit) {
     for (const file of [...context.files].sort((a, b) => {
       const ap = prioritizedSet.has(a.path) ? 1 : 0;
       const bp = prioritizedSet.has(b.path) ? 1 : 0;
@@ -791,28 +814,31 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
       return (b.content?.length || 0) - (a.content?.length || 0);
     })) {
       if (file.content === null) continue;
-      file.content = null; file.omitted = true; refreshManifest();
-      if (size(context) <= byteLimit) break;
+      file.content = null; file.omitted = true;
+      refreshManifest();
+      exactBytes = size(context);
+      if (exactBytes <= byteLimit) break;
     }
   }
   // If an imported multi-turn conversation's historical followups push mandatory context over budget,
   // trim the oldest imported followups from the projected payload (they remain in SQLite & workingSummary).
-  if (size(context) > byteLimit && Array.isArray(context.task?.followups) && context.task.followups.some(f => f?.source === 'import')) {
+  if (exactBytes > byteLimit && Array.isArray(context.task?.followups) && context.task.followups.some(f => f?.source === 'import')) {
     const trimmed = [...context.task.followups];
-    while (size(context) > byteLimit) {
+    while (exactBytes > byteLimit) {
       const importIdx = trimmed.findIndex(f => f?.source === 'import');
       if (importIdx < 0) break;
       trimmed.splice(importIdx, 1);
       context.task.followups = trimmed;
       refreshManifest();
+      exactBytes = size(context);
     }
   }
   // Account for the manifest's own size field, and never truncate the task contract.
-  manifest.bytes = size(context);
+  manifest.bytes = exactBytes;
   manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
   manifest.bytes = size(context);
   manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
-  if (size(context) > byteLimit) throw fault('CONTEXT_LIMIT', `Mandatory task context and file manifest exceed the ${Math.round(byteLimit / 1024)} KiB context budget; narrow the task.`);
+  if (manifest.bytes > byteLimit) throw fault('CONTEXT_LIMIT', `Mandatory task context and file manifest exceed the ${Math.round(byteLimit / 1024)} KiB context budget; narrow the task.`);
   if (effectiveTransparency) context.transparency = effectiveTransparency;
   return context;
 }
@@ -1784,10 +1810,10 @@ export class Runtime {
   }
   getOperations(id) { return this.store.getOperations(id); }
   async snapshotTask(id) { return taskSnapshot(this.getTask(id).workspace); }
-  _memoriesForTask(task) {
+  _memoriesForTask(task, { trackAccess = false } = {}) {
     if (!task || task.fixtureId || task.crewMember) return [];
     if (this.getPrivacy().settings?.ephemeralSession === true) return [];
-    try { return this.memory.relevantForTask(task, { limit: 6, maxChars: 1800 }); }
+    try { return this.memory.relevantForTask(task, { limit: 6, maxChars: 1800, trackAccess }); }
     catch { return []; }
   }
   autoLearnFromTask(id) {
@@ -2198,6 +2224,20 @@ export class Runtime {
       if (this.runs.get(id) === entry) this.runs.delete(id);
       this._liveTurn.delete(id);
       this._abortTaskSubagents(id);
+      try {
+        const settled = this.store.getTask(id);
+        if (settled && ['completed', 'cancelled', 'failed'].includes(settled.status)) {
+          this._cleanupTaskSubagents(id).catch(() => {});
+        }
+      } catch {}
+      if (this._vizTokens && this._vizTokens.size > 200) {
+        const oldest = this._vizTokens.keys().next().value;
+        if (oldest !== undefined) this._vizTokens.delete(oldest);
+      }
+      if (this._lastAutoTune && this._lastAutoTune.size > 200) {
+        const oldest = this._lastAutoTune.keys().next().value;
+        if (oldest !== undefined) this._lastAutoTune.delete(oldest);
+      }
     });
     return entry.promise;
   }
@@ -2258,7 +2298,7 @@ export class Runtime {
         files: snapshot.files,
         snapshotHash: snapshot.snapshotHash,
         learning: this.getLearning(),
-        memories: this._memoriesForTask(currentTask),
+        memories: this._memoriesForTask(currentTask, { trackAccess: currentTask.calls === 0 }),
         transparency: currentTask.fixtureId ? null : this.getTransparencyConfig()
       });
       try { context = buildTurnContext(task); }

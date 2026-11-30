@@ -229,6 +229,9 @@ function isSamplingLockedModel(provider, effort = 'medium') {
   const base = model.includes('/') ? model.split('/').pop() : model;
   if (/^(?:o1|o3|o4)(?:$|-)/.test(base)) return true;
   if (/^gpt-[56](?:$|[.-])/.test(base)) return true;
+  if (/^gemini-(?:3|4)(?:$|[.-])/.test(base)) return true;
+  const eff = String(effort || 'medium').toLowerCase();
+  if ((eff === 'high' || eff === 'max') && /(?:^|\/|:)claude(?:$|-|_|\.)/.test(model)) return true;
   const proto = String(provider?.protocol || '').toLowerCase();
   if (proto === 'cli' || proto.startsWith('acp')) return true;
   return false;

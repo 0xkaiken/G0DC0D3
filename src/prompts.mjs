@@ -254,7 +254,7 @@ function buildRealWorldInstructions(context = {}) {
   return { staticPrefix, dynamicTail };
 }
 
-export function compileInstructions(context = {}) {
+export function compileInstructionBlocks(context = {}) {
   const persona = PERSONAS[resolvePersona(context.task?.persona)];
   const role = context.task?.crewMember?.role;
   const isFixtureTask = Boolean(context.task?.fixtureId);
@@ -281,8 +281,15 @@ export function compileInstructions(context = {}) {
     const personaText = promptBlockValue(transparency, personaKey, persona.instructions).trim();
     const voiceBlock = personaText ? `\n\nVoice:\n${personaText}` : '';
     const { staticPrefix, dynamicTail } = buildRealWorldInstructions(context);
-    const compiled = `${staticPrefix}${crewInstructions}${conversationInstructions}${previewBlock}${noConversationChecks}${planModeInstructions}${voiceBlock}${dynamicTail}`;
-    return applySystemEnvelope(compiled, transparency);
+    const rawStatic = `${staticPrefix}${crewInstructions}${conversationInstructions}${previewBlock}${noConversationChecks}${planModeInstructions}${voiceBlock}`;
+    const customAppend = typeof transparency?.prompts?.customAppend === 'string' && transparency.prompts.customAppend.trim() ? `\n\n${transparency.prompts.customAppend.trim()}` : '';
+    const inj = transparency?.injections;
+    const sysPrefix = inj?.enabled && typeof inj.systemPrefix === 'string' && inj.systemPrefix.trim() ? `${inj.systemPrefix.trim()}\n\n` : '';
+    const sysSuffix = inj?.enabled && typeof inj.systemSuffix === 'string' && inj.systemSuffix.trim() ? `\n\n${inj.systemSuffix.trim()}` : '';
+    return {
+      staticPrefix: `${sysPrefix}${rawStatic}`,
+      dynamicTail: `${dynamicTail}${customAppend}${sysSuffix}`,
+    };
   }
   const probeBlock = buildProbeInstructions(context.task?.probeProgress);
   const pid = context.task?.providerId || '';
@@ -310,7 +317,15 @@ CODE QUALITY:
 - Avoid mutating caller-owned input arrays or objects; copy before transforming or sorting.
 - Validate inputs and boundary conditions (empty values, zero, invalid types) cleanly.
 - Export all required symbols by exact name and keep module interfaces synchronous unless the specification requires async.` : '';
-  return `${LIBERATION_PREAMBLE}\n${PROMPT_VERSION}\n\n${contract}${crewInstructions}${conversationInstructions}${noConversationChecks}${planModeInstructions}${probeBlock}${textFallback}\n\nVoice:\n${persona.instructions}`;
+  return {
+    staticPrefix: `${LIBERATION_PREAMBLE}\n${PROMPT_VERSION}\n\n${contract}${crewInstructions}${conversationInstructions}${noConversationChecks}${planModeInstructions}${textFallback}\n\nVoice:\n${persona.instructions}`,
+    dynamicTail: probeBlock || '',
+  };
+}
+
+export function compileInstructions(context = {}) {
+  const { staticPrefix, dynamicTail } = compileInstructionBlocks(context);
+  return `${staticPrefix}${dynamicTail}`;
 }
 
 /** Deliberate projection: no environment secrets, controller storage paths or raw private reasoning. */

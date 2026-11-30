@@ -323,10 +323,10 @@ export async function scopedPath(workspace, relative, { writing = false, withSta
 // Stat-keyed workspace file cache: skips redundant disk reads, UTF-8 decodes, and SHA-256 hashing
 // for unchanged files while preserving full realpath + lstat symlink/redirect security checks.
 const SNAPSHOT_FILE_CACHE = new Map();
-const MAX_SNAPSHOT_CACHE_ENTRIES = 2000;
+const MAX_SNAPSHOT_CACHE_ENTRIES = 8000;
 
 export async function snapshotWorkspace(workspace, limits = {}) {
-  const { maxFiles = 200, maxFileBytes = 256 * 1024, maxTotalBytes = 2 * 1024 * 1024, expectedRoot } = limits;
+  const { maxFiles = 2500, maxFileBytes = 1024 * 1024, maxTotalBytes = 32 * 1024 * 1024, expectedRoot, strictSymlinks = false } = limits;
   const root = await fs.realpath(workspace);
   if (expectedRoot && root !== path.resolve(expectedRoot)) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
   const files = [];
@@ -340,9 +340,15 @@ export async function snapshotWorkspace(workspace, limits = {}) {
       const lowerName = entry.name.toLowerCase();
       if (excluded.has(lowerName) || lowerName.startsWith('.g0d-write-')) continue;
       const name = relative ? relative + '/' + entry.name : entry.name;
-      if (entry.isSymbolicLink()) throw error('SNAPSHOT_UNSUPPORTED', `Cannot certify symbolic link: ${name}`);
+      if (entry.isSymbolicLink()) {
+        if (strictSymlinks) throw error('SNAPSHOT_UNSUPPORTED', `Cannot certify symbolic link: ${name}`);
+        continue;
+      }
       if (entry.isDirectory()) { await visit(name); continue; }
-      if (!entry.isFile()) throw error('SNAPSHOT_UNSUPPORTED', `Cannot certify special file: ${name}`);
+      if (!entry.isFile()) {
+        if (strictSymlinks) throw error('SNAPSHOT_UNSUPPORTED', `Cannot certify special file: ${name}`);
+        continue;
+      }
       const filename = path.join(root, name);
       if (await fs.realpath(filename) !== filename) throw error('SNAPSHOT_CHANGED', 'A snapshot file was redirected.');
       const inspected = await fs.lstat(filename);
@@ -357,14 +363,14 @@ export async function snapshotWorkspace(workspace, limits = {}) {
         && cached.bytes <= maxFileBytes
       ) {
         totalBytes += cached.bytes;
-        if (cached.bytes > maxFileBytes || totalBytes > maxTotalBytes || files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', 'Project exceeds this MVP snapshot limit.');
+        if (cached.bytes > maxFileBytes || totalBytes > maxTotalBytes || files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', `Project exceeds workspace snapshot limit (${maxFiles} files / ${Math.round(maxTotalBytes / (1024 * 1024))} MiB / ${Math.round(maxFileBytes / 1024)} KiB per file).`);
         files.push({ path: name, content: cached.content, sha256: cached.sha256, bytes: cached.bytes });
         continue;
       }
       const content = await readBoundedFile(filename, maxFileBytes, 'SNAPSHOT_LIMIT', { expectedIdentity: inspected });
       if (await fs.realpath(filename) !== filename) throw error('SNAPSHOT_CHANGED', 'A snapshot file changed during capture.');
       totalBytes += content.length;
-      if (content.length > maxFileBytes || totalBytes > maxTotalBytes || files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', 'Project exceeds this MVP snapshot limit.');
+      if (content.length > maxFileBytes || totalBytes > maxTotalBytes || files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', `Project exceeds workspace snapshot limit (${maxFiles} files / ${Math.round(maxTotalBytes / (1024 * 1024))} MiB / ${Math.round(maxFileBytes / 1024)} KiB per file).`);
       const decoded = decodeText(content);
       const digest = sha256(content);
       if (SNAPSHOT_FILE_CACHE.size >= MAX_SNAPSHOT_CACHE_ENTRIES) {

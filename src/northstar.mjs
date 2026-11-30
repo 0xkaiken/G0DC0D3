@@ -126,6 +126,8 @@ export function extractMetric(output, { metricMode = 'regex', metricPattern = ''
     return null;
   }
   const pattern = String(metricPattern || '').trim() || '([0-9]+(?:\\.[0-9]+)?)';
+  // Reject overly long or nested-quantifier ReDoS patterns before compiling
+  if (pattern.length > 256 || /\([^)]*[+*][^)]*\)[+*{]/.test(pattern)) return null;
   let re;
   try {
     re = new RegExp(pattern, 'gim');
@@ -134,7 +136,8 @@ export function extractMetric(output, { metricMode = 'regex', metricPattern = ''
   }
   let lastVal = null;
   let m;
-  while ((m = re.exec(text)) !== null) {
+  let steps = 0;
+  while ((m = re.exec(text)) !== null && ++steps <= 500) {
     const rawNum = m[1] !== undefined ? m[1] : m[0];
     const cleaned = String(rawNum).replace(/,/g, '').trim();
     if (cleaned !== '') {
@@ -231,7 +234,7 @@ export function normalizeNorthStarInput(input = {}) {
   };
 }
 
-async function runShellCommand(command, cwd, { timeoutMs = 120_000, signal = null, sandbox = true, network = false, localOnly = false } = {}) {
+export async function runShellCommand(command, cwd, { timeoutMs = 120_000, signal = null, sandbox = true, network = false, localOnly = false } = {}) {
   const start = Date.now();
   if (sandbox !== false) {
     // Default fail-closed OS sandbox (macOS Seatbelt / Linux bwrap) so agent-modified code executed
@@ -281,11 +284,19 @@ async function runShellCommand(command, cwd, { timeoutMs = 120_000, signal = nul
   return new Promise((resolve) => {
     const shell = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';
     const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-lc', command];
+    // Strip provider API keys & secret tokens even when sandbox: false (e.g. local GPU/CUDA runs)
+    const scrubbedEnv = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v === undefined) continue;
+      if (/(?:API_KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL|AUTH|PRIVATE_KEY|COOKIE|SESSION_KEY)$/i.test(k)) continue;
+      if (/^(?:OPENAI|ANTHROPIC|GEMINI|GOOGLE_API|OPENROUTER|VENICE|XAI|NOUS|META_AI|HF_TOKEN|HUGGING_?FACE|GITHUB_TOKEN|GH_TOKEN|AWS_SECRET|AWS_SESSION)/i.test(k)) continue;
+      scrubbedEnv[k] = v;
+    }
     const child = spawn(shell, args, {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
-      env: { ...process.env, CI: '1', DO_NOT_TRACK: '1', OTEL_SDK_DISABLED: '1' },
+      env: { ...scrubbedEnv, CI: '1', DO_NOT_TRACK: '1', OTEL_SDK_DISABLED: '1' },
     });
     let stdout = '';
     let stderr = '';
