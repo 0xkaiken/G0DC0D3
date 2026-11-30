@@ -1,0 +1,284 @@
+/* G0DC0D3 Conversation Autopilot UI Controller
+ * Modular controller for right-click Autopilot dialog, live composer countdown banner,
+ * Twin profile sync, and periodic countdown refresh (resilient to HTTP 304 caching).
+ */
+'use strict';
+(() => {
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+  const esc = (v) => (typeof window.G0DApp?.escapeHTML === 'function'
+    ? window.G0DApp.escapeHTML(v)
+    : String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+
+  let dialogTaskId = null;
+  let countdownTimer = null;
+
+  function formatRemaining(expiresAt) {
+    const ms = Date.parse(expiresAt || '') - Date.now();
+    if (!Number.isFinite(ms) || ms <= 0) return '<1m';
+    const totalMin = Math.ceil(ms / 60000);
+    if (totalMin < 60) return `${totalMin}m`;
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  }
+
+  function hasReadyTwinProfile(twin) {
+    if (!twin || typeof twin !== 'object') return false;
+    const p = twin.profile || {};
+    return Number(p.sampleCount || 0) > 0
+      || Boolean(twin.lastSynthesizedAt)
+      || (Boolean(String(p.personaSummary || '').trim()) && Array.isArray(p.styleDirectives) && p.styleDirectives.length > 0 && !String(p.personaSummary).startsWith('Opt-in digital twin prototype.'));
+  }
+
+  function ensureCountdownTicker() {
+    const state = window.G0DApp?.getState?.();
+    const anyActive = Boolean(
+      state?.tasks?.some(t => t?.autopilot?.active) ||
+      window.G0DApp?.getSelectedData?.()?.task?.autopilot?.active
+    );
+    if (anyActive && !countdownTimer) {
+      countdownTimer = setInterval(() => {
+        const curTask = window.G0DApp?.getSelectedData?.()?.task;
+        if (curTask?.autopilot?.active) renderBanner(curTask);
+        // Refresh sidebar countdown badges cleanly even when /api/state returns 304
+        if (typeof window.G0DApp?.renderTasks === 'function') {
+          window.G0DApp.renderTasks();
+        }
+        const stNow = window.G0DApp?.getState?.();
+        const stillAny = Boolean(
+          stNow?.tasks?.some(t => t?.autopilot?.active) ||
+          curTask?.autopilot?.active
+        );
+        if (!stillAny && countdownTimer) {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+        }
+      }, 15000);
+    } else if (!anyActive && countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+  }
+
+  function renderBanner(task) {
+    const banner = $('#autopilot-live-banner');
+    if (!banner) return;
+    const ap = task?.autopilot;
+    if (!task || !ap?.active) {
+      banner.classList.add('hidden');
+      if (banner.dataset.lastHtml !== '') {
+        banner.dataset.lastHtml = '';
+        banner.innerHTML = '';
+      }
+      ensureCountdownTicker();
+      return;
+    }
+    const rem = formatRemaining(ap.expiresAt);
+    const turns = `${Number(ap.turnsCompleted || 0)}/${Number(ap.maxTurns || 40)} turns`;
+    const modeTag = ap.useTwin ? 'Overseer Twin' : 'Goal prompter';
+    const milestoneClip = ap.milestone ? ` · Target: ${ap.milestone.length > 68 ? ap.milestone.slice(0, 65) + '…' : ap.milestone}` : '';
+    const html =
+      `<span class="autopilot-live-dot" aria-hidden="true"></span>` +
+      `<span class="autopilot-live-title">∞ Autopilot</span>` +
+      `<span class="autopilot-live-meta">${esc(`${modeTag} · ${rem} left · ${turns}${milestoneClip}`)}</span>` +
+      `<span class="autopilot-live-actions">` +
+        `<button type="button" class="button button-quiet autopilot-banner-btn" data-autopilot-task="${esc(task.id)}">Configure</button>` +
+        `<button type="button" class="button button-secondary autopilot-banner-btn is-danger" data-stop-autopilot-task="${esc(task.id)}">Stop</button>` +
+      `</span>`;
+    banner.classList.remove('hidden');
+    if (banner.dataset.lastHtml !== html) {
+      banner.dataset.lastHtml = html;
+      banner.innerHTML = html;
+    }
+    ensureCountdownTicker();
+  }
+
+  function syncPresetChips(minutes) {
+    const n = Number(minutes) || 120;
+    $$('#autopilot-dialog [data-ap-preset]').forEach(btn => {
+      const active = Number(btn.dataset.apPreset) === n;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  function updateTwinStatus() {
+    const statusEl = $('#autopilot-twin-status');
+    const synthBtn = $('#autopilot-twin-synth-btn');
+    const state = window.G0DApp?.getState?.();
+    const twin = state?.twinState;
+    const samples = Number(twin?.profile?.sampleCount || 0);
+    const ready = hasReadyTwinProfile(twin);
+    if (statusEl) {
+      if (samples > 0) {
+        statusEl.textContent = `Overseer Twin ready (${samples} local prompt samples · ${twin.profile.preferredEffort || 'medium'} effort).`;
+      } else if (ready) {
+        statusEl.textContent = 'Custom Overseer Twin persona ready (saved locally).';
+      } else {
+        statusEl.textContent = 'No Twin profile synthesized yet — click Synthesize now or customize in Loops → Autopilot.';
+      }
+    }
+    if (synthBtn) {
+      synthBtn.textContent = ready ? '↻ Refresh Twin' : '✦ Synthesize now';
+    }
+  }
+
+  function syncTwinState(nextTwin) {
+    const state = window.G0DApp?.getState?.();
+    if (state && nextTwin && typeof nextTwin === 'object') {
+      state.twinState = nextTwin;
+    }
+    if ($('#autopilot-dialog')?.open) updateTwinStatus();
+  }
+
+  function open(taskId, overrides = {}) {
+    const dlg = $('#autopilot-dialog');
+    if (!dlg || !taskId) return;
+    dialogTaskId = taskId;
+    const selectedData = window.G0DApp?.getSelectedData?.();
+    const state = window.G0DApp?.getState?.();
+    const task = (selectedData?.task?.id === taskId ? selectedData.task : null)
+      || state?.tasks?.find(t => t.id === taskId);
+    const ap = task?.autopilot || null;
+    const title = task?.title || 'this conversation';
+    const targetEl = $('#autopilot-dialog-target');
+    if (targetEl) {
+      targetEl.textContent = `Auto-prompt "${title}" for a set time window or until your stop condition is met.`;
+    }
+    const durationMinutes = Number(overrides.durationMinutes ?? ap?.durationMinutes ?? 120);
+    const minutesInput = $('#autopilot-minutes');
+    if (minutesInput) minutesInput.value = String(durationMinutes);
+    syncPresetChips(durationMinutes);
+    const milestoneInput = $('#autopilot-milestone');
+    if (milestoneInput) milestoneInput.value = ap?.milestone || '';
+    const useTwinEl = $('#autopilot-use-twin');
+    if (useTwinEl) useTwinEl.checked = ap ? Boolean(ap.useTwin) : hasReadyTwinProfile(state?.twinState);
+    const maxTurnsEl = $('#autopilot-max-turns');
+    if (maxTurnsEl) maxTurnsEl.value = String(ap?.maxTurns || Math.min(120, Math.max(12, Math.round(durationMinutes / 3))));
+    const cooldownEl = $('#autopilot-cooldown');
+    if (cooldownEl) cooldownEl.value = String(ap?.cooldownSec ?? 4);
+    const stopCmdEl = $('#autopilot-stop-cmd');
+    if (stopCmdEl) stopCmdEl.value = ap?.stopCommand || '';
+    const pauseHumanEl = $('#autopilot-pause-human');
+    if (pauseHumanEl) pauseHumanEl.checked = ap?.pauseOnUserMessage !== false;
+    const stopBtn = $('#autopilot-stop-btn');
+    if (stopBtn) stopBtn.classList.toggle('hidden', !ap?.active);
+    const submitBtn = $('#autopilot-submit');
+    if (submitBtn) submitBtn.textContent = ap?.active ? 'Update Autopilot' : 'Start Autopilot';
+    const errEl = $('#autopilot-error');
+    if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+    updateTwinStatus();
+    if (!dlg.open) dlg.showModal();
+    milestoneInput?.focus({ preventScroll: true });
+  }
+
+  async function stop(taskId) {
+    if (!taskId) return;
+    try {
+      const res = await window.G0DApp.api(`/api/tasks/${encodeURIComponent(taskId)}/autopilot`, {
+        method: 'DELETE',
+        body: JSON.stringify({ reason: 'Stopped by user' }),
+      });
+      if (window.G0DApp.getSelectedId() === taskId && res?.task) {
+        window.G0DApp.updateSelectedTask?.(res.task);
+        renderBanner(res.task);
+      }
+      window.G0DApp.toast('Conversation Autopilot stopped.');
+      await window.G0DApp.refresh();
+    } catch (err) {
+      window.G0DApp?.toast?.(err?.message || 'Could not stop Autopilot.');
+    }
+  }
+
+  $('#autopilot-dialog')?.addEventListener('click', async (event) => {
+    const presetBtn = event.target.closest('[data-ap-preset]');
+    if (presetBtn) {
+      const mins = Number(presetBtn.dataset.apPreset) || 120;
+      const minEl = $('#autopilot-minutes');
+      if (minEl) minEl.value = String(mins);
+      const maxEl = $('#autopilot-max-turns');
+      if (maxEl) maxEl.value = String(Math.min(120, Math.max(12, Math.round(mins / 3))));
+      syncPresetChips(mins);
+      return;
+    }
+    if (event.target.closest('#autopilot-stop-btn') && dialogTaskId) {
+      const tid = dialogTaskId;
+      $('#autopilot-dialog')?.close();
+      await stop(tid);
+      return;
+    }
+    if (event.target.closest('#autopilot-twin-synth-btn')) {
+      const btn = $('#autopilot-twin-synth-btn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Analyzing…'; }
+      try {
+        const res = await window.G0DApp.api('/api/twin/synthesize', { method: 'POST', body: '{}' });
+        if (res?.twin) syncTwinState(res.twin);
+        const useTwinEl = $('#autopilot-use-twin');
+        if (useTwinEl) useTwinEl.checked = true;
+        const n = Number(res?.twin?.profile?.sampleCount || 0);
+        window.G0DApp.toast(n > 0
+          ? `Overseer Twin synthesized from ${n} local prompts.`
+          : 'Baseline Overseer Twin persona ready — chat more to enrich with your personal style.');
+      } catch (err) {
+        window.G0DApp.toast(err?.message || 'Could not synthesize Twin profile.');
+      } finally {
+        if (btn) btn.disabled = false;
+        updateTwinStatus();
+      }
+    }
+  });
+
+  $('#autopilot-minutes')?.addEventListener('input', (event) => {
+    syncPresetChips(Number(event.target.value));
+  });
+
+  $('#autopilot-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!dialogTaskId) return;
+    const errEl = $('#autopilot-error');
+    const submitBtn = $('#autopilot-submit');
+    if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const durationMinutes = Math.max(1, Math.min(1440, Math.round(Number($('#autopilot-minutes')?.value) || 120)));
+      const payload = {
+        durationMinutes,
+        milestone: ($('#autopilot-milestone')?.value || '').trim(),
+        useTwin: Boolean($('#autopilot-use-twin')?.checked),
+        maxTurns: Math.max(1, Math.min(200, Math.round(Number($('#autopilot-max-turns')?.value) || 40))),
+        cooldownSec: Math.max(0, Math.min(300, Math.round(Number($('#autopilot-cooldown')?.value) || 4))),
+        stopCommand: ($('#autopilot-stop-cmd')?.value || '').trim(),
+        pauseOnUserMessage: Boolean($('#autopilot-pause-human')?.checked),
+      };
+      const res = await window.G0DApp.api(`/api/tasks/${encodeURIComponent(dialogTaskId)}/autopilot`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      $('#autopilot-dialog')?.close();
+      if (window.G0DApp.getSelectedId() === dialogTaskId && res?.task) {
+        window.G0DApp.updateSelectedTask?.(res.task);
+        renderBanner(res.task);
+      }
+      const hrsLabel = durationMinutes >= 60 && durationMinutes % 60 === 0 ? `${durationMinutes / 60}h` : `${durationMinutes}m`;
+      window.G0DApp.toast(`Autopilot active for ${hrsLabel}${payload.useTwin ? ' (Overseer Twin)' : ''}.`);
+      await window.G0DApp.refresh();
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err?.message || 'Could not start Autopilot.';
+        errEl.classList.remove('hidden');
+      }
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
+  window.G0DAutopilot = Object.freeze({
+    formatRemaining,
+    renderBanner,
+    open,
+    stop,
+    syncTwinState,
+    ensureCountdownTicker,
+  });
+})();

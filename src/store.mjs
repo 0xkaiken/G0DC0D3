@@ -23,7 +23,7 @@ export class Store {
     try {
       this.db = new DatabaseSync(join(this.dataDir, 'state.sqlite'));
       this._stmts = new Map();
-      this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=67108864;
+      this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=67108864;
       CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL, event_seq INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS task_snapshots(task_id TEXT PRIMARY KEY, initial_snapshot TEXT, import_manifest TEXT);
       CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, seq INTEGER NOT NULL, type TEXT, data TEXT NOT NULL, UNIQUE(task_id,seq));
@@ -375,14 +375,14 @@ export class Store {
     }
     return { ok: true, events, nextAfterSeq: events.at(-1)?.seq ?? afterSeq, hasMore: rows.length > events.length, truncated: rows.length > events.length || events.some(event => event.truncated), excludedRetrievalTraffic: true };
   }
-  getOperation(id) { return parse(this.db.prepare('SELECT data FROM operations WHERE id=?').get(id)); }
-  getCrew(id) { return parse(this.db.prepare('SELECT data FROM crews WHERE id=?').get(id)); }
-  latestCrew(parentId) { return parse(this.db.prepare('SELECT data FROM crews WHERE parent_id=? ORDER BY rowid DESC LIMIT 1').get(parentId)); }
-  listCrews() { return this.db.prepare('SELECT data FROM crews ORDER BY rowid').all().map(safeParse).filter(Boolean); }
-  listCrewsForParent(parentId) { return this.db.prepare('SELECT data FROM crews WHERE parent_id=? ORDER BY rowid').all(parentId).map(safeParse).filter(Boolean); }
+  getOperation(id) { return parse(this._stmt('SELECT data FROM operations WHERE id=?').get(id)); }
+  getCrew(id) { return parse(this._stmt('SELECT data FROM crews WHERE id=?').get(id)); }
+  latestCrew(parentId) { return parse(this._stmt('SELECT data FROM crews WHERE parent_id=? ORDER BY rowid DESC LIMIT 1').get(parentId)); }
+  listCrews() { return this._stmt('SELECT data FROM crews ORDER BY rowid').all().map(safeParse).filter(Boolean); }
+  listCrewsForParent(parentId) { return this._stmt('SELECT data FROM crews WHERE parent_id=? ORDER BY rowid').all(parentId).map(safeParse).filter(Boolean); }
   _writeCrew(crew) {
     crew.updatedAt = new Date().toISOString();
-    this.db.prepare('INSERT INTO crews(id,parent_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(crew.id, crew.parentId, json(crew));
+    this._stmt('INSERT INTO crews(id,parent_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(crew.id, crew.parentId, json(crew));
     return crew;
   }
   _writeTask(task) {
@@ -507,22 +507,22 @@ export class Store {
     });
   }
   getLocalState(key, fallback = undefined) {
-    const value = safeParse(this.db.prepare('SELECT data FROM local_state WHERE key=?').get(String(key)));
+    const value = safeParse(this._stmt('SELECT data FROM local_state WHERE key=?').get(String(key)));
     return value === undefined ? fallback : value;
   }
   setLocalState(key, value) {
     return this.transaction(() => {
-      this.db.prepare('INSERT INTO local_state(key,data) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data').run(String(key), json(value));
+      this._stmt('INSERT INTO local_state(key,data) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data').run(String(key), json(value));
       return value;
     });
   }
-  getLearning() { return safeParse(this.db.prepare("SELECT data FROM local_state WHERE key='learning'").get()) || emptyLearning(); }
+  getLearning() { return safeParse(this._stmt("SELECT data FROM local_state WHERE key='learning'").get()) || emptyLearning(); }
   recordLearning(key, observations = [], noteIds = []) {
     return this.transaction(() => {
-      if (this.db.prepare('SELECT key FROM learned_events WHERE key=?').get(key)) return this.getLearning();
+      if (this._stmt('SELECT key FROM learned_events WHERE key=?').get(key)) return this.getLearning();
       const learning = applyObservations(this.getLearning(), observations, noteIds);
-      this.db.prepare("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
-      this.db.prepare('INSERT INTO learned_events(key) VALUES(?)').run(key);
+      this._stmt("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
+      this._stmt('INSERT INTO learned_events(key) VALUES(?)').run(key);
       return learning;
     });
   }

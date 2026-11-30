@@ -172,8 +172,12 @@ export function normalizeNorthStarInput(input = {}) {
   const repoPath = String(input.repoPath || '').trim();
   if (!repoPath) throw nsError('Provide a local repository or workspace folder path.');
   const resolvedRepo = path.resolve(repoPath);
-  if (resolvedRepo === path.parse(resolvedRepo).root) {
-    throw nsError('Repository path cannot be the filesystem root.');
+  const forbiddenRoots = ['/etc', '/System', '/Library', '/usr', '/bin', '/sbin', '/var/db', '/var/root', '/private/etc', '/private/var/db', '/private/var/root', '/proc', '/sys', '/dev', '/boot'];
+  if (
+    resolvedRepo === path.parse(resolvedRepo).root ||
+    forbiddenRoots.some(root => resolvedRepo === root || resolvedRepo.startsWith(root + path.sep))
+  ) {
+    throw nsError('Repository path cannot be the filesystem root or a protected system directory.');
   }
 
   const metricMode = VALID_METRIC_MODES.has(String(input.metricMode || 'regex')) ? String(input.metricMode || 'regex') : 'regex';
@@ -395,16 +399,22 @@ function fileMatchesAllowlist(relPath, allowlist) {
   });
 }
 
+const SENSITIVE_SNAPSHOT_FILE_RX = /^(?:\.env(?:\..+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|.*\.jks|.*credentials.*\.json|.*\.npmrc|.*\.netrc)$/i;
+
 async function copyWorkspaceSnapshot(srcDir, dstDir) {
   await fs.mkdir(dstDir, { recursive: true });
   const entries = await fs.readdir(srcDir, { withFileTypes: true });
   for (const entry of entries) {
-    if (['.git', 'node_modules', '.g0dc0d3', 'dist', '.next', '.venv', '__pycache__'].includes(entry.name)) continue;
+    if (entry.isSymbolicLink()) continue;
+    if (['.git', 'node_modules', '.g0dc0d3', 'dist', '.next', '.venv', '__pycache__', '.ssh', '.aws', '.gnupg'].includes(entry.name)) continue;
+    if (SENSITIVE_SNAPSHOT_FILE_RX.test(entry.name)) continue;
     const src = path.join(srcDir, entry.name);
     const dst = path.join(dstDir, entry.name);
     if (entry.isDirectory()) {
       await copyWorkspaceSnapshot(src, dst);
     } else if (entry.isFile()) {
+      const st = await fs.lstat(src).catch(() => null);
+      if (!st || st.isSymbolicLink() || st.size > 8 * 1024 * 1024) continue;
       await fs.copyFile(src, dst);
     }
   }

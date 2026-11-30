@@ -4,16 +4,18 @@ import Speech
 
 final class Dictation {
     private let engine = AVAudioEngine()
-    private let requestLock = NSLock()
+    private let audioQueue = DispatchQueue(label: "com.godmode.dictation.audio")
     private var activeRequest: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var recognizer: SFSpeechRecognizer?
+    private var configObserver: NSObjectProtocol?
 
     private var sessionGen = 0
     private var taskGen = 0
     private var tapped = false
     private var isListening = false
     private var isStopping = false
+    private var onDeviceOnly = false
 
     private var committedText = ""
     private var currentSegmentText = ""
@@ -26,14 +28,19 @@ final class Dictation {
     private var reportHandler: ((String, Bool, String?) -> Void)?
     private var levelHandler: ((Double) -> Void)?
 
+    deinit {
+        removeConfigObserver()
+    }
+
     func cancel() {
         sessionGen += 1
         taskGen += 1
         isListening = false
         isStopping = false
         invalidateTimers()
+        removeConfigObserver()
         stopAudioEngine()
-        clearTask(cancel: true)
+        swapAndFinishRequest(newRequest: nil, cancelTask: true)
         recognizer = nil
         committedText = ""
         currentSegmentText = ""
@@ -44,41 +51,49 @@ final class Dictation {
     }
 
     func finish() -> Bool {
-        guard isListening || activeRequest != nil || task != nil else {
+        guard isListening || task != nil else {
             cancel()
             return false
         }
         isListening = false
         isStopping = true
         invalidateTimers()
+        removeConfigObserver()
         stopAudioEngine()
 
-        // Lock whatever we already heard so trailing Apple cancel errors can never lose words.
         let snapshot = combinedText()
         let currentSession = sessionGen
         let currentTask = taskGen
 
-        requestLock.lock()
-        let req = activeRequest
-        activeRequest = nil
-        requestLock.unlock()
-        req?.endAudio()
-        task?.finish()
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            let req = self.activeRequest
+            self.activeRequest = nil
+            req?.endAudio()
+        }
 
-        // Give Apple Speech up to 650ms to flush the final trailing syllable, then emit cleanly.
-        finishTimer = Timer.scheduledTimer(withTimeInterval: 0.65, repeats: false) { [weak self] _ in
-            guard let self = self, self.sessionGen == currentSession, self.taskGen == currentTask, self.isStopping else { return }
-            let finalText = self.combinedText().isEmpty ? snapshot : self.combinedText()
-            let cb = self.reportHandler
-            self.cancel()
-            cb?(finalText, true, nil)
+        if let activeTask = task {
+            activeTask.finish()
+            finishTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in
+                guard let self = self, self.sessionGen == currentSession, self.taskGen == currentTask, self.isStopping else { return }
+                let finalText = self.combinedText().isEmpty ? snapshot : self.combinedText()
+                let cb = self.reportHandler
+                self.cancel()
+                cb?(finalText, true, nil)
+            }
+        } else {
+            // In between task rotation gap — emit immediately without stalling 600ms
+            let cb = reportHandler
+            cancel()
+            cb?(snapshot, true, nil)
         }
         return true
     }
 
-    func start(onLevel: ((Double) -> Void)? = nil, report: @escaping (String, Bool, String?) -> Void) {
+    func start(onDeviceOnly: Bool = false, onLevel: ((Double) -> Void)? = nil, report: @escaping (String, Bool, String?) -> Void) {
         cancel()
         let current = sessionGen
+        self.onDeviceOnly = onDeviceOnly
         reportHandler = report
         levelHandler = onLevel
         isListening = true
@@ -102,7 +117,7 @@ final class Dictation {
                         }
                         do {
                             try self.startAudioPipeline(session: current)
-                            self.beginRecognitionTask(session: current)
+                            self.beginRecognitionTask(session: current, gracefulOverlap: false)
                         } catch {
                             let msg = error.localizedDescription
                             self.cancel()
@@ -118,29 +133,38 @@ final class Dictation {
         guard let service = SFSpeechRecognizer(locale: Locale.current), service.isAvailable else {
             throw NSError(domain: "Dictation", code: 1, userInfo: [NSLocalizedDescriptionKey: "Speech recognition is unavailable for this language."])
         }
+        if onDeviceOnly && !service.supportsOnDeviceRecognition {
+            throw NSError(domain: "Dictation", code: 3, userInfo: [NSLocalizedDescriptionKey: "On-device speech recognition is required in Local-Only Airgap mode. Enable Dictation in macOS System Settings to download offline speech assets."])
+        }
         recognizer = service
+        try installTapAndStartEngine(session: current)
+        observeConfigChanges(session: current)
+    }
 
+    private func installTapAndStartEngine(session current: Int) throws {
+        stopAudioEngine()
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate > 0 else {
             throw NSError(domain: "Dictation", code: 2, userInfo: [NSLocalizedDescriptionKey: "No microphone is available."])
         }
 
+        // Copy lightweight PCM buffer onto serial audioQueue so CoreAudio real-time thread never blocks on locks
+        // and append() + endAudio() are strictly serialized with zero race condition.
         input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
             guard let self = self else { return }
-            self.requestLock.lock()
-            let req = self.activeRequest
-            self.requestLock.unlock()
-            req?.append(buffer)
-
-            // Lightweight ~12 Hz RMS mic level meter for live waveform feedback
-            let now = CACurrentMediaTime()
-            if now - self.lastLevelAt >= 0.08 {
-                self.lastLevelAt = now
-                let lvl = Dictation.computeRmsLevel(buffer)
-                DispatchQueue.main.async { [weak self] in
-                    guard let self = self, self.sessionGen == current, self.isListening else { return }
-                    self.levelHandler?(lvl)
+            let lvl = Dictation.computeRmsLevel(buffer)
+            guard let copied = Dictation.copyBuffer(buffer) else { return }
+            self.audioQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.activeRequest?.append(copied)
+                let now = CACurrentMediaTime()
+                if now - self.lastLevelAt >= 0.08 {
+                    self.lastLevelAt = now
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self, self.sessionGen == current, self.isListening else { return }
+                        self.levelHandler?(lvl)
+                    }
                 }
             }
         }
@@ -149,31 +173,63 @@ final class Dictation {
         try engine.start()
     }
 
-    private func beginRecognitionTask(session current: Int) {
+    private func observeConfigChanges(session current: Int) {
+        removeConfigObserver()
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self, self.sessionGen == current, self.isListening else { return }
+            // Hardware route changed (e.g. AirPods connected/disconnected) — lock words and re-arm mic cleanly!
+            self.commitCurrentSegment()
+            do {
+                try self.installTapAndStartEngine(session: current)
+                self.beginRecognitionTask(session: current, gracefulOverlap: false)
+            } catch {
+                let finalText = self.combinedText()
+                let cb = self.reportHandler
+                self.cancel()
+                cb?(finalText, true, "Microphone changed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func removeConfigObserver() {
+        if let obs = configObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configObserver = nil
+        }
+    }
+
+    private func beginRecognitionTask(session current: Int, gracefulOverlap: Bool) {
         guard sessionGen == current, isListening, let service = recognizer else { return }
-        clearTask(cancel: true)
-        taskGen += 1
-        let thisTaskGen = taskGen
-        lastSegmentEndTime = 0
+        if !engine.isRunning {
+            do { try installTapAndStartEngine(session: current) } catch {}
+        }
 
         let audio = SFSpeechAudioBufferRecognitionRequest()
-        if service.supportsOnDeviceRecognition { audio.requiresOnDeviceRecognition = true }
+        if service.supportsOnDeviceRecognition || onDeviceOnly {
+            audio.requiresOnDeviceRecognition = true
+        }
         audio.shouldReportPartialResults = true
         audio.taskHint = .dictation
         if #available(macOS 13.0, *) {
             audio.addsPunctuation = true
         }
 
-        requestLock.lock()
-        activeRequest = audio
-        requestLock.unlock()
+        // Swap activeRequest first on serial audioQueue; finish old request gracefully on 48s rotation
+        // so we never chop syllables mid-word!
+        swapAndFinishRequest(newRequest: audio, cancelTask: !gracefulOverlap)
+        taskGen += 1
+        let thisTaskGen = taskGen
+        lastSegmentEndTime = 0
 
-        // Proactively rotate before Apple's ~60s task timeout so long monologues never drop.
         rotationTimer?.invalidate()
         rotationTimer = Timer.scheduledTimer(withTimeInterval: 48.0, repeats: false) { [weak self] _ in
             guard let self = self, self.sessionGen == current, self.taskGen == thisTaskGen, self.isListening else { return }
             self.commitCurrentSegment()
-            self.beginRecognitionTask(session: current)
+            self.beginRecognitionTask(session: current, gracefulOverlap: true)
         }
 
         task = service.recognitionTask(with: audio) { [weak self] result, error in
@@ -181,6 +237,22 @@ final class Dictation {
                 guard let self = self, self.sessionGen == current, self.taskGen == thisTaskGen else { return }
                 self.handleRecognitionCallback(session: current, result: result, error: error)
             }
+        }
+    }
+
+    private func swapAndFinishRequest(newRequest: SFSpeechAudioBufferRecognitionRequest?, cancelTask: Bool) {
+        let outgoingTask = task
+        task = nil
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            let outgoingReq = self.activeRequest
+            self.activeRequest = newRequest
+            outgoingReq?.endAudio()
+        }
+        if cancelTask {
+            outgoingTask?.cancel()
+        } else {
+            outgoingTask?.finish()
         }
     }
 
@@ -199,7 +271,6 @@ final class Dictation {
                 currentSegmentText = raw
                 lastSegmentEndTime = max(lastEnd, lastSegmentEndTime)
             } else if !currentSegmentText.isEmpty {
-                // Apple cleared formattedString on a pause — lock what we already captured!
                 commitCurrentSegment()
             }
 
@@ -212,10 +283,9 @@ final class Dictation {
                     cb?(finalText, true, nil)
                 } else if isListening {
                     reportHandler?(combinedText(), false, nil)
-                    // Seamlessly open a fresh recognition task while AVAudioEngine stays hot.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
                         guard let self = self, self.sessionGen == current, self.isListening else { return }
-                        self.beginRecognitionTask(session: current)
+                        self.beginRecognitionTask(session: current, gracefulOverlap: false)
                     }
                 }
                 return
@@ -242,12 +312,11 @@ final class Dictation {
                 let delay = min(0.5, 0.12 * Double(consecutiveErrors))
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                     guard let self = self, self.sessionGen == current, self.isListening else { return }
-                    self.beginRecognitionTask(session: current)
+                    self.beginRecognitionTask(session: current, gracefulOverlap: false)
                 }
                 return
             }
 
-            // Real fatal error (e.g. audio hardware lost or recognizer unavailable) — keep captured text!
             let finalText = combinedText()
             let cb = reportHandler
             cancel()
@@ -286,18 +355,24 @@ final class Dictation {
         engine.reset()
     }
 
-    private func clearTask(cancel shouldCancel: Bool) {
-        requestLock.lock()
-        let req = activeRequest
-        activeRequest = nil
-        requestLock.unlock()
-        req?.endAudio()
-        if shouldCancel {
-            task?.cancel()
-        } else {
-            task?.finish()
+    private static func copyBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return nil }
+        copy.frameLength = buffer.frameLength
+        let channels = Int(buffer.format.channelCount)
+        let frames = Int(buffer.frameLength)
+        if let src = buffer.floatChannelData, let dst = copy.floatChannelData {
+            for ch in 0..<channels {
+                memcpy(dst[ch], src[ch], frames * MemoryLayout<Float>.size)
+            }
+            return copy
         }
-        task = nil
+        if let src = buffer.int16ChannelData, let dst = copy.int16ChannelData {
+            for ch in 0..<channels {
+                memcpy(dst[ch], src[ch], frames * MemoryLayout<Int16>.size)
+            }
+            return copy
+        }
+        return nil
     }
 
     private static func joinSegments(_ left: String, _ right: String) -> String {
@@ -305,7 +380,6 @@ final class Dictation {
         let b = right.trimmingCharacters(in: .whitespacesAndNewlines)
         if a.isEmpty { return b }
         if b.isEmpty { return a }
-        // Avoid duplicating if the recognizer re-emitted the exact tail.
         if a.lowercased().hasSuffix(b.lowercased()) { return a }
         if b.lowercased().hasPrefix(a.lowercased()) { return b }
         let joiner = (b.first.map { ",.!?;:".contains($0) } == true) ? "" : " "
@@ -319,13 +393,31 @@ final class Dictation {
             .filter { !$0.isEmpty }
     }
 
-    /// Detect Apple's silent utterance reset where formattedString jumps to a fresh phrase after a pause.
+    private static let spokenNumberWords: Set<String> = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+        "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+        "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "seventy",
+        "eighty", "ninety", "hundred", "thousand", "million", "billion", "dollar", "dollars",
+        "percent", "first", "second", "third", "am", "pm", "clock"
+    ]
+
+    private static func isLikelyNumberOrTimeReformat(prevWords: [String], incoming: String) -> Bool {
+        let hasDigits = incoming.rangeOfCharacter(from: .decimalDigits) != nil
+        guard hasDigits else { return false }
+        let numberHits = prevWords.filter { spokenNumberWords.contains($0) }.count
+        return numberHits >= 2 || (numberHits >= 1 && prevWords.count <= 4)
+    }
+
     private static func didUtteranceReset(previous: String, incoming: String, previousEndTs: TimeInterval, incomingStartTs: TimeInterval) -> Bool {
         let prevWords = normalizeWords(previous)
         let nextWords = normalizeWords(incoming)
         guard !prevWords.isEmpty, !nextWords.isEmpty else { return false }
 
-        // If incoming is clearly extending or lightly revising previous, it is NOT a reset.
+        // Guard against Apple Speech reformatting spoken numbers/currencies/times in-place ("one hundred dollars" -> "$100").
+        if isLikelyNumberOrTimeReformat(prevWords: prevWords, incoming: incoming) {
+            return false
+        }
+
         let checkCount = min(2, prevWords.count, nextWords.count)
         var prefixMatches = 0
         for i in 0..<checkCount {
@@ -337,12 +429,10 @@ final class Dictation {
             return false
         }
 
-        // Timestamp jumped cleanly forward past previous end while text shrank => definite new utterance!
         if previousEndTs > 0.2 && incomingStartTs >= previousEndTs + 0.65 && incoming.count < previous.count {
             return true
         }
 
-        // Completely disjoint new phrase (e.g. pause after a 4-5 word sentence then a new 4-word sentence)
         let prevSet = Set(prevWords)
         let shared = nextWords.filter { prevSet.contains($0) }.count
         let overlap = Double(shared) / Double(max(1, min(prevWords.count, nextWords.count)))
@@ -350,7 +440,6 @@ final class Dictation {
             return true
         }
 
-        // Dramatic shrink with zero leading-word overlap => Apple wiped its buffer on pause!
         if previous.count >= 6 && incoming.count < Int(Double(previous.count) * 0.7) && prefixMatches == 0 {
             return true
         }

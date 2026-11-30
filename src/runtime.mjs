@@ -5091,6 +5091,14 @@ export class Runtime {
   async burnSession({ includeTasks = false } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     this._burnEpoch += 1;
+    // Pause all background autonomous loops immediately
+    try { this.autopilot?.pauseAll?.('Stopped by Burn Bag wipe'); } catch {}
+    try { await this.dreams?.pauseAll?.('Stopped by Burn Bag wipe'); } catch {}
+    try {
+      for (const run of this.northStar?.listRuns?.() || []) {
+        if (run.status === 'running') await this.northStar.pauseRun(run.id, 'Stopped by Burn Bag wipe').catch(() => {});
+      }
+    } catch {}
     for (const ctrl of [...this._bgSweepControllers]) {
       try { ctrl.abort(); } catch {}
     }
@@ -5112,13 +5120,20 @@ export class Runtime {
     this.store.setLocalState('advisorLastAnalysis', null);
     this.store.setLocalState('advisorDismissed', []);
     await fs.rm(join(this.store.dataDir, 'visualizers'), { recursive: true, force: true }).catch(() => {});
+    await fs.rm(join(this.store.dataDir, 'overseer-twin.json'), { force: true }).catch(() => {});
     this.deleteRefusalPattern(null);
     await this.broker.browser.closeAllSessions().catch(() => {});
     await Promise.all([...new Set(this.providers.values())].map(p => p?.closeAllSessions?.().catch(() => {})));
     let tasksPurged = 0;
     let tasksSkipped = 0;
     if (includeTasks === true) {
-      for (const task of this.listTasks()) {
+      // Wipe persistent memories, scheduled jobs/runs, dreams, and northstar directories on full burn
+      try {
+        this.store.db.exec('DELETE FROM memories; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;');
+      } catch {}
+      await fs.rm(join(this.store.dataDir, 'dreams'), { recursive: true, force: true }).catch(() => {});
+      await fs.rm(join(this.store.dataDir, 'northstar'), { recursive: true, force: true }).catch(() => {});
+      for (const task of this.store.listTaskSummaries()) {
         if (task.crewMember) continue;
         if (active.has(task.status) || this.runs.has(task.id) || this.crew.busy(task.id)) {
           tasksSkipped += 1;
@@ -5925,6 +5940,7 @@ export class Runtime {
     validateMessage(message, messageId);
     const validAttachments = validateAttachments(attachments);
     if (!['steer', 'queue', 'parallel'].includes(mode)) throw fault('INVALID_MESSAGE', 'Choose steer, queue, or parallel.');
+    this.autopilot?.onUserMessage?.(id);
     let task = this.getTask(id);
     // If a task just paused or completed and its run() promise is still finishing teardown/memory hooks,
     // wait boundedly so the follow-up doesn't strand on a paused task or falsely reject with TASK_TERMINAL.
@@ -6150,8 +6166,30 @@ export class Runtime {
     assertIdle(task);
     validateMessage(message, messageId);
     const validAttachments = validateAttachments(attachments);
-    const followup = { id: messageId || randomUUID(), message, createdAt: new Date().toISOString(), contractVersion: (task.contractVersion || 1) + 1 };
-    const followups = [...(task.followups || []), followup];
+    const fromAutopilot = Boolean(opts?.fromAutopilot);
+    const followup = {
+      id: messageId || randomUUID(),
+      message,
+      createdAt: new Date().toISOString(),
+      contractVersion: (task.contractVersion || 1) + 1,
+      ...(fromAutopilot ? { source: 'autopilot' } : {}),
+    };
+    let followups = [...(task.followups || []), followup];
+    // For multi-hour Autopilot sessions, roll older synthetic autopilot follow-ups cleanly
+    // (preserving all human owner follow-ups + latest 8 autopilot prompts) so Turn 21 never trips MESSAGE_LIMIT.
+    if (fromAutopilot) {
+      const nonAp = followups.filter(f => f?.source !== 'autopilot');
+      const apOnly = followups.filter(f => f?.source === 'autopilot');
+      if (apOnly.length > 8) {
+        followups = [...nonAp, ...apOnly.slice(-8)];
+      }
+      // Guard byte budget for autopilot follow-ups
+      while (followups.filter(f => f?.source === 'autopilot').length > 2 && Buffer.byteLength(JSON.stringify(followups.filter(f => f?.source !== 'import'))) > 14 * 1024) {
+        const dropIdx = followups.findIndex(f => f?.source === 'autopilot');
+        if (dropIdx >= 0) followups.splice(dropIdx, 1);
+        else break;
+      }
+    }
     checkMessageLimit(followups);
     const pendingRoute = this._resolvePendingProviders(task);
     const baseTask = this._ensureLiveProviderTask(pendingRoute
@@ -6166,7 +6204,8 @@ export class Runtime {
       : task);
     const curMaxCalls = Number(baseTask.policy?.maxCalls || 0);
     const curCallsUsed = Number(task.calls || 0);
-    const bumpedPolicy = !task.fixtureId && curMaxCalls < 10000 && (curMaxCalls - curCallsUsed) < 300
+    // Only grant fresh +300 headroom on manual human follow-ups (never let Autopilot silently defeat budget caps!)
+    const bumpedPolicy = !fromAutopilot && !task.fixtureId && curMaxCalls < 10000 && (curMaxCalls - curCallsUsed) < 300
       ? { ...(baseTask.policy || defaultPolicy), maxCalls: Math.min(10000, Math.max(curMaxCalls, curCallsUsed + 300)) }
       : baseTask.policy;
     let proposed = {
@@ -6204,7 +6243,7 @@ export class Runtime {
       assertIdle(current);
       if (current.version !== task.version || current.epoch !== task.epoch || current.eventSeq !== task.eventSeq) throw fault('MESSAGE_STALE', 'Task changed while preparing the follow-up. Review its current state and submit again.');
       return proposed;
-    }, 'user.message', { ...followup, source: 'owner' });
+    }, 'user.message', { ...followup, source: fromAutopilot ? 'autopilot' : 'owner' });
   }
   setAnswerRace(id, value) {
     const task=this._assertOwnerSettingsIdle(id);

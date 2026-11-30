@@ -2162,7 +2162,7 @@ function renderTaskMetaStrip(task) {
   const showStrictPrivacy = Boolean(priv.localOnly || priv.strictZdr || provZdr === 'local-only');
   const privacyLabel = priv.localOnly ? 'Airgap · Local' : (provZdr === 'local-only' ? 'Local model' : 'Strict ZDR');
   const metaParts = [
-    `<span class="strip-meta-item strip-model-name" title="Active model: ${escapeHTML(modelLabel)}">${escapeHTML(modelLabel)}</span>`,
+    `<span class="strip-meta-item strip-model-name" title="Active model: ${escapeHTML(modelLabel)}">${modelBrandSvg(provider || task.providerId, 12)}<span>${escapeHTML(modelLabel)}</span></span>`,
   ];
   if (task.planMode) {
     metaParts.push('<span class="strip-meta-item strip-mode-tag" title="Read-only Plan Mode (⌘⇧P to toggle)">Plan</span>');
@@ -2189,6 +2189,7 @@ function renderTaskMetaStrip(task) {
     if (showCompactBtn) actionParts.push(`<button type="button" class="strip-action-btn" data-strip-action="compact" title="Compact context into fresh-eyes summary (/compact)" aria-label="Compact context" ${stripActionBusy ? 'disabled' : ''}>${compactSvg}<span>Compact</span></button>`);
     if (task.workspaceKind !== 'conversation') actionParts.push(`<button type="button" class="strip-action-btn" data-strip-action="undo" title="${undoTitle}" aria-label="Undo checkpoint" ${stripActionBusy || !canUndo ? 'disabled' : ''}>${undoSvg}<span>Undo</span></button>`);
     actionParts.push(`<button type="button" id="fork-task-btn" class="strip-action-btn" data-strip-action="fork" title="Fork into a new task branch (/fork)" aria-label="Fork task" ${stripActionBusy ? 'disabled' : ''}>${forkSvg}<span>Fork</span></button>`);
+    actionParts.push(`<button type="button" class="strip-action-btn" data-autopilot-task="${escapeHTML(task.id)}" title="${task.autopilot?.active ? 'Configure active Conversation Autopilot' : 'Put this conversation on Autopilot (1h–12h · /autopilot)'}" aria-label="Conversation Autopilot"><span aria-hidden="true">∞</span><span>${task.autopilot?.active ? 'Autopilot On' : 'Autopilot'}</span></button>`);
     if (task.status === 'completed' || (task.calls || 0) > 0) {
       actionParts.push(`<button type="button" id="save-skill-btn" class="strip-action-btn" data-strip-action="save-skill" title="Distill this run into a reusable /slash skill (/save-skill)" aria-label="Save run as reusable skill" ${stripActionBusy ? 'disabled' : ''}>${saveSkillSvg}<span>Save Skill</span></button>`);
     }
@@ -4097,7 +4098,10 @@ function renderOverseerEdge() {
   const data = overseerData || state.overseer;
   const badge = $('#overseer-edge-badge');
   const btn = $('#overseer-toggle');
-  const activeCount = Number(state.dreamsSummary?.running || 0) + Number(state.schedulesSummary?.running || 0);
+  const activeCount = Number(state.dreamsSummary?.running || 0)
+    + Number(state.schedulesSummary?.running || 0)
+    + Number(state.northstarSummary?.running || 0)
+    + Number(state.autopilotSummary?.running || 0);
   const unreadReports = Number(state.dreamsSummary?.unreadReports || 0);
   window.G0DLoops?.updateSidebarBadge?.({
     activeCount,
@@ -5158,7 +5162,7 @@ function renderTasks(force = false) {
       btn.setAttribute('aria-selected', String(on));
     });
   }
-  const signature = JSON.stringify([state.tasks.map(task => [task.id, task.title, task.status, task.updatedAt, task.outcome?.label, Boolean(task.pendingApproval), projectLabel(task), pinnedTaskIds.has(task.id)]), selectedId, query, sidebarFilter, showFilterBar]);
+  const signature = JSON.stringify([state.tasks.map(task => [task.id, task.title, task.status, task.updatedAt, task.outcome?.label, Boolean(task.pendingApproval), projectLabel(task), pinnedTaskIds.has(task.id), Boolean(task.autopilot?.active), task.autopilot?.active ? (window.G0DAutopilot?.formatRemaining?.(task.autopilot.expiresAt) || '') : '']), selectedId, query, sidebarFilter, showFilterBar]);
   if (!force && signature === listSignature) return;
   listSignature = signature;
   const filteredByType = state.tasks.filter(task => {
@@ -5487,7 +5491,7 @@ function conversationMessage({ role, text, time, provider, providerObj, key, raw
     : '';
   const crownedByRace = selectedData?.task?.crownedRaces || {};
   const crownedForThisRace = score?.raceId ? (crownedByRace[score.raceId]?.winnerId || score.crownedWinnerId || null) : (score?.crownedWinnerId || null);
-  const scorecard = score ? `<details class="race-scorecard" data-disclosure="${escapeHTML(scoreKey)}" ${openDetails.has(scoreKey)?'open':''}><summary>${scoreTitle}</summary>${score.note ? `<p>${escapeHTML(score.note)}</p>` : `<p>Tastemaker Judge · ${escapeHTML(providerById(score.judgeId)?.label || score.judgeId)}</p>`}${(score.grades || []).map(g=>{ const isCrowned = crownedForThisRace === g.providerId; return `<div class="scorecard-contender-row"><div class="scorecard-contender-top"><strong>${escapeHTML(providerById(g.providerId)?.label || g.providerId)} · ${escapeHTML(g.total)}/15${g.providerId===score.winnerId?' · ♛ winner':''}</strong><button type="button" class="button button-quiet race-crown-inline" data-inline-crown="${escapeHTML(g.providerId)}" data-inline-race-id="${escapeHTML(score.raceId || '')}"${isCrowned ? ' disabled' : ''} title="Crown this answer as your pick (+local Elo)">${isCrowned ? '👑 Crowned' : '👑 Crown'}</button></div><small>Fidelity ${escapeHTML(g.fidelity)} · Completeness ${escapeHTML(g.completeness)} · Clarity ${escapeHTML(g.clarity)}</small><p>${escapeHTML(g.reason)}</p></div>`; }).join('')}${scoreOutcomes}</details>` : '';
+  const scorecard = score ? `<details class="race-scorecard" data-disclosure="${escapeHTML(scoreKey)}" ${openDetails.has(scoreKey)?'open':''}><summary>${scoreTitle}</summary>${score.note ? `<p>${escapeHTML(score.note)}</p>` : `<p>Tastemaker Judge · ${escapeHTML(providerById(score.judgeId)?.label || score.judgeId)}</p>`}${(score.grades || []).map(g=>{ const isCrowned = crownedForThisRace === g.providerId; return `<div class="scorecard-contender-row"><div class="scorecard-contender-top"><strong>${modelBrandSvg(g.providerId, 12)}<span>${escapeHTML(providerById(g.providerId)?.label || g.providerId)} · ${escapeHTML(g.total)}/15${g.providerId===score.winnerId?' · ♛ winner':''}</span></strong><button type="button" class="button button-quiet race-crown-inline" data-inline-crown="${escapeHTML(g.providerId)}" data-inline-race-id="${escapeHTML(score.raceId || '')}"${isCrowned ? ' disabled' : ''} title="Crown this answer as your pick (+local Elo)">${isCrowned ? '👑 Crowned' : '👑 Crown'}</button></div><small>Fidelity ${escapeHTML(g.fidelity)} · Completeness ${escapeHTML(g.completeness)} · Clarity ${escapeHTML(g.clarity)}</small><p>${escapeHTML(g.reason)}</p></div>`; }).join('')}${scoreOutcomes}</details>` : '';
   const copyBtn = text ? `<button type="button" class="copy-response" data-copy-text="${escapeHTML(text)}" title="${role === 'user' ? 'Copy message' : 'Copy response'}" aria-label="${role === 'user' ? 'Copy message' : 'Copy response'}"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6" y="6" width="10" height="11" rx="2"/><path d="M12 6V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg></button>` : '';
   const saveSkillBtn = role === 'assistant' && text && selectedData?.task
     ? `<button type="button" class="copy-response save-turn-skill-btn" data-save-turn-skill title="Save this response as a reusable /skill" aria-label="Save response as reusable /skill"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 3.5h9a1.5 1.5 0 0 1 1.5 1.5v11.5l-6-3.4-6 3.4V5a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="M10 6.5v4M8 8.5h4"/></svg></button>`
@@ -6162,7 +6166,7 @@ function renderTimeline(events, total, task) {
         const peekBody = w.summary
           ? formatMessageBody(w.summary, true)
           : `<p class="inline-worker-prompt">${escapeHTML(w.prompt || 'Running parallel research…')}</p>`;
-        return `<details class="inline-worker-pill ${dotCls}" data-disclosure="${escapeHTML(wKey)}" ${openDetails.has(wKey) ? 'open' : ''}><summary class="inline-worker-summary"><span class="inline-worker-dot ${dotCls}" aria-hidden="true">${dotSym}</span><span class="subagent-badge">${escapeHTML(w.role)}</span><span class="inline-worker-model">${escapeHTML(provLabel)}</span><span class="inline-worker-status">${escapeHTML(w.progress)}</span></summary><div class="inline-worker-peek">${peekBody}</div></details>`;
+        return `<details class="inline-worker-pill ${dotCls}" data-disclosure="${escapeHTML(wKey)}" ${openDetails.has(wKey) ? 'open' : ''}><summary class="inline-worker-summary"><span class="inline-worker-dot ${dotCls}" aria-hidden="true">${dotSym}</span><span class="subagent-badge">${escapeHTML(w.role)}</span><span class="inline-worker-model">${modelBrandSvg(w.providerId || provLabel, 12)}<span>${escapeHTML(provLabel)}</span></span><span class="inline-worker-status">${escapeHTML(w.progress)}</span></summary><div class="inline-worker-peek">${peekBody}</div></details>`;
       }).join('');
       workersHtml = `<div class="inline-worker-strip" aria-label="Parallel subagent workers"><div class="inline-worker-strip-head"><span class="inline-worker-strip-title"><span aria-hidden="true">⑂</span> Parallel workers · ${activeWorkers ? `${activeWorkers} running` : 'all finished'}${doneWorkers && activeWorkers ? ` · ${doneWorkers} done` : ''}</span><button type="button" class="button button-quiet inline-worker-conclave-btn" data-open-conclave="1">Conclave ↗</button></div><div class="inline-worker-grid">${workerPills}</div></div>`;
     }
@@ -6382,7 +6386,10 @@ function renderTimeline(events, total, task) {
       reasonEl = railSection.querySelector(':scope > #live-rail-reasoning');
     }
     const nextCoreHtml = messages.__liveCoreHtml || '';
-    const coreHash = quickHash(nextCoreHtml);
+    // Ignore the 1s ticking .live-work-elapsed clock in coreHash so #live-rail-core
+    // never tears down inner <pre> scroll or text selection on poll ticks!
+    const stableCoreStr = nextCoreHtml.replace(/(<span class="live-work-elapsed"[^>]*>)[^<]*/g, '$1');
+    const coreHash = quickHash(stableCoreStr);
     if (coreEl.dataset.tlHash !== coreHash) {
       const prevSpine = coreEl.querySelector('.live-spine-list');
       const prevAtBottom = !prevSpine || (prevSpine.scrollHeight - prevSpine.scrollTop - prevSpine.clientHeight < 24);
@@ -6393,6 +6400,12 @@ function renderTimeline(events, total, task) {
       if (nextSpine) {
         if (prevAtBottom) nextSpine.scrollTop = nextSpine.scrollHeight;
         else nextSpine.scrollTop = prevScrollTop;
+      }
+    } else {
+      const elapsedMatch = nextCoreHtml.match(/<span class="live-work-elapsed"[^>]*>([^<]*)<\/span>/);
+      const elSpan = coreEl.querySelector('.live-work-elapsed');
+      if (elapsedMatch && elSpan && elSpan.textContent !== elapsedMatch[1]) {
+        elSpan.textContent = elapsedMatch[1];
       }
     }
   } else {
@@ -8209,6 +8222,7 @@ function renderCommands() {
         { kind: 'action', title: 'Compact context', detail: 'Summarize into fresh eyes (/compact)', keywords: 'summarize memory compress', run: () => compactTaskAction(task) },
       ] : []),
       { kind: 'action', title: 'Copy Markdown transcript', detail: 'Copy conversation as Markdown (/export)', keywords: 'export copy markdown share', run: () => copyTranscriptAction(task) },
+      { kind: 'action', title: task.autopilot?.active ? 'Configure / Stop Autopilot' : 'Conversation Autopilot (/autopilot)', detail: 'Self-prompt for 1h–12h or until milestone (with Overseer Twin)', keywords: 'autopilot loop twin self prompt overnight /autopilot', run: () => openAutopilotDialog(task.id) },
       { kind: 'action', title: 'Model route', detail: 'Preferred model and fallbacks', keywords: 'model picker route', run: () => $('#composer-model')?.click() },
       { kind: 'action', title: 'Task details', detail: 'Checks, checkpoints, and usage', keywords: 'inspector evidence', run: () => setInspector(true, true) },
       ...['timeline', 'changes', 'files', 'commands', 'activity'].map(tab => ({
@@ -8235,7 +8249,7 @@ function renderCommands() {
     { kind: 'action', title: 'Overseer Overwatch Security Sweep (/overwatch)', detail: 'Configure Off / Scheduled Daily / Active Monitor security sweeps', keywords: 'overwatch security sweep malware injection monitor audit overseer /overwatch', run: () => openSettings('overwatch') },
     { kind: 'action', title: 'Run Overwatch Security Sweep Now (/sweep)', detail: 'Audit agent traces, memories, workspaces, hooks & LaunchAgents right now', keywords: 'overwatch security sweep scan malware injection audit now /sweep', run: () => runOverwatchSweepAction({ openSettingsAfter: true }) },
     { kind: 'action', title: 'Overseer Advisor · Improvement Suggestions (/advise)', detail: 'Review or enable proactive prompt, /skill, Memory 3.0 & framework upgrade proposals', keywords: 'advisor advise interject suggest improve prompt skill memory framework overseer /advise', run: () => openSettings('advisor') },
-    { kind: 'action', title: 'Choose Theme…', detail: 'Switch between 10 dark & light workspace themes (/theme)', keywords: 'theme skin appearance dark light color /theme', run: () => window.G0DThemes?.togglePopover?.(true) },
+    { kind: 'action', title: 'Choose Theme…', detail: 'Switch between 11 dark & light workspace themes (/theme)', keywords: 'theme skin appearance dark light color /theme', run: () => window.G0DThemes?.togglePopover?.(true) },
     { kind: 'action', title: 'Hardened Security Mode (Red Team / Bounty)', detail: 'Strict ZDR + secret scrubbing + Ask Shell gate + Ephemeral Burn Bag', keywords: 'hardened security red team bounty opsec zdr privacy', run: () => { openSettings('privacy'); } },
     { kind: 'action', title: 'Open Privacy & ZDR Shield', detail: 'Zero telemetry, Hardened/Lockdown, Target Scope & Burn Bag (/privacy)', keywords: 'privacy zdr zero telemetry airgap lockdown local only audit burn scope /privacy /zdr', run: () => openSettings('privacy') },
     { kind: 'action', title: 'Open Memory & Skills', detail: 'Cross-session memory and reusable /skills', keywords: 'remember memory skills slash commands /memory /skill', run: () => openSettings('memory') },
@@ -8878,6 +8892,8 @@ function manageStream(task) {
         hadStreamError = false;
         streamText = '';
         streamThinking = '';
+        streamThinkingActive = false;
+        streamThinkingSegments = 0;
         streamToolName = '';
         streamTextStartedAt = 0;
         streamThinkingPinned = true;
@@ -13929,219 +13945,24 @@ window.addEventListener('godmode:theme-change', (event) => {
   });
 });
 
-// ── Conversation Autopilot UI Controller ───────────────────────────────────
-let autopilotDialogTaskId = null;
-
-function formatAutopilotRemaining(expiresAt) {
-  const ms = Date.parse(expiresAt || '') - Date.now();
-  if (!Number.isFinite(ms) || ms <= 0) return '<1m';
-  const totalMin = Math.ceil(ms / 60000);
-  if (totalMin < 60) return `${totalMin}m`;
-  const h = Math.floor(totalMin / 60);
-  const m = totalMin % 60;
-  return m > 0 ? `${h}h ${m}m` : `${h}h`;
-}
-
-function renderAutopilotBanner(task) {
-  const banner = $('#autopilot-live-banner');
-  if (!banner) return;
-  const ap = task?.autopilot;
-  if (!task || !ap?.active) {
-    banner.classList.add('hidden');
-    if (banner.dataset.lastHtml !== '') {
-      banner.dataset.lastHtml = '';
-      banner.innerHTML = '';
-    }
-    return;
-  }
-  const rem = formatAutopilotRemaining(ap.expiresAt);
-  const turns = `${Number(ap.turnsCompleted || 0)}/${Number(ap.maxTurns || 40)} turns`;
-  const modeTag = ap.useTwin ? 'Overseer Twin' : 'Goal prompter';
-  const milestoneClip = ap.milestone ? ` · Target: ${ap.milestone.length > 68 ? ap.milestone.slice(0, 65) + '…' : ap.milestone}` : '';
-  const html =
-    `<span class="autopilot-live-dot" aria-hidden="true"></span>` +
-    `<span class="autopilot-live-title">∞ Autopilot</span>` +
-    `<span class="autopilot-live-meta">${escapeHTML(`${modeTag} · ${rem} left · ${turns}${milestoneClip}`)}</span>` +
-    `<span class="autopilot-live-actions">` +
-      `<button type="button" class="button button-quiet autopilot-banner-btn" data-autopilot-task="${escapeHTML(task.id)}">Configure</button>` +
-      `<button type="button" class="button button-secondary autopilot-banner-btn is-danger" data-stop-autopilot-task="${escapeHTML(task.id)}">Stop</button>` +
-    `</span>`;
-  banner.classList.remove('hidden');
-  if (banner.dataset.lastHtml !== html) {
-    banner.dataset.lastHtml = html;
-    banner.innerHTML = html;
-  }
-}
-
-function syncAutopilotPresetChips(minutes) {
-  const n = Number(minutes) || 120;
-  $$('#autopilot-dialog [data-ap-preset]').forEach(btn => {
-    const active = Number(btn.dataset.apPreset) === n;
-    btn.classList.toggle('is-active', active);
-    btn.setAttribute('aria-pressed', String(active));
-  });
-}
-
-function updateAutopilotTwinStatus() {
-  const statusEl = $('#autopilot-twin-status');
-  const synthBtn = $('#autopilot-twin-synth-btn');
-  const twin = state.twinState;
-  const samples = Number(twin?.profile?.sampleCount || 0);
-  if (statusEl) {
-    statusEl.textContent = samples > 0
-      ? `Overseer Twin ready (${samples} local prompt samples · ${twin.profile.preferredEffort || 'medium'} effort).`
-      : 'No Twin profile synthesized yet — click Synthesize now to learn your local prompting cadence.';
-  }
-  if (synthBtn) {
-    synthBtn.textContent = samples > 0 ? '↻ Refresh Twin' : '✦ Synthesize now';
-  }
-}
-
-function openAutopilotDialog(taskId, overrides = {}) {
-  const dlg = $('#autopilot-dialog');
-  if (!dlg || !taskId) return;
-  autopilotDialogTaskId = taskId;
-  const task = (selectedData?.task?.id === taskId ? selectedData.task : null)
-    || state.tasks.find(t => t.id === taskId);
-  const ap = task?.autopilot || null;
-  const title = task?.title || 'this conversation';
-  setText('#autopilot-dialog-target', `Auto-prompt "${title}" for a set time window or until your stop condition is met.`);
-  const durationMinutes = Number(overrides.durationMinutes ?? ap?.durationMinutes ?? 120);
-  const minutesInput = $('#autopilot-minutes');
-  if (minutesInput) minutesInput.value = String(durationMinutes);
-  syncAutopilotPresetChips(durationMinutes);
-  const milestoneInput = $('#autopilot-milestone');
-  if (milestoneInput) milestoneInput.value = ap?.milestone || '';
-  const hasTwin = Number(state.twinState?.profile?.sampleCount || 0) > 0;
-  const useTwinEl = $('#autopilot-use-twin');
-  if (useTwinEl) useTwinEl.checked = ap ? Boolean(ap.useTwin) : hasTwin;
-  const maxTurnsEl = $('#autopilot-max-turns');
-  if (maxTurnsEl) maxTurnsEl.value = String(ap?.maxTurns || Math.min(120, Math.max(12, Math.round(durationMinutes / 3))));
-  const cooldownEl = $('#autopilot-cooldown');
-  if (cooldownEl) cooldownEl.value = String(ap?.cooldownSec ?? 4);
-  const stopCmdEl = $('#autopilot-stop-cmd');
-  if (stopCmdEl) stopCmdEl.value = ap?.stopCommand || '';
-  const pauseHumanEl = $('#autopilot-pause-human');
-  if (pauseHumanEl) pauseHumanEl.checked = ap?.pauseOnUserMessage !== false;
-  const stopBtn = $('#autopilot-stop-btn');
-  if (stopBtn) stopBtn.classList.toggle('hidden', !ap?.active);
-  const submitBtn = $('#autopilot-submit');
-  if (submitBtn) submitBtn.textContent = ap?.active ? 'Update Autopilot' : 'Start Autopilot';
-  const errEl = $('#autopilot-error');
-  if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
-  updateAutopilotTwinStatus();
-  if (!dlg.open) dlg.showModal();
-  milestoneInput?.focus({ preventScroll: true });
-}
-
-async function stopAutopilotForTask(taskId) {
-  if (!taskId) return;
-  try {
-    const res = await api(`/api/tasks/${encodeURIComponent(taskId)}/autopilot`, {
-      method: 'DELETE',
-      body: JSON.stringify({ reason: 'Stopped by user' }),
-    });
-    if (selectedId === taskId && selectedData && res?.task) {
-      selectedData = { ...selectedData, task: res.task };
-      renderAutopilotBanner(res.task);
-    }
-    toast('Conversation Autopilot stopped.');
-    await refresh();
-  } catch (err) {
-    toast(err?.message || 'Could not stop Autopilot.');
-  }
-}
-
-$('#autopilot-dialog')?.addEventListener('click', async (event) => {
-  const presetBtn = event.target.closest('[data-ap-preset]');
-  if (presetBtn) {
-    const mins = Number(presetBtn.dataset.apPreset) || 120;
-    const minEl = $('#autopilot-minutes');
-    if (minEl) minEl.value = String(mins);
-    const maxEl = $('#autopilot-max-turns');
-    if (maxEl) maxEl.value = String(Math.min(120, Math.max(12, Math.round(mins / 3))));
-    syncAutopilotPresetChips(mins);
-    return;
-  }
-  if (event.target.closest('#autopilot-stop-btn') && autopilotDialogTaskId) {
-    const tid = autopilotDialogTaskId;
-    $('#autopilot-dialog')?.close();
-    await stopAutopilotForTask(tid);
-    return;
-  }
-  if (event.target.closest('#autopilot-twin-synth-btn')) {
-    const btn = $('#autopilot-twin-synth-btn');
-    if (btn) { btn.disabled = true; btn.textContent = 'Analyzing…'; }
-    try {
-      const res = await api('/api/twin/synthesize', { method: 'POST', body: '{}' });
-      if (res?.twin) state.twinState = res.twin;
-      const useTwinEl = $('#autopilot-use-twin');
-      if (useTwinEl) useTwinEl.checked = true;
-      updateAutopilotTwinStatus();
-      toast('Overseer Twin profile synthesized from your local chat history.');
-    } catch (err) {
-      toast(err?.message || 'Could not synthesize Twin profile.');
-    } finally {
-      if (btn) btn.disabled = false;
-      updateAutopilotTwinStatus();
-    }
-  }
-});
-
-$('#autopilot-minutes')?.addEventListener('input', (event) => {
-  syncAutopilotPresetChips(Number(event.target.value));
-});
-
-$('#autopilot-form')?.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  if (!autopilotDialogTaskId) return;
-  const errEl = $('#autopilot-error');
-  const submitBtn = $('#autopilot-submit');
-  if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
-  if (submitBtn) submitBtn.disabled = true;
-  try {
-    const durationMinutes = Math.max(1, Math.min(1440, Math.round(Number($('#autopilot-minutes')?.value) || 120)));
-    const payload = {
-      durationMinutes,
-      milestone: ($('#autopilot-milestone')?.value || '').trim(),
-      useTwin: Boolean($('#autopilot-use-twin')?.checked),
-      maxTurns: Math.max(1, Math.min(200, Math.round(Number($('#autopilot-max-turns')?.value) || 40))),
-      cooldownSec: Math.max(0, Math.min(300, Math.round(Number($('#autopilot-cooldown')?.value) || 4))),
-      stopCommand: ($('#autopilot-stop-cmd')?.value || '').trim(),
-      pauseOnUserMessage: Boolean($('#autopilot-pause-human')?.checked),
-    };
-    const res = await api(`/api/tasks/${encodeURIComponent(autopilotDialogTaskId)}/autopilot`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    $('#autopilot-dialog')?.close();
-    if (selectedId === autopilotDialogTaskId && selectedData && res?.task) {
-      selectedData = { ...selectedData, task: res.task };
-      renderAutopilotBanner(res.task);
-    }
-    const hrsLabel = durationMinutes >= 60 && durationMinutes % 60 === 0 ? `${durationMinutes / 60}h` : `${durationMinutes}m`;
-    toast(`Autopilot active for ${hrsLabel}${payload.useTwin ? ' (Overseer Twin)' : ''}.`);
-    await refresh();
-  } catch (err) {
-    if (errEl) {
-      errEl.textContent = err?.message || 'Could not start Autopilot.';
-      errEl.classList.remove('hidden');
-    }
-  } finally {
-    if (submitBtn) submitBtn.disabled = false;
-  }
-});
-
-window.G0DAutopilot = Object.freeze({
-  open: openAutopilotDialog,
-  stop: stopAutopilotForTask,
-});
+// Conversation Autopilot UI lives in public/autopilot-ui.js (window.G0DAutopilot).
+// Hoisted function declarations so syncWorkspaceContext() -> renderComposer() can invoke safely at init.
+function formatAutopilotRemaining(expiresAt) { return window.G0DAutopilot?.formatRemaining?.(expiresAt) || '<1m'; }
+function renderAutopilotBanner(task) { return window.G0DAutopilot?.renderBanner?.(task); }
+function openAutopilotDialog(taskId, overrides) { return window.G0DAutopilot?.open?.(taskId, overrides); }
+function stopAutopilotForTask(taskId) { return window.G0DAutopilot?.stop?.(taskId); }
 
 window.G0DApp = Object.freeze({
   getState: () => state,
   getSelectedId: () => selectedId,
   getSelectedData: () => selectedData,
   getPendingProject: () => pendingProject,
+  updateSelectedTask: (task) => {
+    if (selectedData && task && selectedData.task?.id === task.id) {
+      selectedData = { ...selectedData, task };
+    }
+  },
+  renderTasks,
   syncEnginePresence,
   triggerGodmodeSurge,
   escapeHTML,

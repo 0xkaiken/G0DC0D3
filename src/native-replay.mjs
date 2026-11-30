@@ -94,6 +94,14 @@ function buildVolatileStateTail(context, emittedUserTexts = new Set()) {
     files: files.map(({ path, content, sha256, bytes, omitted, truncated, nextOffset }) => ({
       path, content, sha256, bytes, omitted, truncated, nextOffset
     })),
+    indexedFileCount: files.length,
+    ...(Array.isArray(context?.memories) && context.memories.length ? {
+      memories: context.memories.slice(0, 8).map(m => ({
+        title: String(m?.title || '').slice(0, 120),
+        scope: m?.scope || 'global',
+        content: String(m?.content || '').slice(0, 400),
+      }))
+    } : {}),
     contextManifest: context.manifest || null,
     strategy,
     strategyGuidance: Object.hasOwn(RECOVERY_STRATEGIES, strategy)

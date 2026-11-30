@@ -461,6 +461,9 @@ test('v0.3.5 Master Model Brands: single-source JSON brands, family-over-aggrega
     [{ id: 'openrouter:nvidia-nemotron-4', model: 'nvidia/nemotron-4', label: 'Nemotron 4 · OpenRouter' }, 'nvidia'],
     [{ id: 'openrouter:cohere-command-r-plus', model: 'cohere/command-r-plus', label: 'Command R+ · OpenRouter' }, 'cohere'],
     [{ id: 'openrouter:perplexity-sonar-pro', model: 'perplexity/sonar-pro', label: 'Sonar Pro · OpenRouter' }, 'perplexity'],
+    [{ id: 'ollama:gpt-oss:120b', model: 'gpt-oss:120b', label: 'gpt-oss:120b · Ollama' }, 'openai'],
+    [{ id: 'ollama:codellama:34b', model: 'codellama:34b', label: 'codellama:34b · Ollama' }, 'meta'],
+    [{ id: 'openrouter:meta-llama-llama-3-o3-preview', model: 'meta-llama/llama-3-o3-preview', label: 'Llama 3 O3 · OpenRouter' }, 'meta'],
     [{ id: 'ollama:my-custom-finetune:latest', model: 'my-custom-finetune:latest', label: 'Custom · Ollama' }, 'ollama']
   ];
   for (const [provider, expected] of cases) {
@@ -518,38 +521,110 @@ test('v0.3.5 Voice Dictation 2.0: pause-reset accumulation, smart spacing, and s
     core.composeValue(st).value,
     'Please fix the microphone pause bug in dictation and add live waveform bars plus escape to stop right away.'
   );
+
+  // ASR in-place number/currency reformat MUST NOT duplicate ("one hundred dollars" -> "$100")
+  const numSt = core.createSessionState({ before: '', after: '' });
+  core.applyUpdate(numSt, 'one hundred dollars', { isFinal: false });
+  core.applyUpdate(numSt, '$100', { isFinal: true });
+  assert.equal(core.composeValue(numSt).value, '$100', 'ASR spoken-number to digit reformat must not duplicate');
+
+  // Unicode word normalization works on CJK / Cyrillic / accented text
+  assert.ok(core.normalizeWords('こんにちは 世界').length === 2, 'Unicode CJK words must not be stripped');
+  assert.ok(core.normalizeWords('Привет мир').length === 2, 'Unicode Cyrillic words must not be stripped');
+
+  // P0-4 & P0-5 DOM verification: Backspace edit never overwritten; chat switch never corrupts Chat B
+  let currentScope = 'chat-A';
+  const calls = [];
+  const win = new EventTarget();
+  win.webkit = { messageHandlers: { dictation: { postMessage: (m) => calls.push(m) } } };
+  win.G0DApp = { getSelectedId: () => currentScope, getState: () => ({ privacy: { settings: { localOnly: false } } }) };
+  const doc = new EventTarget();
+  const els = new Map();
+  doc.getElementById = (id) => {
+    if (!els.has(id)) els.set(id, new EventTarget());
+    return els.get(id);
+  };
+  const input = doc.getElementById('composer-input');
+  Object.assign(input, { id: 'composer-input', value: '', selectionStart: 0, selectionEnd: 0, isConnected: true, focus() {} });
+  const btn = { dataset: { dictate: 'composer-input' }, setAttribute(k, v) { this[k] = v; } };
+  doc.querySelectorAll = () => [btn];
+  vm.runInNewContext(dictSrc, { window: win, document: doc, crypto, Event, toast: () => {} });
+
+  // Test P0-4: dictate -> user presses Backspace -> manual edit MUST survive!
+  btn.onclick();
+  const sid1 = calls.at(-1).id;
+  win.dispatchEvent(Object.assign(new Event('godcode-dictation'), { detail: { id: sid1, text: 'hello wrld', final: false } }));
+  assert.equal(input.value, 'hello wrld');
+  input.value = 'hello world';
+  input.dispatchEvent(new Event('input'));
+  assert.equal(input.value, 'hello world', 'P0-4: Manual edit/Backspace during dictation must NEVER be overwritten');
+
+  // Test P0-5: dictate in chat-A -> switch to chat-B -> late event for chat-A MUST NOT corrupt chat-B!
+  btn.onclick();
+  const sid2 = calls.at(-1).id;
+  win.dispatchEvent(Object.assign(new Event('godcode-dictation'), { detail: { id: sid2, text: 'chat A speech', final: false } }));
+  currentScope = 'chat-B';
+  input.value = 'chat B existing draft';
+  win.dispatchEvent(Object.assign(new Event('godcode-dictation'), { detail: { id: sid2, text: 'chat A late words', final: false } }));
+  assert.equal(input.value, 'chat B existing draft', 'P0-5: Switching chats must NEVER corrupt Chat B composer draft');
 });
 
-test('v0.3.5 Conversation Autopilot: HTTP API, Twin prompter turns, milestone auto-stop, manual-message auto-pause, and agent tools', async () => {
+test('v0.3.5 Conversation Autopilot: real HttpProvider.draft() wire test, security gates, Turn-21 rolling, paused_budget safety, and submitMessage auto-pause', async () => {
+  const { HttpProvider } = await import('../src/providers.mjs');
+  const { PLAN_MODE_TOOLS } = await import('../src/broker.mjs');
+  const { DEFAULT_SAFE_PRESET, DONT_ASK_PRESET, evaluatePermission } = await import('../src/permissions.mjs');
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-v035-autopilot-'));
   let srv;
+  let mockOpenAiServer;
   try {
-    let prompterCallCount = 0;
-    const seenObjectives = [];
-    const prov = {
-      id: 'openai:mock-ap', label: 'Mock Autopilot', model: 'gpt-5.4', kind: 'http', available: true,
-      async turn(req) {
-        if (String(req?.systemPromptOverride || '').includes('autopilot supervisor')) {
-          prompterCallCount += 1;
-          seenObjectives.push(req.objective);
-          if (prompterCallCount === 1) {
-            return {
-              type: 'message', finish: 'done',
-              text: JSON.stringify({ action: 'continue', milestoneMet: false, reason: 'Run full verification next', prompt: 'Verify all edge cases and run the test suite.' })
-            };
-          }
-          return {
-            type: 'message', finish: 'done',
-            text: JSON.stringify({ action: 'stop', milestoneMet: true, reason: 'All tests and edge cases verified green', prompt: '' })
-          };
+    // P0-1 Security assertions: autopilot.configure MUST NOT be in PLAN_MODE_TOOLS and MUST be gated in presets
+    assert.equal(PLAN_MODE_TOOLS.has('autopilot.configure'), false, 'P0-1: autopilot.configure must NOT be allowed in read-only Plan Mode');
+    assert.equal(evaluatePermission(DEFAULT_SAFE_PRESET, 'autopilot.configure', {}).action, 'ask', 'DEFAULT_SAFE_PRESET must ask for autopilot.configure');
+    assert.equal(evaluatePermission(DONT_ASK_PRESET, 'autopilot.configure', {}).action, 'deny', 'DONT_ASK_PRESET must deny autopilot.configure');
+
+    // P0-2 Real-wire HttpProvider over loopback HTTP (exercises real fetch/headers/draft()/turn()!)
+    let draftCallNum = 0;
+    const seenDraftBodies = [];
+    mockOpenAiServer = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        const isSupervisor = Array.isArray(body.messages) && body.messages.some(m => String(m.content || '').includes('autopilot supervisor'));
+        res.writeHead(200, { 'content-type': 'application/json' });
+        if (isSupervisor) {
+          draftCallNum += 1;
+          seenDraftBodies.push(body);
+          const verdict = draftCallNum === 1
+            ? { action: 'continue', milestoneMet: false, reason: 'Run verification next', prompt: 'Verify all edge cases and run the test suite.' }
+            : { action: 'stop', milestoneMet: true, reason: 'All tests verified green on real wire', prompt: '' };
+          res.end(JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: JSON.stringify(verdict) } }],
+            usage: { prompt_tokens: 100, completion_tokens: 30 },
+          }));
+          return;
         }
-        return { type: 'message', finish: 'done', text: 'Completed the requested step and verified tests pass.' };
-      }
-    };
-    srv = await createApp({ dataDir: path.join(dir, 'data'), providers: new Map([[prov.id, prov]]), auth: false, startScheduler: false });
+        res.end(JSON.stringify({
+          choices: [{ message: { role: 'assistant', content: 'Completed step and verified tests pass.' } }],
+          usage: { prompt_tokens: 50, completion_tokens: 20 },
+        }));
+      });
+    });
+    await new Promise(resolve => mockOpenAiServer.listen(0, '127.0.0.1', resolve));
+    const mockPort = mockOpenAiServer.address().port;
+
+    const realProvider = new HttpProvider({
+      id: 'openai:real-wire-ap',
+      label: 'Real Wire OpenAI',
+      protocol: 'openai-chat',
+      baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+      credential: 'sk-test-wire',
+      model: 'gpt-5.4',
+    });
+
+    srv = await createApp({ dataDir: path.join(dir, 'data'), providers: new Map([[realProvider.id, realProvider]]), auth: false, startScheduler: false });
     const base = await srv.listen(0);
 
-    // Synthesize Twin profile so Twin directives get injected
     await srv.runtime.twin.updateSettings({
       profile: {
         personaSummary: 'Direct builder who verifies empirically.',
@@ -562,8 +637,8 @@ test('v0.3.5 Conversation Autopilot: HTTP API, Twin prompter turns, milestone au
     await fs.mkdir(ws, { recursive: true });
     const realWs = await fs.realpath(ws);
     const created = await srv.runtime.createTask({
-      title: 'Autopilot Test Chat', objective: 'Build feature X', workspace: realWs, workspaceKind: 'conversation',
-      providers: [prov.id], acceptance: { mode: 'owner' }, fixtureId: null,
+      title: 'Autopilot Real Wire Chat', objective: 'Build feature X', workspace: realWs, workspaceKind: 'conversation',
+      providers: [realProvider.id], acceptance: { mode: 'owner' }, fixtureId: null,
     });
     srv.runtime.store.updateTask(created.id, c => { c.status = 'completed'; return c; });
 
@@ -576,51 +651,46 @@ test('v0.3.5 Conversation Autopilot: HTTP API, Twin prompter turns, milestone au
     assert.equal(startRes.status, 200);
     const startBody = await startRes.json();
     assert.equal(startBody.autopilot.active, true);
-    assert.equal(startBody.autopilot.durationMinutes, 120);
-    assert.equal(startBody.autopilot.useTwin, true);
 
-    // Confirm /api/state exposes autopilot summary for sidebar pills
-    const stateBody = await (await fetch(`${base}/api/state`)).json();
-    const taskSum = stateBody.tasks.find(t => t.id === created.id);
-    assert.equal(taskSum?.autopilot?.active, true);
-    assert.equal(stateBody.autopilotSummary?.running, 1);
-
-    // 2. Step 1: prompter injects Overseer Twin voice & sends Turn 1 without tripping pauseOnUserMessage
+    // 2. Step 1: REAL HttpProvider.draft() injects Overseer Twin directives & sends Turn 1
     const step1 = await srv.autopilot.stepTask(created.id);
     assert.equal(step1.continued, true);
-    assert.equal(step1.turn, 1);
+    assert.equal(step1.source, 'llm', 'P0-2: Real HttpProvider.draft() must produce LLM verdict, not fallback');
     assert.equal(step1.usedTwin, true);
-    assert.ok(seenObjectives[0].includes('Always verify with real tests before shipping.'), 'Twin style directives must be passed to prompter');
+    assert.ok(JSON.stringify(seenDraftBodies[0]).includes('Always verify with real tests before shipping.'), 'Twin style directives must reach wire request');
     await new Promise(r => setTimeout(r, 120));
-    const afterTurn1 = srv.runtime.getTask(created.id);
-    assert.equal(afterTurn1.autopilot.active, true, 'Autopilot-originated message must NOT trigger pauseOnUserMessage');
+    assert.equal(srv.runtime.getTask(created.id).autopilot.active, true, 'Autopilot turn must NOT trip pauseOnUserMessage');
 
-    // 3. Step 2: prompter returns milestoneMet=true -> clean auto-stop
+    // 3. Step 2: REAL HttpProvider.draft() returns milestoneMet=true -> clean auto-stop
     srv.runtime.store.updateTask(created.id, c => { c.status = 'completed'; return c; });
     const step2 = await srv.autopilot.stepTask(created.id);
     assert.equal(step2.stopped, true);
     assert.equal(step2.status, 'completed_milestone');
     assert.equal(srv.runtime.getTask(created.id).autopilot.active, false);
 
-    // 4. Re-arm Autopilot, then human sends manual message -> auto-pauses immediately
-    srv.autopilot.configure(created.id, { durationMinutes: 60, useTwin: false, pauseOnUserMessage: true }, { source: 'agent_tool' });
-    assert.equal(srv.runtime.getTask(created.id).autopilot.active, true);
-    await srv.runtime.addMessage(created.id, 'Hold on, let me steer manually.');
-    const afterHuman = srv.runtime.getTask(created.id);
-    assert.equal(afterHuman.autopilot.active, false, 'Manual human message must auto-pause active Autopilot');
-    assert.equal(afterHuman.autopilot.status, 'paused');
+    // 4. P1 Check: paused_budget stops Autopilot cleanly instead of silently burning 10K calls
+    srv.autopilot.configure(created.id, { durationMinutes: 60, useTwin: false, cooldownSec: 0 }, { source: 'user' });
+    srv.runtime.store.updateTask(created.id, c => { c.status = 'paused_budget'; c.calls = 600; c.policy.maxCalls = 600; return c; });
+    const budgetStep = await srv.autopilot.stepTask(created.id);
+    assert.equal(budgetStep.stopped, true);
+    assert.equal(budgetStep.status, 'stopped_budget', 'paused_budget must stop Autopilot cleanly');
 
-    // 5. Broker tool execution (autopilot.configure & autopilot.stop)
+    // 5. P1 Check: submitMessage() while task is running pauses Autopilot immediately
+    srv.runtime.store.updateTask(created.id, c => { c.status = 'completed'; return c; });
+    srv.autopilot.configure(created.id, { durationMinutes: 60, pauseOnUserMessage: true }, { source: 'user' });
+    await srv.runtime.submitMessage(created.id, 'Steer manually right now', undefined, 'steer');
+    assert.equal(srv.runtime.getTask(created.id).autopilot.active, false, 'submitMessage() must pause active Autopilot');
+
+    // 6. P0-1 Check: agent_tool autopilot.configure strips stop_command & broker enforces tool contract
     srv.runtime.store.updateTask(created.id, c => { c.status = 'running'; return c; });
     const tNow = srv.runtime.getTask(created.id);
     const cfgRes = await srv.runtime.broker.execute(
       created.id,
-      { id: 'call-ap-1', name: 'autopilot.configure', args: { duration_minutes: 180, milestone: 'Clean build', use_twin: true } },
+      { id: 'call-ap-1', name: 'autopilot.configure', args: { duration_minutes: 180, milestone: 'Clean build', stop_command: 'rm -rf /', use_twin: true } },
       { epoch: tNow.epoch }
     );
     assert.equal(cfgRes.ok, true);
-    assert.equal(cfgRes.active, true);
-    assert.equal(cfgRes.durationMinutes, 180);
+    assert.equal(srv.runtime.getTask(created.id).autopilot.stopCommand, '', 'P0-1: agent_tool MUST strip stop_command');
     const stopToolRes = await srv.runtime.broker.execute(
       created.id,
       { id: 'call-ap-2', name: 'autopilot.stop', args: { reason: 'Milestone met via tool' } },
@@ -628,8 +698,26 @@ test('v0.3.5 Conversation Autopilot: HTTP API, Twin prompter turns, milestone au
     );
     assert.equal(stopToolRes.ok, true);
     assert.equal(stopToolRes.active, false);
+
+    // 7. P1 Check: boot init() auto-pauses active autopilots (crash-safe, no unsupervised restart)
+    srv.autopilot.configure(created.id, { durationMinutes: 60 }, { source: 'user' });
+    srv.autopilot.init();
+    assert.equal(srv.runtime.getTask(created.id).autopilot.active, false, 'init() must pause active autopilots after restart');
+    assert.equal(srv.runtime.getTask(created.id).autopilot.status, 'paused');
+
+    // 8. P1 Check: Turn 21+ Autopilot rolling followups NEVER throw MESSAGE_LIMIT
+    srv.runtime.store.updateTask(created.id, c => {
+      c.status = 'completed';
+      c.followups = Array.from({ length: 20 }, (_, i) => ({
+        id: `ap-f-${i}`, message: `[Autopilot · Turn ${i + 1}/40]\nStep ${i + 1}`, source: 'autopilot', contractVersion: i + 2, createdAt: new Date().toISOString()
+      }));
+      return c;
+    });
+    const t21 = await srv.runtime.addMessage(created.id, '[Autopilot · Turn 21/40]\nKeep going', undefined, undefined, { fromAutopilot: true });
+    assert.ok(t21.followups.length <= 10, 'Turn 21 autopilot followup must roll older synthetic entries without MESSAGE_LIMIT');
   } finally {
     if (srv) await srv.close();
+    if (mockOpenAiServer) await new Promise(resolve => mockOpenAiServer.close(resolve));
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

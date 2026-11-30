@@ -35,8 +35,10 @@ export function analyzeUserHistory(tasks = [], getEvents = () => []) {
     const events = getEvents(task.id) || [];
     for (const ev of events) {
       if (ev?.type === 'user.message') {
+        if (ev.data?.source === 'autopilot') continue;
         const rawMsg = ev.data?.message ?? ev.data?.content ?? ev.content ?? '';
         const text = typeof rawMsg === 'string' ? rawMsg.trim() : '';
+        if (/^\[(?:Autopilot|Overseer Twin)\b/i.test(text)) continue;
         if (text.length >= 8) prompts.push(text);
       }
       if (prompts.length >= 160) break;
@@ -209,28 +211,43 @@ export class OverseerTwinManager {
       this.state.turnsUsedToday = 0;
     }
     if (patch.profile && typeof patch.profile === 'object') {
+      let profileChanged = false;
       if (typeof patch.profile.personaSummary === 'string') {
         this.state.profile.personaSummary = patch.profile.personaSummary.trim().slice(0, 1200);
+        profileChanged = true;
       }
       if (Array.isArray(patch.profile.styleDirectives)) {
         this.state.profile.styleDirectives = patch.profile.styleDirectives
           .map(s => String(s || '').trim().slice(0, 240))
           .filter(Boolean)
           .slice(0, 12);
+        profileChanged = true;
       }
       if (Array.isArray(patch.profile.avoidPatterns)) {
         this.state.profile.avoidPatterns = patch.profile.avoidPatterns
           .map(s => String(s || '').trim().slice(0, 240))
           .filter(Boolean)
           .slice(0, 10);
+        profileChanged = true;
+      }
+      if (profileChanged && !this.state.lastSynthesizedAt) {
+        this.state.lastSynthesizedAt = new Date().toISOString();
       }
     }
     await this._persist();
     return this.getState();
   }
 
+  _rolloverDailyCounter() {
+    const today = new Date().toISOString().slice(0, 10);
+    if (this.state.turnsUsedDate !== today) {
+      this.state.turnsUsedDate = today;
+      this.state.turnsUsedToday = 0;
+    }
+  }
+
   async synthesize() {
-    const tasks = this.runtime?.store?.listTasks?.() || [];
+    const tasks = this.runtime?.store?.listTaskSummaries?.() || this.runtime?.store?.listTasks?.() || [];
     const getEvents = id => this.runtime?.store?.getEvents?.(id) || [];
     const analyzed = analyzeUserHistory(tasks, getEvents);
     this.state.profile = {
@@ -243,7 +260,7 @@ export class OverseerTwinManager {
   }
 
   async suggestNextPrompts(taskId = '') {
-    const tasks = this.runtime?.store?.listTasks?.() || [];
+    const tasks = this.runtime?.store?.listTaskSummaries?.() || this.runtime?.store?.listTasks?.() || [];
     const targetTask = taskId
       ? tasks.find(t => t.id === taskId)
       : tasks.find(t => !String(t.title || '').startsWith('☾ '));
@@ -304,6 +321,7 @@ export class OverseerTwinManager {
   }
 
   async runAutopilotStep(taskId, { customPrompt = '' } = {}) {
+    this._rolloverDailyCounter();
     if (!this.state.enabled || this.state.mode !== 'autopilot') {
       throw twinError('Enable Autopilot mode in Loops → Autopilot before running a twin turn.', 'TWIN_NOT_AUTOPILOT', 400);
     }

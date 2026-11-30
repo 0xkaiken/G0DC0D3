@@ -86,6 +86,16 @@ export function resolveModelBrand(input) {
   const strippedLabel = rawLabel.replace(/\s*[·|-]\s*(?:openrouter|venice(?:\s+catalog)?|ollama|local|api|cli)\s*$/i, '');
   const modelText = `${rawModel} ${strippedId} ${strippedLabel}`.trim();
 
+  // Explicit vendor namespace (e.g. `meta-llama/...`, `deepseek/...`) wins before broad model regexes like `\bo3\b`.
+  if (rawModel.includes('/')) {
+    const vendorSlug = rawModel.split('/')[0].trim();
+    if (vendorSlug) {
+      for (const entry of MASTER_REGISTRY.familyMatchers) {
+        if (entry.regex.test(vendorSlug)) return entry.id;
+      }
+    }
+  }
+
   if (modelText) {
     for (const entry of MASTER_REGISTRY.modelMatchers) {
       if (entry.regex.test(modelText)) return entry.brand;

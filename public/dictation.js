@@ -3,11 +3,28 @@
   const native = window.webkit?.messageHandlers?.dictation;
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
+  const SPOKEN_NUMBER_WORDS = new Set([
+    'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine',
+    'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen',
+    'eighteen', 'nineteen', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy',
+    'eighty', 'ninety', 'hundred', 'thousand', 'million', 'billion', 'dollar', 'dollars',
+    'percent', 'first', 'second', 'third', 'am', 'pm', 'clock'
+  ]);
+
   function normalizeWords(text) {
     return String(text || '')
       .toLowerCase()
-      .split(/[^a-z0-9]+/i)
+      .split(/[^\p{L}\p{N}]+/u)
       .filter(Boolean);
+  }
+
+  function isLikelyNumberOrTimeReformat(prevWords, incoming) {
+    if (!/\d/.test(String(incoming || ''))) return false;
+    let hits = 0;
+    for (const w of prevWords) {
+      if (SPOKEN_NUMBER_WORDS.has(w)) hits += 1;
+    }
+    return hits >= 2 || (hits >= 1 && prevWords.length <= 4);
   }
 
   function joinSegments(left, right) {
@@ -31,6 +48,9 @@
     const nextWords = normalizeWords(next);
     if (!prevWords.length || !nextWords.length) return false;
 
+    // Guard against in-place ASR number/currency/time reformats ("one hundred dollars" -> "$100").
+    if (isLikelyNumberOrTimeReformat(prevWords, next)) return false;
+
     const checkCount = Math.min(2, prevWords.length, nextWords.length);
     let prefixMatches = 0;
     for (let i = 0; i < checkCount; i++) {
@@ -52,6 +72,10 @@
     }
     const overlapRatio = shared / Math.max(1, Math.min(prevWords.length, nextWords.length));
     if (prevWords.length >= 3 && nextWords.length >= 2 && prefixMatches === 0 && overlapRatio < 0.25) {
+      return true;
+    }
+    // Formatted numeric/currency utterance (e.g. "$100") followed by an unrelated multi-word phrase after a pause.
+    if (/\d/.test(prev) && !/\d/.test(next) && nextWords.length >= 2 && prefixMatches === 0 && shared === 0) {
       return true;
     }
     if (prev.length >= 6 && next.length < Math.floor(prev.length * 0.7) && prefixMatches === 0) {
@@ -89,7 +113,6 @@
       commitLive(state);
     }
     if (!text) {
-      // Never erase already-dictated text on an empty interim/pause event.
       if (state.live) commitLive(state);
       return state;
     }
@@ -97,7 +120,6 @@
       commitLive(state);
     }
     if (isFinal) {
-      // Finalized chunk or full native transcript
       if (state.committed && text.toLowerCase().startsWith(state.committed.toLowerCase())) {
         state.committed = text;
       } else {
@@ -105,11 +127,8 @@
       }
       state.live = '';
     } else {
-      // If upstream already sends the full accumulated transcript (native Dictation.swift),
-      // avoid duplicating state.committed into state.live.
       if (state.committed && text.toLowerCase().startsWith(state.committed.toLowerCase())) {
-        const tail = text.slice(state.committed.length).trim();
-        state.live = tail;
+        state.live = text.slice(state.committed.length).trim();
       } else {
         state.live = text;
       }
@@ -137,6 +156,7 @@
   }
 
   window.G0DDictationCore = Object.freeze({
+    normalizeWords,
     joinSegments,
     didResetUtterance,
     createSessionState,
@@ -150,6 +170,11 @@
 
   const buttons = document.querySelectorAll('[data-dictate]');
   let active = null;
+
+  const getScopeId = () => {
+    if (typeof window.G0DApp?.getSelectedId === 'function') return window.G0DApp.getSelectedId();
+    return typeof selectedId !== 'undefined' ? selectedId : null;
+  };
 
   const makeSessionId = () =>
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -176,8 +201,7 @@
     if (!bar) {
       bar = document.createElement('div');
       bar.className = 'dictation-bar';
-      bar.setAttribute('role', 'status');
-      bar.setAttribute('aria-live', 'polite');
+      // Only .dictation-status-text is aria-live so the 1s timer never spams VoiceOver!
       bar.innerHTML =
         '<span class="dictation-dot" aria-hidden="true"></span>' +
         '<span class="dictation-meter" data-level="1" aria-hidden="true">' +
@@ -187,8 +211,8 @@
           '<span class="dictation-bar-col"></span>' +
           '<span class="dictation-bar-col"></span>' +
         '</span>' +
-        '<span class="dictation-status-text">Listening · pause anytime</span>' +
-        '<span class="dictation-meta">0:00</span>' +
+        '<span class="dictation-status-text" role="status" aria-live="polite">Listening · pause anytime</span>' +
+        '<span class="dictation-meta" aria-hidden="true">0:00</span>' +
         '<div class="dictation-bar-actions">' +
           '<button type="button" class="button button-quiet dictation-discard-btn" data-dictate-discard>Discard</button>' +
           '<button type="button" class="button button-secondary dictation-done-btn" data-dictate-done>Done</button>' +
@@ -201,7 +225,7 @@
       }
     }
     bar.hidden = false;
-    bar.classList.remove('hidden');
+    bar.classList?.remove('hidden');
     const doneBtn = bar.querySelector('[data-dictate-done]');
     const discardBtn = bar.querySelector('[data-dictate-discard]');
     if (doneBtn) doneBtn.onclick = () => stop({ discard: false });
@@ -215,7 +239,9 @@
     const label = bar.querySelector('.dictation-status-text');
     const meta = bar.querySelector('.dictation-meta');
     const words = countWords(fullTranscript(session.textState));
-    if (label && statusText) label.textContent = statusText;
+    if (label && statusText && label.textContent !== statusText) {
+      label.textContent = statusText;
+    }
     if (meta) {
       const elapsed = formatElapsed(Date.now() - session.startedAt);
       meta.textContent = words > 0 ? `${elapsed} · ${words} ${words === 1 ? 'word' : 'words'}` : elapsed;
@@ -230,14 +256,21 @@
     meter.dataset.level = String(bucket);
   }
 
+  function isSessionScopeValid(session) {
+    if (!session || !session.input.isConnected || session.input.disabled || session.input.readOnly) return false;
+    // Tree dialog dictation is scoped to the open worktree dialog rather than background chat selectedId
+    if (session.input.id === 'composer-input' && session.scope !== getScopeId()) return false;
+    return true;
+  }
+
   function writeTranscript(session) {
-    if (!session.input.isConnected || session.input.disabled || session.input.readOnly) return;
+    if (!isSessionScopeValid(session)) return;
     const { value, caret } = composeValue(session.textState);
     if (session.input.value !== value) {
       session.writing = true;
       session.input.value = value;
       try {
-        session.input.setSelectionRange(caret, caret);
+        session.input.setSelectionRange?.(caret, caret);
       } catch {}
       session.input.dispatchEvent(new Event('input', { bubbles: true }));
       session.writing = false;
@@ -257,44 +290,45 @@
     if (active !== session) return;
     session.button.setAttribute('aria-pressed', 'false');
     session.button.classList?.remove('is-recording');
-    session.button.title = 'Dictate message';
+    session.button.title = 'Dictate message (⌘⇧M)';
     active = null;
   }
 
-  function stop({ discard = false, immediate = false } = {}) {
+  function stop({ discard = false, immediate = false, preserveDomValue = false } = {}) {
     if (!active) return;
     const session = active;
-    if (session.stopping && !discard && !immediate) return;
+    // Second Esc press during native flush finishes immediately without waiting 1200ms
+    if (session.stopping && !discard && !immediate) {
+      immediate = true;
+    }
     session.stopping = true;
 
-    if (session.restartTimer) {
-      clearTimeout(session.restartTimer);
-      session.restartTimer = null;
-    }
-    if (session.stopTimer) {
-      clearTimeout(session.stopTimer);
-      session.stopTimer = null;
-    }
+    if (session.restartTimer) { typeof clearTimeout === 'function' && clearTimeout(session.restartTimer); session.restartTimer = null; }
+    if (session.stopTimer) { typeof clearTimeout === 'function' && clearTimeout(session.stopTimer); session.stopTimer = null; }
 
-    if (discard) {
+    if (discard && isSessionScopeValid(session)) {
       session.writing = true;
       session.input.value = session.originalValue;
       try {
-        session.input.setSelectionRange(session.originalStart, session.originalEnd);
+        session.input.setSelectionRange?.(session.originalStart, session.originalEnd);
       } catch {}
       session.input.dispatchEvent(new Event('input', { bubbles: true }));
       session.writing = false;
-    } else {
+    } else if (!preserveDomValue && !discard && isSessionScopeValid(session)) {
       commitLive(session.textState);
       writeTranscript(session);
     }
 
     try {
       if (native) {
-        native.postMessage({ id: session.id, action: discard || immediate ? 'cancel' : 'stop' });
-        if (!discard && !immediate) {
+        native.postMessage({ id: session.id, action: discard || immediate || preserveDomValue ? 'cancel' : 'stop' });
+        if (!discard && !immediate && !preserveDomValue) {
           updateBar(session, 'Finishing…');
-          session.stopTimer = setTimeout(() => cleanupSession(session), 1200);
+          if (typeof setTimeout === 'function') {
+            session.stopTimer = setTimeout(() => cleanupSession(session), 1000);
+          } else {
+            cleanupSession(session);
+          }
           return;
         }
       } else if (session.recognition) {
@@ -303,7 +337,7 @@
         rec.onresult = null;
         rec.onerror = null;
         rec.onend = null;
-        if (discard || immediate) rec.abort?.();
+        if (discard || immediate || preserveDomValue) rec.abort?.();
         else rec.stop?.();
       }
     } catch {}
@@ -312,14 +346,9 @@
 
   function handleNativeUpdate(session, text, isFinal, error) {
     if (active !== session) return;
-    const scopeNow = typeof selectedId !== 'undefined' ? selectedId : null;
-    if (
-      session.scope !== scopeNow ||
-      !session.input.isConnected ||
-      session.input.disabled ||
-      session.input.readOnly
-    ) {
-      stop({ discard: false, immediate: true });
+    if (!isSessionScopeValid(session)) {
+      // Scope changed (e.g. switched conversation) or input disabled -> stop WITHOUT touching DOM!
+      stop({ discard: false, immediate: true, preserveDomValue: true });
       return;
     }
     if (typeof text === 'string' && text.trim()) {
@@ -340,6 +369,10 @@
 
   function startWebRecognition(session) {
     if (active !== session || session.stopping) return;
+    if (!isSessionScopeValid(session)) {
+      stop({ discard: false, immediate: true, preserveDomValue: true });
+      return;
+    }
     const speech = new Recognition();
     session.recognition = speech;
     session.resultCommittedUpTo = 0;
@@ -349,18 +382,22 @@
     speech.lang = navigator.language || 'en-US';
 
     speech.onspeechstart = () => {
-      if (active !== session) return;
+      if (active !== session || !isSessionScopeValid(session)) return;
       setMeterLevel(session, 0.72);
       updateBar(session, 'Listening · speaking');
     };
     speech.onspeechend = () => {
-      if (active !== session) return;
+      if (active !== session || !isSessionScopeValid(session)) return;
       setMeterLevel(session, 0.12);
       updateBar(session, 'Listening · paused (still recording)');
     };
 
     speech.onresult = (event) => {
       if (active !== session) return;
+      if (!isSessionScopeValid(session)) {
+        stop({ discard: false, immediate: true, preserveDomValue: true });
+        return;
+      }
       session.consecutiveErrors = 0;
       let interimChunk = '';
       for (let i = event.resultIndex || 0; i < event.results.length; i++) {
@@ -381,57 +418,65 @@
       }
       writeTranscript(session);
       setMeterLevel(session, interimChunk ? 0.68 : 0.35);
-      if (session.pulseTimer) clearTimeout(session.pulseTimer);
-      session.pulseTimer = setTimeout(() => {
-        if (active === session) setMeterLevel(session, 0.14);
-      }, 350);
+      if (session.pulseTimer && typeof clearTimeout === 'function') clearTimeout(session.pulseTimer);
+      if (typeof setTimeout === 'function') {
+        session.pulseTimer = setTimeout(() => {
+          if (active === session) setMeterLevel(session, 0.14);
+        }, 350);
+      }
     };
 
     speech.onerror = (event) => {
       if (active !== session) return;
       const errCode = String(event?.error || '');
-      // Benign pause / silence / restart errors must NEVER wipe text or kill the session.
       if (errCode === 'no-speech' || errCode === 'aborted') {
-        commitLive(session.textState);
-        writeTranscript(session);
-        setMeterLevel(session, 0.06);
-        updateBar(session, 'Listening · pause anytime');
+        if (isSessionScopeValid(session)) {
+          commitLive(session.textState);
+          writeTranscript(session);
+          setMeterLevel(session, 0.06);
+          updateBar(session, 'Listening · pause anytime');
+        }
         return;
       }
       if (errCode === 'not-allowed' || errCode === 'service-not-allowed' || errCode === 'audio-capture') {
         if (typeof toast === 'function') {
           toast('Allow microphone access in your browser or System Settings to dictate.');
         }
-        stop({ discard: false, immediate: true });
+        stop({ discard: false, immediate: true, preserveDomValue: true });
         return;
       }
       session.consecutiveErrors = (session.consecutiveErrors || 0) + 1;
       if (session.consecutiveErrors >= 4) {
         if (typeof toast === 'function') toast('Dictation paused: ' + errCode);
-        stop({ discard: false, immediate: true });
+        stop({ discard: false, immediate: true, preserveDomValue: true });
       }
     };
 
     speech.onend = () => {
       if (active !== session) return;
+      if (!isSessionScopeValid(session)) {
+        stop({ discard: false, immediate: true, preserveDomValue: true });
+        return;
+      }
       commitLive(session.textState);
       writeTranscript(session);
       if (session.stopping) {
         cleanupSession(session);
         return;
       }
-      // Browser auto-stopped after a pause or timeout — seamlessly resume without losing words!
       setMeterLevel(session, 0.08);
       updateBar(session, 'Listening · pause anytime');
-      session.restartTimer = setTimeout(() => {
-        if (active === session && !session.stopping) {
-          try {
-            startWebRecognition(session);
-          } catch {
-            cleanupSession(session);
+      if (typeof setTimeout === 'function') {
+        session.restartTimer = setTimeout(() => {
+          if (active === session && !session.stopping) {
+            try {
+              startWebRecognition(session);
+            } catch {
+              cleanupSession(session);
+            }
           }
-        }
-      }, 150);
+        }, 150);
+      }
     };
 
     speech.start();
@@ -445,9 +490,10 @@
     if (!input) continue;
 
     input.addEventListener('input', () => {
-      // If user manually types while dictating, keep all transcribed text and stop cleanly.
+      // P0-4 FIX: If user manually edits (Backspace / typing) while dictating,
+      // stop the mic WITHOUT overwriting their edit!
       if (active?.input === input && !active.writing) {
-        stop({ discard: false, immediate: true });
+        stop({ discard: false, immediate: true, preserveDomValue: true });
       }
     });
 
@@ -457,7 +503,7 @@
         return;
       }
       if (input.disabled || input.readOnly) return;
-      if (active) stop({ discard: false, immediate: true });
+      if (active) stop({ discard: false, immediate: true, preserveDomValue: true });
       input.focus();
 
       if (!native && !Recognition) {
@@ -480,7 +526,7 @@
           before: input.value.slice(0, selStart),
           after: input.value.slice(selEnd),
         }),
-        scope: typeof selectedId !== 'undefined' ? selectedId : null,
+        scope: getScopeId(),
         startedAt: Date.now(),
         stopping: false,
         writing: false,
@@ -506,7 +552,8 @@
 
       try {
         if (native) {
-          native.postMessage({ id: session.id, action: 'start' });
+          const onDeviceOnly = Boolean(window.G0DApp?.getState?.()?.privacy?.settings?.localOnly);
+          native.postMessage({ id: session.id, action: 'start', ...(onDeviceOnly ? { onDeviceOnly: true } : {}) });
         } else {
           startWebRecognition(session);
         }
@@ -531,25 +578,39 @@
     }
   });
 
-  // Escape finishes dictation cleanly (keeping all transcribed text) before other handlers run.
+  // Escape finishes dictation cleanly (keeps text); Cmd/Ctrl+Shift+M toggles voice dictation.
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && active) {
       event.preventDefault();
       event.stopImmediatePropagation();
       stop({ discard: false });
+      return;
+    }
+    if ((event.metaKey || event.ctrlKey) && event.shiftKey && String(event.key || '').toLowerCase() === 'm') {
+      const targetBtn = document.querySelector?.('[data-dictate="composer-input"]');
+      if (targetBtn && !targetBtn.disabled) {
+        event.preventDefault();
+        targetBtn.onclick?.();
+      }
     }
   }, true);
 
-  // Submitting the composer keeps everything dictated so far and cleanly ends the mic session.
+  // P0-5 FIX: Commit & stop dictation cleanly BEFORE switching conversations in the sidebar!
+  document.addEventListener('pointerdown', (event) => {
+    if (!active || active.input?.id !== 'composer-input') return;
+    if (event.target?.closest?.('[data-select-task], #new-thread, #sidebar-brand')) {
+      stop({ discard: false, immediate: true });
+    }
+  }, true);
+
   document.addEventListener('submit', () => {
     if (active) stop({ discard: false, immediate: true });
   }, true);
 
   document.getElementById('tree-dialog')?.addEventListener('close', () => {
-    if (active) stop({ discard: false, immediate: true });
+    if (active) stop({ discard: false, immediate: true, preserveDomValue: true });
   });
   document.addEventListener('visibilitychange', () => {
-    // Only stop if hidden AND not native macOS (on macOS user may glance at another window while dictating!).
     if (document.hidden && active && !native) {
       stop({ discard: false, immediate: true });
     }
@@ -557,10 +618,10 @@
   for (const id of ['tree-new', 'tree-list', 'tree-folder']) {
     const control = document.getElementById(id);
     control?.addEventListener(id === 'tree-new' ? 'click' : 'change', () => {
-      if (active) stop({ discard: false, immediate: true });
+      if (active) stop({ discard: false, immediate: true, preserveDomValue: true });
     });
   }
   window.addEventListener('pagehide', () => {
-    if (active) stop({ discard: false, immediate: true });
+    if (active) stop({ discard: false, immediate: true, preserveDomValue: true });
   });
 })();

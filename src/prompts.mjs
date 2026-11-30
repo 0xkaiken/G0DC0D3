@@ -237,8 +237,11 @@ function buildRealWorldInstructions(context = {}) {
   const execLine = execEnabled
     ? `process.run enabled (network: ${netEnabled ? 'enabled' : 'disabled'}, timeout: ${task.execution?.timeoutMs ?? 30000}ms)`
     : 'process.run disabled (file, search, git, and check tools only)';
+  const isNativeReplay = context.nativePrefixStable === true;
   const envLines = [
-    `- Workspace mode: ${task.workspaceKind === 'conversation' ? 'conversation' : 'project-copy'} (${files.length} indexed file${files.length === 1 ? '' : 's'})`,
+    isNativeReplay
+      ? `- Workspace mode: ${task.workspaceKind === 'conversation' ? 'conversation' : 'project-copy'}`
+      : `- Workspace mode: ${task.workspaceKind === 'conversation' ? 'conversation' : 'project-copy'} (${files.length} indexed file${files.length === 1 ? '' : 's'})`,
     `- Detected stack: ${stack.length ? stack.join(', ') : 'none detected yet'}`,
     `- Execution grants: ${execLine}`,
     ...(tools.length ? [`- Advertised tools: ${tools.join(', ')}`] : [])
@@ -249,8 +252,12 @@ function buildRealWorldInstructions(context = {}) {
   const contractBody = promptBlockValue(transparency, 'agentContract', DEFAULT_AGENT_CONTRACT).trim();
   // Prefix-cache-first ordering: 100% static instructions + voice come FIRST so file additions/deletions
   // or updated memories at the tail never invalidate Anthropic/OpenAI/Gemini prompt caching.
+  // In native multi-turn replay mode, volatile file counts and persistent memories are delivered
+  // in the final user turn's volatile tail (AFTER Breakpoint #3) so `system` stays byte-identical!
   const staticPrefix = `[CODING AGENT RUNTIME]\n${PROMPT_VERSION}${contractBody ? `\n\n${contractBody}` : ''}${effortBlock}${toolPlaybook}`;
-  const dynamicTail = `\n\nEnvironment:\n${envLines.join('\n')}${extractProjectGuidance(files)}${formatPersistentMemoryBlock(context.memories)}`;
+  const dynamicTail = isNativeReplay
+    ? `\n\nEnvironment:\n${envLines.join('\n')}${extractProjectGuidance(files)}`
+    : `\n\nEnvironment:\n${envLines.join('\n')}${extractProjectGuidance(files)}${formatPersistentMemoryBlock(context.memories)}`;
   return { staticPrefix, dynamicTail };
 }
 

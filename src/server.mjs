@@ -59,8 +59,10 @@ const STATIC_FILES = Object.freeze({
   '/settings.js': ['settings.js', 'text/javascript'],
   '/styles.css': ['styles.css', 'text/css'],
   '/workspace.css': ['workspace.css', 'text/css'],
+  '/features.css': ['features.css', 'text/css'],
   '/desktop.css': ['desktop.css', 'text/css'],
   '/desktop.js': ['desktop.js', 'text/javascript'],
+  '/autopilot-ui.js': ['autopilot-ui.js', 'text/javascript'],
   '/themes.js': ['themes.js', 'text/javascript'],
   '/themes.css': ['themes.css', 'text/css'],
   '/conversation-controls.js': ['conversation-controls.js', 'text/javascript'],
@@ -216,6 +218,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   await twin.init();
   runtime.twin = twin;
   const autopilot = new ConversationAutopilotManager({ runtime, twin, providers, startTimer: startScheduler });
+  autopilot.init();
   runtime.autopilot = autopilot;
   runtime.broker.autopilot = autopilot;
   const previews = createPreviewRegistry(runtime);
@@ -359,7 +362,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           connectedApiProviders:providerSettings.connectedProfiles(),
           localProviders:localProviders.list(),
           tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).filter(task=>!task.crewMember).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
-          fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary:dreams.summary(),twinState:twin.getState(),autopilotSummary:autopilot.summary(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta:modelCatalog.meta(),modelBrands:MODEL_BRANDS
+          fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary:dreams.summary(),northstarSummary:northStar.summary(),twinState:twin.getState(),autopilotSummary:autopilot.summary(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta:modelCatalog.meta(),modelBrands:MODEL_BRANDS
         };
         const rawJson = JSON.stringify(statePayload);
         const etag = `W/"${createHash('sha256').update(rawJson).digest('hex').slice(0, 20)}"`;

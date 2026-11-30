@@ -1262,6 +1262,76 @@ try {
       return `180c title clipped=0 (sb=${longRes.sbWidth}px) · Unicode exact · 5× spam clean · reload persisted nocturne`;
     });
 
+    await runCheck('Layer 14b · v0.3.5 Autopilot UI, Model Brand Icons & Voice Dictation DOM Gate', async () => {
+      // 1. Model Brand Icons rendered non-collapsed across composer + model picker + task subbar
+      const brandCheck = await ev(`(() => {
+        const compIcon = document.querySelector('#composer-model svg.model-brand-icon');
+        const cr = compIcon ? compIcon.getBoundingClientRect() : { width: 0, height: 0 };
+        document.querySelector('#composer-model')?.click();
+        const pickerIcons = [...document.querySelectorAll('#model-picker svg.model-brand-icon')];
+        const collapsed = pickerIcons.filter(s => { const r = s.getBoundingClientRect(); return r.width < 8 || r.height < 8; }).length;
+        document.querySelector('#model-picker')?.close();
+        return { compW: Math.round(cr.width), pickerCount: pickerIcons.length, collapsed };
+      })()`);
+      assert.ok(brandCheck.compW >= 10, `Composer brand SVG collapsed: ${brandCheck.compW}px`);
+      assert.ok(brandCheck.pickerCount >= 1 && brandCheck.collapsed === 0, `Picker brand SVGs invalid: ${JSON.stringify(brandCheck)}`);
+
+      // 2. Conversation Autopilot dialog, live banner, sidebar badge & Loops styled card
+      const apTid = await ev(`(() => {
+        const tasks = window.G0DApp.getState().tasks || [];
+        const tid = tasks[0]?.id || null;
+        if (tid) document.querySelector('[data-select-task="' + tid + '"]')?.click();
+        return tid;
+      })()`);
+      assert.ok(apTid, 'Need at least one task for Layer 14b Autopilot smoke check');
+      await new Promise((r) => setTimeout(r, 200));
+
+      const dlgOpen = await ev(`(() => {
+        window.G0DAutopilot.open(${JSON.stringify(apTid)}, { durationMinutes: 180 });
+        const open = Boolean(document.querySelector('#autopilot-dialog')?.open);
+        document.querySelector('#autopilot-milestone').value = 'Layer 14b smoke milestone';
+        document.querySelector('#autopilot-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        return open;
+      })()`);
+      assert.equal(dlgOpen, true, 'Autopilot dialog failed to open');
+      await new Promise((r) => setTimeout(r, 400));
+
+      const liveState = await ev(`(() => {
+        const bannerVisible = !document.querySelector('#autopilot-live-banner')?.classList.contains('hidden');
+        const sidebarBadge = Boolean(document.querySelector('[data-task-row=' + JSON.stringify(${JSON.stringify(apTid)}) + '] .task-autopilot-badge'));
+        window.G0DLoops?.open?.('twin');
+        return { bannerVisible, sidebarBadge };
+      })()`);
+      assert.equal(liveState.bannerVisible, true, 'Autopilot live banner did not appear');
+      assert.equal(liveState.sidebarBadge, true, 'Sidebar Autopilot badge did not render');
+      await new Promise((r) => setTimeout(r, 400));
+
+      const cardStyled = await ev(`(() => {
+        const loopsCard = document.querySelector('#loops-view .loops-autopilot-list .loops-item');
+        const cardStyle = loopsCard ? getComputedStyle(loopsCard) : null;
+        const styled = Boolean(cardStyle && parseFloat(cardStyle.paddingTop) > 0 && parseFloat(cardStyle.borderRadius) > 0);
+        window.G0DLoops?.close?.({ silent: true });
+        window.G0DAutopilot.stop(${JSON.stringify(apTid)});
+        return styled;
+      })()`);
+      assert.equal(cardStyled, true, 'Loops Autopilot card must use real styled .loops-item CSS');
+      await new Promise((r) => setTimeout(r, 250));
+
+      // 3. Voice Dictation 2.0 core & hotkey sanity in live browser context
+      const voiceCheck = await ev(`(() => {
+        const core = window.G0DDictationCore;
+        if (!core) return { ok: false };
+        const s = core.createSessionState({ before: 'Check', after: '' });
+        core.applyUpdate(s, 'one hundred dollars', { isFinal: false });
+        core.applyUpdate(s, '$100', { isFinal: false });
+        core.applyUpdate(s, 'and verify tests', { isFinal: true });
+        return { ok: core.composeValue(s).value === 'Check $100 and verify tests', val: core.composeValue(s).value };
+      })()`);
+      assert.equal(voiceCheck.ok, true, `Voice core live browser check failed: ${voiceCheck.val}`);
+
+      return `brands(${brandCheck.pickerCount}, 0 collapsed) · Autopilot(dlg+banner+badge+Loops .loops-item) · Voice core OK`;
+    });
+
     await runCheck('Layer 15 · Zero-Tolerance Runtime Hygiene (Console Errors, Uncaught Exceptions & CSP Violations)', async () => {
       const tel = await ev(`window.__smokeTelemetry || { errors: [], rejections: [], csp: [] }`);
       const cdpStatus = pool.getStatus(sid);

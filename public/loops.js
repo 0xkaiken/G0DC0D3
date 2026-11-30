@@ -132,9 +132,11 @@
     }
   }
 
-  function open(tab = '') {
-    if (tab && ['dreams', 'schedules', 'northstar', 'twin'].includes(tab)) {
-      activeTab = tab;
+  function open(tabOrOpts = '') {
+    const rawTab = typeof tabOrOpts === 'object' && tabOrOpts !== null ? tabOrOpts.tab : tabOrOpts;
+    const normalized = rawTab === 'autopilot' ? 'twin' : rawTab;
+    if (normalized && ['dreams', 'schedules', 'northstar', 'twin'].includes(normalized)) {
+      activeTab = normalized;
     }
     isOpen = true;
     document.body.classList.add('is-loops-view');
@@ -216,7 +218,7 @@
           ${recs.map((m) => `
             <div class="loops-rec-item ${m.topPick ? 'is-top-pick' : ''}">
               <div class="loops-rec-top">
-                <strong class="loops-rec-name">${esc(m.label)}</strong>
+                <strong class="loops-rec-name">${window.G0DModelIcons ? window.G0DModelIcons.svg(m.ollamaTag || m.id || m.label, { size: 14 }) : ''}<span>${esc(m.label)}</span></strong>
                 <span class="loops-rec-size">${esc(m.sizeGb)} GB</span>
               </div>
               <div class="loops-rec-badges">
@@ -439,21 +441,23 @@
               const remMs = Date.parse(ap.expiresAt || '') - Date.now();
               const remMin = Number.isFinite(remMs) && remMs > 0 ? Math.ceil(remMs / 60000) : 0;
               const remLabel = remMin >= 60 ? `${Math.floor(remMin / 60)}h ${remMin % 60}m` : `${remMin}m`;
-              return `<article class="loops-dream-item ${ap.active ? 'is-running' : ''}">
-                <div class="loops-dream-top">
-                  <strong>${esc(item.title)}</strong>
-                  <span class="loops-pill ${ap.active ? 'is-ok' : ''}">${esc(ap.active ? `Running · ${remLabel} left` : ap.status || 'stopped')}</span>
+              return `<article class="loops-item ${ap.active ? 'is-running' : ''}">
+                <div class="loops-item-head">
+                  <div class="loops-item-title-row">
+                    <strong>${esc(item.title)}</strong>
+                    <span class="loops-pill ${ap.active ? 'is-ok' : ''}">${esc(ap.active ? `Running · ${remLabel} left` : ap.status || 'stopped')}</span>
+                  </div>
+                  <div class="loops-item-actions">
+                    <button type="button" class="button button-quiet loops-mini-btn" data-loops-open-task="${esc(item.taskId)}">Open Chat ↗</button>
+                    <button type="button" class="button button-quiet loops-mini-btn" data-loops-ap-config="${esc(item.taskId)}">Configure</button>
+                    ${ap.active ? `<button type="button" class="button button-secondary loops-mini-btn" data-loops-ap-stop="${esc(item.taskId)}">Stop</button>` : ''}
+                  </div>
                 </div>
-                <p class="loops-dream-goal">${esc(ap.milestone || `Time-boxed ${ap.durationMinutes || 60}m continuous improvement loop`)}</p>
+                <p class="loops-item-meta">${esc(ap.milestone || `Time-boxed ${ap.durationMinutes || 60}m continuous improvement loop`)}</p>
                 <div class="loops-twin-stats">
                   <span class="loops-pill">Turns: ${esc(ap.turnsCompleted || 0)} / ${esc(ap.maxTurns || 40)}</span>
                   <span class="loops-pill">${ap.useTwin ? '◈ Overseer Twin' : 'Goal Prompter'}</span>
                   ${ap.stopReason ? `<span class="loops-pill">${esc(ap.stopReason)}</span>` : ''}
-                </div>
-                <div class="loops-controls-row">
-                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-open-task="${esc(item.taskId)}">Open Chat ↗</button>
-                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-ap-config="${esc(item.taskId)}">Configure</button>
-                  ${ap.active ? `<button type="button" class="button button-secondary loops-mini-btn" data-loops-ap-stop="${esc(item.taskId)}">Stop</button>` : ''}
                 </div>
               </article>`;
             }).join('')}</div>`
@@ -466,10 +470,10 @@
       <section class="loops-card">
         <div class="loops-card-head">
           <div>
-            <h3>◈ Overseer Twin (Autopilot Prototype)</h3>
-            <p>100% local, opt-in digital twin trained on your own prompting cadence. Start in <strong>Shadow</strong> mode for suggestions, or enable bounded <strong>Autopilot</strong>.</p>
+            <h3>◈ Overseer Twin (Prompting Persona)</h3>
+            <p>100% local voice &amp; engineering-standards profile learned from your chat history. Used automatically by <strong>Conversation Autopilot</strong> when Twin prompting is enabled, or for Shadow next-prompt suggestions below.</p>
           </div>
-          <span class="loops-pill ${twin.enabled ? 'is-ok' : ''}">${esc(twin.mode)}</span>
+          <span class="loops-pill ${twin.enabled ? 'is-ok' : ''}">${esc(twin.mode === 'off' ? 'persona ready' : twin.mode)}</span>
         </div>
 
         <div class="loops-controls-row">
@@ -834,7 +838,8 @@
       twinBusy = true;
       render();
       try {
-        await req('/api/twin/synthesize', { method: 'POST', body: '{}' });
+        const res = await req('/api/twin/synthesize', { method: 'POST', body: '{}' });
+        if (res?.twin) window.G0DAutopilot?.syncTwinState?.(res.twin);
         twinSummaryDraft = null; twinDirectivesDraft = null; twinCapDraft = null;
         window.toast?.('Synthesized your local prompting style.');
         await refresh();
@@ -852,13 +857,14 @@
         .filter(Boolean);
       const cap = Number(document.getElementById('loops-twin-cap')?.value) || 3;
       try {
-        await req('/api/twin', {
+        const res = await req('/api/twin', {
           method: 'PATCH',
           body: JSON.stringify({
             maxAutopilotTurns: cap,
             profile: { personaSummary: summary, styleDirectives: directives },
           }),
         });
+        if (res?.twin) window.G0DAutopilot?.syncTwinState?.(res.twin);
         twinSummaryDraft = null; twinDirectivesDraft = null; twinCapDraft = null;
         window.toast?.('Saved Overseer Twin profile.');
         await refresh();

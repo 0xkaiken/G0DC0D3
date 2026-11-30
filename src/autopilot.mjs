@@ -1,26 +1,32 @@
 import { checkProviderPrivacyAllowed } from './privacy.mjs';
 import { runCommand } from './runner.mjs';
 import { evaluatePermission } from './permissions.mjs';
+import { parameterLimits } from './conversation-controls.mjs';
 
 export const AUTOPILOT_PRESETS_MIN = Object.freeze([60, 120, 180, 360, 720]);
 
 const ACTIVE_TASK_STATUSES = new Set(['queued', 'running', 'recovering', 'verifying', 'retrying']);
-const SETTLED_TASK_STATUSES = new Set(['completed', 'waiting_input', 'paused', 'blocked', 'failed', 'paused_budget']);
+// Note: paused_budget is intentionally excluded so Autopilot never silently defeats budget limits.
+const SETTLED_TASK_STATUSES = new Set(['completed', 'waiting_input', 'paused', 'blocked', 'failed']);
 
 function apError(message, code = 'INVALID_AUTOPILOT', status = 400) {
   return Object.assign(new Error(message), { code, status });
 }
 
-export function normalizeAutopilotConfig(input = {}, existing = null, { hasTwinProfile = false } = {}) {
+export function normalizeAutopilotConfig(input = {}, existing = null, { hasTwinProfile = false, source = 'user' } = {}) {
+  const maxAllowedMinutes = source === 'agent_tool' ? 360 : 1440;
   const durationMinutesRaw = input.durationMinutes ?? input.duration_minutes ?? (input.hours != null ? Number(input.hours) * 60 : undefined) ?? existing?.durationMinutes ?? 60;
-  const durationMinutes = Math.max(1, Math.min(1440, Math.round(Number(durationMinutesRaw) || 60)));
+  const durationMinutes = Math.max(1, Math.min(maxAllowedMinutes, Math.round(Number(durationMinutesRaw) || 60)));
 
   const defaultMaxTurns = Math.min(120, Math.max(12, Math.round(durationMinutes / 3)));
   const maxTurnsRaw = input.maxTurns ?? input.max_turns ?? existing?.maxTurns ?? defaultMaxTurns;
   const maxTurns = Math.max(1, Math.min(200, Math.round(Number(maxTurnsRaw) || defaultMaxTurns)));
 
   const milestone = String(input.milestone ?? input.stopCondition ?? input.stop_condition ?? existing?.milestone ?? '').trim().slice(0, 1500);
-  const stopCommand = String(input.stopCommand ?? input.stop_command ?? existing?.stopCommand ?? '').trim().slice(0, 400);
+  // Security: agent tool calls can never register an arbitrary shell stop_command.
+  const stopCommand = source === 'agent_tool'
+    ? ''
+    : String(input.stopCommand ?? input.stop_command ?? existing?.stopCommand ?? '').trim().slice(0, 400);
   const useTwin = input.useTwin !== undefined
     ? Boolean(input.useTwin)
     : input.use_twin !== undefined
@@ -96,9 +102,29 @@ export class ConversationAutopilotManager {
     this.providers = providers;
     this.tickMs = Math.max(250, Number(tickMs) || 2500);
     this._inFlight = new Set();
+    this._activeIds = new Set();
     this._timer = null;
     this._closed = false;
     if (startTimer) this.start();
+  }
+
+  /**
+   * Pause any previously active autopilots after a server restart/crash so
+   * interrupted loops never auto-resume unsupervised.
+   */
+  init() {
+    const summaries = this.runtime?.store?.listTaskSummaries?.() || [];
+    for (const task of summaries) {
+      if (task?.autopilot?.active && !task.crewMember) {
+        try {
+          this.stop(task.id, {
+            status: 'paused',
+            reason: 'Paused automatically after restart — resume manually when ready.',
+          });
+        } catch {}
+      }
+    }
+    this._activeIds.clear();
   }
 
   start() {
@@ -116,11 +142,12 @@ export class ConversationAutopilotManager {
       this._timer = null;
     }
     this._inFlight.clear();
+    this._activeIds.clear();
   }
 
   listTasks() {
-    const tasks = this.runtime?.store?.listTasks?.() || [];
-    return tasks
+    const summaries = this.runtime?.store?.listTaskSummaries?.() || [];
+    return summaries
       .filter(t => t && !t.crewMember && t.autopilot)
       .map(t => ({
         taskId: t.id,
@@ -136,6 +163,7 @@ export class ConversationAutopilotManager {
   }
 
   summary() {
+    // Fast O(1) active count + summary scan via listTaskSummaries (never hydrates task_snapshots).
     const all = this.listTasks();
     const active = all.filter(item => item.autopilot?.active).length;
     return { running: active, total: all.length };
@@ -147,8 +175,12 @@ export class ConversationAutopilotManager {
     if (task.crewMember) throw apError('Cannot attach Conversation Autopilot to an internal subagent task.');
 
     const twinState = this.twin?.getState?.() || null;
-    const hasTwinProfile = Boolean(twinState?.profile?.sampleCount > 0 || twinState?.lastSynthesizedAt);
-    const cfg = normalizeAutopilotConfig(input, task.autopilot || null, { hasTwinProfile });
+    const hasTwinProfile = Boolean(
+      twinState?.profile?.sampleCount > 0 ||
+      twinState?.lastSynthesizedAt ||
+      (twinState?.profile?.styleDirectives?.length > 0 && twinState?.profile?.personaSummary)
+    );
+    const cfg = normalizeAutopilotConfig(input, task.autopilot || null, { hasTwinProfile, source });
 
     const nowMs = Date.now();
     const startedAt = new Date(nowMs).toISOString();
@@ -187,8 +219,8 @@ export class ConversationAutopilotManager {
         source,
       }
     );
+    this._activeIds.add(updated.id);
 
-    // If the task is already settled and the user clicked Start in the UI, kick off promptly.
     if (source !== 'agent_tool' && SETTLED_TASK_STATUSES.has(updated.status) && !this.runtime.runs.has(updated.id)) {
       setTimeout(() => {
         this.stepTask(updated.id).catch(() => {});
@@ -200,6 +232,7 @@ export class ConversationAutopilotManager {
 
   stop(taskId, { status = 'stopped_user', reason = 'Stopped by user' } = {}) {
     if (!taskId) throw apError('Provide a taskId to stop Conversation Autopilot.');
+    this._activeIds.delete(taskId);
     const task = this.runtime.getTask(taskId);
     if (!task.autopilot) return task;
     const wasActive = Boolean(task.autopilot.active);
@@ -230,6 +263,7 @@ export class ConversationAutopilotManager {
         paused.push(item.taskId);
       }
     }
+    this._activeIds.clear();
     return paused;
   }
 
@@ -243,13 +277,10 @@ export class ConversationAutopilotManager {
   }
 
   async tick() {
-    if (this._closed) return;
-    const tasks = this.runtime?.store?.listTasks?.() || [];
-    for (const task of tasks) {
-      if (!task?.autopilot?.active || task.crewMember) continue;
-      if (this._inFlight.has(task.id)) continue;
-      await this.stepTask(task.id).catch(() => {});
-    }
+    if (this._closed || this._activeIds.size === 0) return;
+    const ids = [...this._activeIds].filter(id => !this._inFlight.has(id)).slice(0, 4);
+    if (!ids.length) return;
+    await Promise.allSettled(ids.map(id => this.stepTask(id)));
   }
 
   _pickPrompterProvider(task, ap) {
@@ -266,8 +297,7 @@ export class ConversationAutopilotManager {
       const prov = this.runtime.selectedProvider(id, task.workspaceKind);
       if (!prov || prov.available === false || prov.closed) continue;
       if (prov.kind === 'scripted' && !task.fixtureId && candidates.length > 1) continue;
-      const gate = checkProviderPrivacyAllowed(prov, privacy);
-      if (!gate.allowed) continue;
+      if (!checkProviderPrivacyAllowed(prov, privacy).allowed) continue;
       return prov;
     }
     if (this.providers) {
@@ -282,13 +312,18 @@ export class ConversationAutopilotManager {
   async _runStopCommandCheck(task, ap) {
     const cmd = String(ap.stopCommand || '').trim();
     if (!cmd || !task.workspace || !task.execution?.enabled) return null;
-    const perm = evaluatePermission(
-      'process.run',
-      { command: cmd },
-      task.permissionRules ?? this.runtime.getGlobalPermissions()?.rules ?? null
-    );
-    if (perm?.decision === 'deny') {
-      return { ok: false, exitCode: null, summary: `Stop command blocked by permission rule: ${perm.reason || 'denied'}` };
+    // Correct signature: evaluatePermission(rules, toolName, args) -> { action, rule, target, reason }
+    const rules = Array.isArray(task.permissionRules)
+      ? task.permissionRules
+      : (Array.isArray(this.runtime.getGlobalPermissions()?.rules) ? this.runtime.getGlobalPermissions().rules : []);
+    const perm = evaluatePermission(rules, 'process.run', { command: cmd });
+    if (perm?.action !== 'allow') {
+      return {
+        ok: false,
+        exitCode: null,
+        blocked: true,
+        summary: `Stop command blocked by permission gate (${perm?.action || 'deny'}): ${perm?.reason || 'requires explicit allow'}`,
+      };
     }
     try {
       const res = await runCommand(
@@ -327,10 +362,10 @@ export class ConversationAutopilotManager {
     const remainingMin = Math.max(0, Math.round((Date.parse(ap.expiresAt) - Date.now()) / 60000));
     const provider = this._pickPrompterProvider(task, ap);
 
-    if (provider && typeof provider.turn === 'function' && provider.kind !== 'scripted') {
+    if (provider && typeof provider.draft === 'function' && provider.kind !== 'scripted') {
       const twinBlock = twinProfile
         ? [
-            '## Overseer Twin Persona (Prompt IN THIS USER\'S VOICE & STANDARDS)',
+            "## Overseer Twin Persona (Prompt IN THIS USER'S VOICE & STANDARDS)",
             `Summary: ${twinProfile.personaSummary || 'Direct, empirical builder.'}`,
             Array.isArray(twinProfile.styleDirectives) && twinProfile.styleDirectives.length
               ? `Directives:\n- ${twinProfile.styleDirectives.join('\n- ')}`
@@ -360,26 +395,36 @@ export class ConversationAutopilotManager {
         'Rules: Set milestoneMet=true & action="stop" ONLY when the Stop Milestone is genuinely verified as met. Otherwise write a concrete, high-leverage next prompt that pushes the work forward (audit, verify, fix gaps, test like a human, never repeat already-completed work).',
       ].filter(Boolean).join('\n\n');
 
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 30000);
+      timeout.unref?.();
       try {
-        const resp = await provider.turn({
-          taskId: task.id,
-          objective: instruction,
-          files: [],
-          history: [],
-          tools: [],
-          workspaceKind: 'conversation',
-          systemPromptOverride: 'You are a concise JSON-only autopilot supervisor. Return valid JSON matching the requested schema.',
-          generation: { temperature: 0.35, maxTokens: 700 },
-        }, this.runtime.outboundOptions?.() || {});
-        const rawText = resp?.text || resp?.summary || '';
-        const parsed = parsePrompterJson(rawText);
-        if (parsed && (parsed.action === 'stop' || parsed.prompt)) {
-          return { ...parsed, usedTwin: Boolean(twinProfile), source: 'llm' };
+        const limits = parameterLimits(provider);
+        const tempSupported = limits?.temperature?.supported !== false;
+        const params = tempSupported ? { temperature: 0.35 } : {};
+        const resp = await provider.draft(
+          [
+            { role: 'system', content: 'You are a concise JSON-only autopilot supervisor. Return valid JSON matching the requested schema.' },
+            { role: 'user', content: instruction },
+          ],
+          controller.signal,
+          700,
+          params,
+          this.runtime.outboundOptions?.() || {}
+        );
+        if (resp?.type !== 'error') {
+          const parsed = parsePrompterJson(resp?.text || resp?.summary || '');
+          if (parsed && (parsed.action === 'stop' || parsed.prompt)) {
+            return { ...parsed, usedTwin: Boolean(twinProfile), source: 'llm' };
+          }
         }
-      } catch {}
+      } catch {
+        // Fall through cleanly to deterministic continuation
+      } finally {
+        clearTimeout(timeout);
+      }
     }
 
-    // Deterministic fallback (zero-stall guarantee when offline or scripted)
     const fallback = this.twin?.suggestNextPrompts
       ? (await this.twin.suggestNextPrompts(task.id).catch(() => null))?.suggestions?.[0]?.prompt
       : null;
@@ -397,6 +442,30 @@ export class ConversationAutopilotManager {
     };
   }
 
+  _recordFailureOrStop(taskId, message) {
+    let stopped = false;
+    try {
+      const task = this.runtime.getTask(taskId);
+      const nextErrs = (task?.autopilot?.consecutiveErrors || 0) + 1;
+      if (nextErrs >= 3) {
+        this.stop(taskId, { status: 'stopped_error', reason: `Stopped after 3 consecutive errors: ${String(message || 'unknown error').slice(0, 180)}` });
+        stopped = true;
+      } else {
+        this.runtime.store.updateTask(taskId, c => {
+          if (c.autopilot) {
+            c.autopilot.consecutiveErrors = nextErrs;
+            c.autopilot.lastTurnAt = new Date().toISOString();
+            c.autopilot.lastVerdict = `Retry after error (${nextErrs}/3): ${String(message || '').slice(0, 140)}`;
+          }
+          return c;
+        });
+      }
+    } catch {
+      this._activeIds.delete(taskId);
+    }
+    return stopped;
+  }
+
   async stepTask(taskId) {
     if (this._closed || this._inFlight.has(taskId)) return { skipped: true, reason: 'in_flight' };
     this._inFlight.add(taskId);
@@ -405,10 +474,14 @@ export class ConversationAutopilotManager {
       try {
         task = this.runtime.getTask(taskId);
       } catch {
+        this._activeIds.delete(taskId);
         return { skipped: true, reason: 'missing' };
       }
       const ap = task?.autopilot;
-      if (!ap?.active) return { skipped: true, reason: 'inactive' };
+      if (!ap?.active) {
+        this._activeIds.delete(taskId);
+        return { skipped: true, reason: 'inactive' };
+      }
 
       const now = Date.now();
       if (ap.expiresAt && now >= Date.parse(ap.expiresAt)) {
@@ -422,6 +495,10 @@ export class ConversationAutopilotManager {
       if (task.status === 'cancelled') {
         this.stop(task.id, { status: 'stopped_user', reason: 'Conversation was cancelled.' });
         return { stopped: true, status: 'stopped_user' };
+      }
+      if (task.status === 'paused_budget') {
+        this.stop(task.id, { status: 'stopped_budget', reason: 'Task call budget reached — click Continue or raise budget to resume.' });
+        return { stopped: true, status: 'stopped_budget' };
       }
       if (ACTIVE_TASK_STATUSES.has(task.status) || this.runtime.runs.has(task.id) || this.runtime.broker.locks.has(task.id)) {
         return { skipped: true, reason: 'task_busy' };
@@ -441,18 +518,20 @@ export class ConversationAutopilotManager {
         }
       }
 
-      // Track consecutive task failures
-      if (task.status === 'failed') {
-        const nextErrs = (ap.consecutiveErrors || 0) + 1;
-        if (nextErrs >= 3) {
-          this.stop(task.id, { status: 'stopped_error', reason: 'Stopped after 3 consecutive task failures.' });
+      // Evaluate previous turn outcome BEFORE deciding next action (never reset before run!)
+      let nextConsecutiveErrors = ap.consecutiveErrors || 0;
+      if (task.status === 'failed' || task.status === 'blocked') {
+        nextConsecutiveErrors += 1;
+        if (nextConsecutiveErrors >= 3) {
+          this.stop(task.id, { status: 'stopped_error', reason: `Stopped after 3 consecutive ${task.status} outcomes.` });
           return { stopped: true, status: 'stopped_error' };
         }
-        this.runtime.store.updateTask(task.id, c => {
-          if (c.autopilot) c.autopilot.consecutiveErrors = nextErrs;
-          return c;
-        });
+      } else if (task.status === 'completed' || task.status === 'waiting_input') {
+        nextConsecutiveErrors = 0;
       }
+
+      const startEpoch = task.epoch;
+      const startStatus = task.status;
 
       // Optional sandboxed shell stop-command check
       const stopCmdResult = await this._runStopCommandCheck(task, ap);
@@ -465,9 +544,16 @@ export class ConversationAutopilotManager {
       }
 
       const decision = await this._generateNextDecision(task, ap, stopCmdResult);
-      // Re-check task wasn't manually stopped while prompter was thinking
+
+      // Re-verify task state did not race while prompter/stop-command ran
       const latest = this.runtime.getTask(task.id);
-      if (!latest?.autopilot?.active) return { skipped: true, reason: 'stopped_during_prompt' };
+      if (!latest?.autopilot?.active) {
+        this._activeIds.delete(task.id);
+        return { skipped: true, reason: 'stopped_during_prompt' };
+      }
+      if (latest.epoch !== startEpoch || latest.status !== startStatus || this.runtime.runs.has(task.id)) {
+        return { skipped: true, reason: 'task_changed_during_prompt' };
+      }
 
       if (decision.action === 'stop' || decision.milestoneMet) {
         this.stop(task.id, {
@@ -483,14 +569,22 @@ export class ConversationAutopilotManager {
         : `[Autopilot · Turn ${nextTurnNum}/${latest.autopilot.maxTurns}]`;
       const finalPrompt = `${prefixTag}\n${decision.prompt}`;
 
-      await this.runtime.addMessage(task.id, finalPrompt, undefined, undefined, { fromAutopilot: true });
+      try {
+        await this.runtime.addMessage(task.id, finalPrompt, undefined, undefined, { fromAutopilot: true });
+      } catch (err) {
+        const stopped = this._recordFailureOrStop(task.id, err?.message || err);
+        return stopped
+          ? { stopped: true, status: 'stopped_error', error: err?.message }
+          : { skipped: true, reason: 'add_message_failed', error: err?.message };
+      }
+
       const turnNow = new Date().toISOString();
       this.runtime.store.updateTask(
         task.id,
         current => {
           if (!current.autopilot) return current;
           current.autopilot.turnsCompleted = nextTurnNum;
-          current.autopilot.consecutiveErrors = 0;
+          current.autopilot.consecutiveErrors = nextConsecutiveErrors;
           current.autopilot.lastTurnAt = turnNow;
           current.autopilot.lastPrompt = decision.prompt.slice(0, 500);
           current.autopilot.lastVerdict = decision.reason || 'continue';
@@ -512,7 +606,7 @@ export class ConversationAutopilotManager {
       );
 
       this.runtime.run(task.id).catch(() => {});
-      return { continued: true, turn: nextTurnNum, prompt: decision.prompt, usedTwin: Boolean(decision.usedTwin) };
+      return { continued: true, turn: nextTurnNum, prompt: decision.prompt, usedTwin: Boolean(decision.usedTwin), source: decision.source };
     } finally {
       this._inFlight.delete(taskId);
     }

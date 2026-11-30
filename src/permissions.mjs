@@ -30,6 +30,7 @@ export const HARD_DENY_SHELL_RULES = Object.freeze([
 export const DEFAULT_SAFE_PRESET = Object.freeze([
   Object.freeze({ tool: 'process.run', action: 'ask', reason: 'Confirm shell commands before execution' }),
   Object.freeze({ tool: 'repo.delete', action: 'ask', reason: 'Confirm file deletions' }),
+  Object.freeze({ tool: 'autopilot.configure', action: 'ask', reason: 'Confirm autonomous Conversation Autopilot activation' }),
   ...HARD_DENY_SHELL_RULES,
 ]);
 
@@ -40,6 +41,7 @@ export const ACCEPT_EDITS_PRESET = Object.freeze([
   Object.freeze({ tool: 'process.run', action: 'ask', reason: 'Confirm shell commands before execution' }),
   Object.freeze({ tool: 'repo.delete', action: 'ask', reason: 'Confirm file deletions' }),
   Object.freeze({ tool: 'git.commit', action: 'ask', reason: 'Confirm git commits' }),
+  Object.freeze({ tool: 'autopilot.configure', action: 'ask', reason: 'Confirm autonomous Conversation Autopilot activation' }),
   ...HARD_DENY_SHELL_RULES,
 ]);
 
@@ -50,6 +52,7 @@ export const STRICT_DEFAULT_PRESET = Object.freeze([
   Object.freeze({ tool: 'repo.delete', action: 'ask', reason: 'Confirm file deletions' }),
   Object.freeze({ tool: 'git.commit', action: 'ask', reason: 'Confirm git commits' }),
   Object.freeze({ tool: 'process.run', action: 'ask', reason: 'Confirm shell commands' }),
+  Object.freeze({ tool: 'autopilot.configure', action: 'ask', reason: 'Confirm autonomous Conversation Autopilot activation' }),
   ...HARD_DENY_SHELL_RULES,
 ]);
 
@@ -57,6 +60,7 @@ export const DONT_ASK_PRESET = Object.freeze([
   Object.freeze({ tool: 'process.run', action: 'deny', reason: 'Headless mode: deny shell commands automatically' }),
   Object.freeze({ tool: 'repo.delete', action: 'deny', reason: 'Headless mode: deny file deletions automatically' }),
   Object.freeze({ tool: 'git.commit', action: 'deny', reason: 'Headless mode: deny git commits automatically' }),
+  Object.freeze({ tool: 'autopilot.configure', action: 'deny', reason: 'Headless mode: deny autonomous Conversation Autopilot activation' }),
 ]);
 
 export const AUTO_JUDGE_PRESET = Object.freeze([
@@ -66,6 +70,7 @@ export const AUTO_JUDGE_PRESET = Object.freeze([
   Object.freeze({ tool: 'process.run', action: 'auto', reason: 'Overseer AI judges shell command safety' }),
   Object.freeze({ tool: 'repo.delete', action: 'auto', reason: 'Overseer AI judges file deletion safety' }),
   Object.freeze({ tool: 'git.commit', action: 'auto', reason: 'Overseer AI judges git commit safety' }),
+  Object.freeze({ tool: 'autopilot.configure', action: 'ask', reason: 'Confirm autonomous Conversation Autopilot activation' }),
   Object.freeze({ tool: 'web.fetch', action: 'auto', reason: 'Overseer AI judges outbound web fetch safety' }),
   Object.freeze({ tool: 'web.search', action: 'auto', reason: 'Overseer AI judges outbound web search safety' }),
   Object.freeze({ tool: 'browser.open', action: 'auto', reason: 'Overseer AI judges contained browser navigation safety' }),

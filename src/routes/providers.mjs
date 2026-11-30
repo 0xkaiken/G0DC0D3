@@ -37,7 +37,11 @@ export async function handleProviderRoutes({
     }
     const veniceList = await catalog.list(url.searchParams.get('refresh') === '1');
     if (Array.isArray(veniceList?.models)) {
-      veniceList.models = veniceList.models.map(m => ({ ...m, brand: resolveModelBrand(m) }));
+      veniceList.models = veniceList.models.map(m => ({
+        ...m,
+        brand: resolveModelBrand(m),
+        meta: m.meta || classifyModel(m, { catalog: modelCatalog }),
+      }));
     }
     send(res, 200, veniceList);
     return true;

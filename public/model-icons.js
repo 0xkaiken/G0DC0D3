@@ -33,11 +33,10 @@
   // Used only when an entry does not already carry backend-resolved meta.brand.
   const FAMILY_MATCHERS = [
     ['anthropic', /(?:^|[\/\s:_-])(?:anthropic|claude)(?:$|[\/\s:._-])/i],
-    ['openai', /(?:^|[\/\s:_-])(?:openai|gpt[-_.]?\d|chatgpt|codex|o[134](?:[-_.]?(?:mini|pro|preview))?)(?:$|[\/\s:._-])/i],
     ['google', /(?:^|[\/\s:_-])(?:google|gemini|gemma|antigravity)(?:$|[\/\s:._-])/i],
     ['xai', /(?:^|[\/\s:_-])(?:x-?ai|grok)(?:$|[\/\s:._-])/i],
     ['deepseek', /deepseek/i],
-    ['meta', /(?:^|[\/\s:_-])(?:meta-llama|meta|llama[-_.]?\d|llama\b|muse[-_.]?spark)(?:$|[\/\s:._-])/i],
+    ['meta', /(?:^|[\/\s:_-])(?:meta-llama|meta|llama[-_.]?\d|llama\b|codellama|tinyllama|muse[-_.]?spark)(?:$|[\/\s:._-])/i],
     ['qwen', /(?:^|[\/\s:_-])(?:qwen|qwq|alibaba)(?:$|[\/\s:._-]|\d)/i],
     ['mistral', /mistral|mixtral|codestral|devstral|pixtral|ministral|magistral/i],
     ['glm', /(?:^|[\/\s:_-])(?:z-?ai|zhipu|zai-org|glm[-_.]?\d|glm\b|chatglm)(?:$|[\/\s:._-])/i],
@@ -46,7 +45,8 @@
     ['nous', /(?:^|[\/\s:_-])(?:nousresearch|nous|hermes[-_.]?\d|hermes\b)(?:$|[\/\s:._-])/i],
     ['nvidia', /nvidia|nemotron/i],
     ['cohere', /cohere|command[-_.]?r|c4ai/i],
-    ['perplexity', /perplexity|sonar/i],
+    ['perplexity', /\b(?:perplexity|sonar)\b/i],
+    ['openai', /(?:^|[\/\s:_-])(?:openai|gpt[-_.]?(?:\d|oss)|chatgpt|codex|o[134](?:[-_.]?(?:mini|pro|preview))?)(?:$|[\/\s:._-])/i],
     ['copilot', /copilot/i]
   ];
 
@@ -219,6 +219,16 @@
     const strippedId = rawId.replace(/^(?:openrouter|venice-catalog|venice|ollama|local|cli|openai|anthropic|gemini|xai|meta|nous):/i, '');
     const strippedLabel = rawLabel.replace(/\s*[·|-]\s*(?:openrouter|venice(?:\s+catalog)?|ollama|local|api|cli)\s*$/i, '');
     const modelText = `${rawModel} ${strippedId} ${strippedLabel}`.trim();
+
+    // Explicit vendor namespace (e.g. `meta-llama/...`) takes priority over broad model tokens.
+    if (rawModel.includes('/')) {
+      const vendorSlug = rawModel.split('/')[0].trim();
+      if (vendorSlug) {
+        for (const [id, rx] of FAMILY_MATCHERS) {
+          if (rx.test(vendorSlug)) return id;
+        }
+      }
+    }
 
     if (modelText) {
       for (const [id, rx] of FAMILY_MATCHERS) {

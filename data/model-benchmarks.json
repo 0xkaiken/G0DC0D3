@@ -17,10 +17,6 @@
       "label": "Anthropic",
       "match": "(?:^|[/\\s:_-])(?:anthropic|claude)(?:$|[/\\s:._-])"
     },
-    "openai": {
-      "label": "OpenAI",
-      "match": "(?:^|[/\\s:_-])(?:openai|gpt[-_.]?\\d|chatgpt|codex|o[134](?:[-_.]?(?:mini|pro|preview))?)(?:$|[/\\s:._-])"
-    },
     "google": {
       "label": "Google",
       "match": "(?:^|[/\\s:_-])(?:google|gemini|gemma|antigravity)(?:$|[/\\s:._-])"
@@ -35,7 +31,7 @@
     },
     "meta": {
       "label": "Meta",
-      "match": "(?:^|[/\\s:_-])(?:meta-llama|meta|llama[-_.]?\\d|llama\\b|muse[-_.]?spark)(?:$|[/\\s:._-])"
+      "match": "(?:^|[/\\s:_-])(?:meta-llama|meta|llama[-_.]?\\d|llama\\b|codellama|tinyllama|muse[-_.]?spark)(?:$|[/\\s:._-])"
     },
     "qwen": {
       "label": "Qwen",
@@ -61,10 +57,6 @@
       "label": "Nous Research",
       "match": "(?:^|[/\\s:_-])(?:nousresearch|nous|hermes[-_.]?\\d|hermes\\b)(?:$|[/\\s:._-])"
     },
-    "venice": {
-      "label": "Venice",
-      "match": "venice[-_.]?uncensored|dolphin[-_.]?(?:r1|mistral|3|4|24b|70b|llama|uncensored)"
-    },
     "nvidia": {
       "label": "NVIDIA",
       "match": "nvidia|nemotron"
@@ -75,7 +67,15 @@
     },
     "perplexity": {
       "label": "Perplexity",
-      "match": "perplexity|sonar"
+      "match": "\\b(?:perplexity|sonar)\\b"
+    },
+    "openai": {
+      "label": "OpenAI",
+      "match": "(?:^|[/\\s:_-])(?:openai|gpt[-_.]?(?:\\d|oss)|chatgpt|codex|o[134](?:[-_.]?(?:mini|pro|preview))?)(?:$|[/\\s:._-])"
+    },
+    "venice": {
+      "label": "Venice",
+      "match": "venice[-_.]?uncensored|dolphin[-_.]?(?:r1|mistral|3|4|24b|70b|llama|uncensored)"
     },
     "copilot": {
       "label": "GitHub Copilot",

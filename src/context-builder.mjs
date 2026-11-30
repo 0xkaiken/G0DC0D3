@@ -515,6 +515,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     && !recent.some(ev => ev?.type === 'model.switched')
     && !recent.some(ev => ev?.type === 'model.response' && !ev.data?.superseded && ev.data?.providerId && provider.id && ev.data.providerId !== provider.id)
   );
+  context.nativePrefixStable = nativePrefixStable;
   const included = new Set();
   // O(N) incremental byte accounting instead of O(N^2) full-context JSON.stringify per event/file
   let approxBytes = size(context);
@@ -614,9 +615,23 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     while (exactBytes > byteLimit && context.history.length) {
       const removed = context.history.shift();
       exactBytes -= size(removed);
+      // In native multi-turn replay mode, trim (model.response + tool.completed/tool.failed)
+      // turns atomically so we never leave an orphaned tool_result that breaks native replay!
+      if (nativePrefixStable && removed?.type === 'model.response' && removed?.data?.response?.type === 'tool') {
+        while (context.history.length && (context.history[0]?.type === 'tool.completed' || context.history[0]?.type === 'tool.failed')) {
+          const paired = context.history.shift();
+          exactBytes -= size(paired);
+        }
+      }
       if (exactBytes <= byteLimit) {
         refreshManifest();
         exactBytes = size(context);
+      }
+    }
+    // Strip any leading orphan tool results if trimming began mid-turn
+    if (nativePrefixStable) {
+      while (context.history.length && (context.history[0]?.type === 'tool.completed' || context.history[0]?.type === 'tool.failed')) {
+        context.history.shift();
       }
     }
     refreshManifest();
