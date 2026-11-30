@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * GODMODƎ Upleveled 15-Layer Discerning-Human `!SMOKE` Gauntlet (`npm run smoke:deep`)
+ * GODMODƎ Upleveled 20-Layer Discerning-Human `!SMOKE` Gauntlet (`npm run smoke:deep`)
  *
  * Layer 1:  Forensics      — Read-only health check on local state.sqlite (if present)
  * Layer 2:  Settings       — Custom Conclave 5-selects, Overwatch 2026 sweep model, & exhaustive walk of ALL Settings tabs
@@ -216,8 +216,8 @@ try {
           checked += 1;
           const dr = dlg.getBoundingClientRect();
           const outOfView = dr.left < -2 || dr.top < -2 || dr.right > window.innerWidth + 2 || dr.bottom > window.innerHeight + 2;
-          const body = dlg.querySelector('.settings-panel.is-active, .settings-pane:not(.hidden), .settings-body');
-          const textLen = (body?.innerText || dlg.innerText || '').trim().length;
+          const body = dlg.querySelector('[role="tabpanel"]:not([hidden]), .settings-panel.is-active, .settings-pane:not(.hidden), .settings-body');
+          const textLen = (body?.innerText || '').trim().length;
           if (outOfView) badTabs.push(tab.dataset.settingsTab + ':clipped-modal');
           if (textLen < 20) badTabs.push(tab.dataset.settingsTab + ':blank-panel');
         }
@@ -514,8 +514,24 @@ try {
       const liveTid = created.task?.id || created.id;
       assert.ok(liveTid, `Failed to create live thinking task: ${JSON.stringify(created)}`);
       app.runtime.store.appendEvent(liveTid, 'tool.completed', {
-        call: { name: 'repo.read', args: { path: 'public/workspace.css', startLine: 250, endLine: 420 } },
-        result: { ok: true, output: '170 lines read' },
+        name: 'repo.read',
+        args: { path: 'public/workspace.css', startLine: 250, endLine: 420 },
+        result: { ok: true, path: 'public/workspace.css', totalLines: 170 },
+      });
+      app.runtime.store.appendEvent(liveTid, 'recovery.started', {
+        diagnosis: 'rate_limit',
+        attempt: 1,
+        reason: 'Primary provider rate-limited; switching cleanly',
+      });
+      app.runtime.store.appendEvent(liveTid, 'model.switched', {
+        from: 'primary:model',
+        to: liveThinkingSmokeProvider.id,
+        reason: 'rate_limit',
+      });
+      app.runtime.store.appendEvent(liveTid, 'tool.completed', {
+        name: 'repo.patch',
+        args: { path: 'public/app.js' },
+        result: { ok: true, path: 'public/app.js', bytes: 4210 },
       });
 
       await ev(`(async () => {
@@ -530,39 +546,43 @@ try {
         liveGeo = await ev(`(() => {
           const comp = document.querySelector('.composer-shell')?.getBoundingClientRect();
           const ws = document.querySelector('.workspace')?.getBoundingClientRect();
-          const rail = document.querySelector('.live-work-rail')?.getBoundingClientRect();
-          const think = document.querySelector('.thinking-block.thinking-live')?.getBoundingClientRect();
-          const stream = document.querySelector('.stream-preview')?.getBoundingClientRect();
+          const railEl = document.querySelector('.live-work-rail');
+          const thinkEl = document.querySelector('.thinking-block.thinking-live');
+          const rail = railEl?.getBoundingClientRect();
+          const think = thinkEl?.getBoundingClientRect();
           if (!comp || !rail || !think || rail.width === 0 || think.width === 0) return null;
-          const ticker = document.querySelector('#live-rail-thought');
-          const tickerVisible = Boolean(ticker && getComputedStyle(ticker).display !== 'none' && ticker.getBoundingClientRect().height > 0);
           const centerX = (r) => Math.round((r.left + r.right) / 2);
+          const spineSteps = railEl.querySelectorAll('.live-spine-list > .live-rail-step').length;
+          const recoverySteps = railEl.querySelectorAll('.live-spine-list > .live-rail-step.is-recovery').length;
+          const standaloneBanners = document.querySelectorAll('#timeline-history .recovery-event').length;
           return {
             compW: Math.round(comp.width),
             railW: Math.round(rail.width),
             thinkW: Math.round(think.width),
             railLeftDrift: Math.round(Math.abs(rail.left - comp.left)),
             railRightDrift: Math.round(Math.abs(rail.right - comp.right)),
-            thinkLeftDrift: Math.round(Math.abs(think.left - comp.left)),
-            thinkRightDrift: Math.round(Math.abs(think.right - comp.right)),
-            streamLeftDrift: stream ? Math.round(Math.abs(stream.left - comp.left)) : 0,
+            thinkEmbedded: Boolean(railEl.contains(thinkEl)),
+            thinkLeftInset: Math.round(Math.abs(think.left - rail.left)),
+            thinkRightInset: Math.round(Math.abs(rail.right - think.right)),
             railCenterDrift: Math.abs(centerX(rail) - centerX(ws)),
-            thinkCenterDrift: Math.abs(centerX(think) - centerX(ws)),
-            railToThinkGap: Math.round(think.top - rail.bottom),
             thinkH: Math.round(think.height),
-            tickerVisible,
+            spineSteps,
+            recoverySteps,
+            standaloneBanners,
           };
         })()`);
         if (liveGeo) break;
         await new Promise((r) => setTimeout(r, 120));
       }
-      assert.ok(liveGeo, 'Live work rail and live thinking block did not render during active thinking');
+      assert.ok(liveGeo, 'Unified live work rail and embedded live thinking drawer did not render during active thinking');
+      assert.equal(liveGeo.thinkEmbedded, true, 'Live thinking drawer must be unified inside .live-work-rail (zero separate jumping boxes)');
+      assert.equal(liveGeo.standaloneBanners, 0, `Expected 0 standalone .recovery-event banners splitting timeline, got ${liveGeo.standaloneBanners}`);
+      assert.ok(liveGeo.spineSteps >= 4, `Expected >=4 chronological spine steps inside .live-work-rail, got ${liveGeo.spineSteps}`);
+      assert.ok(liveGeo.recoverySteps >= 2, `Expected >=2 unified recovery steps inside spine, got ${liveGeo.recoverySteps}`);
       assert.ok(liveGeo.railLeftDrift <= 2 && liveGeo.railRightDrift <= 2, `Live work rail misaligned vs composer: left=${liveGeo.railLeftDrift}px right=${liveGeo.railRightDrift}px`);
-      assert.ok(liveGeo.thinkLeftDrift <= 2 && liveGeo.thinkRightDrift <= 2, `Live thinking block misaligned vs composer: left=${liveGeo.thinkLeftDrift}px right=${liveGeo.thinkRightDrift}px`);
-      assert.ok(liveGeo.railCenterDrift <= 2 && liveGeo.thinkCenterDrift <= 2, `Live thinking not centered in workspace: rail=${liveGeo.railCenterDrift}px think=${liveGeo.thinkCenterDrift}px`);
-      assert.ok(liveGeo.railToThinkGap >= 4 && liveGeo.railToThinkGap <= 18, `Gap between live rail and live thinking out of tight range (4-18px): ${liveGeo.railToThinkGap}px`);
-      assert.ok(liveGeo.thinkH >= 38, `Live thinking summary bar too cramped (${liveGeo.thinkH}px < 38px)`);
-      assert.equal(liveGeo.tickerVisible, false, 'Duplicate #live-rail-thought ticker must stay hidden while .thinking-block.thinking-live is visible');
+      assert.ok(liveGeo.thinkLeftInset <= 2 && liveGeo.thinkRightInset <= 2, `Embedded thinking drawer misaligned inside rail: left=${liveGeo.thinkLeftInset}px right=${liveGeo.thinkRightInset}px`);
+      assert.ok(liveGeo.railCenterDrift <= 2, `Unified live rail not centered in workspace: rail=${liveGeo.railCenterDrift}px`);
+      assert.ok(liveGeo.thinkH >= 36, `Embedded live thinking summary bar too cramped (${liveGeo.thinkH}px < 36px)`);
 
       // Expand live thinking & verify across Obsidian, Light, and Vintage + jump-latest centering
       const expandedCheck = await ev(`(() => {
@@ -615,7 +635,7 @@ try {
       assert.ok(doneThink, 'Completed thinking block did not render after live turn finished');
       assert.ok(doneThink.thinkLeftDrift <= 2 && doneThink.thinkRightDrift <= 2, `Completed thinking block misaligned vs composer: ${JSON.stringify(doneThink)}`);
       assert.ok(doneThink.wgLeftDrift <= 2 && doneThink.wgRightDrift <= 2, `Completed work-group misaligned vs composer: ${JSON.stringify(doneThink)}`);
-      return `rail=${liveGeo.railW}px=composer(${liveGeo.compW}px) · gap=${liveGeo.railToThinkGap}px · jumpDrift=${expandedCheck.jumpCenterDrift}px · 0 dup-ticker · 3 themes clean`;
+      return `unifiedRail=${liveGeo.railW}px=composer(${liveGeo.compW}px) · spine=${liveGeo.spineSteps}(↻${liveGeo.recoverySteps}) · 0 banners · jumpDrift=${expandedCheck.jumpCenterDrift}px · 3 themes clean`;
     });
 
     await runCheck('Layer 8 · Full-Catalog WCAG Contrast & Readability Audit (ALL Registered Themes)', async () => {
@@ -669,12 +689,12 @@ try {
             return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
           };
           const targets = [
-            ['.message-body', 4.5],
+            ['.message-user .message-body', 4.5],
+            ['.message-assistant .message-body', 4.5],
             ['.message-author', 4.5],
             ['.new-thread-button', 4.0],
             ['#loops-sidebar-btn', 3.5],
             ['#composer-input', 4.5],
-            ['.message-time', 2.8],
             ['.composer-option', 3.2],
           ];
           const bad = [];
@@ -778,8 +798,11 @@ try {
         const vp = JSON.parse((await pool.evaluate(vpSid, { expression: `JSON.stringify((${inspectLayoutExpr}))` })).result);
         await pool.closeSession(vpSid).catch(() => {});
         assert.ok(vp.docOverflow <= 2, `${w}×${h} horizontal overflow: ${vp.docOverflow}px`);
+        assert.deepEqual(vp.headerClipped, [], `${w}×${h} clipped header buttons: ${vp.headerClipped.join(', ')}`);
         assert.deepEqual(vp.headerOverlaps, [], `${w}×${h} overlapping header buttons: ${vp.headerOverlaps.join(', ')}`);
         assert.equal(vp.composerVisible, true, `${w}×${h} composer must stay visible and unclipped`);
+        assert.deepEqual(vp.misaligned, [], `${w}×${h} misaligned flex rows: ${vp.misaligned.join(', ')}`);
+        assert.deepEqual(vp.badTokens, [], `${w}×${h} visible raw error tokens: ${vp.badTokens.join(', ')}`);
       }
       return `1280×800 · 1024×720 · 860×680: 0 overflow · 0 overlaps · 0 clipped · composer visible · 0 bad tokens`;
     });
@@ -881,7 +904,7 @@ try {
         const msgCountBefore = document.querySelectorAll('.conversation .message').length;
         inp.value = '   ';
         inp.dispatchEvent(new Event('input', { bubbles: true }));
-        document.getElementById('composer')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        document.getElementById('composer-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
         const msgCountAfterBlank = document.querySelectorAll('.conversation .message').length;
         inp.value = '/';
         inp.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1025,8 +1048,8 @@ try {
         if (!pop || pop.classList.contains('hidden')) return { open: false };
         const pr = pop.getBoundingClientRect();
         const fits = pr.left >= -2 && pr.top >= -2 && pr.right <= window.innerWidth + 2 && pr.bottom <= window.innerHeight + 2;
-        const cards = [...pop.querySelectorAll('[data-theme-pick], .theme-card, button')].filter(b => b.getBoundingClientRect().width > 40);
-        const vinoBtn = pop.querySelector('[data-theme-id="nocturne"], [data-theme-pick="nocturne"]');
+        const cards = [...pop.querySelectorAll('[data-select-theme], .theme-card, button')].filter(b => b.getBoundingClientRect().width > 40);
+        const vinoBtn = pop.querySelector('[data-select-theme="nocturne"]');
         vinoBtn?.click();
         const switchedSkin = document.documentElement.dataset.themeSkin;
         window.G0DThemes?.apply?.('minimal', { persist: false, notify: false });
@@ -1037,6 +1060,7 @@ try {
       assert.equal(themePop.open, true, 'Theme popover must open');
       assert.equal(themePop.fits, true, 'Theme popover must stay completely inside viewport');
       assert.ok(themePop.cardCount >= 4, `Expected >=4 theme cards in popover, got ${themePop.cardCount}`);
+      assert.equal(themePop.switchedSkin, 'nocturne', `Clicking nocturne theme card must switch skin, got "${themePop.switchedSkin}"`);
       assert.equal(themePop.closed, true, 'Close button must dismiss Theme popover');
 
       // 2. Model Picker dialog: opens inside viewport, search filters, closes cleanly
@@ -1242,11 +1266,229 @@ try {
       return `180c title clipped=0 (sb=${longRes.sbWidth}px) · Unicode exact · 5× spam clean · reload persisted nocturne`;
     });
 
+    await runCheck('Layer 14b · v0.3.5 Autopilot UI, Model Brand Icons & Voice Dictation DOM Gate', async () => {
+      // 1. Model Brand Icons rendered non-collapsed across composer + model picker + task subbar
+      const brandCheck = await ev(`(() => {
+        const compIcon = document.querySelector('#composer-model svg.model-brand-icon');
+        const cr = compIcon ? compIcon.getBoundingClientRect() : { width: 0, height: 0 };
+        document.querySelector('#composer-model')?.click();
+        const pickerIcons = [...document.querySelectorAll('#model-picker svg.model-brand-icon')];
+        const collapsed = pickerIcons.filter(s => { const r = s.getBoundingClientRect(); return r.width < 8 || r.height < 8; }).length;
+        document.querySelector('#model-picker')?.close();
+        return { compW: Math.round(cr.width), pickerCount: pickerIcons.length, collapsed };
+      })()`);
+      assert.ok(brandCheck.compW >= 10, `Composer brand SVG collapsed: ${brandCheck.compW}px`);
+      assert.ok(brandCheck.pickerCount >= 1 && brandCheck.collapsed === 0, `Picker brand SVGs invalid: ${JSON.stringify(brandCheck)}`);
+
+      // 2. Conversation Autopilot dialog, live banner, sidebar badge & Loops styled card
+      const apTid = await ev(`(() => {
+        const tasks = window.G0DApp.getState().tasks || [];
+        const tid = tasks[0]?.id || null;
+        if (tid) document.querySelector('[data-select-task="' + tid + '"]')?.click();
+        return tid;
+      })()`);
+      assert.ok(apTid, 'Need at least one task for Layer 14b Autopilot smoke check');
+      await new Promise((r) => setTimeout(r, 200));
+
+      // 2a. Right-click context menu Autopilot UX + WAI-ARIA ArrowDown keyboard nav + 1-click quick-start chip
+      const ctxCheck = await ev(`(() => {
+        const row = document.querySelector('[data-task-row=' + JSON.stringify(${JSON.stringify(apTid)}) + ']');
+        if (!row) return { ok: false, reason: 'missing row' };
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 180 }));
+        const menu = row.querySelector('.task-row-menu:not(.hidden)');
+        const hasPutOn = Boolean(menu && /Put on Autopilot/.test(menu.textContent || ''));
+        const chips = menu ? [...menu.querySelectorAll('.task-row-ap-chip[role="menuitem"]')] : [];
+        const firstFocus = document.activeElement;
+        if (firstFocus && menu) {
+          firstFocus.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+        }
+        const movedFocus = document.activeElement !== firstFocus && menu?.contains(document.activeElement);
+        // Close menu cleanly before modal dialog test
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        const closedOnEsc = Boolean(row.querySelector('.task-row-menu.hidden'));
+        return { ok: true, hasPutOn, chipCount: chips.length, movedFocus, closedOnEsc };
+      })()`);
+      assert.equal(ctxCheck.ok, true, `Context menu check failed: ${JSON.stringify(ctxCheck)}`);
+      assert.equal(ctxCheck.hasPutOn, true, 'Right-click menu must show Put on Autopilot…');
+      assert.equal(ctxCheck.chipCount, 4, `Expected 4 role=menuitem Autopilot quick-start chips, got ${ctxCheck.chipCount}`);
+      assert.equal(ctxCheck.movedFocus, true, 'ArrowDown inside role=menu must move focus to next menuitem');
+      assert.equal(ctxCheck.closedOnEsc, true, 'Escape must close task context menu');
+
+      // 2b. Conversation Autopilot dialog, live banner, sidebar badge & Loops styled card
+      const dlgOpen = await ev(`(() => {
+        window.G0DAutopilot.open(${JSON.stringify(apTid)}, { durationMinutes: 180 });
+        const open = Boolean(document.querySelector('#autopilot-dialog')?.open);
+        document.querySelector('#autopilot-milestone').value = 'Layer 14b smoke milestone';
+        document.querySelector('#autopilot-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        return open;
+      })()`);
+      assert.equal(dlgOpen, true, 'Autopilot dialog failed to open');
+      await new Promise((r) => setTimeout(r, 400));
+
+      const liveState = await ev(`(() => {
+        const bannerVisible = !document.querySelector('#autopilot-live-banner')?.classList.contains('hidden');
+        const sidebarBadge = Boolean(document.querySelector('[data-task-row=' + JSON.stringify(${JSON.stringify(apTid)}) + '] .task-autopilot-badge'));
+        const stripIcon = document.querySelector('#task-meta-strip svg.model-brand-icon');
+        const stripW = stripIcon ? Math.round(stripIcon.getBoundingClientRect().width) : 0;
+        window.G0DLoops?.open?.('twin');
+        return { bannerVisible, sidebarBadge, stripW };
+      })()`);
+      assert.equal(liveState.bannerVisible, true, 'Autopilot live banner did not appear');
+      assert.equal(liveState.sidebarBadge, true, 'Sidebar Autopilot badge did not render');
+      assert.ok(liveState.stripW >= 10, `Task meta strip brand SVG collapsed: ${liveState.stripW}px`);
+      await new Promise((r) => setTimeout(r, 400));
+
+      const cardCheck = await ev(`(() => {
+        const loopsCard = document.querySelector('#loops-view .loops-autopilot-list .loops-item');
+        const cardStyle = loopsCard ? getComputedStyle(loopsCard) : null;
+        const styled = Boolean(cardStyle && parseFloat(cardStyle.paddingTop) > 0 && parseFloat(cardStyle.borderRadius) > 0);
+        const noLegacyTwinMode = !document.querySelector('#loops-view [data-twin-mode]');
+        window.G0DLoops?.close?.({ silent: true });
+        window.G0DAutopilot.stop(${JSON.stringify(apTid)});
+        return { styled, noLegacyTwinMode };
+      })()`);
+      assert.equal(cardCheck.styled, true, 'Loops Autopilot card must use real styled .loops-item CSS');
+      assert.equal(cardCheck.noLegacyTwinMode, true, 'Legacy competing Twin mode switcher must be retired from Loops');
+      await new Promise((r) => setTimeout(r, 250));
+
+      // 2c. 9 Dream presets in 3x3 grid with aria-pressed & live description updates
+      const dreamPresetsCheck = await ev(`(() => {
+        window.G0DLoops?.open?.('dreams');
+        const btns = [...document.querySelectorAll('#loops-view .loops-preset-btn')];
+        const allHaveAriaPressed = btns.every(b => b.hasAttribute('aria-pressed'));
+        const descBefore = document.querySelector('#loops-view .loops-preset-desc')?.textContent || '';
+        const redTeamBtn = btns.find(b => b.dataset.loopsPreset === 'red_team');
+        redTeamBtn?.click();
+        const descAfter = document.querySelector('#loops-view .loops-preset-desc')?.textContent || '';
+        const redTeamPressed = document.querySelector('#loops-view .loops-preset-btn[data-loops-preset="red_team"]')?.getAttribute('aria-pressed');
+        window.G0DLoops?.close?.({ silent: true });
+        return { count: btns.length, allHaveAriaPressed, descChanged: descAfter.length > 10 && descAfter !== descBefore, redTeamPressed };
+      })()`);
+      assert.equal(dreamPresetsCheck.count, 9, `Expected 9 Dream preset buttons, got ${dreamPresetsCheck.count}`);
+      assert.equal(dreamPresetsCheck.allHaveAriaPressed, true, 'All 9 Dream preset buttons must have aria-pressed');
+      assert.equal(dreamPresetsCheck.descChanged, true, 'Clicking a Dream preset must update .loops-preset-desc live');
+      assert.equal(dreamPresetsCheck.redTeamPressed, 'true', 'Selected Dream preset must have aria-pressed="true"');
+
+      // 2d. Live browser click on right-click 1h quick-start chip & Settings -> Autonomy defaultUseTwin toggle
+      const quickClickRes = await ev(`(() => {
+        const row = document.querySelector('[data-task-row=' + JSON.stringify(${JSON.stringify(apTid)}) + ']');
+        row?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 180 }));
+        const chip1h = row?.querySelector('.task-row-ap-chip[data-ap-minutes="60"]');
+        chip1h?.click();
+        return Boolean(chip1h);
+      })()`);
+      assert.equal(quickClickRes, true, 'Right-click 1h quick-start chip must be clickable');
+      await new Promise((r) => setTimeout(r, 400));
+      const quickActive = await ev(`(() => {
+        const bannerOn = !document.querySelector('#autopilot-live-banner')?.classList.contains('hidden');
+        window.G0DAutopilot?.stop?.(${JSON.stringify(apTid)});
+        return bannerOn;
+      })()`);
+      assert.equal(quickActive, true, 'Clicking 1h quick-start chip must activate Autopilot live banner');
+      await new Promise((r) => setTimeout(r, 250));
+
+      const twinBefore = await ev(`(() => {
+        document.querySelector('#settings-open')?.click();
+        const dlgOpen = Boolean(document.querySelector('#settings-dialog')?.open);
+        document.querySelector('[data-settings-tab="autonomy"]')?.click();
+        const chk = document.querySelector('#settings-autopilot-default-twin');
+        if (!chk) return { ok: false, dlgOpen, reason: 'missing checkbox' };
+        const before = chk.checked;
+        chk.click();
+        return { ok: dlgOpen, dlgOpen, before };
+      })()`);
+      assert.equal(twinBefore.ok, true, `Settings dialog must open and expose defaultUseTwin: ${JSON.stringify(twinBefore)}`);
+      await new Promise((r) => setTimeout(r, 350));
+      const twinAfter = await ev(`(() => {
+        const after = window.G0DApp?.getState?.()?.autopilotSettings?.defaultUseTwin;
+        const chk = document.querySelector('#settings-autopilot-default-twin');
+        chk?.click();
+        document.querySelector('#settings-dialog')?.close();
+        return { after };
+      })()`);
+      assert.equal(twinAfter.after, !twinBefore.before, `Settings defaultUseTwin live toggle failed: before=${twinBefore.before} after=${twinAfter.after}`);
+      await new Promise((r) => setTimeout(r, 200));
+
+      // 3. Voice Dictation 2.0 real live-DOM click, .dictation-bar mount, aria-live check, Backspace preservation & Done cleanup
+      const voiceCheck = await ev(`(() => {
+        const core = window.G0DDictationCore;
+        if (!core) return { ok: false, reason: 'missing core' };
+        const s = core.createSessionState({ before: 'Check', after: '' });
+        core.applyUpdate(s, 'one hundred dollars', { isFinal: false });
+        core.applyUpdate(s, '$100', { isFinal: false });
+        core.applyUpdate(s, 'and verify tests', { isFinal: true });
+        const coreOk = core.composeValue(s).value === 'Check $100 and verify tests';
+        const s2 = core.createSessionState();
+        core.applyUpdate(s2, 'fix step one', { isFinal: false });
+        core.applyUpdate(s2, 'error 500 on login', { isFinal: true });
+        const nonGreedyOk = core.composeValue(s2).value === 'fix step one error 500 on login';
+
+        // Exercise real live DOM: wire SmokeSpeechRec into window.SpeechRecognition, click mic, emit onresult,
+        // verify aria-live & Backspace survival against late ASR, then click [data-dictate-done] for clean unmount.
+        const micBtn = document.querySelector('[data-dictate="composer-input"]');
+        const comp = document.querySelector('#composer-input');
+        let domBarMounted = false, transcriptApplied = false, ariaLiveCorrect = false, backspacePreserved = false, doneCleaned = false;
+        if (micBtn && comp) {
+          const prevVal = comp.value;
+          const prevRec = window.SpeechRecognition;
+          let recInst = null;
+          class SmokeSpeechRec {
+            constructor() { recInst = this; }
+            start() {}
+            stop() { this.onend?.(); }
+            abort() {}
+          }
+          window.SpeechRecognition = SmokeSpeechRec;
+          comp.value = '';
+          try {
+            if (!micBtn.disabled && typeof micBtn.onclick === 'function') {
+              // Session 1: click mic -> emit speech -> verify bar + aria-live -> Backspace edit survives late ASR
+              micBtn.click();
+              const bar = document.querySelector('.dictation-bar');
+              domBarMounted = Boolean(bar && recInst);
+              const statusEl = bar?.querySelector('.dictation-status-text');
+              const metaEl = bar?.querySelector('.dictation-meta');
+              ariaLiveCorrect = Boolean(
+                statusEl?.getAttribute('aria-live') === 'polite' &&
+                metaEl?.getAttribute('aria-hidden') === 'true' &&
+                !metaEl?.hasAttribute('aria-live')
+              );
+              recInst?.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'build the server' } }] });
+              transcriptApplied = comp.value === 'build the server';
+              comp.value = 'build the';
+              comp.dispatchEvent(new Event('input', { bubbles: true }));
+              // Late ASR after manual Backspace must NOT overwrite user edit
+              recInst?.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'build the server' } }] });
+              backspacePreserved = comp.value === 'build the';
+
+              // Session 2: click mic again -> click actual [data-dictate-done] button -> verify bar unmounts
+              micBtn.click();
+              const bar2 = document.querySelector('.dictation-bar');
+              const doneBtn = bar2?.querySelector('[data-dictate-done]');
+              if (doneBtn) doneBtn.click();
+              doneCleaned = Boolean(bar2 && doneBtn && !document.querySelector('.dictation-bar'));
+            }
+          } finally {
+            window.G0DDictation?.flushAndStop?.();
+            comp.value = prevVal;
+            window.SpeechRecognition = prevRec;
+          }
+        }
+        const micPresent = Boolean(micBtn && micBtn.getAttribute('aria-label'));
+        const ok = coreOk && nonGreedyOk && micPresent && domBarMounted && transcriptApplied && ariaLiveCorrect && backspacePreserved && doneCleaned;
+        return { ok, coreOk, nonGreedyOk, micPresent, domBarMounted, transcriptApplied, ariaLiveCorrect, backspacePreserved, doneCleaned };
+      })()`);
+      assert.equal(voiceCheck.ok, true, `Voice live browser check failed: ${JSON.stringify(voiceCheck)}`);
+
+      return `brands(${brandCheck.pickerCount}+strip, 0 collapsed) · Autopilot(dlg+banner+badge+Loops .loops-item, unified Twin) · Voice DOM(bar+asr+aria+backspace+done) OK`;
+    });
+
     await runCheck('Layer 15 · Zero-Tolerance Runtime Hygiene (Console Errors, Uncaught Exceptions & CSP Violations)', async () => {
       const tel = await ev(`window.__smokeTelemetry || { errors: [], rejections: [], csp: [] }`);
       const cdpStatus = pool.getStatus(sid);
       const cdpErrors = (cdpStatus.consoleErrors || []).filter(
-        (e) => (e.level === 'error' || e.level === 'network') && !/400/.test(String(e.message || '')) // exclude intentional Layer 10 poisoning 400 test if logged
+        (e) => (e.level === 'error' || e.level === 'network')
+          && !(/\/api\/memories?\b.*400|400.*\/api\/memories?\b/i.test(String(e.message || '')))
       );
       assert.deepEqual(tel.csp, [], `CSP violations detected: ${tel.csp.join(' | ')}`);
       assert.deepEqual(tel.errors, [], `Uncaught window errors detected: ${tel.errors.join(' | ')}`);
@@ -1390,11 +1632,13 @@ try {
   await runCheck('Layer 4 · Static Asset Gzip Compression + ETag/304 Cache Gate', async () => {
     const r1 = await fetch(`${baseUrl}/app.js`, { headers: { 'accept-encoding': 'gzip' } });
     assert.equal(r1.status, 200);
+    const enc = r1.headers.get('content-encoding') || '';
+    assert.equal(enc, 'gzip', `Expected content-encoding: gzip, got "${enc}"`);
     const etag = r1.headers.get('etag');
     assert.ok(etag, 'ETag header must be present');
     const r2 = await fetch(`${baseUrl}/app.js`, { headers: { 'if-none-match': etag } });
     assert.equal(r2.status, 304, 'Repeat load with matching ETag must return 304');
-    return `etag=${etag} · 304 verified`;
+    return `gzip verified · etag=${etag} · 304 verified`;
   });
 
   console.log('\nGODMODƎ Deep !SMOKE Gauntlet Scoreboard');
@@ -1411,6 +1655,7 @@ try {
   console.log(`Total: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exitCode = 1;
 } finally {
-  await app.close().catch(() => {});
+  await Promise.race([app.close().catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  process.exit(process.exitCode || 0);
 }

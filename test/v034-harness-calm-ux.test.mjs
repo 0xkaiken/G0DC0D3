@@ -1,3 +1,4 @@
+import { readAppBundleJs } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -69,17 +70,22 @@ test('v0.3.4 sequential reads of different line ranges in a large file never tri
 
 test('v0.3.4 broker repo.read default window handles 32 KiB offset reads and 750-line slices + calm UX contracts', async () => {
   const brokerSrc = await fs.readFile(new URL('../src/broker.mjs', import.meta.url), 'utf8');
-  const appSrc = await fs.readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const appSrc = await readAppBundleJs();
   assert.ok(brokerSrc.includes('startLine + 749'), 'lineMode window should allow up to 750 lines per read');
   assert.ok(brokerSrc.includes('limit = call.args.limit || 32768'), 'offset mode default should be 32 KiB');
   assert.ok(!appSrc.includes('class="compact-summary-card"'), 'Main chat prose must not splash Compacted cards');
-  assert.ok(appSrc.includes("Thinking… (click to inspect)"), 'Live thinking ticker should stay calm by default');
+  assert.ok(appSrc.includes('id="live-rail-reasoning"') && appSrc.includes('thinking-embedded'), 'Live reasoning must stay unified inside the calm live-work-rail card');
+  assert.ok(appSrc.includes('live-spine-list'), 'Chronological activity & recovery spine must unify inside live-work-rail');
 });
 
 test('v0.3.4 ACP protocol clarity, zero timeout-cascade fallback, thinking-loop watchdog & steer session drop', async () => {
-  const providersSrc = await fs.readFile(new URL('../src/providers.mjs', import.meta.url), 'utf8');
+  const providersSrc = (await fs.readFile(new URL('../src/providers-http.mjs', import.meta.url), 'utf8'))
+    + '\n' + (await fs.readFile(new URL('../src/providers-cli.mjs', import.meta.url), 'utf8'));
   const acpSrc = await fs.readFile(new URL('../src/acp-client.mjs', import.meta.url), 'utf8');
-  const runtimeSrc = await fs.readFile(new URL('../src/runtime.mjs', import.meta.url), 'utf8');
+  const runtimeSrc = (await fs.readFile(new URL('../src/runtime.mjs', import.meta.url), 'utf8'))
+    + '\n' + (await fs.readFile(new URL('../src/runtime-turns.mjs', import.meta.url), 'utf8'))
+    + '\n' + (await fs.readFile(new URL('../src/runtime-recovery.mjs', import.meta.url), 'utf8'))
+    + '\n' + (await fs.readFile(new URL('../src/runtime-lifecycle.mjs', import.meta.url), 'utf8'));
 
   // 1. Prompt protocol clarifies Host-Mediated JSON Tool Bridge so high-reasoning models don't spiral
   assert.ok(providersSrc.includes('HOST-MEDIATED JSON TOOL BRIDGE'), 'AntigravityCliProvider must frame JSON bridge unambiguously');

@@ -1,7 +1,7 @@
 import { sha256, stableJson } from './broker.mjs';
 const VALID_ACTIONS = new Set(['allow', 'ask', 'deny', 'auto']);
 const ALLOWED_KEYS = new Set(['tool', 'pattern', 'action', 'reason', 'argsHash']);
-const MAX_RULES = 50;
+const MAX_RULES = 80;
 const error = (code, message) => Object.assign(new Error(message), { code });
 
 export const HARD_DENY_SHELL_RULES = Object.freeze([
@@ -27,9 +27,41 @@ export const HARD_DENY_SHELL_RULES = Object.freeze([
   Object.freeze({ tool: 'process.run', pattern: '*wget*|*zsh*', action: 'deny', reason: 'Block piped remote shell execution' }),
 ]);
 
+const READ_ONLY_SHELL_ALLOW_RULES = Object.freeze([
+  Object.freeze({ tool: 'process.run', pattern: 'ls', action: 'allow', reason: 'Auto-allow read-only directory listing' }),
+  Object.freeze({ tool: 'process.run', pattern: 'ls *', action: 'allow', reason: 'Auto-allow read-only directory listing' }),
+  Object.freeze({ tool: 'process.run', pattern: 'pwd', action: 'allow', reason: 'Auto-allow read-only working directory check' }),
+  Object.freeze({ tool: 'process.run', pattern: 'cat *', action: 'allow', reason: 'Auto-allow read-only file inspection' }),
+  Object.freeze({ tool: 'process.run', pattern: 'head *', action: 'allow', reason: 'Auto-allow read-only file inspection' }),
+  Object.freeze({ tool: 'process.run', pattern: 'tail *', action: 'allow', reason: 'Auto-allow read-only file inspection' }),
+  Object.freeze({ tool: 'process.run', pattern: 'grep *', action: 'allow', reason: 'Auto-allow read-only grep search' }),
+  Object.freeze({ tool: 'process.run', pattern: 'wc *', action: 'allow', reason: 'Auto-allow read-only line count' }),
+  Object.freeze({ tool: 'process.run', pattern: 'which *', action: 'allow', reason: 'Auto-allow binary lookup' }),
+  Object.freeze({ tool: 'process.run', pattern: 'git status*', action: 'allow', reason: 'Auto-allow read-only git status' }),
+  Object.freeze({ tool: 'process.run', pattern: 'git diff*', action: 'allow', reason: 'Auto-allow read-only git diff' }),
+  Object.freeze({ tool: 'process.run', pattern: 'git log*', action: 'allow', reason: 'Auto-allow read-only git log' }),
+  Object.freeze({ tool: 'process.run', pattern: 'git branch --list*', action: 'allow', reason: 'Auto-allow read-only git branch list' }),
+  Object.freeze({ tool: 'process.run', pattern: 'git branch --show-current', action: 'allow', reason: 'Auto-allow read-only git current branch' }),
+  Object.freeze({ tool: 'process.run', pattern: 'git show*', action: 'allow', reason: 'Auto-allow read-only git show' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh repo list*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI repo list' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh repo view*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI repo view' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh pr list*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI PR list' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh pr view*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI PR view' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh pr diff*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI PR diff' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh pr checks*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI PR checks' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh issue list*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI issue list' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh issue view*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI issue view' }),
+  Object.freeze({ tool: 'process.run', pattern: 'node -v', action: 'allow', reason: 'Auto-allow Node version check' }),
+  Object.freeze({ tool: 'process.run', pattern: 'npm -v', action: 'allow', reason: 'Auto-allow npm version check' }),
+]);
+
 export const DEFAULT_SAFE_PRESET = Object.freeze([
   Object.freeze({ tool: 'process.run', action: 'ask', reason: 'Confirm shell commands before execution' }),
+  Object.freeze({ tool: 'process.start', action: 'ask', reason: 'Confirm background dev servers before starting' }),
+  Object.freeze({ tool: 'mcp.call', action: 'ask', reason: 'Confirm MCP server tool calls' }),
+  ...READ_ONLY_SHELL_ALLOW_RULES,
   Object.freeze({ tool: 'repo.delete', action: 'ask', reason: 'Confirm file deletions' }),
+  Object.freeze({ tool: 'autopilot.configure', action: 'ask', reason: 'Confirm autonomous Conversation Autopilot activation' }),
   ...HARD_DENY_SHELL_RULES,
 ]);
 
@@ -38,8 +70,12 @@ export const ACCEPT_EDITS_PRESET = Object.freeze([
   Object.freeze({ tool: 'repo.patch', action: 'allow', reason: 'Auto-approve surgical file patches' }),
   Object.freeze({ tool: 'repo.move', action: 'allow', reason: 'Auto-approve workspace file moves' }),
   Object.freeze({ tool: 'process.run', action: 'ask', reason: 'Confirm shell commands before execution' }),
+  Object.freeze({ tool: 'process.start', action: 'ask', reason: 'Confirm background dev servers before starting' }),
+  Object.freeze({ tool: 'mcp.call', action: 'ask', reason: 'Confirm MCP server tool calls' }),
+  ...READ_ONLY_SHELL_ALLOW_RULES,
   Object.freeze({ tool: 'repo.delete', action: 'ask', reason: 'Confirm file deletions' }),
   Object.freeze({ tool: 'git.commit', action: 'ask', reason: 'Confirm git commits' }),
+  Object.freeze({ tool: 'autopilot.configure', action: 'ask', reason: 'Confirm autonomous Conversation Autopilot activation' }),
   ...HARD_DENY_SHELL_RULES,
 ]);
 
@@ -50,13 +86,19 @@ export const STRICT_DEFAULT_PRESET = Object.freeze([
   Object.freeze({ tool: 'repo.delete', action: 'ask', reason: 'Confirm file deletions' }),
   Object.freeze({ tool: 'git.commit', action: 'ask', reason: 'Confirm git commits' }),
   Object.freeze({ tool: 'process.run', action: 'ask', reason: 'Confirm shell commands' }),
+  Object.freeze({ tool: 'process.start', action: 'ask', reason: 'Confirm background dev servers' }),
+  Object.freeze({ tool: 'mcp.call', action: 'ask', reason: 'Confirm MCP server tool calls' }),
+  Object.freeze({ tool: 'autopilot.configure', action: 'ask', reason: 'Confirm autonomous Conversation Autopilot activation' }),
   ...HARD_DENY_SHELL_RULES,
 ]);
 
 export const DONT_ASK_PRESET = Object.freeze([
   Object.freeze({ tool: 'process.run', action: 'deny', reason: 'Headless mode: deny shell commands automatically' }),
+  Object.freeze({ tool: 'process.start', action: 'deny', reason: 'Headless mode: deny background processes automatically' }),
+  Object.freeze({ tool: 'mcp.call', action: 'deny', reason: 'Headless mode: deny MCP calls automatically' }),
   Object.freeze({ tool: 'repo.delete', action: 'deny', reason: 'Headless mode: deny file deletions automatically' }),
   Object.freeze({ tool: 'git.commit', action: 'deny', reason: 'Headless mode: deny git commits automatically' }),
+  Object.freeze({ tool: 'autopilot.configure', action: 'deny', reason: 'Headless mode: deny autonomous Conversation Autopilot activation' }),
 ]);
 
 export const AUTO_JUDGE_PRESET = Object.freeze([
@@ -64,8 +106,11 @@ export const AUTO_JUDGE_PRESET = Object.freeze([
   Object.freeze({ tool: 'repo.patch', action: 'allow', reason: 'Auto-approve surgical file patches' }),
   Object.freeze({ tool: 'repo.move', action: 'allow', reason: 'Auto-approve workspace file moves' }),
   Object.freeze({ tool: 'process.run', action: 'auto', reason: 'Overseer AI judges shell command safety' }),
+  Object.freeze({ tool: 'process.start', action: 'auto', reason: 'Overseer AI judges background process safety' }),
+  Object.freeze({ tool: 'mcp.call', action: 'auto', reason: 'Overseer AI judges MCP tool call safety' }),
   Object.freeze({ tool: 'repo.delete', action: 'auto', reason: 'Overseer AI judges file deletion safety' }),
   Object.freeze({ tool: 'git.commit', action: 'auto', reason: 'Overseer AI judges git commit safety' }),
+  Object.freeze({ tool: 'autopilot.configure', action: 'ask', reason: 'Confirm autonomous Conversation Autopilot activation' }),
   Object.freeze({ tool: 'web.fetch', action: 'auto', reason: 'Overseer AI judges outbound web fetch safety' }),
   Object.freeze({ tool: 'web.search', action: 'auto', reason: 'Overseer AI judges outbound web search safety' }),
   Object.freeze({ tool: 'browser.open', action: 'auto', reason: 'Overseer AI judges contained browser navigation safety' }),
@@ -90,10 +135,10 @@ const UNSAFE_WILDCARD_BINARIES = new Set([
   'find', 'env', 'xargs', 'awk', 'gawk', 'sed', 'tar', 'npx', 'bunx',
   'osascript', 'open', 'ssh', 'scp', 'rsync', 'nc', 'ncat',
 ]);
-const TWO_WORD_PREFIX_BINARIES = new Set(['npm', 'pnpm', 'yarn', 'bun', 'git', 'cargo', 'go', 'docker', 'kubectl', 'make', 'pytest', 'uv', 'pip', 'swift']);
+const TWO_WORD_PREFIX_BINARIES = new Set(['npm', 'pnpm', 'yarn', 'bun', 'git', 'gh', 'cargo', 'go', 'docker', 'kubectl', 'make', 'pytest', 'uv', 'pip', 'swift']);
 
 export function derivePatternRule(toolName, args = {}) {
-  if (toolName === 'process.run') {
+  if (toolName === 'process.run' || toolName === 'process.start') {
     const cmd = String(args?.command || '').trim();
     if (!cmd || /[;&|`$<>()\r\n]/.test(cmd)) return null;
     const parts = cmd.split(/\s+/).filter(Boolean);
@@ -108,7 +153,7 @@ export function derivePatternRule(toolName, args = {}) {
       prefix = `${parts[0]} ${sub}`;
     }
     if (prefix.length > 80) return null;
-    return { tool: 'process.run', pattern: `${prefix}*`, label: `${prefix} *` };
+    return { tool: toolName, pattern: `${prefix}*`, label: `${prefix} *` };
   }
   if (['repo.write', 'repo.patch', 'repo.delete'].includes(toolName) && typeof args?.path === 'string' && args.path.includes('/')) {
     const dir = args.path.split('/').slice(0, -1).join('/');
@@ -121,7 +166,7 @@ export function derivePatternRule(toolName, args = {}) {
 
 export function assessToolRisk(toolName, args = {}) {
   const tags = [];
-  if (toolName === 'process.run') {
+  if (toolName === 'process.run' || toolName === 'process.start') {
     const cmd = String(args?.command || '');
     tags.push('shell');
     if (/\b(?:rm\s+-|dd\s+|mkfs|sudo\s+|chmod|chown|git\s+push\s+.*(?:-f|--force)|git\s+reset\s+--hard)\b/i.test(cmd)) {
@@ -135,6 +180,7 @@ export function assessToolRisk(toolName, args = {}) {
     if (/[|;&`]|\$\(/.test(cmd)) tags.push('pipeline');
     return { level: 'medium', tags };
   }
+  if (toolName === 'mcp.call') return { level: 'high', tags: ['mcp', 'host'] };
   if (toolName === 'repo.delete') return { level: 'high', tags: ['delete'] };
   if (toolName === 'git.commit') return { level: 'medium', tags: ['git'] };
   if (['browser.open', 'browser.act', 'browser.eval'].includes(toolName)) return { level: 'medium', tags: ['browser'] };
@@ -193,7 +239,8 @@ export function validatePermissionRules(rules) {
 
 export function toolTarget(toolName, args = {}) {
   if (!args || typeof args !== 'object') return '';
-  if (toolName === 'process.run') return String(args.command || '');
+  if (toolName === 'process.run' || toolName === 'process.start') return String(args.command || '');
+  if (toolName === 'mcp.call') return `${args.server || ''}:${args.tool || ''}`;
   if (toolName === 'repo.move') return String(args.from || args.to || '');
   if (toolName.startsWith('repo.')) {
     if (typeof args.path === 'string') return args.path;
@@ -242,7 +289,7 @@ function normalizeShellForDeny(command) {
     .toLowerCase();
 }
 
-const SHELL_WRAPPERS = new Set(['env', 'command', 'exec', 'nohup', 'time', 'nice', 'builtin']);
+const SHELL_WRAPPERS = new Set(['env', 'command', 'exec', 'nohup', 'time', 'nice', 'builtin', 'eval']);
 
 function stripUnmatchedWrappers(token) {
   let t = token;
@@ -315,8 +362,8 @@ function matchSemanticHardDeny(command, depth = 0) {
   if (depth > 3) return null;
   const norm = normalizeShellForDeny(command);
   if (!norm) return null;
-  // Unwrap ALL chained subshell invocations like `sh -c "..." && bash -lc '...'`
-  for (const subMatch of command.matchAll(/(?:^|[;&|\n(]\s*)(?:(?:env|command|exec|nohup|time|nice)\s+)*(?:\/[^\s]*\/)?(?:sh|bash|zsh|dash|ksh)\s+(?:-[a-z]*c[a-z]*)\s+(?:--\s+)?(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))/gi)) {
+  // Unwrap ALL chained subshell invocations like `sh -c "..."`, `bash -l -c '...'`, `bash -c $'...'`
+  for (const subMatch of command.matchAll(/(?:^|[;&|\n(]\s*)(?:(?:env|command|exec|nohup|time|nice)\s+)*(?:\/[^\s]*\/)?(?:sh|bash|zsh|dash|ksh)(?:\s+-[a-zA-Z]+)*\s+(?:-[a-zA-Z]*c[a-zA-Z]*)\s+(?:--\s+)?(?:"((?:[^"\\]|\\.)*)"|\$?'((?:[^'\\]|\\.)*)'|(\S+))/gi)) {
     const innerCmd = subMatch[1] || subMatch[2] || subMatch[3] || '';
     const innerDeny = matchSemanticHardDeny(innerCmd, depth + 1);
     if (innerDeny) return innerDeny;
@@ -368,10 +415,18 @@ function matchSemanticHardDeny(command, depth = 0) {
 /** Last-match-wins evaluation of permission rules. Defaults to { action: 'allow', rule: null }. */
 export function evaluatePermission(rules, toolName, args = {}) {
   const target = toolTarget(toolName, args);
+  const hasHardShellDeny = toolName === 'process.run' || toolName === 'process.start';
   if (!Array.isArray(rules) || !rules.length) {
+    if (hasHardShellDeny) {
+      const semanticReason = matchSemanticHardDeny(target);
+      if (semanticReason) {
+        return { action: 'deny', rule: { tool: 'process.run', action: 'deny', reason: semanticReason }, target, reason: semanticReason };
+      }
+    }
     return { action: 'allow', rule: null, target, reason: null };
   }
-  const hasHardShellDeny = toolName === 'process.run' && rules.some(r => r?.action === 'deny' && globMatch(r.tool, 'process.run') && typeof r.pattern === 'string' && r.pattern.includes('rm -rf'));
+  // Always enforce semantic hard-deny shell invariants (rm -rf /, force-push, curl|sh) whenever process.run rules are evaluated,
+  // even if a custom ruleset omits explicit deny rules for process.run.
   let matched = null;
   for (const rule of rules) {
     if (!rule || typeof rule.tool !== 'string' || !VALID_ACTIONS.has(rule.action)) continue;
@@ -379,8 +434,9 @@ export function evaluatePermission(rules, toolName, args = {}) {
     if (rule.argsHash !== undefined && rule.argsHash !== sha256(stableJson(args || {}))) continue;
     if (rule.pattern !== undefined && rule.pattern !== '') {
       const targets = toolName === 'repo.move' ? [String(args.from || ''), String(args.to || '')] : [target];
-      const isWildcardShellAllow = toolName === 'process.run' && rule.action === 'allow' && /[*?]/.test(rule.pattern);
-      const caseInsensitive = toolName === 'process.run' && rule.action === 'deny';
+      const isShellTool = toolName === 'process.run' || toolName === 'process.start';
+      const isWildcardShellAllow = isShellTool && rule.action === 'allow' && /[*?]/.test(rule.pattern);
+      const caseInsensitive = isShellTool && rule.action === 'deny';
       const matches = targets.map(value => {
         if (isWildcardShellAllow && /[;&|`$<>()\r\n]/.test(value)) return false;
         if (isWildcardShellAllow && rule.pattern.endsWith('*') && !rule.pattern.endsWith(' *')) {

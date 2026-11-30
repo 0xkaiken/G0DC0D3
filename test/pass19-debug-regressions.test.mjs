@@ -1,3 +1,4 @@
+import { readAppBundleJs, readWorkspaceBundleCss } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -12,9 +13,9 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 test('pass19 (!debug): static & CSS regression guards across unified workspace, thinking box, context menu, and polling', async () => {
   const [indexHtml, appJs, settingsJs, wsCss, serverMjs] = await Promise.all([
     fs.readFile(path.join(ROOT, 'public/index.html'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/app.js'), 'utf8'),
+    readAppBundleJs(),
     fs.readFile(path.join(ROOT, 'public/settings.js'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/workspace.css'), 'utf8'),
+    readWorkspaceBundleCss(),
     fs.readFile(path.join(ROOT, 'src/server.mjs'), 'utf8'),
   ]);
 
@@ -32,7 +33,7 @@ test('pass19 (!debug): static & CSS regression guards across unified workspace, 
 
   // 4) Sidebar context menu fixed viewport positioning + upward flip + capture click-outside + poll guard
   assert.ok(wsCss.includes('.task-row-menu {\n  position: fixed;'), '.task-row-menu must use fixed viewport positioning');
-  assert.ok(wsCss.includes('.task-list { min-height: 7rem; flex: 1 1 auto; overflow-y: auto; overflow-x: hidden;'), '.task-list must suppress horizontal scrollbar');
+  assert.match(wsCss, /\.task-list\s*\{[^}]*overflow-x:\s*hidden;/, '.task-list must suppress horizontal scrollbar');
   assert.ok(appJs.includes("if (!force && $('#task-list .task-row-menu:not(.hidden)')) return;"), 'renderTasks must not clobber open row menu on poll');
   assert.ok(appJs.includes('if (top + menuH > window.innerHeight - margin)'), 'openTaskRowMenu must flip upward near viewport bottom');
 

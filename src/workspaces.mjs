@@ -91,16 +91,26 @@ export function fileDiff(initialFiles, currentFiles) {
     });
 }
 
-const sourceExtensions=new Set(['.js','.mjs','.cjs','.ts','.tsx','.jsx','.json','.md','.txt','.py','.rs','.go','.java','.c','.h','.cpp','.hpp','.css','.scss','.html','.vue','.svelte','.sql','.yaml','.yml','.toml','.xml','.sh','.swift','.kt','.rb','.php','.graphql','.proto','.ini','.cfg']);
-const excludedDirs=new Set(['node_modules','vendor','dist','build','target','coverage','__pycache__']);
-const specialNames=new Set(['Makefile','Dockerfile','LICENSE','NOTICE','Gemfile','Rakefile']);
+const sourceExtensions=new Set(['.js','.mjs','.cjs','.ts','.tsx','.jsx','.json','.md','.txt','.py','.rs','.go','.java','.c','.h','.cpp','.hpp','.css','.scss','.html','.vue','.svelte','.sql','.yaml','.yml','.toml','.xml','.sh','.swift','.kt','.rb','.php','.graphql','.proto','.ini','.cfg','.lock','.csv','.svg']);
+const excludedDirs=new Set(['node_modules','vendor','dist','build','target','coverage','__pycache__','.venv','venv','.next','.cache','.pytest_cache']);
+const specialNames=new Set(['Makefile','Dockerfile','LICENSE','NOTICE','Gemfile','Rakefile','Justfile','Procfile']);
+const safeDotFiles=new Set(['.gitignore','.gitattributes','.editorconfig','.eslintrc','.eslintrc.json','.eslintrc.js','.eslintrc.cjs','.prettierrc','.prettierrc.json','.prettierrc.js','.prettierignore','.nvmrc','.node-version','.python-version','.tool-versions','.env.example','.env.sample','.env.template','.dockerignore','.browserslistrc','.stylelintrc','.stylelintrc.json']);
+const safeDotDirs=new Set(['.github']);
 const hash=content=>createHash('sha256').update(content).digest('hex');
 
 export function publishablePath(relative) {
   if (typeof relative !== 'string' || !relative || path.isAbsolute(relative) || relative.includes('\\') || /[\x00-\x1f\x7f]/.test(relative)) return false;
   const parts = relative.split('/');
-  if (parts.some(name => !name || name.startsWith('.') || excludedDirs.has(name.toLowerCase()) || /(?:^|[._-])(?:secret|secrets|credentials|private[-_]?key)(?:[._-]|$)/i.test(name) || /\.(?:pem|key|p12|pfx|sqlite|db)$/i.test(name))) return false;
-  return sourceExtensions.has(path.extname(parts.at(-1)).toLowerCase()) || specialNames.has(parts.at(-1));
+  const last = parts.at(-1);
+  for (let i = 0; i < parts.length; i++) {
+    const name = parts[i];
+    if (!name || excludedDirs.has(name.toLowerCase()) || /(?:^|[._-])(?:secret|secrets|credentials|private[-_]?key)(?:[._-]|$)/i.test(name) || /\.(?:pem|key|p12|pfx|sqlite|db)$/i.test(name)) return false;
+    if (name.startsWith('.')) {
+      const isLast = i === parts.length - 1;
+      if (isLast ? !safeDotFiles.has(name.toLowerCase()) : !safeDotDirs.has(name.toLowerCase())) return false;
+    }
+  }
+  return safeDotFiles.has(last.toLowerCase()) || sourceExtensions.has(path.extname(last).toLowerCase()) || specialNames.has(last);
 }
 
 const CHECK_MANIFEST_PATHS = new Set(['package.json', 'pyproject.toml', 'pytest.ini', 'Cargo.toml', 'go.mod', 'Makefile']);
@@ -181,24 +191,29 @@ export async function previewWorkspace(sourcePath,{includeContent=false}={}) {
     const names=(await fs.readdir(directory)).sort();
     await verifyPath(directory,directoryStat);
     for(const name of names) {
-      if(++entries>10000)throw new Error('Project scan exceeds 10,000 entries; choose a smaller source directory');
+      if(++entries>50000)throw new Error('Project scan exceeds 50,000 entries; choose a smaller source directory');
       const rel=relative?`${relative}/${name}`:name,full=path.join(directory,name);
       const omit=reason=>omitted.push({path:rel,reason});
-      if(name.startsWith('.')||excludedDirs.has(name.toLowerCase())){omit('hidden, dependency, or generated path');continue;}
+      const lowerName=name.toLowerCase();
+      if(excludedDirs.has(lowerName)){omit('hidden, dependency, or generated path');continue;}
+      if(name.startsWith('.')&&!safeDotFiles.has(lowerName)&&!safeDotDirs.has(lowerName)){omit('hidden, dependency, or generated path');continue;}
       if(/(?:^|[._-])(?:secret|secrets|credentials|private[-_]?key)(?:[._-]|$)/i.test(name)||/\.(?:pem|key|p12|pfx|sqlite|db)$/i.test(name)){omit('credential or local-state filename');continue;}
       const before=await fs.lstat(full);
       if(before.isSymbolicLink()){omit('symlink');continue;}
-      if(before.isDirectory()){if(depth>=16)omit('directory depth limit');else await walk(full,rel,depth+1);continue;}
+      if(before.isDirectory()){
+        if(name.startsWith('.')&&!safeDotDirs.has(lowerName)){omit('hidden, dependency, or generated path');continue;}
+        if(depth>=16)omit('directory depth limit');else await walk(full,rel,depth+1);continue;
+      }
       if(!before.isFile()){omit('special file');continue;}
       if(before.nlink!==1){omit('hard link');continue;}
-      if(!sourceExtensions.has(path.extname(name).toLowerCase())&&!specialNames.has(name)){omit('unrecognized source extension');continue;}
-      if(before.size>256*1024){omit('file exceeds 256 KiB');continue;}
-      if(files.length>=200||totalBytes+before.size>2*1024*1024){omit('copy size limit');continue;}
+      if(!safeDotFiles.has(lowerName)&&!sourceExtensions.has(path.extname(name).toLowerCase())&&!specialNames.has(name)){omit('unrecognized source extension');continue;}
+      if(before.size>1024*1024){omit('file exceeds 1 MiB');continue;}
+      if(files.length>=2500||totalBytes+before.size>32*1024*1024){omit('copy size limit');continue;}
       await verifyPath(full,before);
-      const bytes=await readBoundedFile(full,256*1024,'READ_LIMIT',{expectedIdentity:before});
+      const bytes=await readBoundedFile(full,1024*1024,'READ_LIMIT',{expectedIdentity:before});
       const after=await verifyPath(full,before);
       if(before.mtimeMs!==after.mtimeMs||before.size!==after.size)throw new Error('Project file changed during import');
-      if(bytes.length>256*1024||totalBytes+bytes.length>2*1024*1024){omit('copy size limit');continue;}
+      if(bytes.length>1024*1024||totalBytes+bytes.length>32*1024*1024){omit('copy size limit');continue;}
       let content;try{content=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);}catch{omit('non-UTF-8 content');continue;}
       if(content.includes('\0')){omit('binary content');continue;}
       const executable = Boolean(before.mode & 0o111);
@@ -212,7 +227,7 @@ export async function previewWorkspace(sourcePath,{includeContent=false}={}) {
   if(!files.length)throw new Error('No supported source files found in that directory');
   const snapshotHash=hash(JSON.stringify(files.map(({path,sha256})=>[path,sha256])));
   const suggestedChecks=detectProjectChecks(checkCandidates);
-  return {sourcePath:root,sourceIdentity:{dev:stat.dev,ino:stat.ino,birthtimeMs:stat.birthtimeMs},files,omitted,totalBytes,snapshotHash,suggestedChecks,copyPolicy:'visible UTF-8 source files only; up to 200 files / 2 MiB / 256 KiB per file; hidden, generated, credential-named and linked paths excluded'};
+  return {sourcePath:root,sourceIdentity:{dev:stat.dev,ino:stat.ino,birthtimeMs:stat.birthtimeMs},files,omitted,totalBytes,snapshotHash,suggestedChecks,copyPolicy:'UTF-8 source files & safe config dotfiles (.gitignore, .github, .env.example, lint/format configs); up to 2,500 files / 32 MiB / 1 MiB per file; secrets, .git, dependencies, and linked paths excluded'};
 }
 
 export async function createImportedTask(runtime,dataDir,input) {

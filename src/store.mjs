@@ -23,9 +23,11 @@ export class Store {
     try {
       this.db = new DatabaseSync(join(this.dataDir, 'state.sqlite'));
       this._stmts = new Map();
-      this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=67108864;
-      CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL, UNIQUE(task_id,seq));
+      this.mutationVersion = 0;
+      this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=67108864;
+      CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL, event_seq INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS task_snapshots(task_id TEXT PRIMARY KEY, initial_snapshot TEXT, import_manifest TEXT);
+      CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, seq INTEGER NOT NULL, type TEXT, data TEXT NOT NULL, UNIQUE(task_id,seq));
       CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS local_state(key TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS learned_events(key TEXT PRIMARY KEY);
@@ -41,6 +43,20 @@ export class Store {
       CREATE INDEX IF NOT EXISTS source_applications_task ON source_applications(task_id);
       CREATE INDEX IF NOT EXISTS memories_scope_title ON memories(scope, lower(title));
       CREATE INDEX IF NOT EXISTS scheduled_runs_job ON scheduled_runs(job_id, started_at DESC);`);
+      // v0.3.5 safe additive migrations: dedicated tasks.event_seq + indexed events.type to eliminate monolithic blob write amplification & JSON-scan queries
+      try {
+        const taskCols = new Set(this.db.prepare('PRAGMA table_info(tasks)').all().map(c => c.name));
+        if (!taskCols.has('event_seq')) {
+          this.db.exec('ALTER TABLE tasks ADD COLUMN event_seq INTEGER NOT NULL DEFAULT 0;');
+          this.db.exec("UPDATE tasks SET event_seq = COALESCE(json_extract(data, '$.eventSeq'), 0) WHERE event_seq = 0;");
+        }
+        const evCols = new Set(this.db.prepare('PRAGMA table_info(events)').all().map(c => c.name));
+        if (!evCols.has('type')) {
+          this.db.exec('ALTER TABLE events ADD COLUMN type TEXT;');
+          this.db.exec("UPDATE events SET type = json_extract(data, '$.type') WHERE type IS NULL;");
+        }
+        this.db.exec('CREATE INDEX IF NOT EXISTS events_task_type_seq ON events(task_id, type, seq);');
+      } catch {}
       // Memory 3.0 safe additive migration for bi-temporal lifecycle, importance & access reinforcement
       try {
         const memCols = new Set(this.db.prepare('PRAGMA table_info(memories)').all().map(c => c.name));
@@ -138,8 +154,12 @@ export class Store {
       if (depth === 0) this.db.exec('BEGIN IMMEDIATE');
       else this.db.exec(`SAVEPOINT ${sp}`);
       const value = fn();
-      if (depth === 0) this.db.exec('COMMIT');
-      else this.db.exec(`RELEASE ${sp}`);
+      if (depth === 0) {
+        this.db.exec('COMMIT');
+        this.mutationVersion += 1;
+      } else {
+        this.db.exec(`RELEASE ${sp}`);
+      }
       return value;
     } catch (error) {
       try {
@@ -162,23 +182,70 @@ export class Store {
     }
     return stmt;
   }
-  getTask(id) { return parse(this._stmt('SELECT data FROM tasks WHERE id=?').get(id)); }
+  _splitTaskForStorage(task) {
+    if (!task || typeof task !== 'object') return { slim: task, initialSnapshot: undefined, importManifest: undefined };
+    const { initialSnapshot, importManifest, ...slim } = task;
+    return { slim, initialSnapshot, importManifest };
+  }
+  _persistTaskSnapshots(taskId, initialSnapshot, importManifest) {
+    if (initialSnapshot === undefined && importManifest === undefined) return;
+    const prev = this._stmt('SELECT initial_snapshot, import_manifest FROM task_snapshots WHERE task_id=?').get(taskId);
+    const nextInit = initialSnapshot !== undefined ? (initialSnapshot === null ? null : json(initialSnapshot)) : (prev?.initial_snapshot ?? null);
+    const nextManifest = importManifest !== undefined ? (importManifest === null ? null : json(importManifest)) : (prev?.import_manifest ?? null);
+    this._stmt('INSERT INTO task_snapshots(task_id, initial_snapshot, import_manifest) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET initial_snapshot=excluded.initial_snapshot, import_manifest=excluded.import_manifest')
+      .run(taskId, nextInit, nextManifest);
+  }
+  _hydrateTaskRow(row, { includeSnapshots = true } = {}) {
+    if (!row) return undefined;
+    const task = safeParse(row);
+    if (!task) return undefined;
+    if (row.event_seq !== undefined && row.event_seq !== null) {
+      task.eventSeq = Math.max(Number(task.eventSeq || 0), Number(row.event_seq || 0));
+    }
+    if (includeSnapshots) {
+      if (task.initialSnapshot === undefined && row.initial_snapshot) {
+        try { task.initialSnapshot = JSON.parse(row.initial_snapshot); } catch {}
+      }
+      if (task.importManifest === undefined && row.import_manifest) {
+        try { task.importManifest = JSON.parse(row.import_manifest); } catch {}
+      }
+    }
+    return task;
+  }
+  _getTaskSlim(id) {
+    const row = this._stmt('SELECT data, event_seq FROM tasks WHERE id=?').get(id);
+    return this._hydrateTaskRow(row, { includeSnapshots: false });
+  }
+  _loadTaskSnapshotField(taskId, column) {
+    const row = this._stmt(`SELECT ${column} AS val FROM task_snapshots WHERE task_id=?`).get(taskId);
+    if (!row?.val) return undefined;
+    try { return JSON.parse(row.val); } catch { return undefined; }
+  }
+  getTask(id) {
+    const row = this._stmt('SELECT t.data, t.event_seq, s.initial_snapshot, s.import_manifest FROM tasks t LEFT JOIN task_snapshots s ON s.task_id=t.id WHERE t.id=?').get(id);
+    return this._hydrateTaskRow(row, { includeSnapshots: true });
+  }
   requireTask(id) { const task = this.getTask(id); if (!task) throw Object.assign(new Error('Task not found'), { code: 'TASK_NOT_FOUND' }); return task; }
-  listTasks() { return this._stmt('SELECT data FROM tasks ORDER BY rowid DESC').all().map(safeParse).filter(Boolean); }
+  listTasks() {
+    return this._stmt('SELECT t.data, t.event_seq, s.initial_snapshot, s.import_manifest FROM tasks t LEFT JOIN task_snapshots s ON s.task_id=t.id ORDER BY t.rowid DESC')
+      .all().map(row => this._hydrateTaskRow(row, { includeSnapshots: true })).filter(Boolean);
+  }
   listTaskSummaries() {
-    return this._stmt("SELECT json_remove(data, '$.initialSnapshot', '$.importManifest') AS data FROM tasks ORDER BY rowid DESC").all().map(safeParse).filter(Boolean);
+    return this._stmt("SELECT json_remove(data, '$.initialSnapshot', '$.importManifest') AS data, event_seq FROM tasks ORDER BY rowid DESC")
+      .all().map(row => this._hydrateTaskRow(row, { includeSnapshots: false })).filter(Boolean);
   }
   hasNativeFileEdits(taskId) {
-    return Boolean(this._stmt("SELECT 1 FROM events WHERE task_id=? AND json_extract(data,'$.type')='tool.completed' AND json_extract(data,'$.data.name') IN ('repo.write','repo.patch') LIMIT 1").get(taskId));
+    return Boolean(this._stmt("SELECT 1 FROM events WHERE task_id=? AND type='tool.completed' AND json_extract(data,'$.data.name') IN ('repo.write','repo.patch') LIMIT 1").get(taskId));
   }
   hasRemovedMessage(taskId, messageId) {
-    return Boolean(this._stmt("SELECT 1 FROM events WHERE task_id=? AND json_extract(data,'$.type')='user.message.removed' AND json_extract(data,'$.data.id')=? LIMIT 1").get(taskId, messageId));
+    return Boolean(this._stmt("SELECT 1 FROM events WHERE task_id=? AND type='user.message.removed' AND json_extract(data,'$.data.id')=? LIMIT 1").get(taskId, messageId));
   }
   createTask(task) {
     return this.transaction(() => {
-      // This check belongs in the same transaction as insertion: concurrent callers
-      // may both have awaited filesystem capture before arriving here.
-      for (const existing of this.listTasks()) {
+      // Lightweight indexed/columnar workspace-overlap check (never parses full task snapshots under BEGIN IMMEDIATE)
+      const existingRows = this._stmt("SELECT id, json_extract(data,'$.workspace') AS workspace, json_extract(data,'$.status') AS status FROM tasks").all();
+      for (const existing of existingRows) {
+        if (!existing.workspace) continue;
         const overlaps = existing.workspace === task.workspace || existing.workspace.startsWith(task.workspace + sep) || task.workspace.startsWith(existing.workspace + sep);
         if (!overlaps) continue;
         const unresolved = this.getOperations(existing.id).some(operation => !['succeeded', 'failed'].includes(operation.status));
@@ -192,18 +259,22 @@ export class Store {
         task.providerNotBefore = { ...(parent.providerNotBefore || {}) };
         this._writeCrew(crew);
       }
-      this.db.prepare('INSERT INTO tasks(id,data) VALUES(?,?)').run(task.id, json(task));
+      const { slim, initialSnapshot, importManifest } = this._splitTaskForStorage(task);
+      const initSeq = Number(slim.eventSeq || 0);
+      this._stmt('INSERT INTO tasks(id,data,event_seq) VALUES(?,?,?)').run(task.id, json(slim), initSeq);
+      this._persistTaskSnapshots(task.id, initialSnapshot, importManifest);
       this._appendEvent(task.id, 'task.created', { title: task.title });
       return this.getTask(task.id);
     });
   }
   _appendEvent(taskId, type, data = {}, time = new Date().toISOString()) {
-    const task = this.requireTask(taskId);
-    const seq = (task.eventSeq || 0) + 1;
+    // Fast path: increment dedicated tasks.event_seq with zero tasks.data JSON parsing or blob rewrite.
+    const row = this._stmt('SELECT event_seq FROM tasks WHERE id=?').get(taskId);
+    if (!row) throw Object.assign(new Error('Task not found'), { code: 'TASK_NOT_FOUND' });
+    const seq = Number(row.event_seq || 0) + 1;
     const event = { taskId, seq, type, time, data };
-    const inserted = this._stmt('INSERT INTO events(task_id,seq,data) VALUES(?,?,?)').run(taskId, seq, json(event));
-    task.eventSeq = seq;
-    this._stmt('UPDATE tasks SET data=? WHERE id=?').run(json(task), taskId);
+    const inserted = this._stmt('INSERT INTO events(task_id,seq,type,data) VALUES(?,?,?,?)').run(taskId, seq, type, json(event));
+    this._stmt('UPDATE tasks SET event_seq=? WHERE id=?').run(seq, taskId);
     return { id: Number(inserted.lastInsertRowid), ...event };
   }
   appendEvent(taskId, type, data = {}) { return this.transaction(() => this._appendEvent(taskId, type, data)); }
@@ -217,20 +288,63 @@ export class Store {
   }
   updateTask(id, mutate, type, data = {}) {
     return this.transaction(() => {
-      const task = this.requireTask(id);
+      // Load slim task row without LEFT JOINing multi-MB task_snapshots.
+      // Attach lazy getters/setters so task_snapshots is ONLY read if mutate() accesses it,
+      // and ONLY written if mutate() actually sets/replaces initialSnapshot or importManifest!
+      const task = this._getTaskSlim(id);
+      if (!task) throw Object.assign(new Error('Task not found'), { code: 'TASK_NOT_FOUND' });
+      let initLoaded = Object.hasOwn(task, 'initialSnapshot');
+      let initVal = task.initialSnapshot;
+      let initDirty = initLoaded; // migrate legacy inline initialSnapshot out of tasks.data if present
+      let manifestLoaded = Object.hasOwn(task, 'importManifest');
+      let manifestVal = task.importManifest;
+      let manifestDirty = manifestLoaded;
+      Object.defineProperty(task, 'initialSnapshot', {
+        configurable: true,
+        enumerable: false,
+        get: () => {
+          if (!initLoaded) { initVal = this._loadTaskSnapshotField(id, 'initial_snapshot'); initLoaded = true; }
+          return initVal;
+        },
+        set: (v) => { initVal = v; initLoaded = true; initDirty = true; },
+      });
+      Object.defineProperty(task, 'importManifest', {
+        configurable: true,
+        enumerable: false,
+        get: () => {
+          if (!manifestLoaded) { manifestVal = this._loadTaskSnapshotField(id, 'import_manifest'); manifestLoaded = true; }
+          return manifestVal;
+        },
+        set: (v) => { manifestVal = v; manifestLoaded = true; manifestDirty = true; },
+      });
+      const prevVersion = task.version || 0;
       const updated = mutate(task) || task;
+      const returnedDifferent = updated !== task;
+      const nextInit = returnedDifferent && Object.hasOwn(updated, 'initialSnapshot') ? updated.initialSnapshot : (initDirty ? initVal : undefined);
+      const nextManifest = returnedDifferent && Object.hasOwn(updated, 'importManifest') ? updated.importManifest : (manifestDirty ? manifestVal : undefined);
       updated.id = id;
-      updated.version = (task.version || 0) + 1;
+      updated.version = prevVersion + 1;
       updated.updatedAt = new Date().toISOString();
+      const latestSeqRow = this._stmt('SELECT event_seq FROM tasks WHERE id=?').get(id);
+      updated.eventSeq = Math.max(Number(updated.eventSeq || 0), Number(latestSeqRow?.event_seq || 0));
       if (type) {
         const seq = (updated.eventSeq || 0) + 1;
         const payload = typeof data === 'function' ? data(updated) : data;
         const event = { taskId: id, seq, type, time: updated.updatedAt, data: payload };
-        this._stmt('INSERT INTO events(task_id,seq,data) VALUES(?,?,?)').run(id, seq, json(event));
+        this._stmt('INSERT INTO events(task_id,seq,type,data) VALUES(?,?,?,?)').run(id, seq, type, json(event));
         updated.eventSeq = seq;
       }
-      this._stmt('UPDATE tasks SET data=? WHERE id=?').run(json(updated), id);
-      return updated;
+      const { slim } = this._splitTaskForStorage(updated);
+      this._stmt('UPDATE tasks SET data=?, event_seq=? WHERE id=?').run(json(slim), Number(updated.eventSeq || 0), id);
+      if (nextInit !== undefined || nextManifest !== undefined) {
+        this._persistTaskSnapshots(id, nextInit, nextManifest);
+      }
+      // Return plain object with lazy-safe snapshot access if caller inspects it immediately
+      if (nextInit !== undefined) slim.initialSnapshot = nextInit;
+      else if (initLoaded && initVal !== undefined) slim.initialSnapshot = initVal;
+      if (nextManifest !== undefined) slim.importManifest = nextManifest;
+      else if (manifestLoaded && manifestVal !== undefined) slim.importManifest = manifestVal;
+      return slim;
     });
   }
   getEvents(taskId, after = 0) {
@@ -242,14 +356,14 @@ export class Store {
   }
   latestModelResponse(taskId) {
     const row = this._stmt(`SELECT json_extract(data,'$.data.response') AS reply FROM events
-      WHERE task_id=? AND json_extract(data,'$.type')='model.response'
+      WHERE task_id=? AND type='model.response'
       AND coalesce(json_extract(data,'$.data.superseded'),0)=0 ORDER BY seq DESC LIMIT 1`).get(taskId);
     return row?.reply ? JSON.parse(row.reply) : null;
   }
   searchEvents(taskId, { query = '', afterSeq = 0, limit = 10 } = {}) {
     // Search only this task. Exclude retrieval traffic so earlier excerpts do not
     // recursively become the principal search results.
-    const rows = this.db.prepare(`SELECT id, seq, json_extract(data,'$.type') AS type,
+    const rows = this._stmt(`SELECT id, seq, json_extract(data,'$.type') AS type,
       json_extract(data,'$.time') AS time, length(data) AS total_chars,
       CASE WHEN ?='' THEN 1 ELSE MAX(1,instr(lower(data),lower(?))-120) END AS snippet_start,
       substr(data,CASE WHEN ?='' THEN 1 ELSE MAX(1,instr(lower(data),lower(?))-120) END,1600) AS snippet
@@ -268,19 +382,20 @@ export class Store {
     }
     return { ok: true, events, nextAfterSeq: events.at(-1)?.seq ?? afterSeq, hasMore: rows.length > events.length, truncated: rows.length > events.length || events.some(event => event.truncated), excludedRetrievalTraffic: true };
   }
-  getOperation(id) { return parse(this.db.prepare('SELECT data FROM operations WHERE id=?').get(id)); }
-  getCrew(id) { return parse(this.db.prepare('SELECT data FROM crews WHERE id=?').get(id)); }
-  latestCrew(parentId) { return parse(this.db.prepare('SELECT data FROM crews WHERE parent_id=? ORDER BY rowid DESC LIMIT 1').get(parentId)); }
-  listCrews() { return this.db.prepare('SELECT data FROM crews ORDER BY rowid').all().map(safeParse).filter(Boolean); }
-  listCrewsForParent(parentId) { return this.db.prepare('SELECT data FROM crews WHERE parent_id=? ORDER BY rowid').all(parentId).map(safeParse).filter(Boolean); }
+  getOperation(id) { return parse(this._stmt('SELECT data FROM operations WHERE id=?').get(id)); }
+  getCrew(id) { return parse(this._stmt('SELECT data FROM crews WHERE id=?').get(id)); }
+  latestCrew(parentId) { return parse(this._stmt('SELECT data FROM crews WHERE parent_id=? ORDER BY rowid DESC LIMIT 1').get(parentId)); }
+  listCrews() { return this._stmt('SELECT data FROM crews ORDER BY rowid').all().map(safeParse).filter(Boolean); }
+  listCrewsForParent(parentId) { return this._stmt('SELECT data FROM crews WHERE parent_id=? ORDER BY rowid').all(parentId).map(safeParse).filter(Boolean); }
   _writeCrew(crew) {
     crew.updatedAt = new Date().toISOString();
-    this.db.prepare('INSERT INTO crews(id,parent_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(crew.id, crew.parentId, json(crew));
+    this._stmt('INSERT INTO crews(id,parent_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(crew.id, crew.parentId, json(crew));
     return crew;
   }
   _writeTask(task) {
     task.version = (task.version || 0) + 1; task.updatedAt = new Date().toISOString();
-    this.db.prepare('UPDATE tasks SET data=? WHERE id=?').run(json(task), task.id);
+    const { slim } = this._splitTaskForStorage(task);
+    this._stmt('UPDATE tasks SET data=?, event_seq=? WHERE id=?').run(json(slim), Number(task.eventSeq || 0), task.id);
     return task;
   }
   putCrew(crew, eventType) {
@@ -367,7 +482,7 @@ export class Store {
   }
   _sourceWithBackup(record) {
     if (!record) return record;
-    const backup = safeParse(this.db.prepare('SELECT data FROM source_application_backups WHERE id=?').get(record.id));
+    const backup = safeParse(this._stmt('SELECT data FROM source_application_backups WHERE id=?').get(record.id));
     if (Array.isArray(backup)) {
       const byPath = new Map(backup.map(file => [file.path, file]));
       record.files = record.files.map(file => {
@@ -377,67 +492,67 @@ export class Store {
     }
     return record;
   }
-  getSourceApplication(id) { return this._sourceWithBackup(parse(this.db.prepare('SELECT data FROM source_applications WHERE id=?').get(id))); }
+  getSourceApplication(id) { return this._sourceWithBackup(parse(this._stmt('SELECT data FROM source_applications WHERE id=?').get(id))); }
   getSourceApplications(taskId) {
     return this.getSourceApplicationSummaries(taskId).map(record => this._sourceWithBackup(record));
   }
   getSourceApplicationSummaries(taskId) {
-    return (taskId ? this.db.prepare('SELECT data FROM source_applications WHERE task_id=? ORDER BY rowid').all(taskId) : this.db.prepare('SELECT data FROM source_applications ORDER BY rowid').all()).map(parse);
+    return (taskId ? this._stmt('SELECT data FROM source_applications WHERE task_id=? ORDER BY rowid').all(taskId) : this._stmt('SELECT data FROM source_applications ORDER BY rowid').all()).map(parse);
   }
   putSourceApplication(application, eventType) {
     return this.transaction(() => {
       // Commit the immutable originals once. Updating progress or polling the
       // receipt must not rewrite or load every source file on every step.
       const hasContentPayload = Array.isArray(application.files) && application.files.some(f => Object.hasOwn(f, 'before') || Object.hasOwn(f, 'after'));
-      if (hasContentPayload && !this.db.prepare('SELECT id FROM source_application_backups WHERE id=?').get(application.id)) {
-        this.db.prepare('INSERT INTO source_application_backups(id,data) VALUES(?,?)').run(application.id, json(application.files.map(({ path, before, after }) => ({ path, before, after }))));
+      if (hasContentPayload && !this._stmt('SELECT id FROM source_application_backups WHERE id=?').get(application.id)) {
+        this._stmt('INSERT INTO source_application_backups(id,data) VALUES(?,?)').run(application.id, json(application.files.map(({ path, before, after }) => ({ path, before, after }))));
       }
       const metadata = { ...application, files: application.files.map(({ before, after, observed, ...file }) => ({ ...file, ...(observed ? { observed: { hash: observed.hash, mode: observed.mode, identity: observed.identity, parents: observed.parents } } : {}) })) };
-      this.db.prepare('INSERT INTO source_applications(id,task_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(application.id, application.taskId, json(metadata));
+      this._stmt('INSERT INTO source_applications(id,task_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(application.id, application.taskId, json(metadata));
       if (eventType) this._appendEvent(application.taskId, eventType, { applicationId: application.id, status: application.status, files: application.files.map(({ path, state }) => ({ path, state })), error: application.error || null });
       return application;
     });
   }
   getLocalState(key, fallback = undefined) {
-    const value = safeParse(this.db.prepare('SELECT data FROM local_state WHERE key=?').get(String(key)));
+    const value = safeParse(this._stmt('SELECT data FROM local_state WHERE key=?').get(String(key)));
     return value === undefined ? fallback : value;
   }
   setLocalState(key, value) {
     return this.transaction(() => {
-      this.db.prepare('INSERT INTO local_state(key,data) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data').run(String(key), json(value));
+      this._stmt('INSERT INTO local_state(key,data) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data').run(String(key), json(value));
       return value;
     });
   }
-  getLearning() { return safeParse(this.db.prepare("SELECT data FROM local_state WHERE key='learning'").get()) || emptyLearning(); }
+  getLearning() { return safeParse(this._stmt("SELECT data FROM local_state WHERE key='learning'").get()) || emptyLearning(); }
   recordLearning(key, observations = [], noteIds = []) {
     return this.transaction(() => {
-      if (this.db.prepare('SELECT key FROM learned_events WHERE key=?').get(key)) return this.getLearning();
+      if (this._stmt('SELECT key FROM learned_events WHERE key=?').get(key)) return this.getLearning();
       const learning = applyObservations(this.getLearning(), observations, noteIds);
-      this.db.prepare("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
-      this.db.prepare('INSERT INTO learned_events(key) VALUES(?)').run(key);
+      this._stmt("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
+      this._stmt('INSERT INTO learned_events(key) VALUES(?)').run(key);
       return learning;
     });
   }
   recordStrategyLearning(key, observation) {
     return this.transaction(() => {
-      if (this.db.prepare('SELECT key FROM learned_events WHERE key=?').get(key)) return this.getLearning();
+      if (this._stmt('SELECT key FROM learned_events WHERE key=?').get(key)) return this.getLearning();
       const learning = applyStrategyObservation(this.getLearning(), observation);
-      this.db.prepare("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
-      this.db.prepare('INSERT INTO learned_events(key) VALUES(?)').run(key);
+      this._stmt("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
+      this._stmt('INSERT INTO learned_events(key) VALUES(?)').run(key);
       return learning;
     });
   }
   recordRefusalPattern(pattern) {
     return this.transaction(() => {
       const learning = applyLearnedRefusalPattern(this.getLearning(), pattern);
-      this.db.prepare("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
+      this._stmt("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
       return learning;
     });
   }
   deleteRefusalPattern(signature = null) {
     return this.transaction(() => {
       const learning = removeLearnedRefusalPattern(this.getLearning(), signature);
-      this.db.prepare("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
+      this._stmt("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
       return learning;
     });
   }
@@ -447,61 +562,62 @@ export class Store {
       if (domain && (signal === 'pin' || signal === 'demote')) {
         learning = applyDomainOutcome(learning, { domain, providerId, outcome: signal === 'pin' ? 'prefer' : 'demote' });
       }
-      this.db.prepare("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
+      this._stmt("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
       return learning;
     });
   }
   recordDomainOutcome(outcome) {
     return this.transaction(() => {
       const learning = applyDomainOutcome(this.getLearning(), outcome);
-      this.db.prepare("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
+      this._stmt("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
       return learning;
     });
   }
   resetDomainElo() {
     return this.transaction(() => {
       const learning = { ...this.getLearning(), domainElo: {}, updatedAt: new Date().toISOString() };
-      this.db.prepare("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
+      this._stmt("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
       return learning;
     });
   }
   resetLearning() {
     return this.transaction(() => {
-      this.db.prepare("DELETE FROM local_state WHERE key='learning'").run();
-      this.db.prepare('DELETE FROM learned_events').run();
+      this._stmt("DELETE FROM local_state WHERE key='learning'").run();
+      this._stmt('DELETE FROM learned_events').run();
       return this.getLearning();
     });
   }
-  getOperations(taskId) { return this.db.prepare('SELECT data FROM operations WHERE task_id=? ORDER BY rowid').all(taskId).map(parse); }
+  getOperations(taskId) { return this._stmt('SELECT data FROM operations WHERE task_id=? ORDER BY rowid').all(taskId).map(parse); }
   putOperation(operation, eventType, eventData) {
     return this.transaction(() => {
-      this.db.prepare('INSERT INTO operations(id,task_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(operation.id, operation.taskId, json(operation));
+      this._stmt('INSERT INTO operations(id,task_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(operation.id, operation.taskId, json(operation));
       if (eventType) this._appendEvent(operation.taskId, eventType, eventData || { operationId: operation.id, name: operation.name, status: operation.status });
       return operation;
     });
   }
   deletePreparedOperation(id) {
     return this.transaction(() => {
-      this.db.prepare("DELETE FROM operations WHERE id=? AND json_extract(data,'$.status')='prepared'").run(id);
+      this._stmt("DELETE FROM operations WHERE id=? AND json_extract(data,'$.status')='prepared'").run(id);
     });
   }
   _purgeSingleTaskRows(taskId) {
-    const apps = this.db.prepare('SELECT id FROM source_applications WHERE task_id=?').all(taskId);
+    const apps = this._stmt('SELECT id FROM source_applications WHERE task_id=?').all(taskId);
     for (const row of apps) {
-      this.db.prepare('DELETE FROM source_application_backups WHERE id=?').run(row.id);
+      this._stmt('DELETE FROM source_application_backups WHERE id=?').run(row.id);
     }
-    this.db.prepare('DELETE FROM source_applications WHERE task_id=?').run(taskId);
-    this.db.prepare('DELETE FROM crews WHERE parent_id=?').run(taskId);
-    this.db.prepare('DELETE FROM operations WHERE task_id=?').run(taskId);
-    this.db.prepare('DELETE FROM events WHERE task_id=?').run(taskId);
-    this.db.prepare('DELETE FROM tasks WHERE id=?').run(taskId);
+    this._stmt('DELETE FROM source_applications WHERE task_id=?').run(taskId);
+    this._stmt('DELETE FROM crews WHERE parent_id=?').run(taskId);
+    this._stmt('DELETE FROM operations WHERE task_id=?').run(taskId);
+    this._stmt('DELETE FROM events WHERE task_id=?').run(taskId);
+    this._stmt('DELETE FROM task_snapshots WHERE task_id=?').run(taskId);
+    this._stmt('DELETE FROM tasks WHERE id=?').run(taskId);
   }
   purgeTask(taskId) {
     return this.transaction(() => {
       const task = this.getTask(taskId);
       if (!task) return { deleted: false, task: null };
       // Recursively purge any child crew worker tasks so transcripts never orphan in SQLite.
-      const children = this.db.prepare("SELECT id FROM tasks WHERE json_extract(data,'$.crewMember.parentId')=?").all(taskId);
+      const children = this._stmt("SELECT id FROM tasks WHERE json_extract(data,'$.crewMember.parentId')=?").all(taskId);
       for (const child of children) {
         if (child?.id && child.id !== taskId) this._purgeSingleTaskRows(child.id);
       }
@@ -511,35 +627,35 @@ export class Store {
   }
   shredAndCompact() {
     if (this.closed) return;
-    try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
+    try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);'); this.mutationVersion += 1; } catch {}
   }
   listScheduledJobs() {
-    return this.db.prepare('SELECT data FROM scheduled_jobs ORDER BY rowid DESC').all().map(safeParse).filter(Boolean);
+    return this._stmt('SELECT data FROM scheduled_jobs ORDER BY rowid DESC').all().map(safeParse).filter(Boolean);
   }
   getScheduledJob(id) {
-    return safeParse(this.db.prepare('SELECT data FROM scheduled_jobs WHERE id=?').get(id));
+    return safeParse(this._stmt('SELECT data FROM scheduled_jobs WHERE id=?').get(id));
   }
   putScheduledJob(job) {
     return this.transaction(() => {
-      this.db.prepare('INSERT INTO scheduled_jobs(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(job.id, json(job));
+      this._stmt('INSERT INTO scheduled_jobs(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(job.id, json(job));
       return job;
     });
   }
   deleteScheduledJob(id) {
     return this.transaction(() => {
-      this.db.prepare('DELETE FROM scheduled_runs WHERE job_id=?').run(id);
-      this.db.prepare('DELETE FROM scheduled_jobs WHERE id=?').run(id);
+      this._stmt('DELETE FROM scheduled_runs WHERE job_id=?').run(id);
+      this._stmt('DELETE FROM scheduled_jobs WHERE id=?').run(id);
       return true;
     });
   }
   listScheduledRuns(jobId, limit = 25) {
     const cap = Math.max(1, Math.min(200, Number(limit) || 25));
-    return this.db.prepare('SELECT data FROM scheduled_runs WHERE job_id=? ORDER BY started_at DESC, rowid DESC LIMIT ?').all(jobId, cap).map(safeParse).filter(Boolean);
+    return this._stmt('SELECT data FROM scheduled_runs WHERE job_id=? ORDER BY started_at DESC, rowid DESC LIMIT ?').all(jobId, cap).map(safeParse).filter(Boolean);
   }
   putScheduledRun(run) {
     return this.transaction(() => {
-      this.db.prepare('INSERT INTO scheduled_runs(id,job_id,started_at,data) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET started_at=excluded.started_at, data=excluded.data').run(run.id, run.jobId, run.startedAt || new Date().toISOString(), json(run));
-      this.db.prepare('DELETE FROM scheduled_runs WHERE job_id=? AND id NOT IN (SELECT id FROM scheduled_runs WHERE job_id=? ORDER BY started_at DESC, rowid DESC LIMIT 200)').run(run.jobId, run.jobId);
+      this._stmt('INSERT INTO scheduled_runs(id,job_id,started_at,data) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET started_at=excluded.started_at, data=excluded.data').run(run.id, run.jobId, run.startedAt || new Date().toISOString(), json(run));
+      this._stmt('DELETE FROM scheduled_runs WHERE job_id=? AND id NOT IN (SELECT id FROM scheduled_runs WHERE job_id=? ORDER BY started_at DESC, rowid DESC LIMIT 200)').run(run.jobId, run.jobId);
       return run;
     });
   }

@@ -8,13 +8,13 @@ import { spawnSync } from 'node:child_process';
 
 import { APP_VERSION } from '../src/version.mjs';
 import {
-  AUTOTUNE_PROFILES,
-  defaultAutoTuneState,
+  HYPERTUNER_PROFILES,
+  defaultHyperTunerState,
   clampProfileToProvider,
-  selectAutoTuneParams,
-  recordAutoTuneOutcome,
-  summarizeAutoTuneState,
-} from '../src/autotune.mjs';
+  selectHyperTunerParams,
+  recordHyperTunerOutcome,
+  summarizeHyperTunerState,
+} from '../src/hypertuner.mjs';
 import {
   VISUALIZER_CSP,
   generateTaskVisualizer,
@@ -80,15 +80,15 @@ test('v0.3.0 version centralization, CLI --version, and packaged bench manifest 
   assert.ok(manifest && typeof manifest === 'object');
 });
 
-test('AutoTune: Empirical Bayes priors, provider capability clamping, manual-override immunity, learning & decay', () => {
-  let state = defaultAutoTuneState();
+test('HyperTuner: Empirical Bayes priors, provider capability clamping, manual-override immunity, learning & decay', () => {
+  let state = defaultHyperTunerState();
   assert.equal(state.mode, 'passive');
 
   const openaiProv = { id: 'openai-gpt4o', model: 'gpt-4o', kind: 'openai', protocol: 'openai-chat' };
 
   // 1. In active mode (or once passive mode has observed outcomes), coding starts on focused/surgical and creative starts higher temperature
   const activeState = { ...state, mode: 'active' };
-  const codingPick = selectAutoTuneParams(activeState, {
+  const codingPick = selectHyperTunerParams(activeState, {
     provider: openaiProv,
     objective: 'Fix the race condition in src/runtime.mjs and pass unit tests',
     effort: 'high',
@@ -98,7 +98,7 @@ test('AutoTune: Empirical Bayes priors, provider capability clamping, manual-ove
   assert.ok(['surgical', 'focused'].includes(codingPick.receipt.profileId), `expected low-variance profile for coding, got ${codingPick.receipt.profileId}`);
 
   // Cold-start passive mode observes cleanly without mutating raw provider wire defaults
-  const coldPassive = selectAutoTuneParams(state, {
+  const coldPassive = selectHyperTunerParams(state, {
     provider: openaiProv,
     objective: 'Fix the race condition in src/runtime.mjs and pass unit tests',
     effort: 'high',
@@ -107,7 +107,7 @@ test('AutoTune: Empirical Bayes priors, provider capability clamping, manual-ove
   assert.equal(coldPassive.active, false);
   assert.equal(coldPassive.observing, true);
 
-  const creativePick = selectAutoTuneParams(activeState, {
+  const creativePick = selectHyperTunerParams(activeState, {
     provider: openaiProv,
     objective: 'Write a vivid cyberpunk short story about a sentient cathedral in orbit',
     effort: 'medium',
@@ -118,14 +118,14 @@ test('AutoTune: Empirical Bayes priors, provider capability clamping, manual-ove
 
   // 2. Manual sliders are NEVER overridden
   const clampedManual = clampProfileToProvider(
-    AUTOTUNE_PROFILES.find(p => p.id === 'high_entropy'),
+    HYPERTUNER_PROFILES.find(p => p.id === 'high_entropy'),
     openaiProv,
     { temperature: 0.25 }
   );
-  assert.equal(clampedManual.applied.temperature, undefined, 'manual temperature must not be overwritten by AutoTune');
+  assert.equal(clampedManual.applied.temperature, undefined, 'manual temperature must not be overwritten by HyperTuner');
   assert.equal(clampedManual.generation.temperature, 0.25);
 
-  const manualSelection = selectAutoTuneParams(state, {
+  const manualSelection = selectHyperTunerParams(state, {
     provider: openaiProv,
     objective: 'Fix a bug',
     manualGeneration: { temperature: 0.25 },
@@ -135,14 +135,14 @@ test('AutoTune: Empirical Bayes priors, provider capability clamping, manual-ove
 
   // 3. Reasoning-locked models (e.g. o3, gpt-5 high) drop unsupported temperature cleanly; Anthropic never sends both temperature and top_p
   const clampedO3 = clampProfileToProvider(
-    AUTOTUNE_PROFILES.find(p => p.id === 'exploratory'),
+    HYPERTUNER_PROFILES.find(p => p.id === 'exploratory'),
     { id: 'openai-o3', model: 'o3', kind: 'openai', protocol: 'openai-responses' },
     {}
   );
   assert.equal(clampedO3.applied.temperature, undefined, 'o3 does not allow temperature');
 
   const clampedAnthropic = clampProfileToProvider(
-    AUTOTUNE_PROFILES.find(p => p.id === 'focused'),
+    HYPERTUNER_PROFILES.find(p => p.id === 'focused'),
     { id: 'anthropic-sonnet', model: 'claude-sonnet-4-6', kind: 'http', protocol: 'anthropic' },
     {}
   );
@@ -150,7 +150,7 @@ test('AutoTune: Empirical Bayes priors, provider capability clamping, manual-ove
   assert.equal(clampedAnthropic.applied.top_p, undefined, 'Anthropic must never receive both temperature and top_p');
 
   const clampedAnthropicManualTopP = clampProfileToProvider(
-    AUTOTUNE_PROFILES.find(p => p.id === 'focused'),
+    HYPERTUNER_PROFILES.find(p => p.id === 'focused'),
     { id: 'anthropic-sonnet', model: 'claude-sonnet-4-6', kind: 'http', protocol: 'anthropic' },
     { top_p: 0.9 }
   );
@@ -164,14 +164,14 @@ test('AutoTune: Empirical Bayes priors, provider capability clamping, manual-ove
   // 4. Learning shifts posterior toward rewarded profile
   const modelKey = codingPick.receipt.modelKey;
   for (let i = 0; i < 8; i++) {
-    state = recordAutoTuneOutcome(state, {
+    state = recordHyperTunerOutcome(state, {
       modelKey,
       domain: 'coding',
       effort: 'high',
       profileId: 'surgical',
       signal: 'verification_pass',
     });
-    state = recordAutoTuneOutcome(state, {
+    state = recordHyperTunerOutcome(state, {
       modelKey,
       domain: 'coding',
       effort: 'high',
@@ -179,7 +179,7 @@ test('AutoTune: Empirical Bayes priors, provider capability clamping, manual-ove
       signal: 'verification_fail',
     });
   }
-  const afterLearn = selectAutoTuneParams(state, {
+  const afterLearn = selectHyperTunerParams(state, {
     provider: openaiProv,
     objective: 'Refactor unit test harness and fix failing assertions',
     effort: 'high',
@@ -187,12 +187,12 @@ test('AutoTune: Empirical Bayes priors, provider capability clamping, manual-ove
   });
   assert.equal(afterLearn.receipt.profileId, 'surgical');
 
-  const summary = summarizeAutoTuneState(state);
+  const summary = summarizeHyperTunerState(state);
   assert.ok(summary.totalObservations >= 16);
   assert.ok(summary.learned.some(r => r.modelKey === modelKey && r.domain === 'swe' && r.bestProfile === 'surgical'));
 
   // 5. Off mode disables tuning completely
-  const offPick = selectAutoTuneParams({ ...state, mode: 'off' }, {
+  const offPick = selectHyperTunerParams({ ...state, mode: 'off' }, {
     provider: openaiProv,
     objective: 'Fix a bug',
   });
@@ -346,12 +346,12 @@ test('Instant Steer preemption & Parallel sidecar interjection + HTTP v0.3.0 end
     assert.equal(health.version, APP_VERSION);
     assert.equal(health.acp, true);
 
-    // 2. /api/autotune + /api/hypertuner alias GET / PATCH / DELETE
+    // 2. /api/hypertuner + /api/hypertuner alias GET / PATCH / DELETE
     const at0 = (await dispatch(app, { url: '/api/hypertuner' })).json;
     assert.equal(at0.mode, 'passive');
-    const at1 = (await dispatch(app, { method: 'PATCH', url: '/api/autotune', headers: hdrs, body: { mode: 'active' } })).json;
+    const at1 = (await dispatch(app, { method: 'PATCH', url: '/api/hypertuner', headers: hdrs, body: { mode: 'active' } })).json;
     assert.equal(at1.mode, 'active');
-    const at2 = (await dispatch(app, { method: 'DELETE', url: '/api/autotune', headers: hdrs, body: {} })).json;
+    const at2 = (await dispatch(app, { method: 'DELETE', url: '/api/hypertuner', headers: hdrs, body: {} })).json;
     assert.equal(at2.mode, 'active');
 
     // 3. Start a task, wait for in-flight LLM call, test Parallel sidecar AND Instant Steer preemption!
@@ -397,7 +397,7 @@ test('Instant Steer preemption & Parallel sidecar interjection + HTTP v0.3.0 end
     const events = finalTask.events || [];
     assert.ok(events.some(e => e.type === 'model.interrupted' && e.data?.reason === 'steer_preempted'), 'should record model.interrupted steer_preempted event');
     assert.ok(events.some(e => e.type === 'model.response' && e.data?.response?.text === '{"pivoted":true}'), 'model should pivot immediately to steered JSON output');
-    assert.ok(events.some(e => e.type === 'autotune.selected'), 'should record autotune.selected receipt event');
+    assert.ok(events.some(e => e.type === 'hypertuner.selected'), 'should record hypertuner.selected receipt event');
     assert.ok(events.some(e => e.type === 'subagent.completed' && (e.data?.role === 'sidecar' || e.data?.parallelInterjection)), 'should record parallel sidecar completion');
 
     // 4. Live Visualizer endpoints + strict CSP header

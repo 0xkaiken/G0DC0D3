@@ -1,3 +1,4 @@
+import { readAppBundleJs } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -79,7 +80,7 @@ test('pass23: 1-click ecosystem importer discovers and imports Claude/Cursor/Cod
 
 test('pass23: Static Zen & CSP contract gate (zero inline styles, clean chrome, matched SSE events)', async () => {
   const indexHtml = await fs.readFile(path.join(ROOT, 'public/index.html'), 'utf8');
-  const appJs = await fs.readFile(path.join(ROOT, 'public/app.js'), 'utf8');
+  const appJs = await readAppBundleJs();
   const settingsJs = await fs.readFile(path.join(ROOT, 'public/settings.js'), 'utf8');
   const convCtrl = await fs.readFile(path.join(ROOT, 'public/conversation-controls.js'), 'utf8');
 

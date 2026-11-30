@@ -13,6 +13,7 @@ import { forgeTaskMegaprompt } from '../src/metacognition.mjs';
 import { createModelCatalog } from '../src/model-catalog.mjs';
 import { scoreOverseerSuitability } from '../src/overseer.mjs';
 import { gitInit, gitCommit } from '../src/git.mjs';
+import { readAppBundleJs, readSettingsBundleJs, readConclaveBundleJs } from './helpers/frontend-sources.mjs';
 
 async function withTempDir(fn) {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-v031-suite-'));
@@ -23,11 +24,11 @@ async function withTempDir(fn) {
 test('v0.3.1 Phase 1 Declutter: 7-tab Settings consolidation, aliases, unified catalog & zero inline style=', async () => {
   const repoRoot = path.resolve(new URL('..', import.meta.url).pathname);
   const [settingsJs, indexHtml, conclaveJs, northstarJs, appJs] = await Promise.all([
-    fs.readFile(path.join(repoRoot, 'public', 'settings.js'), 'utf8'),
+    readSettingsBundleJs(),
     fs.readFile(path.join(repoRoot, 'public', 'index.html'), 'utf8'),
-    fs.readFile(path.join(repoRoot, 'public', 'conclave.js'), 'utf8'),
+    readConclaveBundleJs(),
     fs.readFile(path.join(repoRoot, 'public', 'northstar.js'), 'utf8'),
-    fs.readFile(path.join(repoRoot, 'public', 'app.js'), 'utf8'),
+    readAppBundleJs(),
   ]);
 
   // Top-level Settings panes (consolidated + Import History)
@@ -538,7 +539,7 @@ test('Pass 5 hardening: prototype guards, sampling sanitization, Venice metadata
 test('Pass 6 hardening: shell evasion hard-deny, shared-object privacy redaction, HyperTuner frontend_ui, North Star metrics, and cron preset guard', async () => {
   const { evaluatePermission, HARD_DENY_SHELL_RULES } = await import('../src/permissions.mjs');
   const { redactOutboundValue, redactDiagnostics } = await import('../src/privacy.mjs');
-  const { normalizeDomain, normalizeAutoTuneState } = await import('../src/autotune.mjs');
+  const { normalizeDomain, normalizeHyperTunerState } = await import('../src/hypertuner.mjs');
   const { extractMetric } = await import('../src/northstar.mjs');
   const { normalizeScheduledJobInput } = await import('../src/cron.mjs');
 
@@ -569,7 +570,7 @@ test('Pass 6 hardening: shell evasion hard-deny, shared-object privacy redaction
   // 3. HyperTuner routes frontend_ui to ui (not swe) and blocks prototype keys
   assert.equal(normalizeDomain('frontend_ui'), 'ui');
   assert.equal(normalizeDomain('constructor'), 'general');
-  const cleanAt = normalizeAutoTuneState(JSON.parse('{"cells":{"__proto__":{"arms":{}},"m:ui":{"arms":{}}}}'));
+  const cleanAt = normalizeHyperTunerState(JSON.parse('{"cells":{"__proto__":{"arms":{}},"m:ui":{"arms":{}}}}'));
   assert.equal(Object.hasOwn(cleanAt.cells, '__proto__'), false);
 
   // 4. North Star extractMetric does not coerce null/false/"" to 0 and respects exitCode
@@ -913,11 +914,11 @@ test('v0.3.1 HTTP 400 HyperTuner sampling fallback & retry_scheduled formatting'
     assert.equal(badRes.httpStatus, 400);
     assert.match(badRes.message, /Model deprecated on upstream gateway/);
 
-    // Verify public/app.js defensive retry_scheduled formatter never prints "Attempt undefined of undefined"
-    const appSrc = await fs.readFile(path.join(process.cwd(), 'public', 'app.js'), 'utf8');
+    // Verify bundled frontend defensive retry_scheduled formatter never prints "Attempt undefined of undefined"
+    const appSrc = await readAppBundleJs();
     assert.ok(!appSrc.includes('Attempt ${data.retry} of ${data.maxRetries}. Waiting until'), 'Legacy unguarded retry_scheduled formatter must be replaced');
-    const runtimeSrc = await fs.readFile(path.join(process.cwd(), 'src', 'runtime.mjs'), 'utf8');
-    assert.match(runtimeSrc, /retry:\s*priorTransient \+ 1,\s*maxRetries:\s*2/);
+    const runtimeRecoverySrc = await fs.readFile(path.join(process.cwd(), 'src', 'runtime-recovery.mjs'), 'utf8');
+    assert.match(runtimeRecoverySrc, /retry:\s*priorTransient \+ 1,\s*maxRetries:\s*2/);
   } finally {
     await new Promise(resolve => srv.close(resolve));
   }

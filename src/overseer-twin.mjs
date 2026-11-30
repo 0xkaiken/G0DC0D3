@@ -35,8 +35,10 @@ export function analyzeUserHistory(tasks = [], getEvents = () => []) {
     const events = getEvents(task.id) || [];
     for (const ev of events) {
       if (ev?.type === 'user.message') {
+        if (ev.data?.source === 'autopilot') continue;
         const rawMsg = ev.data?.message ?? ev.data?.content ?? ev.content ?? '';
         const text = typeof rawMsg === 'string' ? rawMsg.trim() : '';
+        if (/^\[(?:Autopilot|Overseer Twin)\b/i.test(text)) continue;
         if (text.length >= 8) prompts.push(text);
       }
       if (prompts.length >= 160) break;
@@ -120,35 +122,40 @@ export function analyzeUserHistory(tasks = [], getEvents = () => []) {
   };
 }
 
+function defaultTwinState() {
+  return {
+    enabled: false,
+    mode: 'off', // 'off' | 'shadow' | 'autopilot'
+    maxAutopilotTurns: 3,
+    allowWrites: false,
+    turnsUsedToday: 0,
+    turnsUsedDate: new Date().toISOString().slice(0, 10),
+    lastSynthesizedAt: null,
+    profile: {
+      sampleCount: 0,
+      avgPromptChars: 0,
+      preferredEffort: 'medium',
+      preferredMode: 'godmode',
+      favoriteCommands: [],
+      personaSummary: 'Opt-in digital twin prototype. Synthesize your local prompting style to get in-voice next-prompt suggestions or bounded autopilot turns.',
+      styleDirectives: [
+        'Keep momentum high with tight, concrete next steps.',
+        'Verify results empirically before declaring victory.',
+      ],
+      avoidPatterns: [
+        'Avoid bloat, filler, and speculative abstractions.',
+      ],
+    },
+    recentActions: [],
+  };
+}
+
 export class OverseerTwinManager {
   constructor({ dataDir, runtime } = {}) {
     this.dataDir = dataDir;
     this.runtime = runtime;
     this.filePath = path.join(dataDir, 'overseer-twin.json');
-    this.state = {
-      enabled: false,
-      mode: 'off', // 'off' | 'shadow' | 'autopilot'
-      maxAutopilotTurns: 3,
-      allowWrites: false,
-      turnsUsedToday: 0,
-      lastSynthesizedAt: null,
-      profile: {
-        sampleCount: 0,
-        avgPromptChars: 0,
-        preferredEffort: 'medium',
-        preferredMode: 'godmode',
-        favoriteCommands: [],
-        personaSummary: 'Opt-in digital twin prototype. Synthesize your local prompting style to get in-voice next-prompt suggestions or bounded autopilot turns.',
-        styleDirectives: [
-          'Keep momentum high with tight, concrete next steps.',
-          'Verify results empirically before declaring victory.',
-        ],
-        avoidPatterns: [
-          'Avoid bloat, filler, and speculative abstractions.',
-        ],
-      },
-      recentActions: [],
-    };
+    this.state = defaultTwinState();
     this._saveQueue = Promise.resolve();
   }
 
@@ -185,7 +192,18 @@ export class OverseerTwinManager {
   }
 
   getState() {
+    this._rolloverDailyCounter();
     return structuredClone(this.state);
+  }
+
+  async reset() {
+    this.state = defaultTwinState();
+    // Chain deletion onto _saveQueue so an in-flight _persist() can never recreate the wiped file.
+    this._saveQueue = this._saveQueue.then(async () => {
+      await fs.rm(this.filePath, { force: true }).catch(() => {});
+    }).catch(() => {});
+    await this._saveQueue;
+    return this.getState();
   }
 
   async updateSettings(patch = {}) {
@@ -209,28 +227,43 @@ export class OverseerTwinManager {
       this.state.turnsUsedToday = 0;
     }
     if (patch.profile && typeof patch.profile === 'object') {
+      let profileChanged = false;
       if (typeof patch.profile.personaSummary === 'string') {
         this.state.profile.personaSummary = patch.profile.personaSummary.trim().slice(0, 1200);
+        profileChanged = true;
       }
       if (Array.isArray(patch.profile.styleDirectives)) {
         this.state.profile.styleDirectives = patch.profile.styleDirectives
           .map(s => String(s || '').trim().slice(0, 240))
           .filter(Boolean)
           .slice(0, 12);
+        profileChanged = true;
       }
       if (Array.isArray(patch.profile.avoidPatterns)) {
         this.state.profile.avoidPatterns = patch.profile.avoidPatterns
           .map(s => String(s || '').trim().slice(0, 240))
           .filter(Boolean)
           .slice(0, 10);
+        profileChanged = true;
+      }
+      if (profileChanged && !this.state.lastSynthesizedAt) {
+        this.state.lastSynthesizedAt = new Date().toISOString();
       }
     }
     await this._persist();
     return this.getState();
   }
 
+  _rolloverDailyCounter() {
+    const today = new Date().toISOString().slice(0, 10);
+    if (this.state.turnsUsedDate !== today) {
+      this.state.turnsUsedDate = today;
+      this.state.turnsUsedToday = 0;
+    }
+  }
+
   async synthesize() {
-    const tasks = this.runtime?.store?.listTasks?.() || [];
+    const tasks = this.runtime?.store?.listTaskSummaries?.() || this.runtime?.store?.listTasks?.() || [];
     const getEvents = id => this.runtime?.store?.getEvents?.(id) || [];
     const analyzed = analyzeUserHistory(tasks, getEvents);
     this.state.profile = {
@@ -243,7 +276,7 @@ export class OverseerTwinManager {
   }
 
   async suggestNextPrompts(taskId = '') {
-    const tasks = this.runtime?.store?.listTasks?.() || [];
+    const tasks = this.runtime?.store?.listTaskSummaries?.() || this.runtime?.store?.listTasks?.() || [];
     const targetTask = taskId
       ? tasks.find(t => t.id === taskId)
       : tasks.find(t => !String(t.title || '').startsWith('☾ '));
@@ -304,6 +337,7 @@ export class OverseerTwinManager {
   }
 
   async runAutopilotStep(taskId, { customPrompt = '' } = {}) {
+    this._rolloverDailyCounter();
     if (!this.state.enabled || this.state.mode !== 'autopilot') {
       throw twinError('Enable Autopilot mode in Loops → Autopilot before running a twin turn.', 'TWIN_NOT_AUTOPILOT', 400);
     }
@@ -320,7 +354,7 @@ export class OverseerTwinManager {
     }
 
     const twinTaggedPrompt = `[Overseer Twin · Bounded Autopilot Turn ${this.state.turnsUsedToday + 1}/${this.state.maxAutopilotTurns}]\n${prompt}`;
-    await this.runtime.addMessage(task.id, twinTaggedPrompt);
+    await this.runtime.addMessage(task.id, twinTaggedPrompt, undefined, undefined, { fromAutopilot: true });
     this.state.turnsUsedToday += 1;
     this.state.recentActions = [
       ...(this.state.recentActions || []).slice(-19),

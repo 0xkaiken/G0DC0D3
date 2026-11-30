@@ -165,19 +165,46 @@ export function assertBrowserUrlAllowed(rawUrl, { privacy = DEFAULT_PRIVACY_SETT
   return parsed.toString();
 }
 
+const BLOCKED_LOOPBACK_DAEMON_PORTS = new Set([11434, 1234, 6379, 5432, 27017, 9222, 9229, 2375, 2376]);
+
 export async function assertBrowserUrlDnsAllowed(rawUrl, outboundOpts = {}) {
   const safeUrl = assertBrowserUrlAllowed(rawUrl, outboundOpts);
-  const host = new URL(safeUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (isLoopbackHost(host) || net.isIP(host) !== 0) return safeUrl;
+  const parsed = new URL(safeUrl);
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (isLoopbackHost(host)) {
+    const port = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
+    if (BLOCKED_LOOPBACK_DAEMON_PORTS.has(port)) {
+      throw fault('SSRF_BLOCKED', `Blocked contained browser access to restricted local daemon port :${port}.`);
+    }
+    return safeUrl;
+  }
+  if (net.isIP(host) !== 0) return safeUrl;
   let records = [];
   try {
     records = await dns.lookup(host, { all: true });
-  } catch {
-    return safeUrl; // Let Chromium report NXDOMAIN/offline failures natively
+  } catch (err) {
+    throw fault('SSRF_BLOCKED', `Failed to verify DNS resolution for "${host}" (${err?.code || 'DNS_ERROR'}); failing closed to prevent DNS rebinding.`);
   }
+  if (!Array.isArray(records) || !records.length) {
+    throw fault('SSRF_BLOCKED', `DNS returned no records for "${host}"; failing closed.`);
+  }
+  const privacy = outboundOpts?.privacy || DEFAULT_PRIVACY_SETTINGS;
+  const scopeDeny = Array.isArray(privacy?.scopeDeny) ? privacy.scopeDeny : [];
   for (const rec of records) {
     if (rec?.address && (isBlockedPrivateHost(rec.address) || isLoopbackHost(rec.address))) {
       throw fault('SSRF_BLOCKED', `Blocked DNS resolution of "${host}" to private/loopback address in contained browser.`);
+    }
+    if (rec?.address && scopeDeny.length) {
+      const checkIps = [rec.address];
+      const mapped = decodeBrowserMappedIpv4(rec.address);
+      if (mapped) checkIps.push(mapped);
+      for (const ip of checkIps) {
+        const ipUrl = ip.includes(':') ? `http://[${ip}]/` : `http://${ip}/`;
+        const scope = checkTargetScope(ipUrl, { ...privacy, scopeAllow: [], scopeDeny });
+        if (!scope.allowed) {
+          throw fault('SCOPE_DENIED', `Blocked DNS resolution of "${host}" to scope-denied IP (${ip}): ${scope.reason || 'denied by scope policy'}.`);
+        }
+      }
     }
   }
   return safeUrl;
@@ -515,7 +542,7 @@ class CdpSession {
     await this.send('Runtime.enable');
     await this.send('Network.enable').catch(() => {});
     await this.send('Log.enable').catch(() => {});
-    await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }).catch(() => {});
+    await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
     await this.send('Target.setDiscoverTargets', { discover: true }).catch(() => {});
     await this.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }).catch(() => {});
     await this.send('Page.addScriptToEvaluateOnNewDocument', { source: CONTAINMENT_INIT_SCRIPT }).catch(() => {});
@@ -1281,6 +1308,21 @@ export class BrowserPool {
       this.sessions.delete(taskId);
       await existing.close().catch(() => {});
     }
+    const MAX_SESSIONS = 4;
+    if (this.sessions.size >= MAX_SESSIONS) {
+      let victimId = null;
+      let oldestAt = Infinity;
+      for (const [id, sess] of this.sessions.entries()) {
+        if (id === taskId) continue;
+        if (this.takeoverGates.get(id)?.active) continue;
+        const t = Number(sess?.lastUsedAt || 0);
+        if (t < oldestAt) { oldestAt = t; victimId = id; }
+      }
+      if (!victimId) {
+        throw fault('BROWSER_POOL_BUSY', `Maximum contained browser sessions (${MAX_SESSIONS}) are currently active in Human Takeover. Release one before opening another.`);
+      }
+      await this.closeSession(victimId).catch(() => {});
+    }
     const binaryPath = await findChromiumBinary();
     if (!binaryPath) {
       throw fault('BROWSER_UNAVAILABLE', 'No Chromium-compatible browser (Chrome, Brave, Chromium, Edge, Arc) was found. Set G0D_BROWSER_PATH to configure one.');
@@ -1409,53 +1451,54 @@ export class BrowserPool {
   }
 
   async interact(taskId, action = {}, outboundOpts = {}) {
-    await this._waitTransition(taskId);
-    const session = this.sessions.get(taskId);
-    if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task.');
-    if (outboundOpts && Object.keys(outboundOpts).length) session.activeOutboundOpts = outboundOpts;
-    session.touch();
-    const kind = String(action.kind || '').toLowerCase();
-    if (kind === 'click') {
-      const x = Math.max(0, Math.round(Number(action.x) || 0));
-      const y = Math.max(0, Math.round(Number(action.y) || 0));
-      await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', clickCount: 0 });
-      await session.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
-      await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
-      await new Promise(r => setTimeout(r, 120));
-      await session.captureScreenshot().catch(() => {});
-      return { ok: true, kind: 'click', x, y, status: this.getStatus(taskId) };
-    }
-    if (kind === 'type') {
-      const text = String(action.text || '').slice(0, 1000);
-      if (text) await session.send('Input.insertText', { text });
-      await new Promise(r => setTimeout(r, 80));
-      await session.captureScreenshot().catch(() => {});
-      return { ok: true, kind: 'type', length: text.length, status: this.getStatus(taskId) };
-    }
-    if (kind === 'key') {
-      const key = String(action.key || 'Enter').slice(0, 32);
-      const spec = parseKeySpec(key);
-      await session.send('Input.dispatchKeyEvent', { type: 'keyDown', ...spec });
-      await session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...spec });
-      await new Promise(r => setTimeout(r, 80));
-      await session.captureScreenshot().catch(() => {});
-      return { ok: true, kind: 'key', key, status: this.getStatus(taskId) };
-    }
-    if (kind === 'scroll') {
-      const x = Math.max(0, Math.round(Number(action.x) || 640));
-      const y = Math.max(0, Math.round(Number(action.y) || 400));
-      const deltaY = Math.max(-1600, Math.min(1600, Math.round(Number(action.deltaY) || 240)));
-      await session.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY });
-      await new Promise(r => setTimeout(r, 120));
-      await session.captureScreenshot().catch(() => {});
-      return { ok: true, kind: 'scroll', deltaY, status: this.getStatus(taskId) };
-    }
-    if (kind === 'navigate' && typeof action.url === 'string') {
-      assertBrowserUrlAllowed(action.url, outboundOpts);
-      await session.open({ url: action.url, waitMs: 300 }, outboundOpts);
-      return { ok: true, kind: 'navigate', url: session.lastUrl, status: this.getStatus(taskId) };
-    }
-    throw fault('INVALID_INTERACT', 'Unsupported browser interaction kind.');
+    return this._serialize(taskId, async () => {
+      const session = this.sessions.get(taskId);
+      if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task.');
+      if (outboundOpts && Object.keys(outboundOpts).length) session.activeOutboundOpts = outboundOpts;
+      session.touch();
+      const kind = String(action.kind || '').toLowerCase();
+      if (kind === 'click') {
+        const x = Math.max(0, Math.round(Number(action.x) || 0));
+        const y = Math.max(0, Math.round(Number(action.y) || 0));
+        await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', clickCount: 0 });
+        await session.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+        await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+        await new Promise(r => setTimeout(r, 120));
+        await session.captureScreenshot().catch(() => {});
+        return { ok: true, kind: 'click', x, y, status: this.getStatus(taskId) };
+      }
+      if (kind === 'type') {
+        const text = String(action.text || '').slice(0, 1000);
+        if (text) await session.send('Input.insertText', { text });
+        await new Promise(r => setTimeout(r, 80));
+        await session.captureScreenshot().catch(() => {});
+        return { ok: true, kind: 'type', length: text.length, status: this.getStatus(taskId) };
+      }
+      if (kind === 'key') {
+        const key = String(action.key || 'Enter').slice(0, 32);
+        const spec = parseKeySpec(key);
+        await session.send('Input.dispatchKeyEvent', { type: 'keyDown', ...spec });
+        await session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...spec });
+        await new Promise(r => setTimeout(r, 80));
+        await session.captureScreenshot().catch(() => {});
+        return { ok: true, kind: 'key', key, status: this.getStatus(taskId) };
+      }
+      if (kind === 'scroll') {
+        const x = Math.max(0, Math.round(Number(action.x) || 640));
+        const y = Math.max(0, Math.round(Number(action.y) || 400));
+        const deltaY = Math.max(-1600, Math.min(1600, Math.round(Number(action.deltaY) || 240)));
+        await session.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY });
+        await new Promise(r => setTimeout(r, 120));
+        await session.captureScreenshot().catch(() => {});
+        return { ok: true, kind: 'scroll', deltaY, status: this.getStatus(taskId) };
+      }
+      if (kind === 'navigate' && typeof action.url === 'string') {
+        assertBrowserUrlAllowed(action.url, outboundOpts);
+        await session.open({ url: action.url, waitMs: 300 }, outboundOpts);
+        return { ok: true, kind: 'navigate', url: session.lastUrl, status: this.getStatus(taskId) };
+      }
+      throw fault('INVALID_INTERACT', 'Unsupported browser interaction kind.');
+    });
   }
 
   async getGrounding(taskId) {
@@ -1490,95 +1533,97 @@ export class BrowserPool {
 
   async runPreviewQa(taskId, previewUrl, outboundOpts = {}) {
     assertBrowserUrlAllowed(previewUrl, outboundOpts);
-    const session = await this._getOrCreate(taskId, { width: 1280, height: 800 });
-    session.consoleLogs = [];
-    await session.open({ url: previewUrl, waitMs: 500 }, outboundOpts);
-    const probeExpr = `(() => {
-      const textLen = (document.body?.innerText || '').trim().length;
-      const canvasCount = document.querySelectorAll('canvas,svg').length;
-      const brokenImgs = [...document.querySelectorAll('img')].filter(i => i.complete && i.naturalWidth === 0).map(i => i.getAttribute('src') || 'img');
-      const interactive = [...document.querySelectorAll('button,a[href],input,select,textarea,[role="button"]')];
-      const unlabeledButtons = [...document.querySelectorAll('button')].filter(b => !(b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim()).length;
-      const overflowPx = Math.max(0, Math.round(document.documentElement.scrollWidth - window.innerWidth));
+    return this._serialize(taskId, async () => {
+      const session = await this._launchSession(taskId, { width: 1280, height: 800 });
+      session.consoleLogs = [];
+      await session.open({ url: previewUrl, waitMs: 500 }, outboundOpts);
+      const probeExpr = `(() => {
+        const textLen = (document.body?.innerText || '').trim().length;
+        const canvasCount = document.querySelectorAll('canvas,svg').length;
+        const brokenImgs = [...document.querySelectorAll('img')].filter(i => i.complete && i.naturalWidth === 0).map(i => i.getAttribute('src') || 'img');
+        const interactive = [...document.querySelectorAll('button,a[href],input,select,textarea,[role="button"]')];
+        const unlabeledButtons = [...document.querySelectorAll('button')].filter(b => !(b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim()).length;
+        const overflowPx = Math.max(0, Math.round(document.documentElement.scrollWidth - window.innerWidth));
+        return {
+          title: document.title || '',
+          textLen,
+          canvasCount,
+          brokenImgs: brokenImgs.slice(0, 8),
+          interactiveCount: interactive.length,
+          unlabeledButtons,
+          overflowPx,
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+        };
+      })()`;
+
+      const desktopEval = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 5000);
+      const desktop = desktopEval?.result?.value || {};
+      const shot = await session.captureScreenshot().catch(() => null);
+
+      // Responsive check at mobile 390x844 (always restore viewport in finally)
+      let mobile = {};
+      try {
+        await session.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }).catch(() => {});
+        await new Promise(r => setTimeout(r, 150));
+        const mobileEval = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 4000);
+        mobile = mobileEval?.result?.value || {};
+      } finally {
+        const vpW = session.viewport?.width || 1280;
+        const vpH = session.viewport?.height || 800;
+        await session.send('Emulation.setDeviceMetricsOverride', { width: vpW, height: vpH, deviceScaleFactor: 1, mobile: false }).catch(() => {});
+      }
+
+      const consoleErrors = (session.consoleLogs || []).filter(l => l.level === 'error' || l.level === 'network');
+      const checks = [
+        {
+          id: 'render_non_empty',
+          label: 'Non-empty render',
+          passed: (desktop.textLen || 0) > 0 || (desktop.canvasCount || 0) > 0,
+          detail: `${desktop.textLen || 0} chars · ${desktop.canvasCount || 0} canvas/svg`,
+        },
+        {
+          id: 'zero_runtime_errors',
+          label: 'Zero console/network errors',
+          passed: consoleErrors.length === 0,
+          detail: consoleErrors.length ? consoleErrors.slice(0, 3).map(e => e.message).join(' | ') : 'Clean console',
+        },
+        {
+          id: 'no_broken_images',
+          label: 'No broken images',
+          passed: !Array.isArray(desktop.brokenImgs) || desktop.brokenImgs.length === 0,
+          detail: desktop.brokenImgs?.length ? `Broken: ${desktop.brokenImgs.join(', ')}` : 'All images loaded',
+        },
+        {
+          id: 'desktop_no_overflow',
+          label: 'Desktop layout (1280px)',
+          passed: (desktop.overflowPx || 0) <= 4,
+          detail: (desktop.overflowPx || 0) > 4 ? `Horizontal overflow: +${desktop.overflowPx}px` : 'No horizontal overflow',
+        },
+        {
+          id: 'mobile_no_overflow',
+          label: 'Mobile layout (390px)',
+          passed: (mobile.overflowPx || 0) <= 8,
+          detail: (mobile.overflowPx || 0) > 8 ? `Horizontal overflow: +${mobile.overflowPx}px` : 'Responsive cleanly',
+        },
+        {
+          id: 'accessible_buttons',
+          label: 'Accessible controls',
+          passed: (desktop.unlabeledButtons || 0) === 0,
+          detail: desktop.unlabeledButtons ? `${desktop.unlabeledButtons} unlabeled <button> element(s)` : `${desktop.interactiveCount || 0} interactive elements verified`,
+        },
+      ];
+      const passCount = checks.filter(c => c.passed).length;
+      const score = Math.round((passCount / checks.length) * 100);
       return {
-        title: document.title || '',
-        textLen,
-        canvasCount,
-        brokenImgs: brokenImgs.slice(0, 8),
-        interactiveCount: interactive.length,
-        unlabeledButtons,
-        overflowPx,
-        viewport: { width: window.innerWidth, height: window.innerHeight },
+        ok: true,
+        passed: passCount === checks.length,
+        score,
+        checks,
+        consoleErrors: consoleErrors.slice(0, 10),
+        screenshotUrl: shot?.screenshotUrl || null,
+        summary: `Auto-QA ${passCount}/${checks.length} checks passed (${score}%).`,
       };
-    })()`;
-
-    const desktopEval = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 5000);
-    const desktop = desktopEval?.result?.value || {};
-    const shot = await session.captureScreenshot().catch(() => null);
-
-    // Responsive check at mobile 390x844 (always restore viewport in finally)
-    let mobile = {};
-    try {
-      await session.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }).catch(() => {});
-      await new Promise(r => setTimeout(r, 150));
-      const mobileEval = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 4000);
-      mobile = mobileEval?.result?.value || {};
-    } finally {
-      const vpW = session.viewport?.width || 1280;
-      const vpH = session.viewport?.height || 800;
-      await session.send('Emulation.setDeviceMetricsOverride', { width: vpW, height: vpH, deviceScaleFactor: 1, mobile: false }).catch(() => {});
-    }
-
-    const consoleErrors = (session.consoleLogs || []).filter(l => l.level === 'error' || l.level === 'network');
-    const checks = [
-      {
-        id: 'render_non_empty',
-        label: 'Non-empty render',
-        passed: (desktop.textLen || 0) > 0 || (desktop.canvasCount || 0) > 0,
-        detail: `${desktop.textLen || 0} chars · ${desktop.canvasCount || 0} canvas/svg`,
-      },
-      {
-        id: 'zero_runtime_errors',
-        label: 'Zero console/network errors',
-        passed: consoleErrors.length === 0,
-        detail: consoleErrors.length ? consoleErrors.slice(0, 3).map(e => e.message).join(' | ') : 'Clean console',
-      },
-      {
-        id: 'no_broken_images',
-        label: 'No broken images',
-        passed: !Array.isArray(desktop.brokenImgs) || desktop.brokenImgs.length === 0,
-        detail: desktop.brokenImgs?.length ? `Broken: ${desktop.brokenImgs.join(', ')}` : 'All images loaded',
-      },
-      {
-        id: 'desktop_no_overflow',
-        label: 'Desktop layout (1280px)',
-        passed: (desktop.overflowPx || 0) <= 4,
-        detail: (desktop.overflowPx || 0) > 4 ? `Horizontal overflow: +${desktop.overflowPx}px` : 'No horizontal overflow',
-      },
-      {
-        id: 'mobile_no_overflow',
-        label: 'Mobile layout (390px)',
-        passed: (mobile.overflowPx || 0) <= 8,
-        detail: (mobile.overflowPx || 0) > 8 ? `Horizontal overflow: +${mobile.overflowPx}px` : 'Responsive cleanly',
-      },
-      {
-        id: 'accessible_buttons',
-        label: 'Accessible controls',
-        passed: (desktop.unlabeledButtons || 0) === 0,
-        detail: desktop.unlabeledButtons ? `${desktop.unlabeledButtons} unlabeled <button> element(s)` : `${desktop.interactiveCount || 0} interactive elements verified`,
-      },
-    ];
-    const passCount = checks.filter(c => c.passed).length;
-    const score = Math.round((passCount / checks.length) * 100);
-    return {
-      ok: true,
-      passed: passCount === checks.length,
-      score,
-      checks,
-      consoleErrors: consoleErrors.slice(0, 10),
-      screenshotUrl: shot?.screenshotUrl || null,
-      summary: `Auto-QA ${passCount}/${checks.length} checks passed (${score}%).`,
-    };
+    });
   }
 
   async setScreencastWatching(taskId, watching) {
@@ -1660,8 +1705,10 @@ export class BrowserPool {
     await this._waitIfTakeover(taskId, signal);
     // Validate URL before even launching a browser process!
     assertBrowserUrlAllowed(args?.url, outboundOpts);
-    const session = await this._getOrCreate(taskId, args?.viewport);
-    return await session.open(args, outboundOpts);
+    return this._serialize(taskId, async () => {
+      const session = await this._launchSession(taskId, args?.viewport);
+      return await session.open(args, outboundOpts);
+    });
   }
 
   async snapshot(taskId, args, { signal = null } = {}) {
@@ -1681,10 +1728,11 @@ export class BrowserPool {
 
   async act(taskId, args, outboundOpts, { signal = null } = {}) {
     await this._waitIfTakeover(taskId, signal);
-    await this._waitTransition(taskId);
-    const session = this.sessions.get(taskId);
-    if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
-    return await session.act(args, outboundOpts);
+    return this._serialize(taskId, async () => {
+      const session = this.sessions.get(taskId);
+      if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
+      return await session.act(args, outboundOpts);
+    });
   }
 
   async screenshot(taskId, args, { signal = null } = {}) {
@@ -1707,10 +1755,11 @@ export class BrowserPool {
 
   async evaluate(taskId, args, outboundOpts = {}, { signal = null } = {}) {
     await this._waitIfTakeover(taskId, signal);
-    await this._waitTransition(taskId);
-    const session = this.sessions.get(taskId);
-    if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
-    return await session.evaluate(args, outboundOpts);
+    return this._serialize(taskId, async () => {
+      const session = this.sessions.get(taskId);
+      if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
+      return await session.evaluate(args, outboundOpts);
+    });
   }
 
   closeSession(taskId, { resetPreferences = false } = {}) {

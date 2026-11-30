@@ -69,7 +69,7 @@ export async function handleImportRoutes({ req, res, url, readBody, send, runtim
     }
 
     const existingMap = new Map();
-    for (const t of runtime.store.listTasks()) {
+    for (const t of runtime.store.listTaskSummaries()) {
       if (t?.importedFrom?.importKey) existingMap.set(t.importedFrom.importKey, t.id);
     }
 

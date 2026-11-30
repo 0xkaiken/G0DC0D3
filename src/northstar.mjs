@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { promises as fs, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { hasGit, gitInit, gitCommit, SAFE_GIT_FLAGS, neutralizeRepoGitConfigFlags } from './git.mjs';
@@ -126,6 +127,8 @@ export function extractMetric(output, { metricMode = 'regex', metricPattern = ''
     return null;
   }
   const pattern = String(metricPattern || '').trim() || '([0-9]+(?:\\.[0-9]+)?)';
+  // Reject overly long or nested-quantifier ReDoS patterns before compiling
+  if (pattern.length > 256 || /\([^)]*[+*][^)]*\)[+*{]/.test(pattern)) return null;
   let re;
   try {
     re = new RegExp(pattern, 'gim');
@@ -134,7 +137,8 @@ export function extractMetric(output, { metricMode = 'regex', metricPattern = ''
   }
   let lastVal = null;
   let m;
-  while ((m = re.exec(text)) !== null) {
+  let steps = 0;
+  while ((m = re.exec(text)) !== null && ++steps <= 500) {
     const rawNum = m[1] !== undefined ? m[1] : m[0];
     const cleaned = String(rawNum).replace(/,/g, '').trim();
     if (cleaned !== '') {
@@ -169,8 +173,25 @@ export function normalizeNorthStarInput(input = {}) {
   const repoPath = String(input.repoPath || '').trim();
   if (!repoPath) throw nsError('Provide a local repository or workspace folder path.');
   const resolvedRepo = path.resolve(repoPath);
-  if (resolvedRepo === path.parse(resolvedRepo).root) {
-    throw nsError('Repository path cannot be the filesystem root.');
+  let realRepo = resolvedRepo;
+  try { realRepo = realpathSync(resolvedRepo); } catch {}
+  const homeDir = path.resolve(os.homedir());
+  let realHome = homeDir;
+  try { realHome = realpathSync(homeDir); } catch {}
+  const forbiddenRoots = [
+    '/etc', '/System', '/Library', '/usr', '/bin', '/sbin',
+    '/var/db', '/var/root', '/private/etc', '/private/var/db', '/private/var/root',
+    '/proc', '/sys', '/dev', '/boot',
+    path.join(realHome, '.ssh'), path.join(realHome, '.aws'),
+    path.join(realHome, '.gnupg'), path.join(realHome, '.kube'),
+  ];
+  const isForbiddenPath = (p) =>
+    p === path.parse(p).root ||
+    p === homeDir ||
+    p === realHome ||
+    forbiddenRoots.some(root => p === root || p.startsWith(root + path.sep));
+  if (isForbiddenPath(resolvedRepo) || isForbiddenPath(realRepo)) {
+    throw nsError('Repository path cannot be the filesystem root, home root, or a protected system/credential directory.');
   }
 
   const metricMode = VALID_METRIC_MODES.has(String(input.metricMode || 'regex')) ? String(input.metricMode || 'regex') : 'regex';
@@ -231,7 +252,7 @@ export function normalizeNorthStarInput(input = {}) {
   };
 }
 
-async function runShellCommand(command, cwd, { timeoutMs = 120_000, signal = null, sandbox = true, network = false, localOnly = false } = {}) {
+export async function runShellCommand(command, cwd, { timeoutMs = 120_000, signal = null, sandbox = true, network = false, localOnly = false } = {}) {
   const start = Date.now();
   if (sandbox !== false) {
     // Default fail-closed OS sandbox (macOS Seatbelt / Linux bwrap) so agent-modified code executed
@@ -280,12 +301,24 @@ async function runShellCommand(command, cwd, { timeoutMs = 120_000, signal = nul
   }
   return new Promise((resolve) => {
     const shell = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';
-    const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-lc', command];
+    // Use non-login -c (not -lc) so ~/.profile never re-exports scrubbed API keys/secrets.
+    const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command];
+    // Strict allowlist environment (never leaks SSH_AUTH_SOCK, GOOGLE_APPLICATION_CREDENTIALS, AWS_*, DATABASE_URL, API keys)
+    const ALLOWED_HOST_ENV = new Set([
+      'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE',
+      'TMPDIR', 'TEMP', 'TMP', 'TERM', 'COLORTERM', 'TZ',
+      'CUDA_VISIBLE_DEVICES', 'HIP_VISIBLE_DEVICES', 'PYTORCH_ENABLE_MPS_FALLBACK',
+      'VIRTUAL_ENV', 'CONDA_PREFIX', 'GOPATH', 'CARGO_HOME', 'RUSTUP_HOME', 'NODE_ENV',
+    ]);
+    const safeEnv = {};
+    for (const key of ALLOWED_HOST_ENV) {
+      if (process.env[key] !== undefined) safeEnv[key] = process.env[key];
+    }
     const child = spawn(shell, args, {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
-      env: { ...process.env, CI: '1', DO_NOT_TRACK: '1', OTEL_SDK_DISABLED: '1' },
+      env: { ...safeEnv, CI: '1', DO_NOT_TRACK: '1', OTEL_SDK_DISABLED: '1', DISABLE_TELEMETRY: '1' },
     });
     let stdout = '';
     let stderr = '';
@@ -380,17 +413,28 @@ function fileMatchesAllowlist(relPath, allowlist) {
   });
 }
 
-async function copyWorkspaceSnapshot(srcDir, dstDir) {
+const SENSITIVE_SNAPSHOT_FILE_RX = /^(?:\.env(?:\..+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|.*\.jks|.*credentials.*\.json|.*\.npmrc|.*\.netrc)$/i;
+
+async function copyWorkspaceSnapshot(srcDir, dstDir, budget = { files: 0, bytes: 0, maxFiles: 4000, maxBytes: 128 * 1024 * 1024 }) {
+  if (budget.files >= budget.maxFiles || budget.bytes >= budget.maxBytes) return;
   await fs.mkdir(dstDir, { recursive: true });
   const entries = await fs.readdir(srcDir, { withFileTypes: true });
   for (const entry of entries) {
-    if (['.git', 'node_modules', '.g0dc0d3', 'dist', '.next', '.venv', '__pycache__'].includes(entry.name)) continue;
+    if (budget.files >= budget.maxFiles || budget.bytes >= budget.maxBytes) break;
+    if (entry.isSymbolicLink()) continue;
+    if (['.git', 'node_modules', '.g0dc0d3', 'dist', '.next', '.venv', '__pycache__', '.ssh', '.aws', '.gnupg'].includes(entry.name)) continue;
+    if (SENSITIVE_SNAPSHOT_FILE_RX.test(entry.name)) continue;
     const src = path.join(srcDir, entry.name);
     const dst = path.join(dstDir, entry.name);
     if (entry.isDirectory()) {
-      await copyWorkspaceSnapshot(src, dst);
+      await copyWorkspaceSnapshot(src, dst, budget);
     } else if (entry.isFile()) {
+      const st = await fs.lstat(src).catch(() => null);
+      if (!st || st.isSymbolicLink() || st.size > 8 * 1024 * 1024) continue;
+      if (budget.bytes + st.size > budget.maxBytes) continue;
       await fs.copyFile(src, dst);
+      budget.files += 1;
+      budget.bytes += st.size;
     }
   }
 }
@@ -513,6 +557,13 @@ export class NorthStarManager {
 
   listRuns() {
     return [...this.runs.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  }
+
+  async clearAll() {
+    for (const id of [...this.runs.keys()]) {
+      this._stopKeepAwake(id);
+    }
+    this.runs.clear();
   }
 
   getRun(id) {

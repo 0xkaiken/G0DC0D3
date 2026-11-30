@@ -1,3 +1,4 @@
+import { readAppBundleJs, readWorkspaceBundleCss, readConclaveBundleJs } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -7,12 +8,12 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 
 test('pass17: sidebar rows use clean right-click + single ⋯ 3-item menu (Pin, Rename, Delete) without AI reroll clutter', async () => {
   const [appJs, wsCss] = await Promise.all([
-    fs.readFile(path.join(ROOT, 'public/app.js'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/workspace.css'), 'utf8'),
+    readAppBundleJs(),
+    readWorkspaceBundleCss(),
   ]);
   const renderTasksIdx = appJs.indexOf("$('#task-list').innerHTML = tasks.length");
   assert.ok(renderTasksIdx > 0);
-  const rowSlice = appJs.slice(renderTasksIdx, renderTasksIdx + 3600);
+  const rowSlice = appJs.slice(renderTasksIdx, renderTasksIdx + 5200);
   assert.ok(rowSlice.includes('data-task-menu-trigger'), 'Sidebar row must expose single ⋯ trigger button');
   assert.ok(rowSlice.includes('task-row-menu'), 'Sidebar row must include 3-item popover menu');
   assert.ok(rowSlice.includes('data-pin-task') && rowSlice.includes('data-rename-task') && rowSlice.includes('data-delete-task'), 'Menu must include Pin, Rename, Delete');
@@ -24,10 +25,10 @@ test('pass17: sidebar rows use clean right-click + single ⋯ 3-item menu (Pin, 
 test('pass17: P0 fixes — draining/deferred in 304 crewSig, chooseTab before file preview, 3-col artifact-open & :not(.is-expanded) docks', async () => {
   const [serverMjs, appJs, wsCss, stylesCss, conclaveJs] = await Promise.all([
     fs.readFile(path.join(ROOT, 'src/server.mjs'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/app.js'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/workspace.css'), 'utf8'),
+    readAppBundleJs(),
+    readWorkspaceBundleCss(),
     fs.readFile(path.join(ROOT, 'public/styles.css'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/conclave.js'), 'utf8'),
+    readConclaveBundleJs(),
   ]);
 
   // 1) 304 crewSig includes draining + pending + deferred counts

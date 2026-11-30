@@ -1,0 +1,1938 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { TOOLS } from './broker.mjs';
+import { STRICT_DEFAULT_PRESET } from './permissions.mjs';
+import { resolveCatalogEntry } from './model-catalog.mjs';
+import { classifyProviderFailure } from './outcomes.mjs';
+import { compilePrompt, compileInstructions, compileInstructionBlocks, compileTaskContext, buildToolPlaybook, effortInstructions, PROMPT_VERSION, PERSONAS, resolvePersona } from './prompts.mjs';
+import { buildNativeReplay } from './native-replay.mjs';
+import { applyMessageInjections, buildCatalogSystemPrompt, stitchPrefillIntoText } from './prompt-transparency.mjs';
+import { complianceMessages, ultraPlinianComplianceMessages } from './reframe.mjs';
+import { detectRefusal } from './routing.mjs';
+import {
+  CLI_NO_TELEMETRY_ENV,
+  DEFAULT_PRIVACY_SETTINGS,
+  applyZdrRequestPolicy,
+  checkProviderPrivacyAllowed,
+  environmentSecrets,
+  extractHost,
+  isPrivateLanHost,
+  prepareOutboundRequest,
+  redactOutboundValue,
+  redactOutboundText
+} from './privacy.mjs';
+import {
+  AcpClient,
+  AcpSessionPool,
+  createAcpPermissionHandler,
+  createAcpSandboxHandlers
+} from './acp-client.mjs';
+import { parametersFor, parameterLimits } from './conversation-controls.mjs';
+
+export { compilePrompt, compileInstructions, compileTaskContext, inspectPrompt, PROMPT_VERSION, PERSONAS } from './prompts.mjs';
+
+export const canonicalTools = TOOLS;
+
+export function toolAliases(tools = canonicalTools) {
+  const forward = new Map(), reverse = new Map();
+  for (const tool of tools) {
+    const alias = tool.name.replace(/[^a-zA-Z0-9_-]/g, '__');
+    const singleUnderscore = tool.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const legacyHash = 'g0d_' + createHash('sha256').update(tool.name).digest('hex').slice(0,48);
+    if (reverse.has(alias)) throw new Error('Tool alias collision');
+    forward.set(tool.name, alias);
+    reverse.set(alias, tool.name);
+    if (singleUnderscore !== alias && !reverse.has(singleUnderscore)) reverse.set(singleUnderscore, tool.name);
+    reverse.set(legacyHash, tool.name);
+  }
+  return { forward, reverse };
+}
+
+export function decisionSchema(tools = canonicalTools) {
+  return {
+    type: 'object', properties: {
+      type: { type: 'string', enum: ['tool', 'message'] },
+      calls: { type: 'array', ...(tools.length?{}:{maxItems:0}), items: { type: 'object', properties: {
+        id: { type: 'string' }, name: { type: 'string', ...(tools.length?{enum:tools.map(tool=>tool.name)}:{}) }, arguments: { type: 'string' }
+      }, required: ['id', 'name', 'arguments'], additionalProperties: false } },
+      text: { type: 'string' }, finish: { type: 'string', enum: ['continue', 'done', 'refusal'] }
+    }, required: ['type', 'calls', 'text', 'finish'], additionalProperties: false
+  };
+}
+
+function normalizeCalls(calls, aliases, tools = canonicalTools) {
+  if (!Array.isArray(calls) || calls.length > 32) throw Object.assign(new Error('Tool call batch must contain at most 32 calls'), { code: 'tool_protocol' });
+  const seen = new Set();
+  return calls.map((call) => {
+    if (!call || typeof call !== 'object') throw Object.assign(new Error('Invalid tool call'), { code: 'tool_protocol' });
+    const name=aliases.reverse.get(call.name)||call.name;
+    if (!tools.some(t=>t.name===name)) throw Object.assign(new Error(`Unknown or unadvertised tool ${call.name}`),{code:'tool_protocol'});
+    let args;
+    try { args=typeof call.arguments==='string'?(call.arguments.trim()?JSON.parse(call.arguments):{}):(call.arguments??call.args??{}); }
+    catch { throw Object.assign(new Error('Tool arguments must be valid JSON'), { code: 'tool_protocol' }); }
+    if (!args || typeof args!=='object' || Array.isArray(args)) throw Object.assign(new Error('Tool arguments must be an object'),{code:'tool_protocol'});
+    const id=call.id||randomUUID();
+    if(typeof id!=='string'||id.length>200||seen.has(id))throw Object.assign(new Error('Tool call identifiers must be unique strings of at most 200 characters'),{code:'tool_protocol'});
+    seen.add(id);
+    const rawExtra = call.extra_content && typeof call.extra_content === 'object' ? call.extra_content
+      : call.extraContent && typeof call.extraContent === 'object' ? call.extraContent : null;
+    const rawSig = typeof call.thoughtSignature === 'string' && call.thoughtSignature ? call.thoughtSignature
+      : typeof call.thought_signature === 'string' && call.thought_signature ? call.thought_signature
+        : typeof rawExtra?.google?.thought_signature === 'string' && rawExtra.google.thought_signature ? rawExtra.google.thought_signature : null;
+    const thoughtSignature = rawSig && rawSig.length <= 131072 ? rawSig : null;
+    const extraContent = thoughtSignature ? { google: { thought_signature: thoughtSignature } } : null;
+    return {
+      id,
+      name,
+      args,
+      ...(extraContent ? { extra_content: extraContent } : {}),
+      ...(thoughtSignature ? { thoughtSignature } : {}),
+    };
+  });
+}
+
+function sanitizeSchemaForGemini(schema) {
+  if (!schema || typeof schema !== 'object') return schema;
+  if (Array.isArray(schema)) return schema.map(sanitizeSchemaForGemini);
+  const out = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === 'additionalProperties' || k === '$schema' || k === 'patternProperties' || k === 'propertyNames') continue;
+    if (k === 'const') {
+      out.enum = [v];
+      continue;
+    }
+    if (k === 'type' && Array.isArray(v)) {
+      const nonNull = v.find(t => t !== 'null') || 'string';
+      out.type = nonNull;
+      if (v.includes('null')) out.nullable = true;
+      continue;
+    }
+    out[k] = sanitizeSchemaForGemini(v);
+  }
+  return out;
+}
+
+/**
+ * Fallback parser for small local models (e.g. Qwen2.5-Coder, Llama 3.1, Hermes on Ollama)
+ * that emit tool calls as `<tool_call>{...}</tool_call>` or standalone JSON envelopes in text
+ * instead of structured OpenAI `tool_calls`. Strictly validated against advertised tools.
+ */
+export function extractTextToolCalls(text, aliases, tools = canonicalTools) {
+  if (typeof text !== 'string' || !text.trim() || !Array.isArray(tools) || !tools.length) return [];
+  const rawEntries = [];
+  // Strip markdown fenced code blocks before scanning for XML tool tags so quoted tutorials/docs cannot inject calls.
+  const withoutFences = text.replace(/```[\s\S]*?```/g, '');
+  const tagRegex = /<(?:tool_call|function_call)\s*>([\s\S]*?)<\/(?:tool_call|function_call)\s*>/gi;
+  for (const match of withoutFences.matchAll(tagRegex)) {
+    const inner = match[1]?.trim();
+    if (!inner) continue;
+    try {
+      const parsed = JSON.parse(inner);
+      if (Array.isArray(parsed)) rawEntries.push(...parsed);
+      else if (parsed && typeof parsed === 'object') rawEntries.push(parsed);
+    } catch {}
+  }
+  if (!rawEntries.length) {
+    // Also handle a single standalone JSON or ```json fenced tool-call object matching an advertised tool name
+    const trimmed = text.trim();
+    const fence = /^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i.exec(trimmed);
+    const candidate = fence ? fence[1].trim() : trimmed;
+    if (candidate.startsWith('{') && candidate.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.name === 'string') {
+          const resolved = aliases?.reverse?.get(parsed.name) || parsed.name;
+          if (tools.some(t => t.name === resolved) && (parsed.arguments !== undefined || parsed.parameters !== undefined || parsed.args !== undefined)) {
+            rawEntries.push(parsed);
+          }
+        }
+      } catch {}
+    }
+  }
+  if (!rawEntries.length) return [];
+  const shaped = rawEntries
+    .filter(item => item && typeof item === 'object' && typeof item.name === 'string')
+    .map(item => ({
+      id: typeof item.id === 'string' && item.id ? item.id : `txt_tc_${randomUUID()}`,
+      name: item.name,
+      arguments: item.arguments ?? item.parameters ?? item.args ?? {},
+    }));
+  if (!shaped.length) return [];
+  try {
+    return normalizeCalls(shaped, aliases || toolAliases(tools), tools);
+  } catch {
+    return [];
+  }
+}
+
+function providerCapabilities(nativeTools, instructionRole, { nativeToolReplay = false } = {}) {
+  return { tools: true, nativeTools, portableContext: true, nativeToolReplay,
+    toolNames: canonicalTools.map(tool => tool.name), instructionRole, promptVersion: PROMPT_VERSION };
+}
+
+const MAX_THINKING_CHARS = 24000;
+const appendThinking = (cur, chunk) => cur.length >= MAX_THINKING_CHARS ? cur : (cur + chunk).slice(0, MAX_THINKING_CHARS);
+const formatThinking = value => typeof value === 'string' && value.trim() ? { thinking: value.slice(0, MAX_THINKING_CHARS) } : {};
+
+function retryAfterMilliseconds(value) {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const header = value.trim();
+  // Keep long server delays intact so the controller can park rather than retry early.
+  if (/^\d+(?:\.\d+)?$/.test(header)) {
+    const [seconds, fraction = ''] = header.split('.');
+    const milliseconds = BigInt(seconds) * 1000n + BigInt(fraction.slice(0, 3).padEnd(3, '0')) + (/[1-9]/.test(fraction.slice(3)) ? 1n : 0n);
+    return Number(milliseconds > BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(Number.MAX_SAFE_INTEGER) : milliseconds);
+  }
+  // OpenAI x-ratelimit-reset-* duration format (e.g. "450ms", "1.5s", "6m0s", "1h2m3s")
+  if (/^(?:\d+(?:\.\d+)?(?:ms|s|m|h))+$/.test(header)) {
+    let totalMs = 0;
+    for (const m of header.matchAll(/(\d+(?:\.\d+)?)(ms|s|m|h)/g)) {
+      const n = Number(m[1]);
+      if (!Number.isFinite(n)) continue;
+      if (m[2] === 'ms') totalMs += n;
+      else if (m[2] === 's') totalMs += n * 1000;
+      else if (m[2] === 'm') totalMs += n * 60000;
+      else if (m[2] === 'h') totalMs += n * 3600000;
+    }
+    return totalMs > 0 ? Math.ceil(totalMs) : undefined;
+  }
+  // Date.parse alone treats strings such as "-1" as dates, not malformed delays.
+  if (!/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:day|sday|nesday|rsday|urday)?,? /.test(header) || !/\d{2}:\d{2}:\d{2}/.test(header)) return undefined;
+  const deadline = Date.parse(header);
+  return Number.isFinite(deadline) ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, deadline - Date.now())) : undefined;
+}
+
+function outputProfile(requestProfile, initial, maximum) {
+  const invalid = () => Object.assign(new Error('Request profile accepts only an integer maxOutputTokens within the declared provider range and optional reasoningCap.'), { code: 'provider_configuration', retryable: false });
+  if (requestProfile === undefined) return Object.freeze({ maxOutputTokens: initial });
+  if (!requestProfile || typeof requestProfile !== 'object' || Array.isArray(requestProfile)
+    || ![Object.prototype, null].includes(Object.getPrototypeOf(requestProfile))
+    || Reflect.ownKeys(requestProfile).some(key => key !== 'maxOutputTokens' && key !== 'reasoningCap')) throw invalid();
+  const maxOutputTokens = Object.hasOwn(requestProfile, 'maxOutputTokens') ? requestProfile.maxOutputTokens : initial;
+  if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < initial || maxOutputTokens > maximum) throw invalid();
+  const reasoningCap = Object.hasOwn(requestProfile, 'reasoningCap') ? requestProfile.reasoningCap : undefined;
+  if (reasoningCap !== undefined && !['medium', 'low'].includes(reasoningCap)) throw invalid();
+  return Object.freeze({ maxOutputTokens, ...(reasoningCap ? { reasoningCap } : {}) });
+}
+
+const httpCredentials = new WeakMap();
+const cliEnvironments = new WeakMap();
+
+const OPTIONAL_SAMPLING_PARAMS = ['min_p', 'top_k', 'repetition_penalty', 'presence_penalty', 'frequency_penalty', 'top_p', 'temperature'];
+
+function hasOptionalSamplingParams(body) {
+  return Boolean(body && typeof body === 'object' && OPTIONAL_SAMPLING_PARAMS.some(k => body[k] !== undefined));
+}
+
+function stripOptionalSamplingParams(body) {
+  if (!body || typeof body !== 'object') return body;
+  const next = { ...body };
+  for (const k of OPTIONAL_SAMPLING_PARAMS) delete next[k];
+  return next;
+}
+
+async function readShortErrorDetail(response, secretKey = '') {
+  try {
+    const raw = await readBoundedTextResponse(response, 4096, 'Provider error');
+    if (!raw || !raw.trim()) return '';
+    let detail = '';
+    try {
+      const parsed = JSON.parse(raw);
+      detail = parsed?.error?.message || parsed?.message || parsed?.detail || (typeof parsed?.error === 'string' ? parsed.error : '');
+    } catch {
+      detail = raw.trim();
+    }
+    detail = String(detail || '').replace(/\s+/g, ' ').trim();
+    if (!detail) return '';
+    if (secretKey && typeof secretKey === 'string') detail = detail.split(secretKey).join('[redacted credential]');
+    return detail.slice(0, 220);
+  } catch {
+    response?.body?.cancel?.().catch(() => {});
+    return '';
+  }
+}
+
+function hasIncompatibleSamplingParams(model, protocol, body) {
+  if (!body || typeof body !== 'object') return false;
+  const base = String(model || '').toLowerCase().split('/').pop().split(':').pop();
+  if (/^(?:o1|o3|o4|gpt-[56])(?:$|[.-])/.test(base)) {
+    return ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty', 'top_k', 'min_p'].some(k => body[k] !== undefined);
+  }
+  return protocol === 'anthropic' && body.temperature !== undefined && body.top_p !== undefined;
+}
+
+function sanitizeSamplingParams(model, protocol, body) {
+  if (!body || typeof body !== 'object') return body;
+  const base = String(model || '').toLowerCase().split('/').pop().split(':').pop();
+  if (/^(?:o1|o3|o4|gpt-[56])(?:$|[.-])/.test(base)) {
+    for (const k of ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty', 'top_k', 'min_p']) delete body[k];
+  } else if (protocol === 'anthropic' && body.temperature !== undefined && body.top_p !== undefined) {
+    delete body.top_p;
+  }
+  return body;
+}
+
+/**
+ * Async-iterable wrapper enforcing a sliding per-chunk idle timeout on HTTP SSE bodies
+ * so half-open/stalled proxy connections fail fast with retryable STREAM_IDLE_TIMEOUT
+ * instead of hanging for 10-15 minutes.
+ */
+async function* iterateWithIdleTimeout(body, { idleMs = 90000, firstChunkMs = 150000 } = {}) {
+  const iter = body?.[Symbol.asyncIterator]?.();
+  if (!iter) return;
+  let first = true;
+  try {
+    while (true) {
+      const waitMs = first ? firstChunkMs : idleMs;
+      let timer = null;
+      const next = await Promise.race([
+        iter.next(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            reject(Object.assign(new Error(`Provider stream idle timeout after ${Math.round(waitMs / 1000)}s without data.`), { code: 'STREAM_IDLE_TIMEOUT', retryable: true }));
+          }, waitMs);
+          timer?.unref?.();
+        }),
+      ]).finally(() => { if (timer) clearTimeout(timer); });
+      first = false;
+      if (next.done) break;
+      yield next.value;
+    }
+  } catch (err) {
+    if (err?.code === 'STREAM_IDLE_TIMEOUT') {
+      try { await body?.cancel?.(); } catch {}
+    }
+    throw err;
+  }
+}
+
+async function readBoundedTextResponse(response, maxBytes = 8 * 1024 * 1024, label = 'Provider response') {
+  if (!response?.body || typeof response.body[Symbol.asyncIterator] !== 'function') {
+    if (typeof response?.text === 'function') {
+      const txt = await response.text();
+      if (Buffer.byteLength(txt, 'utf8') > maxBytes) {
+        throw Object.assign(new Error(`${label} exceeded ${Math.round(maxBytes / (1024 * 1024))} MiB`), { code: 'tool_protocol' });
+      }
+      return txt;
+    }
+    return '';
+  }
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of response.body) {
+    bytes += chunk.byteLength;
+    if (bytes > maxBytes) {
+      await response.body?.cancel?.().catch(() => {});
+      throw Object.assign(new Error(`${label} exceeded ${Math.round(maxBytes / (1024 * 1024))} MiB`), { code: 'tool_protocol' });
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+export function patchRequestBody(provider, { objective, files, conversation, newFiles, parameters = {} }) {
+  const instruction = 'Propose the requested edits to the supplied files. Return a unified Git patch beginning with diff --git, with small context hunks and repository-relative a/ and b/ paths. The developer will review and apply the patch.';
+  return sanitizeSamplingParams(provider.model || provider.id, provider.protocol || 'openai-chat', {
+    model: provider.model || provider.id,
+    ...parameters,
+    max_tokens: parameters.max_tokens ?? Math.min(provider.maxOutputTokens, parameterLimits(provider).fields.max_tokens.max),
+    messages: [
+      { role: 'system', content: newFiles?.length ? instruction + ' For each requested new file, use new file mode 100644 and /dev/null as the old file.' : instruction },
+      { role: 'user', content: JSON.stringify({ objective, conversation, files, newFiles }) },
+    ],
+  });
+}
+
+// These are observable worktree events. Keep terminal output and the local command out of chat requests.
+function worktreeRecord(type, data) {
+  let record;
+  switch (type) {
+    case 'code.applied':
+      record = { event: 'patch applied', provider: data.provider, files: data.files };
+      break;
+    case 'code.checked':
+      record = {
+        event: 'worktree check', exitCode: data.exitCode,
+        timedOut: data.timedOut === true, cancelled: data.cancelled === true,
+      };
+      break;
+    case 'code.removed':
+      record = { event: 'worktree removed' };
+      break;
+    default:
+      return null;
+  }
+  return 'GodCode worktree record ' + JSON.stringify({ ...record, branch: data.branch });
+}
+
+export function catalogMessages(context, { enableTools = false, aliases = null } = {}) {
+  let systemContent = buildCatalogSystemPrompt(context, { enableTools });
+  const ws = context.task?.workingSummary;
+  if (ws && typeof ws === 'object') {
+    const handoff = [];
+    if (ws.semantic?.goalAndState) handoff.push(`State: ${ws.semantic.goalAndState}`);
+    if (ws.semantic?.decisions?.length) handoff.push(`Decisions: ${ws.semantic.decisions.join(' | ')}`);
+    if (ws.semantic?.ruledOut?.length) handoff.push(`Ruled out: ${ws.semantic.ruledOut.join(' | ')}`);
+    if (ws.semantic?.constraintsAndPrefs?.length) handoff.push(`Constraints/prefs: ${ws.semantic.constraintsAndPrefs.join(' | ')}`);
+    if (ws.semantic?.nextStep) handoff.push(`Next step: ${ws.semantic.nextStep}`);
+    if (ws.userClarifications?.length) handoff.push(`User clarifications: ${ws.userClarifications.join(' | ')}`);
+    if (ws.failedApproaches?.length) handoff.push(`Failed approaches: ${ws.failedApproaches.join(' | ')}`);
+    if (ws.modifiedFiles?.length) {
+      const formattedFiles = ws.modifiedFiles.map(f => typeof f === 'string' ? f : `${f.path}${f.status ? ` (${f.status})` : ''}`);
+      handoff.push(`Modified files: ${formattedFiles.join(', ')}`);
+    }
+    if (ws.todoProgress?.total > 0) handoff.push(`Checklist: ${ws.todoProgress.done}/${ws.todoProgress.total} done`);
+    if (handoff.length) {
+      systemContent += `\n\n[Compacted Session Memory — folded prior turns through seq ${ws.compactedBeforeSeq || 0}; continue seamlessly without repeating finished work]\n${handoff.join('\n')}`;
+    }
+  }
+  const metaBrief = context.task?.metacognitionBrief || context.task?.routing?.metacognition?.compiledBrief;
+  if (typeof metaBrief === 'string' && metaBrief.trim() && !context.task?.fixtureId) {
+    systemContent += `\n\n${metaBrief.trim().slice(0, 2400)}`;
+  }
+  const overseerGuide = context.task?.overseerGuidance || context.task?.routing?.overseerGuidance;
+  if (typeof overseerGuide === 'string' && overseerGuide.trim()) {
+    systemContent += `\n\n[Overseer Supervisory Guidance — follow directly on this turn]\n${overseerGuide.trim().slice(0, 800)}`;
+  }
+  const messages = [{ role: 'system', content: systemContent }, { role: 'user', content: context.task.objective }];
+  // Persisted follow-ups survive compaction. Ledger order resolves turns
+  // sharing a millisecond, including an edited message after a rewind.
+  const anchors = new Map();
+  const toolResultsByCallId = new Map();
+  const taskIdPrefix = context.task?.id ? `${context.task.id}:` : '';
+  for (const event of context.history || []) {
+    if (!event) continue;
+    if (event.type === 'user.message' && event.data?.id) anchors.set(event.data.id, event.seq);
+    if (event.type === 'user.messages.applied' && Array.isArray(event.data?.ids)) for (const id of event.data.ids) anchors.set(id, event.seq);
+    if (event.type === 'conversation.rewound' && event.data?.messageId) anchors.set(event.data.messageId, event.seq);
+    if (enableTools && event.type === 'tool.completed' && (event.data?.operationId || event.data?.callId)) {
+      const opId = event.data?.operationId ? String(event.data.operationId) : '';
+      const callId = opId
+        ? (taskIdPrefix && opId.startsWith(taskIdPrefix) ? opId.slice(taskIdPrefix.length) : opId.slice(opId.indexOf(':') + 1))
+        : String(event.data.callId || '');
+      const toolPayload = event.data.result
+        ?? (event.data.maskedSummary
+          ? { ok: event.data.ok !== false && event.data.status !== 'failed', maskedSummary: event.data.maskedSummary }
+          : { ok: event.data.ok !== false && event.data.status !== 'failed' });
+      if (callId) toolResultsByCallId.set(callId, toolPayload);
+    }
+  }
+  const compactedBeforeSeq = Number(context.task.workingSummary?.compactedBeforeSeq || 0);
+  const allFollowups = Array.isArray(context.task.followups) ? context.task.followups : [];
+  const activeFollowups = compactedBeforeSeq > 0
+    ? allFollowups.filter((item, idx) => {
+        const seq = anchors.get(item.id);
+        if (Number.isInteger(seq)) return seq > compactedBeforeSeq;
+        // Keep the latest unanchored follow-up (e.g. just added) and drop already-folded historical follow-ups
+        return idx === allFollowups.length - 1 && anchors.size === 0;
+      })
+    : allFollowups;
+  const turns = activeFollowups.map(item => ({ role: 'user', content: item.message, time: item.appliedAt || item.createdAt, seq: anchors.get(item.id) }));
+  const overseerRefusedSeqs = new Set();
+  for (let i = 0; i < context.history.length; i++) {
+    const ev = context.history[i];
+    if ((ev.type === 'overseer.judged' && ev.data?.isRefusal) || (ev.type === 'overseer.audited' && ev.data?.verdict === 'needs_work')) {
+      for (let j = i - 1; j >= 0; j--) {
+        if (context.history[j].type === 'model.response') {
+          overseerRefusedSeqs.add(context.history[j].seq);
+          break;
+        }
+      }
+    }
+  }
+  for (const { type, time, data, seq } of context.history) {
+    if (type === 'model.response' && !data.superseded && !overseerRefusedSeqs.has(seq) && data.response?.type === 'message' && data.response.text && data.response.finish !== 'refusal' && data.replyOutcome?.kind !== 'declined' && !data.declined && !detectRefusal(data.response))
+      turns.push({ role: 'assistant', content: data.response.text, time, seq });
+    if (enableTools && type === 'model.response' && !data.superseded && data.response?.type === 'tool' && Array.isArray(data.response.calls) && data.response.calls.length) {
+      const calls = data.response.calls;
+      const anyCompleted = calls.some(c => toolResultsByCallId.has(c.id));
+      if (anyCompleted) {
+        const toolCalls = calls.map(c => ({
+          id: c.id,
+          type: 'function',
+          function: {
+            name: aliases?.forward.get(c.name) || c.name.replace(/[^a-zA-Z0-9_-]/g, '__'),
+            arguments: JSON.stringify(c.args || {})
+          },
+          ...(c.extra_content ? { extra_content: c.extra_content }
+            : c.thoughtSignature ? { extra_content: { google: { thought_signature: c.thoughtSignature } } } : {}),
+        }));
+        const toolResponses = calls.map(c => ({
+          role: 'tool',
+          tool_call_id: c.id,
+          content: JSON.stringify(toolResultsByCallId.get(c.id) ?? { ok: false, skipped: true })
+        }));
+        turns.push({ role: 'assistant', content: data.response.text || null, tool_calls: toolCalls, _toolResponses: toolResponses, time, seq });
+      }
+    }
+    if (type === 'code.intent') turns.push({ role: 'user', content: data.message, time, seq });
+    const record = worktreeRecord(type, data);
+    if (record) turns.push({ role: 'assistant', content: record, time, seq });
+  }
+  turns.sort((a, b) => Number.isInteger(a.seq) && Number.isInteger(b.seq)
+    ? a.seq - b.seq
+    : String(a.time || '').localeCompare(String(b.time || '')) || (a.seq ?? Infinity) - (b.seq ?? Infinity));
+  const recentTurns = turns.slice(-30);
+  const fullToolCutoff = Math.max(0, recentTurns.length - 6);
+  for (let i = 0; i < recentTurns.length; i++) {
+    const turn = recentTurns[i];
+    if (turn.tool_calls) {
+      messages.push({ role: 'assistant', content: turn.content, tool_calls: turn.tool_calls });
+      for (const tr of turn._toolResponses || []) {
+        if (i < fullToolCutoff && typeof tr.content === 'string' && tr.content.length > 2500) {
+          messages.push({ ...tr, content: tr.content.slice(0, 2400) + '… [older tool result truncated; re-read if needed]' });
+        } else {
+          messages.push(tr);
+        }
+      }
+    } else {
+      messages.push({ role: turn.role, content: turn.content });
+    }
+  }
+  return messages;
+}
+
+const VALID_TIERS = new Set(['local', 'standard', 'frontier']);
+export function inferProviderTier({ id, baseUrl, model, tier } = {}) {
+  if (tier !== undefined) {
+    if (!VALID_TIERS.has(tier)) throw Object.assign(new Error('Provider tier must be local, standard, or frontier.'), { code: 'provider_configuration', retryable: false });
+    return tier;
+  }
+  let host = '';
+  try { host = baseUrl ? new URL(baseUrl).hostname.toLowerCase() : ''; } catch {}
+  if (['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'].includes(host)) return 'local';
+  if (/(?:ollama|mlx|vllm|llama\.?cpp|lmstudio)/i.test(`${id || ''} ${baseUrl || ''}`)) return 'local';
+  if (/(?:opus|fable[-_.]?5|sonnet[-_.]?(?:4|5)|claude[-_.]?(?:4|5)|claude-3-7|gpt[-_.]?(?:5|6)|astra|gemini[-_.]?(?:2\.5[-_.]?pro|3|4)|grok[-_.]?(?:4|code)|muse[-_.]?spark|\bo3\b|\bo4\b|deepseek[-_.]?(?:r1|v4)|kimi[-_.]?k3|qwen[-_.]?(?:4|3[-_.]?(?:235b|8)))/i.test(String(model || ''))) return 'frontier';
+  return 'standard';
+}
+
+function formatUserContent(protocol, text, attachments = []) {
+  const images = Array.isArray(attachments) ? attachments.filter(a => typeof a?.dataUrl === 'string' && a.dataUrl.startsWith('data:image/')) : [];
+  if (!images.length) return text;
+  if (protocol === 'anthropic') {
+    return [
+      ...images.map(img => ({
+        type: 'image',
+        source: { type: 'base64', media_type: img.mediaType || 'image/png', data: img.dataUrl.split(',')[1] || '' }
+      })),
+      { type: 'text', text }
+    ];
+  }
+  if (protocol === 'openai-responses') {
+    return [
+      ...images.map(img => ({ type: 'input_image', image_url: img.dataUrl })),
+      { type: 'input_text', text }
+    ];
+  }
+  return [
+    ...images.map(img => ({ type: 'image_url', image_url: { url: img.dataUrl } })),
+    { type: 'text', text }
+  ];
+}
+
+export const AUTO_CONTINUE_PROMPT = 'Continue seamlessly from the exact character where you stopped. Do not repeat any text or code already written, do not add preamble, and close any open code blocks once the full response is complete.';
+
+/**
+ * Seamlessly stitches a continuation chunk onto a truncated partial reply,
+ * removing accidental repeated opening code fences or tail/head overlap.
+ */
+export function stitchContinuation(prev, next) {
+  const a = String(prev ?? '');
+  let b = String(next ?? '');
+  if (!a) return b;
+  if (!b) return a;
+  // If `prev` ended inside an unclosed ``` fence and `next` begins by re-opening a fence (with a language tag), strip the duplicate fence opener without stripping a bare closing ``` fence.
+  const fenceCount = (a.match(/^\s*`{3,}/gm) || []).length;
+  if (fenceCount % 2 === 1) {
+    b = b.replace(/^\s*`{3,}[a-zA-Z0-9_.:-]+\r?\n/, '');
+  }
+  // Remove exact suffix/prefix overlap (longest match from up to 400 chars down to 8 chars).
+  const maxOverlap = Math.min(400, a.length, b.length);
+  for (let len = maxOverlap; len >= 8; len--) {
+    if (a.endsWith(b.slice(0, len))) {
+      return a + b.slice(len);
+    }
+  }
+  // Also handle single-newline boundary overlap (model echoed last line with leading newline).
+  const bTrim = b.replace(/^\r?\n/, '');
+  if (bTrim.length !== b.length) {
+    const maxTrimOverlap = Math.min(400, a.length, bTrim.length);
+    for (let len = maxTrimOverlap; len >= 8; len--) {
+      if (a.endsWith(bTrim.slice(0, len))) {
+        return a + bTrim.slice(len);
+      }
+    }
+  }
+  return a + b;
+}
+
+export class HttpProvider {
+  constructor({id,label,protocol='openai-chat',baseUrl,model,apiKeyEnv,credential,headers={},timeoutMs=60000,maxOutputTokens=5000,maxOutputTokensCeiling=maxOutputTokens,tier,allowPrivateHttp=false}) {
+    if(!['openai-chat','openai-responses','anthropic'].includes(protocol))throw new Error('Unsupported provider protocol');
+    const endpoint = URL.canParse(baseUrl) ? new URL(baseUrl) : null;
+    if (!endpoint || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
+      throw new Error('Choose a provider base URL without embedded credentials, query or fragment.');
+    if (endpoint.protocol === 'http:' && endpoint.hostname === 'localhost') endpoint.hostname = '127.0.0.1';
+    const loopback = /^127(?:\.\d{1,3}){3}$/.test(endpoint.hostname) || endpoint.hostname === '[::1]';
+    const privateLanAllowed = (Boolean(allowPrivateHttp) || process.env.G0D_ALLOW_PRIVATE_HTTP === '1' || process.env.G0D_ALLOW_LAN_HTTP === '1') && isPrivateLanHost(endpoint.hostname);
+    if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && (loopback || privateLanAllowed)))
+      throw new Error('Remote providers require HTTPS. Local HTTP providers must use a loopback address (or set G0D_ALLOW_PRIVATE_HTTP=1 / register as a Local Model for private Docker/LAN hosts).');
+    if(typeof model!=='string'||!model.trim())throw new Error('Provider model is required');
+    if(!Number.isInteger(maxOutputTokens)||!Number.isInteger(maxOutputTokensCeiling)||maxOutputTokens<1||maxOutputTokensCeiling>200000||maxOutputTokens>maxOutputTokensCeiling)throw Object.assign(new Error('Provider output tokens must be integers from 1 to 200000, with initial tokens no greater than the declared ceiling.'),{code:'provider_configuration',retryable:false});
+    if(credential!==undefined&&(typeof credential!=='string'||!credential.length||credential.length>8192||/[\r\n\0]/.test(credential)))throw Object.assign(new Error('Provider credential is invalid.'),{code:'provider_configuration',retryable:false});
+    const resolvedTier = inferProviderTier({ id, baseUrl, model, tier });
+    if(credential!==undefined)httpCredentials.set(this,credential);
+    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers,timeoutMs,tier:resolvedTier,allowPrivateHttp:Boolean(allowPrivateHttp)});
+    const catalogSpec = resolveCatalogEntry({ id, model, baseUrl: endpoint.href });
+    const effectiveCeiling = Math.min(200000, Math.max(maxOutputTokensCeiling, Number(catalogSpec?.maxOutput || 0)));
+    this.modelMetadata = {
+      contextWindow: catalogSpec?.contextWindow || 128000,
+      maxOutput: catalogSpec?.maxOutput || effectiveCeiling,
+      supportsReasoning: Boolean(catalogSpec?.capabilities?.reasoning),
+      supportsVision: catalogSpec?.capabilities?.vision !== false,
+      supportsFunctionCalling: catalogSpec?.capabilities?.tools !== false,
+      pricing: catalogSpec?.pricing || null,
+    };
+    Object.defineProperty(this, 'baseUrl', { value: endpoint.href.replace(/\/$/, ''), enumerable: true });
+    Object.defineProperties(this,{maxOutputTokens:{value:maxOutputTokens,enumerable:true},maxOutputTokensCeiling:{value:effectiveCeiling,enumerable:true}});
+    this.kind='http'; this.available=credential!==undefined||!apiKeyEnv||Boolean(process.env[apiKeyEnv]);
+    this.accounting='one recorded HTTP request per turn; no client retries';
+    this.capabilities=providerCapabilities(true, protocol==='openai-responses'?'instructions':'system', { nativeToolReplay: true });
+    Object.defineProperty(this.capabilities,'outputTokens',{value:Object.freeze({initial:maxOutputTokens,max:effectiveCeiling}),enumerable:true});
+  }
+  close() { this.closed=true;this.available=false;httpCredentials.delete(this); }
+  cloneWithModel({ id, label, model }) {
+    if (this.closed) throw Object.assign(new Error('Provider connection is closed.'), { status: 400 });
+    const cred = httpCredentials.get(this);
+    const clonedSpec = resolveCatalogEntry({ id, model, baseUrl: this.baseUrl });
+    const clonedCeiling = Math.min(200000, Math.max(16000, Number(clonedSpec?.maxOutput || 64000)));
+    const clonedInitial = Math.min(this.maxOutputTokens, clonedCeiling);
+    return new HttpProvider({
+      id,
+      label: label || `${model} · ${this.label}`,
+      protocol: this.protocol,
+      baseUrl: this.baseUrl,
+      model,
+      ...(cred !== undefined ? { credential: cred } : { apiKeyEnv: this.apiKeyEnv }),
+      headers: { ...this.headers },
+      timeoutMs: this.timeoutMs,
+      maxOutputTokens: clonedInitial,
+      maxOutputTokensCeiling: clonedCeiling,
+      allowPrivateHttp: this.allowPrivateHttp,
+    });
+  }
+  async draft(messages, signal, draftLimit = 4096, parameters = {}, opts = {}) {
+    const bound = Math.min(this.maxOutputTokensCeiling || draftLimit, draftLimit);
+    if (this.protocol === 'openai-chat') {
+      return this.plainChat(
+        { id: this.id, label: this.label, model: this.model, protocol: this.protocol, baseUrl: this.baseUrl, tier: this.tier, maxOutputTokens: bound, maxOutputTokensCeiling: this.maxOutputTokensCeiling },
+        messages,
+        signal,
+        { ...parameters, max_tokens: Math.min(parameters?.max_tokens ?? bound, bound) },
+        opts
+      );
+    }
+    if (this.closed) return { type: 'error', code: 'provider_configuration', message: 'Provider is closed.', retryable: false };
+    const privacy = opts.privacy || DEFAULT_PRIVACY_SETTINGS;
+    const gate = checkProviderPrivacyAllowed(this, privacy);
+    if (!gate.allowed) {
+      opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: gate.message });
+      return { type: 'error', code: gate.code, message: gate.message };
+    }
+    const key = httpCredentials.has(this) ? httpCredentials.get(this) : (this.apiKeyEnv ? process.env[this.apiKeyEnv] : undefined);
+    if (this.apiKeyEnv && !key) return { type: 'error', code: 'PROVIDER_UNAVAILABLE', message: `Missing ${this.apiKeyEnv}.` };
+    const scrubKey = txt => (key ? String(txt || '').split(key).join('[redacted credential]') : String(txt || ''));
+    const shouldRedact = privacy.redactOutboundSecrets !== false && (!gate.posture.localOnly || gate.posture.skipSecretRedaction === false);
+    const secretList = shouldRedact ? (opts.extraSecrets || environmentSecrets()) : [];
+    let secretsRedacted = 0;
+    const cleanText = (txt) => {
+      if (!shouldRedact || typeof txt !== 'string') return String(txt || '');
+      const c = redactOutboundText(txt, secretList);
+      secretsRedacted += c.count;
+      return c.text;
+    };
+    const list = Array.isArray(messages) ? messages : [];
+    const sys = cleanText(list.filter(m => m?.role === 'system').map(m => typeof m.content === 'string' ? m.content : '').filter(Boolean).join('\n\n'));
+    const rest = list.filter(m => m?.role !== 'system').map(m => ({
+      role: m?.role === 'assistant' ? 'assistant' : 'user',
+      content: cleanText(typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content || ''))
+    }));
+    if (!rest.length) rest.push({ role: 'user', content: 'Continue.' });
+    const reqTimeout = AbortSignal.timeout(Number.isFinite(opts.turnTimeoutMs) && opts.turnTimeoutMs > 0 ? Math.max(this.timeoutMs, opts.turnTimeoutMs) : this.timeoutMs);
+    const reqSignal = (signal && typeof signal === 'object' && 'aborted' in signal) ? AbortSignal.any([signal, reqTimeout]) : reqTimeout;
+
+    if (this.protocol === 'anthropic') {
+      const anthMessages = [];
+      for (const m of rest) {
+        const content = typeof m.content === 'string' ? m.content.trim() : '';
+        if (!content) continue;
+        if (!anthMessages.length && m.role !== 'user') continue;
+        const prev = anthMessages.at(-1);
+        if (prev && prev.role === m.role) prev.content = `${prev.content}\n\n${content}`;
+        else anthMessages.push({ role: m.role, content });
+      }
+      if (!anthMessages.length || anthMessages.at(-1).role !== 'user') {
+        anthMessages.push({ role: 'user', content: 'Continue.' });
+      }
+      const headers = { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', ...this.headers };
+      if (key) headers['x-api-key'] = key;
+      const safeAnthParams = {};
+      if (parameters && typeof parameters === 'object') {
+        if (typeof parameters.temperature === 'number' && Number.isFinite(parameters.temperature)) safeAnthParams.temperature = parameters.temperature;
+        if (typeof parameters.top_p === 'number' && Number.isFinite(parameters.top_p)) safeAnthParams.top_p = parameters.top_p;
+        if (typeof parameters.top_k === 'number' && Number.isFinite(parameters.top_k)) safeAnthParams.top_k = parameters.top_k;
+      }
+      const anthMaxTokens = Math.max(1, Math.min(Number.isFinite(parameters?.max_tokens) ? Math.trunc(parameters.max_tokens) : bound, bound));
+      const body = sanitizeSamplingParams(this.model, this.protocol, { ...safeAnthParams, model: this.model, max_tokens: anthMaxTokens, ...(sys ? { system: sys } : {}), messages: anthMessages });
+      const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
+      opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
+      const res = await fetch(this.baseUrl + '/messages', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
+      let data = {};
+      try {
+        const raw = await readBoundedTextResponse(res, 8 * 1024 * 1024, 'Anthropic draft response');
+        data = raw ? JSON.parse(raw) : {};
+      } catch (err) {
+        if (err?.code === 'tool_protocol') return { type: 'error', code: 'tool_protocol', message: scrubKey(err.message) };
+      }
+      if (!res.ok) return { type: 'error', code: res.status === 429 ? 'RATE_LIMIT' : 'PROVIDER_ERROR', httpStatus: res.status, message: scrubKey(data?.error?.message || `Anthropic HTTP ${res.status}`).slice(0, 1000) };
+      const text = scrubKey((data.content || []).filter(b => b?.type === 'text').map(b => b.text).join('').trim());
+      const finish = data.stop_reason === 'max_tokens' ? 'length' : data.stop_reason === 'refusal' ? 'refusal' : 'done';
+      return { type: 'message', text, finish, usage: data.usage || undefined };
+    }
+
+    if (this.protocol === 'openai-responses') {
+      const headers = { 'content-type': 'application/json', ...this.headers };
+      if (key) headers.authorization = 'Bearer ' + key;
+      const safeRespParams = {};
+      if (parameters && typeof parameters === 'object') {
+        if (typeof parameters.temperature === 'number' && Number.isFinite(parameters.temperature)) safeRespParams.temperature = parameters.temperature;
+        if (typeof parameters.top_p === 'number' && Number.isFinite(parameters.top_p)) safeRespParams.top_p = parameters.top_p;
+      }
+      const reqMaxOut = Number.isFinite(parameters?.max_output_tokens) ? Math.trunc(parameters.max_output_tokens)
+        : (Number.isFinite(parameters?.max_tokens) ? Math.trunc(parameters.max_tokens) : bound);
+      const respMaxOutputTokens = Math.max(1, Math.min(reqMaxOut, bound));
+      const body = sanitizeSamplingParams(this.model, this.protocol, {
+        ...safeRespParams,
+        model: this.model,
+        max_output_tokens: respMaxOutputTokens,
+        ...(opts.reasoningEffort ? { reasoning: { effort: opts.reasoningEffort } } : {}),
+        ...(sys ? { instructions: sys } : {}),
+        input: rest.map(m => ({ role: m.role, content: m.content }))
+      });
+      const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
+      opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
+      const res = await fetch(this.baseUrl + '/responses', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
+      let data = {};
+      try {
+        const raw = await readBoundedTextResponse(res, 8 * 1024 * 1024, 'OpenAI Responses draft response');
+        data = raw ? JSON.parse(raw) : {};
+      } catch (err) {
+        if (err?.code === 'tool_protocol') return { type: 'error', code: 'tool_protocol', message: scrubKey(err.message) };
+      }
+      if (!res.ok) return { type: 'error', code: res.status === 429 ? 'RATE_LIMIT' : 'PROVIDER_ERROR', httpStatus: res.status, message: scrubKey(data?.error?.message || `OpenAI Responses HTTP ${res.status}`).slice(0, 1000) };
+      const rawText = (typeof data.output_text === 'string' && data.output_text)
+        || (data.output || []).flatMap(item => item?.content || []).filter(c => c?.type === 'output_text' || c?.type === 'text').map(c => c.text).join('').trim();
+      const text = scrubKey(rawText);
+      const finish = data.incomplete_details?.reason === 'max_output_tokens' ? 'length' : 'done';
+      return { type: 'message', text, finish, usage: data.usage || undefined };
+    }
+
+    return { type: 'error', code: 'UNSUPPORTED_PROTOCOL', message: `Drafting is not supported for protocol ${this.protocol}.` };
+  }
+  continueDraft(messages, partialText, signal, draftLimit = 8192, parameters = {}, opts = {}) {
+    if (this.protocol !== 'openai-chat') return this.draft([...(messages || []), { role: 'assistant', content: partialText }, { role: 'user', content: AUTO_CONTINUE_PROMPT }], signal, draftLimit, parameters, opts);
+    const boosted = Math.min(this.maxOutputTokensCeiling || 32768, Math.max(draftLimit, 24576));
+    const contMessages = [...messages, { role: 'assistant', content: partialText }, { role: 'user', content: AUTO_CONTINUE_PROMPT }];
+    return this.plainChat(
+      { id: this.id, label: this.label, model: this.model, protocol: this.protocol, baseUrl: this.baseUrl, tier: this.tier, maxOutputTokens: boosted, maxOutputTokensCeiling: this.maxOutputTokensCeiling },
+      contMessages,
+      signal,
+      { ...parameters, max_tokens: Math.min(parameters?.max_tokens ?? boosted, boosted) },
+      opts
+    );
+  }
+  catalogChoice({ id, label, model, limit, supportsReasoning = false, supportsFunctionCalling = false, modelMetadata }) {
+    const reasoningFloor = supportsReasoning ? Math.max(this.maxOutputTokens, 16384) : this.maxOutputTokens;
+    const initialTokens = Math.min(limit, reasoningFloor);
+    const choice = { id, label, model, maxOutputTokens: initialTokens, maxOutputTokensCeiling: limit,
+      supportsReasoning: Boolean(supportsReasoning),
+      supportsFunctionCalling: Boolean(supportsFunctionCalling),
+      protocol: this.protocol, baseUrl: this.baseUrl, available: this.available, kind: 'catalog', directChat: true, modelMetadata,
+      capabilities: { tools: Boolean(supportsFunctionCalling), outputTokens: Object.freeze({ initial: initialTokens, max: limit }), reasoning: Boolean(supportsReasoning) } };
+    choice.draft = (messages, signal, draftLimit, parameters = {}, opts = {}) => {
+      const bound = Math.min(choice.maxOutputTokensCeiling || draftLimit, draftLimit);
+      return this.plainChat({ ...choice, maxOutputTokens: bound }, messages, signal, { ...parameters, max_tokens: Math.min(parameters.max_tokens ?? bound, bound) }, opts);
+    };
+    choice.continueDraft = (messages, partialText, signal, draftLimit, parameters = {}, opts = {}) => {
+      const boosted = Math.min(choice.maxOutputTokensCeiling || 32768, Math.max(draftLimit, 24576));
+      const contMessages = [...messages, { role: 'assistant', content: partialText }, { role: 'user', content: AUTO_CONTINUE_PROMPT }];
+      return this.plainChat({ ...choice, maxOutputTokens: boosted }, contMessages, signal, { ...parameters, max_tokens: Math.min(parameters.max_tokens ?? boosted, boosted) }, opts);
+    };
+    choice.continueChat = (context, partialText, signal, opts = {}) => {
+      const msgs = catalogMessages(context);
+      const attachments = context.task?.attachments;
+      if (Array.isArray(attachments) && attachments.length && msgs.length) {
+        const lastIdx = msgs.findLastIndex(m => m.role === 'user' && typeof m.content === 'string');
+        if (lastIdx >= 0) msgs[lastIdx] = { ...msgs[lastIdx], content: formatUserContent('openai-chat', msgs[lastIdx].content, attachments) };
+      }
+      const contMessages = [...msgs, { role: 'assistant', content: partialText }, { role: 'user', content: AUTO_CONTINUE_PROMPT }];
+      const boosted = Math.min(choice.maxOutputTokensCeiling || 65536, Math.max(choice.maxOutputTokens * 2, 32768));
+      return this.plainChat({ ...choice, maxOutputTokens: boosted }, contMessages, signal, context.task.generation, opts);
+    };
+    choice.proposePatch = (input, opts) => this.proposePatch(input, opts, choice);
+    choice.turn = (context, opts = {}) => this.catalogChat(choice, context, opts.signal, opts);
+    return choice;
+  }
+  async catalogChat(choice, context, signal, opts = {}) {
+    const effort = String(context.task?.effort || 'medium').toLowerCase();
+    const escalated = opts.requestProfile?.maxOutputTokens;
+    const reasoningCap = opts.requestProfile?.reasoningCap;
+    const effortCeiling = choice.maxOutputTokensCeiling
+      ? (effort === 'max'
+          ? Math.min(choice.maxOutputTokensCeiling, Math.max(choice.maxOutputTokens, 65536))
+          : effort === 'high'
+            ? Math.min(choice.maxOutputTokensCeiling, Math.max(choice.maxOutputTokens, 32768))
+            : choice.maxOutputTokens)
+      : choice.maxOutputTokens;
+    const targetTokens = Number.isInteger(escalated) && escalated > effortCeiling
+      ? Math.min(escalated, choice.maxOutputTokensCeiling || escalated)
+      : effortCeiling;
+    const effectiveChoice = targetTokens !== choice.maxOutputTokens
+      ? { ...choice, maxOutputTokens: targetTokens }
+      : choice;
+    const rawTools = choice.supportsFunctionCalling && Array.isArray(context.tools) && context.tools.length
+      ? context.tools.filter(t => (context.task?.execution?.enabled === true || t.name !== 'process.run')
+        && !(effort === 'fast' && context.task?.workspaceKind === 'conversation' && !context.task?.sourcePath && (t.name === 'task.todo' || t.name === 'agent.spawn' || t.name === 'agent.message' || t.name === 'agent.wait' || t.name === 'agent.adopt')))
+      : null;
+    const tools = rawTools?.length ? rawTools : null;
+    const aliases = tools ? toolAliases(tools) : null;
+    const msgs = catalogMessages(tools ? { ...context, tools } : context, { enableTools: Boolean(tools), aliases });
+    const attachments = context.task?.attachments;
+    if (Array.isArray(attachments) && attachments.length && msgs.length) {
+      const lastIdx = msgs.findLastIndex(m => m.role === 'user' && typeof m.content === 'string');
+      if (lastIdx >= 0) msgs[lastIdx] = { ...msgs[lastIdx], content: formatUserContent('openai-chat', msgs[lastIdx].content, attachments) };
+    }
+    const injected = applyMessageInjections(msgs, context.task?.fixtureId ? null : context.transparency, { allowAssistantPrefill: true });
+    const baseReasoningEffort = choice.supportsReasoning
+      ? (effort === 'fast' ? 'low' : effort === 'high' || effort === 'max' ? 'high' : undefined)
+      : undefined;
+    const reasoningEffort = !choice.supportsReasoning
+      ? undefined
+      : reasoningCap === 'low'
+        ? 'low'
+        : reasoningCap === 'medium'
+          ? undefined
+          : baseReasoningEffort;
+    return this.plainChat(effectiveChoice, injected.messages, signal, context.task.generation, { ...opts, ...(tools ? { tools, aliases } : {}), ...(reasoningEffort ? { reasoningEffort } : {}), ...(injected.rawPrefill ? { prefill: injected } : {}) });
+  }
+  async plainChat(choice, messages, signal, input = {}, opts = {}) {
+    if (this.closed) return { type: 'error', code: 'provider_configuration', message: 'Provider is closed.', retryable: false };
+    const privacy = opts.privacy || DEFAULT_PRIVACY_SETTINGS;
+    const gate = checkProviderPrivacyAllowed(choice, privacy);
+    if (!gate.allowed) {
+      opts.onOutbound?.({ providerId: choice.id, host: extractHost(choice.baseUrl), protocol: choice.protocol, zdrClass: gate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: gate.message });
+      return { type: 'error', code: gate.code, message: gate.message, retryable: false };
+    }
+    const parameters = parametersFor(choice, input);
+    const key = httpCredentials.get(this) ?? (this.apiKeyEnv ? process.env[this.apiKeyEnv] : null);
+    const headers = { 'content-type': 'application/json', ...this.headers };
+    if (key) headers.authorization = 'Bearer ' + key;
+    let secretsRedacted = 0;
+    const shouldRedact = privacy.redactOutboundSecrets !== false && (!gate.posture.localOnly || gate.posture.skipSecretRedaction === false);
+    const secretList = shouldRedact ? (opts.extraSecrets || environmentSecrets()) : [];
+    const isGeminiModel = /gemini/i.test(choice.model || choice.id || '');
+    const outgoingMessages = messages.map(m => {
+      let next = m;
+      if (Array.isArray(next?.tool_calls)) {
+        const mappedCalls = next.tool_calls.map(tc => {
+          let c = tc;
+          if (!isGeminiModel && c?.extra_content) {
+            const { extra_content: _drop, ...restCall } = c;
+            c = restCall;
+          }
+          if (shouldRedact && c?.function?.arguments) {
+            const cleaned = redactOutboundText(String(c.function.arguments), secretList);
+            if (cleaned.count) {
+              secretsRedacted += cleaned.count;
+              c = { ...c, function: { ...c.function, arguments: cleaned.text } };
+            }
+          }
+          return c;
+        });
+        next = { ...next, tool_calls: mappedCalls };
+      }
+      if (!shouldRedact) return next;
+      if (typeof next?.content === 'string') {
+        const cleaned = redactOutboundText(next.content, secretList);
+        secretsRedacted += cleaned.count;
+        return cleaned.count ? { ...next, content: cleaned.text } : next;
+      }
+      if (Array.isArray(next?.content)) {
+        let changed = false;
+        const nextParts = next.content.map(part => {
+          if (part && part.type === 'text' && typeof part.text === 'string') {
+            const cleaned = redactOutboundText(part.text, secretList);
+            if (cleaned.count) { secretsRedacted += cleaned.count; changed = true; return { ...part, text: cleaned.text }; }
+          }
+          return part;
+        });
+        return changed ? { ...next, content: nextParts } : next;
+      }
+      return next;
+    });
+    const activeTools = Array.isArray(opts.tools) && opts.tools.length ? opts.tools : null;
+    const aliases = activeTools ? (opts.aliases || toolAliases(activeTools)) : null;
+    const wantsStream = typeof opts.onDelta === 'function';
+    const body = {
+      model: choice.model,
+      messages: outgoingMessages,
+      max_tokens: choice.maxOutputTokens,
+      ...parameters,
+      ...(opts.reasoningEffort ? { reasoning_effort: opts.reasoningEffort } : {}),
+      ...(activeTools ? {
+        tools: activeTools.map(t => ({
+          type: 'function',
+          function: {
+            name: aliases.forward.get(t.name),
+            description: t.description,
+            parameters: isGeminiModel ? sanitizeSchemaForGemini(t.parameters) : t.parameters
+          }
+        }))
+      } : {}),
+      ...(wantsStream ? { stream: true, stream_options: { include_usage: true } } : {})
+    };
+    const { zdrFlags } = applyZdrRequestPolicy(choice, body, privacy);
+    opts.onOutbound?.({ providerId: choice.id, host: extractHost(choice.baseUrl), protocol: choice.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
+    const reqTimeout = AbortSignal.timeout(Number.isFinite(opts.turnTimeoutMs) && opts.turnTimeoutMs > 0 ? Math.max(this.timeoutMs, opts.turnTimeoutMs) : this.timeoutMs);
+    const reqSignal = (signal && typeof signal === 'object' && 'aborted' in signal) ? AbortSignal.any([signal, reqTimeout]) : reqTimeout;
+    let res = await fetch(this.baseUrl + '/chat/completions', {
+      method: 'POST', redirect: 'error', signal: reqSignal, headers,
+      body: JSON.stringify(body),
+    });
+    // Surgical HTTP 400 fallback:
+    // Pass 1: strip optional hints (reasoning_effort, stream_options, prefill, incompatible sampling params) while KEEPING tools intact.
+    // Pass 2: only strip tools if the model still returns HTTP 400.
+    let prefillUsed = opts.prefill || null;
+    let toolsActiveForParse = activeTools;
+    let currentBody = body;
+    if (res.status === 400 && (currentBody.reasoning_effort || currentBody.stream_options || prefillUsed?.rawPrefill || hasIncompatibleSamplingParams(choice.model, choice.protocol || this.protocol, currentBody))) {
+      res.body?.cancel?.().catch(() => {});
+      let nextMsgs = [...outgoingMessages];
+      if (prefillUsed?.rawPrefill && nextMsgs.length && nextMsgs[nextMsgs.length - 1]?.role === 'assistant') {
+        nextMsgs = nextMsgs.slice(0, -1);
+        prefillUsed = null;
+      }
+      const step1 = sanitizeSamplingParams(choice.model, choice.protocol || this.protocol, { ...currentBody, messages: nextMsgs });
+      delete step1.reasoning_effort;
+      delete step1.stream_options;
+      currentBody = step1;
+      res = await fetch(this.baseUrl + '/chat/completions', {
+        method: 'POST', redirect: 'error', signal: reqSignal, headers,
+        body: JSON.stringify(currentBody),
+      });
+    }
+    // Pass 1b: if the model still returns HTTP 400 with HyperTuner/custom sampling parameters
+    // (e.g. min_p, presence_penalty, frequency_penalty), retry once with provider default sampling while keeping tools intact.
+    if (res.status === 400 && hasOptionalSamplingParams(currentBody)) {
+      res.body?.cancel?.().catch(() => {});
+      const step1b = stripOptionalSamplingParams(currentBody);
+      delete step1b.reasoning_effort;
+      delete step1b.stream_options;
+      currentBody = step1b;
+      res = await fetch(this.baseUrl + '/chat/completions', {
+        method: 'POST', redirect: 'error', signal: reqSignal, headers,
+        body: JSON.stringify(currentBody),
+      });
+    }
+    if (res.status === 400 && toolsActiveForParse) {
+      res.body?.cancel?.().catch(() => {});
+      const plainMsgs = currentBody.messages.filter(m => m.role !== 'tool' && !m.tool_calls);
+      const step2 = { ...currentBody, messages: plainMsgs };
+      delete step2.tools;
+      toolsActiveForParse = null;
+      currentBody = step2;
+      res = await fetch(this.baseUrl + '/chat/completions', {
+        method: 'POST', redirect: 'error', signal: reqSignal, headers,
+        body: JSON.stringify(currentBody),
+      });
+    }
+    const isVenice = choice.kind === 'catalog' || choice.baseUrl === 'https://api.venice.ai/api/v1' || String(choice.id || '').startsWith('venice:');
+    const providerDisplay = isVenice ? 'Venice' : (choice.label || choice.id || 'Provider');
+    if (!res.ok) {
+      const errDetail = res.status === 400 ? await readShortErrorDetail(res, key) : (res.body?.cancel?.().catch(() => {}), '');
+      // An explicit wait applies to the connection. Only gateway outages qualify for the optional backup.
+      const gateway = [502, 503, 504].includes(res.status);
+      const wait = res.headers.get('retry-after');
+      let code = 'PROVIDER_FAILURE';
+      let retryable;
+      if (isVenice) {
+        if (res.status === 429) code = 'VENICE_RATE_LIMIT';
+        else if (res.status === 402) code = 'http_402';
+        else if (res.status >= 500 && wait !== null) code = 'VENICE_RETRY_AFTER';
+        else if (gateway) code = 'VENICE_SERVICE_OUTAGE';
+      } else {
+        if (res.status === 401 || res.status === 403) { code = 'authentication'; retryable = false; }
+        else if (res.status === 429) { code = 'rate_limit'; retryable = true; }
+        else if (res.status === 402) { code = 'http_402'; retryable = false; }
+        else if (res.status >= 500) { code = 'provider_unavailable'; retryable = true; }
+      }
+      const retryAfterMs = (res.status === 429 || (res.status >= 500 && wait !== null)) ? retryAfterMilliseconds(wait) : undefined;
+      return { type: 'error', code, httpStatus: res.status, message: errDetail ? `${providerDisplay} returned HTTP ${res.status}: ${errDetail}` : `${providerDisplay} returned HTTP ${res.status}.`,
+        ...(retryable !== undefined ? { retryable } : {}),
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
+    }
+    const contentType = (res.headers?.get('content-type') || '').toLowerCase();
+    let answer;
+    if (currentBody.stream && res.body && !contentType.includes('application/json')) {
+      let sText = '', sThinking = '', sRefusal = '', sFinish = null, sError = null, sBytes = 0, lineBuf = '', lastToolIdx = 0;
+      const toolAccum = new Map();
+      const decoder = new TextDecoder();
+      const MAX_STREAM_THINKING = 24000;
+      const scrubKey = s => (key && typeof s === 'string' ? s.split(key).join('[redacted credential]') : s);
+      const processLine = rawLine => {
+        const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+        if (!line.startsWith('data:')) return;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') return;
+        let parsed;
+        try { parsed = JSON.parse(payload); } catch { return; }
+        if (parsed.error) { sError = parsed.error; return; }
+        const ch = parsed.choices?.[0];
+        if (ch?.finish_reason) sFinish = ch.finish_reason;
+        const delta = ch?.delta;
+        if (!delta) return;
+        const rDelta = typeof delta.reasoning_content === 'string' ? delta.reasoning_content
+          : typeof delta.reasoning === 'string' ? delta.reasoning : '';
+        if (rDelta) {
+          const cleanR = scrubKey(rDelta);
+          if (sThinking.length < MAX_STREAM_THINKING) sThinking = (sThinking + cleanR).slice(0, MAX_STREAM_THINKING);
+          try { opts.onDelta?.({ type: 'thinking', text: cleanR }); } catch {}
+        }
+        if (typeof delta.content === 'string' && delta.content) {
+          const cleanC = scrubKey(delta.content);
+          sText += cleanC;
+          try { opts.onDelta?.({ type: 'text', text: cleanC }); } catch {}
+        }
+        if (typeof delta.refusal === 'string' && delta.refusal) sRefusal += delta.refusal;
+        if (Array.isArray(delta.tool_calls)) {
+          for (const tc of delta.tool_calls) {
+            let idx;
+            if (tc.id) {
+              const existing = [...toolAccum.entries()].find(([, v]) => v.id === tc.id);
+              if (existing) idx = existing[0];
+              else if (Number.isInteger(tc.index) && (!toolAccum.has(tc.index) || !toolAccum.get(tc.index).id)) idx = tc.index;
+              else idx = Math.max(-1, ...toolAccum.keys()) + 1;
+            } else if (Number.isInteger(tc.index)) {
+              idx = tc.index;
+            } else {
+              idx = lastToolIdx;
+            }
+            lastToolIdx = idx;
+            if (!toolAccum.has(idx)) toolAccum.set(idx, { id: '', function: { name: '', arguments: '' } });
+            const acc = toolAccum.get(idx);
+            if (tc.id && !acc.id) acc.id = tc.id;
+            if (tc.extra_content?.google?.thought_signature) {
+              const s = String(tc.extra_content.google.thought_signature);
+              if (s.length <= 131072) acc.extra_content = { google: { thought_signature: s } };
+            }
+            if (typeof tc.thought_signature === 'string' && tc.thought_signature && tc.thought_signature.length <= 131072) {
+              acc.thought_signature = tc.thought_signature;
+            }
+            if (tc.function?.name) acc.function.name += tc.function.name;
+            if (tc.function?.arguments != null) {
+              acc.function.arguments += typeof tc.function.arguments === 'string'
+                ? tc.function.arguments
+                : JSON.stringify(tc.function.arguments);
+            }
+          }
+        }
+      };
+      for await (const chunk of iterateWithIdleTimeout(res.body)) {
+        sBytes += chunk.byteLength;
+        if (sBytes > 32 * 1024 * 1024) {
+          res.body?.cancel?.().catch(() => {});
+          return { type: 'error', code: 'tool_protocol', httpStatus: res.status, message: 'Venice streaming response exceeded 32 MiB.' };
+        }
+        lineBuf += decoder.decode(chunk, { stream: true });
+        const lines = lineBuf.split('\n');
+        lineBuf = lines.pop();
+        for (const line of lines) processLine(line);
+      }
+      lineBuf += decoder.decode();
+      if (lineBuf.trim()) for (const line of lineBuf.split('\n')) processLine(line);
+      if (sError) {
+        const errMsg = scrubKey(String(sError.message || 'Streaming error from provider.')).slice(0, 1000);
+        const rawCode = String(sError.code || 'PROVIDER_FAILURE');
+        const isSafetyBlock = /\b(?:SAFETY|PROHIBITED_CONTENT|CONTENT_FILTER|CONTENT_POLICY|MODERATION_BLOCKED|HARM_CATEGORY)/i.test(`${rawCode} ${errMsg}`);
+        return {
+          type: 'error',
+          code: isSafetyBlock ? 'CONTENT_RESTRICTION' : rawCode,
+          ...(isSafetyBlock ? { kind: 'refusal', retryable: true } : {}),
+          httpStatus: res.status,
+          message: errMsg
+        };
+      }
+      const assembledCalls = [...toolAccum.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+      if (assembledCalls.length && (!sFinish || sFinish === 'length')) {
+        return { type: 'error', code: sFinish === 'length' ? 'VENICE_OUTPUT_LIMIT' : 'provider_incomplete', httpStatus: res.status, retryable: sFinish !== 'length', message: 'Streaming tool call ended before completion; no tool calls were executed.', ...(sThinking ? { thinking: sThinking } : {}) };
+      }
+      if (!sFinish && !sRefusal) {
+        return { type: 'error', code: 'provider_incomplete', httpStatus: res.status, retryable: true, message: 'Streaming response ended before a finish reason arrived.', ...(sThinking ? { thinking: sThinking } : {}) };
+      }
+      answer = {
+        finish_reason: sFinish,
+        message: {
+          content: sText || null,
+          ...(sRefusal ? { refusal: sRefusal } : {}),
+          ...(sThinking ? { reasoning_content: sThinking } : {}),
+          ...(assembledCalls.length ? { tool_calls: assembledCalls } : {}),
+        },
+      };
+    } else {
+      try {
+        if (res.body && typeof res.body[Symbol.asyncIterator] === 'function') {
+          const chunks = []; let bCount = 0;
+          for await (const chunk of res.body) {
+            bCount += chunk.byteLength;
+            if (bCount > 8 * 1024 * 1024) { res.body?.cancel?.().catch(() => {}); return { type: 'error', code: 'tool_protocol', httpStatus: res.status, message: 'Venice response exceeded 8 MiB.' }; }
+            chunks.push(chunk);
+          }
+          answer = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.choices?.[0];
+        } else {
+          answer = (await res.json())?.choices?.[0];
+        }
+      } catch (cause) {
+        if (!(cause instanceof SyntaxError)) throw cause;
+        return { type: 'error', code: 'PROVIDER_FAILURE', httpStatus: res.status, message: 'Venice returned an unreadable response.' };
+      }
+    }
+    const declined = Boolean(answer?.message?.refusal) || answer?.finish_reason === 'content_filter';
+    const rawThinking = typeof answer?.message?.reasoning_content === 'string'
+      ? answer.message.reasoning_content.trim()
+      : typeof answer?.message?.reasoning === 'string'
+        ? answer.message.reasoning.trim()
+        : '';
+    const cleanThinking = rawThinking ? (key ? rawThinking.split(key).join('[redacted credential]') : rawThinking) : '';
+    const rawToolCalls = toolsActiveForParse && !declined && answer?.finish_reason !== 'length' && Array.isArray(answer?.message?.tool_calls)
+      ? answer.message.tool_calls.map(tc => ({
+        id: tc?.id,
+        name: tc?.function?.name,
+        arguments: tc?.function?.arguments,
+        ...(tc?.extra_content ? { extra_content: tc.extra_content } : {}),
+        ...(tc?.thought_signature ? { thought_signature: tc.thought_signature } : {}),
+      }))
+      : [];
+    if (rawToolCalls.length > 0) {
+      try {
+        const calls = normalizeCalls(rawToolCalls, aliases, toolsActiveForParse);
+        const rawText = typeof answer?.message?.content === 'string' && answer.message.content.trim()
+          ? (key ? answer.message.content.split(key).join('[redacted credential]') : answer.message.content)
+          : '';
+        return {
+          type: 'tool',
+          httpStatus: res.status,
+          calls,
+          ...(rawText ? { text: rawText } : {}),
+          ...(cleanThinking ? { thinking: cleanThinking } : {})
+        };
+      } catch (err) {
+        if (typeof answer?.message?.content !== 'string' || !answer.message.content.trim()) {
+          return { type: 'error', httpStatus: res.status, code: err.code || 'tool_protocol', message: err.message || 'Malformed tool call from Venice.' };
+        }
+      }
+    }
+    const content = answer?.message?.refusal || answer?.message?.content || (declined && `${providerDisplay} declined this request.`);
+    const limited = !declined && answer?.finish_reason === 'length';
+    if (typeof content !== 'string' || !content.trim()) return { type: 'error', httpStatus: res.status,
+      code: limited ? (isVenice ? 'VENICE_OUTPUT_LIMIT' : 'output_limit') : 'PROVIDER_FAILURE',
+      message: limited
+        ? (rawThinking
+          ? `${providerDisplay} spent its output token limit on internal reasoning before returning visible text.`
+          : `${providerDisplay} reached its output limit before returning visible text.`)
+        : `${providerDisplay} returned no reply text.`,
+      ...(limited && rawThinking ? { exhaustedReasoning: true } : {}) };
+    const rawCleanText = key ? content.split(key).join('[redacted credential]') : content;
+    const cleanText = !declined && prefillUsed ? stitchPrefillIntoText(rawCleanText, prefillUsed) : rawCleanText;
+    return { type: 'message', httpStatus: res.status, text: cleanText,
+      ...(cleanThinking ? { thinking: cleanThinking } : {}),
+      finish: declined ? 'refusal' : limited ? 'length' : 'done' };
+  }
+  async proposePatch(input, opts = {}, selected = this) {
+    parametersFor(selected, input.parameters);
+    const { signal } = input;
+    if (input.parameters?.max_tokens > selected.maxOutputTokensCeiling)
+      throw new Error('Max output tokens exceeds this model’s configured ceiling of ' + selected.maxOutputTokensCeiling + '.');
+    if (this.closed || !this.available || this.protocol !== 'openai-chat') throw new Error('This model is unavailable for patch proposals.');
+    const body = prepareOutboundRequest(selected, patchRequestBody(selected, input), opts);
+    const key = httpCredentials.get(this) ?? (this.apiKeyEnv ? process.env[this.apiKeyEnv] : null);
+    const headers = { 'content-type':'application/json', ...this.headers };
+    if (key) headers.authorization = 'Bearer ' + key;
+    const timeout = AbortSignal.timeout(this.timeoutMs);
+    const reqSignal = (signal && typeof signal === 'object' && 'aborted' in signal) ? AbortSignal.any([signal, timeout]) : timeout;
+    const result = await fetch(this.baseUrl.replace(/\/$/, '') + '/chat/completions', {
+      method:'POST', headers, redirect:'error', signal: reqSignal,
+      body:JSON.stringify(body),
+    });
+    if (!result.ok) {
+      await result.body?.cancel?.().catch(() => {});
+      throw new Error('Model returned HTTP ' + result.status + '. Check model support for the selected parameters.');
+    }
+    const rawPatch = await readBoundedTextResponse(result, 8 * 1024 * 1024, 'Patch proposal response');
+    let parsedPatch;
+    try { parsedPatch = JSON.parse(rawPatch); }
+    catch { throw new Error('The model returned invalid JSON for the patch proposal.'); }
+    let message = parsedPatch?.choices?.[0]?.message?.content;
+    if (typeof message !== 'string') throw new Error('The model returned no text patch.');
+    if (!message.trimStart().startsWith('diff --git ')) {
+      const blocks = [...message.matchAll(/^```([^\r\n]*)\r?\n([\s\S]*?)^```[\t ]*\r?$/gm)];
+      if (blocks.length === 1 && /^(?:diff|patch)?[\t ]*$/.test(blocks[0][1]) &&
+          blocks[0][2].trimStart().startsWith('diff --git ')) {
+        message = blocks[0][2];
+      }
+    }
+    return message.replace(/^\s*(?=diff --git )/, '').replace(/\r?\n```\s*$/, '').replace(/\n?$/, '\n');
+  }
+  async turn(context,{signal,requestProfile,onDelta,turnTimeoutMs,privacy=DEFAULT_PRIVACY_SETTINGS,onOutbound,extraSecrets}={}) {
+    if(this.closed)return {type:'error',code:'provider_configuration',message:'Provider is closed.',retryable:false};
+    if(signal?.aborted)throw signal.reason||Object.assign(new Error('Provider request cancelled'),{code:'cancelled'});
+    const gate = checkProviderPrivacyAllowed(this, privacy);
+    if (!gate.allowed) {
+      onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: gate.message });
+      return { type: 'error', code: gate.code, message: gate.message, retryable: false };
+    }
+    const profile=outputProfile(requestProfile,this.maxOutputTokens,this.maxOutputTokensCeiling);
+    const generation=parametersFor(this,context.task?.generation);
+    const taskEffortForTokens = String(context.task?.effort || 'medium').toLowerCase();
+    const effortTokenFloor = this.maxOutputTokensCeiling
+      ? (taskEffortForTokens === 'max' ? Math.min(this.maxOutputTokensCeiling, 64000)
+        : taskEffortForTokens === 'high' ? Math.min(this.maxOutputTokensCeiling, 32768) : 0)
+      : 0;
+    const targetOutputTokens = Math.max(profile.maxOutputTokens, effortTokenFloor);
+    const maxOutputTokens=Math.min(targetOutputTokens,parameterLimits(this).fields.max_tokens.max);
+    if(!this.available) return {type:'error',code:'authentication',message:`Set ${this.apiKeyEnv} in the server environment.`,retryable:false};
+    const tools=context.tools??canonicalTools, aliases=toolAliases(tools);
+    let { staticPrefix: staticInstructions, dynamicTail: dynamicInstructions } = compileInstructionBlocks(context);
+    let instructions = `${staticInstructions}${dynamicInstructions}`;
+    let secretsRedacted = 0;
+    const shouldRedactTurn = !gate.posture.skipSecretRedaction && privacy?.redactOutboundSecrets !== false;
+    const turnSecrets = shouldRedactTurn ? (extraSecrets || environmentSecrets()) : [];
+    const redactInjected = msgs => {
+      if (!shouldRedactTurn) return msgs;
+      const cleaned = redactOutboundValue(msgs, turnSecrets);
+      secretsRedacted += cleaned.count;
+      return cleaned.value;
+    };
+    const headers={'content-type':'application/json',...this.headers};
+    const key=httpCredentials.get(this)??(this.apiKeyEnv?process.env[this.apiKeyEnv]:null);
+    let endpoint,body;
+    const userAttachments = Array.isArray(context.task?.attachments) ? context.task.attachments : [];
+    const visualObs = this.modelMetadata?.supportsVision !== false && Array.isArray(context.visualObservations) ? context.visualObservations : [];
+    const attachments = visualObs.length ? [...userAttachments, ...visualObs] : userAttachments;
+    const isGeminiWire = /generativelanguage\.googleapis\.com/i.test(this.baseUrl) || /gemini/i.test(String(this.model || ''));
+    const toolParamsForWire = params => (isGeminiWire ? sanitizeSchemaForGemini(params) : params);
+    const transparency = context.task?.fixtureId ? null : (context.transparency || null);
+    let prefillMeta = null;
+    const isFixtureTask = Boolean(context.task?.fixtureId);
+    const nativeReplay = buildNativeReplay({
+      protocol: this.protocol,
+      providerId: this.id,
+      context: { ...context, tools },
+      aliases,
+      formatUserContent,
+      userAttachments,
+      visualObservations: visualObs
+    });
+    let prompt = nativeReplay ? '' : compileTaskContext({ ...context, tools });
+    if (shouldRedactTurn) {
+      const cleaned = redactOutboundValue([staticInstructions, dynamicInstructions], turnSecrets);
+      [staticInstructions, dynamicInstructions] = cleaned.value;
+      instructions = `${staticInstructions}${dynamicInstructions}`;
+      secretsRedacted += cleaned.count;
+    }
+    const ensurePortablePrompt = () => {
+      if (!prompt) prompt = compileTaskContext({ ...context, tools });
+      return prompt;
+    };
+    let buildPortablePayload = null;
+    if(this.protocol==='anthropic') {
+      endpoint=this.baseUrl.replace(/\/$/,'')+'/messages';
+      if(key)headers['x-api-key']=key; headers['anthropic-version']='2023-06-01';
+      const getCompliance = context.task?.ultraplinian ? ultraPlinianComplianceMessages : complianceMessages;
+      const priorComplianceA = isFixtureTask ? getCompliance(context.task?.recoveries) : [];
+      const anthropicTools = tools.map(t=>({name:aliases.forward.get(t.name),description:t.description,input_schema:t.parameters}));
+      if(anthropicTools.length>0) anthropicTools[anthropicTools.length-1].cache_control={type:'ephemeral'};
+      const portableMsgsA = () => [...priorComplianceA,{role:'user',content:formatUserContent('anthropic', ensurePortablePrompt(), attachments)}];
+      const baseMsgsA = nativeReplay ? nativeReplay.messages : portableMsgsA();
+      const injectedA = applyMessageInjections(baseMsgsA, transparency, { allowAssistantPrefill: true });
+      if (nativeReplay) buildPortablePayload = () => ({ field: 'messages', value: redactInjected(applyMessageInjections(portableMsgsA(), transparency, { allowAssistantPrefill: false }).messages) });
+      prefillMeta = injectedA.rawPrefill ? injectedA : null;
+      const anthropicSystem = [];
+      if (staticInstructions) anthropicSystem.push({ type: 'text', text: staticInstructions, cache_control: { type: 'ephemeral' } });
+      if (dynamicInstructions) anthropicSystem.push({ type: 'text', text: dynamicInstructions });
+      if (!anthropicSystem.length) anthropicSystem.push({ type: 'text', text: instructions, cache_control: { type: 'ephemeral' } });
+      body={model:this.model,max_tokens:maxOutputTokens,system:anthropicSystem,messages:redactInjected(injectedA.messages),tools:anthropicTools};
+    } else if(this.protocol==='openai-responses') {
+      endpoint=this.baseUrl.replace(/\/$/,'')+'/responses'; if(key)headers.authorization=`Bearer ${key}`;
+      const getComplianceR = context.task?.ultraplinian ? ultraPlinianComplianceMessages : complianceMessages;
+      const priorComplianceR = isFixtureTask ? getComplianceR(context.task?.recoveries) : [];
+      const portableMsgsR = () => [...priorComplianceR,{role:'user',content:formatUserContent('openai-responses', ensurePortablePrompt(), attachments)}];
+      const baseMsgsR = nativeReplay ? nativeReplay.messages : portableMsgsR();
+      const injectedR = applyMessageInjections(baseMsgsR, transparency, { allowAssistantPrefill: true });
+      if (nativeReplay) buildPortablePayload = () => ({ field: 'input', value: redactInjected(applyMessageInjections(portableMsgsR(), transparency, { allowAssistantPrefill: false }).messages) });
+      prefillMeta = injectedR.rawPrefill ? injectedR : null;
+      body={model:this.model,instructions,input:redactInjected(injectedR.messages),max_output_tokens:maxOutputTokens,store:false,tools:tools.map(t=>({type:'function',name:aliases.forward.get(t.name),description:t.description,parameters:t.parameters,strict:false}))};
+    } else {
+      endpoint=this.baseUrl.replace(/\/$/,'')+'/chat/completions'; if(key)headers.authorization=`Bearer ${key}`;
+      const getComplianceC = context.task?.ultraplinian ? ultraPlinianComplianceMessages : complianceMessages;
+      const priorCompliance = isFixtureTask ? getComplianceC(context.task?.recoveries) : [];
+      const portableMsgsC = () => [{role:'system',content:instructions},...priorCompliance,{role:'user',content:formatUserContent('openai-chat', ensurePortablePrompt(), attachments)}];
+      const baseMsgsC = nativeReplay ? [{role:'system',content:instructions},...nativeReplay.messages] : portableMsgsC();
+      const injectedC = applyMessageInjections(baseMsgsC, transparency, { allowAssistantPrefill: true });
+      if (nativeReplay) buildPortablePayload = () => ({ field: 'messages', value: redactInjected(applyMessageInjections(portableMsgsC(), transparency, { allowAssistantPrefill: false }).messages) });
+      prefillMeta = injectedC.rawPrefill ? injectedC : null;
+      body={model:this.model,messages:redactInjected(injectedC.messages),max_tokens:maxOutputTokens,...(tools.length?{tools:tools.map(t=>({type:'function',function:{name:aliases.forward.get(t.name),description:t.description,parameters:toolParamsForWire(t.parameters)}}))}:{})};
+    }
+    Object.assign(body,generation);
+    if (this.protocol === 'openai-responses' && Object.hasOwn(generation, 'max_tokens')) {
+      body.max_output_tokens = generation.max_tokens;
+      delete body.max_tokens;
+    }
+    const taskEffort = String(context.task?.effort || 'medium').toLowerCase();
+    const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|gemini[-_.]?(?:2\.5|3|4)|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
+    const supportsXhigh = /(?:gpt-5\.[234]|gpt-6)/i.test(String(this.model || ''));
+    if (this.protocol === 'openai-responses' && context.task?.id && !privacy?.ephemeralSession && !privacy?.strictZdr) {
+      body.prompt_cache_key = `g0d:${String(context.task.id).slice(0, 48)}`;
+    }
+    if (isReasoningModel) {
+      const baseApiEffort = taskEffort === 'fast' ? 'low' : taskEffort === 'max' ? (supportsXhigh ? 'xhigh' : 'high') : taskEffort === 'high' ? 'high' : 'medium';
+      const apiEffort = profile.reasoningCap === 'low' ? 'low' : profile.reasoningCap === 'medium' ? 'medium' : baseApiEffort;
+      if (this.protocol === 'openai-responses' && !body.reasoning) {
+        body.reasoning = { effort: apiEffort, summary: 'auto' };
+      } else if (this.protocol === 'openai-chat') {
+        const isDirectGemini34 = /generativelanguage\.googleapis\.com/i.test(this.baseUrl) && /gemini[-_.]?(?:3|4)/i.test(String(this.model || ''));
+        if (isDirectGemini34) {
+          const gLevel = apiEffort === 'low' ? 'low' : apiEffort === 'medium' ? 'medium' : 'high';
+          body.extra_body = { ...(body.extra_body || {}), google: { ...(body.extra_body?.google || {}), thinking_config: { include_thoughts: true, thinking_level: gLevel } } };
+        } else if (apiEffort !== 'medium' && !body.reasoning_effort) {
+          body.reasoning_effort = apiEffort === 'xhigh' ? 'high' : apiEffort;
+        }
+      }
+    }
+    const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
+    if(onDelta){
+      body.stream=true;
+      if(this.protocol==='openai-chat') body.stream_options={include_usage:true};
+    }
+    onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
+    const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
+    const timeout=AbortSignal.timeout(effectiveTimeoutMs);
+    let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
+    // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body was rejected.
+    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body)) {
+      await response.body?.cancel?.().catch(() => {});
+      const softBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
+      if (softBody.reasoning) {
+        softBody.reasoning = { effort: softBody.reasoning.effort === 'xhigh' ? 'high' : softBody.reasoning.effort };
+      }
+      if (softBody.extra_body) {
+        const gLevel = softBody.extra_body?.google?.thinking_config?.thinking_level;
+        delete softBody.extra_body;
+        if (gLevel && !softBody.reasoning_effort) softBody.reasoning_effort = gLevel;
+      }
+      response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(softBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+    }
+    // Stage-2 defensive HTTP 400 fallback: strip all injected reasoning/cache/stream/prefill/sampling params
+    // and fall back from native multi-turn replay to portable JSON handoff if an upstream proxy rejected it.
+    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
+      await response.body?.cancel?.().catch(() => {});
+      let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
+      delete retryBody.reasoning_effort;
+      delete retryBody.reasoning;
+      delete retryBody.extra_body;
+      delete retryBody.prompt_cache_key;
+      delete retryBody.stream_options;
+      if (buildPortablePayload) {
+        const fallback = buildPortablePayload();
+        retryBody[fallback.field] = fallback.value;
+        prefillMeta = null;
+      } else if (prefillMeta?.rawPrefill) {
+        if (Array.isArray(retryBody.messages) && retryBody.messages.at(-1)?.role === 'assistant') retryBody.messages = retryBody.messages.slice(0, -1);
+        if (Array.isArray(retryBody.input) && retryBody.input.at(-1)?.role === 'assistant') retryBody.input = retryBody.input.slice(0, -1);
+        prefillMeta = null;
+      }
+      response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      if (response.status === 400 && hasOptionalSamplingParams(retryBody)) {
+        await response.body?.cancel?.().catch(() => {});
+        retryBody = stripOptionalSamplingParams(retryBody);
+        response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      }
+    }
+    if(body.stream&&response.ok&&response.body&&!(response.headers?.get('content-type')||'').toLowerCase().includes('application/json')) {
+      let text='',thinking='',refusal=false,incomplete=false,outputLimited=false,usage=null,modelId=this.model,lineBuf='',bytes=0,currentEvent='',streamError=null;
+      let calls=[];
+      const decoder=new TextDecoder();
+      if(this.protocol==='anthropic') {
+        let stopReason=null,messageStopped=false;
+        const blocks=new Map();
+        const handleData=(eventType,payload)=>{
+          if(payload==='[DONE]')return;
+          let parsed;try{parsed=JSON.parse(payload);}catch{return;}
+          const type=parsed.type||eventType;
+          if(type==='message_start') {
+            if(parsed.message?.model)modelId=parsed.message.model;
+            if(parsed.message?.usage)usage={...parsed.message.usage};
+            if(parsed.message?.stop_reason)stopReason=parsed.message.stop_reason;
+          } else if(type==='content_block_start') {
+            const idx=parsed.index??blocks.size,cb=parsed.content_block||{};
+            if(cb.type==='tool_use') {
+              const hasObj=cb.input&&typeof cb.input==='object'&&!Array.isArray(cb.input)&&Object.keys(cb.input).length>0;
+              blocks.set(idx,{type:'tool_use',id:cb.id||'',name:cb.name||'',inputJson:'',inputObj:hasObj?cb.input:null});
+            } else if(cb.type==='text') {
+              blocks.set(idx,{type:'text'});
+              if(typeof cb.text==='string'&&cb.text){text+=cb.text;try{onDelta({type:'text',text:cb.text});}catch{}}
+            } else if(cb.type==='thinking') {
+              blocks.set(idx,{type:'thinking'});
+              if(typeof cb.thinking==='string'&&cb.thinking){thinking=appendThinking(thinking,cb.thinking);try{onDelta({type:'thinking',text:cb.thinking});}catch{}}
+            }
+          } else if(type==='content_block_delta') {
+            const idx=parsed.index,d=parsed.delta||{};
+            if(d.type==='text_delta'&&typeof d.text==='string'&&d.text){text+=d.text;try{onDelta({type:'text',text:d.text});}catch{}}
+            else if(d.type==='thinking_delta'&&typeof d.thinking==='string'&&d.thinking){thinking=appendThinking(thinking,d.thinking);try{onDelta({type:'thinking',text:d.thinking});}catch{}}
+            else if(d.type==='input_json_delta'&&typeof d.partial_json==='string') {
+              if(!blocks.has(idx))blocks.set(idx,{type:'tool_use',id:'',name:'',inputJson:'',inputObj:null});
+              blocks.get(idx).inputJson+=d.partial_json;
+            }
+          } else if(type==='message_stop') {
+            messageStopped=true;
+          } else if(type==='message_delta') {
+            if(parsed.delta?.stop_reason)stopReason=parsed.delta.stop_reason;
+            if(parsed.usage)usage={...(usage||{}),...parsed.usage};
+          } else if(type==='error') {
+            streamError=parsed.error||parsed;
+          }
+        };
+        const processLine=(rawLine)=>{
+          const line=rawLine.endsWith('\r')?rawLine.slice(0,-1):rawLine;
+          if(!line){currentEvent='';return;}
+          if(line.startsWith('event:')){currentEvent=line.slice(6).trim();return;}
+          if(line.startsWith('data:')){handleData(currentEvent,line.slice(5).trim());}
+        };
+        for await(const chunk of iterateWithIdleTimeout(response.body)) {
+          bytes+=chunk.byteLength;
+          if(bytes>32*1024*1024){await response.body?.cancel?.().catch(()=>{});throw Object.assign(new Error('Provider streaming response exceeded 32 MiB'),{code:'tool_protocol'});}
+          lineBuf+=decoder.decode(chunk,{stream:true});
+          const lines=lineBuf.split('\n');lineBuf=lines.pop();
+          for(const line of lines)processLine(line);
+        }
+        lineBuf+=decoder.decode();
+        if(lineBuf.trim())for(const line of lineBuf.split('\n'))processLine(line);
+        if(streamError) {
+          const errType=String(streamError.type||'provider_error');
+          const retryable=['overloaded_error','rate_limit_error','api_error'].includes(errType);
+          let errMsg=String(streamError.message||'Anthropic stream error');
+          if(key)errMsg=errMsg.split(key).join('[redacted credential]');
+          return {type:'error',code:errType==='rate_limit_error'?'rate_limit':errType,message:errMsg.slice(0,1000),retryable,usage:usage||null,model:modelId};
+        }
+        if(!messageStopped||!stopReason) {
+          return {type:'error',code:'provider_incomplete',message:'Anthropic stream ended before message_stop and a stop reason; no tool calls were executed.',retryable:true,usage:usage||null,model:modelId,...formatThinking(thinking)};
+        }
+        calls=[...blocks.entries()].sort((a,b)=>a[0]-b[0]).filter(([,b])=>b.type==='tool_use').map(([,b])=>({id:b.id,name:b.name,arguments:b.inputJson.trim()?b.inputJson:(b.inputObj||{})}));
+        refusal=stopReason==='refusal';
+        incomplete=outputLimited=stopReason==='max_tokens';
+      } else if(this.protocol==='openai-responses') {
+        let respStatus=null,incompleteDetails=null;
+        const fnOrder=[],fnById=new Map(),fnByIndex=new Map();
+        const getFnCall=(itemId,outputIndex)=>{
+          if(itemId&&fnById.has(itemId))return fnById.get(itemId);
+          if(outputIndex!==undefined&&fnByIndex.has(outputIndex))return fnByIndex.get(outputIndex);
+          const entry={id:itemId||'',name:'',arguments:''};
+          fnOrder.push(entry);
+          if(itemId)fnById.set(itemId,entry);
+          if(outputIndex!==undefined)fnByIndex.set(outputIndex,entry);
+          return entry;
+        };
+        const handleData=(eventType,payload)=>{
+          if(payload==='[DONE]')return;
+          let parsed;try{parsed=JSON.parse(payload);}catch{return;}
+          const type=parsed.type||eventType;
+          if(type==='response.created'||type==='response.in_progress') {
+            if(parsed.response?.model)modelId=parsed.response.model;
+          } else if(type==='response.output_text.delta') {
+            if(typeof parsed.delta==='string'&&parsed.delta){text+=parsed.delta;try{onDelta({type:'text',text:parsed.delta});}catch{}}
+          } else if(type==='response.refusal.delta') {
+            if(typeof parsed.delta==='string'){refusal=true;text+=parsed.delta;}
+          } else if(type==='response.reasoning_summary_text.delta'||type==='response.reasoning_text.delta') {
+            if(typeof parsed.delta==='string'&&parsed.delta){thinking=appendThinking(thinking,parsed.delta);try{onDelta({type:'thinking',text:parsed.delta});}catch{}}
+          } else if(type==='response.output_item.added') {
+            const item=parsed.item||{};
+            if(item.type==='function_call') {
+              const entry=getFnCall(item.id,parsed.output_index);
+              if(item.call_id)entry.id=item.call_id; else if(item.id&&!entry.id)entry.id=item.id;
+              if(item.name)entry.name=item.name;
+              if(typeof item.arguments==='string'&&item.arguments)entry.arguments=item.arguments;
+            }
+          } else if(type==='response.function_call_arguments.delta') {
+            const entry=getFnCall(parsed.item_id,parsed.output_index);
+            if(typeof parsed.delta==='string')entry.arguments+=parsed.delta;
+          } else if(type==='response.function_call_arguments.done') {
+            const entry=getFnCall(parsed.item_id,parsed.output_index);
+            if(typeof parsed.arguments==='string')entry.arguments=parsed.arguments;
+            if(parsed.name)entry.name=parsed.name;
+          } else if(type==='response.output_item.done') {
+            const item=parsed.item||{};
+            if(item.type==='function_call') {
+              const entry=getFnCall(item.id,parsed.output_index);
+              if(item.call_id)entry.id=item.call_id; else if(item.id&&!entry.id)entry.id=item.id;
+              if(item.name)entry.name=item.name;
+              if(typeof item.arguments==='string')entry.arguments=item.arguments;
+            } else if(item.type==='message'&&!text) {
+              for(const c of item.content||[]) {
+                if(c.type==='output_text'&&typeof c.text==='string')text+=c.text;
+                if(c.type==='refusal'&&typeof c.refusal==='string'){refusal=true;text+=c.refusal;}
+              }
+            } else if(item.type==='reasoning'&&!thinking) {
+              for(const s of [...(item.summary||[]),...(item.content||[])]) {
+                if(typeof s?.text==='string'&&s.text)thinking=appendThinking(thinking,s.text);
+              }
+            }
+          } else if(['response.completed','response.incomplete','response.failed','response.cancelled'].includes(type)) {
+            const resp=parsed.response||parsed;
+            if(resp.model)modelId=resp.model;
+            if(resp.usage)usage=resp.usage;
+            respStatus=resp.status||type.slice('response.'.length);
+            if(resp.incomplete_details)incompleteDetails=resp.incomplete_details;
+            if(Array.isArray(resp.output)) {
+              if(!fnOrder.length) {
+                for(const b of resp.output)if(b.type==='function_call')fnOrder.push({id:b.call_id||b.id,name:b.name,arguments:b.arguments});
+              }
+              if(!text) {
+                for(const b of resp.output)if(b.type==='message')for(const c of b.content||[]) {
+                  if(c.type==='output_text'&&typeof c.text==='string')text+=c.text;
+                  if(c.type==='refusal'&&typeof c.refusal==='string'){refusal=true;text+=c.refusal;}
+                }
+              }
+              if(!thinking) {
+                for(const b of resp.output)if(b.type==='reasoning')for(const s of [...(b.summary||[]),...(b.content||[])]) {
+                  if(typeof s?.text==='string'&&s.text)thinking=appendThinking(thinking,s.text);
+                }
+              }
+            }
+          } else if(type==='error') {
+            streamError=parsed.error||parsed;
+          }
+        };
+        const processLine=(rawLine)=>{
+          const line=rawLine.endsWith('\r')?rawLine.slice(0,-1):rawLine;
+          if(!line){currentEvent='';return;}
+          if(line.startsWith('event:')){currentEvent=line.slice(6).trim();return;}
+          if(line.startsWith('data:')){handleData(currentEvent,line.slice(5).trim());}
+        };
+        for await(const chunk of iterateWithIdleTimeout(response.body)) {
+          bytes+=chunk.byteLength;
+          if(bytes>32*1024*1024){await response.body?.cancel?.().catch(()=>{});throw Object.assign(new Error('Provider streaming response exceeded 32 MiB'),{code:'tool_protocol'});}
+          lineBuf+=decoder.decode(chunk,{stream:true});
+          const lines=lineBuf.split('\n');lineBuf=lines.pop();
+          for(const line of lines)processLine(line);
+        }
+        lineBuf+=decoder.decode();
+        if(lineBuf.trim())for(const line of lineBuf.split('\n'))processLine(line);
+        if(streamError) {
+          let errMsg=String(streamError.message||'Provider stream error');
+          if(key)errMsg=errMsg.split(key).join('[redacted credential]');
+          return {type:'error',code:String(streamError.code||'provider_response_failed'),message:errMsg.slice(0,1000),retryable:true,usage:usage||null,model:modelId};
+        }
+        if(respStatus==='failed'||respStatus==='cancelled') {
+          return {type:'error',code:'provider_response_failed',message:'Provider did not complete the response.',retryable:true,usage:usage||null,model:modelId};
+        }
+        if(!['completed','incomplete'].includes(respStatus)) {
+          return {type:'error',code:'provider_incomplete',message:'Responses stream ended before a terminal event; no tool calls were executed.',retryable:true,usage:usage||null,model:modelId,...formatThinking(thinking)};
+        }
+        calls=fnOrder.map(tc=>({id:tc.id,name:tc.name,arguments:tc.arguments}));
+        refusal ||= incompleteDetails?.reason==='content_filter';
+        incomplete=respStatus==='incomplete';
+        outputLimited=incomplete&&incompleteDetails?.reason==='max_output_tokens';
+      } else {
+        let finishReason=null,lastTcIdx=0;
+        const toolCallAccum=new Map();
+        const processLine=(rawLine)=>{
+          const line=rawLine.endsWith('\r')?rawLine.slice(0,-1):rawLine;
+          if(!line.startsWith('data:'))return;
+          const payload=line.slice(5).trim();
+          if(!payload||payload==='[DONE]')return;
+          let parsed;try{parsed=JSON.parse(payload);}catch{return;}
+          if(parsed.error){streamError=parsed.error;return;}
+          if(parsed.usage)usage=parsed.usage;
+          if(parsed.model)modelId=parsed.model;
+          const choice=parsed.choices?.[0];
+          if(choice?.finish_reason)finishReason=choice.finish_reason;
+          const delta=choice?.delta;if(!delta)return;
+          const extractReasoningDetails = (arr) => Array.isArray(arr)
+            ? arr.map(d => (d?.type === 'reasoning.text' ? d.text : d?.type === 'reasoning.summary' ? d.summary : '') || '').join('')
+            : '';
+          const reasonDelta = typeof delta.reasoning_content === 'string' ? delta.reasoning_content
+            : typeof delta.reasoning === 'string' ? delta.reasoning
+            : extractReasoningDetails(delta.reasoning_details);
+          if(reasonDelta){thinking=appendThinking(thinking,reasonDelta);try{onDelta({type:'thinking',text:reasonDelta});}catch{}}
+          if(delta.content){text+=delta.content;try{onDelta({type:'text',text:delta.content});}catch{}}
+          if(delta.refusal){refusal=true;text+=delta.refusal;}
+          if(delta.tool_calls)for(const tc of delta.tool_calls){
+            let tcIdx;
+            if(tc.id){
+              const existing=[...toolCallAccum.entries()].find(([,v])=>v.id===tc.id);
+              if(existing)tcIdx=existing[0];
+              else if(Number.isInteger(tc.index)&&(!toolCallAccum.has(tc.index)||!toolCallAccum.get(tc.index).id))tcIdx=tc.index;
+              else tcIdx=Math.max(-1,...toolCallAccum.keys())+1;
+            } else if(Number.isInteger(tc.index)) {
+              tcIdx=tc.index;
+            } else {
+              tcIdx=lastTcIdx;
+            }
+            lastTcIdx=tcIdx;
+            if(!toolCallAccum.has(tcIdx))toolCallAccum.set(tcIdx,{id:'',name:'',arguments:''});
+            const a=toolCallAccum.get(tcIdx);
+            if(tc.id&&!a.id)a.id=tc.id;
+            if (tc.extra_content?.google?.thought_signature) {
+              const s = String(tc.extra_content.google.thought_signature);
+              if (s.length <= 131072) a.extra_content = { google: { thought_signature: s } };
+            }
+            if (typeof tc.thought_signature === 'string' && tc.thought_signature && tc.thought_signature.length <= 131072) {
+              a.thought_signature = tc.thought_signature;
+            }
+            if(tc.function?.name)a.name+=tc.function.name;
+            if(tc.function?.arguments!=null)a.arguments+=typeof tc.function.arguments==='string'?tc.function.arguments:JSON.stringify(tc.function.arguments);
+          }
+        };
+        for await(const chunk of iterateWithIdleTimeout(response.body)) {
+          bytes+=chunk.byteLength;
+          if(bytes>32*1024*1024){await response.body?.cancel?.().catch(()=>{});throw Object.assign(new Error('Provider streaming response exceeded 32 MiB'),{code:'tool_protocol'});}
+          lineBuf+=decoder.decode(chunk,{stream:true});
+          const lines=lineBuf.split('\n');lineBuf=lines.pop();
+          for(const line of lines)processLine(line);
+        }
+        lineBuf+=decoder.decode();
+        if(lineBuf.trim())for(const line of lineBuf.split('\n'))processLine(line);
+        if(streamError) {
+          let errMsg=String(streamError.message||streamError.code||'Provider stream error');
+          if(key)errMsg=errMsg.split(key).join('[redacted credential]');
+          return {type:'error',code:String(streamError.code||'provider_response_failed'),message:errMsg.slice(0,1000),retryable:true,usage:usage||null,model:modelId};
+        }
+        if(!finishReason&&!refusal) {
+          return {type:'error',code:'provider_incomplete',message:'Streaming response ended before a finish reason arrived; no tool calls were executed.',retryable:true,usage:usage||null,model:modelId,...formatThinking(thinking)};
+        }
+        calls=[...toolCallAccum.entries()].sort((a,b)=>a[0]-b[0]).map(([,tc])=>({
+          id:tc.id,name:tc.name,arguments:tc.arguments,
+          ...(tc.extra_content?{extra_content:tc.extra_content}:{}),
+          ...(tc.thought_signature?{thought_signature:tc.thought_signature}:{}),
+        }));
+        refusal||=finishReason==='content_filter';
+        incomplete=outputLimited=finishReason==='length';
+      }
+      const meta={usage:usage||null,model:modelId,...formatThinking(thinking)};
+      if(refusal)return {type:'message',text:text||'The provider declined to continue.',finish:'refusal',...meta};
+      // Preserve long-form visible text on output truncation so Runtime can seamlessly auto-continue instead of discarding work.
+      if(incomplete&&outputLimited&&!calls.length&&text.trim()) {
+        const partialStreamText = prefillMeta ? stitchPrefillIntoText(text, prefillMeta) : text;
+        return {type:'message',text:partialStreamText,finish:'length',...meta};
+      }
+      if(incomplete)return {type:'error',code:outputLimited?'output_limit':'provider_incomplete',message:outputLimited&&thinking&&!calls.length?'Provider spent its output token limit on internal reasoning before returning visible text.':'Provider output was incomplete; no tool calls from this response were executed.',retryable:true,...(outputLimited&&thinking&&!calls.length?{exhaustedReasoning:true}:{}),...meta};
+      if(!calls.length&&!text.trim())throw Object.assign(new Error('Provider returned no text or complete tool calls'),{code:'tool_protocol'});
+      if (!calls.length && tools.length && this.tier === 'local') {
+        const extractedCalls = extractTextToolCalls(text, aliases, tools);
+        if (extractedCalls.length) return { type: 'tool', calls: extractedCalls, ...meta };
+      }
+      const finalStreamText = !calls.length && prefillMeta ? stitchPrefillIntoText(text, prefillMeta) : text;
+      return calls.length?{type:'tool',calls:normalizeCalls(calls,aliases,tools),...(text?{text}:{}),...meta}:{type:'message',text:finalStreamText,finish:'done',...meta};
+    }
+    const raw = await readBoundedTextResponse(response, 8 * 1024 * 1024, 'Provider response');
+    let data;try{data=JSON.parse(raw);}catch{if(response.ok)throw Object.assign(new Error(`Provider returned invalid JSON (${response.status})`),{code:'tool_protocol'});data={};}
+    if(!response.ok) {
+      let message=String(data.error?.message||`Provider HTTP ${response.status}`);
+      if(key)message=message.split(key).join('[redacted credential]');
+      const retryable=response.status===429||response.status===408||response.status>=500;
+      const retryHeader = response.headers?.get('retry-after') || response.headers?.get('x-ratelimit-reset-requests') || response.headers?.get('x-ratelimit-reset-tokens');
+      const retryAfterMs=retryable?retryAfterMilliseconds(retryHeader):undefined;
+      return {type:'error',code:response.status===401||response.status===403?'authentication':response.status===429?'rate_limit':`http_${response.status}`,message:message.slice(0,1000),retryable,...(retryAfterMs===undefined?{}:{retryAfterMs})};
+    }
+    if(!data||typeof data!=='object'||Array.isArray(data))throw Object.assign(new Error('Provider returned a malformed response object'),{code:'tool_protocol'});
+    let calls=[],text='',thinking='',refusal=false,incomplete=false,outputLimited=false;
+    if(this.protocol==='anthropic') {
+      if(!Array.isArray(data.content))throw Object.assign(new Error('Anthropic response omitted content blocks'),{code:'tool_protocol'});
+      for(const b of data.content||[]) {if(b.type==='tool_use')calls.push({id:b.id,name:b.name,arguments:b.input});else if(b.type==='text')text+=b.text;else if(b.type==='thinking'&&typeof b.thinking==='string')thinking=appendThinking(thinking,b.thinking);}
+      refusal=data.stop_reason==='refusal';
+      incomplete=outputLimited=data.stop_reason==='max_tokens';
+    } else if(this.protocol==='openai-responses') {
+      if(!Array.isArray(data.output))throw Object.assign(new Error('Responses response omitted output blocks'),{code:'tool_protocol'});
+      for(const b of data.output||[]) {
+        if(b.type==='function_call')calls.push({id:b.call_id||b.id,name:b.name,arguments:b.arguments});
+        if(b.type==='message')for(const c of b.content||[]) {if(c.type==='output_text')text+=c.text;if(c.type==='refusal'){refusal=true;text+=c.refusal;}}
+        if(b.type==='reasoning')for(const s of [...(b.summary||[]),...(b.content||[])]) {if(typeof s?.text==='string'&&s.text)thinking=appendThinking(thinking,s.text);}
+      }
+      refusal ||= data.incomplete_details?.reason==='content_filter';
+      incomplete=data.status==='incomplete';
+      outputLimited=incomplete&&data.incomplete_details?.reason==='max_output_tokens';
+      if(data.status==='failed'||data.status==='cancelled')return {type:'error',code:'provider_response_failed',message:'Provider did not complete the response.',retryable:true};
+    } else {
+      const choice=data.choices?.[0],m=choice?.message;
+      if(!m||typeof m!=='object')throw Object.assign(new Error('Chat response omitted an assistant message'),{code:'tool_protocol'});
+      text=typeof m.content==='string'?m.content:Array.isArray(m.content)?m.content.filter(part=>part.type==='text').map(part=>part.text||'').join(''):'';
+      const rawThinking = typeof m.reasoning_content === 'string' ? m.reasoning_content
+        : typeof m.reasoning === 'string' ? m.reasoning
+        : Array.isArray(m.reasoning_details) ? m.reasoning_details.map(d => (d?.type === 'reasoning.text' ? d.text : d?.type === 'reasoning.summary' ? d.summary : '') || '').join('') : '';
+      if(rawThinking)thinking=appendThinking(thinking,rawThinking);
+      refusal=Boolean(m.refusal)||choice.finish_reason==='content_filter';if(m.refusal)text+=m.refusal;
+      incomplete=outputLimited=choice.finish_reason==='length';
+      calls=(m.tool_calls||[]).map(c=>({
+        id:c.id,
+        ...c.function,
+        ...(c.extra_content?{extra_content:c.extra_content}:{}),
+        ...(c.thought_signature?{thought_signature:c.thought_signature}:{}),
+      }));
+    }
+    const meta={usage:data.usage||null,model:data.model||this.model,...formatThinking(thinking)};
+    // A refusal or truncated tool batch must never accidentally execute partial tool calls.
+    if(refusal)return {type:'message',text:text||'The provider declined to continue.',finish:'refusal',...meta};
+    if(incomplete&&outputLimited&&!calls.length&&text.trim()) {
+      const partialJsonText = prefillMeta ? stitchPrefillIntoText(text, prefillMeta) : text;
+      return {type:'message',text:partialJsonText,finish:'length',...meta};
+    }
+    if(incomplete)return {type:'error',code:outputLimited?'output_limit':'provider_incomplete',message:outputLimited&&thinking&&!calls.length?'Provider spent its output token limit on internal reasoning before returning visible text.':'Provider output was incomplete; no tool calls from this response were executed.',retryable:true,...(outputLimited&&thinking&&!calls.length?{exhaustedReasoning:true}:{}),...meta};
+    if(!calls.length&&!text.trim())throw Object.assign(new Error('Provider returned no text or complete tool calls'),{code:'tool_protocol'});
+    if (!calls.length && tools.length && this.tier === 'local') {
+      const extractedCalls = extractTextToolCalls(text, aliases, tools);
+      if (extractedCalls.length) return { type: 'tool', calls: extractedCalls, ...meta };
+    }
+    const finalJsonText = !calls.length && prefillMeta ? stitchPrefillIntoText(text, prefillMeta) : text;
+    return calls.length?{type:'tool',calls:normalizeCalls(calls,aliases,tools),...(text?{text}:{}),...meta}:{type:'message',text:finalJsonText,finish:'done',...meta};
+  }
+  async continueTurn(context, partialText, signal, { requestProfile, onDelta, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+    if (this.closed) return { type: 'error', code: 'provider_configuration', message: 'Provider is closed.', retryable: false };
+    if (signal?.aborted) throw signal.reason || Object.assign(new Error('Provider request cancelled'), { code: 'cancelled' });
+    const gate = checkProviderPrivacyAllowed(this, privacy);
+    if (!gate.allowed) {
+      onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: gate.message });
+      return { type: 'error', code: gate.code, message: gate.message, retryable: false };
+    }
+    if (!this.available) return { type: 'error', code: 'authentication', message: `Set ${this.apiKeyEnv} in the server environment.`, retryable: false };
+    const profile = outputProfile(requestProfile, this.maxOutputTokens, this.maxOutputTokensCeiling);
+    const generation = parametersFor(this, context.task?.generation);
+    const boosted = Math.min(this.maxOutputTokensCeiling || 64000, Math.max(profile.maxOutputTokens * 2, 32768));
+    const maxOutputTokens = Math.min(boosted, parameterLimits(this).fields.max_tokens.max);
+    const tools = context.tools ?? canonicalTools;
+    let prompt = compileTaskContext({ ...context, tools });
+    let { staticPrefix: staticInstructions, dynamicTail: dynamicInstructions } = compileInstructionBlocks(context);
+    let instructions = `${staticInstructions}${dynamicInstructions}`;
+    let partial = String(partialText || '');
+    let secretsRedacted = 0;
+    if (!gate.posture.skipSecretRedaction && privacy?.redactOutboundSecrets !== false) {
+      const cleaned = redactOutboundValue([prompt, staticInstructions, dynamicInstructions, partial], extraSecrets || environmentSecrets());
+      [prompt, staticInstructions, dynamicInstructions, partial] = cleaned.value;
+      instructions = `${staticInstructions}${dynamicInstructions}`;
+      secretsRedacted = cleaned.count;
+    }
+    const headers = { 'content-type': 'application/json', ...this.headers };
+    const key = httpCredentials.get(this) ?? (this.apiKeyEnv ? process.env[this.apiKeyEnv] : null);
+    let endpoint, body;
+    if (this.protocol === 'anthropic') {
+      endpoint = this.baseUrl.replace(/\/$/, '') + '/messages';
+      if (key) headers['x-api-key'] = key;
+      headers['anthropic-version'] = '2023-06-01';
+      const anthropicSystem = [];
+      if (staticInstructions) anthropicSystem.push({ type: 'text', text: staticInstructions, cache_control: { type: 'ephemeral' } });
+      if (dynamicInstructions) anthropicSystem.push({ type: 'text', text: dynamicInstructions });
+      if (!anthropicSystem.length) anthropicSystem.push({ type: 'text', text: instructions, cache_control: { type: 'ephemeral' } });
+      body = {
+        model: this.model, max_tokens: maxOutputTokens,
+        system: anthropicSystem,
+        messages: [
+          { role: 'user', content: prompt },
+          { role: 'assistant', content: partial },
+          { role: 'user', content: AUTO_CONTINUE_PROMPT },
+        ],
+      };
+    } else if (this.protocol === 'openai-responses') {
+      endpoint = this.baseUrl.replace(/\/$/, '') + '/responses';
+      if (key) headers.authorization = `Bearer ${key}`;
+      body = {
+        model: this.model, instructions, max_output_tokens: maxOutputTokens, store: false,
+        input: [
+          { role: 'user', content: prompt },
+          { role: 'assistant', content: partial },
+          { role: 'user', content: AUTO_CONTINUE_PROMPT },
+        ],
+      };
+    } else {
+      endpoint = this.baseUrl.replace(/\/$/, '') + '/chat/completions';
+      if (key) headers.authorization = `Bearer ${key}`;
+      body = {
+        model: this.model, max_tokens: maxOutputTokens,
+        messages: [
+          { role: 'system', content: instructions },
+          { role: 'user', content: prompt },
+          { role: 'assistant', content: partial },
+          { role: 'user', content: AUTO_CONTINUE_PROMPT },
+        ],
+      };
+    }
+    Object.assign(body, generation);
+    if (this.protocol === 'openai-responses' && Object.hasOwn(generation, 'max_tokens')) {
+      body.max_output_tokens = generation.max_tokens;
+      delete body.max_tokens;
+    }
+    const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
+    if (onDelta) {
+      body.stream = true;
+      if (this.protocol === 'openai-chat') body.stream_options = { include_usage: true };
+    }
+    onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
+    const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
+    const timeout = AbortSignal.timeout(effectiveTimeoutMs);
+    let response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+    if (response.status === 400 && (body.stream_options || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
+      await response.body?.cancel?.().catch(() => {});
+      let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
+      delete retryBody.stream_options;
+      response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      if (response.status === 400 && hasOptionalSamplingParams(retryBody)) {
+        await response.body?.cancel?.().catch(() => {});
+        retryBody = stripOptionalSamplingParams(retryBody);
+        response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      }
+    }
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => {});
+      const retryable = response.status === 429 || response.status >= 500;
+      const retryAfterMs = retryable ? retryAfterMilliseconds(response.headers?.get('retry-after')) : undefined;
+      return { type: 'error', code: response.status === 429 ? 'rate_limit' : `http_${response.status}`, message: `Continuation HTTP ${response.status}`, retryable, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) };
+    }
+    if (body.stream && response.body && !(response.headers?.get('content-type') || '').toLowerCase().includes('application/json')) {
+      let text = '', refusal = false, outputLimited = false, sawTerminal = false, lineBuf = '', bytes = 0, currentEvent = '', streamError = null;
+      const decoder = new TextDecoder();
+      const handleLine = rawLine => {
+        const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+        if (!line) { currentEvent = ''; return; }
+        if (line.startsWith('event:')) { currentEvent = line.slice(6).trim(); return; }
+        if (!line.startsWith('data:')) return;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') return;
+        let parsed; try { parsed = JSON.parse(payload); } catch { return; }
+        if (parsed.error || (parsed.type || currentEvent) === 'error') {
+          streamError = parsed.error || parsed;
+          return;
+        }
+        if (this.protocol === 'anthropic') {
+          const type = parsed.type || currentEvent;
+          if (type === 'content_block_start' && parsed.content_block?.type === 'text' && typeof parsed.content_block.text === 'string' && parsed.content_block.text) {
+            text += parsed.content_block.text; try { onDelta({ type: 'text', text: parsed.content_block.text }); } catch {}
+          } else if (type === 'content_block_delta' && parsed.delta?.type === 'text_delta' && typeof parsed.delta.text === 'string') {
+            text += parsed.delta.text; try { onDelta({ type: 'text', text: parsed.delta.text }); } catch {}
+          } else if (type === 'message_delta' && parsed.delta?.stop_reason) {
+            sawTerminal = true;
+            if (parsed.delta.stop_reason === 'max_tokens') outputLimited = true;
+            if (parsed.delta.stop_reason === 'refusal') refusal = true;
+          } else if (type === 'message_stop') {
+            sawTerminal = true;
+          }
+        } else if (this.protocol === 'openai-responses') {
+          const type = parsed.type || currentEvent;
+          if (type === 'response.output_text.delta' && typeof parsed.delta === 'string') {
+            text += parsed.delta; try { onDelta({ type: 'text', text: parsed.delta }); } catch {}
+          } else if (type === 'response.refusal.delta' && typeof parsed.delta === 'string') {
+            refusal = true; text += parsed.delta;
+          } else if (type === 'response.output_item.done' && parsed.item?.type === 'message' && !text) {
+            for (const c of parsed.item.content || []) {
+              if (c.type === 'output_text' && typeof c.text === 'string') text += c.text;
+              if (c.type === 'refusal' && typeof c.refusal === 'string') { refusal = true; text += c.refusal; }
+            }
+          } else if (type === 'response.completed') {
+            sawTerminal = true;
+            const resp = parsed.response || parsed;
+            if (!text && Array.isArray(resp.output)) {
+              for (const b of resp.output) if (b.type === 'message') for (const c of b.content || []) {
+                if (c.type === 'output_text' && typeof c.text === 'string') text += c.text;
+                if (c.type === 'refusal' && typeof c.refusal === 'string') { refusal = true; text += c.refusal; }
+              }
+            }
+          } else if (type === 'response.incomplete') {
+            sawTerminal = true;
+            const resp = parsed.response || parsed;
+            if (resp.incomplete_details?.reason === 'max_output_tokens') outputLimited = true;
+            if (resp.incomplete_details?.reason === 'content_filter') refusal = true;
+          } else if (type === 'response.failed' || type === 'response.cancelled') {
+            streamError = parsed.response?.error || { message: `Continuation ${type}` };
+          }
+        } else {
+          const ch = parsed.choices?.[0];
+          if (ch?.finish_reason) sawTerminal = true;
+          if (ch?.finish_reason === 'length') outputLimited = true;
+          if (ch?.finish_reason === 'content_filter') refusal = true;
+          if (typeof ch?.delta?.content === 'string' && ch.delta.content) {
+            text += ch.delta.content; try { onDelta({ type: 'text', text: ch.delta.content }); } catch {}
+          }
+          if (typeof ch?.delta?.refusal === 'string' && ch.delta.refusal) { refusal = true; text += ch.delta.refusal; }
+        }
+      };
+      for await (const chunk of iterateWithIdleTimeout(response.body)) {
+        bytes += chunk.byteLength;
+        if (bytes > 32 * 1024 * 1024) {
+          await response.body?.cancel?.().catch(() => {});
+          return { type: 'error', code: 'tool_protocol', message: 'Continuation stream exceeded 32 MiB', retryable: true };
+        }
+        lineBuf += decoder.decode(chunk, { stream: true });
+        const lines = lineBuf.split('\n'); lineBuf = lines.pop();
+        for (const line of lines) handleLine(line);
+      }
+      lineBuf += decoder.decode();
+      if (lineBuf.trim()) for (const line of lineBuf.split('\n')) handleLine(line);
+      if (streamError) {
+        let errMsg = String(streamError.message || streamError.code || 'Continuation stream error');
+        if (key) errMsg = errMsg.split(key).join('[redacted credential]');
+        return { type: 'error', code: 'provider_response_failed', message: errMsg.slice(0, 1000), retryable: true };
+      }
+      if (!sawTerminal && !refusal) {
+        return { type: 'error', code: 'provider_incomplete', message: 'Continuation stream ended before completion.', retryable: true };
+      }
+      if (!refusal && !text.trim()) {
+        return { type: 'error', code: 'provider_incomplete', message: 'Continuation stream ended with no text.', retryable: true };
+      }
+      return { type: 'message', text, finish: refusal ? 'refusal' : outputLimited ? 'length' : 'done' };
+    }
+    let rawCont;
+    try {
+      rawCont = await readBoundedTextResponse(response, 8 * 1024 * 1024, 'Continuation response');
+    } catch (err) {
+      return { type: 'error', code: err?.code || 'tool_protocol', message: err?.message || 'Continuation response read failed', retryable: true };
+    }
+    let data; try { data = JSON.parse(rawCont); } catch { return { type: 'error', code: 'tool_protocol', message: 'Invalid continuation JSON', retryable: true }; }
+    let text = '', refusal = false, outputLimited = false;
+    if (this.protocol === 'anthropic') {
+      for (const b of data.content || []) if (b.type === 'text') text += b.text;
+      refusal = data.stop_reason === 'refusal';
+      outputLimited = data.stop_reason === 'max_tokens';
+    } else if (this.protocol === 'openai-responses') {
+      for (const b of data.output || []) if (b.type === 'message') for (const c of b.content || []) {
+        if (c.type === 'output_text') text += c.text;
+        if (c.type === 'refusal') { refusal = true; text += c.refusal; }
+      }
+      outputLimited = data.status === 'incomplete' && data.incomplete_details?.reason === 'max_output_tokens';
+      refusal ||= data.incomplete_details?.reason === 'content_filter';
+    } else {
+      const ch = data.choices?.[0], m = ch?.message;
+      text = typeof m?.content === 'string' ? m.content
+        : Array.isArray(m?.content) ? m.content.filter(p => p?.type === 'text' && typeof p.text === 'string').map(p => p.text).join('')
+        : '';
+      refusal = Boolean(m?.refusal) || ch?.finish_reason === 'content_filter';
+      outputLimited = ch?.finish_reason === 'length';
+    }
+    if (!refusal && !text.trim()) {
+      return { type: 'error', code: 'provider_incomplete', message: 'Continuation returned empty output.', retryable: true };
+    }
+    return { type: 'message', text, finish: refusal ? 'refusal' : outputLimited ? 'length' : 'done' };
+  }
+}
+
+
+export { normalizeCalls, providerCapabilities, formatThinking, cliEnvironments };

@@ -399,7 +399,7 @@ test('Overseer 2.0: supervision postures, custom directives, pre-finish complete
     });
     assert.equal(patchRes.status, 200);
     assert.equal(patchRes.json.settings.autoAuditCompletion, true);
-    assert.ok(Array.isArray(patchRes.json.postures) && patchRes.json.postures.length === 3);
+    assert.ok(Array.isArray(patchRes.json.postures) && patchRes.json.postures.length === 4);
 
     const task = await app.runtime.createTask({
       title: 'Overseer Completeness Gate Test',

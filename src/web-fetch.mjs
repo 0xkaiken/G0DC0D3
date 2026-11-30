@@ -452,7 +452,7 @@ export function parseDuckDuckGoHtml(html, limit = 6) {
   return results;
 }
 
-export async function safeWebSearch({ query, limit = 6 } = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, signal, fetchImpl = fetch } = {}) {
+export async function safeWebSearch({ query, limit = 6 } = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, signal, extraSecrets = [], fetchImpl = fetch } = {}) {
   const q = String(query || '').trim();
   if (!q || q.length > 300) throw fault('INVALID_QUERY', 'Provide a search query between 1 and 300 characters.');
   const maxResults = Math.max(1, Math.min(10, Number(limit) || 6));
@@ -465,7 +465,8 @@ export async function safeWebSearch({ query, limit = 6 } = {}, { privacy = DEFAU
     onOutbound?.({ providerId: 'web.search', host: 'html.duckduckgo.com', protocol: 'https', zdrClass: 'web-search', zdrFlags: ['scope-guard'], secretsRedacted: 0, blocked: true, reason: scopeCheck.message });
     throw fault(scopeCheck.code, scopeCheck.message);
   }
-  const redactedQ = privacy?.redactOutboundSecrets !== false ? redactOutboundText(q, environmentSecrets()) : { text: q, count: 0 };
+  const allSecrets = [...environmentSecrets(), ...(Array.isArray(extraSecrets) ? extraSecrets : [])];
+  const redactedQ = privacy?.redactOutboundSecrets !== false ? redactOutboundText(q, allSecrets) : { text: q, count: 0 };
   const safeQuery = redactedQ.text;
   const endpoint = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(safeQuery)}`;
   const timeout = AbortSignal.timeout(15000);

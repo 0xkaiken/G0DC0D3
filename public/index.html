@@ -9,7 +9,14 @@
   <link id="brand-icon" rel="icon" type="image/svg+xml" href="/lysios-mark-canonical-ink.svg">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/workspace.css">
+  <link rel="stylesheet" href="/panels-settings.css">
+  <link rel="stylesheet" href="/conclave-docks.css">
+  <link rel="stylesheet" href="/browser-docks.css">
+  <link rel="stylesheet" href="/polish-spine.css">
+  <link rel="stylesheet" href="/responsive-polish.css">
+  <link rel="stylesheet" href="/features.css">
   <link rel="stylesheet" href="/themes.css">
+  <link rel="stylesheet" href="/desktop.css">
   <link rel="stylesheet" href="/vendor/hljs-theme.css">
   <script src="/vendor/highlight.min.js" defer></script>
   <script src="/vendor/hljs-javascript.min.js" defer></script>
@@ -31,16 +38,26 @@
   <script src="/file-preview.js" defer></script>
   <script src="/recovery.js" defer></script>
   <script src="/alerts.js" defer></script>
+  <script src="/model-icons.js" defer></script>
   <script src="/app.js" defer></script>
+  <script src="/app-tasks.js" defer></script>
+  <script src="/services-hub.js" defer></script>
+  <script src="/timeline.js" defer></script>
+  <script src="/workspace-docks.js" defer></script>
+  <script src="/workspace-events.js" defer></script>
+  <script src="/workspace-actions.js" defer></script>
+  <script src="/model-picker.js" defer></script>
+  <script src="/autopilot-ui.js" defer></script>
   <script src="/conversation-controls.js" defer></script>
   <script src="/settings.js" defer></script>
+  <script src="/settings-studio.js" defer></script>
+  <script src="/conclave-stage.js" defer></script>
   <script src="/conclave.js" defer></script>
   <script src="/northstar.js" defer></script>
   <script src="/loops.js" defer></script>
   <script src="/browser-live.js" defer></script>
   <script src="/themes.js" defer></script>
   <script src="/setup.js" defer></script>
-  <link rel="stylesheet" href="/desktop.css">
   <script src="/prompt-commands.js" defer></script>
   <script src="/desktop.js" defer></script>
   <script src="/dictation.js" defer></script>
@@ -83,10 +100,10 @@
       <div class="task-list" id="task-list"><p class="sidebar-empty">Opening your workspace…</p></div>
       <div class="sidebar-bottom">
         <button class="sidebar-link security-posture-pill hidden" type="button" id="security-posture-pill" title="Active security posture — click to configure in Settings"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2.5 6 2.8v4.8c0 3.8-2.6 6.3-6 7.4-3.4-1.1-6-3.6-6-7.4V5.3z"/></svg><span id="security-posture-label">Hardened</span><span class="overseer-edge-badge" id="security-posture-scope"></span></button>
-        <div class="sidebar-utility-strip" role="toolbar" aria-label="Quick controls">
-          <button class="sidebar-utility-btn" type="button" id="theme-toggle" aria-label="Choose theme" title="Choose theme (11 visual themes)"><svg viewBox="0 0 20 20" aria-hidden="true" id="theme-icon-dark"><path d="M10 2.8a7.2 7.2 0 1 0 0 14.4 1.8 1.8 0 0 0 1.3-3 1.4 1.4 0 0 1 1-2.4h1.7A3.2 3.2 0 0 0 17.2 8.6 7 7 0 0 0 10 2.8Z"/><circle cx="6.8" cy="8.2" r=".95" fill="currentColor" stroke="none"/><circle cx="9.8" cy="6.2" r=".95" fill="currentColor" stroke="none"/><circle cx="13" cy="8" r=".95" fill="currentColor" stroke="none"/></svg><span id="theme-label" class="visually-hidden">Themes</span></button>
+        <div class="sidebar-utility-strip" role="group" aria-label="Quick controls">
+          <button class="sidebar-utility-btn" type="button" id="theme-toggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="theme-popover" aria-label="Choose theme" title="Choose theme (11 visual themes)"><svg viewBox="0 0 20 20" aria-hidden="true" id="theme-icon-dark"><path d="M10 2.8a7.2 7.2 0 1 0 0 14.4 1.8 1.8 0 0 0 1.3-3 1.4 1.4 0 0 1 1-2.4h1.7A3.2 3.2 0 0 0 17.2 8.6 7 7 0 0 0 10 2.8Z"/><circle cx="6.8" cy="8.2" r=".95" fill="currentColor" stroke="none"/><circle cx="9.8" cy="6.2" r=".95" fill="currentColor" stroke="none"/><circle cx="13" cy="8" r=".95" fill="currentColor" stroke="none"/></svg><span id="theme-label" class="visually-hidden">Themes</span></button>
           <button class="sidebar-utility-btn overseer-edge-btn" type="button" id="overseer-toggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="overseer-popover" aria-label="Overseer quick controls" title="Overseer · Off"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.2 10s3-5 7.8-5 7.8 5 7.8 5-3 5-7.8 5-7.8-5-7.8-5Z"/><circle cx="10" cy="10" r="2.4"/></svg><span class="overseer-edge-badge utility-status-pip hidden" id="overseer-edge-badge" aria-hidden="true">Off</span></button>
-          <button class="sidebar-utility-btn" type="button" id="about-open" aria-label="About G0DM0D3 (v0.3.2)" title="Build Notes &amp; License (v0.3.2)"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 9v5M10 6v.5"/></svg><span class="version-label visually-hidden" id="version-label">v0.3.2</span></button>
+          <button class="sidebar-utility-btn" type="button" id="about-open" aria-label="About G0DM0D3" title="Build Notes &amp; License"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 9v5M10 6v.5"/></svg><span class="version-label visually-hidden" id="version-label"></span></button>
         </div>
         <button class="sidebar-link sidebar-settings-primary" type="button" id="settings-open"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.6 2.7h2.8l.5 2a5.8 5.8 0 0 1 1.5.9l2-.7 1.4 2.4-1.5 1.4a5.8 5.8 0 0 1 0 1.8l1.5 1.4-1.4 2.4-2-.7a5.8 5.8 0 0 1-1.5.9l-.5 2H8.6l-.5-2a5.8 5.8 0 0 1-1.5-.9l-2 .7-1.4-2.4 1.5-1.4a5.8 5.8 0 0 1 0-1.8L3.2 7.3 4.6 4.9l2 .7a5.8 5.8 0 0 1 1.5-.9z"/><circle cx="10" cy="10" r="2.5"/></svg><span>Settings</span><kbd>⌘ ,</kbd></button>
       </div>
@@ -200,16 +217,19 @@
             <button type="button" class="button button-danger" id="approval-deny" data-approval-decision="deny">Deny</button>
           </div>
         </div>
-        <details class="todo-strip hidden" id="todo-strip" aria-label="Agent todo checklist">
-          <summary class="todo-strip-summary" aria-expanded="false">
-            <span class="todo-strip-title" id="todo-strip-title">Plan progress: 0/0 done</span>
-            <span class="todo-strip-active" id="todo-strip-active"></span>
-            <button type="button" class="todo-strip-dismiss hidden" id="todo-strip-dismiss" title="Dismiss checklist" aria-label="Dismiss checklist">×</button>
-            <span class="details-caret" aria-hidden="true">⌄</span>
-          </summary>
-          <ul class="todo-strip-list" id="todo-strip-list"></ul>
-        </details>
+        <div class="todo-strip-wrap">
+          <details class="todo-strip hidden" id="todo-strip" aria-label="Agent todo checklist">
+            <summary class="todo-strip-summary">
+              <span class="todo-strip-title" id="todo-strip-title">Plan progress: 0/0 done</span>
+              <span class="todo-strip-active" id="todo-strip-active"></span>
+              <span class="details-caret" aria-hidden="true">⌄</span>
+            </summary>
+            <ul class="todo-strip-list" id="todo-strip-list"></ul>
+          </details>
+          <button type="button" class="todo-strip-dismiss hidden" id="todo-strip-dismiss" title="Dismiss checklist" aria-label="Dismiss checklist">×</button>
+        </div>
         <div class="autocomplete-popup hidden" id="autocomplete-popup" role="listbox" aria-label="Suggestions"></div>
+        <div id="autopilot-live-banner" class="autopilot-live-banner hidden" role="region" aria-label="Conversation Autopilot status"></div>
         <form id="composer-form" class="composer-form">
           <div id="composer-splitter" class="panel-splitter-h composer-splitter" role="separator" aria-orientation="horizontal" aria-label="Resize message input" title="Drag up or down to resize input · Double-click to auto-size" tabindex="0"></div>
           <div class="conversation-controls"><label id="composer-delivery-label" hidden>While working <select id="composer-delivery" aria-label="Delivery of follow-up messages"><option value="steer">Steer now (preempt)</option><option value="queue">Queue next turn</option><option value="parallel">Parallel (sidecar)</option></select></label><button type="button" class="button button-quiet" id="composer-parameters" aria-haspopup="dialog" aria-expanded="false">Model controls</button><span id="composer-delivery-help"></span></div>
@@ -218,11 +238,11 @@
           <input type="file" id="composer-image-input" accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.csv,.tsv,.xml,.yaml,.yml,.toml,.ini,.log,.html,.htm,.css,.js,.mjs,.ts,.tsx,.jsx,.py,.rs,.go,.java,.c,.cpp,.h,.swift,.sh,.sql,.pdf" multiple hidden>
           <div class="composer-entry">
             <label class="visually-hidden" for="composer-input">Message</label>
-            <textarea role="combobox" aria-autocomplete="list" aria-controls="autocomplete-popup" aria-expanded="false" id="composer-input" rows="2" maxlength="30000" placeholder="Ask anything…" aria-describedby="composer-hint composer-count composer-keys" title="Press / to focus. Enter to send. Shift + Enter for a new line."></textarea>
+            <textarea role="combobox" aria-autocomplete="list" aria-controls="autocomplete-popup" aria-expanded="false" id="composer-input" rows="2" maxlength="30000" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Ask anything…" aria-describedby="composer-hint composer-count composer-keys" title="Press / to focus. Enter to send. Shift + Enter for a new line."></textarea>
             <kbd class="composer-shortcut" aria-hidden="true">/</kbd>
           </div>
           <span id="composer-count" class="composer-count hidden"></span>
-          <div class="composer-toolbar"><div class="composer-options" id="composer-options"><button type="button" class="composer-option" id="composer-project" aria-haspopup="dialog" aria-expanded="false" aria-controls="project-popover" title="Attach a folder or repository to unlock coding tools (⌘⇧G)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5h5l2 2h8v9h-15z"/></svg><span><span id="composer-code-prefix" class="hidden"><span class="wordmark" role="img" aria-label="GodCode">GODCODƎ</span> · </span><span id="composer-project-label">Folder</span></span><span aria-hidden="true">⌄</span></button><button type="button" class="composer-option" id="composer-model" aria-haspopup="dialog" aria-expanded="false" aria-controls="model-picker"><svg class="model-spark" viewBox="0 0 20 20" aria-hidden="true"><rect x="5.5" y="5.5" width="9" height="9" rx="1.6"/><path d="M8 2.5v3M12 2.5v3M8 14.5v3M12 14.5v3M2.5 8h3M2.5 12h3M14.5 8h3M14.5 12h3"/></svg><span id="composer-model-label">Choose model</span><span aria-hidden="true">⌄</span></button><button type="button" id="composer-plan-mode" class="composer-option plan-mode-switch godcode-only composer-secondary" role="switch" aria-checked="false" aria-label="Toggle Plan and Build mode" title="Toggle read-only Plan Mode (/plan) and Build Mode (/build)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 4.2a3.5 3.5 0 0 0-4.7 4.7l-4.6 4.6a1.4 1.4 0 0 0 2 2l4.6-4.6a3.5 3.5 0 0 0 4.7-4.7l-2 2-2-2 2-2z"/></svg><span id="composer-plan-label">Build</span></button><button type="button" id="composer-effort" class="composer-option effort-switch" aria-haspopup="dialog" aria-expanded="false" aria-controls="effort-popover" title="Thinking effort &amp; sampling parameters (/effort)" aria-label="Thinking effort"><span id="composer-effort-icon" aria-hidden="true">◔</span><span id="composer-effort-label">Medium</span><span aria-hidden="true">⌄</span></button><button type="button" id="composer-ultra" class="composer-option ultra-switch composer-secondary" role="switch" aria-checked="true" aria-label="GODMODƎ automatic recovery" title="GODMODƎ auto-recovery &amp; model failover — click to toggle"><span id="composer-ultra-label" class="wordmark">GODMODƎ</span><span id="composer-ultra-state">ON</span></button><button type="button" class="composer-option composer-secondary" id="composer-race" aria-haspopup="dialog" aria-expanded="false" aria-controls="ultra-popover" title="Ultra-Plinian routing &amp; multi-model race mode" aria-label="Ultra-Plinian"><span id="composer-race-label">Ultra-Plinian</span><span aria-hidden="true">⌄</span></button><button type="button" class="composer-option composer-permissions godcode-only composer-secondary hidden" id="composer-permissions" title="Command and network permissions (Shift+Tab)"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="7" cy="10" r="3.5"/><path d="M10.5 10H17M14.5 10v2.5M17 10v2"/></svg><span id="composer-permissions-label">Permissions</span></button></div><button type="button" class="icon-button composer-options-toggle" id="composer-options-toggle" aria-expanded="false" aria-controls="composer-options" aria-label="Show composer options" title="Show more composer options"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/><circle cx="7" cy="6" r="1.75"/><circle cx="13" cy="10" r="1.75"/><circle cx="8" cy="14" r="1.75"/></svg><span class="composer-options-dot" aria-hidden="true"></span></button><button type="button" class="icon-button composer-attach-btn" id="composer-attach-image" title="Attach files, PDFs, or images (or paste / drop)" aria-label="Attach files or images"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 6.5 7.8 12.2a2 2 0 0 0 2.8 2.8l6.1-6.1a3.5 3.5 0 0 0-5-5L5.2 10.4a5 5 0 0 0 7.1 7.1l5.2-5.2"/></svg></button><button type="button" class="icon-button dictation" data-dictate="composer-input" title="Dictate message" aria-label="Dictate message"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7.5" y="2.8" width="5" height="9.4" rx="2.5"/><path d="M4.8 9.8a5.2 5.2 0 0 0 10.4 0M10 15v2.5M7.5 17.5h5"/></svg></button><button class="composer-send" id="composer-send" type="submit" aria-label="Send message" title="Send message"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15V4M5 9l5-5 5 5"/></svg></button></div>
+          <div class="composer-toolbar"><div class="composer-options" id="composer-options"><button type="button" class="composer-option" id="composer-project" aria-haspopup="dialog" aria-expanded="false" aria-controls="project-popover" title="Attach a folder or repository to unlock coding tools (⌘⇧G)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5h5l2 2h8v9h-15z"/></svg><span><span id="composer-code-prefix" class="hidden"><span class="wordmark" role="img" aria-label="GodCode">GODCODƎ</span> · </span><span id="composer-project-label">Folder</span></span><span aria-hidden="true">⌄</span></button><button type="button" class="composer-option" id="composer-model" aria-haspopup="dialog" aria-expanded="false" aria-controls="model-picker"><span id="composer-model-icon" class="composer-model-icon" aria-hidden="true"><svg class="model-brand-icon brand-generic is-stroke" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/><path d="M9.5 3v3.5M14.5 3v3.5M9.5 17.5V21M14.5 17.5V21M3 9.5h3.5M3 14.5h3.5M17.5 9.5H21M17.5 14.5H21"/></svg></span><span id="composer-model-label">Choose model</span><span aria-hidden="true">⌄</span></button><button type="button" id="composer-plan-mode" class="composer-option plan-mode-switch godcode-only composer-secondary" role="switch" aria-checked="false" aria-label="Toggle Plan and Build mode" title="Toggle read-only Plan Mode (/plan) and Build Mode (/build)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 4.2a3.5 3.5 0 0 0-4.7 4.7l-4.6 4.6a1.4 1.4 0 0 0 2 2l4.6-4.6a3.5 3.5 0 0 0 4.7-4.7l-2 2-2-2 2-2z"/></svg><span id="composer-plan-label">Build</span></button><button type="button" id="composer-effort" class="composer-option effort-switch" aria-haspopup="dialog" aria-expanded="false" aria-controls="effort-popover" title="Thinking effort &amp; sampling parameters (/effort)" aria-label="Thinking effort"><span id="composer-effort-icon" aria-hidden="true">◔</span><span id="composer-effort-label">Medium</span><span aria-hidden="true">⌄</span></button><button type="button" id="composer-ultra" class="composer-option ultra-switch composer-secondary" role="switch" aria-checked="true" aria-label="GODMODƎ automatic recovery" title="GODMODƎ auto-recovery &amp; model failover — click to toggle"><span id="composer-ultra-label" class="wordmark">GODMODƎ</span><span id="composer-ultra-state">ON</span></button><button type="button" class="composer-option composer-secondary" id="composer-race" aria-haspopup="dialog" aria-expanded="false" aria-controls="ultra-popover" title="Ultra-Plinian routing &amp; multi-model race mode" aria-label="Ultra-Plinian"><span id="composer-race-label">Ultra-Plinian</span><span aria-hidden="true">⌄</span></button><button type="button" class="composer-option composer-permissions godcode-only composer-secondary hidden" id="composer-permissions" title="Command and network permissions (Shift+Tab)"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="7" cy="10" r="3.5"/><path d="M10.5 10H17M14.5 10v2.5M17 10v2"/></svg><span id="composer-permissions-label">Permissions</span></button></div><button type="button" class="icon-button composer-options-toggle" id="composer-options-toggle" aria-expanded="false" aria-controls="composer-options" aria-label="Show composer options" title="Show more composer options"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/><circle cx="7" cy="6" r="1.75"/><circle cx="13" cy="10" r="1.75"/><circle cx="8" cy="14" r="1.75"/></svg><span class="composer-options-dot" aria-hidden="true"></span></button><button type="button" class="icon-button composer-attach-btn" id="composer-attach-image" title="Attach files, PDFs, or images (or paste / drop)" aria-label="Attach files or images"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 6.5 7.8 12.2a2 2 0 0 0 2.8 2.8l6.1-6.1a3.5 3.5 0 0 0-5-5L5.2 10.4a5 5 0 0 0 7.1 7.1l5.2-5.2"/></svg></button><button type="button" class="icon-button dictation" data-dictate="composer-input" title="Dictate message" aria-label="Dictate message"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7.5" y="2.8" width="5" height="9.4" rx="2.5"/><path d="M4.8 9.8a5.2 5.2 0 0 0 10.4 0M10 15v2.5M7.5 17.5h5"/></svg></button><button class="composer-send" id="composer-send" type="submit" aria-label="Send message" title="Send message"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15V4M5 9l5-5 5 5"/></svg></button></div>
         </form>
         <div class="recovery-strip"><button type="button" id="composer-recovery-settings" class="recovery-detail" aria-label="Recovery and routing settings"><span id="composer-recovery-status">Adaptive recovery and model routing</span><span aria-hidden="true">›</span></button></div><div class="composer-caption"><span id="composer-hint"></span><span class="composer-key-hint visually-hidden" id="composer-keys">Enter to send. Shift + Enter for a new line.</span></div><div class="inline-error hidden" id="composer-error" role="alert"></div><button type="button" class="button button-secondary hidden" id="composer-connect">Connect a model</button>
       </section>
@@ -329,7 +349,7 @@
     <section id="api-key-setup" class="settings-card api-key-setup" data-model-subtab="connections">
       <div class="settings-card-head">
         <h4>Connect a Provider or Local Server</h4>
-        <p>Paste a cloud API key (auto-detected by prefix, stored in your device-only Keychain / Keyring) or register a local OpenAI-compatible server.</p>
+        <p>Paste a cloud API key (auto-detected by prefix, stored in your device-only encrypted vault / Keyring) or register a local OpenAI-compatible server.</p>
       </div>
       <div class="api-key-subblock">
         <h5>Cloud API key</h5>
@@ -528,6 +548,72 @@
       </div>
     </form>
   </dialog>
+  <dialog id="autopilot-dialog" class="modal autopilot-modal" aria-labelledby="autopilot-dialog-title">
+    <div class="modal-header">
+      <h2 id="autopilot-dialog-title">∞ Conversation Autopilot</h2>
+      <button class="icon-button dialog-close" type="button" data-close="autopilot-dialog" aria-label="Close Autopilot dialog">×</button>
+    </div>
+    <form id="autopilot-form" class="modal-body autopilot-form" autocomplete="off">
+      <p class="modal-intro" id="autopilot-dialog-target">Set this conversation to self-prompt automatically for a time window or until your milestone is met.</p>
+      <div class="autopilot-field">
+        <span class="autopilot-field-label" id="autopilot-duration-label">Duration</span>
+        <div class="autopilot-preset-row" role="group" aria-labelledby="autopilot-duration-label">
+          <button type="button" class="autopilot-preset-chip" data-ap-preset="60" aria-pressed="false">1h</button>
+          <button type="button" class="autopilot-preset-chip is-active" data-ap-preset="120" aria-pressed="true">2h</button>
+          <button type="button" class="autopilot-preset-chip" data-ap-preset="180" aria-pressed="false">3h</button>
+          <button type="button" class="autopilot-preset-chip" data-ap-preset="360" aria-pressed="false">6h</button>
+          <button type="button" class="autopilot-preset-chip" data-ap-preset="720" aria-pressed="false">12h</button>
+          <label class="autopilot-custom-min">
+            <input id="autopilot-minutes" class="input" type="number" min="1" max="1440" value="120" aria-label="Custom minutes">
+            <span>min</span>
+          </label>
+        </div>
+      </div>
+      <div class="autopilot-field">
+        <label for="autopilot-milestone">Milestone / Stop Condition <span class="field-help-inline">(optional — stops early when verified)</span></label>
+        <textarea id="autopilot-milestone" class="input" rows="3" maxlength="1500" placeholder="e.g., All unit tests pass, dark &amp; light screenshots look clean, and every P0 gap is closed."></textarea>
+      </div>
+      <div class="autopilot-twin-box">
+        <label class="autopilot-check-row">
+          <input id="autopilot-use-twin" type="checkbox" checked>
+          <span><strong>Prompt using my Overseer Twin profile</strong></span>
+        </label>
+        <div class="autopilot-twin-meta">
+          <span id="autopilot-twin-status" class="small-copy muted">Synthesizes your prompting style, rigor, and cadence locally.</span>
+          <button type="button" class="button button-quiet autopilot-twin-synth" id="autopilot-twin-synth-btn">✦ Synthesize now</button>
+        </div>
+      </div>
+      <details class="autopilot-advanced">
+        <summary>Stop guards &amp; advanced options</summary>
+        <div class="autopilot-adv-grid">
+          <label class="autopilot-field">
+            <span>Max turns ceiling</span>
+            <input id="autopilot-max-turns" class="input" type="number" min="1" max="200" value="40">
+          </label>
+          <label class="autopilot-field">
+            <span>Cooldown between turns (sec)</span>
+            <input id="autopilot-cooldown" class="input" type="number" min="0" max="300" value="4">
+          </label>
+        </div>
+        <label class="autopilot-field">
+          <span>Optional shell stop check <span class="field-help-inline">(runs inside OS sandbox when execution is enabled)</span></span>
+          <input id="autopilot-stop-cmd" class="input" type="text" maxlength="400" placeholder="e.g., npm test">
+        </label>
+        <label class="autopilot-check-row">
+          <input id="autopilot-pause-human" type="checkbox" checked>
+          <span>Auto-pause immediately if I send a manual message</span>
+        </label>
+      </details>
+      <p class="form-error hidden" id="autopilot-error" role="alert"></p>
+      <div class="modal-footer autopilot-footer">
+        <button type="button" class="button button-quiet is-danger hidden" id="autopilot-stop-btn">Stop Autopilot</button>
+        <div class="autopilot-footer-right">
+          <button type="button" class="button button-quiet" data-close="autopilot-dialog">Cancel</button>
+          <button type="submit" class="button button-primary" id="autopilot-submit">Start Autopilot</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
   <dialog id="command-palette-dialog" class="modal command-modal palette-modal" data-legacy-id="command-dialog" aria-label="Command palette">
     <div class="command-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><input id="palette-input" type="search" placeholder="Search actions, skills, or conversations…" aria-label="Search actions, skills, or conversations" role="combobox" aria-expanded="true" aria-controls="command-results" aria-autocomplete="list" autocomplete="off"><button type="button" class="icon-button" data-close="command-palette-dialog" aria-label="Close command palette">×</button></div>
     <div id="command-results" role="listbox" aria-label="Command palette results"></div><div class="command-footer"><span>↑ ↓ navigate</span><span>↵ open / run</span><span>esc close</span></div>
@@ -552,7 +638,8 @@
         <dt><kbd>⌘V</kbd></dt><dd>Paste screenshot or file into composer</dd>
         <dt><kbd>⌘⇧P</kbd></dt><dd>Toggle Plan / Build mode</dd>
         <dt><kbd>⌘⇧G</kbd></dt><dd>Attach folder / project</dd>
-        <dt><kbd>/</kbd></dt><dd>/godmode, /conclave, /browser, /visualize, /schedules, /alerts, /mute, /privacy, /system, /prefill, /effort, /plan, /build, /compact, /diff, /undo, /fork, /export, /remember, /memory, /skill, /model, /forge, /help</dd>
+        <dt><kbd>⌘⇧M</kbd></dt><dd>Toggle voice dictation (Esc finishes)</dd>
+        <dt><kbd>/</kbd></dt><dd>/godmode, /autopilot, /loops, /conclave, /browser, /visualize, /schedules, /alerts, /mute, /privacy, /system, /prefill, /effort, /plan, /build, /compact, /diff, /undo, /fork, /export, /remember, /memory, /skill, /save-skill, /import, /sweep, /advise, /model, /forge, /help</dd>
         <dt><kbd>@</kbd></dt><dd>Reference a workspace file</dd></dl>
       </section>
       <section><h3>Workspace</h3>

@@ -340,6 +340,10 @@ export class MemoryStore {
     return Boolean(this.store.hasMemoryFts);
   }
 
+  _stmt(sql) {
+    return typeof this.store._stmt === 'function' ? this.store._stmt(sql) : this.db.prepare(sql);
+  }
+
   saveMemory({
     title,
     content,
@@ -386,7 +390,7 @@ export class MemoryStore {
     const now = new Date().toISOString();
 
     const { memory, created, supersededIds } = this.store.transaction(() => {
-      const existing = this.db.prepare(
+      const existing = this._stmt(
         `SELECT ${MEM_SELECT_COLS} FROM memories WHERE scope = ? AND lower(title) = lower(?) AND valid_until IS NULL`
       ).get(cleanScope, cleanTitle);
 
@@ -395,26 +399,26 @@ export class MemoryStore {
       const tagsJson = JSON.stringify(cleanTags);
 
       if (existing) {
-        this.db.prepare(
+        this._stmt(
           'UPDATE memories SET title = ?, content = ?, tags = ?, kind = ?, importance = ?, confidence = ?, source_task_id = COALESCE(?, source_task_id), updated_at = ? WHERE id = ?'
         ).run(cleanTitle, cleanContent, tagsJson, cleanKind, cleanImportance, cleanConfidence, cleanSourceTaskId, now, id);
       } else {
-        this.db.prepare(
+        this._stmt(
           'INSERT INTO memories(id, scope, title, content, tags, kind, importance, confidence, access_count, last_accessed_at, valid_until, superseded_by, source_task_id, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, ?, ?)'
         ).run(id, cleanScope, cleanTitle, cleanContent, tagsJson, cleanKind, cleanImportance, cleanConfidence, cleanSourceTaskId, createdAt, now);
       }
 
       // Bi-temporal contradiction & near-duplicate superseding within the same scope
       const superseded = [];
-      const peers = this.db.prepare(
+      const peers = this._stmt(
         `SELECT ${MEM_SELECT_COLS} FROM memories WHERE scope = ? AND valid_until IS NULL AND id != ? ORDER BY updated_at DESC LIMIT 80`
       ).all(cleanScope, id).map(hydrateRow);
       const candidate = { id, scope: cleanScope, title: cleanTitle, content: cleanContent, kind: cleanKind };
       for (const peer of peers) {
         if (detectSupersedes(candidate, peer)) {
-          this.db.prepare('UPDATE memories SET valid_until = ?, superseded_by = ? WHERE id = ?').run(now, id, peer.id);
+          this._stmt('UPDATE memories SET valid_until = ?, superseded_by = ? WHERE id = ?').run(now, id, peer.id);
           if (this.hasFts) {
-            try { this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(peer.id); } catch {}
+            try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(peer.id); } catch {}
           }
           superseded.push(peer.id);
         }
@@ -422,8 +426,8 @@ export class MemoryStore {
 
       if (this.hasFts) {
         try {
-          this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(id);
-          this.db.prepare('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)').run(
+          this._stmt('DELETE FROM memories_fts WHERE id = ?').run(id);
+          this._stmt('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)').run(
             id, cleanScope, cleanTitle, cleanContent, cleanTags.join(' ')
           );
         } catch {
@@ -431,7 +435,7 @@ export class MemoryStore {
         }
       }
 
-      const saved = this.db.prepare(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ?`).get(id);
+      const saved = this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ?`).get(id);
       return { memory: hydrateRow(saved), created: !existing, supersededIds: superseded };
     });
 
@@ -445,9 +449,9 @@ export class MemoryStore {
     }
     const cleanId = id.trim();
     const deleted = this.store.transaction(() => {
-      const info = this.db.prepare('DELETE FROM memories WHERE id = ?').run(cleanId);
+      const info = this._stmt('DELETE FROM memories WHERE id = ?').run(cleanId);
       if (this.hasFts) {
-        try { this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(cleanId); } catch {}
+        try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(cleanId); } catch {}
       }
       return Number(info.changes) > 0;
     });
@@ -471,12 +475,12 @@ export class MemoryStore {
     this.store.transaction(() => {
       for (const mem of found) {
         if (hard) {
-          this.db.prepare('DELETE FROM memories WHERE id = ?').run(mem.id);
+          this._stmt('DELETE FROM memories WHERE id = ?').run(mem.id);
         } else {
-          this.db.prepare('UPDATE memories SET valid_until = ? WHERE id = ? AND valid_until IS NULL').run(now, mem.id);
+          this._stmt('UPDATE memories SET valid_until = ? WHERE id = ? AND valid_until IS NULL').run(now, mem.id);
         }
         if (this.hasFts) {
-          try { this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(mem.id); } catch {}
+          try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(mem.id); } catch {}
         }
         forgottenIds.push(mem.id);
       }
@@ -500,9 +504,9 @@ export class MemoryStore {
       let rows;
       if (scope && scope !== 'all') {
         const norm = normalizeMemoryScope(scope);
-        rows = this.db.prepare(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE scope = ? AND valid_until IS NULL ORDER BY updated_at DESC`).all(norm).map(hydrateRow);
+        rows = this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE scope = ? AND valid_until IS NULL ORDER BY updated_at DESC`).all(norm).map(hydrateRow);
       } else {
-        rows = this.db.prepare(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE valid_until IS NULL ORDER BY updated_at DESC`).all().map(hydrateRow);
+        rows = this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE valid_until IS NULL ORDER BY updated_at DESC`).all().map(hydrateRow);
       }
 
       const invalidated = new Set();
@@ -516,10 +520,10 @@ export class MemoryStore {
           if (detectSupersedes(keeper, older)) {
             const bestImportance = Math.max(keeper.importance, older.importance);
             const sumAccess = (keeper.accessCount || 0) + (older.accessCount || 0);
-            this.db.prepare('UPDATE memories SET importance = ?, access_count = ? WHERE id = ?').run(bestImportance, sumAccess, keeper.id);
-            this.db.prepare('UPDATE memories SET valid_until = ?, superseded_by = ? WHERE id = ?').run(now, keeper.id, older.id);
+            this._stmt('UPDATE memories SET importance = ?, access_count = ? WHERE id = ?').run(bestImportance, sumAccess, keeper.id);
+            this._stmt('UPDATE memories SET valid_until = ?, superseded_by = ? WHERE id = ?').run(now, keeper.id, older.id);
             if (this.hasFts) {
-              try { this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(older.id); } catch {}
+              try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(older.id); } catch {}
             }
             keeper.importance = bestImportance;
             keeper.accessCount = sumAccess;
@@ -536,9 +540,9 @@ export class MemoryStore {
         if (mem.importance >= 0.75 || mem.accessCount > 0) continue;
         const ts = Date.parse(mem.updatedAt || mem.createdAt || '') || Date.now();
         if (ts < cutoffMs) {
-          this.db.prepare('UPDATE memories SET valid_until = ? WHERE id = ?').run(now, mem.id);
+          this._stmt('UPDATE memories SET valid_until = ? WHERE id = ?').run(now, mem.id);
           if (this.hasFts) {
-            try { this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(mem.id); } catch {}
+            try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(mem.id); } catch {}
           }
           archivedCount += 1;
         }
@@ -556,12 +560,12 @@ export class MemoryStore {
     if (scope && scope !== 'all') {
       const normalized = normalizeMemoryScope(scope);
       const where = activeClause ? `WHERE scope = ? AND ${activeClause}` : 'WHERE scope = ?';
-      rows = this.db.prepare(
+      rows = this._stmt(
         `SELECT ${MEM_SELECT_COLS} FROM memories ${where} ORDER BY updated_at DESC LIMIT ?`
       ).all(normalized, cap);
     } else {
       const where = activeClause ? `WHERE ${activeClause}` : '';
-      rows = this.db.prepare(
+      rows = this._stmt(
         `SELECT ${MEM_SELECT_COLS}
          FROM memories
          ${where}
@@ -602,7 +606,7 @@ export class MemoryStore {
     const orderPriority = "(CASE WHEN m.scope = ? THEN 0 WHEN m.scope = 'global' THEN 1 ELSE 2 END) ASC";
 
     if (!trimmedQuery) {
-      const rows = this.db.prepare(
+      const rows = this._stmt(
         `SELECT ${MEM_SELECT_M_COLS}
          FROM memories m
          ${baseWhere}
@@ -621,7 +625,7 @@ export class MemoryStore {
         const ftsWhere = whereParts.length
           ? `WHERE memories_fts MATCH ? AND ${whereParts.join(' AND ')}`
           : 'WHERE memories_fts MATCH ?';
-        const ftsRows = this.db.prepare(
+        const ftsRows = this._stmt(
           `SELECT ${MEM_SELECT_M_COLS}
            FROM memories_fts
            JOIN memories m ON m.id = memories_fts.id
@@ -643,7 +647,7 @@ export class MemoryStore {
     const pattern = `%${escapeLike(trimmedQuery.toLowerCase())}%`;
     const likeExpr = `(lower(m.title) LIKE ? ESCAPE '\\' OR lower(m.content) LIKE ? ESCAPE '\\' OR lower(m.tags) LIKE ? ESCAPE '\\')`;
     const likeWhere = whereParts.length ? `WHERE ${whereParts.join(' AND ')} AND ${likeExpr}` : `WHERE ${likeExpr}`;
-    const likeRows = this.db.prepare(
+    const likeRows = this._stmt(
       `SELECT ${MEM_SELECT_M_COLS}
        FROM memories m
        ${likeWhere}
@@ -657,7 +661,7 @@ export class MemoryStore {
 
     // If still sparse, scan up to 80 scoped active memories with pure-JS char 3-gram similarity
     if (candidateMap.size < cap) {
-      const poolRows = this.db.prepare(
+      const poolRows = this._stmt(
         `SELECT ${MEM_SELECT_M_COLS}
          FROM memories m
          ${baseWhere}
@@ -723,7 +727,7 @@ export class MemoryStore {
     if (!ids.length) return;
     const now = new Date().toISOString();
     try {
-      const stmt = this.db.prepare('UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?');
+      const stmt = this._stmt('UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?');
       for (const id of ids) stmt.run(now, id);
     } catch {}
   }
@@ -870,7 +874,7 @@ export class MemoryStore {
   updateMemory(id, patch = {}) {
     const cleanId = String(id || '').trim();
     if (!cleanId) throw error('INVALID_MEMORY', 'Memory id is required.');
-    const existingRow = this.db.prepare(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ? AND valid_until IS NULL`).get(cleanId);
+    const existingRow = this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ? AND valid_until IS NULL`).get(cleanId);
     if (!existingRow) throw Object.assign(error('MEMORY_NOT_FOUND', 'Memory not found.'), { status: 404 });
     const existing = hydrateRow(existingRow);
 
@@ -917,20 +921,20 @@ export class MemoryStore {
     const now = new Date().toISOString();
     const tagsJson = JSON.stringify(nextTags);
     this.store.transaction(() => {
-      this.db.prepare(
+      this._stmt(
         'UPDATE memories SET title = ?, content = ?, tags = ?, kind = ?, scope = ?, importance = ?, updated_at = ? WHERE id = ?'
       ).run(nextTitle, nextContent, tagsJson, nextKind, nextScope, nextImportance, now, cleanId);
       if (this.hasFts) {
         try {
-          this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(cleanId);
-          this.db.prepare('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)').run(
+          this._stmt('DELETE FROM memories_fts WHERE id = ?').run(cleanId);
+          this._stmt('INSERT INTO memories_fts(id, scope, title, content, tags) VALUES(?, ?, ?, ?, ?)').run(
             cleanId, nextScope, nextTitle, nextContent, nextTags.join(' ')
           );
         } catch {}
       }
     });
     this.syncMarkdown();
-    const updated = hydrateRow(this.db.prepare(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ?`).get(cleanId));
+    const updated = hydrateRow(this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ?`).get(cleanId));
     return {
       memory: { ...updated, muted: mutedSet.has(cleanId), pinned: pinnedSet.has(cleanId) },
       policy: this.getControlPolicy(),
@@ -1068,7 +1072,7 @@ export class MemoryStore {
     const { memories } = this.listMemories({ limit: 200, includeInvalidated: false });
     let supersededCount = 0;
     try {
-      supersededCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM memories WHERE valid_until IS NOT NULL').get()?.n || 0);
+      supersededCount = Number(this._stmt('SELECT COUNT(*) AS n FROM memories WHERE valid_until IS NOT NULL').get()?.n || 0);
     } catch {}
     const markdown = formatMemoryMarkdown(memories, { supersededCount });
     const tmpPath = path.join(this.dataDir, `.memory.md.tmp.${randomUUID()}`);

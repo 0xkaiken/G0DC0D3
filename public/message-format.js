@@ -398,17 +398,21 @@ const FILE_COPY_STORE = new Map();
 let fileCopyCounter = 0;
 if (typeof window !== 'undefined') window.__g0dFileCopyStore = FILE_COPY_STORE;
 
-function renderFileCard(file) {
+function renderFileCard(file, { registerCopy = true } = {}) {
   const ext = file.path.split('.').pop().toLowerCase();
   const lang = ext || 'text';
   const lines = file.content.split('\n').length;
   const preview = file.content.length > 2000 ? file.content.slice(0, 2000) + '\n…' : file.content;
   const highlighted = highlightCode(preview, lang);
-  const copyId = `fc_${++fileCopyCounter}`;
-  FILE_COPY_STORE.set(copyId, file.content);
-  if (FILE_COPY_STORE.size > 400) {
-    const oldest = FILE_COPY_STORE.keys().next().value;
-    if (oldest) FILE_COPY_STORE.delete(oldest);
+  let copyAttr = '';
+  if (registerCopy) {
+    const copyId = `fc_${++fileCopyCounter}`;
+    FILE_COPY_STORE.set(copyId, file.content);
+    if (FILE_COPY_STORE.size > 400) {
+      const oldest = FILE_COPY_STORE.keys().next().value;
+      if (oldest) FILE_COPY_STORE.delete(oldest);
+    }
+    copyAttr = ` data-copy-full-id="${copyId}"`;
   }
   const isRenderable = /^(html?|svg)$/.test(ext) && !file.truncated;
   const encodeUtf8Base64 = str => {
@@ -423,18 +427,34 @@ function renderFileCard(file) {
   const previewBtn = previewPayload ? `<button type="button" class="file-card-preview" data-preview-content="${messageEscape(previewPayload)}" aria-label="Preview ${messageEscape(file.path)}">Preview</button>` : '';
   const truncNote = file.truncated ? '<span class="file-card-truncated">Content truncated in display</span>' : '';
   const lineCount = `<span class="file-card-lines">${lines}${file.truncated ? '+' : ''} line${lines !== 1 ? 's' : ''}</span>`;
-  return `<div class="file-card"><div class="file-card-header"><span class="file-card-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h5.5L13 6v7.5H4z"/><path d="M9.5 2.5V6H13"/></svg></span><span class="file-card-path">${messageEscape(file.path)}</span>${lineCount}${truncNote}<span class="file-card-actions"><button type="button" class="code-copy" data-copy-code data-copy-full-id="${copyId}" aria-label="Copy file content">Copy</button>${previewBtn}</span></div><pre class="message-code hljs file-card-code" tabindex="0" role="region" aria-label="Contents of ${messageEscape(file.path)}"><code>${highlighted}</code></pre></div>`;
+  return `<div class="file-card"><div class="file-card-header"><span class="file-card-icon" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h5.5L13 6v7.5H4z"/><path d="M9.5 2.5V6H13"/></svg></span><span class="file-card-path">${messageEscape(file.path)}</span>${lineCount}${truncNote}<span class="file-card-actions"><button type="button" class="code-copy" data-copy-code${copyAttr} aria-label="Copy file content">Copy</button>${previewBtn}</span></div><pre class="message-code hljs file-card-code" tabindex="0" role="region" aria-label="Contents of ${messageEscape(file.path)}"><code>${highlighted}</code></pre></div>`;
 }
 
-function formatMessageBody(text, markdown = false) {
-  return String(text ?? '').split(/(```[\s\S]*?(?:```|$))/g).filter(Boolean).map(part => {
+const FORMAT_BODY_CACHE = new Map();
+const FORMAT_BODY_CACHE_MAX = 400;
+
+function formatMessageBody(text, markdown = false, { cache = true } = {}) {
+  const raw = String(text ?? '');
+  const canCache = Boolean(cache && raw.length <= 65536 && !/```\s*mermaid\b/i.test(raw));
+  const cacheKey = canCache ? `${markdown ? '1' : '0'}:${raw}` : '';
+  if (canCache) {
+    const hit = FORMAT_BODY_CACHE.get(cacheKey);
+    if (hit !== undefined) {
+      // Refresh LRU recency
+      FORMAT_BODY_CACHE.delete(cacheKey);
+      FORMAT_BODY_CACHE.set(cacheKey, hit);
+      return hit;
+    }
+  }
+  let hasFileCard = false;
+  const rendered = raw.split(/(```[\s\S]*?(?:```|$))/g).filter(Boolean).map(part => {
     if (!part.startsWith('```')) return markdown ? messageMarkdown(part) : `<div class="message-text">${messageEscape(part)}</div>`;
     const match = /^```([^\n]*)\n?/.exec(part);
     const language = match[1].trim().slice(0, 32) || '';
     const displayLang = language || 'code';
     const content = part.slice(match[0].length).replace(/```$/, '');
     const fileWrite = tryFileWrite(content, language);
-    if (fileWrite) return renderFileCard(fileWrite);
+    if (fileWrite) { hasFileCard = true; return renderFileCard(fileWrite, { registerCopy: Boolean(cache) }); }
     const highlighted = highlightCode(content, language);
     const lineCount = content ? content.replace(/\n$/, '').split('\n').length : 0;
     const isCollapsible = lineCount >= 2;
@@ -463,4 +483,12 @@ function formatMessageBody(text, markdown = false) {
     const collapsedCls = startCollapsed ? ' is-collapsed' : '';
     return `<div class="message-code-block${collapsedCls}"><div class="message-code-header"><span class="code-lang-group"><span class="message-code-lang">${messageEscape(displayLang)}</span>${lineLabel}</span><span class="code-header-actions">${previewCodeBtn}${collapseBtn}${wrapBtn}<button type="button" class="code-copy" data-copy-code aria-label="Copy code block">Copy</button></span></div><pre class="message-code hljs${numberedCls}" tabindex="0" role="region" aria-label="Code block"><code>${numbered}</code></pre></div>`;
   }).join('');
+  if (canCache && !hasFileCard) {
+    if (FORMAT_BODY_CACHE.size >= FORMAT_BODY_CACHE_MAX) {
+      const oldest = FORMAT_BODY_CACHE.keys().next().value;
+      if (oldest !== undefined) FORMAT_BODY_CACHE.delete(oldest);
+    }
+    FORMAT_BODY_CACHE.set(cacheKey, rendered);
+  }
+  return rendered;
 }

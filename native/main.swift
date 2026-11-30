@@ -317,10 +317,14 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             panel.makeKeyAndOrderFront(nil)
         } else if message.name == "alerts", let body = message.body as? [String: Any], let action = body["action"] as? String {
             handleAlertMessage(action: action, body: body)
-        } else if message.name == "dictation", let body = message.body as? [String:String], let id = body["id"] {
-            switch body["action"] {
+        } else if message.name == "dictation", let body = message.body as? [String: Any], let id = body["id"] as? String {
+            let action = body["action"] as? String ?? ""
+            let onDeviceOnly = (body["onDeviceOnly"] as? Bool) ?? false
+            switch action {
             case "start":
-                dictation.start { text, final, error in
+                dictation.start(onDeviceOnly: onDeviceOnly, onLevel: { level in
+                    self.emit("godcode-dictation-level", ["id": id, "level": level] as [String: Any])
+                }) { text, final, error in
                     self.emit("godcode-dictation", ["id":id, "text":text, "final":final, "error":error ?? ""] as [String:Any])
                 }
             case "stop":
@@ -451,7 +455,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
                     let data = data,
                     let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                     json["app"] as? String == "g0dc0d3" {
-                let bundleVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.2"
+                let bundleVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.6"
                 let serverVer = json["version"] as? String ?? ""
                 let hasModernApi = json["veniceCatalog"] as? Bool == true && json["authRequired"] as? Bool == true && json["acp"] as? Bool == true
                 if hasModernApi && (serverVer == bundleVer || serverVer.isEmpty) {
@@ -522,7 +526,16 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             check.environment = probeEnv
             check.standardOutput = FileHandle.nullDevice
             check.standardError = FileHandle.nullDevice
-            do { try check.run(); check.waitUntilExit(); if check.terminationStatus == 0 { return check.executableURL! } } catch { continue }
+            do {
+                let probeDone = DispatchSemaphore(value: 0)
+                check.terminationHandler = { _ in probeDone.signal() }
+                try check.run()
+                if probeDone.wait(timeout: .now() + 5.0) == .timedOut {
+                    check.terminate()
+                    continue
+                }
+                if check.terminationStatus == 0 { return check.executableURL! }
+            } catch { continue }
         }
         throw NSError(domain: "G0DC0D3", code: 1, userInfo: [NSLocalizedDescriptionKey: "Node.js 22.13 or newer with node:sqlite is required. Install a supported Node version, or launch with G0D_NODE_BINARY pointing to its executable. No model credentials are bundled with this app."])
     }
@@ -557,6 +570,13 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let log = data.appendingPathComponent("native-runtime.log")
         if !FileManager.default.fileExists(atPath: log.path) { FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: log.path),
+           let logSize = attrs[.size] as? UInt64, logSize > 5 * 1024 * 1024 {
+            let rotated = data.appendingPathComponent("native-runtime.log.prev")
+            try? FileManager.default.removeItem(at: rotated)
+            try? FileManager.default.moveItem(at: log, to: rotated)
+            FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
         runtimeLog = try FileHandle(forWritingTo: log)
         try runtimeLog?.seekToEnd()
         var processEnvironment = environment
@@ -586,14 +606,23 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         process.standardError = runtimeLog
         process.terminationHandler = { [weak self] process in
             DispatchQueue.main.async {
-                guard let self = self, !self.quitting, self.runtimeProcess === process else { return }
-                self.runtimeProcess = nil
-                self.connectionEpoch += 1
+                guard let self = self, self.runtimeProcess === process else { return }
+                try? self.runtimeLog?.close()
+                self.runtimeLog = nil
                 self.runtimeStdinPipe = nil
+                self.runtimeProcess = nil
+                guard !self.quitting else { return }
+                self.connectionEpoch += 1
                 self.showError("The local runtime stopped", "Exit status \(process.terminationStatus). Its diagnostic log is at \(log.path). Retry to restart from the saved task state.")
             }
         }
-        try process.run()
+        do {
+            try process.run()
+        } catch {
+            try? runtimeLog?.close()
+            runtimeLog = nil
+            throw error
+        }
         runtimeStdinPipe = stdinPipe
         runtimeProcess = process
         loadingTitle.stringValue = "Starting the portable runtime"
@@ -629,19 +658,15 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         do {
             // A changed session fragment alone is same-document navigation in
             // WebKit: it does not re-run bootstrap or call didFinish. Give each
-            // connection its own document URL and clear only WebKit's HTTP disk/memory
-            // asset cache (preserving cookies & localStorage) so updated scripts load cleanly.
+            // connection its own document URL while keeping WebKit's HTTP cache
+            // warm via server ETag/304 revalidation.
             let target = try resolvedURL ?? launchURL()
             var components = URLComponents(url: target, resolvingAgainstBaseURL: false)!
             components.queryItems = [URLQueryItem(name: "desktopConnection", value: UUID().uuidString)]
             guard let finalURL = components.url else { return }
-            let epoch = connectionEpoch
             progress.stopAnimation(nil)
-            let cacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
-            webView.configuration.websiteDataStore.removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) { [weak self] in
-                guard let self = self, self.connectionEpoch == epoch, !self.quitting else { return }
-                self.webView.load(URLRequest(url: finalURL, cachePolicy: .reloadIgnoringLocalCacheData))
-            }
+            // Keep WebKit's HTTP cache warm — static assets use W/"..." ETags and 304 Not Modified revalidation.
+            self.webView.load(URLRequest(url: finalURL, cachePolicy: .useProtocolCachePolicy))
         } catch { showError("The local session could not be opened", error.localizedDescription) }
     }
 
@@ -694,6 +719,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             self.loadingView.isHidden = true
             webView.isHidden = false
             self.webViewReady = true
+            self.webContentRestarts = 0
             self.emit("godcode-app-focus", ["focused": NSApp.isActive])
             self.handleAlertMessage(action: "permissionStatus", body: [:])
             if let pending = self.pendingFocusDetail {
@@ -706,6 +732,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         }
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        dictation.cancel()
         webViewReady = false
         recoverWebContent()
     }
@@ -954,7 +981,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     @objc private func showAbout() {
         showWindow()
         let alert = NSAlert()
-        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.2"
+        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.6"
         alert.messageText = "G0DM0D3 \(ver)"
         alert.informativeText = "Local-first AI workspace & GODCODƎ coding harness\n\nNative AppKit/WKWebView client with self-contained Node.js 22 runtime, zero telemetry, zero npm dependencies, macOS Seatbelt command sandboxing, ACP v1 multi-harness coordination, Conclave, North Star AutoResearch, Brain 2.0, Live Browser 2.0, and HyperTuner.\n\nScripted fault checks and live model results are labeled separately."
         alert.beginSheetModal(for: window)
@@ -963,8 +990,12 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         quitting = true
+        dictation.cancel()
         connectionEpoch += 1
         guard let process = runtimeProcess, process.isRunning else { return .terminateNow }
+        // Close stdin pipe first to trigger --exit-on-stdin-eof alongside SIGTERM.
+        runtimeStdinPipe?.fileHandleForWriting.closeFile()
+        runtimeStdinPipe = nil
         // An attached server belongs to its original launcher and is left running.
         process.terminate()
         awaitTermination(process, attempts: 40)

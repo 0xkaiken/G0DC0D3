@@ -1,3 +1,4 @@
+import { readAppBundleJs } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
@@ -9,7 +10,7 @@ import { evaluateTask } from '../src/evaluator.mjs';
 import { getFixture } from '../fixtures/index.mjs';
 import { Runtime } from '../src/runtime.mjs';
 import { createApp } from '../src/server.mjs';
-import { selectAutoTuneParams, recordAutoTuneOutcome, defaultAutoTuneState } from '../src/autotune.mjs';
+import { selectHyperTunerParams, recordHyperTunerOutcome, defaultHyperTunerState } from '../src/hypertuner.mjs';
 import { createAcpPermissionHandler, createAcpSandboxHandlers } from '../src/acp-client.mjs';
 import { ACCEPT_EDITS_PRESET, HARD_DENY_SHELL_RULES, derivePatternRule, evaluatePermission, insertTaskAllowRule, toolTarget } from '../src/permissions.mjs';
 import { nextCronTime, previewCronRuns, renderLaunchdPlist } from '../src/cron.mjs';
@@ -168,15 +169,15 @@ test('v0.3.1 Hardening: ACP permission handler blocks file://localhost, split rm
 });
 
 test('v0.3.1 Hardening: HyperTuner locks GPT-5/6 on fast effort, enforces OpenRouter Claude exclusivity, and skips Burn Bag persistence', async () => {
-  const base = { ...defaultAutoTuneState(), mode: 'active' };
-  const gpt5 = selectAutoTuneParams(base, {
+  const base = { ...defaultHyperTunerState(), mode: 'active' };
+  const gpt5 = selectHyperTunerParams(base, {
     provider: { id: 'openai:gpt-5.4', model: 'gpt-5.4', protocol: 'openai-responses' },
     objective: 'Fix parser bug',
     effort: 'fast',
   });
   assert.equal(gpt5.generation?.temperature, undefined, 'GPT-5 should keep temperature locked even on fast effort');
 
-  const orClaude = selectAutoTuneParams(base, {
+  const orClaude = selectHyperTunerParams(base, {
     provider: { id: 'openrouter:anthropic/claude-sonnet-4-6', model: 'anthropic/claude-sonnet-4-6', protocol: 'openai-chat' },
     objective: 'Refactor module',
     effort: 'medium',
@@ -444,7 +445,7 @@ test('v0.3.1 Wave 4: frontend prototype-safe language lookup, mermaid empty-acto
 test('v0.3.1 Projects UX uplevel: unified popover, native Browse…, auto-preview, recent/sticky state, and Finder folder drop', async () => {
   const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
   const html = await fs.readFile(path.join(repoRoot, 'public/index.html'), 'utf8');
-  const appJs = await fs.readFile(path.join(repoRoot, 'public/app.js'), 'utf8');
+  const appJs = await readAppBundleJs();
   const desktopJs = await fs.readFile(path.join(repoRoot, 'public/desktop.js'), 'utf8');
   const swift = await fs.readFile(path.join(repoRoot, 'native/main.swift'), 'utf8');
 
@@ -480,12 +481,12 @@ test('v0.3.1 HyperTuner uplevel: posterior-ranked retries, passive-arm drift dec
   const sibling = { id: 'venice:qwen3-coder-30b-a3b', model: 'qwen3-coder-30b-a3b', protocol: 'openai-chat' };
 
   // 1. Posterior-ranked retry: when surgical is proven strong and balanced is failing, retry from focused steps DOWN to surgical
-  let st = { ...defaultAutoTuneState(), mode: 'passive' };
+  let st = { ...defaultHyperTunerState(), mode: 'passive' };
   for (let i = 0; i < 8; i++) {
-    st = recordAutoTuneOutcome(st, { provider: prov, domain: 'swe', profileId: 'surgical', signal: 'verification_pass' });
-    st = recordAutoTuneOutcome(st, { provider: prov, domain: 'swe', profileId: 'balanced', signal: 'verification_fail' });
+    st = recordHyperTunerOutcome(st, { provider: prov, domain: 'swe', profileId: 'surgical', signal: 'verification_pass' });
+    st = recordHyperTunerOutcome(st, { provider: prov, domain: 'swe', profileId: 'balanced', signal: 'verification_fail' });
   }
-  const retryPick = selectAutoTuneParams(st, {
+  const retryPick = selectHyperTunerParams(st, {
     provider: prov,
     domain: 'swe',
     contextKind: 'retry',
@@ -496,26 +497,26 @@ test('v0.3.1 HyperTuner uplevel: posterior-ranked retries, passive-arm drift dec
   assert.equal(retryPick.receipt.profileId, 'surgical', 'Retry must step down to proven surgical arm rather than blindly increasing temperature');
 
   // 2. Family warm-start: sibling with >=5 family observations activates immediately on Turn 1 in Passive mode
-  const siblingPick = selectAutoTuneParams(st, { provider: sibling, domain: 'swe', rng: () => 0.9 });
+  const siblingPick = selectHyperTunerParams(st, { provider: sibling, domain: 'swe', rng: () => 0.9 });
   assert.equal(siblingPick.active, true, 'Sibling model should warm-start from >=5 family observations');
   assert.equal(siblingPick.receipt.profileId, 'surgical');
 
   // 3. Discounted TS passive-arm decay: unpulled arm's stale evidence decays when other arms are observed
   const beforeUnpulledB = st.cells['qwen3-coder-32b::swe::medium'].arms.balanced.b;
   for (let i = 0; i < 10; i++) {
-    st = recordAutoTuneOutcome(st, { provider: prov, domain: 'swe', profileId: 'surgical', signal: 'verification_pass' });
+    st = recordHyperTunerOutcome(st, { provider: prov, domain: 'swe', profileId: 'surgical', signal: 'verification_pass' });
   }
   const afterUnpulledB = st.cells['qwen3-coder-32b::swe::medium'].arms.balanced.b;
   assert.ok(afterUnpulledB < beforeUnpulledB, `Unpulled arm evidence must decay toward uncertainty (${beforeUnpulledB} -> ${afterUnpulledB})`);
 
   // 4. Observation-weighted MAX_CELLS eviction: 260 1-obs noise cells never evict a high-observation cell
-  let evictState = { ...defaultAutoTuneState(), mode: 'active' };
+  let evictState = { ...defaultHyperTunerState(), mode: 'active' };
   for (let i = 0; i < 20; i++) {
-    evictState = recordAutoTuneOutcome(evictState, { provider: prov, domain: 'swe', profileId: 'surgical', signal: 'verification_pass' });
+    evictState = recordHyperTunerOutcome(evictState, { provider: prov, domain: 'swe', profileId: 'surgical', signal: 'verification_pass' });
   }
   evictState.cells['qwen3-coder-32b::swe::medium'].updatedAt = '2026-01-01T00:00:00.000Z';
   for (let i = 0; i < 260; i++) {
-    evictState = recordAutoTuneOutcome(evictState, {
+    evictState = recordHyperTunerOutcome(evictState, {
       provider: { id: `noise:m-${i}`, model: `noise-m-${i}`, protocol: 'openai-chat' },
       domain: 'general',
       profileId: 'balanced',

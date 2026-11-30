@@ -31,10 +31,17 @@ export const OVERSEER_POSTURES = Object.freeze([
     id: 'proactive',
     label: 'Full Co-Pilot',
     description: 'Adds periodic mid-run trajectory coaching on long 6+ turn runs alongside unblocking and completion audits.'
+  },
+  {
+    id: 'consensus',
+    label: 'Consensus Gate',
+    description: 'Multi-model review panel checks work whenever a model says it is done, feeds back concrete gaps, boosts call budget, and requires consensus before shipping.'
   }
 ]);
 
 const VALID_POSTURES = new Set(OVERSEER_POSTURES.map(p => p.id));
+const VALID_CONSENSUS_QUORUMS = new Set(['unanimous', 'majority']);
+const VALID_BUDGET_MULTIPLIERS = new Set([1, 1.5, 2, 3]);
 
 export const DEFAULT_OVERSEER_SETTINGS = Object.freeze({
   enabled: false,
@@ -45,6 +52,11 @@ export const DEFAULT_OVERSEER_SETTINGS = Object.freeze({
   autoUnblockStuck: true,
   autoAuditCompletion: false,
   autoCoachLongRuns: false,
+  consensusEnabled: false,
+  consensusModels: Object.freeze([]),
+  consensusQuorum: 'unanimous',
+  consensusMaxRounds: 3,
+  consensusBudgetMultiplier: 1.5,
   customInstructions: ''
 });
 
@@ -92,17 +104,65 @@ export function normalizeOverseerSettings(input = {}, base = DEFAULT_OVERSEER_SE
   let autoAuditCompletion = input.autoAuditCompletion !== undefined
     ? bool('autoAuditCompletion', false)
     : postureChanged
-      ? (posture === 'active' || posture === 'proactive')
+      ? (posture === 'active' || posture === 'proactive' || posture === 'consensus')
       : Boolean(base.autoAuditCompletion);
   let autoCoachLongRuns = input.autoCoachLongRuns !== undefined
     ? bool('autoCoachLongRuns', false)
     : postureChanged
-      ? (posture === 'proactive')
+      ? (posture === 'proactive' || posture === 'consensus')
       : Boolean(base.autoCoachLongRuns);
+  let consensusEnabled = input.consensusEnabled !== undefined
+    ? bool('consensusEnabled', false)
+    : postureChanged
+      ? (posture === 'consensus')
+      : Boolean(base.consensusEnabled);
+
+  let consensusModels = Array.isArray(base.consensusModels) ? [...base.consensusModels] : [];
+  if (input.consensusModels !== undefined) {
+    if (!Array.isArray(input.consensusModels)) {
+      throw Object.assign(new Error('Overseer consensusModels must be an array of provider IDs.'), { code: 'INVALID_OVERSEER', status: 400 });
+    }
+    const seen = new Set();
+    consensusModels = [];
+    for (const raw of input.consensusModels) {
+      const val = String(raw || '').trim();
+      if (!val || val.length > 200 || /[\x00-\x1f\x7f]/.test(val) || seen.has(val)) continue;
+      seen.add(val);
+      consensusModels.push(val);
+      if (consensusModels.length >= 4) break;
+    }
+  }
+
+  let consensusQuorum = VALID_CONSENSUS_QUORUMS.has(base.consensusQuorum) ? base.consensusQuorum : 'unanimous';
+  if (input.consensusQuorum !== undefined) {
+    const q = String(input.consensusQuorum || '').trim().toLowerCase();
+    if (!VALID_CONSENSUS_QUORUMS.has(q)) {
+      throw Object.assign(new Error(`Invalid consensusQuorum: ${input.consensusQuorum}`), { code: 'INVALID_OVERSEER', status: 400 });
+    }
+    consensusQuorum = q;
+  }
+
+  let consensusMaxRounds = Number.isInteger(base.consensusMaxRounds) ? base.consensusMaxRounds : 3;
+  if (input.consensusMaxRounds !== undefined) {
+    const r = Number(input.consensusMaxRounds);
+    if (!Number.isInteger(r) || r < 1 || r > 6) {
+      throw Object.assign(new Error('Overseer consensusMaxRounds must be an integer between 1 and 6.'), { code: 'INVALID_OVERSEER', status: 400 });
+    }
+    consensusMaxRounds = r;
+  }
+
+  let consensusBudgetMultiplier = VALID_BUDGET_MULTIPLIERS.has(Number(base.consensusBudgetMultiplier)) ? Number(base.consensusBudgetMultiplier) : 1.5;
+  if (input.consensusBudgetMultiplier !== undefined) {
+    const m = Number(input.consensusBudgetMultiplier);
+    if (!VALID_BUDGET_MULTIPLIERS.has(m)) {
+      throw Object.assign(new Error('Overseer consensusBudgetMultiplier must be 1, 1.5, 2, or 3.'), { code: 'INVALID_OVERSEER', status: 400 });
+    }
+    consensusBudgetMultiplier = m;
+  }
 
   // Keep posture aligned when booleans are toggled individually
-  if (!postureChanged && (input.autoAuditCompletion !== undefined || input.autoCoachLongRuns !== undefined)) {
-    posture = autoCoachLongRuns ? 'proactive' : autoAuditCompletion ? 'active' : 'reactive';
+  if (!postureChanged && (input.autoAuditCompletion !== undefined || input.autoCoachLongRuns !== undefined || input.consensusEnabled !== undefined)) {
+    posture = consensusEnabled ? 'consensus' : autoCoachLongRuns ? 'proactive' : autoAuditCompletion ? 'active' : 'reactive';
   }
 
   let customInstructions = typeof base.customInstructions === 'string' ? base.customInstructions : '';
@@ -115,7 +175,7 @@ export function normalizeOverseerSettings(input = {}, base = DEFAULT_OVERSEER_SE
     }
   }
 
-  const enabled = bool('enabled', false) && Boolean(providerId);
+  const enabled = bool('enabled', false) && (Boolean(providerId) || (consensusEnabled && consensusModels.length > 0));
   return {
     enabled,
     providerId,
@@ -125,6 +185,11 @@ export function normalizeOverseerSettings(input = {}, base = DEFAULT_OVERSEER_SE
     autoUnblockStuck: bool('autoUnblockStuck', true),
     autoAuditCompletion,
     autoCoachLongRuns,
+    consensusEnabled,
+    consensusModels,
+    consensusQuorum,
+    consensusMaxRounds,
+    consensusBudgetMultiplier,
     customInstructions
   };
 }
@@ -547,7 +612,10 @@ export async function auditCompletion({
     return { ok: false, verdict: 'approve', completenessScore: 100, gaps: [], guidance: null, reason: res.error || 'Overseer audit unavailable; allowing completion.' };
   }
   const j = res.json;
-  const verdict = j.verdict === 'needs_work' ? 'needs_work' : 'approve';
+  if (j.verdict !== 'approve' && j.verdict !== 'needs_work') {
+    return { ok: false, verdict: 'error', completenessScore: null, gaps: [], guidance: null, reason: 'Overseer returned malformed or empty verdict JSON.' };
+  }
+  const verdict = j.verdict;
   const rawScore = Number(j.completenessScore);
   const completenessScore = Number.isFinite(rawScore) ? Math.max(0, Math.min(100, Math.round(rawScore))) : (verdict === 'approve' ? 95 : 55);
   const gaps = Array.isArray(j.gaps) ? j.gaps.map(g => String(g || '').trim().slice(0, 180)).filter(Boolean).slice(0, 5) : [];

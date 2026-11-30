@@ -3,6 +3,8 @@ import { providerObservedStats } from './learning.mjs';
 import { providerIdentity } from './routing.mjs';
 import {
   resolveCatalogEntry,
+  resolveModelBrand,
+  MODEL_BRANDS,
   computeBlendedPrice,
   computeValueScore,
   formatPricePer1M
@@ -138,11 +140,14 @@ export function classifyModel(provider, { catalog = null, learning = null } = {}
   }
   const preferenceDelta = preference === 'pin' ? 8 : preference === 'demote' ? -10 : 0;
 
+  const brand = entry.brand || resolveModelBrand(provider);
   return {
     id: provider?.id || '',
     label: provider?.label || provider?.id || '',
     model: provider?.model || null,
     family: entry.family,
+    brand,
+    brandLabel: entry.brandLabel || MODEL_BRANDS[brand]?.label || 'Model',
     kind: provider?.kind || 'http',
     tier: entry.tier,
     providerTier: provider?.tier || 'standard',

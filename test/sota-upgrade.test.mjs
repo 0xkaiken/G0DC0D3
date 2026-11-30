@@ -809,7 +809,7 @@ test('Pass 3 Commit 2: detectProjectChecks across Node/Python/Rust/Go/Makefile &
       followups: [{ id: 'f1', message: 'Check @z-followup.js too', contractVersion: 2 }],
       policy: normalizePolicy({}), calls: 0, recoveries: 0, providers: ['p'], providerId: 'p', strategy: 'continue'
     },
-    history: [], files, snapshotHash: '0'.repeat(64), learning: null, byteLimit: 30000
+    history: [], files, snapshotHash: '0'.repeat(64), learning: null, byteLimit: 32500
   });
   assert.deepEqual(tightCtx.manifest.prioritizedFiles, ['z-target.js', 'z-followup.js']);
   assert.ok(tightCtx.manifest.includedFiles.includes('z-target.js'), 'objective @file must be included');

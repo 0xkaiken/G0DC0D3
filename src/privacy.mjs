@@ -526,6 +526,7 @@ export class OutboundAuditLog {
   constructor({ maxEntries = 100 } = {}) {
     this.maxEntries = maxEntries;
     this.entries = [];
+    this.revision = 0;
   }
   record(entry = {}) {
     const item = {
@@ -544,10 +545,11 @@ export class OutboundAuditLog {
     if (this.entries.length > this.maxEntries) {
       this.entries.splice(0, this.entries.length - this.maxEntries);
     }
+    this.revision += 1;
     return item;
   }
   list() { return [...this.entries].reverse(); }
-  clear() { this.entries = []; }
+  clear() { this.entries = []; this.revision += 1; }
 }
 
 // Best-effort diagnostic export redaction. Raw local task history remains owner

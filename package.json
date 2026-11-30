@@ -1,6 +1,6 @@
 {
   "name": "g0dc0d3",
-  "version": "0.3.2",
+  "version": "0.3.6",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
@@ -14,10 +14,15 @@
     "url": "https://github.com/elder-plinius/G0DC0D3/issues"
   },
   "engines": { "node": ">=22.13.0" },
+  "bin": {
+    "g0d": "./bin/g0d.mjs"
+  },
   "scripts": {
     "desktop:build": "sh scripts/build-macos.sh",
     "package:macos": "sh scripts/package-macos.sh",
     "package:linux": "sh scripts/package-linux.sh",
+    "package:windows": "pwsh -File scripts/package-windows.ps1",
+    "typecheck": "npx --yes -p typescript tsc --noEmit -p tsconfig.json",
     "start": "node src/server.mjs",
     "pretest": "node --check test/smoke.test.mjs",
     "test": "node --test test/*.test.mjs",

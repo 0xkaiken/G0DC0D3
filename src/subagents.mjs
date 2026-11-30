@@ -8,7 +8,7 @@ import { runLifecycleHooks } from './hooks.mjs';
 import { scoreOverseerSuitability } from './overseer.mjs';
 import { buildStarterRoster, runExternalHarnessSubagent } from './conclave-roster.mjs';
 import { TOOLS, validateTool } from './tool-schema.mjs';
-import { scopedPath, snapshotWorkspace, sha256, readBoundedFile } from './broker.mjs';
+import { MAX_TEXT_FILE_BYTES, scopedPath, snapshotWorkspace, sha256, readBoundedFile } from './broker.mjs';
 import { runCommand } from './runner.mjs';
 import { fileDiff } from './workspaces.mjs';
 import { createGitPatch } from './patch-export.mjs';
@@ -17,7 +17,7 @@ import { detectRefusal } from './routing.mjs';
 const SUBAGENT_READ_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'memory.search']);
 const SUBAGENT_WORKTREE_WRITE_TOOLS = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
 const MAX_SUBAGENT_HISTORY_BYTES = 64 * 1024;
-const MAX_SUBAGENT_WRITE_BYTES = 256 * 1024;
+const MAX_SUBAGENT_WRITE_BYTES = MAX_TEXT_FILE_BYTES;
 
 const SUBAGENT_PACING_DISCIPLINE = ' Batch independent read-only tool calls in parallel, never re-read unchanged files, and stop with a concise evidence-backed summary as soon as you have enough findings.';
 
@@ -226,7 +226,7 @@ async function atomicWriteUtf8(workspaceRoot, relativePath, content, mode = 0o60
     throw Object.assign(new Error('File content must be valid UTF-8 without NUL bytes.'), { code: 'INVALID_TOOL' });
   }
   if (Buffer.byteLength(content, 'utf8') > MAX_SUBAGENT_WRITE_BYTES) {
-    throw Object.assign(new Error('File exceeds 256 KiB write limit.'), { code: 'WRITE_LIMIT' });
+    throw Object.assign(new Error('File exceeds 1 MiB write limit.'), { code: 'WRITE_LIMIT' });
   }
   const target = await scopedPath(workspaceRoot, relativePath, { writing: true });
   let fileMode = mode;

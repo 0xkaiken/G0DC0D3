@@ -35,13 +35,14 @@ mkdir -p "$out_dir" "$app/Contents/MacOS" "$app/Contents/Resources/Fonts" "$app/
 echo "Building G0DM0D3.app v${version} (${arch})..."
 xcrun swiftc -swift-version 5 -O -target "${swift_arch}-apple-macosx12.0" \
   -module-cache-path "$cache" \
-  -framework Cocoa -framework WebKit -framework Quartz -framework Speech -framework AVFoundation -framework Security -framework UserNotifications \
+  -framework Cocoa -framework WebKit -framework Quartz -framework Speech -framework AVFoundation -framework NaturalLanguage -framework Security -framework IOKit -framework UserNotifications \
   native/main.swift native/Dictation.swift native/ProviderKeychain.swift \
   -o "$app/Contents/MacOS/G0DM0D3"
 
 cp public/brand-wordmark.ttf public/brand-wordmark-LICENSE.txt "$app/Contents/Resources/Fonts/"
 cp native/Info.plist "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" "$app/Contents/Info.plist"
 cp native/G0DC0D3.icns "$app/Contents/Resources/GodModeIcon.icns"
 cp LICENSE THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
 
@@ -49,8 +50,25 @@ cp LICENSE THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
 rt="$app/Contents/Resources/runtime"
 cp package.json LICENSE THIRD_PARTY_LICENSES.md "$rt/"
 node -e "const fs=require('node:fs'),p=process.argv[1],v=process.argv[2],j=JSON.parse(fs.readFileSync(p,'utf8'));j.version=v;fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n');" "$rt/package.json" "$version"
-cp -R src public data fixtures "$rt/"
+cp -R src public data fixtures bin "$rt/"
+chmod 755 "$rt/bin/g0d.mjs"
+cat > "$rt/bin/g0d" <<'G0DCLI'
+#!/bin/sh
+set -eu
+self="$0"
+while [ -L "$self" ]; do
+  link="$(readlink "$self")"
+  case "$link" in
+    /*) self="$link" ;;
+    *) self="$(dirname "$self")/$link" ;;
+  esac
+done
+dir="$(cd "$(dirname "$self")" && pwd)"
+exec "$dir/../../node" "$dir/g0d.mjs" "$@"
+G0DCLI
+chmod 755 "$rt/bin/g0d"
 cp bench/*.mjs "$rt/bench/"
+find "$rt" -name '.DS_Store' -delete 2>/dev/null || true
 
 # Bundle Node.js 22.13+ binary matching target arch
 node_bin="${G0D_NODE_BINARY:-}"

@@ -5,6 +5,63 @@ import { promises as fs } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { isLoopbackUrl } from './privacy.mjs';
+import { previewWorkspace } from './workspaces.mjs';
+import { resolveCatalogEntry } from './model-catalog.mjs';
+import { gitInit, gitCommit } from './git.mjs';
+
+function normalizeUsageTokens(usage) {
+  if (!usage || typeof usage !== 'object') return { input: 0, output: 0 };
+  const input = Number(usage.input_tokens ?? usage.inputTokens ?? usage.prompt_tokens ?? usage.promptTokens ?? 0);
+  const output = Number(usage.output_tokens ?? usage.outputTokens ?? usage.completion_tokens ?? usage.completionTokens ?? 0);
+  return {
+    input: Number.isFinite(input) && input > 0 ? input : 0,
+    output: Number.isFinite(output) && output > 0 ? output : 0,
+  };
+}
+
+function resolveModelPricing(provider, providerId) {
+  const direct = provider?.pricing;
+  if (direct && Number.isFinite(Number(direct.inputPer1M)) && Number.isFinite(Number(direct.outputPer1M))) {
+    return { inputPer1M: Number(direct.inputPer1M), outputPer1M: Number(direct.outputPer1M) };
+  }
+  const cat = resolveCatalogEntry({ id: providerId || provider?.id || '', model: provider?.model || '' });
+  if (cat?.pricing && Number.isFinite(Number(cat.pricing.inputPer1M)) && Number.isFinite(Number(cat.pricing.outputPer1M))) {
+    return { inputPer1M: Number(cat.pricing.inputPer1M), outputPer1M: Number(cat.pricing.outputPer1M) };
+  }
+  return { inputPer1M: 2.5, outputPer1M: 10.0 };
+}
+
+function lookupProvider(providersMap, id) {
+  if (!providersMap || !id) return null;
+  if (typeof providersMap.get === 'function') return providersMap.get(id) || null;
+  if (typeof providersMap === 'object') return providersMap[id] || null;
+  return null;
+}
+
+export function computeTaskSpendUsd(taskEvents, fallbackProvider = null, fallbackProviderId = '', providersMap = null) {
+  let inTok = 0;
+  let outTok = 0;
+  let costUsd = 0;
+  for (const ev of taskEvents) {
+    if (ev?.type !== 'model.response' && ev?.type !== 'model.interrupted') continue;
+    const evBody = ev?.data || ev?.payload;
+    if (!evBody) continue;
+    const u = normalizeUsageTokens(evBody.response?.usage || evBody.usage);
+    if (u.input === 0 && u.output === 0) continue;
+    inTok += u.input;
+    outTok += u.output;
+    const evProviderId = String(evBody.providerId || evBody.response?.providerId || fallbackProviderId || '');
+    const evModel = String(evBody.model || evBody.response?.model || '');
+    const matchedProvider = lookupProvider(providersMap, evProviderId)
+      || (fallbackProvider && (!evProviderId || evProviderId === fallbackProviderId || evProviderId === fallbackProvider?.id) ? fallbackProvider : null);
+    const effectiveProvider = evModel
+      ? { ...(matchedProvider || {}), id: evProviderId || matchedProvider?.id || '', model: evModel }
+      : (matchedProvider || { id: evProviderId, model: evModel });
+    const { inputPer1M, outputPer1M } = resolveModelPricing(effectiveProvider, evProviderId);
+    costUsd += ((u.input * inputPer1M) + (u.output * outputPer1M)) / 1_000_000;
+  }
+  return { inTok, outTok, costUsd };
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -16,11 +73,22 @@ const VALID_EFFORTS = new Set(['fast', 'medium', 'high']);
 
 export const DREAM_PRESETS = Object.freeze([
   {
+    id: 'free_roam',
+    label: 'Free Roam',
+    icon: '∞',
+    description: 'Unconstrained overnight exploration: follow curiosity, remix ideas, invent prototypes, and surface unexpected breakthroughs.',
+    defaultGoal: 'Roam freely across ideas, adjacent domains, or the active workspace. Follow the highest-leverage thread of curiosity each cycle, synthesize novel connections, prototype or stress-test wild hypotheses, and capture your sharpest surprises in the morning brief.',
+    cycleDirective: 'Follow genuine curiosity and divergent exploration — chase novel cross-domain connections, unexpected prototypes, or bold angles not yet explored in the Dream Notebook.',
+    recommendedEffort: 'medium',
+    focusHint: 'research',
+  },
+  {
     id: 'improve_app',
     label: 'Improve App',
     icon: '✦',
     description: 'Iteratively polish UX, performance, edge cases, and code quality without breaking tests.',
     defaultGoal: 'Explore the codebase for high-leverage UX, reliability, or performance improvements, implement one clean improvement per cycle, verify with tests, and log concise findings.',
+    cycleDirective: 'Pick one concrete, user-visible UX, reliability, or performance improvement, implement it cleanly with minimal diff, and verify the test suite stays green.',
     recommendedEffort: 'medium',
     focusHint: 'coding',
   },
@@ -30,6 +98,7 @@ export const DREAM_PRESETS = Object.freeze([
     icon: '⊘',
     description: 'Passively audit for race conditions, auth/CSP flaws, crashes, and subtle edge-case bugs.',
     defaultGoal: 'Systematically hunt for real bugs, race conditions, security flaws, and unhandled edge cases. Reproduce or prove each finding with file/line evidence before proposing minimal fixes.',
+    cycleDirective: 'Focus on concrete, reproducible defects (race conditions, auth/CSP gaps, unhandled rejections, boundary crashes) with exact file:line evidence before patching.',
     recommendedEffort: 'medium',
     focusHint: 'coding',
   },
@@ -39,6 +108,7 @@ export const DREAM_PRESETS = Object.freeze([
     icon: '◎',
     description: 'Hill-climb a research question overnight: generate hypotheses, critique them, and synthesize a morning brief.',
     defaultGoal: 'Investigate the research direction deeply across cycles: map open questions, test competing hypotheses, hunt for counter-examples, and distill high-signal conclusions.',
+    cycleDirective: 'Advance the sharpest open question from the Dream Notebook: formulate a falsifiable hypothesis, test or critique it rigorously, and record key conclusions.',
     recommendedEffort: 'medium',
     focusHint: 'research',
   },
@@ -48,8 +118,49 @@ export const DREAM_PRESETS = Object.freeze([
     icon: '∑',
     description: 'Explore conjectures, test small cases computationally, search for counter-examples, and tighten proofs.',
     defaultGoal: 'Work toward proving or disproving the conjecture: test small/boundary cases, explore lemmas, search for counter-examples, and refine the strongest valid argument step by step.',
+    cycleDirective: 'Test small or boundary cases computationally, isolate one lemma or potential counter-example per cycle, and verify every logical step without hand-waving.',
     recommendedEffort: 'high',
     focusHint: 'reasoning',
+  },
+  {
+    id: 'red_team',
+    label: 'Red Team & Stress',
+    icon: '⚑',
+    description: 'Adversarially probe defenses, edge-case inputs, parsers, and failure cascades to uncover real breakages.',
+    defaultGoal: 'Think like a skeptical adversary: probe edge-case inputs, boundary conditions, auth/sandbox assumptions, and failure cascades. Document concrete reproducers, impact, and hardened mitigations each cycle.',
+    cycleDirective: 'Adopt an adversarial security & reliability mindset — construct concrete reproducers or falsification tests for subtle assumptions before proposing fixes.',
+    recommendedEffort: 'high',
+    focusHint: 'reasoning',
+  },
+  {
+    id: 'refactor_arch',
+    label: 'Refactor & Simplify',
+    icon: '⌬',
+    description: 'Untangle monoliths, eliminate dead code and duplication, sharpen module boundaries, and keep tests green.',
+    defaultGoal: 'Audit the codebase for overgrown files, duplicated logic, leaky abstractions, and dead code. Execute one surgical, zero-regression simplification per cycle and verify the test suite stays green.',
+    cycleDirective: 'Eliminate one concrete pocket of duplication, dead code, or monolithic coupling per cycle while keeping public contracts and tests 100% intact.',
+    recommendedEffort: 'medium',
+    focusHint: 'coding',
+  },
+  {
+    id: 'creative_lab',
+    label: 'Creative Lab',
+    icon: '◈',
+    description: 'Brainstorm original concepts, game mechanics, writing drafts, UI micro-interactions, or worldbuilding.',
+    defaultGoal: 'Explore bold creative variations across cycles: generate distinct concepts, critique them honestly on originality and craft, evolve the strongest directions, and leave polished artifacts or drafts by morning.',
+    cycleDirective: 'Prioritize originality, taste, and concrete creative output — push beyond obvious first drafts and refine the strongest direction each cycle.',
+    recommendedEffort: 'medium',
+    focusHint: 'research',
+  },
+  {
+    id: 'knowledge_synth',
+    label: 'Knowledge Synth',
+    icon: '▤',
+    description: 'Distill recent conversations, notes, and docs into crisp playbooks, decision logs, and reusable patterns.',
+    defaultGoal: 'Review recent threads, workspace docs, and open questions to distill recurring patterns, architectural decisions, lessons learned, and actionable next-day playbooks with zero fluff.',
+    cycleDirective: 'Synthesize scattered notes, decisions, and recurring patterns into concise, structured playbooks and actionable references with zero filler.',
+    recommendedEffort: 'fast',
+    focusHint: 'research',
   },
 ]);
 
@@ -379,7 +490,9 @@ function buildDreamCyclePrompt(dream, cycleNumber) {
   parts.push(
     '',
     '## Cycle Instructions',
-    '1. Pick ONE focused, concrete hypothesis, bug hunt, improvement, or proof step that has NOT already been tried in the Dream Notebook.',
+    preset.cycleDirective
+      ? `1. ${preset.cycleDirective}`
+      : '1. Pick ONE focused, concrete hypothesis, bug hunt, improvement, or proof step that has NOT already been tried in the Dream Notebook.',
     '2. Execute it cleanly with minimal wasted tool calls.',
     '3. End your reply with a compact structured summary using these exact headings:',
     '   - **Finding / Result**: What you achieved, proved, or discovered this cycle (1–3 crisp bullets).',
@@ -448,12 +561,19 @@ export class DreamManager {
   }
 
   _persist() {
+    const epoch = this._clearEpoch || 0;
     const payload = JSON.stringify({ version: 1, dreams: [...this.dreams.values()] }, null, 2);
-    const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+    const tmpPath = `${this.filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
     this._saveQueue = this._saveQueue.then(async () => {
+      if ((this._clearEpoch || 0) !== epoch) return;
       await fs.mkdir(this.dataDir, { recursive: true });
-      await fs.writeFile(tmpPath, payload, 'utf8');
-      await fs.rename(tmpPath, this.filePath);
+      try {
+        await fs.writeFile(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+        if ((this._clearEpoch || 0) !== epoch) return;
+        await fs.rename(tmpPath, this.filePath);
+      } finally {
+        await fs.rm(tmpPath, { force: true }).catch(() => {});
+      }
     }).catch(() => {});
     return this._saveQueue;
   }
@@ -485,6 +605,23 @@ export class DreamManager {
 
   listDreams() {
     return [...this.dreams.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  }
+
+  async clearAll() {
+    this._clearEpoch = (this._clearEpoch || 0) + 1;
+    for (const [, loop] of this.activeLoops) {
+      loop.abort = true;
+      if (loop.timer) clearTimeout(loop.timer);
+      loop.wake?.();
+    }
+    this.activeLoops.clear();
+    this.dreams.clear();
+    this._syncCaffeinate();
+    this._saveQueue = this._saveQueue.then(async () => {
+      await fs.rm(this.filePath, { force: true }).catch(() => {});
+      await fs.rm(path.join(this.dataDir, 'dream-workspaces'), { recursive: true, force: true }).catch(() => {});
+    }).catch(() => {});
+    await this._saveQueue;
   }
 
   getDream(id) {
@@ -527,6 +664,9 @@ export class DreamManager {
   }
 
   async createDream(input = {}, { autoStart = false } = {}) {
+    if (this.runtime?.getPrivacy?.()?.settings?.ephemeralSession === true) {
+      throw dreamError('Overnight Dreams are disabled while Ephemeral / Burn Bag mode is active.', 'EPHEMERAL_SESSION', 400);
+    }
     if (this.dreams.size >= MAX_DREAMS) {
       throw dreamError(`Maximum of ${MAX_DREAMS} dreams reached. Delete an older dream first.`);
     }
@@ -542,7 +682,29 @@ export class DreamManager {
     const maxCycles = Math.max(1, Math.min(60, Number(input.maxCycles) || 12));
     const maxHours = Math.max(0.25, Math.min(24, Number(input.maxHours) || 6));
     const maxBudgetUsd = localOnly ? 0 : Math.max(0.1, Math.min(50, Number(input.maxBudgetUsd) || 1.0));
-    const sourceDir = String(input.sourceDir || '').trim().slice(0, 512);
+    let sourceDir = String(input.sourceDir || '').trim().slice(0, 512);
+    if (sourceDir) {
+      if (!path.isAbsolute(sourceDir)) {
+        throw dreamError('sourceDir must be an absolute directory path.', 'INVALID_SOURCE_DIR', 400);
+      }
+      let resolvedSrc;
+      try { resolvedSrc = await fs.realpath(sourceDir); } catch {
+        throw dreamError('sourceDir does not exist.', 'INVALID_SOURCE_DIR', 400);
+      }
+      let resolvedData = path.resolve(this.dataDir);
+      try { resolvedData = await fs.realpath(this.dataDir); } catch {}
+      if (resolvedSrc === path.parse(resolvedSrc).root || resolvedSrc === resolvedData || resolvedSrc.startsWith(resolvedData + path.sep)) {
+        throw dreamError('sourceDir cannot be the filesystem root or inside the GODMODƎ data directory.', 'INVALID_SOURCE_DIR', 400);
+      }
+      let stat;
+      try { stat = await fs.stat(resolvedSrc); } catch {
+        throw dreamError('sourceDir does not exist.', 'INVALID_SOURCE_DIR', 400);
+      }
+      if (!stat.isDirectory()) {
+        throw dreamError('sourceDir must be an existing directory.', 'INVALID_SOURCE_DIR', 400);
+      }
+      sourceDir = resolvedSrc;
+    }
 
     let providerId = String(input.providerId || '').trim().slice(0, 160);
     if (localOnly) {
@@ -566,6 +728,8 @@ export class DreamManager {
       maxCycles,
       maxHours,
       maxBudgetUsd,
+      spentUsd: 0,
+      elapsedMs: 0,
       sourceDir,
       status: 'ready',
       pauseReason: '',
@@ -591,8 +755,15 @@ export class DreamManager {
   }
 
   startDream(id) {
+    if (this.runtime?.getPrivacy?.()?.settings?.ephemeralSession === true) {
+      throw dreamError('Overnight Dreams cannot start while Ephemeral / Burn Bag mode is active.', 'EPHEMERAL_SESSION', 400);
+    }
     const dream = this.getDream(id);
     if (dream.status === 'running') return dream;
+    const prevLoop = this.activeLoops.get(dream.id);
+    if (prevLoop && !prevLoop.settled) {
+      throw dreamError('Previous Dream cycle is still settling. Retry in a moment.', 'DREAM_SETTLING', 409);
+    }
     if (dream.localOnly) {
       const resolved = this._resolveLocalProviderId(dream.providerId);
       if (!resolved) {
@@ -607,7 +778,7 @@ export class DreamManager {
     this._syncCaffeinate();
     this._persist();
 
-    const controller = { abort: false, timer: null };
+    const controller = { abort: false, timer: null, wake: null, settled: false };
     this.activeLoops.set(dream.id, controller);
     void this._runLoop(dream.id, controller);
     return dream;
@@ -622,8 +793,11 @@ export class DreamManager {
     const controller = this.activeLoops.get(dream.id);
     if (controller) {
       controller.abort = true;
-      if (controller.timer) clearTimeout(controller.timer);
-      this.activeLoops.delete(dream.id);
+      if (controller.timer) {
+        clearTimeout(controller.timer);
+        controller.timer = null;
+      }
+      controller.wake?.();
     }
     if (dream.status === 'running') {
       dream.status = 'paused';
@@ -675,21 +849,38 @@ export class DreamManager {
     const dream = this.getDream(id);
     await this.pauseDream(dream.id, 'Deleted');
     this.dreams.delete(dream.id);
+    const wsRoot = path.join(this.dataDir, 'dream-workspaces');
+    try {
+      const entries = await fs.readdir(wsRoot);
+      for (const name of entries) {
+        if (name === dream.id || name.startsWith(`${dream.id}-c`)) {
+          await fs.rm(path.join(wsRoot, name), { recursive: true, force: true }).catch(() => {});
+        }
+      }
+    } catch {}
     this._syncCaffeinate();
     await this._persist();
     return { deleted: true, id: dream.id };
   }
 
   async _runLoop(id, controller) {
-    const startMs = Date.now();
+    let runSegmentStartMs = Date.now();
     try {
       while (!controller.abort) {
         const dream = this.dreams.get(id);
         if (!dream || dream.status !== 'running') break;
 
-        const elapsedHours = (Date.now() - startMs) / (1000 * 60 * 60);
-        if (dream.currentCycle >= dream.maxCycles || elapsedHours >= dream.maxHours) {
+        const nowMs = Date.now();
+        const totalElapsedMs = (Number(dream.elapsedMs) || 0) + Math.max(0, nowMs - runSegmentStartMs);
+        dream.elapsedMs = totalElapsedMs;
+        runSegmentStartMs = nowMs;
+        const elapsedHours = totalElapsedMs / (1000 * 60 * 60);
+        const budgetReached = !dream.localOnly && Number(dream.maxBudgetUsd) > 0 && (Number(dream.spentUsd) || 0) >= Number(dream.maxBudgetUsd);
+        if (dream.currentCycle >= dream.maxCycles || elapsedHours >= dream.maxHours || budgetReached) {
           dream.status = 'completed';
+          if (budgetReached) {
+            dream.pauseReason = `Reached max budget cap ($${Number(dream.spentUsd || 0).toFixed(2)} / $${Number(dream.maxBudgetUsd).toFixed(2)}).`;
+          }
           dream.finishedAt = new Date().toISOString();
           dream.updatedAt = dream.finishedAt;
           dream.morningReport = buildMorningReport(dream);
@@ -707,12 +898,34 @@ export class DreamManager {
         const prompt = buildDreamCyclePrompt(dream, cycleIndex);
         let cycleRecord;
         try {
-          const fallbackWorkDir = path.join(this.dataDir, 'dream-workspaces', `${dream.id}-c${cycleIndex}`);
-          const workspace = dream.sourceDir || fallbackWorkDir;
-          if (!dream.sourceDir) {
-            await fs.mkdir(workspace, { recursive: true });
+          // Use a single durable workspace per Dream so Cycle 1 outputs remain intact after 3+ cycles
+          // and subsequent cycles naturally build on earlier edits.
+          const workspace = path.join(this.dataDir, 'dream-workspaces', dream.id);
+          const wsExisted = await fs.stat(workspace).then(st => st.isDirectory()).catch(() => false);
+          await fs.mkdir(workspace, { recursive: true });
+          if (!wsExisted) {
+            if (dream.sourceDir) {
+              // Reuse hardened workspace importer: enforces secret exclusions (.env, *.pem, *.key,
+              // credential dirs), symlink rejection, source-root safety, and 2500-file / 32 MiB caps.
+              const preview = await previewWorkspace(dream.sourceDir, { includeContent: true });
+              for (const file of preview.files) {
+                const dest = path.join(workspace, file.path);
+                await fs.mkdir(path.dirname(dest), { recursive: true });
+                await fs.writeFile(dest, file.content, { encoding: 'utf8', mode: file.executable ? 0o700 : 0o600 });
+              }
+            }
+            await gitInit(workspace).catch(() => {});
           }
-          const availableProviders = this.providers ? [...this.providers.keys()] : [...(this.runtime?.providers?.keys?.() || [])];
+          if (controller.abort || dream.status !== 'running' || !this.dreams.has(id)) {
+            dream.currentCycle = Math.max(0, cycleIndex - 1);
+            if (!wsExisted) await fs.rm(workspace, { recursive: true, force: true }).catch(() => {});
+            if (this.dreams.has(id)) await this._persist();
+            break;
+          }
+          const provMap = this.providers || this.runtime?.providers;
+          const availableProviders = provMap
+            ? [...provMap.entries()].filter(([, p]) => p && p.available !== false && !p.closed).map(([pid]) => pid)
+            : [];
           const taskProviders = dream.localOnly
             ? [dream.providerId]
             : dream.providerId
@@ -722,7 +935,7 @@ export class DreamManager {
             title: `☾ ${dream.title} · Cycle ${cycleIndex}`,
             objective: prompt,
             workspace,
-            ...(!dream.sourceDir ? { workspaceKind: 'conversation' } : {}),
+            workspaceKind: 'conversation',
             effort: dream.effort || 'medium',
             ...(taskProviders.length ? { providers: taskProviders } : {}),
           };
@@ -730,25 +943,102 @@ export class DreamManager {
           dream.lastTaskId = task.id;
           await this._persist();
 
-          const done = await this.runtime.run(task.id);
+          if (controller.abort || dream.status !== 'running' || !this.dreams.has(id)) {
+            dream.currentCycle = Math.max(0, cycleIndex - 1);
+            if (this.dreams.has(id)) await this._persist();
+            break;
+          }
+          // Mid-run budget watchdog: pause active task immediately if intermediate turns exceed maxBudgetUsd
+          let midRunBudgetHit = false;
+          const activeProvider = provMap?.get(task.providerId || dream.providerId);
+          const unsubBudget = (!dream.localOnly && Number(dream.maxBudgetUsd) > 0 && typeof this.runtime?.subscribeStream === 'function')
+            ? this.runtime.subscribeStream(task.id, (delta) => {
+                if (midRunBudgetHit || !delta) return;
+                if (delta.type === 'turn_start' || delta.type === 'tool.completed' || delta.type === 'usage_checkpoint') {
+                  const liveEvents = this.runtime.store?.getEvents?.(task.id) || [];
+                  const eventsForCheck = delta.type === 'usage_checkpoint' && delta.usage
+                    ? [...liveEvents, { type: 'model.response', data: { providerId: delta.providerId || task.providerId || dream.providerId, response: { usage: delta.usage } } }]
+                    : liveEvents;
+                  const { costUsd } = computeTaskSpendUsd(eventsForCheck, activeProvider, task.providerId || dream.providerId, provMap);
+                  if ((Number(dream.spentUsd || 0) + costUsd) >= Number(dream.maxBudgetUsd)) {
+                    midRunBudgetHit = true;
+                    try { this.runtime.pause(task.id); } catch {}
+                  }
+                }
+              })
+            : null;
+          let done;
+          try {
+            done = await this.runtime.run(task.id);
+          } finally {
+            try { unsubBudget?.(); } catch {}
+          }
+          // Checkpoint cycle outputs in git so every cycle's work is durably preserved
+          await gitCommit(workspace, { message: `Dream cycle ${cycleIndex}` }).catch(() => {});
+          if (controller.abort || dream.status !== 'running') {
+            dream.currentCycle = Math.max(0, cycleIndex - 1);
+            if (this.dreams.has(id)) await this._persist();
+            break;
+          }
           const latest = this.runtime.store?.latestModelResponse?.(task.id);
           const rawReply = String(latest?.text || latest?.content || latest?.summary || done?.summary || '').trim();
+          const usedProviderId = done?.providerId || dream.providerId || 'auto';
+          const usedProvider = provMap?.get(usedProviderId) || activeProvider;
+          let cycleCostUsd = Number(done?.usage?.costUsd ?? done?.accounting?.costUsd ?? done?.costUsd ?? 0);
+          if ((!Number.isFinite(cycleCostUsd) || cycleCostUsd <= 0) && !dream.localOnly) {
+            const taskEvents = this.runtime.store?.getEvents?.(task.id) || [];
+            const computed = computeTaskSpendUsd(taskEvents, usedProvider, usedProviderId, provMap);
+            if (computed.inTok === 0 && computed.outTok === 0 && (prompt.length || rawReply.length)) {
+              const { inputPer1M, outputPer1M } = resolveModelPricing(usedProvider, usedProviderId);
+              cycleCostUsd = ((Math.ceil(prompt.length / 4) * inputPer1M) + (Math.ceil(rawReply.length / 4) * outputPer1M)) / 1_000_000;
+            } else {
+              cycleCostUsd = computed.costUsd;
+            }
+          }
+          if (Number.isFinite(cycleCostUsd) && cycleCostUsd > 0) {
+            dream.spentUsd = Math.round(((Number(dream.spentUsd) || 0) + cycleCostUsd) * 100000) / 100000;
+          }
           const snippet = rawReply.slice(0, 900);
           const summaryLine = rawReply.split(/\r?\n/).find(l => l.trim().length > 8)?.replace(/^#+\s*/, '').slice(0, 180) || 'Cycle completed.';
 
+          const cycleFailed = !done || ['failed', 'blocked', 'paused_budget', 'cancelled'].includes(done.status);
           cycleRecord = {
             index: cycleIndex,
             taskId: task.id,
-            status: done?.status === 'failed' ? 'failed' : 'completed',
+            status: midRunBudgetHit ? 'paused_budget' : (cycleFailed ? 'failed' : 'completed'),
             providerId: done?.providerId || dream.providerId || 'auto',
             durationSec: Math.max(1, Math.round((Date.now() - cycleStarted) / 1000)),
-            summary: summaryLine,
+            summary: midRunBudgetHit
+              ? `Paused mid-cycle at budget cap ($${Number(dream.spentUsd || 0).toFixed(2)} / $${Number(dream.maxBudgetUsd).toFixed(2)}).`
+              : (cycleFailed ? (done?.blocker?.message || summaryLine || `Cycle ended with status ${done?.status || 'failed'}.`) : summaryLine),
             at: new Date().toISOString(),
           };
           dream.cycles = [...(dream.cycles || []).slice(-(MAX_CYCLE_LOG - 1)), cycleRecord];
-          if (snippet) {
+          if (!cycleFailed && snippet) {
             const entry = `\n### Cycle ${cycleIndex}\n${snippet}\n`;
             dream.notebook = (`${dream.notebook || ''}${entry}`).slice(-MAX_NOTEBOOK_CHARS);
+          }
+          const budgetExhaustedNow = !dream.localOnly && Number(dream.maxBudgetUsd) > 0 && (Number(dream.spentUsd) || 0) >= Number(dream.maxBudgetUsd);
+          if (midRunBudgetHit || budgetExhaustedNow) {
+            dream.status = 'completed';
+            dream.pauseReason = `Reached max budget cap ($${Number(dream.spentUsd || 0).toFixed(2)} / $${Number(dream.maxBudgetUsd).toFixed(2)}).`;
+            dream.finishedAt = new Date().toISOString();
+            dream.updatedAt = dream.finishedAt;
+            dream.morningReport = buildMorningReport(dream);
+            dream.unreadReport = true;
+            await this._persist();
+            break;
+          }
+          // Auto-pause after 2 consecutive failures (both thrown errors and resolved failed/blocked/budget tasks)
+          const recentTry = dream.cycles.slice(-2);
+          if (recentTry.length >= 2 && recentTry.every(c => c.status === 'failed')) {
+            dream.status = 'paused';
+            dream.pauseReason = `Auto-paused after 2 consecutive cycle failures: ${cycleRecord.summary}`;
+            dream.morningReport = buildMorningReport(dream);
+            dream.unreadReport = true;
+            dream.updatedAt = new Date().toISOString();
+            await this._persist();
+            break;
           }
           dream.morningReport = buildMorningReport(dream);
           dream.updatedAt = new Date().toISOString();
@@ -781,15 +1071,23 @@ export class DreamManager {
         if (controller.abort) break;
         const cooldownMs = dream.pace === 'full_send' ? 3000 : 25000;
         await new Promise((resolve) => {
+          controller.wake = () => {
+            controller.wake = null;
+            resolve();
+          };
           controller.timer = setTimeout(() => {
             controller.timer = null;
-            resolve();
+            controller.wake?.();
           }, cooldownMs);
           controller.timer.unref?.();
         });
       }
     } finally {
-      this.activeLoops.delete(id);
+      controller.settled = true;
+      controller.wake = null;
+      if (this.activeLoops.get(id) === controller) {
+        this.activeLoops.delete(id);
+      }
       this._syncCaffeinate();
     }
   }
@@ -797,7 +1095,11 @@ export class DreamManager {
   async shutdown() {
     for (const [id, controller] of this.activeLoops.entries()) {
       controller.abort = true;
-      if (controller.timer) clearTimeout(controller.timer);
+      if (controller.timer) {
+        clearTimeout(controller.timer);
+        controller.timer = null;
+      }
+      controller.wake?.();
       const d = this.dreams.get(id);
       if (d && d.status === 'running') {
         d.status = 'paused';

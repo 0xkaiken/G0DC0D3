@@ -35,11 +35,25 @@
   let selectedLocalProviderId = '';
   let pace = 'quiet';
   let maxCycles = 12;
+  let maxHoursDraft = '6';
+  let maxBudgetDraft = '1';
   let goalDraft = '';
   let creatingDream = false;
   let expandedReportId = null;
+  const busyActions = new Set();
+  async function runLocked(key, fn) {
+    if (busyActions.has(key)) return;
+    busyActions.add(key);
+    try {
+      return await fn();
+    } finally {
+      busyActions.delete(key);
+    }
+  }
 
   // Twin state
+  let twinSummaryDraft = null;
+  let twinDirectivesDraft = null;
   let twinSuggestions = null;
   let twinBusy = false;
 
@@ -98,11 +112,27 @@
     }
   }
 
-  async function refresh() {
+  let lastOverviewSig = '';
+  async function refresh({ fromPoll = false } = {}) {
     try {
-      overview = await req('/api/loops/overview');
+      const nextOverview = await req('/api/loops/overview');
+      const nextSig = JSON.stringify(nextOverview);
+      overview = nextOverview;
       updateSidebarBadge(overview);
-      if (isOpen) render();
+      if (isOpen) {
+        if (fromPoll && nextSig === lastOverviewSig) return;
+        // Never wipe user typing or steal keyboard focus during background 5s poll
+        const view = rootEl();
+        const active = document.activeElement;
+        const isTextInput = active && (active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || (active.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit'].includes(active.type)));
+        const userEditing = Boolean(fromPoll && view && isTextInput && view.contains(active));
+        if (!userEditing) {
+          lastOverviewSig = nextSig;
+          render();
+        }
+      } else {
+        lastOverviewSig = nextSig;
+      }
     } catch {
       // Quietly retry on next poll
     }
@@ -111,7 +141,7 @@
   function startPolling() {
     stopPolling();
     pollTimer = setInterval(() => {
-      if (isOpen && !document.hidden) void refresh();
+      if (isOpen && !document.hidden) void refresh({ fromPoll: true });
     }, 5000);
   }
 
@@ -122,9 +152,11 @@
     }
   }
 
-  function open(tab = '') {
-    if (tab && ['dreams', 'schedules', 'northstar', 'twin'].includes(tab)) {
-      activeTab = tab;
+  function open(tabOrOpts = '') {
+    const rawTab = typeof tabOrOpts === 'object' && tabOrOpts !== null ? tabOrOpts.tab : tabOrOpts;
+    const normalized = rawTab === 'autopilot' ? 'twin' : rawTab;
+    if (normalized && ['dreams', 'schedules', 'northstar', 'twin'].includes(normalized)) {
+      activeTab = normalized;
     }
     isOpen = true;
     document.body.classList.add('is-loops-view');
@@ -206,7 +238,7 @@
           ${recs.map((m) => `
             <div class="loops-rec-item ${m.topPick ? 'is-top-pick' : ''}">
               <div class="loops-rec-top">
-                <strong class="loops-rec-name">${esc(m.label)}</strong>
+                <strong class="loops-rec-name">${window.G0DModelIcons ? window.G0DModelIcons.svg(m.ollamaTag || m.id || m.label, { size: 14 }) : ''}<span>${esc(m.label)}</span></strong>
                 <span class="loops-rec-size">${esc(m.sizeGb)} GB</span>
               </div>
               <div class="loops-rec-badges">
@@ -249,12 +281,13 @@
 
         <div class="loops-preset-row" role="group" aria-label="Dream presets">
           ${presets.map(p => `
-            <button type="button" class="loops-preset-btn ${p.id === selectedPresetId ? 'is-selected' : ''}" data-loops-preset="${esc(p.id)}">
+            <button type="button" class="loops-preset-btn ${p.id === selectedPresetId ? 'is-selected' : ''}" data-loops-preset="${esc(p.id)}" aria-pressed="${p.id === selectedPresetId ? 'true' : 'false'}" title="${esc(p.description || '')}">
               <span aria-hidden="true">${esc(p.icon)}</span>
               <span>${esc(p.label)}</span>
             </button>
           `).join('')}
         </div>
+        ${activePreset?.description ? `<p class="loops-preset-desc">${esc(activePreset.description)}</p>` : ''}
 
         <label class="loops-field">
           <span>What should GODMODƎ chase while you sleep?</span>
@@ -267,16 +300,21 @@
           <div class="loops-control-group">
             <span class="loops-control-label">Pace</span>
             <div class="loops-seg" role="group" aria-label="Dream pace">
-              <button type="button" class="loops-seg-btn ${pace === 'quiet' ? 'is-active' : ''}" data-loops-pace="quiet">Quiet</button>
-              <button type="button" class="loops-seg-btn ${pace === 'full_send' ? 'is-active' : ''}" data-loops-pace="full_send">Full Send</button>
+              <button type="button" class="loops-seg-btn ${pace === 'quiet' ? 'is-active' : ''}" data-loops-pace="quiet" aria-pressed="${pace === 'quiet' ? 'true' : 'false'}">Quiet</button>
+              <button type="button" class="loops-seg-btn ${pace === 'full_send' ? 'is-active' : ''}" data-loops-pace="full_send" aria-pressed="${pace === 'full_send' ? 'true' : 'false'}">Full Send</button>
             </div>
           </div>
           <div class="loops-control-group">
             <span class="loops-control-label">Cycles</span>
             <div class="loops-seg" role="group" aria-label="Max cycles">
-              ${[6, 12, 24].map(n => `<button type="button" class="loops-seg-btn ${maxCycles === n ? 'is-active' : ''}" data-loops-cycles="${n}">${n}</button>`).join('')}
+              ${[6, 12, 24].map(n => `<button type="button" class="loops-seg-btn ${maxCycles === n ? 'is-active' : ''}" data-loops-cycles="${n}" aria-pressed="${maxCycles === n ? 'true' : 'false'}">${n}</button>`).join('')}
             </div>
           </div>
+          <label class="loops-inline-num">
+            <span class="loops-control-label">Max hrs</span>
+            <input type="number" id="loops-dream-hours" min="0.25" max="24" step="0.5" value="${esc(maxHoursDraft)}" aria-label="Max Dream hours">
+          </label>
+          ${!localOnly ? `<label class="loops-inline-num"><span class="loops-control-label">Max USD</span><input type="number" id="loops-dream-budget" min="0.1" max="50" step="0.5" value="${esc(maxBudgetDraft)}" aria-label="Max Dream budget in USD"></label>` : ''}
           <button type="button" class="button button-primary loops-start-btn" id="loops-start-dream-btn" ${creatingDream ? 'disabled' : ''}>
             ${creatingDream ? 'Starting…' : '☾ Start Dreaming'}
           </button>
@@ -308,7 +346,9 @@
                   <div class="loops-item-actions">
                     ${d.status === 'running'
                       ? `<button type="button" class="button button-quiet loops-mini-btn" data-dream-pause="${esc(d.id)}">Pause</button>`
-                      : `<button type="button" class="button button-quiet loops-mini-btn" data-dream-resume="${esc(d.id)}">Resume</button>`
+                      : (d.status !== 'completed'
+                        ? `<button type="button" class="button button-quiet loops-mini-btn" data-dream-resume="${esc(d.id)}">Resume</button>`
+                        : '')
                     }
                     ${d.morningReport ? `<button type="button" class="button button-quiet loops-mini-btn" data-dream-report="${esc(d.id)}">${expandedReportId === d.id ? 'Hide Report' : 'Morning Report'}</button>` : ''}
                     ${d.lastTaskId ? `<button type="button" class="button button-quiet loops-mini-btn" data-loops-open-task="${esc(d.lastTaskId)}">Open Thread</button>` : ''}
@@ -407,53 +447,80 @@
   }
 
   function renderTwinTab() {
-    const twin = overview?.twin || { enabled: false, mode: 'off', maxAutopilotTurns: 3, turnsUsedToday: 0, profile: {} };
+    const twin = overview?.twin || { profile: {} };
     const profile = twin.profile || {};
     const directivesText = (profile.styleDirectives || []).join('\n');
+    const autopilots = Array.isArray(overview?.autopilots) ? overview.autopilots : [];
+    const activeApCount = autopilots.filter(a => a.autopilot?.active).length;
 
-    return `
+    const apCardHtml = `
       <section class="loops-card">
         <div class="loops-card-head">
           <div>
-            <h3>◈ Overseer Twin (Autopilot Prototype)</h3>
-            <p>100% local, opt-in digital twin trained on your own prompting cadence. Start in <strong>Shadow</strong> mode for suggestions, or enable bounded <strong>Autopilot</strong>.</p>
+            <h3>∞ Conversation Autopilots</h3>
+            <p>Right-click any conversation in the sidebar (or type <code>/autopilot</code> or ask your agent) to self-prompt for 1h–12h or until a milestone is met.</p>
           </div>
-          <span class="loops-pill ${twin.enabled ? 'is-ok' : ''}">${esc(twin.mode)}</span>
+          <span class="loops-pill ${activeApCount > 0 ? 'is-ok' : ''}">${activeApCount} active</span>
+        </div>
+        ${!autopilots.length
+          ? '<p class="loops-empty">No conversation autopilots configured yet. Right-click any chat in the sidebar → <strong>Autopilot…</strong> to start one.</p>'
+          : `<div class="loops-autopilot-list">${autopilots.map(item => {
+              const ap = item.autopilot || {};
+              const remLabel = typeof window.G0DAutopilot?.formatRemaining === 'function'
+                ? window.G0DAutopilot.formatRemaining(ap.expiresAt)
+                : '<1m';
+              return `<article class="loops-item ${ap.active ? 'is-running' : ''}">
+                <div class="loops-item-head">
+                  <div class="loops-item-title-row">
+                    <strong>${esc(item.title)}</strong>
+                    <span class="loops-pill ${ap.active ? 'is-ok' : ''}">${esc(ap.active ? `Running · ${remLabel} left` : ap.status || 'stopped')}</span>
+                  </div>
+                  <div class="loops-item-actions">
+                    <button type="button" class="button button-quiet loops-mini-btn" data-loops-open-task="${esc(item.taskId)}">Open Chat ↗</button>
+                    <button type="button" class="button button-quiet loops-mini-btn" data-loops-ap-config="${esc(item.taskId)}">Configure</button>
+                    ${ap.active ? `<button type="button" class="button button-secondary loops-mini-btn" data-loops-ap-stop="${esc(item.taskId)}">Stop</button>` : ''}
+                  </div>
+                </div>
+                <p class="loops-item-meta">${esc(ap.milestone || `Time-boxed ${ap.durationMinutes || 60}m continuous improvement loop`)}</p>
+                <div class="loops-twin-stats">
+                  <span class="loops-pill">Turns: ${esc(ap.turnsCompleted || 0)} / ${esc(ap.maxTurns || 40)}</span>
+                  <span class="loops-pill">${ap.useTwin ? '◈ Overseer Twin' : 'Goal Prompter'}</span>
+                  ${ap.stopReason ? `<span class="loops-pill">${esc(ap.stopReason)}</span>` : ''}
+                </div>
+              </article>`;
+            }).join('')}</div>`
+        }
+      </section>
+    `;
+
+    return `
+      ${apCardHtml}
+      <section class="loops-card">
+        <div class="loops-card-head">
+          <div>
+            <h3>◈ Overseer Twin (Prompting Persona)</h3>
+            <p>100% local voice &amp; engineering-standards profile learned from your chat history. Powers <strong>Conversation Autopilot</strong> above whenever Twin prompting is enabled, and previews in-voice next prompts below.</p>
+          </div>
+          <span class="loops-pill ${window.G0DAutopilot?.hasReadyTwinProfile?.(twin) ? 'is-ok' : ''}">${window.G0DAutopilot?.hasReadyTwinProfile?.(twin) ? 'persona ready' : 'not synthesized'}</span>
         </div>
 
         <div class="loops-controls-row">
-          <div class="loops-control-group">
-            <span class="loops-control-label">Mode</span>
-            <div class="loops-seg" role="group" aria-label="Overseer Twin mode">
-              <button type="button" class="loops-seg-btn ${twin.mode === 'off' ? 'is-active' : ''}" data-twin-mode="off">Off</button>
-              <button type="button" class="loops-seg-btn ${twin.mode === 'shadow' ? 'is-active' : ''}" data-twin-mode="shadow">Shadow</button>
-              <button type="button" class="loops-seg-btn ${twin.mode === 'autopilot' ? 'is-active' : ''}" data-twin-mode="autopilot">Autopilot</button>
-            </div>
-          </div>
-          <label class="loops-inline-num">
-            <span>Turn cap</span>
-            <input type="number" id="loops-twin-cap" min="1" max="10" value="${esc(twin.maxAutopilotTurns || 3)}">
-          </label>
           <button type="button" class="button loops-outline-btn loops-mini-btn" data-loops-action="twin-synthesize" ${twinBusy ? 'disabled' : ''}>
             ${twinBusy ? 'Analyzing…' : '✦ Synthesize My Style'}
           </button>
-        </div>
-
-        <div class="loops-twin-stats">
           <span class="loops-pill">Samples: ${esc(profile.sampleCount || 0)}</span>
           <span class="loops-pill">Effort: ${esc(profile.preferredEffort || 'medium')}</span>
-          <span class="loops-pill">Turns today: ${esc(twin.turnsUsedToday || 0)} / ${esc(twin.maxAutopilotTurns || 3)}</span>
           ${(profile.favoriteCommands || []).map(c => `<span class="loops-pill">${esc(c)}</span>`).join('')}
         </div>
 
         <label class="loops-field">
           <span>Synthesized Persona Summary (editable)</span>
-          <textarea id="loops-twin-summary" rows="2">${esc(profile.personaSummary || '')}</textarea>
+          <textarea id="loops-twin-summary" rows="2">${esc(twinSummaryDraft ?? profile.personaSummary ?? '')}</textarea>
         </label>
 
         <label class="loops-field">
           <span>Style Directives (one per line)</span>
-          <textarea id="loops-twin-directives" rows="4">${esc(directivesText)}</textarea>
+          <textarea id="loops-twin-directives" rows="4">${esc(twinDirectivesDraft ?? directivesText)}</textarea>
         </label>
 
         <div class="loops-controls-row">
@@ -470,10 +537,7 @@
                   <span class="loops-pill">${esc(s.label)}</span>
                   <p>${esc(s.prompt)}</p>
                 </div>
-                ${twin.mode === 'autopilot' && twinSuggestions.taskId
-                  ? `<button type="button" class="button button-primary loops-mini-btn" data-twin-send="${idx}">Send Twin Turn</button>`
-                  : `<button type="button" class="button button-quiet loops-mini-btn" data-twin-copy="${idx}">Copy</button>`
-                }
+                <button type="button" class="button button-quiet loops-mini-btn" data-twin-copy="${idx}">Copy</button>
               </div>
             `).join('')}
           </div>
@@ -491,9 +555,28 @@
     const schedCount = overview?.schedules?.length || 0;
     const nsCount = overview?.northstar?.length || 0;
 
-    // Preserve active textarea draft if user is typing in goal box
+    // Preserve active textarea draft, scrollTop, and focused control across re-renders
     const existingGoal = document.getElementById('loops-dream-goal');
     if (existingGoal) goalDraft = existingGoal.value;
+    const prevViewScroll = view.scrollTop || 0;
+    const prevBodyScroll = view.querySelector('.loops-body')?.scrollTop || 0;
+    const prevReportScroll = view.querySelector('.loops-report-pre')?.scrollTop || 0;
+    let restoreFocusSelector = '';
+    const activeEl = document.activeElement;
+    if (activeEl && view.contains(activeEl)) {
+      if (activeEl.id) restoreFocusSelector = `#${CSS.escape(activeEl.id)}`;
+      else if (activeEl.dataset?.loopsTab) restoreFocusSelector = `[data-loops-tab="${CSS.escape(activeEl.dataset.loopsTab)}"]`;
+      else if (activeEl.dataset?.loopsPreset) restoreFocusSelector = `[data-loops-preset="${CSS.escape(activeEl.dataset.loopsPreset)}"]`;
+      else if (activeEl.dataset?.loopsPace) restoreFocusSelector = `[data-loops-pace="${CSS.escape(activeEl.dataset.loopsPace)}"]`;
+      else if (activeEl.dataset?.loopsCycles) restoreFocusSelector = `[data-loops-cycles="${CSS.escape(activeEl.dataset.loopsCycles)}"]`;
+      else if (activeEl.dataset?.dreamPause) restoreFocusSelector = `[data-dream-pause="${CSS.escape(activeEl.dataset.dreamPause)}"], [data-dream-resume="${CSS.escape(activeEl.dataset.dreamPause)}"]`;
+      else if (activeEl.dataset?.dreamResume) restoreFocusSelector = `[data-dream-resume="${CSS.escape(activeEl.dataset.dreamResume)}"], [data-dream-pause="${CSS.escape(activeEl.dataset.dreamResume)}"]`;
+      else if (activeEl.dataset?.dreamReport) restoreFocusSelector = `[data-dream-report="${CSS.escape(activeEl.dataset.dreamReport)}"]`;
+      else if (activeEl.dataset?.schedToggle) restoreFocusSelector = `[data-sched-toggle="${CSS.escape(activeEl.dataset.schedToggle)}"]`;
+      else if (activeEl.dataset?.schedRun) restoreFocusSelector = `[data-sched-run="${CSS.escape(activeEl.dataset.schedRun)}"]`;
+      else if (activeEl.dataset?.nsPause) restoreFocusSelector = `[data-ns-pause="${CSS.escape(activeEl.dataset.nsPause)}"], [data-ns-resume="${CSS.escape(activeEl.dataset.nsPause)}"]`;
+      else if (activeEl.dataset?.nsResume) restoreFocusSelector = `[data-ns-resume="${CSS.escape(activeEl.dataset.nsResume)}"], [data-ns-pause="${CSS.escape(activeEl.dataset.nsResume)}"]`;
+    }
 
     view.innerHTML = `
       <div class="loops-shell">
@@ -509,13 +592,13 @@
         </header>
 
         <nav class="loops-tabs" role="tablist" aria-label="Loops sections">
-          <button type="button" role="tab" aria-selected="${activeTab === 'dreams'}" class="loops-tab ${activeTab === 'dreams' ? 'is-active' : ''}" data-loops-tab="dreams">☾ Dreams <span class="loops-tab-count">${dreamsCount}</span></button>
-          <button type="button" role="tab" aria-selected="${activeTab === 'schedules'}" class="loops-tab ${activeTab === 'schedules' ? 'is-active' : ''}" data-loops-tab="schedules">Schedules <span class="loops-tab-count">${schedCount}</span></button>
-          <button type="button" role="tab" aria-selected="${activeTab === 'northstar'}" class="loops-tab ${activeTab === 'northstar' ? 'is-active' : ''}" data-loops-tab="northstar">★ North Star <span class="loops-tab-count">${nsCount}</span></button>
-          <button type="button" role="tab" aria-selected="${activeTab === 'twin'}" class="loops-tab ${activeTab === 'twin' ? 'is-active' : ''}" data-loops-tab="twin">◈ Autopilot</button>
+          <button type="button" role="tab" id="loops-tab-dreams" aria-controls="loops-tabpanel" aria-selected="${activeTab === 'dreams'}" tabindex="${activeTab === 'dreams' ? '0' : '-1'}" class="loops-tab ${activeTab === 'dreams' ? 'is-active' : ''}" data-loops-tab="dreams">☾ Dreams <span class="loops-tab-count">${dreamsCount}</span></button>
+          <button type="button" role="tab" id="loops-tab-schedules" aria-controls="loops-tabpanel" aria-selected="${activeTab === 'schedules'}" tabindex="${activeTab === 'schedules' ? '0' : '-1'}" class="loops-tab ${activeTab === 'schedules' ? 'is-active' : ''}" data-loops-tab="schedules">Schedules <span class="loops-tab-count">${schedCount}</span></button>
+          <button type="button" role="tab" id="loops-tab-northstar" aria-controls="loops-tabpanel" aria-selected="${activeTab === 'northstar'}" tabindex="${activeTab === 'northstar' ? '0' : '-1'}" class="loops-tab ${activeTab === 'northstar' ? 'is-active' : ''}" data-loops-tab="northstar">★ North Star <span class="loops-tab-count">${nsCount}</span></button>
+          <button type="button" role="tab" id="loops-tab-twin" aria-controls="loops-tabpanel" aria-selected="${activeTab === 'twin'}" tabindex="${activeTab === 'twin' ? '0' : '-1'}" class="loops-tab ${activeTab === 'twin' ? 'is-active' : ''}" data-loops-tab="twin">◈ Autopilot</button>
         </nav>
 
-        <div class="loops-body">
+        <div class="loops-body" id="loops-tabpanel" role="tabpanel" aria-labelledby="loops-tab-${esc(activeTab)}">
           ${activeTab === 'dreams' ? renderDreamsTab() : ''}
           ${activeTab === 'schedules' ? renderSchedulesTab() : ''}
           ${activeTab === 'northstar' ? renderNorthStarTab() : ''}
@@ -523,7 +606,37 @@
         </div>
       </div>
     `;
+    if (prevViewScroll > 0) view.scrollTop = prevViewScroll;
+    const newBody = view.querySelector('.loops-body');
+    if (newBody && prevBodyScroll > 0) newBody.scrollTop = prevBodyScroll;
+    const newReport = view.querySelector('.loops-report-pre');
+    if (newReport && prevReportScroll > 0) newReport.scrollTop = prevReportScroll;
+    if (restoreFocusSelector) {
+      view.querySelector(restoreFocusSelector)?.focus({ preventScroll: true });
+    }
   }
+
+  document.addEventListener('keydown', (event) => {
+    const view = rootEl();
+    if (!view || !isOpen || !view.contains(event.target)) return;
+    const tab = event.target.closest?.('.loops-tab[role="tab"]');
+    if (!tab) return;
+    const tabs = [...view.querySelectorAll('.loops-tab[role="tab"]')];
+    const idx = tabs.indexOf(tab);
+    if (idx < 0) return;
+    let nextIdx = -1;
+    if (event.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+    else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    else if (event.key === 'Home') nextIdx = 0;
+    else if (event.key === 'End') nextIdx = tabs.length - 1;
+    if (nextIdx >= 0) {
+      event.preventDefault();
+      const nextTab = tabs[nextIdx];
+      activeTab = nextTab.dataset.loopsTab || activeTab;
+      render();
+      view.querySelector(`[data-loops-tab="${CSS.escape(activeTab)}"]`)?.focus();
+    }
+  });
 
   document.addEventListener('change', (event) => {
     const view = rootEl();
@@ -540,6 +653,14 @@
   document.addEventListener('input', (event) => {
     if (event.target?.id === 'loops-dream-goal') {
       goalDraft = event.target.value;
+    } else if (event.target?.id === 'loops-dream-hours') {
+      maxHoursDraft = event.target.value;
+    } else if (event.target?.id === 'loops-dream-budget') {
+      maxBudgetDraft = event.target.value;
+    } else if (event.target?.id === 'loops-twin-summary') {
+      twinSummaryDraft = event.target.value;
+    } else if (event.target?.id === 'loops-twin-directives') {
+      twinDirectivesDraft = event.target.value;
     }
   });
 
@@ -612,6 +733,8 @@
         window.toast?.('Enter a goal for your Dream loop.');
         return;
       }
+      const maxHours = Math.max(0.25, Math.min(24, Number(document.getElementById('loops-dream-hours')?.value || maxHoursDraft) || 6));
+      const maxBudgetUsd = localOnly ? 0 : Math.max(0.1, Math.min(50, Number(document.getElementById('loops-dream-budget')?.value || maxBudgetDraft) || 1.0));
       creatingDream = true;
       render();
       try {
@@ -624,6 +747,8 @@
             providerId: localOnly ? selectedLocalProviderId : '',
             pace,
             maxCycles,
+            maxHours,
+            maxBudgetUsd,
             autoStart: true,
           }),
         });
@@ -641,31 +766,51 @@
 
     const pauseDreamId = event.target.closest('[data-dream-pause]')?.dataset.dreamPause;
     if (pauseDreamId) {
-      await req(`/api/dreams/${encodeURIComponent(pauseDreamId)}/pause`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
-      await refresh();
+      await runLocked(`dream:${pauseDreamId}`, async () => {
+        await req(`/api/dreams/${encodeURIComponent(pauseDreamId)}/pause`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
+        await refresh();
+      });
       return;
     }
 
     const resumeDreamId = event.target.closest('[data-dream-resume]')?.dataset.dreamResume;
     if (resumeDreamId) {
-      await req(`/api/dreams/${encodeURIComponent(resumeDreamId)}/resume`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
-      await refresh();
+      await runLocked(`dream:${resumeDreamId}`, async () => {
+        await req(`/api/dreams/${encodeURIComponent(resumeDreamId)}/resume`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
+        await refresh();
+      });
       return;
     }
 
     const reportDreamId = event.target.closest('[data-dream-report]')?.dataset.dreamReport;
     if (reportDreamId) {
       expandedReportId = expandedReportId === reportDreamId ? null : reportDreamId;
-      await req(`/api/dreams/${encodeURIComponent(reportDreamId)}/read-report`, { method: 'POST', body: '{}' }).catch(() => {});
-      await refresh();
+      render();
+      await runLocked(`report:${reportDreamId}`, async () => {
+        await req(`/api/dreams/${encodeURIComponent(reportDreamId)}/read-report`, { method: 'POST', body: '{}' }).catch(() => {});
+        await refresh();
+      });
       return;
     }
 
     const delDreamId = event.target.closest('[data-dream-delete]')?.dataset.dreamDelete;
     if (delDreamId) {
-      await req(`/api/dreams/${encodeURIComponent(delDreamId)}`, { method: 'DELETE', body: '{}' }).catch(e => window.toast?.(e.message));
-      if (expandedReportId === delDreamId) expandedReportId = null;
-      await refresh();
+      await runLocked(`dream:${delDreamId}`, async () => {
+        const dreamList = Array.isArray(overview?.dreams) ? overview.dreams : (overview?.dreams?.items || []);
+        const targetDream = dreamList.find(d => d.id === delDreamId);
+        const ok = typeof window.confirmAction === 'function'
+          ? await window.confirmAction({ title: 'Delete Dream?', message: `Permanently delete "${targetDream?.title || 'this Dream'}" and its Morning Report?`, confirmLabel: 'Delete', danger: true })
+          : window.confirm(`Permanently delete "${targetDream?.title || 'this Dream'}" and its Morning Report?`);
+        if (!ok) return;
+        try {
+          await req(`/api/dreams/${encodeURIComponent(delDreamId)}`, { method: 'DELETE', body: '{}' });
+          if (expandedReportId === delDreamId) expandedReportId = null;
+          window.toast?.('Dream deleted.');
+          await refresh();
+        } catch (e) {
+          window.toast?.(e?.message || 'Could not delete Dream.');
+        }
+      });
       return;
     }
 
@@ -676,43 +821,66 @@
       return;
     }
 
+    const apConfigTaskId = event.target.closest('[data-loops-ap-config]')?.dataset.loopsApConfig;
+    if (apConfigTaskId) {
+      window.G0DAutopilot?.open?.(apConfigTaskId);
+      return;
+    }
+
+    const apStopTaskId = event.target.closest('[data-loops-ap-stop]')?.dataset.loopsApStop;
+    if (apStopTaskId) {
+      await runLocked(`ap-stop:${apStopTaskId}`, async () => {
+        if (typeof window.G0DAutopilot?.stop === 'function') {
+          await window.G0DAutopilot.stop(apStopTaskId);
+        } else {
+          await req(`/api/tasks/${encodeURIComponent(apStopTaskId)}/autopilot`, { method: 'DELETE', body: '{}' }).catch(e => window.toast?.(e.message));
+          window.toast?.('Conversation Autopilot stopped.');
+          await refresh();
+        }
+      });
+      return;
+    }
+
     const schedToggleBtn = event.target.closest('[data-sched-toggle]');
     if (schedToggleBtn) {
       const id = schedToggleBtn.dataset.schedToggle;
       const enabled = schedToggleBtn.dataset.schedEnabled === '1';
-      await req(`/api/schedules/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ enabled: !enabled }) }).catch(e => window.toast?.(e.message));
-      await refresh();
+      await runLocked(`sched:${id}`, async () => {
+        await req(`/api/schedules/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ enabled: !enabled }) }).catch(e => window.toast?.(e.message));
+        await refresh();
+      });
       return;
     }
 
     const schedRunId = event.target.closest('[data-sched-run]')?.dataset.schedRun;
     if (schedRunId) {
-      await req(`/api/schedules/${encodeURIComponent(schedRunId)}/run`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
-      window.toast?.('Scheduled job triggered.');
-      await refresh();
+      await runLocked(`sched-run:${schedRunId}`, async () => {
+        try {
+          await req(`/api/schedules/${encodeURIComponent(schedRunId)}/run`, { method: 'POST', body: '{}' });
+          window.toast?.('Scheduled job triggered.');
+          await refresh();
+        } catch (e) {
+          window.toast?.(e?.message || 'Could not trigger scheduled job.');
+        }
+      });
       return;
     }
 
     const nsPauseId = event.target.closest('[data-ns-pause]')?.dataset.nsPause;
     if (nsPauseId) {
-      await req(`/api/northstar/${encodeURIComponent(nsPauseId)}/pause`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
-      await refresh();
+      await runLocked(`ns:${nsPauseId}`, async () => {
+        await req(`/api/northstar/${encodeURIComponent(nsPauseId)}/pause`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
+        await refresh();
+      });
       return;
     }
 
     const nsResumeId = event.target.closest('[data-ns-resume]')?.dataset.nsResume;
     if (nsResumeId) {
-      await req(`/api/northstar/${encodeURIComponent(nsResumeId)}/resume`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
-      await refresh();
-      return;
-    }
-
-    const twinModeBtn = event.target.closest('[data-twin-mode]');
-    if (twinModeBtn) {
-      const mode = twinModeBtn.dataset.twinMode;
-      await req('/api/twin', { method: 'PATCH', body: JSON.stringify({ mode }) }).catch(e => window.toast?.(e.message));
-      window.toast?.(`Overseer Twin set to ${mode}.`);
-      await refresh();
+      await runLocked(`ns:${nsResumeId}`, async () => {
+        await req(`/api/northstar/${encodeURIComponent(nsResumeId)}/resume`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
+        await refresh();
+      });
       return;
     }
 
@@ -720,24 +888,12 @@
     if (twinCopyIdx !== undefined) {
       const text = twinSuggestions?.suggestions?.[Number(twinCopyIdx)]?.prompt || '';
       if (text && navigator.clipboard) {
-        await navigator.clipboard.writeText(text).catch(() => {});
-        window.toast?.('Copied Twin prompt suggestion.');
-      }
-      return;
-    }
-
-    const twinSendIdx = event.target.closest('[data-twin-send]')?.dataset.twinSend;
-    if (twinSendIdx !== undefined) {
-      const text = twinSuggestions?.suggestions?.[Number(twinSendIdx)]?.prompt || '';
-      try {
-        await req('/api/twin/step', {
-          method: 'POST',
-          body: JSON.stringify({ taskId: twinSuggestions?.taskId, prompt: text }),
-        });
-        window.toast?.('Sent bounded Twin turn.');
-        await refresh();
-      } catch (err) {
-        window.toast?.(err.message || 'Could not send Twin turn.');
+        try {
+          await navigator.clipboard.writeText(text);
+          window.toast?.('Copied Twin prompt suggestion.');
+        } catch {
+          window.toast?.('Could not access clipboard.');
+        }
       }
       return;
     }
@@ -746,9 +902,15 @@
     if (action === 'close-loops') {
       close();
     } else if (action === 'pause-all') {
-      await req('/api/loops/pause-all', { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
-      window.toast?.('Paused all active Loops.');
-      await refresh();
+      await runLocked('pause-all', async () => {
+        try {
+          await req('/api/loops/pause-all', { method: 'POST', body: '{}' });
+          window.toast?.('Paused all active Loops.');
+          await refresh();
+        } catch (e) {
+          window.toast?.(e?.message || 'Could not pause active Loops.');
+        }
+      });
     } else if (action === 'refresh-hw') {
       await loadHardware(true);
     } else if (action === 'open-schedules-settings') {
@@ -756,10 +918,13 @@
     } else if (action === 'open-northstar-settings') {
       window.openSettingsFromLoops?.('schedules');
     } else if (action === 'twin-synthesize') {
+      if (twinBusy) return;
       twinBusy = true;
       render();
       try {
-        await req('/api/twin/synthesize', { method: 'POST', body: '{}' });
+        const res = await req('/api/twin/synthesize', { method: 'POST', body: '{}' });
+        if (res?.twin) window.G0DAutopilot?.syncTwinState?.(res.twin);
+        twinSummaryDraft = null; twinDirectivesDraft = null;
         window.toast?.('Synthesized your local prompting style.');
         await refresh();
       } catch (err) {
@@ -769,28 +934,36 @@
         render();
       }
     } else if (action === 'twin-save') {
-      const summary = document.getElementById('loops-twin-summary')?.value || '';
-      const directives = (document.getElementById('loops-twin-directives')?.value || '')
-        .split(/\r?\n/)
-        .map(s => s.trim())
-        .filter(Boolean);
-      const cap = Number(document.getElementById('loops-twin-cap')?.value) || 3;
-      await req('/api/twin', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          maxAutopilotTurns: cap,
-          profile: { personaSummary: summary, styleDirectives: directives },
-        }),
-      }).catch(e => window.toast?.(e.message));
-      window.toast?.('Saved Overseer Twin profile.');
-      await refresh();
+      await runLocked('twin-save', async () => {
+        const summary = document.getElementById('loops-twin-summary')?.value || '';
+        const directives = (document.getElementById('loops-twin-directives')?.value || '')
+          .split(/\r?\n/)
+          .map(s => s.trim())
+          .filter(Boolean);
+        try {
+          const res = await req('/api/twin', {
+            method: 'PATCH',
+            body: JSON.stringify({
+              profile: { personaSummary: summary, styleDirectives: directives },
+            }),
+          });
+          if (res?.twin) window.G0DAutopilot?.syncTwinState?.(res.twin);
+          twinSummaryDraft = null; twinDirectivesDraft = null;
+          window.toast?.('Saved Overseer Twin profile.');
+          await refresh();
+        } catch (err) {
+          window.toast?.(err?.message || 'Could not save Overseer Twin profile.');
+        }
+      });
     } else if (action === 'twin-suggest') {
-      try {
-        twinSuggestions = await req('/api/twin/suggest', { method: 'POST', body: JSON.stringify({}) });
-        render();
-      } catch (err) {
-        window.toast?.(err.message || 'Could not generate suggestions.');
-      }
+      await runLocked('twin-suggest', async () => {
+        try {
+          twinSuggestions = await req('/api/twin/suggest', { method: 'POST', body: JSON.stringify({}) });
+          render();
+        } catch (err) {
+          window.toast?.(err.message || 'Could not generate suggestions.');
+        }
+      });
     }
   });
 

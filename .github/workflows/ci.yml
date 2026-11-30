@@ -38,18 +38,33 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / -- true
 
-      - name: Syntax check all runtime, frontend, bench, and script modules
+      - name: Syntax check all runtime, frontend, bench, test, and script modules
+        shell: bash
         run: |
-          for f in src/*.mjs src/routes/*.mjs public/*.js bench/*.mjs scripts/*.mjs; do
+          shopt -s nullglob
+          for f in bin/*.mjs src/*.mjs src/routes/*.mjs fixtures/*.mjs fixtures/probes/*.mjs public/*.js bench/*.mjs scripts/*.mjs test/*.test.mjs test/helpers/*.mjs; do
             node --check "$f"
           done
           sh -n scripts/build-macos.sh scripts/package-macos.sh scripts/package-linux.sh
+
+      - name: Static JSDoc typecheck (zero runtime deps)
+        run: npm run typecheck
 
       - name: Run full test suite
         run: npm test
 
       - name: Run E2E smoke suite
         run: npm run smoke
+
+      - name: Ensure Chromium binary is available for deep browser smoke
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y chromium || sudo apt-get install -y chromium-browser
+          fi
+
+      - name: Run 20-layer deep browser UX, live thinking & WCAG smoke gauntlet
+        run: npm run smoke:deep
 
       - name: Run self-optimization & overseer benchmark
         run: npm run bench:self-opt

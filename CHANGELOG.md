@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to **G0DC0D3 (`GODMODƎ` / `GODCODƎ`)** are documented in this file.
+
+## [0.3.6] — 2026-11-30
+
+### Added
+- **Conversation Autopilot & Overseer Twin**:
+  - Timed autonomous self-prompting per conversation with milestone completion, optional stop command (stripped for agent-triggered calls), max-turn cap, cooldowns, and auto-pause on human message.
+  - Right-click sidebar menu with prominent `Put on Autopilot…` + 1-click `1h / 2h / 6h / 12h` quick-start chips, plus `···` chat toolbar entry and 304-proof live countdown banner.
+  - `Settings → Autonomy → Default Autopilot to Overseer Twin` & default duration (`GET`/`PATCH /api/autopilot/settings`), preserving automatic Twin profile fallback until explicitly overridden.
+- **9 Overnight Dream Presets**:
+  - Expanded Loops → Dreams from 4 to 9 presets in a 3×3 grid (`Free Roam`, `Improve App`, `Hunt Bugs & Security`, `Deep Research`, `Math / Theorem`, `Red Team & Stress`, `Refactor & Simplify`, `Creative Lab`, `Knowledge Synth`) with tailored `cycleDirective`s and live descriptions.
+  - Enforced `maxBudgetUsd` spend caps and pause/resume-persistent `maxHours` (`elapsedMs`) tracking in `DreamManager`, with `0o600` persistence for `dreams.json`.
+- **Unified Calm Spine & Voice Dictation 2.0**:
+  - Unified collapsible activity spine grouping tool calls, thinking traces, and `overseer.judged` checks.
+  - Native macOS Speech/NaturalLanguage dictation with word-boundary wake-word guards, 48s graceful rotation, AirPods route debouncing, and airgap on-device mode.
+
+### Fixed
+- **Recovery & Routing**:
+  - Venice/catalog models hitting `NO_PROGRESS` (read-loop or tool-error stall) now auto-rotate to a different-family fallback model, reset `stallSignature`, and tailor recovery guidance.
+  - Overseer `adviseUnblock()` reframes now update the active follow-up message on multi-turn conversations instead of overwriting the initial `objective`.
+  - Fixed single-model non-catalog `CONTENT_RESTRICTION` reframe off-by-one (`<= maxAttempts`) and catalog `declinedProviders` reset + `recovery.started` telemetry parity.
+- **Autopilot & Accessibility**:
+  - Fixed `autopilot-ui.js` overriding backend `hasReadyTwinProfile` fallback with `useTwin: false` before an explicit preference is saved.
+  - Added round-robin cursor to `AutopilotManager.tick()` so >4 active threads never starve.
+  - Added full WAI-ARIA keyboard navigation (`ArrowDown`/`ArrowUp`/`Home`/`End`/`Tab`) to `.task-row-menu`, `role="menuitem"` on quick-start chips, `aria-pressed` on Dream preset/pace/cycles controls, and theme-tokenized danger/focus-visible styles.
+- **Native macOS & Modularity**:
+  - Added `-framework NaturalLanguage` to `scripts/package-macos.sh`, reset `webContentRestarts` on successful WebKit load in `native/main.swift`, and fail-closed `IOPlatformUUID` key derivation in `native/ProviderKeychain.swift`.
+  - Modularized backend (`src/*.mjs` all <2K LOC) and frontend (`public/*.js` all <2.5K LOC) with O(1) `/api/state` fingerprint caching and zero inline `style=` CSP compliance.
+
+## [0.3.3 – 0.3.5] — 2026-11-24 to 2026-11-29
+- **Loops & Overnight Dreams** (Local-Only `$0` hardware advisor + `caffeinate` integration), **North Star AutoResearch**, **Memory & Data Command Center** (inline edit, pin/mute, capture policy, bulk actions), **Master Model Brands**, **SQLite `task_snapshots` split & O(1) `/api/state` ETag/304 cache**, **Anthropic/OpenAI native multi-turn prefix-stable replay**, and **300 KiB / 2,500-file repo scalability hardening**.
+
+## [0.3.2] — 2026-11-20
+- Initial public release of **Conclave 2.0**, **ACP v1** multi-harness coordination, **HyperTuner** Empirical-Bayes layer, **◈ Visualize** sandboxed sidecar dashboards, **Live Browser 2.0** CDP mirror with Human Takeover, **Brain 2.0** FTS5 + vector memory, and **System Lab**.

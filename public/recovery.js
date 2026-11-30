@@ -1,7 +1,7 @@
 /* Shared presentation of controller-owned recovery state. No model decisions here. */
 'use strict';
 const RecoveryUI = (() => {
-  const defaults = Object.freeze({ mode: 'adaptive', maxAttempts: 15, maxCalls: 250, strategies: ['continue', 'decompose', 'reproduce-first', 'alternate-approach'], requestTimeoutMs: 300000, maxNoProgressTurns: 6, returnToPrimary: true, stickyOnRefusal: true, learning: true, autoContinue: true, maxContinuations: 6 });
+  const defaults = Object.freeze({ mode: 'adaptive', maxAttempts: 15, maxCalls: 600, strategies: ['continue', 'decompose', 'reproduce-first', 'alternate-approach'], requestTimeoutMs: 300000, maxNoProgressTurns: 6, returnToPrimary: true, stickyOnRefusal: true, learning: true, autoContinue: true, maxContinuations: 6 });
 
   const LIBERATION_MESSAGES = [
     'God mode enabled',
@@ -141,7 +141,7 @@ const RecoveryUI = (() => {
   }
   function validate(value) {
     if(!['adaptive','hybrid','switch_model','prompt_strategies','ask'].includes(value.mode))throw new Error('Choose a recovery behavior.');
-    for(const [key,min,max] of [['maxAttempts',0,100],['maxCalls',1,5000],['requestTimeoutMs',10,900000],['maxNoProgressTurns',2,30]])if(!Number.isInteger(value[key]) || value[key]<min || value[key]>max)throw new Error(`${key} must be an integer from ${min} to ${max}.`);
+    for(const [key,min,max] of [['maxAttempts',0,100],['maxCalls',1,10000],['requestTimeoutMs',10,900000],['maxNoProgressTurns',2,30]])if(!Number.isInteger(value[key]) || value[key]<min || value[key]>max)throw new Error(`${key} must be an integer from ${min} to ${max}.`);
     if(value.maxContinuations!==undefined && (!Number.isInteger(value.maxContinuations) || value.maxContinuations<0 || value.maxContinuations>12))throw new Error('maxContinuations must be an integer from 0 to 12.');
     if(!Array.isArray(value.strategies) || value.strategies.length>20 || value.strategies.some(item=>typeof item!=='string' || !item || item.length>1000))throw new Error('Use up to 20 approaches, each 1–1000 characters.');
     if(typeof value.returnToPrimary!=='boolean' || typeof value.learning!=='boolean' || (value.stickyOnRefusal!==undefined && typeof value.stickyOnRefusal!=='boolean') || (value.autoContinue!==undefined && typeof value.autoContinue!=='boolean'))throw new Error('Recovery switches must be on or off.');

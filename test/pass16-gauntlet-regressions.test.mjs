@@ -1,3 +1,4 @@
+import { readAppBundleJs, readWorkspaceBundleCss } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -38,9 +39,9 @@ test('pass16: empty Mermaid fence renders graceful empty note without ▶ Diagra
 test('pass16: Chromium /v-safe #save-skill-slug pattern, empty-string-safe timeline reconciliation, reactive sovereignty & responsive 1024px docks', async () => {
   const [indexHtml, appJs, settingsJs, css] = await Promise.all([
     fs.readFile(path.join(ROOT, 'public/index.html'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/app.js'), 'utf8'),
+    readAppBundleJs(),
     fs.readFile(path.join(ROOT, 'public/settings.js'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/workspace.css'), 'utf8'),
+    readWorkspaceBundleCss(),
   ]);
 
   // 1) HTML5 pattern attribute must compile cleanly under RegExp /v (unicodeSets)

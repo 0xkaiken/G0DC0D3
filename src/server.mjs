@@ -4,9 +4,11 @@ import { VISUALIZER_CSP } from './visualizer.mjs';
 import http from 'node:http';
 import { createPromptCommands, revisePromptCommand, generateHomeWidget } from './prompt-commands.mjs';
 import { discoverEcosystem, importEcosystem } from './import-ecosystem.mjs';
+import { MCP_CATALOG, loadMcpServers, upsertMcpServer, updateMcpServer, deleteMcpServer, probeMcpServer, redactMcpServerForApi } from './mcp-registry.mjs';
 import { WorktreeProjects } from './worktree-projects.mjs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs, constants as fsConstants, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -22,11 +24,11 @@ import { createSetup } from './setup.mjs';
 import { loadProviderReferences } from './provider-references.mjs';
 import { inspectPrompt, PERSONAS } from './prompts.mjs';
 import { createGitPatch } from './patch-export.mjs';
-import { TOOLS, scopedPath } from './broker.mjs';
+import { MAX_TEXT_FILE_BYTES, TOOLS, readBoundedFile, scopedPath } from './broker.mjs';
 import { createSession } from './session.mjs';
 import { redactDiagnostics, environmentSecrets, classifyProviderZdr } from './privacy.mjs';
 import { classifyModel, MODEL_SORT_MODES } from './model-groups.mjs';
-import { createModelCatalog } from './model-catalog.mjs';
+import { createModelCatalog, MODEL_BRANDS } from './model-catalog.mjs';
 import { createServiceStatus } from './services.mjs';
 import { displayReplyOutcome, taskOutcome, displayOutcomes } from './outcomes.mjs';
 import { rankInitialProviders } from './routing.mjs';
@@ -45,6 +47,7 @@ import { handleScheduleRoutes } from './routes/schedules.mjs';
 import { handleLoopsRoutes } from './routes/loops.mjs';
 import { DreamManager } from './dream.mjs';
 import { OverseerTwinManager } from './overseer-twin.mjs';
+import { ConversationAutopilotManager, summarizeAutopilot } from './autopilot.mjs';
 import { handlePrivacyOpsRoutes } from './routes/privacy-ops.mjs';
 import { handleProviderRoutes } from './routes/providers.mjs';
 import { handleImportRoutes } from './routes/import.mjs';
@@ -55,21 +58,38 @@ const STATIC_FILES = Object.freeze({
   '/': ['index.html', 'text/html'],
   '/index.html': ['index.html', 'text/html'],
   '/app.js': ['app.js', 'text/javascript'],
+  '/app-tasks.js': ['app-tasks.js', 'text/javascript'],
+  '/services-hub.js': ['services-hub.js', 'text/javascript'],
+  '/timeline.js': ['timeline.js', 'text/javascript'],
+  '/workspace-docks.js': ['workspace-docks.js', 'text/javascript'],
+  '/workspace-events.js': ['workspace-events.js', 'text/javascript'],
+  '/workspace-actions.js': ['workspace-actions.js', 'text/javascript'],
+  '/model-picker.js': ['model-picker.js', 'text/javascript'],
   '/settings.js': ['settings.js', 'text/javascript'],
+  '/settings-studio.js': ['settings-studio.js', 'text/javascript'],
   '/styles.css': ['styles.css', 'text/css'],
   '/workspace.css': ['workspace.css', 'text/css'],
+  '/panels-settings.css': ['panels-settings.css', 'text/css'],
+  '/conclave-docks.css': ['conclave-docks.css', 'text/css'],
+  '/browser-docks.css': ['browser-docks.css', 'text/css'],
+  '/polish-spine.css': ['polish-spine.css', 'text/css'],
+  '/responsive-polish.css': ['responsive-polish.css', 'text/css'],
+  '/features.css': ['features.css', 'text/css'],
   '/desktop.css': ['desktop.css', 'text/css'],
   '/desktop.js': ['desktop.js', 'text/javascript'],
+  '/autopilot-ui.js': ['autopilot-ui.js', 'text/javascript'],
   '/themes.js': ['themes.js', 'text/javascript'],
   '/themes.css': ['themes.css', 'text/css'],
   '/conversation-controls.js': ['conversation-controls.js', 'text/javascript'],
   '/message-format.js': ['message-format.js', 'text/javascript'],
   '/recovery.js': ['recovery.js', 'text/javascript'],
   '/file-preview.js': ['file-preview.js', 'text/javascript'],
+  '/model-icons.js': ['model-icons.js', 'text/javascript'],
   '/dictation.js': ['dictation.js', 'text/javascript'],
   '/prompt-commands.js': ['prompt-commands.js', 'text/javascript'],
   '/setup.js': ['setup.js', 'text/javascript'],
   '/mermaid-lite.js': ['mermaid-lite.js', 'text/javascript'],
+  '/conclave-stage.js': ['conclave-stage.js', 'text/javascript'],
   '/conclave.js': ['conclave.js', 'text/javascript'],
   '/northstar.js': ['northstar.js', 'text/javascript'],
   '/loops.js': ['loops.js', 'text/javascript'],
@@ -142,7 +162,7 @@ function taskSummary(task,runtime) {
   const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,planMode,parentTaskId,version,eventSeq,importedFrom,codeWorkspace}=task;
   const cw = codeWorkspace ? { id: codeWorkspace.id || null, repository: codeWorkspace.repository || null, branch: codeWorkspace.branch || null } : null;
   const draining = !['running','recovering','verifying'].includes(status) && Boolean(runtime?.runs.has(id) || runtime?.broker.locks.has(id));
-  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,codeWorkspace:cw,draining,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,importedFrom:importedFrom||null,outcome:outcomeFor(task,runtime)};
+  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,codeWorkspace:cw,draining,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,importedFrom:importedFrom||null,autopilot:summarizeAutopilot(task.autopilot),outcome:outcomeFor(task,runtime)};
 }
 const DISPLAY_TEXT_KEYS = new Set(['text', 'message', 'thinking']);
 function displayValue(value, depth = 0, key = '') {
@@ -213,6 +233,11 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   const twin = new OverseerTwinManager({ dataDir, runtime });
   await twin.init();
   runtime.twin = twin;
+  const stateResponseCache = new Map();
+  const autopilot = new ConversationAutopilotManager({ runtime, twin, providers, startTimer: startScheduler });
+  autopilot.init();
+  runtime.autopilot = autopilot;
+  runtime.broker.autopilot = autopilot;
   const previews = createPreviewRegistry(runtime);
   async function loadSelected(ids) {
     if (Array.isArray(ids) && ids.some(id => isCatalogModel(id) || providers.get(id)?.baseUrl === veniceEndpoint)) await catalog.list();
@@ -223,6 +248,9 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   let benchmark = {status:'idle',report:null}, benchmarkPromise = null;
   const benchmarkFile=path.join(dataDir,'latest-benchmark.json');
   try {benchmark={status:'completed',report:JSON.parse(await fs.readFile(benchmarkFile,'utf8'))};}catch{}
+  runtime._onBurnSession = ({ includeTasks } = {}) => {
+    if (includeTasks) benchmark = { status: 'idle', report: null };
+  };
   let closing=false, closePromise, sessionReady = !auth;
   const sseClients = new Set();
   const activeRaceTimers = new Set();
@@ -343,23 +371,146 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         const body = await readOptionalBody(req);
         return send(res, 200, await importEcosystem({ dataDir, homeDir: importHomeDir, skillNames: body.skillNames || null, includeMcp: body.includeMcp !== false }));
       }
+      if (url.pathname === '/api/cli/g0d-status' && req.method === 'GET') {
+        const binDirSrc = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin');
+        const bundledWrapper = path.join(binDirSrc, 'g0d');
+        const scriptTarget = path.join(binDirSrc, 'g0d.mjs');
+        const binTarget = await fs.access(bundledWrapper, fsConstants.X_OK).then(() => bundledWrapper).catch(() => scriptTarget);
+        const available = await fs.access(binTarget, fsConstants.R_OK).then(() => true).catch(() => false);
+        const linkPath = path.join(os.homedir(), '.local', 'bin', 'g0d');
+        let installed = false;
+        try { installed = available && (await fs.realpath(linkPath)) === (await fs.realpath(binTarget)); } catch {}
+        const onPath = String(process.env.PATH || '').split(path.delimiter).includes(path.dirname(linkPath));
+        return send(res, 200, { available, installed, linkPath, binTarget, onPath });
+      }
+      if (url.pathname === '/api/cli/install-g0d' && req.method === 'POST') {
+        const binDirSrc = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin');
+        const bundledWrapper = path.join(binDirSrc, 'g0d');
+        const scriptTarget = path.join(binDirSrc, 'g0d.mjs');
+        const binTarget = await fs.access(bundledWrapper, fsConstants.X_OK).then(() => bundledWrapper).catch(() => scriptTarget);
+        try {
+          await fs.access(binTarget, fsConstants.R_OK | fsConstants.X_OK);
+        } catch {
+          return send(res, 404, { error: `CLI executable not found or not executable at ${binTarget}.` });
+        }
+        const binDir = path.join(os.homedir(), '.local', 'bin');
+        const linkPath = path.join(binDir, 'g0d');
+        await fs.mkdir(binDir, { recursive: true });
+        try {
+          const st = await fs.lstat(linkPath);
+          if (!st.isSymbolicLink()) {
+            return send(res, 409, { error: `Refusing to overwrite existing non-symlink file at ${linkPath}.` });
+          }
+          await fs.unlink(linkPath);
+        } catch (err) {
+          if (err?.code !== 'ENOENT') return send(res, 500, { error: err?.message || 'Could not inspect target CLI path.' });
+        }
+        await fs.symlink(binTarget, linkPath);
+        const onPath = String(process.env.PATH || '').split(path.delimiter).includes(binDir);
+        return send(res, 200, { ok: true, installed: true, linkPath, binTarget, onPath, hint: onPath ? 'Ready — run "g0d" in any terminal.' : 'Add ~/.local/bin to your PATH, then run "g0d" in any repo.' });
+      }
+      if (url.pathname === '/api/mcp/registry' && req.method === 'GET') {
+        const [servers, disc] = await Promise.all([
+          loadMcpServers(dataDir),
+          discoverEcosystem({ homeDir: importHomeDir }).catch(() => ({ mcpServers: [], sources: [] })),
+        ]);
+        return send(res, 200, { catalog: MCP_CATALOG, servers: Object.values(servers).map(redactMcpServerForApi), discovered: (disc.mcpServers || []).map(redactMcpServerForApi) });
+      }
+      if (url.pathname === '/api/mcp/servers' && req.method === 'POST') {
+        const body = await readBody(req);
+        const server = await upsertMcpServer(dataDir, body);
+        return send(res, 201, { server: redactMcpServerForApi(server), servers: Object.values(await loadMcpServers(dataDir)).map(redactMcpServerForApi) });
+      }
+      if (url.pathname === '/api/mcp/discover' && req.method === 'POST') {
+        const imported = await importEcosystem({ dataDir, homeDir: importHomeDir, skillNames: [], includeMcp: true });
+        return send(res, 200, { ...imported, servers: Object.values(await loadMcpServers(dataDir)).map(redactMcpServerForApi) });
+      }
+      const mcpMatch = url.pathname.match(/^\/api\/mcp\/servers\/([^/]+?)(?:\/(probe))?$/);
+      if (mcpMatch) {
+        let mcpName;
+        try { mcpName = decodeURIComponent(mcpMatch[1]); }
+        catch { return send(res, 400, { error: 'Malformed MCP server name.' }); }
+        const mcpAction = mcpMatch[2] || '';
+        if (mcpAction === 'probe' && req.method === 'POST') {
+          const servers = await loadMcpServers(dataDir);
+          const target = servers[mcpName];
+          if (!target) return send(res, 404, { error: `MCP server "${mcpName}" not found.` });
+          return send(res, 200, { name: mcpName, ...(await probeMcpServer(target, 4000, { privacy: runtime.outboundOptions().privacy })) });
+        }
+        if (!mcpAction && req.method === 'PATCH') {
+          const body = await readBody(req);
+          const server = await updateMcpServer(dataDir, mcpName, body);
+          return send(res, 200, { server: redactMcpServerForApi(server), servers: Object.values(await loadMcpServers(dataDir)).map(redactMcpServerForApi) });
+        }
+        if (!mcpAction && req.method === 'DELETE') {
+          const del = await deleteMcpServer(dataDir, mcpName);
+          return send(res, 200, { ...del, servers: Object.values(await loadMcpServers(dataDir)).map(redactMcpServerForApi) });
+        }
+      }
       if(req.method==='GET' && url.pathname==='/api/state') {
         const sortBy = url.searchParams.get('sort') || null;
-        const learning = runtime.getLearning();
-        return send(res,200,{
-        setup:setup.state(),
-        promptCommandRevision:promptCommands.revision,
-        veniceConnectionId:[...providers.values()].find(provider=>provider.baseUrl===veniceEndpoint && provider.available && !provider.closed)?.id || null,
-        openrouterConnectionId:[...providers.values()].find(provider=>provider.baseUrl==='https://openrouter.ai/api/v1' && provider.available && !provider.closed)?.id || null,
-        connectedApiProviders:providerSettings.connectedProfiles(),
-        localProviders:localProviders.list(),
-        tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
-        fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),autotune:runtime.getAutoTune(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary:dreams.summary(),twinState:twin.getState(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta:modelCatalog.meta()
-      });
+        const setupState = setup.state();
+        const connectedApiProviders = providerSettings.connectedProfiles();
+        const localProviderList = localProviders.list();
+        const dreamsSummary = dreams.summary();
+        const northstarSummary = northStar.summary();
+        const twinState = twin.getState();
+        const autopilotSummary = autopilot.summary();
+        const catalogMeta = modelCatalog.meta();
+        const providerSig = [...providers.values()]
+          .map(p => `${p.id}:${p.label || ''}:${p.model || ''}:${p.available === false ? 0 : 1}:${p.closed ? 1 : 0}:${p.tier || ''}:${p.baseUrl || ''}`)
+          .join('|');
+        const activeRunSig = `${[...(runtime.runs?.keys?.() || [])].sort().join(',')}|${[...(runtime.broker?.locks?.keys?.() || [])].sort().join(',')}`;
+        const liveInMemorySig = [
+          runtime.outboundAudit?.revision || 0,
+          Number(Boolean(runtime._overwatchSweepRunning)),
+          Number(Boolean(runtime._advisorRunning)),
+          runtime.cron?._running?.size || 0,
+          benchmark?.status || '',
+          benchmark?.startedAt || '',
+          benchmark?.progress ? JSON.stringify(benchmark.progress) : '',
+          benchmark?.report?.completedAt || benchmark?.report?.finishedAt || '',
+          benchmark?.error || ''
+        ].join('|');
+        const cacheFingerprint = [
+          sortBy || '',
+          runtime.store.mutationVersion || 0,
+          promptCommands.revision || 0,
+          activeRunSig,
+          liveInMemorySig,
+          providerSig,
+          JSON.stringify([setupState, connectedApiProviders, localProviderList, dreamsSummary, northstarSummary, twinState, autopilotSummary, catalogMeta])
+        ].join('\x1f');
+        const cacheSlot = sortBy || '__default__';
+        let cached = stateResponseCache.get(cacheSlot);
+        if (!cached || cached.fingerprint !== cacheFingerprint) {
+          const learning = runtime.getLearning();
+          const statePayload = {
+            setup:setupState,
+            promptCommandRevision:promptCommands.revision,
+            veniceConnectionId:[...providers.values()].find(provider=>provider.baseUrl===veniceEndpoint && provider.available && !provider.closed)?.id || null,
+            openrouterConnectionId:[...providers.values()].find(provider=>provider.baseUrl==='https://openrouter.ai/api/v1' && provider.available && !provider.closed)?.id || null,
+            connectedApiProviders,
+            localProviders:localProviderList,
+            tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).filter(task=>!task.crewMember).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
+            fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary,northstarSummary,twinState,autopilotSummary,autopilotSettings:autopilot.getSettings(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta,modelBrands:MODEL_BRANDS
+          };
+          const rawJson = JSON.stringify(statePayload);
+          const etag = `W/"${createHash('sha256').update(rawJson).digest('hex').slice(0, 20)}"`;
+          cached = { fingerprint: cacheFingerprint, rawJson, etag };
+          if (stateResponseCache.size > 8) stateResponseCache.clear();
+          stateResponseCache.set(cacheSlot, cached);
+        }
+        if (req.headers['if-none-match'] === cached.etag) {
+          res.writeHead(304, { etag: cached.etag, 'cache-control': 'no-cache' });
+          return res.end();
+        }
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache', etag: cached.etag });
+        return res.end(cached.rawJson);
       }
       const routeCtx = {
         req, res, url, readBody, readOptionalBody, send,
-        runtime, northStar, dreams, twin, providers, providerSettings, localProviders,
+        runtime, northStar, dreams, twin, autopilot, providers, providerSettings, localProviders,
         cliConnections, modelCatalog, catalog, serviceStatus, setup, cliDiscovery,
         dataDir, importHomeDir, loadSelected, publicTask, previews, sseClients,
       };
@@ -553,8 +704,12 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       const streamMatch=url.pathname.match(/^\/api\/tasks\/([^/]+)\/stream$/);
       if(streamMatch&&req.method==='GET') {
-        const taskId=streamMatch[1];
+        const taskId=decodeURIComponent(streamMatch[1]);
         runtime.getTask(taskId);
+        if (sseClients.size >= 64) {
+          const oldest = sseClients.values().next().value;
+          try { oldest?.close?.(); } catch {}
+        }
         req.setTimeout(0);res.setTimeout(0);
         res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache','connection':'keep-alive','x-accel-buffering':'no'});
         res.write(':ok\n\n');
@@ -582,8 +737,15 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             runtime.broker.browser.setScreencastWatching(taskId, false).catch(() => {});
           }
         };
+        const MAX_SSE_BUFFER_BYTES = 2 * 1024 * 1024;
         const safeWrite = chunk => {
           if (cleaned || res.writableEnded || res.destroyed) return;
+          const queuedBytes = (res.writableLength || 0) + (res.socket?.writableLength || 0);
+          if (queuedBytes > MAX_SSE_BUFFER_BYTES) {
+            cleanup();
+            try { res.destroy(); } catch {}
+            return;
+          }
           try { res.write(chunk); } catch { cleanup(); }
         };
         sseClients.add(client);
@@ -610,6 +772,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
         }
         if (req.method === 'POST' && subAction === 'run') {
+          if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
           const body = await readBody(req);
           const started = runtime.startConclaveRun(id, body, { recordUserMessage: true });
           return send(res, 202, { ok: true, task: publicTask(started.task, runtime), mode: started.mode, agents: started.agents, conclave: runtime.getConclaveState(id) });
@@ -656,7 +819,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if (browserCtrlMatch) {
         const taskId = decodeURIComponent(browserCtrlMatch[1]);
         const sub = browserCtrlMatch[2];
-        runtime.getTask(taskId);
+        const bTask = runtime.getTask(taskId);
+        if (mutation && bTask.crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
         if (req.method === 'GET' && sub === 'status') {
           return send(res, 200, runtime.broker.browser.getStatus(taskId));
         }
@@ -679,7 +843,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           let parsed;
           try { parsed = new URL(rawUrl, `http://${expectedHost}`); }
           catch { throw Object.assign(new Error('Auto-QA only accepts local /preview/<token>/ URLs on this server.'), { status: 400, code: 'INVALID_QA_URL' }); }
-          if (!hosts.has(parsed.host) || !parsed.pathname.startsWith('/preview/')) {
+          if (parsed.protocol !== 'http:' || !hosts.has(parsed.host) || !parsed.pathname.startsWith('/preview/')) {
             throw Object.assign(new Error('Auto-QA only accepts local /preview/<token>/ URLs on this server.'), { status: 400, code: 'INVALID_QA_URL' });
           }
           const report = await runtime.broker.browser.runPreviewQa(taskId, parsed.toString(), runtime.outboundOptions());
@@ -705,10 +869,24 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, runtime.broker.browser.getStatus(taskId));
         }
       }
-      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|todos-clear|fork|transcript|commit|title|retitle))?$/);
+      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|todos-clear|fork|transcript|commit|title|retitle|file|autopilot))?$/);
       if(match) {
-        const [,id,action]=match;
+        const id=decodeURIComponent(match[1]);
+        const action=match[2];
         if(mutation&&runtime.getTask(id).crewMember)throw Object.assign(new Error('Control crew workers through their parent conversation.'),{code:'CREW_MEMBER'});
+        if(action==='autopilot') {
+          if(req.method==='GET') return send(res,200,{autopilot:runtime.getTask(id).autopilot||null});
+          if(req.method==='POST') {
+            const body=await readBody(req);
+            const task=autopilot.configure(id,body,{source:'user'});
+            return send(res,200,{task:publicTask(task,runtime),autopilot:task.autopilot});
+          }
+          if(req.method==='DELETE') {
+            const body=await readOptionalBody(req);
+            const task=autopilot.stop(id,{status:'stopped_user',reason:body?.reason||'Stopped by user'});
+            return send(res,200,{task:publicTask(task,runtime),autopilot:task.autopilot});
+          }
+        }
         if(req.method==='POST'&&['apply-preview','apply-source','inspect-apply','undo-apply'].includes(action)) {
           const body=await readBody(req),key=action==='apply-source'?'previewId':action==='apply-preview'?null:'applicationId';
           if(Object.keys(body).some(name=>name!==key&&!(action==='apply-source'&&name==='paths'))||key&&typeof body[key]!=='string')throw Object.assign(new Error('Unexpected source-application request fields'),{status:400});
@@ -824,22 +1002,19 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,200,result);
         }
         if(req.method==='POST'&&action==='hunk') {
-          const body=await readBody(req, 384 * 1024);
+          const body=await readBody(req, 1280 * 1024);
           const filePath=body.path, content=body.content;
           if(typeof filePath!=='string'||typeof content!=='string')
             throw Object.assign(new Error('Provide path (string) and content (string).'),{status:400});
           if(content.includes('\0')) throw Object.assign(new Error('Hunk content cannot contain NUL bytes.'),{status:400});
-          if(Buffer.byteLength(content)>256*1024)throw Object.assign(new Error('Content exceeds 256 KiB.'),{status:400});
+          if(Buffer.byteLength(content)>1024*1024)throw Object.assign(new Error('Content exceeds 1 MiB.'),{status:400});
           const task=runtime.getTask(id);
           runtime.crew.assertIdle(id);
           if(runtime.sourceChanges.busy(id))throw Object.assign(new Error('Source changes are still settling.'),{status:409});
           if(['running','recovering','verifying'].includes(task.status)||runtime.runs.has(id)||runtime.broker.locks.has(id))
             throw Object.assign(new Error('Pause and settle the task before editing hunks.'),{status:409});
           if(task.status==='cancelled')throw Object.assign(new Error('Cancelled task files cannot be edited.'),{status:409});
-          let releaseLock;
-          const lock = new Promise(resolve => { releaseLock = resolve; });
-          runtime.broker.locks.set(id, lock);
-          try {
+          const newDiff = await runtime.broker.serialize(id, async () => {
             const snapshot=await runtime.snapshotTask(id);
             const liveTask=runtime.getTask(id);
             if(liveTask.epoch!==task.epoch||['running','recovering','verifying','cancelled'].includes(liveTask.status)||runtime.runs.has(id))
@@ -870,15 +1045,28 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             }
             runtime.store.updateTask(id,current=>{current.epoch+=1;current.verification=null;if(current.status==='completed'){current.status='paused';current.completionKind=null;delete current.completedAt;delete current.acceptedSnapshotHash;}return current;},'workspace.hunk_edited',{path:filePath,source:'owner'});
             const newSnapshot=await runtime.snapshotTask(id);
-            const newDiff=fileDiff(liveTask.initialSnapshot.files,newSnapshot.files);
-            return send(res,200,{diff:newDiff});
-          } finally {
-            if (runtime.broker.locks.get(id) === lock) runtime.broker.locks.delete(id);
-            releaseLock();
+            return fileDiff(liveTask.initialSnapshot.files,newSnapshot.files);
+          });
+          return send(res,200,{diff:newDiff});
+        }
+        if(req.method==='GET'&&action==='file') {
+          const slim = runtime.store._getTaskSlim?.(id) || runtime.getTask(id);
+          if (!slim) return send(res, 404, { error: { code: 'TASK_NOT_FOUND', message: 'Task not found.' } });
+          const relPath = url.searchParams.get('path') || '';
+          if (!relPath || relPath.length > 512) {
+            return send(res, 400, { error: { code: 'INVALID_PATH', message: 'Provide a valid workspace-relative file path.' } });
           }
+          const inspected = await scopedPath(slim.workspace, relPath, { withStat: true });
+          const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
+          if (data.includes(0)) {
+            return send(res, 200, { path: relPath, content: null, binary: true, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') });
+          }
+          let content = null;
+          try { content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data); } catch { content = null; }
+          return send(res, 200, { path: relPath, content, binary: content === null, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') });
         }
         if(req.method==='GET'&&!action) {
-          const task=runtime.getTask(id);
+          const slimTask = runtime.store._getTaskSlim?.(id) || runtime.getTask(id);
           const crewSummary = runtime.crew.summary(id);
           const crewBusyNow = runtime.crew.busy(id);
           const sourceApps = runtime.sourceChanges.summaries(id);
@@ -886,26 +1074,40 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const sinceSeq = url.searchParams.get('sinceEventSeq');
           const sinceEp = url.searchParams.get('sinceEpoch');
           const sinceCrew = url.searchParams.get('sinceCrew');
-          const isDrainingNow = !['running','recovering','verifying'].includes(task.status) && Boolean(runtime?.runs.has(id) || runtime?.broker.locks.has(id));
+          const isDrainingNow = !['running','recovering','verifying'].includes(slimTask.status) && Boolean(runtime?.runs.has(id) || runtime?.broker.locks.has(id));
           const sourceBusyNow = Boolean(runtime?.sourceChanges.busy(id));
-          const pendingLen = Array.isArray(task.pendingMessages) ? task.pendingMessages.length : 0;
-          const deferredLen = Array.isArray(task.deferredMessages) ? task.deferredMessages.length : 0;
+          const pendingLen = Array.isArray(slimTask.pendingMessages) ? slimTask.pendingMessages.length : 0;
+          const deferredLen = Array.isArray(slimTask.deferredMessages) ? slimTask.deferredMessages.length : 0;
           const crewSig = `${crewBusyNow ? 1 : 0}:${crewSummary?.status || ''}:${sourceApps.length}:${isDrainingNow ? 1 : 0}:${pendingLen}:${deferredLen}:${sourceBusyNow ? 1 : 0}`;
           if (sinceV !== null && sinceSeq !== null && sinceEp !== null
-              && Number(sinceV) === Number(task.version ?? 0)
-              && Number(sinceSeq) === Number(task.eventSeq ?? 0)
-              && Number(sinceEp) === Number(task.epoch ?? 0)
+              && Number(sinceV) === Number(slimTask.version ?? 0)
+              && Number(sinceSeq) === Number(slimTask.eventSeq ?? 0)
+              && Number(sinceEp) === Number(slimTask.epoch ?? 0)
               && (sinceCrew === null || sinceCrew === crewSig)) {
             res.writeHead(304, { 'cache-control': 'no-store' });
             return res.end();
           }
+          const task = runtime.getTask(id);
           let snapshot, workspaceExpired=false, snapshotWarning=null;
           try { snapshot=await runtime.snapshotTask(id); } catch(e) {
             if (e.code === 'ENOENT') { snapshot = { files: [], snapshotHash: '' }; workspaceExpired = true; }
             else if (e.code === 'SNAPSHOT_LIMIT' || e.code === 'SNAPSHOT_UNSUPPORTED') { snapshot = { files: [], snapshotHash: '' }; snapshotWarning = e.message; }
             else throw e;
           }
-          return send(res,200,{task:publicTask(task,runtime),crew:crewSummary,crewBusy:crewBusyNow,sourceApplications:sourceApps,events:displayOutcomes(runtime.getRecentEvents(id,200)).map(value=>displayValue(value)),eventCount:task.eventSeq,displayLimits:{events:200,stringCharacters:32000,messageCharacters:200000,exportUrl:`/api/tasks/${id}/export`},operations:runtime.getOperations(id).slice(-100).map(value=>displayValue(value)),files:snapshot.files,diff:(workspaceExpired||snapshotWarning)?[]:fileDiff(task.initialSnapshot.files,snapshot.files),workspaceExpired,...(snapshotWarning?{snapshotWarning}:{})});
+          const diffList = (workspaceExpired||snapshotWarning)?[]:fileDiff(task.initialSnapshot.files,snapshot.files);
+          const changedPaths = new Set(diffList.map(entry => entry.path));
+          let inlineFileBytes = 0;
+          const MAX_INLINE_TASK_FILE_BYTES = 4 * 1024 * 1024;
+          const responseFiles = snapshot.files.map(file => {
+            if (file.content === null || typeof file.content !== 'string') return file;
+            const fileBytes = Buffer.byteLength(file.content);
+            if (changedPaths.has(file.path) || inlineFileBytes + fileBytes <= MAX_INLINE_TASK_FILE_BYTES) {
+              inlineFileBytes += fileBytes;
+              return file;
+            }
+            return { path: file.path, sha256: file.sha256, bytes: file.bytes ?? fileBytes, content: null, omitted: true };
+          });
+          return send(res,200,{task:publicTask(task,runtime),crew:crewSummary,crewBusy:crewBusyNow,sourceApplications:sourceApps,events:displayOutcomes(runtime.getRecentEvents(id,200)).map(value=>displayValue(value)),eventCount:task.eventSeq,displayLimits:{events:200,stringCharacters:32000,messageCharacters:200000,exportUrl:`/api/tasks/${id}/export`},operations:runtime.getOperations(id).slice(-100).map(value=>displayValue(value)),files:responseFiles,diff:diffList,workspaceExpired,...(snapshotWarning?{snapshotWarning}:{})});
         }
         if(req.method==='DELETE'&&!action) {
           await readBody(req);
@@ -1045,7 +1247,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if(req.method==='GET'&&/^\/vendor\/[\w.-]+\.(js|css)$/.test(url.pathname)) {
         const vendorFile=path.join(publicDir,url.pathname.slice(1));
         const mime=url.pathname.endsWith('.css')?'text/css':'text/javascript';
-        try { const served = await serveStaticAsset(req, res, vendorFile, mime, 'public, max-age=86400'); if (served) return; } catch {}
+        try { const served = await serveStaticAsset(req, res, vendorFile, mime, 'no-cache'); if (served) return; } catch {}
       }
       return send(res,404,{error:'Not found'});
     } catch(error) {
@@ -1054,7 +1256,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
     }
   });
   server.requestTimeout=15000;server.headersTimeout=10000;
-  return {server,runtime,get benchmark(){return benchmark;},get accessUrl(){return session.accessUrl(baseUrl);},
+  return {server,runtime,autopilot,get benchmark(){return benchmark;},get accessUrl(){return session.accessUrl(baseUrl);},
     async listen(port=Number(process.env.G0D_PORT||4317)) {
       await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',()=>{server.off('error',reject);resolve();});});
       baseUrl=`http://127.0.0.1:${server.address().port}`;
@@ -1070,9 +1272,12 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       server.closeIdleConnections();
       server.closeAllConnections?.();
       closePromise=(async()=>{
-        await dreams.shutdown();
-        await northStar.close();
-        await worktrees.close();
+        try { autopilot.close(); } catch {}
+        await Promise.allSettled([
+          Promise.resolve().then(() => dreams.shutdown()),
+          Promise.resolve().then(() => northStar.close()),
+          Promise.resolve().then(() => worktrees.close()),
+        ]);
         const outcomes=await Promise.allSettled([new Promise(resolve=>server.close(()=>resolve())),runtime.close(),benchmarkPromise]);
         await session.close();
         const failure=outcomes.find(value=>value.status==='rejected');if(failure)throw failure.reason;

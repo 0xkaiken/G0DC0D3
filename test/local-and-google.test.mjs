@@ -549,8 +549,8 @@ test('Round 2 regressions: all CLI bridges expose .draft(), forkTask preserves i
     assert.equal(diff[0].before, 'export const v = 1;\n');
     assert.equal(diff[0].after, 'export const v = 2;\n');
 
-    // Oversized file (>256 KiB) must NOT brick GET /api/tasks/:id with 400
-    await fs.writeFile(path.join(forked.workspace, 'bundle.js'), 'x'.repeat(300 * 1024));
+    // Oversized file (>1 MiB) must NOT brick GET /api/tasks/:id with 400
+    await fs.writeFile(path.join(forked.workspace, 'bundle.js'), 'x'.repeat(1200 * 1024));
     const res = await dispatch(app, { method: 'GET', url: `/api/tasks/${forked.id}` });
     assert.equal(res.status, 200);
     assert.equal(res.json.task.id, forked.id);

@@ -69,17 +69,17 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/metacognition/forge') { send(res, 200, await runtime.forgeMetapromptPreview(await readBody(req))); return true; }
-  if (req.method === 'GET' && (url.pathname === '/api/autotune' || url.pathname === '/api/hypertuner')) {
-    send(res, 200, runtime.getAutoTune());
+  if (req.method === 'GET' && url.pathname === '/api/hypertuner') {
+    send(res, 200, runtime.getHyperTuner());
     return true;
   }
-  if (req.method === 'PATCH' && (url.pathname === '/api/autotune' || url.pathname === '/api/hypertuner')) {
-    send(res, 200, runtime.updateAutoTune(await readBody(req)));
+  if (req.method === 'PATCH' && url.pathname === '/api/hypertuner') {
+    send(res, 200, runtime.updateHyperTuner(await readBody(req)));
     return true;
   }
-  if (req.method === 'DELETE' && (url.pathname === '/api/autotune' || url.pathname === '/api/hypertuner')) {
+  if (req.method === 'DELETE' && url.pathname === '/api/hypertuner') {
     await readOptionalBody(req);
-    send(res, 200, runtime.resetAutoTune());
+    send(res, 200, runtime.resetHyperTuner());
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/models/feedback') {
@@ -226,7 +226,7 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     const kind = url.searchParams.get('kind') || null;
     const status = url.searchParams.get('status') || 'all';
     const ov = runtime.memory.getOverview({ query: q, scope, kind, status });
-    const tasks = runtime.store?.listTasks?.() || [];
+    const tasks = runtime.store?.listTaskSummaries?.() || [];
     const twinSamples = runtime.twin?.getState?.()?.profile?.sampleCount || 0;
     const dreamsCount = runtime.dreams?.summary?.()?.total || 0;
     send(res, 200, {

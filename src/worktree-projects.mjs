@@ -104,8 +104,11 @@ export class WorktreeProjects {
       'CREATE TABLE IF NOT EXISTS desktop_worktrees (id TEXT PRIMARY KEY, data TEXT NOT NULL)',
     );
   }
+  _stmt(sql) {
+    return typeof this.store._stmt === 'function' ? this.store._stmt(sql) : this.db.prepare(sql);
+  }
   save(project, event, detail = {}) {
-    const write = () => this.db.prepare('INSERT OR REPLACE INTO desktop_worktrees VALUES (?, ?)').run(project.id, JSON.stringify(project));
+    const write = () => this._stmt('INSERT OR REPLACE INTO desktop_worktrees VALUES (?, ?)').run(project.id, JSON.stringify(project));
     if (!event || !project.chatId || !this.store.getTask(project.chatId)) { write(); return; }
     this.store.updateTask(project.chatId, task => {
       if (task.codeWorkspace && task.codeWorkspace.id !== project.id) throw conflict('This chat already has a repository.');
@@ -117,7 +120,7 @@ export class WorktreeProjects {
     const task = this.store.requireTask(chatId);
     if (task.workspaceKind !== 'conversation' || typeof message !== 'string' || !message.trim() || message.length > 12000 ||
         typeof messageId !== 'string' || !/^[\w-]{1,120}$/.test(messageId)) throw new Error('Choose a chat and enter a build request.');
-    const prior = this.db.prepare("SELECT json_extract(data,'$.data.message') AS message FROM events WHERE task_id=? AND json_extract(data,'$.type')='code.intent' AND json_extract(data,'$.data.id')=? LIMIT 1").get(chatId, messageId);
+    const prior = this._stmt("SELECT json_extract(data,'$.data.message') AS message FROM events WHERE task_id=? AND type='code.intent' AND json_extract(data,'$.data.id')=? LIMIT 1").get(chatId, messageId);
     if (prior) {
       if (prior.message !== message.trim()) throw conflict('This message ID belongs to a different build request.');
       return task;
@@ -141,7 +144,7 @@ export class WorktreeProjects {
       ...turns.slice(-10).map(({role, text}) => ({role, text: text.slice(0, 1600)}))];
   }
   get(id) {
-    const row = this.db.prepare('SELECT data FROM desktop_worktrees WHERE id=?').get(id);
+    const row = this._stmt('SELECT data FROM desktop_worktrees WHERE id=?').get(id);
     if (!row) throw Object.assign(new Error('Worktree not found.'), { status: 404 });
     const project = JSON.parse(row.data);
     if (!this.jobs.get(id)?.building) {
@@ -150,8 +153,7 @@ export class WorktreeProjects {
     return project;
   }
   list() {
-    return this.db
-      .prepare('SELECT data FROM desktop_worktrees ORDER BY rowid DESC')
+    return this._stmt('SELECT data FROM desktop_worktrees ORDER BY rowid DESC')
       .all()
       .map((row) => {
         const { id, repository, branch, base, root, chatId } = JSON.parse(row.data);
@@ -412,7 +414,7 @@ export class WorktreeProjects {
       } else {
         await git(project.repository, ['worktree', 'prune']).catch(() => {});
       }
-      const forget = () => this.db.prepare('DELETE FROM desktop_worktrees WHERE id = ?').run(id);
+      const forget = () => this._stmt('DELETE FROM desktop_worktrees WHERE id = ?').run(id);
       if (project.chatId && this.store.getTask(project.chatId)) {
         this.store.updateTask(project.chatId, task => {
           forget();

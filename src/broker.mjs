@@ -6,12 +6,15 @@ import { queryWorkspaceSymbols } from './symbols.mjs';
 import { MemoryStore } from './memory.mjs';
 import { safeWebFetch, safeWebSearch } from './web-fetch.mjs';
 import { BrowserPool } from './browser-env.mjs';
+import { ProcessDaemonPool } from './process-daemons.mjs';
+import { loadMcpServers, probeMcpServer, callMcpServerTool } from './mcp-registry.mjs';
 export { TOOLS } from './tool-schema.mjs';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs, constants } from 'node:fs';
 import path from 'node:path';
 
+export const MAX_TEXT_FILE_BYTES = 1024 * 1024;
 export const sha256 = value => createHash('sha256').update(value).digest('hex');
 function decodeText(bytes) {
   if (bytes.includes(0)) return null;
@@ -21,14 +24,24 @@ function decodeText(bytes) {
 const excluded = new Set(['.git', '.g0dc0d3', '.claude', '.opencode', 'node_modules', 'dist', 'build', 'target', 'coverage', '__pycache__', '.venv', 'venv', '.next', '.cache', '.pytest_cache']);
 const error = (code, message) => Object.assign(new Error(message), { code });
 const activeStates = new Set(['running', 'recovering', 'verifying']);
-export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot']);
-export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
+export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot', 'process.logs', 'mcp.list']);
+export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'autopilot.stop', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
 const challengerTools = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history']);
 const mutatingFileOps = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
+const execTools = new Set(['process.run', 'process.start', 'process.logs', 'process.stop']);
+const daemonTools = new Set(['process.start', 'process.logs', 'process.stop']);
 export const conversationWithoutChecks = task => task?.workspaceKind === 'conversation' && !task.fixtureId && !task.sourcePath && !task.checks?.length;
-export const taskTools = task => task?.crewMember?.role === 'challenger' ? TOOLS.filter(tool => challengerTools.has(tool.name))
-  : task?.planMode === true ? TOOLS.filter(tool => PLAN_MODE_TOOLS.has(tool.name))
-    : conversationWithoutChecks(task) ? TOOLS.filter(tool => tool.name !== 'check.run') : TOOLS;
+export const taskTools = task => {
+  let base = task?.crewMember?.role === 'challenger' ? TOOLS.filter(tool => challengerTools.has(tool.name))
+    : task?.planMode === true ? TOOLS.filter(tool => PLAN_MODE_TOOLS.has(tool.name))
+      : conversationWithoutChecks(task) ? TOOLS.filter(tool => tool.name !== 'check.run') : TOOLS;
+  if (process.platform !== 'darwin') {
+    base = base.filter(tool => !daemonTools.has(tool.name));
+  }
+  return (task && task.execution && task.execution.enabled === false)
+    ? base.filter(tool => !execTools.has(tool.name))
+    : base;
+};
 
 function tokenizeGlob(pattern) {
   const tokens = [];
@@ -96,10 +109,11 @@ export function compileGlob(pattern) {
   if (typeof pattern !== 'string' || !pattern.length || pattern.length > 200 || pattern.includes('\0') || pattern.includes('\\') || pattern.startsWith('/')) {
     throw error('INVALID_TOOL', 'Glob pattern must be a bounded repository-relative pattern without backslashes or NUL bytes.');
   }
-  if (pattern.split('/').some(segment => segment === '..')) {
+  const stripped = pattern.replace(/^(?:\.\/)+/, '');
+  if (!stripped || stripped.split('/').some(segment => segment === '..')) {
     throw error('INVALID_TOOL', 'Glob pattern cannot contain parent directory traversal.');
   }
-  const normalized = pattern.replace(/(?:\*\*\/)+/g, '**/').replace(/\*{3,}/g, '**');
+  const normalized = stripped.replace(/(?:\*\*\/)+/g, '**/').replace(/\*{3,}/g, '**');
   let wildcardCount = 0;
   const validateSegment = (segment, allowBraces) => {
     for (let i = 0; i < segment.length; i++) {
@@ -156,7 +170,7 @@ export function compileGlob(pattern) {
   return candidate => typeof candidate === 'string' && compiled.some(tokens => matchGlobTokens(tokens, candidate));
 }
 
-async function globWorkspace(workspace, matcher, { limit = 200, maxFileBytes = 256 * 1024, expectedRoot } = {}) {
+async function globWorkspace(workspace, matcher, { limit = 200, maxFileBytes = MAX_TEXT_FILE_BYTES, expectedRoot } = {}) {
   const root = await fs.realpath(workspace);
   if (expectedRoot && root !== path.resolve(expectedRoot)) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
   const files = [];
@@ -221,7 +235,7 @@ async function checkSyntaxDiagnostics(filePath, target, content) {
     });
   });
 }
-export async function readBoundedFile(target, maxBytes = 256 * 1024, limitCode = 'READ_LIMIT', { expectedIdentity } = {}) {
+export async function readBoundedFile(target, maxBytes = MAX_TEXT_FILE_BYTES, limitCode = 'READ_LIMIT', { expectedIdentity } = {}) {
   let handle;
   try { handle = await fs.open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0)); }
   catch (cause) { if (cause.code === 'ELOOP') throw error('SYMLINK_DENIED', 'Symbolic links are not supported by scoped tools.'); throw cause; }
@@ -288,7 +302,9 @@ export async function evaluateBounded(evaluator, task, { signal, timeoutMs = eva
 
 export async function scopedPath(workspace, relative, { writing = false, withStat = false } = {}) {
   if (typeof relative !== 'string' || !relative || relative.includes('\0') || path.isAbsolute(relative) || relative.includes('\\')) throw error('PATH_DENIED', 'Use a nonempty repository-relative path.');
-  const components = relative.split('/');
+  const cleaned = relative.replace(/^(?:\.\/)+/, '');
+  if (!cleaned) throw error('PATH_DENIED', 'Use a nonempty repository-relative path.');
+  const components = cleaned.split('/');
   if (components.some(part => {
     const lower = part.toLowerCase();
     return !part || part === '.' || part === '..' || excluded.has(lower) || lower.startsWith('.g0d-write-');
@@ -320,13 +336,77 @@ export async function scopedPath(workspace, relative, { writing = false, withSta
   return withStat ? { target: current, stat: finalStat } : current;
 }
 
+/** Validate a repository-relative file OR directory prefix for read-only search (supports "src", "src/", "./src", "."). */
+export async function scopedSearchPath(workspace, rawPath) {
+  if (typeof rawPath !== 'string' || rawPath.includes('\0') || path.isAbsolute(rawPath) || rawPath.includes('\\')) {
+    throw error('PATH_DENIED', 'Use a repository-relative search path.');
+  }
+  const trimmed = rawPath.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+  if (!trimmed || trimmed === '.') return { normalized: '', isDir: true };
+  const components = trimmed.split('/');
+  if (components.some(part => {
+    const lower = part.toLowerCase();
+    return !part || part === '.' || part === '..' || excluded.has(lower) || lower.startsWith('.g0d-write-');
+  })) throw error('PATH_DENIED', 'Path contains a protected or traversal component.');
+  const root = await fs.realpath(workspace);
+  if (path.resolve(workspace) !== root) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
+  let current = root;
+  let finalStat = null;
+  for (let i = 0; i < components.length; i++) {
+    current = path.join(current, components[i]);
+    let stat;
+    try { stat = await fs.lstat(current); }
+    catch (cause) {
+      if (cause?.code === 'ENOENT') throw error('ENOENT', `Search path "${rawPath}" does not exist in this workspace.`);
+      throw cause;
+    }
+    if (stat.isSymbolicLink()) throw error('SYMLINK_DENIED', 'Symbolic links are not supported by scoped tools.');
+    if (i < components.length - 1 && !stat.isDirectory()) throw error('PATH_DENIED', 'A parent path is not a directory.');
+    if (i === components.length - 1) finalStat = stat;
+  }
+  if (!current.startsWith(root + path.sep)) throw error('PATH_DENIED', 'Path escapes workspace.');
+  const realTarget = await fs.realpath(current);
+  if (realTarget !== current || !realTarget.startsWith(root + path.sep)) {
+    throw error('SYMLINK_DENIED', 'An ancestor directory was redirected via symbolic link.');
+  }
+  return { normalized: components.join('/'), isDir: Boolean(finalStat?.isDirectory()) };
+}
+
 // Stat-keyed workspace file cache: skips redundant disk reads, UTF-8 decodes, and SHA-256 hashing
 // for unchanged files while preserving full realpath + lstat symlink/redirect security checks.
 const SNAPSHOT_FILE_CACHE = new Map();
-const MAX_SNAPSHOT_CACHE_ENTRIES = 2000;
+const MAX_SNAPSHOT_CACHE_ENTRIES = 8000;
+const MAX_SNAPSHOT_CACHE_BYTES = 64 * 1024 * 1024;
+let snapshotCacheBytes = 0;
+
+export function clearSnapshotFileCache() {
+  SNAPSHOT_FILE_CACHE.clear();
+  snapshotCacheBytes = 0;
+}
+
+function setSnapshotCacheEntry(key, entry) {
+  const prev = SNAPSHOT_FILE_CACHE.get(key);
+  if (prev) {
+    snapshotCacheBytes = Math.max(0, snapshotCacheBytes - (prev.bytes || 0));
+    SNAPSHOT_FILE_CACHE.delete(key);
+  }
+  if ((entry.bytes || 0) > MAX_SNAPSHOT_CACHE_BYTES / 4) return;
+  while (
+    SNAPSHOT_FILE_CACHE.size >= MAX_SNAPSHOT_CACHE_ENTRIES
+    || (snapshotCacheBytes + (entry.bytes || 0) > MAX_SNAPSHOT_CACHE_BYTES && SNAPSHOT_FILE_CACHE.size > 0)
+  ) {
+    const oldestKey = SNAPSHOT_FILE_CACHE.keys().next().value;
+    if (oldestKey === undefined) break;
+    const evicted = SNAPSHOT_FILE_CACHE.get(oldestKey);
+    snapshotCacheBytes = Math.max(0, snapshotCacheBytes - (evicted?.bytes || 0));
+    SNAPSHOT_FILE_CACHE.delete(oldestKey);
+  }
+  SNAPSHOT_FILE_CACHE.set(key, entry);
+  snapshotCacheBytes += (entry.bytes || 0);
+}
 
 export async function snapshotWorkspace(workspace, limits = {}) {
-  const { maxFiles = 200, maxFileBytes = 256 * 1024, maxTotalBytes = 2 * 1024 * 1024, expectedRoot } = limits;
+  const { maxFiles = 2500, maxFileBytes = 1024 * 1024, maxTotalBytes = 32 * 1024 * 1024, expectedRoot, strictSymlinks = false } = limits;
   const root = await fs.realpath(workspace);
   if (expectedRoot && root !== path.resolve(expectedRoot)) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
   const files = [];
@@ -340,9 +420,15 @@ export async function snapshotWorkspace(workspace, limits = {}) {
       const lowerName = entry.name.toLowerCase();
       if (excluded.has(lowerName) || lowerName.startsWith('.g0d-write-')) continue;
       const name = relative ? relative + '/' + entry.name : entry.name;
-      if (entry.isSymbolicLink()) throw error('SNAPSHOT_UNSUPPORTED', `Cannot certify symbolic link: ${name}`);
+      if (entry.isSymbolicLink()) {
+        if (strictSymlinks) throw error('SNAPSHOT_UNSUPPORTED', `Cannot certify symbolic link: ${name}`);
+        continue;
+      }
       if (entry.isDirectory()) { await visit(name); continue; }
-      if (!entry.isFile()) throw error('SNAPSHOT_UNSUPPORTED', `Cannot certify special file: ${name}`);
+      if (!entry.isFile()) {
+        if (strictSymlinks) throw error('SNAPSHOT_UNSUPPORTED', `Cannot certify special file: ${name}`);
+        continue;
+      }
       const filename = path.join(root, name);
       if (await fs.realpath(filename) !== filename) throw error('SNAPSHOT_CHANGED', 'A snapshot file was redirected.');
       const inspected = await fs.lstat(filename);
@@ -357,21 +443,17 @@ export async function snapshotWorkspace(workspace, limits = {}) {
         && cached.bytes <= maxFileBytes
       ) {
         totalBytes += cached.bytes;
-        if (cached.bytes > maxFileBytes || totalBytes > maxTotalBytes || files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', 'Project exceeds this MVP snapshot limit.');
+        if (cached.bytes > maxFileBytes || totalBytes > maxTotalBytes || files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', `Project exceeds workspace snapshot limit (${maxFiles} files / ${Math.round(maxTotalBytes / (1024 * 1024))} MiB / ${Math.round(maxFileBytes / 1024)} KiB per file).`);
         files.push({ path: name, content: cached.content, sha256: cached.sha256, bytes: cached.bytes });
         continue;
       }
       const content = await readBoundedFile(filename, maxFileBytes, 'SNAPSHOT_LIMIT', { expectedIdentity: inspected });
       if (await fs.realpath(filename) !== filename) throw error('SNAPSHOT_CHANGED', 'A snapshot file changed during capture.');
       totalBytes += content.length;
-      if (content.length > maxFileBytes || totalBytes > maxTotalBytes || files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', 'Project exceeds this MVP snapshot limit.');
+      if (content.length > maxFileBytes || totalBytes > maxTotalBytes || files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', `Project exceeds workspace snapshot limit (${maxFiles} files / ${Math.round(maxTotalBytes / (1024 * 1024))} MiB / ${Math.round(maxFileBytes / 1024)} KiB per file).`);
       const decoded = decodeText(content);
       const digest = sha256(content);
-      if (SNAPSHOT_FILE_CACHE.size >= MAX_SNAPSHOT_CACHE_ENTRIES) {
-        const oldestKey = SNAPSHOT_FILE_CACHE.keys().next().value;
-        if (oldestKey !== undefined) SNAPSHOT_FILE_CACHE.delete(oldestKey);
-      }
-      SNAPSHOT_FILE_CACHE.set(filename, {
+      setSnapshotCacheEntry(filename, {
         dev: inspected.dev, ino: inspected.ino, size: inspected.size,
         mtimeMs: inspected.mtimeMs, ctimeMs: inspected.ctimeMs,
         content: decoded, sha256: digest, bytes: content.length,
@@ -384,9 +466,51 @@ export async function snapshotWorkspace(workspace, limits = {}) {
   return { snapshotHash: sha256(JSON.stringify(files.map(({ path, sha256 }) => [path, sha256]))), files, totalBytes };
 }
 
+const IMAGE_EXT_MIME = new Map([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.webp', 'image/webp'],
+  ['.gif', 'image/gif'],
+]);
+const MAX_IMAGE_READ_BYTES = 3 * 1024 * 1024;
+
+function hasValidImageMagic(buf, mime) {
+  if (!buf || buf.length < 8) return false;
+  if (mime === 'image/png') return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  if (mime === 'image/jpeg') return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (mime === 'image/gif') return buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38;
+  if (mime === 'image/webp') return buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+  return false;
+}
+
 export class Broker {
-  constructor({ store, evaluator, faultInjector, memory, browser }) { this.store = store; this.evaluator = evaluator; this.faultInjector = faultInjector; this.memory = memory || new MemoryStore(store); this.browser = browser || new BrowserPool(); this.locks = new Map(); }
-  async close() { await this.browser.closeAll(); }
+  constructor({ store, evaluator, faultInjector, memory, browser, daemons }) {
+    this.store = store;
+    this.evaluator = evaluator;
+    this.faultInjector = faultInjector;
+    this.memory = memory || new MemoryStore(store);
+    this.browser = browser || new BrowserPool();
+    this.daemons = daemons || new ProcessDaemonPool();
+    this.readImageObs = new Map();
+    this.locks = new Map();
+  }
+  async close() {
+    this.readImageObs.clear();
+    await Promise.all([this.browser.closeAll(), this.daemons.closeAll()]);
+  }
+  peekReadImages(taskId) {
+    const imgs = this.readImageObs.get(taskId);
+    return imgs && imgs.length ? [...imgs] : [];
+  }
+  clearReadImages(taskId) {
+    this.readImageObs.delete(taskId);
+  }
+  consumeReadImages(taskId) {
+    const imgs = this.peekReadImages(taskId);
+    this.readImageObs.delete(taskId);
+    return imgs;
+  }
   assertCurrent(taskId, epoch, signal) {
     const task = this.store.requireTask(taskId);
     if (signal?.aborted || task.epoch !== epoch || !activeStates.has(task.status)) throw error('STALE_RUN', 'Run no longer owns tool dispatch.');
@@ -424,9 +548,27 @@ export class Broker {
     }
     if (call.name === 'repo.read') {
       const inspected = await scopedPath(task.workspace, call.args.path, { withStat: true });
-      const data = await readBoundedFile(inspected.target, 256 * 1024, 'READ_LIMIT', { expectedIdentity: inspected.stat });
+      const imgMime = IMAGE_EXT_MIME.get(path.extname(inspected.target).toLowerCase());
+      if (imgMime) {
+        const imgData = await readBoundedFile(inspected.target, MAX_IMAGE_READ_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
+        if (!hasValidImageMagic(imgData, imgMime)) {
+          throw error('READ_LIMIT', `File "${call.args.path}" does not contain valid ${imgMime} image data.`);
+        }
+        const digest = sha256(imgData);
+        const list = this.readImageObs.get(taskId) || [];
+        list.push({ dataUrl: `data:${imgMime};base64,${imgData.toString('base64')}`, mediaType: imgMime });
+        if (list.length > 2) list.shift();
+        this.readImageObs.set(taskId, list);
+        const note = `[Image file: ${call.args.path} (${imgData.byteLength} bytes, ${imgMime}) — attached to your visual observations for direct inspection.]`;
+        return {
+          ok: true, path: call.args.path, content: note, sha256: digest,
+          offset: 0, totalChars: note.length, nextOffset: null, truncated: false,
+          mimeType: imgMime, imageAttached: true,
+        };
+      }
+      const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
       const text = decodeText(data);
-      if (text === null) throw error('READ_LIMIT', 'Only valid UTF-8 files without NUL bytes and up to 256 KiB are supported.');
+      if (text === null) throw error('READ_LIMIT', 'Only valid UTF-8 files without NUL bytes and up to 1 MiB are supported.');
       const lineMode = call.args.startLine !== undefined || call.args.endLine !== undefined;
       if (lineMode) {
         if (call.args.startLine !== undefined && call.args.endLine !== undefined && call.args.endLine < call.args.startLine) {
@@ -468,11 +610,11 @@ export class Broker {
       return { ok: true, path: call.args.path, content: text.slice(offset, end), sha256: sha256(data), offset, totalChars: text.length, nextOffset: end < text.length ? end : null, truncated: offset > 0 || end < text.length };
     }
     if (call.name === 'repo.search') {
-      if (call.args.path) await scopedPath(task.workspace, call.args.path);
+      const searchScope = call.args.path ? await scopedSearchPath(task.workspace, call.args.path) : null;
       const globMatcher = call.args.glob ? compileGlob(call.args.glob) : null;
       const snapshot = await snapshotWorkspace(task.workspace, { expectedRoot: task.workspace });
       const files = snapshot.files.filter(file => file.content !== null
-        && (!call.args.path || file.path === call.args.path)
+        && (!searchScope || !searchScope.normalized || (searchScope.isDir ? (file.path === searchScope.normalized || file.path.startsWith(searchScope.normalized + '/')) : file.path === searchScope.normalized))
         && (!globMatcher || globMatcher(file.path)));
       const matches = [], limit = call.args.limit ?? 40; let truncated = false;
       if (call.args.regex) return regexSearch(files, call.args.query, limit, { signal });
@@ -514,6 +656,33 @@ export class Broker {
         includeGlobal,
         limit: call.args.limit ?? 10
       });
+    }
+    if (call.name === 'process.logs') {
+      return this.daemons.logs(taskId, call.args || {});
+    }
+    if (call.name === 'mcp.list') {
+      const dataDir = this.store?.dataDir;
+      if (!dataDir) return { ok: true, servers: [] };
+      const map = await loadMcpServers(dataDir);
+      const enabled = Object.values(map).filter(s => s && s.enabled !== false && (!call.args?.server || s.name === call.args.server));
+      const servers = [];
+      for (const srv of enabled) {
+        if (call.args?.probe && !task.planMode) {
+          const res = await probeMcpServer(srv, 4000, { privacy: outbound?.privacy || null });
+          servers.push({
+            name: srv.name,
+            description: srv.description || '',
+            command: srv.command,
+            tools: res.tools || [],
+            toolSchemas: res.toolSchemas || [],
+            ok: Boolean(res.ok),
+            ...(res.error ? { error: String(res.error).slice(0, 300) } : {}),
+          });
+        } else {
+          servers.push({ name: srv.name, description: srv.description || '', command: srv.command });
+        }
+      }
+      return { ok: true, servers };
     }
     if (call.name === 'git.diff') {
       const diff = await hasGit(task.workspace) ? await gitDiff(task.workspace) : '';
@@ -683,10 +852,10 @@ export class Broker {
       if (READ_ONLY_TOOLS.has(call.name)) {
         result = await this._runReadOnly(task, taskId, call, { signal, outbound });
       } else if (call.name === 'repo.write' || call.name === 'repo.patch') {
-        if (call.name === 'repo.write' && (typeof call.args.content !== 'string' || call.args.content.includes('\0') || Buffer.byteLength(call.args.content) > 256 * 1024)) throw error('INVALID_TOOL', 'Write content must be a UTF-8 text string without NUL bytes up to 256 KiB.');
+        if (call.name === 'repo.write' && (typeof call.args.content !== 'string' || call.args.content.includes('\0') || Buffer.byteLength(call.args.content) > MAX_TEXT_FILE_BYTES)) throw error('INVALID_TOOL', 'Write content must be a UTF-8 text string without NUL bytes up to 1 MiB.');
         const inspected = await scopedPath(task.workspace, call.args.path, { writing: true, withStat: true });
         const target = inspected.target;
-        const previous = await readBoundedFile(target, 256 * 1024, 'READ_LIMIT', { expectedIdentity: inspected.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
+        const previous = await readBoundedFile(target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
         const previousMode = previous === null ? 0o644 : (inspected.stat?.mode ?? 0o644) & 0o777;
         const preHash = previous === null ? null : sha256(previous);
         const effectiveExpectedHash = Object.hasOwn(call.args, 'expectedHash') ? call.args.expectedHash : expectedHash;
@@ -786,7 +955,7 @@ export class Broker {
             content = content.slice(0, spans[i].start) + spans[i].newText + content.slice(spans[i].end);
           }
           if (content.includes('\0')) throw error('INVALID_TOOL', 'Patched file cannot contain NUL bytes.');
-          if (Buffer.byteLength(content) > 256 * 1024) throw error('INVALID_TOOL', 'Patched file exceeds 256 KiB.');
+          if (Buffer.byteLength(content) > MAX_TEXT_FILE_BYTES) throw error('INVALID_TOOL', 'Patched file exceeds 1 MiB.');
         }
         operation.preHash = preHash;
         operation.postHash = sha256(content);
@@ -801,7 +970,7 @@ export class Broker {
           try { await handle.writeFile(content); await handle.chmod(previousMode); await handle.sync(); } finally { await handle.close(); }
           this.assertCurrent(taskId, epoch, signal);
           const beforeWrite = await scopedPath(task.workspace, call.args.path, { writing: true, withStat: true });
-          const immediatelyBefore = await readBoundedFile(target, 256 * 1024, 'READ_LIMIT', { expectedIdentity: beforeWrite.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
+          const immediatelyBefore = await readBoundedFile(target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: beforeWrite.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
           if ((immediatelyBefore === null ? null : sha256(immediatelyBefore)) !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed during write preparation.');
           this.assertCurrent(taskId, epoch, signal);
           // Invalidate before the possible effect, not after the whole model
@@ -817,15 +986,15 @@ export class Broker {
         } finally { await fs.unlink(temporary).catch(() => {}); }
       } else if (call.name === 'repo.delete') {
         const inspected = await scopedPath(task.workspace, call.args.path, { withStat: true });
-        const previous = await readBoundedFile(inspected.target, 256 * 1024, 'READ_LIMIT', { expectedIdentity: inspected.stat });
+        const previous = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
         const preHash = sha256(previous);
-        if (call.args.expectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed since the expected snapshot; read it again.');
+        if (call.args.expectedHash !== undefined && call.args.expectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed since the expected snapshot; read it again.');
         operation.preHash = preHash;
         operation.postHash = null;
         this.store.putOperation(operation);
         this.assertCurrent(taskId, epoch, signal);
         const beforeDelete = await scopedPath(task.workspace, call.args.path, { withStat: true });
-        const immediatelyBefore = await readBoundedFile(beforeDelete.target, 256 * 1024, 'READ_LIMIT', { expectedIdentity: beforeDelete.stat });
+        const immediatelyBefore = await readBoundedFile(beforeDelete.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: beforeDelete.stat });
         if (sha256(immediatelyBefore) !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed during delete preparation.');
         this.assertCurrent(taskId, epoch, signal);
         if (this.store.requireTask(taskId).verification) this.store.updateTask(taskId, current => { current.verification = null; return current; });
@@ -836,20 +1005,22 @@ export class Broker {
         if (this.faultInjector) await this.faultInjector('after_effect', { taskId, operation });
         result = { ok: true, path: call.args.path, deleted: true, sha256: preHash };
       } else if (call.name === 'repo.move') {
-        if (call.args.from === call.args.to) throw error('INVALID_TOOL', 'Source and destination paths must differ.');
+        const cleanFrom = String(call.args.from || '').replace(/^(?:\.\/)+/, '');
+        const cleanTo = String(call.args.to || '').replace(/^(?:\.\/)+/, '');
+        if (cleanFrom === cleanTo) throw error('INVALID_TOOL', 'Source and destination paths must differ.');
         const src = await scopedPath(task.workspace, call.args.from, { withStat: true });
         const dst = await scopedPath(task.workspace, call.args.to, { writing: true, withStat: true });
         const isCaseOnlyRename = Boolean(
           dst.stat && src.stat
           && dst.stat.dev === src.stat.dev
           && dst.stat.ino === src.stat.ino
-          && call.args.from.toLowerCase() === call.args.to.toLowerCase()
+          && cleanFrom.toLowerCase() === cleanTo.toLowerCase()
           && path.dirname(src.target) === path.dirname(dst.target)
         );
         if (dst.stat && !isCaseOnlyRename) throw error('PATH_EXISTS', 'Destination file already exists.');
-        const previous = await readBoundedFile(src.target, 256 * 1024, 'READ_LIMIT', { expectedIdentity: src.stat });
+        const previous = await readBoundedFile(src.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: src.stat });
         const preHash = sha256(previous);
-        if (call.args.expectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'Source file changed since the expected snapshot; read it again.');
+        if (call.args.expectedHash !== undefined && call.args.expectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'Source file changed since the expected snapshot; read it again.');
         operation.preHash = preHash;
         operation.postHash = preHash;
         operation.bytes = previous.length;
@@ -865,7 +1036,7 @@ export class Broker {
           && dstBefore.stat.ino === srcBefore.stat.ino
         );
         if (dstBefore.stat && !sameInodeBefore) throw error('PATH_EXISTS', 'Destination file appeared during move preparation.');
-        const srcData = await readBoundedFile(srcBefore.target, 256 * 1024, 'READ_LIMIT', { expectedIdentity: srcBefore.stat });
+        const srcData = await readBoundedFile(srcBefore.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: srcBefore.stat });
         if (sha256(srcData) !== preHash) throw error('PREIMAGE_MISMATCH', 'Source file changed during move preparation.');
         this.assertCurrent(taskId, epoch, signal);
         if (this.store.requireTask(taskId).verification) this.store.updateTask(taskId, current => { current.verification = null; return current; });
@@ -886,6 +1057,42 @@ export class Broker {
         if (result.detachedObserved || result.drainUncertain) throw error('EXECUTION_OUTCOME_UNKNOWN', 'Detached activity or uncertain command drainage was observed. Cleanup was attempted; owner review is required before continuing.');
         operation.status = 'effect_recorded';
         if (this.faultInjector) await this.faultInjector('after_effect', { taskId, operation });
+      } else if (call.name === 'process.start') {
+        this.assertCurrent(taskId, epoch, signal);
+        if (this.store.requireTask(taskId).verification) {
+          this.store.updateTask(taskId, current => { current.verification = null; return current; });
+        }
+        result = await this.daemons.start(task, call.args || {}, { privacy: outbound?.privacy || null });
+      } else if (call.name === 'process.stop') {
+        this.assertCurrent(taskId, epoch, signal);
+        result = await this.daemons.stop(taskId, call.args || {});
+      } else if (call.name === 'mcp.call') {
+        this.assertCurrent(taskId, epoch, signal);
+        const dataDir = this.store?.dataDir;
+        const map = dataDir ? await loadMcpServers(dataDir) : Object.create(null);
+        const srv = map[call.args.server];
+        if (!srv || srv.enabled === false) {
+          throw error('MCP_NOT_FOUND', `No enabled MCP server named "${call.args.server}" is configured in Settings -> Tools.`);
+        }
+        operation.status = 'dispatching';
+        this.store.putOperation(operation);
+        const callRes = await callMcpServerTool(srv, call.args.tool, call.args.arguments || {}, {
+          timeoutMs: call.args.timeoutMs || 15000,
+          signal,
+          privacy: outbound?.privacy || null,
+          writablePaths: task?.workspace ? [task.workspace] : [],
+        });
+        if (!callRes.ok) {
+          throw error(callRes.error?.code || 'MCP_TOOL_ERROR', callRes.error?.message || 'MCP tool call failed.');
+        }
+        result = {
+          ok: true,
+          server: srv.name,
+          tool: call.args.tool,
+          content: callRes.content || '',
+          isError: Boolean(callRes.isError),
+          untrustedExternalContent: true,
+        };
       } else if (call.name === 'git.commit') {
         if (!await hasGit(task.workspace)) result = { ok: true, committed: false, hash: null, summary: 'No git repository in this workspace.' };
         else {
@@ -938,6 +1145,32 @@ export class Broker {
         result = res?.ok ? { ...res, untrustedExternalContent: true } : res;
       } else if (call.name === 'browser.close') {
         result = await this.browser.closeSession(taskId);
+      } else if (call.name === 'autopilot.configure') {
+        this.assertCurrent(taskId, epoch, signal);
+        if (!this.autopilot) {
+          result = { ok: false, error: { code: 'AUTOPILOT_UNAVAILABLE', message: 'Conversation Autopilot manager is unavailable.' } };
+        } else {
+          const updated = this.autopilot.configure(taskId, call.args || {}, { source: 'agent_tool' });
+          const ap = updated.autopilot;
+          result = {
+            ok: true,
+            active: Boolean(ap?.active),
+            durationMinutes: Number(ap?.durationMinutes) || 60,
+            expiresAt: String(ap?.expiresAt || ''),
+            maxTurns: Number(ap?.maxTurns) || 20,
+            useTwin: Boolean(ap?.useTwin),
+            milestone: String(ap?.milestone || ''),
+          };
+        }
+      } else if (call.name === 'autopilot.stop') {
+        this.assertCurrent(taskId, epoch, signal);
+        if (!this.autopilot) {
+          result = { ok: false, error: { code: 'AUTOPILOT_UNAVAILABLE', message: 'Conversation Autopilot manager is unavailable.' } };
+        } else {
+          const reason = String(call.args?.reason || 'Stopped by agent tool').trim().slice(0, 300);
+          this.autopilot.stop(taskId, { status: 'completed_milestone', reason });
+          result = { ok: true, active: false, reason };
+        }
       } else if (call.name === 'agent.spawn' || call.name === 'agent.message' || call.name === 'agent.wait' || call.name === 'agent.adopt') {
         result = { ok: false, error: { code: 'SUBAGENT_RUNTIME_REQUIRED', message: `${call.name} requires an active Runtime controller.` } };
       } else if (unavailableCheck) {
@@ -964,7 +1197,7 @@ export class Broker {
       this.store.putOperation(operation, 'tool.completed', { operationId: id, name: operation.name, result });
       return result;
     } catch (cause) {
-      const preDispatchFailure = ['EXECUTION_DENIED', 'ISOLATION_UNAVAILABLE', 'INVALID_EXECUTION', 'INVALID_TOOL', 'PATH_DENIED', 'WORKSPACE_CHANGED', 'EXECUTION_CANCELLED'].includes(cause.code);
+      const preDispatchFailure = ['EXECUTION_DENIED', 'ISOLATION_UNAVAILABLE', 'INVALID_EXECUTION', 'INVALID_TOOL', 'PATH_DENIED', 'WORKSPACE_CHANGED', 'EXECUTION_CANCELLED', 'MCP_NOT_FOUND', 'MCP_INVALID_COMMAND', 'LOCAL_ONLY_BLOCKED', 'MCP_SPAWN_ERROR', 'MCP_TOOL_ERROR'].includes(cause.code);
       const uncertain = operation.effectObserved || operation.status === 'dispatching' && !preDispatchFailure || (call.name === 'process.run' || operation.customCommands) && operation.status === 'effect_recorded';
       operation.status = uncertain ? 'outcome_unknown' : 'failed';
       operation.result = { ok: false, error: { code: cause.code || 'TOOL_ERROR', message: cause.message } };
@@ -979,7 +1212,7 @@ export class Broker {
       const task = this.store.requireTask(operation.taskId);
       try {
         const inspected = await scopedPath(task.workspace, operation.args.path, { writing: true, withStat: true });
-        const data = await readBoundedFile(inspected.target, 256 * 1024, 'READ_LIMIT', { expectedIdentity: inspected.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
+        const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
         const hash = data === null ? null : sha256(data);
         if (hash === operation.postHash) {
           operation.status = 'succeeded';
@@ -993,7 +1226,7 @@ export class Broker {
       const task = this.store.requireTask(operation.taskId);
       try {
         const inspected = await scopedPath(task.workspace, operation.args.path, { writing: true, withStat: true });
-        const data = await readBoundedFile(inspected.target, 256 * 1024, 'READ_LIMIT', { expectedIdentity: inspected.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
+        const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
         if (data === null) {
           operation.status = 'succeeded';
           operation.result = { ok: true, path: operation.args.path, deleted: true, sha256: operation.preHash, reconciled: true };
@@ -1012,7 +1245,7 @@ export class Broker {
           const dirEntries = await fs.readdir(path.dirname(src.target));
           const hasSrcName = dirEntries.includes(path.basename(src.target));
           const hasDstName = dirEntries.includes(path.basename(dst.target));
-          const data = dst.stat ? await readBoundedFile(dst.target, 256 * 1024, 'READ_LIMIT', { expectedIdentity: dst.stat }).catch(() => null) : null;
+          const data = dst.stat ? await readBoundedFile(dst.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: dst.stat }).catch(() => null) : null;
           if (!hasSrcName && hasDstName && data && sha256(data) === operation.postHash) {
             operation.status = 'succeeded';
             operation.result = { ok: true, from: operation.args.from, to: operation.args.to, sha256: operation.postHash, bytes: operation.bytes ?? data.length, reconciled: true };
@@ -1021,8 +1254,8 @@ export class Broker {
             operation.result = { ok: false, error: { code: 'INTERRUPTED_BEFORE_EFFECT', message: 'Expected move did not occur; a new explicit attempt may be scheduled.' }, reconciled: true };
           } else operation.status = 'outcome_unknown';
         } else {
-          const srcData = await readBoundedFile(src.target, 256 * 1024, 'READ_LIMIT', { expectedIdentity: src.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
-          const dstData = await readBoundedFile(dst.target, 256 * 1024, 'READ_LIMIT', { expectedIdentity: dst.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
+          const srcData = await readBoundedFile(src.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: src.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
+          const dstData = await readBoundedFile(dst.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: dst.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
           if (srcData === null && dstData !== null && sha256(dstData) === operation.postHash) {
             operation.status = 'succeeded';
             operation.result = { ok: true, from: operation.args.from, to: operation.args.to, sha256: operation.postHash, bytes: operation.bytes ?? dstData.length, reconciled: true };
@@ -1032,9 +1265,9 @@ export class Broker {
           } else operation.status = 'outcome_unknown';
         }
       } catch { operation.status = 'outcome_unknown'; }
-    } else if ((operation.name === 'process.run' || operation.customCommands) && operation.status !== 'prepared') {
+    } else if ((operation.name === 'process.run' || operation.name === 'mcp.call' || operation.customCommands) && operation.status !== 'prepared') {
       operation.status = 'outcome_unknown';
-      operation.result = { ok: false, error: { code: 'OUTCOME_UNKNOWN', message: 'Command may have changed files before interruption. Never replay automatically; inspect the workspace and resolve the operation.' } };
+      operation.result = { ok: false, error: { code: 'OUTCOME_UNKNOWN', message: operation.name === 'mcp.call' ? 'MCP tool call may have executed side effects before interruption. Never replay automatically; inspect and resolve the operation.' : 'Command may have changed files before interruption. Never replay automatically; inspect the workspace and resolve the operation.' } };
     } else if (operation.status === 'prepared' || !mutatingFileOps.has(operation.name)) {
       operation.status = 'failed';
       operation.result = { ok: false, error: { code: 'INTERRUPTED', message: 'Read-only operation interrupted before a recorded result.' }, reconciled: true };

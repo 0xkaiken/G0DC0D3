@@ -109,19 +109,77 @@ export function collectAdvisorSignals({ store, runtime = null, focusTaskId = nul
     let toolErrors = 0;
     let refusals = 0;
     let retries = Number(task.recoveries || 0);
+    const retryTriggers = new Map();
+    const retryChanges = new Set();
+    const retryTrace = [];
+    let pendingRetryEntry = null;
 
     for (const ev of events) {
-      if (ev.type === 'tool.completed' && (ev.data?.result?.ok === false || ev.data?.status === 'failed')) {
-        toolErrors += 1;
-        const code = ev.data?.result?.error?.code || ev.data?.error?.code || 'TOOL_ERROR';
-        const key = `${ev.data?.name || 'tool'}:${code}`;
-        toolErrorCounts.set(key, (toolErrorCounts.get(key) || 0) + 1);
+      if (ev.type === 'tool.completed') {
+        if (ev.data?.result?.ok === false || ev.data?.status === 'failed') {
+          toolErrors += 1;
+          const code = ev.data?.result?.error?.code || ev.data?.error?.code || 'TOOL_ERROR';
+          const key = `${ev.data?.name || 'tool'}:${code}`;
+          toolErrorCounts.set(key, (toolErrorCounts.get(key) || 0) + 1);
+        } else if (pendingRetryEntry) {
+          pendingRetryEntry.advanced = true;
+        }
       } else if (ev.type === 'overseer.judged' && ev.data?.isRefusal) {
         refusals += 1;
         const pid = ev.data?.providerId || task.providerId || 'unknown';
         providerRefusalCounts.set(pid, (providerRefusalCounts.get(pid) || 0) + 1);
+      } else if (ev.type === 'recovery.started') {
+        const trigger = String(ev.data?.triggerCode || ev.data?.diagnosis || ev.data?.incident?.code || 'unknown');
+        retryTriggers.set(trigger, (retryTriggers.get(trigger) || 0) + 1);
+        const changes = [];
+        if (ev.data?.prevStrategy && ev.data?.strategy && ev.data.prevStrategy !== ev.data.strategy) {
+          changes.push(`strategy:${ev.data.prevStrategy}->${ev.data.strategy}`);
+          retryChanges.add('strategy_change');
+        }
+        pendingRetryEntry = {
+          attempt: Number(ev.data?.attempt || retryTrace.length + 1),
+          trigger,
+          detail: String(ev.data?.triggerDetail || ev.data?.incident?.message || '').slice(0, 120),
+          changed: changes,
+          advanced: false,
+        };
+        retryTrace.push(pendingRetryEntry);
       } else if (ev.type === 'routing.retry_scheduled') {
-        retries += 1;
+        const trigger = String(ev.data?.triggerCode || ev.data?.diagnosis || ev.data?.reason || 'transport_retry');
+        retryTriggers.set(trigger, (retryTriggers.get(trigger) || 0) + 1);
+        const ms = ev.data?.backoffMs ?? ev.data?.retryAfterMs;
+        const backoffTag = ms ? `backoff:${ms}ms` : 'backoff_retry';
+        retryChanges.add('backoff_retry');
+        if (pendingRetryEntry) {
+          pendingRetryEntry.changed.push(backoffTag);
+        } else {
+          pendingRetryEntry = { attempt: retryTrace.length + 1, trigger, detail: '', changed: [backoffTag], advanced: false };
+          retryTrace.push(pendingRetryEntry);
+        }
+      } else if (ev.type === 'model.switched') {
+        const tag = `model:${ev.data?.from || '?'}->${ev.data?.to || '?'}`;
+        retryChanges.add('model_switch');
+        if (pendingRetryEntry) pendingRetryEntry.changed.push(tag);
+      } else if (ev.type === 'routing.profile_changed') {
+        const tag = `profile:maxOut=${ev.data?.requestProfile?.maxOutputTokens || '?'}`;
+        retryChanges.add('profile_change');
+        if (pendingRetryEntry) pendingRetryEntry.changed.push(tag);
+      } else if (ev.type === 'routing.strategy_changed') {
+        const tag = `strategy:${ev.data?.strategy || '?'}`;
+        retryChanges.add('strategy_change');
+        if (pendingRetryEntry) pendingRetryEntry.changed.push(tag);
+      } else if (ev.type === 'reframe.applied') {
+        const tag = `reframe:pass${ev.data?.pass || 1}`;
+        retryChanges.add('reframe');
+        if (pendingRetryEntry) pendingRetryEntry.changed.push(tag);
+      } else if (ev.type === 'context.compacted') {
+        retryChanges.add('compacted');
+        if (pendingRetryEntry) pendingRetryEntry.changed.push('compacted');
+      } else if (ev.type === 'model.response' && pendingRetryEntry) {
+        const resp = ev.data?.response;
+        const okResp = !ev.data?.error && !ev.data?.superseded && (!resp || (resp.type !== 'error' && resp.finish !== 'refusal'));
+        if (okResp) pendingRetryEntry.advanced = true;
+        pendingRetryEntry = null;
       }
     }
 
@@ -143,6 +201,12 @@ export function collectAdvisorSignals({ store, runtime = null, focusTaskId = nul
     }
 
     if (retries >= 2 || refusals >= 1 || toolErrors >= 3) {
+      const recentTrace = retryTrace.slice(-6).map(r => ({
+        attempt: r.attempt,
+        trigger: r.trigger,
+        changed: r.changed.length ? [...new Set(r.changed)] : ['none'],
+        advanced: r.advanced,
+      }));
       highFrictionTasks.push({
         taskId: task.id,
         title: String(task.title || task.id).slice(0, 80),
@@ -151,6 +215,9 @@ export function collectAdvisorSignals({ store, runtime = null, focusTaskId = nul
         retries,
         refusals,
         toolErrors,
+        retryTriggers: Object.fromEntries(retryTriggers),
+        retryChanges: [...retryChanges],
+        retryTrace: recentTrace,
       });
     }
   }
@@ -171,7 +238,7 @@ export function collectAdvisorSignals({ store, runtime = null, focusTaskId = nul
     .slice(0, 4)
     .map(([providerId, count]) => ({ providerId, count }));
 
-  const autotune = runtime?.getAutoTune?.() || null;
+  const hypertuner = runtime?.getHyperTuner?.() || null;
   const overwatch = runtime?.getOverwatch?.() || null;
   const transparency = runtime?.getTransparencyConfig?.() || {};
   const memoryCount = runtime?.memory?.listMemories?.({ limit: 5 })?.total ?? 0;
@@ -191,7 +258,7 @@ export function collectAdvisorSignals({ store, runtime = null, focusTaskId = nul
     topRefusalProviders,
     corrections: corrections.slice(0, 8),
     repeatedWorkflows,
-    autotuneMode: autotune?.mode || 'passive',
+    hypertunerMode: hypertuner?.mode || 'passive',
     overwatchMode: overwatch?.settings?.mode || 'off',
     hasCustomAppend: Boolean(String(transparency?.prompts?.customAppend || '').trim()),
     memoryCount,

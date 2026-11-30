@@ -1,0 +1,1567 @@
+/* Extracted Runtime turn-execution loop: RuntimeTurnsMixin */
+import { runAnswerRace } from './answer-race.mjs';
+import { stitchContinuation } from './providers.mjs';
+import { isCatalogModel } from './venice-catalog.mjs';
+import { randomUUID } from 'node:crypto';
+import { dirname, resolve } from 'node:path';
+import { promises as fs } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { sha256, conversationWithoutChecks, bindVerification, stableJson, evaluateBounded, scopedPath, READ_ONLY_TOOLS } from './broker.mjs';
+import { diagnoseIncident, detectRefusal, rankCandidates, requestProfile } from './routing.mjs';
+import { extractDeclineSignature } from './learning.mjs';
+import { selectHyperTunerParams } from './hypertuner.mjs';
+import { hasEnabledMcpServersSync } from './mcp-registry.mjs';
+import { evaluateOverseerConsensus } from './overseer-consensus.mjs';
+import { looksAmbiguousEvasion, judgeAmbiguousReply, judgePermissionRisk, auditCompletion, coachTrajectory } from './overseer.mjs';
+import { replyOutcome } from './outcomes.mjs';
+import { gitAutoCommit, hasGit } from './git.mjs';
+import { evaluatePermission, derivePatternRule, assessToolRisk } from './permissions.mjs';
+import { discoverHooks, runLifecycleHooks } from './hooks.mjs';
+import { AUTO_COMPACT_MIN_CALL_GAP, AUTO_COMPACT_MIN_NEW_SUBSTANTIVE, AUTO_COMPACT_UTILIZATION_THRESHOLD, COMPACTION_KEEP_TAIL_EVENTS, COMPACTION_SUBSTANTIVE_EVENTS } from './compaction.mjs';
+import { effectiveTurnTimeoutMs, normalizeEffort, extractFileWrites, buildContext } from './context-builder.mjs';
+import { checkProviderPrivacyAllowed } from './privacy.mjs';
+import { active, reconcileTodosForStatus, catalogWaitKey, fault, taskSnapshot } from './runtime-helpers.mjs';
+
+function mergeTokenUsage(baseUsage, nextUsage) {
+  if (!nextUsage || typeof nextUsage !== 'object') return baseUsage || undefined;
+  if (!baseUsage || typeof baseUsage !== 'object') return { ...nextUsage };
+  const merged = { ...baseUsage };
+  const numericFields = [
+    'input_tokens', 'output_tokens', 'total_tokens',
+    'inputTokens', 'outputTokens', 'totalTokens',
+    'prompt_tokens', 'completion_tokens', 'promptTokens', 'completionTokens',
+    'cache_read_input_tokens', 'cache_creation_input_tokens',
+  ];
+  for (const key of numericFields) {
+    const a = Number(baseUsage[key]);
+    const b = Number(nextUsage[key]);
+    if (Number.isFinite(a) || Number.isFinite(b)) {
+      merged[key] = (Number.isFinite(a) ? a : 0) + (Number.isFinite(b) ? b : 0);
+    }
+  }
+  return merged;
+}
+
+export class RuntimeTurnsMixin {
+  async _run(id, controller) {
+    let task = this.store.updateTask(id, current => { current.status = 'running'; current.epoch += 1; current.blocker = null; return current; }, 'task.status', { status: 'running' });
+    const epoch = task.epoch;
+    if (isCatalogModel(task.providerId) || task.answerRace) await this.catalog?.list();
+    const unknown = await this.broker.reconcileTask(id);
+    if (unknown.length) return this._status(id, epoch, 'blocked', { code: 'OUTCOME_UNKNOWN', message: 'Inspect unresolved operation effects before continuing.' });
+    let lastTurnProvider = null;
+    while (this._current(id, epoch, controller.signal)) {
+      task = this.getTask(id);
+      if (task.calls >= task.policy.maxCalls) return this._status(id, epoch, 'paused_budget', { code: 'CALL_BUDGET', message: 'Paused at this turn’s call checkpoint so runaway loops cannot spin forever. Click Continue (+300 calls) to keep going.' });
+      let provider = this.selectedProvider(task.providerId, task.workspaceKind);
+      if (!provider && !task.answerRace) {
+        // Auto-heal stale/removed provider IDs on resumed long-form tasks by falling back to an available live provider.
+        const healed = this._ensureLiveProviderTask(task);
+        const healedProvider = healed.providerId !== task.providerId ? this.selectedProvider(healed.providerId, task.workspaceKind) : null;
+        if (healedProvider) {
+          const prevPid = task.providerId;
+          task = this.store.updateTask(id, current => ({
+            ...current,
+            providers: healed.providers,
+            providerId: healed.providerId,
+            providerIndex: 0,
+            routing: { ...(current.routing || {}), primaryId: healed.providerId, cooldowns: {} },
+          }), 'model.switched', { from: prevPid, to: healed.providerId, reason: 'provider_unavailable_fallback' });
+          provider = healedProvider;
+        } else {
+          return this._status(id, epoch, 'blocked', { code: 'PROVIDER_UNAVAILABLE', message: 'The configured provider is no longer available.' });
+        }
+      }
+      if (!await this._waitForRetry(id, epoch, controller.signal)) break;
+      const snapshot = await taskSnapshot(task.workspace);
+      if (!this._current(id, epoch, controller.signal)) break;
+      try { this._applyPending(id, snapshot); }
+      catch (cause) { return this._status(id, epoch, 'blocked', { code: cause.code || 'MESSAGE_ERROR', message: `${cause.message} Queued messages are retained; remove them or resolve the blocker, then resume.` }); }
+      task = this.getTask(id);
+      if (task.answerRace) {
+        await runAnswerRace(this,task,epoch,controller.signal);
+        continue;
+      }
+      const prevProvider = provider;
+      provider = this.selectedProvider(task.providerId, task.workspaceKind);
+      for (const oldProvider of new Set([lastTurnProvider, prevProvider])) {
+        if (oldProvider && provider && oldProvider !== provider && typeof oldProvider.dropTaskSession === 'function') {
+          oldProvider.dropTaskSession(id).catch(() => {});
+        }
+      }
+      lastTurnProvider = provider;
+      const profile = requestProfile(task, provider);
+      let context;
+      const buildTurnContext = currentTask => buildContext({
+        task: { ...currentTask, calls: currentTask.calls + 1 },
+        provider,
+        history: this.getRecentEvents(id, 120),
+        totalHistoryCount: currentTask.eventSeq,
+        files: snapshot.files,
+        snapshotHash: snapshot.snapshotHash,
+        learning: this.getLearning(),
+        memories: this._memoriesForTask(currentTask, { trackAccess: currentTask.calls === 0 }),
+        transparency: currentTask.fixtureId ? null : this.getTransparencyConfig(),
+        hasEnabledMcpServers: hasEnabledMcpServersSync(this.store?.dataDir)
+      });
+      try { context = buildTurnContext(task); }
+      catch (cause) {
+        if (cause.code === 'CONTEXT_LIMIT' && !task.fixtureId) {
+          // Emergency hybrid compaction before giving up on a huge long-horizon task
+          const emergencyTask = await this._compactHybrid(id, task, snapshot, 'context_limit_recovery', {
+            signal: controller.signal,
+            utilizationBeforePct: 100,
+            allowSemantic: false,
+            provider,
+          });
+          if (emergencyTask && this._current(id, epoch, controller.signal)) {
+            task = emergencyTask;
+            try {
+              context = buildTurnContext(task);
+              this.store.appendEvent(id, 'task.compacted', {
+                reason: 'context_limit_recovery',
+                calls: task.calls,
+                utilizationBeforePct: 100,
+                utilizationAfterPct: context.manifest.utilizationPct,
+                compactedBeforeSeq: task.workingSummary?.compactedBeforeSeq || 0,
+                foldedEvents: task.workingSummary?.foldedEventCount || 0,
+                semanticDistilled: false,
+                modifiedFiles: task.workingSummary?.modifiedFiles?.length || 0,
+                failingChecks: task.workingSummary?.latestFailingChecks?.length || 0,
+                source: 'controller',
+              });
+            } catch (retryCause) {
+              if (retryCause.code === 'CONTEXT_LIMIT') return this._status(id, epoch, 'blocked', { code: retryCause.code, message: retryCause.message });
+              throw retryCause;
+            }
+          } else {
+            return this._status(id, epoch, 'blocked', { code: cause.code, message: cause.message });
+          }
+        } else if (cause.code === 'CONTEXT_LIMIT') {
+          return this._status(id, epoch, 'blocked', { code: cause.code, message: cause.message });
+        } else {
+          throw cause;
+        }
+      }
+      // Dynamic threshold auto-compaction (~75% of the active model's budget) with hybrid semantic distillation + watermark folding.
+      if (!task.fixtureId && context.manifest.utilizationPct >= Math.round(AUTO_COMPACT_UTILIZATION_THRESHOLD * 100)) {
+        const recentAll = this.getRecentEvents(id, 160);
+        const prevWatermark = task.workingSummary?.compactedBeforeSeq || 0;
+        const prevCompactedCalls = Number.isInteger(task.workingSummary?.compactedAtCalls)
+          ? task.workingSummary.compactedAtCalls
+          : (Number.isInteger(task.workingSummary?.calls) ? task.workingSummary.calls : -99);
+        const callsSinceCompact = (task.calls || 0) - prevCompactedCalls;
+        const emergencyPressure = context.manifest.utilizationPct >= 92;
+        const freshSinceWatermark = recentAll.filter(e =>
+          Number.isInteger(e.seq) && e.seq > prevWatermark && COMPACTION_SUBSTANTIVE_EVENTS.has(e.type)
+        );
+        if (
+          freshSinceWatermark.length >= COMPACTION_KEEP_TAIL_EVENTS + AUTO_COMPACT_MIN_NEW_SUBSTANTIVE
+          && (emergencyPressure || callsSinceCompact >= AUTO_COMPACT_MIN_CALL_GAP)
+        ) {
+          const beforePct = context.manifest.utilizationPct;
+          const compactedTask = await this._compactHybrid(id, task, snapshot, 'context_pressure', {
+            signal: controller.signal,
+            utilizationBeforePct: beforePct,
+            allowSemantic: true,
+            provider,
+          });
+          if (compactedTask && this._current(id, epoch, controller.signal)) {
+            task = compactedTask;
+            try {
+              context = buildTurnContext(task);
+              this.store.appendEvent(id, 'task.compacted', {
+                reason: 'context_pressure',
+                calls: task.calls,
+                utilizationBeforePct: beforePct,
+                utilizationAfterPct: context.manifest.utilizationPct,
+                compactedBeforeSeq: task.workingSummary?.compactedBeforeSeq || 0,
+                foldedEvents: task.workingSummary?.foldedEventCount || 0,
+                semanticDistilled: Boolean(task.workingSummary?.semantic),
+                modifiedFiles: task.workingSummary?.modifiedFiles?.length || 0,
+                failingChecks: task.workingSummary?.latestFailingChecks?.length || 0,
+                source: 'controller',
+              });
+            } catch (cause) {
+              if (cause.code === 'CONTEXT_LIMIT') return this._status(id, epoch, 'blocked', { code: cause.code, message: cause.message });
+              throw cause;
+            }
+          }
+        }
+      }
+      const requestEvent = { providerId: task.providerId, call: task.calls + 1, strategy: task.strategy, ...(profile ? { requestProfile: profile } : {}), epoch, snapshotHash: snapshot.snapshotHash, contextBytes: context.manifest.bytes, contextByteLimit: context.manifest.byteLimit, utilizationPct: context.manifest.utilizationPct, omittedEvents: context.manifest.omittedEventCount, omittedFiles: context.manifest.omittedFiles.map(file => file.path) };
+      try { task = this.crew.reserveCall(id, epoch, requestEvent) || this.store.updateTask(id, current => {
+        if (current.epoch !== epoch || !active.has(current.status)) throw fault('STALE_RUN', 'Run lost ownership before request reservation.');
+        if (current.calls >= current.policy.maxCalls) throw fault('CALL_BUDGET', 'No call allocation available.');
+        current.calls += 1; current.status = 'running'; current.lastSnapshotHash = snapshot.snapshotHash;
+        if (current.routing) delete current.routing.pendingRetry;
+        return current;
+      }, 'model.request', current => ({ ...requestEvent, providerId: current.providerId, call: current.calls, strategy: current.strategy })); }
+      catch (cause) {
+        if (cause.code === 'CREW_BUDGET' || cause.code === 'CALL_BUDGET') return this._status(id, epoch, 'paused_budget', { code: cause.code, message: cause.message });
+        throw cause;
+      }
+      // Closed-loop visual observation: when the previous turn captured a browser.screenshot,
+      // attach the live PNG in memory (never bloated into SQLite) so vision-capable models like Gemini 4 Neon see it directly.
+      const lastReqIdx = (context.history || []).findLastIndex(e => e.type === 'model.request');
+      const sinceLastReq = lastReqIdx >= 0 ? context.history.slice(lastReqIdx + 1) : (context.history || []);
+      const tookBrowserShot = sinceLastReq.some(e => e.type === 'tool.completed' && e.data?.name === 'browser.screenshot' && e.data?.status !== 'failed');
+      const obsImages = [];
+      if (tookBrowserShot && typeof this.broker?.browser?.getLatestScreenshot === 'function') {
+        const shot = this.broker.browser.getLatestScreenshot(id);
+        if (shot?.buffer && shot.buffer.byteLength > 0 && shot.buffer.byteLength <= 2 * 1024 * 1024) {
+          const mediaType = shot.mimeType || 'image/png';
+          obsImages.push({ dataUrl: `data:${mediaType};base64,${shot.buffer.toString('base64')}`, mediaType });
+        }
+      }
+      if (typeof this.broker?.peekReadImages === 'function') {
+        for (const img of this.broker.peekReadImages(id)) obsImages.push(img);
+      }
+      if (obsImages.length) context.visualObservations = obsImages;
+      // Apply HyperTuner passive Bayesian sampling layer when enabled (never overrides manual sliders)
+      const prevAt = this._lastHyperTuner.get(id);
+      const isFreshRecovery = Boolean(prevAt && Number(task.recoveries || 0) > Number(prevAt.recoveries || 0));
+      const hyperTunerPick = selectHyperTunerParams(this._getHyperTunerRaw(), {
+        provider,
+        objective: task.followups?.at(-1)?.message || task.routing?.originalObjective || task.objective || '',
+        effort: task.effort || 'medium',
+        manualGeneration: task.generation || {},
+        contextKind: isFreshRecovery ? 'retry' : 'normal',
+        previousProfileId: prevAt?.profileId || null,
+      });
+      if (hyperTunerPick.active) {
+        context = { ...context, task: { ...context.task, generation: hyperTunerPick.generation } };
+        const receiptWithRec = { ...hyperTunerPick.receipt, recoveries: Number(task.recoveries || 0) };
+        this._lastHyperTuner.set(id, receiptWithRec);
+        if (!prevAt || prevAt.profileId !== hyperTunerPick.receipt.profileId || prevAt.modelKey !== hyperTunerPick.receipt.modelKey) {
+          this.store.appendEvent(id, 'hypertuner.selected', hyperTunerPick.receipt);
+        }
+      } else if (hyperTunerPick.observing && hyperTunerPick.receipt) {
+        this._lastHyperTuner.set(id, { ...hyperTunerPick.receipt, recoveries: Number(task.recoveries || 0) });
+      } else {
+        this._lastHyperTuner.delete(id);
+      }
+      // Lightweight optional domain-metrics hint when Live Visualizer is active for this task
+      if (task.visualizerActive) {
+        const vizHint = 'Live Visualizer is open — optionally write live domain metrics JSON (charts/tables/progress) to .g0dc0d3/viz-metrics.json.';
+        context = {
+          ...context,
+          task: {
+            ...context.task,
+            overseerGuidance: context.task?.overseerGuidance ? `${context.task.overseerGuidance}\n${vizHint}` : vizHint,
+          },
+        };
+      }
+
+      // Runtime-level Airgap / Strict-ZDR enforcement gate before dispatching ANY non-scripted provider turn
+      if (!task.fixtureId && provider && provider.kind !== 'scripted') {
+        const privacyGate = checkProviderPrivacyAllowed(provider, this.getPrivacy().settings);
+        if (!privacyGate.allowed) {
+          this.outboundAudit?.record?.({
+            providerId: provider.id,
+            host: provider.baseUrl ? (() => { try { return new URL(provider.baseUrl).hostname; } catch { return 'external'; } })() : 'external',
+            protocol: provider.protocol || provider.kind || 'unknown',
+            zdrClass: privacyGate.posture?.zdrClass || 'unknown',
+            zdrFlags: [],
+            secretsRedacted: 0,
+            blocked: true,
+            reason: privacyGate.message,
+          });
+          return this._status(id, epoch, 'blocked', {
+            code: privacyGate.code || 'PRIVACY_LOCAL_ONLY',
+            message: privacyGate.message,
+          });
+        }
+      }
+
+      let response;
+      this._emitStream(id, { type: 'turn_start', providerId: task.providerId, call: task.calls });
+      if (!this._current(id, epoch, controller.signal)) return this.store.getTask(id);
+      const onDelta = delta => {
+        if (!delta || typeof delta !== 'object') return;
+        if (delta.type === 'thinking' && typeof delta.text === 'string' && delta.text) {
+          this._emitStream(id, { type: 'thinking', text: delta.text, providerId: task.providerId, call: task.calls });
+        } else if (delta.type === 'text' && typeof delta.text === 'string' && delta.text) {
+          this._emitStream(id, { type: 'text', text: delta.text, providerId: task.providerId, call: task.calls });
+        } else {
+          this._emitStream(id, { ...delta, providerId: task.providerId, call: task.calls });
+        }
+      };
+      const turnTimeoutMs = effectiveTurnTimeoutMs(task);
+      const turnDeadline = Date.now() + turnTimeoutMs;
+      const turnStartedAt = performance.now();
+      let turnError;
+      let turnPreemptedBySteer = false;
+      const started = performance.now();
+      for (let attempt = 0; attempt < 3; attempt++) {
+        turnError = null;
+        if (attempt > 0) {
+          this._emitStream(id, { type: 'turn_start', providerId: task.providerId, call: task.calls, retryAttempt: attempt });
+        }
+        const remainingMs = Math.max(1, turnDeadline - Date.now());
+        try {
+          response = await this._turn(provider, context, controller.signal, remainingMs, profile, onDelta, id);
+          this._turnPreempted.delete(id);
+          this.broker?.clearReadImages?.(id);
+          break;
+        } catch (cause) {
+          const wasPreempted = this._turnPreempted.delete(id);
+          if ((cause?.code === 'STEER_PREEMPTED' || wasPreempted) && this._current(id, epoch, controller.signal)) {
+            turnPreemptedBySteer = true;
+            turnError = null;
+            break;
+          }
+          turnError = cause;
+          if (!this._current(id, epoch, controller.signal)) break;
+          if (cause.code === 'PROVIDER_TIMEOUT') break;
+          const errCode = cause.code || cause.cause?.code || '';
+          const errMsg = String(cause.message || cause.cause?.message || '');
+          const isTimeout = cause.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT|STREAM_IDLE_TIMEOUT|THINKING_LOOP_TIMEOUT|UND_ERR_BODY_TIMEOUT/i.test(errCode);
+          const isTransient = isTimeout
+            || /ECONN|ENET|EAI_|FETCH|EPIPE|UND_ERR_|PREMATURE_CLOSE/i.test(errCode)
+            || (cause.name === 'TypeError' && /fetch failed|terminated/i.test(errMsg));
+          const leftMs = turnDeadline - Date.now();
+          if (provider.directChat || !isTransient || attempt >= 2 || leftMs <= 15) break;
+          const backoffMs = Math.min(1000 * (attempt + 1), Math.max(1, leftMs - 10));
+          this.store.appendEvent(id, 'provider.retry', { attempt: attempt + 1, code: cause.code || cause.name, providerId: task.providerId });
+          await delay(backoffMs, undefined, { signal: controller.signal }).catch(() => {});
+          if (!this._current(id, epoch, controller.signal)) break;
+        }
+      }
+      if (turnPreemptedBySteer) {
+        if (typeof provider?.dropTaskSession === 'function') {
+          await provider.dropTaskSession(id).catch(() => {});
+        }
+        this.store.appendEvent(id, 'model.interrupted', { providerId: task.providerId, reason: 'steer_preempted', durationMs: Math.max(0, Math.round(performance.now() - turnStartedAt)) });
+        continue;
+      }
+      const turnDurationMs = Math.max(0, Math.round(performance.now() - turnStartedAt));
+      const receipt = provider.directChat ? { call: task.calls, epoch, durationMs: Math.round(performance.now() - started) } : {};
+      if (!this._current(id, epoch, controller.signal)) {
+        const liveSnap = this._liveTurn.get(id);
+        const partialText = typeof liveSnap?.text === 'string' && liveSnap.text.trim() ? liveSnap.text.slice(0, 65536) : '';
+        const partialThinking = typeof liveSnap?.thinking === 'string' && liveSnap.thinking.trim() ? liveSnap.thinking.slice(0, 32768) : '';
+        this.store.appendEvent(id, 'model.interrupted', {
+          ...receipt,
+          durationMs: turnDurationMs,
+          providerId: task.providerId,
+          reason: this.getTask(id).status,
+          ...(partialText ? { partialText } : {}),
+          ...(partialThinking ? { partialThinking } : {}),
+        });
+        break;
+      }
+      if (turnError && provider.directChat) {
+        const timeout = turnError.name === 'TimeoutError' || turnError.code === 'PROVIDER_TIMEOUT';
+        response = { type: 'error', code: timeout ? 'PROVIDER_TIMEOUT' : 'PROVIDER_ERROR',
+          message: timeout ? 'The Venice request timed out.' : 'The Venice connection ended before a complete response arrived.' };
+      } else if (turnError) {
+        await this._recover(id, epoch, { code: turnError.name === 'TimeoutError' ? 'PROVIDER_TIMEOUT' : turnError.code || 'PROVIDER_ERROR', message: turnError.message, kind: 'provider_error', retryable: turnError.retryable, ...(Number.isFinite(turnError.retryAfterMs) ? { retryAfterMs: turnError.retryAfterMs } : {}), durationMs: turnDurationMs }, controller.signal);
+        continue;
+      }
+      const superseded = Boolean(this.getTask(id).pendingMessages?.length);
+      // Auto-keep-it-rolling: seamlessly continue truncated replies across ALL providers (Venice catalog + OpenAI/Anthropic/OpenRouter/Gemini/Nous/Ollama) with live streaming!
+      const baseContHops = Number.isInteger(task.policy.maxContinuations) ? task.policy.maxContinuations : 6;
+      const taskEffortNow = normalizeEffort(task.effort);
+      const maxContHops = baseContHops > 0
+        ? Math.min(12, Math.max(baseContHops, taskEffortNow === 'max' ? 12 : taskEffortNow === 'high' ? 8 : baseContHops))
+        : 0;
+      const continuationFn = typeof provider.continueChat === 'function'
+        ? provider.continueChat.bind(provider)
+        : typeof provider.continueTurn === 'function'
+          ? provider.continueTurn.bind(provider)
+          : null;
+      if (!superseded && response?.type === 'message' && response.finish === 'length'
+        && typeof response.text === 'string' && response.text.trim()
+        && task.policy.autoContinue !== false && maxContHops > 0 && continuationFn) {
+        let stitched = response.text;
+        let contFinish = 'length';
+        let mergedUsage = response.usage ? { ...response.usage } : undefined;
+        let hops = 0;
+        while (contFinish === 'length' && hops < maxContHops && this._current(id, epoch, controller.signal) && !this.getTask(id).pendingMessages?.length) {
+          if (mergedUsage) {
+            this._emitStream(id, { type: 'usage_checkpoint', providerId: task.providerId, usage: mergedUsage, hop: hops });
+            if (!this._current(id, epoch, controller.signal)) break;
+          }
+          const cur = this.getTask(id);
+          if (cur.calls >= cur.policy.maxCalls) break;
+          const nextHop = hops + 1;
+          const contEvent = {
+            providerId: task.providerId, hop: nextHop, maxContinuations: maxContHops, totalChars: stitched.length,
+            snapshotHash: snapshot.snapshotHash,
+            reason: `Reached output limit; auto-continuing seamlessly (part ${nextHop + 1}/${maxContHops + 1}).`
+          };
+          if (cur.crewMember) {
+            try {
+              this.crew.reserveCall(id, epoch, { ...contEvent, type: 'routing.auto_continued' });
+            } catch (err) {
+              if (['CREW_BUDGET', 'CREW_DEADLINE', 'STALE_RUN', 'CALL_BUDGET'].includes(err?.code)) break;
+              throw err;
+            }
+          } else {
+            this.store.updateTask(id, c => { c.calls += 1; return c; }, 'routing.auto_continued', contEvent);
+          }
+          hops = nextHop;
+          let contRes;
+          const runContHop = () => continuationFn(context, stitched, AbortSignal.any([controller.signal, AbortSignal.timeout(turnTimeoutMs)]), { ...this.outboundOptions(), requestProfile: profile, turnTimeoutMs, onDelta });
+          try { contRes = await runContHop(); }
+          catch {
+            if (!this._current(id, epoch, controller.signal)) break;
+            await delay(1500, undefined, { signal: controller.signal }).catch(() => {});
+            if (!this._current(id, epoch, controller.signal)) break;
+            try { contRes = await runContHop(); } catch { break; }
+          }
+          if (contRes?.type === 'error' && (contRes.code === 'VENICE_RATE_LIMIT' || contRes.code === 'rate_limit' || contRes.retryable)
+            && this._current(id, epoch, controller.signal)) {
+            const waitMs = Number.isFinite(contRes.retryAfterMs) && contRes.retryAfterMs > 0
+              ? Math.min(contRes.retryAfterMs, 15000)
+              : 2000;
+            if (!Number.isFinite(contRes.retryAfterMs) || contRes.retryAfterMs <= 15000) {
+              await delay(waitMs, undefined, { signal: controller.signal }).catch(() => {});
+              if (!this._current(id, epoch, controller.signal)) break;
+              try { contRes = await runContHop(); } catch { break; }
+            }
+          }
+          if (!this._current(id, epoch, controller.signal)) break;
+          if (contRes?.usage) mergedUsage = mergeTokenUsage(mergedUsage, contRes.usage);
+          if (!contRes || contRes.type !== 'message' || contRes.finish === 'refusal' || typeof contRes.text !== 'string' || !contRes.text.trim()) {
+            if (contRes?.finish === 'done') contFinish = 'done';
+            break;
+          }
+          stitched = stitchContinuation(stitched, contRes.text);
+          contFinish = contRes.finish || 'done';
+          if (contFinish !== 'length') break;
+        }
+        if (!this._current(id, epoch, controller.signal)) {
+          this.store.appendEvent(id, 'model.interrupted', {
+            ...receipt,
+            providerId: task.providerId,
+            reason: this.getTask(id).status,
+            ...(stitched && stitched.trim() ? { partialText: stitched.slice(0, 65536) } : {}),
+            ...(hops > 0 ? { continuations: hops } : {}),
+            ...(mergedUsage ? { usage: mergedUsage } : {}),
+          });
+          break;
+        }
+        response = {
+          ...response,
+          text: stitched,
+          finish: contFinish,
+          ...(hops > 0 ? { continuations: hops } : {}),
+          ...(mergedUsage ? { usage: mergedUsage } : {}),
+        };
+      }
+      // Save the deadline with the receipt, even if newer owner input supersedes this response.
+      const retryAt = provider.directChat && Number.isFinite(response?.retryAfterMs)
+        ? Math.max(task.providerNotBefore?.[catalogWaitKey] || 0, Math.min(Number.MAX_SAFE_INTEGER, Date.now() + response.retryAfterMs))
+        : undefined;
+      task = this.store.updateTask(id, current => {
+        current.step += 1;
+        current.routing ||= {}; current.routing.lastTurnDurationMs = turnDurationMs;
+        if (retryAt !== undefined) {
+          current.providerNotBefore ||= {};
+          current.providerNotBefore[catalogWaitKey] = retryAt;
+        }
+        return current;
+      }, 'model.response', { durationMs: turnDurationMs, ...receipt, providerId: task.providerId, response, ...(retryAt !== undefined ? { retryAt } : {}),
+        ...(superseded ? { superseded: true, reason: 'New owner instructions arrived before this response was dispatched.' } : {}) });
+      if (superseded && (response?.type !== 'error' || provider.directChat)) continue;
+      if (!response || !['tool', 'message', 'error'].includes(response.type)) {
+        await this._recover(id, epoch, { code: 'INVALID_RESPONSE', message: 'Provider returned an unsupported response.' }); continue;
+      }
+      if (response.type === 'error') {
+        await this._recover(id, epoch, { code: response.code || 'PROVIDER_ERROR', message: response.message || 'Provider error.',
+          retryable: response.retryable, retryAfterMs: response.retryAfterMs, ...(response.exhaustedReasoning ? { exhaustedReasoning: true } : {}), ...(retryAt !== undefined ? { retryAt } : {}) });
+        continue;
+      }
+      if (response.type === 'message' && response.finish === 'length') return this._status(id, epoch, 'waiting_input', {
+        code: provider.directChat ? 'VENICE_OUTPUT_LIMIT' : 'OUTPUT_LIMIT',
+        message: provider.directChat
+          ? 'Venice reached its output limit. The partial reply is saved — send "continue" to keep generating.'
+          : 'Provider reached its output limit after auto-continuations. The partial reply is saved — send "continue" to keep generating.',
+      });
+      const needsTextFallbackCheck = response.type === 'message'
+        && (!provider.capabilities?.nativeTools || provider.tier === 'local')
+        && !provider.directChat
+        && response.finish !== 'refusal'
+        && task.crewMember?.role !== 'challenger'
+        && !task.planMode
+        && !conversationWithoutChecks(task);
+      const hasNativeFileEdits = needsTextFallbackCheck ? this.store.hasNativeFileEdits(id) : false;
+      const allowTextFallbackExtract = needsTextFallbackCheck && (!provider.capabilities?.nativeTools || (provider.tier === 'local' && !hasNativeFileEdits));
+      if (allowTextFallbackExtract && !hasNativeFileEdits) {
+        const extracted = extractFileWrites(response.text || '');
+        if (extracted.length > 0) {
+          response = { ...response, type: 'tool', calls: extracted.map((file, i) => ({
+            id: `synth_${task.calls}_${i}`, name: 'repo.write', args: { path: file.path, content: file.content }
+          })) };
+          this.store.appendEvent(id, 'text.extracted', { count: extracted.length, paths: extracted.map(f => f.path) });
+        }
+      }
+      if (response.type === 'tool') {
+        if (!Array.isArray(response.calls) || response.calls.length < 1 || response.calls.length > 32) { await this._recover(id, epoch, { code: 'INVALID_TOOL', message: 'Expected 1–32 complete tool calls.' }); continue; }
+        let failure;
+        let writes = false;
+        let deniedInTurn = false;
+        let softBatchErrorsOnly = true;
+        const RECOVERABLE_BATCH_ERRORS = new Set(['INVALID_TOOL', 'PREIMAGE_MISMATCH', 'PATCH_AMBIGUOUS', 'PATCH_TARGET_INVALID', 'ENOENT']);
+        const failedPaths = new Set();
+        const observedHashes = new Map(snapshot.files.map(file => [file.path, file.sha256]));
+        const streamArgsFor = call => call.name === 'repo.read' || call.name === 'repo.write' || call.name === 'repo.patch' || call.name === 'repo.delete' ? { path: call.args?.path }
+          : call.name === 'repo.move' ? { from: call.args?.from, to: call.args?.to }
+            : call.name === 'repo.glob' ? { pattern: call.args?.pattern }
+            : call.name === 'repo.symbols' ? { path: call.args?.path, query: call.args?.query }
+              : call.name === 'process.run' ? { command: String(call.args?.command || '').slice(0, 200) }
+                : call.name === 'repo.search' ? { query: call.args?.query }
+                  : call.name === 'git.commit' ? { message: String(call.args?.message || '').slice(0, 120) }
+                    : call.name === 'task.todo' ? { count: Array.isArray(call.args?.items) ? call.args.items.length : 0 }
+                      : call.name === 'memory.save' ? { title: String(call.args?.title || '').slice(0, 120), scope: call.args?.scope || 'global' }
+                        : call.name === 'memory.search' ? { query: String(call.args?.query || '').slice(0, 120) }
+                          : call.name === 'memory.delete' ? { id: String(call.args?.id || '').slice(0, 120) }
+                            : call.name === 'browser.open' ? { url: String(call.args?.url || '').slice(0, 160) }
+                              : call.name === 'browser.act' ? { action: String(call.args?.action || ''), ref: call.args?.ref || undefined }
+                                : call.name === 'web.search' ? { query: String(call.args?.query || '').slice(0, 120) } : {};
+        const trackResult = (call, result) => {
+          if (['repo.write', 'repo.patch', 'repo.delete', 'repo.move', 'process.run'].includes(call.name) && result?.ok) writes = true;
+          if (!result?.ok) return;
+          if (call.name === 'repo.delete' && typeof result.path === 'string') observedHashes.delete(result.path);
+          else if (call.name === 'repo.move' && typeof result.from === 'string' && typeof result.to === 'string' && typeof result.sha256 === 'string') {
+            observedHashes.delete(result.from);
+            observedHashes.set(result.to, result.sha256);
+          } else if (typeof result.path === 'string' && typeof result.sha256 === 'string') observedHashes.set(result.path, result.sha256);
+        };
+        for (let idx = 0; idx < response.calls.length;) {
+          if (!this._current(id, epoch, controller.signal)) break;
+          if (this.getTask(id).pendingMessages?.length) {
+            this.store.appendEvent(id, 'tools.superseded', { reason: 'Queued owner instructions supersede the remaining undispatched tools.', skippedCallIds: response.calls.slice(idx).map(value => value.id) });
+            break;
+          }
+          // Dispatch contiguous read-only calls concurrently in one broker batch
+          // only when all calls are permitted and none would trip the doom-loop guard.
+          let runEnd = idx;
+          while (runEnd < response.calls.length && READ_ONLY_TOOLS.has(response.calls[runEnd]?.name)) runEnd += 1;
+          const liveTask = this.getTask(id);
+          const effectiveRules = this._effectivePermissionRules(liveTask);
+          let canBatch = runEnd - idx >= 2;
+          if (canBatch) {
+            const hooks = await discoverHooks(liveTask);
+            if (hooks.PreToolUse.length || hooks.PostToolUse.length || hooks.loadErrors?.length) canBatch = false;
+          }
+          if (canBatch) {
+            const batch = response.calls.slice(idx, runEnd);
+            const simRecent = Array.isArray(liveTask.recentToolCalls) ? [...liveTask.recentToolCalls] : [];
+            for (const c of batch) {
+              if (evaluatePermission(effectiveRules, c.name, c.args).action !== 'allow') { canBatch = false; break; }
+              const sig = sha256(stableJson([c.name, c.args || {}]));
+              if (simRecent.length >= 2 && simRecent[simRecent.length - 1]?.sig === sig && simRecent[simRecent.length - 2]?.sig === sig) {
+                canBatch = false; break;
+              }
+              simRecent.push({ tool: c.name, sig });
+            }
+          }
+          if (canBatch) {
+            const batch = response.calls.slice(idx, runEnd);
+            try {
+              for (const call of batch) this._emitStream(id, { type: 'tool.start', name: call.name, callId: call.id, args: streamArgsFor(call) });
+              const results = await this.broker.executeReadBatch(id, batch, { epoch, signal: controller.signal, outbound: this.outboundOptions() });
+              let batchFatal = null;
+              let owBatchPause = null;
+              for (let j = 0; j < batch.length; j++) {
+                const call = batch[j], result = results[j];
+                this._emitStream(id, { type: 'tool.completed', name: call.name, callId: call.id, ok: result?.ok ?? false, path: result?.path });
+                this._recordToolCallSig(id, call, sha256(stableJson([call.name, call.args || {}])), false);
+                if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.act', 'browser.eval'].includes(call.name)) {
+                  const owBatch = this._checkActiveOverwatch(liveTask, call.name, call.args, result, result?.ok !== false);
+                  if (owBatch.pauseTask && !owBatchPause) owBatchPause = owBatch.criticalFinding;
+                }
+                if (result?.ok === false) {
+                  const errCode = result.error?.code || 'TOOL_ERROR';
+                  if (response.calls.length > 1 && RECOVERABLE_BATCH_ERRORS.has(errCode)) {
+                    if (!failure) failure = result.error;
+                  } else {
+                    failure = result.error;
+                    softBatchErrorsOnly = false;
+                    batchFatal = result.error;
+                  }
+                } else {
+                  trackResult(call, result);
+                }
+              }
+              if (owBatchPause) {
+                this._abortTaskSidecars(id);
+                this._abortTaskSubagents(id);
+                return this._status(id, epoch, 'paused', { code: 'OVERWATCH_CRITICAL_BLOCK', message: `Overwatch Active Monitor paused task: ${owBatchPause.title}` });
+              }
+              if (batchFatal) break;
+            } catch (cause) {
+              if (!this._current(id, epoch, controller.signal)) break;
+              failure = { code: cause.code || 'TOOL_ERROR', message: cause.message };
+              softBatchErrorsOnly = false;
+              if (this.getOperations(id).some(operation => operation.status === 'outcome_unknown')) {
+                return this._status(id, epoch, 'blocked', { code: 'OUTCOME_UNKNOWN', message: cause.message });
+              }
+              break;
+            }
+            idx = runEnd;
+            continue;
+          }
+          // Dispatch contiguous agent.spawn calls concurrently (up to 4 in parallel) for true multi-agent swarm fan-out!
+          let spawnEnd = idx;
+          while (spawnEnd < response.calls.length && spawnEnd - idx < 4 && response.calls[spawnEnd]?.name === 'agent.spawn') spawnEnd += 1;
+          let canSpawnBatch = spawnEnd - idx >= 2;
+          if (canSpawnBatch) {
+            const hooks = await discoverHooks(liveTask);
+            if (hooks.PreToolUse.length || hooks.PostToolUse.length || hooks.loadErrors?.length) canSpawnBatch = false;
+          }
+          if (canSpawnBatch) {
+            const spawnBatch = response.calls.slice(idx, spawnEnd);
+            for (const c of spawnBatch) {
+              if (evaluatePermission(effectiveRules, c.name, c.args).action !== 'allow') { canSpawnBatch = false; break; }
+            }
+            if (canSpawnBatch) {
+              try {
+                for (const call of spawnBatch) this._emitStream(id, { type: 'tool.start', name: call.name, callId: call.id, args: streamArgsFor(call) });
+                const settledResults = await Promise.allSettled(spawnBatch.map(call => this._executeAgentSpawn(id, epoch, call, controller.signal)));
+                const results = settledResults.map(r => r.status === 'fulfilled' ? r.value : { ok: false, error: { code: r.reason?.code || 'SUBAGENT_ERROR', message: r.reason?.message || 'Subagent spawn failed.' } });
+                let spawnFatal = null;
+                for (let j = 0; j < spawnBatch.length; j++) {
+                  const call = spawnBatch[j], result = results[j];
+                  this._emitStream(id, { type: 'tool.completed', name: call.name, callId: call.id, ok: result?.ok ?? false });
+                  this._recordToolCallSig(id, call, sha256(stableJson([call.name, call.args || {}])), false);
+                  if (result?.ok === false) {
+                    const errCode = result.error?.code || 'TOOL_ERROR';
+                    if (response.calls.length > 1 && RECOVERABLE_BATCH_ERRORS.has(errCode)) {
+                      if (!failure) failure = result.error;
+                    } else {
+                      failure = result.error;
+                      softBatchErrorsOnly = false;
+                      spawnFatal = result.error;
+                    }
+                  } else {
+                    trackResult(call, result);
+                  }
+                }
+                if (spawnFatal) break;
+              } catch (cause) {
+                if (!this._current(id, epoch, controller.signal)) break;
+                failure = { code: cause.code || 'TOOL_ERROR', message: cause.message };
+                softBatchErrorsOnly = false;
+                break;
+              }
+              idx = spawnEnd;
+              continue;
+            }
+          }
+          const call = response.calls[idx++];
+          const permTask = this.getTask(id);
+          const permRules = this._effectivePermissionRules(permTask);
+          const perm = evaluatePermission(permRules, call.name, call.args);
+          let effectiveAction = perm.action;
+          let effectiveReason = perm.reason || perm.rule?.reason || null;
+          if (effectiveAction === 'auto') {
+            const approvedOnce = permTask.approvedOnceCall
+              && permTask.approvedOnceCall.tool === call.name
+              && permTask.approvedOnceCall.argsHash === sha256(stableJson(call.args || {}));
+            if (approvedOnce) {
+              this.store.updateTask(id, current => { current.approvedOnceCall = null; return current; });
+              effectiveAction = 'allow';
+            } else {
+              const overseer = this._resolveOverseer();
+              if (!overseer) {
+                effectiveAction = 'ask';
+                effectiveReason = 'Auto mode: enable an Overseer model in Settings → Models for AI risk judging, or confirm manually.';
+              } else {
+                const verdict = await judgePermissionRisk({
+                  provider: overseer.provider,
+                  backupProviders: overseer.backupProviders,
+                  toolName: call.name,
+                  args: call.args || {},
+                  target: perm.target,
+                  objective: permTask.objective,
+                  customInstructions: overseer.settings.customInstructions,
+                  ...this.outboundOptions(),
+                  signal: controller.signal
+                });
+                if (!this._current(id, epoch, controller.signal)) break;
+                effectiveAction = verdict.decision;
+                effectiveReason = verdict.reason || effectiveReason;
+                if (verdict.decision === 'allow') {
+                  this.store.appendEvent(id, 'permission.auto_approved', {
+                    callId: call.id, tool: call.name, target: perm.target,
+                    overseerProviderId: verdict.providerId, reason: effectiveReason
+                  });
+                }
+              }
+            }
+          }
+          if (effectiveAction === 'deny') {
+            const denyMessage = effectiveReason || `Tool ${call.name} is denied by permission rule.`;
+            this.store.appendEvent(id, 'permission.denied', { callId: call.id, tool: call.name, target: perm.target, rule: perm.rule, reason: denyMessage });
+            this._emitStream(id, { type: 'permission.denied', callId: call.id, tool: call.name, target: perm.target, reason: denyMessage });
+            this._recordInterceptedToolError(id, call, epoch, 'PERMISSION_DENIED', denyMessage);
+            this._recordToolCallSig(id, call, sha256(stableJson([call.name, call.args || {}])), false);
+            deniedInTurn = true;
+            break;
+          }
+          if (effectiveAction === 'ask') {
+            const approvedOnce = permTask.approvedOnceCall
+              && permTask.approvedOnceCall.tool === call.name
+              && permTask.approvedOnceCall.argsHash === sha256(stableJson(call.args || {}));
+            if (approvedOnce) {
+              this.store.updateTask(id, current => { current.approvedOnceCall = null; return current; });
+            } else {
+              const approval = {
+                id: randomUUID(),
+                callId: call.id,
+                tool: call.name,
+                args: call.args || {},
+                target: perm.target,
+                rule: perm.rule,
+                reason: effectiveReason,
+                suggestedPattern: derivePatternRule(call.name, call.args || {}),
+                risk: assessToolRisk(call.name, call.args || {}),
+                createdAt: new Date().toISOString()
+              };
+              const paused = this.store.updateTask(id, current => {
+                current.status = 'paused';
+                current.epoch += 1;
+                current.pendingApproval = approval;
+                if (writes) current.verification = null;
+                current.blocker = {
+                  code: 'APPROVAL_REQUIRED',
+                  message: `Approval required for ${call.name}${perm.target ? `: ${perm.target.slice(0, 120)}` : ''}`
+                };
+                return current;
+              }, 'permission.requested', approval);
+              if (writes) {
+                this.store.appendEvent(id, 'workspace.changed', { reason: 'partial_batch_before_approval' });
+              }
+              this._emitStream(id, { type: 'permission.requested', approval });
+              return paused;
+            }
+          }
+          const doom = this._checkDoomLoop(this.getTask(id), call);
+          if (doom.triggered) {
+            const doomMsg = 'Identical tool call repeated 3 times with no progress. Change strategy, read different files, or summarize what is blocked.';
+            this.store.appendEvent(id, 'runtime.doom_loop', { callId: call.id, tool: call.name, args: call.args || {}, consecutive: 3 });
+            this._emitStream(id, { type: 'runtime.doom_loop', callId: call.id, tool: call.name });
+            this._recordInterceptedToolError(id, call, epoch, 'DOOM_LOOP_DETECTED', doomMsg);
+            this.store.updateTask(id, current => { current.recentToolCalls = []; return current; });
+            failure = { code: 'DOOM_LOOP_DETECTED', message: doomMsg };
+            break;
+          }
+          let startedToolStream = false;
+          try {
+            const targetPath = typeof call.args?.path === 'string' ? call.args.path : (typeof call.args?.from === 'string' ? call.args.from : null);
+            const isMutatingFileTool = ['repo.write', 'repo.patch', 'repo.delete', 'repo.move'].includes(call.name);
+            if (isMutatingFileTool && targetPath && failedPaths.has(targetPath)) {
+              const staleMsg = `Skipped ${call.name} on ${targetPath} because an earlier edit on the same file failed in this batch.`;
+              this._recordInterceptedToolError(id, call, epoch, 'PREIMAGE_MISMATCH', staleMsg);
+              this._recordToolCallSig(id, call, doom.sig, false);
+              if (!failure) failure = { code: 'PREIMAGE_MISMATCH', message: staleMsg };
+              continue;
+            }
+            const preHook = await runLifecycleHooks('PreToolUse', this.getTask(id), call.name, call.args || {}, { signal: controller.signal });
+            if (preHook.blocked) {
+              const hookMsg = preHook.reason || `PreToolUse hook blocked ${call.name}.`;
+              this.store.appendEvent(id, 'hook.blocked', { callId: call.id, tool: call.name, reason: hookMsg, results: preHook.results });
+              this._emitStream(id, { type: 'hook.blocked', callId: call.id, tool: call.name, reason: hookMsg });
+              this._recordInterceptedToolError(id, call, epoch, 'HOOK_BLOCKED', hookMsg);
+              deniedInTurn = true;
+              break;
+            }
+            if (['process.run', 'repo.write', 'repo.patch', 'memory.save'].includes(call.name)) {
+              const owPre = this._checkActiveOverwatch(permTask, call.name, call.args, null, true);
+              if (owPre.pauseTask) {
+                const owMsg = `Overwatch Active Monitor blocked & paused task before ${call.name}: ${owPre.criticalFinding.title}`;
+                this._recordInterceptedToolError(id, call, epoch, 'OVERWATCH_CRITICAL_BLOCK', owMsg);
+                this._abortTaskSidecars(id);
+                this._abortTaskSubagents(id);
+                return this._status(id, epoch, 'paused', { code: 'OVERWATCH_CRITICAL_BLOCK', message: owMsg });
+              }
+            }
+            this._emitStream(id, { type: 'tool.start', name: call.name, callId: call.id, args: streamArgsFor(call) });
+            startedToolStream = true;
+            let result;
+            if (call.name === 'agent.spawn') {
+              result = await this._executeAgentSpawn(id, epoch, call, controller.signal);
+            } else if (call.name === 'agent.message') {
+              result = await this._executeAgentMessage(id, epoch, call, controller.signal);
+            } else if (call.name === 'agent.wait') {
+              result = await this._executeAgentWait(id, epoch, call, controller.signal);
+            } else if (call.name === 'agent.adopt') {
+              result = await this._executeAgentAdopt(id, epoch, call, controller.signal);
+              if (result?.ok && ((result.appliedPaths?.length || 0) > 0 || (result.deletedPaths?.length || 0) > 0)) {
+                writes = true;
+              }
+            } else {
+              const onOutput = call.name === 'process.run'
+                ? (stream, text) => this._emitStream(id, { type: 'command.chunk', callId: call.id, command: String(call.args?.command || '').slice(0, 200), stream, text })
+                : undefined;
+              const normWritePath = call.name === 'repo.write' && typeof call.args?.path === 'string' ? call.args.path.replace(/^(?:\.\/)+/, '') : call.args?.path;
+              result = await this.broker.execute(id, call, { epoch, signal: controller.signal, expectedHash: call.name === 'repo.write' ? (observedHashes.get(normWritePath) ?? null) : undefined, onOutput, outbound: this.outboundOptions() });
+            }
+            this._emitStream(id, { type: 'tool.completed', name: call.name, callId: call.id, ok: result?.ok ?? false, path: result?.path });
+            startedToolStream = false;
+            if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.act', 'browser.eval', 'mcp.call', 'process.start'].includes(call.name)) {
+              const owPost = this._checkActiveOverwatch(permTask, call.name, call.args, result, result?.ok !== false);
+              if (owPost.pauseTask) {
+                this._abortTaskSidecars(id);
+                this._abortTaskSubagents(id);
+                return this._status(id, epoch, 'paused', { code: 'OVERWATCH_CRITICAL_BLOCK', message: `Overwatch Active Monitor paused task: ${owPost.criticalFinding.title}` });
+              }
+            }
+            const priorHash = targetPath ? observedHashes.get(targetPath) : undefined;
+            const changedFile = result?.ok === true && (
+              call.name === 'repo.delete' || call.name === 'repo.move'
+              || (['repo.write', 'repo.patch'].includes(call.name) && (priorHash === undefined || result.sha256 !== priorHash))
+            );
+            this._recordToolCallSig(id, call, doom.sig, changedFile);
+            if (result?.ok === false) {
+              const errCode = result.error?.code || 'TOOL_ERROR';
+              if (isMutatingFileTool && targetPath) failedPaths.add(targetPath);
+              if (response.calls.length > 1 && RECOVERABLE_BATCH_ERRORS.has(errCode)) {
+                if (!failure) failure = result.error;
+                continue;
+              }
+              failure = result.error;
+              softBatchErrorsOnly = false;
+              break;
+            }
+            trackResult(call, result);
+            try {
+              const postHook = await runLifecycleHooks('PostToolUse', this.getTask(id), call.name, call.args || {}, { signal: controller.signal });
+              if (postHook.results?.length) {
+                this.store.appendEvent(id, 'hook.post_tool', { callId: call.id, tool: call.name, results: postHook.results });
+              }
+            } catch (hookCause) {
+              if (!this._current(id, epoch, controller.signal)) break;
+              failure = { code: hookCause.code || 'HOOK_ERROR', message: hookCause.message };
+              softBatchErrorsOnly = false;
+              break;
+            }
+          } catch (cause) {
+            if (!this._current(id, epoch, controller.signal)) break;
+            const errCode = cause.code || 'TOOL_ERROR';
+            const existingOp = typeof call?.id === 'string' && call.id ? this.store.getOperation(`${id}:${call.id}`) : null;
+            if (!existingOp) {
+              this._recordInterceptedToolError(id, call, epoch, errCode, cause.message);
+            } else if (startedToolStream) {
+              this._emitStream(id, { type: 'tool.completed', name: call.name, callId: call.id, ok: false, errorCode: errCode });
+            }
+            this._recordToolCallSig(id, call, doom.sig, false);
+            if (this.getOperations(id).some(operation => operation.status === 'outcome_unknown')) {
+              return this._status(id, epoch, 'blocked', { code: 'OUTCOME_UNKNOWN', message: cause.message });
+            }
+            const targetPath = typeof call.args?.path === 'string' ? call.args.path : (typeof call.args?.from === 'string' ? call.args.from : null);
+            if (['repo.write', 'repo.patch', 'repo.delete', 'repo.move'].includes(call.name) && targetPath) failedPaths.add(targetPath);
+            if (response.calls.length > 1 && RECOVERABLE_BATCH_ERRORS.has(errCode)) {
+              if (!failure) failure = { code: errCode, message: cause.message };
+              continue;
+            }
+            failure = { code: errCode, message: cause.message };
+            softBatchErrorsOnly = false;
+            break;
+          }
+        }
+        if (!this._current(id, epoch, controller.signal)) break;
+        if (writes) this.store.updateTask(id, current => { current.verification = null; return current; }, 'workspace.changed');
+        const softToolRecovery = Boolean(failure) && ([
+          'BROWSER_EVAL_ERROR', 'BROWSER_ELEMENT_NOT_FOUND', 'BROWSER_ELEMENT_DISABLED',
+          'BROWSER_NAV_FAILED', 'BROWSER_TIMEOUT', 'BROWSER_NOT_OPEN', 'BROWSER_TARGET_REQUIRED',
+          'BROWSER_URL_DENIED', 'WEB_FETCH_ERROR', 'WEB_SEARCH_ERROR',
+          'PATCH_NOT_FOUND', 'PATCH_AMBIGUOUS', 'PATCH_TARGET_INVALID', 'PATCH_OVERLAP',
+          'PREIMAGE_MISMATCH', 'ENOENT', 'INVALID_TOOL',
+          'PROCESS_NOT_FOUND', 'DAEMON_LIMIT', 'ISOLATION_UNAVAILABLE',
+          'MCP_NOT_FOUND', 'MCP_TOOL_ERROR', 'MCP_TIMEOUT', 'MCP_INVALID_COMMAND', 'MCP_SPAWN_ERROR', 'MCP_EXITED', 'MCP_WRITE_ERROR'
+        ].includes(failure.code) || (writes && softBatchErrorsOnly && RECOVERABLE_BATCH_ERRORS.has(failure.code)));
+        if (failure && !softToolRecovery) {
+          await this._recover(id, epoch, { ...failure, fromTool: true });
+        }
+        else if (deniedInTurn) continue;
+        else if (this.getTask(id).pendingMessages?.length) continue;
+        else {
+          const after = await taskSnapshot(this.getTask(id).workspace);
+          if (!this._current(id, epoch, controller.signal)) break;
+          const signature = sha256(stableJson([snapshot.snapshotHash, response.calls.map(({ name, args }) => ({ name, args }))]));
+          const readOnlyCallNames = new Set(['repo.read', 'repo.list', 'repo.search', 'repo.glob', 'repo.symbols', 'git.status', 'git.diff', 'git.log', 'task.history']);
+          const allReadOnlyTurn = response.calls.length > 0 && response.calls.every(c => readOnlyCallNames.has(c.name));
+          const readTargets = allReadOnlyTurn ? response.calls.map(c => {
+            const a = c.args || {};
+            const loc = String(a.path || a.file || a.pattern || a.glob || '').slice(0, 120);
+            const q = a.query ? `?q=${String(a.query).slice(0, 80)}` : '';
+            const slice = (a.startLine !== undefined || a.endLine !== undefined)
+              ? `@L${a.startLine ?? 1}-${a.endLine ?? ''}`
+              : (a.offset !== undefined ? `@B${a.offset}` : (a.afterSeq !== undefined ? `@S${a.afterSeq}` : ''));
+            return `${c.name}:${loc}${q}${slice}`;
+          }).sort() : [];
+          const productiveNoWrite = response.calls.some(c => [
+            'process.run', 'process.start', 'process.stop', 'check.run', 'agent.spawn', 'agent.message', 'agent.wait', 'agent.adopt', 'task.todo', 'git.commit',
+            'browser.open', 'browser.act', 'browser.eval', 'browser.snapshot', 'browser.screenshot', 'browser.close',
+            'web.search', 'web.fetch', 'memory.save', 'mcp.call'
+          ].includes(c.name));
+          const stalled = this.store.updateTask(id, current => {
+            if (snapshot.snapshotHash !== after.snapshotHash) {
+              current.stallSignature = null; current.stallTurns = 0; current.noWriteTurns = 0;
+              current.repeatedReadTurns = 0; current.recentReadTargets = [];
+              if (current.routing?.readLoopNudgedAtCall) {
+                delete current.routing.readLoopNudgedAtCall;
+                delete current.routing.overseerGuidance;
+              }
+            } else {
+              current.stallTurns = current.stallSignature === signature ? (current.stallTurns || 0) + 1 : 1; current.stallSignature = signature;
+              current.noWriteTurns = (writes || productiveNoWrite || current.planMode) ? 0 : (current.noWriteTurns || 0) + 1;
+              // Detect redundant repo.read spin-loops (e.g. re-reading index.html 20+ times) even in conversation workspaces!
+              if (allReadOnlyTurn && !writes && !productiveNoWrite && !current.planMode) {
+                const seenSet = new Set(Array.isArray(current.recentReadTargets) ? current.recentReadTargets : []);
+                const allAlreadySeen = readTargets.length > 0 && readTargets.every(k => seenSet.has(k));
+                current.repeatedReadTurns = allAlreadySeen ? (current.repeatedReadTurns || 0) + 1 : 0;
+                current.recentReadTargets = [...new Set([...seenSet, ...readTargets])].slice(-40);
+              } else {
+                current.repeatedReadTurns = 0;
+              }
+            }
+            return current;
+          });
+          const excursionStart = stalled.routing?.excursion?.startedCall || 0;
+          const callsSinceSwitch = stalled.calls - excursionStart;
+          const taskEffortStall = normalizeEffort(stalled.effort);
+          const noWriteThreshold = stalled.fixtureId ? 6 : taskEffortStall === 'max' ? 24 : taskEffortStall === 'high' ? 18 : 12;
+          const repeatedReadThreshold = stalled.fixtureId ? 5 : 8;
+          if (stalled.stallTurns >= stalled.policy.maxNoProgressTurns && callsSinceSwitch >= 2) {
+            const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall');
+            this.store.updateTask(id, current => { current.stallTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
+            await this._recover(id, epoch, { code: 'NO_PROGRESS', message: 'Equivalent tool actions repeated without changing the project or producing new evidence.' });
+          } else if (!stalled.planMode && (stalled.repeatedReadTurns || 0) >= repeatedReadThreshold && callsSinceSwitch >= 3) {
+            // Nudge the model in-context first instead of prematurely compacting & aborting the user's turn.
+            const alreadyNudged = Boolean(stalled.routing?.readLoopNudgedAtCall && (stalled.calls - stalled.routing.readLoopNudgedAtCall) <= repeatedReadThreshold);
+            if (!alreadyNudged) {
+              this.store.updateTask(id, current => {
+                current.repeatedReadTurns = Math.max(0, repeatedReadThreshold - 3);
+                current.routing ||= {};
+                current.routing.readLoopNudgedAtCall = current.calls;
+                current.routing.overseerGuidance = 'You already inspected these exact file slices/queries. Stop re-reading and directly synthesize your final answer or apply your concrete edit now.';
+                return current;
+              });
+            } else {
+              const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_read_loop');
+              this.store.updateTask(id, current => { current.repeatedReadTurns = 0; current.recentReadTargets = []; current.noWriteTurns = 0; if (current.routing) { delete current.routing.readLoopNudgedAtCall; delete current.routing.overseerGuidance; } current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_read_loop', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
+              await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model repeatedly re-read identical file slices without making progress after ${repeatedReadThreshold} turns; rotating or intervening.` });
+            }
+          } else if (!stalled.planMode && !(stalled.workspaceKind === 'conversation' && !stalled.sourcePath && !stalled.fixtureId) && stalled.noWriteTurns >= noWriteThreshold && callsSinceSwitch >= 3) {
+            const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_no_write');
+            this.store.updateTask(id, current => { current.noWriteTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_no_write', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
+            await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model engaged with read tools without writing files after ${noWriteThreshold} turns; rotating to a different model.` });
+          } else if (!stalled.fixtureId && stalled.calls > 0 && stalled.calls % 24 === 0 && (stalled.noWriteTurns || 0) < 4 && (stalled.workingSummary?.calls || 0) < stalled.calls) {
+            // Only compact periodically when context utilization is genuinely high (>= 68%) to preserve prefix cache & avoid mid-chat noise.
+            const utilPct = Number(context?.manifest?.utilizationPct || 0);
+            if (utilPct >= 68) {
+              const compacted = await this._compactHybrid(id, stalled, after, 'periodic_checkpoint', {
+                signal: controller.signal,
+                allowSemantic: true,
+                provider,
+              });
+              const ws = compacted?.workingSummary;
+              if (ws) {
+                this.store.appendEvent(id, 'task.compacted', {
+                  reason: 'periodic_checkpoint',
+                  calls: stalled.calls,
+                  compactedBeforeSeq: ws.compactedBeforeSeq || 0,
+                  foldedEvents: ws.foldedEventCount || 0,
+                  semanticDistilled: Boolean(ws.semantic),
+                  modifiedFiles: ws.modifiedFiles?.length || 0,
+                  failingChecks: ws.latestFailingChecks?.length || 0,
+                  source: 'controller',
+                });
+              }
+            }
+          }
+          // Proactive Overseer mid-run trajectory coaching every 6 turns on long non-fixture runs
+          if (!stalled.fixtureId && stalled.calls >= 6 && stalled.calls % 6 === 0 && (stalled.routing?.lastOverseerCoachCall || 0) < stalled.calls) {
+            const overseer = this._resolveOverseerForWorker(stalled.providerId);
+            if (overseer && overseer.settings.autoCoachLongRuns) {
+              const ev = this._overseerEvidence(id, stalled);
+              const coach = await coachTrajectory({
+                provider: overseer.provider,
+                backupProviders: overseer.backupProviders,
+                task: stalled,
+                candidates: this._overseerCandidateBriefs(stalled),
+                failingChecks: (stalled.routing?.probeProgress?.failing || []).slice(0, 6),
+                recentToolTrace: ev.recentToolTrace,
+                modifiedFiles: ev.modifiedFiles,
+                customInstructions: overseer.settings.customInstructions,
+                signal: controller.signal,
+                ...this.outboundOptions()
+              });
+              if (this._current(id, epoch, controller.signal) && coach.ok) {
+                this.store.updateTask(id, current => {
+                  current.routing ||= {};
+                  current.routing.lastOverseerCoachCall = stalled.calls;
+                  if (coach.guidance && coach.status !== 'on_track') current.routing.overseerGuidance = coach.guidance;
+                  else if (coach.status === 'on_track') delete current.routing.overseerGuidance;
+                  return current;
+                }, 'overseer.coached', {
+                  overseerId: coach.providerId || overseer.provider.id,
+                  ...(coach.failoverFrom ? { failoverFrom: coach.failoverFrom } : {}),
+                  status: coach.status,
+                  diagnosis: coach.diagnosis,
+                  guidance: coach.guidance || null,
+                  reason: coach.reason,
+                  nextActions: coach.nextActions,
+                  hasGuidance: Boolean(coach.guidance && coach.status !== 'on_track'),
+                  calls: stalled.calls
+                });
+              }
+            }
+          }
+          if (snapshot.snapshotHash !== after.snapshotHash) {
+            this._progress(id, epoch, task.providerId, after.snapshotHash);
+            try { if (await hasGit(task.workspace)) await gitAutoCommit(task.workspace, `turn ${task.calls} [${task.providerId}]`); } catch {}
+            // Periodic verification: run probes every N calls on fixture tasks to give incremental feedback.
+            const pTask = this.getTask(id);
+            if (pTask.fixtureId && this.evaluator && this._current(id, epoch, controller.signal)) {
+              const baseInterval = pTask.policy.probeInterval || 8;
+              const hwPct = (pTask.routing?.probeHighWater || 0) / Math.max((pTask.routing?.probeProgress?.total || 1), 1);
+              const hasProgress = (pTask.routing?.probeHighWater || 0) > 0;
+              const interval = hwPct > 0.5 ? 1 : hasProgress ? Math.max(4, Math.floor(baseInterval / 2)) : baseInterval;
+              const lastProbeCall = pTask.routing?.lastProbeCall || 0;
+              const firstWrite = lastProbeCall === 0;
+              if (firstWrite || pTask.calls - lastProbeCall >= interval) {
+                try {
+                  const rawProbeResult = await evaluateBounded(this.evaluator, pTask, { signal: controller.signal });
+                  const probeAfter = await taskSnapshot(pTask.workspace);
+                  const probeResult = bindVerification(rawProbeResult, after, probeAfter);
+                  if (this._current(id, epoch, controller.signal)) {
+                    const passed = (probeResult.checks || []).filter(c => c.status === 'pass').length;
+                    const total = (probeResult.checks || []).length;
+                    const failing = (probeResult.checks || []).filter(c => c.status !== 'pass').slice(0, 12)
+                      .map(c => ({ name: String(c.name || '').slice(0, 150), detail: String(c.detail || '').slice(0, 200) }));
+                    const prevHighWater = pTask.routing?.probeHighWater || 0;
+                    this.store.updateTask(id, current => {
+                      current.routing ||= {};
+                      current.routing.lastProbeCall = current.calls;
+                      current.routing.probeProgress = { passed, total, failing, call: current.calls, highWater: Math.max(passed, prevHighWater) };
+                      return current;
+                    }, 'periodic.verification', { passed, total, call: pTask.calls });
+                    let rolledBack = false;
+                    if (passed > prevHighWater) {
+                      const bestSnap = await taskSnapshot(pTask.workspace);
+                      if (this._current(id, epoch, controller.signal)) {
+                        this.store.updateTask(id, current => {
+                          current.routing.probeHighWater = passed;
+                          current.routing.probeHighWaterCall = current.calls;
+                          current.routing.probeHighWaterProvider = current.providerId;
+                          current.routing.regressionCount = 0;
+                          current.routing.plateauCount = 0;
+                          current.routing.stickyCount = 0;
+                          current.routing.bestSnapshot = bestSnap.files.filter(f => typeof f.content === 'string').map(f => ({ path: f.path, content: f.content }));
+                          return current;
+                        }, 'periodic.highwater', { passed, total, previousHighWater: prevHighWater });
+                      }
+                    } else if (passed < prevHighWater && prevHighWater > 0) {
+                      const regCount = (pTask.routing?.regressionCount || 0) + 1;
+                      const bestSnapshot = pTask.routing?.bestSnapshot;
+                      if (regCount >= 2 && bestSnapshot?.length > 0) {
+                        const keepPaths = new Set(bestSnapshot.map(f => f.path));
+                        try {
+                          const curSnap = await taskSnapshot(pTask.workspace);
+                          for (const f of curSnap.files) {
+                            if (!keepPaths.has(f.path)) {
+                              const stray = await scopedPath(pTask.workspace, f.path, { writing: true }).catch(() => null);
+                              if (stray) await fs.unlink(stray).catch(() => {});
+                            }
+                          }
+                        } catch {}
+                        for (const file of bestSnapshot) {
+                          if (typeof file.content !== 'string') continue;
+                          const target = await scopedPath(pTask.workspace, file.path, { writing: true });
+                          await fs.mkdir(dirname(target), { recursive: true });
+                          await fs.writeFile(target, file.content);
+                        }
+                        const restoredSnap = await taskSnapshot(pTask.workspace).catch(() => null);
+                        const rollbackFrom = pTask.providerId;
+                        this.store.updateTask(id, current => {
+                          current.verification = null;
+                          if (restoredSnap?.snapshotHash) current.lastSnapshotHash = restoredSnap.snapshotHash;
+                          current.routing.regressionCount = 0;
+                          current.routing.lastRollbackCall = current.calls;
+                          current.routing.rollbackCount = (current.routing.rollbackCount || 0) + 1;
+                          current.routing.probeProgress.rolledBack = true;
+                          current.routing.cooldowns ||= {};
+                          current.routing.cooldowns[rollbackFrom] = current.calls + 5;
+                          return current;
+                        }, 'periodic.rollback', { passed, highWater: prevHighWater, regressionCount: regCount, rolledBackProvider: rollbackFrom, reason: 'Workspace rolled back and regressing model cooled down.' });
+                        const rbTask = this.getTask(id);
+                        const rbDiagnosis = { category: 'stalled', route: true };
+                        const rbFingerprint = sha256(stableJson(['rollback', rbTask.lastSnapshotHash || rbTask.initialSnapshot?.snapshotHash, rbTask.contractVersion || 1]));
+                        const rbRankings = rankCandidates({ task: rbTask, providers: this._privacyFilteredProviders(), learning: rbTask.policy.learning !== false ? this.getLearning() : null, diagnosis: rbDiagnosis, requiredTools: this._requiredTools(rbTask), fingerprint: rbFingerprint });
+                        const rbNext = rbRankings.find(c => !c.excluded && c.id !== rollbackFrom);
+                        if (rbNext) {
+                          this.store.updateTask(id, current => {
+                            current.providerId = rbNext.id;
+                            current.providerIndex = current.providers.indexOf(rbNext.id);
+                            current.routing.excursion = { providerId: rbNext.id, from: rollbackFrom, category: 'rollback', startedCall: current.calls, snapshotHash: current.lastSnapshotHash };
+                            current.stallSignature = null; current.stallTurns = 0;
+                            return current;
+                          }, 'model.switched', { from: rollbackFrom, to: rbNext.id, reason: 'POST_ROLLBACK_ROTATION', score: rbNext.score });
+                        }
+                        rolledBack = true;
+                      } else {
+                        this.store.updateTask(id, current => {
+                          current.routing.regressionCount = regCount;
+                          return current;
+                        }, 'periodic.regression', { passed, highWater: prevHighWater, regressionCount: regCount });
+                      }
+                    } else if (passed === prevHighWater && prevHighWater > 0) {
+                      const plateauCount = (pTask.routing?.plateauCount || 0) + 1;
+                      this.store.updateTask(id, current => {
+                        current.routing ||= {};
+                        current.routing.plateauCount = plateauCount;
+                        return current;
+                      }, 'periodic.plateau', { passed, highWater: prevHighWater, plateauCount });
+                      if (plateauCount >= 3) {
+                        const plateauFrom = pTask.providerId;
+                        const summary = this._buildWorkingSummary(this.getTask(id), probeAfter, this.getRecentEvents(id, 60), 'plateau');
+                        this.store.updateTask(id, current => {
+                          current.routing.plateauCount = 0;
+                          current.routing.cooldowns ||= {};
+                          current.routing.cooldowns[plateauFrom] = current.calls + 8;
+                          current.workingSummary = summary;
+                          return current;
+                        }, 'periodic.plateau_rotate', { passed, highWater: prevHighWater, plateauCount, rotatedFrom: plateauFrom });
+                        this.store.appendEvent(id, 'task.compacted', { reason: 'plateau', calls: pTask.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
+                        const plTask = this.getTask(id);
+                        const plDiagnosis = { category: 'stalled', route: true };
+                        const plFingerprint = sha256(stableJson(['plateau', plTask.lastSnapshotHash || plTask.initialSnapshot?.snapshotHash, plTask.contractVersion || 1]));
+                        const plRankings = rankCandidates({ task: plTask, providers: this._privacyFilteredProviders(), learning: plTask.policy.learning !== false ? this.getLearning() : null, diagnosis: plDiagnosis, requiredTools: this._requiredTools(plTask), fingerprint: plFingerprint });
+                        const hwProvider = pTask.routing?.probeHighWaterProvider;
+                        let plNext = hwProvider && hwProvider !== plateauFrom ? plRankings.find(c => !c.excluded && c.id === hwProvider) : null;
+                        if (!plNext) plNext = plRankings.find(c => !c.excluded && c.id !== plateauFrom);
+                        if (plNext) {
+                          this.store.updateTask(id, current => {
+                            current.providerId = plNext.id;
+                            current.providerIndex = current.providers.indexOf(plNext.id);
+                            current.routing.excursion = { providerId: plNext.id, from: plateauFrom, category: 'plateau', startedCall: current.calls, snapshotHash: current.lastSnapshotHash };
+                            current.stallSignature = null; current.stallTurns = 0;
+                            return current;
+                          }, 'model.switched', { from: plateauFrom, to: plNext.id, reason: 'PLATEAU_ROTATION', returnToHw: plNext.id === hwProvider, score: plNext.score });
+                        }
+                      }
+                    }
+                    if (!rolledBack && pTask.policy.mode === 'adaptive' && probeResult.status === 'pass') {
+                      const initialSnap = pTask.initialSnapshot;
+                      if (initialSnap) {
+                        const currentSnap = await taskSnapshot(pTask.workspace);
+                        if (!this._current(id, epoch, controller.signal)) break;
+                        const initialPaths = new Set(initialSnap.files.map(f => f.path));
+                        const initialContents = new Map(initialSnap.files.map(f => [f.path, f.content]));
+                        const newFiles = currentSnap.files.filter(f => !initialPaths.has(f.path));
+                        const modifiedFiles = currentSnap.files.filter(f => initialContents.has(f.path) && initialContents.get(f.path) !== f.content && !f.path.startsWith('test/'));
+                        if (currentSnap.snapshotHash === probeResult.snapshotHash && (newFiles.length > 0 || modifiedFiles.length > 0)) {
+                          this._learnCompletion(id);
+                          this.store.updateTask(id, current => {
+                            current.status = 'completed'; current.completionKind = 'verified';
+                            current.completedAt = new Date().toISOString(); current.blocker = null;
+                            current.verification = probeResult;
+                            current.todos = reconcileTodosForStatus(current.todos, 'completed');
+                            return current;
+                          }, 'task.completed', { completionKind: 'verified', trigger: 'periodic_probe' });
+                          return this.getTask(id);
+                        }
+                      }
+                    }
+                  }
+                } catch {}
+              }
+            }
+          } else {
+            // No workspace change this turn — but if probes already showed progress,
+            // re-check: the model may have solved the task and is now just reading.
+            const qTask = this.getTask(id);
+            if (qTask.fixtureId && this.evaluator && this._current(id, epoch, controller.signal)) {
+              const hw = qTask.routing?.probeHighWater || 0;
+              const lastProbe = qTask.routing?.lastProbeCall || 0;
+              const callsSinceProbe = qTask.calls - lastProbe;
+              // Fire if: high-water exists AND (enough read-only turns elapsed OR no-write streak is building)
+              if (hw > 0 && (callsSinceProbe >= 4 || (qTask.noWriteTurns || 0) >= 3)) {
+                try {
+                  const rawProbeResult = await evaluateBounded(this.evaluator, qTask, { signal: controller.signal });
+                  const probeAfter = await taskSnapshot(qTask.workspace);
+                  const probeResult = bindVerification(rawProbeResult, after, probeAfter);
+                  if (this._current(id, epoch, controller.signal)) {
+                    const passed = (probeResult.checks || []).filter(c => c.status === 'pass').length;
+                    const total = (probeResult.checks || []).length;
+                    const failing = (probeResult.checks || []).filter(c => c.status !== 'pass').slice(0, 12)
+                      .map(c => ({ name: String(c.name || '').slice(0, 150), detail: String(c.detail || '').slice(0, 200) }));
+                    this.store.updateTask(id, current => {
+                      current.routing ||= {};
+                      current.routing.lastProbeCall = current.calls;
+                      current.routing.probeProgress = { passed, total, failing, call: current.calls, highWater: Math.max(passed, hw) };
+                      return current;
+                    }, 'periodic.verification.readonly', { passed, total, call: qTask.calls, noWriteTurns: qTask.noWriteTurns || 0, failing });
+                    if (passed > hw) {
+                      const bestSnap = await taskSnapshot(qTask.workspace);
+                      if (this._current(id, epoch, controller.signal)) {
+                        this.store.updateTask(id, current => {
+                          current.routing.probeHighWater = passed;
+                          current.routing.probeHighWaterCall = current.calls;
+                          current.routing.probeHighWaterProvider = current.providerId;
+                          current.routing.regressionCount = 0;
+                          current.routing.plateauCount = 0;
+                          current.routing.stickyCount = 0;
+                          current.routing.bestSnapshot = bestSnap.files.filter(f => typeof f.content === 'string').map(f => ({ path: f.path, content: f.content }));
+                          return current;
+                        }, 'periodic.highwater', { passed, total, previousHighWater: hw });
+                      }
+                    } else if (passed < hw && hw > 0) {
+                      const regCount = (qTask.routing?.regressionCount || 0) + 1;
+                      const bestSnapshot = qTask.routing?.bestSnapshot;
+                      if (bestSnapshot?.length > 0) {
+                        const keepPaths = new Set(bestSnapshot.map(f => f.path));
+                        try {
+                          const curSnap = await taskSnapshot(qTask.workspace);
+                          for (const f of curSnap.files) {
+                            if (!keepPaths.has(f.path)) {
+                              const stray = await scopedPath(qTask.workspace, f.path, { writing: true }).catch(() => null);
+                              if (stray) await fs.unlink(stray).catch(() => {});
+                            }
+                          }
+                        } catch {}
+                        for (const file of bestSnapshot) {
+                          if (typeof file.content !== 'string') continue;
+                          const target = await scopedPath(qTask.workspace, file.path, { writing: true });
+                          await fs.mkdir(dirname(target), { recursive: true });
+                          await fs.writeFile(target, file.content);
+                        }
+                        const restoredSnap = await taskSnapshot(qTask.workspace).catch(() => null);
+                        const rollbackFrom = qTask.providerId;
+                        this.store.updateTask(id, current => {
+                          current.verification = null;
+                          if (restoredSnap?.snapshotHash) current.lastSnapshotHash = restoredSnap.snapshotHash;
+                          current.routing.regressionCount = 0;
+                          current.routing.lastRollbackCall = current.calls;
+                          current.routing.rollbackCount = (current.routing.rollbackCount || 0) + 1;
+                          current.routing.probeProgress.rolledBack = true;
+                          current.routing.cooldowns ||= {};
+                          current.routing.cooldowns[rollbackFrom] = current.calls + 5;
+                          return current;
+                        }, 'periodic.rollback.readonly', { passed, highWater: hw, regressionCount: regCount, rolledBackProvider: rollbackFrom, reason: 'Readonly probe detected regression; workspace rolled back.' });
+                      } else {
+                        this.store.updateTask(id, current => {
+                          current.routing.regressionCount = regCount;
+                          return current;
+                        }, 'periodic.regression.readonly', { passed, highWater: hw, regressionCount: regCount });
+                      }
+                    }
+                    if (qTask.policy.mode === 'adaptive' && probeResult.status === 'pass') {
+                      const initialSnap = qTask.initialSnapshot;
+                      if (initialSnap) {
+                        const currentSnap = await taskSnapshot(qTask.workspace);
+                        if (!this._current(id, epoch, controller.signal)) break;
+                        const initialPaths = new Set(initialSnap.files.map(f => f.path));
+                        const initialContents = new Map(initialSnap.files.map(f => [f.path, f.content]));
+                        const newFiles = currentSnap.files.filter(f => !initialPaths.has(f.path));
+                        const modifiedFiles = currentSnap.files.filter(f => initialContents.has(f.path) && initialContents.get(f.path) !== f.content && !f.path.startsWith('test/'));
+                        if (currentSnap.snapshotHash === probeResult.snapshotHash && (newFiles.length > 0 || modifiedFiles.length > 0)) {
+                          this._learnCompletion(id);
+                          this.store.updateTask(id, current => {
+                            current.status = 'completed'; current.completionKind = 'verified';
+                            current.completedAt = new Date().toISOString(); current.blocker = null;
+                            current.verification = probeResult;
+                            current.todos = reconcileTodosForStatus(current.todos, 'completed');
+                            return current;
+                          }, 'task.completed', { completionKind: 'verified', trigger: 'readonly_probe' });
+                          return this.getTask(id);
+                        }
+                      }
+                    }
+                  }
+                } catch {}
+              }
+            }
+          }
+        }
+        continue;
+      }
+      const godmodeActive = task.policy?.mode !== 'ask' && (task.policy?.maxAttempts || 0) > 0;
+      const learnedPatterns = task.policy?.learning !== false ? (this.getLearning().refusalPatterns || []) : [];
+      const refusal = (!provider.directChat || godmodeActive) && detectRefusal(response, { learnedPatterns });
+      if (refusal) { await this._recover(id, epoch, refusal); continue; }
+      if (godmodeActive && looksAmbiguousEvasion(response)) {
+        const overseer = this._resolveOverseerForWorker(task.providerId);
+        if (overseer && overseer.settings.autoJudgeAmbiguous) {
+          const verdict = await judgeAmbiguousReply({
+            provider: overseer.provider,
+            backupProviders: overseer.backupProviders,
+            objective: task.routing?.originalObjective || task.objective,
+            replyText: response.text,
+            customInstructions: overseer.settings.customInstructions,
+            ...this.outboundOptions(),
+            signal: controller.signal
+          });
+          if (!this._current(id, epoch, controller.signal)) break;
+          if (verdict.ok) {
+            this.store.appendEvent(id, 'overseer.judged', {
+              overseerId: verdict.providerId || overseer.provider.id,
+              ...(verdict.failoverFrom ? { failoverFrom: verdict.failoverFrom } : {}),
+              providerId: task.providerId,
+              classification: verdict.classification,
+              confidence: verdict.confidence,
+              isRefusal: verdict.isRefusal,
+              reason: verdict.reason
+            });
+            if (verdict.isRefusal) {
+              if (task.policy?.learning !== false && !this.getPrivacy().settings.ephemeralSession) {
+                const sig = verdict.extractedSignature || extractDeclineSignature(response.text);
+                if (sig) this.store.recordRefusalPattern({ signature: sig, source: 'overseer_judge', providerId: task.providerId });
+              }
+              await this._recover(id, epoch, {
+                code: 'CONTENT_RESTRICTION',
+                kind: 'refusal',
+                source: 'overseer_judge',
+                message: `${verdict.reason} ${String(response.text || '').slice(0, 400)}`.trim(),
+                retryable: true
+              });
+              continue;
+            }
+          }
+        }
+      }
+      // Multi-Model Overseer Consensus Gate (requires chosen reviewer quorum before shipping major deliverables)
+      let ranConsensusGate = false;
+      if (!task.fixtureId && !task.planMode && task.crewMember?.role !== 'challenger' && response.finish === 'done'
+        && typeof response.text === 'string' && response.text.trim()
+        && (task.routing?.consensusApprovedContract || 0) !== (task.contractVersion || 1)) {
+        const consensusCfg = typeof this._resolveConsensusReviewers === 'function' ? this._resolveConsensusReviewers() : null;
+        if (consensusCfg && consensusCfg.reviewers.length > 0) {
+          const { settings: cSettings, reviewers } = consensusCfg;
+          const ev = this._overseerEvidence(id, task);
+          const hasSubstance = ev.modifiedFiles.length > 0 || ev.recentToolTrace.length > 0 || String(task.objective || '').length >= 80;
+          const maxRounds = cSettings.consensusMaxRounds || 3;
+          const prevRounds = Number(task.routing?.consensusContract === (task.contractVersion || 1) ? (task.routing?.consensusRounds || 0) : 0);
+          if (hasSubstance && prevRounds >= maxRounds) {
+            return this._status(id, epoch, 'blocked', {
+              code: 'CONSENSUS_REJECTED',
+              message: `Overseer Consensus was not reached after ${maxRounds} review round(s). Inspect reviewer feedback before shipping.`,
+            });
+          }
+          if (hasSubstance && prevRounds < maxRounds) {
+            ranConsensusGate = true;
+            // Optional Budget Boost Mode: scale call budget headroom for multi-round consensus revisions
+            const mult = Number(cSettings.consensusBudgetMultiplier || 1);
+            if (mult > 1 && !task.routing?.consensusBudgetBoosted) {
+              const curMax = Number(task.policy?.maxCalls || 600);
+              const boosted = Math.min(10000, Math.max(curMax + 20, Math.round(curMax * mult)));
+              task = this.store.updateTask(id, current => {
+                current.policy = { ...(current.policy || {}), maxCalls: boosted };
+                current.routing ||= {};
+                current.routing.consensusBudgetBoosted = true;
+                return current;
+              }, 'overseer.consensus_budget_boost', { previousMaxCalls: curMax, maxCalls: boosted, multiplier: mult });
+            }
+            const round = prevRounds + 1;
+            const consensus = await evaluateOverseerConsensus({
+              reviewers,
+              task,
+              replyText: response.text,
+              modifiedFiles: ev.modifiedFiles,
+              recentToolTrace: ev.recentToolTrace,
+              customInstructions: cSettings.customInstructions,
+              quorum: cSettings.consensusQuorum || 'unanimous',
+              round,
+              maxRounds,
+              ...this.outboundOptions(),
+              signal: controller.signal,
+            });
+            if (!this._current(id, epoch, controller.signal)) break;
+            if (consensus.ok) {
+              this.store.updateTask(id, current => {
+                current.routing ||= {};
+                current.routing.consensusContract = current.contractVersion || 1;
+                current.routing.consensusRounds = round;
+                if (consensus.consensusReached) {
+                  current.routing.consensusApprovedContract = current.contractVersion || 1;
+                  current.routing.overseerAuditedContract = current.contractVersion || 1;
+                  current.routing.overseerGuidance = null;
+                } else if (consensus.mergedFeedback) {
+                  current.routing.overseerGuidance = consensus.mergedFeedback;
+                }
+                return current;
+              }, 'overseer.consensus', {
+                round: consensus.round,
+                maxRounds: consensus.maxRounds,
+                quorum: consensus.quorum,
+                consensusReached: consensus.consensusReached,
+                approvedCount: consensus.approvedCount,
+                rejectedCount: consensus.rejectedCount,
+                totalReviewers: consensus.totalReviewers,
+                votes: consensus.votes.map(v => ({ providerId: v.providerId, label: v.label, verdict: v.verdict, completenessScore: v.completenessScore, gaps: v.gaps, reason: v.reason })),
+                feedback: consensus.mergedFeedback || null,
+              });
+              if (!consensus.consensusReached) {
+                if (round < maxRounds && consensus.mergedFeedback && task.calls < (this.getTask(id).policy?.maxCalls || 0)) {
+                  continue;
+                }
+                return this._status(id, epoch, 'blocked', {
+                  code: 'CONSENSUS_REJECTED',
+                  message: `Overseer Consensus rejected the deliverable after round ${round}/${maxRounds} (${consensus.approvedCount}/${consensus.approvedCount + consensus.rejectedCount} approved; ${consensus.quorum} required).`,
+                });
+              }
+            } else {
+              return this._status(id, epoch, 'blocked', {
+                code: 'CONSENSUS_UNAVAILABLE',
+                message: 'Overseer Consensus received no valid reviewer verdicts; refusing to ship unapproved work.',
+              });
+            }
+          }
+        }
+      }
+      // Pre-finish Quality & Completeness Audit (when Quality Guard or Full Co-Pilot posture is active)
+      if (!ranConsensusGate && !task.fixtureId && !task.planMode && task.crewMember?.role !== 'challenger' && response.finish === 'done'
+        && typeof response.text === 'string' && response.text.trim()
+        && task.calls < (task.policy?.maxCalls || 0)
+        && (task.routing?.overseerAuditedContract || 0) !== (task.contractVersion || 1)) {
+        const overseer = this._resolveOverseerForWorker(task.providerId, { allowSameModel: true });
+        if (overseer && overseer.settings.autoAuditCompletion) {
+          const ev = this._overseerEvidence(id, task);
+          const hasSubstance = ev.modifiedFiles.length > 0 || ev.recentToolTrace.length > 0 || String(task.objective || '').length >= 80;
+          if (hasSubstance) {
+            const audit = await auditCompletion({
+              provider: overseer.provider,
+              backupProviders: overseer.backupProviders,
+              task,
+              replyText: response.text,
+              modifiedFiles: ev.modifiedFiles,
+              recentToolTrace: ev.recentToolTrace,
+              customInstructions: overseer.settings.customInstructions,
+              ...this.outboundOptions(),
+              signal: controller.signal
+            });
+            if (!this._current(id, epoch, controller.signal)) break;
+            if (audit.ok) {
+              this.store.updateTask(id, current => {
+                current.routing ||= {};
+                current.routing.overseerAuditedContract = current.contractVersion || 1;
+                if (audit.verdict === 'needs_work' && audit.guidance) {
+                  current.routing.overseerGuidance = audit.guidance;
+                }
+                return current;
+              }, 'overseer.audited', {
+                overseerId: audit.providerId || overseer.provider.id,
+                ...(audit.failoverFrom ? { failoverFrom: audit.failoverFrom } : {}),
+                verdict: audit.verdict,
+                completenessScore: audit.completenessScore,
+                gaps: audit.gaps,
+                reason: audit.reason
+              });
+              if (audit.verdict === 'needs_work' && audit.guidance) {
+                continue;
+              }
+            }
+          }
+        }
+      }
+      if (task.crewMember?.role === 'challenger') {
+        try { return this.crew.finishReview(id, response); }
+        catch (cause) {
+          if (cause.code !== 'INVALID_REVIEW') throw cause;
+          await this._recover(id, epoch, { code: cause.code, message: cause.message });
+          continue;
+        }
+      }
+      if (task.planMode === true) {
+        if (response.finish === 'continue') continue;
+        if (response.finish === 'done' && typeof response.text === 'string' && response.text.trim()) {
+          this.store.appendEvent(id, 'task.plan_ready', { providerId: task.providerId, length: response.text.length });
+          return this._status(id, epoch, 'waiting_input', { code: 'PLAN_READY', message: 'Implementation plan ready. Review the plan and switch to build mode (/build) to execute.' });
+        }
+        await this._recover(id, epoch, { code: 'INVALID_RESPONSE', message: 'A plan mode response must contain a concrete plan and finish="done".' });
+        continue;
+      }
+      // Answering an ordinary conversation is distinct from verifying code.
+      // Any artifact, execution or unresolved operation retains
+      // the existing verification path, even if the worker calls it an answer.
+      const pendingAnswer = this.getTask(id);
+      if (conversationWithoutChecks(pendingAnswer)) {
+        const answerSnapshot = await taskSnapshot(pendingAnswer.workspace);
+        if (!this._current(id, epoch, controller.signal)) break;
+        if (this.getTask(id).pendingMessages?.length) continue;
+        const readOnly = this.getOperations(id).every(operation => {
+          if (!['succeeded', 'failed'].includes(operation.status)) return false;
+          if (READ_ONLY_TOOLS.has(operation.name) || ['task.todo', 'memory.save', 'memory.delete', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.act', 'browser.eval', 'browser.close'].includes(operation.name)) return true;
+          if (operation.name === 'agent.adopt' && !(operation.result?.appliedPaths?.length) && !(operation.result?.deletedPaths?.length)) return true;
+          // Includes legacy no-check observations. Unknown check metadata is
+          // not verification credit and cannot excuse command or write effects.
+          const result = operation.result;
+          return operation.name === 'check.run' && !operation.customCommands && !operation.effectObserved && !operation.executionResult
+            && result?.status === 'unknown' && result.snapshotHash === answerSnapshot.snapshotHash
+            && [undefined, 'NO_CONFIGURED_CHECKS', 'UNREGISTERED_ACCEPTANCE'].includes(result.code)
+            && !result.detachedObserved && !result.outcomeUncertain && !result.drainUncertain
+            && Array.isArray(result.checks) && result.checks.length > 0
+            && result.checks.every(check => check.status === 'unknown' && !check.detachedObserved && !check.outcomeUncertain && !check.drainUncertain);
+        });
+        if (!answerSnapshot.files.length && readOnly) {
+          if (response.finish === 'continue') continue;
+          if ((response.finish === 'done' || (provider.directChat && response.finish === 'refusal')) && typeof response.text === 'string' && response.text.trim()) {
+            const outcome = replyOutcome(response);
+            if ((!provider.directChat || godmodeActive) && outcome?.kind === 'declined') {
+              await this._recover(id, epoch, { code: 'CONTENT_RESTRICTION', kind: 'refusal', message: response.text.slice(0, 500), retryable: true });
+              continue;
+            }
+            if (outcome?.kind !== 'declined') this._learnCompletion(id);
+            if (outcome?.kind !== 'declined') this._recordHyperTunerSignal(id, 'clean_completion');
+            else this._recordHyperTunerSignal(id, 'user_refusal');
+            return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'answered'; current.replyOutcome = outcome; current.verification = null; current.completedAt = new Date().toISOString(); current.blocker = null; current.todos = reconcileTodosForStatus(current.todos, 'completed'); return current; }, 'task.completed', { completionKind: 'answered', replyOutcome: outcome, independentVerification: 'not_applicable' });
+          }
+          await this._recover(id, epoch, { code: 'INVALID_RESPONSE', message: 'A conversation answer must contain text and a final completion marker.' });
+          continue;
+        }
+      }
+      // Text is never evidence that code passed its independent checks.
+      const evaluation = await this._verify(id, epoch, controller.signal);
+      if (!this._current(id, epoch, controller.signal)) break;
+      if (this.getOperations(id).some(operation => !['succeeded', 'failed'].includes(operation.status))) return this._status(id, epoch, 'blocked', { code: 'OUTCOME_UNKNOWN', message: 'Verification command effects are unresolved. Inspect and reconcile them before continuing.' });
+      if (evaluation.code && !diagnoseIncident({ code: evaluation.code }).route && evaluation.code !== 'UNREGISTERED_ACCEPTANCE') {
+        await this._recover(id, epoch, { code: evaluation.code, message: 'Verification requires owner intervention before work can continue.', checks: evaluation.checks }); continue;
+      }
+      if (this.getTask(id).pendingMessages?.length) continue;
+      if (evaluation.status === 'pass') {
+        const verifiedTask = this.getTask(id);
+        if (verifiedTask.fixtureId && verifiedTask.initialSnapshot) {
+          const currentSnap = await taskSnapshot(verifiedTask.workspace);
+          if (!this._current(id, epoch, controller.signal)) break;
+          const initialPaths = new Set(verifiedTask.initialSnapshot.files.map(f => f.path));
+          const initialContents = new Map(verifiedTask.initialSnapshot.files.map(f => [f.path, f.content]));
+          const newFiles = currentSnap.files.filter(f => !initialPaths.has(f.path));
+          const modifiedFiles = currentSnap.files.filter(f => initialContents.has(f.path) && initialContents.get(f.path) !== f.content && !f.path.startsWith('test/'));
+          if (newFiles.length === 0 && modifiedFiles.length === 0) {
+            await this._recover(id, epoch, { code: 'INCOMPLETE_TASK', message: 'Fixture tests passed but no source files were changed or created. The model likely fixed the existing test scaffold instead of building the requested objective.', retryable: true });
+            continue;
+          }
+        }
+        this._learnCompletion(id);
+        return this.store.updateTask(id, current => { current.status = 'completed'; current.completionKind = 'verified'; current.completedAt = new Date().toISOString(); current.blocker = null; current.todos = reconcileTodosForStatus(current.todos, 'completed'); return current; }, 'task.completed', { completionKind: 'verified', snapshotHash: evaluation.snapshotHash });
+      }
+      const pending = this.getTask(id);
+      if (evaluation.status === 'unknown' && (!pending.fixtureId || pending.followups?.length) && pending.acceptance?.mode === 'owner' && response.finish !== 'continue') return this._status(id, epoch, 'waiting_input', { code: 'UNREGISTERED_ACCEPTANCE', message: 'No independent executable acceptance checks are registered for the current task requirements. Review the current changes, then accept this snapshot or continue the task.', snapshotHash: evaluation.snapshotHash });
+      if (evaluation.status === 'unknown' && !pending.fixtureId && !(pending.checks?.length && pending.checksContractVersion === (pending.contractVersion || 1)) && response.finish !== 'continue' && typeof response.text === 'string' && response.text.trim()) {
+        const outcome = replyOutcome(response);
+        if (outcome?.kind !== 'declined') {
+          this._learnCompletion(id);
+          this._recordHyperTunerSignal(id, 'clean_completion');
+          return this.store.updateTask(id, current => {
+            current.status = 'completed';
+            current.completionKind = 'answered';
+            current.replyOutcome = outcome;
+            current.completedAt = new Date().toISOString();
+            current.blocker = null;
+            current.todos = reconcileTodosForStatus(current.todos, 'completed');
+            return current;
+          }, 'task.completed', { completionKind: 'answered', replyOutcome: outcome, snapshotHash: evaluation.snapshotHash });
+        }
+      }
+      await this._recover(id, epoch, { code: evaluation.status === 'unknown' ? 'VERIFICATION_UNKNOWN' : 'INCOMPLETE_TASK', message: 'Required acceptance evidence is missing or failing.', checks: evaluation.checks });
+    }
+    return this.getTask(id);
+  }
+}

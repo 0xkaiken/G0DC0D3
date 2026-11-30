@@ -12,9 +12,9 @@ import { parameterLimits } from './conversation-controls.mjs';
 import { inferModelFamily } from './learning.mjs';
 import { classifyPromptDomain } from './ultra-router.mjs';
 
-export const AUTOTUNE_MODES = Object.freeze(['off', 'passive', 'active']);
+export const HYPERTUNER_MODES = Object.freeze(['off', 'passive', 'active']);
 
-export const AUTOTUNE_PROFILES = Object.freeze([
+export const HYPERTUNER_PROFILES = Object.freeze([
   Object.freeze({
     id: 'surgical',
     label: 'Surgical',
@@ -47,8 +47,8 @@ export const AUTOTUNE_PROFILES = Object.freeze([
   }),
 ]);
 
-export const PROFILE_BY_ID = new Map(AUTOTUNE_PROFILES.map(p => [p.id, p]));
-const PROFILE_ORDER = AUTOTUNE_PROFILES.map(p => p.id);
+export const PROFILE_BY_ID = new Map(HYPERTUNER_PROFILES.map(p => [p.id, p]));
+const PROFILE_ORDER = HYPERTUNER_PROFILES.map(p => p.id);
 
 // Level-0 informed Beta(alpha, beta) priors per domain so Turn 1 starts strong, never random.
 const DOMAIN_PRIORS = Object.freeze({
@@ -83,7 +83,7 @@ const PASSIVE_ARM_DECAY = 0.992; // Gentle Discounted Thompson Sampling decay to
 const FAMILY_PASSIVE_DECAY = 0.992;
 const MAX_CELLS = 250;
 
-export function defaultAutoTuneState() {
+export function defaultHyperTunerState() {
   return {
     version: 1,
     mode: 'passive',
@@ -94,10 +94,10 @@ export function defaultAutoTuneState() {
   };
 }
 
-export function normalizeAutoTuneState(raw) {
-  const base = defaultAutoTuneState();
+export function normalizeHyperTunerState(raw) {
+  const base = defaultHyperTunerState();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
-  const mode = AUTOTUNE_MODES.includes(raw.mode) ? raw.mode : 'passive';
+  const mode = HYPERTUNER_MODES.includes(raw.mode) ? raw.mode : 'passive';
   const sanitizeArms = (arms) => {
     const out = {};
     if (!arms || typeof arms !== 'object') return out;
@@ -229,6 +229,9 @@ function isSamplingLockedModel(provider, effort = 'medium') {
   const base = model.includes('/') ? model.split('/').pop() : model;
   if (/^(?:o1|o3|o4)(?:$|-)/.test(base)) return true;
   if (/^gpt-[56](?:$|[.-])/.test(base)) return true;
+  if (/^gemini-(?:3|4)(?:$|[.-])/.test(base)) return true;
+  const eff = String(effort || 'medium').toLowerCase();
+  if ((eff === 'high' || eff === 'max') && /(?:^|\/|:)claude(?:$|-|_|\.)/.test(model)) return true;
   const proto = String(provider?.protocol || '').toLowerCase();
   if (proto === 'cli' || proto.startsWith('acp')) return true;
   return false;
@@ -286,7 +289,7 @@ export function clampProfileToProvider(profile, provider, manualGeneration = {},
 /**
  * Selects the optimal sampling profile & clamped generation params for an upcoming turn.
  */
-export function selectAutoTuneParams(stateInput, {
+export function selectHyperTunerParams(stateInput, {
   provider,
   objective = '',
   domain = null,
@@ -296,7 +299,7 @@ export function selectAutoTuneParams(stateInput, {
   previousProfileId = null,
   rng = Math.random,
 } = {}) {
-  const state = normalizeAutoTuneState(stateInput);
+  const state = normalizeHyperTunerState(stateInput);
   if (state.mode === 'off') {
     return { active: false, reason: 'disabled', generation: manualGeneration || {} };
   }
@@ -373,7 +376,7 @@ export function selectAutoTuneParams(stateInput, {
     }
   }
 
-  const profile = PROFILE_BY_ID.get(chosen.profileId) || AUTOTUNE_PROFILES[1];
+  const profile = PROFILE_BY_ID.get(chosen.profileId) || HYPERTUNER_PROFILES[1];
   const clamped = clampProfileToProvider(profile, provider, manualGeneration, effortKey);
 
   // If the target model supports none of the profile params (e.g. locked reasoning model or CLI/ACP bridge),
@@ -440,7 +443,7 @@ export function selectAutoTuneParams(stateInput, {
 /**
  * Updates both exact-model and model-family Empirical Bayes posteriors with exponential decay.
  */
-export function recordAutoTuneOutcome(stateInput, {
+export function recordHyperTunerOutcome(stateInput, {
   provider,
   modelKey: explicitModelKey = null,
   family: explicitFamily = null,
@@ -451,7 +454,7 @@ export function recordAutoTuneOutcome(stateInput, {
   reward: customReward = null,
   weight: customWeight = null,
 } = {}) {
-  const state = normalizeAutoTuneState(stateInput);
+  const state = normalizeHyperTunerState(stateInput);
   if (!PROFILE_BY_ID.has(profileId)) return state;
 
   const sigSpec = typeof signal === 'string' && Object.hasOwn(REWARD_SIGNAL_WEIGHTS, signal) ? REWARD_SIGNAL_WEIGHTS[signal] : null;
@@ -509,8 +512,8 @@ export function recordAutoTuneOutcome(stateInput, {
 }
 
 /** Builds a clean UI/API summary table of learned optimal profiles per (model × domain × effort). */
-export function summarizeAutoTuneState(stateInput) {
-  const state = normalizeAutoTuneState(stateInput);
+export function summarizeHyperTunerState(stateInput) {
+  const state = normalizeHyperTunerState(stateInput);
   const rows = [];
   for (const [key, cell] of Object.entries(state.cells)) {
     const parts = key.split('::');
@@ -546,7 +549,7 @@ export function summarizeAutoTuneState(stateInput) {
     mode: state.mode,
     enabled: state.mode !== 'off',
     totalObservations: state.totalObservations,
-    profiles: AUTOTUNE_PROFILES,
+    profiles: HYPERTUNER_PROFILES,
     pins: state.pins,
     learned: rows.slice(0, 40),
   };

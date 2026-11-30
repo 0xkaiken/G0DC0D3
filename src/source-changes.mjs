@@ -1,7 +1,7 @@
 import { promises as fs, constants } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { readBoundedFile, sha256, stableJson } from './broker.mjs';
+import { MAX_TEXT_FILE_BYTES, readBoundedFile, sha256, stableJson } from './broker.mjs';
 import { publishablePath } from './workspaces.mjs';
 
 const fail = (code, message) => Object.assign(new Error(message), { code, status: 409 });
@@ -51,7 +51,7 @@ export class SourceChanges {
     if (!task.sourcePath || !task.importManifest?.sourceIdentity) throw fail('SOURCE_IDENTITY_MISSING', 'This task has no recorded source-directory identity. Import the project again, or use the exported patch.');
     if (overlap(task.sourcePath, task.workspace) || overlap(task.sourcePath, this.store.dataDir)) throw fail('SOURCE_PATH_DENIED', 'Source application cannot target the task workspace or runtime storage.');
     if (expected && (task.epoch !== expected.epoch || task.contractVersion !== expected.contractVersion)) throw fail('SOURCE_PREVIEW_STALE', 'The task requirements changed. Preview the changes again.');
-    for (const other of this.runtime.listTasks()) if (overlap(other.workspace, task.sourcePath) && (!['completed', 'cancelled'].includes(other.status) || this.runtime.getOperations(other.id).some(operation => !['succeeded', 'failed'].includes(operation.status)))) throw fail('SOURCE_BUSY', 'Another unfinished task owns part of this source directory.');
+    for (const other of this.store.listTaskSummaries()) if (!other.crewMember && overlap(other.workspace, task.sourcePath) && (!['completed', 'cancelled'].includes(other.status) || this.runtime.getOperations(other.id).some(operation => !['succeeded', 'failed'].includes(operation.status)))) throw fail('SOURCE_BUSY', 'Another unfinished task owns part of this source directory.');
     return task;
   }
   locked(id, fn) {
@@ -84,7 +84,7 @@ export class SourceChanges {
     const stat = missing ? null : await fs.lstat(target).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
     if (!stat) return { content: null, hash: null, mode: null, identity: null, parents };
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || await fs.realpath(target) !== target) throw fail('SOURCE_PATH_DENIED', `Only unlinked regular source files can be applied: ${relative}`);
-    const bytes = await readBoundedFile(target, 256 * 1024, 'SOURCE_FILE_LIMIT', { expectedIdentity: stat });
+    const bytes = await readBoundedFile(target, MAX_TEXT_FILE_BYTES, 'SOURCE_FILE_LIMIT', { expectedIdentity: stat });
     let content;
     try { content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { throw fail('SOURCE_TEXT_ONLY', `Source is not UTF-8 text: ${relative}`); }
     if (bytes.includes(0)) throw fail('SOURCE_TEXT_ONLY', `Source is binary: ${relative}`);

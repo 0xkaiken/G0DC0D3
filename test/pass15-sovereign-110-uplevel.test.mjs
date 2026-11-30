@@ -1,3 +1,4 @@
+import { readAppBundleJs, readWorkspaceBundleCss } from './helpers/frontend-sources.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -116,9 +117,9 @@ test('brain & runtime: saveTaskAsSkill accepts custom instructions and scrubs se
 test('UI static contracts: no window.prompt in saveTaskAsSkillAction, modal/lineage/sovereignty/worker/dock hooks present, strict CSP intact', async () => {
   const [indexHtml, appJs, settingsJs, css] = await Promise.all([
     fs.readFile(path.join(ROOT, 'public/index.html'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/app.js'), 'utf8'),
+    readAppBundleJs(),
     fs.readFile(path.join(ROOT, 'public/settings.js'), 'utf8'),
-    fs.readFile(path.join(ROOT, 'public/workspace.css'), 'utf8'),
+    readWorkspaceBundleCss(),
   ]);
 
   // 1) Save-as-Skill modal replaces window.prompt()

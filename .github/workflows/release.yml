@@ -22,9 +22,13 @@ permissions:
 
 jobs:
   verify:
-    name: Gate · Tests & Smoke
-    runs-on: ubuntu-latest
+    name: Gate · Tests & Deep Smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,14 +39,34 @@ jobs:
           node-version: '22'
 
       - name: Install Linux bubblewrap sandbox
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / -- true
 
-      - name: Run test & smoke suite
-        run: npm test && npm run smoke
+      - name: Ensure Chromium binary is available for deep browser smoke
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y chromium || sudo apt-get install -y chromium-browser
+          fi
+
+      - name: Verify release tag matches package.json version
+        if: github.ref_type == 'tag' || inputs.tag != ''
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          pkg_ver="v$(node -p 'require("./package.json").version')"
+          target_tag="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          if [ "$target_tag" != "$pkg_ver" ]; then
+            echo "Tag ${target_tag} does not match package.json version ${pkg_ver}" >&2
+            exit 1
+          fi
+
+      - name: Run full test, smoke, deep browser & self-opt suites
+        run: npm test && npm run smoke && npm run smoke:deep && npm run bench:self-opt
 
   build-macos:
     name: Package macOS (${{ matrix.arch }})
@@ -87,6 +111,7 @@ jobs:
           echo "version=$ver" >> "$GITHUB_OUTPUT"
 
       - name: Import Apple Developer ID certificate (when configured)
+        id: cert
         env:
           CERT_B64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           CERT_PASS: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -95,6 +120,7 @@ jobs:
         run: |
           if [ -z "$CERT_B64" ] || [ -z "$CERT_PASS" ] || [ -z "$SIGN_ID" ]; then
             echo "Apple Developer ID secrets not configured; building ad-hoc signed bundle."
+            echo "sign_identity=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           kp="${KEYCHAIN_PASS:-ephemeral-release-keychain}"
@@ -108,12 +134,13 @@ jobs:
           security list-keychain -d user -s "$keychain"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$kp" "$keychain"
           rm -f "$cert_file"
+          echo "sign_identity=$SIGN_ID" >> "$GITHUB_OUTPUT"
 
       - name: Build self-contained macOS .dmg
         env:
           G0D_VERSION: ${{ steps.meta.outputs.version }}
           G0D_ARCH: ${{ matrix.arch }}
-          G0D_CODESIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          G0D_CODESIGN_IDENTITY: ${{ steps.cert.outputs.sign_identity }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
@@ -191,9 +218,54 @@ jobs:
             dist/release/*.deb
           if-no-files-found: error
 
+  build-windows:
+    name: Build Windows x64 (.zip + WebView2)
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Resolve release version
+        id: meta
+        shell: pwsh
+        env:
+          RAW_INPUT_TAG: ${{ inputs.tag }}
+          RAW_REF: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          $raw = if ($env:RAW_INPUT_TAG) { $env:RAW_INPUT_TAG } elseif ($env:REF_TYPE -eq 'tag') { $env:RAW_REF } else { '' }
+          if ($raw) {
+            if ($raw -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') { throw "Invalid release tag: $raw" }
+            $ver = $raw.Substring(1)
+          } else {
+            $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Build self-contained Windows .zip
+        shell: pwsh
+        env:
+          G0D_VERSION: ${{ steps.meta.outputs.version }}
+        run: pwsh -File scripts/package-windows.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: dist/release/*.zip
+          if-no-files-found: error
+
   publish:
     name: Publish Signed GitHub Release & SLSA Provenance
-    needs: [build-macos, build-linux]
+    needs: [build-macos, build-linux, build-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -231,7 +303,7 @@ jobs:
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
-          sha256sum *.dmg *.deb *.tar.gz > SHA256SUMS.txt
+          sha256sum *.dmg *.deb *.tar.gz *.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Generate GitHub Sigstore Build Provenance Attestations
@@ -241,6 +313,7 @@ jobs:
             release-assets/*.dmg
             release-assets/*.deb
             release-assets/*.tar.gz
+            release-assets/*.zip
             release-assets/SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -251,7 +324,7 @@ jobs:
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           notes_file="$RUNNER_TEMP/release-notes.md"
-          cat > "$notes_file" <<EOF
+          sed 's/^          //' > "$notes_file" <<EOF
           ## GODMODƎ ${TAG} (with GODCODƎ built in)
 
           Self-contained builds with Node.js 22 bundled — zero npm dependencies, zero telemetry.

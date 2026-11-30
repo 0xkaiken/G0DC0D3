@@ -1094,9 +1094,9 @@ body.is-loops-view .composer-dock {
 }
 
 .loops-preset-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
 }
 .loops-preset-btn {
   appearance: none;
@@ -1104,13 +1104,29 @@ body.is-loops-view .composer-dock {
   background: var(--panel-soft);
   color: var(--text-secondary);
   border-radius: 8px;
-  padding: 7px 12px;
-  font-size: 12.5px;
+  padding: 7px 10px;
+  font-size: 12.2px;
   font-weight: 540;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.loops-preset-desc {
+  margin: -4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+@media (max-width: 640px) {
+  .loops-preset-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .loops-preset-btn:hover {
   color: var(--text);
@@ -1143,10 +1159,17 @@ body.is-loops-view .composer-dock {
   padding: 9px 11px;
   resize: vertical;
 }
-.loops-field textarea:focus,
-.loops-field select:focus,
-.loops-inline-num input:focus {
+.loops-field textarea:focus:not(:focus-visible),
+.loops-field select:focus:not(:focus-visible),
+.loops-inline-num input:focus:not(:focus-visible) {
   outline: none;
+  border-color: var(--signal-line);
+}
+.loops-field textarea:focus-visible,
+.loops-field select:focus-visible,
+.loops-inline-num input:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 1px;
   border-color: var(--signal-line);
 }
 
