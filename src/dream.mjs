@@ -487,6 +487,17 @@ export class DreamManager {
     return [...this.dreams.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   }
 
+  async clearAll() {
+    for (const [, loop] of this.activeLoops) {
+      loop.abort = true;
+      if (loop.timer) clearTimeout(loop.timer);
+    }
+    this.activeLoops.clear();
+    this.dreams.clear();
+    this._syncCaffeinate();
+    await fs.rm(this.filePath, { force: true }).catch(() => {});
+  }
+
   getDream(id) {
     const d = this.dreams.get(String(id || ''));
     if (!d) throw dreamError('Dream not found.', 'DREAM_NOT_FOUND', 404);

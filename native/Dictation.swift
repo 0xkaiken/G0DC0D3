@@ -12,6 +12,7 @@ final class Dictation {
 
     private var sessionGen = 0
     private var taskGen = 0
+    private var finishingTaskGen: Int?
     private var tapped = false
     private var isListening = false
     private var isStopping = false
@@ -35,6 +36,7 @@ final class Dictation {
     func cancel() {
         sessionGen += 1
         taskGen += 1
+        finishingTaskGen = nil
         isListening = false
         isStopping = false
         invalidateTimers()
@@ -219,7 +221,9 @@ final class Dictation {
         }
 
         // Swap activeRequest first on serial audioQueue; finish old request gracefully on 48s rotation
-        // so we never chop syllables mid-word!
+        // and retain its outgoingGen briefly so its final buffered syllables still commit cleanly!
+        let outgoingGen = gracefulOverlap ? taskGen : nil
+        finishingTaskGen = outgoingGen
         swapAndFinishRequest(newRequest: audio, cancelTask: !gracefulOverlap)
         taskGen += 1
         let thisTaskGen = taskGen
@@ -234,8 +238,20 @@ final class Dictation {
 
         task = service.recognitionTask(with: audio) { [weak self] result, error in
             DispatchQueue.main.async {
-                guard let self = self, self.sessionGen == current, self.taskGen == thisTaskGen else { return }
-                self.handleRecognitionCallback(session: current, result: result, error: error)
+                guard let self = self, self.sessionGen == current else { return }
+                if self.taskGen == thisTaskGen {
+                    self.handleRecognitionCallback(session: current, result: result, error: error)
+                } else if self.finishingTaskGen == thisTaskGen, let result = result {
+                    // Commit any trailing decoded syllables from the retiring 48s task without clobbering the new live segment!
+                    let tail = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !tail.isEmpty {
+                        self.committedText = Self.joinSegments(self.committedText, tail)
+                        self.reportHandler?(self.combinedText(), false, nil)
+                    }
+                    if result.isFinal {
+                        self.finishingTaskGen = nil
+                    }
+                }
             }
         }
     }
@@ -358,21 +374,18 @@ final class Dictation {
     private static func copyBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
         guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return nil }
         copy.frameLength = buffer.frameLength
-        let channels = Int(buffer.format.channelCount)
-        let frames = Int(buffer.frameLength)
-        if let src = buffer.floatChannelData, let dst = copy.floatChannelData {
-            for ch in 0..<channels {
-                memcpy(dst[ch], src[ch], frames * MemoryLayout<Float>.size)
+        // Handle interleaved and non-interleaved PCM (Float32 / Int16 / Int32) safely via AudioBufferList.
+        let srcList = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
+        let dstList = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+        guard srcList.count == dstList.count, !srcList.isEmpty else { return nil }
+        for i in 0..<srcList.count {
+            guard let srcData = srcList[i].mData, let dstData = dstList[i].mData else { return nil }
+            let byteCount = min(Int(srcList[i].mDataByteSize), Int(dstList[i].mDataByteSize))
+            if byteCount > 0 {
+                memcpy(dstData, srcData, byteCount)
             }
-            return copy
         }
-        if let src = buffer.int16ChannelData, let dst = copy.int16ChannelData {
-            for ch in 0..<channels {
-                memcpy(dst[ch], src[ch], frames * MemoryLayout<Int16>.size)
-            }
-            return copy
-        }
-        return nil
+        return copy
     }
 
     private static func joinSegments(_ left: String, _ right: String) -> String {
@@ -401,22 +414,19 @@ final class Dictation {
         "percent", "first", "second", "third", "am", "pm", "clock"
     ]
 
-    private static func isLikelyNumberOrTimeReformat(prevWords: [String], incoming: String) -> Bool {
-        let hasDigits = incoming.rangeOfCharacter(from: .decimalDigits) != nil
-        guard hasDigits else { return false }
+    private static func isLikelyNumberOrTimeReformat(prevWords: [String], nextWords: [String], incoming: String) -> Bool {
+        guard incoming.rangeOfCharacter(from: .decimalDigits) != nil else { return false }
+        guard !prevWords.isEmpty, nextWords.count <= 3 else { return false }
         let numberHits = prevWords.filter { spokenNumberWords.contains($0) }.count
-        return numberHits >= 2 || (numberHits >= 1 && prevWords.count <= 4)
+        let ratio = Double(numberHits) / Double(prevWords.count)
+        let nextDigitWords = nextWords.filter { $0.rangeOfCharacter(from: .decimalDigits) != nil }.count
+        return numberHits >= 1 && ratio >= 0.6 && nextDigitWords >= 1 && nextWords.count <= prevWords.count
     }
 
     private static func didUtteranceReset(previous: String, incoming: String, previousEndTs: TimeInterval, incomingStartTs: TimeInterval) -> Bool {
         let prevWords = normalizeWords(previous)
         let nextWords = normalizeWords(incoming)
         guard !prevWords.isEmpty, !nextWords.isEmpty else { return false }
-
-        // Guard against Apple Speech reformatting spoken numbers/currencies/times in-place ("one hundred dollars" -> "$100").
-        if isLikelyNumberOrTimeReformat(prevWords: prevWords, incoming: incoming) {
-            return false
-        }
 
         let checkCount = min(2, prevWords.count, nextWords.count)
         var prefixMatches = 0
@@ -429,8 +439,14 @@ final class Dictation {
             return false
         }
 
+        // Timestamp gap wins FIRST so a real pause before a numeric phrase never erases the prior sentence!
         if previousEndTs > 0.2 && incomingStartTs >= previousEndTs + 0.65 && incoming.count < previous.count {
             return true
+        }
+
+        // Guard against in-place Apple Speech reformatting spoken numbers/currencies/times ("one hundred dollars" -> "$100").
+        if isLikelyNumberOrTimeReformat(prevWords: prevWords, nextWords: nextWords, incoming: incoming) {
+            return false
         }
 
         let prevSet = Set(prevWords)

@@ -5963,8 +5963,12 @@ function renderTimeline(events, total, task) {
         messages.push(`<details class="overseer-audited-draft" data-disclosure="${escapeHTML(draftKey)}" ${openDetails.has(draftKey) ? 'open' : ''}><summary>Earlier draft sent back for revision by Overseer (${escapeHTML(provider ? provider.label : id || 'worker')})</summary><div class="overseer-audited-draft-body">${formatMessageBody(assistantText, true)}</div></details>`);
         continue;
       }
+      const assistantKey = `assistant-${event.id ?? event.seq}`;
+      if (event === lastAssistantEvent && !ACTIVE.has(task.status) && openDetails.has(`thinking-live-${task.id}`) && !userClosedDetails.has(`thinking-${assistantKey}`)) {
+        openDetails.add(`thinking-${assistantKey}`);
+      }
       const rawData = { ...(event.data || {}), ...(event === lastAssistantEvent ? { __isLatestRegeneratable: true } : {}), ...(Number.isInteger(event.seq) ? { __turnSeq: event.seq } : {}) };
-      messages.push(conversationMessage({ role: 'assistant', text: assistantText, time: event.time, provider: provider ? provider.label : id, providerObj: provider || id, key: `assistant-${event.id ?? event.seq}`, raw: rawData, outcome: event.data.replyOutcome, thinking: event.data.response?.thinking }, openDetails));
+      messages.push(conversationMessage({ role: 'assistant', text: assistantText, time: event.time, provider: provider ? provider.label : id, providerObj: provider || id, key: assistantKey, raw: rawData, outcome: event.data.replyOutcome, thinking: event.data.response?.thinking }, openDetails));
     } else if (event.type === 'model.interrupted' && (typeof event.data?.partialText === 'string' && event.data.partialText.trim() || typeof event.data?.partialThinking === 'string' && event.data.partialThinking.trim())) {
       flush();
       const id = event.data.providerId;

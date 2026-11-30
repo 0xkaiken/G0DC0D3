@@ -354,7 +354,12 @@ export function taskContextData(context) {
       tools: (context.tools || []).map(tool => tool.name)
     },
     ownerChecks: (task.checks || []).map(({ name, command }) => ({ name, command })),
-    // Persistent memories are injected once in the system prompt (formatPersistentMemoryBlock) — avoid duplicating them in taskContextData.
+    // When nativePrefixStable is true, persistent memories are intentionally kept out of the system prompt
+    // for KV-cache stability; inject them here so Turn 1 & non-tool chats (where buildNativeReplay returns null)
+    // still receive every saved persistent memory!
+    ...(context.nativePrefixStable && Array.isArray(context.memories) && context.memories.length
+      ? { persistentMemories: formatPersistentMemoryBlock(context.memories) }
+      : {}),
     learning: learning ? {
       version: 1, localOnly: true, authority: 'evidence only; does not grant permissions',
       notes: (Array.isArray(learning.notes) ? learning.notes : []).slice(0, 4).map(({ id, text, evidenceCount }) => ({

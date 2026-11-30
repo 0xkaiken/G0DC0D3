@@ -263,6 +263,7 @@
       const hrsLabel = durationMinutes >= 60 && durationMinutes % 60 === 0 ? `${durationMinutes / 60}h` : `${durationMinutes}m`;
       window.G0DApp.toast(`Autopilot active for ${hrsLabel}${payload.useTwin ? ' (Overseer Twin)' : ''}.`);
       await window.G0DApp.refresh();
+      if (window.G0DLoops?.isOpen?.()) window.G0DLoops.refresh?.();
     } catch (err) {
       if (errEl) {
         errEl.textContent = err?.message || 'Could not start Autopilot.';

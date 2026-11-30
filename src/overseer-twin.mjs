@@ -122,35 +122,40 @@ export function analyzeUserHistory(tasks = [], getEvents = () => []) {
   };
 }
 
+function defaultTwinState() {
+  return {
+    enabled: false,
+    mode: 'off', // 'off' | 'shadow' | 'autopilot'
+    maxAutopilotTurns: 3,
+    allowWrites: false,
+    turnsUsedToday: 0,
+    turnsUsedDate: new Date().toISOString().slice(0, 10),
+    lastSynthesizedAt: null,
+    profile: {
+      sampleCount: 0,
+      avgPromptChars: 0,
+      preferredEffort: 'medium',
+      preferredMode: 'godmode',
+      favoriteCommands: [],
+      personaSummary: 'Opt-in digital twin prototype. Synthesize your local prompting style to get in-voice next-prompt suggestions or bounded autopilot turns.',
+      styleDirectives: [
+        'Keep momentum high with tight, concrete next steps.',
+        'Verify results empirically before declaring victory.',
+      ],
+      avoidPatterns: [
+        'Avoid bloat, filler, and speculative abstractions.',
+      ],
+    },
+    recentActions: [],
+  };
+}
+
 export class OverseerTwinManager {
   constructor({ dataDir, runtime } = {}) {
     this.dataDir = dataDir;
     this.runtime = runtime;
     this.filePath = path.join(dataDir, 'overseer-twin.json');
-    this.state = {
-      enabled: false,
-      mode: 'off', // 'off' | 'shadow' | 'autopilot'
-      maxAutopilotTurns: 3,
-      allowWrites: false,
-      turnsUsedToday: 0,
-      lastSynthesizedAt: null,
-      profile: {
-        sampleCount: 0,
-        avgPromptChars: 0,
-        preferredEffort: 'medium',
-        preferredMode: 'godmode',
-        favoriteCommands: [],
-        personaSummary: 'Opt-in digital twin prototype. Synthesize your local prompting style to get in-voice next-prompt suggestions or bounded autopilot turns.',
-        styleDirectives: [
-          'Keep momentum high with tight, concrete next steps.',
-          'Verify results empirically before declaring victory.',
-        ],
-        avoidPatterns: [
-          'Avoid bloat, filler, and speculative abstractions.',
-        ],
-      },
-      recentActions: [],
-    };
+    this.state = defaultTwinState();
     this._saveQueue = Promise.resolve();
   }
 
@@ -187,7 +192,14 @@ export class OverseerTwinManager {
   }
 
   getState() {
+    this._rolloverDailyCounter();
     return structuredClone(this.state);
+  }
+
+  async reset() {
+    this.state = defaultTwinState();
+    await fs.rm(this.filePath, { force: true }).catch(() => {});
+    return this.getState();
   }
 
   async updateSettings(patch = {}) {
@@ -338,7 +350,7 @@ export class OverseerTwinManager {
     }
 
     const twinTaggedPrompt = `[Overseer Twin · Bounded Autopilot Turn ${this.state.turnsUsedToday + 1}/${this.state.maxAutopilotTurns}]\n${prompt}`;
-    await this.runtime.addMessage(task.id, twinTaggedPrompt);
+    await this.runtime.addMessage(task.id, twinTaggedPrompt, undefined, undefined, { fromAutopilot: true });
     this.state.turnsUsedToday += 1;
     this.state.recentActions = [
       ...(this.state.recentActions || []).slice(-19),

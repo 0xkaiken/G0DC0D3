@@ -721,3 +721,67 @@ test('v0.3.5 Conversation Autopilot: real HttpProvider.draft() wire test, securi
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('v0.3.5 Re-Audit P1 Regressions: Turn-1 persistent memories under nativePrefixStable, Burn Bag FTS5/RAM wipe, and Voice non-greedy number guard', async () => {
+  const { taskContextData } = await import('../src/prompts.mjs');
+  const { normalizeNorthStarInput } = await import('../src/northstar.mjs');
+
+  // 1. Turn-1 persistent memories stay delivered in taskContextData when nativePrefixStable keeps system cache-clean
+  const memContext = {
+    task: { id: 't-mem', objective: 'Greet user', constraints: [], checks: [], calls: 0, recoveries: 0, contractVersion: 1 },
+    files: [],
+    history: [],
+    tools: [],
+    nativePrefixStable: true,
+    memories: [{ id: 'm1', scope: 'global', category: 'preference', title: 'Style', content: 'Prefer zero dependencies.' }],
+  };
+  const blocks = compileInstructionBlocks(memContext);
+  assert.equal(blocks.dynamicTail.includes('Prefer zero dependencies'), false, 'nativePrefixStable must keep volatile memories out of system prompt');
+  const ctxData = taskContextData(memContext);
+  assert.ok(String(ctxData.persistentMemories || '').includes('Prefer zero dependencies.'), 'Turn-1 taskContextData must include persistentMemories when nativePrefixStable=true');
+
+  // 2. Voice non-greedy number-reformat guard: preserves "fix step one" before "error 500 on login" AND "$100" before "ok"
+  const dictSrc = await fs.readFile(path.resolve('public/dictation.js'), 'utf8');
+  const vBox = { window: {} };
+  vm.runInNewContext(dictSrc, vBox);
+  const core = vBox.window.G0DDictationCore;
+
+  const s1 = core.createSessionState();
+  core.applyUpdate(s1, 'fix step one', { isFinal: false });
+  core.applyUpdate(s1, 'error 500 on login', { isFinal: true });
+  assert.equal(core.composeValue(s1).value, 'fix step one error 500 on login', 'Non-numeric phrase containing "one" must NOT be erased by incoming digits');
+
+  const s2 = core.createSessionState();
+  core.applyUpdate(s2, 'one hundred dollars', { isFinal: false });
+  core.applyUpdate(s2, '$100', { isFinal: false });
+  core.applyUpdate(s2, 'ok', { isFinal: true });
+  assert.equal(core.composeValue(s2).value, '$100 ok', 'In-place "$100" reformat followed by 1-word "ok" must keep both');
+
+  // 3. Burn Bag wipes memories_fts, memory.md, dreams.json, and in-memory Twin/Dreams/NorthStar state
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-v035-burn-'));
+  let srv;
+  try {
+    const prov = { id: 'mock:burn', label: 'Mock', model: 'mock', kind: 'http', available: true, async turn() { return { type: 'message', finish: 'done', text: 'ok' }; } };
+    srv = await createApp({ dataDir: path.join(dir, 'data'), providers: new Map([[prov.id, prov]]), auth: false, startScheduler: false });
+    srv.runtime.memory.saveMemory({ scope: 'global', kind: 'fact', title: 'BurnSecret', content: 'UltraSecretBurnToken9988' });
+    await fs.writeFile(path.join(dir, 'data', 'memory.md'), 'UltraSecretBurnToken9988\n');
+    await srv.runtime.twin.updateSettings({ profile: { personaSummary: 'SecretPersonaBurn', styleDirectives: ['Burn me'] } });
+
+    await srv.runtime.burnSession({ includeTasks: true });
+
+    const memRows = srv.runtime.store.db.prepare('SELECT COUNT(*) AS c FROM memories').get().c;
+    const ftsRows = srv.runtime.store.db.prepare("SELECT COUNT(*) AS c FROM memories_fts WHERE memories_fts MATCH 'UltraSecretBurnToken9988'").get().c;
+    assert.equal(memRows, 0, 'Burn Bag must wipe memories table');
+    assert.equal(ftsRows, 0, 'Burn Bag must wipe memories_fts shadow index');
+    await assert.rejects(() => fs.stat(path.join(dir, 'data', 'memory.md')), 'Burn Bag must remove plaintext memory.md');
+    assert.equal(srv.runtime.twin.getState().profile.personaSummary.includes('SecretPersonaBurn'), false, 'Burn Bag must reset in-memory Twin state');
+
+    // 4. NorthStar symlink to /etc must be rejected via realpathSync
+    const symEtc = path.join(dir, 'link-to-etc');
+    await fs.symlink('/etc', symEtc);
+    assert.throws(() => normalizeNorthStarInput({ goal: 'Test', evalCommand: 'echo 1', repoPath: symEtc }), /protected system directory/i);
+  } finally {
+    if (srv) await srv.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

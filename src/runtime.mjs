@@ -5121,18 +5121,26 @@ export class Runtime {
     this.store.setLocalState('advisorDismissed', []);
     await fs.rm(join(this.store.dataDir, 'visualizers'), { recursive: true, force: true }).catch(() => {});
     await fs.rm(join(this.store.dataDir, 'overseer-twin.json'), { force: true }).catch(() => {});
+    try { await this.twin?.reset?.(); } catch {}
     this.deleteRefusalPattern(null);
     await this.broker.browser.closeAllSessions().catch(() => {});
     await Promise.all([...new Set(this.providers.values())].map(p => p?.closeAllSessions?.().catch(() => {})));
     let tasksPurged = 0;
     let tasksSkipped = 0;
     if (includeTasks === true) {
-      // Wipe persistent memories, scheduled jobs/runs, dreams, and northstar directories on full burn
+      // Wipe persistent memories (including FTS5 shadow index & plaintext memory.md), scheduled jobs/runs,
+      // and both disk + in-memory Dreams & NorthStar state on full Burn Bag wipe.
       try {
-        this.store.db.exec('DELETE FROM memories; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;');
-      } catch {}
+        this.store.db.exec('DELETE FROM memories; DELETE FROM memories_fts; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;');
+      } catch {
+        try { this.store.db.exec('DELETE FROM memories; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;'); } catch {}
+      }
+      await fs.rm(join(this.store.dataDir, 'memory.md'), { force: true }).catch(() => {});
+      await fs.rm(join(this.store.dataDir, 'dreams.json'), { force: true }).catch(() => {});
       await fs.rm(join(this.store.dataDir, 'dreams'), { recursive: true, force: true }).catch(() => {});
       await fs.rm(join(this.store.dataDir, 'northstar'), { recursive: true, force: true }).catch(() => {});
+      try { await this.dreams?.clearAll?.(); } catch {}
+      try { await this.northStar?.clearAll?.(); } catch {}
       for (const task of this.store.listTaskSummaries()) {
         if (task.crewMember) continue;
         if (active.has(task.status) || this.runs.has(task.id) || this.crew.busy(task.id)) {

@@ -438,9 +438,9 @@
           ? '<p class="loops-empty">No conversation autopilots configured yet. Right-click any chat in the sidebar → <strong>Autopilot…</strong> to start one.</p>'
           : `<div class="loops-autopilot-list">${autopilots.map(item => {
               const ap = item.autopilot || {};
-              const remMs = Date.parse(ap.expiresAt || '') - Date.now();
-              const remMin = Number.isFinite(remMs) && remMs > 0 ? Math.ceil(remMs / 60000) : 0;
-              const remLabel = remMin >= 60 ? `${Math.floor(remMin / 60)}h ${remMin % 60}m` : `${remMin}m`;
+              const remLabel = typeof window.G0DAutopilot?.formatRemaining === 'function'
+                ? window.G0DAutopilot.formatRemaining(ap.expiresAt)
+                : '<1m';
               return `<article class="loops-item ${ap.active ? 'is-running' : ''}">
                 <div class="loops-item-head">
                   <div class="loops-item-title-row">
@@ -745,8 +745,12 @@
 
     const apStopTaskId = event.target.closest('[data-loops-ap-stop]')?.dataset.loopsApStop;
     if (apStopTaskId) {
-      await req(`/api/tasks/${encodeURIComponent(apStopTaskId)}/autopilot`, { method: 'DELETE', body: '{}' }).catch(e => window.toast?.(e.message));
-      window.toast?.('Conversation Autopilot stopped.');
+      if (typeof window.G0DAutopilot?.stop === 'function') {
+        await window.G0DAutopilot.stop(apStopTaskId);
+      } else {
+        await req(`/api/tasks/${encodeURIComponent(apStopTaskId)}/autopilot`, { method: 'DELETE', body: '{}' }).catch(e => window.toast?.(e.message));
+        window.toast?.('Conversation Autopilot stopped.');
+      }
       await refresh();
       return;
     }
@@ -785,7 +789,8 @@
     const twinModeBtn = event.target.closest('[data-twin-mode]');
     if (twinModeBtn) {
       const mode = twinModeBtn.dataset.twinMode;
-      await req('/api/twin', { method: 'PATCH', body: JSON.stringify({ mode }) }).catch(e => window.toast?.(e.message));
+      const res = await req('/api/twin', { method: 'PATCH', body: JSON.stringify({ mode }) }).catch(e => { window.toast?.(e.message); return null; });
+      if (res?.twin) window.G0DAutopilot?.syncTwinState?.(res.twin);
       window.toast?.(`Overseer Twin set to ${mode}.`);
       await refresh();
       return;

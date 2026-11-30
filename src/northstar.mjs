@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { promises as fs, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { hasGit, gitInit, gitCommit, SAFE_GIT_FLAGS, neutralizeRepoGitConfigFlags } from './git.mjs';
@@ -172,11 +172,13 @@ export function normalizeNorthStarInput(input = {}) {
   const repoPath = String(input.repoPath || '').trim();
   if (!repoPath) throw nsError('Provide a local repository or workspace folder path.');
   const resolvedRepo = path.resolve(repoPath);
+  let realRepo = resolvedRepo;
+  try { realRepo = realpathSync(resolvedRepo); } catch {}
   const forbiddenRoots = ['/etc', '/System', '/Library', '/usr', '/bin', '/sbin', '/var/db', '/var/root', '/private/etc', '/private/var/db', '/private/var/root', '/proc', '/sys', '/dev', '/boot'];
-  if (
-    resolvedRepo === path.parse(resolvedRepo).root ||
-    forbiddenRoots.some(root => resolvedRepo === root || resolvedRepo.startsWith(root + path.sep))
-  ) {
+  const isForbiddenPath = (p) =>
+    p === path.parse(p).root ||
+    forbiddenRoots.some(root => p === root || p.startsWith(root + path.sep));
+  if (isForbiddenPath(resolvedRepo) || isForbiddenPath(realRepo)) {
     throw nsError('Repository path cannot be the filesystem root or a protected system directory.');
   }
 
@@ -538,6 +540,13 @@ export class NorthStarManager {
 
   listRuns() {
     return [...this.runs.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  }
+
+  async clearAll() {
+    for (const id of [...this.runs.keys()]) {
+      this._stopKeepAwake(id);
+    }
+    this.runs.clear();
   }
 
   getRun(id) {

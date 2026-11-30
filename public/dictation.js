@@ -18,13 +18,16 @@
       .filter(Boolean);
   }
 
-  function isLikelyNumberOrTimeReformat(prevWords, incoming) {
+  function isLikelyNumberOrTimeReformat(prevWords, nextWords, incoming) {
     if (!/\d/.test(String(incoming || ''))) return false;
+    if (!prevWords.length || nextWords.length > 3) return false;
     let hits = 0;
     for (const w of prevWords) {
       if (SPOKEN_NUMBER_WORDS.has(w)) hits += 1;
     }
-    return hits >= 2 || (hits >= 1 && prevWords.length <= 4);
+    const ratio = hits / prevWords.length;
+    const nextDigitWords = nextWords.filter(w => /\d/.test(w)).length;
+    return hits >= 1 && ratio >= 0.6 && nextDigitWords >= 1 && nextWords.length <= prevWords.length;
   }
 
   function joinSegments(left, right) {
@@ -49,7 +52,7 @@
     if (!prevWords.length || !nextWords.length) return false;
 
     // Guard against in-place ASR number/currency/time reformats ("one hundred dollars" -> "$100").
-    if (isLikelyNumberOrTimeReformat(prevWords, next)) return false;
+    if (isLikelyNumberOrTimeReformat(prevWords, nextWords, next)) return false;
 
     const checkCount = Math.min(2, prevWords.length, nextWords.length);
     let prefixMatches = 0;
@@ -74,8 +77,8 @@
     if (prevWords.length >= 3 && nextWords.length >= 2 && prefixMatches === 0 && overlapRatio < 0.25) {
       return true;
     }
-    // Formatted numeric/currency utterance (e.g. "$100") followed by an unrelated multi-word phrase after a pause.
-    if (/\d/.test(prev) && !/\d/.test(next) && nextWords.length >= 2 && prefixMatches === 0 && shared === 0) {
+    // Formatted numeric/currency utterance (e.g. "$100") followed by an unrelated non-numeric word/phrase after a pause.
+    if (/\d/.test(prev) && !/\d/.test(next) && nextWords.length >= 1 && prefixMatches === 0 && shared === 0) {
       return true;
     }
     if (prev.length >= 6 && next.length < Math.floor(prev.length * 0.7) && prefixMatches === 0) {
@@ -587,6 +590,7 @@
       return;
     }
     if ((event.metaKey || event.ctrlKey) && event.shiftKey && String(event.key || '').toLowerCase() === 'm') {
+      if (!active && document.querySelector?.('dialog[open]')) return;
       const targetBtn = document.querySelector?.('[data-dictate="composer-input"]');
       if (targetBtn && !targetBtn.disabled) {
         event.preventDefault();
