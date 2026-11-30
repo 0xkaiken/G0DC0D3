@@ -381,7 +381,21 @@ export class RuntimeRecoveryMixin {
       const strategies = current.policy.strategies.length ? current.policy.strategies : ['continue'];
       current.strategy = strategies[(current.recoveries - 1) % strategies.length];
       return current;
-    }, 'recovery.started', current => ({ attempt: current.recoveries, incident, fingerprint, mode: current.policy.mode, strategy: current.strategy }));
+    }, 'recovery.started', current => ({
+      attempt: current.recoveries,
+      incident,
+      diagnosis: diagnosis.category,
+      triggerCode: incident?.code || diagnosis.category,
+      triggerDetail: String(incident?.message || '').slice(0, 200),
+      providerId: current.providerId,
+      prevStrategy: failedStrategy,
+      strategy: current.strategy,
+      callsBefore: current.calls,
+      stepBefore: current.step,
+      snapshotBefore: current.lastSnapshotHash || null,
+      fingerprint,
+      mode: current.policy.mode,
+    }));
     if (task.policy.mode === 'adaptive') {
       const provider = this.providers.get(task.providerId), checkpointKey = sha256(stableJson([fingerprint, providerKey]));
       const effortNowAdaptive = normalizeEffort(task.effort);
@@ -619,7 +633,16 @@ export class RuntimeRecoveryMixin {
             current.routing.pendingRetry = { providerId: task.providerId, providerKey, contractVersion: task.contractVersion || 1, checkpointHash: task.lastSnapshotHash || task.initialSnapshot.snapshotHash, retryAt, reason: incident.code };
             current.strategy = failedStrategy;
             return current;
-          }, 'routing.retry_scheduled', { providerId: task.providerId, diagnosis: diagnosis.category, retryAt, retry: retries + 1, maxRetries: 2 });
+          }, 'routing.retry_scheduled', {
+            providerId: task.providerId,
+            diagnosis: diagnosis.category,
+            triggerCode: incident?.code || diagnosis.category,
+            backoffMs: Math.max(0, retryAt - Date.now()),
+            changed: 'backoff_retry',
+            retryAt,
+            retry: retries + 1,
+            maxRetries: 2,
+          });
           if (retryAt - Date.now() > 60000) return this._status(id, epoch, 'waiting_input', { code: 'RETRY_AFTER_LIMIT', message: 'Provider requested a longer wait. Resume after the recorded time or choose another provider.', retryAt });
           return this.getTask(id);
         }

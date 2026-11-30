@@ -1570,6 +1570,22 @@ test('v0.3.6 Wave 6 Behavioral Regressions: draft() sampling clamping, nativeRep
     await dm.clearAll();
     await persistP;
     await assert.rejects(() => fs.stat(path.join(dmDir, 'dreams.json')), 'dreams.json must stay deleted after clearAll()');
+
+    // 16. Overseer Advisor retry telemetry records trigger, what changed, and whether retry advanced the task
+    const { collectAdvisorSignals } = await import('../src/overseer-advisor.mjs');
+    const fakeStore = {
+      listTasks: () => [{ id: 't-retry', title: 'Retry Trace Check', providerId: 'p2', status: 'completed', recoveries: 2, followups: [], objective: 'check retry trace' }],
+      getRecentEvents: () => [
+        { type: 'recovery.started', data: { attempt: 1, triggerCode: 'PROVIDER_TIMEOUT', diagnosis: 'transport', prevStrategy: 'continue', strategy: 'verify' } },
+        { type: 'model.switched', data: { from: 'p1', to: 'p2' } },
+        { type: 'model.response', data: { text: 'ok' } },
+      ],
+    };
+    const advSig = collectAdvisorSignals({ store: fakeStore, runtime: appSrv.runtime });
+    assert.equal(advSig.highFrictionTasks.length, 1);
+    assert.equal(advSig.highFrictionTasks[0].retryTriggers.PROVIDER_TIMEOUT, 1);
+    assert.ok(advSig.highFrictionTasks[0].retryChanges.includes('model_switch'));
+    assert.equal(advSig.highFrictionTasks[0].retryTrace[0].advanced, true);
   } finally {
     if (appSrv) await appSrv.close();
     await new Promise(resolve => wireSrv.close(resolve));
