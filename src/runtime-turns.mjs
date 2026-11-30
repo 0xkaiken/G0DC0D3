@@ -11,6 +11,7 @@ import { diagnoseIncident, detectRefusal, rankCandidates, requestProfile } from 
 import { extractDeclineSignature } from './learning.mjs';
 import { selectHyperTunerParams } from './hypertuner.mjs';
 import { hasEnabledMcpServersSync } from './mcp-registry.mjs';
+import { evaluateOverseerConsensus } from './overseer-consensus.mjs';
 import { looksAmbiguousEvasion, judgeAmbiguousReply, judgePermissionRisk, auditCompletion, coachTrajectory } from './overseer.mjs';
 import { replyOutcome } from './outcomes.mjs';
 import { gitAutoCommit, hasGit } from './git.mjs';
@@ -1292,8 +1293,80 @@ export class RuntimeTurnsMixin {
           }
         }
       }
-      // Pre-finish Quality & Completeness Audit (when Quality Guard or Full Co-Pilot posture is active)
+      // Multi-Model Overseer Consensus Gate (requires chosen reviewer quorum before shipping major deliverables)
+      let ranConsensusGate = false;
       if (!task.fixtureId && !task.planMode && task.crewMember?.role !== 'challenger' && response.finish === 'done'
+        && typeof response.text === 'string' && response.text.trim()
+        && (task.routing?.consensusApprovedContract || 0) !== (task.contractVersion || 1)) {
+        const consensusCfg = typeof this._resolveConsensusReviewers === 'function' ? this._resolveConsensusReviewers() : null;
+        if (consensusCfg && consensusCfg.reviewers.length > 0) {
+          const { settings: cSettings, reviewers } = consensusCfg;
+          const ev = this._overseerEvidence(id, task);
+          const hasSubstance = ev.modifiedFiles.length > 0 || ev.recentToolTrace.length > 0 || String(task.objective || '').length >= 80;
+          const maxRounds = cSettings.consensusMaxRounds || 3;
+          const prevRounds = Number(task.routing?.consensusContract === (task.contractVersion || 1) ? (task.routing?.consensusRounds || 0) : 0);
+          if (hasSubstance && prevRounds < maxRounds) {
+            ranConsensusGate = true;
+            // Optional Budget Boost Mode: scale call budget headroom for multi-round consensus revisions
+            const mult = Number(cSettings.consensusBudgetMultiplier || 1);
+            if (mult > 1 && !task.routing?.consensusBudgetBoosted) {
+              const curMax = Number(task.policy?.maxCalls || 600);
+              const boosted = Math.min(10000, Math.max(curMax + 20, Math.round(curMax * mult)));
+              task = this.store.updateTask(id, current => {
+                current.policy = { ...(current.policy || {}), maxCalls: boosted };
+                current.routing ||= {};
+                current.routing.consensusBudgetBoosted = true;
+                return current;
+              }, 'overseer.consensus_budget_boost', { previousMaxCalls: curMax, maxCalls: boosted, multiplier: mult });
+            }
+            const round = prevRounds + 1;
+            const consensus = await evaluateOverseerConsensus({
+              reviewers,
+              task,
+              replyText: response.text,
+              modifiedFiles: ev.modifiedFiles,
+              recentToolTrace: ev.recentToolTrace,
+              customInstructions: cSettings.customInstructions,
+              quorum: cSettings.consensusQuorum || 'unanimous',
+              round,
+              maxRounds,
+              ...this.outboundOptions(),
+              signal: controller.signal,
+            });
+            if (!this._current(id, epoch, controller.signal)) break;
+            if (consensus.ok) {
+              this.store.updateTask(id, current => {
+                current.routing ||= {};
+                current.routing.consensusContract = current.contractVersion || 1;
+                current.routing.consensusRounds = round;
+                if (consensus.consensusReached) {
+                  current.routing.consensusApprovedContract = current.contractVersion || 1;
+                  current.routing.overseerAuditedContract = current.contractVersion || 1;
+                  current.routing.overseerGuidance = null;
+                } else if (consensus.mergedFeedback) {
+                  current.routing.overseerGuidance = consensus.mergedFeedback;
+                }
+                return current;
+              }, 'overseer.consensus', {
+                round: consensus.round,
+                maxRounds: consensus.maxRounds,
+                quorum: consensus.quorum,
+                consensusReached: consensus.consensusReached,
+                approvedCount: consensus.approvedCount,
+                rejectedCount: consensus.rejectedCount,
+                totalReviewers: consensus.totalReviewers,
+                votes: consensus.votes.map(v => ({ providerId: v.providerId, label: v.label, verdict: v.verdict, completenessScore: v.completenessScore, gaps: v.gaps, reason: v.reason })),
+                feedback: consensus.mergedFeedback || null,
+              });
+              if (!consensus.consensusReached && consensus.mergedFeedback && task.calls < (this.getTask(id).policy?.maxCalls || 0)) {
+                continue;
+              }
+            }
+          }
+        }
+      }
+      // Pre-finish Quality & Completeness Audit (when Quality Guard or Full Co-Pilot posture is active)
+      if (!ranConsensusGate && !task.fixtureId && !task.planMode && task.crewMember?.role !== 'challenger' && response.finish === 'done'
         && typeof response.text === 'string' && response.text.trim()
         && task.calls < (task.policy?.maxCalls || 0)
         && (task.routing?.overseerAuditedContract || 0) !== (task.contractVersion || 1)) {

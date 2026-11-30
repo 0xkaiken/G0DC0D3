@@ -575,6 +575,26 @@ export class RuntimeOverseerOpsMixin {
     }
     return allowSameModel ? overseer : null;
   }
+  _resolveConsensusReviewers() {
+    const { settings } = this.getOverseer();
+    if (!settings?.enabled || !settings?.consensusEnabled) return null;
+    const privacy = this.getPrivacy().settings;
+    const wantedIds = Array.isArray(settings.consensusModels) && settings.consensusModels.length
+      ? settings.consensusModels
+      : [settings.providerId, settings.backupProviderId].filter(Boolean);
+    const reviewers = [];
+    const seen = new Set();
+    for (const pid of wantedIds) {
+      if (!pid || seen.has(pid)) continue;
+      const p = this.providers.get(pid);
+      if (!p || p.available === false) continue;
+      if (!checkProviderPrivacyAllowed(p, privacy).allowed) continue;
+      seen.add(pid);
+      reviewers.push(p);
+    }
+    if (!reviewers.length) return null;
+    return { settings, reviewers };
+  }
   updateOverseer(patch = {}) {
     const current = this.getOverseer().settings;
     const next = normalizeOverseerSettings(patch, current);

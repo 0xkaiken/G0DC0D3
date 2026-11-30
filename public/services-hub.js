@@ -819,7 +819,7 @@ function renderOverseerEdge() {
     { id: 'active', label: 'Quality Guard', description: 'Adds pre-finish stub & completeness audit before workers finish.' },
     { id: 'proactive', label: 'Full Co-Pilot', description: 'Adds mid-run trajectory coaching on long 6+ turn runs.' },
   ];
-  const curPosture = s.posture || (s.autoCoachLongRuns ? 'proactive' : s.autoAuditCompletion ? 'active' : 'reactive');
+  const curPosture = s.posture || (s.consensusEnabled ? 'consensus' : s.autoCoachLongRuns ? 'proactive' : s.autoAuditCompletion ? 'active' : 'reactive');
   const curPostureDesc = postures.find(p => p.id === curPosture)?.description || '';
   const showConsult = Boolean(data.ready && selectedId);
   const nextHtml = `
@@ -1175,8 +1175,19 @@ function renderOverseerSection() {
     { id: 'active', label: 'Quality Guard', description: 'Adds a pre-finish completeness & stub audit before workers finalize code or multi-step deliverables.' },
     { id: 'proactive', label: 'Full Co-Pilot', description: 'Adds periodic mid-run trajectory coaching on long 6+ turn tasks alongside unblocking and quality audits.' },
   ];
-  const curPosture = s.posture || (s.autoCoachLongRuns ? 'proactive' : s.autoAuditCompletion ? 'active' : 'reactive');
+  const curPosture = s.posture || (s.consensusEnabled ? 'consensus' : s.autoCoachLongRuns ? 'proactive' : s.autoAuditCompletion ? 'active' : 'reactive');
   const curPostureDesc = postures.find(p => p.id === curPosture)?.description || '';
+  const selectedConsensusIds = new Set(Array.isArray(s.consensusModels) ? s.consensusModels : []);
+  const consensusEligible = providers.filter(p => p.allowedByPolicy);
+  const consensusChipsHtml = consensusEligible.length
+    ? consensusEligible.slice(0, 16).map(p => {
+        const picked = selectedConsensusIds.has(p.id);
+        return `<button type="button" class="overseer-consensus-chip ${picked ? 'is-selected' : ''}" data-consensus-model="${escapeHTML(p.id)}" aria-pressed="${picked ? 'true' : 'false'}" ${overseerBusy ? 'disabled' : ''}><span>${picked ? '✓ ' : '+ '}${escapeHTML(p.label)}</span></button>`;
+      }).join('')
+    : '<span class="field-help">Connect at least one model to pick consensus reviewers.</span>';
+  const curQuorum = s.consensusQuorum === 'majority' ? 'majority' : 'unanimous';
+  const curRounds = Number.isInteger(s.consensusMaxRounds) ? s.consensusMaxRounds : 3;
+  const curBoost = Number(s.consensusBudgetMultiplier || 1.5);
   const nextSectionHtml = `
     <div class="overseer-head">
       <div>
@@ -1209,6 +1220,38 @@ function renderOverseerSection() {
         <label class="check-setting"><input type="checkbox" id="overseer-unblock-toggle" ${s.autoUnblockStuck !== false ? 'checked' : ''} ${overseerBusy || !s.providerId ? 'disabled' : ''}> Unblock refusals, doom loops &amp; check plateaus with root-cause plans</label>
         <label class="check-setting"><input type="checkbox" id="overseer-audit-toggle" ${s.autoAuditCompletion ? 'checked' : ''} ${overseerBusy || !s.providerId ? 'disabled' : ''}> Pre-finish completeness &amp; stub quality audit (blocks half-done work)</label>
         <label class="check-setting"><input type="checkbox" id="overseer-coach-toggle" ${s.autoCoachLongRuns ? 'checked' : ''} ${overseerBusy || !s.providerId ? 'disabled' : ''}> Mid-run trajectory coaching every 6 turns on long tasks</label>
+        <label class="check-setting"><input type="checkbox" id="overseer-consensus-toggle" ${s.consensusEnabled ? 'checked' : ''} ${overseerBusy || (!s.providerId && !selectedConsensusIds.size) ? 'disabled' : ''}> Multi-model Consensus Gate (reviewers must agree before shipping)</label>
+      </div>
+      <div class="overseer-consensus-box">
+        <div class="overseer-consensus-head">
+          <span class="overseer-posture-label">Consensus Panel Models <span class="field-help">(pick up to 4 — defaults to Primary + Backup Overseer if none selected)</span></span>
+          <span class="meta-chip">${selectedConsensusIds.size ? `${selectedConsensusIds.size} selected` : 'Auto (Primary + Backup)'}</span>
+        </div>
+        <div class="overseer-consensus-chips" role="group" aria-label="Consensus reviewer models">${consensusChipsHtml}</div>
+        <div class="overseer-consensus-grid">
+          <label class="overseer-select-label">
+            <span>Quorum rule</span>
+            <select id="overseer-consensus-quorum" aria-label="Consensus quorum rule" ${overseerBusy ? 'disabled' : ''}>
+              <option value="unanimous" ${curQuorum === 'unanimous' ? 'selected' : ''}>Unanimous (all approve)</option>
+              <option value="majority" ${curQuorum === 'majority' ? 'selected' : ''}>Majority (&gt;50% approve)</option>
+            </select>
+          </label>
+          <label class="overseer-select-label">
+            <span>Max revision rounds</span>
+            <select id="overseer-consensus-rounds" aria-label="Max consensus revision rounds" ${overseerBusy ? 'disabled' : ''}>
+              ${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${curRounds === n ? 'selected' : ''}>${n} round${n === 1 ? '' : 's'}</option>`).join('')}
+            </select>
+          </label>
+          <label class="overseer-select-label">
+            <span>Budget boost mode</span>
+            <select id="overseer-consensus-budget" aria-label="Consensus budget boost multiplier" ${overseerBusy ? 'disabled' : ''}>
+              <option value="1" ${curBoost === 1 ? 'selected' : ''}>1× Standard budget</option>
+              <option value="1.5" ${curBoost === 1.5 ? 'selected' : ''}>1.5× Boosted budget</option>
+              <option value="2" ${curBoost === 2 ? 'selected' : ''}>2× High-craft budget</option>
+              <option value="3" ${curBoost === 3 ? 'selected' : ''}>3× Deep consensus budget</option>
+            </select>
+          </label>
+        </div>
       </div>
       <div class="overseer-directives-field">
         <label for="overseer-custom-instructions">Custom Overseer Directives <span class="field-help">(optional — injected into every Overseer audit, unblock &amp; coaching prompt)</span></label>

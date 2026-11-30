@@ -664,6 +664,22 @@ $('#overseer-section')?.addEventListener('change', event => {
     updateOverseerSettings({ autoCoachLongRuns: event.target.checked });
     return;
   }
+  if (event.target?.id === 'overseer-consensus-toggle') {
+    updateOverseerSettings({ consensusEnabled: event.target.checked, ...(event.target.checked ? { enabled: true } : {}) });
+    return;
+  }
+  if (event.target?.id === 'overseer-consensus-quorum') {
+    updateOverseerSettings({ consensusQuorum: event.target.value });
+    return;
+  }
+  if (event.target?.id === 'overseer-consensus-rounds') {
+    updateOverseerSettings({ consensusMaxRounds: Number(event.target.value) || 3 });
+    return;
+  }
+  if (event.target?.id === 'overseer-consensus-budget') {
+    updateOverseerSettings({ consensusBudgetMultiplier: Number(event.target.value) || 1.5 });
+    return;
+  }
   if (event.target?.id === 'overwatch-sweep-model') {
     updateOverwatchSettings({ sweepProviderId: event.target.value });
     return;
@@ -706,6 +722,19 @@ $('#overseer-section')?.addEventListener('input', event => {
   }
 });
 $('#overseer-section')?.addEventListener('click', event => {
+  const consensusChip = event.target.closest('[data-consensus-model]');
+  if (consensusChip) {
+    const id = consensusChip.dataset.consensusModel;
+    const cur = Array.isArray((overseerData || state.overseer)?.settings?.consensusModels)
+      ? [...(overseerData || state.overseer).settings.consensusModels]
+      : [];
+    const idx = cur.indexOf(id);
+    if (idx >= 0) cur.splice(idx, 1);
+    else if (cur.length < 4) cur.push(id);
+    else { toast('Up to 4 consensus reviewer models can be selected.'); return; }
+    updateOverseerSettings({ consensusModels: cur });
+    return;
+  }
   const postureBtn = event.target.closest('[data-overseer-posture]');
   if (postureBtn) { updateOverseerSettings({ posture: postureBtn.dataset.overseerPosture }); return; }
   const owModeBtn = event.target.closest('[data-overwatch-mode]');
