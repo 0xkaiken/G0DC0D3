@@ -144,15 +144,26 @@
     if (state.live && didResetUtterance(state.live, text)) {
       commitLive(state);
     }
+    const startsWithBoundary = (full, prefix) => {
+      if (!prefix || !full) return false;
+      const fl = full.toLowerCase();
+      const pl = prefix.toLowerCase();
+      if (!fl.startsWith(pl)) return false;
+      if (fl.length === pl.length) return true;
+      const prevCh = pl[pl.length - 1];
+      const nextCh = fl[pl.length];
+      const isNonCjkWord = (ch) => Boolean(ch && /[\p{L}\p{N}]/u.test(ch) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(ch));
+      return !isNonCjkWord(prevCh) || !isNonCjkWord(nextCh);
+    };
     if (isFinal) {
-      if (state.committed && text.toLowerCase().startsWith(state.committed.toLowerCase())) {
+      if (startsWithBoundary(text, state.committed)) {
         state.committed = text;
       } else {
         state.committed = joinSegments(state.committed, text);
       }
       state.live = '';
     } else {
-      if (state.committed && text.toLowerCase().startsWith(state.committed.toLowerCase())) {
+      if (startsWithBoundary(text, state.committed)) {
         state.live = text.slice(state.committed.length).trim();
       } else {
         state.live = text;

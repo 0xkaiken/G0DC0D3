@@ -1363,11 +1363,17 @@ test('v0.3.6 Wave 6 Behavioral Regressions: draft() sampling clamping, nativeRep
     assert.equal(dictCoreWin.G0DDictationCore.joinSegments('banana', 'a'), 'banana a', 'joinSegments must not drop suffix substring across mid-word boundary');
     assert.equal(dictCoreWin.G0DDictationCore.joinSegments('go', 'good morning'), 'go good morning', 'joinSegments must not drop prefix substring across mid-word boundary');
     assert.equal(dictCoreWin.G0DDictationCore.joinSegments('hello world', 'world'), 'hello world', 'joinSegments still deduplicates whole-word overlap');
+    const stPrefix = dictCoreWin.G0DDictationCore.createSessionState();
+    dictCoreWin.G0DDictationCore.applyUpdate(stPrefix, 'go', { isFinal: true });
+    dictCoreWin.G0DDictationCore.applyUpdate(stPrefix, 'good morning', { isFinal: false });
+    assert.equal(dictCoreWin.G0DDictationCore.fullTranscript(stPrefix), 'go good morning', 'applyUpdate interim must not slice across mid-word boundary');
+    dictCoreWin.G0DDictationCore.applyUpdate(stPrefix, 'good morning', { isFinal: true });
+    assert.equal(dictCoreWin.G0DDictationCore.fullTranscript(stPrefix), 'go good morning', 'applyUpdate final must not drop committed word across mid-word boundary');
 
-    const iconsWin = { __G0D_MODEL_BRANDS: { anthropic: { label: 'Anthropic', match: ['custom-claudex'] } } };
+    const iconsWin = { __G0D_MODEL_BRANDS: { anthropic: { label: 'Anthropic', match: 'custom-claudex' } } };
     vm.runInNewContext(await fs.readFile(path.resolve('public/model-icons.js'), 'utf8'), { window: iconsWin, RegExp, Map, Array, Object, String, Boolean });
     assert.equal(iconsWin.G0DModelIcons.resolveBrand('custom-claudex-9'), 'anthropic', 'G0DModelIcons must compile brand matchers dynamically from window.__G0D_MODEL_BRANDS');
-    iconsWin.__G0D_MODEL_BRANDS = { google: { label: 'Google', match: ['custom-gemx'] } };
+    iconsWin.__G0D_MODEL_BRANDS = { google: { label: 'Google', match: 'custom-gemx' } };
     assert.equal(iconsWin.G0DModelIcons.resolveBrand('custom-gemx-ultra'), 'google', 'G0DModelIcons must recompile dynamically when window.__G0D_MODEL_BRANDS updates');
 
     // 7. Autopilot Settings (defaultUseTwin + defaultDurationMinutes) persistence, /api/state exposure, quick-start inheritance & right-click UX

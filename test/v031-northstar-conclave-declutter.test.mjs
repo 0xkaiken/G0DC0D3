@@ -914,8 +914,8 @@ test('v0.3.1 HTTP 400 HyperTuner sampling fallback & retry_scheduled formatting'
     assert.equal(badRes.httpStatus, 400);
     assert.match(badRes.message, /Model deprecated on upstream gateway/);
 
-    // Verify public/app.js defensive retry_scheduled formatter never prints "Attempt undefined of undefined"
-    const appSrc = await fs.readFile(path.join(process.cwd(), 'public', 'app.js'), 'utf8');
+    // Verify bundled frontend defensive retry_scheduled formatter never prints "Attempt undefined of undefined"
+    const appSrc = await readAppBundleJs();
     assert.ok(!appSrc.includes('Attempt ${data.retry} of ${data.maxRetries}. Waiting until'), 'Legacy unguarded retry_scheduled formatter must be replaced');
     const runtimeRecoverySrc = await fs.readFile(path.join(process.cwd(), 'src', 'runtime-recovery.mjs'), 'utf8');
     assert.match(runtimeRecoverySrc, /retry:\s*priorTransient \+ 1,\s*maxRetries:\s*2/);

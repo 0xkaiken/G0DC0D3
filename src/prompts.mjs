@@ -231,7 +231,9 @@ function buildRealWorldInstructions(context = {}) {
   const task = context.task || {};
   const files = context.files || [];
   const tools = (context.tools || []).map(tool => tool.name);
-  const stack = detectWorkspaceStack(files);
+  const stack = Array.isArray(context.detectedStack) && context.detectedStack.length
+    ? context.detectedStack
+    : detectWorkspaceStack(files);
   const execEnabled = task.execution?.enabled === true;
   const netEnabled = execEnabled && task.execution?.network === true;
   const execLine = execEnabled
@@ -255,9 +257,10 @@ function buildRealWorldInstructions(context = {}) {
   // In native multi-turn replay mode, volatile file counts, project guidance, and persistent memories are
   // delivered in the volatile tail / taskContextData so `system` stays 100% byte-identical across turns!
   const staticPrefix = `[CODING AGENT RUNTIME]\n${PROMPT_VERSION}${contractBody ? `\n\n${contractBody}` : ''}${effortBlock}${toolPlaybook}`;
+  const guidanceBlock = context.projectGuidance || extractProjectGuidance(files);
   const dynamicTail = isNativeReplay
     ? `\n\nEnvironment:\n${envLines.join('\n')}`
-    : `\n\nEnvironment:\n${envLines.join('\n')}${extractProjectGuidance(files)}${formatPersistentMemoryBlock(context.memories)}`;
+    : `\n\nEnvironment:\n${envLines.join('\n')}${guidanceBlock}${formatPersistentMemoryBlock(context.memories)}`;
   return { staticPrefix, dynamicTail };
 }
 

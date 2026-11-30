@@ -301,7 +301,7 @@ function conversationWork(events, openDetails) {
   const stepEvents = events.filter((event) => [
     'tool.completed', 'tool.failed', 'evaluation.completed', 'model.switched',
     'recovery.started', 'recovery.attempt', 'routing.reframe_retry', 'routing.strategy_changed',
-    'routing.retry_scheduled', 'owner.refusal_reported', 'overseer.advised', 'overseer.coached', 'overseer.audited', 'hook.blocked',
+    'routing.retry_scheduled', 'owner.refusal_reported', 'overseer.advised', 'overseer.coached', 'overseer.audited', 'overseer.judged', 'hook.blocked',
     'model.error', 'task.failed', 'task.cancelled', 'subagent.completed'
   ].includes(event.type));
   if (!stepEvents.length) return '';

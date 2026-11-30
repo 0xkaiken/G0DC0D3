@@ -412,13 +412,34 @@ final class Dictation {
         return (0x3040...0x30FF).contains(v) || (0x3400...0x9FFF).contains(v) || (0xF900...0xFAFF).contains(v) || (0x3000...0x303F).contains(v)
     }
 
+    private static func isNonCjkWordScalar(_ scalar: UnicodeScalar) -> Bool {
+        return CharacterSet.alphanumerics.contains(scalar) && !isCjkScalar(scalar)
+    }
+
     private static func joinSegments(_ left: String, _ right: String) -> String {
         let a = left.trimmingCharacters(in: .whitespacesAndNewlines)
         let b = right.trimmingCharacters(in: .whitespacesAndNewlines)
         if a.isEmpty { return b }
         if b.isEmpty { return a }
-        if a.lowercased().hasSuffix(b.lowercased()) { return a }
-        if b.lowercased().hasPrefix(a.lowercased()) { return b }
+        let al = a.lowercased()
+        let bl = b.lowercased()
+        if al == bl { return a }
+        if al.hasSuffix(bl) {
+            let splitIdx = al.index(al.endIndex, offsetBy: -bl.count)
+            let beforeScalar = splitIdx > al.startIndex ? al[al.index(before: splitIdx)].unicodeScalars.last : nil
+            let firstRight = bl.unicodeScalars.first
+            if beforeScalar == nil || !isNonCjkWordScalar(beforeScalar!) || firstRight == nil || !isNonCjkWordScalar(firstRight!) {
+                return a
+            }
+        }
+        if bl.hasPrefix(al) {
+            let splitIdx = bl.index(bl.startIndex, offsetBy: al.count)
+            let afterScalar = splitIdx < bl.endIndex ? bl[splitIdx].unicodeScalars.first : nil
+            let lastLeft = al.unicodeScalars.last
+            if afterScalar == nil || !isNonCjkWordScalar(afterScalar!) || lastLeft == nil || !isNonCjkWordScalar(lastLeft!) {
+                return b
+            }
+        }
         let startsPunct = b.first.map { ",.!?;:。、！？".contains($0) } == true
         let cjkBoundary = (a.unicodeScalars.last.map(isCjkScalar) == true) && (b.unicodeScalars.first.map(isCjkScalar) == true)
         let joiner = (startsPunct || cjkBoundary) ? "" : " "

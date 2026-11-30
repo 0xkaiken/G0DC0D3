@@ -46,7 +46,7 @@
   - `public/conclave-docks.css` (~2.1K) + `public/browser-docks.css` (~2.1K) — Conclave Arena, Roster, Live Browser Mirror & Split Docks.
   - `public/polish-spine.css` (~1.7K) + `public/responsive-polish.css` (~1.7K) — Unified Calm Spine, Visualizer, GODMODƎ Switch, Mermaid, Plan Card & Responsive Polish.
   - `public/features.css` (~300) — Brand Icons, Voice Dictation 2.0 bar, Conversation Autopilot UI.
-  - `public/themes.css` — All 11 dark & light themes.
+  - `public/themes.css` + `public/desktop.css` — All 11 dark & light themes and native macOS desktop chrome.
 
 ### Native macOS (`native/`)
 - `native/main.swift` — WKWebView desktop host, Keychain storage, native bridge (`dictation` + Airgap `onDeviceOnly`, cancels mic on WebView crash & app quit).
