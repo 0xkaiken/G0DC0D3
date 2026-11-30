@@ -5,6 +5,46 @@ import { promises as fs } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { isLoopbackUrl } from './privacy.mjs';
+import { previewWorkspace } from './workspaces.mjs';
+import { resolveCatalogEntry } from './model-catalog.mjs';
+import { gitInit, gitCommit } from './git.mjs';
+
+function normalizeUsageTokens(usage) {
+  if (!usage || typeof usage !== 'object') return { input: 0, output: 0 };
+  const input = Number(usage.input_tokens ?? usage.inputTokens ?? usage.prompt_tokens ?? usage.promptTokens ?? 0);
+  const output = Number(usage.output_tokens ?? usage.outputTokens ?? usage.completion_tokens ?? usage.completionTokens ?? 0);
+  return {
+    input: Number.isFinite(input) && input > 0 ? input : 0,
+    output: Number.isFinite(output) && output > 0 ? output : 0,
+  };
+}
+
+function resolveModelPricing(provider, providerId) {
+  const direct = provider?.pricing;
+  if (direct && Number.isFinite(Number(direct.inputPer1M)) && Number.isFinite(Number(direct.outputPer1M))) {
+    return { inputPer1M: Number(direct.inputPer1M), outputPer1M: Number(direct.outputPer1M) };
+  }
+  const cat = resolveCatalogEntry({ id: providerId || provider?.id || '', model: provider?.model || '' });
+  if (cat?.pricing && Number.isFinite(Number(cat.pricing.inputPer1M)) && Number.isFinite(Number(cat.pricing.outputPer1M))) {
+    return { inputPer1M: Number(cat.pricing.inputPer1M), outputPer1M: Number(cat.pricing.outputPer1M) };
+  }
+  return { inputPer1M: 2.5, outputPer1M: 10.0 };
+}
+
+export function computeTaskSpendUsd(taskEvents, provider, providerId) {
+  const { inputPer1M, outputPer1M } = resolveModelPricing(provider, providerId);
+  let inTok = 0;
+  let outTok = 0;
+  for (const ev of taskEvents) {
+    if (ev?.type !== 'model.response') continue;
+    const evBody = ev?.data || ev?.payload;
+    if (!evBody) continue;
+    const u = normalizeUsageTokens(evBody.response?.usage || evBody.usage);
+    inTok += u.input;
+    outTok += u.output;
+  }
+  return { inTok, outTok, costUsd: ((inTok * inputPer1M) + (outTok * outputPer1M)) / 1_000_000 };
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -841,34 +881,29 @@ export class DreamManager {
         const prompt = buildDreamCyclePrompt(dream, cycleIndex);
         let cycleRecord;
         try {
-          const workspace = path.join(this.dataDir, 'dream-workspaces', `${dream.id}-c${cycleIndex}`);
+          // Use a single durable workspace per Dream so Cycle 1 outputs remain intact after 3+ cycles
+          // and subsequent cycles naturally build on earlier edits.
+          const workspace = path.join(this.dataDir, 'dream-workspaces', dream.id);
+          const wsExisted = await fs.stat(workspace).then(st => st.isDirectory()).catch(() => false);
           await fs.mkdir(workspace, { recursive: true });
-          const excludedDirs = new Set(['.git', 'node_modules', '.g0dc0d3', '.claude', '.opencode', 'dist', 'build', '.venv', 'venv', 'target', 'coverage', '.next', '.cache']);
-          if (dream.sourceDir) {
-            await fs.cp(dream.sourceDir, workspace, {
-              recursive: true,
-              filter: async (src) => {
-                if (excludedDirs.has(path.basename(src).toLowerCase())) return false;
-                try {
-                  const st = await fs.lstat(src);
-                  if (st.isSymbolicLink()) return false;
-                } catch {
-                  return false;
-                }
-                return true;
-              },
-            });
+          if (!wsExisted) {
+            if (dream.sourceDir) {
+              // Reuse hardened workspace importer: enforces secret exclusions (.env, *.pem, *.key,
+              // credential dirs), symlink rejection, source-root safety, and 2500-file / 32 MiB caps.
+              const preview = await previewWorkspace(dream.sourceDir, { includeContent: true });
+              for (const file of preview.files) {
+                const dest = path.join(workspace, file.path);
+                await fs.mkdir(path.dirname(dest), { recursive: true });
+                await fs.writeFile(dest, file.content, 'utf8');
+              }
+            }
+            await gitInit(workspace).catch(() => {});
           }
           if (controller.abort || dream.status !== 'running' || !this.dreams.has(id)) {
             dream.currentCycle = Math.max(0, cycleIndex - 1);
-            await fs.rm(workspace, { recursive: true, force: true }).catch(() => {});
+            if (!wsExisted) await fs.rm(workspace, { recursive: true, force: true }).catch(() => {});
             if (this.dreams.has(id)) await this._persist();
             break;
-          }
-          // Prune older cycle workspaces (keep current and previous cycle only) to prevent unbounded disk growth
-          if (cycleIndex > 2) {
-            const staleWs = path.join(this.dataDir, 'dream-workspaces', `${dream.id}-c${cycleIndex - 2}`);
-            await fs.rm(staleWs, { recursive: true, force: true }).catch(() => {});
           }
           const provMap = this.providers || this.runtime?.providers;
           const availableProviders = provMap
@@ -896,7 +931,30 @@ export class DreamManager {
             if (this.dreams.has(id)) await this._persist();
             break;
           }
-          const done = await this.runtime.run(task.id);
+          // Mid-run budget watchdog: pause active task immediately if intermediate turns exceed maxBudgetUsd
+          let midRunBudgetHit = false;
+          const activeProvider = provMap?.get(task.providerId || dream.providerId);
+          const unsubBudget = (!dream.localOnly && Number(dream.maxBudgetUsd) > 0 && typeof this.runtime?.subscribeStream === 'function')
+            ? this.runtime.subscribeStream(task.id, (delta) => {
+                if (midRunBudgetHit || !delta) return;
+                if (delta.type === 'turn_start' || delta.type === 'tool.completed') {
+                  const liveEvents = this.runtime.store?.getEvents?.(task.id) || [];
+                  const { costUsd } = computeTaskSpendUsd(liveEvents, activeProvider, task.providerId || dream.providerId);
+                  if ((Number(dream.spentUsd || 0) + costUsd) >= Number(dream.maxBudgetUsd)) {
+                    midRunBudgetHit = true;
+                    try { this.runtime.pause(task.id); } catch {}
+                  }
+                }
+              })
+            : null;
+          let done;
+          try {
+            done = await this.runtime.run(task.id);
+          } finally {
+            try { unsubBudget?.(); } catch {}
+          }
+          // Checkpoint cycle outputs in git so every cycle's work is durably preserved
+          await gitCommit(workspace, { message: `Dream cycle ${cycleIndex}` }).catch(() => {});
           if (controller.abort || dream.status !== 'running') {
             dream.currentCycle = Math.max(0, cycleIndex - 1);
             if (this.dreams.has(id)) await this._persist();
@@ -904,22 +962,18 @@ export class DreamManager {
           }
           const latest = this.runtime.store?.latestModelResponse?.(task.id);
           const rawReply = String(latest?.text || latest?.content || latest?.summary || done?.summary || '').trim();
+          const usedProviderId = done?.providerId || dream.providerId || 'auto';
+          const usedProvider = provMap?.get(usedProviderId) || activeProvider;
           let cycleCostUsd = Number(done?.usage?.costUsd ?? done?.accounting?.costUsd ?? done?.costUsd ?? 0);
           if ((!Number.isFinite(cycleCostUsd) || cycleCostUsd <= 0) && !dream.localOnly) {
             const taskEvents = this.runtime.store?.getEvents?.(task.id) || [];
-            let inTok = 0, outTok = 0;
-            for (const ev of taskEvents) {
-              const evBody = ev?.data || ev?.payload;
-              if (ev?.type === 'model.response' && evBody) {
-                inTok += Number(evBody.usage?.inputTokens || evBody.usage?.prompt_tokens || 0);
-                outTok += Number(evBody.usage?.outputTokens || evBody.usage?.completion_tokens || 0);
-              }
+            const computed = computeTaskSpendUsd(taskEvents, usedProvider, usedProviderId);
+            if (computed.inTok === 0 && computed.outTok === 0 && (prompt.length || rawReply.length)) {
+              const { inputPer1M, outputPer1M } = resolveModelPricing(usedProvider, usedProviderId);
+              cycleCostUsd = ((Math.ceil(prompt.length / 4) * inputPer1M) + (Math.ceil(rawReply.length / 4) * outputPer1M)) / 1_000_000;
+            } else {
+              cycleCostUsd = computed.costUsd;
             }
-            if (inTok === 0 && outTok === 0 && (prompt.length || rawReply.length)) {
-              inTok = Math.ceil(prompt.length / 4);
-              outTok = Math.ceil(rawReply.length / 4);
-            }
-            cycleCostUsd = ((inTok * 2.5) + (outTok * 10.0)) / 1_000_000;
           }
           if (Number.isFinite(cycleCostUsd) && cycleCostUsd > 0) {
             dream.spentUsd = Math.round(((Number(dream.spentUsd) || 0) + cycleCostUsd) * 100000) / 100000;
@@ -931,16 +985,29 @@ export class DreamManager {
           cycleRecord = {
             index: cycleIndex,
             taskId: task.id,
-            status: cycleFailed ? 'failed' : 'completed',
+            status: midRunBudgetHit ? 'paused_budget' : (cycleFailed ? 'failed' : 'completed'),
             providerId: done?.providerId || dream.providerId || 'auto',
             durationSec: Math.max(1, Math.round((Date.now() - cycleStarted) / 1000)),
-            summary: cycleFailed ? (done?.blocker?.message || summaryLine || `Cycle ended with status ${done?.status || 'failed'}.`) : summaryLine,
+            summary: midRunBudgetHit
+              ? `Paused mid-cycle at budget cap ($${Number(dream.spentUsd || 0).toFixed(2)} / $${Number(dream.maxBudgetUsd).toFixed(2)}).`
+              : (cycleFailed ? (done?.blocker?.message || summaryLine || `Cycle ended with status ${done?.status || 'failed'}.`) : summaryLine),
             at: new Date().toISOString(),
           };
           dream.cycles = [...(dream.cycles || []).slice(-(MAX_CYCLE_LOG - 1)), cycleRecord];
           if (!cycleFailed && snippet) {
             const entry = `\n### Cycle ${cycleIndex}\n${snippet}\n`;
             dream.notebook = (`${dream.notebook || ''}${entry}`).slice(-MAX_NOTEBOOK_CHARS);
+          }
+          const budgetExhaustedNow = !dream.localOnly && Number(dream.maxBudgetUsd) > 0 && (Number(dream.spentUsd) || 0) >= Number(dream.maxBudgetUsd);
+          if (midRunBudgetHit || budgetExhaustedNow) {
+            dream.status = 'completed';
+            dream.pauseReason = `Reached max budget cap ($${Number(dream.spentUsd || 0).toFixed(2)} / $${Number(dream.maxBudgetUsd).toFixed(2)}).`;
+            dream.finishedAt = new Date().toISOString();
+            dream.updatedAt = dream.finishedAt;
+            dream.morningReport = buildMorningReport(dream);
+            dream.unreadReport = true;
+            await this._persist();
+            break;
           }
           // Auto-pause after 2 consecutive failures (both thrown errors and resolved failed/blocked/budget tasks)
           const recentTry = dream.cycles.slice(-2);

@@ -1,8 +1,8 @@
 // @ts-check
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { promises as fs, lstatSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { existsSync, promises as fs, lstatSync, readFileSync } from 'node:fs';
 
 /**
  * @typedef {Object} McpCatalogEntry
@@ -182,6 +182,61 @@ function killChildGroup(child) {
     return;
   }
   try { child?.kill('SIGTERM'); } catch {}
+}
+
+/**
+ * Wrap an MCP stdio process launch in an OS-enforced deny-network sandbox when Airgap (`localOnly`)
+ * is active. Fails closed if no OS network sandbox is available on the host platform.
+ * @param {string} command
+ * @param {string[]} args
+ * @param {boolean} localOnly
+ * @returns {{ ok: true, command: string, args: string[] } | { ok: false, code: string, message: string }}
+ */
+function resolveMcpSpawnCommand(command, args, localOnly) {
+  if (!localOnly) return { ok: true, command, args };
+  if (process.platform === 'darwin') {
+    if (!existsSync('/usr/bin/sandbox-exec')) {
+      return { ok: false, code: 'ISOLATION_UNAVAILABLE', message: 'Airgap MCP execution requires macOS sandbox-exec (not found).' };
+    }
+    return {
+      ok: true,
+      command: '/usr/bin/sandbox-exec',
+      args: ['-p', '(version 1)(allow default)(deny network*)', command, ...args],
+    };
+  }
+  if (process.platform === 'linux') {
+    const bwrap = ['/usr/bin/bwrap', '/bin/bwrap'].find(p => existsSync(p));
+    if (!bwrap) {
+      return { ok: false, code: 'ISOLATION_UNAVAILABLE', message: 'Airgap MCP execution requires Linux bubblewrap (bwrap).' };
+    }
+    return {
+      ok: true,
+      command: bwrap,
+      args: ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--unshare-net', '--die-with-parent', '--', command, ...args],
+    };
+  }
+  return { ok: false, code: 'ISOLATION_UNAVAILABLE', message: `Airgap MCP network isolation is unavailable on platform "${process.platform}".` };
+}
+
+/**
+ * Bound an MCP tool's inputSchema so prompt context stays compact and safe.
+ * @param {any} rawSchema
+ */
+function boundMcpInputSchema(rawSchema) {
+  if (!rawSchema || typeof rawSchema !== 'object' || Array.isArray(rawSchema)) {
+    return { type: 'object', properties: {} };
+  }
+  try {
+    const json = JSON.stringify(rawSchema);
+    if (json.length <= 2400) return JSON.parse(json);
+    return {
+      type: typeof rawSchema.type === 'string' ? rawSchema.type : 'object',
+      ...(rawSchema.properties && typeof rawSchema.properties === 'object' ? { properties: Object.fromEntries(Object.entries(rawSchema.properties).slice(0, 16)) } : {}),
+      ...(Array.isArray(rawSchema.required) ? { required: rawSchema.required.slice(0, 16) } : {}),
+    };
+  } catch {
+    return { type: 'object', properties: {} };
+  }
 }
 
 /**
@@ -375,15 +430,20 @@ export async function deleteMcpServer(dataDir, rawName) {
  * Bounded to `timeoutMs` and always terminates the child cleanly.
  * @param {McpServerConfig} server
  * @param {number} [timeoutMs]
- * @returns {Promise<{ ok: boolean, serverInfo: any, toolCount: number, tools: string[], error?: string }>}
+ * @param {{ privacy?: any }} [opts]
+ * @returns {Promise<{ ok: boolean, serverInfo: any, toolCount: number, tools: string[], toolSchemas: Array<{ name: string, description: string, inputSchema: any }>, error?: string }>}
  */
 export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null } = {}) {
   const baseCmd = path.basename(String(server?.command || ''));
   if (!baseCmd || !ALLOWED_COMMANDS.has(baseCmd)) {
-    return { ok: false, serverInfo: null, toolCount: 0, tools: [], error: `Unsupported probe command "${baseCmd || server?.command}".` };
+    return { ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: `Unsupported probe command "${baseCmd || server?.command}".` };
   }
   if (privacy?.localOnly && !isMcpServerLocalOnlySafe(server)) {
-    return { ok: false, serverInfo: null, toolCount: 0, tools: [], error: `Blocked by Local-Only Airgap: MCP server "${server?.name || baseCmd}" is not verified local-only safe.` };
+    return { ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: `Blocked by Local-Only Airgap: MCP server "${server?.name || baseCmd}" is not verified local-only safe.` };
+  }
+  const launch = resolveMcpSpawnCommand(server.command, Array.isArray(server.args) ? server.args : [], Boolean(privacy?.localOnly));
+  if (launch.ok === false) {
+    return { ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: launch.message };
   }
   return new Promise((resolve) => {
     let settled = false;
@@ -392,14 +452,16 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
     let serverInfo = null;
     /** @type {string[]} */
     let tools = [];
-    const child = spawn(server.command, Array.isArray(server.args) ? server.args : [], {
+    /** @type {Array<{ name: string, description: string, inputSchema: any }>} */
+    let toolSchemas = [];
+    const child = spawn(launch.command, launch.args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: buildMcpEnv(server.env),
       detached: process.platform !== 'win32',
     });
     child.stderr?.resume();
     child.stdin?.on('error', () => {});
-    const finish = (/** @type {{ ok: boolean, serverInfo: any, toolCount: number, tools: string[], error?: string }} */ result) => {
+    const finish = (/** @type {{ ok: boolean, serverInfo: any, toolCount: number, tools: string[], toolSchemas: Array<{ name: string, description: string, inputSchema: any }>, error?: string }} */ result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -407,16 +469,16 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
       resolve(result);
     };
     const timer = setTimeout(() => {
-      finish({ ok: Boolean(serverInfo), serverInfo, toolCount: tools.length, tools, ...(serverInfo ? {} : { error: 'Timed out waiting for MCP initialize response.' }) });
+      finish({ ok: Boolean(serverInfo), serverInfo, toolCount: tools.length, tools, toolSchemas, ...(serverInfo ? {} : { error: 'Timed out waiting for MCP initialize response.' }) });
     }, Math.max(500, Math.min(15000, timeoutMs)));
 
     child.on('error', (err) => {
-      finish({ ok: false, serverInfo: null, toolCount: 0, tools: [], error: err.message });
+      finish({ ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: err.message });
     });
     child.stdout?.on('data', (chunk) => {
       buffer += chunk.toString('utf8');
       if (buffer.length > MAX_MCP_STDOUT_BUF) {
-        finish({ ok: false, serverInfo, toolCount: tools.length, tools, error: 'MCP server exceeded stdout buffer limit.' });
+        finish({ ok: false, serverInfo, toolCount: tools.length, tools, toolSchemas, error: 'MCP server exceeded stdout buffer limit.' });
         return;
       }
       const lines = buffer.split(/\r?\n/);
@@ -433,14 +495,22 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
           } else if (msg.id === 2 && msg.result) {
             const list = Array.isArray(msg.result.tools) ? msg.result.tools : [];
             tools = list.map((/** @type {any} */ t) => String(t?.name || '')).filter(Boolean).slice(0, 60);
-            finish({ ok: true, serverInfo, toolCount: list.length, tools });
+            toolSchemas = list
+              .filter((/** @type {any} */ t) => t && typeof t.name === 'string' && t.name.trim())
+              .slice(0, 60)
+              .map((/** @type {any} */ t) => ({
+                name: String(t.name).trim().slice(0, 160),
+                description: String(t.description || '').trim().slice(0, 400),
+                inputSchema: boundMcpInputSchema(t.inputSchema),
+              }));
+            finish({ ok: true, serverInfo, toolCount: list.length, tools, toolSchemas });
           }
         } catch {}
       }
     });
     child.on('exit', (code) => {
       if (!settled) {
-        finish({ ok: Boolean(serverInfo), serverInfo, toolCount: tools.length, tools, ...(serverInfo ? {} : { error: `Process exited with code ${code ?? 'unknown'}.` }) });
+        finish({ ok: Boolean(serverInfo), serverInfo, toolCount: tools.length, tools, toolSchemas, ...(serverInfo ? {} : { error: `Process exited with code ${code ?? 'unknown'}.` }) });
       }
     });
     try {
@@ -455,7 +525,7 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
         },
       }) + '\n');
     } catch (err) {
-      finish({ ok: false, serverInfo: null, toolCount: 0, tools: [], error: /** @type {Error} */ (err).message });
+      finish({ ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: /** @type {Error} */ (err).message });
     }
   });
 }
@@ -483,10 +553,14 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
   if (signal?.aborted) {
     return { ok: false, error: { code: 'MCP_CANCELLED', message: 'MCP tool call cancelled before dispatch.' } };
   }
+  const launch = resolveMcpSpawnCommand(server.command, Array.isArray(server.args) ? server.args : [], Boolean(privacy?.localOnly));
+  if (launch.ok === false) {
+    return { ok: false, error: { code: launch.code, message: launch.message } };
+  }
   return new Promise((resolve) => {
     let settled = false;
     let buffer = '';
-    const child = spawn(server.command, Array.isArray(server.args) ? server.args : [], {
+    const child = spawn(launch.command, launch.args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: buildMcpEnv(server.env),
       detached: process.platform !== 'win32',

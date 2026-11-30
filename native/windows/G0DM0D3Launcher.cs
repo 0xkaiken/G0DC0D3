@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -28,7 +28,6 @@ internal static class Program
 internal sealed class MainForm : Form
 {
     private readonly WebView2 _webView = new() { Dock = DockStyle.Fill };
-    private readonly string _token = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
     private readonly int _port = FindFreeLoopbackPort();
     private readonly IntPtr _jobHandle;
     private Process? _runtime;
@@ -74,7 +73,6 @@ internal sealed class MainForm : Form
         };
         psi.Environment["G0D_HOST"] = "127.0.0.1";
         psi.Environment["G0D_PORT"] = _port.ToString();
-        psi.Environment["G0D_AUTH_TOKEN"] = _token;
         psi.Environment["G0D_DATA_DIR"] = dataDir;
         psi.Environment["DO_NOT_TRACK"] = "1";
         psi.Environment["OTEL_SDK_DISABLED"] = "true";
@@ -86,7 +84,19 @@ internal sealed class MainForm : Form
             AssignProcessToJobObject(_jobHandle, _runtime.Handle);
         }
 
+        // Drain stderr in the background so the runtime process never blocks on a full pipe buffer.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (await _runtime.StandardError.ReadLineAsync() is not null) { }
+            }
+            catch { }
+        });
+
         var origin = $"http://127.0.0.1:{_port}";
+        // Consume the server-issued #session=<64-hex> access URL published on stdout.
+        var accessUrl = await ReadAccessUrlAsync(_runtime, origin, TimeSpan.FromSeconds(15));
         await WaitForHealthAsync($"{origin}/api/health");
 
         var env = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(dataDir, "webview2"));
@@ -104,7 +114,43 @@ internal sealed class MainForm : Form
                 }
             }
         };
-        _webView.CoreWebView2.Navigate($"{origin}/?token={_token}");
+        _webView.CoreWebView2.Navigate(accessUrl);
+    }
+
+    private static async Task<string> ReadAccessUrlAsync(Process runtime, string expectedOrigin, TimeSpan timeout)
+    {
+        var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pattern = new Regex(@"^http://127\.0\.0\.1:\d+/#session=[0-9a-f]{64}$", RegexOptions.Compiled);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (await runtime.StandardOutput.ReadLineAsync() is { } line)
+                {
+                    var trimmed = line.Trim();
+                    if (!tcs.Task.IsCompleted &&
+                        pattern.IsMatch(trimmed) &&
+                        trimmed.StartsWith(expectedOrigin + "/#session=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        tcs.TrySetResult(trimmed);
+                    }
+                }
+                if (!tcs.Task.IsCompleted)
+                {
+                    tcs.TrySetException(new InvalidOperationException("G0DM0D3 runtime exited before publishing a session access URL."));
+                }
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+        });
+
+        using var cts = new CancellationTokenSource(timeout);
+        using var reg = cts.Token.Register(() =>
+            tcs.TrySetException(new TimeoutException("Timed out waiting for G0DM0D3 runtime session access URL.")));
+        return await tcs.Task;
     }
 
     private static async Task WaitForHealthAsync(string url)

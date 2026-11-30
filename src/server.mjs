@@ -372,15 +372,27 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         return send(res, 200, await importEcosystem({ dataDir, homeDir: importHomeDir, skillNames: body.skillNames || null, includeMcp: body.includeMcp !== false }));
       }
       if (url.pathname === '/api/cli/g0d-status' && req.method === 'GET') {
-        const binTarget = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'g0d.mjs');
+        const binDirSrc = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin');
+        const bundledWrapper = path.join(binDirSrc, 'g0d');
+        const scriptTarget = path.join(binDirSrc, 'g0d.mjs');
+        const binTarget = await fs.access(bundledWrapper, fsConstants.X_OK).then(() => bundledWrapper).catch(() => scriptTarget);
+        const available = await fs.access(binTarget, fsConstants.R_OK).then(() => true).catch(() => false);
         const linkPath = path.join(os.homedir(), '.local', 'bin', 'g0d');
         let installed = false;
-        try { installed = (await fs.realpath(linkPath)) === (await fs.realpath(binTarget)); } catch {}
+        try { installed = available && (await fs.realpath(linkPath)) === (await fs.realpath(binTarget)); } catch {}
         const onPath = String(process.env.PATH || '').split(path.delimiter).includes(path.dirname(linkPath));
-        return send(res, 200, { installed, linkPath, binTarget, onPath });
+        return send(res, 200, { available, installed, linkPath, binTarget, onPath });
       }
       if (url.pathname === '/api/cli/install-g0d' && req.method === 'POST') {
-        const binTarget = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'g0d.mjs');
+        const binDirSrc = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin');
+        const bundledWrapper = path.join(binDirSrc, 'g0d');
+        const scriptTarget = path.join(binDirSrc, 'g0d.mjs');
+        const binTarget = await fs.access(bundledWrapper, fsConstants.X_OK).then(() => bundledWrapper).catch(() => scriptTarget);
+        try {
+          await fs.access(binTarget, fsConstants.R_OK | fsConstants.X_OK);
+        } catch {
+          return send(res, 404, { error: `CLI executable not found or not executable at ${binTarget}.` });
+        }
         const binDir = path.join(os.homedir(), '.local', 'bin');
         const linkPath = path.join(binDir, 'g0d');
         await fs.mkdir(binDir, { recursive: true });

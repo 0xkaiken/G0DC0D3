@@ -674,6 +674,7 @@ export class Broker {
             description: srv.description || '',
             command: srv.command,
             tools: res.tools || [],
+            toolSchemas: res.toolSchemas || [],
             ok: Boolean(res.ok),
             ...(res.error ? { error: String(res.error).slice(0, 300) } : {}),
           });

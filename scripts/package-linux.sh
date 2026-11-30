@@ -75,7 +75,38 @@ chmod 755 "$bundle/bin/node"
 rt="$bundle/runtime"
 cp package.json LICENSE THIRD_PARTY_LICENSES.md "$rt/"
 node -e "const fs=require('node:fs'),p=process.argv[1],v=process.argv[2],j=JSON.parse(fs.readFileSync(p,'utf8'));j.version=v;fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n');" "$rt/package.json" "$version"
-cp -R src public data fixtures "$rt/"
+cp -R src public data fixtures bin "$rt/"
+chmod 755 "$rt/bin/g0d.mjs"
+cat > "$bundle/bin/g0d" <<'G0DCLI'
+#!/bin/sh
+set -eu
+self="$0"
+while [ -L "$self" ]; do
+  link="$(readlink "$self")"
+  case "$link" in
+    /*) self="$link" ;;
+    *) self="$(dirname "$self")/$link" ;;
+  esac
+done
+dir="$(cd "$(dirname "$self")" && pwd)"
+exec "$dir/node" "$dir/../runtime/bin/g0d.mjs" "$@"
+G0DCLI
+chmod 755 "$bundle/bin/g0d"
+cat > "$rt/bin/g0d" <<'G0DRTCLI'
+#!/bin/sh
+set -eu
+self="$0"
+while [ -L "$self" ]; do
+  link="$(readlink "$self")"
+  case "$link" in
+    /*) self="$link" ;;
+    *) self="$(dirname "$self")/$link" ;;
+  esac
+done
+dir="$(cd "$(dirname "$self")" && pwd)"
+exec "$dir/../../bin/node" "$dir/g0d.mjs" "$@"
+G0DRTCLI
+chmod 755 "$rt/bin/g0d"
 cp bench/*.mjs "$rt/bench/"
 
 # Launcher script (works from both extracted tarball and /opt/g0dm0d3 .deb install)

@@ -256,6 +256,7 @@ export class RuntimeTurnsMixin {
 
       let response;
       this._emitStream(id, { type: 'turn_start', providerId: task.providerId, call: task.calls });
+      if (!this._current(id, epoch, controller.signal)) return this.store.getTask(id);
       const onDelta = delta => {
         if (!delta || typeof delta !== 'object') return;
         if (delta.type === 'thinking' && typeof delta.text === 'string' && delta.text) {
