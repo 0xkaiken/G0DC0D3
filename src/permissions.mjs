@@ -27,8 +27,38 @@ export const HARD_DENY_SHELL_RULES = Object.freeze([
   Object.freeze({ tool: 'process.run', pattern: '*wget*|*zsh*', action: 'deny', reason: 'Block piped remote shell execution' }),
 ]);
 
+const READ_ONLY_SHELL_ALLOW_RULES = Object.freeze([
+  Object.freeze({ tool: 'process.run', pattern: 'ls', action: 'allow', reason: 'Auto-allow read-only directory listing' }),
+  Object.freeze({ tool: 'process.run', pattern: 'ls *', action: 'allow', reason: 'Auto-allow read-only directory listing' }),
+  Object.freeze({ tool: 'process.run', pattern: 'pwd', action: 'allow', reason: 'Auto-allow read-only working directory check' }),
+  Object.freeze({ tool: 'process.run', pattern: 'cat *', action: 'allow', reason: 'Auto-allow read-only file inspection' }),
+  Object.freeze({ tool: 'process.run', pattern: 'head *', action: 'allow', reason: 'Auto-allow read-only file inspection' }),
+  Object.freeze({ tool: 'process.run', pattern: 'tail *', action: 'allow', reason: 'Auto-allow read-only file inspection' }),
+  Object.freeze({ tool: 'process.run', pattern: 'rg *', action: 'allow', reason: 'Auto-allow read-only ripgrep search' }),
+  Object.freeze({ tool: 'process.run', pattern: 'grep *', action: 'allow', reason: 'Auto-allow read-only grep search' }),
+  Object.freeze({ tool: 'process.run', pattern: 'wc *', action: 'allow', reason: 'Auto-allow read-only line count' }),
+  Object.freeze({ tool: 'process.run', pattern: 'which *', action: 'allow', reason: 'Auto-allow binary lookup' }),
+  Object.freeze({ tool: 'process.run', pattern: 'git status*', action: 'allow', reason: 'Auto-allow read-only git status' }),
+  Object.freeze({ tool: 'process.run', pattern: 'git diff*', action: 'allow', reason: 'Auto-allow read-only git diff' }),
+  Object.freeze({ tool: 'process.run', pattern: 'git log*', action: 'allow', reason: 'Auto-allow read-only git log' }),
+  Object.freeze({ tool: 'process.run', pattern: 'git branch*', action: 'allow', reason: 'Auto-allow read-only git branch' }),
+  Object.freeze({ tool: 'process.run', pattern: 'git show*', action: 'allow', reason: 'Auto-allow read-only git show' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh repo list*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI repo list' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh repo view*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI repo view' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh pr list*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI PR list' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh pr view*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI PR view' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh pr diff*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI PR diff' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh pr checks*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI PR checks' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh issue list*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI issue list' }),
+  Object.freeze({ tool: 'process.run', pattern: 'gh issue view*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI issue view' }),
+  Object.freeze({ tool: 'process.run', pattern: 'node --test*', action: 'allow', reason: 'Auto-allow local Node test runner' }),
+  Object.freeze({ tool: 'process.run', pattern: 'node -v', action: 'allow', reason: 'Auto-allow Node version check' }),
+  Object.freeze({ tool: 'process.run', pattern: 'npm -v', action: 'allow', reason: 'Auto-allow npm version check' }),
+]);
+
 export const DEFAULT_SAFE_PRESET = Object.freeze([
   Object.freeze({ tool: 'process.run', action: 'ask', reason: 'Confirm shell commands before execution' }),
+  ...READ_ONLY_SHELL_ALLOW_RULES,
   Object.freeze({ tool: 'repo.delete', action: 'ask', reason: 'Confirm file deletions' }),
   Object.freeze({ tool: 'autopilot.configure', action: 'ask', reason: 'Confirm autonomous Conversation Autopilot activation' }),
   ...HARD_DENY_SHELL_RULES,
@@ -39,6 +69,7 @@ export const ACCEPT_EDITS_PRESET = Object.freeze([
   Object.freeze({ tool: 'repo.patch', action: 'allow', reason: 'Auto-approve surgical file patches' }),
   Object.freeze({ tool: 'repo.move', action: 'allow', reason: 'Auto-approve workspace file moves' }),
   Object.freeze({ tool: 'process.run', action: 'ask', reason: 'Confirm shell commands before execution' }),
+  ...READ_ONLY_SHELL_ALLOW_RULES,
   Object.freeze({ tool: 'repo.delete', action: 'ask', reason: 'Confirm file deletions' }),
   Object.freeze({ tool: 'git.commit', action: 'ask', reason: 'Confirm git commits' }),
   Object.freeze({ tool: 'autopilot.configure', action: 'ask', reason: 'Confirm autonomous Conversation Autopilot activation' }),
@@ -95,7 +126,7 @@ const UNSAFE_WILDCARD_BINARIES = new Set([
   'find', 'env', 'xargs', 'awk', 'gawk', 'sed', 'tar', 'npx', 'bunx',
   'osascript', 'open', 'ssh', 'scp', 'rsync', 'nc', 'ncat',
 ]);
-const TWO_WORD_PREFIX_BINARIES = new Set(['npm', 'pnpm', 'yarn', 'bun', 'git', 'cargo', 'go', 'docker', 'kubectl', 'make', 'pytest', 'uv', 'pip', 'swift']);
+const TWO_WORD_PREFIX_BINARIES = new Set(['npm', 'pnpm', 'yarn', 'bun', 'git', 'gh', 'cargo', 'go', 'docker', 'kubectl', 'make', 'pytest', 'uv', 'pip', 'swift']);
 
 export function derivePatternRule(toolName, args = {}) {
   if (toolName === 'process.run') {

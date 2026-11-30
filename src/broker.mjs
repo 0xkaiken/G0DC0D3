@@ -27,9 +27,14 @@ export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'autopi
 const challengerTools = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history']);
 const mutatingFileOps = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
 export const conversationWithoutChecks = task => task?.workspaceKind === 'conversation' && !task.fixtureId && !task.sourcePath && !task.checks?.length;
-export const taskTools = task => task?.crewMember?.role === 'challenger' ? TOOLS.filter(tool => challengerTools.has(tool.name))
-  : task?.planMode === true ? TOOLS.filter(tool => PLAN_MODE_TOOLS.has(tool.name))
-    : conversationWithoutChecks(task) ? TOOLS.filter(tool => tool.name !== 'check.run') : TOOLS;
+export const taskTools = task => {
+  const base = task?.crewMember?.role === 'challenger' ? TOOLS.filter(tool => challengerTools.has(tool.name))
+    : task?.planMode === true ? TOOLS.filter(tool => PLAN_MODE_TOOLS.has(tool.name))
+      : conversationWithoutChecks(task) ? TOOLS.filter(tool => tool.name !== 'check.run') : TOOLS;
+  return (task && task.execution && task.execution.enabled === false)
+    ? base.filter(tool => tool.name !== 'process.run')
+    : base;
+};
 
 function tokenizeGlob(pattern) {
   const tokens = [];

@@ -289,7 +289,11 @@ export function sandboxProfile({ workspace, scratch, homeDir = null, tmpDir = nu
   const g0dCaseRegex = `^${wsEsc}/\\.[gG]0[dD][cC]0[dD]3(/|$)`;
   const claudeCaseRegex = `^${wsEsc}/\\.[cC][lL][aA][uU][dD][eE](/|$)`;
   const opencodeCaseRegex = `^${wsEsc}/\\.[oO][pP][eE][nN][cC][oO][dD][eE](/|$)`;
-  return `(version 1)\n(deny default)\n(allow process-exec process-fork)\n(allow signal (target self))\n(allow sysctl-read)\n(allow mach-lookup (global-name "com.apple.system.logger"))\n(allow file-read-metadata ${[...ancestors].map(root => `(literal ${sbQuote(root)})`).join(' ')})\n(allow file-read* file-map-executable ${[nodeFile, ...runtimeFiles].map(file => `(literal ${sbQuote(file)})`).join(' ')} ${readRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')})\n(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") (literal "/private/var/select/sh") (literal "/private/etc/localtime") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf"))\n(allow file-write* ${writeRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')} (literal "/dev/null"))\n(deny file-read* file-write* (subpath ${sbQuote(path.join(workspace, '.git'))}) (subpath ${sbQuote(path.join(workspace, '.g0dc0d3'))}) (regex #${sbQuote(gitCaseRegex)}) (regex #${sbQuote(g0dCaseRegex)}))\n(deny file-write* (subpath ${sbQuote(path.join(workspace, '.claude'))}) (subpath ${sbQuote(path.join(workspace, '.opencode'))}) (regex #${sbQuote(claudeCaseRegex)}) (regex #${sbQuote(opencodeCaseRegex)}))\n${network ? '(allow network*)' : '(deny network*)'}\n`;
+  const machServices = network
+    ? '(allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.SecurityServer") (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent") (global-name "com.apple.ocspd") (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.networkd") (global-name "com.apple.SystemConfiguration.DNSConfiguration") (global-name "com.apple.mDNSResponder") (global-name "com.apple.dnssd.service"))\n(allow system-socket)\n(allow ipc-posix-shm-read-data (ipc-posix-name "com.apple.AppleDatabaseChanged"))'
+    : '(allow mach-lookup (global-name "com.apple.system.logger"))';
+  const extraNetworkRead = network ? ' (literal "/etc") (literal "/etc/ssl") (literal "/private/etc") (literal "/var") (literal "/var/run") (literal "/var/run/mDNSResponder") (literal "/private/var") (literal "/private/var/run") (literal "/private/var/run/mDNSResponder") (subpath "/Library/Preferences/SystemConfiguration") (subpath "/private/etc/ssl") (subpath "/private/var/db/mds") (subpath "/Library/Security")' : '';
+  return `(version 1)\n(deny default)\n(allow process-exec process-fork)\n(allow signal (target self))\n(allow sysctl-read)\n${machServices}\n(allow file-read-metadata ${[...ancestors].map(root => `(literal ${sbQuote(root)})`).join(' ')})\n(allow file-read* file-map-executable ${[nodeFile, ...runtimeFiles].map(file => `(literal ${sbQuote(file)})`).join(' ')} ${readRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')})\n(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") (literal "/private/var/select/sh") (literal "/private/etc/localtime") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf")${extraNetworkRead})\n(allow file-write* ${writeRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')} (literal "/dev/null"))\n(deny file-read* file-write* (subpath ${sbQuote(path.join(workspace, '.git'))}) (subpath ${sbQuote(path.join(workspace, '.g0dc0d3'))}) (regex #${sbQuote(gitCaseRegex)}) (regex #${sbQuote(g0dCaseRegex)}))\n(deny file-write* (subpath ${sbQuote(path.join(workspace, '.claude'))}) (subpath ${sbQuote(path.join(workspace, '.opencode'))}) (regex #${sbQuote(claudeCaseRegex)}) (regex #${sbQuote(opencodeCaseRegex)}))\n${network ? '(allow network*)' : '(deny network*)'}\n`;
 }
 
 /** Grant the exact executable and the verified npm package, never its install
@@ -658,6 +662,22 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       resolveReadOnlySourceNodeModules(task, root)
     ]);
     const extraReadOnlyRoots = sourceDeps ? [sourceDeps.dir] : [];
+    const devNetworkEnv = {};
+    if (effectiveNetwork && USER_HOME) {
+      const ghConfigDir = path.join(USER_HOME, '.config', 'gh');
+      try {
+        const realGh = await fs.realpath(ghConfigDir);
+        extraReadOnlyRoots.push(realGh);
+        devNetworkEnv.GH_CONFIG_DIR = realGh;
+      } catch {}
+      if (process.platform === 'darwin') {
+        for (const kcDir of [path.join(USER_HOME, 'Library', 'Keychains'), '/Library/Keychains']) {
+          try { extraReadOnlyRoots.push(await fs.realpath(kcDir)); } catch {}
+        }
+      }
+      if (process.env.GH_TOKEN) devNetworkEnv.GH_TOKEN = process.env.GH_TOKEN;
+      if (process.env.GITHUB_TOKEN) devNetworkEnv.GITHUB_TOKEN = process.env.GITHUB_TOKEN;
+    }
     const node = runtime.nodeFile;
     // Home, npm cache, temporary files and configuration are private to this call.
     const home = path.join(scratch, 'home'), temporary = path.join(scratch, 'tmp');
@@ -673,7 +693,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     const binCandidates = process.platform === 'linux' ? ['/usr/local/bin', '/snap/bin', ...userBinCandidates] : ['/opt/homebrew/bin', '/usr/local/bin', ...userBinCandidates];
     const extraBins = binCandidates.filter(b => toolchainRoots.some(r => b === r || b.startsWith(r + '/')));
     const pathEntries = [path.dirname(node), ...(sourceDeps?.binDir ? [sourceDeps.binDir] : []), ...extraBins, '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
-    const env = { PATH: pathEntries.join(':'), ...(sourceDeps ? { NODE_PATH: sourceDeps.dir } : {}), HOME: home, TMPDIR: temporary, TMP: temporary, TEMP: temporary, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', NO_COLOR: '1', TERM: 'dumb', CI: '1', npm_config_cache: path.join(home, 'npm-cache'), npm_config_userconfig: path.join(home, 'npmrc'), npm_config_globalconfig: path.join(home, 'global-npmrc'), npm_config_prefix: path.join(home, 'npm-prefix'), npm_config_update_notifier: 'false', DO_NOT_TRACK: '1', G0DC0D3_EXECUTION: 'sandboxed' };
+    const env = { PATH: pathEntries.join(':'), ...(sourceDeps ? { NODE_PATH: sourceDeps.dir } : {}), ...devNetworkEnv, HOME: home, TMPDIR: temporary, TMP: temporary, TEMP: temporary, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', NO_COLOR: '1', TERM: 'dumb', CI: '1', npm_config_cache: path.join(home, 'npm-cache'), npm_config_userconfig: path.join(home, 'npmrc'), npm_config_globalconfig: path.join(home, 'global-npmrc'), npm_config_prefix: path.join(home, 'npm-prefix'), npm_config_update_notifier: 'false', DO_NOT_TRACK: '1', G0DC0D3_EXECUTION: 'sandboxed' };
     if (extraEnv && typeof extraEnv === 'object' && !Array.isArray(extraEnv)) {
       for (const [k, v] of Object.entries(extraEnv)) {
         if (/^G0D_HOOK_[A-Z0-9_]+$/.test(k) && typeof v === 'string' && !v.includes('\0')) {

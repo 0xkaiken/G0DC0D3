@@ -827,7 +827,7 @@ export class RuntimeTurnsMixin {
           'BROWSER_NAV_FAILED', 'BROWSER_TIMEOUT', 'BROWSER_NOT_OPEN', 'BROWSER_TARGET_REQUIRED',
           'BROWSER_URL_DENIED', 'WEB_FETCH_ERROR', 'WEB_SEARCH_ERROR',
           'PATCH_NOT_FOUND', 'PATCH_AMBIGUOUS', 'PATCH_TARGET_INVALID', 'PATCH_OVERLAP',
-          'PREIMAGE_MISMATCH', 'ENOENT'
+          'PREIMAGE_MISMATCH', 'ENOENT', 'INVALID_TOOL'
         ].includes(failure.code) || (writes && softBatchErrorsOnly && RECOVERABLE_BATCH_ERRORS.has(failure.code)));
         if (failure && !softToolRecovery) {
           await this._recover(id, epoch, { ...failure, fromTool: true });
@@ -1409,6 +1409,22 @@ export class RuntimeTurnsMixin {
       }
       const pending = this.getTask(id);
       if (evaluation.status === 'unknown' && (!pending.fixtureId || pending.followups?.length) && pending.acceptance?.mode === 'owner' && response.finish !== 'continue') return this._status(id, epoch, 'waiting_input', { code: 'UNREGISTERED_ACCEPTANCE', message: 'No independent executable acceptance checks are registered for the current task requirements. Review the current changes, then accept this snapshot or continue the task.', snapshotHash: evaluation.snapshotHash });
+      if (evaluation.status === 'unknown' && !pending.fixtureId && !(pending.checks?.length) && response.finish !== 'continue' && typeof response.text === 'string' && response.text.trim()) {
+        const outcome = replyOutcome(response);
+        if (outcome?.kind !== 'declined') {
+          this._learnCompletion(id);
+          this._recordHyperTunerSignal(id, 'clean_completion');
+          return this.store.updateTask(id, current => {
+            current.status = 'completed';
+            current.completionKind = 'answered';
+            current.replyOutcome = outcome;
+            current.completedAt = new Date().toISOString();
+            current.blocker = null;
+            current.todos = reconcileTodosForStatus(current.todos, 'completed');
+            return current;
+          }, 'task.completed', { completionKind: 'answered', replyOutcome: outcome, snapshotHash: evaluation.snapshotHash });
+        }
+      }
       await this._recover(id, epoch, { code: evaluation.status === 'unknown' ? 'VERIFICATION_UNKNOWN' : 'INCOMPLETE_TASK', message: 'Required acceptance evidence is missing or failing.', checks: evaluation.checks });
     }
     return this.getTask(id);
