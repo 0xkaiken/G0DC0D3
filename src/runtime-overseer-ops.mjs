@@ -1139,6 +1139,7 @@ export class RuntimeOverseerOpsMixin {
       await fs.rm(join(this.store.dataDir, 'memory.md'), { force: true }).catch(() => {});
       await fs.rm(join(this.store.dataDir, 'dreams.json'), { force: true }).catch(() => {});
       await fs.rm(join(this.store.dataDir, 'dreams'), { recursive: true, force: true }).catch(() => {});
+      await fs.rm(join(this.store.dataDir, 'dream-workspaces'), { recursive: true, force: true }).catch(() => {});
       await fs.rm(join(this.store.dataDir, 'northstar'), { recursive: true, force: true }).catch(() => {});
       try { await this.dreams?.clearAll?.(); } catch {}
       try { await this.northStar?.clearAll?.(); } catch {}
@@ -1253,10 +1254,12 @@ export class RuntimeOverseerOpsMixin {
       try { managedRoot = (await fs.realpath(resolve(this.store.dataDir, 'workspaces'))) + sep; } catch {}
       let crewsRoot = resolve(this.store.dataDir, 'crews') + sep;
       try { crewsRoot = (await fs.realpath(resolve(this.store.dataDir, 'crews'))) + sep; } catch {}
+      let dreamWsRoot = resolve(this.store.dataDir, 'dream-workspaces') + sep;
+      try { dreamWsRoot = (await fs.realpath(resolve(this.store.dataDir, 'dream-workspaces'))) + sep; } catch {}
       let ws = task.workspace ? resolve(task.workspace) : '';
       try { if (ws) ws = await fs.realpath(ws); } catch {}
       let workspaceDeleted = false, workspaceError = null;
-      if (ws && (ws.startsWith(managedRoot) || ws.startsWith(crewsRoot))) {
+      if (ws && (ws.startsWith(managedRoot) || ws.startsWith(crewsRoot) || ws.startsWith(dreamWsRoot))) {
         try { await fs.rm(ws, { recursive: true, force: true }); workspaceDeleted = true; }
         catch { workspaceError = 'The chat was deleted, but its managed workspace could not be removed.'; }
       }

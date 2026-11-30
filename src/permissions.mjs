@@ -320,8 +320,8 @@ function matchSemanticHardDeny(command, depth = 0) {
   if (depth > 3) return null;
   const norm = normalizeShellForDeny(command);
   if (!norm) return null;
-  // Unwrap ALL chained subshell invocations like `sh -c "..." && bash -lc '...'`
-  for (const subMatch of command.matchAll(/(?:^|[;&|\n(]\s*)(?:(?:env|command|exec|nohup|time|nice)\s+)*(?:\/[^\s]*\/)?(?:sh|bash|zsh|dash|ksh)\s+(?:-[a-z]*c[a-z]*)\s+(?:--\s+)?(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))/gi)) {
+  // Unwrap ALL chained subshell invocations like `sh -c "..."`, `bash -l -c '...'`, `bash -c $'...'`
+  for (const subMatch of command.matchAll(/(?:^|[;&|\n(]\s*)(?:(?:env|command|exec|nohup|time|nice)\s+)*(?:\/[^\s]*\/)?(?:sh|bash|zsh|dash|ksh)(?:\s+-[a-zA-Z]+)*\s+(?:-[a-zA-Z]*c[a-zA-Z]*)\s+(?:--\s+)?(?:"((?:[^"\\]|\\.)*)"|\$?'((?:[^'\\]|\\.)*)'|(\S+))/gi)) {
     const innerCmd = subMatch[1] || subMatch[2] || subMatch[3] || '';
     const innerDeny = matchSemanticHardDeny(innerCmd, depth + 1);
     if (innerDeny) return innerDeny;

@@ -1023,17 +1023,19 @@ $('#model-controls').hidden = false;
 let hyperTunerState = null;
 let hyperTunerReqSeq = 0;
 function renderAutopilotSettingsCard(settingsData = state?.autopilotSettings) {
-  const s = settingsData || { defaultUseTwin: false, defaultDurationMinutes: 120 };
+  const s = settingsData || { defaultUseTwin: false, defaultDurationMinutes: 120, explicitDefaultUseTwin: false };
+  const twin = state?.twinState;
+  const samples = Number(twin?.profile?.sampleCount || 0);
+  const ready = typeof window.G0DAutopilot?.hasReadyTwinProfile === 'function'
+    ? window.G0DAutopilot.hasReadyTwinProfile(twin)
+    : Boolean(samples > 0 || twin?.lastSynthesizedAt || (twin?.profile?.styleDirectives?.length && twin?.profile?.personaSummary && !String(twin.profile.personaSummary).startsWith('Opt-in digital twin prototype.')));
   const twinChk = $('#settings-autopilot-default-twin');
-  if (twinChk) twinChk.checked = Boolean(s.defaultUseTwin);
+  if (twinChk) twinChk.checked = s.explicitDefaultUseTwin ? Boolean(s.defaultUseTwin) : ready;
   const durSel = $('#settings-autopilot-default-duration');
   if (durSel) {
     const targetVal = String(Number(s.defaultDurationMinutes) || 120);
     if ([...durSel.options].some(o => o.value === targetVal)) durSel.value = targetVal;
   }
-  const twin = state?.twinState;
-  const samples = Number(twin?.profile?.sampleCount || 0);
-  const ready = Boolean(samples > 0 || twin?.lastSynthesizedAt || (twin?.profile?.styleDirectives?.length && twin?.profile?.personaSummary));
   const statusEl = $('#settings-autopilot-twin-status');
   if (statusEl) {
     statusEl.textContent = samples > 0

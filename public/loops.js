@@ -100,17 +100,24 @@
     }
   }
 
+  let lastOverviewSig = '';
   async function refresh({ fromPoll = false } = {}) {
     try {
-      overview = await req('/api/loops/overview');
+      const nextOverview = await req('/api/loops/overview');
+      const nextSig = JSON.stringify(nextOverview);
+      overview = nextOverview;
       updateSidebarBadge(overview);
       if (isOpen) {
-        // Never wipe user typing or steal keyboard focus during background 5s poll (allow checkboxes/buttons to stay live)
+        if (fromPoll && nextSig === lastOverviewSig) return;
+        // Never wipe user typing or steal keyboard focus during background 5s poll
         const view = rootEl();
         const active = document.activeElement;
         const isTextInput = active && (active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || (active.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit'].includes(active.type)));
         const userEditing = Boolean(fromPoll && view && isTextInput && view.contains(active));
+        lastOverviewSig = nextSig;
         if (!userEditing) render();
+      } else {
+        lastOverviewSig = nextSig;
       }
     } catch {
       // Quietly retry on next poll
@@ -527,9 +534,20 @@
     const schedCount = overview?.schedules?.length || 0;
     const nsCount = overview?.northstar?.length || 0;
 
-    // Preserve active textarea draft if user is typing in goal box
+    // Preserve active textarea draft, scrollTop, and focused control across re-renders
     const existingGoal = document.getElementById('loops-dream-goal');
     if (existingGoal) goalDraft = existingGoal.value;
+    const prevBodyScroll = view.querySelector('.loops-body')?.scrollTop || 0;
+    const prevReportScroll = view.querySelector('.loops-report-pre')?.scrollTop || 0;
+    let restoreFocusSelector = '';
+    const activeEl = document.activeElement;
+    if (activeEl && view.contains(activeEl)) {
+      if (activeEl.id) restoreFocusSelector = `#${CSS.escape(activeEl.id)}`;
+      else if (activeEl.dataset?.loopsTab) restoreFocusSelector = `[data-loops-tab="${CSS.escape(activeEl.dataset.loopsTab)}"]`;
+      else if (activeEl.dataset?.loopsPreset) restoreFocusSelector = `[data-loops-preset="${CSS.escape(activeEl.dataset.loopsPreset)}"]`;
+      else if (activeEl.dataset?.loopsPace) restoreFocusSelector = `[data-loops-pace="${CSS.escape(activeEl.dataset.loopsPace)}"]`;
+      else if (activeEl.dataset?.loopsCycles) restoreFocusSelector = `[data-loops-cycles="${CSS.escape(activeEl.dataset.loopsCycles)}"]`;
+    }
 
     view.innerHTML = `
       <div class="loops-shell">
@@ -545,13 +563,13 @@
         </header>
 
         <nav class="loops-tabs" role="tablist" aria-label="Loops sections">
-          <button type="button" role="tab" aria-selected="${activeTab === 'dreams'}" class="loops-tab ${activeTab === 'dreams' ? 'is-active' : ''}" data-loops-tab="dreams">☾ Dreams <span class="loops-tab-count">${dreamsCount}</span></button>
-          <button type="button" role="tab" aria-selected="${activeTab === 'schedules'}" class="loops-tab ${activeTab === 'schedules' ? 'is-active' : ''}" data-loops-tab="schedules">Schedules <span class="loops-tab-count">${schedCount}</span></button>
-          <button type="button" role="tab" aria-selected="${activeTab === 'northstar'}" class="loops-tab ${activeTab === 'northstar' ? 'is-active' : ''}" data-loops-tab="northstar">★ North Star <span class="loops-tab-count">${nsCount}</span></button>
-          <button type="button" role="tab" aria-selected="${activeTab === 'twin'}" class="loops-tab ${activeTab === 'twin' ? 'is-active' : ''}" data-loops-tab="twin">◈ Autopilot</button>
+          <button type="button" role="tab" id="loops-tab-dreams" aria-controls="loops-tabpanel" aria-selected="${activeTab === 'dreams'}" tabindex="${activeTab === 'dreams' ? '0' : '-1'}" class="loops-tab ${activeTab === 'dreams' ? 'is-active' : ''}" data-loops-tab="dreams">☾ Dreams <span class="loops-tab-count">${dreamsCount}</span></button>
+          <button type="button" role="tab" id="loops-tab-schedules" aria-controls="loops-tabpanel" aria-selected="${activeTab === 'schedules'}" tabindex="${activeTab === 'schedules' ? '0' : '-1'}" class="loops-tab ${activeTab === 'schedules' ? 'is-active' : ''}" data-loops-tab="schedules">Schedules <span class="loops-tab-count">${schedCount}</span></button>
+          <button type="button" role="tab" id="loops-tab-northstar" aria-controls="loops-tabpanel" aria-selected="${activeTab === 'northstar'}" tabindex="${activeTab === 'northstar' ? '0' : '-1'}" class="loops-tab ${activeTab === 'northstar' ? 'is-active' : ''}" data-loops-tab="northstar">★ North Star <span class="loops-tab-count">${nsCount}</span></button>
+          <button type="button" role="tab" id="loops-tab-twin" aria-controls="loops-tabpanel" aria-selected="${activeTab === 'twin'}" tabindex="${activeTab === 'twin' ? '0' : '-1'}" class="loops-tab ${activeTab === 'twin' ? 'is-active' : ''}" data-loops-tab="twin">◈ Autopilot</button>
         </nav>
 
-        <div class="loops-body">
+        <div class="loops-body" id="loops-tabpanel" role="tabpanel" aria-labelledby="loops-tab-${esc(activeTab)}">
           ${activeTab === 'dreams' ? renderDreamsTab() : ''}
           ${activeTab === 'schedules' ? renderSchedulesTab() : ''}
           ${activeTab === 'northstar' ? renderNorthStarTab() : ''}
@@ -559,7 +577,36 @@
         </div>
       </div>
     `;
+    const newBody = view.querySelector('.loops-body');
+    if (newBody && prevBodyScroll > 0) newBody.scrollTop = prevBodyScroll;
+    const newReport = view.querySelector('.loops-report-pre');
+    if (newReport && prevReportScroll > 0) newReport.scrollTop = prevReportScroll;
+    if (restoreFocusSelector) {
+      view.querySelector(restoreFocusSelector)?.focus({ preventScroll: true });
+    }
   }
+
+  document.addEventListener('keydown', (event) => {
+    const view = rootEl();
+    if (!view || !isOpen || !view.contains(event.target)) return;
+    const tab = event.target.closest?.('.loops-tab[role="tab"]');
+    if (!tab) return;
+    const tabs = [...view.querySelectorAll('.loops-tab[role="tab"]')];
+    const idx = tabs.indexOf(tab);
+    if (idx < 0) return;
+    let nextIdx = -1;
+    if (event.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+    else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    else if (event.key === 'Home') nextIdx = 0;
+    else if (event.key === 'End') nextIdx = tabs.length - 1;
+    if (nextIdx >= 0) {
+      event.preventDefault();
+      const nextTab = tabs[nextIdx];
+      activeTab = nextTab.dataset.loopsTab || activeTab;
+      render();
+      view.querySelector(`[data-loops-tab="${CSS.escape(activeTab)}"]`)?.focus();
+    }
+  });
 
   document.addEventListener('change', (event) => {
     const view = rootEl();
@@ -703,9 +750,19 @@
 
     const delDreamId = event.target.closest('[data-dream-delete]')?.dataset.dreamDelete;
     if (delDreamId) {
-      await req(`/api/dreams/${encodeURIComponent(delDreamId)}`, { method: 'DELETE', body: '{}' }).catch(e => window.toast?.(e.message));
-      if (expandedReportId === delDreamId) expandedReportId = null;
-      await refresh();
+      const targetDream = (overview?.dreams?.items || []).find(d => d.id === delDreamId);
+      const ok = typeof window.confirmAction === 'function'
+        ? await window.confirmAction({ title: 'Delete Dream?', message: `Permanently delete "${targetDream?.title || 'this Dream'}" and its Morning Report?`, confirmLabel: 'Delete', danger: true })
+        : window.confirm(`Permanently delete "${targetDream?.title || 'this Dream'}" and its Morning Report?`);
+      if (!ok) return;
+      try {
+        await req(`/api/dreams/${encodeURIComponent(delDreamId)}`, { method: 'DELETE', body: '{}' });
+        if (expandedReportId === delDreamId) expandedReportId = null;
+        window.toast?.('Dream deleted.');
+        await refresh();
+      } catch (e) {
+        window.toast?.(e?.message || 'Could not delete Dream.');
+      }
       return;
     }
 
@@ -745,9 +802,13 @@
 
     const schedRunId = event.target.closest('[data-sched-run]')?.dataset.schedRun;
     if (schedRunId) {
-      await req(`/api/schedules/${encodeURIComponent(schedRunId)}/run`, { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
-      window.toast?.('Scheduled job triggered.');
-      await refresh();
+      try {
+        await req(`/api/schedules/${encodeURIComponent(schedRunId)}/run`, { method: 'POST', body: '{}' });
+        window.toast?.('Scheduled job triggered.');
+        await refresh();
+      } catch (e) {
+        window.toast?.(e?.message || 'Could not trigger scheduled job.');
+      }
       return;
     }
 
@@ -769,8 +830,12 @@
     if (twinCopyIdx !== undefined) {
       const text = twinSuggestions?.suggestions?.[Number(twinCopyIdx)]?.prompt || '';
       if (text && navigator.clipboard) {
-        await navigator.clipboard.writeText(text).catch(() => {});
-        window.toast?.('Copied Twin prompt suggestion.');
+        try {
+          await navigator.clipboard.writeText(text);
+          window.toast?.('Copied Twin prompt suggestion.');
+        } catch {
+          window.toast?.('Could not access clipboard.');
+        }
       }
       return;
     }

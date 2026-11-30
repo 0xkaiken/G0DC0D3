@@ -625,6 +625,10 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if(streamMatch&&req.method==='GET') {
         const taskId=decodeURIComponent(streamMatch[1]);
         runtime.getTask(taskId);
+        if (sseClients.size >= 64) {
+          const oldest = sseClients.values().next().value;
+          try { oldest?.close?.(); } catch {}
+        }
         req.setTimeout(0);res.setTimeout(0);
         res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache','connection':'keep-alive','x-accel-buffering':'no'});
         res.write(':ok\n\n');

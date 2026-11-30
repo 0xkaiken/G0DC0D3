@@ -743,7 +743,7 @@
   font-size: .78rem;
 }
 .conclave-formation-del:hover {
-  color: var(--danger, #f87171);
+  color: var(--red, #f87171);
 }
 .rf-form {
   display: grid;
@@ -1610,7 +1610,7 @@ body.browser-open.sidebar-collapsed .browser-dock { grid-column: 2; }
   color: var(--text);
 }
 .sub-chip-check {
-  font-family: var(--sans);
+  font-family: var(--font);
   font-size: .72rem;
   font-weight: 700;
   color: var(--violet);

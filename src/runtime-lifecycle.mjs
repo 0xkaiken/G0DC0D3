@@ -1076,8 +1076,11 @@ export class RuntimeLifecycleMixin {
         for (const id of [...this._sidecars.keys(), ...this._vizAborts.keys()]) this._abortTaskSidecars(id);
         for (const id of [...this._subagentSessions.keys()]) await this._cleanupTaskSubagents(id).catch(() => {});
         for (const id of this.runs.keys()) this.pause(id);
+        await Promise.race([
+          Promise.allSettled([...this.runs.values()].map(entry => entry.promise)),
+          new Promise(r => setTimeout(r, 3000).unref?.()),
+        ]);
         await this.broker.close();
-        await Promise.allSettled([...this.runs.values()].map(entry => entry.promise));
         const allSidecarPromises = [...this._sidecars.values()].flatMap(set => [...set].map(e => e.promise).filter(Boolean));
         if (allSidecarPromises.length) await Promise.allSettled(allSidecarPromises);
         await this.cron?.close();

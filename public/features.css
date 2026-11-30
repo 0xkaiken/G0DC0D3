@@ -234,7 +234,7 @@ svg.model-brand-icon.is-stroke {
   border: 1px solid var(--control-line);
   background: var(--panel-soft);
   color: var(--text-secondary);
-  font: 560 .78rem/1 var(--sans);
+  font: 560 .78rem/1 var(--font);
   cursor: pointer;
   transition: background .12s ease, border-color .12s ease, color .12s ease;
 }

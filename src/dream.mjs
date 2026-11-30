@@ -547,11 +547,13 @@ export class DreamManager {
     for (const [, loop] of this.activeLoops) {
       loop.abort = true;
       if (loop.timer) clearTimeout(loop.timer);
+      loop.wake?.();
     }
     this.activeLoops.clear();
     this.dreams.clear();
     this._syncCaffeinate();
     await fs.rm(this.filePath, { force: true }).catch(() => {});
+    await fs.rm(path.join(this.dataDir, 'dream-workspaces'), { recursive: true, force: true }).catch(() => {});
   }
 
   getDream(id) {
@@ -609,7 +611,25 @@ export class DreamManager {
     const maxCycles = Math.max(1, Math.min(60, Number(input.maxCycles) || 12));
     const maxHours = Math.max(0.25, Math.min(24, Number(input.maxHours) || 6));
     const maxBudgetUsd = localOnly ? 0 : Math.max(0.1, Math.min(50, Number(input.maxBudgetUsd) || 1.0));
-    const sourceDir = String(input.sourceDir || '').trim().slice(0, 512);
+    let sourceDir = String(input.sourceDir || '').trim().slice(0, 512);
+    if (sourceDir) {
+      if (!path.isAbsolute(sourceDir)) {
+        throw dreamError('sourceDir must be an absolute directory path.', 'INVALID_SOURCE_DIR', 400);
+      }
+      const resolvedSrc = path.resolve(sourceDir);
+      const resolvedData = path.resolve(this.dataDir);
+      if (resolvedSrc === path.parse(resolvedSrc).root || resolvedSrc === resolvedData || resolvedSrc.startsWith(resolvedData + path.sep)) {
+        throw dreamError('sourceDir cannot be the filesystem root or inside the GODMODƎ data directory.', 'INVALID_SOURCE_DIR', 400);
+      }
+      let stat;
+      try { stat = await fs.stat(resolvedSrc); } catch {
+        throw dreamError('sourceDir does not exist.', 'INVALID_SOURCE_DIR', 400);
+      }
+      if (!stat.isDirectory()) {
+        throw dreamError('sourceDir must be an existing directory.', 'INVALID_SOURCE_DIR', 400);
+      }
+      sourceDir = resolvedSrc;
+    }
 
     let providerId = String(input.providerId || '').trim().slice(0, 160);
     if (localOnly) {
@@ -662,6 +682,10 @@ export class DreamManager {
   startDream(id) {
     const dream = this.getDream(id);
     if (dream.status === 'running') return dream;
+    const prevLoop = this.activeLoops.get(dream.id);
+    if (prevLoop && !prevLoop.settled) {
+      throw dreamError('Previous Dream cycle is still settling. Retry in a moment.', 'DREAM_SETTLING', 409);
+    }
     if (dream.localOnly) {
       const resolved = this._resolveLocalProviderId(dream.providerId);
       if (!resolved) {
@@ -676,7 +700,7 @@ export class DreamManager {
     this._syncCaffeinate();
     this._persist();
 
-    const controller = { abort: false, timer: null };
+    const controller = { abort: false, timer: null, wake: null, settled: false };
     this.activeLoops.set(dream.id, controller);
     void this._runLoop(dream.id, controller);
     return dream;
@@ -691,8 +715,11 @@ export class DreamManager {
     const controller = this.activeLoops.get(dream.id);
     if (controller) {
       controller.abort = true;
-      if (controller.timer) clearTimeout(controller.timer);
-      this.activeLoops.delete(dream.id);
+      if (controller.timer) {
+        clearTimeout(controller.timer);
+        controller.timer = null;
+      }
+      controller.wake?.();
     }
     if (dream.status === 'running') {
       dream.status = 'paused';
@@ -744,6 +771,15 @@ export class DreamManager {
     const dream = this.getDream(id);
     await this.pauseDream(dream.id, 'Deleted');
     this.dreams.delete(dream.id);
+    const wsRoot = path.join(this.dataDir, 'dream-workspaces');
+    try {
+      const entries = await fs.readdir(wsRoot);
+      for (const name of entries) {
+        if (name === dream.id || name.startsWith(`${dream.id}-c`)) {
+          await fs.rm(path.join(wsRoot, name), { recursive: true, force: true }).catch(() => {});
+        }
+      }
+    } catch {}
     this._syncCaffeinate();
     await this._persist();
     return { deleted: true, id: dream.id };
@@ -784,10 +820,16 @@ export class DreamManager {
         const prompt = buildDreamCyclePrompt(dream, cycleIndex);
         let cycleRecord;
         try {
-          const fallbackWorkDir = path.join(this.dataDir, 'dream-workspaces', `${dream.id}-c${cycleIndex}`);
-          const workspace = dream.sourceDir || fallbackWorkDir;
-          if (!dream.sourceDir) {
-            await fs.mkdir(workspace, { recursive: true });
+          const workspace = path.join(this.dataDir, 'dream-workspaces', `${dream.id}-c${cycleIndex}`);
+          await fs.mkdir(workspace, { recursive: true });
+          if (dream.sourceDir) {
+            await fs.cp(dream.sourceDir, workspace, {
+              recursive: true,
+              filter: (src) => {
+                const base = path.basename(src);
+                return base !== '.git' && base !== 'node_modules' && base !== '.g0dc0d3';
+              },
+            });
           }
           const availableProviders = this.providers ? [...this.providers.keys()] : [...(this.runtime?.providers?.keys?.() || [])];
           const taskProviders = dream.localOnly
@@ -799,7 +841,7 @@ export class DreamManager {
             title: `☾ ${dream.title} · Cycle ${cycleIndex}`,
             objective: prompt,
             workspace,
-            ...(!dream.sourceDir ? { workspaceKind: 'conversation' } : {}),
+            workspaceKind: 'conversation',
             effort: dream.effort || 'medium',
             ...(taskProviders.length ? { providers: taskProviders } : {}),
           };
@@ -808,12 +850,27 @@ export class DreamManager {
           await this._persist();
 
           const done = await this.runtime.run(task.id);
-          const cycleCostUsd = Number(done?.usage?.costUsd ?? done?.accounting?.costUsd ?? done?.costUsd ?? 0);
+          const latest = this.runtime.store?.latestModelResponse?.(task.id);
+          const rawReply = String(latest?.text || latest?.content || latest?.summary || done?.summary || '').trim();
+          let cycleCostUsd = Number(done?.usage?.costUsd ?? done?.accounting?.costUsd ?? done?.costUsd ?? 0);
+          if ((!Number.isFinite(cycleCostUsd) || cycleCostUsd <= 0) && !dream.localOnly) {
+            const taskEvents = this.runtime.store?.getEvents?.(task.id) || [];
+            let inTok = 0, outTok = 0;
+            for (const ev of taskEvents) {
+              if (ev?.type === 'model.response' && ev.payload) {
+                inTok += Number(ev.payload.usage?.inputTokens || ev.payload.usage?.prompt_tokens || 0);
+                outTok += Number(ev.payload.usage?.outputTokens || ev.payload.usage?.completion_tokens || 0);
+              }
+            }
+            if (inTok === 0 && outTok === 0 && (prompt.length || rawReply.length)) {
+              inTok = Math.ceil(prompt.length / 4);
+              outTok = Math.ceil(rawReply.length / 4);
+            }
+            cycleCostUsd = ((inTok * 2.5) + (outTok * 10.0)) / 1_000_000;
+          }
           if (Number.isFinite(cycleCostUsd) && cycleCostUsd > 0) {
             dream.spentUsd = Math.round(((Number(dream.spentUsd) || 0) + cycleCostUsd) * 100000) / 100000;
           }
-          const latest = this.runtime.store?.latestModelResponse?.(task.id);
-          const rawReply = String(latest?.text || latest?.content || latest?.summary || done?.summary || '').trim();
           const snippet = rawReply.slice(0, 900);
           const summaryLine = rawReply.split(/\r?\n/).find(l => l.trim().length > 8)?.replace(/^#+\s*/, '').slice(0, 180) || 'Cycle completed.';
 
@@ -862,15 +919,23 @@ export class DreamManager {
         if (controller.abort) break;
         const cooldownMs = dream.pace === 'full_send' ? 3000 : 25000;
         await new Promise((resolve) => {
+          controller.wake = () => {
+            controller.wake = null;
+            resolve();
+          };
           controller.timer = setTimeout(() => {
             controller.timer = null;
-            resolve();
+            controller.wake?.();
           }, cooldownMs);
           controller.timer.unref?.();
         });
       }
     } finally {
-      this.activeLoops.delete(id);
+      controller.settled = true;
+      controller.wake = null;
+      if (this.activeLoops.get(id) === controller) {
+        this.activeLoops.delete(id);
+      }
       this._syncCaffeinate();
     }
   }
@@ -878,7 +943,11 @@ export class DreamManager {
   async shutdown() {
     for (const [id, controller] of this.activeLoops.entries()) {
       controller.abort = true;
-      if (controller.timer) clearTimeout(controller.timer);
+      if (controller.timer) {
+        clearTimeout(controller.timer);
+        controller.timer = null;
+      }
+      controller.wake?.();
       const d = this.dreams.get(id);
       if (d && d.status === 'running') {
         d.status = 'paused';

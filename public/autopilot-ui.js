@@ -41,13 +41,24 @@
       countdownTimer = setInterval(() => {
         const curTask = window.G0DApp?.getSelectedData?.()?.task;
         if (curTask?.autopilot?.active) renderBanner(curTask);
-        // Refresh sidebar countdown badges cleanly even when /api/state returns 304
-        if (typeof window.G0DApp?.renderTasks === 'function') {
+        // Update sidebar countdown badges in place (preserves keyboard focus even on 304 polls)
+        const stNow = window.G0DApp?.getState?.();
+        const tasksNow = Array.isArray(stNow?.tasks) ? stNow.tasks : [];
+        let missingBadge = false;
+        for (const t of tasksNow) {
+          if (!t?.autopilot?.active) continue;
+          const badge = document.querySelector(`[data-task-row="${CSS.escape(t.id)}"] .task-autopilot-badge`);
+          if (badge) {
+            badge.textContent = `∞ ${formatRemaining(t.autopilot.expiresAt)}`;
+          } else {
+            missingBadge = true;
+          }
+        }
+        if (missingBadge && typeof window.G0DApp?.renderTasks === 'function') {
           window.G0DApp.renderTasks();
         }
-        const stNow = window.G0DApp?.getState?.();
         const stillAny = Boolean(
-          stNow?.tasks?.some(t => t?.autopilot?.active) ||
+          tasksNow.some(t => t?.autopilot?.active) ||
           curTask?.autopilot?.active
         );
         if (!stillAny && countdownTimer) {
@@ -314,6 +325,7 @@
 
   window.G0DAutopilot = Object.freeze({
     formatRemaining,
+    hasReadyTwinProfile,
     renderBanner,
     open,
     quickStart,

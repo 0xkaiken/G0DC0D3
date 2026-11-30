@@ -188,9 +188,23 @@ export async function assertBrowserUrlDnsAllowed(rawUrl, outboundOpts = {}) {
   if (!Array.isArray(records) || !records.length) {
     throw fault('SSRF_BLOCKED', `DNS returned no records for "${host}"; failing closed.`);
   }
+  const privacy = outboundOpts?.privacy || DEFAULT_PRIVACY_SETTINGS;
+  const scopeDeny = Array.isArray(privacy?.scopeDeny) ? privacy.scopeDeny : [];
   for (const rec of records) {
     if (rec?.address && (isBlockedPrivateHost(rec.address) || isLoopbackHost(rec.address))) {
       throw fault('SSRF_BLOCKED', `Blocked DNS resolution of "${host}" to private/loopback address in contained browser.`);
+    }
+    if (rec?.address && scopeDeny.length) {
+      const checkIps = [rec.address];
+      const mapped = decodeBrowserMappedIpv4(rec.address);
+      if (mapped) checkIps.push(mapped);
+      for (const ip of checkIps) {
+        const ipUrl = ip.includes(':') ? `http://[${ip}]/` : `http://${ip}/`;
+        const scope = checkTargetScope(ipUrl, { ...privacy, scopeAllow: [], scopeDeny });
+        if (!scope.allowed) {
+          throw fault('SCOPE_DENIED', `Blocked DNS resolution of "${host}" to scope-denied IP (${ip}): ${scope.reason || 'denied by scope policy'}.`);
+        }
+      }
     }
   }
   return safeUrl;
@@ -1294,6 +1308,22 @@ export class BrowserPool {
       this.sessions.delete(taskId);
       await existing.close().catch(() => {});
     }
+    const MAX_SESSIONS = 4;
+    if (this.sessions.size >= MAX_SESSIONS) {
+      let victimId = null;
+      let oldestAt = Infinity;
+      for (const [id, sess] of this.sessions.entries()) {
+        if (id === taskId) continue;
+        if (this.takeoverGates.get(id)?.active) continue;
+        const t = Number(sess?.lastUsedAt || 0);
+        if (t < oldestAt) { oldestAt = t; victimId = id; }
+      }
+      if (victimId) {
+        const victim = this.sessions.get(victimId);
+        this.sessions.delete(victimId);
+        await victim?.close?.().catch(() => {});
+      }
+    }
     const binaryPath = await findChromiumBinary();
     if (!binaryPath) {
       throw fault('BROWSER_UNAVAILABLE', 'No Chromium-compatible browser (Chrome, Brave, Chromium, Edge, Arc) was found. Set G0D_BROWSER_PATH to configure one.');
@@ -1422,53 +1452,54 @@ export class BrowserPool {
   }
 
   async interact(taskId, action = {}, outboundOpts = {}) {
-    await this._waitTransition(taskId);
-    const session = this.sessions.get(taskId);
-    if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task.');
-    if (outboundOpts && Object.keys(outboundOpts).length) session.activeOutboundOpts = outboundOpts;
-    session.touch();
-    const kind = String(action.kind || '').toLowerCase();
-    if (kind === 'click') {
-      const x = Math.max(0, Math.round(Number(action.x) || 0));
-      const y = Math.max(0, Math.round(Number(action.y) || 0));
-      await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', clickCount: 0 });
-      await session.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
-      await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
-      await new Promise(r => setTimeout(r, 120));
-      await session.captureScreenshot().catch(() => {});
-      return { ok: true, kind: 'click', x, y, status: this.getStatus(taskId) };
-    }
-    if (kind === 'type') {
-      const text = String(action.text || '').slice(0, 1000);
-      if (text) await session.send('Input.insertText', { text });
-      await new Promise(r => setTimeout(r, 80));
-      await session.captureScreenshot().catch(() => {});
-      return { ok: true, kind: 'type', length: text.length, status: this.getStatus(taskId) };
-    }
-    if (kind === 'key') {
-      const key = String(action.key || 'Enter').slice(0, 32);
-      const spec = parseKeySpec(key);
-      await session.send('Input.dispatchKeyEvent', { type: 'keyDown', ...spec });
-      await session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...spec });
-      await new Promise(r => setTimeout(r, 80));
-      await session.captureScreenshot().catch(() => {});
-      return { ok: true, kind: 'key', key, status: this.getStatus(taskId) };
-    }
-    if (kind === 'scroll') {
-      const x = Math.max(0, Math.round(Number(action.x) || 640));
-      const y = Math.max(0, Math.round(Number(action.y) || 400));
-      const deltaY = Math.max(-1600, Math.min(1600, Math.round(Number(action.deltaY) || 240)));
-      await session.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY });
-      await new Promise(r => setTimeout(r, 120));
-      await session.captureScreenshot().catch(() => {});
-      return { ok: true, kind: 'scroll', deltaY, status: this.getStatus(taskId) };
-    }
-    if (kind === 'navigate' && typeof action.url === 'string') {
-      assertBrowserUrlAllowed(action.url, outboundOpts);
-      await session.open({ url: action.url, waitMs: 300 }, outboundOpts);
-      return { ok: true, kind: 'navigate', url: session.lastUrl, status: this.getStatus(taskId) };
-    }
-    throw fault('INVALID_INTERACT', 'Unsupported browser interaction kind.');
+    return this._serialize(taskId, async () => {
+      const session = this.sessions.get(taskId);
+      if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task.');
+      if (outboundOpts && Object.keys(outboundOpts).length) session.activeOutboundOpts = outboundOpts;
+      session.touch();
+      const kind = String(action.kind || '').toLowerCase();
+      if (kind === 'click') {
+        const x = Math.max(0, Math.round(Number(action.x) || 0));
+        const y = Math.max(0, Math.round(Number(action.y) || 0));
+        await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', clickCount: 0 });
+        await session.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+        await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+        await new Promise(r => setTimeout(r, 120));
+        await session.captureScreenshot().catch(() => {});
+        return { ok: true, kind: 'click', x, y, status: this.getStatus(taskId) };
+      }
+      if (kind === 'type') {
+        const text = String(action.text || '').slice(0, 1000);
+        if (text) await session.send('Input.insertText', { text });
+        await new Promise(r => setTimeout(r, 80));
+        await session.captureScreenshot().catch(() => {});
+        return { ok: true, kind: 'type', length: text.length, status: this.getStatus(taskId) };
+      }
+      if (kind === 'key') {
+        const key = String(action.key || 'Enter').slice(0, 32);
+        const spec = parseKeySpec(key);
+        await session.send('Input.dispatchKeyEvent', { type: 'keyDown', ...spec });
+        await session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...spec });
+        await new Promise(r => setTimeout(r, 80));
+        await session.captureScreenshot().catch(() => {});
+        return { ok: true, kind: 'key', key, status: this.getStatus(taskId) };
+      }
+      if (kind === 'scroll') {
+        const x = Math.max(0, Math.round(Number(action.x) || 640));
+        const y = Math.max(0, Math.round(Number(action.y) || 400));
+        const deltaY = Math.max(-1600, Math.min(1600, Math.round(Number(action.deltaY) || 240)));
+        await session.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY });
+        await new Promise(r => setTimeout(r, 120));
+        await session.captureScreenshot().catch(() => {});
+        return { ok: true, kind: 'scroll', deltaY, status: this.getStatus(taskId) };
+      }
+      if (kind === 'navigate' && typeof action.url === 'string') {
+        assertBrowserUrlAllowed(action.url, outboundOpts);
+        await session.open({ url: action.url, waitMs: 300 }, outboundOpts);
+        return { ok: true, kind: 'navigate', url: session.lastUrl, status: this.getStatus(taskId) };
+      }
+      throw fault('INVALID_INTERACT', 'Unsupported browser interaction kind.');
+    });
   }
 
   async getGrounding(taskId) {
@@ -1673,8 +1704,10 @@ export class BrowserPool {
     await this._waitIfTakeover(taskId, signal);
     // Validate URL before even launching a browser process!
     assertBrowserUrlAllowed(args?.url, outboundOpts);
-    const session = await this._getOrCreate(taskId, args?.viewport);
-    return await session.open(args, outboundOpts);
+    return this._serialize(taskId, async () => {
+      const session = await this._launchSession(taskId, args?.viewport);
+      return await session.open(args, outboundOpts);
+    });
   }
 
   async snapshot(taskId, args, { signal = null } = {}) {
@@ -1694,10 +1727,11 @@ export class BrowserPool {
 
   async act(taskId, args, outboundOpts, { signal = null } = {}) {
     await this._waitIfTakeover(taskId, signal);
-    await this._waitTransition(taskId);
-    const session = this.sessions.get(taskId);
-    if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
-    return await session.act(args, outboundOpts);
+    return this._serialize(taskId, async () => {
+      const session = this.sessions.get(taskId);
+      if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
+      return await session.act(args, outboundOpts);
+    });
   }
 
   async screenshot(taskId, args, { signal = null } = {}) {
@@ -1720,10 +1754,11 @@ export class BrowserPool {
 
   async evaluate(taskId, args, outboundOpts = {}, { signal = null } = {}) {
     await this._waitIfTakeover(taskId, signal);
-    await this._waitTransition(taskId);
-    const session = this.sessions.get(taskId);
-    if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
-    return await session.evaluate(args, outboundOpts);
+    return this._serialize(taskId, async () => {
+      const session = this.sessions.get(taskId);
+      if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
+      return await session.evaluate(args, outboundOpts);
+    });
   }
 
   closeSession(taskId, { resetPreferences = false } = {}) {

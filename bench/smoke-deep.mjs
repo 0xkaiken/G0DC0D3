@@ -1443,7 +1443,8 @@ try {
       const tel = await ev(`window.__smokeTelemetry || { errors: [], rejections: [], csp: [] }`);
       const cdpStatus = pool.getStatus(sid);
       const cdpErrors = (cdpStatus.consoleErrors || []).filter(
-        (e) => (e.level === 'error' || e.level === 'network') && !/400/.test(String(e.message || '')) // exclude intentional Layer 10 poisoning 400 test if logged
+        (e) => (e.level === 'error' || e.level === 'network')
+          && !(/\/api\/memories?\b.*400|400.*\/api\/memories?\b/i.test(String(e.message || '')))
       );
       assert.deepEqual(tel.csp, [], `CSP violations detected: ${tel.csp.join(' | ')}`);
       assert.deepEqual(tel.errors, [], `Uncaught window errors detected: ${tel.errors.join(' | ')}`);
@@ -1587,11 +1588,13 @@ try {
   await runCheck('Layer 4 · Static Asset Gzip Compression + ETag/304 Cache Gate', async () => {
     const r1 = await fetch(`${baseUrl}/app.js`, { headers: { 'accept-encoding': 'gzip' } });
     assert.equal(r1.status, 200);
+    const enc = r1.headers.get('content-encoding') || '';
+    assert.equal(enc, 'gzip', `Expected content-encoding: gzip, got "${enc}"`);
     const etag = r1.headers.get('etag');
     assert.ok(etag, 'ETag header must be present');
     const r2 = await fetch(`${baseUrl}/app.js`, { headers: { 'if-none-match': etag } });
     assert.equal(r2.status, 304, 'Repeat load with matching ETag must return 304');
-    return `etag=${etag} · 304 verified`;
+    return `gzip verified · etag=${etag} · 304 verified`;
   });
 
   console.log('\nGODMODƎ Deep !SMOKE Gauntlet Scoreboard');

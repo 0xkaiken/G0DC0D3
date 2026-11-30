@@ -337,7 +337,7 @@ body[data-app-mode="godmode"] .welcome-mode-sub { display: none !important; }
   border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
   background: transparent;
   color: var(--muted);
-  font-family: var(--sans);
+  font-family: var(--font);
   font-size: .75rem;
   line-height: 1;
   cursor: pointer;
@@ -375,7 +375,7 @@ button.live-rail-thought {
 button.live-rail-thought:hover {
   color: var(--text);
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--accent, #a78bfa) 55%, transparent);
+  text-decoration-color: color-mix(in srgb, var(--signal, #a78bfa) 55%, transparent);
   text-underline-offset: 2px;
 }
 /* Composer */

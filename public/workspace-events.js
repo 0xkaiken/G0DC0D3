@@ -51,10 +51,10 @@ document.addEventListener('keydown', (event) => {
   const items = [...menu.querySelectorAll('[role="menuitem"]:not([disabled])')];
   if (!items.length) return;
   const idx = items.indexOf(document.activeElement);
-  if (event.key === 'ArrowDown') {
+  if (event.key === 'ArrowDown' || (event.key === 'ArrowRight' && document.activeElement?.classList?.contains('task-row-ap-chip'))) {
     event.preventDefault();
     items[(idx + 1) % items.length]?.focus();
-  } else if (event.key === 'ArrowUp') {
+  } else if (event.key === 'ArrowUp' || (event.key === 'ArrowLeft' && document.activeElement?.classList?.contains('task-row-ap-chip'))) {
     event.preventDefault();
     items[(idx - 1 + items.length) % items.length]?.focus();
   } else if (event.key === 'Home') {

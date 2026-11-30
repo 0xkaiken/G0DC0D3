@@ -526,7 +526,16 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             check.environment = probeEnv
             check.standardOutput = FileHandle.nullDevice
             check.standardError = FileHandle.nullDevice
-            do { try check.run(); check.waitUntilExit(); if check.terminationStatus == 0 { return check.executableURL! } } catch { continue }
+            do {
+                try check.run()
+                let probeDone = DispatchSemaphore(value: 0)
+                check.terminationHandler = { _ in probeDone.signal() }
+                if probeDone.wait(timeout: .now() + 5.0) == .timedOut {
+                    check.terminate()
+                    continue
+                }
+                if check.terminationStatus == 0 { return check.executableURL! }
+            } catch { continue }
         }
         throw NSError(domain: "G0DC0D3", code: 1, userInfo: [NSLocalizedDescriptionKey: "Node.js 22.13 or newer with node:sqlite is required. Install a supported Node version, or launch with G0D_NODE_BINARY pointing to its executable. No model credentials are bundled with this app."])
     }

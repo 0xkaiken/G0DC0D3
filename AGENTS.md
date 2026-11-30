@@ -70,5 +70,5 @@
 ## 3. Mandatory Verification Gates (Run Sequentially — Never Concurrently)
 
 1. `npm test` — Full unit, security, replay, and real loopback wire integration suite.
-2. `npm run smoke:deep` — 20-layer Playwright Chromium E2E gauntlet (11-theme WCAG, 3 viewports, Layer 14b Autopilot/Brands/Voice DOM, Layer 15 zero CSP/console/network errors).
+2. `npm run smoke:deep` — 20-check raw-CDP headless Chromium E2E gauntlet (`src/browser-env.mjs`: 11-theme WCAG, 3 viewports, Layer 14b Autopilot/Brands/Voice DOM, Layer 15 zero CSP/console/network errors).
 3. `npm run desktop:build` — Native Swift compilation & signed `dist/G0DM0D3.app` bundle.

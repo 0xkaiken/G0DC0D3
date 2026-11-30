@@ -1433,7 +1433,7 @@
   padding: 3px 9px;
   cursor: pointer;
 }
-.diff-mode-btn.active { background: var(--accent-soft, rgba(139, 92, 246, 0.2)); color: var(--text); font-weight: 600; }
+.diff-mode-btn.active { background: color-mix(in srgb, var(--signal) 20%, transparent); color: var(--text); font-weight: 600; }
 .diff-line .diff-text.hljs, .diff-split-cell .diff-text.hljs { background: transparent; padding: 0; }
 .diff-word-add { background: rgba(34, 197, 94, 0.32); color: inherit; border-radius: 3px; padding: 0 1px; }
 .diff-word-del { background: rgba(239, 68, 68, 0.32); color: inherit; border-radius: 3px; padding: 0 1px; }

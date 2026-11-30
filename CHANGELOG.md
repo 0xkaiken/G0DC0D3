@@ -29,5 +29,8 @@ All notable changes to **G0DC0D3 (`GODMODƎ` / `GODCODƎ`)** are documented in t
   - Added `-framework NaturalLanguage` to `scripts/package-macos.sh`, reset `webContentRestarts` on successful WebKit load in `native/main.swift`, and fail-closed `IOPlatformUUID` key derivation in `native/ProviderKeychain.swift`.
   - Modularized backend (`src/*.mjs` all <2K LOC) and frontend (`public/*.js` all <2.5K LOC) with O(1) `/api/state` fingerprint caching and zero inline `style=` CSP compliance.
 
+## [0.3.3 – 0.3.5] — 2026-11-24 to 2026-11-29
+- **Loops & Overnight Dreams** (Local-Only `$0` hardware advisor + `caffeinate` integration), **North Star AutoResearch**, **Memory & Data Command Center** (inline edit, pin/mute, capture policy, bulk actions), **Master Model Brands**, **SQLite `task_snapshots` split & O(1) `/api/state` ETag/304 cache**, **Anthropic/OpenAI native multi-turn prefix-stable replay**, and **300 KiB / 2,500-file repo scalability hardening**.
+
 ## [0.3.2] — 2026-11-20
 - Initial public release of **Conclave 2.0**, **ACP v1** multi-harness coordination, **HyperTuner** Empirical-Bayes layer, **◈ Visualize** sandboxed sidecar dashboards, **Live Browser 2.0** CDP mirror with Human Takeover, **Brain 2.0** FTS5 + vector memory, and **System Lab**.
