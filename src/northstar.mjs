@@ -403,21 +403,26 @@ function fileMatchesAllowlist(relPath, allowlist) {
 
 const SENSITIVE_SNAPSHOT_FILE_RX = /^(?:\.env(?:\..+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|.*\.jks|.*credentials.*\.json|.*\.npmrc|.*\.netrc)$/i;
 
-async function copyWorkspaceSnapshot(srcDir, dstDir) {
+async function copyWorkspaceSnapshot(srcDir, dstDir, budget = { files: 0, bytes: 0, maxFiles: 4000, maxBytes: 128 * 1024 * 1024 }) {
+  if (budget.files >= budget.maxFiles || budget.bytes >= budget.maxBytes) return;
   await fs.mkdir(dstDir, { recursive: true });
   const entries = await fs.readdir(srcDir, { withFileTypes: true });
   for (const entry of entries) {
+    if (budget.files >= budget.maxFiles || budget.bytes >= budget.maxBytes) break;
     if (entry.isSymbolicLink()) continue;
     if (['.git', 'node_modules', '.g0dc0d3', 'dist', '.next', '.venv', '__pycache__', '.ssh', '.aws', '.gnupg'].includes(entry.name)) continue;
     if (SENSITIVE_SNAPSHOT_FILE_RX.test(entry.name)) continue;
     const src = path.join(srcDir, entry.name);
     const dst = path.join(dstDir, entry.name);
     if (entry.isDirectory()) {
-      await copyWorkspaceSnapshot(src, dst);
+      await copyWorkspaceSnapshot(src, dst, budget);
     } else if (entry.isFile()) {
       const st = await fs.lstat(src).catch(() => null);
       if (!st || st.isSymbolicLink() || st.size > 8 * 1024 * 1024) continue;
+      if (budget.bytes + st.size > budget.maxBytes) continue;
       await fs.copyFile(src, dst);
+      budget.files += 1;
+      budget.bytes += st.size;
     }
   }
 }

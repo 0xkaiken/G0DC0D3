@@ -103,6 +103,7 @@ export class ConversationAutopilotManager {
     this.tickMs = Math.max(250, Number(tickMs) || 2500);
     this._inFlight = new Set();
     this._activeIds = new Set();
+    this._configuredIds = new Set();
     this._timer = null;
     this._closed = false;
     if (startTimer) this.start();
@@ -113,8 +114,12 @@ export class ConversationAutopilotManager {
    * interrupted loops never auto-resume unsupervised.
    */
   init() {
+    this._configuredIds.clear();
     const summaries = this.runtime?.store?.listTaskSummaries?.() || [];
     for (const task of summaries) {
+      if (task?.autopilot && !task.crewMember) {
+        this._configuredIds.add(task.id);
+      }
       if (task?.autopilot?.active && !task.crewMember) {
         try {
           this.stop(task.id, {
@@ -163,10 +168,8 @@ export class ConversationAutopilotManager {
   }
 
   summary() {
-    // Fast O(1) active count + summary scan via listTaskSummaries (never hydrates task_snapshots).
-    const all = this.listTasks();
-    const active = all.filter(item => item.autopilot?.active).length;
-    return { running: active, total: all.length };
+    // True O(1) in-memory summary — zero SQLite scans on /api/state polls.
+    return { running: this._activeIds.size, total: this._configuredIds.size };
   }
 
   configure(taskId, input = {}, { source = 'user' } = {}) {
@@ -220,6 +223,7 @@ export class ConversationAutopilotManager {
       }
     );
     this._activeIds.add(updated.id);
+    this._configuredIds.add(updated.id);
 
     if (source !== 'agent_tool' && SETTLED_TASK_STATUSES.has(updated.status) && !this.runtime.runs.has(updated.id)) {
       setTimeout(() => {
@@ -312,6 +316,14 @@ export class ConversationAutopilotManager {
   async _runStopCommandCheck(task, ap) {
     const cmd = String(ap.stopCommand || '').trim();
     if (!cmd || !task.workspace || !task.execution?.enabled) return null;
+    if (task.planMode) {
+      return {
+        ok: false,
+        exitCode: null,
+        blocked: true,
+        summary: 'Stop command skipped while Plan Mode (read-only) is active.',
+      };
+    }
     // Correct signature: evaluatePermission(rules, toolName, args) -> { action, rule, target, reason }
     const rules = Array.isArray(task.permissionRules)
       ? task.permissionRules

@@ -356,7 +356,7 @@ export class Store {
   searchEvents(taskId, { query = '', afterSeq = 0, limit = 10 } = {}) {
     // Search only this task. Exclude retrieval traffic so earlier excerpts do not
     // recursively become the principal search results.
-    const rows = this.db.prepare(`SELECT id, seq, json_extract(data,'$.type') AS type,
+    const rows = this._stmt(`SELECT id, seq, json_extract(data,'$.type') AS type,
       json_extract(data,'$.time') AS time, length(data) AS total_chars,
       CASE WHEN ?='' THEN 1 ELSE MAX(1,instr(lower(data),lower(?))-120) END AS snippet_start,
       substr(data,CASE WHEN ?='' THEN 1 ELSE MAX(1,instr(lower(data),lower(?))-120) END,1600) AS snippet
@@ -475,7 +475,7 @@ export class Store {
   }
   _sourceWithBackup(record) {
     if (!record) return record;
-    const backup = safeParse(this.db.prepare('SELECT data FROM source_application_backups WHERE id=?').get(record.id));
+    const backup = safeParse(this._stmt('SELECT data FROM source_application_backups WHERE id=?').get(record.id));
     if (Array.isArray(backup)) {
       const byPath = new Map(backup.map(file => [file.path, file]));
       record.files = record.files.map(file => {
@@ -485,23 +485,23 @@ export class Store {
     }
     return record;
   }
-  getSourceApplication(id) { return this._sourceWithBackup(parse(this.db.prepare('SELECT data FROM source_applications WHERE id=?').get(id))); }
+  getSourceApplication(id) { return this._sourceWithBackup(parse(this._stmt('SELECT data FROM source_applications WHERE id=?').get(id))); }
   getSourceApplications(taskId) {
     return this.getSourceApplicationSummaries(taskId).map(record => this._sourceWithBackup(record));
   }
   getSourceApplicationSummaries(taskId) {
-    return (taskId ? this.db.prepare('SELECT data FROM source_applications WHERE task_id=? ORDER BY rowid').all(taskId) : this.db.prepare('SELECT data FROM source_applications ORDER BY rowid').all()).map(parse);
+    return (taskId ? this._stmt('SELECT data FROM source_applications WHERE task_id=? ORDER BY rowid').all(taskId) : this._stmt('SELECT data FROM source_applications ORDER BY rowid').all()).map(parse);
   }
   putSourceApplication(application, eventType) {
     return this.transaction(() => {
       // Commit the immutable originals once. Updating progress or polling the
       // receipt must not rewrite or load every source file on every step.
       const hasContentPayload = Array.isArray(application.files) && application.files.some(f => Object.hasOwn(f, 'before') || Object.hasOwn(f, 'after'));
-      if (hasContentPayload && !this.db.prepare('SELECT id FROM source_application_backups WHERE id=?').get(application.id)) {
-        this.db.prepare('INSERT INTO source_application_backups(id,data) VALUES(?,?)').run(application.id, json(application.files.map(({ path, before, after }) => ({ path, before, after }))));
+      if (hasContentPayload && !this._stmt('SELECT id FROM source_application_backups WHERE id=?').get(application.id)) {
+        this._stmt('INSERT INTO source_application_backups(id,data) VALUES(?,?)').run(application.id, json(application.files.map(({ path, before, after }) => ({ path, before, after }))));
       }
       const metadata = { ...application, files: application.files.map(({ before, after, observed, ...file }) => ({ ...file, ...(observed ? { observed: { hash: observed.hash, mode: observed.mode, identity: observed.identity, parents: observed.parents } } : {}) })) };
-      this.db.prepare('INSERT INTO source_applications(id,task_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(application.id, application.taskId, json(metadata));
+      this._stmt('INSERT INTO source_applications(id,task_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(application.id, application.taskId, json(metadata));
       if (eventType) this._appendEvent(application.taskId, eventType, { applicationId: application.id, status: application.status, files: application.files.map(({ path, state }) => ({ path, state })), error: application.error || null });
       return application;
     });
@@ -528,24 +528,24 @@ export class Store {
   }
   recordStrategyLearning(key, observation) {
     return this.transaction(() => {
-      if (this.db.prepare('SELECT key FROM learned_events WHERE key=?').get(key)) return this.getLearning();
+      if (this._stmt('SELECT key FROM learned_events WHERE key=?').get(key)) return this.getLearning();
       const learning = applyStrategyObservation(this.getLearning(), observation);
-      this.db.prepare("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
-      this.db.prepare('INSERT INTO learned_events(key) VALUES(?)').run(key);
+      this._stmt("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
+      this._stmt('INSERT INTO learned_events(key) VALUES(?)').run(key);
       return learning;
     });
   }
   recordRefusalPattern(pattern) {
     return this.transaction(() => {
       const learning = applyLearnedRefusalPattern(this.getLearning(), pattern);
-      this.db.prepare("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
+      this._stmt("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
       return learning;
     });
   }
   deleteRefusalPattern(signature = null) {
     return this.transaction(() => {
       const learning = removeLearnedRefusalPattern(this.getLearning(), signature);
-      this.db.prepare("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
+      this._stmt("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
       return learning;
     });
   }
@@ -555,62 +555,62 @@ export class Store {
       if (domain && (signal === 'pin' || signal === 'demote')) {
         learning = applyDomainOutcome(learning, { domain, providerId, outcome: signal === 'pin' ? 'prefer' : 'demote' });
       }
-      this.db.prepare("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
+      this._stmt("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
       return learning;
     });
   }
   recordDomainOutcome(outcome) {
     return this.transaction(() => {
       const learning = applyDomainOutcome(this.getLearning(), outcome);
-      this.db.prepare("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
+      this._stmt("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
       return learning;
     });
   }
   resetDomainElo() {
     return this.transaction(() => {
       const learning = { ...this.getLearning(), domainElo: {}, updatedAt: new Date().toISOString() };
-      this.db.prepare("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
+      this._stmt("INSERT INTO local_state(key,data) VALUES('learning',?) ON CONFLICT(key) DO UPDATE SET data=excluded.data").run(json(learning));
       return learning;
     });
   }
   resetLearning() {
     return this.transaction(() => {
-      this.db.prepare("DELETE FROM local_state WHERE key='learning'").run();
-      this.db.prepare('DELETE FROM learned_events').run();
+      this._stmt("DELETE FROM local_state WHERE key='learning'").run();
+      this._stmt('DELETE FROM learned_events').run();
       return this.getLearning();
     });
   }
-  getOperations(taskId) { return this.db.prepare('SELECT data FROM operations WHERE task_id=? ORDER BY rowid').all(taskId).map(parse); }
+  getOperations(taskId) { return this._stmt('SELECT data FROM operations WHERE task_id=? ORDER BY rowid').all(taskId).map(parse); }
   putOperation(operation, eventType, eventData) {
     return this.transaction(() => {
-      this.db.prepare('INSERT INTO operations(id,task_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(operation.id, operation.taskId, json(operation));
+      this._stmt('INSERT INTO operations(id,task_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(operation.id, operation.taskId, json(operation));
       if (eventType) this._appendEvent(operation.taskId, eventType, eventData || { operationId: operation.id, name: operation.name, status: operation.status });
       return operation;
     });
   }
   deletePreparedOperation(id) {
     return this.transaction(() => {
-      this.db.prepare("DELETE FROM operations WHERE id=? AND json_extract(data,'$.status')='prepared'").run(id);
+      this._stmt("DELETE FROM operations WHERE id=? AND json_extract(data,'$.status')='prepared'").run(id);
     });
   }
   _purgeSingleTaskRows(taskId) {
-    const apps = this.db.prepare('SELECT id FROM source_applications WHERE task_id=?').all(taskId);
+    const apps = this._stmt('SELECT id FROM source_applications WHERE task_id=?').all(taskId);
     for (const row of apps) {
-      this.db.prepare('DELETE FROM source_application_backups WHERE id=?').run(row.id);
+      this._stmt('DELETE FROM source_application_backups WHERE id=?').run(row.id);
     }
-    this.db.prepare('DELETE FROM source_applications WHERE task_id=?').run(taskId);
-    this.db.prepare('DELETE FROM crews WHERE parent_id=?').run(taskId);
-    this.db.prepare('DELETE FROM operations WHERE task_id=?').run(taskId);
-    this.db.prepare('DELETE FROM events WHERE task_id=?').run(taskId);
-    this.db.prepare('DELETE FROM task_snapshots WHERE task_id=?').run(taskId);
-    this.db.prepare('DELETE FROM tasks WHERE id=?').run(taskId);
+    this._stmt('DELETE FROM source_applications WHERE task_id=?').run(taskId);
+    this._stmt('DELETE FROM crews WHERE parent_id=?').run(taskId);
+    this._stmt('DELETE FROM operations WHERE task_id=?').run(taskId);
+    this._stmt('DELETE FROM events WHERE task_id=?').run(taskId);
+    this._stmt('DELETE FROM task_snapshots WHERE task_id=?').run(taskId);
+    this._stmt('DELETE FROM tasks WHERE id=?').run(taskId);
   }
   purgeTask(taskId) {
     return this.transaction(() => {
       const task = this.getTask(taskId);
       if (!task) return { deleted: false, task: null };
       // Recursively purge any child crew worker tasks so transcripts never orphan in SQLite.
-      const children = this.db.prepare("SELECT id FROM tasks WHERE json_extract(data,'$.crewMember.parentId')=?").all(taskId);
+      const children = this._stmt("SELECT id FROM tasks WHERE json_extract(data,'$.crewMember.parentId')=?").all(taskId);
       for (const child of children) {
         if (child?.id && child.id !== taskId) this._purgeSingleTaskRows(child.id);
       }
@@ -623,32 +623,32 @@ export class Store {
     try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
   }
   listScheduledJobs() {
-    return this.db.prepare('SELECT data FROM scheduled_jobs ORDER BY rowid DESC').all().map(safeParse).filter(Boolean);
+    return this._stmt('SELECT data FROM scheduled_jobs ORDER BY rowid DESC').all().map(safeParse).filter(Boolean);
   }
   getScheduledJob(id) {
-    return safeParse(this.db.prepare('SELECT data FROM scheduled_jobs WHERE id=?').get(id));
+    return safeParse(this._stmt('SELECT data FROM scheduled_jobs WHERE id=?').get(id));
   }
   putScheduledJob(job) {
     return this.transaction(() => {
-      this.db.prepare('INSERT INTO scheduled_jobs(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(job.id, json(job));
+      this._stmt('INSERT INTO scheduled_jobs(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(job.id, json(job));
       return job;
     });
   }
   deleteScheduledJob(id) {
     return this.transaction(() => {
-      this.db.prepare('DELETE FROM scheduled_runs WHERE job_id=?').run(id);
-      this.db.prepare('DELETE FROM scheduled_jobs WHERE id=?').run(id);
+      this._stmt('DELETE FROM scheduled_runs WHERE job_id=?').run(id);
+      this._stmt('DELETE FROM scheduled_jobs WHERE id=?').run(id);
       return true;
     });
   }
   listScheduledRuns(jobId, limit = 25) {
     const cap = Math.max(1, Math.min(200, Number(limit) || 25));
-    return this.db.prepare('SELECT data FROM scheduled_runs WHERE job_id=? ORDER BY started_at DESC, rowid DESC LIMIT ?').all(jobId, cap).map(safeParse).filter(Boolean);
+    return this._stmt('SELECT data FROM scheduled_runs WHERE job_id=? ORDER BY started_at DESC, rowid DESC LIMIT ?').all(jobId, cap).map(safeParse).filter(Boolean);
   }
   putScheduledRun(run) {
     return this.transaction(() => {
-      this.db.prepare('INSERT INTO scheduled_runs(id,job_id,started_at,data) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET started_at=excluded.started_at, data=excluded.data').run(run.id, run.jobId, run.startedAt || new Date().toISOString(), json(run));
-      this.db.prepare('DELETE FROM scheduled_runs WHERE job_id=? AND id NOT IN (SELECT id FROM scheduled_runs WHERE job_id=? ORDER BY started_at DESC, rowid DESC LIMIT 200)').run(run.jobId, run.jobId);
+      this._stmt('INSERT INTO scheduled_runs(id,job_id,started_at,data) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET started_at=excluded.started_at, data=excluded.data').run(run.id, run.jobId, run.startedAt || new Date().toISOString(), json(run));
+      this._stmt('DELETE FROM scheduled_runs WHERE job_id=? AND id NOT IN (SELECT id FROM scheduled_runs WHERE job_id=? ORDER BY started_at DESC, rowid DESC LIMIT 200)').run(run.jobId, run.jobId);
       return run;
     });
   }

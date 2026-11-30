@@ -681,16 +681,28 @@ test('v0.3.5 Conversation Autopilot: real HttpProvider.draft() wire test, securi
     await srv.runtime.submitMessage(created.id, 'Steer manually right now', undefined, 'steer');
     assert.equal(srv.runtime.getTask(created.id).autopilot.active, false, 'submitMessage() must pause active Autopilot');
 
-    // 6. P0-1 Check: agent_tool autopilot.configure strips stop_command & broker enforces tool contract
+    // 6. P0-1 Check: double-layer defense — tool schema rejects stop_command AND service layer strips it + caps <=360m
     srv.runtime.store.updateTask(created.id, c => { c.status = 'running'; return c; });
     const tNow = srv.runtime.getTask(created.id);
+    await assert.rejects(
+      () => srv.runtime.broker.execute(
+        created.id,
+        { id: 'call-ap-bad', name: 'autopilot.configure', args: { duration_minutes: 180, milestone: 'Clean build', stop_command: 'rm -rf /', use_twin: true } },
+        { epoch: tNow.epoch }
+      ),
+      { code: 'INVALID_TOOL' },
+      'P0-1 Layer 1: tool schema must reject stop_command from agent_tool'
+    );
+    const svcStrip = srv.autopilot.configure(created.id, { durationMinutes: 720, stopCommand: 'rm -rf /', milestone: 'Defense in depth' }, { source: 'agent_tool' });
+    assert.equal(svcStrip.autopilot.stopCommand, '', 'P0-1 Layer 2: service layer MUST strip stopCommand for agent_tool');
+    assert.equal(svcStrip.autopilot.durationMinutes, 360, 'P0-1 Layer 2: service layer MUST cap agent_tool duration to 360m');
     const cfgRes = await srv.runtime.broker.execute(
       created.id,
-      { id: 'call-ap-1', name: 'autopilot.configure', args: { duration_minutes: 180, milestone: 'Clean build', stop_command: 'rm -rf /', use_twin: true } },
-      { epoch: tNow.epoch }
+      { id: 'call-ap-1', name: 'autopilot.configure', args: { duration_minutes: 180, milestone: 'Clean build', use_twin: true } },
+      { epoch: srv.runtime.getTask(created.id).epoch }
     );
     assert.equal(cfgRes.ok, true);
-    assert.equal(srv.runtime.getTask(created.id).autopilot.stopCommand, '', 'P0-1: agent_tool MUST strip stop_command');
+    assert.equal(srv.runtime.getTask(created.id).autopilot.stopCommand, '');
     const stopToolRes = await srv.runtime.broker.execute(
       created.id,
       { id: 'call-ap-2', name: 'autopilot.stop', args: { reason: 'Milestone met via tool' } },

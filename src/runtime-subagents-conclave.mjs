@@ -1,0 +1,787 @@
+/* Extracted Runtime domain module: RuntimeSubagentsConclaveMixin */
+import { randomUUID } from 'node:crypto';
+import { resolve, sep } from 'node:path';
+import { promises as fs } from 'node:fs';
+import { sha256, stableJson } from './broker.mjs';
+import { validateTool } from './tool-schema.mjs';
+import { createSubagentSession, driveSubagentSession, adoptSubagentWorktree, cleanupSubagentWorktree } from './subagents.mjs';
+import { loadBenchmarkMatrix, matchBenchmarkEntry } from './ultra-router.mjs';
+import { estimateWorkerTelemetry } from './conclave-roster.mjs';
+import { normalizeConclaveRunInput, runConclaveSession } from './conclave-engine.mjs';
+import { active, fault, withFollowups } from './runtime-helpers.mjs';
+
+export class RuntimeSubagentsConclaveMixin {
+  async queueWorkerSteer(taskId, workerId, message) {
+    const cleanWorkerId = typeof workerId === 'string' ? workerId.trim().slice(0, 128) : '';
+    if (!cleanWorkerId) throw fault('INVALID_MESSAGE', 'Worker identifier is required.');
+    const text = String(message || '').trim().slice(0, 2000);
+    if (!text) throw fault('INVALID_MESSAGE', 'Steer message cannot be empty.');
+    const task = this.getTask(taskId);
+    const activeMap = this.activeSubagents.get(taskId);
+    if (activeMap?.has(cleanWorkerId)) {
+      const key = `${taskId}:${cleanWorkerId}`;
+      const next = [...(this._workerSteers.get(key) || []), text].slice(-6);
+      this._workerSteers.set(key, next);
+      this._emitStream(taskId, { type: 'conclave.steered', workerId: cleanWorkerId, message: text, target: 'subagent' });
+      return { ok: true, target: 'subagent', workerId: cleanWorkerId, queued: next.length };
+    }
+    const crew = this.crew?.record(taskId);
+    if (crew && Object.values(crew.members || {}).includes(cleanWorkerId)) {
+      const roleEntry = Object.entries(crew.members || {}).find(([, wid]) => wid === cleanWorkerId);
+      const crewRole = roleEntry?.[0] || 'worker';
+      if (crewRole === 'verifier') {
+        throw fault('INVALID_STEER', 'Independent verifier checks cannot be steered mid-run.');
+      }
+      // Deliver steer directly into the active crew worker's child task when running, plus record event on parent.
+      let deliveredToChild = false;
+      try {
+        const childTask = this.store.getTask(cleanWorkerId);
+        if (childTask && active.has(childTask.status)) {
+          await this.submitMessage(cleanWorkerId, `[Conclave steer → ${crewRole}] ${text}`, undefined, 'steer');
+          deliveredToChild = true;
+        }
+      } catch {}
+      this.store.appendEvent(taskId, 'conclave.steered', { workerId: cleanWorkerId, role: crewRole, message: text, target: deliveredToChild ? 'crew_worker' : 'note' });
+      this._emitStream(taskId, { type: 'conclave.steered', workerId: cleanWorkerId, role: crewRole, message: text, target: deliveredToChild ? 'crew_worker' : 'note' });
+      return { ok: true, target: deliveredToChild ? 'crew_worker' : 'note', workerId: cleanWorkerId, queued: 1 };
+    }
+    if (active.has(task.status)) {
+      const res = await this.submitMessage(task.id, `[Conclave steer → ${cleanWorkerId}] ${text}`, undefined, 'steer');
+      this._emitStream(taskId, { type: 'conclave.steered', workerId: cleanWorkerId, message: text, target: 'orchestrator' });
+      return { ok: true, target: 'orchestrator', workerId: cleanWorkerId, queued: res.task?.pendingMessages?.length || 1 };
+    }
+    this.store.appendEvent(taskId, 'conclave.steered', { workerId: cleanWorkerId, message: text, target: 'note' });
+    this._emitStream(taskId, { type: 'conclave.steered', workerId: cleanWorkerId, message: text, target: 'note' });
+    return { ok: true, target: 'note', workerId: cleanWorkerId, queued: 1 };
+  }
+  drainWorkerSteer(taskId, workerId) {
+    const key = `${taskId}:${workerId}`;
+    const list = this._workerSteers.get(key);
+    if (!list?.length) return [];
+    this._workerSteers.delete(key);
+    return list;
+  }
+  startConclaveRun(taskId, input = {}, { recordUserMessage = true } = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const task = this.getTask(taskId);
+    if (task.crewMember) throw fault('CREW_MEMBER', 'Control crew workers through their parent conversation.');
+    this.crew.assertIdle(taskId);
+    if (this.sourceChanges.busy(taskId)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
+    if (this.broker.locks.has(taskId)) throw fault('RUN_DRAINING', 'Workspace work is still settling.');
+    if (this.runs.has(taskId) || active.has(task.status)) {
+      throw Object.assign(new Error('This task is already running — wait for it to finish or pause it before launching a new Conclave.'), { code: 'TASK_BUSY', status: 409 });
+    }
+    if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot run a Conclave.');
+    const normalized = normalizeConclaveRunInput(input);
+    const controller = new AbortController();
+    const entry = { controller, promise: null };
+    this.runs.set(taskId, entry);
+    entry.promise = runConclaveSession({
+      runtime: this,
+      taskId,
+      mission: normalized.mission,
+      agents: normalized.agents,
+      mode: normalized.mode,
+      formationName: normalized.formationName,
+      recordUserMessage,
+      signal: controller.signal,
+    }).catch(err => {
+      if (err?.code !== 'cancelled') process.stderr.write(`Conclave ${taskId}: ${err?.message || err}\n`);
+      return null;
+    }).finally(() => {
+      if (this.runs.get(taskId) === entry) this.runs.delete(taskId);
+      if (this.closed || controller.signal.aborted) return;
+      try {
+        const finished = this.getTask(taskId);
+        const hasQueued = Boolean(finished.pendingMessages?.length || finished.deferredMessages?.length);
+        if (hasQueued && !active.has(finished.status) && finished.status !== 'cancelled' && !this.runs.has(taskId)) {
+          const nextQueue = [...(finished.pendingMessages || []), ...(finished.deferredMessages || [])];
+          const [nextMsg, ...rest] = nextQueue;
+          if (nextMsg) {
+            const followup = { ...nextMsg, appliedAt: new Date().toISOString(), contractVersion: (finished.contractVersion || 1) + 1 };
+            const pendingRoute = this._resolvePendingProviders(finished);
+            const baseForNext = pendingRoute
+              ? {
+                  ...finished,
+                  providers: pendingRoute,
+                  providerId: pendingRoute[0],
+                  providerIndex: 0,
+                  routing: { primaryId: pendingRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
+                  pendingProviders: null,
+                }
+              : finished;
+            const proposed = {
+              ...withFollowups(baseForNext, [...(finished.followups || []), followup]),
+              pendingMessages: [],
+              deferredMessages: rest,
+              pendingProviders: null,
+              status: 'queued',
+              ...(Array.isArray(nextMsg.attachments) && nextMsg.attachments.length ? { attachments: nextMsg.attachments } : {}),
+            };
+            this.store.updateTask(taskId, () => proposed, 'user.messages.applied', {
+              ids: [nextMsg.id],
+              contractVersion: proposed.contractVersion,
+              source: 'owner',
+              ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}),
+            });
+            this.run(taskId).catch(() => {});
+          }
+        }
+      } catch {}
+    });
+    return { task: this.getTask(taskId), promise: entry.promise, ...normalized };
+  }
+  _abortTaskSubagents(taskId) {
+    const sessions = this._subagentSessions.get(taskId);
+    if (!sessions) return;
+    for (const s of sessions.values()) {
+      try { s.controller?.abort(); } catch {}
+    }
+  }
+  async _cleanupTaskSubagents(taskId) {
+    this._abortTaskSubagents(taskId);
+    const sessions = this._subagentSessions.get(taskId);
+    if (sessions) {
+      await Promise.allSettled([...sessions.values()].map(s => s.promise).filter(Boolean));
+      await Promise.allSettled([...sessions.values()].map(s => cleanupSubagentWorktree(s)));
+      this._subagentSessions.delete(taskId);
+    }
+    const cleanId = String(taskId || '').replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 64);
+    if (cleanId) {
+      const subDir = resolve(this.store.dataDir, 'subagents', cleanId);
+      const subRoot = resolve(this.store.dataDir, 'subagents') + sep;
+      if (subDir.startsWith(subRoot)) {
+        await fs.rm(subDir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  }
+  async _executeAgentSpawn(id, epoch, call, signal) {
+    validateTool('agent.spawn', call.args || {});
+    const parentTask = this.getTask(id);
+    const mode = call.args?.mode === 'worktree' ? 'worktree' : 'read_only';
+    const background = Boolean(call.args?.background);
+    if (mode === 'worktree' && parentTask.planMode === true) {
+      const result = { ok: false, error: { code: 'PLAN_MODE_READ_ONLY', message: 'Worktree builder subagents are blocked in read-only Plan Mode. Switch to Build Mode or use mode="read_only".' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    const existingSessions = this._subagentSessions.get(id);
+    let workerId = String(call.id || `sub-${Date.now().toString(36)}`);
+    if (existingSessions?.has(workerId)) {
+      workerId = `${workerId}-${randomUUID().slice(0, 8)}`;
+    }
+    const role = String(call.args?.role || 'explore').trim() || 'explore';
+    const promptPreview = String(call.args?.prompt || '').slice(0, 400);
+    const startedAt = new Date().toISOString();
+
+    let session;
+    try {
+      session = await createSubagentSession({
+        runtime: this,
+        parentTask,
+        role,
+        prompt: call.args?.prompt || '',
+        modelHint: call.args?.model,
+        mode,
+        workerId,
+      });
+    } catch (err) {
+      const result = { ok: false, error: { code: err?.code || 'SUBAGENT_ERROR', message: err?.message || 'Failed to initialize subagent session.' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+
+    let taskSessions = this._subagentSessions.get(id);
+    if (!taskSessions) { taskSessions = new Map(); this._subagentSessions.set(id, taskSessions); }
+    taskSessions.set(workerId, session);
+
+    let activeMap = this.activeSubagents.get(id);
+    if (!activeMap) { activeMap = new Map(); this.activeSubagents.set(id, activeMap); }
+    const initialState = {
+      workerId, callId: call.id, kind: 'subagent', role: session.role, mode, prompt: promptPreview,
+      status: 'thinking', providerId: session.providerId, modelLabel: session.modelLabel, tool: '', target: '',
+      files: [], tools: [], streamTail: '', calls: 0, startedAt, durationMs: 0, background,
+    };
+    activeMap.set(workerId, initialState);
+    this.store.appendEvent(id, 'subagent.started', { workerId, callId: call.id, role: session.role, mode, background, prompt: promptPreview, startedAt });
+    this._emitStream(id, { type: 'subagent.started', worker: initialState });
+
+    const runDriver = (driveSignal) => {
+      let finished = false;
+      const p = driveSubagentSession(session, {
+        runtime: this,
+        parentTask,
+        maxTurns: call.args?.maxTurns ?? null,
+        signal: driveSignal,
+        onProgress: (prog) => {
+          if (finished) return;
+          const merged = { ...initialState, ...prog, kind: 'subagent', callId: call.id, prompt: promptPreview, mode };
+          activeMap.set(workerId, merged);
+          this._emitStream(id, { type: 'subagent.progress', worker: merged });
+        }
+      }).then(result => {
+        if (!this.closed) {
+          try {
+            this.store.appendEvent(id, 'subagent.completed', { workerId, callId: call.id, ...result });
+            this.recordConclaveAgentRun(result?.role || role, { ok: Boolean(result?.ok), durationMs: result?.durationMs || 0 });
+            this._emitStream(id, { type: 'subagent.completed', worker: { ...initialState, ...result, status: result?.ok ? 'completed' : 'failed' } });
+          } catch {}
+        }
+        return result;
+      }).catch(err => {
+        const fail = { ok: false, workerId, role: session.role, mode, status: 'failed', providerId: session.providerId, calls: session.totalCalls, durationMs: Date.now() - session.startedMs, summary: '', error: { code: err?.code || 'SUBAGENT_ERROR', message: err?.message || 'Subagent failed.' } };
+        session.status = 'failed';
+        session.lastResult = fail;
+        return fail;
+      }).finally(() => {
+        finished = true;
+        activeMap.delete(workerId);
+        if (activeMap.size === 0) this.activeSubagents.delete(id);
+        this._workerSteers.delete(`${id}:${workerId}`);
+      });
+      session.promise = p;
+      return p;
+    };
+
+    if (background) {
+      // Launch asynchronously: tied to session.controller (aborted on pause/cancel/purge/close), NOT the parent's current turn signal.
+      runDriver(session.controller.signal);
+      const result = {
+        ok: true,
+        workerId,
+        role: session.role,
+        mode,
+        status: 'running',
+        background: true,
+        providerId: session.providerId || 'auto',
+        summary: `Launched ${session.role} (${mode}) in background as workerId="${workerId}". Continue working or call agent.wait / agent.message.`,
+      };
+      const opId = `${id}:${call.id}`;
+      const nowIso = new Date().toISOString();
+      this.store.putOperation({
+        id: opId, taskId: id, callId: call.id, name: call.name, args: call.args,
+        argsHash: sha256(stableJson(call.args || {})), epoch,
+        status: 'succeeded', result, createdAt: nowIso, updatedAt: nowIso
+      }, 'tool.completed', { operationId: opId, name: call.name, status: 'succeeded', result });
+      return result;
+    }
+
+    const result = await runDriver(signal);
+    const opId = `${id}:${call.id}`;
+    const nowIso = new Date().toISOString();
+    this.store.putOperation({
+      id: opId, taskId: id, callId: call.id, name: call.name, args: call.args,
+      argsHash: sha256(stableJson(call.args || {})), epoch,
+      status: result?.ok ? 'succeeded' : 'failed', result, createdAt: nowIso, updatedAt: nowIso
+    }, 'tool.completed', { operationId: opId, name: call.name, status: result?.ok ? 'succeeded' : 'failed', result });
+    return result;
+  }
+  async _executeAgentMessage(id, epoch, call, signal) {
+    validateTool('agent.message', call.args || {});
+    const workerId = String(call.args.workerId || '').trim();
+    const message = String(call.args.message || '').trim();
+    const session = this._subagentSessions.get(id)?.get(workerId);
+    if (!session) {
+      const result = { ok: false, error: { code: 'SUBAGENT_NOT_FOUND', message: `No subagent session found with workerId "${workerId}".` } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    const parentCheck = this.getTask(id);
+    if (parentCheck?.planMode === true && session.mode === 'worktree') {
+      const result = { ok: false, error: { code: 'PLAN_MODE_READ_ONLY', message: 'Cannot resume or steer a writable worktree subagent while Plan Mode is active. Switch to Build Mode first.' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    if (session.status === 'running') {
+      session.steerQueue.push(message);
+      const result = {
+        ok: true,
+        workerId,
+        role: session.role,
+        mode: session.mode,
+        status: 'running',
+        delivered: 'steered',
+        providerId: session.providerId || 'auto',
+        calls: session.totalCalls,
+        durationMs: Date.now() - session.startedMs,
+        summary: `Delivered live steering message to running worker "${workerId}".`,
+      };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    // Resume an idle/completed subagent in-place with its full preserved history & worktree!
+    const parentTask = this.getTask(id);
+    let activeMap = this.activeSubagents.get(id);
+    if (!activeMap) { activeMap = new Map(); this.activeSubagents.set(id, activeMap); }
+    session.controller = new AbortController();
+    let finished = false;
+    const resumeState = {
+      workerId, callId: call.id, kind: 'subagent', role: session.role, mode: session.mode,
+      prompt: message.slice(0, 400), status: 'thinking', providerId: session.providerId, modelLabel: session.modelLabel,
+      tool: '', target: '', files: [...session.filesTouched], tools: session.toolsUsed, streamTail: '', calls: session.totalCalls,
+      startedAt: session.startedAt, durationMs: Date.now() - session.startedMs,
+    };
+    activeMap.set(workerId, resumeState);
+    this._emitStream(id, { type: 'subagent.progress', worker: resumeState });
+    try {
+      const p = driveSubagentSession(session, {
+        runtime: this,
+        parentTask,
+        followUpMessage: message,
+        maxTurns: call.args?.maxTurns ?? null,
+        signal,
+        onProgress: (prog) => {
+          if (finished) return;
+          const merged = { ...resumeState, ...prog, kind: 'subagent', callId: call.id, mode: session.mode };
+          activeMap.set(workerId, merged);
+          this._emitStream(id, { type: 'subagent.progress', worker: merged });
+        }
+      });
+      session.promise = p;
+      const res = await p;
+      const result = res?.ok ? { ...res, delivered: 'resumed' } : res;
+      if (!this.closed) {
+        try {
+          this._recordSubagentOp(id, epoch, call, result);
+          this.store.appendEvent(id, 'subagent.completed', { workerId, callId: call.id, resumed: true, ...result });
+          this._emitStream(id, { type: 'subagent.completed', worker: { ...resumeState, ...result, status: result?.ok ? 'completed' : 'failed' } });
+        } catch {}
+      }
+      return result;
+    } finally {
+      finished = true;
+      activeMap.delete(workerId);
+      if (activeMap.size === 0) this.activeSubagents.delete(id);
+    }
+  }
+  async _executeAgentWait(id, epoch, call, signal) {
+    validateTool('agent.wait', call.args || {});
+    const taskSessions = this._subagentSessions.get(id);
+    const requestedIds = Array.isArray(call.args?.workerIds) && call.args.workerIds.length
+      ? call.args.workerIds
+      : (taskSessions ? [...taskSessions.keys()] : []);
+    const timeoutMs = Number.isInteger(call.args?.timeoutMs) ? call.args.timeoutMs : 60000;
+    const targets = requestedIds.map(wid => ({ wid, session: taskSessions?.get(wid) || null }));
+    const pendingPromises = targets
+      .map(t => t.session)
+      .filter(s => s && s.status === 'running' && s.promise)
+      .map(s => s.promise);
+    if (pendingPromises.length && timeoutMs > 0) {
+      const waitAll = Promise.allSettled(pendingPromises);
+      let timer = null;
+      const timeoutRace = new Promise(resolve => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      });
+      let onAbort = null;
+      const abortRace = signal
+        ? new Promise(resolve => {
+            if (signal.aborted) return resolve();
+            onAbort = resolve;
+            signal.addEventListener('abort', onAbort, { once: true });
+          })
+        : new Promise(() => {});
+      await Promise.race([waitAll, timeoutRace, abortRace]);
+      if (timer) clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+    }
+    const workers = targets.map(({ wid, session }) => {
+      if (!session) return { workerId: wid, role: 'unknown', mode: 'read_only', status: 'not_found', providerId: null, calls: 0, durationMs: 0, summary: 'Worker not found.', filesChanged: [], diffStat: '', diffPreview: '' };
+      const lr = session.lastResult || {};
+      return {
+        workerId: session.workerId,
+        role: session.role,
+        mode: session.mode,
+        status: session.status,
+        providerId: session.providerId || null,
+        calls: session.totalCalls,
+        durationMs: Date.now() - session.startedMs,
+        summary: session.summary || lr.summary || (session.status === 'running' ? 'Still running…' : ''),
+        filesChanged: Array.isArray(lr.filesChanged) ? lr.filesChanged : [],
+        diffStat: lr.diffStat || '',
+        diffPreview: lr.diffPreview || '',
+      };
+    });
+    const allSettled = workers.every(w => w.status !== 'running');
+    const result = { ok: true, allSettled, workers };
+    this._recordSubagentOp(id, epoch, call, result);
+    return result;
+  }
+  async _executeAgentAdopt(id, epoch, call, signal) {
+    validateTool('agent.adopt', call.args || {});
+    const parentTask = this.getTask(id);
+    if (parentTask.planMode === true) {
+      const result = { ok: false, error: { code: 'PLAN_MODE_READ_ONLY', message: 'Cannot adopt worktree changes in read-only Plan Mode.' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    const workerId = String(call.args.workerId || '').trim();
+    const session = this._subagentSessions.get(id)?.get(workerId);
+    if (!session) {
+      const result = { ok: false, error: { code: 'SUBAGENT_NOT_FOUND', message: `No subagent session found with workerId "${workerId}".` } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+    const result = await adoptSubagentWorktree({
+      runtime: this,
+      parentTask,
+      session,
+      paths: call.args?.paths || null,
+      signal,
+    });
+    this._recordSubagentOp(id, epoch, call, result);
+    if (result?.ok) {
+      this.store.appendEvent(id, 'subagent.adopted', { workerId, appliedPaths: result.appliedPaths, deletedPaths: result.deletedPaths, skippedPaths: result.skippedPaths });
+      this._emitStream(id, { type: 'conclave.update', kind: 'adopted', workerId, appliedPaths: result.appliedPaths, deletedPaths: result.deletedPaths });
+    }
+    return result;
+  }
+  _recordSubagentOp(id, epoch, call, result) {
+    const opId = `${id}:${call.id}`;
+    const nowIso = new Date().toISOString();
+    this.store.putOperation({
+      id: opId, taskId: id, callId: call.id, name: call.name, args: call.args,
+      argsHash: sha256(stableJson(call.args || {})), epoch,
+      status: result?.ok ? 'succeeded' : 'failed', result, createdAt: nowIso, updatedAt: nowIso
+    }, 'tool.completed', { operationId: opId, name: call.name, status: result?.ok ? 'succeeded' : 'failed', result });
+  }
+  getConclaveState(taskId) {
+    const task = this.getTask(taskId);
+    const events = this.store.getRecentEvents(taskId, 300);
+    const workersById = new Map();
+    const failovers = [];
+    const raceEvents = [];
+    const providerLabel = (pid) => {
+      if (!pid) return null;
+      const p = this.providers.get(pid) || this.catalog?.get?.(pid);
+      return p?.label || p?.model || pid;
+    };
+
+    for (const ev of events) {
+      const d = ev.data || {};
+      if (ev.type === 'subagent.started') {
+        const wId = d.workerId || d.callId || `sa-${ev.seq}`;
+        workersById.set(wId, {
+          workerId: wId, callId: d.callId || wId, kind: 'subagent',
+          role: d.role || 'explore', prompt: d.prompt || '',
+          status: 'thinking', providerId: null, modelLabel: null,
+          tool: '', target: '', files: [], tools: [], streamTail: '',
+          summary: '', calls: 0, startedAt: d.startedAt || ev.time, endedAt: null, durationMs: 0
+        });
+      } else if (ev.type === 'subagent.completed') {
+        const wId = d.workerId || d.callId || `sa-${ev.seq}`;
+        const prev = workersById.get(wId) || { workerId: wId, kind: 'subagent', role: d.role || 'explore', startedAt: d.startedAt || ev.time };
+        workersById.set(wId, {
+          ...prev,
+          role: d.role || prev.role || 'explore',
+          status: d.ok ? 'completed' : 'failed',
+          providerId: d.providerId || prev.providerId,
+          modelLabel: d.modelLabel || providerLabel(d.providerId) || prev.modelLabel,
+          files: Array.isArray(d.files) ? d.files : (prev.files || []),
+          tools: Array.isArray(d.tools) ? d.tools : (prev.tools || []),
+          calls: d.calls || prev.calls || 1,
+          summary: d.summary || d.error?.message || '',
+          streamTail: String(d.summary || d.error?.message || '').slice(-360),
+          startedAt: d.startedAt || prev.startedAt,
+          endedAt: d.endedAt || ev.time,
+          durationMs: d.durationMs || 0
+        });
+      } else if (ev.type === 'model.switched' || ev.type === 'routing.reframe_retry') {
+        failovers.push({
+          type: ev.type, at: ev.time,
+          from: d.from || d.providerId || null,
+          to: d.to || d.providerId || null,
+          reason: d.reason || d.level || 'GODMODƎ recovery'
+        });
+      } else if (ev.type === 'race.dispatched' || ev.type === 'race.result' || ev.type === 'race.crowned' || (ev.type === 'model.response' && d.scorecard)) {
+        raceEvents.push(ev);
+      }
+    }
+
+    // Overlay live in-flight subagents
+    const liveSubs = this.activeSubagents.get(taskId);
+    if (liveSubs) {
+      for (const [wId, live] of liveSubs.entries()) {
+        workersById.set(wId, { ...live, modelLabel: live.modelLabel || providerLabel(live.providerId) });
+      }
+    }
+
+    // Merge Coding Crew workers if present
+    const crewSummary = this.crew?.summary(taskId) || null;
+    if (crewSummary?.workers?.length) {
+      for (const cw of crewSummary.workers) {
+        const wTask = cw.taskId ? this.store.getTask(cw.taskId) : null;
+        const wEvents = cw.taskId ? this.store.getRecentEvents(cw.taskId, 40) : [];
+        const filesSet = new Set();
+        let lastTool = '';
+        for (const we of wEvents) {
+          if (we.type === 'tool.started' || we.type === 'tool.completed') {
+            if (we.data?.name) lastTool = we.data.name;
+            if (we.data?.path) filesSet.add(we.data.path);
+            if (we.data?.result?.path) filesSet.add(we.data.result.path);
+          }
+        }
+        const statusMap = { running: 'streaming', verifying: 'tool', recovering: 'recovering', completed: 'completed', failed: 'failed', cancelled: 'failed', paused: 'paused', queued: 'thinking' };
+        const wId = cw.taskId || `crew-${cw.role}`;
+        workersById.set(wId, {
+          workerId: wId, kind: 'crew', role: cw.role,
+          prompt: `${cw.role} phase (${crewSummary.phase})`,
+          status: statusMap[cw.status] || (cw.status === 'pending' ? 'queued' : cw.status),
+          providerId: cw.providerId,
+          modelLabel: providerLabel(cw.providerId) || (cw.role === 'verifier' ? 'Independent Checks' : 'Pending'),
+          tool: lastTool, target: '', files: [...filesSet].slice(0, 12), tools: lastTool ? [lastTool] : [],
+          streamTail: cw.summary || '', summary: cw.summary || '',
+          calls: cw.calls || 0,
+          startedAt: wTask?.createdAt || null,
+          endedAt: wTask?.completedAt || null,
+          durationMs: wTask?.createdAt ? ((wTask.completedAt ? Date.parse(wTask.completedAt) : Date.now()) - Date.parse(wTask.createdAt)) : 0
+        });
+      }
+    }
+
+    // Build Arena Race telemetry if answerRace configured or race events occurred
+    let arena = null;
+    if (task.answerRace || raceEvents.length) {
+      const latestDispatch = [...raceEvents].reverse().find(e => e.type === 'race.dispatched' && e.data?.stage === 'draft');
+      const raceId = latestDispatch?.data?.raceId || null;
+      const relevantResults = raceEvents.filter(e => e.type === 'race.result' && (!raceId || e.data?.raceId === raceId));
+      const latestScorecard = [...raceEvents].reverse().find(e => e.type === 'model.response' && e.data?.scorecard && (!raceId || e.data.scorecard.raceId === raceId))?.data?.scorecard || null;
+      const contenderIds = latestDispatch?.data?.models || task.answerRace?.models || [];
+      const judgeId = latestScorecard?.judgeId || task.answerRace?.judge || null;
+      const contenders = contenderIds.map((pid, idx) => {
+        const resEv = relevantResults.find(e => e.data?.stage === 'draft' && e.data?.providerId === pid);
+        const grade = latestScorecard?.grades?.find(g => g.providerId === pid) || null;
+        return {
+          slot: ['A', 'B', 'C', 'D'][idx] || String(idx + 1),
+          providerId: pid,
+          label: providerLabel(pid) || pid,
+          status: resEv ? (resEv.data.status === 'done' ? 'completed' : resEv.data.status) : (active.has(task.status) ? 'streaming' : 'queued'),
+          durationMs: resEv?.data?.durationMs || grade?.durationMs || 0,
+          grade,
+          isWinner: Boolean(latestScorecard?.winnerId && latestScorecard.winnerId === pid)
+        };
+      });
+      const judgeResult = relevantResults.find(e => e.data?.stage === 'grade');
+      const judgeDispatched = raceEvents.some(e => e.type === 'race.dispatched' && e.data?.stage === 'grade' && (!raceId || e.data?.raceId === raceId));
+      const latestCrown = [...raceEvents].reverse().find(e => e.type === 'race.crowned' && (!raceId || !e.data?.raceId || e.data.raceId === raceId));
+      arena = {
+        raceId,
+        status: latestScorecard ? 'completed' : judgeDispatched ? 'grading' : (latestDispatch && active.has(task.status) ? 'drafting' : 'ready'),
+        contenders,
+        judge: judgeId ? {
+          providerId: judgeId,
+          label: providerLabel(judgeId) || judgeId,
+          status: latestScorecard ? 'completed' : judgeResult ? judgeResult.data.status : (judgeDispatched ? 'grading' : 'waiting')
+        } : null,
+        winnerId: latestScorecard?.winnerId || null,
+        crownedWinnerId: latestCrown?.data?.winnerId || null,
+        note: latestScorecard?.note || null
+      };
+    }
+
+    const workers = [...workersById.values()];
+    const matrix = loadBenchmarkMatrix(this.getRouterSettings().customBenchmarks || {});
+    let totalTokens = 0;
+    let totalCostUsd = 0;
+    for (const w of workers) {
+      const prov = w.providerId ? (this.providers.get(w.providerId) || this.catalog?.get?.(w.providerId) || { id: w.providerId, model: w.providerId }) : null;
+      const bench = prov ? matchBenchmarkEntry(prov, matrix) : null;
+      const tel = estimateWorkerTelemetry({
+        prompt: w.prompt || '',
+        summary: w.summary || w.streamTail || '',
+        calls: w.calls || 0,
+        providerId: w.providerId || '',
+        costIndex: bench?.costIndex ?? 70
+      });
+      w.approxTokens = tel.approxTokens;
+      w.estimatedCostUsd = tel.estimatedCostUsd;
+      w.isMvp = false;
+      totalTokens += tel.approxTokens;
+      totalCostUsd += tel.estimatedCostUsd;
+    }
+
+    const fileOwners = new Map();
+    for (const w of workers) {
+      for (const f of (w.files || [])) {
+        if (!fileOwners.has(f)) fileOwners.set(f, []);
+        fileOwners.get(f).push({ workerId: w.workerId, role: w.role });
+      }
+    }
+    const fileConflicts = [...fileOwners.entries()]
+      .filter(([, owners]) => owners.length > 1)
+      .map(([file, owners]) => ({ file, owners }));
+
+    // Surface Worktree Code Diff Race on the Conclave Stage if this task has a worktree build!
+    let worktreeRace = null;
+    try {
+      const wtApi = this.worktrees;
+      if (wtApi) {
+        const wtId = task.codeWorkspace?.id || wtApi.list?.().find(p => p.chatId === taskId)?.id || null;
+        if (wtId) {
+          const proj = wtApi.get?.(wtId);
+          if (proj?.candidates?.length) {
+            const building = Boolean(wtApi.jobs?.get?.(wtId)?.building);
+            const appliedId = proj.review?.applied || null;
+            const candidates = proj.candidates.map((c, idx) => {
+              let additions = 0;
+              let deletions = 0;
+              if (typeof c.patch === 'string' && c.patch) {
+                let inHunk = false;
+                for (const line of c.patch.split('\n')) {
+                  if (line.startsWith('@@ ')) { inHunk = true; continue; }
+                  if (line.startsWith('diff --git ') || line.startsWith('+++ ') || line.startsWith('--- ')) { inHunk = false; continue; }
+                  if (!inHunk) continue;
+                  if (line.startsWith('+')) additions += 1;
+                  else if (line.startsWith('-')) deletions += 1;
+                }
+              }
+              const status = appliedId === c.id ? 'applied' : c.patch ? 'ready' : c.error ? 'failed' : building ? 'building' : 'queued';
+              return {
+                slot: ['A', 'B', 'C', 'D'][idx] || String(idx + 1),
+                id: c.id,
+                providerId: c.providerId,
+                label: c.provider || providerLabel(c.providerId) || c.providerId,
+                status,
+                elapsedMs: c.elapsedMs || 0,
+                files: Array.isArray(c.paths) ? c.paths : [],
+                additions,
+                deletions,
+                error: c.error || null
+              };
+            });
+            worktreeRace = {
+              worktreeId: proj.id,
+              repository: proj.repository ? proj.repository.split('/').pop() : 'workspace',
+              branch: proj.branch || '',
+              objective: proj.review?.objective || '',
+              building,
+              appliedCandidateId: appliedId,
+              lastCheck: proj.lastCheck ? {
+                command: proj.lastCheck.command,
+                exitCode: proj.lastCheck.exitCode,
+                ok: proj.lastCheck.exitCode === 0 && !proj.lastCheck.timedOut && !proj.lastCheck.cancelled
+              } : null,
+              candidates
+            };
+          }
+        }
+      }
+    } catch {}
+
+    const mode = (arena && (arena.status === 'drafting' || arena.status === 'grading' || (workers.length === 0 && arena.status === 'completed')))
+      ? 'arena'
+      : crewSummary && ['preparing', 'running', 'verifying', 'ready', 'paused', 'applied'].includes(crewSummary.status)
+        ? 'crew'
+        : workers.length > 0
+          ? 'swarm'
+          : worktreeRace?.candidates?.length
+            ? 'diff_race'
+            : 'standby';
+
+    const arenaContenders = arena?.contenders || [];
+    const arenaActive = arenaContenders.filter(c => ['streaming', 'queued', 'drafting'].includes(c.status)).length + (arena?.judge?.status === 'grading' ? 1 : 0);
+    const arenaDone = arenaContenders.filter(c => c.status === 'completed').length + (arena?.judge?.status === 'completed' ? 1 : 0);
+    const diffActive = (worktreeRace?.candidates || []).filter(c => c.status === 'building' || c.status === 'queued').length;
+    const diffDone = (worktreeRace?.candidates || []).filter(c => c.status === 'ready' || c.status === 'applied').length;
+    const activeCount = mode === 'arena'
+      ? arenaActive
+      : mode === 'diff_race'
+        ? diffActive
+        : workers.filter(w => ['thinking', 'streaming', 'tool', 'recovering'].includes(w.status)).length;
+    const completedCount = mode === 'arena'
+      ? arenaDone
+      : mode === 'diff_race'
+        ? diffDone
+        : workers.filter(w => w.status === 'completed').length;
+    const failedCount = mode === 'arena'
+      ? arenaContenders.filter(c => ['failed', 'declined'].includes(c.status)).length
+      : mode === 'diff_race'
+        ? (worktreeRace?.candidates || []).filter(c => c.status === 'failed').length
+        : workers.filter(w => w.status === 'failed').length;
+
+    // Crown ★ MVP on completed multi-worker swarms (highest signal + fastest delivery)
+    if (workers.length >= 2 && activeCount === 0) {
+      const doneWorkers = workers.filter(w => w.status === 'completed');
+      if (doneWorkers.length >= 2) {
+        const mvpScore = (w) => (w.files?.length || 0) * 16 + (w.tools?.length || 0) * 6 + Math.min(45, (w.summary || '').length / 24) - (w.durationMs || 0) / 1400;
+        const best = [...doneWorkers].sort((a, b) => mvpScore(b) - mvpScore(a))[0];
+        if (best) best.isMvp = true;
+      }
+    }
+
+    // Surface Conclave 2.0 multi-round session & Shared Blackboard (live or most recent persisted)
+    let conclaveSession = null;
+    const liveConclave = this._conclaveRuns.get(taskId);
+    if (liveConclave) {
+      conclaveSession = {
+        runId: liveConclave.runId,
+        mode: liveConclave.mode,
+        modeLabel: liveConclave.modeLabel,
+        formationName: liveConclave.formationName || null,
+        round: liveConclave.round,
+        totalRounds: liveConclave.totalRounds,
+        phase: liveConclave.phase,
+        active: true,
+        specialists: liveConclave.specialists,
+        blackboard: liveConclave.blackboard.map(e => ({
+          id: e.id, round: e.round, roundLabel: e.roundLabel, role: e.role,
+          agentName: e.agentName, sigil: e.sigil, modelLabel: e.modelLabel,
+          kind: e.kind, ok: e.ok, excerpt: String(e.content || '').slice(0, 1200), durationMs: e.durationMs,
+        })),
+      };
+    } else {
+      const lastDone = [...events].reverse().find(e => e.type === 'conclave.completed');
+      if (lastDone?.data) {
+        conclaveSession = {
+          runId: lastDone.data.conclaveRunId || null,
+          mode: lastDone.data.mode || 'parallel',
+          modeLabel: lastDone.data.modeLabel || 'Conclave',
+          formationName: lastDone.data.formationName || null,
+          round: lastDone.data.rounds || 2,
+          totalRounds: lastDone.data.rounds || 2,
+          phase: 'Completed',
+          active: false,
+          durationMs: lastDone.data.durationMs || 0,
+          specialists: Array.isArray(lastDone.data.specialists) ? lastDone.data.specialists : [],
+          blackboard: Array.isArray(lastDone.data.entries) ? lastDone.data.entries : [],
+        };
+      }
+    }
+
+    return {
+      taskId: task.id,
+      title: task.title,
+      status: task.status,
+      mode,
+      conclaveSession,
+      orchestrator: {
+        providerId: task.providerId,
+        modelLabel: providerLabel(task.providerId) || 'Orchestrator',
+        status: task.status,
+        calls: task.calls || 0,
+        maxCalls: task.policy?.maxCalls || 600,
+        recoveries: task.recoveries || 0
+      },
+      workers,
+      crew: crewSummary,
+      arena,
+      worktreeRace,
+      failovers: failovers.slice(-8),
+      fileConflicts,
+      pendingApproval: task.pendingApproval || null,
+      stats: {
+        totalWorkers: mode === 'arena'
+          ? (arenaContenders.length + (arena?.judge ? 1 : 0))
+          : mode === 'diff_race'
+            ? (worktreeRace?.candidates?.length || 0)
+            : workers.length,
+        activeWorkers: activeCount,
+        completedWorkers: completedCount,
+        failedWorkers: failedCount,
+        totalCalls: task.calls || 0,
+        totalTokens,
+        totalCostUsd: Number(totalCostUsd.toFixed(5))
+      }
+    };
+  }
+}

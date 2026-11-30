@@ -916,8 +916,8 @@ test('v0.3.1 HTTP 400 HyperTuner sampling fallback & retry_scheduled formatting'
     // Verify public/app.js defensive retry_scheduled formatter never prints "Attempt undefined of undefined"
     const appSrc = await fs.readFile(path.join(process.cwd(), 'public', 'app.js'), 'utf8');
     assert.ok(!appSrc.includes('Attempt ${data.retry} of ${data.maxRetries}. Waiting until'), 'Legacy unguarded retry_scheduled formatter must be replaced');
-    const runtimeSrc = await fs.readFile(path.join(process.cwd(), 'src', 'runtime.mjs'), 'utf8');
-    assert.match(runtimeSrc, /retry:\s*priorTransient \+ 1,\s*maxRetries:\s*2/);
+    const runtimeRecoverySrc = await fs.readFile(path.join(process.cwd(), 'src', 'runtime-recovery.mjs'), 'utf8');
+    assert.match(runtimeRecoverySrc, /retry:\s*priorTransient \+ 1,\s*maxRetries:\s*2/);
   } finally {
     await new Promise(resolve => srv.close(resolve));
   }
