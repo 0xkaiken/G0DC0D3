@@ -1,0 +1,246 @@
+// @ts-check
+/**
+ * Sandboxed Background Process / Dev-Server Pool (`process.start`, `process.logs`, `process.stop`).
+ * Every daemon runs inside the exact same OS isolation (macOS Seatbelt / Linux bwrap) with
+ * loopback-only bind allowed even in Local-Only Airgap mode, ring-buffered logs, and
+ * guaranteed process-group cleanup on stop, idle timeout, or task/runtime close.
+ */
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  RUNNER_LIMITS,
+  isSandboxSupportedPlatform,
+  nodeRuntimePaths,
+  resolveDirectory,
+  sandboxProfile,
+  validateExecution,
+} from './runner.mjs';
+
+const MAX_DAEMONS_PER_TASK = 4;
+const MAX_LOG_CHARS = 32768;
+const MAX_DAEMON_TTL_MS = 15 * 60 * 1000;
+
+/** @param {string} code @param {string} message */
+function fault(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+/** @param {string} buf @param {string} chunk */
+function appendRing(buf, chunk) {
+  const next = buf + chunk;
+  return next.length > MAX_LOG_CHARS ? next.slice(next.length - MAX_LOG_CHARS) : next;
+}
+
+export class ProcessDaemonPool {
+  constructor() {
+    /** @type {Map<string, Map<string, any>>} */
+    this.byTask = new Map();
+  }
+
+  /**
+   * Launch a sandboxed background process (e.g. dev server) and wait briefly for startup output.
+   * @param {any} task
+   * @param {{ command?: string, cwd?: string, waitMs?: number }} args
+   * @param {{ privacy?: any }} [opts]
+   */
+  async start(task, { command, cwd = '.', waitMs = 1500 } = {}, { privacy = null } = {}) {
+    const grant = validateExecution(task.execution);
+    if (!grant.enabled) throw fault('EXECUTION_DENIED', 'The owner has not enabled command execution for this task.');
+    if (!isSandboxSupportedPlatform() || process.platform !== 'darwin') {
+      throw fault('ISOLATION_UNAVAILABLE', 'Sandboxed background daemons require macOS Seatbelt on this build.');
+    }
+    if (typeof command !== 'string' || !command.trim() || command.includes('\0') || command.length > RUNNER_LIMITS.maxCommandChars) {
+      throw fault('INVALID_TOOL', 'Command must be nonempty and at most 16000 characters.');
+    }
+    const taskId = String(task.id || 'default');
+    let map = this.byTask.get(taskId);
+    if (!map) {
+      map = new Map();
+      this.byTask.set(taskId, map);
+    }
+    const activeCount = [...map.values()].filter(d => d.running).length;
+    if (activeCount >= MAX_DAEMONS_PER_TASK) {
+      throw fault('DAEMON_LIMIT', `At most ${MAX_DAEMONS_PER_TASK} concurrent background processes are allowed per task; stop one first.`);
+    }
+
+    const effectiveNetwork = Boolean(grant.network) && !Boolean(privacy?.localOnly);
+    const { root, cwd: directory } = await resolveDirectory(task.workspace, cwd);
+    const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0dc0d3-daemon-')));
+    const home = path.join(scratch, 'home');
+    const temporary = path.join(scratch, 'tmp');
+    await fs.mkdir(home);
+    await fs.mkdir(temporary);
+
+    const runtime = await nodeRuntimePaths();
+    const extraBins = ['/opt/homebrew/bin', '/usr/local/bin'];
+    const toolchainRoots = [];
+    for (const candidate of extraBins) {
+      try { toolchainRoots.push(await fs.realpath(candidate)); } catch {}
+    }
+    const profile = sandboxProfile({
+      workspace: root,
+      scratch,
+      homeDir: home,
+      tmpDir: temporary,
+      ...runtime,
+      toolchainRoots,
+      network: effectiveNetwork,
+      allowLoopback: true,
+    });
+    const profileFile = path.join(scratch, 'daemon.sb');
+    await fs.writeFile(profileFile, profile, { mode: 0o600 });
+
+    const pathEntries = [path.dirname(runtime.nodeFile), ...toolchainRoots, '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+    const env = {
+      PATH: pathEntries.join(':'),
+      HOME: home,
+      TMPDIR: temporary,
+      TMP: temporary,
+      TEMP: temporary,
+      LANG: 'en_US.UTF-8',
+      LC_ALL: 'en_US.UTF-8',
+      NO_COLOR: '1',
+      TERM: 'dumb',
+      CI: '1',
+      G0DC0D3_EXECUTION: 'sandboxed-daemon',
+    };
+
+    const processId = `proc_${randomUUID().slice(0, 8)}`;
+    const child = spawn('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], {
+      cwd: directory,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    });
+
+    const record = {
+      processId,
+      command,
+      cwd,
+      pid: child.pid ?? null,
+      child,
+      scratch,
+      startedAt: Date.now(),
+      running: true,
+      exitCode: null,
+      signal: null,
+      stdout: '',
+      stderr: '',
+      ttlTimer: null,
+    };
+
+    child.stdout?.on('data', chunk => {
+      record.stdout = appendRing(record.stdout, chunk.toString('utf8'));
+    });
+    child.stderr?.on('data', chunk => {
+      record.stderr = appendRing(record.stderr, chunk.toString('utf8'));
+    });
+    child.on('exit', (code, sig) => {
+      record.running = false;
+      record.exitCode = code;
+      record.signal = sig || null;
+      if (record.ttlTimer) { clearTimeout(record.ttlTimer); record.ttlTimer = null; }
+      fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
+    });
+    child.on('error', err => {
+      record.running = false;
+      record.stderr = appendRing(record.stderr, `\n[spawn error] ${err.message}`);
+    });
+
+    record.ttlTimer = setTimeout(() => {
+      this.stop(taskId, { processId }).catch(() => {});
+    }, MAX_DAEMON_TTL_MS);
+    record.ttlTimer.unref?.();
+
+    map.set(processId, record);
+
+    const boundedWait = Math.max(150, Math.min(5000, Number.isFinite(waitMs) ? Number(waitMs) : 1500));
+    await new Promise(resolve => {
+      const t = setTimeout(resolve, boundedWait);
+      child.once('exit', () => { clearTimeout(t); resolve(undefined); });
+    });
+
+    return {
+      ok: true,
+      processId,
+      pid: record.pid,
+      running: record.running,
+      exitCode: record.exitCode,
+      stdout: record.stdout.slice(-4000),
+      stderr: record.stderr.slice(-4000),
+      cwd,
+      network: effectiveNetwork,
+    };
+  }
+
+  /**
+   * Read ring-buffered logs for a specific background process, or list all processes for the task.
+   * @param {string} taskId
+   * @param {{ processId?: string, tailChars?: number }} [args]
+   */
+  logs(taskId, { processId, tailChars = 8000 } = {}) {
+    const map = this.byTask.get(String(taskId || 'default'));
+    const limit = Math.max(256, Math.min(MAX_LOG_CHARS, Number.isFinite(tailChars) ? Number(tailChars) : 8000));
+    if (!processId) {
+      const processes = map ? [...map.values()].map(d => ({
+        processId: d.processId,
+        command: d.command.slice(0, 160),
+        running: d.running,
+        exitCode: d.exitCode,
+        durationMs: Date.now() - d.startedAt,
+      })) : [];
+      return { ok: true, processes };
+    }
+    const record = map?.get(processId);
+    if (!record) throw fault('PROCESS_NOT_FOUND', `No background process with id "${processId}" exists for this task.`);
+    return {
+      ok: true,
+      processId: record.processId,
+      running: record.running,
+      exitCode: record.exitCode,
+      stdout: record.stdout.slice(-limit),
+      stderr: record.stderr.slice(-limit),
+      durationMs: Date.now() - record.startedAt,
+    };
+  }
+
+  /**
+   * Terminate a background process group cleanly and remove its scratch directory.
+   * @param {string} taskId
+   * @param {{ processId?: string }} [args]
+   */
+  async stop(taskId, { processId } = {}) {
+    const map = this.byTask.get(String(taskId || 'default'));
+    const record = processId ? map?.get(processId) : null;
+    if (!record) throw fault('PROCESS_NOT_FOUND', `No background process with id "${processId}" exists for this task.`);
+    if (record.ttlTimer) { clearTimeout(record.ttlTimer); record.ttlTimer = null; }
+    if (record.running && Number.isInteger(record.pid)) {
+      try { process.kill(-record.pid, 'SIGTERM'); } catch {}
+      await new Promise(resolve => {
+        const t = setTimeout(() => {
+          try { process.kill(-record.pid, 'SIGKILL'); } catch {}
+          resolve(undefined);
+        }, 600);
+        record.child.once('exit', () => { clearTimeout(t); resolve(undefined); });
+      });
+    }
+    record.running = false;
+    await fs.rm(record.scratch, { recursive: true, force: true }).catch(() => {});
+    return { ok: true, processId: record.processId, stopped: true, exitCode: record.exitCode };
+  }
+
+  /** @param {string} taskId */
+  async stopAllForTask(taskId) {
+    const map = this.byTask.get(String(taskId || 'default'));
+    if (!map) return;
+    await Promise.all([...map.keys()].map(processId => this.stop(taskId, { processId }).catch(() => {})));
+    this.byTask.delete(String(taskId || 'default'));
+  }
+
+  async closeAll() {
+    await Promise.all([...this.byTask.keys()].map(taskId => this.stopAllForTask(taskId)));
+  }
+}

@@ -1,7 +1,7 @@
 import { sha256, stableJson } from './broker.mjs';
 const VALID_ACTIONS = new Set(['allow', 'ask', 'deny', 'auto']);
 const ALLOWED_KEYS = new Set(['tool', 'pattern', 'action', 'reason', 'argsHash']);
-const MAX_RULES = 50;
+const MAX_RULES = 80;
 const error = (code, message) => Object.assign(new Error(message), { code });
 
 export const HARD_DENY_SHELL_RULES = Object.freeze([
@@ -58,6 +58,8 @@ const READ_ONLY_SHELL_ALLOW_RULES = Object.freeze([
 
 export const DEFAULT_SAFE_PRESET = Object.freeze([
   Object.freeze({ tool: 'process.run', action: 'ask', reason: 'Confirm shell commands before execution' }),
+  Object.freeze({ tool: 'process.start', action: 'ask', reason: 'Confirm background dev servers before starting' }),
+  Object.freeze({ tool: 'mcp.call', action: 'ask', reason: 'Confirm MCP server tool calls' }),
   ...READ_ONLY_SHELL_ALLOW_RULES,
   Object.freeze({ tool: 'repo.delete', action: 'ask', reason: 'Confirm file deletions' }),
   Object.freeze({ tool: 'autopilot.configure', action: 'ask', reason: 'Confirm autonomous Conversation Autopilot activation' }),
@@ -69,6 +71,8 @@ export const ACCEPT_EDITS_PRESET = Object.freeze([
   Object.freeze({ tool: 'repo.patch', action: 'allow', reason: 'Auto-approve surgical file patches' }),
   Object.freeze({ tool: 'repo.move', action: 'allow', reason: 'Auto-approve workspace file moves' }),
   Object.freeze({ tool: 'process.run', action: 'ask', reason: 'Confirm shell commands before execution' }),
+  Object.freeze({ tool: 'process.start', action: 'ask', reason: 'Confirm background dev servers before starting' }),
+  Object.freeze({ tool: 'mcp.call', action: 'ask', reason: 'Confirm MCP server tool calls' }),
   ...READ_ONLY_SHELL_ALLOW_RULES,
   Object.freeze({ tool: 'repo.delete', action: 'ask', reason: 'Confirm file deletions' }),
   Object.freeze({ tool: 'git.commit', action: 'ask', reason: 'Confirm git commits' }),
@@ -83,12 +87,16 @@ export const STRICT_DEFAULT_PRESET = Object.freeze([
   Object.freeze({ tool: 'repo.delete', action: 'ask', reason: 'Confirm file deletions' }),
   Object.freeze({ tool: 'git.commit', action: 'ask', reason: 'Confirm git commits' }),
   Object.freeze({ tool: 'process.run', action: 'ask', reason: 'Confirm shell commands' }),
+  Object.freeze({ tool: 'process.start', action: 'ask', reason: 'Confirm background dev servers' }),
+  Object.freeze({ tool: 'mcp.call', action: 'ask', reason: 'Confirm MCP server tool calls' }),
   Object.freeze({ tool: 'autopilot.configure', action: 'ask', reason: 'Confirm autonomous Conversation Autopilot activation' }),
   ...HARD_DENY_SHELL_RULES,
 ]);
 
 export const DONT_ASK_PRESET = Object.freeze([
   Object.freeze({ tool: 'process.run', action: 'deny', reason: 'Headless mode: deny shell commands automatically' }),
+  Object.freeze({ tool: 'process.start', action: 'deny', reason: 'Headless mode: deny background processes automatically' }),
+  Object.freeze({ tool: 'mcp.call', action: 'deny', reason: 'Headless mode: deny MCP calls automatically' }),
   Object.freeze({ tool: 'repo.delete', action: 'deny', reason: 'Headless mode: deny file deletions automatically' }),
   Object.freeze({ tool: 'git.commit', action: 'deny', reason: 'Headless mode: deny git commits automatically' }),
   Object.freeze({ tool: 'autopilot.configure', action: 'deny', reason: 'Headless mode: deny autonomous Conversation Autopilot activation' }),
@@ -99,6 +107,8 @@ export const AUTO_JUDGE_PRESET = Object.freeze([
   Object.freeze({ tool: 'repo.patch', action: 'allow', reason: 'Auto-approve surgical file patches' }),
   Object.freeze({ tool: 'repo.move', action: 'allow', reason: 'Auto-approve workspace file moves' }),
   Object.freeze({ tool: 'process.run', action: 'auto', reason: 'Overseer AI judges shell command safety' }),
+  Object.freeze({ tool: 'process.start', action: 'auto', reason: 'Overseer AI judges background process safety' }),
+  Object.freeze({ tool: 'mcp.call', action: 'auto', reason: 'Overseer AI judges MCP tool call safety' }),
   Object.freeze({ tool: 'repo.delete', action: 'auto', reason: 'Overseer AI judges file deletion safety' }),
   Object.freeze({ tool: 'git.commit', action: 'auto', reason: 'Overseer AI judges git commit safety' }),
   Object.freeze({ tool: 'autopilot.configure', action: 'ask', reason: 'Confirm autonomous Conversation Autopilot activation' }),
@@ -129,7 +139,7 @@ const UNSAFE_WILDCARD_BINARIES = new Set([
 const TWO_WORD_PREFIX_BINARIES = new Set(['npm', 'pnpm', 'yarn', 'bun', 'git', 'gh', 'cargo', 'go', 'docker', 'kubectl', 'make', 'pytest', 'uv', 'pip', 'swift']);
 
 export function derivePatternRule(toolName, args = {}) {
-  if (toolName === 'process.run') {
+  if (toolName === 'process.run' || toolName === 'process.start') {
     const cmd = String(args?.command || '').trim();
     if (!cmd || /[;&|`$<>()\r\n]/.test(cmd)) return null;
     const parts = cmd.split(/\s+/).filter(Boolean);
@@ -157,7 +167,7 @@ export function derivePatternRule(toolName, args = {}) {
 
 export function assessToolRisk(toolName, args = {}) {
   const tags = [];
-  if (toolName === 'process.run') {
+  if (toolName === 'process.run' || toolName === 'process.start') {
     const cmd = String(args?.command || '');
     tags.push('shell');
     if (/\b(?:rm\s+-|dd\s+|mkfs|sudo\s+|chmod|chown|git\s+push\s+.*(?:-f|--force)|git\s+reset\s+--hard)\b/i.test(cmd)) {
@@ -229,7 +239,8 @@ export function validatePermissionRules(rules) {
 
 export function toolTarget(toolName, args = {}) {
   if (!args || typeof args !== 'object') return '';
-  if (toolName === 'process.run') return String(args.command || '');
+  if (toolName === 'process.run' || toolName === 'process.start') return String(args.command || '');
+  if (toolName === 'mcp.call') return `${args.server || ''}:${args.tool || ''}`;
   if (toolName === 'repo.move') return String(args.from || args.to || '');
   if (toolName.startsWith('repo.')) {
     if (typeof args.path === 'string') return args.path;
@@ -404,7 +415,7 @@ function matchSemanticHardDeny(command, depth = 0) {
 /** Last-match-wins evaluation of permission rules. Defaults to { action: 'allow', rule: null }. */
 export function evaluatePermission(rules, toolName, args = {}) {
   const target = toolTarget(toolName, args);
-  const hasHardShellDeny = toolName === 'process.run';
+  const hasHardShellDeny = toolName === 'process.run' || toolName === 'process.start';
   if (!Array.isArray(rules) || !rules.length) {
     if (hasHardShellDeny) {
       const semanticReason = matchSemanticHardDeny(target);

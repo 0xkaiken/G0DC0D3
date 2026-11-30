@@ -8,6 +8,7 @@ import { MCP_CATALOG, loadMcpServers, upsertMcpServer, updateMcpServer, deleteMc
 import { WorktreeProjects } from './worktree-projects.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs, constants as fsConstants, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -369,6 +370,25 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if (req.method === 'POST' && url.pathname === '/api/ecosystem/import') {
         const body = await readOptionalBody(req);
         return send(res, 200, await importEcosystem({ dataDir, homeDir: importHomeDir, skillNames: body.skillNames || null, includeMcp: body.includeMcp !== false }));
+      }
+      if (url.pathname === '/api/cli/g0d-status' && req.method === 'GET') {
+        const binTarget = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'g0d.mjs');
+        const linkPath = path.join(os.homedir(), '.local', 'bin', 'g0d');
+        let installed = false;
+        try { installed = (await fs.realpath(linkPath)) === (await fs.realpath(binTarget)); } catch {}
+        const onPath = String(process.env.PATH || '').split(path.delimiter).includes(path.dirname(linkPath));
+        return send(res, 200, { installed, linkPath, binTarget, onPath });
+      }
+      if (url.pathname === '/api/cli/install-g0d' && req.method === 'POST') {
+        const binTarget = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'g0d.mjs');
+        const binDir = path.join(os.homedir(), '.local', 'bin');
+        const linkPath = path.join(binDir, 'g0d');
+        await fs.mkdir(binDir, { recursive: true });
+        await fs.chmod(binTarget, 0o755).catch(() => {});
+        try { await fs.unlink(linkPath); } catch {}
+        await fs.symlink(binTarget, linkPath);
+        const onPath = String(process.env.PATH || '').split(path.delimiter).includes(binDir);
+        return send(res, 200, { ok: true, installed: true, linkPath, binTarget, onPath, hint: onPath ? 'Ready — run "g0d" in any terminal.' : 'Add ~/.local/bin to your PATH, then run "g0d" in any repo.' });
       }
       if (url.pathname === '/api/mcp/registry' && req.method === 'GET') {
         const [servers, disc] = await Promise.all([

@@ -371,3 +371,102 @@ export async function probeMcpServer(server, timeoutMs = 4000) {
     }
   });
 }
+
+/**
+ * Execute a single MCP tool call over JSON-RPC 2.0 stdio (`initialize` -> `tools/call`).
+ * Always bounded by `timeoutMs`, respects AbortSignal, and kills the child cleanly.
+ * @param {McpServerConfig} server
+ * @param {string} toolName
+ * @param {Record<string, any>} [toolArgs]
+ * @param {{ timeoutMs?: number, signal?: AbortSignal | null }} [opts]
+ * @returns {Promise<{ ok: boolean, content?: string, isError?: boolean, error?: { code: string, message: string } }>}
+ */
+export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeoutMs = 15000, signal = null } = {}) {
+  const baseCmd = path.basename(String(server?.command || ''));
+  if (!baseCmd || (!ALLOWED_COMMANDS.has(baseCmd) && !path.isAbsolute(String(server?.command || '')))) {
+    return { ok: false, error: { code: 'MCP_INVALID_COMMAND', message: `Unsupported MCP command "${baseCmd || server?.command}".` } };
+  }
+  if (!toolName || typeof toolName !== 'string' || toolName.length > 160) {
+    return { ok: false, error: { code: 'INVALID_TOOL', message: 'MCP toolName must be a nonempty string.' } };
+  }
+  if (signal?.aborted) {
+    return { ok: false, error: { code: 'MCP_CANCELLED', message: 'MCP tool call cancelled before dispatch.' } };
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let buffer = '';
+    const child = spawn(server.command, Array.isArray(server.args) ? server.args : [], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, ...(server.env || {}) },
+    });
+    const onAbort = () => finish({ ok: false, error: { code: 'MCP_CANCELLED', message: 'MCP tool call cancelled.' } });
+    /** @param {any} result */
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      try { child.kill('SIGTERM'); } catch {}
+      resolve(result);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => {
+      finish({ ok: false, error: { code: 'MCP_TIMEOUT', message: `MCP tool "${toolName}" timed out after ${timeoutMs}ms.` } });
+    }, Math.max(1000, Math.min(60000, timeoutMs)));
+
+    child.on('error', (err) => {
+      finish({ ok: false, error: { code: 'MCP_SPAWN_ERROR', message: err.message } });
+    });
+    child.stdout?.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('{')) continue;
+        try {
+          const msg = JSON.parse(trimmed);
+          if (msg.id === 1 && msg.result) {
+            child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
+            child.stdin?.write(JSON.stringify({
+              jsonrpc: '2.0',
+              id: 2,
+              method: 'tools/call',
+              params: { name: toolName, arguments: toolArgs && typeof toolArgs === 'object' ? toolArgs : {} },
+            }) + '\n');
+          } else if (msg.id === 2) {
+            if (msg.error) {
+              finish({ ok: false, error: { code: 'MCP_TOOL_ERROR', message: String(msg.error.message || 'MCP tool returned an error').slice(0, 1000) } });
+            } else {
+              const res = msg.result || {};
+              const parts = Array.isArray(res.content)
+                ? res.content.map((/** @type {any} */ c) => typeof c?.text === 'string' ? c.text : JSON.stringify(c)).join('\n')
+                : (typeof res === 'string' ? res : JSON.stringify(res));
+              const bounded = String(parts || '').slice(0, 24000);
+              finish({ ok: true, content: bounded, isError: Boolean(res.isError) });
+            }
+          }
+        } catch {}
+      }
+    });
+    child.on('exit', (code) => {
+      if (!settled) {
+        finish({ ok: false, error: { code: 'MCP_EXITED', message: `MCP server exited with code ${code ?? 'unknown'} before returning a tool result.` } });
+      }
+    });
+    try {
+      child.stdin?.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'G0DM0D3', version: '0.3.6' },
+        },
+      }) + '\n');
+    } catch (err) {
+      finish({ ok: false, error: { code: 'MCP_WRITE_ERROR', message: /** @type {Error} */ (err).message } });
+    }
+  });
+}

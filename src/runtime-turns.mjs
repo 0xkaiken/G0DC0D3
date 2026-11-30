@@ -183,13 +183,18 @@ export class RuntimeTurnsMixin {
       const lastReqIdx = (context.history || []).findLastIndex(e => e.type === 'model.request');
       const sinceLastReq = lastReqIdx >= 0 ? context.history.slice(lastReqIdx + 1) : (context.history || []);
       const tookBrowserShot = sinceLastReq.some(e => e.type === 'tool.completed' && e.data?.name === 'browser.screenshot' && e.data?.status !== 'failed');
+      const obsImages = [];
       if (tookBrowserShot && typeof this.broker?.browser?.getLatestScreenshot === 'function') {
         const shot = this.broker.browser.getLatestScreenshot(id);
         if (shot?.buffer && shot.buffer.byteLength > 0 && shot.buffer.byteLength <= 2 * 1024 * 1024) {
           const mediaType = shot.mimeType || 'image/png';
-          context.visualObservations = [{ dataUrl: `data:${mediaType};base64,${shot.buffer.toString('base64')}`, mediaType }];
+          obsImages.push({ dataUrl: `data:${mediaType};base64,${shot.buffer.toString('base64')}`, mediaType });
         }
       }
+      if (typeof this.broker?.consumeReadImages === 'function') {
+        for (const img of this.broker.consumeReadImages(id)) obsImages.push(img);
+      }
+      if (obsImages.length) context.visualObservations = obsImages;
       // Apply HyperTuner passive Bayesian sampling layer when enabled (never overrides manual sliders)
       const prevAt = this._lastHyperTuner.get(id);
       const isFreshRecovery = Boolean(prevAt && Number(task.recoveries || 0) > Number(prevAt.recoveries || 0));
@@ -827,7 +832,8 @@ export class RuntimeTurnsMixin {
           'BROWSER_NAV_FAILED', 'BROWSER_TIMEOUT', 'BROWSER_NOT_OPEN', 'BROWSER_TARGET_REQUIRED',
           'BROWSER_URL_DENIED', 'WEB_FETCH_ERROR', 'WEB_SEARCH_ERROR',
           'PATCH_NOT_FOUND', 'PATCH_AMBIGUOUS', 'PATCH_TARGET_INVALID', 'PATCH_OVERLAP',
-          'PREIMAGE_MISMATCH', 'ENOENT', 'INVALID_TOOL'
+          'PREIMAGE_MISMATCH', 'ENOENT', 'INVALID_TOOL',
+          'PROCESS_NOT_FOUND', 'DAEMON_LIMIT', 'MCP_NOT_FOUND', 'MCP_TOOL_ERROR', 'MCP_TIMEOUT'
         ].includes(failure.code) || (writes && softBatchErrorsOnly && RECOVERABLE_BATCH_ERRORS.has(failure.code)));
         if (failure && !softToolRecovery) {
           await this._recover(id, epoch, { ...failure, fromTool: true });

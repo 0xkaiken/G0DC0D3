@@ -2278,13 +2278,20 @@ $('#mcp-registry-section')?.addEventListener('click', async (event) => {
   const toggleBtn = event.target.closest('[data-mcp-toggle]');
   const delName = event.target.closest('[data-mcp-delete]')?.dataset.mcpDelete;
   const discoverBtn = event.target.closest('#mcp-discover-btn');
-  if (!installId && !probeName && !toggleBtn && !delName && !discoverBtn) return;
+  const installCliBtn = event.target.closest('#cli-install-g0d-btn');
+  if (!installId && !probeName && !toggleBtn && !delName && !discoverBtn && !installCliBtn) return;
   if (mcpBusy) return;
   mcpBusy = true;
   renderMcpRegistry();
   const fb = $('#mcp-feedback');
   try {
-    if (installId) {
+    if (installCliBtn) {
+      const res = await api('/api/cli/install-g0d', { method: 'POST', body: '{}' });
+      const msg = res?.hint || `Installed g0d CLI at ${res?.linkPath || '~/.local/bin/g0d'}.`;
+      if (fb) fb.textContent = msg;
+      installCliBtn.textContent = 'g0d Installed ✓';
+      toast(msg);
+    } else if (installId) {
       const res = await api('/api/mcp/servers', { method: 'POST', body: JSON.stringify({ id: installId }) });
       if (mcpRegistryData && Array.isArray(res.servers)) mcpRegistryData.servers = res.servers;
       if (fb) fb.textContent = `Connected MCP server "${installId}".`;

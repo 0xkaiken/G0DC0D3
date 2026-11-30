@@ -6,6 +6,8 @@ import { queryWorkspaceSymbols } from './symbols.mjs';
 import { MemoryStore } from './memory.mjs';
 import { safeWebFetch, safeWebSearch } from './web-fetch.mjs';
 import { BrowserPool } from './browser-env.mjs';
+import { ProcessDaemonPool } from './process-daemons.mjs';
+import { loadMcpServers, probeMcpServer, callMcpServerTool } from './mcp-registry.mjs';
 export { TOOLS } from './tool-schema.mjs';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -22,17 +24,18 @@ function decodeText(bytes) {
 const excluded = new Set(['.git', '.g0dc0d3', '.claude', '.opencode', 'node_modules', 'dist', 'build', 'target', 'coverage', '__pycache__', '.venv', 'venv', '.next', '.cache', '.pytest_cache']);
 const error = (code, message) => Object.assign(new Error(message), { code });
 const activeStates = new Set(['running', 'recovering', 'verifying']);
-export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot']);
+export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot', 'process.logs', 'mcp.list']);
 export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'autopilot.stop', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
 const challengerTools = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history']);
 const mutatingFileOps = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
+const execTools = new Set(['process.run', 'process.start', 'process.logs', 'process.stop']);
 export const conversationWithoutChecks = task => task?.workspaceKind === 'conversation' && !task.fixtureId && !task.sourcePath && !task.checks?.length;
 export const taskTools = task => {
   const base = task?.crewMember?.role === 'challenger' ? TOOLS.filter(tool => challengerTools.has(tool.name))
     : task?.planMode === true ? TOOLS.filter(tool => PLAN_MODE_TOOLS.has(tool.name))
       : conversationWithoutChecks(task) ? TOOLS.filter(tool => tool.name !== 'check.run') : TOOLS;
   return (task && task.execution && task.execution.enabled === false)
-    ? base.filter(tool => tool.name !== 'process.run')
+    ? base.filter(tool => !execTools.has(tool.name))
     : base;
 };
 
@@ -454,9 +457,35 @@ export async function snapshotWorkspace(workspace, limits = {}) {
   return { snapshotHash: sha256(JSON.stringify(files.map(({ path, sha256 }) => [path, sha256]))), files, totalBytes };
 }
 
+const IMAGE_EXT_MIME = new Map([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.webp', 'image/webp'],
+  ['.gif', 'image/gif'],
+]);
+const MAX_IMAGE_READ_BYTES = 4 * 1024 * 1024;
+
 export class Broker {
-  constructor({ store, evaluator, faultInjector, memory, browser }) { this.store = store; this.evaluator = evaluator; this.faultInjector = faultInjector; this.memory = memory || new MemoryStore(store); this.browser = browser || new BrowserPool(); this.locks = new Map(); }
-  async close() { await this.browser.closeAll(); }
+  constructor({ store, evaluator, faultInjector, memory, browser, daemons }) {
+    this.store = store;
+    this.evaluator = evaluator;
+    this.faultInjector = faultInjector;
+    this.memory = memory || new MemoryStore(store);
+    this.browser = browser || new BrowserPool();
+    this.daemons = daemons || new ProcessDaemonPool();
+    this.readImageObs = new Map();
+    this.locks = new Map();
+  }
+  async close() {
+    await Promise.all([this.browser.closeAll(), this.daemons.closeAll()]);
+  }
+  consumeReadImages(taskId) {
+    const imgs = this.readImageObs.get(taskId);
+    if (!imgs || !imgs.length) return [];
+    this.readImageObs.delete(taskId);
+    return imgs;
+  }
   assertCurrent(taskId, epoch, signal) {
     const task = this.store.requireTask(taskId);
     if (signal?.aborted || task.epoch !== epoch || !activeStates.has(task.status)) throw error('STALE_RUN', 'Run no longer owns tool dispatch.');
@@ -494,6 +523,21 @@ export class Broker {
     }
     if (call.name === 'repo.read') {
       const inspected = await scopedPath(task.workspace, call.args.path, { withStat: true });
+      const imgMime = IMAGE_EXT_MIME.get(path.extname(inspected.target).toLowerCase());
+      if (imgMime) {
+        const imgData = await readBoundedFile(inspected.target, MAX_IMAGE_READ_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
+        const digest = sha256(imgData);
+        const list = this.readImageObs.get(taskId) || [];
+        list.push({ dataUrl: `data:${imgMime};base64,${imgData.toString('base64')}`, mediaType: imgMime });
+        if (list.length > 2) list.shift();
+        this.readImageObs.set(taskId, list);
+        const note = `[Image file: ${call.args.path} (${imgData.byteLength} bytes, ${imgMime}) — attached to your visual observations for direct inspection.]`;
+        return {
+          ok: true, path: call.args.path, content: note, sha256: digest,
+          offset: 0, totalChars: note.length, nextOffset: null, truncated: false,
+          mimeType: imgMime, imageAttached: true,
+        };
+      }
       const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
       const text = decodeText(data);
       if (text === null) throw error('READ_LIMIT', 'Only valid UTF-8 files without NUL bytes and up to 1 MiB are supported.');
@@ -584,6 +628,32 @@ export class Broker {
         includeGlobal,
         limit: call.args.limit ?? 10
       });
+    }
+    if (call.name === 'process.logs') {
+      return this.daemons.logs(taskId, call.args || {});
+    }
+    if (call.name === 'mcp.list') {
+      const dataDir = this.store?.dataDir;
+      if (!dataDir) return { ok: true, servers: [] };
+      const map = await loadMcpServers(dataDir);
+      const enabled = Object.values(map).filter(s => s && s.enabled !== false && (!call.args?.server || s.name === call.args.server));
+      const servers = [];
+      for (const srv of enabled) {
+        if (call.args?.probe) {
+          const res = await probeMcpServer(srv, 4000);
+          servers.push({
+            name: srv.name,
+            description: srv.description || '',
+            command: srv.command,
+            tools: res.tools || [],
+            ok: Boolean(res.ok),
+            ...(res.error ? { error: String(res.error).slice(0, 300) } : {}),
+          });
+        } else {
+          servers.push({ name: srv.name, description: srv.description || '', command: srv.command });
+        }
+      }
+      return { ok: true, servers };
     }
     if (call.name === 'git.diff') {
       const diff = await hasGit(task.workspace) ? await gitDiff(task.workspace) : '';
@@ -956,6 +1026,35 @@ export class Broker {
         if (result.detachedObserved || result.drainUncertain) throw error('EXECUTION_OUTCOME_UNKNOWN', 'Detached activity or uncertain command drainage was observed. Cleanup was attempted; owner review is required before continuing.');
         operation.status = 'effect_recorded';
         if (this.faultInjector) await this.faultInjector('after_effect', { taskId, operation });
+      } else if (call.name === 'process.start') {
+        this.assertCurrent(taskId, epoch, signal);
+        result = await this.daemons.start(task, call.args || {}, { privacy: outbound?.privacy || null });
+      } else if (call.name === 'process.stop') {
+        this.assertCurrent(taskId, epoch, signal);
+        result = await this.daemons.stop(taskId, call.args || {});
+      } else if (call.name === 'mcp.call') {
+        this.assertCurrent(taskId, epoch, signal);
+        const dataDir = this.store?.dataDir;
+        const map = dataDir ? await loadMcpServers(dataDir) : Object.create(null);
+        const srv = map[call.args.server];
+        if (!srv || srv.enabled === false) {
+          throw error('MCP_NOT_FOUND', `No enabled MCP server named "${call.args.server}" is configured in Settings -> Tools.`);
+        }
+        const callRes = await callMcpServerTool(srv, call.args.tool, call.args.arguments || {}, {
+          timeoutMs: call.args.timeoutMs || 15000,
+          signal,
+        });
+        if (!callRes.ok) {
+          throw error(callRes.error?.code || 'MCP_TOOL_ERROR', callRes.error?.message || 'MCP tool call failed.');
+        }
+        result = {
+          ok: true,
+          server: srv.name,
+          tool: call.args.tool,
+          content: callRes.content || '',
+          isError: Boolean(callRes.isError),
+          untrustedExternalContent: true,
+        };
       } else if (call.name === 'git.commit') {
         if (!await hasGit(task.workspace)) result = { ok: true, committed: false, hash: null, summary: 'No git repository in this workspace.' };
         else {
