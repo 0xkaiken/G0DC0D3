@@ -122,13 +122,18 @@ function renderConversationControls(task) {
   if (parallelOpt) parallelOpt.disabled = !isLiveRunning;
   if (deliveryEl && deliveryEl.value === 'parallel' && !isLiveRunning) deliveryEl.value = 'steer';
   const deliveryVal = deliveryEl?.value || 'steer';
-  $('#composer-delivery-help').textContent = queued
-    ? (deliveryVal === 'steer'
-      ? 'Preempts active thinking or applies after current tool.'
+  if (deliveryEl) {
+    deliveryEl.title = deliveryVal === 'steer'
+      ? 'Steer: redirect at the next step'
       : deliveryVal === 'parallel'
-        ? 'Runs a concurrent sidecar worker without interrupting the main plan.'
-        : 'Runs after the current turn finishes.')
-    : '';
+        ? 'Parallel: run alongside the main turn'
+        : 'Queue: send after this turn finishes';
+  }
+  const deliveryHelp = $('#composer-delivery-help');
+  if (deliveryHelp) {
+    deliveryHelp.textContent = '';
+    deliveryHelp.hidden = true;
+  }
   $('#composer-parameters').disabled = isCancelled;
   const count = Object.keys(task?.generation || (!task ? generationDefaults() : {})).length;
   $('#composer-parameters').textContent = count ? `Model controls · ${count}` : 'Model controls';
