@@ -11,7 +11,9 @@
   <link rel="stylesheet" href="/workspace.css">
   <link rel="stylesheet" href="/panels-settings.css">
   <link rel="stylesheet" href="/conclave-docks.css">
+  <link rel="stylesheet" href="/browser-docks.css">
   <link rel="stylesheet" href="/polish-spine.css">
+  <link rel="stylesheet" href="/responsive-polish.css">
   <link rel="stylesheet" href="/features.css">
   <link rel="stylesheet" href="/themes.css">
   <link rel="stylesheet" href="/vendor/hljs-theme.css">
@@ -45,6 +47,7 @@
   <script src="/autopilot-ui.js" defer></script>
   <script src="/conversation-controls.js" defer></script>
   <script src="/settings.js" defer></script>
+  <script src="/settings-studio.js" defer></script>
   <script src="/conclave.js" defer></script>
   <script src="/northstar.js" defer></script>
   <script src="/loops.js" defer></script>
@@ -97,7 +100,7 @@
         <div class="sidebar-utility-strip" role="toolbar" aria-label="Quick controls">
           <button class="sidebar-utility-btn" type="button" id="theme-toggle" aria-label="Choose theme" title="Choose theme (11 visual themes)"><svg viewBox="0 0 20 20" aria-hidden="true" id="theme-icon-dark"><path d="M10 2.8a7.2 7.2 0 1 0 0 14.4 1.8 1.8 0 0 0 1.3-3 1.4 1.4 0 0 1 1-2.4h1.7A3.2 3.2 0 0 0 17.2 8.6 7 7 0 0 0 10 2.8Z"/><circle cx="6.8" cy="8.2" r=".95" fill="currentColor" stroke="none"/><circle cx="9.8" cy="6.2" r=".95" fill="currentColor" stroke="none"/><circle cx="13" cy="8" r=".95" fill="currentColor" stroke="none"/></svg><span id="theme-label" class="visually-hidden">Themes</span></button>
           <button class="sidebar-utility-btn overseer-edge-btn" type="button" id="overseer-toggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="overseer-popover" aria-label="Overseer quick controls" title="Overseer · Off"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.2 10s3-5 7.8-5 7.8 5 7.8 5-3 5-7.8 5-7.8-5-7.8-5Z"/><circle cx="10" cy="10" r="2.4"/></svg><span class="overseer-edge-badge utility-status-pip hidden" id="overseer-edge-badge" aria-hidden="true">Off</span></button>
-          <button class="sidebar-utility-btn" type="button" id="about-open" aria-label="About G0DM0D3 (v0.3.2)" title="Build Notes &amp; License (v0.3.2)"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 9v5M10 6v.5"/></svg><span class="version-label visually-hidden" id="version-label">v0.3.2</span></button>
+          <button class="sidebar-utility-btn" type="button" id="about-open" aria-label="About G0DM0D3" title="Build Notes &amp; License"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 9v5M10 6v.5"/></svg><span class="version-label visually-hidden" id="version-label"></span></button>
         </div>
         <button class="sidebar-link sidebar-settings-primary" type="button" id="settings-open"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.6 2.7h2.8l.5 2a5.8 5.8 0 0 1 1.5.9l2-.7 1.4 2.4-1.5 1.4a5.8 5.8 0 0 1 0 1.8l1.5 1.4-1.4 2.4-2-.7a5.8 5.8 0 0 1-1.5.9l-.5 2H8.6l-.5-2a5.8 5.8 0 0 1-1.5-.9l-2 .7-1.4-2.4 1.5-1.4a5.8 5.8 0 0 1 0-1.8L3.2 7.3 4.6 4.9l2 .7a5.8 5.8 0 0 1 1.5-.9z"/><circle cx="10" cy="10" r="2.5"/></svg><span>Settings</span><kbd>⌘ ,</kbd></button>
       </div>

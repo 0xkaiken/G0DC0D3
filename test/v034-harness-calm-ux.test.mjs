@@ -79,9 +79,13 @@ test('v0.3.4 broker repo.read default window handles 32 KiB offset reads and 750
 });
 
 test('v0.3.4 ACP protocol clarity, zero timeout-cascade fallback, thinking-loop watchdog & steer session drop', async () => {
-  const providersSrc = await fs.readFile(new URL('../src/providers.mjs', import.meta.url), 'utf8');
+  const providersSrc = (await fs.readFile(new URL('../src/providers-http.mjs', import.meta.url), 'utf8'))
+    + '\n' + (await fs.readFile(new URL('../src/providers-cli.mjs', import.meta.url), 'utf8'));
   const acpSrc = await fs.readFile(new URL('../src/acp-client.mjs', import.meta.url), 'utf8');
-  const runtimeSrc = await fs.readFile(new URL('../src/runtime.mjs', import.meta.url), 'utf8');
+  const runtimeSrc = (await fs.readFile(new URL('../src/runtime.mjs', import.meta.url), 'utf8'))
+    + '\n' + (await fs.readFile(new URL('../src/runtime-turns.mjs', import.meta.url), 'utf8'))
+    + '\n' + (await fs.readFile(new URL('../src/runtime-recovery.mjs', import.meta.url), 'utf8'))
+    + '\n' + (await fs.readFile(new URL('../src/runtime-lifecycle.mjs', import.meta.url), 'utf8'));
 
   // 1. Prompt protocol clarifies Host-Mediated JSON Tool Bridge so high-reasoning models don't spiral
   assert.ok(providersSrc.includes('HOST-MEDIATED JSON TOOL BRIDGE'), 'AntigravityCliProvider must frame JSON bridge unambiguously');

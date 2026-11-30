@@ -767,18 +767,24 @@ export class RuntimeLifecycleMixin {
       ...(fromAutopilot ? { source: 'autopilot' } : {}),
     };
     let followups = [...(task.followups || []), followup];
-    // For multi-hour Autopilot sessions, roll older synthetic autopilot follow-ups cleanly
-    // (preserving all human owner follow-ups + latest 8 autopilot prompts) so Turn 21 never trips MESSAGE_LIMIT.
+    // For multi-hour Autopilot sessions, roll older synthetic autopilot follow-ups IN PLACE
+    // (preserving exact chronological order of interleaved human + autopilot messages, and never counting
+    // `source === 'import'` entries toward the 20-followup cap).
     if (fromAutopilot) {
-      const nonAp = followups.filter(f => f?.source !== 'autopilot');
-      const apOnly = followups.filter(f => f?.source === 'autopilot');
-      const maxApSlots = Math.max(1, Math.min(8, 20 - nonAp.length));
-      // Even if a human already sent 19+ follow-ups before turning Autopilot on, keep room for the active Autopilot turn.
-      const keptNonAp = nonAp.length >= 20 ? nonAp.slice(-19) : nonAp;
-      followups = [...keptNonAp, ...apOnly.slice(-maxApSlots)];
-      // Guard byte budget for autopilot follow-ups
+      // Keep at most 8 autopilot turns (drop oldest autopilot entries in place)
+      while (followups.filter(f => f?.source === 'autopilot').length > 8) {
+        const idx = followups.findIndex(f => f?.source === 'autopilot');
+        if (idx >= 0) followups.splice(idx, 1); else break;
+      }
+      // Enforce <= 20 active (non-import) follow-ups in place: drop oldest autopilot first, then oldest non-import human entry
+      while (followups.filter(f => f?.source !== 'import').length > 20) {
+        let idx = followups.findIndex((f, i) => f?.source === 'autopilot' && i < followups.length - 1);
+        if (idx < 0) idx = followups.findIndex((f, i) => f?.source !== 'import' && i < followups.length - 1);
+        if (idx >= 0) followups.splice(idx, 1); else break;
+      }
+      // Guard byte budget for autopilot follow-ups in place
       while (followups.filter(f => f?.source === 'autopilot').length > 1 && Buffer.byteLength(JSON.stringify(followups.filter(f => f?.source !== 'import'))) > 14 * 1024) {
-        const dropIdx = followups.findIndex(f => f?.source === 'autopilot');
+        const dropIdx = followups.findIndex((f, i) => f?.source === 'autopilot' && i < followups.length - 1);
         if (dropIdx >= 0) followups.splice(dropIdx, 1);
         else break;
       }

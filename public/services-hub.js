@@ -136,7 +136,7 @@ function renderApiToggles() {
   </div>`);
   const localRows = liveLocal.length ? [`<div class="api-toggle-row">
     <div class="api-toggle-info">
-      <span class="api-toggle-title"><span class="svc-dot svc-connected" aria-hidden="true"></span>Local Models</span>
+      <span class="api-toggle-title"><span class="svc-dot svc-connected" aria-hidden="true"></span>${modelBrandSvg('ollama', 13)}<span>Local Models</span></span>
       <span class="api-toggle-meta">${liveLocal.length} on-device ${liveLocal.length === 1 ? 'model' : 'models'} (${escapeHTML(liveLocal.map(p => p.model || p.label).slice(0, 2).join(', '))})</span>
     </div>
     <span class="svc-status-pill svc-connected">Local</span>

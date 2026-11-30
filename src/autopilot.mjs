@@ -271,6 +271,19 @@ export class ConversationAutopilotManager {
     return paused;
   }
 
+  forgetTask(taskId) {
+    if (!taskId) return;
+    this._activeIds.delete(taskId);
+    this._configuredIds.delete(taskId);
+    this._inFlight.delete(taskId);
+  }
+
+  clearAll() {
+    this._activeIds.clear();
+    this._configuredIds.clear();
+    this._inFlight.clear();
+  }
+
   onUserMessage(taskId) {
     try {
       const task = this.runtime.getTask(taskId);

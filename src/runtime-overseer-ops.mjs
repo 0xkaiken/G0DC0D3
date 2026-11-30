@@ -1142,6 +1142,7 @@ export class RuntimeOverseerOpsMixin {
       await fs.rm(join(this.store.dataDir, 'northstar'), { recursive: true, force: true }).catch(() => {});
       try { await this.dreams?.clearAll?.(); } catch {}
       try { await this.northStar?.clearAll?.(); } catch {}
+      try { this.autopilot?.clearAll?.(); } catch {}
       for (const task of this.store.listTaskSummaries()) {
         if (task.crewMember) continue;
         if (active.has(task.status) || this.runs.has(task.id) || this.crew.busy(task.id)) {
@@ -1244,6 +1245,7 @@ export class RuntimeOverseerOpsMixin {
         await Promise.all([...new Set(this.providers.values())].map(p => p?.dropTaskSession?.(pid).catch(() => {})));
         this._lastHyperTuner.delete(pid);
         this._vizTokens.delete(pid);
+        try { this.autopilot?.forgetTask?.(pid); } catch {}
         await deleteTaskVisualizer(this.store.dataDir, pid).catch(() => {});
       }
       // Only delete workspaces created inside this runtime's managed workspaces or crews directories.

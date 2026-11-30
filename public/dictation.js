@@ -51,7 +51,9 @@
     const bl = b.toLowerCase();
     if (al.endsWith(bl)) return a;
     if (bl.startsWith(al)) return b;
-    const joiner = /^[,.;:!?)]/.test(b) ? '' : ' ';
+    const cjkBoundary = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u.test(a)
+      && /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(b);
+    const joiner = (/^[,.;:!?。、！？)]/.test(b) || cjkBoundary) ? '' : ' ';
     return a + joiner + b;
   }
 
@@ -204,8 +206,7 @@
   }
 
   function countWords(text) {
-    const trimmed = String(text || '').trim();
-    return trimmed ? trimmed.split(/\s+/).length : 0;
+    return normalizeWords(text).length;
   }
 
   function mountBar(session) {
@@ -602,7 +603,12 @@
       return;
     }
     if ((event.metaKey || event.ctrlKey) && event.shiftKey && String(event.key || '').toLowerCase() === 'm') {
-      if (!active && document.querySelector?.('dialog[open]')) return;
+      if (active) {
+        event.preventDefault();
+        stop({ discard: false });
+        return;
+      }
+      if (document.querySelector?.('dialog[open]')) return;
       const targetBtn = document.querySelector?.('[data-dictate="composer-input"]');
       if (targetBtn && !targetBtn.disabled) {
         event.preventDefault();
@@ -610,6 +616,11 @@
       }
     }
   }, true);
+
+  window.G0DDictation = Object.freeze({
+    isActive: () => Boolean(active),
+    flushAndStop: () => { if (active) stop({ discard: false, immediate: true }); },
+  });
 
   // P0-5 FIX: Commit & stop dictation cleanly BEFORE switching conversations in the sidebar!
   document.addEventListener('pointerdown', (event) => {

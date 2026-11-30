@@ -242,7 +242,7 @@ function buildRealWorldInstructions(context = {}) {
     isNativeReplay
       ? `- Workspace mode: ${task.workspaceKind === 'conversation' ? 'conversation' : 'project-copy'}`
       : `- Workspace mode: ${task.workspaceKind === 'conversation' ? 'conversation' : 'project-copy'} (${files.length} indexed file${files.length === 1 ? '' : 's'})`,
-    `- Detected stack: ${stack.length ? stack.join(', ') : 'none detected yet'}`,
+    ...(isNativeReplay ? [] : [`- Detected stack: ${stack.length ? stack.join(', ') : 'none detected yet'}`]),
     `- Execution grants: ${execLine}`,
     ...(tools.length ? [`- Advertised tools: ${tools.join(', ')}`] : [])
   ];
@@ -250,13 +250,13 @@ function buildRealWorldInstructions(context = {}) {
   const toolPlaybook = buildToolPlaybook(tools, { execEnabled, transparency });
   const effortBlock = effortInstructions(task.effort, transparency);
   const contractBody = promptBlockValue(transparency, 'agentContract', DEFAULT_AGENT_CONTRACT).trim();
-  // Prefix-cache-first ordering: 100% static instructions + voice come FIRST so file additions/deletions
-  // or updated memories at the tail never invalidate Anthropic/OpenAI/Gemini prompt caching.
-  // In native multi-turn replay mode, volatile file counts and persistent memories are delivered
-  // in the final user turn's volatile tail (AFTER Breakpoint #3) so `system` stays byte-identical!
+  // Prefix-cache-first ordering: 100% static instructions + voice come FIRST so file additions/deletions,
+  // detected stack shifts, or updated memories never invalidate Anthropic/OpenAI/Gemini prompt caching.
+  // In native multi-turn replay mode, volatile file counts, project guidance, and persistent memories are
+  // delivered in the volatile tail / taskContextData so `system` stays 100% byte-identical across turns!
   const staticPrefix = `[CODING AGENT RUNTIME]\n${PROMPT_VERSION}${contractBody ? `\n\n${contractBody}` : ''}${effortBlock}${toolPlaybook}`;
   const dynamicTail = isNativeReplay
-    ? `\n\nEnvironment:\n${envLines.join('\n')}${extractProjectGuidance(files)}`
+    ? `\n\nEnvironment:\n${envLines.join('\n')}`
     : `\n\nEnvironment:\n${envLines.join('\n')}${extractProjectGuidance(files)}${formatPersistentMemoryBlock(context.memories)}`;
   return { staticPrefix, dynamicTail };
 }
@@ -273,9 +273,12 @@ export function compileInstructionBlocks(context = {}) {
   const conversationInstructions = context.task?.workspaceKind === 'conversation' && !role && convBody
     ? `\n\n${convBody}` : '';
   const hasCustomPreview = Boolean(transparency?.prompts && Object.hasOwn(transparency.prompts, 'livePreviewHint'));
+  // Under nativePrefixStable, inspect ONLY the immutable initial objective (never later follow-ups)
+  // so `staticPrefix` never mutates mid-conversation and busts KV-cache!
+  const previewScopeTask = context.nativePrefixStable ? { objective: context.task?.objective || '', followups: [] } : context.task;
   const previewText = hasCustomPreview
     ? String(transparency.prompts.livePreviewHint || '').trim()
-    : (promptWantsLivePreview(context.task) ? DEFAULT_LIVE_PREVIEW_HINT : '');
+    : (promptWantsLivePreview(previewScopeTask) ? DEFAULT_LIVE_PREVIEW_HINT : '');
   const previewBlock = !role && previewText ? `\n\n${previewText}` : '';
   const noConversationChecks = context.task?.workspaceKind === 'conversation' && !role && !context.task?.checks?.length && !context.task?.fixtureId && !context.task?.sourcePath
     ? '\nNo acceptance checks are registered for this conversation, so check.run is unavailable. Do not call it to validate a text answer.' : '';
@@ -354,9 +357,10 @@ export function taskContextData(context) {
       tools: (context.tools || []).map(tool => tool.name)
     },
     ownerChecks: (task.checks || []).map(({ name, command }) => ({ name, command })),
-    // When nativePrefixStable is true, persistent memories are intentionally kept out of the system prompt
-    // for KV-cache stability; inject them here so Turn 1 & non-tool chats (where buildNativeReplay returns null)
-    // still receive every saved persistent memory!
+    // When nativePrefixStable is true, volatile stack/guidance/memories are intentionally kept out of `system`
+    // for 100% turn-invariant KV-cache hits; deliver them here so Turn 1 & non-tool chats still receive them!
+    ...(context.nativePrefixStable && files.length ? { detectedStack: detectWorkspaceStack(files) } : {}),
+    ...(context.nativePrefixStable && extractProjectGuidance(files) ? { projectGuidance: extractProjectGuidance(files).trim() } : {}),
     ...(context.nativePrefixStable && Array.isArray(context.memories) && context.memories.length
       ? { persistentMemories: formatPersistentMemoryBlock(context.memories) }
       : {}),

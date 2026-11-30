@@ -42,7 +42,6 @@
   // Twin state
   let twinSummaryDraft = null;
   let twinDirectivesDraft = null;
-  let twinCapDraft = null;
   let twinSuggestions = null;
   let twinBusy = false;
 
@@ -580,8 +579,6 @@
       twinSummaryDraft = event.target.value;
     } else if (event.target?.id === 'loops-twin-directives') {
       twinDirectivesDraft = event.target.value;
-    } else if (event.target?.id === 'loops-twin-cap') {
-      twinCapDraft = event.target.value;
     }
   });
 
@@ -767,38 +764,12 @@
       return;
     }
 
-    const twinModeBtn = event.target.closest('[data-twin-mode]');
-    if (twinModeBtn) {
-      const mode = twinModeBtn.dataset.twinMode;
-      const res = await req('/api/twin', { method: 'PATCH', body: JSON.stringify({ mode }) }).catch(e => { window.toast?.(e.message); return null; });
-      if (res?.twin) window.G0DAutopilot?.syncTwinState?.(res.twin);
-      window.toast?.(`Overseer Twin set to ${mode}.`);
-      await refresh();
-      return;
-    }
-
     const twinCopyIdx = event.target.closest('[data-twin-copy]')?.dataset.twinCopy;
     if (twinCopyIdx !== undefined) {
       const text = twinSuggestions?.suggestions?.[Number(twinCopyIdx)]?.prompt || '';
       if (text && navigator.clipboard) {
         await navigator.clipboard.writeText(text).catch(() => {});
         window.toast?.('Copied Twin prompt suggestion.');
-      }
-      return;
-    }
-
-    const twinSendIdx = event.target.closest('[data-twin-send]')?.dataset.twinSend;
-    if (twinSendIdx !== undefined) {
-      const text = twinSuggestions?.suggestions?.[Number(twinSendIdx)]?.prompt || '';
-      try {
-        await req('/api/twin/step', {
-          method: 'POST',
-          body: JSON.stringify({ taskId: twinSuggestions?.taskId, prompt: text }),
-        });
-        window.toast?.('Sent bounded Twin turn.');
-        await refresh();
-      } catch (err) {
-        window.toast?.(err.message || 'Could not send Twin turn.');
       }
       return;
     }
@@ -826,7 +797,7 @@
       try {
         const res = await req('/api/twin/synthesize', { method: 'POST', body: '{}' });
         if (res?.twin) window.G0DAutopilot?.syncTwinState?.(res.twin);
-        twinSummaryDraft = null; twinDirectivesDraft = null; twinCapDraft = null;
+        twinSummaryDraft = null; twinDirectivesDraft = null;
         window.toast?.('Synthesized your local prompting style.');
         await refresh();
       } catch (err) {
@@ -841,17 +812,15 @@
         .split(/\r?\n/)
         .map(s => s.trim())
         .filter(Boolean);
-      const cap = Number(document.getElementById('loops-twin-cap')?.value) || 3;
       try {
         const res = await req('/api/twin', {
           method: 'PATCH',
           body: JSON.stringify({
-            maxAutopilotTurns: cap,
             profile: { personaSummary: summary, styleDirectives: directives },
           }),
         });
         if (res?.twin) window.G0DAutopilot?.syncTwinState?.(res.twin);
-        twinSummaryDraft = null; twinDirectivesDraft = null; twinCapDraft = null;
+        twinSummaryDraft = null; twinDirectivesDraft = null;
         window.toast?.('Saved Overseer Twin profile.');
         await refresh();
       } catch (err) {

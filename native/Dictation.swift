@@ -1,6 +1,7 @@
 import Cocoa
 import AVFoundation
 import Speech
+import NaturalLanguage
 
 final class Dictation {
     private let engine = AVAudioEngine()
@@ -13,6 +14,7 @@ final class Dictation {
     private var sessionGen = 0
     private var taskGen = 0
     private var finishingTaskGen: Int?
+    private var finishingBaseCommitted = ""
     private var tapped = false
     private var isListening = false
     private var isStopping = false
@@ -38,6 +40,7 @@ final class Dictation {
         sessionGen += 1
         taskGen += 1
         finishingTaskGen = nil
+        finishingBaseCommitted = ""
         isListening = false
         isStopping = false
         invalidateTimers()
@@ -228,9 +231,12 @@ final class Dictation {
         }
 
         // Swap activeRequest first on serial audioQueue; finish old request gracefully on 48s rotation
-        // and retain its outgoingGen briefly so its final buffered syllables still commit cleanly!
+        // and retain its pre-commit base so its final cumulative transcript replaces ONLY the retiring slot!
         let outgoingGen = gracefulOverlap ? taskGen : nil
         finishingTaskGen = outgoingGen
+        if !gracefulOverlap {
+            finishingBaseCommitted = ""
+        }
         swapAndFinishRequest(newRequest: audio, cancelTask: !gracefulOverlap)
         taskGen += 1
         let thisTaskGen = taskGen
@@ -239,6 +245,7 @@ final class Dictation {
         rotationTimer?.invalidate()
         rotationTimer = Timer.scheduledTimer(withTimeInterval: 48.0, repeats: false) { [weak self] _ in
             guard let self = self, self.sessionGen == current, self.taskGen == thisTaskGen, self.isListening else { return }
+            self.finishingBaseCommitted = self.committedText
             self.commitCurrentSegment()
             self.beginRecognitionTask(session: current, gracefulOverlap: true)
         }
@@ -249,14 +256,15 @@ final class Dictation {
                 if self.taskGen == thisTaskGen {
                     self.handleRecognitionCallback(session: current, result: result, error: error)
                 } else if self.finishingTaskGen == thisTaskGen, let result = result {
-                    // Commit any trailing decoded syllables from the retiring 48s task without clobbering the new live segment!
-                    let tail = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !tail.isEmpty {
-                        self.committedText = Self.joinSegments(self.committedText, tail)
-                        self.reportHandler?(self.combinedText(), false, nil)
-                    }
+                    // Replace ONLY the retiring task's slot relative to finishingBaseCommitted (zero duplication!).
                     if result.isFinal {
+                        let finalTail = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !finalTail.isEmpty {
+                            self.committedText = Self.joinSegments(self.finishingBaseCommitted, finalTail)
+                            self.reportHandler?(self.combinedText(), false, nil)
+                        }
                         self.finishingTaskGen = nil
+                        self.finishingBaseCommitted = ""
                     }
                 }
             }
@@ -407,8 +415,17 @@ final class Dictation {
     }
 
     private static func normalizeWords(_ text: String) -> [String] {
-        return text
-            .lowercased()
+        let lowered = text.lowercased()
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = lowered
+        var words: [String] = []
+        tokenizer.enumerateTokens(in: lowered.startIndex..<lowered.endIndex) { range, _ in
+            let token = String(lowered[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !token.isEmpty { words.append(token) }
+            return true
+        }
+        if !words.isEmpty { return words }
+        return lowered
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .filter { !$0.isEmpty }
     }
@@ -480,20 +497,43 @@ final class Dictation {
     }
 
     private static func computeRmsLevel(_ buffer: AVAudioPCMBuffer) -> Double {
-        guard let channel = buffer.floatChannelData?[0] else { return 0 }
         let count = Int(buffer.frameLength)
         guard count > 0 else { return 0 }
-        var sum: Float = 0
+        let stride = max(1, buffer.format.isInterleaved ? Int(buffer.format.channelCount) : 1)
+        let step = 4 * stride
+        var sum: Double = 0
         var samples = 0
-        var i = 0
-        while i < count {
-            let s = channel[i]
-            sum += s * s
-            samples += 1
-            i += 4
+        if let channel = buffer.floatChannelData?[0] {
+            var i = 0
+            while i < count * stride {
+                let s = Double(channel[i])
+                sum += s * s
+                samples += 1
+                i += step
+            }
+        } else if let channel = buffer.int16ChannelData?[0] {
+            let scale = 1.0 / Double(Int16.max)
+            var i = 0
+            while i < count * stride {
+                let s = Double(channel[i]) * scale
+                sum += s * s
+                samples += 1
+                i += step
+            }
+        } else if let channel = buffer.int32ChannelData?[0] {
+            let scale = 1.0 / Double(Int32.max)
+            var i = 0
+            while i < count * stride {
+                let s = Double(channel[i]) * scale
+                sum += s * s
+                samples += 1
+                i += step
+            }
+        } else {
+            return 0
         }
         guard samples > 0 else { return 0 }
-        let rms = sqrt(Double(sum) / Double(samples))
+        let rms = sqrt(sum / Double(samples))
         return min(1.0, max(0.0, sqrt(rms) * 3.6))
     }
 }

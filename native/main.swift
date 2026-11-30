@@ -713,6 +713,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         }
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        dictation.cancel()
         webViewReady = false
         recoverWebContent()
     }
@@ -970,6 +971,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         quitting = true
+        dictation.cancel()
         connectionEpoch += 1
         guard let process = runtimeProcess, process.isRunning else { return .terminateNow }
         // An attached server belongs to its original launcher and is left running.

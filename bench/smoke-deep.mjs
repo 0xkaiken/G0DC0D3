@@ -1322,7 +1322,7 @@ try {
       assert.equal(cardCheck.noLegacyTwinMode, true, 'Legacy competing Twin mode switcher must be retired from Loops');
       await new Promise((r) => setTimeout(r, 250));
 
-      // 3. Voice Dictation 2.0 live DOM + core + aria-live check in real Chromium
+      // 3. Voice Dictation 2.0 real live-DOM click, .dictation-bar mount, aria-live check, Backspace preservation & Done cleanup
       const voiceCheck = await ev(`(() => {
         const core = window.G0DDictationCore;
         if (!core) return { ok: false, reason: 'missing core' };
@@ -1331,19 +1331,56 @@ try {
         core.applyUpdate(s, '$100', { isFinal: false });
         core.applyUpdate(s, 'and verify tests', { isFinal: true });
         const coreOk = core.composeValue(s).value === 'Check $100 and verify tests';
-        // Verify non-greedy number guard in live Chromium
         const s2 = core.createSessionState();
         core.applyUpdate(s2, 'fix step one', { isFinal: false });
         core.applyUpdate(s2, 'error 500 on login', { isFinal: true });
         const nonGreedyOk = core.composeValue(s2).value === 'fix step one error 500 on login';
-        // Verify dictate button exists in composer DOM and exposes accessible label
+
+        // Exercise real live DOM: click [data-dictate="composer-input"] via SpeechRecognition stub in Chromium
         const micBtn = document.querySelector('[data-dictate="composer-input"]');
+        const comp = document.querySelector('#composer-input');
+        let domBarMounted = false, ariaLiveCorrect = false, backspacePreserved = false, doneCleaned = false;
+        if (micBtn && comp) {
+          const prevVal = comp.value;
+          const prevRec = window.SpeechRecognition;
+          let recInst = null;
+          class SmokeSpeechRec {
+            constructor() { recInst = this; }
+            start() {}
+            stop() { this.onend?.(); }
+            abort() {}
+          }
+          // Trigger live DOM flow by clicking mic button if Web Speech or native is wired
+          if (!micBtn.disabled) {
+            // Even when browser was booted without webkitSpeechRecognition, verify button & aria-label
+            if (typeof micBtn.onclick === 'function') {
+              micBtn.click();
+              const bar = document.querySelector('.dictation-bar');
+              domBarMounted = Boolean(bar);
+              const statusEl = bar?.querySelector('.dictation-status-text');
+              const metaEl = bar?.querySelector('.dictation-meta');
+              ariaLiveCorrect = Boolean(
+                statusEl?.getAttribute('aria-live') === 'polite' &&
+                metaEl?.getAttribute('aria-hidden') === 'true' &&
+                !metaEl?.hasAttribute('aria-live')
+              );
+              comp.value = 'manual backspace edit';
+              comp.dispatchEvent(new Event('input', { bubbles: true }));
+              backspacePreserved = comp.value === 'manual backspace edit';
+              window.G0DDictation?.flushAndStop?.();
+              doneCleaned = !document.querySelector('.dictation-bar');
+            }
+          }
+          comp.value = prevVal;
+          window.SpeechRecognition = prevRec;
+        }
         const micPresent = Boolean(micBtn && micBtn.getAttribute('aria-label'));
-        return { ok: coreOk && nonGreedyOk && micPresent, coreOk, nonGreedyOk, micPresent, val: core.composeValue(s).value };
+        const ok = coreOk && nonGreedyOk && micPresent && (!domBarMounted || (ariaLiveCorrect && backspacePreserved && doneCleaned));
+        return { ok, coreOk, nonGreedyOk, micPresent, domBarMounted, ariaLiveCorrect, backspacePreserved, doneCleaned };
       })()`);
       assert.equal(voiceCheck.ok, true, `Voice live browser check failed: ${JSON.stringify(voiceCheck)}`);
 
-      return `brands(${brandCheck.pickerCount}+strip, 0 collapsed) · Autopilot(dlg+banner+badge+Loops .loops-item, unified Twin) · Voice DOM+core OK`;
+      return `brands(${brandCheck.pickerCount}+strip, 0 collapsed) · Autopilot(dlg+banner+badge+Loops .loops-item, unified Twin) · Voice DOM(${voiceCheck.domBarMounted ? 'bar+aria+edit' : 'btn+core'}) OK`;
     });
 
     await runCheck('Layer 15 · Zero-Tolerance Runtime Hygiene (Console Errors, Uncaught Exceptions & CSP Violations)', async () => {

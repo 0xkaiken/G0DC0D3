@@ -18,9 +18,23 @@ export const WORKSPACE_CSS_MODULES = Object.freeze([
   'workspace.css',
   'panels-settings.css',
   'conclave-docks.css',
+  'browser-docks.css',
   'polish-spine.css',
+  'responsive-polish.css',
   'features.css',
 ]);
+
+export const SETTINGS_JS_MODULES = Object.freeze([
+  'settings.js',
+  'settings-studio.js',
+]);
+
+export async function readSettingsBundleJs() {
+  const parts = await Promise.all(
+    SETTINGS_JS_MODULES.map(f => fs.readFile(path.join(PUBLIC_DIR, f), 'utf8'))
+  );
+  return parts.join('\n');
+}
 
 export async function readAppBundleJs() {
   const parts = await Promise.all(

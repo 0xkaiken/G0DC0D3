@@ -489,15 +489,18 @@ function renderTimeline(events, total, task) {
       }
     }
   }
-  let activeTurnStartSeq = 0;
+  // Compare array index (not `ev.seq`, which is undefined on synthetic follow-up user.message items!)
+  // so Turn 2+ NEVER hides prior Turn-1 Conclave/Subagent/Advisor cards while running.
+  let activeTurnStartIdx = 0;
   for (let idx = conversationEvents.length - 1; idx >= 0; idx--) {
     if (conversationEvents[idx]?.type === 'user.message') {
-      activeTurnStartSeq = Number(conversationEvents[idx].seq || 0);
+      activeTurnStartIdx = idx;
       break;
     }
   }
-  const inActiveTurn = (ev) => ACTIVE.has(task.status) && Number(ev?.seq || 0) >= activeTurnStartSeq;
-  for (const event of conversationEvents) {
+  const inActiveTurn = (evIdx) => ACTIVE.has(task.status) && evIdx >= activeTurnStartIdx;
+  for (let evIdx = 0; evIdx < conversationEvents.length; evIdx++) {
+    const event = conversationEvents[evIdx];
     const assistantText = event.data?.response?.text || (event.data?.response?.type === 'error' && event.data.replyOutcome ? event.data.response.message || event.data.replyOutcome.label : event.data?.text);
     if (event.type === 'user.message') {
       flush();
@@ -546,7 +549,7 @@ function renderTimeline(events, total, task) {
       // Keep routing metadata calm & tucked inside Activity/Details instead of interrupting chat prose
       work.push(event);
     } else if (event.type === 'conclave.completed' && event.data) {
-      if (inActiveTurn(event)) { work.push(event); continue; }
+      if (inActiveTurn(evIdx)) { work.push(event); continue; }
       flush();
       const cd = event.data;
       const cKey = `conclave-done-${event.id ?? event.seq}`;
@@ -555,7 +558,7 @@ function renderTimeline(events, total, task) {
       const bbHtml = entries.map(e => `<div class="conclave-bb-entry"><div class="conclave-bb-head"><strong>R${escapeHTML(e.round)} · ${escapeHTML(e.agentName || e.role)}</strong><span class="conclave-bb-kind">${escapeHTML(e.kind || 'finding')} · ${escapeHTML(e.modelLabel || 'Auto')}</span></div><p class="conclave-bb-excerpt">${escapeHTML(String(e.excerpt || '').slice(0, 600))}</p></div>`).join('');
       messages.push(`<details class="overseer-receipt conclave-verdict-receipt" data-disclosure="${escapeHTML(cKey)}" ${openDetails.has(cKey) ? 'open' : ''}><summary><span aria-hidden="true">✦</span><span class="overseer-receipt-title">Conclave · ${escapeHTML(cd.modeLabel || cd.mode || 'Council')} (${escapeHTML(cd.rounds || 2)} rounds)</span><span>${escapeHTML(specNames || `${entries.length} specialist contributions`)}${cd.durationMs ? ` · ${escapeHTML(duration(cd.durationMs))}` : ''}</span></summary><div class="overseer-receipt-body">${bbHtml || '<p class="field-help">No blackboard notes recorded.</p>'}</div></details>`);
     } else if (event.type === 'subagent.completed' && event.data) {
-      if (inActiveTurn(event)) { work.push(event); continue; }
+      if (inActiveTurn(evIdx)) { work.push(event); continue; }
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
       const sa = event.data;
@@ -567,7 +570,7 @@ function renderTimeline(events, total, task) {
         : `<p class="field-help">${escapeHTML(sa.error || (ok ? 'Subagent completed with no summary.' : 'Subagent exited early.'))}</p>`;
       messages.push(`<details class="subagent-card ${ok ? 'is-ok' : 'is-err'}" data-disclosure="${escapeHTML(key)}" ${openDetails.has(key) ? 'open' : ''}><summary class="subagent-card-summary">${statusDot}<span class="subagent-badge">${escapeHTML(sa.role || 'explore')}</span><span class="subagent-provider">${modelBrandSvg(sa.providerId, 12)}<span>${escapeHTML(providerById(sa.providerId)?.label || sa.providerId || 'model')}</span></span><span class="subagent-meta">${escapeHTML(`${sa.calls || 1} call${sa.calls === 1 ? '' : 's'} · ${duration(sa.durationMs || 0)}`)}</span></summary><div class="subagent-card-body">${bodyMarkup}<div class="subagent-card-foot"><button type="button" class="button button-quiet inline-worker-conclave-btn" data-open-conclave="1">Inspect in Conclave ↗</button></div></div></details>`);
     } else if (event.type === 'advisor.interjection' && event.data?.title) {
-      if (inActiveTurn(event)) { work.push(event); continue; }
+      if (inActiveTurn(evIdx)) { work.push(event); continue; }
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
       const ad = event.data;
@@ -587,6 +590,7 @@ function renderTimeline(events, total, task) {
       // instead of flushing and spawning separate jumping banners mid-conversation.
       work.push(event);
     } else if (event.type === 'skill.created') {
+      if (inActiveTurn(evIdx)) { work.push(event); continue; }
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
       const description = eventDescription(event);

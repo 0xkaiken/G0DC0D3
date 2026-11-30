@@ -62,11 +62,14 @@ const STATIC_FILES = Object.freeze({
   '/workspace-events.js': ['workspace-events.js', 'text/javascript'],
   '/model-picker.js': ['model-picker.js', 'text/javascript'],
   '/settings.js': ['settings.js', 'text/javascript'],
+  '/settings-studio.js': ['settings-studio.js', 'text/javascript'],
   '/styles.css': ['styles.css', 'text/css'],
   '/workspace.css': ['workspace.css', 'text/css'],
   '/panels-settings.css': ['panels-settings.css', 'text/css'],
   '/conclave-docks.css': ['conclave-docks.css', 'text/css'],
+  '/browser-docks.css': ['browser-docks.css', 'text/css'],
   '/polish-spine.css': ['polish-spine.css', 'text/css'],
+  '/responsive-polish.css': ['responsive-polish.css', 'text/css'],
   '/features.css': ['features.css', 'text/css'],
   '/desktop.css': ['desktop.css', 'text/css'],
   '/desktop.js': ['desktop.js', 'text/javascript'],
@@ -225,6 +228,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   const twin = new OverseerTwinManager({ dataDir, runtime });
   await twin.init();
   runtime.twin = twin;
+  const stateResponseCache = new Map();
   const autopilot = new ConversationAutopilotManager({ runtime, twin, providers, startTimer: startScheduler });
   autopilot.init();
   runtime.autopilot = autopilot;
@@ -361,25 +365,52 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       if(req.method==='GET' && url.pathname==='/api/state') {
         const sortBy = url.searchParams.get('sort') || null;
-        const learning = runtime.getLearning();
-        const statePayload = {
-          setup:setup.state(),
-          promptCommandRevision:promptCommands.revision,
-          veniceConnectionId:[...providers.values()].find(provider=>provider.baseUrl===veniceEndpoint && provider.available && !provider.closed)?.id || null,
-          openrouterConnectionId:[...providers.values()].find(provider=>provider.baseUrl==='https://openrouter.ai/api/v1' && provider.available && !provider.closed)?.id || null,
-          connectedApiProviders:providerSettings.connectedProfiles(),
-          localProviders:localProviders.list(),
-          tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).filter(task=>!task.crewMember).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
-          fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary:dreams.summary(),northstarSummary:northStar.summary(),twinState:twin.getState(),autopilotSummary:autopilot.summary(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta:modelCatalog.meta(),modelBrands:MODEL_BRANDS
-        };
-        const rawJson = JSON.stringify(statePayload);
-        const etag = `W/"${createHash('sha256').update(rawJson).digest('hex').slice(0, 20)}"`;
-        if (req.headers['if-none-match'] === etag) {
-          res.writeHead(304, { etag, 'cache-control': 'no-cache' });
+        const setupState = setup.state();
+        const connectedApiProviders = providerSettings.connectedProfiles();
+        const localProviderList = localProviders.list();
+        const dreamsSummary = dreams.summary();
+        const northstarSummary = northStar.summary();
+        const twinState = twin.getState();
+        const autopilotSummary = autopilot.summary();
+        const catalogMeta = modelCatalog.meta();
+        const providerSig = [...providers.values()]
+          .map(p => `${p.id}:${p.label || ''}:${p.model || ''}:${p.available === false ? 0 : 1}:${p.closed ? 1 : 0}:${p.tier || ''}:${p.baseUrl || ''}`)
+          .join('|');
+        const activeRunSig = `${[...(runtime.runs?.keys?.() || [])].sort().join(',')}|${[...(runtime.broker?.locks?.keys?.() || [])].sort().join(',')}`;
+        const cacheFingerprint = [
+          sortBy || '',
+          runtime.store.mutationVersion || 0,
+          promptCommands.revision || 0,
+          activeRunSig,
+          providerSig,
+          JSON.stringify([setupState, connectedApiProviders, localProviderList, dreamsSummary, northstarSummary, twinState, autopilotSummary, catalogMeta, benchmark?.completedAt || benchmark?.status || null])
+        ].join('\x1f');
+        const cacheSlot = sortBy || '__default__';
+        let cached = stateResponseCache.get(cacheSlot);
+        if (!cached || cached.fingerprint !== cacheFingerprint) {
+          const learning = runtime.getLearning();
+          const statePayload = {
+            setup:setupState,
+            promptCommandRevision:promptCommands.revision,
+            veniceConnectionId:[...providers.values()].find(provider=>provider.baseUrl===veniceEndpoint && provider.available && !provider.closed)?.id || null,
+            openrouterConnectionId:[...providers.values()].find(provider=>provider.baseUrl==='https://openrouter.ai/api/v1' && provider.available && !provider.closed)?.id || null,
+            connectedApiProviders,
+            localProviders:localProviderList,
+            tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).filter(task=>!task.crewMember).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
+            fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary,northstarSummary,twinState,autopilotSummary,modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta,modelBrands:MODEL_BRANDS
+          };
+          const rawJson = JSON.stringify(statePayload);
+          const etag = `W/"${createHash('sha256').update(rawJson).digest('hex').slice(0, 20)}"`;
+          cached = { fingerprint: cacheFingerprint, rawJson, etag };
+          if (stateResponseCache.size > 8) stateResponseCache.clear();
+          stateResponseCache.set(cacheSlot, cached);
+        }
+        if (req.headers['if-none-match'] === cached.etag) {
+          res.writeHead(304, { etag: cached.etag, 'cache-control': 'no-cache' });
           return res.end();
         }
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache', etag });
-        return res.end(rawJson);
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache', etag: cached.etag });
+        return res.end(cached.rawJson);
       }
       const routeCtx = {
         req, res, url, readBody, readOptionalBody, send,

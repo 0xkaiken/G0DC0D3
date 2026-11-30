@@ -23,6 +23,7 @@ export class Store {
     try {
       this.db = new DatabaseSync(join(this.dataDir, 'state.sqlite'));
       this._stmts = new Map();
+      this.mutationVersion = 0;
       this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=67108864;
       CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, data TEXT NOT NULL, event_seq INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS task_snapshots(task_id TEXT PRIMARY KEY, initial_snapshot TEXT, import_manifest TEXT);
@@ -153,8 +154,12 @@ export class Store {
       if (depth === 0) this.db.exec('BEGIN IMMEDIATE');
       else this.db.exec(`SAVEPOINT ${sp}`);
       const value = fn();
-      if (depth === 0) this.db.exec('COMMIT');
-      else this.db.exec(`RELEASE ${sp}`);
+      if (depth === 0) {
+        this.db.exec('COMMIT');
+        this.mutationVersion += 1;
+      } else {
+        this.db.exec(`RELEASE ${sp}`);
+      }
       return value;
     } catch (error) {
       try {
@@ -620,7 +625,7 @@ export class Store {
   }
   shredAndCompact() {
     if (this.closed) return;
-    try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
+    try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);'); this.mutationVersion += 1; } catch {}
   }
   listScheduledJobs() {
     return this._stmt('SELECT data FROM scheduled_jobs ORDER BY rowid DESC').all().map(safeParse).filter(Boolean);

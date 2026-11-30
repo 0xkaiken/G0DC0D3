@@ -609,44 +609,76 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     manifest.includedEventIds = context.history.map(event => event.id);
     manifest.omittedEventCount = Math.max(0, totalHistoryCount - context.history.length);
   };
+  const isToolResultType = (t) => t === 'tool.completed' || t === 'tool.failed' || t === 'tool.reconciled';
+  // In native multi-turn replay mode, enforce a strict bijective invariant between
+  // model.response(tool) calls and their paired tool.completed / tool.failed / tool.reconciled
+  // results (matching both raw callId and `${task.id}:${callId}` operationId across intervening events).
+  // Prevents orphaned tool_results AND dangling tool_use calls from collapsing buildNativeReplay().
+  const reconcileNativeToolPairs = () => {
+    if (!nativePrefixStable || !context.history.length) return;
+    const taskPrefix = task?.id ? `${task.id}:` : '';
+    const stripPrefix = (raw) => {
+      const s = String(raw || '');
+      return taskPrefix && s.startsWith(taskPrefix) ? s.slice(taskPrefix.length) : s;
+    };
+    // Pass 1: drop any model.response(tool) that is missing one or more paired tool results
+    const resultIds = new Set();
+    for (const ev of context.history) {
+      if (!isToolResultType(ev?.type)) continue;
+      const opId = String(ev?.data?.callId || ev?.data?.operationId || ev?.data?.id || '');
+      if (!opId) continue;
+      resultIds.add(opId);
+      resultIds.add(stripPrefix(opId));
+    }
+    context.history = context.history.filter(ev => {
+      if (ev?.type !== 'model.response' || ev?.data?.superseded || ev?.data?.response?.type !== 'tool') return true;
+      const calls = Array.isArray(ev.data.response.calls) ? ev.data.response.calls
+        : (ev.data.response.call ? [ev.data.response.call] : []);
+      if (!calls.length) return false;
+      return calls.every(c => {
+        const cid = c?.id ? String(c.id) : '';
+        return Boolean(cid && (resultIds.has(cid) || resultIds.has(stripPrefix(cid))));
+      });
+    });
+    // Pass 2: drop any tool result whose parent model.response(tool) was omitted or pruned
+    const survivingCallIds = new Set();
+    for (const ev of context.history) {
+      if (ev?.type === 'model.response' && !ev?.data?.superseded && ev?.data?.response?.type === 'tool') {
+        const calls = Array.isArray(ev.data.response.calls) ? ev.data.response.calls : [];
+        for (const c of calls) if (c?.id) survivingCallIds.add(String(c.id));
+        if (ev.data.response.call?.id) survivingCallIds.add(String(ev.data.response.call.id));
+      }
+    }
+    context.history = context.history.filter(ev => {
+      if (!isToolResultType(ev?.type)) return true;
+      const opId = String(ev?.data?.callId || ev?.data?.operationId || ev?.data?.id || '');
+      if (!opId) return false;
+      return survivingCallIds.has(opId) || survivingCallIds.has(stripPrefix(opId));
+    });
+    while (context.history.length && isToolResultType(context.history[0]?.type)) {
+      context.history.shift();
+    }
+  };
+  reconcileNativeToolPairs();
   refreshManifest();
   let exactBytes = size(context);
   if (exactBytes > byteLimit && context.history.length) {
-    const isToolResultType = (t) => t === 'tool.completed' || t === 'tool.failed' || t === 'tool.reconciled';
-    const droppedCallIds = new Set();
     while (exactBytes > byteLimit && context.history.length) {
       const removed = context.history.shift();
       exactBytes -= size(removed);
-      // In native multi-turn replay mode, track dropped tool call IDs so we remove their paired
-      // tool.completed / tool.failed / tool.reconciled results atomically even across intervening events.
       if (nativePrefixStable && removed?.type === 'model.response' && removed?.data?.response?.type === 'tool') {
-        const calls = Array.isArray(removed.data.response.calls) ? removed.data.response.calls : [];
-        for (const c of calls) {
-          if (c?.id) droppedCallIds.add(String(c.id));
-        }
-        if (removed.data.response.call?.id) droppedCallIds.add(String(removed.data.response.call.id));
         while (context.history.length && isToolResultType(context.history[0]?.type)) {
           const paired = context.history.shift();
           exactBytes -= size(paired);
         }
       }
       if (exactBytes <= byteLimit) {
+        reconcileNativeToolPairs();
         refreshManifest();
         exactBytes = size(context);
       }
     }
-    if (nativePrefixStable) {
-      if (droppedCallIds.size) {
-        context.history = context.history.filter(ev => {
-          if (!isToolResultType(ev?.type)) return true;
-          const opId = ev?.data?.callId || ev?.data?.operationId || ev?.data?.id || '';
-          return !opId || !droppedCallIds.has(String(opId));
-        });
-      }
-      while (context.history.length && isToolResultType(context.history[0]?.type)) {
-        context.history.shift();
-      }
-    }
+    reconcileNativeToolPairs();
     refreshManifest();
     exactBytes = size(context);
   }

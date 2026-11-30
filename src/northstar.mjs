@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { promises as fs, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { hasGit, gitInit, gitCommit, SAFE_GIT_FLAGS, neutralizeRepoGitConfigFlags } from './git.mjs';
@@ -174,12 +175,23 @@ export function normalizeNorthStarInput(input = {}) {
   const resolvedRepo = path.resolve(repoPath);
   let realRepo = resolvedRepo;
   try { realRepo = realpathSync(resolvedRepo); } catch {}
-  const forbiddenRoots = ['/etc', '/System', '/Library', '/usr', '/bin', '/sbin', '/var/db', '/var/root', '/private/etc', '/private/var/db', '/private/var/root', '/proc', '/sys', '/dev', '/boot'];
+  const homeDir = path.resolve(os.homedir());
+  let realHome = homeDir;
+  try { realHome = realpathSync(homeDir); } catch {}
+  const forbiddenRoots = [
+    '/etc', '/System', '/Library', '/usr', '/bin', '/sbin',
+    '/var/db', '/var/root', '/private/etc', '/private/var/db', '/private/var/root',
+    '/proc', '/sys', '/dev', '/boot',
+    path.join(realHome, '.ssh'), path.join(realHome, '.aws'),
+    path.join(realHome, '.gnupg'), path.join(realHome, '.kube'),
+  ];
   const isForbiddenPath = (p) =>
     p === path.parse(p).root ||
+    p === homeDir ||
+    p === realHome ||
     forbiddenRoots.some(root => p === root || p.startsWith(root + path.sep));
   if (isForbiddenPath(resolvedRepo) || isForbiddenPath(realRepo)) {
-    throw nsError('Repository path cannot be the filesystem root or a protected system directory.');
+    throw nsError('Repository path cannot be the filesystem root, home root, or a protected system/credential directory.');
   }
 
   const metricMode = VALID_METRIC_MODES.has(String(input.metricMode || 'regex')) ? String(input.metricMode || 'regex') : 'regex';

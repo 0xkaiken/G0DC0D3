@@ -186,6 +186,7 @@
       }
       window.G0DApp.toast('Conversation Autopilot stopped.');
       await window.G0DApp.refresh();
+      if (window.G0DLoops?.isOpen?.()) window.G0DLoops.refresh?.();
     } catch (err) {
       window.G0DApp?.toast?.(err?.message || 'Could not stop Autopilot.');
     }
@@ -214,6 +215,7 @@
       try {
         const res = await window.G0DApp.api('/api/twin/synthesize', { method: 'POST', body: '{}' });
         if (res?.twin) syncTwinState(res.twin);
+        if (window.G0DLoops?.isOpen?.()) window.G0DLoops.refresh?.();
         const useTwinEl = $('#autopilot-use-twin');
         if (useTwinEl) useTwinEl.checked = true;
         const n = Number(res?.twin?.profile?.sampleCount || 0);

@@ -408,7 +408,8 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
           input.focus();
           input.selectionStart = input.selectionEnd = input.value.length;
           resizeComposer();
-          captureComposerDraft();
+          window.G0DDictation?.flushAndStop?.();
+  captureComposerDraft();
           renderComposer();
         }
         toast(`Picked ${sel} — describe your edit.`);
@@ -1077,7 +1078,8 @@ function renderCommands() {
           composer.value = `${cmd} `;
           composer.focus();
           resizeComposer();
-          captureComposerDraft();
+          window.G0DDictation?.flushAndStop?.();
+  captureComposerDraft();
           renderComposer();
           toast(`Loaded ${cmd} — add arguments or press Enter to send.`);
         }
@@ -1894,6 +1896,7 @@ async function selectTask(id) {
     composerAutocompleteState.hide?.();
     if (typeof clearComposerAttachments === 'function') clearComposerAttachments();
   }
+  window.G0DDictation?.flushAndStop?.();
   captureComposerDraft();
   disconnectStream();
   welcomeRequested = false;
@@ -1967,6 +1970,9 @@ async function refresh() {
     }
     if (!stateNotModified && data) {
       Object.assign(state, data);
+      if (data.modelBrands && typeof data.modelBrands === 'object') {
+        window.__G0D_MODEL_BRANDS = data.modelBrands;
+      }
       if (data.overseer) overseerData = data.overseer;
       if (data.overwatch) overwatchData = data.overwatch;
       if (data.advisor) advisorData = data.advisor;
@@ -2162,6 +2168,7 @@ async function previewImport({ silentError = false } = {}) {
 window.G0DPreviewCreateImport = () => previewImport();
 
 function openCreate(fixtureId, options = {}) {
+  window.G0DDictation?.flushAndStop?.();
   captureComposerDraft();
   $('#create-form').reset();
   try { const preferences = JSON.parse(localStorage.getItem('g0dc0d3.defaults') || '{}'); $('#create-persona').value = preferences.persona || 'plinian'; } catch {}

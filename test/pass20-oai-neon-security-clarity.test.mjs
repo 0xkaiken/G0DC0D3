@@ -34,13 +34,15 @@ test('pass20 (OAI & Neon Protocol): model catalog matches gemini-3.1-pro, gemini
 });
 
 test('pass20 (OAI & Neon Protocol): wire-protocol guards for Responses reasoning summary, xhigh, prompt_cache_key, Gemini 128KiB thoughtSignature, ACP effort suffix guard, and Codex live reasoning', async () => {
-  const [providersMjs, compactionMjs, appJs, wsCss, indexHtml] = await Promise.all([
-    fs.readFile(path.join(ROOT, 'src/providers.mjs'), 'utf8'),
+  const [providersHttpMjs, providersCliMjs, compactionMjs, appJs, wsCss, indexHtml] = await Promise.all([
+    fs.readFile(path.join(ROOT, 'src/providers-http.mjs'), 'utf8'),
+    fs.readFile(path.join(ROOT, 'src/providers-cli.mjs'), 'utf8'),
     fs.readFile(path.join(ROOT, 'src/compaction.mjs'), 'utf8'),
     readAppBundleJs(),
     readWorkspaceBundleCss(),
     fs.readFile(path.join(ROOT, 'public/index.html'), 'utf8'),
   ]);
+  const providersMjs = `${providersHttpMjs}\n${providersCliMjs}`;
 
   assert.ok(providersMjs.includes("body.reasoning = { effort: apiEffort, summary: 'auto' }"), 'OpenAI Responses must request reasoning summaries');
   assert.ok(providersMjs.includes("!privacy?.ephemeralSession && !privacy?.strictZdr"), 'prompt_cache_key must check ephemeralSession & strictZdr');

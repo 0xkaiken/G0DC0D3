@@ -791,7 +791,7 @@ test('v0.3.5 Re-Audit P1 Regressions: Turn-1 persistent memories under nativePre
     // 4. NorthStar symlink to /etc must be rejected via realpathSync
     const symEtc = path.join(dir, 'link-to-etc');
     await fs.symlink('/etc', symEtc);
-    assert.throws(() => normalizeNorthStarInput({ goal: 'Test', evalCommand: 'echo 1', repoPath: symEtc }), /protected system directory/i);
+    assert.throws(() => normalizeNorthStarInput({ goal: 'Test', evalCommand: 'echo 1', repoPath: symEtc }), /protected system/i);
   } finally {
     if (srv) await srv.close();
     await fs.rm(dir, { recursive: true, force: true });
@@ -943,6 +943,135 @@ test('v0.3.6 Wave 4 Real-Wire & Edge Hardening: Anthropic + Responses draft(), s
   } finally {
     if (appSrv) await appSrv.close();
     await new Promise(resolve => mockSrv.close(resolve));
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('v0.3.6 Wave 5 Regressions: BUG-1 droppedCallIds + tool.reconciled replay, BUG-3 purge/burn _configuredIds, chronological followups, ⌘⇧M modal guard, timeline Turn-2 index guard & NorthStar home block', async () => {
+  const { buildNativeReplay } = await import('../src/native-replay.mjs');
+  const { normalizeNorthStarInput } = await import('../src/northstar.mjs');
+
+  // 1. BUG-1: buildContext drops oldest model.response(tool) when history exceeds byteLimit, with intervening
+  //    git.checkpoint before tool.reconciled (operationId = taskId:callId); orphan MUST be stripped so buildNativeReplay() succeeds!
+  const chunkPad = 'X'.repeat(7000);
+  const taskId = 'task-bug1-replay';
+  const task = {
+    id: taskId,
+    objective: 'Fix bug cleanly',
+    constraints: [],
+    checks: [],
+    calls: 6,
+    recoveries: 0,
+    contractVersion: 1,
+    providerId: 'anthropic:claude-sonnet-4-6',
+    workspaceKind: 'project',
+    policy: { maxCalls: 600 },
+  };
+  const provider = { id: 'anthropic:claude-sonnet-4-6', protocol: 'anthropic', capabilities: { nativeToolReplay: true } };
+  const history = [
+    { id: 1, seq: 1, type: 'model.response', data: { providerId: provider.id, response: { type: 'tool', calls: [{ id: 'c1', name: 'repo.read', args: { path: 'a.js' } }], text: chunkPad } } },
+    { id: 2, seq: 2, type: 'git.checkpoint', data: { hash: 'abc1234', message: 'intervening checkpoint' } },
+    { id: 3, seq: 3, type: 'tool.reconciled', data: { operationId: `${taskId}:c1`, name: 'repo.read', status: 'failed', error: 'interrupted' } },
+    { id: 4, seq: 4, type: 'model.response', data: { providerId: provider.id, response: { type: 'tool', calls: [{ id: 'c2', name: 'repo.read', args: { path: 'b.js' } }], text: chunkPad } } },
+    { id: 5, seq: 5, type: 'tool.completed', data: { operationId: `${taskId}:c2`, name: 'repo.read', result: { ok: true, content: chunkPad } } },
+    { id: 6, seq: 6, type: 'model.response', data: { providerId: provider.id, response: { type: 'tool', calls: [{ id: 'c3', name: 'repo.read', args: { path: 'c.js' } }], text: chunkPad } } },
+    { id: 7, seq: 7, type: 'tool.completed', data: { operationId: `${taskId}:c3`, name: 'repo.read', result: { ok: true, content: chunkPad } } },
+  ];
+  const ctx = buildContext({ task, provider, history, totalHistoryCount: history.length, files: [], byteLimit: 32000 });
+  assert.equal(ctx.history.some(e => e.data?.response?.calls?.some?.(c => c.id === 'c1')), false, 'BUG-1 setup: c1 model.response should be trimmed by budget');
+  assert.equal(ctx.history.some(e => e.data?.operationId === `${taskId}:c1`), false, 'BUG-1: orphaned tool.reconciled with taskId:callId must be stripped');
+  const replay = buildNativeReplay({
+    context: ctx,
+    protocol: 'anthropic',
+    providerId: provider.id,
+    aliases: { forward: new Map([['repo.read', 'repo_read']]) },
+    formatUserContent: (t) => [{ type: 'text', text: String(t) }],
+  });
+  assert.ok(replay && replay.toolTurnCount >= 1, 'BUG-1: buildNativeReplay must succeed cleanly after trimmed turn with intervening event');
+
+  // 1b. Timeline Turn 2+ activeTurnStartIdx guard (synthetic followups have seq: undefined)
+  const timelineSrc = await fs.readFile(new URL('../public/timeline.js', import.meta.url), 'utf8');
+  assert.ok(timelineSrc.includes('let activeTurnStartIdx = 0;') && timelineSrc.includes('evIdx >= activeTurnStartIdx'), 'timeline.js must gate inActiveTurn by chronological array index, not ev.seq');
+  assert.ok(/event\.type === 'skill\.created'\)\s*\{\s*if \(inActiveTurn\(evIdx\)\)/.test(timelineSrc), 'skill.created during active turn must be routed into active spine rather than jumping out');
+
+  // 2. BUG-3: purgeTask() & burnSession() keep autopilot.summary().total accurate (0 stale RAM IDs)
+  //    AND interleaved human + autopilot followups preserve exact chronological order
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-v036-w5-'));
+  let srv;
+  try {
+    const prov = { id: 'mock:w5', label: 'Mock', model: 'mock', kind: 'http', available: true, async turn() { return { type: 'message', finish: 'done', text: 'ok' }; } };
+    srv = await createApp({ dataDir: path.join(dir, 'data'), providers: new Map([[prov.id, prov]]), auth: false, startScheduler: false });
+    const ws1 = path.join(dir, 'ws1');
+    const ws2 = path.join(dir, 'ws2');
+    await fs.mkdir(ws1, { recursive: true });
+    await fs.mkdir(ws2, { recursive: true });
+    const realWs1 = await fs.realpath(ws1);
+    const realWs2 = await fs.realpath(ws2);
+    const t1 = await srv.runtime.createTask({ title: 'Purge AP', objective: 'Test', workspace: realWs1, workspaceKind: 'conversation', providers: [prov.id], acceptance: { mode: 'owner' }, fixtureId: null });
+    const t2 = await srv.runtime.createTask({ title: 'Burn AP', objective: 'Test', workspace: realWs2, workspaceKind: 'conversation', providers: [prov.id], acceptance: { mode: 'owner' }, fixtureId: null });
+    srv.runtime.store.updateTask(t1.id, c => { c.status = 'completed'; return c; });
+    srv.runtime.store.updateTask(t2.id, c => { c.status = 'completed'; return c; });
+    srv.autopilot.configure(t1.id, { durationMinutes: 60 }, { source: 'user' });
+    srv.autopilot.configure(t2.id, { durationMinutes: 60 }, { source: 'user' });
+    assert.equal(srv.autopilot.summary().total, 2);
+
+    srv.autopilot.stop(t1.id);
+    await srv.runtime.purgeTask(t1.id);
+    assert.equal(srv.autopilot.summary().total, 1, 'BUG-3: purgeTask must remove purged task from autopilot._configuredIds');
+
+    // Chronological interleaved human + autopilot followup rolling
+    srv.runtime.store.updateTask(t2.id, c => {
+      c.status = 'completed';
+      c.followups = [
+        { id: 'h1', message: 'Human 1', contractVersion: 2, createdAt: '2026-01-01T00:00:01Z' },
+        { id: 'a1', message: 'AP 1', source: 'autopilot', contractVersion: 3, createdAt: '2026-01-01T00:00:02Z' },
+        { id: 'h2', message: 'Human 2', contractVersion: 4, createdAt: '2026-01-01T00:00:03Z' },
+        { id: 'a2', message: 'AP 2', source: 'autopilot', contractVersion: 5, createdAt: '2026-01-01T00:00:04Z' },
+      ];
+      return c;
+    });
+    const afterChron = await srv.runtime.addMessage(t2.id, 'AP 3', undefined, undefined, { fromAutopilot: true });
+    assert.deepEqual(afterChron.followups.map(f => f.message), ['Human 1', 'AP 1', 'Human 2', 'AP 2', 'AP 3'], 'Interleaved followups must preserve exact chronological order');
+
+    srv.runtime.store.updateTask(t2.id, c => { c.status = 'completed'; return c; });
+    await srv.runtime.burnSession({ includeTasks: true });
+    assert.equal(srv.autopilot.summary().total, 0, 'BUG-3: burnSession must clear autopilot._configuredIds');
+
+    // 3. NorthStar rejects home directory root & ~/.ssh directly
+    assert.throws(() => normalizeNorthStarInput({ goal: 'Test', evalCommand: 'echo 1', repoPath: os.homedir() }), /home root|protected/i);
+    assert.throws(() => normalizeNorthStarInput({ goal: 'Test', evalCommand: 'echo 1', repoPath: path.join(os.homedir(), '.ssh') }), /protected/i);
+
+    // 4. Voice ⌘⇧M while dictating inside an open <dialog> stops cleanly without touching #composer-input
+    const dictSrc = await fs.readFile(path.resolve('public/dictation.js'), 'utf8');
+    const calls = [];
+    const win = new EventTarget();
+    win.webkit = { messageHandlers: { dictation: { postMessage: (m) => calls.push(m) } } };
+    win.G0DApp = { getSelectedId: () => 't1', getState: () => ({ privacy: { settings: { localOnly: false } } }) };
+    const doc = new EventTarget();
+    const els = new Map();
+    doc.getElementById = (id) => { if (!els.has(id)) els.set(id, new EventTarget()); return els.get(id); };
+    const compInput = doc.getElementById('composer-input');
+    Object.assign(compInput, { id: 'composer-input', value: 'untouched', selectionStart: 0, selectionEnd: 0, isConnected: true, focus() {}, closest: () => null });
+    const treeInput = doc.getElementById('tree-objective');
+    Object.assign(treeInput, { id: 'tree-objective', value: '', selectionStart: 0, selectionEnd: 0, isConnected: true, focus() {}, closest: () => null });
+    let compClicks = 0;
+    const compBtn = { dataset: { dictate: 'composer-input' }, setAttribute() {}, onclick: null };
+    const treeBtn = { dataset: { dictate: 'tree-objective' }, setAttribute() {}, onclick: null };
+    doc.querySelectorAll = () => [compBtn, treeBtn];
+    doc.querySelector = (sel) => sel === 'dialog[open]' ? {} : sel === '[data-dictate="composer-input"]' ? compBtn : null;
+    vm.runInNewContext(dictSrc, { window: win, document: doc, navigator: { language: 'en-US' }, crypto, Event, Intl, setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}, toast: () => {} });
+    const origCompOnclick = compBtn.onclick;
+    compBtn.onclick = () => { compClicks += 1; origCompOnclick(); };
+    // Start dictation in modal #tree-objective, then press ⌘⇧M -> MUST stop modal dictation, NEVER click composer mic!
+    treeBtn.onclick();
+    assert.equal(win.G0DDictation.isActive(), true);
+    const keyEv = new Event('keydown');
+    Object.assign(keyEv, { metaKey: true, shiftKey: true, key: 'm', preventDefault() {}, stopImmediatePropagation() {} });
+    doc.dispatchEvent(keyEv);
+    assert.equal(compClicks, 0, '⌘⇧M while dictating inside modal must NEVER start recording on hidden #composer-input');
+    assert.equal(calls.at(-1).action, 'stop', '⌘⇧M while active must stop current dictation cleanly');
+  } finally {
+    if (srv) await srv.close();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

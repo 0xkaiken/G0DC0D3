@@ -198,7 +198,11 @@ export class OverseerTwinManager {
 
   async reset() {
     this.state = defaultTwinState();
-    await fs.rm(this.filePath, { force: true }).catch(() => {});
+    // Chain deletion onto _saveQueue so an in-flight _persist() can never recreate the wiped file.
+    this._saveQueue = this._saveQueue.then(async () => {
+      await fs.rm(this.filePath, { force: true }).catch(() => {});
+    }).catch(() => {});
+    await this._saveQueue;
     return this.getState();
   }
 
