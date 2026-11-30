@@ -1050,6 +1050,7 @@ export class AntigravityCliProvider extends CodexProvider {
             images,
             signal,
             timeoutMs: timeoutOverrideMs || turnBudgetMs,
+            effort: context?.task?.effort || this.cliSettings?.reasoningEffort || null,
             onDelta: onDelta ? (evt => { if (evt?.type === 'reasoning' || evt?.type === 'thinking') onDelta({ type: 'thinking', text: evt.text }); }) : null,
           });
           if (res.toolCalls.length > 0) {
@@ -1550,6 +1551,7 @@ export class AcpHarnessProvider {
           text: promptText,
           signal,
           timeoutMs: Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs,
+          effort: task?.effort || this.cliSettings?.reasoningEffort || null,
           onDelta,
           onToolCall: tc => onDelta?.({ type: 'tool_status', tool: tc.name, status: tc.status, title: tc.title }),
         });

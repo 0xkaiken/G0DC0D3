@@ -1654,6 +1654,9 @@ try {
   console.log('====================================================================');
   console.log(`Total: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exitCode = 1;
+} catch (err) {
+  console.error(`\n[FATAL] Deep !SMOKE checks did not complete: ${err?.stack || err?.message || String(err)}`);
+  process.exitCode = 1;
 } finally {
   await Promise.race([app.close().catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   await fs.rm(dir, { recursive: true, force: true }).catch(() => {});

@@ -316,12 +316,13 @@ export class RuntimeTurnsMixin {
           if (cause.code === 'PROVIDER_TIMEOUT') break;
           const errCode = cause.code || cause.cause?.code || '';
           const errMsg = String(cause.message || cause.cause?.message || '');
-          const isTimeout = cause.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT|STREAM_IDLE_TIMEOUT|THINKING_LOOP_TIMEOUT|UND_ERR_BODY_TIMEOUT/i.test(errCode);
+          const isTimeout = cause.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT|STREAM_IDLE_TIMEOUT|UND_ERR_BODY_TIMEOUT/i.test(errCode);
           const isTransient = isTimeout
             || /ECONN|ENET|EAI_|FETCH|EPIPE|UND_ERR_|PREMATURE_CLOSE/i.test(errCode)
             || (cause.name === 'TypeError' && /fetch failed|terminated/i.test(errMsg));
           const leftMs = turnDeadline - Date.now();
-          if (provider.directChat || !isTransient || attempt >= 2 || leftMs <= 15) break;
+          // Do not burn the rest of the turn budget retrying a timeout under an identical or nearly exhausted cutoff.
+          if (provider.directChat || !isTransient || attempt >= 2 || leftMs <= 15 || (isTimeout && leftMs < Math.min(30000, Math.round(turnTimeoutMs * 0.25)))) break;
           const backoffMs = Math.min(1000 * (attempt + 1), Math.max(1, leftMs - 10));
           this.store.appendEvent(id, 'provider.retry', { attempt: attempt + 1, code: cause.code || cause.name, providerId: task.providerId });
           await delay(backoffMs, undefined, { signal: controller.signal }).catch(() => {});

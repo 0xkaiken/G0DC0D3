@@ -225,8 +225,8 @@ test('End-to-end Ultra-Plinian Auto-Forge HTTP API, Arena Judge rubric propagati
     await pool.open('mc-ui', { url: root + '/', viewport: { width: 1280, height: 820 }, waitMs: 900 }, { privacy: { localOnly: false } });
     const dlgs = JSON.parse((await pool.evaluate('mc-ui', { expression: `[...document.querySelectorAll('dialog[open]')].map(d => d.id)` })).result);
     if (dlgs.length) await pool.act('mc-ui', { action: 'press', key: 'Escape', waitMs: 180 }, { privacy: { localOnly: false } });
-    await pool.act('mc-ui', { action: 'click', selector: '#settings-open', waitMs: 300 }, { privacy: { localOnly: false } });
-    await pool.act('mc-ui', { action: 'click', selector: '#settings-tab-autonomy', waitMs: 300 }, { privacy: { localOnly: false } });
+    await pool.act('mc-ui', { action: 'click', selector: '#settings-open', waitMs: 700 }, { privacy: { localOnly: false } });
+    await pool.act('mc-ui', { action: 'click', selector: '#settings-tab-autonomy', waitMs: 400 }, { privacy: { localOnly: false } });
     const uiCheck = JSON.parse((await pool.evaluate('mc-ui', {
       expression: `(() => ({
         btnCount: document.querySelectorAll('[data-router-metacog]').length,
