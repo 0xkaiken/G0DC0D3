@@ -1125,6 +1125,8 @@ export class RuntimeOverseerOpsMixin {
     try { await this.twin?.reset?.(); } catch {}
     this.deleteRefusalPattern(null);
     await this.broker.browser.closeAllSessions().catch(() => {});
+    await this.broker.daemons?.closeAll?.().catch(() => {});
+    this.broker.readImageObs?.clear?.();
     await Promise.all([...new Set(this.providers.values())].map(p => p?.closeAllSessions?.().catch(() => {})));
     let tasksPurged = 0;
     let tasksSkipped = 0;
@@ -1261,6 +1263,8 @@ export class RuntimeOverseerOpsMixin {
           if (key.startsWith(`${pid}:`)) this._workerSteers.delete(key);
         }
         await this.broker.browser.closeSession(pid, { resetPreferences: true }).catch(() => {});
+        await this.broker.daemons?.stopAllForTask?.(pid).catch(() => {});
+        this.broker.clearReadImages?.(pid);
         await Promise.all([...new Set(this.providers.values())].map(p => p?.dropTaskSession?.(pid).catch(() => {})));
         this._lastHyperTuner.delete(pid);
         this._vizTokens.delete(pid);

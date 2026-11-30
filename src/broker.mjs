@@ -337,7 +337,7 @@ export async function scopedSearchPath(workspace, rawPath) {
   if (typeof rawPath !== 'string' || rawPath.includes('\0') || path.isAbsolute(rawPath) || rawPath.includes('\\')) {
     throw error('PATH_DENIED', 'Use a repository-relative search path.');
   }
-  const trimmed = rawPath.replace(/^\.\/+/, '').replace(/\/+$/, '');
+  const trimmed = rawPath.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
   if (!trimmed || trimmed === '.') return { normalized: '', isDir: true };
   const components = trimmed.split('/');
   if (components.some(part => {
@@ -464,7 +464,16 @@ const IMAGE_EXT_MIME = new Map([
   ['.webp', 'image/webp'],
   ['.gif', 'image/gif'],
 ]);
-const MAX_IMAGE_READ_BYTES = 4 * 1024 * 1024;
+const MAX_IMAGE_READ_BYTES = 3 * 1024 * 1024;
+
+function hasValidImageMagic(buf, mime) {
+  if (!buf || buf.length < 8) return false;
+  if (mime === 'image/png') return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  if (mime === 'image/jpeg') return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (mime === 'image/gif') return buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38;
+  if (mime === 'image/webp') return buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+  return false;
+}
 
 export class Broker {
   constructor({ store, evaluator, faultInjector, memory, browser, daemons }) {
@@ -478,11 +487,18 @@ export class Broker {
     this.locks = new Map();
   }
   async close() {
+    this.readImageObs.clear();
     await Promise.all([this.browser.closeAll(), this.daemons.closeAll()]);
   }
-  consumeReadImages(taskId) {
+  peekReadImages(taskId) {
     const imgs = this.readImageObs.get(taskId);
-    if (!imgs || !imgs.length) return [];
+    return imgs && imgs.length ? [...imgs] : [];
+  }
+  clearReadImages(taskId) {
+    this.readImageObs.delete(taskId);
+  }
+  consumeReadImages(taskId) {
+    const imgs = this.peekReadImages(taskId);
     this.readImageObs.delete(taskId);
     return imgs;
   }
@@ -526,6 +542,9 @@ export class Broker {
       const imgMime = IMAGE_EXT_MIME.get(path.extname(inspected.target).toLowerCase());
       if (imgMime) {
         const imgData = await readBoundedFile(inspected.target, MAX_IMAGE_READ_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
+        if (!hasValidImageMagic(imgData, imgMime)) {
+          throw error('READ_LIMIT', `File "${call.args.path}" does not contain valid ${imgMime} image data.`);
+        }
         const digest = sha256(imgData);
         const list = this.readImageObs.get(taskId) || [];
         list.push({ dataUrl: `data:${imgMime};base64,${imgData.toString('base64')}`, mediaType: imgMime });
@@ -639,8 +658,8 @@ export class Broker {
       const enabled = Object.values(map).filter(s => s && s.enabled !== false && (!call.args?.server || s.name === call.args.server));
       const servers = [];
       for (const srv of enabled) {
-        if (call.args?.probe) {
-          const res = await probeMcpServer(srv, 4000);
+        if (call.args?.probe && !task.planMode) {
+          const res = await probeMcpServer(srv, 4000, { privacy: outbound?.privacy || null });
           servers.push({
             name: srv.name,
             description: srv.description || '',
@@ -976,14 +995,16 @@ export class Broker {
         if (this.faultInjector) await this.faultInjector('after_effect', { taskId, operation });
         result = { ok: true, path: call.args.path, deleted: true, sha256: preHash };
       } else if (call.name === 'repo.move') {
-        if (call.args.from === call.args.to) throw error('INVALID_TOOL', 'Source and destination paths must differ.');
+        const cleanFrom = String(call.args.from || '').replace(/^(?:\.\/)+/, '');
+        const cleanTo = String(call.args.to || '').replace(/^(?:\.\/)+/, '');
+        if (cleanFrom === cleanTo) throw error('INVALID_TOOL', 'Source and destination paths must differ.');
         const src = await scopedPath(task.workspace, call.args.from, { withStat: true });
         const dst = await scopedPath(task.workspace, call.args.to, { writing: true, withStat: true });
         const isCaseOnlyRename = Boolean(
           dst.stat && src.stat
           && dst.stat.dev === src.stat.dev
           && dst.stat.ino === src.stat.ino
-          && call.args.from.toLowerCase() === call.args.to.toLowerCase()
+          && cleanFrom.toLowerCase() === cleanTo.toLowerCase()
           && path.dirname(src.target) === path.dirname(dst.target)
         );
         if (dst.stat && !isCaseOnlyRename) throw error('PATH_EXISTS', 'Destination file already exists.');
@@ -1043,6 +1064,7 @@ export class Broker {
         const callRes = await callMcpServerTool(srv, call.args.tool, call.args.arguments || {}, {
           timeoutMs: call.args.timeoutMs || 15000,
           signal,
+          privacy: outbound?.privacy || null,
         });
         if (!callRes.ok) {
           throw error(callRes.error?.code || 'MCP_TOOL_ERROR', callRes.error?.message || 'MCP tool call failed.');

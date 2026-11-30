@@ -832,7 +832,7 @@ export class Runtime {
     }
     return result;
   }
-  _requiredTools(task) { return taskTools(task).filter(tool => task.execution?.enabled || tool.name !== 'process.run').map(tool => tool.name); }
+  _requiredTools(task) { return taskTools(task).filter(tool => task.execution?.enabled || !['process.run', 'process.start', 'process.logs', 'process.stop'].includes(tool.name)).map(tool => tool.name); }
   _progress(id, epoch, providerId, snapshotHash) {
     if (!this._current(id, epoch)) return;
     let task = this.store.updateTask(id, current => {
@@ -889,6 +889,8 @@ export class Runtime {
     this._abortTaskSidecars(id);
     this._abortTaskSubagents(id);
     this.crew.cancel(id);
+    this.broker?.daemons?.stopAllForTask?.(id).catch(() => {});
+    this.broker?.clearReadImages?.(id);
     const task = this.getTask(id);
     // Cleanly tear down any persistent ACP sessions and browser session tied to this task.
     for (const p of new Set(this.providers.values())) {

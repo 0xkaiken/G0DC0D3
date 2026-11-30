@@ -6,6 +6,7 @@ declare const process: {
   exitCode?: number;
   cwd(): string;
   exit(code?: number): never;
+  kill(pid: number, signal?: string | number): boolean;
   stdin: any;
   stdout: any;
   stderr: any;

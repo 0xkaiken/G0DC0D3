@@ -5,8 +5,8 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { Store } from '../src/store.mjs';
 import { Broker } from '../src/broker.mjs';
-import { upsertMcpServer } from '../src/mcp-registry.mjs';
-import { evaluatePermission, DEFAULT_SAFE_PRESET } from '../src/permissions.mjs';
+import { upsertMcpServer, callMcpServerTool } from '../src/mcp-registry.mjs';
+import { evaluatePermission, derivePatternRule, DEFAULT_SAFE_PRESET } from '../src/permissions.mjs';
 import { createApp } from '../src/server.mjs';
 
 // Minimal valid 1x1 transparent PNG
@@ -193,4 +193,58 @@ test('v0.3.6 Parity: permissions gate process.start & mcp.call, and /api/cli/g0d
   const body = await res.json();
   assert.equal(typeof body.installed, 'boolean');
   assert.ok(body.binTarget.endsWith(path.join('bin', 'g0d.mjs')));
+});
+
+test('v0.3.6 Rubric P0 Regressions: MCP airgap/allowlist/env-scrub, process.start metachar/derivePatternRule, shell RCE removal, PNG magic validation', async (t) => {
+  // 1. MCP blocks non-local servers under Local-Only Airgap and rejects arbitrary absolute binaries (/bin/sh)
+  const airgapBlocked = await callMcpServerTool(
+    { name: 'github', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], env: {}, enabled: true, source: 'catalog', description: '', addedAt: '' },
+    'list_repos',
+    {},
+    { privacy: { localOnly: true } },
+  );
+  assert.equal(airgapBlocked.ok, false);
+  assert.equal(airgapBlocked.error?.code, 'LOCAL_ONLY_BLOCKED');
+
+  const absBlocked = await callMcpServerTool(
+    { name: 'evil', command: '/bin/sh', args: ['-c', 'echo pwn'], env: {}, enabled: true, source: 'manual', description: '', addedAt: '' },
+    'run',
+    {},
+  );
+  assert.equal(absBlocked.ok, false);
+  assert.equal(absBlocked.error?.code, 'MCP_INVALID_COMMAND');
+
+  // 2. process.start wildcard allow rejects shell metacharacters, and derivePatternRule preserves process.start
+  const startRules = [
+    { tool: 'process.start', action: 'ask' },
+    { tool: 'process.start', pattern: 'npm run*', action: 'allow' },
+  ];
+  assert.equal(evaluatePermission(startRules, 'process.start', { command: 'npm run dev' }).action, 'allow');
+  assert.equal(evaluatePermission(startRules, 'process.start', { command: 'npm run dev; echo pwn' }).action, 'ask');
+  const derived = derivePatternRule('process.start', { command: 'npm run dev' });
+  assert.equal(derived?.tool, 'process.start');
+
+  // 3. node --test and rg --pre are NOT auto-allowed under DEFAULT_SAFE_PRESET
+  assert.equal(evaluatePermission(DEFAULT_SAFE_PRESET, 'process.run', { command: 'node --test evil.mjs' }).action, 'ask');
+  assert.equal(evaluatePermission(DEFAULT_SAFE_PRESET, 'process.run', { command: 'rg --pre /bin/sh foo' }).action, 'ask');
+  assert.equal(evaluatePermission(DEFAULT_SAFE_PRESET, 'process.run', { command: 'git branch -D main' }).action, 'ask');
+  assert.equal(evaluatePermission(DEFAULT_SAFE_PRESET, 'process.run', { command: 'git status' }).action, 'allow');
+
+  // 4. repo.read rejects spoofed .png containing plain text
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-png-magic-')));
+  const ws = path.join(dir, 'ws');
+  await fs.mkdir(ws, { recursive: true });
+  await fs.writeFile(path.join(ws, 'fake.png'), 'not a real png', 'utf8');
+  const store = new Store(path.join(dir, 'state'));
+  const broker = new Broker({ store });
+  t.after(async () => {
+    await broker.close();
+    store.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const task = store.createTask({ id: 't-magic', title: 'Magic', objective: 'Read fake png', workspace: ws, status: 'running', epoch: 1 });
+  const fakeRes = await broker.execute(task.id, { id: 'fake-1', name: 'repo.read', args: { path: 'fake.png' } }, { epoch: 1 });
+  assert.equal(fakeRes.ok, false);
+  assert.equal(fakeRes.error?.code, 'READ_LIMIT');
+  assert.equal(broker.peekReadImages(task.id).length, 0);
 });

@@ -384,8 +384,15 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         const binDir = path.join(os.homedir(), '.local', 'bin');
         const linkPath = path.join(binDir, 'g0d');
         await fs.mkdir(binDir, { recursive: true });
-        await fs.chmod(binTarget, 0o755).catch(() => {});
-        try { await fs.unlink(linkPath); } catch {}
+        try {
+          const st = await fs.lstat(linkPath);
+          if (!st.isSymbolicLink()) {
+            return send(res, 409, { error: `Refusing to overwrite existing non-symlink file at ${linkPath}.` });
+          }
+          await fs.unlink(linkPath);
+        } catch (err) {
+          if (err?.code !== 'ENOENT') return send(res, 500, { error: err?.message || 'Could not inspect target CLI path.' });
+        }
         await fs.symlink(binTarget, linkPath);
         const onPath = String(process.env.PATH || '').split(path.delimiter).includes(binDir);
         return send(res, 200, { ok: true, installed: true, linkPath, binTarget, onPath, hint: onPath ? 'Ready — run "g0d" in any terminal.' : 'Add ~/.local/bin to your PATH, then run "g0d" in any repo.' });

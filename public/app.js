@@ -251,10 +251,25 @@ window.G0DModelPriority = {
   move(mode, fromId, toId, baseIds = []) {
     if (!fromId || !toId || fromId === toId) return null;
     const key = mode === 'regular' ? 'regular' : 'godmode';
-    const merged = this.applyOrder(key, baseIds.length ? baseIds : [fromId, toId]);
+    const cur = this.get(key);
+    const fullUniverse = [];
+    const seen = new Set();
+    for (const id of [...cur.pinned, ...cur.order, ...(Array.isArray(baseIds) ? baseIds : []), fromId, toId]) {
+      if (id && !seen.has(id)) { seen.add(id); fullUniverse.push(id); }
+    }
+    const merged = this.applyOrder(key, fullUniverse);
     const fromIdx = merged.indexOf(fromId);
     const toIdx = merged.indexOf(toId);
     if (fromIdx < 0 || toIdx < 0) return null;
+    const targetIsPinned = cur.pinned.includes(toId);
+    const sourceIsPinned = cur.pinned.includes(fromId);
+    if (targetIsPinned && !sourceIsPinned) {
+      cur.pinned = [...cur.pinned, fromId];
+      modelPriorityState[key] = cur;
+    } else if (!targetIsPinned && sourceIsPinned) {
+      cur.pinned = cur.pinned.filter(id => id !== fromId);
+      modelPriorityState[key] = cur;
+    }
     merged.splice(fromIdx, 1);
     merged.splice(toIdx, 0, fromId);
     return this.setOrder(key, merged);

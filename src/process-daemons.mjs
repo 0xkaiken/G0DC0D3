@@ -143,7 +143,16 @@ export class ProcessDaemonPool {
       record.exitCode = code;
       record.signal = sig || null;
       if (record.ttlTimer) { clearTimeout(record.ttlTimer); record.ttlTimer = null; }
+      if (Number.isInteger(record.pid)) {
+        try { process.kill(-record.pid, 'SIGKILL'); } catch {}
+      }
       fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
+      // Evict oldest exited records to prevent unbounded log memory retention
+      const exited = [...map.values()].filter(d => !d.running);
+      if (exited.length > 8) {
+        exited.sort((a, b) => a.startedAt - b.startedAt);
+        for (const old of exited.slice(0, exited.length - 8)) map.delete(old.processId);
+      }
     });
     child.on('error', err => {
       record.running = false;
@@ -217,15 +226,27 @@ export class ProcessDaemonPool {
     const record = processId ? map?.get(processId) : null;
     if (!record) throw fault('PROCESS_NOT_FOUND', `No background process with id "${processId}" exists for this task.`);
     if (record.ttlTimer) { clearTimeout(record.ttlTimer); record.ttlTimer = null; }
-    if (record.running && Number.isInteger(record.pid)) {
-      try { process.kill(-record.pid, 'SIGTERM'); } catch {}
-      await new Promise(resolve => {
-        const t = setTimeout(() => {
-          try { process.kill(-record.pid, 'SIGKILL'); } catch {}
-          resolve(undefined);
-        }, 600);
-        record.child.once('exit', () => { clearTimeout(t); resolve(undefined); });
-      });
+    if (Number.isInteger(record.pid)) {
+      let groupAlive = record.running;
+      if (!groupAlive) {
+        try { process.kill(-record.pid, 0); groupAlive = true; } catch { groupAlive = false; }
+      }
+      if (groupAlive) {
+        try { process.kill(-record.pid, 'SIGTERM'); } catch {}
+        await new Promise(resolve => {
+          const t = setTimeout(() => {
+            try { process.kill(-record.pid, 'SIGKILL'); } catch {}
+            resolve(undefined);
+          }, 500);
+          record.child.once('exit', () => {
+            setTimeout(() => {
+              try { process.kill(-record.pid, 'SIGKILL'); } catch {}
+              clearTimeout(t);
+              resolve(undefined);
+            }, 60);
+          });
+        });
+      }
     }
     record.running = false;
     await fs.rm(record.scratch, { recursive: true, force: true }).catch(() => {});

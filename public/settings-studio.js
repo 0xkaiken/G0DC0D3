@@ -202,7 +202,7 @@ async function selectSettingsPane(pane, options = {}) {
     await Promise.all([loadModelConnections(), refreshAcpStatus({ force: true }), loadVeniceCatalog(), typeof loadOpenRouterCatalog === 'function' ? loadOpenRouterCatalog() : Promise.resolve(), ...(typeof loadDirectProviderCatalog === 'function' ? ['openai', 'anthropic', 'xai', 'gemini', 'meta'].map(p => loadDirectProviderCatalog(p)) : []), typeof loadServices === 'function' ? loadServices() : Promise.resolve()]);
     selectModelsSubtab(modelsSubtab);
   }
-  if (pane === 'tools') { await Promise.all([loadPermissionsSettings(), loadHooksSettings(), loadBrowserSettings(), loadPrivacySettings()]); }
+  if (pane === 'tools') { await Promise.all([loadPermissionsSettings(), loadHooksSettings(), loadBrowserSettings(), loadPrivacySettings(), typeof loadMcpRegistry === 'function' ? loadMcpRegistry() : Promise.resolve(), typeof hydrateG0dCliStatus === 'function' ? hydrateG0dCliStatus() : Promise.resolve()]); }
   if (pane === 'memory') { await Promise.all([loadMemorySettings(options.query), loadSkillsSettings(), loadPromptLibrary().catch(() => {}), loadTransparencySettings().then(renderPersonalInstructionsFromTransparency)]); }
   if (pane === 'import') { await loadImportDiscovery(); }
   updateSettingsNavBadges();
@@ -2272,6 +2272,20 @@ function renderMcpRegistry() {
   }).join('');
 }
 
+async function hydrateG0dCliStatus() {
+  const btn = $('#cli-install-g0d-btn');
+  if (!btn) return;
+  try {
+    const res = await api('/api/cli/g0d-status');
+    if (res?.installed) {
+      btn.textContent = 'g0d Installed ✓';
+      btn.title = res.onPath ? `Installed at ${res.linkPath} (on PATH)` : `Installed at ${res.linkPath} — add ~/.local/bin to PATH`;
+    } else {
+      btn.textContent = 'Install g0d CLI';
+    }
+  } catch {}
+}
+
 $('#mcp-registry-section')?.addEventListener('click', async (event) => {
   const installId = event.target.closest('[data-mcp-install]')?.dataset.mcpInstall;
   const probeName = event.target.closest('[data-mcp-probe]')?.dataset.mcpProbe;
@@ -2281,9 +2295,30 @@ $('#mcp-registry-section')?.addEventListener('click', async (event) => {
   const installCliBtn = event.target.closest('#cli-install-g0d-btn');
   if (!installId && !probeName && !toggleBtn && !delName && !discoverBtn && !installCliBtn) return;
   if (mcpBusy) return;
+  const fb = $('#mcp-feedback');
+  let customPayload = null;
+  if (installId && mcpRegistryData?.catalog) {
+    const entry = mcpRegistryData.catalog.find(c => c.id === installId);
+    if (entry && Array.isArray(entry.envKeys) && entry.envKeys.length) {
+      const env = {};
+      for (const key of entry.envKeys) {
+        const val = window.prompt(`Enter ${key} for ${entry.name} MCP server:`, '');
+        if (val === null) return;
+        if (val.trim()) env[key] = val.trim();
+      }
+      customPayload = { id: installId, env };
+    } else if (entry && (installId === 'sqlite' || installId === 'postgres' || installId === 'filesystem')) {
+      const defaultArg = entry.args?.[entry.args.length - 1] || '.';
+      const label = installId === 'postgres' ? 'PostgreSQL connection URL' : installId === 'sqlite' ? 'SQLite database path' : 'Allowed root folder path';
+      const val = window.prompt(`Configure ${label} for ${entry.name}:`, defaultArg);
+      if (val === null) return;
+      const nextArgs = [...(entry.args || [])];
+      if (val.trim() && nextArgs.length) nextArgs[nextArgs.length - 1] = val.trim();
+      customPayload = { id: installId, args: nextArgs };
+    }
+  }
   mcpBusy = true;
   renderMcpRegistry();
-  const fb = $('#mcp-feedback');
   try {
     if (installCliBtn) {
       const res = await api('/api/cli/install-g0d', { method: 'POST', body: '{}' });
@@ -2292,7 +2327,7 @@ $('#mcp-registry-section')?.addEventListener('click', async (event) => {
       installCliBtn.textContent = 'g0d Installed ✓';
       toast(msg);
     } else if (installId) {
-      const res = await api('/api/mcp/servers', { method: 'POST', body: JSON.stringify({ id: installId }) });
+      const res = await api('/api/mcp/servers', { method: 'POST', body: JSON.stringify(customPayload || { id: installId }) });
       if (mcpRegistryData && Array.isArray(res.servers)) mcpRegistryData.servers = res.servers;
       if (fb) fb.textContent = `Connected MCP server "${installId}".`;
       toast(`Connected ${installId} MCP server.`);

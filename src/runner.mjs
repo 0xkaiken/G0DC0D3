@@ -276,8 +276,15 @@ function sbRegexEscape(value) {
   return String(value).replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
 }
 
+function isReadOnlyGhCommand(command) {
+  if (typeof command !== 'string') return false;
+  const trimmed = command.trim();
+  if (/[;&|`$<>()\r\n]/.test(trimmed)) return false;
+  return /^gh\s+(?:(?:repo|pr|issue|release|run|workflow)\s+(?:list|view|diff|checks|status)\b|status\b|auth\s+status\b)/.test(trimmed);
+}
+
 /** A deny-by-default Seatbelt profile. Grants contain only canonical task/runtime paths. */
-export function sandboxProfile({ workspace, scratch, homeDir = null, tmpDir = null, nodeFile, npmRoot = null, runtimeFiles = [], toolchainRoots = [], extraReadOnlyRoots = [], network = false, allowLoopback = false }) {
+export function sandboxProfile({ workspace, scratch, homeDir = null, tmpDir = null, nodeFile, npmRoot = null, runtimeFiles = [], toolchainRoots = [], extraReadOnlyRoots = [], network = false, allowLoopback = false, allowKeychain = false }) {
   const readRoots = ['/System/Library', '/System/Cryptexes', '/usr/bin', '/usr/lib', '/usr/libexec', '/usr/share', '/bin', '/sbin', '/Library/Apple', ...(npmRoot ? [npmRoot] : []), ...toolchainRoots, ...extraReadOnlyRoots, workspace, scratch];
   if (typeof nodeFile !== 'string' || !path.isAbsolute(nodeFile)) throw fault('ISOLATION_UNAVAILABLE', 'A canonical Node executable is required.');
   const ancestors = new Set(); for (const root of [...readRoots, nodeFile, ...runtimeFiles]) { let part = path.dirname(root); while (part !== path.dirname(part)) { ancestors.add(part); part = path.dirname(part); } }
@@ -289,14 +296,15 @@ export function sandboxProfile({ workspace, scratch, homeDir = null, tmpDir = nu
   const g0dCaseRegex = `^${wsEsc}/\\.[gG]0[dD][cC]0[dD]3(/|$)`;
   const claudeCaseRegex = `^${wsEsc}/\\.[cC][lL][aA][uU][dD][eE](/|$)`;
   const opencodeCaseRegex = `^${wsEsc}/\\.[oO][pP][eE][nN][cC][oO][dD][eE](/|$)`;
+  const keychainMach = allowKeychain ? ' (global-name "com.apple.SecurityServer")' : '';
   const machServices = network
-    ? '(allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.SecurityServer") (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent") (global-name "com.apple.ocspd") (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.networkd") (global-name "com.apple.SystemConfiguration.DNSConfiguration") (global-name "com.apple.mDNSResponder") (global-name "com.apple.dnssd.service"))\n(allow system-socket)\n(allow ipc-posix-shm-read-data (ipc-posix-name "com.apple.AppleDatabaseChanged"))'
+    ? `(allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.system.opendirectoryd.libinfo")${keychainMach} (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent") (global-name "com.apple.ocspd") (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.networkd") (global-name "com.apple.SystemConfiguration.DNSConfiguration") (global-name "com.apple.mDNSResponder") (global-name "com.apple.dnssd.service"))\n(allow system-socket)\n(allow ipc-posix-shm-read-data (ipc-posix-name "com.apple.AppleDatabaseChanged"))`
     : '(allow mach-lookup (global-name "com.apple.system.logger"))';
   const extraNetworkRead = network ? ' (literal "/etc") (literal "/etc/ssl") (literal "/private/etc") (literal "/var") (literal "/var/run") (literal "/var/run/mDNSResponder") (literal "/private/var") (literal "/private/var/run") (literal "/private/var/run/mDNSResponder") (subpath "/Library/Preferences/SystemConfiguration") (subpath "/private/etc/ssl") (subpath "/private/var/db/mds") (subpath "/Library/Security")' : '';
   const networkRules = network
     ? '(allow network*)'
     : allowLoopback
-      ? '(deny network*)\n(allow network-bind (local ip "localhost:*"))\n(allow network-inbound (local ip "localhost:*"))\n(allow network-outbound (remote ip "localhost:*"))'
+      ? '(deny network*)\n(allow network-bind (local ip "localhost:*"))\n(allow network-inbound (local ip "localhost:*"))'
       : '(deny network*)';
   return `(version 1)\n(deny default)\n(allow process-exec process-fork)\n(allow signal (target self))\n(allow sysctl-read)\n${machServices}\n(allow file-read-metadata ${[...ancestors].map(root => `(literal ${sbQuote(root)})`).join(' ')})\n(allow file-read* file-map-executable ${[nodeFile, ...runtimeFiles].map(file => `(literal ${sbQuote(file)})`).join(' ')} ${readRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')})\n(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") (literal "/private/var/select/sh") (literal "/private/etc/localtime") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf")${extraNetworkRead})\n(allow file-write* ${writeRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')} (literal "/dev/null"))\n(deny file-read* file-write* (subpath ${sbQuote(path.join(workspace, '.git'))}) (subpath ${sbQuote(path.join(workspace, '.g0dc0d3'))}) (regex #${sbQuote(gitCaseRegex)}) (regex #${sbQuote(g0dCaseRegex)}))\n(deny file-write* (subpath ${sbQuote(path.join(workspace, '.claude'))}) (subpath ${sbQuote(path.join(workspace, '.opencode'))}) (regex #${sbQuote(claudeCaseRegex)}) (regex #${sbQuote(opencodeCaseRegex)}))\n${networkRules}\n`;
 }
@@ -668,8 +676,9 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     ]);
     const extraReadOnlyRoots = sourceDeps ? [sourceDeps.dir] : [];
     const devNetworkEnv = {};
+    const allowGhAuth = effectiveNetwork && isReadOnlyGhCommand(command);
     let realUserKeychains = null;
-    if (effectiveNetwork && USER_HOME) {
+    if (allowGhAuth && USER_HOME) {
       const ghConfigDir = path.join(USER_HOME, '.config', 'gh');
       try {
         const realGh = await fs.realpath(ghConfigDir);
@@ -822,7 +831,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       }
     }
 
-    const profile = sandboxProfile({ workspace: root, scratch, homeDir: home, tmpDir: temporary, ...runtime, toolchainRoots, extraReadOnlyRoots, network: effectiveNetwork });
+    const profile = sandboxProfile({ workspace: root, scratch, homeDir: home, tmpDir: temporary, ...runtime, toolchainRoots, extraReadOnlyRoots, network: effectiveNetwork, allowKeychain: allowGhAuth });
     const profileFile = path.join(scratch, 'runner.sb'); await fs.writeFile(profileFile, profile, { mode: 0o600 });
     // Real launch probe (cached per platform+network+workspace, bounded): fails closed when Seatbelt cannot be entered.
     const macProbeKey = `darwin:${effectiveNetwork ? 1 : 0}:${root}:${sourceDeps?.dir || ''}`;

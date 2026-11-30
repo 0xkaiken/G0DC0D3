@@ -34,14 +34,14 @@ const READ_ONLY_SHELL_ALLOW_RULES = Object.freeze([
   Object.freeze({ tool: 'process.run', pattern: 'cat *', action: 'allow', reason: 'Auto-allow read-only file inspection' }),
   Object.freeze({ tool: 'process.run', pattern: 'head *', action: 'allow', reason: 'Auto-allow read-only file inspection' }),
   Object.freeze({ tool: 'process.run', pattern: 'tail *', action: 'allow', reason: 'Auto-allow read-only file inspection' }),
-  Object.freeze({ tool: 'process.run', pattern: 'rg *', action: 'allow', reason: 'Auto-allow read-only ripgrep search' }),
   Object.freeze({ tool: 'process.run', pattern: 'grep *', action: 'allow', reason: 'Auto-allow read-only grep search' }),
   Object.freeze({ tool: 'process.run', pattern: 'wc *', action: 'allow', reason: 'Auto-allow read-only line count' }),
   Object.freeze({ tool: 'process.run', pattern: 'which *', action: 'allow', reason: 'Auto-allow binary lookup' }),
   Object.freeze({ tool: 'process.run', pattern: 'git status*', action: 'allow', reason: 'Auto-allow read-only git status' }),
   Object.freeze({ tool: 'process.run', pattern: 'git diff*', action: 'allow', reason: 'Auto-allow read-only git diff' }),
   Object.freeze({ tool: 'process.run', pattern: 'git log*', action: 'allow', reason: 'Auto-allow read-only git log' }),
-  Object.freeze({ tool: 'process.run', pattern: 'git branch*', action: 'allow', reason: 'Auto-allow read-only git branch' }),
+  Object.freeze({ tool: 'process.run', pattern: 'git branch --list*', action: 'allow', reason: 'Auto-allow read-only git branch list' }),
+  Object.freeze({ tool: 'process.run', pattern: 'git branch --show-current', action: 'allow', reason: 'Auto-allow read-only git current branch' }),
   Object.freeze({ tool: 'process.run', pattern: 'git show*', action: 'allow', reason: 'Auto-allow read-only git show' }),
   Object.freeze({ tool: 'process.run', pattern: 'gh repo list*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI repo list' }),
   Object.freeze({ tool: 'process.run', pattern: 'gh repo view*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI repo view' }),
@@ -51,7 +51,6 @@ const READ_ONLY_SHELL_ALLOW_RULES = Object.freeze([
   Object.freeze({ tool: 'process.run', pattern: 'gh pr checks*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI PR checks' }),
   Object.freeze({ tool: 'process.run', pattern: 'gh issue list*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI issue list' }),
   Object.freeze({ tool: 'process.run', pattern: 'gh issue view*', action: 'allow', reason: 'Auto-allow read-only GitHub CLI issue view' }),
-  Object.freeze({ tool: 'process.run', pattern: 'node --test*', action: 'allow', reason: 'Auto-allow local Node test runner' }),
   Object.freeze({ tool: 'process.run', pattern: 'node -v', action: 'allow', reason: 'Auto-allow Node version check' }),
   Object.freeze({ tool: 'process.run', pattern: 'npm -v', action: 'allow', reason: 'Auto-allow npm version check' }),
 ]);
@@ -154,7 +153,7 @@ export function derivePatternRule(toolName, args = {}) {
       prefix = `${parts[0]} ${sub}`;
     }
     if (prefix.length > 80) return null;
-    return { tool: 'process.run', pattern: `${prefix}*`, label: `${prefix} *` };
+    return { tool: toolName, pattern: `${prefix}*`, label: `${prefix} *` };
   }
   if (['repo.write', 'repo.patch', 'repo.delete'].includes(toolName) && typeof args?.path === 'string' && args.path.includes('/')) {
     const dir = args.path.split('/').slice(0, -1).join('/');
@@ -181,6 +180,7 @@ export function assessToolRisk(toolName, args = {}) {
     if (/[|;&`]|\$\(/.test(cmd)) tags.push('pipeline');
     return { level: 'medium', tags };
   }
+  if (toolName === 'mcp.call') return { level: 'high', tags: ['mcp', 'host'] };
   if (toolName === 'repo.delete') return { level: 'high', tags: ['delete'] };
   if (toolName === 'git.commit') return { level: 'medium', tags: ['git'] };
   if (['browser.open', 'browser.act', 'browser.eval'].includes(toolName)) return { level: 'medium', tags: ['browser'] };
@@ -434,8 +434,9 @@ export function evaluatePermission(rules, toolName, args = {}) {
     if (rule.argsHash !== undefined && rule.argsHash !== sha256(stableJson(args || {}))) continue;
     if (rule.pattern !== undefined && rule.pattern !== '') {
       const targets = toolName === 'repo.move' ? [String(args.from || ''), String(args.to || '')] : [target];
-      const isWildcardShellAllow = toolName === 'process.run' && rule.action === 'allow' && /[*?]/.test(rule.pattern);
-      const caseInsensitive = toolName === 'process.run' && rule.action === 'deny';
+      const isShellTool = toolName === 'process.run' || toolName === 'process.start';
+      const isWildcardShellAllow = isShellTool && rule.action === 'allow' && /[*?]/.test(rule.pattern);
+      const caseInsensitive = isShellTool && rule.action === 'deny';
       const matches = targets.map(value => {
         if (isWildcardShellAllow && /[;&|`$<>()\r\n]/.test(value)) return false;
         if (isWildcardShellAllow && rule.pattern.endsWith('*') && !rule.pattern.endsWith(' *')) {

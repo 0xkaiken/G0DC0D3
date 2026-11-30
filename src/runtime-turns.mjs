@@ -191,8 +191,8 @@ export class RuntimeTurnsMixin {
           obsImages.push({ dataUrl: `data:${mediaType};base64,${shot.buffer.toString('base64')}`, mediaType });
         }
       }
-      if (typeof this.broker?.consumeReadImages === 'function') {
-        for (const img of this.broker.consumeReadImages(id)) obsImages.push(img);
+      if (typeof this.broker?.peekReadImages === 'function') {
+        for (const img of this.broker.peekReadImages(id)) obsImages.push(img);
       }
       if (obsImages.length) context.visualObservations = obsImages;
       // Apply HyperTuner passive Bayesian sampling layer when enabled (never overrides manual sliders)
@@ -278,6 +278,7 @@ export class RuntimeTurnsMixin {
         try {
           response = await this._turn(provider, context, controller.signal, remainingMs, profile, onDelta, id);
           this._turnPreempted.delete(id);
+          this.broker?.clearReadImages?.(id);
           break;
         } catch (cause) {
           const wasPreempted = this._turnPreempted.delete(id);
@@ -760,11 +761,12 @@ export class RuntimeTurnsMixin {
               const onOutput = call.name === 'process.run'
                 ? (stream, text) => this._emitStream(id, { type: 'command.chunk', callId: call.id, command: String(call.args?.command || '').slice(0, 200), stream, text })
                 : undefined;
-              result = await this.broker.execute(id, call, { epoch, signal: controller.signal, expectedHash: call.name === 'repo.write' ? (observedHashes.get(call.args?.path) ?? null) : undefined, onOutput, outbound: this.outboundOptions() });
+              const normWritePath = call.name === 'repo.write' && typeof call.args?.path === 'string' ? call.args.path.replace(/^(?:\.\/)+/, '') : call.args?.path;
+              result = await this.broker.execute(id, call, { epoch, signal: controller.signal, expectedHash: call.name === 'repo.write' ? (observedHashes.get(normWritePath) ?? null) : undefined, onOutput, outbound: this.outboundOptions() });
             }
             this._emitStream(id, { type: 'tool.completed', name: call.name, callId: call.id, ok: result?.ok ?? false, path: result?.path });
             startedToolStream = false;
-            if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.act', 'browser.eval'].includes(call.name)) {
+            if (['web.fetch', 'web.search', 'browser.snapshot', 'browser.open', 'browser.act', 'browser.eval', 'mcp.call', 'process.start'].includes(call.name)) {
               const owPost = this._checkActiveOverwatch(permTask, call.name, call.args, result, result?.ok !== false);
               if (owPost.pauseTask) {
                 this._abortTaskSidecars(id);
@@ -833,7 +835,8 @@ export class RuntimeTurnsMixin {
           'BROWSER_URL_DENIED', 'WEB_FETCH_ERROR', 'WEB_SEARCH_ERROR',
           'PATCH_NOT_FOUND', 'PATCH_AMBIGUOUS', 'PATCH_TARGET_INVALID', 'PATCH_OVERLAP',
           'PREIMAGE_MISMATCH', 'ENOENT', 'INVALID_TOOL',
-          'PROCESS_NOT_FOUND', 'DAEMON_LIMIT', 'MCP_NOT_FOUND', 'MCP_TOOL_ERROR', 'MCP_TIMEOUT'
+          'PROCESS_NOT_FOUND', 'DAEMON_LIMIT', 'ISOLATION_UNAVAILABLE',
+          'MCP_NOT_FOUND', 'MCP_TOOL_ERROR', 'MCP_TIMEOUT', 'MCP_INVALID_COMMAND', 'MCP_SPAWN_ERROR', 'MCP_EXITED', 'MCP_WRITE_ERROR'
         ].includes(failure.code) || (writes && softBatchErrorsOnly && RECOVERABLE_BATCH_ERRORS.has(failure.code)));
         if (failure && !softToolRecovery) {
           await this._recover(id, epoch, { ...failure, fromTool: true });
@@ -856,9 +859,9 @@ export class RuntimeTurnsMixin {
             return `${c.name}:${loc}${q}${slice}`;
           }).sort() : [];
           const productiveNoWrite = response.calls.some(c => [
-            'process.run', 'check.run', 'agent.spawn', 'agent.message', 'agent.wait', 'agent.adopt', 'task.todo', 'git.commit',
+            'process.run', 'process.start', 'process.stop', 'check.run', 'agent.spawn', 'agent.message', 'agent.wait', 'agent.adopt', 'task.todo', 'git.commit',
             'browser.open', 'browser.act', 'browser.eval', 'browser.snapshot', 'browser.screenshot', 'browser.close',
-            'web.search', 'web.fetch', 'memory.save'
+            'web.search', 'web.fetch', 'memory.save', 'mcp.call'
           ].includes(c.name));
           const stalled = this.store.updateTask(id, current => {
             if (snapshot.snapshotHash !== after.snapshotHash) {

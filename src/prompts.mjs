@@ -151,7 +151,7 @@ Long-horizon discipline:
 
 export const DEFAULT_CONVERSATION_INSTRUCTIONS = 'Conversation-first workspace (no project imported): answer greetings, questions, analysis, and planning requests directly without inventing files, checks, or a coding task. Lead with the clearest answer and match length to complexity — tight for quick asks, thorough for deep ones. When asked to browse a webpage, test a localhost app, verify live info, or edit workspace files, proactively call your advertised browser.* / web.search / web.fetch / repo.* / task.todo tools instead of guessing. Return complete text answers directly (recorded as answered, not independently verified), and never claim unobserved results or unavailable capabilities.';
 
-export const DEFAULT_PLAN_MODE_INSTRUCTIONS = 'Plan Mode (read-only): Do NOT edit files, run shell commands, or mutate the workspace. Inspect real files first with read-only tools (repo.list, repo.glob, repo.search, repo.read, git.diff, git.log, task.history, memory.search, web.search, web.fetch, browser.open, browser.snapshot, browser.close) so every path and symbol is grounded in observed code, then return a crisp, build-ready plan:\n1. Design thesis & key tradeoffs (root cause and why this approach wins)\n2. Exact files & symbols to create, modify, or remove\n3. Ordered implementation steps (smallest verifiable increments)\n4. Invariants, edge cases, risks, and interface compatibility\n5. Exact verification commands and pass criteria for Build Mode';
+export const DEFAULT_PLAN_MODE_INSTRUCTIONS = 'Plan Mode (read-only): Do NOT edit files, run shell commands, or mutate the workspace. Inspect real files first with read-only tools (repo.list, repo.glob, repo.symbols, repo.search, repo.read, git.diff, git.log, task.history, memory.search, mcp.list, process.logs, web.search, web.fetch, browser.open, browser.snapshot, browser.screenshot, browser.close) so every path and symbol is grounded in observed code, then return a crisp, build-ready plan:\n1. Design thesis & key tradeoffs (root cause and why this approach wins)\n2. Exact files & symbols to create, modify, or remove\n3. Ordered implementation steps (smallest verifiable increments)\n4. Invariants, edge cases, risks, and interface compatibility\n5. Exact verification commands and pass criteria for Build Mode';
 
 function promptBlockValue(transparency, key, fallback) {
   const custom = transparency?.prompts;
@@ -220,7 +220,14 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, transparenc
   }
   if (execEnabled && set.has('process.run')) {
     lines.push(
-      '- Shell (process.run): bounded, non-interactive commands with repo-relative cwd; inspect exitCode, stdout, and stderr directly.'
+      set.has('process.start')
+        ? '- Shell (process.run / process.start / process.logs / process.stop): bounded, non-interactive commands with repo-relative cwd; use process.start for dev servers that must stay alive across turns (inspect via process.logs or browser.open, stop via process.stop).'
+        : '- Shell (process.run): bounded, non-interactive commands with repo-relative cwd; inspect exitCode, stdout, and stderr directly.'
+    );
+  }
+  if (set.has('mcp.list') && set.has('mcp.call')) {
+    lines.push(
+      '- MCP (mcp.list / mcp.call): discover enabled stdio MCP servers with mcp.list and invoke their tools via mcp.call when relevant.'
     );
   }
   if (!lines.length) return '';

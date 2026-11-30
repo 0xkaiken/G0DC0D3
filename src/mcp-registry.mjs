@@ -144,6 +144,45 @@ export const MCP_CATALOG = Object.freeze([
 
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_COMMANDS = new Set(['npx', 'uvx', 'node', 'python', 'python3', 'deno', 'bun', 'docker']);
+const NETWORK_LAUNCHERS = new Set(['npx', 'uvx']);
+const SAFE_HOST_ENV_KEYS = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'NO_COLOR', 'TERM'];
+const MAX_MCP_STDOUT_BUF = 256 * 1024;
+
+/** @param {Record<string, string>} [extraEnv] */
+function buildMcpEnv(extraEnv = {}) {
+  /** @type {Record<string, string>} */
+  const env = { CI: '1', DO_NOT_TRACK: '1' };
+  for (const key of SAFE_HOST_ENV_KEYS) {
+    if (typeof process.env[key] === 'string') env[key] = process.env[key];
+  }
+  if (extraEnv && typeof extraEnv === 'object') {
+    for (const [k, v] of Object.entries(extraEnv)) {
+      if (typeof k === 'string' && !RESERVED_KEYS.has(k) && typeof v === 'string') env[k] = v;
+    }
+  }
+  return env;
+}
+
+/** @param {McpServerConfig} server */
+export function isMcpServerLocalOnlySafe(server) {
+  const baseCmd = path.basename(String(server?.command || ''));
+  if (NETWORK_LAUNCHERS.has(baseCmd)) return false;
+  const catalogMatch = MCP_CATALOG.find(c => c.id === server?.name);
+  if (catalogMatch) return catalogMatch.localOnlySafe === true;
+  return baseCmd === 'node' || baseCmd === 'python' || baseCmd === 'python3';
+}
+
+/** @param {any} child */
+function killChildGroup(child) {
+  const pid = child?.pid;
+  if (Number.isInteger(pid) && process.platform !== 'win32') {
+    try { process.kill(-pid, 'SIGTERM'); } catch {}
+    const t = setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch {} }, 400);
+    /** @type {any} */ (t).unref?.();
+    return;
+  }
+  try { child?.kill('SIGTERM'); } catch {}
+}
 
 /**
  * @param {string} name
@@ -299,10 +338,13 @@ export async function deleteMcpServer(dataDir, rawName) {
  * @param {number} [timeoutMs]
  * @returns {Promise<{ ok: boolean, serverInfo: any, toolCount: number, tools: string[], error?: string }>}
  */
-export async function probeMcpServer(server, timeoutMs = 4000) {
+export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null } = {}) {
   const baseCmd = path.basename(String(server?.command || ''));
-  if (!baseCmd || (!ALLOWED_COMMANDS.has(baseCmd) && !path.isAbsolute(String(server?.command || '')))) {
+  if (!baseCmd || !ALLOWED_COMMANDS.has(baseCmd)) {
     return { ok: false, serverInfo: null, toolCount: 0, tools: [], error: `Unsupported probe command "${baseCmd || server?.command}".` };
+  }
+  if (privacy?.localOnly && !isMcpServerLocalOnlySafe(server)) {
+    return { ok: false, serverInfo: null, toolCount: 0, tools: [], error: `Blocked by Local-Only Airgap: MCP server "${server?.name || baseCmd}" is not verified local-only safe.` };
   }
   return new Promise((resolve) => {
     let settled = false;
@@ -313,13 +355,15 @@ export async function probeMcpServer(server, timeoutMs = 4000) {
     let tools = [];
     const child = spawn(server.command, Array.isArray(server.args) ? server.args : [], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, ...(server.env || {}) },
+      env: buildMcpEnv(server.env),
+      detached: process.platform !== 'win32',
     });
+    child.stderr?.resume();
     const finish = (/** @type {{ ok: boolean, serverInfo: any, toolCount: number, tools: string[], error?: string }} */ result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try { child.kill('SIGTERM'); } catch {}
+      killChildGroup(child);
       resolve(result);
     };
     const timer = setTimeout(() => {
@@ -331,6 +375,10 @@ export async function probeMcpServer(server, timeoutMs = 4000) {
     });
     child.stdout?.on('data', (chunk) => {
       buffer += chunk.toString('utf8');
+      if (buffer.length > MAX_MCP_STDOUT_BUF) {
+        finish({ ok: false, serverInfo, toolCount: tools.length, tools, error: 'MCP server exceeded stdout buffer limit.' });
+        return;
+      }
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() || '';
       for (const line of lines) {
@@ -378,13 +426,16 @@ export async function probeMcpServer(server, timeoutMs = 4000) {
  * @param {McpServerConfig} server
  * @param {string} toolName
  * @param {Record<string, any>} [toolArgs]
- * @param {{ timeoutMs?: number, signal?: AbortSignal | null }} [opts]
+ * @param {{ timeoutMs?: number, signal?: AbortSignal | null, privacy?: any }} [opts]
  * @returns {Promise<{ ok: boolean, content?: string, isError?: boolean, error?: { code: string, message: string } }>}
  */
-export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeoutMs = 15000, signal = null } = {}) {
+export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeoutMs = 15000, signal = null, privacy = null } = {}) {
   const baseCmd = path.basename(String(server?.command || ''));
-  if (!baseCmd || (!ALLOWED_COMMANDS.has(baseCmd) && !path.isAbsolute(String(server?.command || '')))) {
+  if (!baseCmd || !ALLOWED_COMMANDS.has(baseCmd)) {
     return { ok: false, error: { code: 'MCP_INVALID_COMMAND', message: `Unsupported MCP command "${baseCmd || server?.command}".` } };
+  }
+  if (privacy?.localOnly && !isMcpServerLocalOnlySafe(server)) {
+    return { ok: false, error: { code: 'LOCAL_ONLY_BLOCKED', message: `Blocked by Local-Only Airgap: MCP server "${server?.name || baseCmd}" is not verified local-only safe.` } };
   }
   if (!toolName || typeof toolName !== 'string' || toolName.length > 160) {
     return { ok: false, error: { code: 'INVALID_TOOL', message: 'MCP toolName must be a nonempty string.' } };
@@ -397,8 +448,10 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
     let buffer = '';
     const child = spawn(server.command, Array.isArray(server.args) ? server.args : [], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, ...(server.env || {}) },
+      env: buildMcpEnv(server.env),
+      detached: process.platform !== 'win32',
     });
+    child.stderr?.resume();
     const onAbort = () => finish({ ok: false, error: { code: 'MCP_CANCELLED', message: 'MCP tool call cancelled.' } });
     /** @param {any} result */
     const finish = (result) => {
@@ -406,7 +459,7 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      try { child.kill('SIGTERM'); } catch {}
+      killChildGroup(child);
       resolve(result);
     };
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -419,6 +472,10 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
     });
     child.stdout?.on('data', (chunk) => {
       buffer += chunk.toString('utf8');
+      if (buffer.length > MAX_MCP_STDOUT_BUF) {
+        finish({ ok: false, error: { code: 'MCP_TOOL_ERROR', message: 'MCP server exceeded stdout buffer limit.' } });
+        return;
+      }
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() || '';
       for (const line of lines) {

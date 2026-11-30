@@ -1,19 +1,27 @@
 /* G0DC0D3 Unified Calm Spine, Visualizer Dock & HyperTuner */
 /* G0DC0D3 Unified Calm Spine, GODMODƎ Switch, Responsive & Theme Polish */
 /* ── UX Polish Pass: Bigger Home Composer, Stop Button, Responsive & Contrast ─ */
-.workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden) {
-  padding-top: 24px;
-  padding-bottom: clamp(44px, 8vh, 96px);
-}
-.workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden) #welcome {
-  margin-top: auto;
-}
-.workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden) .composer-shell {
-  margin-bottom: auto;
+@media (min-width: 561px) and (min-height: 681px) {
+  .workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden):not(:has(#welcome-setup:not(.hidden))) {
+    padding-top: 24px;
+    padding-bottom: clamp(44px, 8vh, 96px);
+  }
+  .workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden):not(:has(#welcome-setup:not(.hidden))) #welcome {
+    margin-top: auto;
+  }
+  .workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden):not(:has(#welcome-setup:not(.hidden))) .composer-shell {
+    margin-bottom: auto;
+  }
 }
 .workspace:has(#welcome:not(.hidden)) .welcome,
 .workspace:has(#welcome:not(.hidden)) .composer-shell {
   width: min(840px, calc(100% - 48px));
+}
+@media (max-width: 560px) {
+  .workspace:has(#welcome:not(.hidden)) .welcome,
+  .workspace:has(#welcome:not(.hidden)) .composer-shell {
+    width: calc(100% - 24px);
+  }
 }
 .workspace:has(#welcome:not(.hidden)) .composer-form {
   border-radius: 16px;
