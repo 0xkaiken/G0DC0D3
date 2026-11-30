@@ -16,7 +16,8 @@
 - **Providers, Context & Tooling:**
   - `src/providers.mjs` (barrel) → `src/providers-http.mjs` (`HttpProvider` for `anthropic`, `openai-responses`, `openai-chat`, protocol-whitelisted `draft()` sampling + `max_tokens`/`max_output_tokens` clamping) + `src/providers-cli.mjs` (Codex, Claude, Gemini, Antigravity, ACP, Copilot CLI bridges).
   - `src/context-builder.mjs` + `src/prompts.mjs` + `src/native-replay.mjs` — Byte-budgeted context assembly, turn-invariant KV-cache-stable `system` prompt under `nativePrefixStable` (with `detectedStack` & `projectGuidance` preserved in `buildVolatileStateTail()` across Turn 2+), bijective `reconcileNativeToolPairs()` matching both raw `call.id` and `${task.id}:${call.id}`.
-  - `src/broker.mjs` + `src/tool-schema.mjs` + `src/permissions.mjs` + `src/runner.mjs` — Sandboxed tool execution (Seatbelt/bwrap), JSON Schema contracts, 5 permission presets + semantic `HARD_DENY_SHELL_RULES`.
+  - `src/broker.mjs` + `src/tool-schema.mjs` + `src/permissions.mjs` + `src/runner.mjs` — Sandboxed tool execution (Seatbelt/bwrap, read-only macOS Keychain `gh` auth when `network: true`), `scopedPath`/`scopedSearchPath` (leading `./` & directory-prefix safe), JSON Schema contracts (optional `expectedHash`), 5 permission presets + `READ_ONLY_SHELL_ALLOW_RULES` + semantic `HARD_DENY_SHELL_RULES`.
+  - `src/mcp-registry.mjs` + `bin/g0d.mjs` + `src/cli.mjs` — 1-Click MCP Server Registry & live stdio JSON-RPC 2.0 probe, plus zero-dep interactive ANSI terminal TUI (`g0d`).
   - `src/store.mjs` + `src/memory.mjs` + `src/worktree-projects.mjs` — SQLite WAL (`PRAGMA synchronous=NORMAL`, 100% cached `_stmt()` runtime queries across all 3 stores, `Store.mutationVersion`, `task_snapshots` split table, `listTaskSummaries()`).
 - **Autonomy & Model Metadata:**
   - `src/autopilot.mjs` — Conversation Autopilot (O(1) idle tick via `_activeIds`, O(1) `summary()` via `_activeIds`/`_configuredIds` synced on `purgeTask`/`burnSession`, real `provider.draft()`, boot auto-pause `init()`, double-layer `stop_command` defense + `planMode` gate).
@@ -48,9 +49,10 @@
   - `public/features.css` (~300) — Brand Icons, Voice Dictation 2.0 bar, Conversation Autopilot UI.
   - `public/themes.css` + `public/desktop.css` — All 11 dark & light themes and native macOS desktop chrome.
 
-### Native macOS (`native/`)
+### Native Desktop (`native/`)
 - `native/main.swift` — WKWebView desktop host, Keychain storage, native bridge (`dictation` + Airgap `onDeviceOnly`, cancels mic on WebView crash & app quit).
 - `native/Dictation.swift` — Serial `audioQueue`, `AudioBufferList`-safe `copyBuffer()`, Float32/Int16/Int32 interleaved-safe `computeRmsLevel()`, `NLTokenizer` CJK word segmentation, 150ms debounced `AVAudioEngineConfigurationChange` AirPods recovery, `finishingBaseCommitted` duplication-free 48s overlap preservation.
+- `native/windows/` — Native Windows WebView2 + Win32 `JobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) launcher (`G0DM0D3Launcher.cs`, `G0DM0D3.csproj`, `scripts/package-windows.ps1`).
 
 ---
 
@@ -70,5 +72,6 @@
 ## 3. Mandatory Verification Gates (Run Sequentially — Never Concurrently)
 
 1. `npm test` — Full unit, security, replay, and real loopback wire integration suite.
-2. `npm run smoke:deep` — 20-check raw-CDP headless Chromium E2E gauntlet (`src/browser-env.mjs`: 11-theme WCAG, 3 viewports, Layer 14b Autopilot/Brands/Voice DOM, Layer 15 zero CSP/console/network errors).
-3. `npm run desktop:build` — Native Swift compilation & signed `dist/G0DM0D3.app` bundle.
+2. `npm run typecheck` — Zero-runtime-dep `tsc --noEmit -p tsconfig.json` static check.
+3. `npm run smoke:deep` — 20-check raw-CDP headless Chromium E2E gauntlet (`src/browser-env.mjs`: 11-theme WCAG, 3 viewports, Layer 14b Autopilot/Brands/Voice DOM, Layer 15 zero CSP/console/network errors).
+4. `npm run desktop:build` — Native Swift compilation & signed `dist/G0DM0D3.app` bundle.
