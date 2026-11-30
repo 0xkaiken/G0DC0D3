@@ -9284,16 +9284,64 @@ body.browser-open.sidebar-collapsed .browser-dock { grid-column: 2; }
   :root:not([data-theme="dark"]) .acp-harness-chip.is-ready { border-color: #86efac; }
 }
 
-/* ── v0.3.0 Unified Live Activity Rail (Codex / Antigravity Grade) ────────── */
+/* ── v0.3.5 Unified Live Activity Spine & Embedded Reasoning Card ─────────── */
 .live-work-rail {
   margin: 0;
-  padding: 12px 15px;
-  border-radius: 11px;
+  padding: 0;
+  border-radius: 12px;
   border: 1px solid var(--line);
   background: var(--panel-soft, rgba(255, 255, 255, .025));
   width: 100%;
   max-width: 100%;
   box-shadow: none;
+  overflow: hidden;
+  transition: border-color .16s ease;
+}
+#live-rail-core {
+  padding: 11px 15px;
+}
+#live-rail-core:empty {
+  display: none;
+}
+#live-rail-reasoning:empty {
+  display: none;
+}
+#live-rail-reasoning {
+  border-top: 1px solid var(--line-subtle, var(--line));
+  background: color-mix(in srgb, var(--panel-raised, var(--panel-soft)) 45%, transparent);
+}
+#live-rail-reasoning > .thinking-block.thinking-embedded {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary {
+  padding: 9px 15px;
+  min-height: 38px;
+}
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-body {
+  border-top: 1px solid var(--line-subtle, var(--line));
+  margin: 0;
+  padding: 10px 15px 12px;
+  background: color-mix(in srgb, var(--bg) 52%, transparent);
+}
+.live-work-rail:has(.thinking-live.is-streaming) {
+  border-color: color-mix(in srgb, var(--signal) 38%, var(--line));
+}
+.live-rail-recovery-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--mono);
+  font-size: .7rem;
+  font-weight: 600;
+  color: var(--amber, #f59e0b);
+  background: color-mix(in srgb, var(--amber, #f59e0b) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber, #f59e0b) 32%, transparent);
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
 }
 .live-work-rail .live-work-head {
   flex-wrap: wrap;
@@ -9364,6 +9412,37 @@ body.browser-open.sidebar-collapsed .browser-dock { grid-column: 2; }
   flex-direction: column;
   gap: 2px;
 }
+.live-work-rail .live-spine-list {
+  max-height: 210px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding-right: 2px;
+}
+.live-spine-list::before {
+  content: '';
+  position: absolute;
+  left: 13px;
+  top: 17px;
+  bottom: 14px;
+  width: 1px;
+  background: var(--line-subtle, var(--line));
+  pointer-events: none;
+}
+.live-spine-list:has(> .live-rail-step:only-child)::before {
+  display: none;
+}
+.live-spine-list .live-rail-dot {
+  box-shadow: 0 0 0 2px var(--panel-soft, var(--bg));
+}
+.work-group-rail > .live-spine-list::before {
+  top: 12px;
+  bottom: 12px;
+}
+.live-spine-list > .live-rail-step {
+  position: relative;
+  z-index: 1;
+}
 .work-group-rail > .live-rail-list {
   margin-top: 6px;
   border-top: 0;
@@ -9416,6 +9495,10 @@ body.browser-open.sidebar-collapsed .browser-dock { grid-column: 2; }
   color: var(--red, #f87171);
   background: rgba(248, 113, 113, .16);
 }
+.live-rail-dot.is-recovery {
+  color: var(--amber, #f59e0b);
+  background: color-mix(in srgb, var(--amber, #f59e0b) 16%, var(--panel-soft, transparent));
+}
 @keyframes live-rail-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: .45; }
@@ -9452,6 +9535,18 @@ body.browser-open.sidebar-collapsed .browser-dock { grid-column: 2; }
 .live-rail-badge.kind-ok { color: var(--lime, #4ade80); border-color: rgba(74, 222, 128, .3); }
 .live-rail-badge.kind-err { color: var(--red, #f87171); border-color: rgba(248, 113, 113, .38); }
 .live-rail-badge.kind-accent { color: var(--violet, #c4b5fd); border-color: rgba(167, 139, 250, .35); }
+.live-rail-badge.kind-recovery {
+  color: var(--amber, #f59e0b);
+  border-color: color-mix(in srgb, var(--amber, #f59e0b) 34%, transparent);
+  background: color-mix(in srgb, var(--amber, #f59e0b) 8%, transparent);
+}
+:root[data-theme="light"] .live-rail-dot.is-recovery,
+:root[data-theme="light"] .live-rail-badge.kind-recovery,
+:root[data-theme="light"] .live-rail-recovery-chip {
+  color: #b45309;
+  border-color: rgba(180, 83, 9, .32);
+  background: rgba(245, 158, 11, .11);
+}
 .live-rail-peek {
   margin: 2px 6px 6px 29px;
   padding: 8px 10px;

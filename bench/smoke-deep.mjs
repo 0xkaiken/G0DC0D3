@@ -514,8 +514,24 @@ try {
       const liveTid = created.task?.id || created.id;
       assert.ok(liveTid, `Failed to create live thinking task: ${JSON.stringify(created)}`);
       app.runtime.store.appendEvent(liveTid, 'tool.completed', {
-        call: { name: 'repo.read', args: { path: 'public/workspace.css', startLine: 250, endLine: 420 } },
-        result: { ok: true, output: '170 lines read' },
+        name: 'repo.read',
+        args: { path: 'public/workspace.css', startLine: 250, endLine: 420 },
+        result: { ok: true, path: 'public/workspace.css', totalLines: 170 },
+      });
+      app.runtime.store.appendEvent(liveTid, 'recovery.started', {
+        diagnosis: 'rate_limit',
+        attempt: 1,
+        reason: 'Primary provider rate-limited; switching cleanly',
+      });
+      app.runtime.store.appendEvent(liveTid, 'model.switched', {
+        from: 'primary:model',
+        to: liveThinkingSmokeProvider.id,
+        reason: 'rate_limit',
+      });
+      app.runtime.store.appendEvent(liveTid, 'tool.completed', {
+        name: 'repo.patch',
+        args: { path: 'public/app.js' },
+        result: { ok: true, path: 'public/app.js', bytes: 4210 },
       });
 
       await ev(`(async () => {
@@ -530,39 +546,43 @@ try {
         liveGeo = await ev(`(() => {
           const comp = document.querySelector('.composer-shell')?.getBoundingClientRect();
           const ws = document.querySelector('.workspace')?.getBoundingClientRect();
-          const rail = document.querySelector('.live-work-rail')?.getBoundingClientRect();
-          const think = document.querySelector('.thinking-block.thinking-live')?.getBoundingClientRect();
-          const stream = document.querySelector('.stream-preview')?.getBoundingClientRect();
+          const railEl = document.querySelector('.live-work-rail');
+          const thinkEl = document.querySelector('.thinking-block.thinking-live');
+          const rail = railEl?.getBoundingClientRect();
+          const think = thinkEl?.getBoundingClientRect();
           if (!comp || !rail || !think || rail.width === 0 || think.width === 0) return null;
-          const ticker = document.querySelector('#live-rail-thought');
-          const tickerVisible = Boolean(ticker && getComputedStyle(ticker).display !== 'none' && ticker.getBoundingClientRect().height > 0);
           const centerX = (r) => Math.round((r.left + r.right) / 2);
+          const spineSteps = railEl.querySelectorAll('.live-spine-list > .live-rail-step').length;
+          const recoverySteps = railEl.querySelectorAll('.live-spine-list > .live-rail-step.is-recovery').length;
+          const standaloneBanners = document.querySelectorAll('#timeline-history .recovery-event').length;
           return {
             compW: Math.round(comp.width),
             railW: Math.round(rail.width),
             thinkW: Math.round(think.width),
             railLeftDrift: Math.round(Math.abs(rail.left - comp.left)),
             railRightDrift: Math.round(Math.abs(rail.right - comp.right)),
-            thinkLeftDrift: Math.round(Math.abs(think.left - comp.left)),
-            thinkRightDrift: Math.round(Math.abs(think.right - comp.right)),
-            streamLeftDrift: stream ? Math.round(Math.abs(stream.left - comp.left)) : 0,
+            thinkEmbedded: Boolean(railEl.contains(thinkEl)),
+            thinkLeftInset: Math.round(Math.abs(think.left - rail.left)),
+            thinkRightInset: Math.round(Math.abs(rail.right - think.right)),
             railCenterDrift: Math.abs(centerX(rail) - centerX(ws)),
-            thinkCenterDrift: Math.abs(centerX(think) - centerX(ws)),
-            railToThinkGap: Math.round(think.top - rail.bottom),
             thinkH: Math.round(think.height),
-            tickerVisible,
+            spineSteps,
+            recoverySteps,
+            standaloneBanners,
           };
         })()`);
         if (liveGeo) break;
         await new Promise((r) => setTimeout(r, 120));
       }
-      assert.ok(liveGeo, 'Live work rail and live thinking block did not render during active thinking');
+      assert.ok(liveGeo, 'Unified live work rail and embedded live thinking drawer did not render during active thinking');
+      assert.equal(liveGeo.thinkEmbedded, true, 'Live thinking drawer must be unified inside .live-work-rail (zero separate jumping boxes)');
+      assert.equal(liveGeo.standaloneBanners, 0, `Expected 0 standalone .recovery-event banners splitting timeline, got ${liveGeo.standaloneBanners}`);
+      assert.ok(liveGeo.spineSteps >= 4, `Expected >=4 chronological spine steps inside .live-work-rail, got ${liveGeo.spineSteps}`);
+      assert.ok(liveGeo.recoverySteps >= 2, `Expected >=2 unified recovery steps inside spine, got ${liveGeo.recoverySteps}`);
       assert.ok(liveGeo.railLeftDrift <= 2 && liveGeo.railRightDrift <= 2, `Live work rail misaligned vs composer: left=${liveGeo.railLeftDrift}px right=${liveGeo.railRightDrift}px`);
-      assert.ok(liveGeo.thinkLeftDrift <= 2 && liveGeo.thinkRightDrift <= 2, `Live thinking block misaligned vs composer: left=${liveGeo.thinkLeftDrift}px right=${liveGeo.thinkRightDrift}px`);
-      assert.ok(liveGeo.railCenterDrift <= 2 && liveGeo.thinkCenterDrift <= 2, `Live thinking not centered in workspace: rail=${liveGeo.railCenterDrift}px think=${liveGeo.thinkCenterDrift}px`);
-      assert.ok(liveGeo.railToThinkGap >= 4 && liveGeo.railToThinkGap <= 18, `Gap between live rail and live thinking out of tight range (4-18px): ${liveGeo.railToThinkGap}px`);
-      assert.ok(liveGeo.thinkH >= 38, `Live thinking summary bar too cramped (${liveGeo.thinkH}px < 38px)`);
-      assert.equal(liveGeo.tickerVisible, false, 'Duplicate #live-rail-thought ticker must stay hidden while .thinking-block.thinking-live is visible');
+      assert.ok(liveGeo.thinkLeftInset <= 2 && liveGeo.thinkRightInset <= 2, `Embedded thinking drawer misaligned inside rail: left=${liveGeo.thinkLeftInset}px right=${liveGeo.thinkRightInset}px`);
+      assert.ok(liveGeo.railCenterDrift <= 2, `Unified live rail not centered in workspace: rail=${liveGeo.railCenterDrift}px`);
+      assert.ok(liveGeo.thinkH >= 36, `Embedded live thinking summary bar too cramped (${liveGeo.thinkH}px < 36px)`);
 
       // Expand live thinking & verify across Obsidian, Light, and Vintage + jump-latest centering
       const expandedCheck = await ev(`(() => {
@@ -615,7 +635,7 @@ try {
       assert.ok(doneThink, 'Completed thinking block did not render after live turn finished');
       assert.ok(doneThink.thinkLeftDrift <= 2 && doneThink.thinkRightDrift <= 2, `Completed thinking block misaligned vs composer: ${JSON.stringify(doneThink)}`);
       assert.ok(doneThink.wgLeftDrift <= 2 && doneThink.wgRightDrift <= 2, `Completed work-group misaligned vs composer: ${JSON.stringify(doneThink)}`);
-      return `rail=${liveGeo.railW}px=composer(${liveGeo.compW}px) · gap=${liveGeo.railToThinkGap}px · jumpDrift=${expandedCheck.jumpCenterDrift}px · 0 dup-ticker · 3 themes clean`;
+      return `unifiedRail=${liveGeo.railW}px=composer(${liveGeo.compW}px) · spine=${liveGeo.spineSteps}(↻${liveGeo.recoverySteps}) · 0 banners · jumpDrift=${expandedCheck.jumpCenterDrift}px · 3 themes clean`;
     });
 
     await runCheck('Layer 8 · Full-Catalog WCAG Contrast & Readability Audit (ALL Registered Themes)', async () => {

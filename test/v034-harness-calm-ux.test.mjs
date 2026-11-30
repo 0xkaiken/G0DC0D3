@@ -73,7 +73,8 @@ test('v0.3.4 broker repo.read default window handles 32 KiB offset reads and 750
   assert.ok(brokerSrc.includes('startLine + 749'), 'lineMode window should allow up to 750 lines per read');
   assert.ok(brokerSrc.includes('limit = call.args.limit || 32768'), 'offset mode default should be 32 KiB');
   assert.ok(!appSrc.includes('class="compact-summary-card"'), 'Main chat prose must not splash Compacted cards');
-  assert.ok(appSrc.includes("Thinking… (click to inspect)"), 'Live thinking ticker should stay calm by default');
+  assert.ok(appSrc.includes('id="live-rail-reasoning"') && appSrc.includes('thinking-embedded'), 'Live reasoning must stay unified inside the calm live-work-rail card');
+  assert.ok(appSrc.includes('live-spine-list'), 'Chronological activity & recovery spine must unify inside live-work-rail');
 });
 
 test('v0.3.4 ACP protocol clarity, zero timeout-cascade fallback, thinking-loop watchdog & steer session drop', async () => {

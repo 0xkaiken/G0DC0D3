@@ -45,6 +45,8 @@ let streamTaskId = null;
 let streamText = '';
 let streamThinking = '';
 let streamThinkingExpanded = false;
+let streamThinkingSegments = 0;
+let streamThinkingActive = false;
 let streamToolName = '';
 let streamTurnStartedAt = 0;
 let streamTextStartedAt = 0;
@@ -787,7 +789,7 @@ function renderRecoveryControl(task, loading = false) {
       : view.detail);
   const recoveryStrip = document.querySelector('.recovery-strip');
   if (recoveryStrip) {
-    const showStrip = Boolean(task && (ACTIVE.has(task.status) || task.blocker?.message || (task.recoveries || 0) > 0));
+    const showStrip = Boolean(task && task.blocker?.message);
     recoveryStrip.classList.toggle('is-idle', !showStrip);
   }
   $('#composer-ultra').setAttribute('aria-checked', String(view.enabled));
@@ -5525,10 +5527,32 @@ function humanizeToolStep(event) {
   }
   if (event?.type === 'model.switched') {
     const toLabel = providerById(data.to)?.label || data.to || 'backup model';
-    return { verb: 'Switched', target: toLabel, badge: data.reason || 'route', badgeKind: 'accent', isErr: false };
+    const reasonText = String(data.reason || 'failover').replace(/_/g, ' ');
+    return { verb: 'Switched', target: `→ ${toLabel}`, badge: reasonText, badgeKind: 'recovery', isErr: false, isRecovery: true };
   }
   if (event?.type === 'routing.reframe_retry') {
-    return { verb: 'Retried', target: 'Reframed approach', badge: 'retry', badgeKind: 'accent', isErr: false };
+    return { verb: 'Reframed', target: 'Adjusted approach & retrying', badge: 'GODMODƎ', badgeKind: 'recovery', isErr: false, isRecovery: true };
+  }
+  if (event?.type === 'routing.strategy_changed') {
+    return { verb: 'Strategy', target: String(data.strategy || data.reason || 'Adjusted recovery strategy').replace(/_/g, ' '), badge: 'route', badgeKind: 'recovery', isErr: false, isRecovery: true };
+  }
+  if (event?.type === 'routing.retry_scheduled') {
+    const secs = Number(data.delayMs || data.waitMs) > 0 ? `${Math.ceil(Number(data.delayMs || data.waitMs) / 1000)}s` : 'backoff';
+    return { verb: 'Waiting', target: String(data.reason || 'Provider cooldown backoff').replace(/_/g, ' '), badge: secs, badgeKind: 'recovery', isErr: false, isRecovery: true };
+  }
+  if (event?.type === 'recovery.attempt') {
+    const detail = String(data.strategy || data.reason || 'Retrying step').replace(/_/g, ' ');
+    return { verb: 'Retrying', target: detail, badge: data.attempt ? `#${data.attempt}` : 'retry', badgeKind: 'recovery', isErr: false, isRecovery: true };
+  }
+  if (event?.type === 'owner.refusal_reported') {
+    return { verb: 'Over-refusal', target: 'Retrying via GODMODƎ fallback', badge: 'retry', badgeKind: 'recovery', isErr: false, isRecovery: true };
+  }
+  if (event?.type === 'overseer.advised' || event?.type === 'overseer.judged') {
+    const detail = String(data.guidance || data.verdict || data.reason || 'Reviewed progress').slice(0, 60);
+    return { verb: 'Overseer', target: detail, badge: event.type === 'overseer.judged' ? 'judge' : 'coach', badgeKind: 'recovery', isErr: false, isRecovery: true };
+  }
+  if (event?.type === 'hook.blocked') {
+    return { verb: 'Hook blocked', target: String(data.reason || data.tool || 'Blocked by lifecycle hook').slice(0, 60), badge: 'hook', badgeKind: 'err', isErr: true };
   }
   if (event?.type === 'subagent.started') {
     const role = data.role || 'sidecar';
@@ -5544,7 +5568,7 @@ function humanizeToolStep(event) {
 
   if (event?.type === 'recovery.started') {
     const reason = String(data.diagnosis || data.reason || 'switching model / retrying').replace(/_/g, ' ');
-    return { verb: 'Recovering', target: reason, badge: data.attempt ? `#${data.attempt}` : '', badgeKind: 'muted', isErr: false };
+    return { verb: 'Recovering', target: reason, badge: data.attempt ? `#${data.attempt}` : 'GODMODƎ', badgeKind: 'recovery', isErr: false, isRecovery: true };
   }
 
   switch (name) {
@@ -5679,13 +5703,15 @@ function conversationWork(events, openDetails) {
   const key = `work-${events[0].id ?? events[0].seq}`;
   const stepEvents = events.filter((event) => [
     'tool.completed', 'tool.failed', 'evaluation.completed', 'model.switched',
-    'recovery.started', 'model.error', 'task.failed', 'task.cancelled', 'subagent.completed'
+    'recovery.started', 'recovery.attempt', 'routing.reframe_retry', 'routing.strategy_changed',
+    'routing.retry_scheduled', 'owner.refusal_reported', 'overseer.advised', 'hook.blocked',
+    'model.error', 'task.failed', 'task.cancelled', 'subagent.completed'
   ].includes(event.type));
   if (!stepEvents.length) return '';
 
   const toolDone = events.filter(e => e.type === 'tool.completed');
   const checks = events.filter(e => e.type === 'evaluation.completed').length;
-  const recovery = events.some(e => e.type.startsWith('recovery.') || e.type === 'model.switched');
+  const recoveryCount = stepEvents.filter(e => ['recovery.started', 'model.switched', 'routing.reframe_retry', 'owner.refusal_reported'].includes(e.type)).length;
   const writes = toolDone.filter(e => ['repo.write', 'repo.patch', 'git.commit'].includes(e.data?.name));
   const writePaths = [...new Set(writes.map(e => e.data?.result?.path || e.data?.args?.path).filter(Boolean))];
   const reads = toolDone.filter(e => ['repo.read', 'repo.search', 'repo.list', 'repo.glob'].includes(e.data?.name));
@@ -5702,8 +5728,8 @@ function conversationWork(events, openDetails) {
   if (browserOps.length) parts.push(`${browserOps.length} browser ${browserOps.length === 1 ? 'step' : 'steps'}`);
   if (!parts.length && toolDone.length) parts.push(`${toolDone.length} ${toolDone.length === 1 ? 'step' : 'steps'}`);
   if (checks) parts.push(`${checks} ${checks === 1 ? 'check' : 'checks'}`);
-  if (recovery) parts.push('recovered');
-  const title = parts.slice(0, 3).join(' · ') || 'Agent activity';
+  if (recoveryCount) parts.push(`↻ ${recoveryCount} ${recoveryCount === 1 ? 'recovery' : 'recoveries'}`);
+  const title = parts.slice(0, 3).join(' · ') || (recoveryCount ? `↻ ${recoveryCount} ${recoveryCount === 1 ? 'recovery' : 'recoveries'}` : 'Agent activity');
 
   const outcome = [...events].reverse().find((event) => ['task.completed', 'task.failed', 'task.cancelled', 'evaluation.completed'].includes(event.type));
   const summary = outcome ? eventDescription(outcome)[0] : '';
@@ -5773,12 +5799,12 @@ function conversationWork(events, openDetails) {
   const rowsHtml = stepEvents.map((event) => {
     const s = humanizeToolStep(event);
     const stepKey = `step-${event.id ?? event.seq}`;
-    const dotCls = s.isErr ? 'is-err' : 'is-ok';
-    const dotSym = s.isErr ? '!' : '✓';
+    const dotCls = s.isErr ? 'is-err' : (s.isRecovery ? 'is-recovery' : 'is-ok');
+    const dotSym = s.isErr ? '!' : (s.isRecovery ? '↻' : '✓');
     return `<details class="live-rail-step ${dotCls}" data-disclosure="${escapeHTML(stepKey)}" ${openDetails.has(stepKey) ? 'open' : ''}><summary class="live-rail-row"><span class="live-rail-dot ${dotCls}" aria-hidden="true">${dotSym}</span><span class="live-rail-verb">${escapeHTML(s.verb)}</span><span class="live-rail-target" title="${escapeHTML(s.target)}">${escapeHTML(s.target)}</span>${s.badge ? `<span class="live-rail-badge kind-${escapeHTML(s.badgeKind)}">${escapeHTML(s.badge)}</span>` : ''}</summary>${formatToolPeek(event)}</details>`;
   }).join('');
 
-  return `<details class="work-group work-group-rail" data-disclosure="${escapeHTML(key)}" ${openDetails.has(key) ? 'open' : ''}><summary class="work-group-summary"><span class="work-group-title">${escapeHTML(title)}</span><span class="work-group-outcome">${escapeHTML(summary)}</span></summary>${fileChips}<div class="live-rail-list work-group-body">${rowsHtml}</div></details>`;
+  return `<details class="work-group work-group-rail" data-disclosure="${escapeHTML(key)}" ${openDetails.has(key) ? 'open' : ''}><summary class="work-group-summary"><span class="work-group-title">${escapeHTML(title)}</span><span class="work-group-outcome">${escapeHTML(summary)}</span></summary>${fileChips}<div class="live-rail-list live-spine-list work-group-body">${rowsHtml}</div></details>`;
 }
 
 const userClosedDetails = new Set();
@@ -5944,14 +5970,15 @@ function renderTimeline(events, total, task) {
           ? `<button type="button" class="button button-primary svc-action-btn" data-advisor-apply-inline="${escapeHTML(ad.proposalId)}" ${advisorBusy ? 'disabled' : ''}>Apply 1-click</button>`
           : '<span class="field-help">Dismissed</span>';
       messages.push(`<details class="overseer-receipt advisor-interject-receipt" data-disclosure="${escapeHTML(aKey)}" ${openDetails.has(aKey) ? 'open' : ''}><summary><span aria-hidden="true">✦</span><span class="overseer-receipt-title">Overseer Advisor · ${escapeHTML(ad.title)}</span><span>${escapeHTML(ad.kind || 'suggestion')} · ${escapeHTML(ad.impact || 'medium')}</span></summary><div class="overseer-receipt-body"><p class="overseer-receipt-guidance">${escapeHTML(ad.rationale || '')}</p><div class="advisor-interject-actions">${applyBtnHtml}<button type="button" class="button button-quiet svc-action-btn" data-advisor-open-panel>Review all in Settings →</button></div></div></details>`);
-    } else if (['overseer.advised', 'overseer.audited', 'overseer.coached', 'overseer.judged', 'hypertuner.selected', 'providers.updated', 'permission.auto_approved', 'memory.auto_learned', 'routing.retry_scheduled', 'routing.strategy_changed', 'routing.profile_changed', 'routing.reframe_retry'].includes(event.type)) {
-      // Fold quiet internal routing, coaching, and telemetry into Activity/Details instead of interrupting chat prose
+    } else if (['overseer.advised', 'overseer.audited', 'overseer.coached', 'overseer.judged', 'hypertuner.selected', 'providers.updated', 'permission.auto_approved', 'memory.auto_learned', 'routing.retry_scheduled', 'routing.strategy_changed', 'routing.profile_changed', 'routing.reframe_retry', 'model.switched', 'owner.refusal_reported', 'hook.blocked'].includes(event.type)) {
+      // Unify recoveries, model switches, and routing steps inside the single chronological Run-Log spine
+      // instead of flushing and spawning separate jumping banners mid-conversation.
       work.push(event);
-    } else if (['model.switched', 'owner.refusal_reported', 'hook.blocked', 'skill.created'].includes(event.type)) {
+    } else if (event.type === 'skill.created') {
       flush();
       lastFlushedSeq = Math.max(lastFlushedSeq, Number(event.seq || 0));
       const description = eventDescription(event);
-      messages.push(`<div class="recovery-event"><span aria-hidden="true">↻</span><span><strong>${escapeHTML(description[0])}</strong> ${escapeHTML(description[3])}</span></div>`);
+      messages.push(`<div class="recovery-event"><span aria-hidden="true">✦</span><span><strong>${escapeHTML(description[0])}</strong> ${escapeHTML(description[3])}</span></div>`);
     } else work.push(event);
   }
   // When the task is actively running, keep the trailing work inside the unified Live Work Rail
@@ -5993,7 +6020,12 @@ function renderTimeline(events, total, task) {
     const lastEvalCompletedSeq = turnSlice.reduce((m, e) => e.type === 'evaluation.completed' ? Math.max(m, Number(e.seq || 0)) : m, 0);
     const allTurnSteps = turnSlice.filter(e => {
       if (e.type === 'evaluation.started') return Number(e.seq || 0) > lastEvalCompletedSeq;
-      return ['tool.completed', 'tool.failed', 'evaluation.completed', 'model.switched', 'routing.reframe_retry', 'subagent.completed'].includes(e.type);
+      return [
+        'tool.completed', 'tool.failed', 'evaluation.completed', 'model.switched',
+        'recovery.started', 'recovery.attempt', 'routing.reframe_retry', 'routing.strategy_changed',
+        'routing.retry_scheduled', 'overseer.advised', 'overseer.judged', 'owner.refusal_reported',
+        'hook.blocked', 'subagent.completed'
+      ].includes(e.type);
     });
     const finishedOpIds = new Set(
       turnSlice
@@ -6008,59 +6040,27 @@ function renderTimeline(events, total, task) {
       if (opId) return !finishedOpIds.has(opId);
       return Number(e.seq || 0) > lastToolDoneSeq;
     });
-    const combinedSteps = [...allTurnSteps, ...runningSidecars, ...activeStarted];
+    const combinedSteps = [...allTurnSteps, ...runningSidecars, ...activeStarted]
+      .sort((a, b) => Number(a?.seq || 0) - Number(b?.seq || 0));
     const renderRailStep = (ev) => {
       const s = humanizeToolStep(ev);
-      const isRun = ev.type.endsWith('.started');
+      const isRun = ev.type.endsWith('.started') && ev.type !== 'recovery.started';
       const stepKey = `step-${ev.id ?? ev.seq}`;
-      const dotCls = isRun ? 'is-running' : (s.isErr ? 'is-err' : 'is-ok');
-      const dotSym = isRun ? '◐' : (s.isErr ? '!' : '✓');
+      const dotCls = isRun ? 'is-running' : (s.isErr ? 'is-err' : (s.isRecovery ? 'is-recovery' : 'is-ok'));
+      const dotSym = isRun ? '◐' : (s.isErr ? '!' : (s.isRecovery ? '↻' : '✓'));
       return `<details class="live-rail-step ${dotCls}" data-disclosure="${escapeHTML(stepKey)}" ${openDetails.has(stepKey) ? 'open' : ''}><summary class="live-rail-row"><span class="live-rail-dot ${dotCls}" aria-hidden="true">${dotSym}</span><span class="live-rail-verb">${escapeHTML(s.verb)}</span><span class="live-rail-target" title="${escapeHTML(s.target)}">${escapeHTML(s.target)}</span>${s.badge ? `<span class="live-rail-badge kind-${escapeHTML(s.badgeKind)}">${escapeHTML(s.badge)}</span>` : ''}</summary><pre class="live-rail-peek" tabindex="0" role="region" aria-label="Step details">${escapeHTML(pretty(ev.data ?? {}))}</pre></details>`;
     };
-    // Summarize live actions into one calm, scannable line by default; expand raw tool calls only on click
-    const summarizeLiveSteps = (steps) => {
-      let edits = 0, reads = 0, cmds = 0, web = 0, browser = 0;
-      const editFiles = new Set();
-      for (const ev of steps) {
-        const name = String(ev?.data?.name || '');
-        if (['repo.write', 'repo.patch', 'repo.delete', 'repo.move'].includes(name)) {
-          edits++;
-          const p = ev?.data?.result?.path || ev?.data?.args?.path;
-          if (p) editFiles.add(p);
-        } else if (['repo.read', 'repo.search', 'repo.list', 'repo.glob', 'repo.symbols'].includes(name)) {
-          reads++;
-        } else if (name === 'process.run') {
-          cmds++;
-        } else if (['web.fetch', 'web.search'].includes(name)) {
-          web++;
-        } else if (name.startsWith('browser.')) {
-          browser++;
-        }
-      }
-      const parts = [];
-      if (edits) parts.push(`Edited ${editFiles.size || edits} ${(editFiles.size || edits) === 1 ? 'file' : 'files'}`);
-      if (reads) parts.push(`Explored ${reads} ${reads === 1 ? 'file' : 'files'}`);
-      if (cmds) parts.push(`Ran ${cmds} ${cmds === 1 ? 'command' : 'commands'}`);
-      if (web) parts.push(`Checked ${web} ${web === 1 ? 'source' : 'sources'}`);
-      if (browser) parts.push(`${browser} browser ${browser === 1 ? 'action' : 'actions'}`);
-      if (!parts.length) {
-        const last = steps[steps.length - 1];
-        const s = last ? humanizeToolStep(last) : null;
-        return s ? `${s.verb} ${s.target}` : `${steps.length} ${steps.length === 1 ? 'action' : 'actions'}`;
-      }
-      return parts.slice(0, 3).join(' · ');
-    };
-    const liveSummaryKey = `live-steps-${task.id}`;
-    const liveSummaryText = combinedSteps.length ? summarizeLiveSteps(combinedSteps) : '';
+    const liveRecoveryCount = combinedSteps.filter(e => ['recovery.started', 'model.switched', 'routing.reframe_retry', 'owner.refusal_reported'].includes(e.type)).length;
+    const recoveryChipHtml = liveRecoveryCount
+      ? `<span class="live-rail-recovery-chip" title="GODMODƎ adaptive recovery handled ${liveRecoveryCount} ${liveRecoveryCount === 1 ? 'transition' : 'transitions'}">↻ ${liveRecoveryCount}</span>`
+      : '';
+    // Chronological Calm Spine: render live steps directly going down the list inside a height-capped
+    // scroll region so long multi-recovery runs march downward smoothly with zero outer layout jumping.
     const trailHtml = combinedSteps.length
-      ? `<div class="live-rail-list"><details class="live-rail-older live-rail-summary-disclosure" data-disclosure="${escapeHTML(liveSummaryKey)}" ${openDetails.has(liveSummaryKey) ? 'open' : ''}><summary class="live-rail-older-summary">${escapeHTML(liveSummaryText)} · ${combinedSteps.length} ${combinedSteps.length === 1 ? 'step' : 'steps'}</summary><div class="live-rail-older-body">${combinedSteps.map(renderRailStep).join('')}</div></details></div>`
+      ? `<div class="live-rail-list live-spine-list" role="log" aria-label="Chronological activity steps">${combinedSteps.map(renderRailStep).join('')}</div>`
       : '';
 
-    // Keep live reasoning calm: show a quiet clickable "View thinking" trigger instead of flashing raw truncated thought fragments
-    const hasLiveThought = streamTaskId === task.id && Boolean(streamThinking && streamThinking.trim());
-    const thoughtTickerHtml = hasLiveThought
-      ? '<button type="button" class="live-rail-thought" id="live-rail-thought" data-open-live-thinking title="Click to inspect live thinking">Thinking… (click to inspect)</button>'
-      : '<button type="button" class="live-rail-thought hidden" id="live-rail-thought" data-open-live-thinking title="Click to inspect live thinking"></button>';
+    const thoughtTickerHtml = '';
 
     // Inline Parallel Subagent Pills & Live Worker Peek right inside active timeline
     const workerMap = new Map();
@@ -6135,9 +6135,9 @@ function renderTimeline(events, total, task) {
       : (Number.isFinite(parsedTurnStart) ? parsedTurnStart : (streamTurnStartedAt || (Number.isFinite(parsedUpdated) ? parsedUpdated : Date.now())));
     const elapsedSec = Math.max(0, Math.floor((Date.now() - turnAnchorTime) / 1000));
     const elapsedLabel = elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s` : `${elapsedSec}s`;
-    let liveRailHtml = '';
-    liveRailHtml = `<section class="live-work-rail" aria-label="Active agent progress"><div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span></span><div class="live-rail-head-right">${stepCountChip}<span class="live-work-elapsed" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span><span>Visualize</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}</section>`;
-    messages.__liveRailHtml = liveRailHtml;
+    const liveCoreHtml = `<div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span></span><div class="live-rail-head-right">${recoveryChipHtml}${stepCountChip}<span class="live-work-elapsed" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span><span>Visualize</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}`;
+    messages.__liveCoreHtml = liveCoreHtml;
+    messages.__liveActive = true;
   } else if (task.draining) {
     messages.__liveRailHtml = '<div class="conversation-state">Stopping the previous request…</div>';
   }
@@ -6325,19 +6325,47 @@ function renderTimeline(events, total, task) {
     historyEl.lastElementChild.remove();
   }
 
-  const nextLiveHtml = messages.__liveRailHtml || '';
-  const liveHash = quickHash(nextLiveHtml);
-  if (liveRailEl.dataset.tlHash !== liveHash) {
-    liveRailEl.dataset.tlHash = liveHash;
-    liveRailEl.innerHTML = nextLiveHtml;
+  if (messages.__liveActive) {
+    let railSection = liveRailEl.querySelector(':scope > section.live-work-rail');
+    let coreEl = railSection?.querySelector(':scope > #live-rail-core');
+    let reasonEl = railSection?.querySelector(':scope > #live-rail-reasoning');
+    if (!railSection || !coreEl || !reasonEl) {
+      liveRailEl.innerHTML = '<section class="live-work-rail" aria-label="Active agent progress"><div id="live-rail-core"></div><div id="live-rail-reasoning"></div></section>';
+      liveRailEl.dataset.tlHash = '';
+      railSection = liveRailEl.querySelector(':scope > section.live-work-rail');
+      coreEl = railSection.querySelector(':scope > #live-rail-core');
+      reasonEl = railSection.querySelector(':scope > #live-rail-reasoning');
+    }
+    const nextCoreHtml = messages.__liveCoreHtml || '';
+    const coreHash = quickHash(nextCoreHtml);
+    if (coreEl.dataset.tlHash !== coreHash) {
+      const prevSpine = coreEl.querySelector('.live-spine-list');
+      const prevAtBottom = !prevSpine || (prevSpine.scrollHeight - prevSpine.scrollTop - prevSpine.clientHeight < 24);
+      const prevScrollTop = prevSpine ? prevSpine.scrollTop : 0;
+      coreEl.dataset.tlHash = coreHash;
+      coreEl.innerHTML = nextCoreHtml;
+      const nextSpine = coreEl.querySelector('.live-spine-list');
+      if (nextSpine) {
+        if (prevAtBottom) nextSpine.scrollTop = nextSpine.scrollHeight;
+        else nextSpine.scrollTop = prevScrollTop;
+      }
+    }
+  } else {
+    const nextLiveHtml = messages.__liveRailHtml || '';
+    const liveHash = quickHash(nextLiveHtml);
+    if (liveRailEl.dataset.tlHash !== liveHash || liveRailEl.querySelector(':scope > section.live-work-rail')) {
+      liveRailEl.dataset.tlHash = liveHash;
+      liveRailEl.innerHTML = nextLiveHtml;
+    }
   }
 
   const isStreamingThisTask = Boolean(ACTIVE.has(task.status) && streamTaskId === task.id && (streamText || streamThinking));
   if (!isStreamingThisTask) {
+    const reasonEl = liveRailEl.querySelector('#live-rail-reasoning');
+    if (reasonEl && reasonEl.innerHTML) reasonEl.innerHTML = '';
     if (streamSlotEl.innerHTML) streamSlotEl.innerHTML = '';
-  } else if (!streamSlotEl.firstElementChild) {
-    streamSlotEl.innerHTML = buildStreamPreviewHtml();
-    wireLiveThinkingScroll(streamSlotEl);
+  } else {
+    updateLiveStreamSlot();
   }
 }
 
@@ -8538,17 +8566,21 @@ function syncEnginePresence(task = selectedData?.task || null) {
 let streamThinkingTall = false;
 let streamThinkingPinned = true;
 
-function buildStreamPreviewHtml(openDetails = null) {
-  if (!streamText && !streamThinking) return '';
+function buildLiveReasoningHtml(openDetails = null) {
+  if (!streamThinking) return '';
   const liveKey = `thinking-live-${streamTaskId || 'active'}`;
   const isOpen = openDetails ? openDetails.has(liveKey) : streamThinkingExpanded;
-  const isActivelyThinking = Boolean(streamThinking && !streamText);
+  const isActivelyThinking = Boolean(streamThinking && streamThinkingActive && !streamText);
   const tallCls = streamThinkingTall ? ' is-tall' : '';
   const followCls = (isActivelyThinking && isOpen && !streamThinkingPinned) ? '' : ' hidden';
-  const thinkingPart = streamThinking
-    ? `<details class="thinking-block thinking-live${isActivelyThinking ? ' is-streaming' : ''}${tallCls}" data-disclosure="${escapeHTML(liveKey)}" ${isOpen ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span class="thinking-label">${isActivelyThinking ? 'Reasoning' : 'Thought'}</span>${isActivelyThinking ? '<span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>' : ''}<span class="thinking-meta">${escapeHTML(formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen))}</span><button type="button" class="thinking-follow-btn${followCls}" data-thinking-follow title="Scroll back to live thinking tokens">↓ Live</button><button type="button" class="thinking-expand-btn" data-expand-thinking aria-pressed="${streamThinkingTall ? 'true' : 'false'}" title="${streamThinkingTall ? 'Restore thinking box height' : 'Expand thinking box height'}" aria-label="${streamThinkingTall ? 'Restore thinking box height' : 'Expand thinking box height'}">${streamThinkingTall ? '⤡' : '⤢'}</button></summary><pre class="thinking-body stream-thinking-body" tabindex="0" role="region" aria-label="Live model reasoning">${escapeHTML(streamThinking)}</pre></details>`
-    : '';
+  const segSuffix = streamThinkingSegments > 1 ? ` · ${streamThinkingSegments} passes` : '';
+  return `<details class="thinking-block thinking-live thinking-embedded${isActivelyThinking ? ' is-streaming' : ''}${tallCls}" data-disclosure="${escapeHTML(liveKey)}" ${isOpen ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span class="thinking-label">${isActivelyThinking ? 'Reasoning' : 'Thought'}</span>${isActivelyThinking ? '<span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>' : ''}<span class="thinking-meta">${escapeHTML(formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen) + segSuffix)}</span><button type="button" class="thinking-follow-btn${followCls}" data-thinking-follow title="Scroll back to live thinking tokens">↓ Live</button><button type="button" class="thinking-expand-btn" data-expand-thinking aria-pressed="${streamThinkingTall ? 'true' : 'false'}" title="${streamThinkingTall ? 'Restore thinking box height' : 'Expand thinking box height'}" aria-label="${streamThinkingTall ? 'Restore thinking box height' : 'Expand thinking box height'}">${streamThinkingTall ? '⤡' : '⤢'}</button></summary><pre class="thinking-body stream-thinking-body" tabindex="0" role="region" aria-label="Live model reasoning">${escapeHTML(streamThinking)}</pre></details>`;
+}
+
+function buildStreamPreviewHtml(openDetails = null, { includeThinking = false } = {}) {
+  const thinkingPart = includeThinking ? buildLiveReasoningHtml(openDetails) : '';
   const textPart = streamText ? renderStreamTextMarkup(streamText) : '';
+  if (!thinkingPart && !textPart) return '';
   const paceLabel = streamText ? formatStreamVelocity() : '';
   const footPart = paceLabel
     ? `<div class="stream-live-foot"><span class="stream-live-dot" aria-hidden="true"></span><span class="stream-live-rate">${escapeHTML(paceLabel)}</span></div>`
@@ -8556,15 +8588,15 @@ function buildStreamPreviewHtml(openDetails = null) {
   return `<div class="stream-preview"><div class="message message-assistant"><div class="message-main">${thinkingPart}${textPart}${footPart}</div></div></div>`;
 }
 
-function wireLiveThinkingScroll(slot) {
-  const pre = $('.stream-thinking-body', slot);
+function wireLiveThinkingScroll(container) {
+  const pre = $('.stream-thinking-body', container);
   if (!pre || pre.dataset.scrollWired === '1') return;
   pre.dataset.scrollWired = '1';
   pre.addEventListener('scroll', () => {
     const dist = pre.scrollHeight - pre.scrollTop - pre.clientHeight;
     streamThinkingPinned = dist < 28;
     const followBtn = pre.closest('.thinking-live')?.querySelector('[data-thinking-follow]');
-    if (followBtn) followBtn.classList.toggle('hidden', streamThinkingPinned || !Boolean(streamThinking && !streamText));
+    if (followBtn) followBtn.classList.toggle('hidden', streamThinkingPinned || !Boolean(streamThinking && streamThinkingActive && !streamText));
   }, { passive: true });
 }
 
@@ -8581,88 +8613,151 @@ let streamMdLastRenderAt = 0;
 let streamMdTrailTimer = null;
 function updateLiveStreamSlot() {
   const slot = $('#stream-slot');
-  if (!slot) return;
+  const reasonHost = $('#live-rail-reasoning');
+  if (!slot && !reasonHost) return;
   const scroller = $('#task-content');
   const distBefore = scroller ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) : 0;
   const shouldFollow = Boolean(scroller && autoFollowPinned && distBefore < 95);
-  if (!streamText && !streamThinking) { slot.innerHTML = ''; updateLatestButton(); return; }
-  const existingThinking = $('.stream-thinking-body', slot);
-  const existingCode = $('.stream-code-body', slot);
-  const existingMd = $('.stream-md-body', slot);
-  const openFenceCheck = findTrailingUnclosedFence(streamText);
-  const wantsCodeCard = Boolean(streamText && openFenceCheck && (streamText.length - openFenceCheck.index > 1200));
-  const needsStructure = (Boolean(streamThinking) !== Boolean(existingThinking))
-    || (Boolean(streamText) !== Boolean(existingMd || existingCode))
-    || (wantsCodeCard !== Boolean(existingCode));
-  if (needsStructure) {
-    const liveDetails = $('.thinking-block.thinking-live', slot);
-    const prevThinkPre = $('.stream-thinking-body', slot);
-    const prevThinkScroll = prevThinkPre ? prevThinkPre.scrollTop : null;
-    const prevThinkHeight = prevThinkPre ? prevThinkPre.style.height : '';
-    const keepOpen = liveDetails ? liveDetails.open : streamThinkingExpanded;
-    streamThinkingExpanded = keepOpen;
-    slot.innerHTML = buildStreamPreviewHtml();
-    streamMdLastRenderAt = Date.now();
-    const nextDetails = $('.thinking-block.thinking-live', slot);
-    if (nextDetails) nextDetails.open = keepOpen;
-    wireLiveThinkingScroll(slot);
-    const nextThinkPre = $('.stream-thinking-body', slot);
-    if (nextThinkPre) {
-      if (prevThinkHeight) nextThinkPre.style.height = prevThinkHeight;
-      if (keepOpen) {
-        if (!streamThinkingPinned && prevThinkScroll !== null) nextThinkPre.scrollTop = prevThinkScroll;
-        else nextThinkPre.scrollTop = nextThinkPre.scrollHeight;
+  const embedReasoning = Boolean(reasonHost);
+
+  // 1) Update unified integrated reasoning drawer inside .live-work-rail (#live-rail-reasoning)
+  if (embedReasoning) {
+    if (!streamThinking) {
+      if (reasonHost.innerHTML) reasonHost.innerHTML = '';
+    } else {
+      const existingPre = $('.stream-thinking-body', reasonHost);
+      const isActivelyThinking = Boolean(streamThinking && streamThinkingActive && !streamText);
+      const segSuffix = streamThinkingSegments > 1 ? ` · ${streamThinkingSegments} passes` : '';
+      if (!existingPre) {
+        reasonHost.innerHTML = buildLiveReasoningHtml();
+        const nextDetails = $('.thinking-block.thinking-live', reasonHost);
+        if (nextDetails) nextDetails.open = streamThinkingExpanded;
+        wireLiveThinkingScroll(reasonHost);
+        const nextPre = $('.stream-thinking-body', reasonHost);
+        if (nextPre && streamThinkingExpanded) nextPre.scrollTop = nextPre.scrollHeight;
+      } else {
+        wireLiveThinkingScroll(reasonHost);
+        const liveDetails = $('.thinking-block.thinking-live', reasonHost);
+        const isOpen = Boolean(liveDetails?.open);
+        const savedScrollTop = existingPre.scrollTop;
+        const distBeforeThink = existingPre.scrollHeight - savedScrollTop - existingPre.clientHeight;
+        const nearInnerThink = !isOpen || (streamThinkingPinned && distBeforeThink < 48);
+        if (existingPre.textContent !== streamThinking) existingPre.textContent = streamThinking;
+        if (isOpen) {
+          if (nearInnerThink) existingPre.scrollTop = existingPre.scrollHeight;
+          else existingPre.scrollTop = savedScrollTop;
+        }
+        if (liveDetails) {
+          liveDetails.classList.toggle('is-streaming', isActivelyThinking);
+          const lblEl = $('.thinking-label', liveDetails);
+          if (lblEl) lblEl.textContent = isActivelyThinking ? 'Reasoning' : 'Thought';
+          const dotsEl = $('.thinking-dots', liveDetails);
+          if (isActivelyThinking && !dotsEl && lblEl) {
+            const dots = document.createElement('span');
+            dots.className = 'thinking-dots';
+            dots.setAttribute('aria-hidden', 'true');
+            dots.innerHTML = '<span></span><span></span><span></span>';
+            lblEl.insertAdjacentElement('afterend', dots);
+          } else if (!isActivelyThinking && dotsEl) {
+            dotsEl.remove();
+          }
+          const metaEl = $('.thinking-meta', liveDetails);
+          if (metaEl) metaEl.textContent = formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen) + segSuffix;
+          const followBtn = $('[data-thinking-follow]', liveDetails);
+          if (followBtn) followBtn.classList.toggle('hidden', !isActivelyThinking || !isOpen || streamThinkingPinned);
+        }
       }
     }
-  } else {
-    if (existingThinking) {
-      wireLiveThinkingScroll(slot);
-      const liveDetails = $('.thinking-block.thinking-live', slot);
-      const isActivelyThinking = Boolean(streamThinking && !streamText);
-      const isOpen = Boolean(liveDetails?.open);
-      const savedScrollTop = existingThinking.scrollTop;
-      const distBeforeThink = existingThinking.scrollHeight - savedScrollTop - existingThinking.clientHeight;
-      const nearInnerThink = !isOpen || (streamThinkingPinned && distBeforeThink < 48);
-      existingThinking.textContent = streamThinking;
-      if (isOpen) {
-        if (nearInnerThink) existingThinking.scrollTop = existingThinking.scrollHeight;
-        else existingThinking.scrollTop = savedScrollTop;
-      }
-      if (liveDetails) {
-        liveDetails.classList.toggle('is-streaming', isActivelyThinking);
-        const metaEl = $('.thinking-meta', liveDetails);
-        if (metaEl) metaEl.textContent = formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen);
-        const followBtn = $('[data-thinking-follow]', liveDetails);
-        if (followBtn) followBtn.classList.toggle('hidden', !isActivelyThinking || !isOpen || streamThinkingPinned);
-      }
-    }
-    if (existingCode) {
-      const openF = findTrailingUnclosedFence(streamText);
-      const codeBody = openF ? streamText.slice(openF.index + openF.len) : streamText;
-      const tail = codeBody.length > 4000 ? '…\n' + codeBody.slice(-4000) : codeBody;
-      const metaEl = $('.stream-code-meta', slot);
-      if (metaEl) metaEl.textContent = `streaming · ${codeBody.length.toLocaleString()} chars`;
-      const nearInnerCode = existingCode.scrollHeight - existingCode.scrollTop - existingCode.clientHeight < 60;
-      existingCode.textContent = tail;
-      const span = document.createElement('span');
-      span.className = 'stream-cursor';
-      span.setAttribute('aria-hidden', 'true');
-      existingCode.appendChild(span);
-      if (nearInnerCode) existingCode.scrollTop = existingCode.scrollHeight;
-    } else if (existingMd) {
-      const now = Date.now();
-      if (now - streamMdLastRenderAt >= 75 || streamText.length < 240) {
-        clearTimeout(streamMdTrailTimer);
-        streamMdTrailTimer = null;
-        streamMdLastRenderAt = now;
-        existingMd.innerHTML = `${formatMessageBody(streamText, true, { cache: false })}<span class="stream-cursor" aria-hidden="true"></span>`;
-      } else if (!streamMdTrailTimer) {
-        streamMdTrailTimer = setTimeout(() => { streamMdTrailTimer = null; scheduleStreamFlush(); }, 80);
-      }
-    }
-    const rateEl = $('.stream-live-rate', slot);
-    if (rateEl && streamText) rateEl.textContent = formatStreamVelocity();
   }
+
+  // 2) Update streaming prose slot (#stream-slot)
+  if (slot) {
+    const showThinkingInSlot = !embedReasoning && Boolean(streamThinking);
+    if (!streamText && !showThinkingInSlot) {
+      if (slot.innerHTML) slot.innerHTML = '';
+    } else {
+      const existingThinking = $('.stream-thinking-body', slot);
+      const existingCode = $('.stream-code-body', slot);
+      const existingMd = $('.stream-md-body', slot);
+      const openFenceCheck = findTrailingUnclosedFence(streamText);
+      const wantsCodeCard = Boolean(streamText && openFenceCheck && (streamText.length - openFenceCheck.index > 1200));
+      const needsStructure = (showThinkingInSlot !== Boolean(existingThinking))
+        || (Boolean(streamText) !== Boolean(existingMd || existingCode))
+        || (wantsCodeCard !== Boolean(existingCode));
+      if (needsStructure) {
+        const liveDetails = $('.thinking-block.thinking-live', slot);
+        const prevThinkPre = $('.stream-thinking-body', slot);
+        const prevThinkScroll = prevThinkPre ? prevThinkPre.scrollTop : null;
+        const prevThinkHeight = prevThinkPre ? prevThinkPre.style.height : '';
+        const keepOpen = liveDetails ? liveDetails.open : streamThinkingExpanded;
+        streamThinkingExpanded = keepOpen;
+        slot.innerHTML = buildStreamPreviewHtml(null, { includeThinking: showThinkingInSlot });
+        streamMdLastRenderAt = Date.now();
+        if (showThinkingInSlot) {
+          const nextDetails = $('.thinking-block.thinking-live', slot);
+          if (nextDetails) nextDetails.open = keepOpen;
+          wireLiveThinkingScroll(slot);
+          const nextThinkPre = $('.stream-thinking-body', slot);
+          if (nextThinkPre) {
+            if (prevThinkHeight) nextThinkPre.style.height = prevThinkHeight;
+            if (keepOpen) {
+              if (!streamThinkingPinned && prevThinkScroll !== null) nextThinkPre.scrollTop = prevThinkScroll;
+              else nextThinkPre.scrollTop = nextThinkPre.scrollHeight;
+            }
+          }
+        }
+      } else {
+        if (existingThinking && showThinkingInSlot) {
+          wireLiveThinkingScroll(slot);
+          const liveDetails = $('.thinking-block.thinking-live', slot);
+          const isActivelyThinking = Boolean(streamThinking && streamThinkingActive && !streamText);
+          const isOpen = Boolean(liveDetails?.open);
+          const savedScrollTop = existingThinking.scrollTop;
+          const distBeforeThink = existingThinking.scrollHeight - savedScrollTop - existingThinking.clientHeight;
+          const nearInnerThink = !isOpen || (streamThinkingPinned && distBeforeThink < 48);
+          existingThinking.textContent = streamThinking;
+          if (isOpen) {
+            if (nearInnerThink) existingThinking.scrollTop = existingThinking.scrollHeight;
+            else existingThinking.scrollTop = savedScrollTop;
+          }
+          if (liveDetails) {
+            liveDetails.classList.toggle('is-streaming', isActivelyThinking);
+            const metaEl = $('.thinking-meta', liveDetails);
+            if (metaEl) metaEl.textContent = formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen);
+            const followBtn = $('[data-thinking-follow]', liveDetails);
+            if (followBtn) followBtn.classList.toggle('hidden', !isActivelyThinking || !isOpen || streamThinkingPinned);
+          }
+        }
+        if (existingCode) {
+          const openF = findTrailingUnclosedFence(streamText);
+          const codeBody = openF ? streamText.slice(openF.index + openF.len) : streamText;
+          const tail = codeBody.length > 4000 ? '…\n' + codeBody.slice(-4000) : codeBody;
+          const metaEl = $('.stream-code-meta', slot);
+          if (metaEl) metaEl.textContent = `streaming · ${codeBody.length.toLocaleString()} chars`;
+          const nearInnerCode = existingCode.scrollHeight - existingCode.scrollTop - existingCode.clientHeight < 60;
+          existingCode.textContent = tail;
+          const span = document.createElement('span');
+          span.className = 'stream-cursor';
+          span.setAttribute('aria-hidden', 'true');
+          existingCode.appendChild(span);
+          if (nearInnerCode) existingCode.scrollTop = existingCode.scrollHeight;
+        } else if (existingMd) {
+          const now = Date.now();
+          if (now - streamMdLastRenderAt >= 75 || streamText.length < 240) {
+            clearTimeout(streamMdTrailTimer);
+            streamMdTrailTimer = null;
+            streamMdLastRenderAt = now;
+            existingMd.innerHTML = `${formatMessageBody(streamText, true, { cache: false })}<span class="stream-cursor" aria-hidden="true"></span>`;
+          } else if (!streamMdTrailTimer) {
+            streamMdTrailTimer = setTimeout(() => { streamMdTrailTimer = null; scheduleStreamFlush(); }, 80);
+          }
+        }
+        const rateEl = $('.stream-live-rate', slot);
+        if (rateEl && streamText) rateEl.textContent = formatStreamVelocity();
+      }
+    }
+  }
+  if (!streamText && !streamThinking) { updateLatestButton(); return; }
   if (scroller && shouldFollow) {
     scroller.scrollTop = scroller.scrollHeight;
   }
@@ -8695,10 +8790,14 @@ function manageStream(task) {
   if (!isActive && (streamText || streamThinking || streamToolName)) {
     streamText = '';
     streamThinking = '';
+    streamThinkingSegments = 0;
+    streamThinkingActive = false;
     streamToolName = '';
     streamTextStartedAt = 0;
     streamThinkingPinned = true;
     streamThinkingTall = false;
+    const reasonHost = $('#live-rail-reasoning');
+    if (reasonHost) reasonHost.innerHTML = '';
     const slot = $('#stream-slot');
     if (slot) slot.innerHTML = '';
   }
@@ -8713,6 +8812,8 @@ function manageStream(task) {
     streamTaskId = task.id;
     streamText = '';
     streamThinking = '';
+    streamThinkingSegments = 0;
+    streamThinkingActive = false;
     streamThinkingExpanded = Boolean(qolPrefs.expandThinking);
     streamThinkingPinned = true;
     streamThinkingTall = false;
@@ -8747,35 +8848,29 @@ function manageStream(task) {
         try {
           const delta = JSON.parse(event.data);
           if (delta.type === 'turn_start') {
+            // Keep accumulated streamThinking anchored inside the unified card across mid-run turns & recoveries
+            // so the Reasoning drawer never pops out and back in or shifts chat scroll position.
             streamText = '';
-            streamThinking = '';
-            streamThinkingExpanded = Boolean(qolPrefs.expandThinking);
-            streamThinkingPinned = true;
-            streamThinkingTall = false;
+            streamThinkingActive = false;
             streamToolName = '';
-            streamTurnStartedAt = Date.now();
             streamTextStartedAt = 0;
-            const elapsedEl = $('.live-work-elapsed[data-turn-started]');
-            if (elapsedEl) {
-              elapsedEl.dataset.turnStarted = String(streamTurnStartedAt);
-              elapsedEl.textContent = '0s';
-            }
-            const ticker0 = $('#live-rail-thought');
-            if (ticker0) { ticker0.textContent = ''; ticker0.classList.add('hidden'); }
             updateLiveStreamSlot();
             syncEnginePresence(selectedData?.task || task);
           } else if (delta.type === 'thinking' && delta.text) {
+            if (!streamThinkingActive) {
+              streamThinkingSegments += 1;
+              if (streamThinking.trim()) {
+                streamThinking += `\n\n── Pass ${streamThinkingSegments} ──\n`;
+              }
+              streamThinkingActive = true;
+            }
             streamThinking += delta.text;
             streamToolName = '';
-            const ticker = $('#live-rail-thought');
-            if (ticker) {
-              ticker.textContent = 'Thinking… (click to inspect)';
-              ticker.classList.remove('hidden');
-            }
             scheduleStreamFlush();
             syncEnginePresence(selectedData?.task || task);
           } else if (delta.type === 'text' && delta.text) {
             if (!streamText) streamTextStartedAt = Date.now();
+            streamThinkingActive = false;
             streamText += delta.text;
             streamToolName = '';
             scheduleStreamFlush();
@@ -8783,13 +8878,9 @@ function manageStream(task) {
           } else if (delta.type === 'tool.start') {
             streamToolName = delta.name || '';
             streamText = '';
-            streamThinking = '';
-            streamThinkingPinned = true;
-            streamThinkingTall = false;
+            streamThinkingActive = false;
             streamTextStartedAt = 0;
             $('#panel-commands')?.querySelectorAll('.terminal-live-block').forEach(el => el.remove());
-            const ticker1 = $('#live-rail-thought');
-            if (ticker1) { ticker1.textContent = ''; ticker1.classList.add('hidden'); }
             updateLiveStreamSlot();
             syncEnginePresence(selectedData?.task || task);
             const phaseEl = $('.activity-phase-text') || $('.activity-label');
@@ -9000,79 +9091,84 @@ async function refresh() {
     const stateHeaders = { 'Content-Type': 'application/json', 'X-G0D-Request': '1' };
     if (lastStateEtag && lastStateUrl === stateUrl) stateHeaders['If-None-Match'] = lastStateEtag;
     const stateRes = await fetch(stateUrl, { headers: stateHeaders, cache: 'no-store' });
-    if (stateRes.status === 304) {
-      renderConnection(true);
-      if (selectedId) await loadSelected({ quiet: true });
-      return;
+    const stateNotModified = stateRes.status === 304;
+    let data = null;
+    if (!stateNotModified) {
+      const stateType = stateRes.headers.get('content-type') ?? '';
+      data = stateType.includes('json') ? await stateRes.json() : { error: await stateRes.text() };
+      if (!stateRes.ok) {
+        const detail = typeof data.error === 'string' ? data.error : data.error?.message ?? data.message ?? `Request failed (${stateRes.status}).`;
+        throw Object.assign(new Error(detail), { code: data.code ?? data.error?.code, status: stateRes.status });
+      }
+      lastStateEtag = stateRes.headers.get('etag') || '';
+      lastStateUrl = stateUrl;
     }
-    const stateType = stateRes.headers.get('content-type') ?? '';
-    const data = stateType.includes('json') ? await stateRes.json() : { error: await stateRes.text() };
-    if (!stateRes.ok) {
-      const detail = typeof data.error === 'string' ? data.error : data.error?.message ?? data.message ?? `Request failed (${stateRes.status}).`;
-      throw Object.assign(new Error(detail), { code: data.code ?? data.error?.code, status: stateRes.status });
-    }
-    lastStateEtag = stateRes.headers.get('etag') || '';
-    lastStateUrl = stateUrl;
     if (versionAtStart !== selectionVersion) {
       reschedule = true;
       return;
     }
-    Object.assign(state, data);
-    if (data.overseer) overseerData = data.overseer;
-    if (data.overwatch) overwatchData = data.overwatch;
-    if (data.advisor) advisorData = data.advisor;
-    syncSecurityPostureChrome(state.privacy);
-    renderOverseerEdge();
-    if ($('#settings-dialog')?.open && typeof renderOverseerSection === 'function') renderOverseerSection();
-    if (typeof loadPromptLibrary === 'function' && data.promptCommandRevision !== promptRevision)
-      await loadPromptLibrary(data.promptCommandRevision);
-    state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
-    state.providers = Array.isArray(data.providers) ? data.providers : [];
-    state.fixtures = Array.isArray(data.fixtures) ? data.fixtures : [];
-    window.G0DAlerts?.observeTasks(state.tasks);
-    window.G0DAlerts?.observeSchedulesSummary(state.schedulesSummary);
-    if (state.veniceConnectionId && veniceCatalogConnection !== state.veniceConnectionId) {
-      veniceCatalogConnection = state.veniceConnectionId;
-      await loadVeniceCatalog();
-    } else if (!state.veniceConnectionId) {
-      veniceCatalogConnection = null;
-      veniceCatalog = { connected: false, models: [], warning: '' };
-    }
-    if (state.openrouterConnectionId && openrouterCatalogConnection !== state.openrouterConnectionId) {
-      openrouterCatalogConnection = state.openrouterConnectionId;
-      void loadOpenRouterCatalog();
-    } else if (!state.openrouterConnectionId) {
-      openrouterCatalogConnection = null;
-      openrouterCatalog = { connected: false, models: [], registered: [], warning: '' };
-    }
-    // Clear a stale saved preferredProvider on initial connect so the user isn't blocked from chatting if a prior provider is disconnected.
-    if (!hasConnected && preferredProvider) {
-      const liveNow = liveProviders();
-      const staleVenice = catalogId(preferredProvider) && !state.veniceConnectionId;
-      const staleDirect = !catalogId(preferredProvider) && liveNow.length > 0 && !liveNow.some(p => p.id === preferredProvider);
-      if (staleVenice || staleDirect) {
-        preferredProvider = null;
-        try { localStorage.removeItem('g0dc0d3.preferredProvider'); } catch {}
+    if (!stateNotModified && data) {
+      Object.assign(state, data);
+      if (data.overseer) overseerData = data.overseer;
+      if (data.overwatch) overwatchData = data.overwatch;
+      if (data.advisor) advisorData = data.advisor;
+      syncSecurityPostureChrome(state.privacy);
+      renderOverseerEdge();
+      if ($('#settings-dialog')?.open && typeof renderOverseerSection === 'function') renderOverseerSection();
+      if (typeof loadPromptLibrary === 'function' && data.promptCommandRevision !== promptRevision)
+        await loadPromptLibrary(data.promptCommandRevision);
+      state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
+      state.providers = Array.isArray(data.providers) ? data.providers : [];
+      state.fixtures = Array.isArray(data.fixtures) ? data.fixtures : [];
+      window.G0DAlerts?.observeTasks(state.tasks);
+      window.G0DAlerts?.observeSchedulesSummary(state.schedulesSummary);
+      if (state.veniceConnectionId && veniceCatalogConnection !== state.veniceConnectionId) {
+        veniceCatalogConnection = state.veniceConnectionId;
+        await loadVeniceCatalog();
+      } else if (!state.veniceConnectionId) {
+        veniceCatalogConnection = null;
+        veniceCatalog = { connected: false, models: [], warning: '' };
       }
+      if (state.openrouterConnectionId && openrouterCatalogConnection !== state.openrouterConnectionId) {
+        openrouterCatalogConnection = state.openrouterConnectionId;
+        void loadOpenRouterCatalog();
+      } else if (!state.openrouterConnectionId) {
+        openrouterCatalogConnection = null;
+        openrouterCatalog = { connected: false, models: [], registered: [], warning: '' };
+      }
+      // Clear a stale saved preferredProvider on initial connect so the user isn't blocked from chatting if a prior provider is disconnected.
+      if (!hasConnected && preferredProvider) {
+        const liveNow = liveProviders();
+        const staleVenice = catalogId(preferredProvider) && !state.veniceConnectionId;
+        const staleDirect = !catalogId(preferredProvider) && liveNow.length > 0 && !liveNow.some(p => p.id === preferredProvider);
+        if (staleVenice || staleDirect) {
+          preferredProvider = null;
+          try { localStorage.removeItem('g0dc0d3.preferredProvider'); } catch {}
+        }
+      }
+      if (selectedId && !state.tasks.some(task => task.id === selectedId)) {
+        newConversation();
+      }
+      hasConnected = true;
+      renderConnection(true);
+      updateHeaderServicesBadge();
+      if (!servicesLoadedOnce && !servicesBusy) loadServices();
+      setVisible('#global-error', false);
+      const verStr = data.version ? `v${data.version}` : 'MVP';
+      setText('#version-label', verStr);
+      const aboutBtn = $('#about-open');
+      if (aboutBtn && data.version) {
+        aboutBtn.title = `About G0DM0D3 (${verStr})`;
+        aboutBtn.setAttribute('aria-label', `About G0DM0D3 (${verStr})`);
+      }
+      renderTasks();
+      if (selectedData?.task) renderBranchLineage(selectedData.task);
+      renderFixtures();
+    } else {
+      hasConnected = true;
+      renderConnection(true);
+      setVisible('#global-error', false);
     }
-    if (selectedId && !state.tasks.some(task => task.id === selectedId)) {
-      newConversation();
-    }
-    hasConnected = true;
-    renderConnection(true);
-    updateHeaderServicesBadge();
-    if (!servicesLoadedOnce && !servicesBusy) loadServices();
-    setVisible('#global-error', false);
-    const verStr = data.version ? `v${data.version}` : 'MVP';
-    setText('#version-label', verStr);
-    const aboutBtn = $('#about-open');
-    if (aboutBtn && data.version) {
-      aboutBtn.title = `About G0DM0D3 (${verStr})`;
-      aboutBtn.setAttribute('aria-label', `About G0DM0D3 (${verStr})`);
-    }
-    renderTasks();
-    if (selectedData?.task) renderBranchLineage(selectedData.task);
-    renderFixtures();
     if (!selectedId && state.tasks.length && !welcomeRequested) {
       await selectTask(state.tasks[0].id);
     } else if (selectedId) {
@@ -9098,7 +9194,7 @@ async function refresh() {
     } else renderEmpty();
     if ($('#benchmark-dialog').open) renderBenchmark(state.benchmark);
     if ($('#about-dialog').open) renderAbout();
-    window.SetupUI?.maybeOpen(data.setup);
+    if (data?.setup) window.SetupUI?.maybeOpen(data.setup);
   } catch (error) {
     renderConnection(false);
     if (!hasConnected) {
@@ -10046,7 +10142,7 @@ document.addEventListener('click', (event) => {
     streamThinkingTall = true;
     streamThinkingPinned = true;
     updateLiveStreamSlot();
-    const liveDetails = $('#stream-slot .thinking-block.thinking-live');
+    const liveDetails = $('.thinking-block.thinking-live');
     if (liveDetails) {
       liveDetails.open = true;
       liveDetails.classList.add('is-tall');
@@ -12591,9 +12687,10 @@ document.addEventListener('toggle', event => {
   const el = event.target;
   if (el?.matches?.('.thinking-block.thinking-live')) {
     streamThinkingExpanded = el.open;
-    const isActivelyThinking = Boolean(streamThinking && !streamText);
+    const isActivelyThinking = Boolean(streamThinking && streamThinkingActive && !streamText);
+    const segSuffix = streamThinkingSegments > 1 ? ` · ${streamThinkingSegments} passes` : '';
     const metaEl = $('.thinking-meta', el);
-    if (metaEl) metaEl.textContent = formatLiveThinkingMeta(streamThinking, isActivelyThinking, el.open);
+    if (metaEl) metaEl.textContent = formatLiveThinkingMeta(streamThinking, isActivelyThinking, el.open) + segSuffix;
     if (el.open) {
       const body = $('.stream-thinking-body', el);
       if (body) body.scrollTop = body.scrollHeight;
