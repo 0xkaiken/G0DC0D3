@@ -24,8 +24,8 @@ function openTaskRowMenu(row, anchorPoint = null) {
   trigger?.setAttribute('aria-expanded', 'true');
   const rect = (trigger && trigger.getBoundingClientRect().width > 0 ? trigger : row).getBoundingClientRect();
   const menuRect = menu.getBoundingClientRect();
-  const menuW = Math.max(152, Math.ceil(menuRect.width || 156));
-  const menuH = Math.max(84, Math.ceil(menuRect.height || 112));
+  const menuW = Math.max(218, Math.ceil(menuRect.width || 226));
+  const menuH = Math.max(124, Math.ceil(menuRect.height || 180));
   const margin = 10;
   let left = anchorPoint ? anchorPoint.x : (rect.right - menuW);
   let top = anchorPoint ? anchorPoint.y : (rect.bottom + 4);
@@ -150,6 +150,15 @@ document.addEventListener('click', (event) => {
     return;
   }
   const dismissRowMenus = () => closeAllTaskRowMenus();
+  const autopilotQuickBtn = event.target.closest('[data-autopilot-quick]');
+  if (autopilotQuickBtn) {
+    event.stopPropagation();
+    dismissRowMenus();
+    const tid = autopilotQuickBtn.dataset.autopilotQuick;
+    const mins = Number(autopilotQuickBtn.dataset.apMinutes) || 120;
+    window.G0DAutopilot?.quickStart?.(tid, mins);
+    return;
+  }
   const autopilotRowBtn = event.target.closest('[data-autopilot-task]');
   if (autopilotRowBtn) {
     event.stopPropagation();

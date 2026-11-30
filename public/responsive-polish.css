@@ -1459,8 +1459,8 @@ body[data-workspace-tab="files"] #todo-strip {
   top: 0;
   left: 0;
   z-index: 260;
-  min-width: 152px;
-  padding: 4px;
+  min-width: 218px;
+  padding: 5px;
   border: 1px solid var(--control-line, var(--line));
   border-radius: 10px;
   background: var(--surface-solid, var(--panel));
@@ -1468,6 +1468,60 @@ body[data-workspace-tab="files"] #todo-strip {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.task-row-menu-section-label {
+  padding: 3px 9px 2px;
+  font-size: .64rem;
+  font-weight: 650;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.task-row-menu-section-label.is-live {
+  color: var(--signal, var(--violet));
+}
+.task-row-menu-item.is-autopilot-primary {
+  font-weight: 600;
+  background: color-mix(in srgb, var(--signal, var(--violet)) 10%, transparent);
+}
+.task-row-menu-item.is-autopilot-primary svg {
+  color: var(--signal, var(--violet));
+  opacity: 1;
+}
+.task-row-menu-hint {
+  margin-left: auto;
+  font-size: .67rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+.task-row-ap-quick {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 3px 4px 4px;
+}
+.task-row-ap-chip {
+  min-height: 24px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--control-line, var(--line)) 85%, transparent);
+  background: color-mix(in srgb, var(--panel-soft) 85%, transparent);
+  color: var(--text-secondary, var(--text));
+  font: 600 .71rem/1 var(--mono);
+  cursor: pointer;
+  transition: background .12s ease, border-color .12s ease, color .12s ease;
+}
+.task-row-ap-chip:hover,
+.task-row-ap-chip:focus-visible {
+  border-color: var(--signal, var(--violet));
+  background: color-mix(in srgb, var(--signal, var(--violet)) 18%, transparent);
+  color: var(--text);
+  outline: none;
+}
+.task-row-menu-sep {
+  height: 1px;
+  margin: 3px 4px;
+  background: color-mix(in srgb, var(--line) 80%, transparent);
 }
 .task-row-menu.hidden {
   display: none;

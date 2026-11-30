@@ -1369,6 +1369,71 @@ test('v0.3.6 Wave 6 Behavioral Regressions: draft() sampling clamping, nativeRep
     assert.equal(iconsWin.G0DModelIcons.resolveBrand('custom-claudex-9'), 'anthropic', 'G0DModelIcons must compile brand matchers dynamically from window.__G0D_MODEL_BRANDS');
     iconsWin.__G0D_MODEL_BRANDS = { google: { label: 'Google', match: ['custom-gemx'] } };
     assert.equal(iconsWin.G0DModelIcons.resolveBrand('custom-gemx-ultra'), 'google', 'G0DModelIcons must recompile dynamically when window.__G0D_MODEL_BRANDS updates');
+
+    // 7. Autopilot Settings (defaultUseTwin + defaultDurationMinutes) persistence, /api/state exposure, quick-start inheritance & right-click UX
+    const apSetGet1 = await fetch(`${baseUrl}/api/autopilot/settings`);
+    assert.equal(apSetGet1.status, 200);
+    const apSet1 = (await apSetGet1.json()).settings;
+    assert.equal(apSet1.defaultUseTwin, false);
+    assert.equal(apSet1.defaultDurationMinutes, 120);
+
+    const apSetPatch = await fetch(`${baseUrl}/api/autopilot/settings`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({ defaultUseTwin: true, defaultDurationMinutes: 180 }),
+    });
+    assert.equal(apSetPatch.status, 200);
+    const apSet2 = (await apSetPatch.json()).settings;
+    assert.equal(apSet2.defaultUseTwin, true);
+    assert.equal(apSet2.defaultDurationMinutes, 180);
+
+    const stateAfterApSet = await (await fetch(`${baseUrl}/api/state`)).json();
+    assert.equal(stateAfterApSet.autopilotSettings?.defaultUseTwin, true, '/api/state must expose persisted autopilotSettings.defaultUseTwin');
+    assert.equal(stateAfterApSet.autopilotSettings?.defaultDurationMinutes, 180);
+
+    const wsAp = path.join(dir, 'ws-ap-twin-default');
+    await fs.mkdir(wsAp, { recursive: true });
+    const tAp = await appSrv.runtime.createTask({ title: 'Quick AP', objective: 'Test', workspace: await fs.realpath(wsAp), workspaceKind: 'conversation', providers: [prov.id], acceptance: { mode: 'owner' }, fixtureId: null });
+    // Quick-start payload without explicit useTwin inherits Settings defaultUseTwin=true
+    const quickOn = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(tAp.id)}/autopilot`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({ durationMinutes: 60 }),
+    });
+    assert.equal(quickOn.status, 200);
+    assert.equal((await quickOn.json()).autopilot.useTwin, true, 'Quick-start Autopilot must default to Overseer Twin when defaultUseTwin=true in Settings');
+
+    // Explicit useTwin=false overrides Settings default
+    const explicitOff = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(tAp.id)}/autopilot`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({ durationMinutes: 60, useTwin: false }),
+    });
+    assert.equal(explicitOff.status, 200);
+    assert.equal((await explicitOff.json()).autopilot.useTwin, false, 'Explicit useTwin=false must override defaultUseTwin=true');
+
+    // Turn setting back off and verify fresh task inherits defaultUseTwin=false
+    await fetch(`${baseUrl}/api/autopilot/settings`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({ defaultUseTwin: false }),
+    });
+    const wsAp2 = path.join(dir, 'ws-ap-twin-default-2');
+    await fs.mkdir(wsAp2, { recursive: true });
+    const tAp2 = await appSrv.runtime.createTask({ title: 'Quick AP 2', objective: 'Test 2', workspace: await fs.realpath(wsAp2), workspaceKind: 'conversation', providers: [prov.id], acceptance: { mode: 'owner' }, fixtureId: null });
+    const quickOff = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(tAp2.id)}/autopilot`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({ durationMinutes: 120 }),
+    });
+    assert.equal(quickOff.status, 200);
+    assert.equal((await quickOff.json()).autopilot.useTwin, false, 'Fresh task must inherit defaultUseTwin=false when disabled in Settings');
+
+    // Verify right-click quick-start UX & Settings Autonomy toggle exist with zero inline styles
+    const svcHubSrc = await fs.readFile(path.resolve('public/services-hub.js'), 'utf8');
+    const settingsSrc = await fs.readFile(path.resolve('public/settings.js'), 'utf8');
+    assert.ok(svcHubSrc.includes('Put on Autopilot…') && svcHubSrc.includes('data-autopilot-quick='), 'Right-click menu must prominently show Put on Autopilot + 1-click duration chips');
+    assert.ok(settingsSrc.includes('id="settings-autopilot-default-twin"'), 'Settings -> Autonomy must expose Default Autopilot to Overseer Twin toggle');
   } finally {
     if (appSrv) await appSrv.close();
     await new Promise(resolve => wireSrv.close(resolve));

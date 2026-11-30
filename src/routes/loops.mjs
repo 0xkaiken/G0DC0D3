@@ -39,6 +39,7 @@ export async function handleLoopsRoutes({
       twin: twin.getState(),
       autopilots: autopilot?.listTasks?.() || [],
       autopilotSummary,
+      autopilotSettings: autopilot?.getSettings?.() || { defaultUseTwin: false, defaultDurationMinutes: 120 },
       activeCount,
       unreadReports: dreamSummary.unreadReports || 0,
       serverTime: new Date().toISOString(),
@@ -50,7 +51,20 @@ export async function handleLoopsRoutes({
     send(res, 200, {
       autopilots: autopilot?.listTasks?.() || [],
       summary: autopilot?.summary?.() || { running: 0, total: 0 },
+      settings: autopilot?.getSettings?.() || { defaultUseTwin: false, defaultDurationMinutes: 120 },
     });
+    return true;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/autopilot/settings') {
+    send(res, 200, { settings: autopilot?.getSettings?.() || { defaultUseTwin: false, defaultDurationMinutes: 120 } });
+    return true;
+  }
+
+  if (req.method === 'PATCH' && url.pathname === '/api/autopilot/settings') {
+    const body = await readBody(req);
+    const settings = autopilot?.updateSettings?.(body) || { defaultUseTwin: false, defaultDurationMinutes: 120 };
+    send(res, 200, { settings });
     return true;
   }
 

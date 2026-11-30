@@ -146,14 +146,22 @@
     if (targetEl) {
       targetEl.textContent = `Auto-prompt "${title}" for a set time window or until your stop condition is met.`;
     }
-    const durationMinutes = Number(overrides.durationMinutes ?? ap?.durationMinutes ?? 120);
+    const apSettings = state?.autopilotSettings || {};
+    const durationMinutes = Number(overrides.durationMinutes ?? ap?.durationMinutes ?? apSettings.defaultDurationMinutes ?? 120);
     const minutesInput = $('#autopilot-minutes');
     if (minutesInput) minutesInput.value = String(durationMinutes);
     syncPresetChips(durationMinutes);
     const milestoneInput = $('#autopilot-milestone');
     if (milestoneInput) milestoneInput.value = ap?.milestone || '';
     const useTwinEl = $('#autopilot-use-twin');
-    if (useTwinEl) useTwinEl.checked = ap ? Boolean(ap.useTwin) : hasReadyTwinProfile(state?.twinState);
+    if (useTwinEl) {
+      const defaultTwin = apSettings.defaultUseTwin === true
+        ? true
+        : apSettings.defaultUseTwin === false && Object.hasOwn(apSettings, 'defaultUseTwin')
+          ? false
+          : hasReadyTwinProfile(state?.twinState);
+      useTwinEl.checked = ap ? Boolean(ap.useTwin) : defaultTwin;
+    }
     const maxTurnsEl = $('#autopilot-max-turns');
     if (maxTurnsEl) maxTurnsEl.value = String(ap?.maxTurns || Math.min(120, Math.max(12, Math.round(durationMinutes / 3))));
     const cooldownEl = $('#autopilot-cooldown');
@@ -171,6 +179,34 @@
     updateTwinStatus();
     if (!dlg.open) dlg.showModal();
     milestoneInput?.focus({ preventScroll: true });
+  }
+
+  async function quickStart(taskId, durationMinutes = 120) {
+    if (!taskId) return;
+    const mins = Math.max(1, Math.min(1440, Math.round(Number(durationMinutes) || 120)));
+    try {
+      const state = window.G0DApp?.getState?.();
+      const apSettings = state?.autopilotSettings || {};
+      const payload = {
+        durationMinutes: mins,
+        ...(typeof apSettings.defaultUseTwin === 'boolean' ? { useTwin: apSettings.defaultUseTwin } : {}),
+      };
+      const res = await window.G0DApp.api(`/api/tasks/${encodeURIComponent(taskId)}/autopilot`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (window.G0DApp.getSelectedId() === taskId && res?.task) {
+        window.G0DApp.updateSelectedTask?.(res.task);
+        renderBanner(res.task);
+      }
+      const hrsLabel = mins >= 60 && mins % 60 === 0 ? `${mins / 60}h` : `${mins}m`;
+      const usedTwin = Boolean(res?.autopilot?.useTwin ?? payload.useTwin);
+      window.G0DApp.toast(`Autopilot active for ${hrsLabel}${usedTwin ? ' (Overseer Twin)' : ''} — click Configure to add a milestone.`);
+      await window.G0DApp.refresh();
+      if (window.G0DLoops?.isOpen?.()) window.G0DLoops.refresh?.();
+    } catch (err) {
+      window.G0DApp?.toast?.(err?.message || 'Could not start Autopilot.');
+    }
   }
 
   async function stop(taskId) {
@@ -282,6 +318,7 @@
     formatRemaining,
     renderBanner,
     open,
+    quickStart,
     stop,
     syncTwinState,
     ensureCountdownTicker,

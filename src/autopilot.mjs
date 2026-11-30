@@ -5,6 +5,24 @@ import { parameterLimits } from './conversation-controls.mjs';
 
 export const AUTOPILOT_PRESETS_MIN = Object.freeze([60, 120, 180, 360, 720]);
 
+export const DEFAULT_AUTOPILOT_SETTINGS = Object.freeze({
+  defaultUseTwin: false,
+  defaultDurationMinutes: 120,
+});
+
+export function normalizeAutopilotSettings(input = {}, prev = DEFAULT_AUTOPILOT_SETTINGS) {
+  const base = { ...DEFAULT_AUTOPILOT_SETTINGS, ...(prev && typeof prev === 'object' ? prev : {}) };
+  const raw = input && typeof input === 'object' ? input : {};
+  const defaultUseTwin = raw.defaultUseTwin !== undefined
+    ? Boolean(raw.defaultUseTwin)
+    : raw.default_use_twin !== undefined
+      ? Boolean(raw.default_use_twin)
+      : Boolean(base.defaultUseTwin);
+  const rawDur = raw.defaultDurationMinutes ?? raw.default_duration_minutes ?? base.defaultDurationMinutes;
+  const defaultDurationMinutes = Math.max(1, Math.min(1440, Math.round(Number(rawDur) || 120)));
+  return { defaultUseTwin, defaultDurationMinutes };
+}
+
 const ACTIVE_TASK_STATUSES = new Set(['queued', 'running', 'recovering', 'verifying', 'retrying']);
 // Note: paused_budget is intentionally excluded so Autopilot never silently defeats budget limits.
 const SETTLED_TASK_STATUSES = new Set(['completed', 'waiting_input', 'paused', 'blocked', 'failed']);
@@ -13,10 +31,11 @@ function apError(message, code = 'INVALID_AUTOPILOT', status = 400) {
   return Object.assign(new Error(message), { code, status });
 }
 
-export function normalizeAutopilotConfig(input = {}, existing = null, { hasTwinProfile = false, source = 'user' } = {}) {
+export function normalizeAutopilotConfig(input = {}, existing = null, { hasTwinProfile = false, defaultUseTwin = undefined, defaultDurationMinutes = 60, source = 'user' } = {}) {
   const maxAllowedMinutes = source === 'agent_tool' ? 360 : 1440;
-  const durationMinutesRaw = input.durationMinutes ?? input.duration_minutes ?? (input.hours != null ? Number(input.hours) * 60 : undefined) ?? existing?.durationMinutes ?? 60;
-  const durationMinutes = Math.max(1, Math.min(maxAllowedMinutes, Math.round(Number(durationMinutesRaw) || 60)));
+  const fallbackMinutes = Math.max(1, Math.min(maxAllowedMinutes, Math.round(Number(defaultDurationMinutes) || 60)));
+  const durationMinutesRaw = input.durationMinutes ?? input.duration_minutes ?? (input.hours != null ? Number(input.hours) * 60 : undefined) ?? existing?.durationMinutes ?? fallbackMinutes;
+  const durationMinutes = Math.max(1, Math.min(maxAllowedMinutes, Math.round(Number(durationMinutesRaw) || fallbackMinutes)));
 
   const defaultMaxTurns = Math.min(120, Math.max(12, Math.round(durationMinutes / 3)));
   const maxTurnsRaw = input.maxTurns ?? input.max_turns ?? existing?.maxTurns ?? defaultMaxTurns;
@@ -27,11 +46,12 @@ export function normalizeAutopilotConfig(input = {}, existing = null, { hasTwinP
   const stopCommand = source === 'agent_tool'
     ? ''
     : String(input.stopCommand ?? input.stop_command ?? existing?.stopCommand ?? '').trim().slice(0, 400);
+  const fallbackUseTwin = defaultUseTwin !== undefined ? Boolean(defaultUseTwin) : Boolean(hasTwinProfile);
   const useTwin = input.useTwin !== undefined
     ? Boolean(input.useTwin)
     : input.use_twin !== undefined
       ? Boolean(input.use_twin)
-      : (existing?.useTwin !== undefined ? Boolean(existing.useTwin) : Boolean(hasTwinProfile));
+      : (existing?.useTwin !== undefined ? Boolean(existing.useTwin) : fallbackUseTwin);
   const pauseOnUserMessage = input.pauseOnUserMessage !== undefined
     ? Boolean(input.pauseOnUserMessage)
     : input.pause_on_user_message !== undefined
@@ -172,18 +192,37 @@ export class ConversationAutopilotManager {
     return { running: this._activeIds.size, total: this._configuredIds.size };
   }
 
+  getSettings() {
+    const stored = this.runtime?.store?.getLocalState?.('autopilotSettings', null);
+    return normalizeAutopilotSettings(stored || {}, DEFAULT_AUTOPILOT_SETTINGS);
+  }
+
+  updateSettings(patch = {}) {
+    const next = normalizeAutopilotSettings(patch, this.getSettings());
+    this.runtime?.store?.setLocalState?.('autopilotSettings', next);
+    return next;
+  }
+
   configure(taskId, input = {}, { source = 'user' } = {}) {
     if (!taskId) throw apError('Provide a taskId for Conversation Autopilot.');
     const task = this.runtime.getTask(taskId);
     if (task.crewMember) throw apError('Cannot attach Conversation Autopilot to an internal subagent task.');
 
+    const settings = this.getSettings();
     const twinState = this.twin?.getState?.() || null;
     const hasTwinProfile = Boolean(
       twinState?.profile?.sampleCount > 0 ||
       twinState?.lastSynthesizedAt ||
       (twinState?.profile?.styleDirectives?.length > 0 && twinState?.profile?.personaSummary)
     );
-    const cfg = normalizeAutopilotConfig(input, task.autopilot || null, { hasTwinProfile, source });
+    const storedSettings = this.runtime?.store?.getLocalState?.('autopilotSettings', null);
+    const hasExplicitSetting = Boolean(storedSettings && typeof storedSettings === 'object' && Object.hasOwn(storedSettings, 'defaultUseTwin'));
+    const cfg = normalizeAutopilotConfig(input, task.autopilot || null, {
+      hasTwinProfile,
+      defaultUseTwin: hasExplicitSetting ? settings.defaultUseTwin : undefined,
+      defaultDurationMinutes: settings.defaultDurationMinutes,
+      source,
+    });
 
     const nowMs = Date.now();
     const startedAt = new Date(nowMs).toISOString();
@@ -371,7 +410,10 @@ export class ConversationAutopilotManager {
   }
 
   async _generateNextDecision(task, ap, stopCmdResult) {
-    const twinState = this.twin?.getState?.() || null;
+    let twinState = this.twin?.getState?.() || null;
+    if (ap.useTwin && this.twin && !twinState?.lastSynthesizedAt && Number(twinState?.profile?.sampleCount || 0) === 0 && typeof this.twin.synthesize === 'function') {
+      try { twinState = await this.twin.synthesize(); } catch {}
+    }
     const twinProfile = ap.useTwin && twinState?.profile ? twinState.profile : null;
     const events = this.runtime.getRecentEvents(task.id, 40) || [];
     const recentResponses = events

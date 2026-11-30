@@ -934,6 +934,80 @@ $('#model-controls').hidden = false;
   <p id="hypertuner-summary" class="field-help">Loading HyperTuner telemetry…</p>
   <div id="hypertuner-learned-list" class="hypertuner-learned-list"></div>`;
   $('#settings-pane-autonomy')?.append(atCard);
+
+  const apSettingsCard = document.createElement('section');
+  apSettingsCard.id = 'autopilot-settings-card';
+  apSettingsCard.className = 'settings-card autopilot-settings-card';
+  apSettingsCard.innerHTML = `<div class="settings-card-head">
+    <div>
+      <h4>∞ Conversation Autopilot</h4>
+      <p>Right-click any conversation in the sidebar (or use <code>/autopilot</code> or the chat <code>···</code> menu) to put a thread on a timed or milestone-driven self-prompting loop.</p>
+    </div>
+    <button type="button" class="button button-secondary" id="settings-autopilot-open-loops">Open Loops Hub</button>
+  </div>
+  <div class="setting-row">
+    <label for="settings-autopilot-default-twin">Default Autopilot to Overseer Twin<small>Automatically use your local Overseer Twin persona as the self-prompter whenever you activate Autopilot (right-click quick-start, dialog, <code>/autopilot</code>, or agent tools).</small></label>
+    <input type="checkbox" role="switch" class="toggle" id="settings-autopilot-default-twin">
+  </div>
+  <div class="setting-row">
+    <label for="settings-autopilot-default-duration">Default Autopilot duration<small>Pre-selected time window when opening the Autopilot configurator.</small></label>
+    <select id="settings-autopilot-default-duration" aria-label="Default Autopilot duration">
+      <option value="60">1 hour</option>
+      <option value="120" selected>2 hours</option>
+      <option value="180">3 hours</option>
+      <option value="360">6 hours</option>
+      <option value="720">12 hours</option>
+    </select>
+  </div>
+  <div class="autopilot-settings-twin-foot">
+    <span id="settings-autopilot-twin-status" class="field-help">Checking Overseer Twin profile…</span>
+    <button type="button" class="button button-quiet autopilot-twin-synth" id="settings-autopilot-synth-btn">✦ Synthesize Twin</button>
+  </div>`;
+  $('#settings-pane-autonomy')?.append(apSettingsCard);
+
+  $('#settings-autopilot-default-twin')?.addEventListener('change', async (event) => {
+    const checked = Boolean(event.target.checked);
+    try {
+      const res = await api('/api/autopilot/settings', { method: 'PATCH', body: JSON.stringify({ defaultUseTwin: checked }) });
+      if (state && res?.settings) state.autopilotSettings = res.settings;
+      toast(checked ? 'Autopilot will default to your Overseer Twin.' : 'Autopilot will use the standard supervisor by default.');
+    } catch (err) {
+      event.target.checked = !checked;
+      toast(err?.message || 'Could not update Autopilot settings.');
+    }
+  });
+  $('#settings-autopilot-default-duration')?.addEventListener('change', async (event) => {
+    const mins = Math.max(1, Math.min(1440, Math.round(Number(event.target.value) || 120)));
+    try {
+      const res = await api('/api/autopilot/settings', { method: 'PATCH', body: JSON.stringify({ defaultDurationMinutes: mins }) });
+      if (state && res?.settings) state.autopilotSettings = res.settings;
+      const hrs = mins % 60 === 0 ? `${mins / 60}h` : `${mins}m`;
+      toast(`Default Autopilot window set to ${hrs}.`);
+    } catch (err) {
+      toast(err?.message || 'Could not update default Autopilot duration.');
+    }
+  });
+  $('#settings-autopilot-synth-btn')?.addEventListener('click', async () => {
+    const btn = $('#settings-autopilot-synth-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Synthesizing…'; }
+    try {
+      const res = await api('/api/twin/synthesize', { method: 'POST', body: '{}' });
+      if (state && res?.twin) state.twinState = res.twin;
+      window.G0DAutopilot?.syncTwinState?.(res?.twin);
+      renderAutopilotSettingsCard(state?.autopilotSettings);
+      toast('Overseer Twin profile synthesized from your local conversations.');
+    } catch (err) {
+      toast(err?.message || 'Could not synthesize Twin profile.');
+    } finally {
+      if (btn) btn.disabled = false;
+      renderAutopilotSettingsCard(state?.autopilotSettings);
+    }
+  });
+  $('#settings-autopilot-open-loops')?.addEventListener('click', () => {
+    $('#settings-dialog')?.close();
+    window.G0DLoops?.open?.('twin');
+  });
+
   for (const autonomyId of ['#ultra-router-section', '#model-groups-section', '#race-options', '#overseer-section']) {
     const node = $(autonomyId);
     if (node) {
@@ -946,6 +1020,41 @@ $('#model-controls').hidden = false;
 
 let hyperTunerState = null;
 let hyperTunerReqSeq = 0;
+function renderAutopilotSettingsCard(settingsData = state?.autopilotSettings) {
+  const s = settingsData || { defaultUseTwin: false, defaultDurationMinutes: 120 };
+  const twinChk = $('#settings-autopilot-default-twin');
+  if (twinChk) twinChk.checked = Boolean(s.defaultUseTwin);
+  const durSel = $('#settings-autopilot-default-duration');
+  if (durSel) {
+    const targetVal = String(Number(s.defaultDurationMinutes) || 120);
+    if ([...durSel.options].some(o => o.value === targetVal)) durSel.value = targetVal;
+  }
+  const twin = state?.twinState;
+  const samples = Number(twin?.profile?.sampleCount || 0);
+  const ready = Boolean(samples > 0 || twin?.lastSynthesizedAt || (twin?.profile?.styleDirectives?.length && twin?.profile?.personaSummary));
+  const statusEl = $('#settings-autopilot-twin-status');
+  if (statusEl) {
+    statusEl.textContent = samples > 0
+      ? `Overseer Twin ready (${samples} local prompt samples · ${twin.profile.preferredEffort || 'medium'} effort).`
+      : ready
+        ? 'Custom Overseer Twin persona ready (saved locally).'
+        : 'Not synthesized yet — will auto-synthesize locally on first Twin Autopilot run, or click Synthesize now.';
+  }
+  const synthBtn = $('#settings-autopilot-synth-btn');
+  if (synthBtn && !synthBtn.disabled) {
+    synthBtn.textContent = ready ? '↻ Refresh Twin' : '✦ Synthesize Twin';
+  }
+}
+async function loadAutopilotSettings() {
+  renderAutopilotSettingsCard(state?.autopilotSettings);
+  try {
+    const res = await api('/api/autopilot/settings');
+    if (res?.settings) {
+      if (state) state.autopilotSettings = res.settings;
+      renderAutopilotSettingsCard(res.settings);
+    }
+  } catch {}
+}
 async function loadHyperTunerSettings() {
   const sumEl = $('#hypertuner-summary');
   const listEl = $('#hypertuner-learned-list');

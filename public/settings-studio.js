@@ -174,6 +174,7 @@ async function selectSettingsPane(pane, options = {}) {
   if (pane === 'autonomy') {
     await Promise.all([
       loadHyperTunerSettings(),
+      typeof loadAutopilotSettings === 'function' ? loadAutopilotSettings() : Promise.resolve(),
       typeof loadModelGroups === 'function' ? loadModelGroups() : Promise.resolve(),
       typeof loadOverseer === 'function' ? loadOverseer() : Promise.resolve(),
       typeof loadOverwatch === 'function' ? loadOverwatch() : Promise.resolve(),
