@@ -452,7 +452,7 @@ export class Broker {
       const inspected = await scopedPath(task.workspace, call.args.path, { withStat: true });
       const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
       const text = decodeText(data);
-      if (text === null) throw error('READ_LIMIT', 'Only valid UTF-8 files without NUL bytes and up to 256 KiB are supported.');
+      if (text === null) throw error('READ_LIMIT', 'Only valid UTF-8 files without NUL bytes and up to 1 MiB are supported.');
       const lineMode = call.args.startLine !== undefined || call.args.endLine !== undefined;
       if (lineMode) {
         if (call.args.startLine !== undefined && call.args.endLine !== undefined && call.args.endLine < call.args.startLine) {

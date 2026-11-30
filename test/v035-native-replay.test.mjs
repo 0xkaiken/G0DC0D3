@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { HttpProvider } from '../src/providers.mjs';
 import { TOOLS } from '../src/broker.mjs';
+import { buildContext } from '../src/context-builder.mjs';
 
 function startCaptureServer(responder) {
   return new Promise(resolve => {
@@ -362,6 +363,112 @@ test('Native replay fails closed to portable JSON handoff on cross-provider fail
       const rawText = typeof lastMsg.content === 'string' ? lastMsg.content : lastMsg.content.map(b => b.text || '').join('');
       assert.ok(rawText.includes('"recentEvents"'), `Case ${i + 1} must carry portable recentEvents JSON`);
     }
+  } finally {
+    await server.close();
+  }
+});
+
+test('15-turn buildContext() -> HttpProvider.turn() integration preserves native replay, byte-identical cache prefix, and Anthropic few-shot adjacency', async () => {
+  const server = await startCaptureServer(() => ({
+    body: {
+      id: 'msg_15',
+      type: 'message',
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'OK.' }]
+    }
+  }));
+  try {
+    const provider = new HttpProvider({
+      id: 'anthropic:claude-sonnet-4-6',
+      protocol: 'anthropic',
+      baseUrl: server.baseUrl,
+      model: 'claude-sonnet-4-6',
+      credential: 'test-ant-key'
+    });
+    const baseTask = {
+      id: 'task-15-turns',
+      objective: 'Audit all 15 modules sequentially.',
+      constraints: ['Keep zero deps.'],
+      calls: 15,
+      recoveries: 0,
+      contractVersion: 1,
+      workspaceKind: 'project',
+      planMode: false,
+      strategy: 'continue',
+      policy: { maxCalls: 250, maxAttempts: 15, learning: false },
+      execution: { enabled: true, network: false, timeoutMs: 30000 },
+      initialSnapshot: { snapshotHash: 'init-15' }
+    };
+    const files = Array.from({ length: 15 }, (_, i) => ({
+      path: `src/m${i}.mjs`,
+      sha256: `sha_${i}`,
+      bytes: 40,
+      content: `export const m${i} = ${i};\n`
+    }));
+
+    const buildHistoryUpTo = (turns) => {
+      const evs = [];
+      let seq = 1;
+      for (let t = 0; t < turns; t++) {
+        const callId = `toolu_turn_${t}`;
+        evs.push({ id: `req_${t}`, seq: seq++, type: 'model.request', data: { providerId: provider.id, call: t + 1, strategy: 'continue' } });
+        evs.push({
+          id: `resp_${t}`, seq: seq++, type: 'model.response',
+          data: {
+            providerId: provider.id,
+            response: { type: 'tool', calls: [{ id: callId, name: 'repo.read', args: { path: `src/m${t}.mjs` } }] }
+          }
+        });
+        evs.push({
+          id: `tool_${t}`, seq: seq++, type: 'tool.completed',
+          data: {
+            operationId: `task-15-turns:${callId}`,
+            name: 'repo.read',
+            args: { path: `src/m${t}.mjs` },
+            result: { ok: true, path: `src/m${t}.mjs`, content: `export const m${t} = ${t};\n`, sha256: `sha_${t}` }
+          }
+        });
+      }
+      return evs;
+    };
+
+    const ctx3 = buildContext({ task: { ...baseTask, calls: 3 }, provider, history: buildHistoryUpTo(3), files, snapshotHash: 'snap-3', learning: null });
+    const ctx15 = buildContext({
+      task: { ...baseTask, calls: 15 },
+      provider,
+      history: buildHistoryUpTo(15), // 45 events > 30-event cutoff & 15 reads > 6-read masking window
+      files,
+      snapshotHash: 'snap-15',
+      learning: null,
+      transparency: { injections: { enabled: true, fewShotUser: 'Be precise.', fewShotAssistant: 'Understood.' } }
+    });
+
+    await provider.turn(ctx3);
+    await provider.turn(ctx15);
+
+    const req3 = server.requests[0].body;
+    const req15 = server.requests[1].body;
+
+    // Turn 15 MUST still be in native multi-turn mode with all 15 tool_use turns intact!
+    const toolUseIds = req15.messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(b => b.type === 'tool_use').map(b => b.id) : []);
+    assert.equal(toolUseIds.length, 15, `Expected all 15 native tool_use turns on Turn 15, got ${toolUseIds.length}`);
+    assert.equal(countCacheBreakpoints(req15), 3);
+
+    // Every assistant(tool_use) MUST be immediately followed by user(tool_result) (few-shot must NOT split them!)
+    for (let i = 0; i < req15.messages.length; i++) {
+      const m = req15.messages[i];
+      if (m.role === 'assistant' && Array.isArray(m.content) && m.content.some(b => b.type === 'tool_use')) {
+        const next = req15.messages[i + 1];
+        assert.equal(next?.role, 'user');
+        assert.ok(Array.isArray(next.content) && next.content[0]?.type === 'tool_result', `Broken tool_use->tool_result adjacency at index ${i}`);
+      }
+    }
+
+    // Turn 3's cached historical tool_use/tool_result prefix (messages 1..2) MUST stay byte-identical on Turn 15 (shifted +2 by few-shot at front)
+    assert.equal(JSON.stringify(req3.messages[1]), JSON.stringify(req15.messages[3]));
+    const { cache_control: _cc, ...turn3FirstResult } = req3.messages[2].content[0];
+    assert.equal(JSON.stringify(turn3FirstResult), JSON.stringify(req15.messages[4].content[0]));
   } finally {
     await server.close();
   }

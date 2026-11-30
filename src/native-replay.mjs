@@ -72,10 +72,13 @@ function buildStableTaskContract(context) {
   };
 }
 
-function buildVolatileStateTail(context) {
+function buildVolatileStateTail(context, emittedUserTexts = new Set()) {
   const task = context?.task || {};
   const strategy = context?.strategy || 'continue';
   const files = Array.isArray(context?.files) ? context.files : [];
+  const unemittedFollowups = Array.isArray(task.followups)
+    ? task.followups.filter(f => !emittedUserTexts.has(String(f?.message || '').trim()))
+    : [];
   return {
     currentState: {
       calls: task.calls,
@@ -87,7 +90,7 @@ function buildVolatileStateTail(context) {
       probeProgress: task.probeProgress || null
     },
     ...(Array.isArray(task.todos) && task.todos.length ? { todos: task.todos } : {}),
-    ...(Array.isArray(task.followups) && task.followups.length ? { ownerFollowups: task.followups } : {}),
+    ...(unemittedFollowups.length ? { ownerFollowups: unemittedFollowups } : {}),
     files: files.map(({ path, content, sha256, bytes, omitted, truncated, nextOffset }) => ({
       path, content, sha256, bytes, omitted, truncated, nextOffset
     })),
@@ -234,8 +237,9 @@ export function buildNativeReplay({
     if (!consumedResultEvents.has(resEv)) return null;
   }
 
+  const emittedUserTexts = new Set(turns.filter(t => t.kind === 'user_text').map(t => t.text));
   const stableContractText = JSON.stringify(buildStableTaskContract(context));
-  const volatileTailText = JSON.stringify(buildVolatileStateTail(context));
+  const volatileTailText = JSON.stringify(buildVolatileStateTail(context, emittedUserTexts));
 
   if (protocol === 'anthropic') {
     const messages = [];

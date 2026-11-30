@@ -109,7 +109,7 @@
         // Never wipe user typing or steal keyboard focus during background 5s poll (allow checkboxes/buttons to stay live)
         const view = rootEl();
         const active = document.activeElement;
-        const isTextInput = active && (active.tagName === 'TEXTAREA' || (active.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit'].includes(active.type)));
+        const isTextInput = active && (active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || (active.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit'].includes(active.type)));
         const userEditing = Boolean(fromPoll && view && isTextInput && view.contains(active));
         if (!userEditing) render();
       }
@@ -762,9 +762,13 @@
     if (action === 'close-loops') {
       close();
     } else if (action === 'pause-all') {
-      await req('/api/loops/pause-all', { method: 'POST', body: '{}' }).catch(e => window.toast?.(e.message));
-      window.toast?.('Paused all active Loops.');
-      await refresh();
+      try {
+        await req('/api/loops/pause-all', { method: 'POST', body: '{}' });
+        window.toast?.('Paused all active Loops.');
+        await refresh();
+      } catch (e) {
+        window.toast?.(e?.message || 'Could not pause active Loops.');
+      }
     } else if (action === 'refresh-hw') {
       await loadHardware(true);
     } else if (action === 'open-schedules-settings') {

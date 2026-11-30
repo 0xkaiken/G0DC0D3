@@ -1,7 +1,7 @@
 import { promises as fs, constants } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { readBoundedFile, sha256, stableJson } from './broker.mjs';
+import { MAX_TEXT_FILE_BYTES, readBoundedFile, sha256, stableJson } from './broker.mjs';
 import { publishablePath } from './workspaces.mjs';
 
 const fail = (code, message) => Object.assign(new Error(message), { code, status: 409 });
@@ -84,7 +84,7 @@ export class SourceChanges {
     const stat = missing ? null : await fs.lstat(target).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
     if (!stat) return { content: null, hash: null, mode: null, identity: null, parents };
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || await fs.realpath(target) !== target) throw fail('SOURCE_PATH_DENIED', `Only unlinked regular source files can be applied: ${relative}`);
-    const bytes = await readBoundedFile(target, 256 * 1024, 'SOURCE_FILE_LIMIT', { expectedIdentity: stat });
+    const bytes = await readBoundedFile(target, MAX_TEXT_FILE_BYTES, 'SOURCE_FILE_LIMIT', { expectedIdentity: stat });
     let content;
     try { content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { throw fail('SOURCE_TEXT_ONLY', `Source is not UTF-8 text: ${relative}`); }
     if (bytes.includes(0)) throw fail('SOURCE_TEXT_ONLY', `Source is binary: ${relative}`);

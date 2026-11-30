@@ -439,13 +439,21 @@ export function applyMessageInjections(messages, config = null, { allowAssistant
     }
     const hasFewUser = Boolean(inj.fewShotUser && inj.fewShotUser.trim());
     const hasFewAsst = Boolean(inj.fewShotAssistant && inj.fewShotAssistant.trim());
-    if (hasFewUser && hasFewAsst) {
-      out.splice(lastUserIdx, 0, { role: 'user', content: inj.fewShotUser }, { role: 'assistant', content: inj.fewShotAssistant });
+    // Never splice few-shot turns between assistant(tool_use) and user(tool_result) (Anthropic rejects broken adjacency).
+    const lastUserHasToolResult = Array.isArray(out[lastUserIdx]?.content) && out[lastUserIdx].content.some(b => b?.type === 'tool_result');
+    const prevIsToolTurn = lastUserIdx > 0 && (
+      (Array.isArray(out[lastUserIdx - 1]?.content) && out[lastUserIdx - 1].content.some(b => b?.type === 'tool_use'))
+      || out[lastUserIdx - 1]?.role === 'tool'
+      || out[lastUserIdx - 1]?.type === 'function_call_output'
+    );
+    const spliceIdx = (lastUserHasToolResult || prevIsToolTurn) ? out.findIndex(m => m.role === 'user') : lastUserIdx;
+    if (hasFewUser && hasFewAsst && spliceIdx >= 0) {
+      out.splice(spliceIdx, 0, { role: 'user', content: inj.fewShotUser }, { role: 'assistant', content: inj.fewShotAssistant });
     } else if (hasFewUser) {
       // Avoid consecutive [user, user] messages (rejected by Anthropic Messages API)
       out[lastUserIdx] = { ...out[lastUserIdx], content: wrapUserContent(out[lastUserIdx].content, `${inj.fewShotUser}\n\n`, '') };
-    } else if (hasFewAsst && lastUserIdx > 0 && out[lastUserIdx - 1]?.role === 'user') {
-      out.splice(lastUserIdx, 0, { role: 'assistant', content: inj.fewShotAssistant });
+    } else if (hasFewAsst && spliceIdx > 0 && out[spliceIdx - 1]?.role === 'user') {
+      out.splice(spliceIdx, 0, { role: 'assistant', content: inj.fewShotAssistant });
     }
   }
   const prefill = allowAssistantPrefill ? buildPrefillPayload(inj) : { rawPrefill: '', assistantPrefill: '', reasoningPrefill: '' };

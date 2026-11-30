@@ -314,7 +314,7 @@ function sanitizeRpcClientError(err) {
   if (err?.code === 'PATH_DENIED' || err?.code === 'SYMLINK_DENIED' || err?.code === 'WORKSPACE_CHANGED') {
     return { code: -32001, message: 'Access denied: path outside scoped workspace or symlink blocked.' };
   }
-  if (err?.code === 'READ_LIMIT') return { code: -32002, message: 'File exceeds 256 KiB UTF-8 text limit.' };
+  if (err?.code === 'READ_LIMIT') return { code: -32002, message: 'File exceeds 1 MiB UTF-8 text limit.' };
   const safe = redactDiagnostics(String(err?.message || 'Workspace RPC error.'))
     .replace(/\/(?:Users|home|private|var|tmp)\/[^\s'"]+/g, '<path>')
     .slice(0, 300);
@@ -590,7 +590,7 @@ export function createAcpSandboxHandlers({
       }
       const content = typeof params.content === 'string' ? params.content : null;
       if (content === null || content.includes('\0') || Buffer.byteLength(content, 'utf8') > MAX_WRITE_BYTES) {
-        throw Object.assign(new Error('Write content must be valid UTF-8 up to 256 KiB without NUL bytes.'), { code: -32602 });
+        throw Object.assign(new Error('Write content must be valid UTF-8 up to 1 MiB without NUL bytes.'), { code: -32602 });
       }
       const target = await scopedPath(canonicalWs, rel, { writing: true });
       await ensureSafeParentDirs(canonicalWs, rel);

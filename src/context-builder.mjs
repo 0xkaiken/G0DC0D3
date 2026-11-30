@@ -507,6 +507,14 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   }
   const recent = hotHistory.slice(-120);
   const recentCutoff = Math.max(0, recent.length - 30);
+  // Preserve strictly append-only tier-0 history for native multi-turn tool replay providers on single-provider streaks
+  // so Anthropic/OpenAI prefix caches are never invalidated retroactively and native replay never collapses at Turn 11+.
+  const nativePrefixStable = Boolean(
+    provider?.capabilities?.nativeToolReplay
+    && !task.fixtureId
+    && !recent.some(ev => ev?.type === 'model.switched')
+    && !recent.some(ev => ev?.type === 'model.response' && !ev.data?.superseded && ev.data?.providerId && provider.id && ev.data.providerId !== provider.id)
+  );
   const included = new Set();
   // O(N) incremental byte accounting instead of O(N^2) full-context JSON.stringify per event/file
   let approxBytes = size(context);
@@ -521,32 +529,36 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   // Observation Masking Cascade (The Complexity Trap / Factory.ai SOTA):
   // Keep the freshest 6 retrieval outputs verbatim at tier 0 (deduplicating identical path/slice reads),
   // while masking older bulky retrieval outputs into compact tier-1 audit stubs.
+  // Skipped when nativePrefixStable is active so historical tool_result blocks remain byte-identical for KV-cache hits
+  // until explicit/auto watermark compaction advances compactedBeforeSeq.
   let keptBrowserSnapshots = 0;
   let keptRetrievals = 0;
   let maskedToolCount = 0;
   const retrievalWindow = 6;
   const seenReadPaths = new Set();
-  for (const event of [...recent].reverse()) {
-    if (event.type !== 'tool.completed') continue;
-    const name = event.data?.name;
-    if (['repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history', 'web.search', 'web.fetch'].includes(name)) {
-      const readPath = name === 'repo.read' ? String(event.data?.result?.path || event.data?.args?.path || '') : '';
-      const readRes = event.data?.result;
-      const readArgs = event.data?.args;
-      const readKey = readPath
-        ? `${readPath}#${readRes?.startLine ?? readArgs?.startLine ?? ''}:${readRes?.endLine ?? readArgs?.endLine ?? ''}:${readRes?.offset ?? readArgs?.offset ?? 0}`
-        : '';
-      const isDuplicateRead = Boolean(readKey && seenReadPaths.has(readKey));
-      if (readKey) seenReadPaths.add(readKey);
-      const tier = (isDuplicateRead || keptRetrievals >= retrievalWindow) ? 1 : 0;
-      if (tier === 1) maskedToolCount += 1;
-      else keptRetrievals += 1;
-      addEvent(event, tier);
-    } else if (['browser.open', 'browser.act', 'browser.snapshot', 'browser.eval'].includes(name)) {
-      const tier = keptBrowserSnapshots < 2 ? 0 : 1;
-      if (tier === 1) maskedToolCount += 1;
-      addEvent(event, tier);
-      keptBrowserSnapshots += 1;
+  if (!nativePrefixStable) {
+    for (const event of [...recent].reverse()) {
+      if (event.type !== 'tool.completed') continue;
+      const name = event.data?.name;
+      if (['repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history', 'web.search', 'web.fetch'].includes(name)) {
+        const readPath = name === 'repo.read' ? String(event.data?.result?.path || event.data?.args?.path || '') : '';
+        const readRes = event.data?.result;
+        const readArgs = event.data?.args;
+        const readKey = readPath
+          ? `${readPath}#${readRes?.startLine ?? readArgs?.startLine ?? ''}:${readRes?.endLine ?? readArgs?.endLine ?? ''}:${readRes?.offset ?? readArgs?.offset ?? 0}`
+          : '';
+        const isDuplicateRead = Boolean(readKey && seenReadPaths.has(readKey));
+        if (readKey) seenReadPaths.add(readKey);
+        const tier = (isDuplicateRead || keptRetrievals >= retrievalWindow) ? 1 : 0;
+        if (tier === 1) maskedToolCount += 1;
+        else keptRetrievals += 1;
+        addEvent(event, tier);
+      } else if (['browser.open', 'browser.act', 'browser.snapshot', 'browser.eval'].includes(name)) {
+        const tier = keptBrowserSnapshots < 2 ? 0 : 1;
+        if (tier === 1) maskedToolCount += 1;
+        addEvent(event, tier);
+        keptBrowserSnapshots += 1;
+      }
     }
   }
   // Cap opportunistic (unmentioned) files tightly so static repo dumps don't trigger premature auto-compaction.
@@ -571,7 +583,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   for (let idx = recent.length - 1; idx >= 0; idx--) {
     const event = recent[idx];
     if (included.has(event)) continue;
-    const tier = idx < recentCutoff ? 1 : 0;
+    const tier = nativePrefixStable ? 0 : (idx < recentCutoff ? 1 : 0);
     if (tier >= 1 && event.type === 'tool.completed') maskedToolCount += 1;
     const compacted = compactEvent(event, tier);
     const evBytes = size(compacted);

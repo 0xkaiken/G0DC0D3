@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * GODMODƎ Upleveled 15-Layer Discerning-Human `!SMOKE` Gauntlet (`npm run smoke:deep`)
+ * GODMODƎ Upleveled 19-Layer Discerning-Human `!SMOKE` Gauntlet (`npm run smoke:deep`)
  *
  * Layer 1:  Forensics      — Read-only health check on local state.sqlite (if present)
  * Layer 2:  Settings       — Custom Conclave 5-selects, Overwatch 2026 sweep model, & exhaustive walk of ALL Settings tabs

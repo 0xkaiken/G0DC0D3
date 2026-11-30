@@ -22,7 +22,7 @@ import { createSetup } from './setup.mjs';
 import { loadProviderReferences } from './provider-references.mjs';
 import { inspectPrompt, PERSONAS } from './prompts.mjs';
 import { createGitPatch } from './patch-export.mjs';
-import { TOOLS, scopedPath } from './broker.mjs';
+import { MAX_TEXT_FILE_BYTES, TOOLS, readBoundedFile, scopedPath } from './broker.mjs';
 import { createSession } from './session.mjs';
 import { redactDiagnostics, environmentSecrets, classifyProviderZdr } from './privacy.mjs';
 import { classifyModel, MODEL_SORT_MODES } from './model-groups.mjs';
@@ -353,16 +353,16 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           openrouterConnectionId:[...providers.values()].find(provider=>provider.baseUrl==='https://openrouter.ai/api/v1' && provider.available && !provider.closed)?.id || null,
           connectedApiProviders:providerSettings.connectedProfiles(),
           localProviders:localProviders.list(),
-          tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
+          tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).filter(task=>!task.crewMember).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
           fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary:dreams.summary(),twinState:twin.getState(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta:modelCatalog.meta()
         };
         const rawJson = JSON.stringify(statePayload);
         const etag = `W/"${createHash('sha256').update(rawJson).digest('hex').slice(0, 20)}"`;
         if (req.headers['if-none-match'] === etag) {
-          res.writeHead(304, { etag, 'cache-control': 'no-store' });
+          res.writeHead(304, { etag, 'cache-control': 'no-cache' });
           return res.end();
         }
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', etag });
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache', etag });
         return res.end(rawJson);
       }
       const routeCtx = {
@@ -720,7 +720,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, runtime.broker.browser.getStatus(taskId));
         }
       }
-      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|todos-clear|fork|transcript|commit|title|retitle))?$/);
+      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|todos-clear|fork|transcript|commit|title|retitle|file))?$/);
       if(match) {
         const [,id,action]=match;
         if(mutation&&runtime.getTask(id).crewMember)throw Object.assign(new Error('Control crew workers through their parent conversation.'),{code:'CREW_MEMBER'});
@@ -886,8 +886,24 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           });
           return send(res,200,{diff:newDiff});
         }
+        if(req.method==='GET'&&action==='file') {
+          const slim = runtime.store._getTaskSlim?.(id) || runtime.getTask(id);
+          if (!slim) return send(res, 404, { error: { code: 'TASK_NOT_FOUND', message: 'Task not found.' } });
+          const relPath = url.searchParams.get('path') || '';
+          if (!relPath || relPath.length > 512) {
+            return send(res, 400, { error: { code: 'INVALID_PATH', message: 'Provide a valid workspace-relative file path.' } });
+          }
+          const inspected = await scopedPath(slim.workspace, relPath, { withStat: true });
+          const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
+          if (data.includes(0)) {
+            return send(res, 200, { path: relPath, content: null, binary: true, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') });
+          }
+          let content = null;
+          try { content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data); } catch { content = null; }
+          return send(res, 200, { path: relPath, content, binary: content === null, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') });
+        }
         if(req.method==='GET'&&!action) {
-          const task=runtime.getTask(id);
+          const slimTask = runtime.store._getTaskSlim?.(id) || runtime.getTask(id);
           const crewSummary = runtime.crew.summary(id);
           const crewBusyNow = runtime.crew.busy(id);
           const sourceApps = runtime.sourceChanges.summaries(id);
@@ -895,19 +911,20 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const sinceSeq = url.searchParams.get('sinceEventSeq');
           const sinceEp = url.searchParams.get('sinceEpoch');
           const sinceCrew = url.searchParams.get('sinceCrew');
-          const isDrainingNow = !['running','recovering','verifying'].includes(task.status) && Boolean(runtime?.runs.has(id) || runtime?.broker.locks.has(id));
+          const isDrainingNow = !['running','recovering','verifying'].includes(slimTask.status) && Boolean(runtime?.runs.has(id) || runtime?.broker.locks.has(id));
           const sourceBusyNow = Boolean(runtime?.sourceChanges.busy(id));
-          const pendingLen = Array.isArray(task.pendingMessages) ? task.pendingMessages.length : 0;
-          const deferredLen = Array.isArray(task.deferredMessages) ? task.deferredMessages.length : 0;
+          const pendingLen = Array.isArray(slimTask.pendingMessages) ? slimTask.pendingMessages.length : 0;
+          const deferredLen = Array.isArray(slimTask.deferredMessages) ? slimTask.deferredMessages.length : 0;
           const crewSig = `${crewBusyNow ? 1 : 0}:${crewSummary?.status || ''}:${sourceApps.length}:${isDrainingNow ? 1 : 0}:${pendingLen}:${deferredLen}:${sourceBusyNow ? 1 : 0}`;
           if (sinceV !== null && sinceSeq !== null && sinceEp !== null
-              && Number(sinceV) === Number(task.version ?? 0)
-              && Number(sinceSeq) === Number(task.eventSeq ?? 0)
-              && Number(sinceEp) === Number(task.epoch ?? 0)
+              && Number(sinceV) === Number(slimTask.version ?? 0)
+              && Number(sinceSeq) === Number(slimTask.eventSeq ?? 0)
+              && Number(sinceEp) === Number(slimTask.epoch ?? 0)
               && (sinceCrew === null || sinceCrew === crewSig)) {
             res.writeHead(304, { 'cache-control': 'no-store' });
             return res.end();
           }
+          const task = runtime.getTask(id);
           let snapshot, workspaceExpired=false, snapshotWarning=null;
           try { snapshot=await runtime.snapshotTask(id); } catch(e) {
             if (e.code === 'ENOENT') { snapshot = { files: [], snapshotHash: '' }; workspaceExpired = true; }

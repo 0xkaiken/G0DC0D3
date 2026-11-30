@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { Broker, snapshotWorkspace } from '../src/broker.mjs';
 import { createImportedTask, previewWorkspace, publishablePath } from '../src/workspaces.mjs';
 import { runCommand } from '../src/runner.mjs';
@@ -305,6 +306,7 @@ test('v0.3.5 Cycle 2: imported repo runs offline tests via read-only node_module
     const base = `http://127.0.0.1:${srv.server.address().port}`;
     const r1 = await fetch(`${base}/api/state`);
     assert.equal(r1.status, 200);
+    assert.equal(r1.headers.get('cache-control'), 'no-cache');
     const etag = r1.headers.get('etag');
     assert.ok(etag && etag.startsWith('W/"'), `Expected weak ETag on /api/state, got ${etag}`);
     const r2 = await fetch(`${base}/api/state`, { headers: { 'if-none-match': etag } });
@@ -313,4 +315,81 @@ test('v0.3.5 Cycle 2: imported repo runs offline tests via read-only node_module
     if (srv) await srv.close();
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('v0.3.5 Cycle 3: empty-rules hard-deny, /api/state hides crewMember, /api/tasks/:id/file lazy-loads safely, and streaming fileWrite skips FILE_COPY_STORE', async () => {
+  // 1. Empty ruleset [] STILL enforces semantic hard-deny for process.run
+  const emptyRm = evaluatePermission([], 'process.run', { command: 'rm -rf /' });
+  assert.equal(emptyRm.action, 'deny');
+  const emptySafe = evaluatePermission([], 'process.run', { command: 'npm test' });
+  assert.equal(emptySafe.action, 'allow');
+
+  // 2. /api/state filters out internal crewMember tasks & /api/tasks/:id/file serves scoped text while rejecting traversal
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-v035-c3-'));
+  let srv;
+  try {
+    srv = await createApp({ dataDir: path.join(dir, 'data'), providers: new Map(), auth: false, startScheduler: false });
+    const ws = path.join(dir, 'ws');
+    const wsCrew = path.join(dir, 'ws-crew');
+    await fs.mkdir(ws, { recursive: true });
+    await fs.mkdir(wsCrew, { recursive: true });
+    await fs.writeFile(path.join(ws, 'hello.txt'), 'lazy-loaded-content\n');
+    const realWs = await fs.realpath(ws);
+    const realWsCrew = await fs.realpath(wsCrew);
+    srv.runtime.store.createTask({
+      id: 'task-normal', title: 'Normal', objective: 'Do work', status: 'paused', workspace: realWs,
+      providers: [], policy: { maxCalls: 10, maxAttempts: 2 }, execution: { enabled: false, network: false, timeoutMs: 10000 },
+      version: 1, epoch: 1, calls: 0, recoveries: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+    });
+    srv.runtime.store.createTask({
+      id: 'task-crew-child', title: 'Crew Child', objective: 'Sub', status: 'paused', workspace: realWsCrew,
+      providers: [], policy: { maxCalls: 10, maxAttempts: 2 }, execution: { enabled: false, network: false, timeoutMs: 10000 },
+      version: 1, epoch: 1, calls: 0, recoveries: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+    });
+    srv.runtime.store.updateTask('task-crew-child', current => {
+      current.crewMember = { runId: 'run-1', parentId: 'task-normal', role: 'solver' };
+      return current;
+    });
+    await new Promise(resolve => srv.server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${srv.server.address().port}`;
+
+    const stateRes = await fetch(`${base}/api/state`);
+    const stateBody = await stateRes.json();
+    const taskIds = stateBody.tasks.map(t => t.id);
+    assert.ok(taskIds.includes('task-normal'));
+    assert.equal(taskIds.includes('task-crew-child'), false, '/api/state must never leak internal crewMember child tasks');
+
+    const fileRes = await fetch(`${base}/api/tasks/task-normal/file?path=hello.txt`);
+    assert.equal(fileRes.status, 200);
+    const fileBody = await fileRes.json();
+    assert.equal(fileBody.content, 'lazy-loaded-content\n');
+    assert.equal(fileBody.binary, false);
+
+    const traversalRes = await fetch(`${base}/api/tasks/task-normal/file?path=../etc/passwd`);
+    assert.notEqual(traversalRes.status, 200, 'Traversal path must be rejected');
+  } finally {
+    if (srv) await srv.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+
+  // 3. Streaming formatMessageBody(..., { cache: false }) with fileWrite cards NEVER thrashes FILE_COPY_STORE
+  const msgFmtSrc = await fs.readFile(path.resolve('public/message-format.js'), 'utf8');
+  const sandbox = { window: {}, globalThis: {}, btoa: s => Buffer.from(s, 'binary').toString('base64'), TextEncoder };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(msgFmtSrc + '\nthis.__test = { formatMessageBody, FILE_COPY_STORE };', sandbox);
+  const { formatMessageBody, FILE_COPY_STORE } = sandbox.__test;
+  const finalizedPayload = '```json\n{"path":"src/final.mjs","content":"export const x = 1;"}\n```';
+  const finalHtml = formatMessageBody(finalizedPayload, true, { cache: true });
+  const finalIdMatch = finalHtml.match(/data-copy-full-id="(fc_\d+)"/);
+  assert.ok(finalIdMatch, 'Finalized fileWrite card must register a copy ID');
+  const finalId = finalIdMatch[1];
+  const sizeAfterFinal = FILE_COPY_STORE.size;
+
+  for (let i = 0; i < 450; i++) {
+    const streamHtml = formatMessageBody(`\`\`\`json\n{"path":"src/stream.mjs","content":"line ${i}"}\n\`\`\``, true, { cache: false });
+    assert.equal(streamHtml.includes('data-copy-full-id='), false, 'Streaming preview must not register FILE_COPY_STORE ID');
+  }
+  assert.equal(FILE_COPY_STORE.size, sizeAfterFinal, '450 streaming ticks must not grow FILE_COPY_STORE');
+  assert.equal(FILE_COPY_STORE.get(finalId), 'export const x = 1;', 'Earlier finalized message copy entry must remain intact');
 });

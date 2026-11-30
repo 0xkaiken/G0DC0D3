@@ -7919,6 +7919,32 @@ function syncArtifactDockForTask(data, taskChanged) {
 let splitPaneFile = null;
 const sourceViewFiles = new Set();
 let fileJumpTarget = null;
+const loadingOmittedFiles = new Set();
+function ensureOmittedFileLoaded(file) {
+  if (!file || !file.omitted || file.content !== null || !selectedId) return;
+  const taskId = selectedId;
+  const key = `${taskId}:${file.path}`;
+  if (loadingOmittedFiles.has(key)) return;
+  loadingOmittedFiles.add(key);
+  api(`/api/tasks/${encodeURIComponent(taskId)}/file?path=${encodeURIComponent(file.path)}`)
+    .then(res => {
+      if (selectedId !== taskId) return;
+      const live = selectedData?.files?.find(f => f.path === file.path);
+      if (live) {
+        live.content = res.content ?? null;
+        live.omitted = false;
+        live.binary = Boolean(res.binary || res.content === null);
+      }
+      renderFilePreview();
+    })
+    .catch(() => {
+      if (selectedId !== taskId) return;
+      const live = selectedData?.files?.find(f => f.path === file.path);
+      if (live) live.loadFailed = true;
+      renderFilePreview();
+    })
+    .finally(() => loadingOmittedFiles.delete(key));
+}
 function renderFilePreview() {
   const file = selectedData?.files?.find(file => file.path === fileSelections.get(selectedId));
   if (!file) return;
@@ -7928,9 +7954,19 @@ function renderFilePreview() {
     const html = highlightCode(sliceLines.join('\n'), ext);
     return typeof splitHighlightedLines === 'function' ? splitHighlightedLines(html) : html.split('\n');
   };
+  const renderUnavailableBody = (f) => {
+    if (f.omitted) {
+      if (f.loadFailed) {
+        return `<div class="panel-empty"><div><h3>File preview unavailable</h3><p>${Number.isFinite(f.bytes) ? `${f.bytes.toLocaleString()} bytes` : 'Large file'} · could not load preview on demand.</p></div></div>`;
+      }
+      ensureOmittedFileLoaded(f);
+      return `<div class="panel-empty"><div><h3>Loading file…</h3><p>${Number.isFinite(f.bytes) ? `${f.bytes.toLocaleString()} bytes` : 'Text file'} · fetching preview on demand.</p></div></div>`;
+    }
+    return `<div class="panel-empty"><div><h3>Binary file</h3><p>${Number.isFinite(f.bytes) ? `${f.bytes.toLocaleString()} bytes` : 'Binary content'} · text preview unavailable.</p></div></div>`;
+  };
   const renderPane = (f, paneId) => {
     if (f.content === null) {
-      return `<div class="editor-pane" id="${paneId}"><header class="file-preview-header"><code title="${escapeHTML(f.path)}">${escapeHTML(f.path)}</code>${paneId === 'pane-right' ? `<button type="button" class="button button-quiet" data-close-split>Close</button>` : ''}</header><div class="panel-empty"><div><h3>Binary file</h3><p>${Number.isFinite(f.bytes) ? `${f.bytes.toLocaleString()} bytes` : 'Binary content'} · text preview unavailable.</p></div></div></div>`;
+      return `<div class="editor-pane" id="${paneId}"><header class="file-preview-header"><code title="${escapeHTML(f.path)}">${escapeHTML(f.path)}</code>${paneId === 'pane-right' ? `<button type="button" class="button button-quiet" data-close-split>Close</button>` : ''}</header>${renderUnavailableBody(f)}</div>`;
     }
     const text = typeof f.content === 'string' ? f.content : pretty(f.content);
     const lines = text.split('\n'), key = `${selectedId}:${f.path}:${paneId}`, pageSize = 300;
@@ -7948,7 +7984,7 @@ function renderFilePreview() {
   } else {
     splitPaneFile = null;
     if (file.content === null) {
-      $('#file-preview').innerHTML = `<header class="file-preview-header"><code title="${escapeHTML(file.path)}">${escapeHTML(file.path)}</code></header><div class="panel-empty"><div><h3>Binary file</h3><p>${Number.isFinite(file.bytes) ? `${file.bytes.toLocaleString()} bytes` : 'Binary content'} · text preview unavailable.</p></div></div>`;
+      $('#file-preview').innerHTML = `<header class="file-preview-header"><code title="${escapeHTML(file.path)}">${escapeHTML(file.path)}</code></header>${renderUnavailableBody(file)}`;
       return;
     }
     const text = typeof file.content === 'string' ? file.content : pretty(file.content);
@@ -8947,6 +8983,9 @@ async function selectTask(id) {
   }
 }
 
+let lastStateEtag = '';
+let lastStateUrl = '';
+
 async function refresh() {
   if (refreshing) {
     refreshQueued = true;
@@ -8958,7 +8997,22 @@ async function refresh() {
   try {
     const versionAtStart = selectionVersion;
     const stateUrl = selectedModelSort ? `/api/state?sort=${encodeURIComponent(selectedModelSort)}` : '/api/state';
-    const data = await api(stateUrl);
+    const stateHeaders = { 'Content-Type': 'application/json', 'X-G0D-Request': '1' };
+    if (lastStateEtag && lastStateUrl === stateUrl) stateHeaders['If-None-Match'] = lastStateEtag;
+    const stateRes = await fetch(stateUrl, { headers: stateHeaders, cache: 'no-store' });
+    if (stateRes.status === 304) {
+      renderConnection(true);
+      if (selectedId) await loadSelected({ quiet: true });
+      return;
+    }
+    const stateType = stateRes.headers.get('content-type') ?? '';
+    const data = stateType.includes('json') ? await stateRes.json() : { error: await stateRes.text() };
+    if (!stateRes.ok) {
+      const detail = typeof data.error === 'string' ? data.error : data.error?.message ?? data.message ?? `Request failed (${stateRes.status}).`;
+      throw Object.assign(new Error(detail), { code: data.code ?? data.error?.code, status: stateRes.status });
+    }
+    lastStateEtag = stateRes.headers.get('etag') || '';
+    lastStateUrl = stateUrl;
     if (versionAtStart !== selectionVersion) {
       reschedule = true;
       return;

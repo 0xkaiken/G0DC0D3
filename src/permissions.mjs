@@ -368,12 +368,18 @@ function matchSemanticHardDeny(command, depth = 0) {
 /** Last-match-wins evaluation of permission rules. Defaults to { action: 'allow', rule: null }. */
 export function evaluatePermission(rules, toolName, args = {}) {
   const target = toolTarget(toolName, args);
+  const hasHardShellDeny = toolName === 'process.run';
   if (!Array.isArray(rules) || !rules.length) {
+    if (hasHardShellDeny) {
+      const semanticReason = matchSemanticHardDeny(target);
+      if (semanticReason) {
+        return { action: 'deny', rule: { tool: 'process.run', action: 'deny', reason: semanticReason }, target, reason: semanticReason };
+      }
+    }
     return { action: 'allow', rule: null, target, reason: null };
   }
   // Always enforce semantic hard-deny shell invariants (rm -rf /, force-push, curl|sh) whenever process.run rules are evaluated,
   // even if a custom ruleset omits explicit deny rules for process.run.
-  const hasHardShellDeny = toolName === 'process.run';
   let matched = null;
   for (const rule of rules) {
     if (!rule || typeof rule.tool !== 'string' || !VALID_ACTIONS.has(rule.action)) continue;
