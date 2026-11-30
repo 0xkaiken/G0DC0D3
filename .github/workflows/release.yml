@@ -46,6 +46,13 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / -- true
 
+      - name: Ensure Chromium binary is available for deep browser smoke
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y chromium || sudo apt-get install -y chromium-browser
+          fi
+
       - name: Run full test, smoke, deep browser & self-opt suites
         run: npm test && npm run smoke && npm run smoke:deep && npm run bench:self-opt
 

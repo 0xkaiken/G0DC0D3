@@ -1365,6 +1365,45 @@ try {
       assert.equal(dreamPresetsCheck.descChanged, true, 'Clicking a Dream preset must update .loops-preset-desc live');
       assert.equal(dreamPresetsCheck.redTeamPressed, 'true', 'Selected Dream preset must have aria-pressed="true"');
 
+      // 2d. Live browser click on right-click 1h quick-start chip & Settings -> Autonomy defaultUseTwin toggle
+      const quickClickRes = await ev(`(() => {
+        const row = document.querySelector('[data-task-row=' + JSON.stringify(${JSON.stringify(apTid)}) + ']');
+        row?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 180 }));
+        const chip1h = row?.querySelector('.task-row-ap-chip[data-ap-minutes="60"]');
+        chip1h?.click();
+        return Boolean(chip1h);
+      })()`);
+      assert.equal(quickClickRes, true, 'Right-click 1h quick-start chip must be clickable');
+      await new Promise((r) => setTimeout(r, 400));
+      const quickActive = await ev(`(() => {
+        const bannerOn = !document.querySelector('#autopilot-live-banner')?.classList.contains('hidden');
+        window.G0DAutopilot?.stop?.(${JSON.stringify(apTid)});
+        return bannerOn;
+      })()`);
+      assert.equal(quickActive, true, 'Clicking 1h quick-start chip must activate Autopilot live banner');
+      await new Promise((r) => setTimeout(r, 250));
+
+      const twinBefore = await ev(`(() => {
+        document.querySelector('#settings-toggle')?.click();
+        document.querySelector('[data-settings-tab="autonomy"]')?.click();
+        const chk = document.querySelector('#settings-autopilot-default-twin');
+        if (!chk) return { ok: false, reason: 'missing checkbox' };
+        const before = chk.checked;
+        chk.click();
+        return { ok: true, before };
+      })()`);
+      assert.equal(twinBefore.ok, true, `Settings defaultUseTwin missing: ${JSON.stringify(twinBefore)}`);
+      await new Promise((r) => setTimeout(r, 350));
+      const twinAfter = await ev(`(() => {
+        const after = window.G0DApp?.getState?.()?.autopilotSettings?.defaultUseTwin;
+        const chk = document.querySelector('#settings-autopilot-default-twin');
+        chk?.click();
+        document.querySelector('#settings-dialog')?.close();
+        return { after };
+      })()`);
+      assert.equal(twinAfter.after, !twinBefore.before, `Settings defaultUseTwin live toggle failed: before=${twinBefore.before} after=${twinAfter.after}`);
+      await new Promise((r) => setTimeout(r, 200));
+
       // 3. Voice Dictation 2.0 real live-DOM click, .dictation-bar mount, aria-live check, Backspace preservation & Done cleanup
       const voiceCheck = await ev(`(() => {
         const core = window.G0DDictationCore;

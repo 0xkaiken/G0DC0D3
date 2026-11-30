@@ -2212,8 +2212,13 @@ body.artifact-open.sidebar-collapsed .artifact-dock { grid-column: 3; }
   color: var(--text);
   font-size: .75rem;
 }
-.diff-file-filter:focus {
+.diff-file-filter:focus:not(:focus-visible) {
   outline: none;
+  border-color: var(--violet);
+}
+.diff-file-filter:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 1px;
   border-color: var(--violet);
 }
 .artifact-console {
@@ -2768,8 +2773,9 @@ body.is-resizing-panel-h iframe { pointer-events: none; }
   color: var(--text);
   font: inherit;
   line-height: 1.35;
-  outline: none;
 }
+.inline-rename-input:focus:not(:focus-visible) { outline: none; }
+.inline-rename-input:focus-visible { outline: 2px solid var(--signal); outline-offset: 1px; }
 .welcome-links {
   display: flex;
   align-items: center;

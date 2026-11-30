@@ -1159,10 +1159,17 @@ body.is-loops-view .composer-dock {
   padding: 9px 11px;
   resize: vertical;
 }
-.loops-field textarea:focus,
-.loops-field select:focus,
-.loops-inline-num input:focus {
+.loops-field textarea:focus:not(:focus-visible),
+.loops-field select:focus:not(:focus-visible),
+.loops-inline-num input:focus:not(:focus-visible) {
   outline: none;
+  border-color: var(--signal-line);
+}
+.loops-field textarea:focus-visible,
+.loops-field select:focus-visible,
+.loops-inline-num input:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 1px;
   border-color: var(--signal-line);
 }
 

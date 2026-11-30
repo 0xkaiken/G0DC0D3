@@ -857,9 +857,10 @@ export class DreamManager {
             const taskEvents = this.runtime.store?.getEvents?.(task.id) || [];
             let inTok = 0, outTok = 0;
             for (const ev of taskEvents) {
-              if (ev?.type === 'model.response' && ev.payload) {
-                inTok += Number(ev.payload.usage?.inputTokens || ev.payload.usage?.prompt_tokens || 0);
-                outTok += Number(ev.payload.usage?.outputTokens || ev.payload.usage?.completion_tokens || 0);
+              const evBody = ev?.data || ev?.payload;
+              if (ev?.type === 'model.response' && evBody) {
+                inTok += Number(evBody.usage?.inputTokens || evBody.usage?.prompt_tokens || 0);
+                outTok += Number(evBody.usage?.outputTokens || evBody.usage?.completion_tokens || 0);
               }
             }
             if (inTok === 0 && outTok === 0 && (prompt.length || rawReply.length)) {

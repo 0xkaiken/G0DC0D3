@@ -1328,9 +1328,14 @@ body[data-app-mode="godcode"] .composer-options #composer-race {
   color: var(--text);
   font-size: .79rem;
 }
-.settings-search-box input:focus {
+.settings-search-box input:focus:not(:focus-visible) {
   border-color: var(--violet);
   outline: none;
+}
+.settings-search-box input:focus-visible {
+  border-color: var(--violet);
+  outline: 2px solid var(--signal);
+  outline-offset: 1px;
 }
 .settings-search-box kbd {
   position: absolute;

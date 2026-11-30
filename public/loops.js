@@ -750,7 +750,8 @@
 
     const delDreamId = event.target.closest('[data-dream-delete]')?.dataset.dreamDelete;
     if (delDreamId) {
-      const targetDream = (overview?.dreams?.items || []).find(d => d.id === delDreamId);
+      const dreamList = Array.isArray(overview?.dreams) ? overview.dreams : (overview?.dreams?.items || []);
+      const targetDream = dreamList.find(d => d.id === delDreamId);
       const ok = typeof window.confirmAction === 'function'
         ? await window.confirmAction({ title: 'Delete Dream?', message: `Permanently delete "${targetDream?.title || 'this Dream'}" and its Morning Report?`, confirmLabel: 'Delete', danger: true })
         : window.confirm(`Permanently delete "${targetDream?.title || 'this Dream'}" and its Morning Report?`);

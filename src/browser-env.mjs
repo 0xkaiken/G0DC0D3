@@ -1534,95 +1534,97 @@ export class BrowserPool {
 
   async runPreviewQa(taskId, previewUrl, outboundOpts = {}) {
     assertBrowserUrlAllowed(previewUrl, outboundOpts);
-    const session = await this._getOrCreate(taskId, { width: 1280, height: 800 });
-    session.consoleLogs = [];
-    await session.open({ url: previewUrl, waitMs: 500 }, outboundOpts);
-    const probeExpr = `(() => {
-      const textLen = (document.body?.innerText || '').trim().length;
-      const canvasCount = document.querySelectorAll('canvas,svg').length;
-      const brokenImgs = [...document.querySelectorAll('img')].filter(i => i.complete && i.naturalWidth === 0).map(i => i.getAttribute('src') || 'img');
-      const interactive = [...document.querySelectorAll('button,a[href],input,select,textarea,[role="button"]')];
-      const unlabeledButtons = [...document.querySelectorAll('button')].filter(b => !(b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim()).length;
-      const overflowPx = Math.max(0, Math.round(document.documentElement.scrollWidth - window.innerWidth));
+    return this._serialize(taskId, async () => {
+      const session = await this._launchSession(taskId, { width: 1280, height: 800 });
+      session.consoleLogs = [];
+      await session.open({ url: previewUrl, waitMs: 500 }, outboundOpts);
+      const probeExpr = `(() => {
+        const textLen = (document.body?.innerText || '').trim().length;
+        const canvasCount = document.querySelectorAll('canvas,svg').length;
+        const brokenImgs = [...document.querySelectorAll('img')].filter(i => i.complete && i.naturalWidth === 0).map(i => i.getAttribute('src') || 'img');
+        const interactive = [...document.querySelectorAll('button,a[href],input,select,textarea,[role="button"]')];
+        const unlabeledButtons = [...document.querySelectorAll('button')].filter(b => !(b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim()).length;
+        const overflowPx = Math.max(0, Math.round(document.documentElement.scrollWidth - window.innerWidth));
+        return {
+          title: document.title || '',
+          textLen,
+          canvasCount,
+          brokenImgs: brokenImgs.slice(0, 8),
+          interactiveCount: interactive.length,
+          unlabeledButtons,
+          overflowPx,
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+        };
+      })()`;
+
+      const desktopEval = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 5000);
+      const desktop = desktopEval?.result?.value || {};
+      const shot = await session.captureScreenshot().catch(() => null);
+
+      // Responsive check at mobile 390x844 (always restore viewport in finally)
+      let mobile = {};
+      try {
+        await session.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }).catch(() => {});
+        await new Promise(r => setTimeout(r, 150));
+        const mobileEval = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 4000);
+        mobile = mobileEval?.result?.value || {};
+      } finally {
+        const vpW = session.viewport?.width || 1280;
+        const vpH = session.viewport?.height || 800;
+        await session.send('Emulation.setDeviceMetricsOverride', { width: vpW, height: vpH, deviceScaleFactor: 1, mobile: false }).catch(() => {});
+      }
+
+      const consoleErrors = (session.consoleLogs || []).filter(l => l.level === 'error' || l.level === 'network');
+      const checks = [
+        {
+          id: 'render_non_empty',
+          label: 'Non-empty render',
+          passed: (desktop.textLen || 0) > 0 || (desktop.canvasCount || 0) > 0,
+          detail: `${desktop.textLen || 0} chars · ${desktop.canvasCount || 0} canvas/svg`,
+        },
+        {
+          id: 'zero_runtime_errors',
+          label: 'Zero console/network errors',
+          passed: consoleErrors.length === 0,
+          detail: consoleErrors.length ? consoleErrors.slice(0, 3).map(e => e.message).join(' | ') : 'Clean console',
+        },
+        {
+          id: 'no_broken_images',
+          label: 'No broken images',
+          passed: !Array.isArray(desktop.brokenImgs) || desktop.brokenImgs.length === 0,
+          detail: desktop.brokenImgs?.length ? `Broken: ${desktop.brokenImgs.join(', ')}` : 'All images loaded',
+        },
+        {
+          id: 'desktop_no_overflow',
+          label: 'Desktop layout (1280px)',
+          passed: (desktop.overflowPx || 0) <= 4,
+          detail: (desktop.overflowPx || 0) > 4 ? `Horizontal overflow: +${desktop.overflowPx}px` : 'No horizontal overflow',
+        },
+        {
+          id: 'mobile_no_overflow',
+          label: 'Mobile layout (390px)',
+          passed: (mobile.overflowPx || 0) <= 8,
+          detail: (mobile.overflowPx || 0) > 8 ? `Horizontal overflow: +${mobile.overflowPx}px` : 'Responsive cleanly',
+        },
+        {
+          id: 'accessible_buttons',
+          label: 'Accessible controls',
+          passed: (desktop.unlabeledButtons || 0) === 0,
+          detail: desktop.unlabeledButtons ? `${desktop.unlabeledButtons} unlabeled <button> element(s)` : `${desktop.interactiveCount || 0} interactive elements verified`,
+        },
+      ];
+      const passCount = checks.filter(c => c.passed).length;
+      const score = Math.round((passCount / checks.length) * 100);
       return {
-        title: document.title || '',
-        textLen,
-        canvasCount,
-        brokenImgs: brokenImgs.slice(0, 8),
-        interactiveCount: interactive.length,
-        unlabeledButtons,
-        overflowPx,
-        viewport: { width: window.innerWidth, height: window.innerHeight },
+        ok: true,
+        passed: passCount === checks.length,
+        score,
+        checks,
+        consoleErrors: consoleErrors.slice(0, 10),
+        screenshotUrl: shot?.screenshotUrl || null,
+        summary: `Auto-QA ${passCount}/${checks.length} checks passed (${score}%).`,
       };
-    })()`;
-
-    const desktopEval = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 5000);
-    const desktop = desktopEval?.result?.value || {};
-    const shot = await session.captureScreenshot().catch(() => null);
-
-    // Responsive check at mobile 390x844 (always restore viewport in finally)
-    let mobile = {};
-    try {
-      await session.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }).catch(() => {});
-      await new Promise(r => setTimeout(r, 150));
-      const mobileEval = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 4000);
-      mobile = mobileEval?.result?.value || {};
-    } finally {
-      const vpW = session.viewport?.width || 1280;
-      const vpH = session.viewport?.height || 800;
-      await session.send('Emulation.setDeviceMetricsOverride', { width: vpW, height: vpH, deviceScaleFactor: 1, mobile: false }).catch(() => {});
-    }
-
-    const consoleErrors = (session.consoleLogs || []).filter(l => l.level === 'error' || l.level === 'network');
-    const checks = [
-      {
-        id: 'render_non_empty',
-        label: 'Non-empty render',
-        passed: (desktop.textLen || 0) > 0 || (desktop.canvasCount || 0) > 0,
-        detail: `${desktop.textLen || 0} chars · ${desktop.canvasCount || 0} canvas/svg`,
-      },
-      {
-        id: 'zero_runtime_errors',
-        label: 'Zero console/network errors',
-        passed: consoleErrors.length === 0,
-        detail: consoleErrors.length ? consoleErrors.slice(0, 3).map(e => e.message).join(' | ') : 'Clean console',
-      },
-      {
-        id: 'no_broken_images',
-        label: 'No broken images',
-        passed: !Array.isArray(desktop.brokenImgs) || desktop.brokenImgs.length === 0,
-        detail: desktop.brokenImgs?.length ? `Broken: ${desktop.brokenImgs.join(', ')}` : 'All images loaded',
-      },
-      {
-        id: 'desktop_no_overflow',
-        label: 'Desktop layout (1280px)',
-        passed: (desktop.overflowPx || 0) <= 4,
-        detail: (desktop.overflowPx || 0) > 4 ? `Horizontal overflow: +${desktop.overflowPx}px` : 'No horizontal overflow',
-      },
-      {
-        id: 'mobile_no_overflow',
-        label: 'Mobile layout (390px)',
-        passed: (mobile.overflowPx || 0) <= 8,
-        detail: (mobile.overflowPx || 0) > 8 ? `Horizontal overflow: +${mobile.overflowPx}px` : 'Responsive cleanly',
-      },
-      {
-        id: 'accessible_buttons',
-        label: 'Accessible controls',
-        passed: (desktop.unlabeledButtons || 0) === 0,
-        detail: desktop.unlabeledButtons ? `${desktop.unlabeledButtons} unlabeled <button> element(s)` : `${desktop.interactiveCount || 0} interactive elements verified`,
-      },
-    ];
-    const passCount = checks.filter(c => c.passed).length;
-    const score = Math.round((passCount / checks.length) * 100);
-    return {
-      ok: true,
-      passed: passCount === checks.length,
-      score,
-      checks,
-      consoleErrors: consoleErrors.slice(0, 10),
-      screenshotUrl: shot?.screenshotUrl || null,
-      summary: `Auto-QA ${passCount}/${checks.length} checks passed (${score}%).`,
-    };
+    });
   }
 
   async setScreencastWatching(taskId, watching) {

@@ -53,6 +53,13 @@ jobs:
       - name: Run E2E smoke suite
         run: npm run smoke
 
+      - name: Ensure Chromium binary is available for deep browser smoke
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y chromium || sudo apt-get install -y chromium-browser
+          fi
+
       - name: Run 20-layer deep browser UX, live thinking & WCAG smoke gauntlet
         run: npm run smoke:deep
 
