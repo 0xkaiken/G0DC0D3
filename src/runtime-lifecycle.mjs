@@ -548,13 +548,47 @@ export class RuntimeLifecycleMixin {
     }
     const isRunning = active.has(task.status) || this.runs.has(id);
 
+    if (messageId) {
+      const known = [...(task.followups || []), ...(task.pendingMessages || []), ...(task.deferredMessages || [])].find(item => item.id === messageId);
+      if (known) {
+        if (known.message !== message) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to different text.');
+        return { task, queued: Boolean([...(task.pendingMessages || []), ...(task.deferredMessages || [])].some(item => item.id === messageId)), duplicate: true };
+      }
+      const knownParallel = (task.routing?.parallelMessages || []).find(item => item.id === messageId);
+      if (knownParallel) {
+        if (knownParallel.message !== message) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to different text.');
+        return { task, queued: false, parallel: true, workerId: knownParallel.workerId, duplicate: true };
+      }
+      if (this.store.hasRemovedMessage(id, messageId)) throw fault('MESSAGE_REMOVED', 'This message was removed. Send it again with a new message ID.');
+    }
+
     // Parallel sidecar interjection: runs concurrently in the same thread without interrupting the main agent!
     if (mode === 'parallel' && (isRunning || this.crew.busy(id))) {
       if (task.status === 'cancelled' || (isRunning && terminal.has(task.status))) {
         throw fault('TASK_TERMINAL', 'This task cannot receive parallel instructions.');
       }
+      const workerId = `sidecar-${randomUUID().slice(0, 8)}`;
+      if (messageId) {
+        let dupWorkerId = null;
+        this.store.updateTask(id, current => {
+          current.routing ||= {};
+          current.routing.parallelMessages ||= [];
+          const existingP = current.routing.parallelMessages.find(item => item.id === messageId);
+          if (existingP) {
+            if (existingP.message !== message) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to different text.');
+            dupWorkerId = existingP.workerId;
+            return current;
+          }
+          current.routing.parallelMessages.push({ id: messageId, message, workerId, createdAt: new Date().toISOString() });
+          if (current.routing.parallelMessages.length > 50) current.routing.parallelMessages = current.routing.parallelMessages.slice(-50);
+          return current;
+        });
+        if (dupWorkerId) {
+          return { task: this.getTask(id), queued: false, parallel: true, workerId: dupWorkerId, duplicate: true };
+        }
+      }
       this.autopilot?.onUserMessage?.(id);
-      const sidecar = await this.runParallelSidecar(id, message, validAttachments);
+      const sidecar = await this.runParallelSidecar(id, message, validAttachments, { workerId });
       return { task: this.getTask(id), queued: false, parallel: true, workerId: sidecar.workerId };
     }
 
@@ -577,15 +611,6 @@ export class RuntimeLifecycleMixin {
         return { task: this.getTask(id), queued: true, steeredCrew: true, steeredCount: steered.length };
       }
       this.crew.assertIdle(id);
-    }
-
-    if (messageId) {
-      const known = [...(task.followups || []), ...(task.pendingMessages || []), ...(task.deferredMessages || [])].find(item => item.id === messageId);
-      if (known) {
-        if (known.message !== message) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to different text.');
-        return { task, queued: Boolean([...(task.pendingMessages || []), ...(task.deferredMessages || [])].some(item => item.id === messageId)), duplicate: true };
-      }
-      if (this.store.hasRemovedMessage(id, messageId)) throw fault('MESSAGE_REMOVED', 'This message was removed. Send it again with a new message ID.');
     }
     if (isRunning || task.pendingMessages?.length || task.deferredMessages?.length) {
       if (task.status === 'cancelled') {

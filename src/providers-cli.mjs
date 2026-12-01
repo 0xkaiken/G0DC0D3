@@ -1459,9 +1459,14 @@ export class AcpHarnessProvider {
       const effectiveRules = Array.isArray(task.permissionRules) && task.permissionRules.length > 0
         ? task.permissionRules
         : STRICT_DEFAULT_PRESET;
+      const followups = Array.isArray(task.followups) ? task.followups : [];
+      const followupsPrefixHash = count => createHash('sha256')
+        .update(JSON.stringify(followups.slice(0, count).map(f => ({ id: f?.id || null, message: String(f?.message || '') }))))
+        .digest('hex');
       const securityDigest = createHash('sha256').update(JSON.stringify({
         workspace,
         planMode,
+        contractVersion: task.contractVersion ?? 1,
         recoveries: task.recoveries || 0,
         execution,
         effectiveRules,
@@ -1473,7 +1478,14 @@ export class AcpHarnessProvider {
       })).digest('hex');
 
       let entry = isEphemeral ? null : this.acpPool.get(effectiveKey);
-      if (entry && entry.securityDigest !== securityDigest) {
+      const priorFollowupsCount = entry?.followupsCount || 0;
+      const historyRevised = Boolean(
+        entry && (
+          followups.length < priorFollowupsCount
+          || (entry.followupsHash && entry.followupsHash !== followupsPrefixHash(priorFollowupsCount))
+        )
+      );
+      if (entry && (entry.securityDigest !== securityDigest || historyRevised)) {
         await this.acpPool.drop(effectiveKey);
         entry = null;
       }
@@ -1532,6 +1544,7 @@ export class AcpHarnessProvider {
             sandboxHandlers,
             turnCount: 0,
             followupsCount: 0,
+            followupsHash: followupsPrefixHash(0),
           };
           this.acpPool.set(effectiveKey, entry);
         } catch (err) {
@@ -1540,7 +1553,6 @@ export class AcpHarnessProvider {
         }
       }
 
-      const followups = Array.isArray(task.followups) ? task.followups : [];
       const newFollowups = followups.slice(entry.followupsCount || 0).map(f => String(f?.message || '')).filter(Boolean);
       const failingChecks = Array.isArray(task.verification?.checks)
         ? task.verification.checks.filter(c => c && c.status !== 'pass')
@@ -1666,6 +1678,7 @@ export class AcpHarnessProvider {
       }
       entry.turnCount += 1;
       entry.followupsCount = followups.length;
+      entry.followupsHash = followupsPrefixHash(followups.length);
 
       const refused = detectRefusal({ type: 'message', text: res.text });
       return {

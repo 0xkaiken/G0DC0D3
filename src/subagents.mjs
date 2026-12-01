@@ -8,7 +8,7 @@ import { runLifecycleHooks } from './hooks.mjs';
 import { scoreOverseerSuitability } from './overseer.mjs';
 import { buildStarterRoster, runExternalHarnessSubagent } from './conclave-roster.mjs';
 import { TOOLS, validateTool } from './tool-schema.mjs';
-import { MAX_TEXT_FILE_BYTES, scopedPath, snapshotWorkspace, sha256, readBoundedFile } from './broker.mjs';
+import { MAX_TEXT_FILE_BYTES, scopedPath, snapshotWorkspace, sha256, readBoundedFile, applyPatchText } from './broker.mjs';
 import { runCommand } from './runner.mjs';
 import { fileDiff } from './workspaces.mjs';
 import { createGitPatch } from './patch-export.mjs';
@@ -316,36 +316,29 @@ async function executeWorktreeTool(worktreeDir, parentTask, call, { signal, priv
     const inspected = await scopedPath(worktreeDir, call.args.path, { withStat: true });
     const bytes = await readBoundedFile(inspected.target, MAX_SUBAGENT_WRITE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
     if (bytes.includes(0)) return { ok: false, error: { code: 'BINARY_FILE', message: 'Cannot patch binary file.' } };
-    let text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if (sha256(text) !== call.args.expectedHash) {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (typeof call.args.expectedHash === 'string' && sha256(text) !== call.args.expectedHash) {
       return { ok: false, error: { code: 'STALE_FILE', message: `File ${call.args.path} hash mismatch; re-read before patching.` } };
     }
-    const edits = Array.isArray(call.args.edits) && call.args.edits.length
-      ? call.args.edits
-      : [{ oldText: call.args.oldText, newText: call.args.newText }];
-    for (const edit of edits) {
-      if (!edit || typeof edit.oldText !== 'string' || !edit.oldText.length || typeof edit.newText !== 'string') {
-        return { ok: false, error: { code: 'INVALID_TOOL', message: 'Patch hunk requires non-empty oldText and string newText.' } };
-      }
-      const first = text.indexOf(edit.oldText);
-      if (first === -1) return { ok: false, error: { code: 'PATCH_NOT_FOUND', message: `Patch target not found in ${call.args.path}.` } };
-      if (text.indexOf(edit.oldText, first + 1) !== -1) {
-        return { ok: false, error: { code: 'PATCH_AMBIGUOUS', message: `Patch target matched multiple locations in ${call.args.path}.` } };
-      }
-      text = text.slice(0, first) + edit.newText + text.slice(first + edit.oldText.length);
+    let nextText;
+    try {
+      nextText = applyPatchText(text, call.args);
+    } catch (patchErr) {
+      return { ok: false, error: { code: patchErr?.code || 'PATCH_ERROR', message: patchErr?.message || `Patch failed for ${call.args.path}.` } };
     }
-    const w = await atomicWriteUtf8(worktreeDir, call.args.path, text);
+    const w = await atomicWriteUtf8(worktreeDir, call.args.path, nextText);
     return { ok: true, path: call.args.path, sha256: w.sha, bytes: w.bytes };
   }
   if (call.name === 'repo.delete') {
     const inspected = await scopedPath(worktreeDir, call.args.path, { withStat: true });
     const bytes = await readBoundedFile(inspected.target, MAX_SUBAGENT_WRITE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if (sha256(text) !== call.args.expectedHash) {
+    const currentSha = sha256(text);
+    if (typeof call.args.expectedHash === 'string' && currentSha !== call.args.expectedHash) {
       return { ok: false, error: { code: 'STALE_FILE', message: `File ${call.args.path} hash mismatch; re-read before deleting.` } };
     }
     await fs.unlink(inspected.target);
-    return { ok: true, path: call.args.path, deleted: true, sha256: call.args.expectedHash };
+    return { ok: true, path: call.args.path, deleted: true, sha256: currentSha };
   }
   if (call.name === 'repo.move') {
     const src = await scopedPath(worktreeDir, call.args.from, { withStat: true });
@@ -358,12 +351,13 @@ async function executeWorktreeTool(worktreeDir, parentTask, call, { signal, priv
     }
     const bytes = await readBoundedFile(src.target, MAX_SUBAGENT_WRITE_BYTES, 'READ_LIMIT', { expectedIdentity: src.stat });
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if (sha256(text) !== call.args.expectedHash) {
+    const currentSha = sha256(text);
+    if (typeof call.args.expectedHash === 'string' && currentSha !== call.args.expectedHash) {
       return { ok: false, error: { code: 'STALE_FILE', message: `Source ${call.args.from} hash mismatch.` } };
     }
     await fs.mkdir(path.dirname(dst), { recursive: true });
     await fs.rename(src.target, dst);
-    return { ok: true, from: call.args.from, to: call.args.to, sha256: call.args.expectedHash, bytes: bytes.byteLength };
+    return { ok: true, from: call.args.from, to: call.args.to, sha256: currentSha, bytes: bytes.byteLength };
   }
   if (call.name === 'process.run') {
     if (!parentTask?.execution?.enabled) {
@@ -425,20 +419,28 @@ function trimSubagentHistory(history) {
   return out;
 }
 
-export async function adoptSubagentWorktree({ runtime, parentTask, session, paths = null, signal = null }) {
+export async function adoptSubagentWorktree({ runtime, parentTask, session, paths = null, signal = null, epoch = null }) {
   if (!session || session.mode !== 'worktree' || !session.worktreeDir || !session.baselineSnapshot) {
     return { ok: false, error: { code: 'NOT_A_WORKTREE', message: 'This subagent did not run in isolated worktree mode.' } };
   }
   if (session.status === 'running') {
     return { ok: false, error: { code: 'SUBAGENT_RUNNING', message: 'Wait for the background subagent to finish (agent.wait) before adopting its changes.' } };
   }
+  const checkAdoptActive = () => {
+    if (signal?.aborted) return 'aborted';
+    if (typeof runtime?.getTask === 'function' && parentTask?.id) {
+      try {
+        const fresh = runtime.getTask(parentTask.id);
+        if (['paused', 'cancelled'].includes(fresh?.status)) return `task_${fresh.status}`;
+        if (epoch !== null && fresh?.epoch !== epoch) return 'ownership_lost';
+      } catch {}
+    }
+    return null;
+  };
   const current = await snapshotWorkspace(session.worktreeDir, { expectedRoot: session.worktreeDir });
   const parentNow = await snapshotWorkspace(parentTask.workspace, { expectedRoot: parentTask.workspace });
   const diffs = fileDiff(session.baselineSnapshot.files, current.files);
   const filterSet = Array.isArray(paths) && paths.length ? new Set(paths.map(p => String(p || '').replace(/^\/+/, '').trim()).filter(Boolean)) : null;
-  const effectiveRules = typeof runtime._effectivePermissionRules === 'function'
-    ? runtime._effectivePermissionRules(parentTask)
-    : (parentTask?.permissionRules || []);
   const appliedPaths = [];
   const deletedPaths = [];
   const skippedPaths = [];
@@ -446,12 +448,24 @@ export async function adoptSubagentWorktree({ runtime, parentTask, session, path
   const currentByPath = new Map(current.files.map(f => [f.path, f]));
   const baselineByPath = new Map(session.baselineSnapshot.files.map(f => [f.path, f]));
   const parentByPath = new Map(parentNow.files.map(f => [f.path, f]));
+  let abortReason = null;
 
   for (const d of diffs) {
+    const stopNow = checkAdoptActive();
+    if (stopNow) {
+      abortReason = stopNow;
+      break;
+    }
     if (filterSet && !filterSet.has(d.path)) {
       skippedPaths.push(d.path);
       continue;
     }
+    const freshParent = (typeof runtime?.getTask === 'function' && parentTask?.id)
+      ? (() => { try { return runtime.getTask(parentTask.id); } catch { return parentTask; } })()
+      : parentTask;
+    const effectiveRules = typeof runtime._effectivePermissionRules === 'function'
+      ? runtime._effectivePermissionRules(freshParent)
+      : (freshParent?.permissionRules || []);
     const baseFile = baselineByPath.get(d.path) || null;
     const parentFile = parentByPath.get(d.path) || null;
     if (diffEntryStatus(d) === 'deleted') {
@@ -470,14 +484,19 @@ export async function adoptSubagentWorktree({ runtime, parentTask, session, path
         skippedPaths.push(`${d.path} (permission:${perm.action})`);
         continue;
       }
-      const preHook = await runLifecycleHooks('PreToolUse', parentTask, 'repo.delete', { path: d.path }, { signal });
+      const preHook = await runLifecycleHooks('PreToolUse', freshParent, 'repo.delete', { path: d.path }, { signal });
       if (preHook.blocked) {
         skippedPaths.push(`${d.path} (hook:${preHook.reason || 'blocked'})`);
         continue;
       }
+      const stopBeforeMutate = checkAdoptActive();
+      if (stopBeforeMutate) {
+        abortReason = stopBeforeMutate;
+        break;
+      }
       const target = await scopedPath(parentTask.workspace, d.path, { writing: true });
       await fs.unlink(target).catch(err => { if (err?.code !== 'ENOENT') throw err; });
-      await runLifecycleHooks('PostToolUse', parentTask, 'repo.delete', { path: d.path }, { signal }).catch(() => {});
+      await runLifecycleHooks('PostToolUse', freshParent, 'repo.delete', { path: d.path }, { signal }).catch(() => {});
       deletedPaths.push(d.path);
     } else {
       const fileEntry = currentByPath.get(d.path);
@@ -506,26 +525,44 @@ export async function adoptSubagentWorktree({ runtime, parentTask, session, path
         skippedPaths.push(`${d.path} (permission:${perm.action})`);
         continue;
       }
-      const preHook = await runLifecycleHooks('PreToolUse', parentTask, 'repo.write', { path: d.path, content: fileEntry.content }, { signal });
+      const preHook = await runLifecycleHooks('PreToolUse', freshParent, 'repo.write', { path: d.path, content: fileEntry.content }, { signal });
       if (preHook.blocked) {
         skippedPaths.push(`${d.path} (hook:${preHook.reason || 'blocked'})`);
         continue;
       }
-      const owAdopt = runtime._checkActiveOverwatch?.(parentTask, 'repo.write', { path: d.path, content: fileEntry.content }, null, true);
+      const owAdopt = runtime._checkActiveOverwatch?.(freshParent, 'repo.write', { path: d.path, content: fileEntry.content }, null, true);
       if (owAdopt?.pauseTask) {
         skippedPaths.push(`${d.path} (overwatch:${owAdopt.criticalFinding?.title || 'blocked'})`);
         continue;
+      }
+      const stopBeforeMutate = checkAdoptActive();
+      if (stopBeforeMutate) {
+        abortReason = stopBeforeMutate;
+        break;
       }
       const srcPath = await scopedPath(session.worktreeDir, d.path);
       let srcMode = 0o600;
       try { srcMode = (await fs.lstat(srcPath)).mode & 0o777; } catch {}
       await atomicWriteUtf8(parentTask.workspace, d.path, fileEntry.content, srcMode);
-      await runLifecycleHooks('PostToolUse', parentTask, 'repo.write', { path: d.path }, { signal }).catch(() => {});
+      await runLifecycleHooks('PostToolUse', freshParent, 'repo.write', { path: d.path }, { signal }).catch(() => {});
       appliedPaths.push(d.path);
     }
   }
-  const summary = `Adopted ${appliedPaths.length} modified/added and ${deletedPaths.length} deleted file(s) from ${session.workerId}${conflicts.length ? ` (${conflicts.length} conflict(s) preserved parent edits)` : ''}${skippedPaths.length ? ` (${skippedPaths.length} skipped)` : ''}.`;
-  return { ok: conflicts.length === 0, workerId: session.workerId, appliedPaths, deletedPaths, skippedPaths, conflicts, summary };
+  const aborted = Boolean(abortReason);
+  const partial = aborted && (appliedPaths.length > 0 || deletedPaths.length > 0);
+  const summary = aborted
+    ? `Adoption stopped (${abortReason}) after ${appliedPaths.length} write(s) and ${deletedPaths.length} deletion(s) from ${session.workerId}.`
+    : `Adopted ${appliedPaths.length} modified/added and ${deletedPaths.length} deleted file(s) from ${session.workerId}${conflicts.length ? ` (${conflicts.length} conflict(s) preserved parent edits)` : ''}${skippedPaths.length ? ` (${skippedPaths.length} skipped)` : ''}.`;
+  return {
+    ok: !aborted && conflicts.length === 0,
+    ...(aborted ? { aborted: true, abortReason, partial } : {}),
+    workerId: session.workerId,
+    appliedPaths,
+    deletedPaths,
+    skippedPaths,
+    conflicts,
+    summary,
+  };
 }
 
 export async function cleanupSubagentWorktree(session) {
@@ -544,6 +581,7 @@ export async function createSubagentSession({
   mode = 'read_only',
   workerId = null,
   strictRoute = false,
+  attachments = [],
 }) {
   const started = Date.now();
   const startedAt = new Date(started).toISOString();
@@ -571,6 +609,7 @@ export async function createSubagentSession({
     spec,
     mode: normalizedMode,
     initialPrompt: String(prompt || '').slice(0, 8000),
+    attachments: Array.isArray(attachments) ? attachments : [],
     worktreeDir,
     baselineSnapshot,
     providerChain,
@@ -891,7 +930,7 @@ export async function driveSubagentSession(session, {
         objective: subPrompt,
         planMode: session.mode !== 'worktree',
         calls: session.totalCalls,
-        attachments: [],
+        attachments: Array.isArray(session.attachments) ? session.attachments : [],
         constraints: [],
         followups: Array.isArray(session.followups) ? session.followups : [],
         execution: session.mode === 'worktree' && parentTask.execution?.enabled ? parentTask.execution : { enabled: false, network: false },
@@ -991,15 +1030,18 @@ export async function driveSubagentSession(session, {
         }
         try {
           validateTool(tc.name, tc.args || {});
+          const freshParent = (typeof runtime?.getTask === 'function' && parentTask?.id)
+            ? (() => { try { return runtime.getTask(parentTask.id); } catch { return liveParent; } })()
+            : liveParent;
           const effectiveRules = typeof runtime._effectivePermissionRules === 'function'
-            ? runtime._effectivePermissionRules(liveParent)
-            : (liveParent?.permissionRules || []);
+            ? runtime._effectivePermissionRules(freshParent)
+            : (freshParent?.permissionRules || []);
           const isIsolatedWorktreeWrite = session.mode === 'worktree' && SUBAGENT_WORKTREE_WRITE_TOOLS.has(tc.name);
           const perm = evaluatePermission(effectiveRules, tc.name, tc.args || {});
           if (perm.action === 'deny' || (perm.action !== 'allow' && !isIsolatedWorktreeWrite)) {
             return { tc, toolRes: { ok: false, error: { code: 'PERMISSION_DENIED', message: `Denied by permission policy (${perm.action}${perm.reason ? `: ${perm.reason}` : ''}).` } } };
           }
-          const preHook = await runLifecycleHooks('PreToolUse', liveParent || parentTask, tc.name, tc.args || {}, { signal: activeSignal });
+          const preHook = await runLifecycleHooks('PreToolUse', freshParent || parentTask, tc.name, tc.args || {}, { signal: activeSignal });
           if (preHook.blocked) {
             return { tc, toolRes: { ok: false, error: { code: 'HOOK_BLOCKED', message: `Blocked by PreToolUse hook: ${preHook.reason || 'denied'}` } } };
           }
@@ -1110,8 +1152,9 @@ export async function runSpecialistSubagent({
   onProgress = null,
   retainSession = false,
   strictRoute = false,
+  attachments = [],
 }) {
-  const session = await createSubagentSession({ runtime, parentTask, role, prompt, modelHint, mode, workerId, strictRoute });
+  const session = await createSubagentSession({ runtime, parentTask, role, prompt, modelHint, mode, workerId, strictRoute, attachments });
   try {
     const result = await driveSubagentSession(session, { runtime, parentTask, maxTurns, signal, onProgress });
     return retainSession ? { result, session } : result;

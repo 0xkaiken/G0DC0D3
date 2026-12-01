@@ -1458,7 +1458,8 @@ export class AcpSessionPool {
     if (prev && prev.client && prev.client !== entry.client) {
       prev.client.close().catch(() => {});
     }
-    this.entries.set(key, { ...entry, lastUsedAt: Date.now() });
+    entry.lastUsedAt = Date.now();
+    this.entries.set(key, entry);
     this._evictIfNeeded(key);
   }
 

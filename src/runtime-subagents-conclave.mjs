@@ -428,6 +428,7 @@ export class RuntimeSubagentsConclaveMixin {
       session,
       paths: call.args?.paths || null,
       signal,
+      epoch,
     });
     this._recordSubagentOp(id, epoch, call, result);
     if (result?.ok) {

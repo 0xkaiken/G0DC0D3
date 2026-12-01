@@ -546,7 +546,7 @@ export class Runtime {
     }
     return payload;
   }
-  async runParallelSidecar(id, prompt, attachments = null) {
+  async runParallelSidecar(id, prompt, attachments = null, { workerId: requestedWorkerId = null } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const parentTask = this.getTask(id);
     let taskSidecars = this._sidecars.get(id);
@@ -554,7 +554,7 @@ export class Runtime {
     if (taskSidecars.size >= 3) {
       throw fault('SIDECAR_LIMIT', 'Up to 3 parallel sidecars can run concurrently per task. Wait for one to finish.');
     }
-    const workerId = `sidecar-${randomUUID().slice(0, 8)}`;
+    const workerId = requestedWorkerId || `sidecar-${randomUUID().slice(0, 8)}`;
     const startedAt = new Date().toISOString();
     const controller = new AbortController();
     let activeMap = this.activeSubagents.get(id);
@@ -593,7 +593,8 @@ export class Runtime {
           parentTask: this.getTask(id),
           role: 'explore',
           strictRoute: true,
-          prompt: `Parallel side-request from the user while the main agent continues working:\n\n${prompt}${attachments?.length ? `\n\n(${attachments.length} attachment(s) referenced)` : ''}`,
+          attachments: Array.isArray(attachments) ? attachments : [],
+          prompt: `Parallel side-request from the user while the main agent continues working:\n\n${prompt}${attachments?.length ? `\n\n(${attachments.length} attachment(s) attached)` : ''}`,
           workerId,
           signal: controller.signal,
           onProgress: (prog) => {
