@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { inferModelFamily } from './learning.mjs';
 
 /** Controller diagnoses are deliberately narrower than model-generated prose. */
 export function diagnoseIncident(incident = {}) {
@@ -152,9 +153,12 @@ export function rankCandidates({ task, providers, learning, diagnosis, requiredT
     const escalationBoost = escalatingFromLocal && TIER_RANK[tier] > TIER_RANK[currentTier]
       ? (tier === 'frontier' ? 0.35 : 0.28) : 0;
     const isRefusalWaterfall = diagnosis?.category === 'content_restriction' || diagnosis?.category === 'refusal';
-    // On refusal failover, respect the ordered smartest-first waterfall list cleanly.
-    const indexStep = isRefusalWaterfall ? 0.08 : 0.002;
-    const score = (successEstimate - 0.5) * confidence + explorationBonus + escalationBoost - latencyPenalty - index * indexStep;
+    // On refusal failover, prefer switching to a different model family before trying a same-family sibling.
+    const currentFamily = inferModelFamily(task.providerId);
+    const candidateFamily = inferModelFamily(id);
+    const refusalFamilyBoost = isRefusalWaterfall && currentFamily && candidateFamily && candidateFamily !== currentFamily ? 0.25 : 0;
+    const indexStep = isRefusalWaterfall ? 0.04 : 0.002;
+    const score = (successEstimate - 0.5) * confidence + explorationBonus + escalationBoost + refusalFamilyBoost - latencyPenalty - index * indexStep;
     let excluded = candidateEligibility(provider, requiredTools);
     if (!excluded && excludeCurrent && id === task.providerId) excluded = 'current_provider';
     if (!excluded && isRefusalWaterfall && Array.isArray(task.routing?.declinedProviders) && task.routing.declinedProviders.includes(id)) excluded = 'declined_previously';

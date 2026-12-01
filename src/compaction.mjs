@@ -320,32 +320,113 @@ export function maskToolObservation(event) {
  * multi-compaction sessions NEVER suffer "photocopy of a photocopy" context collapse
  * or silently drop earlier architectural decisions, ruled-out paths, or user rules.
  */
+function normalizeFactTokens(text) {
+  return new Set(
+    String(text || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_./-]+/g, ' ')
+      .split(/\s+/)
+      .filter(w => w.length >= 3 && !['the', 'and', 'for', 'with', 'use', 'using', 'prefer', 'always', 'instead', 'rather', 'than', 'from', 'that', 'this', 'should', 'must', 'not', 'don', 'dont', 'now', 'only'].includes(w))
+  );
+}
+
+function isFactSuperseded(oldFact, nextItems = [], explicitSuperseded = []) {
+  const oldLower = String(oldFact || '').toLowerCase();
+  if (!oldLower) return false;
+  for (const sup of explicitSuperseded) {
+    const supLower = String(sup || '').toLowerCase().trim();
+    if (!supLower) continue;
+    if (oldLower.includes(supLower) || supLower.includes(oldLower)) return true;
+    const oldToks = normalizeFactTokens(oldLower);
+    const supToks = normalizeFactTokens(supLower);
+    if (oldToks.size >= 2 && supToks.size >= 2) {
+      let overlap = 0;
+      for (const t of supToks) if (oldToks.has(t)) overlap += 1;
+      if (overlap >= Math.min(2, Math.ceil(Math.min(oldToks.size, supToks.size) * 0.6))) return true;
+    }
+  }
+  const oldToks = normalizeFactTokens(oldLower);
+  for (const nextFact of nextItems) {
+    const nextLower = String(nextFact || '').toLowerCase();
+    // Explicit replacement phrasing: "use X instead of Y", "switch from Y to X", "no longer Y", "do not use Y", "stopped using Y"
+    const replacedMatch = nextLower.match(/\b(?:instead of|rather than|replacing|replaces|replaced|no longer(?: use| using)?|stop(?:ped)? using|do not use|don't use|not|switched from)\s+([a-z0-9_./ -]{2,60}?)(?:\s+(?:to|with|for)\b|[,.;!?)]|$)/i);
+    if (replacedMatch) {
+      const target = replacedMatch[1].trim();
+      const targetToks = normalizeFactTokens(target);
+      if ((target.length >= 3 && oldLower.includes(target))
+        || (targetToks.size >= 1 && [...targetToks].every(t => oldToks.has(t)))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function mergeAnchoredSemantic(previousSemantic, nextSemantic) {
   if (!previousSemantic && !nextSemantic) return null;
   if (!previousSemantic) return nextSemantic;
   if (!nextSemantic) return previousSemantic;
-  const mergeLists = (prevArr, nextArr, maxItems, maxChars = 220) => {
-    const combined = [...(Array.isArray(prevArr) ? prevArr : []), ...(Array.isArray(nextArr) ? nextArr : [])];
-    const merged = sanitizeStringList(combined, Math.max(maxItems, combined.length), maxChars);
-    return merged.slice(-maxItems);
+  const pass = (Number(previousSemantic.compactionPasses) || 1) + 1;
+  const retiredAt = nextSemantic.distilledAt || new Date().toISOString();
+  const explicitSuperseded = sanitizeStringList(
+    [...(Array.isArray(nextSemantic.superseded) ? nextSemantic.superseded : []), ...(Array.isArray(nextSemantic.retiredFacts) ? nextSemantic.retiredFacts.map(r => (typeof r === 'string' ? r : r?.fact)) : [])],
+    16,
+    220
+  );
+  const newlyRetired = [];
+  const retire = (fact, field) => {
+    if (!fact) return;
+    newlyRetired.push({ fact: String(fact).slice(0, 220), field, retiredAt, pass });
   };
-  const decisions = mergeLists(previousSemantic.decisions, nextSemantic.decisions, 10);
-  const ruledOut = mergeLists(previousSemantic.ruledOut, nextSemantic.ruledOut, 10);
-  const constraintsAndPrefs = mergeLists(previousSemantic.constraintsAndPrefs, nextSemantic.constraintsAndPrefs, 10);
-  const activeArtifacts = mergeLists(previousSemantic.activeArtifacts, nextSemantic.activeArtifacts, 12, 160);
-  const openQuestions = sanitizeStringList(nextSemantic.openQuestions ?? previousSemantic.openQuestions ?? [], 6, 200);
+
+  const mergeWithSupersession = (prevArr, nextArr, field, maxItems, maxChars = 220) => {
+    const nextClean = sanitizeStringList(nextArr || [], maxItems, maxChars);
+    const prevClean = sanitizeStringList(prevArr || [], maxItems, maxChars);
+    const survivingPrev = [];
+    for (const item of prevClean) {
+      if (isFactSuperseded(item, nextClean, explicitSuperseded)) {
+        retire(item, field);
+      } else {
+        survivingPrev.push(item);
+      }
+    }
+    const combined = [...survivingPrev, ...nextClean];
+    return sanitizeStringList(combined, Math.max(maxItems, combined.length), maxChars).slice(-maxItems);
+  };
+
+  const decisions = mergeWithSupersession(previousSemantic.decisions, nextSemantic.decisions, 'decisions', 10);
+  const ruledOut = mergeWithSupersession(previousSemantic.ruledOut, nextSemantic.ruledOut, 'ruledOut', 10);
+  const constraintsAndPrefs = mergeWithSupersession(previousSemantic.constraintsAndPrefs, nextSemantic.constraintsAndPrefs, 'constraintsAndPrefs', 10);
+  const activeArtifacts = mergeWithSupersession(previousSemantic.activeArtifacts, nextSemantic.activeArtifacts, 'activeArtifacts', 12, 160);
+
+  // Respect explicit openQuestions (including empty []) so answered questions are retired, not resurrected.
+  const hasExplicitOpenQuestions = Object.hasOwn(nextSemantic, 'openQuestions') && Array.isArray(nextSemantic.openQuestions);
+  let openQuestions;
+  if (hasExplicitOpenQuestions) {
+    openQuestions = sanitizeStringList(nextSemantic.openQuestions, 6, 200);
+    const openLower = new Set(openQuestions.map(q => q.toLowerCase()));
+    for (const prevQ of sanitizeStringList(previousSemantic.openQuestions || [], 6, 200)) {
+      if (!openLower.has(prevQ.toLowerCase())) retire(prevQ, 'openQuestions');
+    }
+  } else {
+    openQuestions = mergeWithSupersession(previousSemantic.openQuestions, [], 'openQuestions', 6, 200);
+  }
+
+  const prevRetired = Array.isArray(previousSemantic.retiredFacts) ? previousSemantic.retiredFacts : [];
+  const retiredFacts = [...prevRetired, ...newlyRetired].slice(-20);
   const goalAndState = nextSemantic.goalAndState || previousSemantic.goalAndState || '';
   const nextStep = nextSemantic.nextStep || previousSemantic.nextStep || '';
   return {
     distilledBy: nextSemantic.distilledBy || previousSemantic.distilledBy,
-    distilledAt: nextSemantic.distilledAt || previousSemantic.distilledAt,
-    compactionPasses: (Number(previousSemantic.compactionPasses) || 1) + 1,
+    distilledAt: retiredAt,
+    compactionPasses: pass,
     ...(goalAndState ? { goalAndState } : {}),
     ...(decisions.length ? { decisions } : {}),
     ...(ruledOut.length ? { ruledOut } : {}),
     ...(constraintsAndPrefs.length ? { constraintsAndPrefs } : {}),
     ...(activeArtifacts.length ? { activeArtifacts } : {}),
     ...(openQuestions.length ? { openQuestions } : {}),
+    ...(retiredFacts.length ? { retiredFacts } : {}),
     ...(nextStep ? { nextStep } : {}),
   };
 }
@@ -355,9 +436,9 @@ export const DEFAULT_COMPACTION_SYSTEM_PROMPT = [
   'Rules:',
   '- Ground strictly in the provided transcript and structural summary — never invent file edits, tool results, or passing checks.',
   '- Preserve exact anchors verbatim where they matter: file paths, symbol names, error codes, numeric thresholds, URLs, and explicit user preferences from previousMemory unless superseded.',
-  '- Prune redundant chatter and superseded dead ends so every surviving bullet carries decision-grade signal.',
+  '- When the owner explicitly corrects a preference, reverses a decision, or answers an open question, omit the obsolete item, list it in "superseded", and return "openQuestions": [] if all questions are answered.',
   '- Return ONLY raw valid JSON matching this exact schema (no markdown fences, no commentary):',
-  '{"goalAndState":"1-2 concise sentences","decisions":["concrete decision + rationale"],"ruledOut":["hypothesis or approach tried and ruled out + why"],"constraintsAndPrefs":["user preference or hard constraint"],"activeArtifacts":["exact file path, symbol, or URL"],"openQuestions":["unresolved question if any"],"nextStep":"single concrete next action to resume"}'
+  '{"goalAndState":"1-2 concise sentences","decisions":["concrete decision + rationale"],"ruledOut":["hypothesis or approach tried and ruled out + why"],"constraintsAndPrefs":["user preference or hard constraint"],"activeArtifacts":["exact file path, symbol, or URL"],"openQuestions":["unresolved question if any"],"superseded":["obsolete preference, decision, or answered question retired by newer turns"],"nextStep":"single concrete next action to resume"}'
 ].join('\n');
 
 /**
@@ -469,7 +550,9 @@ export async function distillSemanticSummary({
     const ruledOut = sanitizeStringList(json.ruledOut, 8, 220);
     const constraintsAndPrefs = sanitizeStringList(json.constraintsAndPrefs, 8, 220);
     const activeArtifacts = sanitizeStringList(json.activeArtifacts, 10, 160);
+    const hasOpenQuestions = Array.isArray(json.openQuestions);
     const openQuestions = sanitizeStringList(json.openQuestions, 6, 200);
+    const superseded = sanitizeStringList(json.superseded, 10, 220);
     if (!goalAndState && !decisions.length && !ruledOut.length && !nextStep) return null;
 
     const fresh = {
@@ -480,7 +563,8 @@ export async function distillSemanticSummary({
       ...(ruledOut.length ? { ruledOut } : {}),
       ...(constraintsAndPrefs.length ? { constraintsAndPrefs } : {}),
       ...(activeArtifacts.length ? { activeArtifacts } : {}),
-      ...(openQuestions.length ? { openQuestions } : {}),
+      ...(hasOpenQuestions ? { openQuestions } : {}),
+      ...(superseded.length ? { superseded } : {}),
       ...(nextStep ? { nextStep } : {}),
     };
     return fresh;

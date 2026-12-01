@@ -3,6 +3,7 @@ import { spawn, execFile } from 'node:child_process';
 import { promises as fs, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { promisify } from 'node:util';
 import { hasGit, gitInit, gitCommit, SAFE_GIT_FLAGS, neutralizeRepoGitConfigFlags } from './git.mjs';
 import { HARD_DENY_SHELL_RULES } from './permissions.mjs';
@@ -103,7 +104,18 @@ function parseJsonPath(obj, dotPath) {
   return null;
 }
 
-export function extractMetric(output, { metricMode = 'regex', metricPattern = '', exitCode = 0 } = {}) {
+export const MAX_METRIC_PATTERN_LEN = 256;
+export const METRIC_REGEX_TIMEOUT_MS = 100;
+
+export function isUnsafeMetricRegex(pattern) {
+  if (typeof pattern !== 'string' || pattern.length > MAX_METRIC_PATTERN_LEN) return true;
+  if (/\([^)]*(?:[+*]|\{\d+,\d*\})[^)]*\)(?:[+*?]|\{\d+,\d*\})/.test(pattern)) return true;
+  if (/\(\([^)]*\)[+*?][^)]*\)[+*?]/.test(pattern)) return true;
+  if (/\\1|\\[2-9]/.test(pattern)) return true; // backreferences can trigger exponential backtracking
+  return false;
+}
+
+export function extractMetric(output, { metricMode = 'regex', metricPattern = '', exitCode = 0, timeoutMs = METRIC_REGEX_TIMEOUT_MS } = {}) {
   const fullText = String(output || '');
   const text = fullText.length > 32768 ? fullText.slice(-32768) : fullText;
   if (metricMode === 'exit_code') {
@@ -127,27 +139,42 @@ export function extractMetric(output, { metricMode = 'regex', metricPattern = ''
     return null;
   }
   const pattern = String(metricPattern || '').trim() || '([0-9]+(?:\\.[0-9]+)?)';
-  // Reject overly long or nested-quantifier ReDoS patterns before compiling
-  if (pattern.length > 256 || /\([^)]*[+*][^)]*\)[+*{]/.test(pattern)) return null;
-  let re;
+  if (isUnsafeMetricRegex(pattern)) return null;
   try {
-    re = new RegExp(pattern, 'gim');
+    // Validate compilation first
+    new RegExp(pattern, 'gim');
   } catch {
     return null;
   }
-  let lastVal = null;
-  let m;
-  let steps = 0;
-  while ((m = re.exec(text)) !== null && ++steps <= 500) {
-    const rawNum = m[1] !== undefined ? m[1] : m[0];
-    const cleaned = String(rawNum).replace(/,/g, '').trim();
-    if (cleaned !== '') {
-      const n = Number(cleaned);
-      if (Number.isFinite(n)) lastVal = n;
-    }
-    if (m.index === re.lastIndex) re.lastIndex++;
+  // Execute inside an interruptible V8 VM context with a strict CPU timeout so catastrophic
+  // backtracking patterns (e.g. alternation-overlap ReDoS) can never stall synchronous extraction.
+  const boundedTimeout = Math.max(10, Math.min(500, Number(timeoutMs) || METRIC_REGEX_TIMEOUT_MS));
+  try {
+    const sandbox = Object.create(null);
+    sandbox.pattern = pattern;
+    sandbox.text = text;
+    const val = vm.runInNewContext(
+      `(() => {
+        const re = new RegExp(pattern, 'gim');
+        let lastVal = null, m, steps = 0;
+        while ((m = re.exec(text)) !== null && ++steps <= 500) {
+          const rawNum = m[1] !== undefined ? m[1] : m[0];
+          const cleaned = String(rawNum).replace(/,/g, '').trim();
+          if (cleaned !== '') {
+            const n = Number(cleaned);
+            if (Number.isFinite(n)) lastVal = n;
+          }
+          if (m.index === re.lastIndex) re.lastIndex++;
+        }
+        return lastVal;
+      })()`,
+      sandbox,
+      { timeout: boundedTimeout }
+    );
+    return Number.isFinite(val) ? val : null;
+  } catch {
+    return null;
   }
-  return lastVal;
 }
 
 export function isStrictlyBetter(candidate, champion, direction = 'minimize') {
@@ -195,10 +222,14 @@ export function normalizeNorthStarInput(input = {}) {
   }
 
   const metricMode = VALID_METRIC_MODES.has(String(input.metricMode || 'regex')) ? String(input.metricMode || 'regex') : 'regex';
-  const metricPattern = String(input.metricPattern || '').trim().slice(0, 300);
+  const rawMetricPattern = String(input.metricPattern || '').trim();
+  if (metricMode === 'regex' && rawMetricPattern.length > MAX_METRIC_PATTERN_LEN) {
+    throw nsError(`Metric regex must be at most ${MAX_METRIC_PATTERN_LEN} characters.`);
+  }
+  const metricPattern = rawMetricPattern.slice(0, MAX_METRIC_PATTERN_LEN);
   if (metricMode === 'regex' && metricPattern) {
-    if (/\([^)]*(?:[+*]|\{\d+,\d*\})[^)]*\)(?:[+*?]|\{\d+,\d*\})/.test(metricPattern) || /\(\([^)]*\)[+*?][^)]*\)[+*?]/.test(metricPattern)) {
-      throw nsError('Metric regex contains unsafe nested quantifiers.');
+    if (isUnsafeMetricRegex(metricPattern)) {
+      throw nsError('Metric regex contains unsafe nested quantifiers or backreferences.');
     }
     try { new RegExp(metricPattern); } catch (err) { throw nsError(`Invalid metric regex: ${err.message}`); }
   }

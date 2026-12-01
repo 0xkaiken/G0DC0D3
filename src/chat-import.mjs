@@ -307,7 +307,7 @@ export function parseClaudeJsonl(rawText, meta = {}) {
 
   const messages = mergeConsecutiveTurns(rawMessages);
   if (!messages.length || !messages.some(m => m.role === 'user')) return null;
-  const resolvedId = sessionId || meta.sourceId || sha16(meta.sourcePath || rawText.slice(0, 512));
+  const resolvedId = sessionId || meta.sourceId || sha16(meta.sourcePath || rawText);
   return {
     harness: 'claude',
     harnessLabel: HARNESS_META.claude.label,
@@ -402,7 +402,7 @@ export function parseCodexJsonl(rawText, meta = {}) {
 
   const messages = mergeConsecutiveTurns(rawMessages);
   if (!messages.length || !messages.some(m => m.role === 'user')) return null;
-  const resolvedId = sessionId || meta.sourceId || sha16(meta.sourcePath || rawText.slice(0, 512));
+  const resolvedId = sessionId || meta.sourceId || sha16(meta.sourcePath || rawText);
   return {
     harness: 'codex',
     harnessLabel: HARNESS_META.codex.label,
@@ -472,7 +472,7 @@ export function parseAntigravityJsonl(rawText, meta = {}) {
   const messages = mergeConsecutiveTurns(rawMessages);
   // Skip internal subagent brain directories that never had an interactive USER_INPUT
   if (!messages.length || !messages.some(m => m.role === 'user')) return null;
-  const resolvedId = meta.sourceId || sha16(meta.sourcePath || rawText.slice(0, 512));
+  const resolvedId = meta.sourceId || sha16(meta.sourcePath || rawText);
   return {
     harness: 'antigravity',
     harnessLabel: HARNESS_META.antigravity.label,
@@ -515,7 +515,7 @@ export function parseGeminiJson(rawText, meta = {}) {
   }
   const messages = mergeConsecutiveTurns(rawMessages);
   if (!messages.length) return null;
-  const resolvedId = String(obj.sessionId || meta.sourceId || sha16(meta.sourcePath || rawText.slice(0, 512)));
+  const resolvedId = String(obj.sessionId || meta.sourceId || sha16(meta.sourcePath || rawText));
   const startedAt = toIso(obj.startTime, messages[0]?.time || meta.mtimeIso || new Date().toISOString());
   const updatedAt = toIso(obj.lastUpdated, messages.at(-1)?.time || meta.mtimeIso || startedAt);
   return {
@@ -733,7 +733,7 @@ export function parseMarkdownTranscript(rawText, filename = 'transcript.md') {
   const messages = mergeConsecutiveTurns(rawMessages);
   if (!messages.length) return null;
   const baseTitle = title || path.basename(filename || 'transcript.md', path.extname(filename || ''));
-  const sourceId = sha16(`${filename}:${rawText.slice(0, 512)}:${messages.length}`);
+  const sourceId = sha16(`${filename}:${rawText}:${messages.length}`);
   return {
     harness: 'markdown',
     harnessLabel: HARNESS_META.markdown.label,
@@ -772,7 +772,7 @@ export function parseUploadedExport(rawText, filename = 'export.json') {
             time: toIso(m.timestamp || m.createdAt || m.created_at),
           })));
           if (messages.length) {
-            const sourceId = sha16(`${filename}:${text.slice(0, 512)}`);
+            const sourceId = sha16(`${filename}:${text}`);
             return [{
               harness: 'g0dm0d3',
               harnessLabel: 'JSON Transcript',
@@ -791,7 +791,7 @@ export function parseUploadedExport(rawText, filename = 'export.json') {
         const single = parseG0dExport(parsed)
           || parseChatGptConversation(parsed)
           || parseClaudeWebConversation(parsed)
-          || parseGeminiJson(text, { sourceId: sha16(`${filename}:${text.slice(0, 512)}`) });
+          || parseGeminiJson(text, { sourceId: sha16(`${filename}:${text}`) });
         if (single) return [single];
         if (Array.isArray(parsed.conversations)) {
           const chats = [];

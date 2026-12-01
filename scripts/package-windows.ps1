@@ -16,7 +16,7 @@ Remove-Item -Recurse -Force $StageDir -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $OutDir, $RuntimeDir | Out-Null
 
 # 1. Bundle zero-dependency runtime assets
-foreach ($dir in @('src', 'public', 'bin', 'fixtures')) {
+foreach ($dir in @('src', 'public', 'bin', 'fixtures', 'bench', 'data')) {
   $srcPath = Join-Path $Root $dir
   if (Test-Path $srcPath) {
     Copy-Item -Recurse -Force $srcPath (Join-Path $RuntimeDir $dir)

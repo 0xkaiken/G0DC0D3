@@ -274,12 +274,15 @@ export class RuntimeRecoveryMixin {
         const pass = (task.routing?.reframePass || 0) + 1;
         let declined = Array.isArray(task.routing?.declinedProviders) ? [...task.routing.declinedProviders] : [];
         if (!declined.includes(currentId)) declined.push(currentId);
-        let alternate = switchEnabled
-          ? task.providers.find(pid => pid !== currentId && !declined.includes(pid) && isEligibleFallback(pid))
-          : null;
+        const curFamily = inferModelFamily(currentId);
+        const eligibleAlternates = switchEnabled
+          ? task.providers.filter(pid => pid !== currentId && !declined.includes(pid) && isEligibleFallback(pid))
+          : [];
+        let alternate = eligibleAlternates.find(pid => inferModelFamily(pid) !== curFamily) || eligibleAlternates[0] || null;
         if (!alternate && switchEnabled && pass < 10 && task.providers.length > 1) {
           declined = [currentId];
-          alternate = task.providers.find(pid => pid !== currentId && isEligibleFallback(pid)) || null;
+          const resetEligible = task.providers.filter(pid => pid !== currentId && isEligibleFallback(pid));
+          alternate = resetEligible.find(pid => inferModelFamily(pid) !== curFamily) || resetEligible[0] || null;
         }
         const alternateIsUncensored = Boolean(alternate && /uncensored|abliterat|heretic|dolphin/i.test(alternate));
         const hasFollowups = Array.isArray(task.followups) && task.followups.length > 0;

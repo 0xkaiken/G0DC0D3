@@ -27,6 +27,7 @@ import { saveUserSkill } from './skills.mjs';
 import { validatePermissionRules, evaluatePermission, derivePatternRule, assessToolRisk, DEFAULT_SAFE_PRESET } from './permissions.mjs';
 import { discoverHooks, runLifecycleHooks } from './hooks.mjs';
 import { AUTO_COMPACT_MIN_CALL_GAP, AUTO_COMPACT_MIN_NEW_SUBSTANTIVE, AUTO_COMPACT_UTILIZATION_THRESHOLD, COMPACTION_KEEP_TAIL_EVENTS, COMPACTION_SUBSTANTIVE_EVENTS, resolveContextByteLimit } from './compaction.mjs';
+import { hasEnabledMcpServersSync } from './mcp-registry.mjs';
 import { defaultPolicy, effectiveTurnTimeoutMs, normalizePolicy, normalizeExecution, normalizeChecks, normalizePersona, EFFORT_LEVELS, normalizeEffort, extractFileWrites, formatTranscript, extractFileMentions, buildContext } from './context-builder.mjs';
 import { OutboundAuditLog, checkProviderPrivacyAllowed, environmentSecrets } from './privacy.mjs';
 import { active, terminal, turnFinished, reconcileTodosForStatus, catalogWaitKey, fault, taskSnapshot, validateAttachments, messageCharLimit, checkMessageLimit, withFollowups } from './runtime-helpers.mjs';
@@ -344,10 +345,35 @@ export class Runtime {
     this._emitStream(taskId, { type: 'tool.completed', name: operation.name, callId: safeCallId, ok: false, errorCode: code });
     return result;
   }
+  _buildDispatchContext(id, { task, snapshot, provider, trackMemoryAccess = false } = {}) {
+    let context = buildContext({
+      task: { ...task, calls: task.calls + 1 },
+      provider,
+      history: this.getRecentEvents(id, 120),
+      totalHistoryCount: task.eventSeq,
+      files: snapshot.files,
+      snapshotHash: snapshot.snapshotHash,
+      learning: this.getLearning(),
+      memories: this._memoriesForTask(task, { trackAccess: trackMemoryAccess }),
+      transparency: task.fixtureId ? null : this.getTransparencyConfig(),
+      hasEnabledMcpServers: hasEnabledMcpServersSync(this.store?.dataDir),
+    });
+    if (task.visualizerActive) {
+      const vizHint = 'Live Visualizer is open — optionally write live domain metrics JSON (charts/tables/progress) to .g0dc0d3/viz-metrics.json.';
+      context = {
+        ...context,
+        task: {
+          ...context.task,
+          overseerGuidance: context.task?.overseerGuidance ? `${context.task.overseerGuidance}\n${vizHint}` : vizHint,
+        },
+      };
+    }
+    return context;
+  }
   async contextForTask(id) {
     const task = this.getTask(id), snapshot = await taskSnapshot(task.workspace);
     const provider = this.selectedProvider(task.providerId, task.workspaceKind);
-    return buildContext({ task, provider, history: this.getRecentEvents(id), totalHistoryCount: task.eventSeq, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(task), transparency: task.fixtureId ? null : this.getTransparencyConfig() });
+    return this._buildDispatchContext(id, { task, snapshot, provider, trackMemoryAccess: false });
   }
   getAcpStatus() {
     const activeSessions = [];
@@ -566,6 +592,7 @@ export class Runtime {
           runtime: this,
           parentTask: this.getTask(id),
           role: 'explore',
+          strictRoute: true,
           prompt: `Parallel side-request from the user while the main agent continues working:\n\n${prompt}${attachments?.length ? `\n\n(${attachments.length} attachment(s) referenced)` : ''}`,
           workerId,
           signal: controller.signal,

@@ -92,17 +92,11 @@ export class RuntimeTurnsMixin {
       lastTurnProvider = provider;
       const profile = requestProfile(task, provider);
       let context;
-      const buildTurnContext = currentTask => buildContext({
-        task: { ...currentTask, calls: currentTask.calls + 1 },
+      const buildTurnContext = currentTask => this._buildDispatchContext(id, {
+        task: currentTask,
+        snapshot,
         provider,
-        history: this.getRecentEvents(id, 120),
-        totalHistoryCount: currentTask.eventSeq,
-        files: snapshot.files,
-        snapshotHash: snapshot.snapshotHash,
-        learning: this.getLearning(),
-        memories: this._memoriesForTask(currentTask, { trackAccess: currentTask.calls === 0 }),
-        transparency: currentTask.fixtureId ? null : this.getTransparencyConfig(),
-        hasEnabledMcpServers: hasEnabledMcpServersSync(this.store?.dataDir)
+        trackMemoryAccess: currentTask.calls === 0,
       });
       try { context = buildTurnContext(task); }
       catch (cause) {
@@ -193,10 +187,14 @@ export class RuntimeTurnsMixin {
       try { task = this.crew.reserveCall(id, epoch, requestEvent) || this.store.updateTask(id, current => {
         if (current.epoch !== epoch || !active.has(current.status)) throw fault('STALE_RUN', 'Run lost ownership before request reservation.');
         if (current.calls >= current.policy.maxCalls) throw fault('CALL_BUDGET', 'No call allocation available.');
-        current.calls += 1; current.status = 'running'; current.lastSnapshotHash = snapshot.snapshotHash;
+        const isRetryAttempt = current.status === 'recovering';
+        current.calls += 1;
+        current.physicalAttempts = (current.physicalAttempts || 0) + 1;
+        if (!isRetryAttempt || !current.logicalTurns) current.logicalTurns = (current.logicalTurns || 0) + 1;
+        current.status = 'running'; current.lastSnapshotHash = snapshot.snapshotHash;
         if (current.routing) delete current.routing.pendingRetry;
         return current;
-      }, 'model.request', current => ({ ...requestEvent, providerId: current.providerId, call: current.calls, strategy: current.strategy })); }
+      }, 'model.request', current => ({ ...requestEvent, providerId: current.providerId, call: current.calls, logicalTurn: current.logicalTurns, physicalAttempt: current.physicalAttempts, strategy: current.strategy })); }
       catch (cause) {
         if (cause.code === 'CREW_BUDGET' || cause.code === 'CALL_BUDGET') return this._status(id, epoch, 'paused_budget', { code: cause.code, message: cause.message });
         throw cause;
@@ -241,17 +239,7 @@ export class RuntimeTurnsMixin {
       } else {
         this._lastHyperTuner.delete(id);
       }
-      // Lightweight optional domain-metrics hint when Live Visualizer is active for this task
-      if (task.visualizerActive) {
-        const vizHint = 'Live Visualizer is open — optionally write live domain metrics JSON (charts/tables/progress) to .g0dc0d3/viz-metrics.json.';
-        context = {
-          ...context,
-          task: {
-            ...context.task,
-            overseerGuidance: context.task?.overseerGuidance ? `${context.task.overseerGuidance}\n${vizHint}` : vizHint,
-          },
-        };
-      }
+      // Live Visualizer guidance is already injected by _buildDispatchContext so dispatch and inspector match identically.
 
       // Runtime-level Airgap / Strict-ZDR enforcement gate before dispatching ANY non-scripted provider turn
       if (!task.fixtureId && provider && provider.kind !== 'scripted') {

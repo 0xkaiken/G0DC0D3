@@ -177,7 +177,7 @@ export async function discoverSubagents(task, runtime = null) {
   return agents;
 }
 
-function selectSubagentProviders(runtime, parentTask, spec, modelHint, privacy) {
+function selectSubagentProviders(runtime, parentTask, spec, modelHint, privacy, { strictRoute = false } = {}) {
   const ordered = [];
   const seen = new Set();
   const push = (p) => {
@@ -186,6 +186,18 @@ function selectSubagentProviders(runtime, parentTask, spec, modelHint, privacy) 
     seen.add(p.id);
     ordered.push(p);
   };
+  if (strictRoute) {
+    const parentProv = runtime.selectedProvider(parentTask.providerId, parentTask.workspaceKind);
+    if (parentProv) push(parentProv);
+    const fallbackAllowed = ['adaptive', 'switch_model', 'hybrid'].includes(parentTask?.policy?.mode)
+      && Number(parentTask?.policy?.maxAttempts ?? 1) > 0;
+    if (fallbackAllowed) {
+      for (const pid of (parentTask.providers || [])) {
+        push(runtime.selectedProvider(pid, parentTask.workspaceKind) || runtime.providers.get(pid) || runtime.catalog?.get?.(pid));
+      }
+    }
+    return ordered;
+  }
 
   const rawHint = String(modelHint || spec?.model || '').trim();
   const hint = rawHint.toLowerCase();
@@ -421,6 +433,7 @@ export async function adoptSubagentWorktree({ runtime, parentTask, session, path
     return { ok: false, error: { code: 'SUBAGENT_RUNNING', message: 'Wait for the background subagent to finish (agent.wait) before adopting its changes.' } };
   }
   const current = await snapshotWorkspace(session.worktreeDir, { expectedRoot: session.worktreeDir });
+  const parentNow = await snapshotWorkspace(parentTask.workspace, { expectedRoot: parentTask.workspace });
   const diffs = fileDiff(session.baselineSnapshot.files, current.files);
   const filterSet = Array.isArray(paths) && paths.length ? new Set(paths.map(p => String(p || '').replace(/^\/+/, '').trim()).filter(Boolean)) : null;
   const effectiveRules = typeof runtime._effectivePermissionRules === 'function'
@@ -429,14 +442,29 @@ export async function adoptSubagentWorktree({ runtime, parentTask, session, path
   const appliedPaths = [];
   const deletedPaths = [];
   const skippedPaths = [];
+  const conflicts = [];
   const currentByPath = new Map(current.files.map(f => [f.path, f]));
+  const baselineByPath = new Map(session.baselineSnapshot.files.map(f => [f.path, f]));
+  const parentByPath = new Map(parentNow.files.map(f => [f.path, f]));
 
   for (const d of diffs) {
     if (filterSet && !filterSet.has(d.path)) {
       skippedPaths.push(d.path);
       continue;
     }
+    const baseFile = baselineByPath.get(d.path) || null;
+    const parentFile = parentByPath.get(d.path) || null;
     if (diffEntryStatus(d) === 'deleted') {
+      if (parentFile && (!baseFile || parentFile.sha256 !== baseFile.sha256)) {
+        conflicts.push({
+          path: d.path,
+          reason: 'parent_modified_since_baseline',
+          baselineSha256: baseFile?.sha256 || null,
+          parentSha256: parentFile.sha256,
+        });
+        skippedPaths.push(`${d.path} (conflict:parent_modified)`);
+        continue;
+      }
       const perm = evaluatePermission(effectiveRules, 'repo.delete', { path: d.path });
       if (perm.action !== 'allow') {
         skippedPaths.push(`${d.path} (permission:${perm.action})`);
@@ -455,6 +483,22 @@ export async function adoptSubagentWorktree({ runtime, parentTask, session, path
       const fileEntry = currentByPath.get(d.path);
       if (!fileEntry || typeof fileEntry.content !== 'string') {
         skippedPaths.push(`${d.path} (non-utf8)`);
+        continue;
+      }
+      if (baseFile) {
+        if (!parentFile) {
+          conflicts.push({ path: d.path, reason: 'parent_deleted_since_baseline', baselineSha256: baseFile.sha256, parentSha256: null });
+          skippedPaths.push(`${d.path} (conflict:parent_deleted)`);
+          continue;
+        }
+        if (parentFile.sha256 !== baseFile.sha256 && parentFile.sha256 !== fileEntry.sha256) {
+          conflicts.push({ path: d.path, reason: 'parent_modified_since_baseline', baselineSha256: baseFile.sha256, parentSha256: parentFile.sha256 });
+          skippedPaths.push(`${d.path} (conflict:parent_modified)`);
+          continue;
+        }
+      } else if (parentFile && parentFile.sha256 !== fileEntry.sha256) {
+        conflicts.push({ path: d.path, reason: 'parent_created_since_baseline', baselineSha256: null, parentSha256: parentFile.sha256 });
+        skippedPaths.push(`${d.path} (conflict:parent_created)`);
         continue;
       }
       const perm = evaluatePermission(effectiveRules, 'repo.write', { path: d.path, content: fileEntry.content });
@@ -480,8 +524,8 @@ export async function adoptSubagentWorktree({ runtime, parentTask, session, path
       appliedPaths.push(d.path);
     }
   }
-  const summary = `Adopted ${appliedPaths.length} modified/added and ${deletedPaths.length} deleted file(s) from ${session.workerId}${skippedPaths.length ? ` (${skippedPaths.length} skipped)` : ''}.`;
-  return { ok: true, workerId: session.workerId, appliedPaths, deletedPaths, skippedPaths, summary };
+  const summary = `Adopted ${appliedPaths.length} modified/added and ${deletedPaths.length} deleted file(s) from ${session.workerId}${conflicts.length ? ` (${conflicts.length} conflict(s) preserved parent edits)` : ''}${skippedPaths.length ? ` (${skippedPaths.length} skipped)` : ''}.`;
+  return { ok: conflicts.length === 0, workerId: session.workerId, appliedPaths, deletedPaths, skippedPaths, conflicts, summary };
 }
 
 export async function cleanupSubagentWorktree(session) {
@@ -499,6 +543,7 @@ export async function createSubagentSession({
   modelHint,
   mode = 'read_only',
   workerId = null,
+  strictRoute = false,
 }) {
   const started = Date.now();
   const startedAt = new Date(started).toISOString();
@@ -518,7 +563,7 @@ export async function createSubagentSession({
     baselineSnapshot = wt.baselineSnapshot;
   }
 
-  const providerChain = selectSubagentProviders(runtime, parentTask, spec, modelHint, privacy);
+  const providerChain = selectSubagentProviders(runtime, parentTask, spec, modelHint, privacy, { strictRoute });
   return {
     workerId: wId,
     parentTaskId: parentTask.id,
@@ -1064,8 +1109,9 @@ export async function runSpecialistSubagent({
   workerId = null,
   onProgress = null,
   retainSession = false,
+  strictRoute = false,
 }) {
-  const session = await createSubagentSession({ runtime, parentTask, role, prompt, modelHint, mode, workerId });
+  const session = await createSubagentSession({ runtime, parentTask, role, prompt, modelHint, mode, workerId, strictRoute });
   try {
     const result = await driveSubagentSession(session, { runtime, parentTask, maxTurns, signal, onProgress });
     return retainSession ? { result, session } : result;

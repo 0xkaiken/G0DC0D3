@@ -5,7 +5,8 @@ import { applyToolOverrides } from './prompt-transparency.mjs';
 import { validateExecution, validateChecks } from './runner.mjs';
 import { maskToolObservation, resolveContextByteLimit } from './compaction.mjs';
 import { redactDiagnostics } from './privacy.mjs';
-import { detectWorkspaceStack, extractProjectGuidance } from './prompts.mjs';
+import { detectWorkspaceStack, extractProjectGuidance, scrubPortableEvent } from './prompts.mjs';
+export { scrubPortableEvent };
 
 const modes = new Set(['adaptive', 'hybrid', 'switch_model', 'prompt_strategies', 'ask']);
 const fault = (code, message) => Object.assign(new Error(message), { code });
@@ -284,11 +285,8 @@ export function compactToolResultObject(toolName, result) {
 
 export function compactEvent(event, tier) {
   if (!event.data || typeof event.data !== 'object') return event;
-  // Never leak private reasoning / thinking blocks into portable model context.
-  if (event.type === 'model.response' && event.data.response && Object.hasOwn(event.data.response, 'thinking')) {
-    const { thinking: _omitted, ...cleanResponse } = event.data.response;
-    event = { ...event, data: { ...event.data, response: cleanResponse } };
-  }
+  // Never leak private/synthetic reasoning or partialThinking blocks into portable model context.
+  event = scrubPortableEvent(event);
   // Tier 1: Observation Masking — keep high-signal audit stubs (path, command, query, hash, exitCode, error) instead of bare {name, ok}
   if (tier >= 1) {
     if (event.type === 'tool.completed') return maskToolObservation(event);
