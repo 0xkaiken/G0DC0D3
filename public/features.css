@@ -13,6 +13,7 @@ svg.model-brand-icon {
 }
 svg.model-brand-icon.is-fill {
   fill: currentColor;
+  fill-rule: evenodd;
   stroke: none;
 }
 svg.model-brand-icon.is-stroke {
