@@ -6,7 +6,7 @@ import { inferModelFamily, bestStrategyForFamily, providerObservedStats } from '
 import { adviseUnblock } from './overseer.mjs';
 import { classifyPromptDomain } from './ultra-router.mjs';
 import { reframe as reframeObjective, rewritePrompt } from './reframe.mjs';
-import { normalizeEffort } from './context-builder.mjs';
+import { effectiveTurnTimeoutMs, normalizeEffort } from './context-builder.mjs';
 import { catalogWaitKey } from './runtime-helpers.mjs';
 
 export class RuntimeRecoveryMixin {
@@ -783,6 +783,15 @@ export class RuntimeRecoveryMixin {
       const fromTier = providerTier(provider);
       const toTier = next.tier || providerTier(this.providers.get(next.id));
       const escalated = Boolean(next.escalated);
+      const effectiveTimeoutMs = effectiveTurnTimeoutMs(task);
+      const elapsedMs = Number.isFinite(incident?.durationMs) ? Math.round(incident.durationMs) : undefined;
+      const lastProgress = typeof this._lastProgressSummary === 'function' ? this._lastProgressSummary(id) : undefined;
+      const deadlineSec = Math.round(effectiveTimeoutMs / 1000);
+      const elapsedSec = Number.isFinite(elapsedMs) ? Math.round(elapsedMs / 1000) : null;
+      const isTimeoutCode = /TIMEOUT|ETIMEDOUT/i.test(String(incident?.code || ''));
+      const reasonDetail = isTimeoutCode
+        ? `Timed out${elapsedSec !== null ? ` after ${elapsedSec}s` : ''} (deadline ${deadlineSec}s); switching to fallback.`
+        : `${incident?.message ? String(incident.message).slice(0, 120) : String(incident?.code || 'Provider incident').replace(/_/g, ' ')} (deadline ${deadlineSec}s).`;
       if (escalated) {
         this.store.appendEvent(id, 'routing.escalated', { from: task.providerId, fromTier, to: next.id, toTier, diagnosis: diagnosis.category, reason: incident.code, score: next.score });
       }
@@ -792,15 +801,38 @@ export class RuntimeRecoveryMixin {
         current.routing.excursion = { providerId: next.id, from: task.providerId, category: diagnosis.category, startedCall: current.calls, snapshotHash: current.lastSnapshotHash, ...(escalated ? { escalated: true, fromTier, toTier } : {}) };
         current.stallSignature = null; current.stallTurns = 0;
         return current;
-      }, 'model.switched', { from: task.providerId, to: next.id, reason: incident.code, diagnosis: diagnosis.category, score: next.score, samples: next.samples, confidence: next.confidence, ...(escalated ? { escalated: true, fromTier, toTier } : {}) });
+      }, 'model.switched', {
+        from: task.providerId,
+        to: next.id,
+        reason: incident.code,
+        reasonDetail,
+        diagnosis: diagnosis.category,
+        effectiveTimeoutMs,
+        ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+        ...(lastProgress ? { lastProgress } : {}),
+        score: next.score,
+        samples: next.samples,
+        confidence: next.confidence,
+        ...(escalated ? { escalated: true, fromTier, toTier } : {}),
+      });
     }
     const shouldSwitch = task.policy.mode === 'switch_model' || (task.policy.mode === 'hybrid' && task.recoveries % 2 === 0);
     if (shouldSwitch) {
       if (task.providers.length === 1 && task.policy.mode === 'switch_model') return this._status(id, epoch, 'blocked', { code: 'NO_FALLBACK', message: 'No alternate provider configured.' });
-      if (task.providers.length > 1) this.store.updateTask(id, current => {
-        current.providerIndex = (current.providerIndex + 1) % current.providers.length;
-        current.providerId = current.providers[current.providerIndex]; return current;
-      }, 'model.switched', current => ({ from: task.providerId, to: current.providerId, reason: incident.code }));
+      if (task.providers.length > 1) {
+        const effectiveTimeoutMs = effectiveTurnTimeoutMs(task);
+        const lastProgress = typeof this._lastProgressSummary === 'function' ? this._lastProgressSummary(id) : undefined;
+        this.store.updateTask(id, current => {
+          current.providerIndex = (current.providerIndex + 1) % current.providers.length;
+          current.providerId = current.providers[current.providerIndex]; return current;
+        }, 'model.switched', current => ({
+          from: task.providerId,
+          to: current.providerId,
+          reason: incident.code,
+          effectiveTimeoutMs,
+          ...(lastProgress ? { lastProgress } : {}),
+        }));
+      }
     }
   }
 }

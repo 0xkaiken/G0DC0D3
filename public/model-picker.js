@@ -276,11 +276,27 @@ function modelSelectionLock(task) {
   return '';
 }
 
+function modelEligibilityReason(p, task) {
+  if (!p) return 'Unavailable';
+  if (p.available === false) return 'Unavailable';
+  const privEntry = typeof providerPrivacyEntry === 'function' ? providerPrivacyEntry(p.id) : null;
+  if (privEntry && privEntry.allowed === false) return privEntry.reason || (state.privacy?.settings?.localOnly ? 'Airgap blocked' : 'Blocked by privacy policy');
+  const isAirgapOn = Boolean(state.privacy?.settings?.localOnly);
+  const isLocalModel = p.tier === 'local' || p.kind === 'local' || p.id?.startsWith('ollama:') || p.id?.startsWith('local:');
+  if (isAirgapOn && !isLocalModel) return 'Airgap blocked';
+  const isConversation = !task || task.workspaceKind === 'conversation';
+  if (!isConversation && catalogId(p.id)) return 'Chats only';
+  if (!isConversation && (p.capabilities?.tools === false || p.supportsFunctionCalling === false)) return 'No tool support';
+  return '';
+}
+
 function pickerTask() { return pickerScope && selectedData?.task?.id === pickerScope ? selectedData.task : null; }
 function selectableModels(task) {
   const configured = state.providers.filter(p => p.available !== false && (task?.fixtureId || p.kind !== 'scripted'));
   const configuredIds = new Set(configured.map(p => p.id));
-  const catalog = !task || task.workspaceKind === 'conversation' ? veniceCatalog.models : [];
+  const catalog = !task || task.workspaceKind === 'conversation'
+    ? veniceCatalog.models.filter(m => m && m.available !== false)
+    : [];
   // The catalog and configured Venice connections can refer to the same model.
   const catalogModels = new Set(catalog.map(model => model.model));
   // Hide bare CLI subscription alias when per-model entries (e.g. codex-cli:gpt-5.4) are already present,
@@ -517,12 +533,12 @@ function renderModelPicker() {
       : isMeta ? 'Meta AI'
       : kindLabel(p.kind || 'http');
     const meta = metaOf(p);
-    const isAirgapOn = Boolean(state.privacy?.settings?.localOnly);
-    const isLocalModel = p.tier === 'local' || p.kind === 'local' || p.id?.startsWith('ollama:') || p.id?.startsWith('local:');
-    const airgapBlocked = isAirgapOn && !isLocalModel;
+    const ineligibleReason = modelEligibilityReason(p, task);
+    const airgapBlocked = ineligibleReason === 'Airgap blocked';
     const rawDetail = [
       connection,
       airgapBlocked ? 'Airgap blocked' : '',
+      !airgapBlocked ? ineligibleReason : '',
       p.customSlug ? 'Add custom OpenRouter model' : '',
       meta?.tier ? `Est. ${meta.tier}·${meta.intelligence}` : '',
       meta?.priceLabel || formatOpenRouterPrice(p.pricing) || '',
@@ -544,12 +560,12 @@ function renderModelPicker() {
     const brandIcon = modelBrandSvg(meta?.brand ? { ...p, meta } : p, 14);
     const brandName = window.G0DModelIcons ? window.G0DModelIcons.label(meta?.brand ? { ...p, meta } : p) : '';
     const isPinned = Boolean(window.G0DModelPriority?.isPinned?.(prioMode, p.id)) || meta?.preference === 'pin';
-    const canDrag = !query && !p.catalogAdd && !lock && !routeBusy;
+    const canDrag = !query && !p.catalogAdd && !lock && !routeBusy && !ineligibleReason;
     const pinLabel = `${isPinned ? 'Unpin' : 'Pin'} ${name} (${prioMode === 'godmode' ? 'GODMODƎ' : 'Regular'} order)`;
     const pinBtn = !p.catalogAdd
       ? `<button type="button" class="model-picker-pin${isPinned ? ' is-pinned' : ''}" data-picker-pin="${escapeHTML(p.id)}" aria-label="${escapeHTML(pinLabel)}" aria-pressed="${isPinned}" title="${isPinned ? 'Pinned to top · click to unpin' : 'Pin to top of this list'}">★</button>`
       : '';
-    return `<div class="model-picker-row${isPinned ? ' is-pinned' : ''}" draggable="${canDrag ? 'true' : 'false'}" data-picker-row-id="${escapeHTML(p.id)}">${canDrag ? '<span class="model-picker-drag" aria-hidden="true" title="Drag to reorder priority">⋮⋮</span>' : ''}<button type="button" id="model-picker-option-${i}" class="model-picker-option ${p.catalogAdd ? 'is-catalog-add' : ''}" role="option" aria-selected="${p.id === selected}" data-pick-model="${escapeHTML(p.id)}" ${lock || routeBusy ? 'disabled' : ''}><span class="model-picker-brand" aria-hidden="true" ${brandName ? `title="${escapeHTML(brandName)}"` : ''}>${brandIcon}</span><span class="model-picker-name"><strong>${escapeHTML(name)}</strong><small>${escapeHTML(detail)}</small></span><span class="model-picker-check ${p.catalogAdd ? 'is-add' : ''}" aria-hidden="true" ${badgeTitle ? `title="${escapeHTML(badgeTitle)}"` : ''}>${badge}</span></button>${pinBtn}</div>`;
+    return `<div class="model-picker-row${isPinned ? ' is-pinned' : ''}${ineligibleReason ? ' is-ineligible' : ''}" draggable="${canDrag ? 'true' : 'false'}" data-picker-row-id="${escapeHTML(p.id)}">${canDrag ? '<span class="model-picker-drag" aria-hidden="true" title="Drag to reorder priority">⋮⋮</span>' : ''}<button type="button" id="model-picker-option-${i}" class="model-picker-option ${p.catalogAdd ? 'is-catalog-add' : ''}${ineligibleReason ? ' is-ineligible' : ''}" role="option" aria-selected="${p.id === selected}" aria-disabled="${ineligibleReason ? 'true' : 'false'}" data-pick-model="${escapeHTML(p.id)}" ${lock || routeBusy || ineligibleReason ? 'disabled' : ''}><span class="model-picker-brand" aria-hidden="true" ${brandName ? `title="${escapeHTML(brandName)}"` : ''}>${brandIcon}</span><span class="model-picker-name"><strong>${escapeHTML(name)}</strong><small>${escapeHTML(detail)}</small></span><span class="model-picker-check ${p.catalogAdd ? 'is-add' : ''}" aria-hidden="true" ${badgeTitle ? `title="${escapeHTML(badgeTitle)}"` : ''}>${badge}</span></button>${pinBtn}</div>`;
   }).join('');
   const overflowNote = totalMatches > pickerModels.length
     ? `<p class="model-picker-empty model-picker-more">Showing top ${pickerModels.length} of ${totalMatches} models — type to filter…</p>`
@@ -622,6 +638,9 @@ async function selectModel(id, {scope = pickerScope, backup} = {}) {
   if (scope && task?.id !== scope) throw new Error('The selected chat changed. Open the model picker again.');
   const lock = modelSelectionLock(task);
   if (lock) throw new Error(lock);
+  const pickedProvider = providerById(id) || veniceCatalog.models.find(m => m.id === id);
+  const ineligible = pickedProvider ? modelEligibilityReason(pickedProvider, task) : '';
+  if (ineligible) throw new Error(`${pickedProvider.label || id} is not eligible here (${ineligible}).`);
   const previous = task ? taskProviders(task) : newConversationProviders();
   const pol = task ? RecoveryUI.policy(task) : RecoveryUI.policy(null);
   const godmodeOn = pol.mode !== 'ask' && (pol.maxAttempts || 0) > 0;
@@ -652,7 +671,7 @@ async function selectModel(id, {scope = pickerScope, backup} = {}) {
       const liveSet = new Set(liveProviders().map(p => p.id));
       const customNonCat = customStack.filter(other => !catalogId(other) && liveSet.has(other));
       if (customNonCat.length || allGroup?.providerIds?.length) {
-        fallbacks = [...new Set([...customNonCat, ...fallbacks, ...(allGroup?.providerIds || [])])].filter(other => other !== id && !catalogId(other));
+        fallbacks = [...new Set([...customNonCat, ...fallbacks, ...(allGroup?.providerIds || []).filter(other => liveSet.has(other))])].filter(other => other !== id && !catalogId(other) && liveSet.has(other));
       }
     }
   }

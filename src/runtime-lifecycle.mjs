@@ -1,7 +1,7 @@
 /* Extracted Runtime domain module: RuntimeLifecycleMixin */
 import { validateAnswerRace } from './answer-race.mjs';
 import { generateWittyChatTitle } from './title-gen.mjs';
-import { activeHistory, modelParameters, parametersFor } from './conversation-controls.mjs';
+import { activeHistory, modelParameters, parametersFor, sanitizeParametersForProviders } from './conversation-controls.mjs';
 import { isCatalogModel } from './venice-catalog.mjs';
 import { randomUUID } from 'node:crypto';
 import { join, resolve, sep } from 'node:path';
@@ -939,8 +939,10 @@ export class RuntimeLifecycleMixin {
     this.validateCatalogRoute(providerIds, task.workspaceKind);
     if (!Array.isArray(providerIds) || providerIds.length < 1 || providerIds.length > 10 || providerIds.some(providerId => typeof providerId !== 'string' || !this.selectedProvider(providerId, task.workspaceKind))) throw fault('INVALID_PROVIDER', 'Select 1–10 configured provider IDs.');
     if (task.workspaceKind === 'conversation' && providerIds.some(providerId => { const provider = this.selectedProvider(providerId, task.workspaceKind); return !provider.kind || provider.kind === 'scripted' || provider.available === false; })) throw fault('LIVE_PROVIDER_REQUIRED', 'Conversations require configured live models.');
-    for (const pid of providerIds) parametersFor(this.selectedProvider(pid, task.workspaceKind), task.generation);
     const selected = [...new Set(providerIds)];
+    const selectedProviders = selected.map(pid => this.selectedProvider(pid, task.workspaceKind)).filter(Boolean);
+    const sanitizedGen = sanitizeParametersForProviders(selectedProviders, task.generation || {});
+    const genChanged = sanitizedGen.deactivated.length > 0 || sanitizedGen.adjusted.length > 0;
     if (isActive) {
       const sameAsCurrent = selected[0] === task.providerId
         && Array.isArray(task.providers)
@@ -948,19 +950,21 @@ export class RuntimeLifecycleMixin {
         && selected.every((pid, idx) => pid === task.providers[idx]);
       return this.store.updateTask(id, current => {
         current.pendingProviders = sameAsCurrent ? null : selected;
+        if (genChanged && !sameAsCurrent) current.generation = sanitizedGen.generation;
         return current;
       }, 'providers.queued', sameAsCurrent
         ? { from: task.providers, to: null, providerId: task.providerId, cleared: true, source: 'owner' }
-        : { from: task.providers, to: selected, providerId: selected[0], source: 'owner' });
+        : { from: task.providers, to: selected, providerId: selected[0], ...(sanitizedGen.deactivated.length ? { deactivatedParameters: sanitizedGen.deactivated } : {}), source: 'owner' });
     }
     return this.store.updateTask(id, current => {
       current.providers = selected; current.providerId = selected[0]; current.providerIndex = 0;
       current.pendingProviders = null;
+      if (genChanged) current.generation = sanitizedGen.generation;
       current.routing = { primaryId: selected[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} };
       current.epoch += 1; current.blocker = null;
       current.status = answered ? 'completed' : current.status === 'queued' ? 'queued' : 'paused';
       return current;
-    }, 'providers.updated', { from: task.providers, to: selected, providerId: selected[0], source: 'owner' });
+    }, 'providers.updated', { from: task.providers, to: selected, providerId: selected[0], ...(sanitizedGen.deactivated.length ? { deactivatedParameters: sanitizedGen.deactivated } : {}), source: 'owner' });
   }
   async accept(id) {
     this.crew.assertIdle(id);

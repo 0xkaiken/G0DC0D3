@@ -91,6 +91,37 @@ export function parametersFor(provider, input) {
   return parameters;
 }
 
+/**
+ * Deactivate sampling keys unsupported by the target provider set (e.g. when switching
+ * from an API model with temperature set to a CLI subscription) and clamp supported
+ * numeric values into the intersected bounds rather than blocking Send.
+ */
+export function sanitizeParametersForProviders(providers = [], input = {}) {
+  const parameters = modelParameters(input);
+  const keys = Object.keys(parameters);
+  if (!keys.length) return { generation: {}, deactivated: [], adjusted: [] };
+  const list = (Array.isArray(providers) ? providers : [providers]).filter(Boolean);
+  if (!list.length) return { generation: parameters, deactivated: [], adjusted: [] };
+  const intersected = intersectParameterLimits(list.map(p => parameterLimits(p)));
+  const generation = {};
+  const deactivated = [];
+  const adjusted = [];
+  for (const [key, value] of Object.entries(parameters)) {
+    const field = intersected[key];
+    if (!field?.supported) {
+      deactivated.push(key);
+      continue;
+    }
+    let nextVal = value;
+    if (nextVal < field.min) nextVal = field.min;
+    if (nextVal > field.max) nextVal = field.max;
+    if (['max_tokens', 'seed', 'top_k'].includes(key)) nextVal = Math.round(nextVal);
+    if (nextVal !== value) adjusted.push({ key, from: value, to: nextVal });
+    generation[key] = nextVal;
+  }
+  return { generation, deactivated, adjusted };
+}
+
 // The immutable event ledger keeps every revision. Only the active branch is
 // included in the transcript, model context and subsequent build requests.
 export function activeHistory(task, events) {

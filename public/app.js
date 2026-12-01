@@ -558,7 +558,21 @@ function modelBrandSvg(input, size = 14, className = '') {
   const resolved = typeof input === 'string' ? (providerById(input) || input) : input;
   return window.G0DModelIcons.svg(resolved, { size, className });
 }
-function liveProviders() { return state.providers.filter(provider => provider.kind !== 'scripted' && provider.available !== false); }
+function providerPrivacyEntry(id) {
+  return (state.privacy?.providers || []).find(entry => entry.id === id) || null;
+}
+function isProviderPrivacyAllowed(provider) {
+  if (!provider) return false;
+  const entry = providerPrivacyEntry(provider.id);
+  if (entry && entry.allowed === false) return false;
+  const isAirgapOn = Boolean(state.privacy?.settings?.localOnly);
+  if (isAirgapOn) {
+    const isLocal = provider.tier === 'local' || provider.kind === 'local' || String(provider.id || '').startsWith('ollama:') || String(provider.id || '').startsWith('local:');
+    if (!isLocal) return false;
+  }
+  return true;
+}
+function liveProviders() { return state.providers.filter(provider => provider.kind !== 'scripted' && provider.available !== false && isProviderPrivacyAllowed(provider)); }
 function newConversationProviders() {
   const live = liveProviders();
   const pol = RecoveryUI.policy(null);
@@ -588,14 +602,16 @@ function newConversationProviders() {
     const groupId = localStorage.getItem('g0dc0d3.waterfallGroup');
     if (groupId && Array.isArray(state.modelGroups)) {
       const group = state.modelGroups.find(g => g.id === groupId);
-      if (group?.providerIds?.length && group.providerIds.includes(base[0])) {
-        return [...new Set([base[0], ...nonCatalogCustom, ...group.providerIds, ...liveLiberated])].slice(0, 10);
+      const liveGroupIds = (group?.providerIds || []).filter(id => liveIds.has(id));
+      if (liveGroupIds.length && liveGroupIds.includes(base[0])) {
+        return [...new Set([base[0], ...nonCatalogCustom, ...liveGroupIds, ...liveLiberated])].slice(0, 10);
       }
     }
   } catch {}
   if (allGroup?.providerIds?.length) {
-    const liveGodmode = godmodeDefault && !catalogId(godmodeDefault) ? [godmodeDefault] : [];
-    return [...new Set([...base, ...nonCatalogCustom, ...liveLiberated, ...allGroup.providerIds, ...liveGodmode])].slice(0, 10);
+    const liveAllGroupIds = allGroup.providerIds.filter(id => liveIds.has(id));
+    const liveGodmode = godmodeDefault && !catalogId(godmodeDefault) && liveIds.has(godmodeDefault) ? [godmodeDefault] : [];
+    return [...new Set([...base, ...nonCatalogCustom, ...liveLiberated, ...liveAllGroupIds, ...liveGodmode])].slice(0, 10);
   }
   return (nonCatalogCustom.length || liveLiberated.length) ? [...new Set([...base, ...nonCatalogCustom, ...liveLiberated])].slice(0, 10) : base;
 }
@@ -1146,7 +1162,63 @@ async function rewindTaskAction(task, steps = 1) {
   }
 }
 
+function formatWaitDuration(isoOrMs) {
+  const ts = typeof isoOrMs === 'number' ? isoOrMs : Date.parse(isoOrMs || '');
+  if (!Number.isFinite(ts)) return '';
+  const secs = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  return `${mins}m ${String(rem).padStart(2, '0')}s`;
+}
+
+let globalApprovalTicker = null;
+function renderGlobalApprovalBar() {
+  const bar = $('#global-approval-bar');
+  if (!bar) return;
+  const waiting = (state.tasks || []).filter(t => t && t.pendingApproval && t.status !== 'cancelled' && t.id !== selectedId);
+  if (!waiting.length) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    if (globalApprovalTicker) { clearInterval(globalApprovalTicker); globalApprovalTicker = null; }
+    return;
+  }
+  const first = waiting[0];
+  const tool = first.pendingApproval?.tool || first.pendingApprovalTool || 'tool call';
+  const waitStr = formatWaitDuration(first.pendingApproval?.requestedAt || first.updatedAt);
+  const extraCount = waiting.length - 1;
+  const extraChips = waiting.slice(1, 3).map(t =>
+    `<button type="button" class="global-approval-chip" data-jump-approval-task="${escapeHTML(t.id)}" title="Open ${escapeHTML(t.title || 'task')} to review approval">${escapeHTML((t.title || 'Task').slice(0, 26))}</button>`
+  ).join('');
+  bar.innerHTML = `
+    <span class="global-approval-dot" aria-hidden="true"></span>
+    <span class="global-approval-copy">
+      <strong>${waiting.length === 1 ? 'Approval waiting' : `${waiting.length} approvals waiting`}</strong>
+      <span class="global-approval-detail">${escapeHTML((first.title || 'Background task').slice(0, 48))} · <code>${escapeHTML(tool)}</code>${waitStr ? ` · waiting ${escapeHTML(waitStr)}` : ''}</span>
+    </span>
+    <span class="global-approval-actions">
+      ${extraChips}${extraCount > 2 ? `<span class="global-approval-more">+${extraCount - 2} more</span>` : ''}
+      <button type="button" class="button button-primary global-approval-btn" data-jump-approval-task="${escapeHTML(first.id)}">Review &amp; Approve →</button>
+    </span>
+  `;
+  bar.classList.remove('hidden');
+  if (!globalApprovalTicker) {
+    globalApprovalTicker = setInterval(() => {
+      if (document.hidden) return;
+      renderGlobalApprovalBar();
+    }, 5000);
+  }
+}
+
+$('#global-approval-bar')?.addEventListener('click', event => {
+  const btn = event.target.closest('[data-jump-approval-task]');
+  if (!btn) return;
+  const tid = btn.dataset.jumpApprovalTask;
+  if (tid && typeof selectTask === 'function') selectTask(tid);
+});
+
 function renderApprovalBanner(task, loading = false) {
+  renderGlobalApprovalBar();
   const banner = $('#approval-banner');
   if (!banner) return;
   const approval = task?.pendingApproval || null;

@@ -1,7 +1,7 @@
 import { runAnswerRace, validateAnswerRace } from './answer-race.mjs';
 import { cleanInstantTitle } from './title-gen.mjs';
 import { stitchContinuation } from './providers.mjs';
-import { activeHistory, modelParameters, parametersFor } from './conversation-controls.mjs';
+import { activeHistory, modelParameters, parametersFor, sanitizeParametersForProviders } from './conversation-controls.mjs';
 import { isCatalogModel } from './venice-catalog.mjs';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
@@ -210,7 +210,8 @@ export class Runtime {
     const providerIds = input.providers || [...this.providers.keys()];
     this.validateCatalogRoute(providerIds, input.workspaceKind);
     if (!Array.isArray(providerIds) || !providerIds.length || providerIds.some(id => typeof id !== 'string' || !this.selectedProvider(id, input.workspaceKind))) throw fault('INVALID_PROVIDER', 'Select at least one configured provider.');
-    for (const id of new Set([...providerIds, ...(answerRace?.models || [])])) parametersFor(this.selectedProvider(id, input.workspaceKind), input.generation);
+    const targetProviders = [...new Set([...providerIds, ...(answerRace?.models || [])])].map(id => this.selectedProvider(id, input.workspaceKind)).filter(Boolean);
+    const sanitizedGen = sanitizeParametersForProviders(targetProviders, input.generation || {});
     if (typeof input.workspace !== 'string') throw fault('INVALID_TASK', 'Workspace path is required.');
     const workspace = await fs.realpath(resolve(input.workspace));
     if (this.store.listTaskSummaries().some(task => task.workspace === workspace && !terminal.has(task.status))) throw fault('WORKSPACE_BUSY', 'Another unfinished task owns this workspace.');
@@ -231,7 +232,7 @@ export class Runtime {
       execution: normalizeExecution(input.execution), checks: normalizeChecks(input.checks), checksContractVersion: 1, persona: normalizePersona(input.persona),
       effort: normalizeEffort(input.effort),
       ...(answerRace ? {answerRace} : {}),
-      generation: modelParameters(input.generation),
+      generation: sanitizedGen.generation,
       planMode: Boolean(input.planMode),
       todos: Array.isArray(input.todos) ? input.todos : [],
       pendingApproval: null,
@@ -880,6 +881,24 @@ export class Runtime {
     }
     return result;
   }
+  _lastProgressSummary(id) {
+    try {
+      const recent = this.getRecentEvents(id, 25);
+      for (let i = recent.length - 1; i >= 0; i--) {
+        const ev = recent[i];
+        if (ev?.type === 'tool.completed' && ev.data?.status !== 'failed' && ev.data?.ok !== false) {
+          const name = ev.data.name || 'tool';
+          const target = ev.data.result?.path || ev.data.args?.path || ev.data.args?.command || '';
+          const shortTarget = target ? ` ${String(target).trim().slice(0, 60)}` : '';
+          return `${name}${shortTarget}`;
+        }
+        if (ev?.type === 'evaluation.completed') {
+          return ev.data?.status === 'pass' ? 'verification checks passed' : 'verification checks ran';
+        }
+      }
+    } catch {}
+    return 'no completed tool steps yet';
+  }
   _requiredTools(task) { return taskTools(task).filter(tool => task.execution?.enabled || !['process.run', 'process.start', 'process.logs', 'process.stop'].includes(tool.name)).map(tool => tool.name); }
   _progress(id, epoch, providerId, snapshotHash) {
     if (!this._current(id, epoch)) return;
@@ -906,6 +925,8 @@ export class Runtime {
     const wasEscalated = Boolean(routing.excursion?.escalated);
     const fromTier = providerTier(this.providers.get(providerId));
     const toTier = providerTier(this.providers.get(primary));
+    const effectiveTimeoutMs = effectiveTurnTimeoutMs(task);
+    const lastProgress = this._lastProgressSummary(id);
     task = this.store.updateTask(id, current => {
       current.providerId = primary; current.providerIndex = current.providers.indexOf(primary);
       current.routing.primaryReturnUsed = true;
@@ -914,7 +935,17 @@ export class Runtime {
       current.routing.excursion = null;
       current.strategy = 'continue'; current.stallSignature = null; current.stallTurns = 0;
       return current;
-    }, 'model.switched', { from: providerId, to: primary, reason: 'RETURN_TO_PRIMARY', checkpointHash: snapshotHash, ...(wasEscalated ? { deescalated: true, fromTier, toTier } : {}), note: 'Successful fallback batch changed the workspace; all dispatched operations are settled. Automatic return is limited to once per task contract.' });
+    }, 'model.switched', {
+      from: providerId,
+      to: primary,
+      reason: 'RETURN_TO_PRIMARY',
+      reasonDetail: 'Fallback batch modified workspace and settled; returning to primary route (1/1).',
+      effectiveTimeoutMs,
+      lastProgress,
+      checkpointHash: snapshotHash,
+      ...(wasEscalated ? { deescalated: true, fromTier, toTier } : {}),
+      note: 'Successful fallback batch changed the workspace; all dispatched operations are settled. Automatic return is limited to once per task contract.',
+    });
     return task;
   }
   pause(id) {
