@@ -676,6 +676,7 @@ body.artifact-open .task-workspace.workspace-compact,
 :root[data-theme="light"] .approval-risk.risk-low { background: #dff2e4; color: #1f6835; }
 :root[data-theme="light"] .approval-risk.risk-medium { background: #fbf0da; color: #8c5f11; }
 :root[data-theme="light"] .approval-risk.risk-high { background: #f9e1e6; color: #9e2238; }
+:root[data-theme="light"] .approval-risk.risk-critical { background: #ffe4e6; color: #881337; border-color: rgba(136, 19, 55, 0.3); }
 :root[data-theme="light"] .md-callout { background: #f6f4fa; }
 :root[data-theme="light"] .md-callout.callout-tip .md-callout-title { color: #1f6835; }
 :root[data-theme="light"] .md-callout.callout-warning .md-callout-title { color: #8c5f11; }
