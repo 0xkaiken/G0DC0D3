@@ -832,9 +832,15 @@ export class Runtime {
     }
     const { privacy, onOutbound, extraSecrets } = this.outboundOptions();
     const getPrivacy = () => this.getPrivacy().settings;
+    const getPermissionRules = () => {
+      if (taskId) {
+        try { return this._effectivePermissionRules(this.getTask(taskId)); } catch {}
+      }
+      return this._effectivePermissionRules(context?.task);
+    };
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => { child.abort(); reject(fault('PROVIDER_TIMEOUT', `Provider exceeded ${timeoutMs} ms.`)); }, timeoutMs); });
     const safeOnDelta = onDelta ? (delta => { if (!child.signal.aborted) onDelta(delta); }) : undefined;
-    const turnPromise = Promise.resolve().then(() => provider.turn(context, { signal: child.signal, turnTimeoutMs: timeoutMs, privacy, getPrivacy, onOutbound, extraSecrets, ...(profile ? { requestProfile: profile } : {}), ...(safeOnDelta ? { onDelta: safeOnDelta } : {}) }));
+    const turnPromise = Promise.resolve().then(() => provider.turn(context, { signal: child.signal, turnTimeoutMs: timeoutMs, privacy, getPrivacy, getPermissionRules, onOutbound, extraSecrets, ...(profile ? { requestProfile: profile } : {}), ...(safeOnDelta ? { onDelta: safeOnDelta } : {}) }));
     turnPromise.catch(() => {});
     try { return await Promise.race([turnPromise, stopped, timeout]); }
     finally {

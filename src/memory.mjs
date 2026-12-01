@@ -220,10 +220,34 @@ function polarityOf(text) {
  *  - High near-duplicate similarity (>= 0.74 combined trigram + token overlap), OR
  *  - Explicit preference reversal / replacement (`always X` vs `never X`, `use Y instead of X`).
  */
+const ENV_QUALIFIERS = new Map([
+  ['production', 'prod'], ['prod', 'prod'],
+  ['staging', 'staging'], ['stage', 'staging'],
+  ['development', 'dev'], ['dev', 'dev'],
+  ['test', 'test'], ['testing', 'test'], ['qa', 'qa'],
+  ['local', 'local'], ['sandbox', 'sandbox'], ['preview', 'preview'],
+]);
+
+function extractEnvQualifiers(text) {
+  const envs = new Set();
+  for (const tok of String(text || '').toLowerCase().split(/[^a-z0-9]+/)) {
+    const canon = ENV_QUALIFIERS.get(tok);
+    if (canon) envs.add(canon);
+  }
+  return envs;
+}
+
 export function detectSupersedes(candidate, existing) {
   if (!candidate || !existing || candidate.scope !== existing.scope) return false;
   const candText = `${candidate.title} ${candidate.content}`;
   const existText = `${existing.title} ${existing.content}`;
+  // Never let distinct environment memories (e.g. production vs staging) supersede each other.
+  const candEnvs = extractEnvQualifiers(candText);
+  const existEnvs = extractEnvQualifiers(existText);
+  if (candEnvs.size > 0 && existEnvs.size > 0) {
+    const sharesEnv = [...candEnvs].some(e => existEnvs.has(e));
+    if (!sharesEnv) return false;
+  }
   const jaccard = tokenJaccard(contentTokens(candText), contentTokens(existText));
   const tri = cosineMap(charTrigrams(candText), charTrigrams(existText));
   const combined = jaccard * 0.55 + tri * 0.45;

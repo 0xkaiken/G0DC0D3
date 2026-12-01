@@ -567,6 +567,9 @@ export class RuntimeLifecycleMixin {
       if (task.status === 'cancelled' || (isRunning && terminal.has(task.status))) {
         throw fault('TASK_TERMINAL', 'This task cannot receive parallel instructions.');
       }
+      if ((this._sidecars.get(id)?.size || 0) >= 3) {
+        throw fault('SIDECAR_LIMIT', 'Up to 3 parallel sidecars can run concurrently per task. Wait for one to finish.');
+      }
       const workerId = `sidecar-${randomUUID().slice(0, 8)}`;
       if (messageId) {
         let dupWorkerId = null;
@@ -587,8 +590,23 @@ export class RuntimeLifecycleMixin {
           return { task: this.getTask(id), queued: false, parallel: true, workerId: dupWorkerId, duplicate: true };
         }
       }
+      let sidecar;
+      try {
+        sidecar = await this.runParallelSidecar(id, message, validAttachments, { workerId });
+      } catch (err) {
+        if (messageId) {
+          try {
+            this.store.updateTask(id, current => {
+              if (Array.isArray(current.routing?.parallelMessages)) {
+                current.routing.parallelMessages = current.routing.parallelMessages.filter(item => !(item.id === messageId && item.workerId === workerId));
+              }
+              return current;
+            });
+          } catch {}
+        }
+        throw err;
+      }
       this.autopilot?.onUserMessage?.(id);
-      const sidecar = await this.runParallelSidecar(id, message, validAttachments, { workerId });
       return { task: this.getTask(id), queued: false, parallel: true, workerId: sidecar.workerId };
     }
 
@@ -922,7 +940,7 @@ export class RuntimeLifecycleMixin {
     this.crew.assertIdle(id);
     if (this.sourceChanges.busy(id)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
     const task = this.getTask(id);
-    if (task.pendingMessages?.length) throw fault('PENDING_MESSAGES', 'Resume or remove queued instructions before accepting the result.');
+    if (task.pendingMessages?.length || task.deferredMessages?.length) throw fault('PENDING_MESSAGES', 'Resume or remove queued instructions before accepting the result.');
     if (active.has(task.status) || this.runs.has(id) || this.broker.locks.has(id)) throw fault('TASK_ACTIVE', 'Pause and settle the task before accepting it.');
     if (task.status === 'cancelled' || task.status === 'completed') return task;
     const snapshot = await taskSnapshot(task.workspace);

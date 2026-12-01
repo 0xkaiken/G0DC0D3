@@ -330,12 +330,14 @@ export function createAcpPermissionHandler({
   workspace = null,
   planMode = false,
   permissionRules = null,
+  getPermissionRules = null,
   privacy = DEFAULT_PRIVACY_SETTINGS,
   onPermissionDecision = null,
 } = {}) {
-  const rules = effectiveAcpRules(permissionRules);
+  const resolveRules = () => effectiveAcpRules(typeof getPermissionRules === 'function' ? getPermissionRules() : permissionRules);
 
   return async (params = {}) => {
+    const rules = resolveRules();
     const toolCall = params.toolCall || {};
     const options = Array.isArray(params.options) ? params.options : [];
     const mappedTool = mapAcpKindToTool(toolCall);
@@ -493,12 +495,13 @@ export function createAcpSandboxHandlers({
   execution = { enabled: false, network: false, timeoutMs: 30000 },
   planMode = false,
   permissionRules = null,
+  getPermissionRules = null,
   privacy = DEFAULT_PRIVACY_SETTINGS,
   extraSecrets = null,
   onFileModified = null,
   onTerminalEvent = null,
 } = {}) {
-  const rules = effectiveAcpRules(permissionRules);
+  const resolveRules = () => effectiveAcpRules(typeof getPermissionRules === 'function' ? getPermissionRules() : permissionRules);
   const secrets = extraSecrets || environmentSecrets();
   const shouldRedact = privacy?.redactOutboundSecrets !== false;
   const terminals = new Map();
@@ -543,7 +546,7 @@ export function createAcpSandboxHandlers({
       if (!rel || rel === '.' || hasProtectedSegment(rel)) {
         throw Object.assign(new Error('Path is outside the scoped workspace.'), { code: -32001 });
       }
-      const verdict = evaluatePermission(rules, 'repo.read', { path: rel });
+      const verdict = evaluatePermission(resolveRules(), 'repo.read', { path: rel });
       if (verdict.action !== 'allow') {
         throw Object.assign(new Error(`Permission denied for read of ${rel}.`), { code: -32003 });
       }
@@ -584,7 +587,7 @@ export function createAcpSandboxHandlers({
       if (!rel || rel === '.' || hasProtectedSegment(rel)) {
         throw Object.assign(new Error('Write path is outside the scoped workspace.'), { code: -32001 });
       }
-      const verdict = evaluatePermission(rules, 'repo.write', { path: rel });
+      const verdict = evaluatePermission(resolveRules(), 'repo.write', { path: rel });
       if (verdict.action !== 'allow') {
         throw Object.assign(new Error(`Permission denied for write to ${rel}.`), { code: -32003 });
       }
@@ -641,7 +644,7 @@ export function createAcpSandboxHandlers({
 
       // Evaluate user rules against unquoted command (so prefix rules like `npm test*` match cleanly),
       // and always enforce HARD_DENY_SHELL_RULES against both unquoted and shell-quoted forms.
-      const v1 = evaluatePermission(rules, 'process.run', { command: unquotedCommand });
+      const v1 = evaluatePermission(resolveRules(), 'process.run', { command: unquotedCommand });
       const vHardQuoted = evaluatePermission(HARD_DENY_SHELL_RULES, 'process.run', { command: fullCommand });
       if (v1.action !== 'allow' || vHardQuoted.action === 'deny') {
         throw Object.assign(new Error('Permission denied for command.'), { code: -32003 });

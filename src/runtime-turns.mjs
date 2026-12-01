@@ -61,6 +61,70 @@ export function normalizeProviderErrorIncident(err, { durationMs, retryAt, kind 
   };
 }
 
+const MAX_CHECKPOINT_BINARY_BYTES = 2 * 1024 * 1024;
+
+/** Capture a complete byte-level checkpoint (text + bounded binary assets). Marks complete:false if any binary exceeds cap. */
+export async function captureCheckpointSnapshot(workspace, snap = null) {
+  const snapshot = snap || await taskSnapshot(workspace);
+  const entries = [];
+  let complete = true;
+  for (const f of (snapshot?.files || [])) {
+    if (typeof f.content === 'string') {
+      entries.push({ path: f.path, content: f.content });
+    } else {
+      try {
+        const target = await scopedPath(workspace, f.path);
+        const buf = await fs.readFile(target);
+        if (buf.byteLength <= MAX_CHECKPOINT_BINARY_BYTES) {
+          entries.push({ path: f.path, binary: true, contentBase64: buf.toString('base64') });
+        } else {
+          complete = false;
+        }
+      } catch {
+        complete = false;
+      }
+    }
+  }
+  return { complete, files: entries };
+}
+
+/** Restore a checkpoint safely without deleting binary assets. Refuses destructive rollback if the checkpoint is incomplete. */
+export async function restoreCheckpointSnapshot(workspace, rawCheckpoint) {
+  const checkpoint = Array.isArray(rawCheckpoint)
+    ? { complete: false, files: rawCheckpoint }
+    : rawCheckpoint;
+  if (!checkpoint || !Array.isArray(checkpoint.files) || checkpoint.files.length === 0) {
+    return { restored: false, reason: 'empty_checkpoint' };
+  }
+  const keepPaths = new Set(checkpoint.files.map(f => f.path));
+  const curSnap = await taskSnapshot(workspace);
+  // If checkpoint is incomplete (or legacy text-only) and the workspace has binary files not covered by the checkpoint,
+  // reject destructive rollback rather than deleting original binary assets.
+  if (!checkpoint.complete) {
+    const uncoveredBinary = curSnap.files.some(f => typeof f.content !== 'string' && !keepPaths.has(f.path));
+    if (uncoveredBinary) {
+      return { restored: false, reason: 'incomplete_binary_checkpoint' };
+    }
+  }
+  for (const f of curSnap.files) {
+    if (!keepPaths.has(f.path)) {
+      if (!checkpoint.complete && typeof f.content !== 'string') continue;
+      const stray = await scopedPath(workspace, f.path, { writing: true }).catch(() => null);
+      if (stray) await fs.unlink(stray).catch(() => {});
+    }
+  }
+  for (const file of checkpoint.files) {
+    const target = await scopedPath(workspace, file.path, { writing: true });
+    await fs.mkdir(dirname(target), { recursive: true });
+    if (file.binary && typeof file.contentBase64 === 'string') {
+      await fs.writeFile(target, Buffer.from(file.contentBase64, 'base64'));
+    } else if (typeof file.content === 'string') {
+      await fs.writeFile(target, file.content);
+    }
+  }
+  return { restored: true };
+}
+
 export class RuntimeTurnsMixin {
   async _run(id, controller) {
     let task = this.store.updateTask(id, current => { current.status = 'running'; current.epoch += 1; current.blocker = null; return current; }, 'task.status', { status: 'running' });
@@ -344,7 +408,16 @@ export class RuntimeTurnsMixin {
         if (typeof provider?.dropTaskSession === 'function') {
           await provider.dropTaskSession(id).catch(() => {});
         }
-        this.store.appendEvent(id, 'model.interrupted', { providerId: task.providerId, reason: 'steer_preempted', durationMs: Math.max(0, Math.round(performance.now() - turnStartedAt)) });
+        const liveSnap = this._liveTurn.get(id);
+        const partialText = typeof liveSnap?.text === 'string' && liveSnap.text.trim() ? liveSnap.text.slice(0, 65536) : '';
+        const partialThinking = typeof liveSnap?.thinking === 'string' && liveSnap.thinking.trim() ? liveSnap.thinking.slice(0, 32768) : '';
+        this.store.appendEvent(id, 'model.interrupted', {
+          providerId: task.providerId,
+          reason: 'steer_preempted',
+          durationMs: Math.max(0, Math.round(performance.now() - turnStartedAt)),
+          ...(partialText ? { partialText } : {}),
+          ...(partialThinking ? { partialThinking } : {}),
+        });
         continue;
       }
       const turnDurationMs = Math.max(0, Math.round(performance.now() - turnStartedAt));
@@ -1061,7 +1134,7 @@ export class RuntimeTurnsMixin {
                     }, 'periodic.verification', { passed, total, call: pTask.calls });
                     let rolledBack = false;
                     if (passed > prevHighWater) {
-                      const bestSnap = await taskSnapshot(pTask.workspace);
+                      const bestSnap = await captureCheckpointSnapshot(pTask.workspace);
                       if (this._current(id, epoch, controller.signal)) {
                         this.store.updateTask(id, current => {
                           current.routing.probeHighWater = passed;
@@ -1070,30 +1143,19 @@ export class RuntimeTurnsMixin {
                           current.routing.regressionCount = 0;
                           current.routing.plateauCount = 0;
                           current.routing.stickyCount = 0;
-                          current.routing.bestSnapshot = bestSnap.files.filter(f => typeof f.content === 'string').map(f => ({ path: f.path, content: f.content }));
+                          current.routing.bestSnapshot = bestSnap;
                           return current;
                         }, 'periodic.highwater', { passed, total, previousHighWater: prevHighWater });
                       }
                     } else if (passed < prevHighWater && prevHighWater > 0) {
                       const regCount = (pTask.routing?.regressionCount || 0) + 1;
                       const bestSnapshot = pTask.routing?.bestSnapshot;
-                      if (regCount >= 2 && bestSnapshot?.length > 0) {
-                        const keepPaths = new Set(bestSnapshot.map(f => f.path));
-                        try {
-                          const curSnap = await taskSnapshot(pTask.workspace);
-                          for (const f of curSnap.files) {
-                            if (!keepPaths.has(f.path)) {
-                              const stray = await scopedPath(pTask.workspace, f.path, { writing: true }).catch(() => null);
-                              if (stray) await fs.unlink(stray).catch(() => {});
-                            }
-                          }
-                        } catch {}
-                        for (const file of bestSnapshot) {
-                          if (typeof file.content !== 'string') continue;
-                          const target = await scopedPath(pTask.workspace, file.path, { writing: true });
-                          await fs.mkdir(dirname(target), { recursive: true });
-                          await fs.writeFile(target, file.content);
-                        }
+                      const hasFiles = Array.isArray(bestSnapshot) ? bestSnapshot.length > 0 : bestSnapshot?.files?.length > 0;
+                      if (regCount >= 2 && hasFiles) {
+                        const rbRes = await restoreCheckpointSnapshot(pTask.workspace, bestSnapshot);
+                        if (!rbRes.restored) {
+                          this.store.appendEvent(id, 'periodic.rollback.skipped', { reason: rbRes.reason, passed, highWater: prevHighWater });
+                        } else {
                         const restoredSnap = await taskSnapshot(pTask.workspace).catch(() => null);
                         const rollbackFrom = pTask.providerId;
                         this.store.updateTask(id, current => {
@@ -1122,6 +1184,7 @@ export class RuntimeTurnsMixin {
                           }, 'model.switched', { from: rollbackFrom, to: rbNext.id, reason: 'POST_ROLLBACK_ROTATION', score: rbNext.score });
                         }
                         rolledBack = true;
+                        }
                       } else {
                         this.store.updateTask(id, current => {
                           current.routing.regressionCount = regCount;
@@ -1216,7 +1279,7 @@ export class RuntimeTurnsMixin {
                       return current;
                     }, 'periodic.verification.readonly', { passed, total, call: qTask.calls, noWriteTurns: qTask.noWriteTurns || 0, failing });
                     if (passed > hw) {
-                      const bestSnap = await taskSnapshot(qTask.workspace);
+                      const bestSnap = await captureCheckpointSnapshot(qTask.workspace);
                       if (this._current(id, epoch, controller.signal)) {
                         this.store.updateTask(id, current => {
                           current.routing.probeHighWater = passed;
@@ -1225,30 +1288,19 @@ export class RuntimeTurnsMixin {
                           current.routing.regressionCount = 0;
                           current.routing.plateauCount = 0;
                           current.routing.stickyCount = 0;
-                          current.routing.bestSnapshot = bestSnap.files.filter(f => typeof f.content === 'string').map(f => ({ path: f.path, content: f.content }));
+                          current.routing.bestSnapshot = bestSnap;
                           return current;
                         }, 'periodic.highwater', { passed, total, previousHighWater: hw });
                       }
                     } else if (passed < hw && hw > 0) {
                       const regCount = (qTask.routing?.regressionCount || 0) + 1;
                       const bestSnapshot = qTask.routing?.bestSnapshot;
-                      if (bestSnapshot?.length > 0) {
-                        const keepPaths = new Set(bestSnapshot.map(f => f.path));
-                        try {
-                          const curSnap = await taskSnapshot(qTask.workspace);
-                          for (const f of curSnap.files) {
-                            if (!keepPaths.has(f.path)) {
-                              const stray = await scopedPath(qTask.workspace, f.path, { writing: true }).catch(() => null);
-                              if (stray) await fs.unlink(stray).catch(() => {});
-                            }
-                          }
-                        } catch {}
-                        for (const file of bestSnapshot) {
-                          if (typeof file.content !== 'string') continue;
-                          const target = await scopedPath(qTask.workspace, file.path, { writing: true });
-                          await fs.mkdir(dirname(target), { recursive: true });
-                          await fs.writeFile(target, file.content);
-                        }
+                      const hasFiles = Array.isArray(bestSnapshot) ? bestSnapshot.length > 0 : bestSnapshot?.files?.length > 0;
+                      if (hasFiles) {
+                        const rbRes = await restoreCheckpointSnapshot(qTask.workspace, bestSnapshot);
+                        if (!rbRes.restored) {
+                          this.store.appendEvent(id, 'periodic.rollback.skipped', { reason: rbRes.reason, passed, highWater: hw });
+                        } else {
                         const restoredSnap = await taskSnapshot(qTask.workspace).catch(() => null);
                         const rollbackFrom = qTask.providerId;
                         this.store.updateTask(id, current => {
@@ -1262,6 +1314,7 @@ export class RuntimeTurnsMixin {
                           current.routing.cooldowns[rollbackFrom] = current.calls + 5;
                           return current;
                         }, 'periodic.rollback.readonly', { passed, highWater: hw, regressionCount: regCount, rolledBackProvider: rollbackFrom, reason: 'Readonly probe detected regression; workspace rolled back.' });
+                        }
                       } else {
                         this.store.updateTask(id, current => {
                           current.routing.regressionCount = regCount;
