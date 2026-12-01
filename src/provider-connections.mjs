@@ -349,7 +349,7 @@ export async function createCliConnections({ dataDir, providers, environment = p
       binary,
       model: model || undefined,
       cliSettings: normalizeCliSettings(subscriptionId, cliSettings),
-      label: `${def.name} · ${model || 'CLI default'}`,
+      label: model ? `${model} · ${def.name}` : `${def.name} · CLI default`,
       environment: env
     });
   };

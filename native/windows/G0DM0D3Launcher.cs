@@ -29,7 +29,7 @@ internal sealed class MainForm : Form
 {
     private readonly WebView2 _webView = new() { Dock = DockStyle.Fill };
     private readonly int _port = FindFreeLoopbackPort();
-    private readonly IntPtr _jobHandle;
+    private IntPtr _jobHandle;
     private Process? _runtime;
 
     public MainForm()
@@ -81,7 +81,13 @@ internal sealed class MainForm : Form
         _runtime = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start G0DM0D3 runtime.");
         if (_jobHandle != IntPtr.Zero)
         {
-            AssignProcessToJobObject(_jobHandle, _runtime.Handle);
+            if (!AssignProcessToJobObject(_jobHandle, _runtime.Handle))
+            {
+                var err = Marshal.GetLastWin32Error();
+                Console.Error.WriteLine($"[G0DM0D3] Warning: AssignProcessToJobObject failed (Win32 error {err}); falling back to explicit process tree shutdown.");
+                CloseHandle(_jobHandle);
+                _jobHandle = IntPtr.Zero;
+            }
         }
 
         // Drain stderr in the background so the runtime process never blocks on a full pipe buffer.
@@ -196,7 +202,11 @@ internal sealed class MainForm : Form
     private static IntPtr CreateKillOnCloseJob()
     {
         var job = CreateJobObject(IntPtr.Zero, null);
-        if (job == IntPtr.Zero) return IntPtr.Zero;
+        if (job == IntPtr.Zero)
+        {
+            Console.Error.WriteLine($"[G0DM0D3] Warning: CreateJobObject failed (Win32 error {Marshal.GetLastWin32Error()}).");
+            return IntPtr.Zero;
+        }
         var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION
         {
             BasicLimitInformation = new JOBOBJECT_BASIC_LIMIT_INFORMATION
@@ -209,7 +219,12 @@ internal sealed class MainForm : Form
         try
         {
             Marshal.StructureToPtr(info, ptr, false);
-            SetInformationJobObject(job, 9, ptr, (uint)len);
+            if (!SetInformationJobObject(job, 9, ptr, (uint)len))
+            {
+                Console.Error.WriteLine($"[G0DM0D3] Warning: SetInformationJobObject failed (Win32 error {Marshal.GetLastWin32Error()}).");
+                CloseHandle(job);
+                return IntPtr.Zero;
+            }
         }
         finally
         {
@@ -218,7 +233,7 @@ internal sealed class MainForm : Form
         return job;
     }
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string? lpName);
 
     [DllImport("kernel32.dll", SetLastError = true)]

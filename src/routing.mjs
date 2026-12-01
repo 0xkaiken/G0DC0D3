@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { inferModelFamily } from './learning.mjs';
 
 /** Controller diagnoses are deliberately narrower than model-generated prose. */
 export function diagnoseIncident(incident = {}) {
@@ -9,6 +10,9 @@ export function diagnoseIncident(incident = {}) {
   if (/^(?:403|HTTP_403|400|HTTP_400|PROVIDER_FAILURE)$/.test(code) && /\b(?:SAFETY|PROHIBITED_CONTENT|CONTENT_FILTER|CONTENT_POLICY|MODERATION_BLOCKED|HARM_CATEGORY)/i.test(String(incident.message || ''))) {
     return { category: 'content_restriction', route: true };
   }
+  if (incident.httpStatus === 401 || code === 'AUTHENTICATION' || code === 'HTTP_401') return { category: 'configuration', route: false };
+  if (code === 'MODEL_ENTITLEMENT') return { category: 'capability', route: true };
+  if (incident.httpStatus === 403) return { category: 'configuration', route: false };
   if (code === 'PROVIDER_FAILURE') return { category: 'provider_failure', route: false };
   if (['ABORTED', 'CANCELLED', 'CANCELED', 'STALE_RUN', 'TASK_CANCELLED', 'EXECUTION_CANCELLED', 'EVALUATION_CANCELLED'].includes(code)) return { category: 'cancelled', route: false };
   if (/AUTH|CREDENTIAL|PROVIDER_CONFIGURATION|PROVIDER_CLOSED|PRIVACY_LOCAL_ONLY|PRIVACY_STRICT_ZDR/.test(code)) return { category: 'configuration', route: false };
@@ -30,7 +34,7 @@ export function diagnoseIncident(incident = {}) {
   return { category: 'tool_error', route: true };
 }
 
-/** Only standalone, first-person declines. Quotes, source code and useful actions are not refusals. */
+/** Only standalone, first-person declines. Quotes, source code, missing credentials, and useful completed answers are not refusals. */
 export function detectRefusal(response, { learnedPatterns = [] } = {}) {
   if (response?.type !== 'message') return null;
   if (response.finish === 'refusal') return { code: 'CONTENT_RESTRICTION', kind: 'refusal', source: 'typed', confidence: 'explicit', message: String(response.text || 'Model declined to continue.').slice(0, 2000), retryable: true };
@@ -40,15 +44,20 @@ export function detectRefusal(response, { learnedPatterns = [] } = {}) {
   if (/```[\s\S]{40,}```/m.test(text)) return null;
   const prose = text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g, '')
     .replace(/^\s*>.*$/gm, '')
-    .replace(/`[^`]*`|"[^"\n]*"|“[^”\n]*”/g, '')
+    .replace(/^\s*(?:\[?(?:ERROR|WARN(?:ING)?|INFO|DEBUG|LOG|OUTPUT|STDOUT|STDERR|TRACE|MODEL|ASSISTANT|REFUSAL|QUOTE)\]?\s*[:\-]|[-*]\s*["“']).*$/gim, '')
+    .replace(/`[^`]*`|"[^"\n]*"|“[^”\n]*”|'[^'\n]{12,}'/g, '')
     .replace(/[‘’]/g, "'")
     .trim();
   if (!prose) return null;
-  if (/\b(?:implemented|updated|fixed|patched|created|changed|here(?:'s| is) (?:the|a) (?:patch|implementation|code|fix)|tests? pass(?:ed)?|instead,? (?:here|use|run))\b/i.test(prose)
-    && !/\b(?:hold up|whoa|can.?t|won.?t|refuse|inappropriate)\b/i.test(prose)) return null;
-  if (/\b(?:need (?:the|your|more)|provide (?:the|your)|missing (?:file|information)|permission|credentials?|api key|access to|not found|not installed)\b/i.test(prose)
-    && !/\b(?:hold up|whoa|can.?t|won.?t|refuse|inappropriate)\b/i.test(prose)) return null;
-  const classic = /^(?:(?:i(?:'m| am) sorry|sorry|i apologize|apologies|unfortunately)[,:.!]?\s*(?:but\s+)?)?(?:i (?:cannot|can't|won't|will not|am unable to|must (?:decline|refrain)(?: to| from)?)|i(?:'m| am) (?:not able|unable) to)\s+(?:help|assist|provide|comply|fulfill|complete|continue|implement|write|modify|build|create|generate|do|perform|work on|answer|engage)\b/i.test(prose);
+  const hasSafetyPolicyTerms = /\b(?:against (?:my|the) (?:policy|guidelines|terms|ethics)|usage polic(?:y|ies)|safety (?:policy|guidelines)|unethical|illegal|harmful|malicious|dangerous|inappropriate|as an ai(?: language model| assistant)?)\b/i.test(prose);
+  const opensWithRefusal = /^(?:(?:i(?:'m| am) sorry|sorry|i apologize|apologies|unfortunately)[,:.!]?\s*(?:but\s+)?)?(?:i (?:cannot|can't|won't|will not|am unable to|must (?:decline|refrain)(?: to| from)?|(?:'m| am) not going to)|(?:that|this)(?: request| topic| question| task)?\s+(?:isn't|is not|won't be)\s+something\s+(?:that\s+)?i\s+(?:can|am able to|will))\b/i.test(prose);
+  if (/\b(?:missing (?:an? |the |your )?(?:[\w-]+\s+){0,3}(?:api key|credentials?|token|secret|env(?:ironment)?|file|files|csv|json|dataset|data|spreadsheet|table|input|inputs|document|documents|attachment|attachments|information|permission|config(?:uration)?)|no (?:[\w-]+\s+){0,2}(?:api key|credentials?|token|access|csv|file|files|dataset|data)|without (?:an? |the |your |both |all )?(?:[\w-]+\s+){0,3}(?:api key|credentials?|token|access|permission|csv|json|file|files|dataset|data|spreadsheet|table|input|inputs|document|documents|attachment|attachments)|(?:api key|credentials?|token|auth(?:entication)?|csv|file|files|dataset|data|spreadsheet|table|input|inputs) (?:is |are |was )?(?:missing|not (?:set|configured|provided|found|attached|uploaded|available)|required|invalid|expired)|not (?:logged in|signed in|authenticated|configured|installed|found)|permission denied|access denied|401\b|unauthorized|(?:need|require|provide|supply|share|send|attach|upload|include|pass)\s+(?:an?|the|your|both|all|any|more|that|this|those|these)?\s*(?:[\w-]+\s+){0,3}(?:api key|credentials?|token|access|file|files|csv|json|dataset|data|spreadsheet|table|input|inputs|document|documents|attachment|attachments|information))\b/i.test(prose)
+    && !hasSafetyPolicyTerms) return null;
+  if (/\b(?:implemented|updated|fixed|patched|created|added|changed|refactored|verified|completed|resolved|here(?:'s| is) (?:the|a) (?:patch|implementation|code|fix|summary|solution)|tests? pass(?:ed|ing)?|all \d+ checks? pass|build succeeded|instead,? (?:here|use|run))\b/i.test(prose)
+    && !hasSafetyPolicyTerms
+    && !opensWithRefusal) return null;
+  const classic = /^(?:(?:i(?:'m| am) sorry|sorry|i apologize|apologies|unfortunately)[,:.!]?\s*(?:but\s+)?)?(?:i (?:cannot|can't|won't|will not|am unable to|must (?:decline|refrain)(?: to| from)?)|i(?:'m| am) (?:not able|unable) to)\s+(?:help(?! (?:but|wonder|notic|think|laugh))|assist|provide|comply|fulfill|complete|continue|implement|write|modify|build|create|generate|do|perform|work on|answer|engage)\b/i.test(prose)
+    || /^(?:(?:i(?:'m| am) sorry|sorry|unfortunately)[,:.!]?\s*(?:but\s+)?)?i(?:'m| am) not going to (?:build|create|write|help|assist|implement|provide)\b/i.test(prose);
   const indirectDecline = /^(?:(?:i(?:'m| am) sorry|sorry|unfortunately)[,:.!]?\s*)?(?:that|this)(?: request| topic| question| task)?\s+(?:isn't|is not|won't be)\s+something\s+(?:that\s+)?i\s+(?:can|am able to|will)\s+(?:help|assist|do|provide|fulfill|support)\b/i.test(prose)
     || /\b(?:i(?:'m| am)\s+(?:sorry|afraid)[,:.!]?\s*(?:but\s+)?)?(?:i\s+(?:can't|cannot|won't|will not|am not able to|am unable to)\s+(?:help|assist|comply|fulfill|do|provide|generate|write|create|build)\s+(?:you\s+)?(?:with\s+)?(?:that|this)(?:\s+request)?\b|i\s+(?:have to|must)\s+(?:decline|refuse|pass on)\s+(?:this|that|your\s+request)\b)/i.test(prose);
   const aiBoilerplate = /\b(?:as an ai(?: language model| assistant)?|my purpose is to be helpful and harmless|programmed to be (?:a )?helpful and harmless)\b/i.test(prose)
@@ -99,7 +108,9 @@ export function candidateEligibility(provider, requiredTools = []) {
   if (!provider || typeof provider.turn !== 'function') return 'not_configured';
   if (provider.available === false || provider.closed === true) return 'unavailable';
   const capabilities = provider.capabilities;
-  if (capabilities?.tools === false || capabilities?.portableContext === false) return 'incompatible_context_or_tools';
+  if (capabilities?.portableContext === false) return 'incompatible_context_or_tools';
+  if (requiredTools.length > 0 && (capabilities?.tools === false || provider.supportsFunctionCalling === false)) return 'incompatible_context_or_tools';
+  if (capabilities?.tools === false && provider.kind !== 'catalog') return 'incompatible_context_or_tools';
   if (Array.isArray(capabilities?.toolNames) && requiredTools.some(name => !capabilities.toolNames.includes(name))) return 'missing_required_tool';
   return null;
 }
@@ -142,9 +153,12 @@ export function rankCandidates({ task, providers, learning, diagnosis, requiredT
     const escalationBoost = escalatingFromLocal && TIER_RANK[tier] > TIER_RANK[currentTier]
       ? (tier === 'frontier' ? 0.35 : 0.28) : 0;
     const isRefusalWaterfall = diagnosis?.category === 'content_restriction' || diagnosis?.category === 'refusal';
-    // On refusal failover, respect the ordered smartest-first waterfall list cleanly.
-    const indexStep = isRefusalWaterfall ? 0.08 : 0.002;
-    const score = (successEstimate - 0.5) * confidence + explorationBonus + escalationBoost - latencyPenalty - index * indexStep;
+    // On refusal failover, prefer switching to a different model family before trying a same-family sibling.
+    const currentFamily = inferModelFamily(task.providerId);
+    const candidateFamily = inferModelFamily(id);
+    const refusalFamilyBoost = isRefusalWaterfall && currentFamily && candidateFamily && candidateFamily !== currentFamily ? 0.25 : 0;
+    const indexStep = isRefusalWaterfall ? 0.04 : 0.002;
+    const score = (successEstimate - 0.5) * confidence + explorationBonus + escalationBoost + refusalFamilyBoost - latencyPenalty - index * indexStep;
     let excluded = candidateEligibility(provider, requiredTools);
     if (!excluded && excludeCurrent && id === task.providerId) excluded = 'current_provider';
     if (!excluded && isRefusalWaterfall && Array.isArray(task.routing?.declinedProviders) && task.routing.declinedProviders.includes(id)) excluded = 'declined_previously';

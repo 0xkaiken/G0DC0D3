@@ -570,16 +570,18 @@ async function updateAdvisorSettings(patch) {
   }
 }
 
-async function runAdvisorAnalyzeAction({ openSettingsAfter = false } = {}) {
+async function runAdvisorAnalyzeAction({ openSettingsAfter = false, closePopoverAfter = false } = {}) {
   if (advisorBusy) return;
   advisorBusy = true;
   renderOverseerSection();
   renderOverseerEdge();
+  toast('Workflow Advisor: scanning recent sessions…');
+  let ok = false;
   try {
     const res = await api('/api/advisor/analyze', { method: 'POST', body: JSON.stringify({ taskId: selectedId || null }) });
     if (res.advisor) { advisorData = res.advisor; state.advisor = res.advisor; }
     toast(`Advisor: ${res.analysis?.headline || 'Analysis finished.'}`);
-    if (openSettingsAfter) openSettings('advisor');
+    ok = true;
   } catch (error) {
     toast(error.message || 'Advisor analysis failed.');
   } finally {
@@ -587,6 +589,8 @@ async function runAdvisorAnalyzeAction({ openSettingsAfter = false } = {}) {
     renderOverseerSection();
     renderOverseerEdge();
   }
+  if (ok && closePopoverAfter) toggleOverseerPopover(false);
+  if (ok && openSettingsAfter) openSettings('advisor');
 }
 
 async function applyAdvisorProposalAction(id) {
@@ -864,9 +868,15 @@ function renderOverseerEdge() {
         const advMode = adv?.settings?.mode || 'off';
         const advOpen = Number(adv?.openCount || 0);
         const advLabel = advMode === 'interject' ? 'Proactive' : advMode === 'digest' ? 'Digest' : 'Off';
-        return `<div class="overseer-pop-overwatch">
-          <div class="overseer-pop-status"><span class="svc-dot ${advOpen > 0 || advMode !== 'off' ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span><span><strong>Advisor</strong> · ${escapeHTML(advLabel)}${advOpen > 0 ? ` (${advOpen} idea${advOpen === 1 ? '' : 's'})` : ''}</span></div>
-          <button type="button" class="button button-secondary svc-action-btn" data-advisor-analyze-now ${advisorBusy ? 'disabled' : ''}>${advisorBusy ? 'Analyzing…' : 'Advise'}</button>
+        return `<div class="overseer-pop-overwatch overseer-pop-advisor">
+          <div class="overseer-pop-status-stack">
+            <div class="overseer-pop-status"><span class="svc-dot ${advOpen > 0 || advMode !== 'off' ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span><span><strong>Workflow Advisor</strong> · ${escapeHTML(advLabel)}${advOpen > 0 ? ` (${advOpen} ready)` : ''}</span></div>
+            <span class="overseer-pop-subcopy">Scans recent chats for prompt, <code>/skill</code> &amp; memory upgrades</span>
+          </div>
+          <div class="overseer-pop-row-actions">
+            ${advOpen > 0 ? `<button type="button" class="button button-quiet svc-action-btn" data-advisor-open-panel ${advisorBusy ? 'disabled' : ''}>Review (${advOpen})</button>` : ''}
+            <button type="button" class="button button-secondary svc-action-btn" data-advisor-analyze-now title="Scan recent tasks for prompt, /skill & memory upgrades" ${advisorBusy ? 'disabled' : ''}>${advisorBusy ? 'Scanning…' : 'Scan'}</button>
+          </div>
         </div>`;
       })()}`;
     })()}
@@ -1073,11 +1083,23 @@ function renderAdvisorPanelHtml() {
     framework_idea: 'Copy brief',
   };
 
+  const previewOf = (p) => {
+    const a = p?.action;
+    if (!a || typeof a !== 'object') return '';
+    if (a.type === 'prompt_append' && a.appendText) return `+ Prompt rule: ${String(a.appendText).trim()}`;
+    if (a.type === 'skill_create' && a.name) return `/${String(a.name).replace(/^\/+/, '')}${a.description ? ` — ${a.description}` : ''}${a.body ? `\n${String(a.body).trim()}` : ''}`;
+    if (a.type === 'memory_save' && (a.title || a.content)) return `${a.title ? `${a.title}: ` : ''}${String(a.content || '').trim()}`;
+    if (a.type === 'routing_tune' && a.target) return `Setting: ${a.target}`;
+    if (a.type === 'framework_spec' && a.spec) return String(a.spec).trim();
+    return '';
+  };
+
   const cardsHtml = proposals.length
     ? `<div class="advisor-proposals-list">${proposals.slice(0, 8).map(p => {
         const applied = p.status === 'applied';
         const kindTag = kindLabels[p.kind] || p.kind || 'Idea';
         const btnLabel = applyLabels[p.kind] || 'Apply';
+        const previewText = previewOf(p).slice(0, 360);
         return `<div class="advisor-proposal-card ${applied ? 'is-applied' : ''} impact-${escapeHTML(p.impact || 'medium')}">
           <div class="advisor-proposal-top">
             <span class="advisor-kind-tag kind-${escapeHTML(p.kind || 'framework_idea')}">${escapeHTML(kindTag)}</span>
@@ -1085,6 +1107,7 @@ function renderAdvisorPanelHtml() {
             <span class="advisor-impact-pill">${escapeHTML(p.impact || 'medium')}</span>
           </div>
           <p class="advisor-proposal-rationale">${escapeHTML(p.rationale)}</p>
+          ${previewText ? `<pre class="advisor-proposal-preview">${escapeHTML(previewText)}</pre>` : ''}
           <div class="advisor-proposal-foot">
             <span class="advisor-proposal-evidence">${escapeHTML(p.evidence || '')}</span>
             <div class="advisor-proposal-actions">
@@ -1926,9 +1949,10 @@ function renderTasks(force = false) {
       ? `<div class="task-row-menu-section-label is-live" role="presentation">∞ Autopilot · ${escapeHTML(apRem)} left</div><button type="button" class="task-row-menu-item is-autopilot-primary" role="menuitem" data-autopilot-task="${tid}">${autopilotSvg}<span>Configure Autopilot…</span></button><button type="button" class="task-row-menu-item is-danger" role="menuitem" data-stop-autopilot-task="${tid}">${autopilotSvg}<span>Stop Autopilot</span></button><div class="task-row-menu-sep" role="separator"></div>`
       : `<div class="task-row-menu-section-label" role="presentation">Autopilot · Self-prompt</div><button type="button" class="task-row-menu-item is-autopilot-primary" role="menuitem" data-autopilot-task="${tid}">${autopilotSvg}<span>Put on Autopilot…</span><span class="task-row-menu-hint">Custom</span></button><div class="task-row-ap-quick" role="group" aria-label="Quick start Autopilot for ${tLabel}"><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="60" title="Start Autopilot immediately for 1 hour">1h</button><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="120" title="Start Autopilot immediately for 2 hours">2h</button><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="360" title="Start Autopilot immediately for 6 hours">6h</button><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="720" title="Start Autopilot immediately for 12 hours">12h</button></div><div class="task-row-menu-sep" role="separator"></div>`;
     const menuHtml = `<div class="task-row-menu hidden" role="menu" aria-label="Actions for ${tLabel}" data-task-menu-panel="${tid}">${apSectionHtml}<button type="button" class="task-row-menu-item" role="menuitem" data-pin-task="${tid}">${pinSvg}<span>${isPinned ? 'Unpin' : 'Pin'}</span></button><button type="button" class="task-row-menu-item" role="menuitem" data-rename-task="${tid}">${renameSvg}<span>Rename</span></button>${!busy ? `<button type="button" class="task-row-menu-item is-danger" role="menuitem" data-delete-task="${tid}">${deleteSvg}<span>Delete</span></button>` : ''}</div>`;
-    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}${isPinned ? ' is-pinned' : ''}${apActive ? ' is-autopilot' : ''}" data-task-row="${tid}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${tid}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${tLabel} — ${escapeHTML(apActive ? `Autopilot active (${apRem} left)` : task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · Right-click for Autopilot, Pin, Rename, Delete"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${tLabel}</span>${apActive ? `<span class="task-autopilot-badge" title="${escapeHTML(`Autopilot active · ${apRem} left${task.autopilot.useTwin ? ' · Overseer Twin' : ''}`)}">∞ ${escapeHTML(apRem)}</span>` : ''}${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pip" title="Approval required">!</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action task-row-more" data-task-menu-trigger="${tid}" aria-haspopup="menu" aria-expanded="false" title="Autopilot, pin, rename, or delete (or right-click)" aria-label="Actions for ${tLabel}">${moreSvg}</button></span>${menuHtml}</div>`;
+    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}${isPinned ? ' is-pinned' : ''}${apActive ? ' is-autopilot' : ''}${task.pendingApproval ? ' is-approval-waiting' : ''}" data-task-row="${tid}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${tid}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${tLabel} — ${escapeHTML(apActive ? `Autopilot active (${apRem} left)` : task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · Right-click for Autopilot, Pin, Rename, Delete"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${tLabel}</span>${apActive ? `<span class="task-autopilot-badge" title="${escapeHTML(`Autopilot active · ${apRem} left${task.autopilot.useTwin ? ' · Overseer Twin' : ''}`)}">∞ ${escapeHTML(apRem)}</span>` : ''}${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pill" title="Approval required — click to review">APPROVAL</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action task-row-more" data-task-menu-trigger="${tid}" aria-haspopup="menu" aria-expanded="false" title="Autopilot, pin, rename, or delete (or right-click)" aria-label="Actions for ${tLabel}">${moreSvg}</button></span>${menuHtml}</div>`;
   }).join('')}</section>`).join('') : `<p class="sidebar-empty">${query ? 'No matching conversations.' : 'Your conversations will appear here.'}</p>`;
   window.G0DAutopilot?.ensureCountdownTicker?.();
+  if (typeof renderGlobalApprovalBar === 'function') renderGlobalApprovalBar();
 }
 
 function renderFixtures() {
@@ -2148,7 +2172,22 @@ function eventDescription(event) {
     'routing.strategy_changed': ['Trying another approach', '↻', 'warning', data.strategy || ''],
     'recovery.attempt': ['Recovery attempt', '↻', 'warning', data.strategy ?? data.reason ?? ''],
     'providers.updated': ['Route saved', '⇄', '', 'Next request · ' + (providerById(data.providerId)?.label || data.providerId || '')],
-    'model.switched': [data.reason === 'VENICE_SERVICE_OUTAGE' ? 'Venice outage · model switched' : data.reason === 'RACE_GODMODE_RECOVERY' ? 'G0DM0D3 recovered Ultra-Plinian' : 'Model switched', '⇄', '', `${String(data.from || '').split(/,\s*/).filter(Boolean).map(pid => providerById(pid)?.label || pid).join(' + ') || 'Previous model'} → ${providerById(data.to)?.label || data.to || data.providerId || 'Next model'}`],
+    'model.switched': [
+      data.reason === 'VENICE_SERVICE_OUTAGE'
+        ? 'Venice outage · model switched'
+        : data.reason === 'RACE_GODMODE_RECOVERY'
+          ? 'G0DM0D3 recovered Ultra-Plinian'
+          : data.reason === 'RETURN_TO_PRIMARY'
+            ? 'Returned to primary model'
+            : 'Model switched',
+      '⇄',
+      '',
+      [
+        `${String(data.from || '').split(/,\s*/).filter(Boolean).map(pid => providerById(pid)?.label || pid).join(' + ') || 'Previous model'} → ${providerById(data.to)?.label || data.to || data.providerId || 'Next model'}`,
+        data.reasonDetail || (Number.isFinite(data.effectiveTimeoutMs) ? `deadline ${Math.round(data.effectiveTimeoutMs / 1000)}s` : ''),
+        data.lastProgress ? `last progress: ${data.lastProgress}` : '',
+      ].filter(Boolean).join(' · ')
+    ],
     'overseer.advised': ['Overseer unblocked', '✦', '', `${providerById(data.overseerId)?.label || data.overseerId || 'Overseer'} (${data.strategy || 'advice'}): ${data.rootCause || data.reason || ''}`],
     'overseer.judged': ['Overseer classified reply', '✦', '', `${data.classification || 'checked'} — ${data.reason || ''}`],
     'overseer.audited': [data.verdict === 'needs_work' ? 'Overseer caught gaps before finish' : 'Overseer verified completion', '✦', data.verdict === 'needs_work' ? 'warning' : 'success', `${Number.isFinite(data.completenessScore) ? `${data.completenessScore}% · ` : ''}${data.reason || ''}`],

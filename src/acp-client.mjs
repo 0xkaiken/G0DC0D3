@@ -330,12 +330,14 @@ export function createAcpPermissionHandler({
   workspace = null,
   planMode = false,
   permissionRules = null,
+  getPermissionRules = null,
   privacy = DEFAULT_PRIVACY_SETTINGS,
   onPermissionDecision = null,
 } = {}) {
-  const rules = effectiveAcpRules(permissionRules);
+  const resolveRules = () => effectiveAcpRules(typeof getPermissionRules === 'function' ? getPermissionRules() : permissionRules);
 
   return async (params = {}) => {
+    const rules = resolveRules();
     const toolCall = params.toolCall || {};
     const options = Array.isArray(params.options) ? params.options : [];
     const mappedTool = mapAcpKindToTool(toolCall);
@@ -493,12 +495,13 @@ export function createAcpSandboxHandlers({
   execution = { enabled: false, network: false, timeoutMs: 30000 },
   planMode = false,
   permissionRules = null,
+  getPermissionRules = null,
   privacy = DEFAULT_PRIVACY_SETTINGS,
   extraSecrets = null,
   onFileModified = null,
   onTerminalEvent = null,
 } = {}) {
-  const rules = effectiveAcpRules(permissionRules);
+  const resolveRules = () => effectiveAcpRules(typeof getPermissionRules === 'function' ? getPermissionRules() : permissionRules);
   const secrets = extraSecrets || environmentSecrets();
   const shouldRedact = privacy?.redactOutboundSecrets !== false;
   const terminals = new Map();
@@ -543,7 +546,7 @@ export function createAcpSandboxHandlers({
       if (!rel || rel === '.' || hasProtectedSegment(rel)) {
         throw Object.assign(new Error('Path is outside the scoped workspace.'), { code: -32001 });
       }
-      const verdict = evaluatePermission(rules, 'repo.read', { path: rel });
+      const verdict = evaluatePermission(resolveRules(), 'repo.read', { path: rel });
       if (verdict.action !== 'allow') {
         throw Object.assign(new Error(`Permission denied for read of ${rel}.`), { code: -32003 });
       }
@@ -584,7 +587,7 @@ export function createAcpSandboxHandlers({
       if (!rel || rel === '.' || hasProtectedSegment(rel)) {
         throw Object.assign(new Error('Write path is outside the scoped workspace.'), { code: -32001 });
       }
-      const verdict = evaluatePermission(rules, 'repo.write', { path: rel });
+      const verdict = evaluatePermission(resolveRules(), 'repo.write', { path: rel });
       if (verdict.action !== 'allow') {
         throw Object.assign(new Error(`Permission denied for write to ${rel}.`), { code: -32003 });
       }
@@ -641,7 +644,7 @@ export function createAcpSandboxHandlers({
 
       // Evaluate user rules against unquoted command (so prefix rules like `npm test*` match cleanly),
       // and always enforce HARD_DENY_SHELL_RULES against both unquoted and shell-quoted forms.
-      const v1 = evaluatePermission(rules, 'process.run', { command: unquotedCommand });
+      const v1 = evaluatePermission(resolveRules(), 'process.run', { command: unquotedCommand });
       const vHardQuoted = evaluatePermission(HARD_DENY_SHELL_RULES, 'process.run', { command: fullCommand });
       if (v1.action !== 'allow' || vHardQuoted.action === 'deny') {
         throw Object.assign(new Error('Permission denied for command.'), { code: -32003 });
@@ -816,6 +819,7 @@ export class AcpClient {
     this.pending = new Map();
     this.sessionListeners = new Map();
     this.activePrompts = new Set();
+    this._idleResetters = new Set();
     this.stderrBuf = '';
     this.stdoutLineBuf = '';
     this.initResult = null;
@@ -1085,8 +1089,12 @@ export class AcpClient {
   }
 
   async _handleServerRpc(msg) {
+    for (const reset of this._idleResetters) { try { reset(); } catch {} }
     const { id, method, params = {} } = msg;
-    const replyOk = result => { try { this._send({ jsonrpc: '2.0', id, result }); } catch {} };
+    const replyOk = result => {
+      for (const reset of this._idleResetters) { try { reset(); } catch {} }
+      try { this._send({ jsonrpc: '2.0', id, result }); } catch {}
+    };
     const replyErr = (code, message) => { try { this._send({ jsonrpc: '2.0', id, error: { code, message: String(message || 'RPC error').slice(0, 300) } }); } catch {} };
 
     try {
@@ -1141,46 +1149,70 @@ export class AcpClient {
     if (!sessionId) throw Object.assign(new Error('ACP session/new returned no sessionId.'), { code: 'acp_protocol', retryable: false });
 
     const isFatalConfigErr = err => !this.isAlive() || ['cancelled', 'PROVIDER_CLOSED', 'quota_exhausted', 'rate_limit'].includes(err?.code);
+    let effectiveModel = res?.models?.currentModelId || null;
+    let effectiveMode = res?.modes?.currentModeId || null;
+    const effOptInitial = (res?.configOptions || []).find(o => o?.id === 'thought_level' || o?.category === 'thought_level' || o?.id === 'reasoning_effort' || o?.category === 'reasoning_effort');
+    let effectiveEffort = effOptInitial?.currentValue || null;
+    const settingFallbacks = [];
 
-    if (model && res?.models?.currentModelId !== model) {
+    if (model && effectiveModel !== model) {
+      let appliedModel = false;
+      let modelErrMsg = '';
       try {
         await this.request('session/set_model', { sessionId, modelId: model }, 15000, signal);
+        effectiveModel = model;
+        appliedModel = true;
       } catch (err) {
         if (isFatalConfigErr(err)) throw err;
+        modelErrMsg = String(err?.message || 'Model change rejected');
         const modelOpt = (res?.configOptions || []).find(o => o?.id === 'model');
         if (modelOpt) {
           const match = (modelOpt.options || []).find(o => o.value === model || model.startsWith(`${o.value}-`));
           if (match) {
             try {
               await this.request('session/set_config_option', { sessionId, configId: 'model', value: match.value }, 15000, signal);
+              effectiveModel = match.value;
+              appliedModel = true;
             } catch (e2) {
               if (isFatalConfigErr(e2)) throw e2;
+              modelErrMsg = String(e2?.message || modelErrMsg);
             }
           }
         }
       }
+      if (!appliedModel) {
+        settingFallbacks.push({ setting: 'model', requested: model, effective: effectiveModel, reason: modelErrMsg || 'Requested model not supported by ACP session' });
+      }
     }
 
-    if (mode && res?.modes?.currentModeId !== mode) {
+    if (mode && effectiveMode !== mode) {
       const validMode = (res?.modes?.availableModes || []).some(m => m.id === mode);
       if (validMode) {
         try {
           await this.request('session/set_mode', { sessionId, modeId: mode }, 15000, signal);
+          effectiveMode = mode;
         } catch (err) {
           if (isFatalConfigErr(err)) throw err;
+          settingFallbacks.push({ setting: 'mode', requested: mode, effective: effectiveMode, reason: String(err?.message || 'Mode change rejected') });
         }
+      } else {
+        settingFallbacks.push({ setting: 'mode', requested: mode, effective: effectiveMode, reason: `Mode "${mode}" not available in ACP session` });
       }
     }
 
     if (effort) {
-      const effOpt = (res?.configOptions || []).find(o => o?.id === 'thought_level' || o?.category === 'thought_level');
+      const effOpt = (res?.configOptions || []).find(o => o?.id === 'thought_level' || o?.category === 'thought_level' || o?.id === 'reasoning_effort' || o?.category === 'reasoning_effort');
       const normalized = effort === 'fast' ? 'low' : effort === 'max' ? 'xhigh' : effort;
       if (effOpt && (effOpt.options || []).some(o => o.value === normalized)) {
         try {
           await this.request('session/set_config_option', { sessionId, configId: effOpt.id, value: normalized }, 15000, signal);
+          effectiveEffort = normalized;
         } catch (err) {
           if (isFatalConfigErr(err)) throw err;
+          settingFallbacks.push({ setting: 'effort', requested: effort, effective: effectiveEffort, reason: String(err?.message || 'Effort change rejected') });
         }
+      } else {
+        settingFallbacks.push({ setting: 'effort', requested: effort, effective: effectiveEffort, reason: `Effort "${effort}" not supported by ACP session` });
       }
     }
 
@@ -1189,6 +1221,10 @@ export class AcpClient {
       models: res?.models || null,
       modes: res?.modes || null,
       configOptions: res?.configOptions || [],
+      effectiveModel,
+      effectiveMode,
+      effectiveEffort,
+      settingFallbacks,
     };
   }
 
@@ -1198,6 +1234,9 @@ export class AcpClient {
     images = [],
     signal = null,
     timeoutMs = DEFAULT_PROMPT_TIMEOUT_MS,
+    effort = null,
+    idleTimeoutMs: idleTimeoutOverrideMs = null,
+    beforeDispatch = null,
     onDelta = null,
     onToolCall = null,
     onUsage = null,
@@ -1222,26 +1261,32 @@ export class AcpClient {
     let latestUsage = null;
     let firstTokenMs = null;
     const startedAt = Date.now();
-    // Sliding stream-activity watchdog: prevents dead/half-open ACP harnesses from hanging 10+ minutes
-    // while allowing actively streaming long-form responses to run cleanly up to the turn ceiling.
-    const idleTimeoutMs = timeoutMs >= 30000 ? Math.min(timeoutMs, 90000) : timeoutMs;
-    const hardTimeoutMs = timeoutMs >= 60000 ? Math.min(Math.max(timeoutMs, 180000), 360000) : timeoutMs;
-    const thoughtLoopTimeMs = Math.min(Math.round(hardTimeoutMs * 0.65), 135000);
-    const MAX_ZERO_TEXT_THOUGHT_CHARS = 48000;
+    // Respect the configured task budget (hardTimeoutMs) and effort-scaled inactivity window (idleTimeoutMs).
+    // Actively progressing reasoning, text, or tool activity resets the sliding idle watchdog so deep
+    // multi-minute reasoning can run up to the hard task deadline without premature 135s cutoffs.
+    const hardTimeoutMs = Math.max(100, Number(timeoutMs) || DEFAULT_PROMPT_TIMEOUT_MS);
+    const normEffort = String(effort || '').toLowerCase();
+    const effortIdleCeilingMs = (normEffort === 'high' || normEffort === 'max' || normEffort === 'xhigh')
+      ? 120000
+      : (normEffort === 'fast' || normEffort === 'low')
+        ? 60000
+        : 90000;
+    const idleTimeoutMs = Number.isFinite(Number(idleTimeoutOverrideMs)) && Number(idleTimeoutOverrideMs) > 0
+      ? Math.min(hardTimeoutMs, Number(idleTimeoutOverrideMs))
+      : (hardTimeoutMs >= 30000 ? Math.min(hardTimeoutMs, effortIdleCeilingMs) : hardTimeoutMs);
     let idleTimer = null;
     let rejectOnIdle = null;
-    let watchdogTripped = false;
     const idlePromise = new Promise((_, reject) => { rejectOnIdle = reject; });
     const resetIdleTimer = () => {
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
-        watchdogTripped = true;
         this.notify('session/cancel', { sessionId });
         rejectOnIdle?.(Object.assign(new Error(`ACP stream idle timeout after ${Math.round(idleTimeoutMs / 1000)}s without updates.`), { code: 'STREAM_IDLE_TIMEOUT', retryable: true }));
       }, idleTimeoutMs);
       idleTimer?.unref?.();
     };
     resetIdleTimer();
+    this._idleResetters.add(resetIdleTimer);
 
     const listener = (update) => {
       resetIdleTimer();
@@ -1263,16 +1308,6 @@ export class AcpClient {
             fullThought += chunk.slice(0, MAX_PROMPT_THOUGHT_BYTES - fullThought.length);
           }
           onDelta?.({ type: 'reasoning', text: chunk });
-          // Reasoning-loop watchdog: if the model emits huge volumes of thought with ZERO output text,
-          // abort cleanly so the orchestrator can reset the session and retry instead of burning 6+ minutes.
-          if (!watchdogTripped && fullText.length === 0) {
-            const elapsed = Date.now() - startedAt;
-            if (fullThought.length >= MAX_ZERO_TEXT_THOUGHT_CHARS || (elapsed >= thoughtLoopTimeMs && fullThought.length >= 6000)) {
-              watchdogTripped = true;
-              this.notify('session/cancel', { sessionId });
-              rejectOnIdle?.(Object.assign(new Error(`ACP reasoning-loop watchdog triggered (${fullThought.length}c thinking with 0 output after ${Math.round(elapsed / 1000)}s).`), { code: 'THINKING_LOOP_TIMEOUT', retryable: true }));
-            }
-          }
         }
       } else if (kind === 'tool_call' || kind === 'tool_call_update') {
         const tc = {
@@ -1306,6 +1341,9 @@ export class AcpClient {
     signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
+      if (typeof beforeDispatch === 'function') {
+        await beforeDispatch();
+      }
       const reqId = this.nextId;
       const reqPromise = this.request('session/prompt', { sessionId, prompt: blocks }, hardTimeoutMs);
       reqPromise.catch(() => {});
@@ -1345,6 +1383,7 @@ export class AcpClient {
         durationMs: Date.now() - startedAt,
       };
     } finally {
+      this._idleResetters.delete(resetIdleTimer);
       if (idleTimer) clearTimeout(idleTimer);
       if (abortGraceTimer) clearTimeout(abortGraceTimer);
       signal?.removeEventListener('abort', onAbort);
@@ -1422,7 +1461,8 @@ export class AcpSessionPool {
     if (prev && prev.client && prev.client !== entry.client) {
       prev.client.close().catch(() => {});
     }
-    this.entries.set(key, { ...entry, lastUsedAt: Date.now() });
+    entry.lastUsedAt = Date.now();
+    this.entries.set(key, entry);
     this._evictIfNeeded(key);
   }
 

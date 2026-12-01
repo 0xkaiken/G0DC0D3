@@ -817,7 +817,7 @@ export class RuntimeOverseerOpsMixin {
     try {
       const { settings, proposals: existingProposals } = this.getAdvisor();
       const dismissedKeys = this.store.getLocalState('advisorDismissed', []);
-      const { privacy, onOutbound, extraSecrets } = this.outboundOptions();
+      const { privacy, getPrivacy, onOutbound, extraSecrets } = this.outboundOptions();
       const overseer = settings.useOverseerLlm ? this._resolveOverseer() : null;
       const analysis = await runAdvisorAnalysis({
         store: this.store,
@@ -829,6 +829,7 @@ export class RuntimeOverseerOpsMixin {
         focusTaskId,
         trigger,
         privacy,
+        getPrivacy,
         onOutbound,
         extraSecrets,
         signal: ctrl.signal,
@@ -1091,8 +1092,12 @@ export class RuntimeOverseerOpsMixin {
     };
   }
   outboundOptions() {
-    return { privacy: this.getPrivacy().settings, extraSecrets: this.outboundSecrets(),
-      onOutbound: entry => this.outboundAudit.record(entry) };
+    return {
+      privacy: this.getPrivacy().settings,
+      getPrivacy: () => this.getPrivacy().settings,
+      extraSecrets: this.outboundSecrets(),
+      onOutbound: entry => this.outboundAudit.record(entry),
+    };
   }
   updatePrivacy(patch = {}) {
     const current = this.getPrivacy().settings;
@@ -1344,28 +1349,48 @@ export class RuntimeOverseerOpsMixin {
       return current;
     }, 'permissions.updated', { permissionRules: validated, source: 'owner' });
   }
-  resolveApproval(id, { decision, resume = true } = {}) {
+  resolveApproval(id, { decision, approvalId, argsHash, resume = true } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     this.crew.assertIdle(id);
     if (!['once', 'always', 'always_pattern', 'deny'].includes(decision)) {
       throw fault('INVALID_APPROVAL', 'Approval decision must be "once", "always", "always_pattern", or "deny".');
     }
+    if (typeof approvalId !== 'string' || !approvalId.trim() || typeof argsHash !== 'string' || !argsHash.trim()) {
+      throw Object.assign(fault('APPROVAL_BINDING_REQUIRED', 'Approval decision must include approvalId and argsHash bound to the displayed request.'), { status: 400 });
+    }
     const existing = this.getTask(id);
-    if (!existing.pendingApproval) {
+    const approval = existing.pendingApproval;
+    if (approval) {
+      if (existing.status === 'cancelled') {
+        throw fault('TASK_TERMINAL', 'Cancelled tasks cannot resolve tool approvals.');
+      }
+      if (active.has(existing.status)) {
+        throw fault('TASK_ACTIVE', 'Task is currently active.');
+      }
+      const expectedArgsHash = approval.argsHash || sha256(stableJson(approval.args || {}));
+      if (approval.id !== approvalId || expectedArgsHash !== argsHash) {
+        throw Object.assign(fault('APPROVAL_STALE', 'This approval submission is stale and does not match the currently pending tool request.'), { status: 409 });
+      }
+    } else if (existing.lastResolvedApproval
+      && existing.lastResolvedApproval.id === approvalId
+      && existing.lastResolvedApproval.argsHash === argsHash) {
+      if (existing.lastResolvedApproval.decision === decision) {
+        return { task: existing, resumed: false, duplicate: true };
+      }
+      throw Object.assign(fault('APPROVAL_STALE', 'This approval request was already resolved with a different decision.'), { status: 409 });
+    } else {
       throw fault('NO_PENDING_APPROVAL', 'This task has no pending tool approval.');
     }
-    if (existing.status === 'cancelled') {
-      throw fault('TASK_TERMINAL', 'Cancelled tasks cannot resolve tool approvals.');
-    }
-    if (active.has(existing.status)) {
-      throw fault('TASK_ACTIVE', 'Task is currently active.');
-    }
-    const approval = existing.pendingApproval;
     const now = new Date().toISOString();
     const updated = this.store.updateTask(id, current => {
       if (!current.pendingApproval) throw fault('NO_PENDING_APPROVAL', 'This task has no pending tool approval.');
+      const curHash = current.pendingApproval.argsHash || sha256(stableJson(current.pendingApproval.args || {}));
+      if (current.pendingApproval.id !== approvalId || curHash !== argsHash) {
+        throw Object.assign(fault('APPROVAL_STALE', 'This approval submission is stale and does not match the currently pending tool request.'), { status: 409 });
+      }
       const effectiveBefore = this._effectivePermissionRules(current);
       current.pendingApproval = null;
+      current.lastResolvedApproval = { id: approvalId, argsHash: curHash, decision, resolvedAt: now };
       if (current.blocker?.code === 'APPROVAL_REQUIRED') current.blocker = null;
       if (decision === 'once') {
         current.approvedOnceCall = { tool: approval.tool, argsHash: sha256(stableJson(approval.args || {})), approvedAt: now };

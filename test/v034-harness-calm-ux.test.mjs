@@ -98,11 +98,11 @@ test('v0.3.4 ACP protocol clarity, zero timeout-cascade fallback, thinking-loop 
   assert.ok(catchLine.includes("'STREAM_IDLE_TIMEOUT'"), 'ACP catch must rethrow STREAM_IDLE_TIMEOUT immediately');
   assert.ok(catchLine.includes("'THINKING_LOOP_TIMEOUT'"), 'ACP catch must rethrow THINKING_LOOP_TIMEOUT immediately');
 
-  // 3. ACP reasoning-loop watchdog & tightened idle/hard timeouts
-  assert.ok(acpSrc.includes('THINKING_LOOP_TIMEOUT'), 'AcpClient must enforce zero-output reasoning-loop watchdog');
-  assert.ok(acpSrc.includes('Math.min(timeoutMs, 90000)'), 'AcpClient idle timeout cap should be tightened to 90s');
+  // 3. ACP effort-scaled idle timeout & hard task deadline (no premature 135s reasoning cutoff)
+  assert.ok(acpSrc.includes('STREAM_IDLE_TIMEOUT'), 'AcpClient must enforce sliding stream inactivity timeout');
+  assert.ok(acpSrc.includes('effortIdleCeilingMs'), 'AcpClient idle timeout cap should scale with effort level');
 
-  // 4. Runtime drops ACP session on steer preemption and provider switches
-  assert.ok(runtimeSrc.includes('THINKING_LOOP_TIMEOUT'), 'Runtime transient timeout handler must cover THINKING_LOOP_TIMEOUT');
+  // 4. Runtime drops ACP session on steer preemption and avoids timeout retry cascades
+  assert.ok(runtimeSrc.includes('STREAM_IDLE_TIMEOUT'), 'Runtime timeout handler must cover STREAM_IDLE_TIMEOUT');
   assert.ok(runtimeSrc.includes('if (turnPreemptedBySteer)') && runtimeSrc.includes('dropTaskSession'), 'Runtime must drop stale ACP session on steer preemption');
 });

@@ -194,7 +194,7 @@ test('direct Venice chats recover on outages and GodMode refusals, while mode=as
   const displayed = await run([prose(indirect)],['main'],{mode:'ask'});
   assert.equal(displayed.task.outcome.kind,'declined');
   assert.equal(displayed.events.find(e=>e.type==='model.response').data.replyOutcome.kind,'declined');
-  assert.equal(app.runtime.getTask(displayed.task.id).replyOutcome,null);
+  assert.equal(app.runtime.getTask(displayed.task.id).replyOutcome?.kind,'declined');
   const state = await (await nativeFetch(root+'/api/state')).json();
   assert.equal(state.tasks.find(t=>t.id===displayed.task.id).outcome.kind,'declined');
   assert.equal((await run([prose('The example says “' + indirect + '”')],['main'])).task.outcome.kind,'answered');

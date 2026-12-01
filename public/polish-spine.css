@@ -1414,6 +1414,153 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   flex-direction: column;
   gap: 10px;
 }
+/* Cross-conversation conspicuous approval bar & sidebar badge */
+.global-approval-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 7px 12px;
+  margin: 6px 12px 4px;
+  width: calc(100% - 24px);
+  max-width: calc(100% - 24px);
+  min-width: 0;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  background: linear-gradient(135deg, #2b2213 0%, #1f1910 100%);
+  color: var(--text-1, #f5f5f5);
+  font-size: 12px;
+  line-height: 1.35;
+  flex-wrap: wrap;
+  overflow: hidden;
+}
+.global-approval-bar.is-compact {
+  padding: 5px 10px;
+  gap: 4px 8px;
+}
+:root[data-theme="light"] .global-approval-bar {
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #451a03;
+}
+.global-approval-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.28);
+  flex: 0 0 auto;
+}
+.global-approval-copy {
+  display: flex;
+  align-items: center;
+  gap: 4px 8px;
+  flex: 1 1 180px;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.global-approval-detail {
+  color: var(--text-2, #d4d4d8);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-theme="light"] .global-approval-detail {
+  color: #78350f;
+}
+.global-approval-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  justify-content: flex-end;
+}
+.global-approval-chip {
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.14);
+  color: inherit;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.global-approval-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+#main-content:has(#approval-banner:not(.hidden)) .jump-latest {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+/* Upleveled Overseer Workflow Advisor popover & change preview */
+.overseer-pop-advisor {
+  align-items: flex-start;
+  gap: 8px;
+}
+.overseer-pop-status-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.overseer-pop-subcopy {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted, #a1a1aa);
+}
+.overseer-pop-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.advisor-proposal-preview {
+  margin: 6px 0 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--panel-soft, rgba(0, 0, 0, 0.22));
+  color: var(--text-secondary, #d4d4d8);
+  font-family: var(--mono, monospace);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 88px;
+  overflow-y: auto;
+}
+.task-item-row.is-approval-waiting .task-item {
+  border-left: 2px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.08);
+}
+.task-approval-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: #f59e0b;
+  color: #18181b;
+  flex: 0 0 auto;
+}
+
 .update-status-card.is-available {
   border-color: rgba(167, 139, 250, 0.45);
   background: rgba(124, 58, 237, 0.08);
@@ -1472,6 +1619,10 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
 }
 .update-links a.button {
   text-decoration: none;
+}
+.model-picker-option.is-ineligible {
+  opacity: 0.48;
+  cursor: not-allowed;
 }
 :root[data-theme="light"] .update-status-card.is-available { background: #f3ecff; border-color: #c4b5fd; }
 :root[data-theme="light"] .update-status-card.is-current { background: #ecfdf5; border-color: #86efac; }

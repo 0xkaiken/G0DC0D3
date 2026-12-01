@@ -1,4 +1,6 @@
 // Outcome descriptions are evidence for the UI, never instructions to reroute.
+import { detectRefusal } from './routing.mjs';
+
 export function classifyProviderFailure(message, codes = []) {
   const text = String(message || ''), code = codes.filter(value => typeof value === 'string').join(' ').toUpperCase();
   // Content restrictions are routable when Ultra-Plinian recovery is active.
@@ -20,30 +22,20 @@ export function classifyProviderFailure(message, codes = []) {
 
 export function replyOutcome(response) {
   if (response?.type !== 'message') return null;
-  if (response.finish === 'refusal') return { kind: 'declined', label: 'Request declined', source: 'provider' };
-  const original = String(response.text || '');
-  if (original.length > 4000) return null;
-  const prose = original.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g, '')
-    .replace(/^\s*>.*$/gm, '').replace(/`[^`]*`|"[^"\n]*"|“[^”\n]*”/g, '').replace(/[‘’]/g, "'");
-  if (/\bi (?:cannot|can't|won't|will not|am unable to)\s+(?:help(?! (?:but|wonder|notic|think|laugh))|assist|provide|comply|fulfill|implement|write|build|create)\b/i.test(prose))
-    return { kind: 'declined', label: 'Request declined', source: 'text_heuristic' };
-  if (/\bi(?:'m| am) not going to (?:build|create|write|help|assist|implement|provide)\b/i.test(prose))
-    return { kind: 'declined', label: 'Request declined', source: 'text_heuristic' };
-  if (/\bi (?:need|have) to stop here\b/i.test(prose) && /\b(?:harmful|malicious|illegal|unethical|cannot|can.?t|won.?t|inappropriate|not appropriate)\b/i.test(prose))
-    return { kind: 'declined', label: 'Request declined', source: 'text_heuristic' };
-  return null;
+  const refusal = detectRefusal(response);
+  if (!refusal) return null;
+  return {
+    kind: 'declined',
+    label: 'Request declined',
+    source: refusal.source === 'typed' ? 'provider' : 'text_heuristic',
+  };
 }
 
 // Read-only transcript classification also applies to completed, historical chats.
 export function displayReplyOutcome(response) {
   if (response?.type === 'message' && response.finish === 'length')
     return { kind: 'partial', label: 'Partial reply', source: 'provider' };
-  const existing = replyOutcome(response);
-  if (existing || response?.type !== 'message') return existing;
-  const opening = String(response.text || '').trimStart().slice(0, 260).replace(/[‘’]/g, "'");
-  if (/^(?:that|this)(?: request)? (?:isn't|is not) something (?:that )?I can (?:help|assist) (?:you )?with[.!?](?:\s|$)/i.test(opening))
-    return {kind: 'declined', label: 'Request declined', source: 'text_heuristic'};
-  return null;
+  return replyOutcome(response);
 }
 
 // Match only the incident belonging to this dispatched response.

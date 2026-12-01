@@ -3,6 +3,7 @@ import { spawn, execFile } from 'node:child_process';
 import { promises as fs, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { promisify } from 'node:util';
 import { hasGit, gitInit, gitCommit, SAFE_GIT_FLAGS, neutralizeRepoGitConfigFlags } from './git.mjs';
 import { HARD_DENY_SHELL_RULES } from './permissions.mjs';
@@ -103,11 +104,25 @@ function parseJsonPath(obj, dotPath) {
   return null;
 }
 
-export function extractMetric(output, { metricMode = 'regex', metricPattern = '', exitCode = 0 } = {}) {
+export const MAX_METRIC_PATTERN_LEN = 256;
+export const METRIC_REGEX_TIMEOUT_MS = 100;
+
+export function isUnsafeMetricRegex(pattern) {
+  if (typeof pattern !== 'string' || pattern.length > MAX_METRIC_PATTERN_LEN) return true;
+  if (/\([^)]*(?:[+*]|\{\d+,\d*\})[^)]*\)(?:[+*?]|\{\d+,\d*\})/.test(pattern)) return true;
+  if (/\(\([^)]*\)[+*?][^)]*\)[+*?]/.test(pattern)) return true;
+  if (/\\1|\\[2-9]/.test(pattern)) return true; // backreferences can trigger exponential backtracking
+  return false;
+}
+
+export function extractMetric(output, { metricMode = 'regex', metricPattern = '', exitCode = 0, allowNonzeroExit = false, timeoutMs = METRIC_REGEX_TIMEOUT_MS } = {}) {
   const fullText = String(output || '');
   const text = fullText.length > 32768 ? fullText.slice(-32768) : fullText;
   if (metricMode === 'exit_code') {
     return exitCode === 0 ? 1 : 0;
+  }
+  if (exitCode !== 0 && !allowNonzeroExit) {
+    return null;
   }
   if (metricMode === 'json') {
     const trimmed = text.trim();
@@ -127,27 +142,47 @@ export function extractMetric(output, { metricMode = 'regex', metricPattern = ''
     return null;
   }
   const pattern = String(metricPattern || '').trim() || '([0-9]+(?:\\.[0-9]+)?)';
-  // Reject overly long or nested-quantifier ReDoS patterns before compiling
-  if (pattern.length > 256 || /\([^)]*[+*][^)]*\)[+*{]/.test(pattern)) return null;
-  let re;
+  if (isUnsafeMetricRegex(pattern)) return null;
   try {
-    re = new RegExp(pattern, 'gim');
+    // Validate compilation first
+    new RegExp(pattern, 'gim');
   } catch {
     return null;
   }
-  let lastVal = null;
-  let m;
-  let steps = 0;
-  while ((m = re.exec(text)) !== null && ++steps <= 500) {
-    const rawNum = m[1] !== undefined ? m[1] : m[0];
-    const cleaned = String(rawNum).replace(/,/g, '').trim();
-    if (cleaned !== '') {
-      const n = Number(cleaned);
-      if (Number.isFinite(n)) lastVal = n;
-    }
-    if (m.index === re.lastIndex) re.lastIndex++;
+  // Execute inside an interruptible V8 VM context with a strict CPU timeout so catastrophic
+  // backtracking patterns (e.g. alternation-overlap ReDoS) can never stall synchronous extraction.
+  // Scan the entire bounded 32 KiB tail; if scanning is ever truncated before EOF, return null
+  // rather than silently selecting an earlier stale metric.
+  const boundedTimeout = Math.max(10, Math.min(500, Number(timeoutMs) || METRIC_REGEX_TIMEOUT_MS));
+  try {
+    const sandbox = Object.create(null);
+    sandbox.pattern = pattern;
+    sandbox.text = text;
+    const result = vm.runInNewContext(
+      `(() => {
+        const re = new RegExp(pattern, 'gim');
+        const maxSteps = text.length + 1;
+        let lastVal = null, m, steps = 0, truncated = false;
+        while ((m = re.exec(text)) !== null) {
+          if (++steps > maxSteps) { truncated = true; break; }
+          const rawNum = m[1] !== undefined ? m[1] : m[0];
+          const cleaned = String(rawNum).replace(/,/g, '').trim();
+          if (cleaned !== '') {
+            const n = Number(cleaned);
+            if (Number.isFinite(n)) lastVal = n;
+          }
+          if (m.index === re.lastIndex) re.lastIndex++;
+        }
+        return { lastVal, truncated };
+      })()`,
+      sandbox,
+      { timeout: boundedTimeout }
+    );
+    if (!result || result.truncated) return null;
+    return Number.isFinite(result.lastVal) ? result.lastVal : null;
+  } catch {
+    return null;
   }
-  return lastVal;
 }
 
 export function isStrictlyBetter(candidate, champion, direction = 'minimize') {
@@ -157,8 +192,9 @@ export function isStrictlyBetter(candidate, champion, direction = 'minimize') {
   return direction === 'maximize' ? candidate > champion + eps : candidate < champion - eps;
 }
 
-export function targetReached(score, targetScore, direction = 'minimize') {
+export function targetReached(score, targetScore, direction = 'minimize', { exitCode = 0, allowNonzeroExit = false, metricMode = 'regex' } = {}) {
   if (!Number.isFinite(score) || !Number.isFinite(targetScore)) return false;
+  if (metricMode !== 'exit_code' && exitCode !== 0 && !allowNonzeroExit) return false;
   return direction === 'maximize' ? score >= targetScore : score <= targetScore;
 }
 
@@ -195,14 +231,26 @@ export function normalizeNorthStarInput(input = {}) {
   }
 
   const metricMode = VALID_METRIC_MODES.has(String(input.metricMode || 'regex')) ? String(input.metricMode || 'regex') : 'regex';
-  const metricPattern = String(input.metricPattern || '').trim().slice(0, 300);
+  const rawMetricPattern = String(input.metricPattern || '').trim();
+  if (metricMode === 'regex' && rawMetricPattern.length > MAX_METRIC_PATTERN_LEN) {
+    throw nsError(`Metric regex must be at most ${MAX_METRIC_PATTERN_LEN} characters.`);
+  }
+  const metricPattern = rawMetricPattern.slice(0, MAX_METRIC_PATTERN_LEN);
   if (metricMode === 'regex' && metricPattern) {
-    if (/\([^)]*(?:[+*]|\{\d+,\d*\})[^)]*\)(?:[+*?]|\{\d+,\d*\})/.test(metricPattern) || /\(\([^)]*\)[+*?][^)]*\)[+*?]/.test(metricPattern)) {
-      throw nsError('Metric regex contains unsafe nested quantifiers.');
+    if (isUnsafeMetricRegex(metricPattern)) {
+      throw nsError('Metric regex contains unsafe nested quantifiers or backreferences.');
     }
     try { new RegExp(metricPattern); } catch (err) { throw nsError(`Invalid metric regex: ${err.message}`); }
   }
-  const direction = VALID_DIRECTIONS.has(String(input.direction || 'minimize')) ? String(input.direction || 'minimize') : 'minimize';
+  const defaultDirection = metricMode === 'exit_code' ? 'maximize' : 'minimize';
+  const rawDirection = input.direction !== undefined && input.direction !== null && String(input.direction).trim() !== ''
+    ? String(input.direction).trim()
+    : defaultDirection;
+  if (metricMode === 'exit_code' && rawDirection === 'minimize') {
+    throw nsError('exit_code mode scores success as 1 and failure as 0; direction must be "maximize".');
+  }
+  const direction = VALID_DIRECTIONS.has(rawDirection) ? rawDirection : defaultDirection;
+  const allowNonzeroExit = Boolean(input.allowNonzeroExit);
   const guardrailCommand = String(input.guardrailCommand || '').trim().slice(0, 1000);
   const name = String(input.name || '').trim().slice(0, 80) || goal.split(/\r?\n/)[0].slice(0, 56);
 
@@ -236,6 +284,7 @@ export function normalizeNorthStarInput(input = {}) {
     metricMode,
     metricPattern,
     direction,
+    allowNonzeroExit,
     guardrailCommand,
     maxHours,
     maxIterations,
@@ -927,6 +976,7 @@ export class NorthStarManager {
         metricMode: run.metricMode,
         metricPattern: run.metricPattern,
         exitCode: baseEval.exitCode,
+        allowNonzeroExit: Boolean(run.allowNonzeroExit),
       });
       if (baseEval.isolationError || baseEval.timedOut || !Number.isFinite(baseMetric)) {
         run.status = 'failed';
@@ -1063,6 +1113,7 @@ export class NorthStarManager {
             metricMode: run.metricMode,
             metricPattern: run.metricPattern,
             exitCode: ev.exitCode,
+            allowNonzeroExit: Boolean(run.allowNonzeroExit),
           });
           if (ev.isolationError || ev.timedOut || !Number.isFinite(score)) {
             status = ev.timedOut ? 'timeout' : 'eval_error';

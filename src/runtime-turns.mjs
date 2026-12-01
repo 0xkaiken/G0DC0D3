@@ -42,6 +42,95 @@ function mergeTokenUsage(baseUsage, nextUsage) {
   return merged;
 }
 
+/** Normalize thrown provider exceptions and returned { type: 'error' } payloads identically so diagnostics/usage/attempt history are never dropped. */
+export function normalizeProviderErrorIncident(err, { durationMs, retryAt, kind } = {}) {
+  const code = err?.name === 'TimeoutError' ? 'PROVIDER_TIMEOUT' : (err?.code || 'PROVIDER_ERROR');
+  return {
+    code,
+    message: err?.message || 'Provider error.',
+    ...(kind ? { kind } : {}),
+    retryable: err?.retryable,
+    ...(Number.isFinite(err?.retryAfterMs) ? { retryAfterMs: err.retryAfterMs } : {}),
+    ...(Number.isInteger(err?.httpStatus) ? { httpStatus: err.httpStatus } : {}),
+    ...(err?.originalError ? { originalError: err.originalError } : {}),
+    ...(Array.isArray(err?.attemptHistory) ? { attemptHistory: err.attemptHistory } : {}),
+    ...(err?.usage ? { usage: err.usage } : {}),
+    ...(err?.exhaustedReasoning ? { exhaustedReasoning: true } : {}),
+    ...(Number.isFinite(durationMs) ? { durationMs } : {}),
+    ...(retryAt !== undefined ? { retryAt } : {}),
+  };
+}
+
+const MAX_CHECKPOINT_BINARY_BYTES = 2 * 1024 * 1024;
+
+/** Capture a complete byte-level checkpoint (text + bounded binary assets + POSIX permission bits). Marks complete:false if any binary exceeds cap. */
+export async function captureCheckpointSnapshot(workspace, snap = null) {
+  const snapshot = snap || await taskSnapshot(workspace);
+  const entries = [];
+  let complete = true;
+  for (const f of (snapshot?.files || [])) {
+    let mode;
+    try {
+      const target = await scopedPath(workspace, f.path);
+      const st = await fs.stat(target);
+      if (Number.isInteger(st?.mode)) mode = st.mode & 0o777;
+      if (typeof f.content === 'string') {
+        entries.push({ path: f.path, content: f.content, ...(mode !== undefined ? { mode } : {}) });
+      } else {
+        const buf = await fs.readFile(target);
+        if (buf.byteLength <= MAX_CHECKPOINT_BINARY_BYTES) {
+          entries.push({ path: f.path, binary: true, contentBase64: buf.toString('base64'), ...(mode !== undefined ? { mode } : {}) });
+        } else {
+          complete = false;
+        }
+      }
+    } catch {
+      if (typeof f.content === 'string') {
+        entries.push({ path: f.path, content: f.content });
+      } else {
+        complete = false;
+      }
+    }
+  }
+  return { complete, files: entries };
+}
+
+/** Restore a checkpoint safely without deleting binary assets. Rejects incomplete/legacy checkpoints outright and preserves permission bits. */
+export async function restoreCheckpointSnapshot(workspace, rawCheckpoint) {
+  const checkpoint = Array.isArray(rawCheckpoint)
+    ? { complete: false, files: rawCheckpoint }
+    : rawCheckpoint;
+  if (!checkpoint || !Array.isArray(checkpoint.files) || checkpoint.files.length === 0) {
+    return { restored: false, reason: 'empty_checkpoint' };
+  }
+  // Reject incomplete or legacy text-only checkpoints outright before mutating any workspace files,
+  // because an original binary asset may have been overwritten with text or deleted since capture.
+  if (checkpoint.complete !== true) {
+    return { restored: false, reason: 'incomplete_binary_checkpoint' };
+  }
+  const keepPaths = new Set(checkpoint.files.map(f => f.path));
+  const curSnap = await taskSnapshot(workspace);
+  for (const f of curSnap.files) {
+    if (!keepPaths.has(f.path)) {
+      const stray = await scopedPath(workspace, f.path, { writing: true }).catch(() => null);
+      if (stray) await fs.unlink(stray).catch(() => {});
+    }
+  }
+  for (const file of checkpoint.files) {
+    const target = await scopedPath(workspace, file.path, { writing: true });
+    await fs.mkdir(dirname(target), { recursive: true });
+    if (file.binary && typeof file.contentBase64 === 'string') {
+      await fs.writeFile(target, Buffer.from(file.contentBase64, 'base64'));
+    } else if (typeof file.content === 'string') {
+      await fs.writeFile(target, file.content);
+    }
+    if (Number.isInteger(file.mode) && process.platform !== 'win32') {
+      await fs.chmod(target, file.mode & 0o777).catch(() => {});
+    }
+  }
+  return { restored: true };
+}
+
 export class RuntimeTurnsMixin {
   async _run(id, controller) {
     let task = this.store.updateTask(id, current => { current.status = 'running'; current.epoch += 1; current.blocker = null; return current; }, 'task.status', { status: 'running' });
@@ -92,17 +181,11 @@ export class RuntimeTurnsMixin {
       lastTurnProvider = provider;
       const profile = requestProfile(task, provider);
       let context;
-      const buildTurnContext = currentTask => buildContext({
-        task: { ...currentTask, calls: currentTask.calls + 1 },
+      const buildTurnContext = currentTask => this._buildDispatchContext(id, {
+        task: currentTask,
+        snapshot,
         provider,
-        history: this.getRecentEvents(id, 120),
-        totalHistoryCount: currentTask.eventSeq,
-        files: snapshot.files,
-        snapshotHash: snapshot.snapshotHash,
-        learning: this.getLearning(),
-        memories: this._memoriesForTask(currentTask, { trackAccess: currentTask.calls === 0 }),
-        transparency: currentTask.fixtureId ? null : this.getTransparencyConfig(),
-        hasEnabledMcpServers: hasEnabledMcpServersSync(this.store?.dataDir)
+        trackMemoryAccess: currentTask.calls === 0,
       });
       try { context = buildTurnContext(task); }
       catch (cause) {
@@ -193,10 +276,14 @@ export class RuntimeTurnsMixin {
       try { task = this.crew.reserveCall(id, epoch, requestEvent) || this.store.updateTask(id, current => {
         if (current.epoch !== epoch || !active.has(current.status)) throw fault('STALE_RUN', 'Run lost ownership before request reservation.');
         if (current.calls >= current.policy.maxCalls) throw fault('CALL_BUDGET', 'No call allocation available.');
-        current.calls += 1; current.status = 'running'; current.lastSnapshotHash = snapshot.snapshotHash;
+        const isRetryAttempt = current.status === 'recovering';
+        current.calls += 1;
+        current.physicalAttempts = (current.physicalAttempts || 0) + 1;
+        if (!isRetryAttempt || !current.logicalTurns) current.logicalTurns = (current.logicalTurns || 0) + 1;
+        current.status = 'running'; current.lastSnapshotHash = snapshot.snapshotHash;
         if (current.routing) delete current.routing.pendingRetry;
         return current;
-      }, 'model.request', current => ({ ...requestEvent, providerId: current.providerId, call: current.calls, strategy: current.strategy })); }
+      }, 'model.request', current => ({ ...requestEvent, providerId: current.providerId, call: current.calls, logicalTurn: current.logicalTurns, physicalAttempt: current.physicalAttempts, strategy: current.strategy })); }
       catch (cause) {
         if (cause.code === 'CREW_BUDGET' || cause.code === 'CALL_BUDGET') return this._status(id, epoch, 'paused_budget', { code: cause.code, message: cause.message });
         throw cause;
@@ -241,17 +328,7 @@ export class RuntimeTurnsMixin {
       } else {
         this._lastHyperTuner.delete(id);
       }
-      // Lightweight optional domain-metrics hint when Live Visualizer is active for this task
-      if (task.visualizerActive) {
-        const vizHint = 'Live Visualizer is open — optionally write live domain metrics JSON (charts/tables/progress) to .g0dc0d3/viz-metrics.json.';
-        context = {
-          ...context,
-          task: {
-            ...context.task,
-            overseerGuidance: context.task?.overseerGuidance ? `${context.task.overseerGuidance}\n${vizHint}` : vizHint,
-          },
-        };
-      }
+      // Live Visualizer guidance is already injected by _buildDispatchContext so dispatch and inspector match identically.
 
       // Runtime-level Airgap / Strict-ZDR enforcement gate before dispatching ANY non-scripted provider turn
       if (!task.fixtureId && provider && provider.kind !== 'scripted') {
@@ -279,7 +356,7 @@ export class RuntimeTurnsMixin {
       if (!this._current(id, epoch, controller.signal)) return this.store.getTask(id);
       const onDelta = delta => {
         if (!delta || typeof delta !== 'object') return;
-        if (delta.type === 'thinking' && typeof delta.text === 'string' && delta.text) {
+        if ((delta.type === 'thinking' || delta.type === 'reasoning') && typeof delta.text === 'string' && delta.text) {
           this._emitStream(id, { type: 'thinking', text: delta.text, providerId: task.providerId, call: task.calls });
         } else if (delta.type === 'text' && typeof delta.text === 'string' && delta.text) {
           this._emitStream(id, { type: 'text', text: delta.text, providerId: task.providerId, call: task.calls });
@@ -296,7 +373,11 @@ export class RuntimeTurnsMixin {
       for (let attempt = 0; attempt < 3; attempt++) {
         turnError = null;
         if (attempt > 0) {
-          this._emitStream(id, { type: 'turn_start', providerId: task.providerId, call: task.calls, retryAttempt: attempt });
+          task = this.store.updateTask(id, current => {
+            current.physicalAttempts = (current.physicalAttempts || 0) + 1;
+            return current;
+          });
+          this._emitStream(id, { type: 'turn_start', providerId: task.providerId, call: task.calls, retryAttempt: attempt, physicalAttempt: task.physicalAttempts });
         }
         const remainingMs = Math.max(1, turnDeadline - Date.now());
         try {
@@ -316,12 +397,13 @@ export class RuntimeTurnsMixin {
           if (cause.code === 'PROVIDER_TIMEOUT') break;
           const errCode = cause.code || cause.cause?.code || '';
           const errMsg = String(cause.message || cause.cause?.message || '');
-          const isTimeout = cause.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT|STREAM_IDLE_TIMEOUT|THINKING_LOOP_TIMEOUT|UND_ERR_BODY_TIMEOUT/i.test(errCode);
+          const isTimeout = cause.name === 'TimeoutError' || /TIMEOUT|ETIMEDOUT|STREAM_IDLE_TIMEOUT|UND_ERR_BODY_TIMEOUT/i.test(errCode);
           const isTransient = isTimeout
             || /ECONN|ENET|EAI_|FETCH|EPIPE|UND_ERR_|PREMATURE_CLOSE/i.test(errCode)
             || (cause.name === 'TypeError' && /fetch failed|terminated/i.test(errMsg));
           const leftMs = turnDeadline - Date.now();
-          if (provider.directChat || !isTransient || attempt >= 2 || leftMs <= 15) break;
+          // Do not burn the rest of the turn budget retrying a timeout under an identical or nearly exhausted cutoff.
+          if (provider.directChat || !isTransient || attempt >= 2 || leftMs <= 15 || (isTimeout && leftMs < Math.min(30000, Math.round(turnTimeoutMs * 0.25)))) break;
           const backoffMs = Math.min(1000 * (attempt + 1), Math.max(1, leftMs - 10));
           this.store.appendEvent(id, 'provider.retry', { attempt: attempt + 1, code: cause.code || cause.name, providerId: task.providerId });
           await delay(backoffMs, undefined, { signal: controller.signal }).catch(() => {});
@@ -332,7 +414,16 @@ export class RuntimeTurnsMixin {
         if (typeof provider?.dropTaskSession === 'function') {
           await provider.dropTaskSession(id).catch(() => {});
         }
-        this.store.appendEvent(id, 'model.interrupted', { providerId: task.providerId, reason: 'steer_preempted', durationMs: Math.max(0, Math.round(performance.now() - turnStartedAt)) });
+        const liveSnap = this._liveTurn.get(id);
+        const partialText = typeof liveSnap?.text === 'string' && liveSnap.text.trim() ? liveSnap.text.slice(0, 65536) : '';
+        const partialThinking = typeof liveSnap?.thinking === 'string' && liveSnap.thinking.trim() ? liveSnap.thinking.slice(0, 32768) : '';
+        this.store.appendEvent(id, 'model.interrupted', {
+          providerId: task.providerId,
+          reason: 'steer_preempted',
+          durationMs: Math.max(0, Math.round(performance.now() - turnStartedAt)),
+          ...(partialText ? { partialText } : {}),
+          ...(partialThinking ? { partialThinking } : {}),
+        });
         continue;
       }
       const turnDurationMs = Math.max(0, Math.round(performance.now() - turnStartedAt));
@@ -353,10 +444,14 @@ export class RuntimeTurnsMixin {
       }
       if (turnError && provider.directChat) {
         const timeout = turnError.name === 'TimeoutError' || turnError.code === 'PROVIDER_TIMEOUT';
-        response = { type: 'error', code: timeout ? 'PROVIDER_TIMEOUT' : 'PROVIDER_ERROR',
-          message: timeout ? 'The Venice request timed out.' : 'The Venice connection ended before a complete response arrived.' };
+        response = {
+          type: 'error',
+          ...normalizeProviderErrorIncident(turnError, { durationMs: turnDurationMs }),
+          code: timeout ? 'PROVIDER_TIMEOUT' : (turnError.code || 'PROVIDER_ERROR'),
+          message: timeout ? 'The Venice request timed out.' : (turnError.message || 'The Venice connection ended before a complete response arrived.'),
+        };
       } else if (turnError) {
-        await this._recover(id, epoch, { code: turnError.name === 'TimeoutError' ? 'PROVIDER_TIMEOUT' : turnError.code || 'PROVIDER_ERROR', message: turnError.message, kind: 'provider_error', retryable: turnError.retryable, ...(Number.isFinite(turnError.retryAfterMs) ? { retryAfterMs: turnError.retryAfterMs } : {}), durationMs: turnDurationMs }, controller.signal);
+        await this._recover(id, epoch, normalizeProviderErrorIncident(turnError, { kind: 'provider_error', durationMs: turnDurationMs }), controller.signal);
         continue;
       }
       const superseded = Boolean(this.getTask(id).pendingMessages?.length);
@@ -470,8 +565,7 @@ export class RuntimeTurnsMixin {
         await this._recover(id, epoch, { code: 'INVALID_RESPONSE', message: 'Provider returned an unsupported response.' }); continue;
       }
       if (response.type === 'error') {
-        await this._recover(id, epoch, { code: response.code || 'PROVIDER_ERROR', message: response.message || 'Provider error.',
-          retryable: response.retryable, retryAfterMs: response.retryAfterMs, ...(response.exhaustedReasoning ? { exhaustedReasoning: true } : {}), ...(retryAt !== undefined ? { retryAt } : {}) });
+        await this._recover(id, epoch, normalizeProviderErrorIncident(response, { durationMs: turnDurationMs, retryAt }));
         continue;
       }
       if (response.type === 'message' && response.finish === 'length') return this._status(id, epoch, 'waiting_input', {
@@ -715,6 +809,7 @@ export class RuntimeTurnsMixin {
                 callId: call.id,
                 tool: call.name,
                 args: call.args || {},
+                argsHash: sha256(stableJson(call.args || {})),
                 target: perm.target,
                 rule: perm.rule,
                 reason: effectiveReason,
@@ -1045,7 +1140,7 @@ export class RuntimeTurnsMixin {
                     }, 'periodic.verification', { passed, total, call: pTask.calls });
                     let rolledBack = false;
                     if (passed > prevHighWater) {
-                      const bestSnap = await taskSnapshot(pTask.workspace);
+                      const bestSnap = await captureCheckpointSnapshot(pTask.workspace);
                       if (this._current(id, epoch, controller.signal)) {
                         this.store.updateTask(id, current => {
                           current.routing.probeHighWater = passed;
@@ -1054,30 +1149,19 @@ export class RuntimeTurnsMixin {
                           current.routing.regressionCount = 0;
                           current.routing.plateauCount = 0;
                           current.routing.stickyCount = 0;
-                          current.routing.bestSnapshot = bestSnap.files.filter(f => typeof f.content === 'string').map(f => ({ path: f.path, content: f.content }));
+                          current.routing.bestSnapshot = bestSnap;
                           return current;
                         }, 'periodic.highwater', { passed, total, previousHighWater: prevHighWater });
                       }
                     } else if (passed < prevHighWater && prevHighWater > 0) {
                       const regCount = (pTask.routing?.regressionCount || 0) + 1;
                       const bestSnapshot = pTask.routing?.bestSnapshot;
-                      if (regCount >= 2 && bestSnapshot?.length > 0) {
-                        const keepPaths = new Set(bestSnapshot.map(f => f.path));
-                        try {
-                          const curSnap = await taskSnapshot(pTask.workspace);
-                          for (const f of curSnap.files) {
-                            if (!keepPaths.has(f.path)) {
-                              const stray = await scopedPath(pTask.workspace, f.path, { writing: true }).catch(() => null);
-                              if (stray) await fs.unlink(stray).catch(() => {});
-                            }
-                          }
-                        } catch {}
-                        for (const file of bestSnapshot) {
-                          if (typeof file.content !== 'string') continue;
-                          const target = await scopedPath(pTask.workspace, file.path, { writing: true });
-                          await fs.mkdir(dirname(target), { recursive: true });
-                          await fs.writeFile(target, file.content);
-                        }
+                      const hasFiles = Array.isArray(bestSnapshot) ? bestSnapshot.length > 0 : bestSnapshot?.files?.length > 0;
+                      if (regCount >= 2 && hasFiles) {
+                        const rbRes = await restoreCheckpointSnapshot(pTask.workspace, bestSnapshot);
+                        if (!rbRes.restored) {
+                          this.store.appendEvent(id, 'periodic.rollback.skipped', { reason: rbRes.reason, passed, highWater: prevHighWater });
+                        } else {
                         const restoredSnap = await taskSnapshot(pTask.workspace).catch(() => null);
                         const rollbackFrom = pTask.providerId;
                         this.store.updateTask(id, current => {
@@ -1106,6 +1190,7 @@ export class RuntimeTurnsMixin {
                           }, 'model.switched', { from: rollbackFrom, to: rbNext.id, reason: 'POST_ROLLBACK_ROTATION', score: rbNext.score });
                         }
                         rolledBack = true;
+                        }
                       } else {
                         this.store.updateTask(id, current => {
                           current.routing.regressionCount = regCount;
@@ -1200,7 +1285,7 @@ export class RuntimeTurnsMixin {
                       return current;
                     }, 'periodic.verification.readonly', { passed, total, call: qTask.calls, noWriteTurns: qTask.noWriteTurns || 0, failing });
                     if (passed > hw) {
-                      const bestSnap = await taskSnapshot(qTask.workspace);
+                      const bestSnap = await captureCheckpointSnapshot(qTask.workspace);
                       if (this._current(id, epoch, controller.signal)) {
                         this.store.updateTask(id, current => {
                           current.routing.probeHighWater = passed;
@@ -1209,30 +1294,19 @@ export class RuntimeTurnsMixin {
                           current.routing.regressionCount = 0;
                           current.routing.plateauCount = 0;
                           current.routing.stickyCount = 0;
-                          current.routing.bestSnapshot = bestSnap.files.filter(f => typeof f.content === 'string').map(f => ({ path: f.path, content: f.content }));
+                          current.routing.bestSnapshot = bestSnap;
                           return current;
                         }, 'periodic.highwater', { passed, total, previousHighWater: hw });
                       }
                     } else if (passed < hw && hw > 0) {
                       const regCount = (qTask.routing?.regressionCount || 0) + 1;
                       const bestSnapshot = qTask.routing?.bestSnapshot;
-                      if (bestSnapshot?.length > 0) {
-                        const keepPaths = new Set(bestSnapshot.map(f => f.path));
-                        try {
-                          const curSnap = await taskSnapshot(qTask.workspace);
-                          for (const f of curSnap.files) {
-                            if (!keepPaths.has(f.path)) {
-                              const stray = await scopedPath(qTask.workspace, f.path, { writing: true }).catch(() => null);
-                              if (stray) await fs.unlink(stray).catch(() => {});
-                            }
-                          }
-                        } catch {}
-                        for (const file of bestSnapshot) {
-                          if (typeof file.content !== 'string') continue;
-                          const target = await scopedPath(qTask.workspace, file.path, { writing: true });
-                          await fs.mkdir(dirname(target), { recursive: true });
-                          await fs.writeFile(target, file.content);
-                        }
+                      const hasFiles = Array.isArray(bestSnapshot) ? bestSnapshot.length > 0 : bestSnapshot?.files?.length > 0;
+                      if (hasFiles) {
+                        const rbRes = await restoreCheckpointSnapshot(qTask.workspace, bestSnapshot);
+                        if (!rbRes.restored) {
+                          this.store.appendEvent(id, 'periodic.rollback.skipped', { reason: rbRes.reason, passed, highWater: hw });
+                        } else {
                         const restoredSnap = await taskSnapshot(qTask.workspace).catch(() => null);
                         const rollbackFrom = qTask.providerId;
                         this.store.updateTask(id, current => {
@@ -1246,6 +1320,7 @@ export class RuntimeTurnsMixin {
                           current.routing.cooldowns[rollbackFrom] = current.calls + 5;
                           return current;
                         }, 'periodic.rollback.readonly', { passed, highWater: hw, regressionCount: regCount, rolledBackProvider: rollbackFrom, reason: 'Readonly probe detected regression; workspace rolled back.' });
+                        }
                       } else {
                         this.store.updateTask(id, current => {
                           current.routing.regressionCount = regCount;

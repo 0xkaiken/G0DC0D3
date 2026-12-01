@@ -222,7 +222,12 @@ test('Permission rules (allow/ask/deny), interactive approval gate (once/always/
     assert.equal(paused.pendingApproval?.target, 'created.txt');
 
     // Approve once (resume: false so we can resume + run deterministically)
-    const resolved = await runtime.resolveApproval(task.id, { decision: 'once', resume: false });
+    const resolved = await runtime.resolveApproval(task.id, {
+      decision: 'once',
+      approvalId: paused.pendingApproval.id,
+      argsHash: paused.pendingApproval.argsHash,
+      resume: false,
+    });
     assert.equal(resolved.task.pendingApproval, null);
     runtime.resume(task.id);
     const finished = await runtime.run(task.id);

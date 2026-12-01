@@ -1,7 +1,7 @@
 /* Extracted Runtime domain module: RuntimeLifecycleMixin */
 import { validateAnswerRace } from './answer-race.mjs';
 import { generateWittyChatTitle } from './title-gen.mjs';
-import { activeHistory, modelParameters, parametersFor } from './conversation-controls.mjs';
+import { activeHistory, modelParameters, parametersFor, sanitizeParametersForProviders } from './conversation-controls.mjs';
 import { isCatalogModel } from './venice-catalog.mjs';
 import { randomUUID } from 'node:crypto';
 import { join, resolve, sep } from 'node:path';
@@ -19,6 +19,15 @@ import { COMPACTION_KEEP_TAIL_EVENTS, computeCompactionWatermark, distillSemanti
 import { defaultPolicy, normalizeEffort, formatTranscript, buildContext } from './context-builder.mjs';
 import { checkProviderPrivacyAllowed } from './privacy.mjs';
 import { active, terminal, reconcileTodosForStatus, fault, taskSnapshot, validateAttachments, messageCharLimit, validateMessage, checkMessageLimit, withFollowups, copyWorkspaceSafely } from './runtime-helpers.mjs';
+
+function attachmentsDigest(attachments) {
+  if (!Array.isArray(attachments) || !attachments.length) return '';
+  return sha256(JSON.stringify(attachments.map(a => ({
+    name: String(a?.name || ''),
+    mediaType: String(a?.mediaType || ''),
+    dataUrl: String(a?.dataUrl || ''),
+  }))));
+}
 
 export class RuntimeLifecycleMixin {
   async autoTitleTask(id, { force = false, signal = null } = {}) {
@@ -532,7 +541,6 @@ export class RuntimeLifecycleMixin {
     validateMessage(message, messageId);
     const validAttachments = validateAttachments(attachments);
     if (!['steer', 'queue', 'parallel'].includes(mode)) throw fault('INVALID_MESSAGE', 'Choose steer, queue, or parallel.');
-    this.autopilot?.onUserMessage?.(id);
     let task = this.getTask(id);
     // If a task just paused or completed and its run() promise is still finishing teardown/memory hooks,
     // wait boundedly so the follow-up doesn't strand on a paused task or falsely reject with TASK_TERMINAL.
@@ -549,18 +557,82 @@ export class RuntimeLifecycleMixin {
     }
     const isRunning = active.has(task.status) || this.runs.has(id);
 
+    const validAttachmentsHash = attachmentsDigest(validAttachments);
+    if (messageId) {
+      const known = [...(task.followups || []), ...(task.pendingMessages || []), ...(task.deferredMessages || [])].find(item => item.id === messageId);
+      if (known) {
+        const knownAttachHash = typeof known.attachmentsHash === 'string' ? known.attachmentsHash : attachmentsDigest(known.attachments);
+        if (known.message !== message || knownAttachHash !== validAttachmentsHash) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to a different message or attachment payload.');
+        return { task, queued: Boolean([...(task.pendingMessages || []), ...(task.deferredMessages || [])].some(item => item.id === messageId)), duplicate: true };
+      }
+      const knownParallel = (task.routing?.parallelMessages || []).find(item => item.id === messageId);
+      if (knownParallel) {
+        const knownParallelAttachHash = typeof knownParallel.attachmentsHash === 'string' ? knownParallel.attachmentsHash : '';
+        if (knownParallel.message !== message || knownParallelAttachHash !== validAttachmentsHash) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to a different message or attachment payload.');
+        return { task, queued: false, parallel: true, workerId: knownParallel.workerId, duplicate: true };
+      }
+      if (this.store.hasRemovedMessage(id, messageId)) throw fault('MESSAGE_REMOVED', 'This message was removed. Send it again with a new message ID.');
+    }
+
     // Parallel sidecar interjection: runs concurrently in the same thread without interrupting the main agent!
     if (mode === 'parallel' && (isRunning || this.crew.busy(id))) {
       if (task.status === 'cancelled' || (isRunning && terminal.has(task.status))) {
         throw fault('TASK_TERMINAL', 'This task cannot receive parallel instructions.');
       }
-      const sidecar = await this.runParallelSidecar(id, message, validAttachments);
+      if ((this._sidecars.get(id)?.size || 0) >= 3) {
+        throw fault('SIDECAR_LIMIT', 'Up to 3 parallel sidecars can run concurrently per task. Wait for one to finish.');
+      }
+      const workerId = `sidecar-${randomUUID().slice(0, 8)}`;
+      if (messageId) {
+        let dupWorkerId = null;
+        this.store.updateTask(id, current => {
+          current.routing ||= {};
+          current.routing.parallelMessages ||= [];
+          const existingP = current.routing.parallelMessages.find(item => item.id === messageId);
+          if (existingP) {
+            const existingAttachHash = typeof existingP.attachmentsHash === 'string' ? existingP.attachmentsHash : '';
+            if (existingP.message !== message || existingAttachHash !== validAttachmentsHash) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to a different message or attachment payload.');
+            dupWorkerId = existingP.workerId;
+            return current;
+          }
+          current.routing.parallelMessages.push({
+            id: messageId,
+            message,
+            ...(validAttachmentsHash ? { attachmentsHash: validAttachmentsHash } : {}),
+            workerId,
+            createdAt: new Date().toISOString(),
+          });
+          if (current.routing.parallelMessages.length > 50) current.routing.parallelMessages = current.routing.parallelMessages.slice(-50);
+          return current;
+        });
+        if (dupWorkerId) {
+          return { task: this.getTask(id), queued: false, parallel: true, workerId: dupWorkerId, duplicate: true };
+        }
+      }
+      let sidecar;
+      try {
+        sidecar = await this.runParallelSidecar(id, message, validAttachments, { workerId });
+      } catch (err) {
+        if (messageId) {
+          try {
+            this.store.updateTask(id, current => {
+              if (Array.isArray(current.routing?.parallelMessages)) {
+                current.routing.parallelMessages = current.routing.parallelMessages.filter(item => !(item.id === messageId && item.workerId === workerId));
+              }
+              return current;
+            });
+          } catch {}
+        }
+        throw err;
+      }
+      this.autopilot?.onUserMessage?.(id);
       return { task: this.getTask(id), queued: false, parallel: true, workerId: sidecar.workerId };
     }
 
     // If a Crew run is active and the user steers, forward cleanly to active non-verifier crew workers without recursing!
     if (this.crew.busy(id)) {
       if (mode === 'steer') {
+        this.autopilot?.onUserMessage?.(id);
         const crewRec = this.crew.record?.(id);
         const targets = Object.entries(crewRec?.members || {})
           .filter(([role, workerTaskId]) => role !== 'verifier' && typeof workerTaskId === 'string' && workerTaskId)
@@ -577,15 +649,6 @@ export class RuntimeLifecycleMixin {
       }
       this.crew.assertIdle(id);
     }
-
-    if (messageId) {
-      const known = [...(task.followups || []), ...(task.pendingMessages || []), ...(task.deferredMessages || [])].find(item => item.id === messageId);
-      if (known) {
-        if (known.message !== message) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to different text.');
-        return { task, queued: Boolean([...(task.pendingMessages || []), ...(task.deferredMessages || [])].some(item => item.id === messageId)), duplicate: true };
-      }
-      if (this.store.hasRemovedMessage(id, messageId)) throw fault('MESSAGE_REMOVED', 'This message was removed. Send it again with a new message ID.');
-    }
     if (isRunning || task.pendingMessages?.length || task.deferredMessages?.length) {
       if (task.status === 'cancelled') {
         throw fault('TASK_TERMINAL', 'This task cannot receive queued instructions.');
@@ -593,6 +656,8 @@ export class RuntimeLifecycleMixin {
       if (!active.has(task.status) && this.runs.has(id)) {
         throw fault('RUN_DRAINING', 'Previous work is still settling; retry shortly.');
       }
+    }
+    if (isRunning || task.pendingMessages?.length || task.deferredMessages?.length) {
       const shouldStart = !isRunning;
       if (shouldStart) {
         if (this.sourceChanges.busy(id)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
@@ -601,12 +666,13 @@ export class RuntimeLifecycleMixin {
           throw fault('OUTCOME_UNKNOWN', 'Reconcile unresolved operations before changing the task requirements.');
         }
       }
+      this.autopilot?.onUserMessage?.(id);
       const pending = {
         id: messageId || randomUUID(),
         message,
         createdAt: new Date().toISOString(),
         mode: mode === 'queue' ? 'queue' : 'steer',
-        ...(validAttachments.length ? { attachments: validAttachments } : {}),
+        ...(validAttachments.length ? { attachments: validAttachments, attachmentsHash: validAttachmentsHash } : {}),
       };
       const field = mode === 'queue' ? 'deferredMessages' : 'pendingMessages';
       const baseForPending = shouldStart ? this._ensureLiveProviderTask(task) : task;
@@ -631,7 +697,12 @@ export class RuntimeLifecycleMixin {
         proposed.completionKind = null;
         delete proposed.completedAt;
       }
-      const updated = this.store.updateTask(id, () => proposed, 'user.message.queued', { ...pending, source: 'owner' });
+      const { attachments: _eventAttachments, ...pendingForEvent } = pending;
+      const updated = this.store.updateTask(id, () => proposed, 'user.message.queued', {
+        ...pendingForEvent,
+        ...(validAttachments.length ? { attachmentCount: validAttachments.length } : {}),
+        source: 'owner',
+      });
       // Instant Steer Preemption: if an LLM call is actively thinking/streaming with no mutating tool running,
       // abort it cleanly via AbortController / ACP session/cancel so the agent pivots in ~1–2s!
       let didPreempt = false;
@@ -737,7 +808,6 @@ export class RuntimeLifecycleMixin {
     };
   }
   async addMessage(id, message, messageId, attachments, opts = {}) {
-    if (!opts?.fromAutopilot) this.autopilot?.onUserMessage?.(id);
     const assertIdle = task => {
       if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
       this.crew.assertIdle(id);
@@ -758,12 +828,14 @@ export class RuntimeLifecycleMixin {
     assertIdle(task);
     validateMessage(message, messageId);
     const validAttachments = validateAttachments(attachments);
+    const validAttachmentsHash = attachmentsDigest(validAttachments);
     const fromAutopilot = Boolean(opts?.fromAutopilot);
     const followup = {
       id: messageId || randomUUID(),
       message,
       createdAt: new Date().toISOString(),
       contractVersion: (task.contractVersion || 1) + 1,
+      ...(validAttachmentsHash ? { attachmentsHash: validAttachmentsHash } : {}),
       ...(fromAutopilot ? { source: 'autopilot' } : {}),
     };
     let followups = [...(task.followups || []), followup];
@@ -838,11 +910,16 @@ export class RuntimeLifecycleMixin {
         throw ctxErr;
       }
     }
-    return this.store.updateTask(id, current => {
+    const updated = this.store.updateTask(id, current => {
       assertIdle(current);
       if (current.version !== task.version || current.epoch !== task.epoch || current.eventSeq !== task.eventSeq) throw fault('MESSAGE_STALE', 'Task changed while preparing the follow-up. Review its current state and submit again.');
       return proposed;
     }, 'user.message', { ...followup, source: fromAutopilot ? 'autopilot' : 'owner' });
+    if (!fromAutopilot && this.autopilot?.onUserMessage) {
+      this.autopilot.onUserMessage(id);
+      return this.getTask(id);
+    }
+    return updated;
   }
   setAnswerRace(id, value) {
     const task=this._assertOwnerSettingsIdle(id);
@@ -862,8 +939,10 @@ export class RuntimeLifecycleMixin {
     this.validateCatalogRoute(providerIds, task.workspaceKind);
     if (!Array.isArray(providerIds) || providerIds.length < 1 || providerIds.length > 10 || providerIds.some(providerId => typeof providerId !== 'string' || !this.selectedProvider(providerId, task.workspaceKind))) throw fault('INVALID_PROVIDER', 'Select 1–10 configured provider IDs.');
     if (task.workspaceKind === 'conversation' && providerIds.some(providerId => { const provider = this.selectedProvider(providerId, task.workspaceKind); return !provider.kind || provider.kind === 'scripted' || provider.available === false; })) throw fault('LIVE_PROVIDER_REQUIRED', 'Conversations require configured live models.');
-    for (const pid of providerIds) parametersFor(this.selectedProvider(pid, task.workspaceKind), task.generation);
     const selected = [...new Set(providerIds)];
+    const selectedProviders = selected.map(pid => this.selectedProvider(pid, task.workspaceKind)).filter(Boolean);
+    const sanitizedGen = sanitizeParametersForProviders(selectedProviders, task.generation || {});
+    const genChanged = sanitizedGen.deactivated.length > 0 || sanitizedGen.adjusted.length > 0;
     if (isActive) {
       const sameAsCurrent = selected[0] === task.providerId
         && Array.isArray(task.providers)
@@ -871,25 +950,27 @@ export class RuntimeLifecycleMixin {
         && selected.every((pid, idx) => pid === task.providers[idx]);
       return this.store.updateTask(id, current => {
         current.pendingProviders = sameAsCurrent ? null : selected;
+        if (genChanged && !sameAsCurrent) current.generation = sanitizedGen.generation;
         return current;
       }, 'providers.queued', sameAsCurrent
         ? { from: task.providers, to: null, providerId: task.providerId, cleared: true, source: 'owner' }
-        : { from: task.providers, to: selected, providerId: selected[0], source: 'owner' });
+        : { from: task.providers, to: selected, providerId: selected[0], ...(sanitizedGen.deactivated.length ? { deactivatedParameters: sanitizedGen.deactivated } : {}), source: 'owner' });
     }
     return this.store.updateTask(id, current => {
       current.providers = selected; current.providerId = selected[0]; current.providerIndex = 0;
       current.pendingProviders = null;
+      if (genChanged) current.generation = sanitizedGen.generation;
       current.routing = { primaryId: selected[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} };
       current.epoch += 1; current.blocker = null;
       current.status = answered ? 'completed' : current.status === 'queued' ? 'queued' : 'paused';
       return current;
-    }, 'providers.updated', { from: task.providers, to: selected, providerId: selected[0], source: 'owner' });
+    }, 'providers.updated', { from: task.providers, to: selected, providerId: selected[0], ...(sanitizedGen.deactivated.length ? { deactivatedParameters: sanitizedGen.deactivated } : {}), source: 'owner' });
   }
   async accept(id) {
     this.crew.assertIdle(id);
     if (this.sourceChanges.busy(id)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
     const task = this.getTask(id);
-    if (task.pendingMessages?.length) throw fault('PENDING_MESSAGES', 'Resume or remove queued instructions before accepting the result.');
+    if (task.pendingMessages?.length || task.deferredMessages?.length) throw fault('PENDING_MESSAGES', 'Resume or remove queued instructions before accepting the result.');
     if (active.has(task.status) || this.runs.has(id) || this.broker.locks.has(id)) throw fault('TASK_ACTIVE', 'Pause and settle the task before accepting it.');
     if (task.status === 'cancelled' || task.status === 'completed') return task;
     const snapshot = await taskSnapshot(task.workspace);

@@ -1,6 +1,48 @@
 /** Versioned controller instructions. Task text, source and learned notes never enter this role. */
 export const PROMPT_VERSION = 'g0dc0d3-worker/18';
 
+const INTERNAL_REASONING_KEYS = new Set([
+  'thinking',
+  'reasoning',
+  'reasoning_content',
+  'reasoningContent',
+  'thinkingBlocks',
+  'redactedThinking',
+  'thought',
+  'thoughts',
+  'partialThinking',
+]);
+
+/** Single enforced projection that scrubs all private/synthetic reasoning fields before serialization or inspection. */
+export function scrubPortableEvent(event) {
+  if (!event || typeof event !== 'object' || !event.data || typeof event.data !== 'object') return event;
+  let dataChanged = false;
+  const cleanData = {};
+  for (const [k, v] of Object.entries(event.data)) {
+    if (INTERNAL_REASONING_KEYS.has(k)) {
+      dataChanged = true;
+      continue;
+    }
+    cleanData[k] = v;
+  }
+  if (cleanData.response && typeof cleanData.response === 'object' && !Array.isArray(cleanData.response)) {
+    let respChanged = false;
+    const cleanResp = {};
+    for (const [k, v] of Object.entries(cleanData.response)) {
+      if (INTERNAL_REASONING_KEYS.has(k)) {
+        respChanged = true;
+        continue;
+      }
+      cleanResp[k] = v;
+    }
+    if (respChanged) {
+      cleanData.response = cleanResp;
+      dataChanged = true;
+    }
+  }
+  return dataChanged ? { ...event, data: cleanData } : event;
+}
+
 export const RECOVERY_STRATEGIES = Object.freeze({
   continue: 'Inspect the current files and last completed operations. Continue unfinished work from this checkpoint without replaying successful edits.',
   decompose: 'Break the unchanged objective into small testable steps. Implement the smallest unfinished step, check it, then continue. Do not reduce the requested scope to claim completion.',
@@ -383,7 +425,10 @@ export function taskContextData(context) {
     } : null,
     workingSummary: task.workingSummary || null,
     ownerFollowups: task.followups || [],
-    recentEvents: history.map(({ id, seq, type, data }) => ({ id, seq, type, data })),
+    recentEvents: history.map(ev => {
+      const clean = scrubPortableEvent(ev);
+      return { id: clean.id, seq: clean.seq, type: clean.type, data: clean.data };
+    }),
     files: files.map(({ path, content, sha256, bytes, omitted, truncated, nextOffset }) => ({ path, content, sha256, bytes, omitted, truncated, nextOffset })),
     ...(Array.isArray(task.todos) && task.todos.length ? { todos: task.todos } : {}),
     contextManifest: context.manifest || null,
@@ -419,9 +464,16 @@ export function compilePrompt(context) {
 }
 
 export function inspectPrompt(context) {
+  const scrubbedTaskContext = taskContextData(context);
   return {
-    version: PROMPT_VERSION, persona: resolvePersona(context.task?.persona),
-    instructions: compileInstructions(context), taskContext: taskContextData(context),
-    contextMode: 'portable observable evidence', privateReasoningTransferred: false
+    version: PROMPT_VERSION,
+    persona: resolvePersona(context.task?.persona),
+    instructions: compileInstructions(context),
+    taskContext: scrubbedTaskContext,
+    tools: Array.isArray(context.tools) ? context.tools.map(t => t.name) : [],
+    memories: Array.isArray(context.memories) ? context.memories : [],
+    overseerGuidance: context.task?.overseerGuidance || null,
+    contextMode: 'portable observable evidence',
+    privateReasoningTransferred: false,
   };
 }

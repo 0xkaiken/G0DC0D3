@@ -558,7 +558,21 @@ function modelBrandSvg(input, size = 14, className = '') {
   const resolved = typeof input === 'string' ? (providerById(input) || input) : input;
   return window.G0DModelIcons.svg(resolved, { size, className });
 }
-function liveProviders() { return state.providers.filter(provider => provider.kind !== 'scripted' && provider.available !== false); }
+function providerPrivacyEntry(id) {
+  return (state.privacy?.providers || []).find(entry => entry.id === id) || null;
+}
+function isProviderPrivacyAllowed(provider) {
+  if (!provider) return false;
+  const entry = providerPrivacyEntry(provider.id);
+  if (entry && entry.allowed === false) return false;
+  const isAirgapOn = Boolean(state.privacy?.settings?.localOnly);
+  if (isAirgapOn) {
+    const isLocal = provider.tier === 'local' || provider.kind === 'local' || String(provider.id || '').startsWith('ollama:') || String(provider.id || '').startsWith('local:');
+    if (!isLocal) return false;
+  }
+  return true;
+}
+function liveProviders() { return state.providers.filter(provider => provider.kind !== 'scripted' && provider.available !== false && isProviderPrivacyAllowed(provider)); }
 function newConversationProviders() {
   const live = liveProviders();
   const pol = RecoveryUI.policy(null);
@@ -588,14 +602,16 @@ function newConversationProviders() {
     const groupId = localStorage.getItem('g0dc0d3.waterfallGroup');
     if (groupId && Array.isArray(state.modelGroups)) {
       const group = state.modelGroups.find(g => g.id === groupId);
-      if (group?.providerIds?.length && group.providerIds.includes(base[0])) {
-        return [...new Set([base[0], ...nonCatalogCustom, ...group.providerIds, ...liveLiberated])].slice(0, 10);
+      const liveGroupIds = (group?.providerIds || []).filter(id => liveIds.has(id));
+      if (liveGroupIds.length && liveGroupIds.includes(base[0])) {
+        return [...new Set([base[0], ...nonCatalogCustom, ...liveGroupIds, ...liveLiberated])].slice(0, 10);
       }
     }
   } catch {}
   if (allGroup?.providerIds?.length) {
-    const liveGodmode = godmodeDefault && !catalogId(godmodeDefault) ? [godmodeDefault] : [];
-    return [...new Set([...base, ...nonCatalogCustom, ...liveLiberated, ...allGroup.providerIds, ...liveGodmode])].slice(0, 10);
+    const liveAllGroupIds = allGroup.providerIds.filter(id => liveIds.has(id));
+    const liveGodmode = godmodeDefault && !catalogId(godmodeDefault) && liveIds.has(godmodeDefault) ? [godmodeDefault] : [];
+    return [...new Set([...base, ...nonCatalogCustom, ...liveLiberated, ...liveAllGroupIds, ...liveGodmode])].slice(0, 10);
   }
   return (nonCatalogCustom.length || liveLiberated.length) ? [...new Set([...base, ...nonCatalogCustom, ...liveLiberated])].slice(0, 10) : base;
 }
@@ -1146,7 +1162,69 @@ async function rewindTaskAction(task, steps = 1) {
   }
 }
 
+function formatWaitDuration(isoOrMs) {
+  const ts = typeof isoOrMs === 'number' ? isoOrMs : Date.parse(isoOrMs || '');
+  if (!Number.isFinite(ts)) return '';
+  const secs = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  return `${mins}m ${String(rem).padStart(2, '0')}s`;
+}
+
+let globalApprovalTicker = null;
+function renderGlobalApprovalBar() {
+  const bar = $('#global-approval-bar');
+  if (!bar) return;
+  const waiting = (state.tasks || []).filter(t => t && t.pendingApproval && t.status !== 'cancelled' && t.id !== selectedId);
+  if (!waiting.length) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    if (globalApprovalTicker) { clearInterval(globalApprovalTicker); globalApprovalTicker = null; }
+    return;
+  }
+  const first = waiting[0];
+  const tool = first.pendingApproval?.tool || first.pendingApprovalTool || 'tool call';
+  const waitStr = formatWaitDuration(first.pendingApproval?.requestedAt || first.updatedAt);
+  const currentHasApproval = Boolean(selectedData?.task?.pendingApproval && selectedData.task.status !== 'cancelled');
+  const compactBar = currentHasApproval || bar.parentElement?.clientWidth < 520;
+  bar.classList.toggle('is-compact', compactBar);
+  const extraCount = waiting.length - 1;
+  const extraChips = compactBar ? '' : waiting.slice(1, 3).map(t =>
+    `<button type="button" class="global-approval-chip" data-jump-approval-task="${escapeHTML(t.id)}" title="Open ${escapeHTML(t.title || 'task')} to review approval">${escapeHTML((t.title || 'Task').slice(0, 26))}</button>`
+  ).join('');
+  const label = currentHasApproval
+    ? (waiting.length === 1 ? '1 other approval waiting' : `${waiting.length} other approvals waiting`)
+    : (waiting.length === 1 ? 'Approval waiting' : `${waiting.length} approvals waiting`);
+  bar.innerHTML = `
+    <span class="global-approval-dot" aria-hidden="true"></span>
+    <span class="global-approval-copy">
+      <strong>${label}</strong>
+      <span class="global-approval-detail">${escapeHTML((first.title || 'Background task').slice(0, 40))} · <code>${escapeHTML(tool)}</code>${waitStr ? ` · ${escapeHTML(waitStr)}` : ''}</span>
+    </span>
+    <span class="global-approval-actions">
+      ${extraChips}${!compactBar && extraCount > 2 ? `<span class="global-approval-more">+${extraCount - 2} more</span>` : ''}${compactBar && extraCount > 0 ? `<span class="global-approval-more">+${extraCount} more</span>` : ''}
+      <button type="button" class="button button-primary global-approval-btn" data-jump-approval-task="${escapeHTML(first.id)}">Review →</button>
+    </span>
+  `;
+  bar.classList.remove('hidden');
+  if (!globalApprovalTicker) {
+    globalApprovalTicker = setInterval(() => {
+      if (document.hidden) return;
+      renderGlobalApprovalBar();
+    }, 5000);
+  }
+}
+
+$('#global-approval-bar')?.addEventListener('click', event => {
+  const btn = event.target.closest('[data-jump-approval-task]');
+  if (!btn) return;
+  const tid = btn.dataset.jumpApprovalTask;
+  if (tid && typeof selectTask === 'function') selectTask(tid);
+});
+
 function renderApprovalBanner(task, loading = false) {
+  renderGlobalApprovalBar();
   const banner = $('#approval-banner');
   if (!banner) return;
   const approval = task?.pendingApproval || null;
@@ -1183,7 +1261,12 @@ async function resolveApprovalAction(task, decision) {
   try {
     const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/approval`, {
       method: 'POST',
-      body: JSON.stringify({ decision, resume: true }),
+      body: JSON.stringify({
+        decision,
+        approvalId: task.pendingApproval.id,
+        argsHash: task.pendingApproval.argsHash,
+        resume: true,
+      }),
     });
     if (selectedData && res.task && selectedData.task?.id === task.id) {
       renderSelected({ ...selectedData, task: res.task }, true);
@@ -1413,10 +1496,23 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
       const mm = String(Math.floor(st.remaining / 60)).padStart(2, '0');
       const ss = String(st.remaining % 60).padStart(2, '0');
       value = `${mm}:${ss}`;
-      sub = st.running ? 'Running · click to pause' : 'Click to start · dbl-click reset';
+      sub = st.running ? 'Running · click to pause' : (cw.sub || 'Click to start · dbl-click reset');
     } else if (cw.kind === 'counter') {
       const n = Number(cw.config?.count || 0);
-      value = cw.config?.unit ? `${n} ${cw.config.unit}` : String(n);
+      const goal = Number(cw.config?.goal || 0);
+      const unit = cw.config?.unit ? ` ${cw.config.unit}` : '';
+      value = goal > 0 ? `${n} / ${goal}${unit}` : `${n}${unit}`;
+    } else if (cw.kind === 'checklist') {
+      const items = Array.isArray(cw.config?.items) ? cw.config.items : [];
+      const doneCount = items.filter(it => it?.done).length;
+      const nextItem = items.find(it => it && !it.done);
+      value = `${doneCount} / ${items.length} done`;
+      sub = nextItem ? `Next: ${nextItem.text}` : 'All done · right-click reset';
+    } else if (cw.kind === 'quote' && Array.isArray(cw.config?.quotes) && cw.config.quotes.length) {
+      const idx = Math.max(0, Number(cw.config.index || 0)) % cw.config.quotes.length;
+      const q = cw.config.quotes[idx];
+      value = q.text || value;
+      sub = q.author ? `${q.author}${cw.config.quotes.length > 1 ? ' · click next' : ''}` : (cw.config.quotes.length > 1 ? 'Click for next quote' : sub);
     }
     cards.push({ id: cw.id, title: cw.title, icon: cw.icon || '✦', value, sub, kind: cw.kind, isPreset: false });
   }
@@ -1626,11 +1722,32 @@ function wireHomeDashboard() {
     } else if (cw.kind === 'counter') {
       cw.config = cw.config || {};
       cw.config.count = Number(cw.config.count || 0) + 1;
+      if (cw.config.goal && cw.config.count === Number(cw.config.goal)) {
+        toast(`${cw.title}: goal reached (${cw.config.goal})!`);
+      }
+      saveHomeDashState();
+      renderHomeDashboard();
+    } else if (cw.kind === 'checklist') {
+      cw.config = cw.config || {};
+      const items = Array.isArray(cw.config.items) ? cw.config.items : [];
+      const next = items.find(it => it && !it.done);
+      if (next) {
+        next.done = true;
+        if (items.every(it => it?.done)) toast(`${cw.title}: all items complete!`);
+      } else {
+        items.forEach(it => { if (it) it.done = false; });
+      }
+      saveHomeDashState();
+      renderHomeDashboard();
+    } else if (cw.kind === 'quote' && Array.isArray(cw.config?.quotes) && cw.config.quotes.length > 1) {
+      cw.config.index = (Number(cw.config.index || 0) + 1) % cw.config.quotes.length;
       saveHomeDashState();
       renderHomeDashboard();
     } else if (cw.kind === 'prompt_shortcut' && cw.config?.prompt) {
       const inp = $('#composer-input');
       if (inp) { inp.value = cw.config.prompt; inp.focus(); resizeComposer(); renderComposer(); }
+    } else if (cw.value) {
+      navigator.clipboard?.writeText?.(cw.value).then(() => toast(`Copied "${cw.title}"`)).catch(() => {});
     }
   });
   grid?.addEventListener('dblclick', (event) => {
@@ -1660,6 +1777,11 @@ function wireHomeDashboard() {
       event.preventDefault();
       cw.config = cw.config || {};
       cw.config.count = Math.max(0, Number(cw.config.count || 0) - 1);
+      saveHomeDashState();
+      renderHomeDashboard();
+    } else if (cw?.kind === 'checklist' && Array.isArray(cw.config?.items)) {
+      event.preventDefault();
+      cw.config.items.forEach(it => { if (it) it.done = false; });
       saveHomeDashState();
       renderHomeDashboard();
     }

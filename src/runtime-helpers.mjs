@@ -50,7 +50,9 @@ export function checkMessageLimit(followups) {
   const activeFollowups = (Array.isArray(followups) ? followups : []).filter(f => f?.source !== 'import');
   const hasAttachments = activeFollowups.some(f => typeof f?.message === 'string' && f.message.includes('<attached_file '));
   const byteLimit = hasAttachments ? 256 * 1024 : 16 * 1024;
-  if (activeFollowups.length > 20 || Buffer.byteLength(JSON.stringify(activeFollowups)) > byteLimit) throw fault('MESSAGE_LIMIT', 'This task has reached its follow-up context limit. Start a new task for additional requirements.');
+  // Measure only the text follow-up payload; binary image attachments are validated separately by validateAttachments.
+  const textOnly = activeFollowups.map(f => (f && typeof f === 'object' ? (({ attachments: _omit, ...rest }) => rest)(f) : f));
+  if (activeFollowups.length > 20 || Buffer.byteLength(JSON.stringify(textOnly)) > byteLimit) throw fault('MESSAGE_LIMIT', 'This task has reached its follow-up context limit. Start a new task for additional requirements.');
 }
 export function withFollowups(task, followups) {
   const contractVersion = followups.at(-1).contractVersion;

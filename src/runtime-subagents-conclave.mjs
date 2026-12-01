@@ -98,7 +98,8 @@ export class RuntimeSubagentsConclaveMixin {
           const nextQueue = [...(finished.pendingMessages || []), ...(finished.deferredMessages || [])];
           const [nextMsg, ...rest] = nextQueue;
           if (nextMsg) {
-            const followup = { ...nextMsg, appliedAt: new Date().toISOString(), contractVersion: (finished.contractVersion || 1) + 1 };
+            const { attachments: nextAttachments, ...nextRest } = nextMsg;
+            const followup = { ...nextRest, appliedAt: new Date().toISOString(), contractVersion: (finished.contractVersion || 1) + 1 };
             const pendingRoute = this._resolvePendingProviders(finished);
             const baseForNext = pendingRoute
               ? {
@@ -116,7 +117,7 @@ export class RuntimeSubagentsConclaveMixin {
               deferredMessages: rest,
               pendingProviders: null,
               status: 'queued',
-              ...(Array.isArray(nextMsg.attachments) && nextMsg.attachments.length ? { attachments: nextMsg.attachments } : {}),
+              ...(Array.isArray(nextAttachments) && nextAttachments.length ? { attachments: nextAttachments } : {}),
             };
             this.store.updateTask(taskId, () => proposed, 'user.messages.applied', {
               ids: [nextMsg.id],
@@ -428,6 +429,7 @@ export class RuntimeSubagentsConclaveMixin {
       session,
       paths: call.args?.paths || null,
       signal,
+      epoch,
     });
     this._recordSubagentOp(id, epoch, call, result);
     if (result?.ok) {

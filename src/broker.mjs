@@ -484,6 +484,107 @@ function hasValidImageMagic(buf, mime) {
   return false;
 }
 
+/**
+ * Shared 3-tier unique multi-hunk patch applier: resolves ALL hunks against the
+ * original file text, checks for overlaps, preserves indentation/CRLF, and applies
+ * in reverse offset order. Used by both main broker and worktree subagents.
+ */
+export function applyPatchText(text, args = {}) {
+  const hasEdits = Array.isArray(args.edits);
+  const hasSingle = Object.hasOwn(args, 'oldText') || Object.hasOwn(args, 'newText');
+  if ((hasEdits && hasSingle) || (!hasEdits && (!Object.hasOwn(args, 'oldText') || !Object.hasOwn(args, 'newText')))) {
+    throw error('INVALID_TOOL', 'Provide either oldText and newText or a non-empty edits array.');
+  }
+  const hunks = hasEdits ? args.edits : [{ oldText: args.oldText, newText: args.newText }];
+  if (!hunks.length) throw error('INVALID_TOOL', 'edits must contain at least one hunk.');
+  const findUniqueHunkSpan = (source, target) => {
+    const exact = source.indexOf(target);
+    if (exact >= 0) {
+      if (source.indexOf(target, exact + 1) >= 0) return { ambiguous: true };
+      return { start: exact, end: exact + target.length };
+    }
+    const srcLines = source.match(/[^\n]*\n|[^\n]+/g) || [];
+    const offsets = [];
+    let pos = 0;
+    for (const l of srcLines) { offsets.push(pos); pos += l.length; }
+    const tgtLines = target.replace(/\r\n/g, '\n').split('\n');
+    if (tgtLines.length && tgtLines[tgtLines.length - 1] === '' && target.endsWith('\n')) tgtLines.pop();
+    if (!tgtLines.length || tgtLines.length > srcLines.length) return { notFound: true };
+    const matchWith = (normFn, tier) => {
+      const normTgt = tgtLines.map(normFn);
+      const hits = [];
+      for (let i = 0; i <= srcLines.length - normTgt.length; i++) {
+        let ok = true;
+        for (let j = 0; j < normTgt.length; j++) {
+          if (normFn(srcLines[i + j].replace(/\r?\n$/, '')) !== normTgt[j]) { ok = false; break; }
+        }
+        if (ok) {
+          const start = offsets[i];
+          const lastIdx = i + normTgt.length - 1;
+          const lastRaw = srcLines[lastIdx];
+          const end = offsets[lastIdx] + (target.endsWith('\n') ? lastRaw.length : lastRaw.replace(/\r?\n$/, '').length);
+          hits.push({ start, end, tier, startLine: i });
+        }
+      }
+      return hits;
+    };
+    const tiers = [
+      { fn: s => s.replace(/\r$/, '').replace(/[ \t]+$/, ''), tier: 'ws' },
+      { fn: s => s.trim(), tier: 'trim' },
+    ];
+    for (const { fn, tier } of tiers) {
+      const hits = matchWith(fn, tier);
+      if (hits.length === 1) return hits[0];
+      if (hits.length > 1) return { ambiguous: true };
+    }
+    return { notFound: true };
+  };
+  const spans = [];
+  for (let i = 0; i < hunks.length; i++) {
+    const hunk = hunks[i];
+    if (!hunk || typeof hunk.oldText !== 'string' || !hunk.oldText.length || typeof hunk.newText !== 'string') {
+      throw error('INVALID_TOOL', 'Patch hunk requires non-empty oldText and string newText.');
+    }
+    const found = findUniqueHunkSpan(text, hunk.oldText);
+    if (found.ambiguous) {
+      throw error('PATCH_AMBIGUOUS', hasEdits ? `edits[${i}].oldText matched multiple locations in the current file; include more surrounding context.` : 'oldText matched multiple locations in the current file; include more surrounding context.');
+    }
+    if (found.notFound) {
+      throw error('PATCH_NOT_FOUND', hasEdits ? `edits[${i}].oldText was not found in the current file.` : 'oldText was not found in the current file.');
+    }
+    let replacement = hunk.newText;
+    const matchedOriginal = text.slice(found.start, found.end);
+    if (found.tier === 'trim') {
+      const origFirst = matchedOriginal.split(/\r?\n/).find(l => l.trim().length > 0) || '';
+      const oldFirst = hunk.oldText.split(/\r?\n/).find(l => l.trim().length > 0) || '';
+      const origIndent = (origFirst.match(/^[ \t]*/) || [''])[0];
+      const oldIndent = (oldFirst.match(/^[ \t]*/) || [''])[0];
+      if (origIndent !== oldIndent) {
+        replacement = replacement.split('\n').map(line => {
+          if (!line.trim()) return line;
+          if (oldIndent && line.startsWith(oldIndent)) return origIndent + line.slice(oldIndent.length);
+          return origIndent + line.replace(/^[ \t]*/, '');
+        }).join('\n');
+      }
+    }
+    if (matchedOriginal.includes('\r\n') && !replacement.includes('\r\n') && replacement.includes('\n')) {
+      replacement = replacement.replace(/\n/g, '\r\n');
+    }
+    spans.push({ start: found.start, end: found.end, newText: replacement });
+  }
+  spans.sort((a, b) => a.start - b.start);
+  for (let i = 1; i < spans.length; i++) {
+    if (spans[i - 1].end > spans[i].start) {
+      throw error('PATCH_OVERLAP', 'Patch edits overlap in the target file.');
+    }
+  }
+  let content = text;
+  for (let i = spans.length - 1; i >= 0; i--) {
+    content = content.slice(0, spans[i].start) + spans[i].newText + content.slice(spans[i].end);
+  }
+  return content;
+}
+
 export class Broker {
   constructor({ store, evaluator, faultInjector, memory, browser, daemons }) {
     this.store = store;

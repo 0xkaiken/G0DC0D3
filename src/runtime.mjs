@@ -1,7 +1,7 @@
 import { runAnswerRace, validateAnswerRace } from './answer-race.mjs';
 import { cleanInstantTitle } from './title-gen.mjs';
 import { stitchContinuation } from './providers.mjs';
-import { activeHistory, modelParameters, parametersFor } from './conversation-controls.mjs';
+import { activeHistory, modelParameters, parametersFor, sanitizeParametersForProviders } from './conversation-controls.mjs';
 import { isCatalogModel } from './venice-catalog.mjs';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
@@ -27,6 +27,7 @@ import { saveUserSkill } from './skills.mjs';
 import { validatePermissionRules, evaluatePermission, derivePatternRule, assessToolRisk, DEFAULT_SAFE_PRESET } from './permissions.mjs';
 import { discoverHooks, runLifecycleHooks } from './hooks.mjs';
 import { AUTO_COMPACT_MIN_CALL_GAP, AUTO_COMPACT_MIN_NEW_SUBSTANTIVE, AUTO_COMPACT_UTILIZATION_THRESHOLD, COMPACTION_KEEP_TAIL_EVENTS, COMPACTION_SUBSTANTIVE_EVENTS, resolveContextByteLimit } from './compaction.mjs';
+import { hasEnabledMcpServersSync } from './mcp-registry.mjs';
 import { defaultPolicy, effectiveTurnTimeoutMs, normalizePolicy, normalizeExecution, normalizeChecks, normalizePersona, EFFORT_LEVELS, normalizeEffort, extractFileWrites, formatTranscript, extractFileMentions, buildContext } from './context-builder.mjs';
 import { OutboundAuditLog, checkProviderPrivacyAllowed, environmentSecrets } from './privacy.mjs';
 import { active, terminal, turnFinished, reconcileTodosForStatus, catalogWaitKey, fault, taskSnapshot, validateAttachments, messageCharLimit, checkMessageLimit, withFollowups } from './runtime-helpers.mjs';
@@ -62,7 +63,14 @@ export class Runtime {
     // Existing fixture checks cannot certify requirements added by an owner.
     // Apply the same contract gate to final verification and brokered check.run.
     this.evaluator = async (task, options) => {
-      if (task.followups?.length && !(task.checks?.length && task.checksContractVersion === task.contractVersion)) return { status: 'unknown', code: 'UNREGISTERED_ACCEPTANCE', contractVersion: task.contractVersion, snapshotHash: (await taskSnapshot(task.workspace)).snapshotHash, checks: [{ name: 'Follow-up acceptance', status: 'unknown', detail: 'The owner added requirements after the original acceptance contract. Review and accept the current changes; earlier fixture checks do not certify this follow-up.' }] };
+      if (task.followups?.length && !(task.checks?.length && task.checksContractVersion === task.contractVersion)) {
+        const detail = task.fixtureId
+          ? 'The owner added requirements after the original acceptance contract. Review and accept the current changes; earlier fixture checks do not certify this follow-up.'
+          : task.checks?.length
+            ? 'The owner added requirements after the original acceptance contract. Review and accept the current changes; earlier registered checks do not certify this follow-up.'
+            : 'The owner added follow-up requirements with no registered acceptance checks. Review and accept the current changes.';
+        return { status: 'unknown', code: 'UNREGISTERED_ACCEPTANCE', contractVersion: task.contractVersion, snapshotHash: (await taskSnapshot(task.workspace)).snapshotHash, checks: [{ name: 'Follow-up acceptance', status: 'unknown', detail }] };
+      }
       if (evaluator) return evaluator(task, { ...options, privacy: this.outboundOptions().privacy });
       return { status: 'unknown', snapshotHash: (await taskSnapshot(task.workspace)).snapshotHash, checks: [{ name: 'acceptance', status: 'unknown', detail: 'No independent evaluator configured.' }] };
     };
@@ -134,7 +142,7 @@ export class Runtime {
     if (event && typeof event === 'object') {
       if (event.type === 'turn_start') {
         this._liveTurn.set(taskId, { text: '', thinking: '', toolName: '', toolArgs: null, startedAt: Date.now() });
-      } else if (event.type === 'thinking' && typeof event.text === 'string') {
+      } else if ((event.type === 'thinking' || event.type === 'reasoning') && typeof event.text === 'string') {
         const cur = this._liveTurn.get(taskId) || { text: '', thinking: '', toolName: '', toolArgs: null, startedAt: Date.now() };
         if (cur.thinking.length < 24576) cur.thinking = (cur.thinking + event.text).slice(0, 24576);
         cur.toolName = '';
@@ -202,14 +210,15 @@ export class Runtime {
     const providerIds = input.providers || [...this.providers.keys()];
     this.validateCatalogRoute(providerIds, input.workspaceKind);
     if (!Array.isArray(providerIds) || !providerIds.length || providerIds.some(id => typeof id !== 'string' || !this.selectedProvider(id, input.workspaceKind))) throw fault('INVALID_PROVIDER', 'Select at least one configured provider.');
-    for (const id of new Set([...providerIds, ...(answerRace?.models || [])])) parametersFor(this.selectedProvider(id, input.workspaceKind), input.generation);
+    const targetProviders = [...new Set([...providerIds, ...(answerRace?.models || [])])].map(id => this.selectedProvider(id, input.workspaceKind)).filter(Boolean);
+    const sanitizedGen = sanitizeParametersForProviders(targetProviders, input.generation || {});
     if (typeof input.workspace !== 'string') throw fault('INVALID_TASK', 'Workspace path is required.');
     const workspace = await fs.realpath(resolve(input.workspace));
     if (this.store.listTaskSummaries().some(task => task.workspace === workspace && !terminal.has(task.status))) throw fault('WORKSPACE_BUSY', 'Another unfinished task owns this workspace.');
     const constraints = input.constraints || [];
     if (!Array.isArray(constraints) || constraints.some(value => typeof value !== 'string') || JSON.stringify(constraints).length > 20000) throw fault('INVALID_TASK', 'Constraints must be a bounded string array.');
     const initial = await taskSnapshot(workspace);
-    const permissionRules = input.permissionRules !== undefined ? validatePermissionRules(input.permissionRules) : null;
+    const permissionRules = (input.permissionRules !== undefined && input.permissionRules !== null) ? validatePermissionRules(input.permissionRules) : null;
     const now = new Date().toISOString();
     const explicitTitle = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : '';
     const task = {
@@ -223,7 +232,7 @@ export class Runtime {
       execution: normalizeExecution(input.execution), checks: normalizeChecks(input.checks), checksContractVersion: 1, persona: normalizePersona(input.persona),
       effort: normalizeEffort(input.effort),
       ...(answerRace ? {answerRace} : {}),
-      generation: modelParameters(input.generation),
+      generation: sanitizedGen.generation,
       planMode: Boolean(input.planMode),
       todos: Array.isArray(input.todos) ? input.todos : [],
       pendingApproval: null,
@@ -337,10 +346,35 @@ export class Runtime {
     this._emitStream(taskId, { type: 'tool.completed', name: operation.name, callId: safeCallId, ok: false, errorCode: code });
     return result;
   }
+  _buildDispatchContext(id, { task, snapshot, provider, trackMemoryAccess = false } = {}) {
+    let context = buildContext({
+      task: { ...task, calls: task.calls + 1 },
+      provider,
+      history: this.getRecentEvents(id, 120),
+      totalHistoryCount: task.eventSeq,
+      files: snapshot.files,
+      snapshotHash: snapshot.snapshotHash,
+      learning: this.getLearning(),
+      memories: this._memoriesForTask(task, { trackAccess: trackMemoryAccess }),
+      transparency: task.fixtureId ? null : this.getTransparencyConfig(),
+      hasEnabledMcpServers: hasEnabledMcpServersSync(this.store?.dataDir),
+    });
+    if (task.visualizerActive) {
+      const vizHint = 'Live Visualizer is open — optionally write live domain metrics JSON (charts/tables/progress) to .g0dc0d3/viz-metrics.json.';
+      context = {
+        ...context,
+        task: {
+          ...context.task,
+          overseerGuidance: context.task?.overseerGuidance ? `${context.task.overseerGuidance}\n${vizHint}` : vizHint,
+        },
+      };
+    }
+    return context;
+  }
   async contextForTask(id) {
     const task = this.getTask(id), snapshot = await taskSnapshot(task.workspace);
     const provider = this.selectedProvider(task.providerId, task.workspaceKind);
-    return buildContext({ task, provider, history: this.getRecentEvents(id), totalHistoryCount: task.eventSeq, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(task), transparency: task.fixtureId ? null : this.getTransparencyConfig() });
+    return this._buildDispatchContext(id, { task, snapshot, provider, trackMemoryAccess: false });
   }
   getAcpStatus() {
     const activeSessions = [];
@@ -513,7 +547,7 @@ export class Runtime {
     }
     return payload;
   }
-  async runParallelSidecar(id, prompt, attachments = null) {
+  async runParallelSidecar(id, prompt, attachments = null, { workerId: requestedWorkerId = null } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const parentTask = this.getTask(id);
     let taskSidecars = this._sidecars.get(id);
@@ -521,7 +555,7 @@ export class Runtime {
     if (taskSidecars.size >= 3) {
       throw fault('SIDECAR_LIMIT', 'Up to 3 parallel sidecars can run concurrently per task. Wait for one to finish.');
     }
-    const workerId = `sidecar-${randomUUID().slice(0, 8)}`;
+    const workerId = requestedWorkerId || `sidecar-${randomUUID().slice(0, 8)}`;
     const startedAt = new Date().toISOString();
     const controller = new AbortController();
     let activeMap = this.activeSubagents.get(id);
@@ -559,7 +593,9 @@ export class Runtime {
           runtime: this,
           parentTask: this.getTask(id),
           role: 'explore',
-          prompt: `Parallel side-request from the user while the main agent continues working:\n\n${prompt}${attachments?.length ? `\n\n(${attachments.length} attachment(s) referenced)` : ''}`,
+          strictRoute: true,
+          attachments: Array.isArray(attachments) ? attachments : [],
+          prompt: `Parallel side-request from the user while the main agent continues working:\n\n${prompt}${attachments?.length ? `\n\n(${attachments.length} attachment(s) attached)` : ''}`,
           workerId,
           signal: controller.signal,
           onProgress: (prog) => {
@@ -615,7 +651,8 @@ export class Runtime {
         const queueField = usePending ? 'pendingMessages' : 'deferredMessages';
         const [message, ...rest] = current[queueField] || [];
         if (!message) break;
-        const followup = { ...message, appliedAt: new Date().toISOString(), contractVersion: current.contractVersion + 1 };
+        const { attachments: msgAttachments, ...msgRest } = message;
+        const followup = { ...msgRest, appliedAt: new Date().toISOString(), contractVersion: current.contractVersion + 1 };
         const pendingRoute = this._resolvePendingProviders(current);
         const baseForNext = this._ensureLiveProviderTask(pendingRoute
           ? {
@@ -633,7 +670,7 @@ export class Runtime {
           pendingProviders: null,
           pendingApproval: null,
           status: 'queued',
-          ...(Array.isArray(message.attachments) && message.attachments.length ? { attachments: message.attachments } : {}),
+          ...(Array.isArray(msgAttachments) && msgAttachments.length ? { attachments: msgAttachments } : {}),
         };
         const deferredProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
         const buildQueuedContext = (candidateTask) => buildContext({ task: candidateTask, provider: deferredProvider, history: this.getRecentEvents(id, 120), totalHistoryCount: current.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(candidateTask), transparency: current.fixtureId ? null : this.getTransparencyConfig() });
@@ -719,8 +756,11 @@ export class Runtime {
     if (!messages.length) return task;
     if (this.getOperations(id).some(operation => !['succeeded', 'failed'].includes(operation.status))) throw fault('OUTCOME_UNKNOWN', 'Reconcile unresolved operations before applying queued instructions.');
     const appliedAt = new Date().toISOString();
-    const additions = messages.map((message, index) => ({ ...message, appliedAt, contractVersion: (task.contractVersion || 1) + index + 1 }));
-    const queuedAttachments = additions.flatMap(m => (Array.isArray(m.attachments) ? m.attachments : [])).slice(-4);
+    const queuedAttachments = messages.flatMap(m => (Array.isArray(m.attachments) ? m.attachments : [])).slice(-4);
+    const additions = messages.map((message, index) => {
+      const { attachments: _droppedAttachments, ...restMessage } = message;
+      return { ...restMessage, appliedAt, contractVersion: (task.contractVersion || 1) + index + 1 };
+    });
     const pendingRoute = this._resolvePendingProviders(task);
     const baseTask = pendingRoute
       ? {
@@ -796,9 +836,16 @@ export class Runtime {
       this._activeTurnAbort.set(taskId, abortFn);
     }
     const { privacy, onOutbound, extraSecrets } = this.outboundOptions();
+    const getPrivacy = () => this.getPrivacy().settings;
+    const getPermissionRules = () => {
+      if (taskId) {
+        try { return this._effectivePermissionRules(this.getTask(taskId)); } catch {}
+      }
+      return this._effectivePermissionRules(context?.task);
+    };
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => { child.abort(); reject(fault('PROVIDER_TIMEOUT', `Provider exceeded ${timeoutMs} ms.`)); }, timeoutMs); });
     const safeOnDelta = onDelta ? (delta => { if (!child.signal.aborted) onDelta(delta); }) : undefined;
-    const turnPromise = Promise.resolve().then(() => provider.turn(context, { signal: child.signal, turnTimeoutMs: timeoutMs, privacy, onOutbound, extraSecrets, ...(profile ? { requestProfile: profile } : {}), ...(safeOnDelta ? { onDelta: safeOnDelta } : {}) }));
+    const turnPromise = Promise.resolve().then(() => provider.turn(context, { signal: child.signal, turnTimeoutMs: timeoutMs, privacy, getPrivacy, getPermissionRules, onOutbound, extraSecrets, ...(profile ? { requestProfile: profile } : {}), ...(safeOnDelta ? { onDelta: safeOnDelta } : {}) }));
     turnPromise.catch(() => {});
     try { return await Promise.race([turnPromise, stopped, timeout]); }
     finally {
@@ -834,6 +881,24 @@ export class Runtime {
     }
     return result;
   }
+  _lastProgressSummary(id) {
+    try {
+      const recent = this.getRecentEvents(id, 25);
+      for (let i = recent.length - 1; i >= 0; i--) {
+        const ev = recent[i];
+        if (ev?.type === 'tool.completed' && ev.data?.status !== 'failed' && ev.data?.ok !== false) {
+          const name = ev.data.name || 'tool';
+          const target = ev.data.result?.path || ev.data.args?.path || ev.data.args?.command || '';
+          const shortTarget = target ? ` ${String(target).trim().slice(0, 60)}` : '';
+          return `${name}${shortTarget}`;
+        }
+        if (ev?.type === 'evaluation.completed') {
+          return ev.data?.status === 'pass' ? 'verification checks passed' : 'verification checks ran';
+        }
+      }
+    } catch {}
+    return 'no completed tool steps yet';
+  }
   _requiredTools(task) { return taskTools(task).filter(tool => task.execution?.enabled || !['process.run', 'process.start', 'process.logs', 'process.stop'].includes(tool.name)).map(tool => tool.name); }
   _progress(id, epoch, providerId, snapshotHash) {
     if (!this._current(id, epoch)) return;
@@ -860,6 +925,8 @@ export class Runtime {
     const wasEscalated = Boolean(routing.excursion?.escalated);
     const fromTier = providerTier(this.providers.get(providerId));
     const toTier = providerTier(this.providers.get(primary));
+    const effectiveTimeoutMs = effectiveTurnTimeoutMs(task);
+    const lastProgress = this._lastProgressSummary(id);
     task = this.store.updateTask(id, current => {
       current.providerId = primary; current.providerIndex = current.providers.indexOf(primary);
       current.routing.primaryReturnUsed = true;
@@ -868,7 +935,17 @@ export class Runtime {
       current.routing.excursion = null;
       current.strategy = 'continue'; current.stallSignature = null; current.stallTurns = 0;
       return current;
-    }, 'model.switched', { from: providerId, to: primary, reason: 'RETURN_TO_PRIMARY', checkpointHash: snapshotHash, ...(wasEscalated ? { deescalated: true, fromTier, toTier } : {}), note: 'Successful fallback batch changed the workspace; all dispatched operations are settled. Automatic return is limited to once per task contract.' });
+    }, 'model.switched', {
+      from: providerId,
+      to: primary,
+      reason: 'RETURN_TO_PRIMARY',
+      reasonDetail: 'Fallback batch modified workspace and settled; returning to primary route (1/1).',
+      effectiveTimeoutMs,
+      lastProgress,
+      checkpointHash: snapshotHash,
+      ...(wasEscalated ? { deescalated: true, fromTier, toTier } : {}),
+      note: 'Successful fallback batch changed the workspace; all dispatched operations are settled. Automatic return is limited to once per task contract.',
+    });
     return task;
   }
   pause(id) {

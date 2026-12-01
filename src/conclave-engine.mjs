@@ -441,6 +441,25 @@ export async function runConclaveSession({
     }
 
     // Final Round: Synthesized Verdict / Resolved Deliverable
+    // Reserve the synthesis call against the task's call budget BEFORE dispatch so a 1-call budget cannot finish with 2 calls.
+    runtime.store.updateTask(taskId, current => {
+      const maxCalls = Number(current.policy?.maxCalls || 0);
+      if (maxCalls > 0 && (current.calls || 0) >= maxCalls) {
+        throw Object.assign(new Error('Call budget exhausted before Conclave synthesis.'), { code: 'CALL_BUDGET' });
+      }
+      current.calls = (current.calls || 0) + 1;
+      current.logicalTurns = (current.logicalTurns || 0) + 1;
+      current.physicalAttempts = (current.physicalAttempts || 0) + 1;
+      return current;
+    }, 'model.request', current => ({
+      providerId: current.providerId,
+      call: current.calls,
+      logicalTurn: current.logicalTurns,
+      physicalAttempt: current.physicalAttempts,
+      strategy: 'conclave_synthesis',
+      conclaveRunId,
+    }));
+
     const synthRound = totalRounds;
     liveMeta.round = synthRound;
     liveMeta.phase = `Round ${synthRound}/${totalRounds} · Synthesizing Verdict`;
@@ -507,7 +526,6 @@ export async function runConclaveSession({
       current.status = 'completed';
       current.completionKind = 'answered';
       current.completedAt = new Date().toISOString();
-      current.calls = (current.calls || 0) + 1;
       current.blocker = null;
       return current;
     }, 'task.status', { status: 'completed', conclaveRunId });
@@ -534,7 +552,8 @@ export async function runConclaveSession({
     return { task: finished, conclaveRunId, blackboard, text: synth.text };
   } catch (err) {
     const aborted = signal?.aborted || err?.code === 'cancelled';
-    const nextStatus = aborted ? 'paused' : 'failed';
+    const budgetExhausted = err?.code === 'CALL_BUDGET' || err?.code === 'CREW_BUDGET';
+    const nextStatus = aborted ? 'paused' : budgetExhausted ? 'paused_budget' : 'failed';
     runtime.store.updateTask(taskId, current => {
       if (current.status !== 'cancelled') {
         current.status = nextStatus;

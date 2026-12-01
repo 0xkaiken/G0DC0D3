@@ -1704,9 +1704,13 @@ $('#overseer-popover')?.addEventListener('click', async event => {
     await runOverwatchSweepAction();
     return;
   }
-  if (event.target.closest('[data-advisor-analyze-now]')) {
+  if (event.target.closest('[data-advisor-open-panel]')) {
     toggleOverseerPopover(false);
-    await runAdvisorAnalyzeAction({ openSettingsAfter: true });
+    openSettings('advisor');
+    return;
+  }
+  if (event.target.closest('[data-advisor-analyze-now]')) {
+    await runAdvisorAnalyzeAction({ openSettingsAfter: true, closePopoverAfter: true });
     return;
   }
   if (event.target.closest('[data-overseer-pop-settings]')) {

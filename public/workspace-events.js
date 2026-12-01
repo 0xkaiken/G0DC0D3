@@ -340,15 +340,28 @@ document.addEventListener('click', (event) => {
   }
   const zoomImg = event.target.closest('[data-zoom-image]');
   if (zoomImg) {
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const overlay = document.createElement('div');
     overlay.className = 'preview-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', zoomImg.dataset.zoomName || 'Image preview');
     overlay.innerHTML = `<div class="preview-frame image-lightbox-frame"><div class="preview-toolbar"><span>${escapeHTML(zoomImg.dataset.zoomName || 'Image')}</span><button type="button" class="icon-button" aria-label="Close image preview">×</button></div><div class="image-lightbox-body"><img src="${escapeHTML(zoomImg.dataset.zoomImage)}" alt="${escapeHTML(zoomImg.dataset.zoomName || 'Image preview')}"></div></div>`;
     document.body.appendChild(overlay);
-    const onKey = e => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
-    const close = () => { document.removeEventListener('keydown', onKey); overlay.remove(); };
+    const closeBtn = overlay.querySelector('.icon-button');
+    const onKey = e => {
+      if (e.key === 'Escape') { e.preventDefault(); close(); }
+      else if (e.key === 'Tab') { e.preventDefault(); closeBtn?.focus(); }
+    };
+    const close = () => {
+      document.removeEventListener('keydown', onKey);
+      overlay.remove();
+      if (previousFocus && previousFocus.isConnected) previousFocus.focus();
+    };
     document.addEventListener('keydown', onKey);
-    overlay.querySelector('.icon-button').addEventListener('click', close);
+    closeBtn?.addEventListener('click', close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+    closeBtn?.focus();
     return;
   }
   const mentionFileBtn = event.target.closest('[data-mention-file]');

@@ -220,10 +220,38 @@ function polarityOf(text) {
  *  - High near-duplicate similarity (>= 0.74 combined trigram + token overlap), OR
  *  - Explicit preference reversal / replacement (`always X` vs `never X`, `use Y instead of X`).
  */
+const ENV_QUALIFIERS = new Map([
+  ['production', 'prod'], ['prod', 'prod'],
+  ['staging', 'staging'], ['stage', 'staging'],
+  ['development', 'dev'], ['dev', 'dev'],
+  ['qa', 'qa'], ['uat', 'uat'], ['canary', 'canary'],
+  ['local', 'local'], ['sandbox', 'sandbox'], ['preview', 'preview'],
+]);
+
+function extractEnvQualifiers(text) {
+  const envs = new Set();
+  for (const tok of String(text || '').toLowerCase().split(/[^a-z0-9]+/)) {
+    const canon = ENV_QUALIFIERS.get(tok);
+    if (canon) envs.add(canon);
+  }
+  return envs;
+}
+
 export function detectSupersedes(candidate, existing) {
   if (!candidate || !existing || candidate.scope !== existing.scope) return false;
   const candText = `${candidate.title} ${candidate.content}`;
   const existText = `${existing.title} ${existing.content}`;
+  // Never let distinct deployment-environment memories (e.g. production vs staging, even if both mention "test suite")
+  // supersede each other. Environment qualifier sets must match exactly when both specify environments.
+  const candEnvs = extractEnvQualifiers(candText);
+  const existEnvs = extractEnvQualifiers(existText);
+  if (candEnvs.size > 0 && existEnvs.size > 0) {
+    if (candEnvs.size !== existEnvs.size || ![...candEnvs].every(e => existEnvs.has(e))) return false;
+  } else if (candEnvs.size !== existEnvs.size) {
+    // One memory is environment-scoped and the other is generic; require explicit replacement ("instead of") below.
+    const hasExplicitReplace = /\binstead of\s+([\p{L}\p{N}_./-]{2,40})/iu.test(candText);
+    if (!hasExplicitReplace) return false;
+  }
   const jaccard = tokenJaccard(contentTokens(candText), contentTokens(existText));
   const tri = cosineMap(charTrigrams(candText), charTrigrams(existText));
   const combined = jaccard * 0.55 + tri * 0.45;

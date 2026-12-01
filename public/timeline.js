@@ -122,9 +122,18 @@ function humanizeToolStep(event) {
     };
   }
   if (event?.type === 'model.switched') {
+    const fromLabel = providerById(data.from)?.label || data.from || '';
     const toLabel = providerById(data.to)?.label || data.to || 'backup model';
-    const reasonText = String(data.reason || 'failover').replace(/_/g, ' ');
-    return { verb: 'Switched', target: `→ ${toLabel}`, badge: reasonText, badgeKind: 'recovery', isErr: false, isRecovery: true };
+    const isReturn = data.reason === 'RETURN_TO_PRIMARY';
+    const reasonText = isReturn ? 'returned to primary' : String(data.reason || 'failover').replace(/_/g, ' ').toLowerCase();
+    const deadlinePart = Number.isFinite(data.effectiveTimeoutMs) ? `deadline ${Math.round(data.effectiveTimeoutMs / 1000)}s` : '';
+    const progressPart = data.lastProgress ? `last: ${String(data.lastProgress).slice(0, 48)}` : '';
+    const detailParts = [
+      fromLabel ? `${fromLabel} → ${toLabel}` : `→ ${toLabel}`,
+      data.reasonDetail ? String(data.reasonDetail).slice(0, 96) : deadlinePart,
+      progressPart,
+    ].filter(Boolean);
+    return { verb: isReturn ? 'Returned' : 'Switched', target: detailParts.join(' · '), badge: reasonText, badgeKind: 'recovery', isErr: false, isRecovery: true };
   }
   if (event?.type === 'routing.reframe_retry') {
     return { verb: 'Reframed', target: 'Adjusted approach & retrying', badge: 'GODMODƎ', badgeKind: 'recovery', isErr: false, isRecovery: true };
@@ -631,8 +640,8 @@ function renderTimeline(events, total, task) {
             : recent?.type === 'tool.started'
               ? toolPhaseLabel(recent.data?.name || 'tool').replace(/…$/, '')
               : task.recoveries
-                ? `Recovering · ${activeProvLabel}`
-                : `Thinking${activeProvLabel ? ` · ${activeProvLabel}` : ''}`;
+                ? `Recovering${activeProvLabel ? ` · ${activeProvLabel}` : ''}`
+                : 'Thinking';
 
     // Note: pinned #todo-strip right above the composer already displays Plan progress; keep Live Rail focused on steps.
     const planHtml = '';

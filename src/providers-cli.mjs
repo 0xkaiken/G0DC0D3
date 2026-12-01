@@ -779,6 +779,13 @@ export class AntigravityCliProvider extends CodexProvider {
         harnessId: 'antigravity-cli',
         model: model || this.model || null,
         mode: 'planner',
+        requestedModel: model || this.model || null,
+        requestedMode: 'plan',
+        requestedEffort: effort || null,
+        effectiveModel: sess.effectiveModel ?? null,
+        effectiveMode: sess.effectiveMode ?? null,
+        effectiveEffort: sess.effectiveEffort ?? null,
+        settingFallbacks: Array.isArray(sess.settingFallbacks) ? sess.settingFallbacks : [],
         working,
       };
       this.acpPool.set(poolKey, entry);
@@ -788,15 +795,16 @@ export class AntigravityCliProvider extends CodexProvider {
       throw err;
     }
   }
-  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets, onDelta } = {}) {
+  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy, onOutbound, extraSecrets, onDelta } = {}) {
     if (this.closed) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Antigravity CLI provider is closed.', retryable: false };
     if (signal?.aborted) return { type: 'error', code: 'cancelled', message: 'Antigravity CLI request cancelled.', retryable: false };
-    const gate = checkProviderPrivacyAllowed(this, privacy);
+    const currentPrivacy = () => (typeof getPrivacy === 'function' ? getPrivacy() : privacy);
+    const gate = checkProviderPrivacyAllowed(this, currentPrivacy());
     if (!gate.allowed) {
       onOutbound?.({ providerId: this.id, host: 'cli:antigravity', protocol: this.kind, zdrClass: gate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: gate.message });
       return { type: 'error', code: gate.code, message: gate.message, retryable: false };
     }
-    const cleaned = privacy.redactOutboundSecrets === false ? { value: messages, count: 0 } : redactOutboundValue(messages, extraSecrets || environmentSecrets());
+    const cleaned = currentPrivacy().redactOutboundSecrets === false ? { value: messages, count: 0 } : redactOutboundValue(messages, extraSecrets || environmentSecrets());
     const useAcpNow = Boolean(this.acpEnabled && !this._acpUnsupported);
     onOutbound?.({ providerId: this.id, host: useAcpNow ? 'acp:antigravity' : 'cli:antigravity', protocol: useAcpNow ? 'acp-v1' : this.kind, zdrClass: gate.posture.zdrClass, zdrFlags: ['cli:telemetry-disabled'], secretsRedacted: cleaned.count, blocked: false });
     const promptText = [
@@ -809,14 +817,25 @@ export class AntigravityCliProvider extends CodexProvider {
 
     if (useAcpNow) {
       const draftKey = `draft:${randomUUID().slice(0, 8)}`;
+      const checkDraftPrivacy = async () => {
+        const liveGate = checkProviderPrivacyAllowed(this, currentPrivacy());
+        if (!liveGate.allowed) {
+          await this.acpPool.drop(draftKey).catch(() => {});
+          onOutbound?.({ providerId: this.id, host: 'acp:antigravity', protocol: 'acp-v1', zdrClass: liveGate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: liveGate.message });
+          throw Object.assign(new Error(liveGate.message), { code: liveGate.code || 'PRIVACY_LOCAL_ONLY', retryable: false });
+        }
+      };
       try {
+        await checkDraftPrivacy();
         const entry = await this._acquireAcpSession(draftKey, { env, model: this.model, effort: this.cliSettings?.reasoningEffort, signal });
         try {
+          await checkDraftPrivacy();
           const res = await entry.client.prompt({
             sessionId: entry.sessionId,
             text: promptText,
             signal,
             timeoutMs: 90000,
+            beforeDispatch: checkDraftPrivacy,
             onDelta,
           });
           if (res.toolCalls.length > 0) {
@@ -836,7 +855,7 @@ export class AntigravityCliProvider extends CodexProvider {
           await this.acpPool.drop(draftKey);
         }
       } catch (err) {
-        if (this.closed || signal?.aborted || ['cancelled', 'PROVIDER_CLOSED', 'ETIMEDOUT', 'STREAM_IDLE_TIMEOUT', 'PROVIDER_TIMEOUT', 'THINKING_LOOP_TIMEOUT', 'quota_exhausted', 'rate_limit'].includes(err?.code)) {
+        if (this.closed || signal?.aborted || ['cancelled', 'PROVIDER_CLOSED', 'PRIVACY_LOCAL_ONLY', 'PRIVACY_STRICT_ZDR', 'ETIMEDOUT', 'STREAM_IDLE_TIMEOUT', 'PROVIDER_TIMEOUT', 'THINKING_LOOP_TIMEOUT', 'quota_exhausted', 'rate_limit'].includes(err?.code)) {
           return { type: 'error', code: signal?.aborted ? 'cancelled' : (err?.code || 'acp_error'), message: err?.message || 'Antigravity ACP draft interrupted.', retryable: Boolean(err?.retryable), ...(err?.retryAfterMs ? { retryAfterMs: err.retryAfterMs } : {}) };
         }
         // Only permanently disable ACP if it has never succeeded on this binary and handshake failed.
@@ -844,6 +863,12 @@ export class AntigravityCliProvider extends CodexProvider {
           this._acpUnsupported = true;
         }
       }
+    }
+
+    const fallbackGate = checkProviderPrivacyAllowed(this, currentPrivacy());
+    if (!fallbackGate.allowed) {
+      onOutbound?.({ providerId: this.id, host: 'cli:antigravity', protocol: this.kind, zdrClass: fallbackGate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: fallbackGate.message });
+      return { type: 'error', code: fallbackGate.code, message: fallbackGate.message, retryable: false };
     }
 
     const working = await fs.mkdtemp(path.join(tmpdir(), 'g0d-agy-draft-'));
@@ -872,7 +897,7 @@ export class AntigravityCliProvider extends CodexProvider {
       await fs.rm(working, { recursive: true, force: true });
     }
   }
-  async turn(context, { signal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets, onDelta } = {}) {
+  async turn(context, { signal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy, getPermissionRules, onOutbound, extraSecrets, onDelta } = {}) {
     if (this.closed) throw Object.assign(new Error('Antigravity CLI provider is closed'), { code: 'PROVIDER_CLOSED', retryable: false });
     if (signal?.aborted) throw Object.assign(new Error('Antigravity CLI bridge cancelled'), { code: 'cancelled' });
     const gate = checkProviderPrivacyAllowed(this, privacy);
@@ -920,6 +945,7 @@ export class AntigravityCliProvider extends CodexProvider {
 
     let working = null;
     try {
+      const conversationRevision = Number(context.task?.conversationRevision || 0);
       const cached = canManageSession ? this.sessions.get(taskId) : null;
       const followupsAppendOnly = Boolean(
         cached
@@ -932,6 +958,7 @@ export class AntigravityCliProvider extends CodexProvider {
         && validConvId(cached.conversationId)
         && cached.strategy === strategy
         && contractVersion >= cached.contractVersion
+        && (cached.conversationRevision || 0) === conversationRevision
         && followupsAppendOnly
         && cached.recoveries === recoveries
         && cached.toolSig === toolSig
@@ -1014,12 +1041,23 @@ export class AntigravityCliProvider extends CodexProvider {
         const modelHasEffortSuffix = /(?:-(?:low|medium|high|xhigh|minimal))$/i.test(String(this.model || ''));
         const taskEff = String(context.task?.effort || 'medium').toLowerCase();
         const effectiveAcpEffort = this.cliSettings?.reasoningEffort || (modelHasEffortSuffix && taskEff === 'medium' ? null : taskEff);
+        const checkLivePrivacy = async () => {
+          const livePrivacy = typeof getPrivacy === 'function' ? getPrivacy() : privacy;
+          if (!livePrivacy) return;
+          const gate = checkProviderPrivacyAllowed(this, livePrivacy);
+          if (!gate.allowed) {
+            await this.acpPool.drop(poolKey).catch(() => {});
+            throw Object.assign(new Error(gate.message), { code: gate.code || 'PRIVACY_LOCAL_ONLY', retryable: false });
+          }
+        };
+        await checkLivePrivacy();
         const entry = await this._acquireAcpSession(poolKey, {
           env,
           model: this.model,
           ...(effectiveAcpEffort ? { effort: effectiveAcpEffort } : {}),
           signal,
         });
+        await checkLivePrivacy();
         // Strictly verify same transport AND same live AcpClient instance before sending a delta!
         const useDelta = Boolean(
           reuseWarm
@@ -1050,13 +1088,21 @@ export class AntigravityCliProvider extends CodexProvider {
             images,
             signal,
             timeoutMs: timeoutOverrideMs || turnBudgetMs,
+            effort: context?.task?.effort || this.cliSettings?.reasoningEffort || null,
+            beforeDispatch: checkLivePrivacy,
             onDelta: onDelta ? (evt => { if (evt?.type === 'reasoning' || evt?.type === 'thinking') onDelta({ type: 'thinking', text: evt.text }); }) : null,
           });
           if (res.toolCalls.length > 0) {
             await this.acpPool.drop(poolKey).catch(() => {});
-            throw Object.assign(new Error('Planner-only Antigravity ACP bridge attempted an internal tool call; response rejected'), { code: 'tool_protocol' });
+            throw Object.assign(new Error('Planner-only Antigravity ACP bridge attempted an internal tool call; response rejected'), { code: 'tool_protocol', usage: res.usage });
           }
-          const decision = parsePlannerDecisionEnvelope(res.text, tools, 'Antigravity ACP');
+          let decision;
+          try {
+            decision = parsePlannerDecisionEnvelope(res.text, tools, 'Antigravity ACP');
+          } catch (parseErr) {
+            if (res.usage && parseErr && typeof parseErr === 'object') parseErr.usage = res.usage;
+            throw parseErr;
+          }
           this._acpEverSucceeded = true;
           return {
             decision,
@@ -1065,6 +1111,17 @@ export class AntigravityCliProvider extends CodexProvider {
             nextConversationId: entry.sessionId,
             transport: 'acp-v1',
             client: entry.client,
+            effectiveSettings: {
+              model: entry.effectiveModel ?? null,
+              mode: entry.effectiveMode ?? null,
+              effort: entry.effectiveEffort ?? null,
+              requested: {
+                model: entry.requestedModel ?? this.model ?? null,
+                mode: entry.requestedMode ?? 'plan',
+                effort: entry.requestedEffort ?? null,
+              },
+              fallbacks: Array.isArray(entry.settingFallbacks) ? entry.settingFallbacks : [],
+            },
           };
         } finally {
           if (!canManageSession) await this.acpPool.drop(poolKey).catch(() => {});
@@ -1072,6 +1129,9 @@ export class AntigravityCliProvider extends CodexProvider {
       };
 
       let result;
+      const attemptHistory = [];
+      let originalAcpErr = null;
+      let knownUsage = null;
       const tryAcp = Boolean(this.acpEnabled && !this._acpUnsupported);
       if (tryAcp) {
         try {
@@ -1083,7 +1143,7 @@ export class AntigravityCliProvider extends CodexProvider {
               this.sessions.delete(taskId);
               await this.acpPool.drop(`task:${taskId}`).catch(() => {});
               const remainingMs = turnBudgetMs - (Date.now() - turnStartedAt);
-              if (err?.code === 'cancelled' || err?.code === 'PROVIDER_CLOSED' || err?.code === 'ETIMEDOUT' || err?.code === 'STREAM_IDLE_TIMEOUT' || err?.code === 'PROVIDER_TIMEOUT' || err?.code === 'THINKING_LOOP_TIMEOUT' || err?.code === 'quota_exhausted' || err?.code === 'rate_limit' || signal?.aborted || this.closed || remainingMs < 15000) throw err;
+              if (err?.code === 'cancelled' || err?.code === 'PROVIDER_CLOSED' || err?.code === 'PRIVACY_LOCAL_ONLY' || err?.code === 'PRIVACY_STRICT_ZDR' || err?.code === 'ETIMEDOUT' || err?.code === 'STREAM_IDLE_TIMEOUT' || err?.code === 'PROVIDER_TIMEOUT' || err?.code === 'THINKING_LOOP_TIMEOUT' || err?.code === 'quota_exhausted' || err?.code === 'rate_limit' || signal?.aborted || this.closed || remainingMs < 15000) throw err;
               result = await invokeViaAcp(false, remainingMs);
             }
           } else {
@@ -1098,9 +1158,17 @@ export class AntigravityCliProvider extends CodexProvider {
             }
           }
         } catch (acpErr) {
-          if (acpErr?.code === 'cancelled' || acpErr?.code === 'PROVIDER_CLOSED' || acpErr?.code === 'ETIMEDOUT' || acpErr?.code === 'STREAM_IDLE_TIMEOUT' || acpErr?.code === 'PROVIDER_TIMEOUT' || acpErr?.code === 'THINKING_LOOP_TIMEOUT' || acpErr?.code === 'quota_exhausted' || acpErr?.code === 'rate_limit' || signal?.aborted || this.closed) {
+          if (acpErr?.code === 'cancelled' || acpErr?.code === 'PROVIDER_CLOSED' || acpErr?.code === 'PRIVACY_LOCAL_ONLY' || acpErr?.code === 'PRIVACY_STRICT_ZDR' || acpErr?.code === 'ETIMEDOUT' || acpErr?.code === 'STREAM_IDLE_TIMEOUT' || acpErr?.code === 'PROVIDER_TIMEOUT' || acpErr?.code === 'THINKING_LOOP_TIMEOUT' || acpErr?.code === 'quota_exhausted' || acpErr?.code === 'rate_limit' || signal?.aborted || this.closed) {
             throw acpErr;
           }
+          originalAcpErr = acpErr;
+          if (acpErr?.usage) knownUsage = acpErr.usage;
+          attemptHistory.push({
+            transport: 'acp-v1',
+            code: String(acpErr?.code || 'acp_error'),
+            message: String(acpErr?.message || 'ACP transport failed').slice(0, 400),
+            ...(acpErr?.usage ? { usage: acpErr.usage } : {}),
+          });
           // Only latch _acpUnsupported when ACP has never succeeded on this binary and handshake failed.
           if (!this._acpEverSucceeded && (acpErr?.code === 'acp_init_failed' || acpErr?.code === 'provider_configuration')) {
             this._acpUnsupported = true;
@@ -1110,18 +1178,48 @@ export class AntigravityCliProvider extends CodexProvider {
       }
 
       if (!result) {
-        const canReuseSubprocess = Boolean(canReuseSession && this.sessions.has(taskId) && cached?.transport !== 'acp-v1');
-        if (canReuseSubprocess) {
-          try {
-            result = await invokeAndParse(cached.conversationId);
-          } catch (err) {
-            this.sessions.delete(taskId);
-            const remainingMs = turnBudgetMs - (Date.now() - turnStartedAt);
-            if (err?.code === 'cancelled' || err?.code === 'PROVIDER_CLOSED' || err?.code === 'ETIMEDOUT' || signal?.aborted || this.closed || remainingMs < 15000) throw err;
-            result = await invokeAndParse(null, remainingMs);
+        const livePrivacy = typeof getPrivacy === 'function' ? getPrivacy() : privacy;
+        if (livePrivacy) {
+          const gate = checkProviderPrivacyAllowed(this, livePrivacy);
+          if (!gate.allowed) {
+            throw Object.assign(new Error(gate.message), { code: gate.code || 'PRIVACY_LOCAL_ONLY', retryable: false });
           }
-        } else {
-          result = await invokeAndParse(null);
+        }
+        try {
+          const canReuseSubprocess = Boolean(canReuseSession && this.sessions.has(taskId) && cached?.transport !== 'acp-v1');
+          if (canReuseSubprocess) {
+            try {
+              result = await invokeAndParse(cached.conversationId);
+            } catch (err) {
+              this.sessions.delete(taskId);
+              const remainingMs = turnBudgetMs - (Date.now() - turnStartedAt);
+              if (err?.code === 'cancelled' || err?.code === 'PROVIDER_CLOSED' || err?.code === 'ETIMEDOUT' || signal?.aborted || this.closed || remainingMs < 15000) throw err;
+              result = await invokeAndParse(null, remainingMs);
+            }
+          } else {
+            result = await invokeAndParse(null);
+          }
+        } catch (subErr) {
+          attemptHistory.push({
+            transport: 'subprocess',
+            code: String(subErr?.code || 'cli_error'),
+            message: String(subErr?.message || 'Legacy CLI fallback failed').slice(0, 400),
+          });
+          if (originalAcpErr) {
+            // Preserve the original ACP transport failure rather than overwriting with misleading legacy sign-in/config errors.
+            const preserved = Object.assign(
+              new Error(`${originalAcpErr.message || 'ACP request failed'} (legacy fallback also failed: ${subErr?.message || 'unknown'})`),
+              {
+                code: originalAcpErr.code || 'acp_error',
+                retryable: originalAcpErr.retryable !== false,
+                originalError: { code: originalAcpErr.code || 'acp_error', message: String(originalAcpErr.message || '').slice(0, 400) },
+                attemptHistory,
+                ...(knownUsage ? { usage: knownUsage } : {}),
+              },
+            );
+            throw preserved;
+          }
+          throw subErr;
         }
       }
 
@@ -1147,6 +1245,7 @@ export class AntigravityCliProvider extends CodexProvider {
             fileSnapshots,
             strategy,
             contractVersion,
+            conversationRevision,
             recoveries,
             toolSig,
             contractSig,
@@ -1163,7 +1262,9 @@ export class AntigravityCliProvider extends CodexProvider {
         ...result.decision,
         ...(result.reasoning ? { thinking: result.reasoning, reasoning: result.reasoning } : {}),
         usage: result.usage,
-        model: this.model || 'antigravity-cli-default',
+        model: result.transport === 'acp-v1' ? (result.effectiveSettings?.model ?? null) : (this.model || 'antigravity-cli-default'),
+        ...(result.transport === 'acp-v1' ? { requestedModel: result.effectiveSettings?.requested?.model ?? this.model ?? null } : {}),
+        ...(result.effectiveSettings ? { effectiveSettings: result.effectiveSettings } : {}),
         evidenceKind: result.transport === 'acp-v1' ? 'live_antigravity_acp' : 'live_antigravity_cli',
         ...(result.transport ? { transport: result.transport } : {}),
         accounting: this.accounting,
@@ -1260,19 +1361,20 @@ export class AcpHarnessProvider {
     return this.harnessId === 'antigravity-cli' ? antigravitySubscriptionEnvironment(base) : base;
   }
 
-  async _createClient({ workspace, execution, planMode, permissionRules, privacy = DEFAULT_PRIVACY_SETTINGS, extraSecrets = null, onPermissionDecision, onFileModified, onTerminalEvent }) {
+  async _createClient({ workspace, execution, planMode, permissionRules, getPermissionRules = null, privacy = DEFAULT_PRIVACY_SETTINGS, extraSecrets = null, onPermissionDecision, onFileModified, onTerminalEvent }) {
     const env = this._scopedHarnessEnv();
     const effectiveCwd = workspace || await fs.mkdtemp(path.join(tmpdir(), 'g0d-acp-cwd-'));
     const tempOwned = !workspace;
     const effectiveRules = Array.isArray(permissionRules) && permissionRules.length > 0 ? permissionRules : STRICT_DEFAULT_PRESET;
     const sandboxHandlers = this.delegated && workspace
-      ? createAcpSandboxHandlers({ workspace, execution, planMode, permissionRules: effectiveRules, privacy, extraSecrets, onFileModified, onTerminalEvent })
+      ? createAcpSandboxHandlers({ workspace, execution, planMode, permissionRules: effectiveRules, getPermissionRules, privacy, extraSecrets, onFileModified, onTerminalEvent })
       : null;
     const permissionHandler = createAcpPermissionHandler({
       mode: this.delegated && workspace ? 'delegated' : 'planner',
       workspace: workspace || null,
       planMode: Boolean(planMode),
       permissionRules: effectiveRules,
+      getPermissionRules,
       privacy,
       onPermissionDecision,
     });
@@ -1296,27 +1398,42 @@ export class AcpHarnessProvider {
     return { client, effectiveCwd, sandboxHandlers };
   }
 
-  async draft(messages = [], signal, _maxTokens = 2000, _params = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets, onDelta } = {}) {
+  async draft(messages = [], signal, _maxTokens = 2000, _params = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy = null, onOutbound, extraSecrets, onDelta } = {}) {
     if (this.closed) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'ACP harness provider is closed.', retryable: false };
     if (signal?.aborted) return { type: 'error', code: 'cancelled', message: 'ACP request cancelled.', retryable: false };
-    const gate = checkProviderPrivacyAllowed(this, privacy);
+    const currentPrivacy = () => (typeof getPrivacy === 'function' ? (getPrivacy() || DEFAULT_PRIVACY_SETTINGS) : privacy);
+    const gate = checkProviderPrivacyAllowed(this, currentPrivacy());
     if (!gate.allowed) {
       onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: gate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: gate.message });
       return { type: 'error', code: gate.code, message: gate.message, retryable: false };
     }
-    const cleaned = privacy.redactOutboundSecrets === false ? { value: messages, count: 0 } : redactOutboundValue(messages, extraSecrets || environmentSecrets());
+    const activePrivacy = currentPrivacy();
+    const cleaned = activePrivacy.redactOutboundSecrets === false ? { value: messages, count: 0 } : redactOutboundValue(messages, extraSecrets || environmentSecrets());
     onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: gate.posture.zdrClass, zdrFlags: ['acp:persistent-stdio', 'cli:telemetry-disabled'], secretsRedacted: cleaned.count, blocked: false });
     const promptText = (Array.isArray(cleaned.value) ? cleaned.value : [{ role: 'user', content: String(cleaned.value || '') }])
       .map(m => `${String(m?.role || 'user').toUpperCase()}:\n${String(m?.content || '')}`)
       .join('\n\n');
-    const { client, effectiveCwd } = await this._createClient({ workspace: null, planMode: true, privacy, extraSecrets });
+    const { client, effectiveCwd } = await this._createClient({ workspace: null, planMode: true, privacy: activePrivacy, extraSecrets });
     try {
       const sess = await client.createSession({ cwd: effectiveCwd, model: this.model, mode: 'plan', effort: this.cliSettings?.reasoningEffort, signal });
+      const postSetupGate = checkProviderPrivacyAllowed(this, currentPrivacy());
+      if (!postSetupGate.allowed) {
+        onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: postSetupGate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: postSetupGate.message });
+        return { type: 'error', code: postSetupGate.code, message: postSetupGate.message, retryable: false };
+      }
+      const preDispatchPrivacy = async () => {
+        const liveGate = checkProviderPrivacyAllowed(this, currentPrivacy());
+        if (!liveGate.allowed) {
+          onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: liveGate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: liveGate.message });
+          throw Object.assign(new Error(liveGate.message), { code: liveGate.code || 'PRIVACY_LOCAL_ONLY', retryable: false });
+        }
+      };
       const res = await client.prompt({
         sessionId: sess.sessionId,
         text: promptText,
         signal,
         timeoutMs: Math.min(this.timeoutMs, 120000),
+        beforeDispatch: preDispatchPrivacy,
         onDelta,
       });
       if (res.toolCalls.length > 0) {
@@ -1338,10 +1455,11 @@ export class AcpHarnessProvider {
     }
   }
 
-  async turn(context, { signal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets, onDelta } = {}) {
+  async turn(context, { signal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy = null, getPermissionRules = null, onOutbound, extraSecrets, onDelta } = {}) {
     if (this.closed) throw Object.assign(new Error('ACP harness provider is closed'), { code: 'PROVIDER_CLOSED', retryable: false });
     if (signal?.aborted) throw Object.assign(new Error('ACP harness cancelled'), { code: 'cancelled', retryable: false });
-    const gate = checkProviderPrivacyAllowed(this, privacy);
+    const currentPrivacy = () => (typeof getPrivacy === 'function' ? (getPrivacy() || DEFAULT_PRIVACY_SETTINGS) : privacy);
+    const gate = checkProviderPrivacyAllowed(this, currentPrivacy());
     if (!gate.allowed) {
       onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: gate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: gate.message });
       return { type: 'error', code: gate.code, message: gate.message, retryable: false };
@@ -1378,10 +1496,15 @@ export class AcpHarnessProvider {
       const effectiveRules = Array.isArray(task.permissionRules) && task.permissionRules.length > 0
         ? task.permissionRules
         : STRICT_DEFAULT_PRESET;
+      const followups = Array.isArray(task.followups) ? task.followups : [];
+      const followupsPrefixHash = count => createHash('sha256')
+        .update(JSON.stringify(followups.slice(0, count).map(f => ({ id: f?.id || null, message: String(f?.message || '') }))))
+        .digest('hex');
       const securityDigest = createHash('sha256').update(JSON.stringify({
         workspace,
         planMode,
         recoveries: task.recoveries || 0,
+        conversationRevision: Number(task.conversationRevision || 0),
         execution,
         effectiveRules,
         privacy: { localOnly: Boolean(privacy?.localOnly), redactOutboundSecrets: privacy?.redactOutboundSecrets !== false, scopeAllow: privacy?.scopeAllow || [], scopeDeny: privacy?.scopeDeny || [] },
@@ -1392,7 +1515,14 @@ export class AcpHarnessProvider {
       })).digest('hex');
 
       let entry = isEphemeral ? null : this.acpPool.get(effectiveKey);
-      if (entry && entry.securityDigest !== securityDigest) {
+      const priorFollowupsCount = entry?.followupsCount || 0;
+      const historyRevised = Boolean(
+        entry && (
+          followups.length < priorFollowupsCount
+          || (priorFollowupsCount > 0 && entry.followupsHash && entry.followupsHash !== followupsPrefixHash(priorFollowupsCount))
+        )
+      );
+      if (entry && (entry.securityDigest !== securityDigest || historyRevised)) {
         await this.acpPool.drop(effectiveKey);
         entry = null;
       }
@@ -1403,6 +1533,7 @@ export class AcpHarnessProvider {
           execution,
           planMode,
           permissionRules: effectiveRules,
+          getPermissionRules: typeof getPermissionRules === 'function' ? getPermissionRules : null,
           privacy,
           extraSecrets,
         });
@@ -1426,11 +1557,24 @@ export class AcpHarnessProvider {
             await client.close().catch(() => {});
             throw Object.assign(new Error(this.closed ? 'ACP harness provider is closed' : 'ACP harness cancelled'), { code: this.closed ? 'PROVIDER_CLOSED' : 'cancelled', retryable: false });
           }
+          const postSetupGate = checkProviderPrivacyAllowed(this, currentPrivacy());
+          if (!postSetupGate.allowed) {
+            await client.close().catch(() => {});
+            onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: postSetupGate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: postSetupGate.message });
+            return { type: 'error', code: postSetupGate.code, message: postSetupGate.message, retryable: false };
+          }
           entry = {
             client,
             sessionId: sess.sessionId,
             harnessId: this.harnessId,
-            model: this.model,
+            model: sess.effectiveModel ?? null,
+            requestedModel: this.model || null,
+            requestedMode: mode || null,
+            requestedEffort: explicitEffort || null,
+            effectiveModel: sess.effectiveModel ?? null,
+            effectiveMode: sess.effectiveMode ?? null,
+            effectiveEffort: sess.effectiveEffort ?? null,
+            settingFallbacks: Array.isArray(sess.settingFallbacks) ? sess.settingFallbacks : [],
             mode: this.delegated ? 'delegated' : 'planner',
             workspace,
             planMode,
@@ -1438,6 +1582,7 @@ export class AcpHarnessProvider {
             sandboxHandlers,
             turnCount: 0,
             followupsCount: 0,
+            followupsHash: followupsPrefixHash(0),
           };
           this.acpPool.set(effectiveKey, entry);
         } catch (err) {
@@ -1446,7 +1591,6 @@ export class AcpHarnessProvider {
         }
       }
 
-      const followups = Array.isArray(task.followups) ? task.followups : [];
       const newFollowups = followups.slice(entry.followupsCount || 0).map(f => String(f?.message || '')).filter(Boolean);
       const failingChecks = Array.isArray(task.verification?.checks)
         ? task.verification.checks.filter(c => c && c.status !== 'pass')
@@ -1528,11 +1672,21 @@ export class AcpHarnessProvider {
 
       const rawObjective = String(task.objective || '');
       const hasConstraintsInObjective = /\bConstraints:\n/i.test(rawObjective);
+      const priorConversationLines = entry.turnCount === 0 && Array.isArray(context.history) && context.history.length
+        ? context.history
+            .filter(ev => (ev?.type === 'model.response' && !ev.data?.superseded && ev.data?.response?.type === 'message' && typeof ev.data.response.text === 'string' && ev.data.response.text.trim())
+              || (ev?.type === 'user.message' && typeof ev.data?.message === 'string' && ev.data.message.trim()))
+            .slice(-16)
+            .map(ev => ev.type === 'user.message'
+              ? `User: ${ev.data.message.trim().slice(0, 1200)}`
+              : `Assistant: ${ev.data.response.text.trim().slice(0, 1600)}`)
+        : [];
       const promptText = entry.turnCount === 0
         ? [
             rawObjective,
             !hasConstraintsInObjective && task.constraints?.length ? `Constraints:\n- ${task.constraints.join('\n- ')}` : '',
             workspacePreload,
+            priorConversationLines.length ? `Previous conversation transcript:\n${priorConversationLines.join('\n\n')}` : '',
             ...(followups.length ? ['Follow-up instructions:', ...followups.map((f, i) => `${i + 1}. ${String(f?.message || '').trim()}`).filter(Boolean)] : []),
             verificationFeedback,
             task.overseerGuidance ? `Overseer Guidance: ${task.overseerGuidance}` : '',
@@ -1543,6 +1697,14 @@ export class AcpHarnessProvider {
             task.overseerGuidance ? `Overseer Guidance: ${task.overseerGuidance}` : '',
           ].filter(Boolean).join('\n\n');
 
+      const preDispatchPrivacy = async () => {
+        const liveGate = checkProviderPrivacyAllowed(this, currentPrivacy());
+        if (!liveGate.allowed) {
+          await this.acpPool.drop(effectiveKey).catch(() => {});
+          onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: liveGate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: liveGate.message });
+          throw Object.assign(new Error(liveGate.message), { code: liveGate.code || 'PRIVACY_LOCAL_ONLY', retryable: false });
+        }
+      };
       let res;
       try {
         res = await entry.client.prompt({
@@ -1550,15 +1712,21 @@ export class AcpHarnessProvider {
           text: promptText,
           signal,
           timeoutMs: Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs,
+          effort: task?.effort || this.cliSettings?.reasoningEffort || null,
+          beforeDispatch: preDispatchPrivacy,
           onDelta,
           onToolCall: tc => onDelta?.({ type: 'tool_status', tool: tc.name, status: tc.status, title: tc.title }),
         });
       } catch (err) {
         await this.acpPool.drop(effectiveKey).catch(() => {});
+        if (err?.code === 'PRIVACY_LOCAL_ONLY' || err?.code === 'PRIVACY_STRICT_ZDR') {
+          return { type: 'error', code: err.code, message: err.message, retryable: false };
+        }
         throw err;
       }
       entry.turnCount += 1;
       entry.followupsCount = followups.length;
+      entry.followupsHash = followupsPrefixHash(followups.length);
 
       const refused = detectRefusal({ type: 'message', text: res.text });
       return {
@@ -1567,7 +1735,19 @@ export class AcpHarnessProvider {
         ...(res.reasoning ? { thinking: res.reasoning, reasoning: res.reasoning } : {}),
         finish: refused ? 'refusal' : 'done',
         usage: res.usage,
-        model: this.model || this.harnessId,
+        model: entry.effectiveModel ?? null,
+        requestedModel: entry.requestedModel ?? this.model ?? null,
+        effectiveSettings: {
+          model: entry.effectiveModel ?? null,
+          mode: entry.effectiveMode ?? null,
+          effort: entry.effectiveEffort ?? null,
+          requested: {
+            model: entry.requestedModel ?? this.model ?? null,
+            mode: entry.requestedMode ?? null,
+            effort: entry.requestedEffort ?? null,
+          },
+          fallbacks: Array.isArray(entry.settingFallbacks) ? entry.settingFallbacks : [],
+        },
         transport: 'acp-v1',
         acpToolCalls: res.toolCalls,
         ttftMs: res.ttftMs,

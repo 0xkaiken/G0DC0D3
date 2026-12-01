@@ -128,11 +128,13 @@ test('once and always approvals bind every argument; wildcard rules stay bounded
   t.after(async () => { await runtime.close(); await rm(dir, { recursive: true, force: true }); });
   const task = await runtime.createTask({ objective: 'Write note.', workspace: ws, providers: ['stub'], permissionRules: [{ tool: 'repo.write', action: 'ask' }] });
   await runtime.run(task.id);
-  runtime.resolveApproval(task.id, { decision: 'once', resume: false });
+  const firstPending = runtime.getTask(task.id).pendingApproval;
+  runtime.resolveApproval(task.id, { decision: 'once', approvalId: firstPending.id, argsHash: firstPending.argsHash, resume: false });
   content = 'changed'; runtime.resume(task.id); await runtime.run(task.id);
-  assert.equal(runtime.getTask(task.id).pendingApproval.args.content, 'changed');
+  const secondPending = runtime.getTask(task.id).pendingApproval;
+  assert.equal(secondPending.args.content, 'changed');
   await assert.rejects(readFile(path.join(ws, 'note.txt')));
-  const approved = runtime.resolveApproval(task.id, { decision: 'always', resume: false });
+  const approved = runtime.resolveApproval(task.id, { decision: 'always', approvalId: secondPending.id, argsHash: secondPending.argsHash, resume: false });
   const rules = approved.task.permissionRules;
   assert.equal(evaluatePermission(rules, 'repo.write', { expectedHash: null, content: 'changed', path: 'note.txt' }).action, 'allow');
   assert.equal(evaluatePermission(rules, 'repo.write', { expectedHash: null, content: 'different', path: 'note.txt' }).action, 'ask');

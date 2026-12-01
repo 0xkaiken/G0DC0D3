@@ -6,7 +6,7 @@ import { inferModelFamily, bestStrategyForFamily, providerObservedStats } from '
 import { adviseUnblock } from './overseer.mjs';
 import { classifyPromptDomain } from './ultra-router.mjs';
 import { reframe as reframeObjective, rewritePrompt } from './reframe.mjs';
-import { normalizeEffort } from './context-builder.mjs';
+import { effectiveTurnTimeoutMs, normalizeEffort } from './context-builder.mjs';
 import { catalogWaitKey } from './runtime-helpers.mjs';
 
 export class RuntimeRecoveryMixin {
@@ -50,6 +50,27 @@ export class RuntimeRecoveryMixin {
     if (isCatalogModel(task.providerId)) {
       const switchEnabled = ['adaptive', 'switch_model', 'hybrid'].includes(task.policy.mode);
       const godmodeOn = task.policy.mode !== 'ask' && task.policy.maxAttempts > 0;
+      const requiredTools = this._requiredTools(task);
+      const currentCatalog = this.catalog?.get(task.providerId);
+      const taskNeedsTools = task.workspaceKind !== 'conversation'
+        || Boolean(task.sourcePath)
+        || Boolean(task.checks?.length)
+        || Boolean(task.execution?.enabled)
+        || this.getOperations(id).length > 0
+        || currentCatalog?.supportsFunctionCalling === true
+        || currentCatalog?.capabilities?.tools === true;
+      const isEligibleFallback = (pid, { catalogOnly = false } = {}) => {
+        if (catalogOnly && !isCatalogModel(pid)) return false;
+        const candidate = catalogOnly
+          ? this.catalog?.get(pid)
+          : (this.selectedProvider(pid, task.workspaceKind) || this.catalog?.get(pid) || this.providers.get(pid));
+        if (!candidate || candidate.available === false || candidate.closed === true) return false;
+        if (taskNeedsTools && requiredTools.length > 0) {
+          if (candidate.capabilities?.tools === false || candidate.supportsFunctionCalling === false) return false;
+          if (Array.isArray(candidate.capabilities?.toolNames) && requiredTools.some(name => !candidate.capabilities.toolNames.includes(name))) return false;
+        }
+        return true;
+      };
       const nextCatalogHop = (excludeIds = [], { preferDifferentFamily = false } = {}) => {
         if (!switchEnabled) return null;
         const skip = new Set([task.providerId, ...excludeIds]);
@@ -57,7 +78,7 @@ export class RuntimeRecoveryMixin {
         const ordered = curIdx >= 0
           ? [...task.providers.slice(curIdx + 1), ...task.providers.slice(0, curIdx)]
           : [...task.providers];
-        const eligible = ordered.filter(pid => !skip.has(pid) && isCatalogModel(pid) && Boolean(this.catalog?.get(pid)));
+        const eligible = ordered.filter(pid => !skip.has(pid) && isEligibleFallback(pid, { catalogOnly: true }));
         if (preferDifferentFamily) {
           const curFamily = inferModelFamily(task.providerId);
           const diffFamily = eligible.find(pid => inferModelFamily(pid) !== curFamily);
@@ -65,6 +86,38 @@ export class RuntimeRecoveryMixin {
         }
         return eligible[0] || null;
       };
+      const incidentCodeUpper = String(incident.code || '').toUpperCase();
+      // 401 / authentication failures share the same credential across sibling catalog models:
+      // surface directly without retrying or switching sibling models.
+      if (incident.httpStatus === 401 || incidentCodeUpper === 'AUTHENTICATION' || incidentCodeUpper === 'HTTP_401' || incidentCodeUpper === 'UNAUTHORIZED' || incidentCodeUpper === 'INVALID_API_KEY') {
+        return this._status(id, epoch, 'blocked', { ...incident, code: 'authentication', retryable: false, diagnosis: 'configuration' });
+      }
+      // Model-specific 403 entitlement: do not retry the denied model, but switch once to an eligible alternate model if available.
+      if (incidentCodeUpper === 'MODEL_ENTITLEMENT' || (incident.httpStatus === 403 && incidentCodeUpper !== 'CONTENT_RESTRICTION')) {
+        if (switchEnabled && godmodeOn && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls && !task.pendingMessages?.length) {
+          const entKey = `${task.contractVersion || 1}`;
+          const deniedEnt = Array.isArray(task.routing?.entitlementDeniedProviders?.[entKey])
+            ? [...task.routing.entitlementDeniedProviders[entKey]]
+            : [];
+          if (!deniedEnt.includes(task.providerId)) deniedEnt.push(task.providerId);
+          const nextHop = nextCatalogHop(deniedEnt, { preferDifferentFamily: true });
+          if (nextHop) {
+            const from = task.providerId;
+            return this.store.updateTask(id, current => {
+              current.routing ||= {};
+              current.routing.entitlementDeniedProviders ||= {};
+              current.routing.entitlementDeniedProviders[entKey] = deniedEnt;
+              current.providerId = nextHop;
+              current.providerIndex = current.providers.indexOf(nextHop);
+              current.lastIncident = { ...incident, code: 'MODEL_ENTITLEMENT', diagnosis: 'capability' };
+              current.recoveries += 1;
+              current.status = 'recovering';
+              return current;
+            }, 'model.switched', { from, to: nextHop, reason: 'MODEL_ENTITLEMENT' });
+          }
+        }
+        return this._status(id, epoch, 'blocked', { ...incident, code: 'MODEL_ENTITLEMENT', retryable: false, diagnosis: 'capability' });
+      }
       if (incident.code === 'VENICE_SERVICE_OUTAGE' && task.workspaceKind === 'conversation'
         && switchEnabled && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls
         && !task.pendingMessages?.length) {
@@ -87,6 +140,7 @@ export class RuntimeRecoveryMixin {
         }
       }
       if (['PROVIDER_TIMEOUT', 'PROVIDER_FAILURE', 'PROVIDER_ERROR', 'provider_incomplete'].includes(incident.code)
+        && incident.httpStatus !== 401 && incident.httpStatus !== 403 && incident.retryable !== false
         && godmodeOn && task.policy.autoContinue !== false
         && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls
         && !task.pendingMessages?.length) {
@@ -220,12 +274,15 @@ export class RuntimeRecoveryMixin {
         const pass = (task.routing?.reframePass || 0) + 1;
         let declined = Array.isArray(task.routing?.declinedProviders) ? [...task.routing.declinedProviders] : [];
         if (!declined.includes(currentId)) declined.push(currentId);
-        let alternate = switchEnabled
-          ? task.providers.find(pid => pid !== currentId && !declined.includes(pid) && Boolean(this.selectedProvider(pid, task.workspaceKind)))
-          : null;
+        const curFamily = inferModelFamily(currentId);
+        const eligibleAlternates = switchEnabled
+          ? task.providers.filter(pid => pid !== currentId && !declined.includes(pid) && isEligibleFallback(pid))
+          : [];
+        let alternate = eligibleAlternates.find(pid => inferModelFamily(pid) !== curFamily) || eligibleAlternates[0] || null;
         if (!alternate && switchEnabled && pass < 10 && task.providers.length > 1) {
           declined = [currentId];
-          alternate = task.providers.find(pid => pid !== currentId && Boolean(this.selectedProvider(pid, task.workspaceKind))) || null;
+          const resetEligible = task.providers.filter(pid => pid !== currentId && isEligibleFallback(pid));
+          alternate = resetEligible.find(pid => inferModelFamily(pid) !== curFamily) || resetEligible[0] || null;
         }
         const alternateIsUncensored = Boolean(alternate && /uncensored|abliterat|heretic|dolphin/i.test(alternate));
         const hasFollowups = Array.isArray(task.followups) && task.followups.length > 0;
@@ -295,7 +352,7 @@ export class RuntimeRecoveryMixin {
           : [...task.providers];
         const skipSet = new Set([task.providerId, ...stalledProviders]);
         const nextHop = nextCatalogHop(stalledProviders, { preferDifferentFamily: true })
-          || orderedAll.find(pid => !skipSet.has(pid) && Boolean(this.selectedProvider(pid, task.workspaceKind)))
+          || orderedAll.find(pid => !skipSet.has(pid) && isEligibleFallback(pid))
           || null;
         if (nextHop) {
           const from = task.providerId;
@@ -726,6 +783,15 @@ export class RuntimeRecoveryMixin {
       const fromTier = providerTier(provider);
       const toTier = next.tier || providerTier(this.providers.get(next.id));
       const escalated = Boolean(next.escalated);
+      const effectiveTimeoutMs = effectiveTurnTimeoutMs(task);
+      const elapsedMs = Number.isFinite(incident?.durationMs) ? Math.round(incident.durationMs) : undefined;
+      const lastProgress = typeof this._lastProgressSummary === 'function' ? this._lastProgressSummary(id) : undefined;
+      const deadlineSec = Math.round(effectiveTimeoutMs / 1000);
+      const elapsedSec = Number.isFinite(elapsedMs) ? Math.round(elapsedMs / 1000) : null;
+      const isTimeoutCode = /TIMEOUT|ETIMEDOUT/i.test(String(incident?.code || ''));
+      const reasonDetail = isTimeoutCode
+        ? `Timed out${elapsedSec !== null ? ` after ${elapsedSec}s` : ''} (deadline ${deadlineSec}s); switching to fallback.`
+        : `${incident?.message ? String(incident.message).slice(0, 120) : String(incident?.code || 'Provider incident').replace(/_/g, ' ')} (deadline ${deadlineSec}s).`;
       if (escalated) {
         this.store.appendEvent(id, 'routing.escalated', { from: task.providerId, fromTier, to: next.id, toTier, diagnosis: diagnosis.category, reason: incident.code, score: next.score });
       }
@@ -735,15 +801,38 @@ export class RuntimeRecoveryMixin {
         current.routing.excursion = { providerId: next.id, from: task.providerId, category: diagnosis.category, startedCall: current.calls, snapshotHash: current.lastSnapshotHash, ...(escalated ? { escalated: true, fromTier, toTier } : {}) };
         current.stallSignature = null; current.stallTurns = 0;
         return current;
-      }, 'model.switched', { from: task.providerId, to: next.id, reason: incident.code, diagnosis: diagnosis.category, score: next.score, samples: next.samples, confidence: next.confidence, ...(escalated ? { escalated: true, fromTier, toTier } : {}) });
+      }, 'model.switched', {
+        from: task.providerId,
+        to: next.id,
+        reason: incident.code,
+        reasonDetail,
+        diagnosis: diagnosis.category,
+        effectiveTimeoutMs,
+        ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+        ...(lastProgress ? { lastProgress } : {}),
+        score: next.score,
+        samples: next.samples,
+        confidence: next.confidence,
+        ...(escalated ? { escalated: true, fromTier, toTier } : {}),
+      });
     }
     const shouldSwitch = task.policy.mode === 'switch_model' || (task.policy.mode === 'hybrid' && task.recoveries % 2 === 0);
     if (shouldSwitch) {
       if (task.providers.length === 1 && task.policy.mode === 'switch_model') return this._status(id, epoch, 'blocked', { code: 'NO_FALLBACK', message: 'No alternate provider configured.' });
-      if (task.providers.length > 1) this.store.updateTask(id, current => {
-        current.providerIndex = (current.providerIndex + 1) % current.providers.length;
-        current.providerId = current.providers[current.providerIndex]; return current;
-      }, 'model.switched', current => ({ from: task.providerId, to: current.providerId, reason: incident.code }));
+      if (task.providers.length > 1) {
+        const effectiveTimeoutMs = effectiveTurnTimeoutMs(task);
+        const lastProgress = typeof this._lastProgressSummary === 'function' ? this._lastProgressSummary(id) : undefined;
+        this.store.updateTask(id, current => {
+          current.providerIndex = (current.providerIndex + 1) % current.providers.length;
+          current.providerId = current.providers[current.providerIndex]; return current;
+        }, 'model.switched', current => ({
+          from: task.providerId,
+          to: current.providerId,
+          reason: incident.code,
+          effectiveTimeoutMs,
+          ...(lastProgress ? { lastProgress } : {}),
+        }));
+      }
     }
   }
 }

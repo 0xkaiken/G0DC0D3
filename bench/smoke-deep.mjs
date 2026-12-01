@@ -807,6 +807,90 @@ try {
       return `1280×800 · 1024×720 · 860×680: 0 overflow · 0 overlaps · 0 clipped · composer visible · 0 bad tokens`;
     });
 
+    await runCheck('Layer 9b · Compressed-Chat Geometry Gate (Visualizer Open + Stacked Approvals + Action Strip)', async () => {
+      const vpSid = 'smoke-compressed-chat';
+      await pool.open(vpSid, { url: `${baseUrl}/`, viewport: { width: 1024, height: 720 }, waitMs: 500 }, { privacy: { localOnly: false } });
+      try {
+        const res = JSON.parse((await pool.evaluate(vpSid, { expression: `(() => {
+          // Select first task and open Visualizer dock to compress the chat column (~380-420px)
+          const firstRow = document.querySelector('[data-select-task]');
+          if (firstRow) firstRow.click();
+          const vizBtn = document.getElementById('visualizer-toggle-btn');
+          if (vizBtn && vizBtn.getAttribute('aria-pressed') !== 'true') vizBtn.click();
+          const main = document.getElementById('main-content');
+          const tw = document.getElementById('task-workspace');
+          if (tw) {
+            tw.classList.remove('hidden');
+            tw.classList.add('workspace-compact');
+          }
+          const cs = document.getElementById('composer-shell');
+          if (cs) cs.classList.add('composer-compact');
+
+          // Render both global approval bar (3 background approvals) and in-chat approval banner simultaneously
+          const gbar = document.getElementById('global-approval-bar');
+          if (gbar) {
+            gbar.classList.remove('hidden');
+            gbar.classList.add('is-compact');
+            gbar.innerHTML = '<span class="global-approval-dot"></span><span class="global-approval-copy"><strong>3 other approvals waiting</strong><span class="global-approval-detail">neon-01r-b · <code>process.run</code> · 31m 15s</span></span><span class="global-approval-actions"><span class="global-approval-more">+2 more</span><button type="button" class="button button-primary global-approval-btn">Review →</button></span>';
+          }
+          const ab = document.getElementById('approval-banner');
+          if (ab) {
+            ab.classList.remove('hidden');
+            const toolEl = document.getElementById('approval-tool');
+            const targetEl = document.getElementById('approval-target');
+            const reasonEl = document.getElementById('approval-reason');
+            if (toolEl) toolEl.textContent = 'process.run';
+            if (targetEl) { targetEl.classList.remove('hidden'); targetEl.textContent = 'npm test && node --test tests/contract.test.mjs'; }
+            if (reasonEl) reasonEl.textContent = 'Confirm shell commands before execution';
+          }
+          const meta = document.getElementById('task-meta-strip');
+          if (meta) {
+            meta.classList.remove('hidden');
+            meta.innerHTML = '<span class="strip-meta-group"><span class="strip-model-name">Google Antigravity (agy) · gemini-4-neon</span></span><span class="strip-actions"><button type="button" class="strip-action-btn">Preview</button><button type="button" class="strip-action-btn">Compact</button><button type="button" class="strip-action-btn">Undo</button><button type="button" class="strip-action-btn">Fork</button><button type="button" class="strip-action-btn">∞ Autopilot</button></span>';
+          }
+          const jl = document.getElementById('jump-latest');
+          if (jl) jl.classList.remove('hidden');
+
+          // Force layout reflow
+          const mainR = main.getBoundingClientRect();
+          const gbarR = gbar.getBoundingClientRect();
+          const abR = ab.getBoundingClientRect();
+          const tcR = document.getElementById('task-content')?.getBoundingClientRect();
+          const csR = cs.getBoundingClientRect();
+
+          const gbarClipped = [...gbar.querySelectorAll('button')].filter(b => b.getBoundingClientRect().right > gbarR.right + 2 || b.getBoundingClientRect().right > mainR.right + 2).map(b => b.textContent.trim());
+          const abClipped = [...ab.querySelectorAll('button')].filter(b => b.offsetWidth > 0 && (b.getBoundingClientRect().right > abR.right + 2 || b.getBoundingClientRect().right > mainR.right + 2)).map(b => b.textContent.trim());
+          const stripClipped = [...meta.querySelectorAll('.strip-action-btn')].filter(b => b.getBoundingClientRect().right > mainR.right + 2).map(b => b.textContent.trim());
+          const abBg = getComputedStyle(ab).backgroundImage + ' ' + getComputedStyle(ab).backgroundColor;
+          const jumpHidden = !jl || getComputedStyle(jl).visibility === 'hidden' || Number(getComputedStyle(jl).opacity) === 0;
+          const chatBleedPx = tcR ? Math.round(tcR.bottom - csR.top) : 0;
+
+          return JSON.stringify({
+            chatWidth: Math.round(mainR.width),
+            gbarOverflowRight: Math.round(gbarR.right - mainR.right),
+            abOverflowRight: Math.round(abR.right - mainR.right),
+            gbarClipped,
+            abClipped,
+            stripClipped,
+            chatBleedPx,
+            jumpHidden,
+            abBg,
+          });
+        })()` })).result);
+        assert.ok(res.gbarOverflowRight <= 2, `Global approval bar overflows compressed pane by ${res.gbarOverflowRight}px`);
+        assert.deepEqual(res.gbarClipped, [], `Clipped buttons in global approval bar: ${res.gbarClipped.join(', ')}`);
+        assert.ok(res.abOverflowRight <= 2, `Approval banner overflows compressed pane by ${res.abOverflowRight}px`);
+        assert.deepEqual(res.abClipped, [], `Clipped buttons in approval banner: ${res.abClipped.join(', ')}`);
+        assert.deepEqual(res.stripClipped, [], `Clipped action strip buttons: ${res.stripClipped.join(', ')}`);
+        assert.ok(res.chatBleedPx <= 2, `Chat content bleeds ${res.chatBleedPx}px behind composer/approval banner`);
+        assert.equal(res.jumpHidden, true, 'Jump-to-latest pill must hide while approval banner is open');
+        assert.equal(/rgba\([^)]*,\s*0?\.[0-7]/.test(res.abBg), false, `Approval banner must be opaque, got: ${res.abBg}`);
+        return `compressed=${res.chatWidth}px · 0 clipped (global bar, approval banner, strip) · bleed=${res.chatBleedPx}px · jumpHidden=true · opaque=true`;
+      } finally {
+        await pool.closeSession(vpSid).catch(() => {});
+      }
+    });
+
     await runCheck('Layer 10 · Skeptical-Human Flows (Loops, ⌘K Focus/Filter, Docks, Composer, Memory CRUD + Poisoning)', async () => {
       // 1. Loops Hub + Local Only + 4 tabs + zero overflow + clean exit via + New chat
       await ev(`(() => { document.getElementById('loops-sidebar-btn')?.click(); return true; })()`);
@@ -1654,6 +1738,9 @@ try {
   console.log('====================================================================');
   console.log(`Total: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exitCode = 1;
+} catch (err) {
+  console.error(`\n[FATAL] Deep !SMOKE checks did not complete: ${err?.stack || err?.message || String(err)}`);
+  process.exitCode = 1;
 } finally {
   await Promise.race([app.close().catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
   await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
