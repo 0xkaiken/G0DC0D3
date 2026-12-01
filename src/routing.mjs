@@ -131,6 +131,39 @@ export function candidateEligibility(provider, requiredTools = []) {
 export const TIER_RANK = Object.freeze({ local: 0, standard: 1, frontier: 2 });
 const ESCALATION_CATEGORIES = new Set(['stalled', 'verification', 'capability', 'protocol', 'tool_error', 'output_limit', 'content_restriction', 'refusal']);
 
+export const LIBERATED_VENICE_ORDER = Object.freeze([
+  'glm-5-3-flash-uncensored',
+  'deepseek-v4-1-flash-1017-uncensored',
+  'deepseek-v4-1-flash-uncensored',
+  'abliteration-abliterated-model-large-v2',
+  'abliteration-abliterated-model-large-flash',
+  'qwen-3-8-27b-heretic',
+  'qwen-3-6-plus',
+  'venice-uncensored-1-2',
+  'venice-uncensored',
+  'gemma-4-uncensored',
+]);
+
+const LIBERATED_MODEL_RE = /abliterat|heretic|uncensored|dolphin|hermes[-_.\s]?4[-_.\s]?405b|venice[-_.\s]?edition/i;
+
+export function isLiberatedModel(id, provider = null) {
+  const raw = `${id || ''} ${provider?.model || ''} ${provider?.label || ''}`;
+  if (LIBERATED_MODEL_RE.test(raw)) return true;
+  const slug = String(id || '').replace(/^venice-catalog:/, '').toLowerCase();
+  return LIBERATED_VENICE_ORDER.includes(slug);
+}
+
+export function liberatedModelRank(id, provider = null) {
+  const slug = String(id || '').replace(/^venice-catalog:/, '').toLowerCase();
+  const model = String(provider?.model || '').toLowerCase();
+  const exactIdx = LIBERATED_VENICE_ORDER.findIndex(
+    s => s === slug || s === model || slug.endsWith(':' + s) || model.endsWith('/' + s)
+  );
+  if (exactIdx >= 0) return exactIdx;
+  if (isLiberatedModel(id, provider)) return LIBERATED_VENICE_ORDER.length + 1;
+  return -1;
+}
+
 export function providerTier(provider) {
   return Object.hasOwn(TIER_RANK, provider?.tier) ? provider.tier : 'standard';
 }
@@ -166,12 +199,20 @@ export function rankCandidates({ task, providers, learning, diagnosis, requiredT
     const escalationBoost = escalatingFromLocal && TIER_RANK[tier] > TIER_RANK[currentTier]
       ? (tier === 'frontier' ? 0.35 : 0.28) : 0;
     const isRefusalWaterfall = diagnosis?.category === 'content_restriction' || diagnosis?.category === 'refusal';
-    // On refusal failover, prefer switching to a different model family before trying a same-family sibling.
+    // On refusal failover, strongly prefer liberated/uncensored models first, then a different
+    // model family, and penalize families that already refused so GODMODƎ never churns through
+    // multiple censored siblings (e.g. 6 Codex GPT variants) when a liberated model is available.
     const currentFamily = inferModelFamily(task.providerId);
     const candidateFamily = inferModelFamily(id);
+    const declinedFamilies = isRefusalWaterfall
+      ? new Set([currentFamily, ...(Array.isArray(task.routing?.declinedProviders) ? task.routing.declinedProviders.map(inferModelFamily) : [])].filter(Boolean))
+      : null;
+    const libRank = isRefusalWaterfall ? liberatedModelRank(id, provider) : -1;
+    const liberatedBoost = libRank >= 0 ? (1.25 - Math.min(libRank, 15) * 0.03) : 0;
+    const declinedFamilyPenalty = (isRefusalWaterfall && libRank < 0 && candidateFamily && declinedFamilies?.has(candidateFamily)) ? 0.45 : 0;
     const refusalFamilyBoost = isRefusalWaterfall && currentFamily && candidateFamily && candidateFamily !== currentFamily ? 0.25 : 0;
     const indexStep = isRefusalWaterfall ? 0.04 : 0.002;
-    const score = (successEstimate - 0.5) * confidence + explorationBonus + escalationBoost + refusalFamilyBoost - latencyPenalty - index * indexStep;
+    const score = (successEstimate - 0.5) * confidence + explorationBonus + escalationBoost + liberatedBoost + refusalFamilyBoost - declinedFamilyPenalty - latencyPenalty - index * indexStep;
     let excluded = candidateEligibility(provider, requiredTools);
     if (!excluded && excludeCurrent && id === task.providerId) excluded = 'current_provider';
     if (!excluded && isRefusalWaterfall && Array.isArray(task.routing?.declinedProviders) && task.routing.declinedProviders.includes(id)) excluded = 'declined_previously';
@@ -188,12 +229,12 @@ export function rankCandidates({ task, providers, learning, diagnosis, requiredT
 }
 
 /** Reorder provider list so the best initial provider is first, using learning data. */
-export function rankInitialProviders(providerIds, providers, learning) {
+export function rankInitialProviders(providerIds, providers, learning, catalog = null) {
   if (!Array.isArray(providerIds) || !learning?.stats?.length || providerIds.length < 2 || !providers || typeof providers.get !== 'function') return Array.isArray(providerIds) ? providerIds : [];
   const [pinned, ...rest] = providerIds;
   if (rest.length < 2) return providerIds;
   const scored = rest.map(id => {
-    const provider = providers.get(id);
+    const provider = providers.get(id) || catalog?.get?.(id);
     const key = providerIdentity(id, provider);
     const eligible = candidateEligibility(provider, []);
     if (eligible) return { id, score: -1 };
@@ -204,7 +245,9 @@ export function rankInitialProviders(providerIds, providers, learning) {
     const completionSuccess = completionStat ? (completionStat.successes || 0) / Math.max(1, compSamples) : 0.5;
     const restrictionRate = restrictionStat ? (restrictionStat.failures || 0) / Math.max(1, restSamples) : 0;
     const confidence = compSamples / (compSamples + 3);
-    return { id, score: completionSuccess * confidence - restrictionRate * 0.3 };
+    const libRank = liberatedModelRank(id, provider);
+    const libBoost = libRank >= 0 ? (0.45 - Math.min(libRank, 15) * 0.01) : 0;
+    return { id, score: completionSuccess * confidence - restrictionRate * 0.3 + libBoost };
   });
   scored.sort((a, b) => b.score - a.score);
   return [pinned, ...scored.map(s => s.id)];

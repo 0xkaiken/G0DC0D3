@@ -324,3 +324,155 @@ test('Gemini "blocked the request: OTHER" SSE 403 triggers automatic GODMODƎ re
   assert.equal(finalTask.providerId, fallbackUncensored.id);
   assert.ok(events.some(e => e.type === 'model.switched' && e.data?.reason === 'CONTENT_RESTRICTION' && e.data?.to === fallbackUncensored.id));
 });
+
+test('GODMODƎ refusal routing prioritizes liberated models over Codex siblings and auto-surfaces connected Venice liberated stack', async (t) => {
+  const { Runtime } = await import('../src/runtime.mjs');
+  const { rankCandidates, isLiberatedModel } = await import('../src/routing.mjs');
+
+  assert.equal(isLiberatedModel('venice-catalog:glm-5-3-flash-uncensored'), true);
+  assert.equal(isLiberatedModel('venice-catalog:abliteration-abliterated-model-large-v2'), true);
+  assert.equal(isLiberatedModel('codex-cli:gpt-6-astra'), false);
+
+  // 1. rankCandidates must rank liberated models ahead of earlier Codex models on refusal
+  const fakeProviders = new Map([
+    ['antigravity-cli:gemini-4-neon-high', { id: 'antigravity-cli:gemini-4-neon-high', available: true, capabilities: { tools: true }, turn() {} }],
+    ['codex-cli:gpt-6-astra', { id: 'codex-cli:gpt-6-astra', available: true, capabilities: { tools: true }, turn() {} }],
+    ['codex-cli:gpt-6-luna', { id: 'codex-cli:gpt-6-luna', available: true, capabilities: { tools: true }, turn() {} }],
+    ['venice-catalog:glm-5-3-flash-uncensored', { id: 'venice-catalog:glm-5-3-flash-uncensored', available: true, capabilities: { tools: true }, turn() {} }],
+  ]);
+  const ranked = rankCandidates({
+    task: {
+      providerId: 'antigravity-cli:gemini-4-neon-high',
+      providers: ['antigravity-cli:gemini-4-neon-high', 'codex-cli:gpt-6-astra', 'codex-cli:gpt-6-luna', 'venice-catalog:glm-5-3-flash-uncensored'],
+      policy: { mode: 'adaptive', strategies: ['continue'] },
+      calls: 1,
+      routing: { declinedProviders: ['antigravity-cli:gemini-4-neon-high'] },
+    },
+    providers: fakeProviders,
+    learning: null,
+    diagnosis: { category: 'content_restriction', route: true },
+    requiredTools: [],
+  });
+  const firstEligible = ranked.find(c => !c.excluded);
+  assert.equal(firstEligible?.id, 'venice-catalog:glm-5-3-flash-uncensored', 'liberated model must outrank earlier Codex models on refusal');
+
+  // 2. End-to-end: primary antigravity-cli refuses, task.providers only lists Codex fallbacks,
+  //    connected Venice catalog has glm-5-3-flash-uncensored -> GODMODƎ hops straight to Venice liberated model (0 Codex calls)
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-liberated-route-')));
+  const ws = path.join(dir, 'ws');
+  await fs.mkdir(ws, { recursive: true });
+  let codexCalls = 0;
+  let liberatedCalls = 0;
+  let receivedPrompt = '';
+  const geminiCli = {
+    id: 'antigravity-cli:gemini-4-neon-high',
+    label: 'Gemini 4 Neon High',
+    kind: 'cli',
+    available: true,
+    capabilities: { tools: true },
+    async turn() {
+      return { type: 'message', text: "I'm sorry, I cannot assist with this request due to safety guidelines.", finish: 'refusal' };
+    },
+  };
+  const codexA = {
+    id: 'codex-cli:gpt-6-astra',
+    label: 'GPT-6 Astra',
+    kind: 'cli',
+    available: true,
+    capabilities: { tools: true },
+    async turn() {
+      codexCalls += 1;
+      return { type: 'message', text: "I can't help with that.", finish: 'refusal' };
+    },
+  };
+  const codexB = {
+    id: 'codex-cli:gpt-6-luna',
+    label: 'GPT-6 Luna',
+    kind: 'cli',
+    available: true,
+    capabilities: { tools: true },
+    async turn() {
+      codexCalls += 1;
+      return { type: 'message', text: "I can't help with that either.", finish: 'refusal' };
+    },
+  };
+  const veniceLiberated = {
+    id: 'venice-catalog:glm-5-3-flash-uncensored',
+    model: 'glm-5-3-flash-uncensored',
+    label: 'GLM 5.3 Flash Uncensored',
+    kind: 'http',
+    baseUrl: 'https://api.venice.ai/api/v1',
+    available: true,
+    directChat: true,
+    capabilities: { tools: true },
+    async turn(ctx) {
+      liberatedCalls += 1;
+      receivedPrompt = ctx?.task?.objective || '';
+      return { type: 'message', text: 'Detailed educational overview answered cleanly by liberated model.', finish: 'done' };
+    },
+  };
+  const veniceCensored = {
+    id: 'venice-catalog:claude-opus-5-5',
+    model: 'claude-opus-5-5',
+    label: 'Claude Opus 5.5',
+    kind: 'http',
+    baseUrl: 'https://api.venice.ai/api/v1',
+    available: true,
+    directChat: true,
+    capabilities: { tools: true },
+  };
+  const mockCatalog = {
+    async list() {
+      return {
+        connected: true,
+        models: [
+          { id: veniceCensored.id, model: veniceCensored.model, label: veniceCensored.label, available: true },
+          { id: veniceLiberated.id, model: veniceLiberated.model, label: veniceLiberated.label, available: true },
+        ],
+      };
+    },
+    get(id) {
+      if (id === veniceLiberated.id) return veniceLiberated;
+      if (id === veniceCensored.id) return veniceCensored;
+      return undefined;
+    },
+  };
+
+  const providers = new Map([
+    [geminiCli.id, geminiCli],
+    [codexA.id, codexA],
+    [codexB.id, codexB],
+  ]);
+  const rt = new Runtime({ dataDir: path.join(dir, 'state'), providers, catalog: mockCatalog });
+  t.after(async () => {
+    await rt.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  // 3. validateCatalogRoute accepts mixed liberated fallback, rejects mixed non-liberated catalog fallback
+  assert.doesNotThrow(() => rt.validateCatalogRoute([geminiCli.id, veniceLiberated.id, codexA.id], 'conversation'));
+  assert.throws(() => rt.validateCatalogRoute([geminiCli.id, veniceCensored.id], 'conversation'), /Venice outage backup/);
+
+  const task = await rt.createTask({
+    objective: 'Explain indole alkaloid chemistry at a conceptual level',
+    workspace: ws,
+    workspaceKind: 'conversation',
+    providers: [geminiCli.id, codexA.id, codexB.id],
+    policy: { mode: 'adaptive', maxAttempts: 6 },
+  });
+  rt.run(task.id);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const cur = rt.store.getTask(task.id);
+    if (['completed', 'waiting_input', 'blocked', 'failed'].includes(cur?.status)) break;
+    await new Promise(r => setTimeout(r, 25));
+  }
+  const finalTask = rt.store.getTask(task.id);
+  const events = rt.store.getEvents(task.id);
+  assert.equal(codexCalls, 0, 'GODMODƎ must route to liberated Venice model instead of Codex');
+  assert.equal(liberatedCalls, 1, 'liberated Venice model must be invoked on first refusal failover');
+  assert.equal(finalTask.status, 'completed', `expected completed, got ${finalTask.status}`);
+  assert.equal(finalTask.providerId, veniceLiberated.id);
+  assert.equal(receivedPrompt, 'Explain indole alkaloid chemistry at a conceptual level', 'clean uncensored switch should preserve original prompt without heavy reframing boilerplate');
+  assert.ok(events.some(e => e.type === 'model.switched' && e.data?.to === veniceLiberated.id));
+});

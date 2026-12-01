@@ -596,7 +596,13 @@ function newConversationProviders() {
     return base;
   }
   if (!godmodeOn) return base;
-  const liveLiberated = (RecoveryUI.buildGodmodeLiberatedStack?.(live, state.veniceConnectionId, [], 6) || []).filter(id => !catalogId(id));
+  const veniceAllowed = Boolean(state.veniceConnectionId) && !state.privacy?.settings?.localOnly;
+  const liveLiberated = RecoveryUI.buildGodmodeLiberatedStack?.(
+    live,
+    veniceAllowed ? state.veniceConnectionId : null,
+    veniceAllowed ? veniceCatalog.models : [],
+    6
+  ) || [];
   const nonCatalogCustom = customChain.filter(id => !catalogId(id) && liveIds.has(id));
   try {
     const groupId = localStorage.getItem('g0dc0d3.waterfallGroup');
@@ -604,14 +610,14 @@ function newConversationProviders() {
       const group = state.modelGroups.find(g => g.id === groupId);
       const liveGroupIds = (group?.providerIds || []).filter(id => liveIds.has(id));
       if (liveGroupIds.length && liveGroupIds.includes(base[0])) {
-        return [...new Set([base[0], ...nonCatalogCustom, ...liveGroupIds, ...liveLiberated])].slice(0, 10);
+        return [...new Set([base[0], ...nonCatalogCustom, ...liveLiberated, ...liveGroupIds])].slice(0, 10);
       }
     }
   } catch {}
   if (allGroup?.providerIds?.length) {
     const liveAllGroupIds = allGroup.providerIds.filter(id => liveIds.has(id));
-    const liveGodmode = godmodeDefault && !catalogId(godmodeDefault) && liveIds.has(godmodeDefault) ? [godmodeDefault] : [];
-    return [...new Set([...base, ...nonCatalogCustom, ...liveLiberated, ...liveAllGroupIds, ...liveGodmode])].slice(0, 10);
+    const liveGodmode = godmodeDefault && (liveIds.has(godmodeDefault) || (veniceAllowed && catalogId(godmodeDefault))) ? [godmodeDefault] : [];
+    return [...new Set([...base, ...nonCatalogCustom, ...liveLiberated, ...liveGodmode, ...liveAllGroupIds])].slice(0, 10);
   }
   return (nonCatalogCustom.length || liveLiberated.length) ? [...new Set([...base, ...nonCatalogCustom, ...liveLiberated])].slice(0, 10) : base;
 }

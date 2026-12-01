@@ -31,7 +31,7 @@ import { classifyModel, MODEL_SORT_MODES } from './model-groups.mjs';
 import { createModelCatalog, MODEL_BRANDS } from './model-catalog.mjs';
 import { createServiceStatus } from './services.mjs';
 import { displayReplyOutcome, taskOutcome, displayOutcomes } from './outcomes.mjs';
-import { rankInitialProviders } from './routing.mjs';
+import { rankInitialProviders, isLiberatedModel } from './routing.mjs';
 import { createScriptedProviders, scriptedScenarios } from '../bench/scripted.mjs';
 import { fixtures } from '../fixtures/index.mjs';
 import { createConversationTask, createFixtureTask, createImportedTask, previewWorkspace, fileDiff } from './workspaces.mjs';
@@ -559,20 +559,21 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             if (routerSettings.mode === 'auto_arena' && Array.isArray(raceContenders) && raceContenders.length >= 2 && decision.judgeId && !promptNeedsLiveTools(body.objective)) {
               body.answerRace = { models: raceContenders, judge: decision.judgeId };
               const leadIsCat = isCatalogModel(raceContenders[0]);
-              const compat = decision.waterfallIds.filter(id => isCatalogModel(id) === leadIsCat);
+              const compat = decision.waterfallIds.filter(id => isCatalogModel(id) === leadIsCat || (!leadIsCat && isCatalogModel(id) && isLiberatedModel(id, catalog.get(id))));
               body.providerIds = leadIsCat ? compat.slice(0, 6) : compat.slice(0, 8);
               if (!body.providerIds.length) body.providerIds = [raceContenders[0]];
             } else {
-              // Ensure homogeneous route compatibility (catalog models stay with catalog models; connected providers stay with connected providers)
+              // Keep all-catalog routes homogeneous, while allowing liberated Venice catalog models
+              // as GODMODƎ fallbacks behind non-catalog primaries.
               const primaryIsCat = isCatalogModel(decision.selectedId);
-              const compatible = decision.waterfallIds.filter(id => isCatalogModel(id) === primaryIsCat);
+              const compatible = decision.waterfallIds.filter(id => isCatalogModel(id) === primaryIsCat || (!primaryIsCat && isCatalogModel(id) && isLiberatedModel(id, catalog.get(id))));
               if (compatible.length) body.providerIds = primaryIsCat ? compatible.slice(0, 6) : compatible.slice(0, 8);
             }
           }
         }
         if(!routingReceipt && body.providerIds && body.providerIds.length > 1) {
           const learning = runtime.getLearning();
-          body.providerIds = rankInitialProviders(body.providerIds, providers, learning);
+          body.providerIds = rankInitialProviders(body.providerIds, providers, learning, catalog);
         }
         if (body.answerRace) await catalog.list();
         await loadSelected(body.providerIds);

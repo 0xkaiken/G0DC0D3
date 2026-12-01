@@ -666,12 +666,27 @@ async function selectModel(id, {scope = pickerScope, backup} = {}) {
       fallbacks = automatic && automatic !== id ? [automatic] : [];
     }
   } else if (!catalogId(id) && backup === undefined) {
-    if (godmodeOn && Array.isArray(state.modelGroups)) {
-      const allGroup = state.modelGroups.find(g => g.id === 'all-smartest');
-      const liveSet = new Set(liveProviders().map(p => p.id));
+    if (godmodeOn) {
+      const allGroup = Array.isArray(state.modelGroups) ? state.modelGroups.find(g => g.id === 'all-smartest') : null;
+      const live = liveProviders();
+      const liveSet = new Set(live.map(p => p.id));
+      const isConvScope = !task || task.workspaceKind === 'conversation';
+      const veniceAllowed = isConvScope && Boolean(state.veniceConnectionId) && !state.privacy?.settings?.localOnly;
+      const liberatedStack = (RecoveryUI.buildGodmodeLiberatedStack?.(
+        live,
+        veniceAllowed ? state.veniceConnectionId : null,
+        veniceAllowed ? veniceCatalog.models : [],
+        6
+      ) || []).filter(other => other !== id && (liveSet.has(other) || (veniceAllowed && catalogId(other))));
+      const liberatedSet = new Set(liberatedStack);
       const customNonCat = customStack.filter(other => !catalogId(other) && liveSet.has(other));
-      if (customNonCat.length || allGroup?.providerIds?.length) {
-        fallbacks = [...new Set([...customNonCat, ...fallbacks, ...(allGroup?.providerIds || []).filter(other => liveSet.has(other))])].filter(other => other !== id && !catalogId(other) && liveSet.has(other));
+      if (liberatedStack.length || customNonCat.length || allGroup?.providerIds?.length) {
+        fallbacks = [...new Set([
+          ...customNonCat,
+          ...liberatedStack,
+          ...fallbacks,
+          ...(allGroup?.providerIds || []).filter(other => liveSet.has(other)),
+        ])].filter(other => other !== id && (liveSet.has(other) || liberatedSet.has(other)));
       }
     }
   }
