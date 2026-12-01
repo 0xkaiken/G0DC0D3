@@ -709,18 +709,18 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
       exactBytes = size(context);
     }
   }
-  // Account for the manifest's own size field, and never truncate the task contract.
-  manifest.bytes = exactBytes;
-  manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
-  manifest.bytes = size(context);
-  manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
-  if (manifest.bytes > byteLimit) throw fault('CONTEXT_LIMIT', `Mandatory task context and file manifest exceed the ${Math.round(byteLimit / 1024)} KiB context budget; narrow the task.`);
-  if (effectiveTransparency) context.transparency = effectiveTransparency;
   if (!task.fixtureId && Array.isArray(files) && files.length) {
     const detectedStack = detectWorkspaceStack(files);
     if (detectedStack.length) context.detectedStack = detectedStack;
     const projectGuidance = extractProjectGuidance(files);
     if (projectGuidance) context.projectGuidance = projectGuidance;
   }
+  // Account for the manifest's own size field, detected stack, and project guidance before final byte accounting.
+  manifest.bytes = exactBytes;
+  manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
+  manifest.bytes = size(context);
+  manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
+  if (manifest.bytes > byteLimit) throw fault('CONTEXT_LIMIT', `Mandatory task context and file manifest exceed the ${Math.round(byteLimit / 1024)} KiB context budget; narrow the task.`);
+  if (effectiveTransparency) context.transparency = effectiveTransparency;
   return context;
 }

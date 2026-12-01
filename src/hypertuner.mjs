@@ -275,7 +275,8 @@ export function clampProfileToProvider(profile, provider, manualGeneration = {},
       continue;
     }
     const clamped = Math.min(spec.max, Math.max(spec.min, Number(rawVal)));
-    applied[key] = Math.round(clamped * 1000) / 1000;
+    const rounded = Math.round(clamped * 1000) / 1000;
+    applied[key] = Math.min(spec.max, Math.max(spec.min, rounded));
   }
 
   return {

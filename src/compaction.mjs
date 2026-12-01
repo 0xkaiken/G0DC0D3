@@ -87,6 +87,35 @@ export function computeCompactionWatermark(events = [], keepTail = COMPACTION_KE
     boundaryIdx -= 1;
   }
   if (boundaryIdx > 0) cutoffIdx = boundaryIdx;
+
+  // Guarantee the retained window never splits a completed tool turn (e.g. a user.message
+  // arriving mid-turn between model.response(type:'tool') and its tool.completed results,
+  // or a single-turn history whose cutoff landed on tool.completed).
+  const callOriginIdx = new Map();
+  for (let i = 0; i < observable.length; i++) {
+    const ev = observable[i];
+    if (ev.type === 'model.response' && ev.data?.response?.type === 'tool' && Array.isArray(ev.data.response.calls)) {
+      for (const c of ev.data.response.calls) {
+        if (c?.id) callOriginIdx.set(c.id, i);
+      }
+    }
+  }
+  let adjusted = true;
+  while (adjusted && cutoffIdx > 0) {
+    adjusted = false;
+    for (let i = cutoffIdx; i < observable.length; i++) {
+      const ev = observable[i];
+      if (ev.type === 'tool.completed') {
+        const cid = ev.data?.callId;
+        const origin = cid ? callOriginIdx.get(cid) : undefined;
+        if (origin !== undefined && origin < cutoffIdx) {
+          cutoffIdx = origin > 0 && observable[origin - 1]?.type === 'model.request' ? origin - 1 : origin;
+          adjusted = true;
+          break;
+        }
+      }
+    }
+  }
   if (cutoffIdx <= 0) return { compactedBeforeSeq: 0, foldedCount: 0, foldedEvents: [] };
   const foldedEvents = observable.slice(0, cutoffIdx);
   const compactedBeforeSeq = foldedEvents[foldedEvents.length - 1]?.seq || 0;

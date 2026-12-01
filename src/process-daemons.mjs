@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import {
   RUNNER_LIMITS,
   existingToolchainRoots,
@@ -24,16 +25,36 @@ import {
 const MAX_DAEMONS_PER_TASK = 4;
 const MAX_LOG_CHARS = 32768;
 const MAX_DAEMON_TTL_MS = 15 * 60 * 1000;
+const MAX_RETAINED_EXITED = 8;
 
 /** @param {string} code @param {string} message */
 function fault(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-/** @param {string} buf @param {string} chunk */
-function appendRing(buf, chunk) {
+/**
+ * Append to bounded log ring buffer without splitting a UTF-16 surrogate pair at the slice boundary.
+ * @param {string} buf
+ * @param {string} chunk
+ * @param {number} [maxChars]
+ */
+export function appendRing(buf, chunk, maxChars = MAX_LOG_CHARS) {
   const next = buf + chunk;
-  return next.length > MAX_LOG_CHARS ? next.slice(next.length - MAX_LOG_CHARS) : next;
+  if (next.length <= maxChars) return next;
+  let start = next.length - maxChars;
+  // If start lands on a UTF-16 low surrogate (0xDC00..0xDFFF), advance past it so we never emit an unpaired surrogate.
+  const code = next.charCodeAt(start);
+  if (code >= 0xDC00 && code <= 0xDFFF) start += 1;
+  return next.slice(start);
+}
+
+/** @param {Map<string, any>} map @param {number} [maxExited] */
+export function evictExitedDaemons(map, maxExited = MAX_RETAINED_EXITED) {
+  const exited = [...map.values()].filter(d => !d.running);
+  if (exited.length > maxExited) {
+    exited.sort((a, b) => a.startedAt - b.startedAt);
+    for (const old of exited.slice(0, exited.length - maxExited)) map.delete(old.processId);
+  }
 }
 
 export class ProcessDaemonPool {
@@ -150,13 +171,25 @@ export class ProcessDaemonPool {
       ttlTimer: null,
     };
 
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    const flushDecoders = () => {
+      const remOut = stdoutDecoder.end();
+      if (remOut) record.stdout = appendRing(record.stdout, remOut);
+      const remErr = stderrDecoder.end();
+      if (remErr) record.stderr = appendRing(record.stderr, remErr);
+    };
+
     child.stdout?.on('data', chunk => {
-      record.stdout = appendRing(record.stdout, chunk.toString('utf8'));
+      const text = Buffer.isBuffer(chunk) ? stdoutDecoder.write(chunk) : String(chunk);
+      if (text) record.stdout = appendRing(record.stdout, text);
     });
     child.stderr?.on('data', chunk => {
-      record.stderr = appendRing(record.stderr, chunk.toString('utf8'));
+      const text = Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk);
+      if (text) record.stderr = appendRing(record.stderr, text);
     });
     child.on('exit', (code, sig) => {
+      flushDecoders();
       record.running = false;
       record.exitCode = code;
       record.signal = sig || null;
@@ -166,17 +199,15 @@ export class ProcessDaemonPool {
       }
       fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
       // Evict oldest exited records to prevent unbounded log memory retention
-      const exited = [...map.values()].filter(d => !d.running);
-      if (exited.length > 8) {
-        exited.sort((a, b) => a.startedAt - b.startedAt);
-        for (const old of exited.slice(0, exited.length - 8)) map.delete(old.processId);
-      }
+      evictExitedDaemons(map);
     });
     child.on('error', err => {
+      flushDecoders();
       record.running = false;
       if (record.ttlTimer) { clearTimeout(record.ttlTimer); record.ttlTimer = null; }
       record.stderr = appendRing(record.stderr, `\n[spawn error] ${err.message}`);
       fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
+      evictExitedDaemons(map);
     });
 
     record.ttlTimer = setTimeout(() => {

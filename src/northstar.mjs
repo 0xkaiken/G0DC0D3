@@ -115,11 +115,14 @@ export function isUnsafeMetricRegex(pattern) {
   return false;
 }
 
-export function extractMetric(output, { metricMode = 'regex', metricPattern = '', exitCode = 0, timeoutMs = METRIC_REGEX_TIMEOUT_MS } = {}) {
+export function extractMetric(output, { metricMode = 'regex', metricPattern = '', exitCode = 0, allowNonzeroExit = false, timeoutMs = METRIC_REGEX_TIMEOUT_MS } = {}) {
   const fullText = String(output || '');
   const text = fullText.length > 32768 ? fullText.slice(-32768) : fullText;
   if (metricMode === 'exit_code') {
     return exitCode === 0 ? 1 : 0;
+  }
+  if (exitCode !== 0 && !allowNonzeroExit) {
+    return null;
   }
   if (metricMode === 'json') {
     const trimmed = text.trim();
@@ -184,8 +187,9 @@ export function isStrictlyBetter(candidate, champion, direction = 'minimize') {
   return direction === 'maximize' ? candidate > champion + eps : candidate < champion - eps;
 }
 
-export function targetReached(score, targetScore, direction = 'minimize') {
+export function targetReached(score, targetScore, direction = 'minimize', { exitCode = 0, allowNonzeroExit = false, metricMode = 'regex' } = {}) {
   if (!Number.isFinite(score) || !Number.isFinite(targetScore)) return false;
+  if (metricMode !== 'exit_code' && exitCode !== 0 && !allowNonzeroExit) return false;
   return direction === 'maximize' ? score >= targetScore : score <= targetScore;
 }
 
@@ -233,7 +237,15 @@ export function normalizeNorthStarInput(input = {}) {
     }
     try { new RegExp(metricPattern); } catch (err) { throw nsError(`Invalid metric regex: ${err.message}`); }
   }
-  const direction = VALID_DIRECTIONS.has(String(input.direction || 'minimize')) ? String(input.direction || 'minimize') : 'minimize';
+  const defaultDirection = metricMode === 'exit_code' ? 'maximize' : 'minimize';
+  const rawDirection = input.direction !== undefined && input.direction !== null && String(input.direction).trim() !== ''
+    ? String(input.direction).trim()
+    : defaultDirection;
+  if (metricMode === 'exit_code' && rawDirection === 'minimize') {
+    throw nsError('exit_code mode scores success as 1 and failure as 0; direction must be "maximize".');
+  }
+  const direction = VALID_DIRECTIONS.has(rawDirection) ? rawDirection : defaultDirection;
+  const allowNonzeroExit = Boolean(input.allowNonzeroExit);
   const guardrailCommand = String(input.guardrailCommand || '').trim().slice(0, 1000);
   const name = String(input.name || '').trim().slice(0, 80) || goal.split(/\r?\n/)[0].slice(0, 56);
 
@@ -267,6 +279,7 @@ export function normalizeNorthStarInput(input = {}) {
     metricMode,
     metricPattern,
     direction,
+    allowNonzeroExit,
     guardrailCommand,
     maxHours,
     maxIterations,
@@ -958,6 +971,7 @@ export class NorthStarManager {
         metricMode: run.metricMode,
         metricPattern: run.metricPattern,
         exitCode: baseEval.exitCode,
+        allowNonzeroExit: Boolean(run.allowNonzeroExit),
       });
       if (baseEval.isolationError || baseEval.timedOut || !Number.isFinite(baseMetric)) {
         run.status = 'failed';
@@ -1094,6 +1108,7 @@ export class NorthStarManager {
             metricMode: run.metricMode,
             metricPattern: run.metricPattern,
             exitCode: ev.exitCode,
+            allowNonzeroExit: Boolean(run.allowNonzeroExit),
           });
           if (ev.isolationError || ev.timedOut || !Number.isFinite(score)) {
             status = ev.timedOut ? 'timeout' : 'eval_error';
