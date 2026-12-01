@@ -1146,46 +1146,70 @@ export class AcpClient {
     if (!sessionId) throw Object.assign(new Error('ACP session/new returned no sessionId.'), { code: 'acp_protocol', retryable: false });
 
     const isFatalConfigErr = err => !this.isAlive() || ['cancelled', 'PROVIDER_CLOSED', 'quota_exhausted', 'rate_limit'].includes(err?.code);
+    let effectiveModel = res?.models?.currentModelId || null;
+    let effectiveMode = res?.modes?.currentModeId || null;
+    const effOptInitial = (res?.configOptions || []).find(o => o?.id === 'thought_level' || o?.category === 'thought_level' || o?.id === 'reasoning_effort' || o?.category === 'reasoning_effort');
+    let effectiveEffort = effOptInitial?.currentValue || null;
+    const settingFallbacks = [];
 
-    if (model && res?.models?.currentModelId !== model) {
+    if (model && effectiveModel !== model) {
+      let appliedModel = false;
+      let modelErrMsg = '';
       try {
         await this.request('session/set_model', { sessionId, modelId: model }, 15000, signal);
+        effectiveModel = model;
+        appliedModel = true;
       } catch (err) {
         if (isFatalConfigErr(err)) throw err;
+        modelErrMsg = String(err?.message || 'Model change rejected');
         const modelOpt = (res?.configOptions || []).find(o => o?.id === 'model');
         if (modelOpt) {
           const match = (modelOpt.options || []).find(o => o.value === model || model.startsWith(`${o.value}-`));
           if (match) {
             try {
               await this.request('session/set_config_option', { sessionId, configId: 'model', value: match.value }, 15000, signal);
+              effectiveModel = match.value;
+              appliedModel = true;
             } catch (e2) {
               if (isFatalConfigErr(e2)) throw e2;
+              modelErrMsg = String(e2?.message || modelErrMsg);
             }
           }
         }
       }
+      if (!appliedModel) {
+        settingFallbacks.push({ setting: 'model', requested: model, effective: effectiveModel, reason: modelErrMsg || 'Requested model not supported by ACP session' });
+      }
     }
 
-    if (mode && res?.modes?.currentModeId !== mode) {
+    if (mode && effectiveMode !== mode) {
       const validMode = (res?.modes?.availableModes || []).some(m => m.id === mode);
       if (validMode) {
         try {
           await this.request('session/set_mode', { sessionId, modeId: mode }, 15000, signal);
+          effectiveMode = mode;
         } catch (err) {
           if (isFatalConfigErr(err)) throw err;
+          settingFallbacks.push({ setting: 'mode', requested: mode, effective: effectiveMode, reason: String(err?.message || 'Mode change rejected') });
         }
+      } else {
+        settingFallbacks.push({ setting: 'mode', requested: mode, effective: effectiveMode, reason: `Mode "${mode}" not available in ACP session` });
       }
     }
 
     if (effort) {
-      const effOpt = (res?.configOptions || []).find(o => o?.id === 'thought_level' || o?.category === 'thought_level');
+      const effOpt = (res?.configOptions || []).find(o => o?.id === 'thought_level' || o?.category === 'thought_level' || o?.id === 'reasoning_effort' || o?.category === 'reasoning_effort');
       const normalized = effort === 'fast' ? 'low' : effort === 'max' ? 'xhigh' : effort;
       if (effOpt && (effOpt.options || []).some(o => o.value === normalized)) {
         try {
           await this.request('session/set_config_option', { sessionId, configId: effOpt.id, value: normalized }, 15000, signal);
+          effectiveEffort = normalized;
         } catch (err) {
           if (isFatalConfigErr(err)) throw err;
+          settingFallbacks.push({ setting: 'effort', requested: effort, effective: effectiveEffort, reason: String(err?.message || 'Effort change rejected') });
         }
+      } else {
+        settingFallbacks.push({ setting: 'effort', requested: effort, effective: effectiveEffort, reason: `Effort "${effort}" not supported by ACP session` });
       }
     }
 
@@ -1194,6 +1218,10 @@ export class AcpClient {
       models: res?.models || null,
       modes: res?.modes || null,
       configOptions: res?.configOptions || [],
+      effectiveModel,
+      effectiveMode,
+      effectiveEffort,
+      settingFallbacks,
     };
   }
 
@@ -1205,6 +1233,7 @@ export class AcpClient {
     timeoutMs = DEFAULT_PROMPT_TIMEOUT_MS,
     effort = null,
     idleTimeoutMs: idleTimeoutOverrideMs = null,
+    beforeDispatch = null,
     onDelta = null,
     onToolCall = null,
     onUsage = null,
@@ -1309,6 +1338,9 @@ export class AcpClient {
     signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
+      if (typeof beforeDispatch === 'function') {
+        await beforeDispatch();
+      }
       const reqId = this.nextId;
       const reqPromise = this.request('session/prompt', { sessionId, prompt: blocks }, hardTimeoutMs);
       reqPromise.catch(() => {});

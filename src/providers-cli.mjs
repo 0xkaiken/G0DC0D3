@@ -779,6 +779,10 @@ export class AntigravityCliProvider extends CodexProvider {
         harnessId: 'antigravity-cli',
         model: model || this.model || null,
         mode: 'planner',
+        effectiveModel: sess.effectiveModel ?? (model || this.model || null),
+        effectiveMode: sess.effectiveMode ?? 'plan',
+        effectiveEffort: sess.effectiveEffort ?? (effort || null),
+        settingFallbacks: Array.isArray(sess.settingFallbacks) ? sess.settingFallbacks : [],
         working,
       };
       this.acpPool.set(poolKey, entry);
@@ -872,7 +876,7 @@ export class AntigravityCliProvider extends CodexProvider {
       await fs.rm(working, { recursive: true, force: true });
     }
   }
-  async turn(context, { signal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets, onDelta } = {}) {
+  async turn(context, { signal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy, onOutbound, extraSecrets, onDelta } = {}) {
     if (this.closed) throw Object.assign(new Error('Antigravity CLI provider is closed'), { code: 'PROVIDER_CLOSED', retryable: false });
     if (signal?.aborted) throw Object.assign(new Error('Antigravity CLI bridge cancelled'), { code: 'cancelled' });
     const gate = checkProviderPrivacyAllowed(this, privacy);
@@ -1014,12 +1018,23 @@ export class AntigravityCliProvider extends CodexProvider {
         const modelHasEffortSuffix = /(?:-(?:low|medium|high|xhigh|minimal))$/i.test(String(this.model || ''));
         const taskEff = String(context.task?.effort || 'medium').toLowerCase();
         const effectiveAcpEffort = this.cliSettings?.reasoningEffort || (modelHasEffortSuffix && taskEff === 'medium' ? null : taskEff);
+        const checkLivePrivacy = async () => {
+          const livePrivacy = typeof getPrivacy === 'function' ? getPrivacy() : privacy;
+          if (!livePrivacy) return;
+          const gate = checkProviderPrivacyAllowed(this, livePrivacy);
+          if (!gate.allowed) {
+            await this.acpPool.drop(poolKey).catch(() => {});
+            throw Object.assign(new Error(gate.message), { code: gate.code || 'PRIVACY_LOCAL_ONLY', retryable: false });
+          }
+        };
+        await checkLivePrivacy();
         const entry = await this._acquireAcpSession(poolKey, {
           env,
           model: this.model,
           ...(effectiveAcpEffort ? { effort: effectiveAcpEffort } : {}),
           signal,
         });
+        await checkLivePrivacy();
         // Strictly verify same transport AND same live AcpClient instance before sending a delta!
         const useDelta = Boolean(
           reuseWarm
@@ -1051,13 +1066,20 @@ export class AntigravityCliProvider extends CodexProvider {
             signal,
             timeoutMs: timeoutOverrideMs || turnBudgetMs,
             effort: context?.task?.effort || this.cliSettings?.reasoningEffort || null,
+            beforeDispatch: checkLivePrivacy,
             onDelta: onDelta ? (evt => { if (evt?.type === 'reasoning' || evt?.type === 'thinking') onDelta({ type: 'thinking', text: evt.text }); }) : null,
           });
           if (res.toolCalls.length > 0) {
             await this.acpPool.drop(poolKey).catch(() => {});
-            throw Object.assign(new Error('Planner-only Antigravity ACP bridge attempted an internal tool call; response rejected'), { code: 'tool_protocol' });
+            throw Object.assign(new Error('Planner-only Antigravity ACP bridge attempted an internal tool call; response rejected'), { code: 'tool_protocol', usage: res.usage });
           }
-          const decision = parsePlannerDecisionEnvelope(res.text, tools, 'Antigravity ACP');
+          let decision;
+          try {
+            decision = parsePlannerDecisionEnvelope(res.text, tools, 'Antigravity ACP');
+          } catch (parseErr) {
+            if (res.usage && parseErr && typeof parseErr === 'object') parseErr.usage = res.usage;
+            throw parseErr;
+          }
           this._acpEverSucceeded = true;
           return {
             decision,
@@ -1066,6 +1088,12 @@ export class AntigravityCliProvider extends CodexProvider {
             nextConversationId: entry.sessionId,
             transport: 'acp-v1',
             client: entry.client,
+            effectiveSettings: {
+              model: entry.effectiveModel ?? this.model ?? null,
+              mode: entry.effectiveMode ?? null,
+              effort: entry.effectiveEffort ?? null,
+              fallbacks: Array.isArray(entry.settingFallbacks) ? entry.settingFallbacks : [],
+            },
           };
         } finally {
           if (!canManageSession) await this.acpPool.drop(poolKey).catch(() => {});
@@ -1073,6 +1101,9 @@ export class AntigravityCliProvider extends CodexProvider {
       };
 
       let result;
+      const attemptHistory = [];
+      let originalAcpErr = null;
+      let knownUsage = null;
       const tryAcp = Boolean(this.acpEnabled && !this._acpUnsupported);
       if (tryAcp) {
         try {
@@ -1084,7 +1115,7 @@ export class AntigravityCliProvider extends CodexProvider {
               this.sessions.delete(taskId);
               await this.acpPool.drop(`task:${taskId}`).catch(() => {});
               const remainingMs = turnBudgetMs - (Date.now() - turnStartedAt);
-              if (err?.code === 'cancelled' || err?.code === 'PROVIDER_CLOSED' || err?.code === 'ETIMEDOUT' || err?.code === 'STREAM_IDLE_TIMEOUT' || err?.code === 'PROVIDER_TIMEOUT' || err?.code === 'THINKING_LOOP_TIMEOUT' || err?.code === 'quota_exhausted' || err?.code === 'rate_limit' || signal?.aborted || this.closed || remainingMs < 15000) throw err;
+              if (err?.code === 'cancelled' || err?.code === 'PROVIDER_CLOSED' || err?.code === 'PRIVACY_LOCAL_ONLY' || err?.code === 'PRIVACY_STRICT_ZDR' || err?.code === 'ETIMEDOUT' || err?.code === 'STREAM_IDLE_TIMEOUT' || err?.code === 'PROVIDER_TIMEOUT' || err?.code === 'THINKING_LOOP_TIMEOUT' || err?.code === 'quota_exhausted' || err?.code === 'rate_limit' || signal?.aborted || this.closed || remainingMs < 15000) throw err;
               result = await invokeViaAcp(false, remainingMs);
             }
           } else {
@@ -1099,9 +1130,17 @@ export class AntigravityCliProvider extends CodexProvider {
             }
           }
         } catch (acpErr) {
-          if (acpErr?.code === 'cancelled' || acpErr?.code === 'PROVIDER_CLOSED' || acpErr?.code === 'ETIMEDOUT' || acpErr?.code === 'STREAM_IDLE_TIMEOUT' || acpErr?.code === 'PROVIDER_TIMEOUT' || acpErr?.code === 'THINKING_LOOP_TIMEOUT' || acpErr?.code === 'quota_exhausted' || acpErr?.code === 'rate_limit' || signal?.aborted || this.closed) {
+          if (acpErr?.code === 'cancelled' || acpErr?.code === 'PROVIDER_CLOSED' || acpErr?.code === 'PRIVACY_LOCAL_ONLY' || acpErr?.code === 'PRIVACY_STRICT_ZDR' || acpErr?.code === 'ETIMEDOUT' || acpErr?.code === 'STREAM_IDLE_TIMEOUT' || acpErr?.code === 'PROVIDER_TIMEOUT' || acpErr?.code === 'THINKING_LOOP_TIMEOUT' || acpErr?.code === 'quota_exhausted' || acpErr?.code === 'rate_limit' || signal?.aborted || this.closed) {
             throw acpErr;
           }
+          originalAcpErr = acpErr;
+          if (acpErr?.usage) knownUsage = acpErr.usage;
+          attemptHistory.push({
+            transport: 'acp-v1',
+            code: String(acpErr?.code || 'acp_error'),
+            message: String(acpErr?.message || 'ACP transport failed').slice(0, 400),
+            ...(acpErr?.usage ? { usage: acpErr.usage } : {}),
+          });
           // Only latch _acpUnsupported when ACP has never succeeded on this binary and handshake failed.
           if (!this._acpEverSucceeded && (acpErr?.code === 'acp_init_failed' || acpErr?.code === 'provider_configuration')) {
             this._acpUnsupported = true;
@@ -1111,18 +1150,48 @@ export class AntigravityCliProvider extends CodexProvider {
       }
 
       if (!result) {
-        const canReuseSubprocess = Boolean(canReuseSession && this.sessions.has(taskId) && cached?.transport !== 'acp-v1');
-        if (canReuseSubprocess) {
-          try {
-            result = await invokeAndParse(cached.conversationId);
-          } catch (err) {
-            this.sessions.delete(taskId);
-            const remainingMs = turnBudgetMs - (Date.now() - turnStartedAt);
-            if (err?.code === 'cancelled' || err?.code === 'PROVIDER_CLOSED' || err?.code === 'ETIMEDOUT' || signal?.aborted || this.closed || remainingMs < 15000) throw err;
-            result = await invokeAndParse(null, remainingMs);
+        const livePrivacy = typeof getPrivacy === 'function' ? getPrivacy() : privacy;
+        if (livePrivacy) {
+          const gate = checkProviderPrivacyAllowed(this, livePrivacy);
+          if (!gate.allowed) {
+            throw Object.assign(new Error(gate.message), { code: gate.code || 'PRIVACY_LOCAL_ONLY', retryable: false });
           }
-        } else {
-          result = await invokeAndParse(null);
+        }
+        try {
+          const canReuseSubprocess = Boolean(canReuseSession && this.sessions.has(taskId) && cached?.transport !== 'acp-v1');
+          if (canReuseSubprocess) {
+            try {
+              result = await invokeAndParse(cached.conversationId);
+            } catch (err) {
+              this.sessions.delete(taskId);
+              const remainingMs = turnBudgetMs - (Date.now() - turnStartedAt);
+              if (err?.code === 'cancelled' || err?.code === 'PROVIDER_CLOSED' || err?.code === 'ETIMEDOUT' || signal?.aborted || this.closed || remainingMs < 15000) throw err;
+              result = await invokeAndParse(null, remainingMs);
+            }
+          } else {
+            result = await invokeAndParse(null);
+          }
+        } catch (subErr) {
+          attemptHistory.push({
+            transport: 'subprocess',
+            code: String(subErr?.code || 'cli_error'),
+            message: String(subErr?.message || 'Legacy CLI fallback failed').slice(0, 400),
+          });
+          if (originalAcpErr) {
+            // Preserve the original ACP transport failure rather than overwriting with misleading legacy sign-in/config errors.
+            const preserved = Object.assign(
+              new Error(`${originalAcpErr.message || 'ACP request failed'} (legacy fallback also failed: ${subErr?.message || 'unknown'})`),
+              {
+                code: originalAcpErr.code || 'acp_error',
+                retryable: originalAcpErr.retryable !== false,
+                originalError: { code: originalAcpErr.code || 'acp_error', message: String(originalAcpErr.message || '').slice(0, 400) },
+                attemptHistory,
+                ...(knownUsage ? { usage: knownUsage } : {}),
+              },
+            );
+            throw preserved;
+          }
+          throw subErr;
         }
       }
 
@@ -1164,7 +1233,8 @@ export class AntigravityCliProvider extends CodexProvider {
         ...result.decision,
         ...(result.reasoning ? { thinking: result.reasoning, reasoning: result.reasoning } : {}),
         usage: result.usage,
-        model: this.model || 'antigravity-cli-default',
+        model: result.effectiveSettings?.model || this.model || 'antigravity-cli-default',
+        ...(result.effectiveSettings ? { effectiveSettings: result.effectiveSettings } : {}),
         evidenceKind: result.transport === 'acp-v1' ? 'live_antigravity_acp' : 'live_antigravity_cli',
         ...(result.transport ? { transport: result.transport } : {}),
         accounting: this.accounting,
@@ -1339,10 +1409,11 @@ export class AcpHarnessProvider {
     }
   }
 
-  async turn(context, { signal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets, onDelta } = {}) {
+  async turn(context, { signal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy = null, onOutbound, extraSecrets, onDelta } = {}) {
     if (this.closed) throw Object.assign(new Error('ACP harness provider is closed'), { code: 'PROVIDER_CLOSED', retryable: false });
     if (signal?.aborted) throw Object.assign(new Error('ACP harness cancelled'), { code: 'cancelled', retryable: false });
-    const gate = checkProviderPrivacyAllowed(this, privacy);
+    const currentPrivacy = () => (typeof getPrivacy === 'function' ? (getPrivacy() || DEFAULT_PRIVACY_SETTINGS) : privacy);
+    const gate = checkProviderPrivacyAllowed(this, currentPrivacy());
     if (!gate.allowed) {
       onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: gate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: gate.message });
       return { type: 'error', code: gate.code, message: gate.message, retryable: false };
@@ -1427,11 +1498,21 @@ export class AcpHarnessProvider {
             await client.close().catch(() => {});
             throw Object.assign(new Error(this.closed ? 'ACP harness provider is closed' : 'ACP harness cancelled'), { code: this.closed ? 'PROVIDER_CLOSED' : 'cancelled', retryable: false });
           }
+          const postSetupGate = checkProviderPrivacyAllowed(this, currentPrivacy());
+          if (!postSetupGate.allowed) {
+            await client.close().catch(() => {});
+            onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: postSetupGate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: postSetupGate.message });
+            return { type: 'error', code: postSetupGate.code, message: postSetupGate.message, retryable: false };
+          }
           entry = {
             client,
             sessionId: sess.sessionId,
             harnessId: this.harnessId,
-            model: this.model,
+            model: sess.effectiveModel || this.model,
+            effectiveModel: sess.effectiveModel || this.model,
+            effectiveMode: sess.effectiveMode || mode,
+            effectiveEffort: sess.effectiveEffort || explicitEffort || null,
+            settingFallbacks: Array.isArray(sess.settingFallbacks) ? sess.settingFallbacks : [],
             mode: this.delegated ? 'delegated' : 'planner',
             workspace,
             planMode,
@@ -1544,6 +1625,14 @@ export class AcpHarnessProvider {
             task.overseerGuidance ? `Overseer Guidance: ${task.overseerGuidance}` : '',
           ].filter(Boolean).join('\n\n');
 
+      const preDispatchPrivacy = async () => {
+        const liveGate = checkProviderPrivacyAllowed(this, currentPrivacy());
+        if (!liveGate.allowed) {
+          await this.acpPool.drop(effectiveKey).catch(() => {});
+          onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: liveGate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: liveGate.message });
+          throw Object.assign(new Error(liveGate.message), { code: liveGate.code || 'PRIVACY_LOCAL_ONLY', retryable: false });
+        }
+      };
       let res;
       try {
         res = await entry.client.prompt({
@@ -1552,11 +1641,15 @@ export class AcpHarnessProvider {
           signal,
           timeoutMs: Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs,
           effort: task?.effort || this.cliSettings?.reasoningEffort || null,
+          beforeDispatch: preDispatchPrivacy,
           onDelta,
           onToolCall: tc => onDelta?.({ type: 'tool_status', tool: tc.name, status: tc.status, title: tc.title }),
         });
       } catch (err) {
         await this.acpPool.drop(effectiveKey).catch(() => {});
+        if (err?.code === 'PRIVACY_LOCAL_ONLY' || err?.code === 'PRIVACY_STRICT_ZDR') {
+          return { type: 'error', code: err.code, message: err.message, retryable: false };
+        }
         throw err;
       }
       entry.turnCount += 1;
@@ -1569,7 +1662,13 @@ export class AcpHarnessProvider {
         ...(res.reasoning ? { thinking: res.reasoning, reasoning: res.reasoning } : {}),
         finish: refused ? 'refusal' : 'done',
         usage: res.usage,
-        model: this.model || this.harnessId,
+        model: entry.effectiveModel || this.model || this.harnessId,
+        effectiveSettings: {
+          model: entry.effectiveModel || this.model || this.harnessId,
+          mode: entry.effectiveMode || null,
+          effort: entry.effectiveEffort || null,
+          fallbacks: Array.isArray(entry.settingFallbacks) ? entry.settingFallbacks : [],
+        },
         transport: 'acp-v1',
         acpToolCalls: res.toolCalls,
         ttftMs: res.ttftMs,

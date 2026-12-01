@@ -1183,7 +1183,12 @@ async function resolveApprovalAction(task, decision) {
   try {
     const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/approval`, {
       method: 'POST',
-      body: JSON.stringify({ decision, resume: true }),
+      body: JSON.stringify({
+        decision,
+        approvalId: task.pendingApproval.id,
+        argsHash: task.pendingApproval.argsHash,
+        resume: true,
+      }),
     });
     if (selectedData && res.task && selectedData.task?.id === task.id) {
       renderSelected({ ...selectedData, task: res.task }, true);

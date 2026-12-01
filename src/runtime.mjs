@@ -216,7 +216,7 @@ export class Runtime {
     const constraints = input.constraints || [];
     if (!Array.isArray(constraints) || constraints.some(value => typeof value !== 'string') || JSON.stringify(constraints).length > 20000) throw fault('INVALID_TASK', 'Constraints must be a bounded string array.');
     const initial = await taskSnapshot(workspace);
-    const permissionRules = input.permissionRules !== undefined ? validatePermissionRules(input.permissionRules) : null;
+    const permissionRules = (input.permissionRules !== undefined && input.permissionRules !== null) ? validatePermissionRules(input.permissionRules) : null;
     const now = new Date().toISOString();
     const explicitTitle = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : '';
     const task = {
@@ -803,9 +803,10 @@ export class Runtime {
       this._activeTurnAbort.set(taskId, abortFn);
     }
     const { privacy, onOutbound, extraSecrets } = this.outboundOptions();
+    const getPrivacy = () => this.getPrivacy().settings;
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => { child.abort(); reject(fault('PROVIDER_TIMEOUT', `Provider exceeded ${timeoutMs} ms.`)); }, timeoutMs); });
     const safeOnDelta = onDelta ? (delta => { if (!child.signal.aborted) onDelta(delta); }) : undefined;
-    const turnPromise = Promise.resolve().then(() => provider.turn(context, { signal: child.signal, turnTimeoutMs: timeoutMs, privacy, onOutbound, extraSecrets, ...(profile ? { requestProfile: profile } : {}), ...(safeOnDelta ? { onDelta: safeOnDelta } : {}) }));
+    const turnPromise = Promise.resolve().then(() => provider.turn(context, { signal: child.signal, turnTimeoutMs: timeoutMs, privacy, getPrivacy, onOutbound, extraSecrets, ...(profile ? { requestProfile: profile } : {}), ...(safeOnDelta ? { onDelta: safeOnDelta } : {}) }));
     turnPromise.catch(() => {});
     try { return await Promise.race([turnPromise, stopped, timeout]); }
     finally {

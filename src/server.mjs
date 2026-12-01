@@ -954,8 +954,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         if(req.method==='POST'&&action==='approval'){
           const body=await readBody(req);
-          const result=runtime.resolveApproval(id,{decision:body.decision,resume:body.resume!==false});
-          return send(res,200,{task:publicTask(result.task,runtime),resumed:result.resumed});
+          const result=runtime.resolveApproval(id,{decision:body.decision,approvalId:body.approvalId,argsHash:body.argsHash,resume:body.resume!==false});
+          return send(res,200,{task:publicTask(result.task,runtime),resumed:result.resumed,duplicate:Boolean(result.duplicate)});
         }
         if(req.method==='POST'&&action==='reconcile'){
           const body=await readOptionalBody(req);

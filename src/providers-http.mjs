@@ -963,19 +963,43 @@ export class HttpProvider {
     const isVenice = choice.kind === 'catalog' || choice.baseUrl === 'https://api.venice.ai/api/v1' || String(choice.id || '').startsWith('venice:');
     const providerDisplay = isVenice ? 'Venice' : (choice.label || choice.id || 'Provider');
     if (!res.ok) {
-      const errDetail = res.status === 400 ? await readShortErrorDetail(res, key) : (res.body?.cancel?.().catch(() => {}), '');
+      const errDetail = [400, 401, 403].includes(res.status) ? await readShortErrorDetail(res, key) : (res.body?.cancel?.().catch(() => {}), '');
       // An explicit wait applies to the connection. Only gateway outages qualify for the optional backup.
       const gateway = [502, 503, 504].includes(res.status);
       const wait = res.headers.get('retry-after');
       let code = 'PROVIDER_FAILURE';
       let retryable;
       if (isVenice) {
-        if (res.status === 429) code = 'VENICE_RATE_LIMIT';
-        else if (res.status === 402) code = 'http_402';
+        if (res.status === 401) {
+          code = 'authentication';
+          retryable = false;
+        } else if (res.status === 403) {
+          if (/\b(?:SAFETY|PROHIBITED_CONTENT|CONTENT_FILTER|CONTENT_POLICY|MODERATION_BLOCKED|HARM_CATEGORY)/i.test(errDetail)) {
+            code = 'CONTENT_RESTRICTION';
+            retryable = true;
+          } else if (/\b(?:invalid api key|authentication|unauthorized|account (?:suspended|deactivated)|invalid token|api key)\b/i.test(errDetail)) {
+            code = 'authentication';
+            retryable = false;
+          } else {
+            code = 'MODEL_ENTITLEMENT';
+            retryable = false;
+          }
+        } else if (res.status === 429) code = 'VENICE_RATE_LIMIT';
+        else if (res.status === 402) { code = 'http_402'; retryable = false; }
         else if (res.status >= 500 && wait !== null) code = 'VENICE_RETRY_AFTER';
         else if (gateway) code = 'VENICE_SERVICE_OUTAGE';
       } else {
-        if (res.status === 401 || res.status === 403) { code = 'authentication'; retryable = false; }
+        if (res.status === 401) { code = 'authentication'; retryable = false; }
+        else if (res.status === 403) {
+          if (/\b(?:model|tier|plan|entitlement|not enabled for|does not have access to model|subscription)\b/i.test(errDetail)
+            && !/\b(?:invalid api key|authentication|unauthorized|account (?:suspended|deactivated)|invalid token)\b/i.test(errDetail)) {
+            code = 'MODEL_ENTITLEMENT';
+            retryable = false;
+          } else {
+            code = 'authentication';
+            retryable = false;
+          }
+        }
         else if (res.status === 429) { code = 'rate_limit'; retryable = true; }
         else if (res.status === 402) { code = 'http_402'; retryable = false; }
         else if (res.status >= 500) { code = 'provider_unavailable'; retryable = true; }

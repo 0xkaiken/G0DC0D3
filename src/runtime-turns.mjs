@@ -472,7 +472,13 @@ export class RuntimeTurnsMixin {
       }
       if (response.type === 'error') {
         await this._recover(id, epoch, { code: response.code || 'PROVIDER_ERROR', message: response.message || 'Provider error.',
-          retryable: response.retryable, retryAfterMs: response.retryAfterMs, ...(response.exhaustedReasoning ? { exhaustedReasoning: true } : {}), ...(retryAt !== undefined ? { retryAt } : {}) });
+          retryable: response.retryable, retryAfterMs: response.retryAfterMs,
+          ...(Number.isInteger(response.httpStatus) ? { httpStatus: response.httpStatus } : {}),
+          ...(response.originalError ? { originalError: response.originalError } : {}),
+          ...(Array.isArray(response.attemptHistory) ? { attemptHistory: response.attemptHistory } : {}),
+          ...(response.usage ? { usage: response.usage } : {}),
+          ...(response.exhaustedReasoning ? { exhaustedReasoning: true } : {}),
+          ...(retryAt !== undefined ? { retryAt } : {}) });
         continue;
       }
       if (response.type === 'message' && response.finish === 'length') return this._status(id, epoch, 'waiting_input', {
@@ -716,6 +722,7 @@ export class RuntimeTurnsMixin {
                 callId: call.id,
                 tool: call.name,
                 args: call.args || {},
+                argsHash: sha256(stableJson(call.args || {})),
                 target: perm.target,
                 rule: perm.rule,
                 reason: effectiveReason,
