@@ -349,43 +349,33 @@ export function maskToolObservation(event) {
  * multi-compaction sessions NEVER suffer "photocopy of a photocopy" context collapse
  * or silently drop earlier architectural decisions, ruled-out paths, or user rules.
  */
-function normalizeFactTokens(text) {
-  return new Set(
-    String(text || '')
-      .toLowerCase()
-      .replace(/[^a-z0-9_./-]+/g, ' ')
-      .split(/\s+/)
-      .filter(w => w.length >= 3 && !['the', 'and', 'for', 'with', 'use', 'using', 'prefer', 'always', 'instead', 'rather', 'than', 'from', 'that', 'this', 'should', 'must', 'not', 'don', 'dont', 'now', 'only'].includes(w))
-  );
+function normalizeFactExact(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/[.!?,;:]+$/g, '')
+    .trim();
 }
 
-function isFactSuperseded(oldFact, nextItems = [], explicitSuperseded = []) {
-  const oldLower = String(oldFact || '').toLowerCase();
-  if (!oldLower) return false;
+/**
+ * Retire an older anchored fact ONLY when it is explicitly identified in `explicitSuperseded`
+ * (exact normalized match or direct high-precision phrase citation). Ambiguous or merely
+ * topic-adjacent instructions (e.g. "Do not use production data for tests" vs "Back up
+ * production data before every migration") are always preserved.
+ */
+function isFactSuperseded(oldFact, explicitSuperseded = []) {
+  const oldNorm = normalizeFactExact(oldFact);
+  if (!oldNorm || !Array.isArray(explicitSuperseded) || !explicitSuperseded.length) return false;
   for (const sup of explicitSuperseded) {
-    const supLower = String(sup || '').toLowerCase().trim();
-    if (!supLower) continue;
-    if (oldLower.includes(supLower) || supLower.includes(oldLower)) return true;
-    const oldToks = normalizeFactTokens(oldLower);
-    const supToks = normalizeFactTokens(supLower);
-    if (oldToks.size >= 2 && supToks.size >= 2) {
-      let overlap = 0;
-      for (const t of supToks) if (oldToks.has(t)) overlap += 1;
-      if (overlap >= Math.min(2, Math.ceil(Math.min(oldToks.size, supToks.size) * 0.6))) return true;
-    }
-  }
-  const oldToks = normalizeFactTokens(oldLower);
-  for (const nextFact of nextItems) {
-    const nextLower = String(nextFact || '').toLowerCase();
-    // Explicit replacement phrasing: "use X instead of Y", "switch from Y to X", "no longer Y", "do not use Y", "stopped using Y"
-    const replacedMatch = nextLower.match(/\b(?:instead of|rather than|replacing|replaces|replaced|no longer(?: use| using)?|stop(?:ped)? using|do not use|don't use|not|switched from)\s+([a-z0-9_./ -]{2,60}?)(?:\s+(?:to|with|for)\b|[,.;!?)]|$)/i);
-    if (replacedMatch) {
-      const target = replacedMatch[1].trim();
-      const targetToks = normalizeFactTokens(target);
-      if ((target.length >= 3 && oldLower.includes(target))
-        || (targetToks.size >= 1 && [...targetToks].every(t => oldToks.has(t)))) {
-        return true;
-      }
+    const supNorm = normalizeFactExact(sup);
+    if (!supNorm) continue;
+    if (oldNorm === supNorm) return true;
+    // Allow direct substring citation only when the shorter string covers the majority of the anchor
+    // (never a short shared noun phrase like "production data").
+    const shorter = oldNorm.length <= supNorm.length ? oldNorm : supNorm;
+    const longer = oldNorm.length <= supNorm.length ? supNorm : oldNorm;
+    if (shorter.length >= 16 && longer.includes(shorter) && (shorter.length / longer.length) >= 0.65) {
+      return true;
     }
   }
   return false;
@@ -413,7 +403,7 @@ export function mergeAnchoredSemantic(previousSemantic, nextSemantic) {
     const prevClean = sanitizeStringList(prevArr || [], maxItems, maxChars);
     const survivingPrev = [];
     for (const item of prevClean) {
-      if (isFactSuperseded(item, nextClean, explicitSuperseded)) {
+      if (isFactSuperseded(item, explicitSuperseded)) {
         retire(item, field);
       } else {
         survivingPrev.push(item);

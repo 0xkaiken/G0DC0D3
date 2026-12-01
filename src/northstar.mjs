@@ -151,16 +151,20 @@ export function extractMetric(output, { metricMode = 'regex', metricPattern = ''
   }
   // Execute inside an interruptible V8 VM context with a strict CPU timeout so catastrophic
   // backtracking patterns (e.g. alternation-overlap ReDoS) can never stall synchronous extraction.
+  // Scan the entire bounded 32 KiB tail; if scanning is ever truncated before EOF, return null
+  // rather than silently selecting an earlier stale metric.
   const boundedTimeout = Math.max(10, Math.min(500, Number(timeoutMs) || METRIC_REGEX_TIMEOUT_MS));
   try {
     const sandbox = Object.create(null);
     sandbox.pattern = pattern;
     sandbox.text = text;
-    const val = vm.runInNewContext(
+    const result = vm.runInNewContext(
       `(() => {
         const re = new RegExp(pattern, 'gim');
-        let lastVal = null, m, steps = 0;
-        while ((m = re.exec(text)) !== null && ++steps <= 500) {
+        const maxSteps = text.length + 1;
+        let lastVal = null, m, steps = 0, truncated = false;
+        while ((m = re.exec(text)) !== null) {
+          if (++steps > maxSteps) { truncated = true; break; }
           const rawNum = m[1] !== undefined ? m[1] : m[0];
           const cleaned = String(rawNum).replace(/,/g, '').trim();
           if (cleaned !== '') {
@@ -169,12 +173,13 @@ export function extractMetric(output, { metricMode = 'regex', metricPattern = ''
           }
           if (m.index === re.lastIndex) re.lastIndex++;
         }
-        return lastVal;
+        return { lastVal, truncated };
       })()`,
       sandbox,
       { timeout: boundedTimeout }
     );
-    return Number.isFinite(val) ? val : null;
+    if (!result || result.truncated) return null;
+    return Number.isFinite(result.lastVal) ? result.lastVal : null;
   } catch {
     return null;
   }

@@ -42,6 +42,25 @@ function mergeTokenUsage(baseUsage, nextUsage) {
   return merged;
 }
 
+/** Normalize thrown provider exceptions and returned { type: 'error' } payloads identically so diagnostics/usage/attempt history are never dropped. */
+export function normalizeProviderErrorIncident(err, { durationMs, retryAt, kind } = {}) {
+  const code = err?.name === 'TimeoutError' ? 'PROVIDER_TIMEOUT' : (err?.code || 'PROVIDER_ERROR');
+  return {
+    code,
+    message: err?.message || 'Provider error.',
+    ...(kind ? { kind } : {}),
+    retryable: err?.retryable,
+    ...(Number.isFinite(err?.retryAfterMs) ? { retryAfterMs: err.retryAfterMs } : {}),
+    ...(Number.isInteger(err?.httpStatus) ? { httpStatus: err.httpStatus } : {}),
+    ...(err?.originalError ? { originalError: err.originalError } : {}),
+    ...(Array.isArray(err?.attemptHistory) ? { attemptHistory: err.attemptHistory } : {}),
+    ...(err?.usage ? { usage: err.usage } : {}),
+    ...(err?.exhaustedReasoning ? { exhaustedReasoning: true } : {}),
+    ...(Number.isFinite(durationMs) ? { durationMs } : {}),
+    ...(retryAt !== undefined ? { retryAt } : {}),
+  };
+}
+
 export class RuntimeTurnsMixin {
   async _run(id, controller) {
     let task = this.store.updateTask(id, current => { current.status = 'running'; current.epoch += 1; current.blocker = null; return current; }, 'task.status', { status: 'running' });
@@ -284,7 +303,11 @@ export class RuntimeTurnsMixin {
       for (let attempt = 0; attempt < 3; attempt++) {
         turnError = null;
         if (attempt > 0) {
-          this._emitStream(id, { type: 'turn_start', providerId: task.providerId, call: task.calls, retryAttempt: attempt });
+          task = this.store.updateTask(id, current => {
+            current.physicalAttempts = (current.physicalAttempts || 0) + 1;
+            return current;
+          });
+          this._emitStream(id, { type: 'turn_start', providerId: task.providerId, call: task.calls, retryAttempt: attempt, physicalAttempt: task.physicalAttempts });
         }
         const remainingMs = Math.max(1, turnDeadline - Date.now());
         try {
@@ -342,10 +365,14 @@ export class RuntimeTurnsMixin {
       }
       if (turnError && provider.directChat) {
         const timeout = turnError.name === 'TimeoutError' || turnError.code === 'PROVIDER_TIMEOUT';
-        response = { type: 'error', code: timeout ? 'PROVIDER_TIMEOUT' : 'PROVIDER_ERROR',
-          message: timeout ? 'The Venice request timed out.' : 'The Venice connection ended before a complete response arrived.' };
+        response = {
+          type: 'error',
+          ...normalizeProviderErrorIncident(turnError, { durationMs: turnDurationMs }),
+          code: timeout ? 'PROVIDER_TIMEOUT' : (turnError.code || 'PROVIDER_ERROR'),
+          message: timeout ? 'The Venice request timed out.' : (turnError.message || 'The Venice connection ended before a complete response arrived.'),
+        };
       } else if (turnError) {
-        await this._recover(id, epoch, { code: turnError.name === 'TimeoutError' ? 'PROVIDER_TIMEOUT' : turnError.code || 'PROVIDER_ERROR', message: turnError.message, kind: 'provider_error', retryable: turnError.retryable, ...(Number.isFinite(turnError.retryAfterMs) ? { retryAfterMs: turnError.retryAfterMs } : {}), durationMs: turnDurationMs }, controller.signal);
+        await this._recover(id, epoch, normalizeProviderErrorIncident(turnError, { kind: 'provider_error', durationMs: turnDurationMs }), controller.signal);
         continue;
       }
       const superseded = Boolean(this.getTask(id).pendingMessages?.length);
@@ -459,14 +486,7 @@ export class RuntimeTurnsMixin {
         await this._recover(id, epoch, { code: 'INVALID_RESPONSE', message: 'Provider returned an unsupported response.' }); continue;
       }
       if (response.type === 'error') {
-        await this._recover(id, epoch, { code: response.code || 'PROVIDER_ERROR', message: response.message || 'Provider error.',
-          retryable: response.retryable, retryAfterMs: response.retryAfterMs,
-          ...(Number.isInteger(response.httpStatus) ? { httpStatus: response.httpStatus } : {}),
-          ...(response.originalError ? { originalError: response.originalError } : {}),
-          ...(Array.isArray(response.attemptHistory) ? { attemptHistory: response.attemptHistory } : {}),
-          ...(response.usage ? { usage: response.usage } : {}),
-          ...(response.exhaustedReasoning ? { exhaustedReasoning: true } : {}),
-          ...(retryAt !== undefined ? { retryAt } : {}) });
+        await this._recover(id, epoch, normalizeProviderErrorIncident(response, { durationMs: turnDurationMs, retryAt }));
         continue;
       }
       if (response.type === 'message' && response.finish === 'length') return this._status(id, epoch, 'waiting_input', {

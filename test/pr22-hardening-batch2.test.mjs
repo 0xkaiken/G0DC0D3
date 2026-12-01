@@ -205,7 +205,7 @@ test('4. Compaction retires superseded preferences and answered open questions w
     decisions: ['Use JSON config instead of YAML'],
     constraintsAndPrefs: ['Use tabs instead of 2-space indentation'],
     openQuestions: [],
-    superseded: ['Use 2-space indentation', 'Should we support TOML?'],
+    superseded: ['Use 2-space indentation', 'Use YAML config format', 'Should we support TOML?'],
   };
 
   const merged = mergeAnchoredSemantic(prev, next);
