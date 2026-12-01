@@ -1736,7 +1736,11 @@ $('#overseer-popover')?.addEventListener('change', event => {
   }
 });
 $('#panel-timeline')?.addEventListener('click', (event) => {
-  const spineToggle = event.target.closest('[data-toggle-live-spine]');
+  const directToggle = event.target.closest('[data-toggle-live-spine]');
+  const headerClick = !directToggle && !event.target.closest('button, a, input, select')
+    ? event.target.closest('.live-work-head')
+    : null;
+  const spineToggle = directToggle || headerClick?.querySelector('[data-toggle-live-spine]');
   if (spineToggle) {
     const key = spineToggle.dataset.toggleLiveSpine;
     if (key) {

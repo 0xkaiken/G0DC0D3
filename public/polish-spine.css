@@ -832,6 +832,10 @@
 .live-work-rail .live-spine-list.is-collapsed {
   display: none;
 }
+.live-work-rail:has([data-toggle-live-spine]) .live-work-head {
+  cursor: pointer;
+  user-select: none;
+}
 .live-rail-count-btn {
   display: inline-flex;
   align-items: center;
