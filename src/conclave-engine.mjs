@@ -43,7 +43,17 @@ function selectSynthesisProviders(runtime, task, privacy) {
     ordered.push(p);
   };
   pushIfAllowed(task.providerId);
-  for (const pid of (task.providers || [])) pushIfAllowed(pid);
+  const configuredRoute = Array.isArray(task.providers) ? task.providers.filter(Boolean) : [];
+  if (configuredRoute.length > 0) {
+    const fallbackAllowed = task.policy?.autoSwitch !== false
+      && (!task?.policy?.mode || ['adaptive', 'switch_model', 'hybrid'].includes(task.policy.mode))
+      && Number(task?.policy?.maxAttempts ?? 1) > 0;
+    if (fallbackAllowed) {
+      for (const pid of configuredRoute) pushIfAllowed(pid);
+    }
+    return ordered;
+  }
+  // Only fall back to runtime.providers when the task has no explicit provider route.
   for (const p of runtime.providers.values()) {
     if (p.kind !== 'scripted') pushIfAllowed(p.id);
   }
@@ -75,7 +85,7 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
   const privacy = runtime.getPrivacy?.()?.settings || DEFAULT_PRIVACY_SETTINGS;
   const candidates = selectSynthesisProviders(runtime, task, privacy);
   if (!candidates.length) {
-    return { text: buildFallbackDigest(mission, mode, blackboard), providerId: task.providerId || null, modelLabel: null };
+    return { text: buildFallbackDigest(mission, mode, blackboard), providerId: task.providerId || null, modelLabel: null, synthesized: false, attempts: 0, failedProviders: [] };
   }
 
   const modeLabel = MODE_LABELS[mode] || 'Parallel Squad';
@@ -109,12 +119,15 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
   ];
 
   const outbound = typeof runtime.outboundOptions === 'function' ? runtime.outboundOptions() : { privacy };
+  let attempts = 0;
+  const failedProviders = [];
   for (let idx = 0; idx < Math.min(3, candidates.length); idx++) {
     const provider = candidates[idx];
     if (signal?.aborted) throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
     if (idx > 0 && typeof onDelta === 'function') {
       try { onDelta({ type: 'turn_start' }); } catch {}
     }
+    attempts += 1;
     try {
       let res;
       if (typeof provider.draft === 'function') {
@@ -130,15 +143,17 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
       if (signal?.aborted) throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
       const refused = res?.finish === 'refusal' || Boolean(detectRefusal(res));
       if (!refused && res && res.type === 'message' && typeof res.text === 'string' && res.text.trim()) {
-        return { text: res.text.trim(), providerId: provider.id, modelLabel: provider.label || provider.model || provider.id, usage: res.usage || null };
+        return { text: res.text.trim(), providerId: provider.id, modelLabel: provider.label || provider.model || provider.id, usage: res.usage || null, synthesized: true, attempts, failedProviders };
       }
+      failedProviders.push(provider.id);
     } catch (err) {
       if (signal?.aborted || err?.code === 'cancelled') throw err;
+      failedProviders.push(provider.id);
     }
   }
 
   if (signal?.aborted) throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
-  return { text: buildFallbackDigest(mission, mode, blackboard), providerId: candidates[0]?.id || task.providerId || null, modelLabel: candidates[0]?.label || null };
+  return { text: buildFallbackDigest(mission, mode, blackboard), providerId: candidates[0]?.id || task.providerId || null, modelLabel: candidates[0]?.label || null, synthesized: false, attempts, failedProviders };
 }
 
 function buildRound1Prompt(mission, mode, spec, index, total) {
@@ -336,6 +351,7 @@ export async function runConclaveSession({
           role: job.spec.slug,
           prompt: job.prompt,
           modelHint: job.spec.modelHint,
+          strictRoute: Array.isArray(task.providers) && task.providers.length > 0,
           workerId,
           signal,
           onProgress: (prog) => {
@@ -379,7 +395,6 @@ export async function runConclaveSession({
       } finally {
         done = true;
         activeMap.delete(workerId);
-        runtime._workerSteers.delete(`${taskId}:${workerId}`);
       }
     }));
     const firstRejected = settled.find(r => r.status === 'rejected');
@@ -479,6 +494,24 @@ export async function runConclaveSession({
       },
     });
 
+    // Account for any extra physical attempts used by synthesis fallback while preserving
+    // logical-call budget semantics (1 logical call for the synthesis turn).
+    const extraSynthAttempts = Math.max(0, (synth.attempts || 0) - 1);
+    if (extraSynthAttempts > 0) {
+      runtime.store.updateTask(taskId, current => {
+        current.physicalAttempts = (current.physicalAttempts || 0) + extraSynthAttempts;
+        return current;
+      });
+    }
+
+    const okEntries = blackboard.filter(e => e.ok);
+    const allFailed = !synth.synthesized && okEntries.length === 0;
+    const conclaveOutcome = allFailed
+      ? 'failed'
+      : (!synth.synthesized || okEntries.length < blackboard.length)
+        ? 'partial'
+        : 'succeeded';
+
     const totalDurationMs = Date.now() - startedMs;
     const summaryData = {
       conclaveRunId,
@@ -487,6 +520,11 @@ export async function runConclaveSession({
       formationName,
       rounds: totalRounds,
       durationMs: totalDurationMs,
+      outcome: conclaveOutcome,
+      synthesized: Boolean(synth.synthesized),
+      succeededSpecialists: okEntries.length,
+      totalSpecialists: blackboard.length,
+      synthesisAttempts: synth.attempts || 0,
       specialists: liveMeta.specialists,
       entries: blackboard.map(e => ({
         id: e.id,
@@ -504,6 +542,35 @@ export async function runConclaveSession({
     };
 
     if (signal?.aborted) throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
+
+    const learningAllowed = !Boolean(runtime.getPrivacy?.()?.settings?.ephemeralSession)
+      && runtime.getTask(taskId)?.policy?.learning !== false;
+
+    if (allFailed) {
+      const failMsg = 'All Conclave specialist and synthesis provider attempts failed.';
+      runtime.store.appendEvent(taskId, 'conclave.failed', { ...summaryData, error: failMsg });
+      const failedTask = runtime.store.updateTask(taskId, current => {
+        current.status = 'failed';
+        current.completionKind = null;
+        current.blocker = { code: 'CONCLAVE_FAILED', message: failMsg };
+        return current;
+      }, 'task.status', { status: 'failed', conclaveRunId, outcome: 'failed' });
+      runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round: totalRounds, totalRounds, phase: 'Failed', mode, outcome: 'failed' });
+      if (learningAllowed && typeof runtime.store?.recordDomainOutcome === 'function') {
+        try {
+          const domain = (typeof runtime.classifyTaskDomain === 'function' ? runtime.classifyTaskDomain(task) : null) || 'general';
+          const seenFailed = new Set();
+          for (const pid of [...blackboard.map(e => e.providerId), ...(synth.failedProviders || [])]) {
+            if (pid && !seenFailed.has(pid)) {
+              seenFailed.add(pid);
+              runtime.store.recordDomainOutcome({ domain, providerId: pid, outcome: 'loss' });
+            }
+          }
+        } catch {}
+      }
+      return { ok: false, outcome: 'failed', task: failedTask, conclaveRunId, blackboard, text: synth.text, error: { code: 'CONCLAVE_FAILED', message: failMsg } };
+    }
+
     runtime.store.appendEvent(taskId, 'conclave.completed', summaryData);
     runtime.store.appendEvent(taskId, 'model.response', {
       providerId: synth.providerId || task.providerId || null,
@@ -519,22 +586,24 @@ export async function runConclaveSession({
         modeLabel,
         rounds: totalRounds,
         specialistCount: specs.length,
+        outcome: conclaveOutcome,
+        synthesized: Boolean(synth.synthesized),
       },
     });
 
     const finished = runtime.store.updateTask(taskId, current => {
       current.status = 'completed';
-      current.completionKind = 'answered';
+      current.completionKind = conclaveOutcome === 'partial' ? 'partial' : 'answered';
       current.completedAt = new Date().toISOString();
       current.blocker = null;
       return current;
-    }, 'task.status', { status: 'completed', conclaveRunId });
+    }, 'task.status', { status: 'completed', conclaveRunId, outcome: conclaveOutcome });
 
-    runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round: totalRounds, totalRounds, phase: 'Completed', mode });
-    // Record Conclave model outcomes into domainElo so Conclave -> Ranks leaderboard updates live
+    runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round: totalRounds, totalRounds, phase: conclaveOutcome === 'partial' ? 'Partial' : 'Completed', mode, outcome: conclaveOutcome });
+    // Record Conclave model outcomes into domainElo ONLY when learning is enabled
+    // and never award a win to a synthesis provider that did not actually synthesize.
     try {
-      const ephemeral = Boolean(runtime.getPrivacy?.()?.settings?.ephemeralSession);
-      if (!ephemeral && typeof runtime.store?.recordDomainOutcome === 'function') {
+      if (learningAllowed && typeof runtime.store?.recordDomainOutcome === 'function') {
         const domain = (typeof runtime.classifyTaskDomain === 'function' ? runtime.classifyTaskDomain(task) : null) || 'general';
         const seenProviders = new Set();
         for (const e of blackboard) {
@@ -543,13 +612,21 @@ export async function runConclaveSession({
             runtime.store.recordDomainOutcome({ domain, providerId: e.providerId, outcome: e.ok ? 'win' : 'loss' });
           }
         }
-        if (synth.providerId && !seenProviders.has(synth.providerId)) {
+        for (const fp of (synth.failedProviders || [])) {
+          if (fp && !seenProviders.has(fp)) {
+            seenProviders.add(fp);
+            runtime.store.recordDomainOutcome({ domain, providerId: fp, outcome: 'loss' });
+          }
+        }
+        if (synth.synthesized && synth.providerId && !seenProviders.has(synth.providerId)) {
           runtime.store.recordDomainOutcome({ domain, providerId: synth.providerId, outcome: 'win' });
         }
       }
     } catch {}
-    try { runtime.autoLearnFromTask?.(taskId); } catch {}
-    return { task: finished, conclaveRunId, blackboard, text: synth.text };
+    if (learningAllowed) {
+      try { runtime.autoLearnFromTask?.(taskId); } catch {}
+    }
+    return { ok: true, outcome: conclaveOutcome, task: finished, conclaveRunId, blackboard, text: synth.text };
   } catch (err) {
     const aborted = signal?.aborted || err?.code === 'cancelled';
     const budgetExhausted = err?.code === 'CALL_BUDGET' || err?.code === 'CREW_BUDGET';
