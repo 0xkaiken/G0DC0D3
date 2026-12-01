@@ -82,6 +82,20 @@ test('Zero-Telemetry Structural Audit: zero analytics SDKs, zero phone-home URLs
   ]);
   // Manual opt-in update check hosts, strictly scoped to src/updates.mjs (gated by privacy.localOnly, zero telemetry)
   const UPDATES_ONLY_HOSTS = new Set(['api.github.com', 'github.com', 'godcode.gg']);
+  // User-triggered live dashboard widget hosts, strictly scoped to src/widget-engine.mjs (gated by privacy.localOnly, zero telemetry)
+  const WIDGET_ONLY_HOSTS = new Set([
+    'geocoding-api.open-meteo.com',
+    'api.open-meteo.com',
+    'api.coingecko.com',
+    'api.coinbase.com',
+    'query1.finance.yahoo.com',
+    'api.frankfurter.app',
+    'open.er-api.com',
+    'api.github.com',
+    'github.com',
+    'hn.algolia.com',
+    'news.ycombinator.com',
+  ]);
   // Banned analytics / telemetry domains & SDK identifiers
   const BANNED_TELEMETRY = /\b(?:posthog\.com|ingest\.t3\.codes|sentry\.io|axiom\.co|mixpanel\.com|amplitude\.com|segment\.io|datadoghq\.com|google-analytics\.com|plausible\.io)\b/i;
 
@@ -92,7 +106,9 @@ test('Zero-Telemetry Structural Audit: zero analytics SDKs, zero phone-home URLs
     assert.equal(BANNED_TELEMETRY.test(text), false, `Banned telemetry reference found in src/${name}`);
     for (const match of text.matchAll(/https?:\/\/([a-zA-Z0-9][a-zA-Z0-9.-]*[a-zA-Z0-9])/g)) {
       const host = match[1].toLowerCase();
-      const permitted = ALLOWED_HOSTS.has(host) || (name === 'updates.mjs' && UPDATES_ONLY_HOSTS.has(host));
+      const permitted = ALLOWED_HOSTS.has(host)
+        || (name === 'updates.mjs' && UPDATES_ONLY_HOSTS.has(host))
+        || (name === 'widget-engine.mjs' && WIDGET_ONLY_HOSTS.has(host));
       assert.equal(permitted, true, `Unexpected outbound host "${host}" in src/${name}`);
     }
   }
