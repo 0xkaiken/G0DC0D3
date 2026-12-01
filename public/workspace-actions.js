@@ -1736,6 +1736,26 @@ $('#overseer-popover')?.addEventListener('change', event => {
   }
 });
 $('#panel-timeline')?.addEventListener('click', (event) => {
+  const spineToggle = event.target.closest('[data-toggle-live-spine]');
+  if (spineToggle) {
+    const key = spineToggle.dataset.toggleLiveSpine;
+    if (key) {
+      const store = (window.__g0dLiveSpineOpen ||= new Set());
+      const nextOpen = !store.has(key);
+      if (nextOpen) store.add(key);
+      else store.delete(key);
+      const rail = spineToggle.closest('.live-work-rail');
+      const list = rail?.querySelector('.live-spine-list');
+      if (list) list.classList.toggle('is-collapsed', !nextOpen);
+      const latest = rail?.querySelector('.live-rail-latest-step');
+      if (latest) latest.classList.toggle('hidden', nextOpen);
+      spineToggle.setAttribute('aria-expanded', String(nextOpen));
+      spineToggle.title = nextOpen ? 'Collapse activity steps' : 'Expand activity steps';
+      const caret = spineToggle.querySelector('span[aria-hidden]');
+      if (caret) caret.textContent = nextOpen ? '▴' : '▾';
+    }
+    return;
+  }
   const inlineApply = event.target.closest('[data-advisor-apply-inline]');
   if (inlineApply) { applyAdvisorProposalAction(inlineApply.dataset.advisorApplyInline); return; }
   if (event.target.closest('[data-advisor-open-panel]')) { openSettings('advisor'); }

@@ -685,10 +685,16 @@ function renderTimeline(events, total, task) {
     const recoveryChipHtml = liveRecoveryCount
       ? `<span class="live-rail-recovery-chip" title="GODMODƎ adaptive recovery handled ${liveRecoveryCount} ${liveRecoveryCount === 1 ? 'transition' : 'transitions'}">↻ ${liveRecoveryCount}</span>`
       : '';
-    // Chronological Calm Spine: render live steps directly going down the list inside a height-capped
-    // scroll region so long multi-recovery runs march downward smoothly with zero outer layout jumping.
+    // Chronological Calm Spine: collapsed by default to keep compressed/long chats clean and scroll-smooth;
+    // users can 1-click the steps pill to expand or collapse, with state preserved across live updates.
+    const liveSpineKey = `live-spine:${task.id}`;
+    const liveSpineExpanded = Boolean(window.__g0dLiveSpineOpen?.has(liveSpineKey));
+    const latestStepSummary = combinedSteps.length ? humanizeToolStep(combinedSteps[combinedSteps.length - 1]) : null;
+    const latestStepInline = !liveSpineExpanded && latestStepSummary
+      ? `<span class="live-rail-latest-step" title="${escapeHTML(`${latestStepSummary.verb} ${latestStepSummary.target}`)}">· ${escapeHTML(latestStepSummary.verb)} ${escapeHTML(latestStepSummary.target)}</span>`
+      : '';
     const trailHtml = combinedSteps.length
-      ? `<div class="live-rail-list live-spine-list" role="log" aria-label="Chronological activity steps">${combinedSteps.map(renderRailStep).join('')}</div>`
+      ? `<div class="live-rail-list live-spine-list${liveSpineExpanded ? '' : ' is-collapsed'}" role="log" aria-label="Chronological activity steps">${combinedSteps.map(renderRailStep).join('')}</div>`
       : '';
 
     const thoughtTickerHtml = '';
@@ -759,7 +765,9 @@ function renderTimeline(events, total, task) {
       workersHtml = `<div class="inline-worker-strip" aria-label="Parallel subagent workers"><div class="inline-worker-strip-head"><span class="inline-worker-strip-title"><span aria-hidden="true">⑂</span> Parallel workers · ${activeWorkers ? `${activeWorkers} running` : 'all finished'}${doneWorkers && activeWorkers ? ` · ${doneWorkers} done` : ''}</span><button type="button" class="button button-quiet inline-worker-conclave-btn" data-open-conclave="1">Conclave ↗</button></div><div class="inline-worker-grid">${workerPills}</div></div>`;
     }
 
-    const stepCountChip = combinedSteps.length ? `<span class="live-rail-count">${combinedSteps.length} ${combinedSteps.length === 1 ? 'step' : 'steps'}</span>` : '';
+    const stepCountChip = combinedSteps.length
+      ? `<button type="button" class="live-rail-count live-rail-count-btn" data-toggle-live-spine="${escapeHTML(liveSpineKey)}" aria-expanded="${liveSpineExpanded ? 'true' : 'false'}" title="${liveSpineExpanded ? 'Collapse activity steps' : 'Expand activity steps'}">${combinedSteps.length} ${combinedSteps.length === 1 ? 'step' : 'steps'} <span aria-hidden="true">${liveSpineExpanded ? '▴' : '▾'}</span></button>`
+      : '';
     const existingElapsedEl = panel.querySelector('.live-work-elapsed[data-turn-started]');
     const existingAnchor = Number(existingElapsedEl?.dataset?.turnStarted || 0);
     const parsedTurnStart = fullTurnEvents[0]?.time ? Date.parse(fullTurnEvents[0].time) : NaN;
@@ -769,7 +777,7 @@ function renderTimeline(events, total, task) {
       : (Number.isFinite(parsedTurnStart) ? parsedTurnStart : (streamTurnStartedAt || (Number.isFinite(parsedUpdated) ? parsedUpdated : Date.now())));
     const elapsedSec = Math.max(0, Math.floor((Date.now() - turnAnchorTime) / 1000));
     const elapsedLabel = elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s` : `${elapsedSec}s`;
-    const liveCoreHtml = `<div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span></span><div class="live-rail-head-right">${recoveryChipHtml}${stepCountChip}<span class="live-work-elapsed" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span><span>Visualize</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}`;
+    const liveCoreHtml = `<div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span>${latestStepInline}</span><div class="live-rail-head-right">${recoveryChipHtml}${stepCountChip}<span class="live-work-elapsed" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span><span>Visualize</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}`;
     messages.__liveCoreHtml = liveCoreHtml;
     messages.__liveActive = true;
   } else if (task.draining) {

@@ -825,9 +825,34 @@
 .live-work-rail .live-spine-list {
   max-height: 210px;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: auto;
   scrollbar-gutter: stable;
   padding-right: 2px;
+}
+.live-work-rail .live-spine-list.is-collapsed {
+  display: none;
+}
+.live-rail-count-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.live-rail-count-btn:hover {
+  border-color: var(--control-line, var(--line));
+  color: var(--text);
+}
+.live-rail-latest-step {
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--muted);
+  font-size: .78rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .live-spine-list::before {
   content: '';
