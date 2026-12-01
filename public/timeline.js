@@ -1,14 +1,55 @@
 /* G0DC0D3 Timeline, Unified Calm Spine, Diff & Inspector Controller (split from app.js) */
 'use strict';
 
+const eventJsonByDisclosure = new WeakMap();
+const eventJsonByPanel = new WeakMap();
+
+function populateEventJson(disclosure) {
+  const payload = eventJsonByDisclosure.get(disclosure);
+  if (!disclosure?.open || !payload) return;
+  if (payload.text === undefined) {
+    payload.text = pretty(payload.data);
+    delete payload.data;
+    delete payload.searchText;
+  }
+  const pre = $('pre', disclosure);
+  if (pre && pre.textContent !== payload.text) pre.textContent = payload.text;
+  eventJsonByDisclosure.delete(disclosure);
+}
+
+function bindEventJson(panel, scope, payloads) {
+  const previous = eventJsonByPanel.get(panel);
+  const entries = new Map();
+  for (const disclosure of $$('details[data-event-json]', panel)) {
+    const { key, data } = payloads[disclosure.dataset.eventJson];
+    const cached = previous?.scope === scope ? previous.entries.get(key) : undefined;
+    const payload = cached ?? (typeof data === 'string'
+      ? { text: data.replace(/\r\n?/g, '\n').replace(/^\n|\0/g, '') }
+      : { data });
+    entries.set(key, payload);
+    eventJsonByDisclosure.set(disclosure, payload);
+    if (disclosure.open) {
+      populateEventJson(disclosure);
+    } else {
+      const pre = $('pre', disclosure);
+      if (pre) pre.textContent = payload.text ?? (payload.searchText ??= JSON.stringify(data) ?? '');
+    }
+  }
+  eventJsonByPanel.set(panel, { scope, entries });
+}
+
+document.addEventListener('toggle', event => populateEventJson(event.target), true);
+
 function renderActivity(events, total = events.length) {
   const panel = $('#panel-activity');
   if (!panel) return;
   if (!events.length) {
     panel.innerHTML = '<div class="panel-empty"><span class="panel-empty-icon" aria-hidden="true">↗</span><div><h3>The next move is yours.</h3><p>Run the task to see model requests, tool operations,<br>recoveries, and verification appear here.</p></div></div>';
+    eventJsonByPanel.delete(panel);
     return;
   }
   const openEvents = new Set($$('.activity-details[open]', panel).map((item) => item.dataset.event));
+  const eventPayloads = [];
   const evLimit = selectedData?.displayLimits?.events || 200;
   const notice = events.length >= evLimit && total > events.length ? `<div class="history-notice">Showing the latest ${events.length} of ${total} events. <a href="/api/tasks/${encodeURIComponent(selectedId)}/export" download>Export the full ledger ↗</a></div>` : '';
   panel.innerHTML = notice + events.map((event) => {
@@ -16,8 +57,10 @@ function renderActivity(events, total = events.length) {
     const summary = typeof rawSummary === 'string' ? rawSummary : pretty(rawSummary);
     const data = event.data ?? {};
     const key = String(event.id ?? event.seq);
-    return `<article class="activity-entry"><span class="activity-icon ${iconClass}" aria-hidden="true">${icon}</span><div class="activity-entry-header"><h3 class="activity-title">${escapeHTML(title)}</h3><time class="activity-time" title="${escapeHTML(event.time)}">${escapeHTML(timeLabel(event.time))}</time></div>${summary ? `<p class="activity-subtitle">${escapeHTML(summary.slice(0, 1400))}${summary.length > 1400 ? '…' : ''}</p>` : ''}<details class="activity-details" data-event="${escapeHTML(key)}" ${openEvents.has(key) ? 'open' : ''}><summary>EVENT ${escapeHTML(event.seq ?? '—')} · ${escapeHTML(event.type)}</summary><pre class="activity-code" tabindex="0" role="region" aria-label="Event details">${escapeHTML(pretty(data))}</pre></details></article>`;
+    const payloadIdx = eventPayloads.push({ key: `${key}/${event.time}/${event.type}`, data }) - 1;
+    return `<article class="activity-entry"><span class="activity-icon ${iconClass}" aria-hidden="true">${icon}</span><div class="activity-entry-header"><h3 class="activity-title">${escapeHTML(title)}</h3><time class="activity-time" title="${escapeHTML(event.time)}">${escapeHTML(timeLabel(event.time))}</time></div>${summary ? `<p class="activity-subtitle">${escapeHTML(summary.slice(0, 1400))}${summary.length > 1400 ? '…' : ''}</p>` : ''}<details class="activity-details" data-event="${escapeHTML(key)}" data-event-json="${payloadIdx}" ${openEvents.has(key) ? 'open' : ''}><summary>EVENT ${escapeHTML(event.seq ?? '—')} · ${escapeHTML(event.type)}</summary><pre class="activity-code" tabindex="0" role="region" aria-label="Event details"></pre></details></article>`;
   }).join('');
+  bindEventJson(panel, selectedId, eventPayloads);
 }
 
 function conversationMessage({ role, text, time, provider, providerObj, key, raw, outcome, thinking, attachments }, openDetails) {

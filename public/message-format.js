@@ -3,6 +3,43 @@ function messageEscape(value) {
   return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 }
 
+// Budget source characters plus an upper estimate of repeated regexp scans.
+const MARKDOWN_WORK_LIMIT = 1024 * 1024;
+const MARKDOWN_FENCE_COST = 128;
+const HIGHLIGHT_WORK_LIMIT = 16 * 1024;
+const HIGHLIGHT_FENCE_COST = 256;
+const HIGHLIGHT_START_WINDOW_MS = 20;
+
+function messageFormatTime() {
+  return globalThis.performance?.now?.() ?? Date.now();
+}
+
+function markdownBudgetRemaining(source, remaining = MARKDOWN_WORK_LIMIT) {
+  remaining -= source.length;
+  let lineEnd = source.length;
+  let hasUnicodeBreak = false;
+  for (let i = source.length - 1; i >= 0 && remaining >= 0; i--) {
+    const char = source[i];
+    if (char === '\n') {
+      lineEnd = i;
+      hasUnicodeBreak = false;
+    } else if (char === '\u2028' || char === '\u2029') {
+      hasUnicodeBreak = true;
+    } else if (char === '[' || char === '*' || char === '~' || char === '`' || char === '$') {
+      remaining -= lineEnd - i;
+    } else if ((char === '^' || char === '_') && source[i + 1] === '{') {
+      remaining -= source.length - i;
+    } else if (hasUnicodeBreak && /\s/.test(char)) {
+      remaining -= lineEnd - i;
+    }
+  }
+  return remaining;
+}
+
+function messagePlainText(source) {
+  return `<div class="message-text">${messageEscape(source)}</div>`;
+}
+
 const TEX_SYMBOLS = Object.freeze({
   alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε', theta: 'θ',
   lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
@@ -87,10 +124,11 @@ function formatMathTex(raw) {
 }
 
 function messageInline(text, depth = 0) {
-  if (depth > 2) return messageEscape(text);
+  const rawInput = String(text);
+  if (depth > 2 || (depth === 0 && markdownBudgetRemaining(rawInput) < 0)) return messageEscape(rawInput);
   // Protect escaped literal dollar signs (\$ -> sentinel) before inline math tokenization so currency like \$1.50 never breaks downstream $...$ math.
   const ESC_DOLLAR = '\uE001';
-  const source = String(text).replace(/\\\$/g, ESC_DOLLAR);
+  const source = rawInput.replace(/\\\$/g, ESC_DOLLAR);
   const unesc = str => messageEscape(str).replaceAll(ESC_DOLLAR, '$');
   // Single linear pass: index every maximal backtick run, then link each run
   // to the next run of the same length so code-span closers are O(1) lookups.
@@ -189,7 +227,7 @@ function normalizeCodeLanguage(language) {
   return Object.hasOwn(CODE_LANG_ALIASES, raw) ? CODE_LANG_ALIASES[raw] : raw;
 }
 
-function highlightCode(code, language) {
+function highlightCode(code, language, budget) {
   if (/^(diff|patch)$/i.test(language)) {
     const colors = { '+': 'patch-add', '-': 'patch-remove', '@': 'patch-hunk' };
     return messageEscape(code).replace(/^(?:[+-]|@@).*$/gm, line =>
@@ -198,8 +236,14 @@ function highlightCode(code, language) {
   if (typeof hljs === 'undefined') return messageEscape(code);
   try {
     const lang = normalizeCodeLanguage(language);
-    if (lang && hljs.getLanguage(lang)) return hljs.highlight(code, { language: lang }).value;
-    return hljs.highlightAuto(code).value;
+    // Avoid hljs.highlightAuto() which compiles every registered grammar on first call.
+    if (!lang || !hljs.getLanguage(lang)) return messageEscape(code);
+    if (budget) {
+      const cost = code.length + HIGHLIGHT_FENCE_COST;
+      if (cost > budget.remaining || messageFormatTime() >= budget.deadline) return messageEscape(code);
+      budget.remaining -= cost;
+    }
+    return hljs.highlight(code, { language: lang }).value;
   } catch {
     return messageEscape(code);
   }
@@ -237,7 +281,11 @@ function wrapCodeLines(highlightedHtml) {
 }
 
 function messageMarkdown(text) {
-  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+  const source = String(text);
+  const normalized = source.replace(/\r\n?/g, '\n');
+  if (markdownBudgetRemaining(normalized) < 0) return messagePlainText(source);
+  const lines = normalized.split('\n');
+  const tableDivider = /^\|?\s*[-:][-| :]*$/;
   const blocks = [];
   for (let i = 0; i < lines.length;) {
     const line = lines[i];
@@ -318,7 +366,7 @@ function messageMarkdown(text) {
     }
 
     // Table (simple GFM)
-    if (line.includes('|') && i + 1 < lines.length && /^\|?\s*[-:]+[-| :]*$/.test(lines[i + 1])) {
+    if (line.includes('|') && i + 1 < lines.length && tableDivider.test(lines[i + 1])) {
       const parseRow = row => {
         let source = row.startsWith('|') ? row.slice(1) : row;
         if (source.endsWith('|')) {
@@ -368,7 +416,7 @@ function messageMarkdown(text) {
     // Paragraph
     const paragraph = [line]; i++;
     while (i < lines.length && lines[i].trim() && !/^(?:#{1,6}\s|\s*(?:[-+*]|[0-9]+[.)])\s|>\s?|(-{3,}|\*{3,}|_{3,})\s*$)/.test(lines[i])) {
-      if (lines[i].includes('|') && i + 1 < lines.length && /^\|?\s*[-:]+[-| :]*$/.test(lines[i + 1])) break;
+      if (lines[i].includes('|') && i + 1 < lines.length && tableDivider.test(lines[i + 1])) break;
       paragraph.push(lines[i++]);
     }
     blocks.push(`<p>${messageInline(paragraph.join('\n'))}</p>`);
@@ -398,12 +446,12 @@ const FILE_COPY_STORE = new Map();
 let fileCopyCounter = 0;
 if (typeof window !== 'undefined') window.__g0dFileCopyStore = FILE_COPY_STORE;
 
-function renderFileCard(file, { registerCopy = true } = {}) {
+function renderFileCard(file, { registerCopy = true, highlightBudget = null } = {}) {
   const ext = file.path.split('.').pop().toLowerCase();
   const lang = ext || 'text';
   const lines = file.content.split('\n').length;
   const preview = file.content.length > 2000 ? file.content.slice(0, 2000) + '\n…' : file.content;
-  const highlighted = highlightCode(preview, lang);
+  const highlighted = highlightCode(preview, lang, highlightBudget);
   let copyAttr = '';
   if (registerCopy) {
     const copyId = `fc_${++fileCopyCounter}`;
@@ -446,16 +494,32 @@ function formatMessageBody(text, markdown = false, { cache = true } = {}) {
       return hit;
     }
   }
+  const highlightBudget = {
+    remaining: HIGHLIGHT_WORK_LIMIT,
+    deadline: messageFormatTime() + HIGHLIGHT_START_WINDOW_MS,
+  };
+  if (markdown && raw.length > MARKDOWN_WORK_LIMIT) return messagePlainText(raw);
+  const normalizedRaw = markdown ? raw.replace(/\r\n?/g, '\n') : raw;
+  const parts = normalizedRaw.split(/(```[\s\S]*?(?:```|$))/g).filter(Boolean);
+  if (markdown) {
+    let remaining = MARKDOWN_WORK_LIMIT;
+    for (const part of parts) {
+      remaining = part.startsWith('```')
+        ? remaining - part.length - MARKDOWN_FENCE_COST
+        : markdownBudgetRemaining(part, remaining);
+      if (remaining < 0) return messagePlainText(raw);
+    }
+  }
   let hasFileCard = false;
-  const rendered = raw.split(/(```[\s\S]*?(?:```|$))/g).filter(Boolean).map(part => {
-    if (!part.startsWith('```')) return markdown ? messageMarkdown(part) : `<div class="message-text">${messageEscape(part)}</div>`;
+  const rendered = parts.map(part => {
+    if (!part.startsWith('```')) return markdown ? messageMarkdown(part) : messagePlainText(part);
     const match = /^```([^\n]*)\n?/.exec(part);
     const language = match[1].trim().slice(0, 32) || '';
     const displayLang = language || 'code';
     const content = part.slice(match[0].length).replace(/```$/, '');
     const fileWrite = tryFileWrite(content, language);
-    if (fileWrite) { hasFileCard = true; return renderFileCard(fileWrite, { registerCopy: Boolean(cache) }); }
-    const highlighted = highlightCode(content, language);
+    if (fileWrite) { hasFileCard = true; return renderFileCard(fileWrite, { registerCopy: Boolean(cache), highlightBudget }); }
+    const highlighted = highlightCode(content, language, highlightBudget);
     const lineCount = content ? content.replace(/\n$/, '').split('\n').length : 0;
     const isCollapsible = lineCount >= 2;
     const startCollapsed = lineCount > 120;

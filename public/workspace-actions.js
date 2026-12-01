@@ -1827,8 +1827,10 @@ function scheduleRefresh() {
   if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
   if (document.hidden) return;
   const activeNow = hasActiveWorkForPolling();
-  if (activeNow) lastActiveWorkAt = Date.now();
-  const intervalMs = activeNow ? 1100 : (Date.now() - lastActiveWorkAt < 10000 ? 1500 : 4000);
+  const now = Date.now();
+  if (activeNow) lastActiveWorkAt = now;
+  const idleMs = now - lastActiveWorkAt;
+  const intervalMs = activeNow ? 1100 : (idleMs < 15000 ? 2000 : (idleMs < 60000 ? 5000 : 10000));
   refreshTimer = setTimeout(async () => {
     refreshTimer = null;
     if (!document.hidden) await refresh();
@@ -1839,6 +1841,13 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
   } else {
+    lastActiveWorkAt = Date.now();
+    refresh().finally(scheduleRefresh);
+  }
+});
+window.addEventListener('focus', () => {
+  if (!document.hidden && Date.now() - lastActiveWorkAt >= 15000) {
+    lastActiveWorkAt = Date.now();
     refresh().finally(scheduleRefresh);
   }
 });

@@ -253,6 +253,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   };
   let closing=false, closePromise, sessionReady = !auth;
   const sseClients = new Set();
+  const sseSubscriptions = new Map();
+  const sseQueueLimit = Math.max(16 * 1024, Number(process.env.G0D_SSE_MAX_QUEUED_BYTES || 256 * 1024) || 256 * 1024);
   const activeRaceTimers = new Set();
   const run = id => { runtime.run(id).catch(error=>process.stderr.write(`Task ${id}: ${redact(String(error?.message || error))}\n`)); };
   const server=http.createServer(async(req,res)=>{
@@ -717,7 +719,17 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         res.write(':ok\n\n');
         let cleaned = false;
         let heartbeat = null;
-        let unsub = () => {};
+        let forceClose = null;
+        let subscription = sseSubscriptions.get(taskId);
+        if (!subscription) {
+          const listeners = new Set();
+          const unsubscribe = runtime.subscribeStream(taskId, event => {
+            const frame = Buffer.from(`data: ${JSON.stringify(event)}\n\n`, 'utf8');
+            for (const write of listeners) write(frame);
+          });
+          subscription = { listeners, unsubscribe };
+          sseSubscriptions.set(taskId, subscription);
+        }
         const client = {
           taskId,
           close() {
@@ -729,7 +741,12 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           if (cleaned) return;
           cleaned = true;
           if (heartbeat) clearInterval(heartbeat);
-          try { unsub(); } catch {}
+          if (forceClose) { clearTimeout(forceClose); forceClose = null; }
+          subscription.listeners.delete(safeWrite);
+          if (subscription.listeners.size === 0) {
+            sseSubscriptions.delete(taskId);
+            try { subscription.unsubscribe(); } catch {}
+          }
           sseClients.delete(client);
           let hasOther = false;
           for (const c of sseClients) {
@@ -739,24 +756,40 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             runtime.broker.browser.setScreencastWatching(taskId, false).catch(() => {});
           }
         };
-        const MAX_SSE_BUFFER_BYTES = 2 * 1024 * 1024;
+        const sendResync = () => {
+          if (forceClose && !res.destroyed && !res.writableEnded && res.writableLength === 0) {
+            try { res.end('event: resync\ndata: {}\n\n'); } catch {}
+          }
+        };
         const safeWrite = chunk => {
           if (cleaned || res.writableEnded || res.destroyed) return;
           const queuedBytes = (res.writableLength || 0) + (res.socket?.writableLength || 0);
-          if (queuedBytes > MAX_SSE_BUFFER_BYTES) {
+          if (queuedBytes > sseQueueLimit) {
             cleanup();
-            try { res.destroy(); } catch {}
+            forceClose = setTimeout(() => { try { res.destroy(); } catch {} }, 250);
+            forceClose.unref?.();
+            res.once('drain', sendResync);
             return;
           }
-          try { res.write(chunk); } catch { cleanup(); }
+          try {
+            const ready = res.write(chunk);
+            const postQueued = (res.writableLength || 0) + (res.socket?.writableLength || 0);
+            if (postQueued > sseQueueLimit) {
+              cleanup();
+              forceClose = setTimeout(() => { try { res.destroy(); } catch {} }, 250);
+              forceClose.unref?.();
+              if (!ready) res.once('drain', sendResync);
+              else sendResync();
+            }
+          } catch { cleanup(); }
         };
+        subscription.listeners.add(safeWrite);
         sseClients.add(client);
         req.on('close', cleanup);
         res.on('close', cleanup);
         res.on('error', cleanup);
         heartbeat = setInterval(() => safeWrite(':heartbeat\n\n'), 15000);
         heartbeat.unref?.();
-        unsub = runtime.subscribeStream(taskId, event => safeWrite(`data: ${JSON.stringify(event)}\n\n`));
         if (cleaned || req.destroyed || res.destroyed || res.writableEnded) cleanup();
         return;
       }
