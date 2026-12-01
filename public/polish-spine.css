@@ -1506,6 +1506,44 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   pointer-events: none;
   visibility: hidden;
 }
+/* Upleveled Overseer Workflow Advisor popover & change preview */
+.overseer-pop-advisor {
+  align-items: flex-start;
+  gap: 8px;
+}
+.overseer-pop-status-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.overseer-pop-subcopy {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted, #a1a1aa);
+}
+.overseer-pop-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.advisor-proposal-preview {
+  margin: 6px 0 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line-subtle, rgba(255, 255, 255, 0.08));
+  background: var(--panel-soft, rgba(0, 0, 0, 0.22));
+  color: var(--text-secondary, #d4d4d8);
+  font-family: var(--mono, monospace);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 88px;
+  overflow-y: auto;
+}
 .task-item-row.is-approval-waiting .task-item {
   border-left: 2px solid #f59e0b;
   background: rgba(245, 158, 11, 0.08);

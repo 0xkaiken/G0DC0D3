@@ -817,7 +817,7 @@ export class RuntimeOverseerOpsMixin {
     try {
       const { settings, proposals: existingProposals } = this.getAdvisor();
       const dismissedKeys = this.store.getLocalState('advisorDismissed', []);
-      const { privacy, onOutbound, extraSecrets } = this.outboundOptions();
+      const { privacy, getPrivacy, onOutbound, extraSecrets } = this.outboundOptions();
       const overseer = settings.useOverseerLlm ? this._resolveOverseer() : null;
       const analysis = await runAdvisorAnalysis({
         store: this.store,
@@ -829,6 +829,7 @@ export class RuntimeOverseerOpsMixin {
         focusTaskId,
         trigger,
         privacy,
+        getPrivacy,
         onOutbound,
         extraSecrets,
         signal: ctrl.signal,

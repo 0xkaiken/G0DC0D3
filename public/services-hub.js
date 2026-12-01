@@ -570,16 +570,18 @@ async function updateAdvisorSettings(patch) {
   }
 }
 
-async function runAdvisorAnalyzeAction({ openSettingsAfter = false } = {}) {
+async function runAdvisorAnalyzeAction({ openSettingsAfter = false, closePopoverAfter = false } = {}) {
   if (advisorBusy) return;
   advisorBusy = true;
   renderOverseerSection();
   renderOverseerEdge();
+  toast('Workflow Advisor: scanning recent sessions…');
+  let ok = false;
   try {
     const res = await api('/api/advisor/analyze', { method: 'POST', body: JSON.stringify({ taskId: selectedId || null }) });
     if (res.advisor) { advisorData = res.advisor; state.advisor = res.advisor; }
     toast(`Advisor: ${res.analysis?.headline || 'Analysis finished.'}`);
-    if (openSettingsAfter) openSettings('advisor');
+    ok = true;
   } catch (error) {
     toast(error.message || 'Advisor analysis failed.');
   } finally {
@@ -587,6 +589,8 @@ async function runAdvisorAnalyzeAction({ openSettingsAfter = false } = {}) {
     renderOverseerSection();
     renderOverseerEdge();
   }
+  if (ok && closePopoverAfter) toggleOverseerPopover(false);
+  if (ok && openSettingsAfter) openSettings('advisor');
 }
 
 async function applyAdvisorProposalAction(id) {
@@ -864,9 +868,15 @@ function renderOverseerEdge() {
         const advMode = adv?.settings?.mode || 'off';
         const advOpen = Number(adv?.openCount || 0);
         const advLabel = advMode === 'interject' ? 'Proactive' : advMode === 'digest' ? 'Digest' : 'Off';
-        return `<div class="overseer-pop-overwatch">
-          <div class="overseer-pop-status"><span class="svc-dot ${advOpen > 0 || advMode !== 'off' ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span><span><strong>Advisor</strong> · ${escapeHTML(advLabel)}${advOpen > 0 ? ` (${advOpen} idea${advOpen === 1 ? '' : 's'})` : ''}</span></div>
-          <button type="button" class="button button-secondary svc-action-btn" data-advisor-analyze-now ${advisorBusy ? 'disabled' : ''}>${advisorBusy ? 'Analyzing…' : 'Advise'}</button>
+        return `<div class="overseer-pop-overwatch overseer-pop-advisor">
+          <div class="overseer-pop-status-stack">
+            <div class="overseer-pop-status"><span class="svc-dot ${advOpen > 0 || advMode !== 'off' ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span><span><strong>Workflow Advisor</strong> · ${escapeHTML(advLabel)}${advOpen > 0 ? ` (${advOpen} ready)` : ''}</span></div>
+            <span class="overseer-pop-subcopy">Scans recent chats for prompt, <code>/skill</code> &amp; memory upgrades</span>
+          </div>
+          <div class="overseer-pop-row-actions">
+            ${advOpen > 0 ? `<button type="button" class="button button-quiet svc-action-btn" data-advisor-open-panel ${advisorBusy ? 'disabled' : ''}>Review (${advOpen})</button>` : ''}
+            <button type="button" class="button button-secondary svc-action-btn" data-advisor-analyze-now title="Scan recent tasks for prompt, /skill & memory upgrades" ${advisorBusy ? 'disabled' : ''}>${advisorBusy ? 'Scanning…' : 'Scan'}</button>
+          </div>
         </div>`;
       })()}`;
     })()}
@@ -1073,11 +1083,23 @@ function renderAdvisorPanelHtml() {
     framework_idea: 'Copy brief',
   };
 
+  const previewOf = (p) => {
+    const a = p?.action;
+    if (!a || typeof a !== 'object') return '';
+    if (a.type === 'prompt_append' && a.appendText) return `+ Prompt rule: ${String(a.appendText).trim()}`;
+    if (a.type === 'skill_create' && a.name) return `/${String(a.name).replace(/^\/+/, '')}${a.description ? ` — ${a.description}` : ''}${a.body ? `\n${String(a.body).trim()}` : ''}`;
+    if (a.type === 'memory_save' && (a.title || a.content)) return `${a.title ? `${a.title}: ` : ''}${String(a.content || '').trim()}`;
+    if (a.type === 'routing_tune' && a.target) return `Setting: ${a.target}`;
+    if (a.type === 'framework_spec' && a.spec) return String(a.spec).trim();
+    return '';
+  };
+
   const cardsHtml = proposals.length
     ? `<div class="advisor-proposals-list">${proposals.slice(0, 8).map(p => {
         const applied = p.status === 'applied';
         const kindTag = kindLabels[p.kind] || p.kind || 'Idea';
         const btnLabel = applyLabels[p.kind] || 'Apply';
+        const previewText = previewOf(p).slice(0, 360);
         return `<div class="advisor-proposal-card ${applied ? 'is-applied' : ''} impact-${escapeHTML(p.impact || 'medium')}">
           <div class="advisor-proposal-top">
             <span class="advisor-kind-tag kind-${escapeHTML(p.kind || 'framework_idea')}">${escapeHTML(kindTag)}</span>
@@ -1085,6 +1107,7 @@ function renderAdvisorPanelHtml() {
             <span class="advisor-impact-pill">${escapeHTML(p.impact || 'medium')}</span>
           </div>
           <p class="advisor-proposal-rationale">${escapeHTML(p.rationale)}</p>
+          ${previewText ? `<pre class="advisor-proposal-preview">${escapeHTML(previewText)}</pre>` : ''}
           <div class="advisor-proposal-foot">
             <span class="advisor-proposal-evidence">${escapeHTML(p.evidence || '')}</span>
             <div class="advisor-proposal-actions">

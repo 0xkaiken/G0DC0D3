@@ -166,3 +166,20 @@ test('Batch 8 #4: Recovery and RETURN_TO_PRIMARY model.switched events include e
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('Batch 8 #5: Upleveled Overseer Workflow Advisor keeps live progress, renders change previews, and clears busy before opening Settings', async () => {
+  const hubSrc = await fs.readFile(path.resolve('public/services-hub.js'), 'utf8');
+  const actionsSrc = await fs.readFile(path.resolve('public/workspace-actions.js'), 'utf8');
+  assert.match(hubSrc, /Workflow Advisor/);
+  assert.match(hubSrc, /overseer-pop-subcopy/);
+  assert.match(hubSrc, /data-advisor-open-panel/);
+  assert.match(hubSrc, /advisor-proposal-preview/);
+  // Must clear advisorBusy before calling openSettings('advisor')
+  const fnStart = hubSrc.indexOf('async function runAdvisorAnalyzeAction');
+  const fnSlice = hubSrc.slice(fnStart, fnStart + 1200);
+  const busyIdx = fnSlice.indexOf('advisorBusy = false');
+  const openIdx = fnSlice.indexOf("openSettings('advisor')");
+  assert.ok(busyIdx > 0 && openIdx > busyIdx, 'advisorBusy must clear before opening Settings');
+  // Must NOT close popover before runAdvisorAnalyzeAction completes
+  assert.match(actionsSrc, /runAdvisorAnalyzeAction\(\{\s*openSettingsAfter:\s*true,\s*closePopoverAfter:\s*true\s*\}\)/);
+});

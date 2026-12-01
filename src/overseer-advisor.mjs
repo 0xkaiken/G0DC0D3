@@ -435,7 +435,7 @@ function sanitizeLlmProposals(rawList, settings, extraSecrets = []) {
   return out;
 }
 
-async function synthesizeLlmProposals({ overseer, signals, settings, customInstructions = '', privacy, onOutbound, extraSecrets, signal }) {
+async function synthesizeLlmProposals({ overseer, signals, settings, customInstructions = '', privacy, getPrivacy = null, onOutbound, extraSecrets, signal }) {
   if (!overseer?.provider) return null;
   const system = buildOverseerSystem([
     'TASK: You are Overseer Advisor — a sharp, low-noise systems architect reviewing local session telemetry to propose high-leverage upgrades to the user\'s prompts, reusable /skills, persistent Memory 3.0 preferences, or the G0DM0D3/G0DC0D3 framework itself.',
@@ -459,6 +459,7 @@ async function synthesizeLlmProposals({ overseer, signals, settings, customInstr
     system,
     user,
     privacy: privacy || DEFAULT_PRIVACY_SETTINGS,
+    ...(typeof getPrivacy === 'function' ? { getPrivacy } : {}),
     onOutbound,
     extraSecrets,
     signal,
@@ -482,6 +483,7 @@ export async function runAdvisorAnalysis({
   focusTaskId = null,
   trigger = 'manual',
   privacy = DEFAULT_PRIVACY_SETTINGS,
+  getPrivacy = null,
   onOutbound,
   extraSecrets,
   signal,
@@ -499,6 +501,7 @@ export async function runAdvisorAnalysis({
         settings,
         customInstructions: overseer.settings?.customInstructions || '',
         privacy,
+        getPrivacy,
         onOutbound,
         extraSecrets,
         signal,

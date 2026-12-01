@@ -249,7 +249,7 @@ function parseJsonObject(raw) {
   }
 }
 
-async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets, signal, maxTokens = 900 }) {
+async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy = null, onOutbound, extraSecrets, signal, maxTokens = 900 }) {
   if (!provider || provider.available === false || provider.closed) {
     return { ok: false, error: 'Overseer provider unavailable.' };
   }
@@ -285,7 +285,7 @@ async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PR
     const tempParams = (!reasoningLocked && tempField && tempField.supported !== false)
       ? { temperature: Math.min(tempField.max ?? 2, Math.max(tempField.min ?? 0, 0.2)) }
       : {};
-    const outOpts = { privacy, onOutbound, ...(extraSecrets ? { extraSecrets } : {}) };
+    const outOpts = { privacy, ...(typeof getPrivacy === 'function' ? { getPrivacy } : {}), onOutbound, ...(extraSecrets ? { extraSecrets } : {}) };
     if (typeof provider.draft === 'function') {
       const res = await provider.draft(
         [{ role: 'system', content: system }, { role: 'user', content: user }],
@@ -345,7 +345,7 @@ async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PR
   }
 }
 
-export async function callOverseerChain({ provider, backupProviders = [], system, user, privacy, onOutbound, extraSecrets, signal, maxTokens }) {
+export async function callOverseerChain({ provider, backupProviders = [], system, user, privacy, getPrivacy = null, onOutbound, extraSecrets, signal, maxTokens }) {
   const chain = [provider, ...backupProviders].filter(Boolean);
   const seen = new Set();
   let lastResult = { ok: false, error: 'No Overseer provider available.' };
@@ -354,7 +354,7 @@ export async function callOverseerChain({ provider, backupProviders = [], system
     if (signal?.aborted) break;
     if (!candidate?.id || seen.has(candidate.id)) continue;
     seen.add(candidate.id);
-    const res = await callSingleOverseer({ provider: candidate, system, user, privacy, onOutbound, extraSecrets, signal, maxTokens });
+    const res = await callSingleOverseer({ provider: candidate, system, user, privacy, getPrivacy, onOutbound, extraSecrets, signal, maxTokens });
     if (res.ok) {
       return { ...res, failoverFrom: failedPrimaryId };
     }
