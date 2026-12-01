@@ -1342,7 +1342,9 @@ export class RuntimeOverseerOpsMixin {
     };
   }
   updatePermissions(id, rules) {
-    this._assertOwnerSettingsIdle(id);
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const task = this.getTask(id);
+    if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot change permissions.');
     const validated = rules === null ? null : validatePermissionRules(rules);
     return this.store.updateTask(id, current => {
       current.permissionRules = validated;
