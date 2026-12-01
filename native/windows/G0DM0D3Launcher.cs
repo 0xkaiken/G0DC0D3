@@ -29,7 +29,7 @@ internal sealed class MainForm : Form
 {
     private readonly WebView2 _webView = new() { Dock = DockStyle.Fill };
     private readonly int _port = FindFreeLoopbackPort();
-    private readonly IntPtr _jobHandle;
+    private IntPtr _jobHandle;
     private Process? _runtime;
 
     public MainForm()

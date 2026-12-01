@@ -20,6 +20,15 @@ import { defaultPolicy, normalizeEffort, formatTranscript, buildContext } from '
 import { checkProviderPrivacyAllowed } from './privacy.mjs';
 import { active, terminal, reconcileTodosForStatus, fault, taskSnapshot, validateAttachments, messageCharLimit, validateMessage, checkMessageLimit, withFollowups, copyWorkspaceSafely } from './runtime-helpers.mjs';
 
+function attachmentsDigest(attachments) {
+  if (!Array.isArray(attachments) || !attachments.length) return '';
+  return sha256(JSON.stringify(attachments.map(a => ({
+    name: String(a?.name || ''),
+    mediaType: String(a?.mediaType || ''),
+    dataUrl: String(a?.dataUrl || ''),
+  }))));
+}
+
 export class RuntimeLifecycleMixin {
   async autoTitleTask(id, { force = false, signal = null } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
@@ -548,15 +557,18 @@ export class RuntimeLifecycleMixin {
     }
     const isRunning = active.has(task.status) || this.runs.has(id);
 
+    const validAttachmentsHash = attachmentsDigest(validAttachments);
     if (messageId) {
       const known = [...(task.followups || []), ...(task.pendingMessages || []), ...(task.deferredMessages || [])].find(item => item.id === messageId);
       if (known) {
-        if (known.message !== message) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to different text.');
+        const knownAttachHash = typeof known.attachmentsHash === 'string' ? known.attachmentsHash : attachmentsDigest(known.attachments);
+        if (known.message !== message || knownAttachHash !== validAttachmentsHash) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to a different message or attachment payload.');
         return { task, queued: Boolean([...(task.pendingMessages || []), ...(task.deferredMessages || [])].some(item => item.id === messageId)), duplicate: true };
       }
       const knownParallel = (task.routing?.parallelMessages || []).find(item => item.id === messageId);
       if (knownParallel) {
-        if (knownParallel.message !== message) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to different text.');
+        const knownParallelAttachHash = typeof knownParallel.attachmentsHash === 'string' ? knownParallel.attachmentsHash : '';
+        if (knownParallel.message !== message || knownParallelAttachHash !== validAttachmentsHash) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to a different message or attachment payload.');
         return { task, queued: false, parallel: true, workerId: knownParallel.workerId, duplicate: true };
       }
       if (this.store.hasRemovedMessage(id, messageId)) throw fault('MESSAGE_REMOVED', 'This message was removed. Send it again with a new message ID.');
@@ -578,11 +590,18 @@ export class RuntimeLifecycleMixin {
           current.routing.parallelMessages ||= [];
           const existingP = current.routing.parallelMessages.find(item => item.id === messageId);
           if (existingP) {
-            if (existingP.message !== message) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to different text.');
+            const existingAttachHash = typeof existingP.attachmentsHash === 'string' ? existingP.attachmentsHash : '';
+            if (existingP.message !== message || existingAttachHash !== validAttachmentsHash) throw fault('MESSAGE_ID_CONFLICT', 'This message ID already belongs to a different message or attachment payload.');
             dupWorkerId = existingP.workerId;
             return current;
           }
-          current.routing.parallelMessages.push({ id: messageId, message, workerId, createdAt: new Date().toISOString() });
+          current.routing.parallelMessages.push({
+            id: messageId,
+            message,
+            ...(validAttachmentsHash ? { attachmentsHash: validAttachmentsHash } : {}),
+            workerId,
+            createdAt: new Date().toISOString(),
+          });
           if (current.routing.parallelMessages.length > 50) current.routing.parallelMessages = current.routing.parallelMessages.slice(-50);
           return current;
         });
@@ -653,7 +672,7 @@ export class RuntimeLifecycleMixin {
         message,
         createdAt: new Date().toISOString(),
         mode: mode === 'queue' ? 'queue' : 'steer',
-        ...(validAttachments.length ? { attachments: validAttachments } : {}),
+        ...(validAttachments.length ? { attachments: validAttachments, attachmentsHash: validAttachmentsHash } : {}),
       };
       const field = mode === 'queue' ? 'deferredMessages' : 'pendingMessages';
       const baseForPending = shouldStart ? this._ensureLiveProviderTask(task) : task;
@@ -678,7 +697,12 @@ export class RuntimeLifecycleMixin {
         proposed.completionKind = null;
         delete proposed.completedAt;
       }
-      const updated = this.store.updateTask(id, () => proposed, 'user.message.queued', { ...pending, source: 'owner' });
+      const { attachments: _eventAttachments, ...pendingForEvent } = pending;
+      const updated = this.store.updateTask(id, () => proposed, 'user.message.queued', {
+        ...pendingForEvent,
+        ...(validAttachments.length ? { attachmentCount: validAttachments.length } : {}),
+        source: 'owner',
+      });
       // Instant Steer Preemption: if an LLM call is actively thinking/streaming with no mutating tool running,
       // abort it cleanly via AbortController / ACP session/cancel so the agent pivots in ~1–2s!
       let didPreempt = false;
@@ -804,12 +828,14 @@ export class RuntimeLifecycleMixin {
     assertIdle(task);
     validateMessage(message, messageId);
     const validAttachments = validateAttachments(attachments);
+    const validAttachmentsHash = attachmentsDigest(validAttachments);
     const fromAutopilot = Boolean(opts?.fromAutopilot);
     const followup = {
       id: messageId || randomUUID(),
       message,
       createdAt: new Date().toISOString(),
       contractVersion: (task.contractVersion || 1) + 1,
+      ...(validAttachmentsHash ? { attachmentsHash: validAttachmentsHash } : {}),
       ...(fromAutopilot ? { source: 'autopilot' } : {}),
     };
     let followups = [...(task.followups || []), followup];

@@ -83,9 +83,11 @@ export function extractEpisodicMemories(task, events = [], { extraSecrets = null
       for (const re of PREFERENCE_PATTERNS) {
         const m = re.exec(sentence);
         if (!m) continue;
-        // Guard against negated statements like "I do not always want terse answers" being stripped to "always want terse answers".
-        const beforeMatch = sentence.slice(0, m.index);
-        if (/\b(?:do not|don't|dont|does not|doesn't|not|never|no longer)\s*$/i.test(beforeMatch)) continue;
+        // Guard against negated/hedged clauses like "I don't always want terse answers" or
+        // "I do not necessarily always want terse answers" being flipped into positive preferences.
+        const beforeMatch = sentence.slice(0, m.index).replace(/[\u2018\u2019]/g, "'");
+        const leadingClause = beforeMatch.split(/[,;:.!?]|\b(?:but|however|though|although)\b/i).at(-1) || '';
+        if (/\b(?:do not|don't|dont|does not|doesn't|doesnt|did not|didn't|didnt|will not|won't|wont|cannot|can't|cant|should not|shouldn't|shouldnt|would not|wouldn't|wouldnt|not|never|no longer|hardly|rarely|seldom)\b/i.test(leadingClause)) continue;
         const statement = m[0].trim();
         if (statement.length < 14 || statement.length > 220) continue;
         // Skip ephemeral references like "always return JSON" from internal prompts

@@ -142,7 +142,7 @@ export class Runtime {
     if (event && typeof event === 'object') {
       if (event.type === 'turn_start') {
         this._liveTurn.set(taskId, { text: '', thinking: '', toolName: '', toolArgs: null, startedAt: Date.now() });
-      } else if (event.type === 'thinking' && typeof event.text === 'string') {
+      } else if ((event.type === 'thinking' || event.type === 'reasoning') && typeof event.text === 'string') {
         const cur = this._liveTurn.get(taskId) || { text: '', thinking: '', toolName: '', toolArgs: null, startedAt: Date.now() };
         if (cur.thinking.length < 24576) cur.thinking = (cur.thinking + event.text).slice(0, 24576);
         cur.toolName = '';
@@ -650,7 +650,8 @@ export class Runtime {
         const queueField = usePending ? 'pendingMessages' : 'deferredMessages';
         const [message, ...rest] = current[queueField] || [];
         if (!message) break;
-        const followup = { ...message, appliedAt: new Date().toISOString(), contractVersion: current.contractVersion + 1 };
+        const { attachments: msgAttachments, ...msgRest } = message;
+        const followup = { ...msgRest, appliedAt: new Date().toISOString(), contractVersion: current.contractVersion + 1 };
         const pendingRoute = this._resolvePendingProviders(current);
         const baseForNext = this._ensureLiveProviderTask(pendingRoute
           ? {
@@ -668,7 +669,7 @@ export class Runtime {
           pendingProviders: null,
           pendingApproval: null,
           status: 'queued',
-          ...(Array.isArray(message.attachments) && message.attachments.length ? { attachments: message.attachments } : {}),
+          ...(Array.isArray(msgAttachments) && msgAttachments.length ? { attachments: msgAttachments } : {}),
         };
         const deferredProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
         const buildQueuedContext = (candidateTask) => buildContext({ task: candidateTask, provider: deferredProvider, history: this.getRecentEvents(id, 120), totalHistoryCount: current.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(candidateTask), transparency: current.fixtureId ? null : this.getTransparencyConfig() });
@@ -754,8 +755,11 @@ export class Runtime {
     if (!messages.length) return task;
     if (this.getOperations(id).some(operation => !['succeeded', 'failed'].includes(operation.status))) throw fault('OUTCOME_UNKNOWN', 'Reconcile unresolved operations before applying queued instructions.');
     const appliedAt = new Date().toISOString();
-    const additions = messages.map((message, index) => ({ ...message, appliedAt, contractVersion: (task.contractVersion || 1) + index + 1 }));
-    const queuedAttachments = additions.flatMap(m => (Array.isArray(m.attachments) ? m.attachments : [])).slice(-4);
+    const queuedAttachments = messages.flatMap(m => (Array.isArray(m.attachments) ? m.attachments : [])).slice(-4);
+    const additions = messages.map((message, index) => {
+      const { attachments: _droppedAttachments, ...restMessage } = message;
+      return { ...restMessage, appliedAt, contractVersion: (task.contractVersion || 1) + index + 1 };
+    });
     const pendingRoute = this._resolvePendingProviders(task);
     const baseTask = pendingRoute
       ? {

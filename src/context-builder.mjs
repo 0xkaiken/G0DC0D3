@@ -389,6 +389,8 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
       projected.followups = trimmed;
     }
   }
+  const taskAttachments = Array.isArray(projected.attachments) && projected.attachments.length ? projected.attachments : null;
+  delete projected.attachments;
   delete projected.initialSnapshot; delete projected.failures; delete projected.routeFailures;
   delete projected.verification; delete projected.lastIncident;
   delete projected.importManifest;
@@ -721,6 +723,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   manifest.bytes = size(context);
   manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
   if (manifest.bytes > byteLimit) throw fault('CONTEXT_LIMIT', `Mandatory task context and file manifest exceed the ${Math.round(byteLimit / 1024)} KiB context budget; narrow the task.`);
+  if (taskAttachments) context.task.attachments = taskAttachments;
   if (effectiveTransparency) context.transparency = effectiveTransparency;
   return context;
 }

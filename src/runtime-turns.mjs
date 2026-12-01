@@ -63,24 +63,31 @@ export function normalizeProviderErrorIncident(err, { durationMs, retryAt, kind 
 
 const MAX_CHECKPOINT_BINARY_BYTES = 2 * 1024 * 1024;
 
-/** Capture a complete byte-level checkpoint (text + bounded binary assets). Marks complete:false if any binary exceeds cap. */
+/** Capture a complete byte-level checkpoint (text + bounded binary assets + POSIX permission bits). Marks complete:false if any binary exceeds cap. */
 export async function captureCheckpointSnapshot(workspace, snap = null) {
   const snapshot = snap || await taskSnapshot(workspace);
   const entries = [];
   let complete = true;
   for (const f of (snapshot?.files || [])) {
-    if (typeof f.content === 'string') {
-      entries.push({ path: f.path, content: f.content });
-    } else {
-      try {
-        const target = await scopedPath(workspace, f.path);
+    let mode;
+    try {
+      const target = await scopedPath(workspace, f.path);
+      const st = await fs.stat(target);
+      if (Number.isInteger(st?.mode)) mode = st.mode & 0o777;
+      if (typeof f.content === 'string') {
+        entries.push({ path: f.path, content: f.content, ...(mode !== undefined ? { mode } : {}) });
+      } else {
         const buf = await fs.readFile(target);
         if (buf.byteLength <= MAX_CHECKPOINT_BINARY_BYTES) {
-          entries.push({ path: f.path, binary: true, contentBase64: buf.toString('base64') });
+          entries.push({ path: f.path, binary: true, contentBase64: buf.toString('base64'), ...(mode !== undefined ? { mode } : {}) });
         } else {
           complete = false;
         }
-      } catch {
+      }
+    } catch {
+      if (typeof f.content === 'string') {
+        entries.push({ path: f.path, content: f.content });
+      } else {
         complete = false;
       }
     }
@@ -88,7 +95,7 @@ export async function captureCheckpointSnapshot(workspace, snap = null) {
   return { complete, files: entries };
 }
 
-/** Restore a checkpoint safely without deleting binary assets. Refuses destructive rollback if the checkpoint is incomplete. */
+/** Restore a checkpoint safely without deleting binary assets. Rejects incomplete/legacy checkpoints outright and preserves permission bits. */
 export async function restoreCheckpointSnapshot(workspace, rawCheckpoint) {
   const checkpoint = Array.isArray(rawCheckpoint)
     ? { complete: false, files: rawCheckpoint }
@@ -96,19 +103,15 @@ export async function restoreCheckpointSnapshot(workspace, rawCheckpoint) {
   if (!checkpoint || !Array.isArray(checkpoint.files) || checkpoint.files.length === 0) {
     return { restored: false, reason: 'empty_checkpoint' };
   }
+  // Reject incomplete or legacy text-only checkpoints outright before mutating any workspace files,
+  // because an original binary asset may have been overwritten with text or deleted since capture.
+  if (checkpoint.complete !== true) {
+    return { restored: false, reason: 'incomplete_binary_checkpoint' };
+  }
   const keepPaths = new Set(checkpoint.files.map(f => f.path));
   const curSnap = await taskSnapshot(workspace);
-  // If checkpoint is incomplete (or legacy text-only) and the workspace has binary files not covered by the checkpoint,
-  // reject destructive rollback rather than deleting original binary assets.
-  if (!checkpoint.complete) {
-    const uncoveredBinary = curSnap.files.some(f => typeof f.content !== 'string' && !keepPaths.has(f.path));
-    if (uncoveredBinary) {
-      return { restored: false, reason: 'incomplete_binary_checkpoint' };
-    }
-  }
   for (const f of curSnap.files) {
     if (!keepPaths.has(f.path)) {
-      if (!checkpoint.complete && typeof f.content !== 'string') continue;
       const stray = await scopedPath(workspace, f.path, { writing: true }).catch(() => null);
       if (stray) await fs.unlink(stray).catch(() => {});
     }
@@ -120,6 +123,9 @@ export async function restoreCheckpointSnapshot(workspace, rawCheckpoint) {
       await fs.writeFile(target, Buffer.from(file.contentBase64, 'base64'));
     } else if (typeof file.content === 'string') {
       await fs.writeFile(target, file.content);
+    }
+    if (Number.isInteger(file.mode) && process.platform !== 'win32') {
+      await fs.chmod(target, file.mode & 0o777).catch(() => {});
     }
   }
   return { restored: true };
@@ -350,7 +356,7 @@ export class RuntimeTurnsMixin {
       if (!this._current(id, epoch, controller.signal)) return this.store.getTask(id);
       const onDelta = delta => {
         if (!delta || typeof delta !== 'object') return;
-        if (delta.type === 'thinking' && typeof delta.text === 'string' && delta.text) {
+        if ((delta.type === 'thinking' || delta.type === 'reasoning') && typeof delta.text === 'string' && delta.text) {
           this._emitStream(id, { type: 'thinking', text: delta.text, providerId: task.providerId, call: task.calls });
         } else if (delta.type === 'text' && typeof delta.text === 'string' && delta.text) {
           this._emitStream(id, { type: 'text', text: delta.text, providerId: task.providerId, call: task.calls });

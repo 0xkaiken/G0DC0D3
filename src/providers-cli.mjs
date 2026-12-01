@@ -945,6 +945,7 @@ export class AntigravityCliProvider extends CodexProvider {
 
     let working = null;
     try {
+      const conversationRevision = Number(context.task?.conversationRevision || 0);
       const cached = canManageSession ? this.sessions.get(taskId) : null;
       const followupsAppendOnly = Boolean(
         cached
@@ -957,6 +958,7 @@ export class AntigravityCliProvider extends CodexProvider {
         && validConvId(cached.conversationId)
         && cached.strategy === strategy
         && contractVersion >= cached.contractVersion
+        && (cached.conversationRevision || 0) === conversationRevision
         && followupsAppendOnly
         && cached.recoveries === recoveries
         && cached.toolSig === toolSig
@@ -1243,6 +1245,7 @@ export class AntigravityCliProvider extends CodexProvider {
             fileSnapshots,
             strategy,
             contractVersion,
+            conversationRevision,
             recoveries,
             toolSig,
             contractSig,
@@ -1395,27 +1398,42 @@ export class AcpHarnessProvider {
     return { client, effectiveCwd, sandboxHandlers };
   }
 
-  async draft(messages = [], signal, _maxTokens = 2000, _params = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets, onDelta } = {}) {
+  async draft(messages = [], signal, _maxTokens = 2000, _params = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy = null, onOutbound, extraSecrets, onDelta } = {}) {
     if (this.closed) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'ACP harness provider is closed.', retryable: false };
     if (signal?.aborted) return { type: 'error', code: 'cancelled', message: 'ACP request cancelled.', retryable: false };
-    const gate = checkProviderPrivacyAllowed(this, privacy);
+    const currentPrivacy = () => (typeof getPrivacy === 'function' ? (getPrivacy() || DEFAULT_PRIVACY_SETTINGS) : privacy);
+    const gate = checkProviderPrivacyAllowed(this, currentPrivacy());
     if (!gate.allowed) {
       onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: gate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: gate.message });
       return { type: 'error', code: gate.code, message: gate.message, retryable: false };
     }
-    const cleaned = privacy.redactOutboundSecrets === false ? { value: messages, count: 0 } : redactOutboundValue(messages, extraSecrets || environmentSecrets());
+    const activePrivacy = currentPrivacy();
+    const cleaned = activePrivacy.redactOutboundSecrets === false ? { value: messages, count: 0 } : redactOutboundValue(messages, extraSecrets || environmentSecrets());
     onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: gate.posture.zdrClass, zdrFlags: ['acp:persistent-stdio', 'cli:telemetry-disabled'], secretsRedacted: cleaned.count, blocked: false });
     const promptText = (Array.isArray(cleaned.value) ? cleaned.value : [{ role: 'user', content: String(cleaned.value || '') }])
       .map(m => `${String(m?.role || 'user').toUpperCase()}:\n${String(m?.content || '')}`)
       .join('\n\n');
-    const { client, effectiveCwd } = await this._createClient({ workspace: null, planMode: true, privacy, extraSecrets });
+    const { client, effectiveCwd } = await this._createClient({ workspace: null, planMode: true, privacy: activePrivacy, extraSecrets });
     try {
       const sess = await client.createSession({ cwd: effectiveCwd, model: this.model, mode: 'plan', effort: this.cliSettings?.reasoningEffort, signal });
+      const postSetupGate = checkProviderPrivacyAllowed(this, currentPrivacy());
+      if (!postSetupGate.allowed) {
+        onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: postSetupGate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: postSetupGate.message });
+        return { type: 'error', code: postSetupGate.code, message: postSetupGate.message, retryable: false };
+      }
+      const preDispatchPrivacy = async () => {
+        const liveGate = checkProviderPrivacyAllowed(this, currentPrivacy());
+        if (!liveGate.allowed) {
+          onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: liveGate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: liveGate.message });
+          throw Object.assign(new Error(liveGate.message), { code: liveGate.code || 'PRIVACY_LOCAL_ONLY', retryable: false });
+        }
+      };
       const res = await client.prompt({
         sessionId: sess.sessionId,
         text: promptText,
         signal,
         timeoutMs: Math.min(this.timeoutMs, 120000),
+        beforeDispatch: preDispatchPrivacy,
         onDelta,
       });
       if (res.toolCalls.length > 0) {
@@ -1486,6 +1504,7 @@ export class AcpHarnessProvider {
         workspace,
         planMode,
         recoveries: task.recoveries || 0,
+        conversationRevision: Number(task.conversationRevision || 0),
         execution,
         effectiveRules,
         privacy: { localOnly: Boolean(privacy?.localOnly), redactOutboundSecrets: privacy?.redactOutboundSecrets !== false, scopeAllow: privacy?.scopeAllow || [], scopeDeny: privacy?.scopeDeny || [] },

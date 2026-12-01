@@ -224,7 +224,7 @@ const ENV_QUALIFIERS = new Map([
   ['production', 'prod'], ['prod', 'prod'],
   ['staging', 'staging'], ['stage', 'staging'],
   ['development', 'dev'], ['dev', 'dev'],
-  ['test', 'test'], ['testing', 'test'], ['qa', 'qa'],
+  ['qa', 'qa'], ['uat', 'uat'], ['canary', 'canary'],
   ['local', 'local'], ['sandbox', 'sandbox'], ['preview', 'preview'],
 ]);
 
@@ -241,12 +241,16 @@ export function detectSupersedes(candidate, existing) {
   if (!candidate || !existing || candidate.scope !== existing.scope) return false;
   const candText = `${candidate.title} ${candidate.content}`;
   const existText = `${existing.title} ${existing.content}`;
-  // Never let distinct environment memories (e.g. production vs staging) supersede each other.
+  // Never let distinct deployment-environment memories (e.g. production vs staging, even if both mention "test suite")
+  // supersede each other. Environment qualifier sets must match exactly when both specify environments.
   const candEnvs = extractEnvQualifiers(candText);
   const existEnvs = extractEnvQualifiers(existText);
   if (candEnvs.size > 0 && existEnvs.size > 0) {
-    const sharesEnv = [...candEnvs].some(e => existEnvs.has(e));
-    if (!sharesEnv) return false;
+    if (candEnvs.size !== existEnvs.size || ![...candEnvs].every(e => existEnvs.has(e))) return false;
+  } else if (candEnvs.size !== existEnvs.size) {
+    // One memory is environment-scoped and the other is generic; require explicit replacement ("instead of") below.
+    const hasExplicitReplace = /\binstead of\s+([\p{L}\p{N}_./-]{2,40})/iu.test(candText);
+    if (!hasExplicitReplace) return false;
   }
   const jaccard = tokenJaccard(contentTokens(candText), contentTokens(existText));
   const tri = cosineMap(charTrigrams(candText), charTrigrams(existText));

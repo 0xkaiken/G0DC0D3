@@ -217,8 +217,8 @@ test('4 & 5. Parallel requests deduplicate messageId, reject conflicting reuse, 
   const activeSet = runtime._sidecars.get(task.id);
   if (activeSet) await Promise.all([...activeSet].map(e => e.promise));
 
-  // Identical retry with same messageId must return duplicate:true + same workerId and NOT launch another worker
-  const r2 = await runtime.submitMessage(task.id, 'Inspect this screenshot', 'par-msg-1', 'parallel');
+  // Identical retry with same messageId + attachment must return duplicate:true + same workerId and NOT launch another worker
+  const r2 = await runtime.submitMessage(task.id, 'Inspect this screenshot', 'par-msg-1', 'parallel', [img]);
   assert.equal(r2.duplicate, true);
   assert.equal(r2.workerId, r1.workerId);
   assert.equal(sidecarCalls, 1, 'duplicate parallel messageId must not launch a second worker');

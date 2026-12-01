@@ -1091,8 +1091,12 @@ export class RuntimeOverseerOpsMixin {
     };
   }
   outboundOptions() {
-    return { privacy: this.getPrivacy().settings, extraSecrets: this.outboundSecrets(),
-      onOutbound: entry => this.outboundAudit.record(entry) };
+    return {
+      privacy: this.getPrivacy().settings,
+      getPrivacy: () => this.getPrivacy().settings,
+      extraSecrets: this.outboundSecrets(),
+      onOutbound: entry => this.outboundAudit.record(entry),
+    };
   }
   updatePrivacy(patch = {}) {
     const current = this.getPrivacy().settings;
