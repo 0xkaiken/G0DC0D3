@@ -640,8 +640,8 @@ function renderTimeline(events, total, task) {
             : recent?.type === 'tool.started'
               ? toolPhaseLabel(recent.data?.name || 'tool').replace(/…$/, '')
               : task.recoveries
-                ? `Recovering · ${activeProvLabel}`
-                : `Thinking${activeProvLabel ? ` · ${activeProvLabel}` : ''}`;
+                ? `Recovering${activeProvLabel ? ` · ${activeProvLabel}` : ''}`
+                : 'Thinking';
 
     // Note: pinned #todo-strip right above the composer already displays Plan progress; keep Live Rail focused on steps.
     const planHtml = '';
