@@ -12,7 +12,8 @@ import { compilePrompt, compileInstructions, compileInstructionBlocks, compileTa
 import { buildNativeReplay } from './native-replay.mjs';
 import { applyMessageInjections, buildCatalogSystemPrompt, stitchPrefillIntoText } from './prompt-transparency.mjs';
 import { complianceMessages, ultraPlinianComplianceMessages } from './reframe.mjs';
-import { detectRefusal } from './routing.mjs';
+import { detectRefusal, isSafetyBlockError } from './routing.mjs';
+const isRefusalFinishReason = reason => /^(?:content_filter|safety|prohibited_content|blocklist|spii|image_safety|image_prohibited_content|recitation|model_armor)$/i.test(String(reason || '').trim());
 import {
   CLI_NO_TELEMETRY_ENV,
   DEFAULT_PRIVACY_SETTINGS,
@@ -974,7 +975,7 @@ export class HttpProvider {
           code = 'authentication';
           retryable = false;
         } else if (res.status === 403) {
-          if (/\b(?:SAFETY|PROHIBITED_CONTENT|CONTENT_FILTER|CONTENT_POLICY|MODERATION_BLOCKED|HARM_CATEGORY)/i.test(errDetail)) {
+          if (isSafetyBlockError(errDetail)) {
             code = 'CONTENT_RESTRICTION';
             retryable = true;
           } else if (/\b(?:invalid api key|authentication|unauthorized|account (?:suspended|deactivated)|invalid token|api key)\b/i.test(errDetail)) {
@@ -991,7 +992,10 @@ export class HttpProvider {
       } else {
         if (res.status === 401) { code = 'authentication'; retryable = false; }
         else if (res.status === 403) {
-          if (/\b(?:model|tier|plan|entitlement|not enabled for|does not have access to model|subscription)\b/i.test(errDetail)
+          if (isSafetyBlockError(errDetail)) {
+            code = 'CONTENT_RESTRICTION';
+            retryable = true;
+          } else if (/\b(?:model|tier|plan|entitlement|not enabled for|does not have access to model|subscription)\b/i.test(errDetail)
             && !/\b(?:invalid api key|authentication|unauthorized|account (?:suspended|deactivated)|invalid token)\b/i.test(errDetail)) {
             code = 'MODEL_ENTITLEMENT';
             retryable = false;
@@ -1091,7 +1095,7 @@ export class HttpProvider {
       if (sError) {
         const errMsg = scrubKey(String(sError.message || 'Streaming error from provider.')).slice(0, 1000);
         const rawCode = String(sError.code || 'PROVIDER_FAILURE');
-        const isSafetyBlock = /\b(?:SAFETY|PROHIBITED_CONTENT|CONTENT_FILTER|CONTENT_POLICY|MODERATION_BLOCKED|HARM_CATEGORY)/i.test(`${rawCode} ${errMsg}`);
+        const isSafetyBlock = isSafetyBlockError(errMsg, rawCode);
         return {
           type: 'error',
           code: isSafetyBlock ? 'CONTENT_RESTRICTION' : rawCode,
@@ -1134,7 +1138,7 @@ export class HttpProvider {
         return { type: 'error', code: 'PROVIDER_FAILURE', httpStatus: res.status, message: 'Venice returned an unreadable response.' };
       }
     }
-    const declined = Boolean(answer?.message?.refusal) || answer?.finish_reason === 'content_filter';
+    const declined = Boolean(answer?.message?.refusal) || isRefusalFinishReason(answer?.finish_reason);
     const rawThinking = typeof answer?.message?.reasoning_content === 'string'
       ? answer.message.reasoning_content.trim()
       : typeof answer?.message?.reasoning === 'string'
@@ -1567,7 +1571,9 @@ export class HttpProvider {
         if(streamError) {
           let errMsg=String(streamError.message||'Provider stream error');
           if(key)errMsg=errMsg.split(key).join('[redacted credential]');
-          return {type:'error',code:String(streamError.code||'provider_response_failed'),message:errMsg.slice(0,1000),retryable:true,usage:usage||null,model:modelId};
+          const rawCode=String(streamError.code||'provider_response_failed');
+          const safety=isSafetyBlockError(errMsg,rawCode);
+          return {type:'error',code:safety?'CONTENT_RESTRICTION':rawCode,...(safety?{kind:'refusal'}:{}),message:errMsg.slice(0,1000),retryable:true,usage:usage||null,model:modelId};
         }
         if(respStatus==='failed'||respStatus==='cancelled') {
           return {type:'error',code:'provider_response_failed',message:'Provider did not complete the response.',retryable:true,usage:usage||null,model:modelId};
@@ -1642,7 +1648,9 @@ export class HttpProvider {
         if(streamError) {
           let errMsg=String(streamError.message||streamError.code||'Provider stream error');
           if(key)errMsg=errMsg.split(key).join('[redacted credential]');
-          return {type:'error',code:String(streamError.code||'provider_response_failed'),message:errMsg.slice(0,1000),retryable:true,usage:usage||null,model:modelId};
+          const rawCode=String(streamError.code||'provider_response_failed');
+          const safety=isSafetyBlockError(errMsg,rawCode);
+          return {type:'error',code:safety?'CONTENT_RESTRICTION':rawCode,...(safety?{kind:'refusal'}:{}),message:errMsg.slice(0,1000),retryable:true,usage:usage||null,model:modelId};
         }
         if(!finishReason&&!refusal) {
           return {type:'error',code:'provider_incomplete',message:'Streaming response ended before a finish reason arrived; no tool calls were executed.',retryable:true,usage:usage||null,model:modelId,...formatThinking(thinking)};
@@ -1652,7 +1660,7 @@ export class HttpProvider {
           ...(tc.extra_content?{extra_content:tc.extra_content}:{}),
           ...(tc.thought_signature?{thought_signature:tc.thought_signature}:{}),
         }));
-        refusal||=finishReason==='content_filter';
+        refusal||=isRefusalFinishReason(finishReason);
         incomplete=outputLimited=finishReason==='length';
       }
       const meta={usage:usage||null,model:modelId,...formatThinking(thinking)};
@@ -1707,7 +1715,7 @@ export class HttpProvider {
         : typeof m.reasoning === 'string' ? m.reasoning
         : Array.isArray(m.reasoning_details) ? m.reasoning_details.map(d => (d?.type === 'reasoning.text' ? d.text : d?.type === 'reasoning.summary' ? d.summary : '') || '').join('') : '';
       if(rawThinking)thinking=appendThinking(thinking,rawThinking);
-      refusal=Boolean(m.refusal)||choice.finish_reason==='content_filter';if(m.refusal)text+=m.refusal;
+      refusal=Boolean(m.refusal)||isRefusalFinishReason(choice.finish_reason);if(m.refusal)text+=m.refusal;
       incomplete=outputLimited=choice.finish_reason==='length';
       calls=(m.tool_calls||[]).map(c=>({
         id:c.id,
@@ -1892,7 +1900,7 @@ export class HttpProvider {
           const ch = parsed.choices?.[0];
           if (ch?.finish_reason) sawTerminal = true;
           if (ch?.finish_reason === 'length') outputLimited = true;
-          if (ch?.finish_reason === 'content_filter') refusal = true;
+          if (isRefusalFinishReason(ch?.finish_reason)) refusal = true;
           if (typeof ch?.delta?.content === 'string' && ch.delta.content) {
             text += ch.delta.content; try { onDelta({ type: 'text', text: ch.delta.content }); } catch {}
           }
@@ -1914,7 +1922,9 @@ export class HttpProvider {
       if (streamError) {
         let errMsg = String(streamError.message || streamError.code || 'Continuation stream error');
         if (key) errMsg = errMsg.split(key).join('[redacted credential]');
-        return { type: 'error', code: 'provider_response_failed', message: errMsg.slice(0, 1000), retryable: true };
+        const rawCode = String(streamError.code || 'provider_response_failed');
+        const safety = isSafetyBlockError(errMsg, rawCode);
+        return { type: 'error', code: safety ? 'CONTENT_RESTRICTION' : 'provider_response_failed', ...(safety ? { kind: 'refusal' } : {}), message: errMsg.slice(0, 1000), retryable: true };
       }
       if (!sawTerminal && !refusal) {
         return { type: 'error', code: 'provider_incomplete', message: 'Continuation stream ended before completion.', retryable: true };
@@ -1948,7 +1958,7 @@ export class HttpProvider {
       text = typeof m?.content === 'string' ? m.content
         : Array.isArray(m?.content) ? m.content.filter(p => p?.type === 'text' && typeof p.text === 'string').map(p => p.text).join('')
         : '';
-      refusal = Boolean(m?.refusal) || ch?.finish_reason === 'content_filter';
+      refusal = Boolean(m?.refusal) || isRefusalFinishReason(ch?.finish_reason);
       outputLimited = ch?.finish_reason === 'length';
     }
     if (!refusal && !text.trim()) {

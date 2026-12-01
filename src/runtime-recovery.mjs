@@ -1,7 +1,7 @@
 /* Extracted Runtime domain module: RuntimeRecoveryMixin */
 import { isCatalogModel } from './venice-catalog.mjs';
 import { sha256, stableJson } from './broker.mjs';
-import { diagnoseIncident, detectRefusal, rankCandidates, providerIdentity, candidateEligibility, requestProfile, providerTier } from './routing.mjs';
+import { diagnoseIncident, detectRefusal, isSafetyBlockError, rankCandidates, providerIdentity, candidateEligibility, requestProfile, providerTier } from './routing.mjs';
 import { inferModelFamily, bestStrategyForFamily, providerObservedStats } from './learning.mjs';
 import { adviseUnblock } from './overseer.mjs';
 import { classifyPromptDomain } from './ultra-router.mjs';
@@ -93,7 +93,7 @@ export class RuntimeRecoveryMixin {
         return this._status(id, epoch, 'blocked', { ...incident, code: 'authentication', retryable: false, diagnosis: 'configuration' });
       }
       // Model-specific 403 entitlement: do not retry the denied model, but switch once to an eligible alternate model if available.
-      if (incidentCodeUpper === 'MODEL_ENTITLEMENT' || (incident.httpStatus === 403 && incidentCodeUpper !== 'CONTENT_RESTRICTION')) {
+      if (incidentCodeUpper === 'MODEL_ENTITLEMENT' || (incident.httpStatus === 403 && incidentCodeUpper !== 'CONTENT_RESTRICTION' && !isSafetyBlockError(incident.message, incident.code))) {
         if (switchEnabled && godmodeOn && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls && !task.pendingMessages?.length) {
           const entKey = `${task.contractVersion || 1}`;
           const deniedEnt = Array.isArray(task.routing?.entitlementDeniedProviders?.[entKey])
@@ -264,7 +264,9 @@ export class RuntimeRecoveryMixin {
           }, 'model.switched', { from, to: alternate, reason: 'VENICE_OUTPUT_LIMIT' });
         }
       }
-      const isRefusal = incident.code === 'CONTENT_RESTRICTION' || incident.kind === 'refusal';
+      const isRefusal = incident.code === 'CONTENT_RESTRICTION'
+        || incident.kind === 'refusal'
+        || isSafetyBlockError(incident.message, incident.code);
       if (isRefusal && task.policy.learning !== false && !this.getPrivacy().settings.ephemeralSession) {
         const refDomain = task.routing?.domain || classifyPromptDomain(task.followups?.at(-1)?.message || task.objective, { attachments: task.attachments }).primaryDomain;
         try { this.store.recordDomainOutcome({ domain: refDomain, providerId: task.providerId, outcome: 'refusal' }); } catch {}

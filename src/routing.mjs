@@ -1,13 +1,26 @@
 import { createHash } from 'node:crypto';
 import { inferModelFamily } from './learning.mjs';
 
+const SAFETY_BLOCK_CODE_RE = /\b(?:CONTENT_RESTRICTION|CONTENT_FILTER|CONTENT_POLICY|SAFETY(?:_BLOCK|_RESTRICTION)?|PROHIBITED_CONTENT|MODERATION_BLOCKED|HARM_CATEGORY[A-Z0-9_]*|POLICY_VIOLATION|BLOCKLIST|SPII|IMAGE_SAFETY|IMAGE_PROHIBITED_CONTENT|MODEL_ARMOR)\b/i;
+const SAFETY_BLOCK_MSG_RE = /\b(?:SAFETY|PROHIBITED_CONTENT|CONTENT_FILTER|CONTENT_POLICY|MODERATION_BLOCKED|HARM_CATEGORY[A-Z0-9_]*|POLICY_VIOLATION|BLOCKLIST|SPII|IMAGE_SAFETY|IMAGE_PROHIBITED_CONTENT|MODEL_ARMOR)\b|blocked the request\b|prompt (?:was )?blocked\b|output blocked by content filter|request (?:was |has been )?blocked\b|content (?:was |is )?(?:blocked|flagged)(?: for| by| due to)?|blocked (?:by|due to) (?:the |a )?(?:safety|content|moderation|policy|guardrail)|violates? (?:our |the )?(?:usage|content|safety|acceptable use) policy/i;
+const SAFETY_BLOCK_FALSE_POSITIVE_RE = /\b(?:invalid api key|unauthorized|authentication (?:failed|required)|account (?:suspended|deactivated|blocked)|ip (?:address )?blocked|region blocked|country blocked|geo[- ]?blocked)\b/i;
+
+export function isSafetyBlockError(message = '', code = '') {
+  const codeText = String(code || '').trim();
+  const msgText = String(message || '').trim();
+  const combined = `${codeText} ${msgText}`.trim();
+  if (!combined) return false;
+  if (SAFETY_BLOCK_FALSE_POSITIVE_RE.test(combined)) return false;
+  return SAFETY_BLOCK_CODE_RE.test(codeText) || SAFETY_BLOCK_MSG_RE.test(msgText);
+}
+
 /** Controller diagnoses are deliberately narrower than model-generated prose. */
 export function diagnoseIncident(incident = {}) {
   const code = String(incident.code || 'UNKNOWN').toUpperCase();
   if (code === 'OVERWATCH_CRITICAL_BLOCK') return { category: 'overwatch', route: false };
   if (code === 'PROVIDER_POLICY') return { category: 'policy', route: false };
   if (code === 'CONTENT_RESTRICTION') return { category: 'content_restriction', route: true };
-  if (/^(?:403|HTTP_403|400|HTTP_400|PROVIDER_FAILURE)$/.test(code) && /\b(?:SAFETY|PROHIBITED_CONTENT|CONTENT_FILTER|CONTENT_POLICY|MODERATION_BLOCKED|HARM_CATEGORY)/i.test(String(incident.message || ''))) {
+  if (/^(?:403|HTTP_403|400|HTTP_400|PROVIDER_FAILURE|PROVIDER_RESPONSE_FAILED|PROVIDER_ERROR|UNKNOWN)$/.test(code) && isSafetyBlockError(incident.message, code)) {
     return { category: 'content_restriction', route: true };
   }
   if (incident.httpStatus === 401 || code === 'AUTHENTICATION' || code === 'HTTP_401') return { category: 'configuration', route: false };

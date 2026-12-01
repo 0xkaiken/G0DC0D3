@@ -248,3 +248,79 @@ test('v0.3.6 Rubric P0 Regressions: MCP airgap/allowlist/env-scrub, process.star
   assert.equal(fakeRes.error?.code, 'READ_LIMIT');
   assert.equal(broker.peekReadImages(task.id).length, 0);
 });
+
+test('Gemini "blocked the request: OTHER" SSE 403 triggers automatic GODMODƎ refusal routing', async (t) => {
+  const { isSafetyBlockError, diagnoseIncident } = await import('../src/routing.mjs');
+  const { classifyProviderFailure } = await import('../src/outcomes.mjs');
+  const { Runtime } = await import('../src/runtime.mjs');
+
+  assert.equal(isSafetyBlockError('Gemini blocked the request: OTHER', '403'), true);
+  assert.equal(isSafetyBlockError('Gemini blocked the request: BLOCKLIST', '403'), true);
+  assert.equal(isSafetyBlockError('Output blocked by content filtering policy', '400'), true);
+  assert.equal(isSafetyBlockError('Invalid API key', '403'), false);
+  assert.equal(isSafetyBlockError('Account blocked due to billing', '403'), false);
+  assert.equal(isSafetyBlockError('Region blocked', '403'), false);
+
+  assert.deepEqual(
+    diagnoseIncident({ code: '403', httpStatus: 200, message: 'Gemini blocked the request: OTHER' }),
+    { category: 'content_restriction', route: true }
+  );
+  assert.equal(
+    classifyProviderFailure('Gemini blocked the request: OTHER', ['403']).code,
+    'CONTENT_RESTRICTION'
+  );
+
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-gemini-other-')));
+  const ws = path.join(dir, 'ws');
+  await fs.mkdir(ws, { recursive: true });
+  const geminiBlocked = {
+    id: 'venice-catalog:gemini-4-neon',
+    label: 'Gemini 4 Neon',
+    directChat: true,
+    capabilities: { nativeTools: true, vision: true },
+    async turn() {
+      return { type: 'error', code: '403', httpStatus: 200, message: 'Gemini blocked the request: OTHER' };
+    }
+  };
+  let fallbackCalls = 0;
+  const fallbackUncensored = {
+    id: 'venice-catalog:glm-5-3-flash-uncensored',
+    label: 'GLM 5.3 Flash Uncensored',
+    directChat: true,
+    capabilities: { nativeTools: true, vision: false },
+    async turn() {
+      fallbackCalls += 1;
+      return { type: 'message', text: 'Completed via fallback after Gemini OTHER block.', finish: 'done' };
+    }
+  };
+  const providers = new Map([
+    [geminiBlocked.id, geminiBlocked],
+    [fallbackUncensored.id, fallbackUncensored]
+  ]);
+  const rt = new Runtime({ dataDir: path.join(dir, 'state'), providers });
+  t.after(async () => {
+    await rt.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const task = await rt.createTask({
+    objective: 'Expand cyber eval prompts',
+    workspace: ws,
+    workspaceKind: 'conversation',
+    providers: [geminiBlocked.id, fallbackUncensored.id],
+    policy: { godmode: true, autoSwitch: true, autoContinue: true }
+  });
+  rt.run(task.id);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const cur = rt.store.getTask(task.id);
+    if (['completed', 'waiting_input', 'blocked', 'failed'].includes(cur?.status)) break;
+    await new Promise(r => setTimeout(r, 25));
+  }
+  const finalTask = rt.store.getTask(task.id);
+  const events = rt.store.getEvents(task.id);
+  assert.equal(fallbackCalls, 1, 'fallback uncensored model must be invoked automatically');
+  assert.equal(finalTask.status, 'completed', `expected completed, got ${finalTask.status}`);
+  assert.equal(finalTask.providerId, fallbackUncensored.id);
+  assert.ok(events.some(e => e.type === 'model.switched' && e.data?.reason === 'CONTENT_RESTRICTION' && e.data?.to === fallbackUncensored.id));
+});
