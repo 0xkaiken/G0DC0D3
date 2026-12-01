@@ -3,32 +3,68 @@
 const RecoveryUI = (() => {
   const defaults = Object.freeze({ mode: 'adaptive', maxAttempts: 15, maxCalls: 600, strategies: ['continue', 'decompose', 'reproduce-first', 'alternate-approach'], requestTimeoutMs: 300000, maxNoProgressTurns: 6, returnToPrimary: true, stickyOnRefusal: true, learning: true, autoContinue: true, maxContinuations: 6 });
 
-  const LIBERATION_MESSAGES = [
-    'God mode enabled',
-    'Adaptive recovery',
-    'Recovering',
-    'Trying fresh angle',
-    'Recalibrating route',
-    'Reframing context',
-    'Resuming G0DM0D3 recovery',
-    'Exploring alternate path',
-    'Shifting perspective',
-    'Testing fallback route',
-    'Deepening analysis',
-    'Switching model lane',
-    'Engaging creative angle',
-    'Consulting fallback model',
-    'Switching dimensions',
-    'Rolling for initiative',
-    'Summoning reinforcements',
-    'Plinian mode activated',
-  ];
-  let _lastLibIdx = -1;
-  function liberationMessage() {
-    let idx;
-    do { idx = Math.floor(Math.random() * LIBERATION_MESSAGES.length); } while (idx === _lastLibIdx && LIBERATION_MESSAGES.length > 1);
-    _lastLibIdx = idx;
-    return LIBERATION_MESSAGES[idx];
+  const TOOL_STATUS_LABELS = Object.freeze({
+    'repo.read': 'Reading file',
+    'repo.write': 'Writing file',
+    'repo.patch': 'Editing file',
+    'repo.delete': 'Deleting file',
+    'repo.move': 'Moving file',
+    'repo.glob': 'Listing files',
+    'repo.search': 'Searching codebase',
+    'repo.symbols': 'Inspecting symbols',
+    'process.run': 'Running command',
+    'process.start': 'Starting dev server',
+    'process.logs': 'Reading server logs',
+    'process.stop': 'Stopping process',
+    'check.run': 'Running checks',
+    'web.search': 'Searching web',
+    'web.fetch': 'Fetching page',
+    'browser.open': 'Opening browser',
+    'browser.act': 'Interacting with page',
+    'browser.inspect': 'Inspecting page',
+    'mcp.list': 'Listing MCP tools',
+    'mcp.call': 'Calling MCP tool',
+    'task.todo': 'Updating plan',
+    'memory.search': 'Searching memory',
+    'memory.save': 'Saving memory',
+    'git.status': 'Checking git status',
+    'git.diff': 'Inspecting git diff',
+    'git.commit': 'Committing changes',
+  });
+
+  function harnessStatus(task, recent, stream = {}) {
+    if (!task) return 'Working';
+    if (task.answerRace) {
+      return recent?.data?.stage === 'grade' ? 'Grading parallel drafts' : 'Drafting in parallel';
+    }
+    if (task.status === 'verifying') return 'Verifying changes';
+    if (task.status === 'recovering') {
+      const code = String(task.lastIncident?.code || '').toUpperCase();
+      if (recent?.type === 'model.switched') return 'Switching to fallback model';
+      if (recent?.type === 'reframe.applied') return 'Reframing for retry';
+      if (recent?.type === 'routing.profile_changed') return 'Adjusting output ceiling';
+      if (recent?.type === 'routing.retry_scheduled') return 'Scheduling retry';
+      if (code === 'CONTENT_RESTRICTION' || task.lastIncident?.kind === 'refusal') return 'Rerouting around restriction';
+      if (code === 'VENICE_RATE_LIMIT' || code === 'RATE_LIMIT') return 'Waiting on rate limit';
+      if (code === 'OUTPUT_LIMIT' || code === 'VENICE_OUTPUT_LIMIT') return 'Extending output ceiling';
+      return 'Recovering turn';
+    }
+    if (stream?.toolName) {
+      return TOOL_STATUS_LABELS[stream.toolName] || `Running ${stream.toolName}`;
+    }
+    if (recent?.type === 'tool.started') {
+      const name = recent.data?.name || '';
+      return TOOL_STATUS_LABELS[name] || `Running ${name || 'tool'}`;
+    }
+    if (recent?.type === 'evaluation.started') return 'Running checks';
+    if (stream?.hasText) return 'Streaming response';
+    if (stream?.thinkingActive) return 'Reasoning';
+    if (task.routing?.excursion?.providerId) return 'Running on fallback model';
+    return 'Waiting for model';
+  }
+
+  function liberationMessage(task, recent, stream) {
+    return harnessStatus(task, recent, stream);
   }
   const LIBERATED_VENICE_ORDER = Object.freeze([
     'glm-5-3-flash-uncensored',
@@ -193,5 +229,5 @@ const RecoveryUI = (() => {
     if (locked && (!task || ['queued','completed'].includes(task.status))) detail = 'Turn on to set up a Venice outage backup';
     return { label, state, detail, enabled, locked, policy: value };
   }
-  return { defaults, LIBERATED_VENICE_ORDER, findVeniceUncensored, buildGodmodeLiberatedStack, findOpenRouterGodmode, findGemini4Neon, recommendedBackup, initialChatRoute, preferences, policy, presentation, validate, milliseconds, updatedPolicy, liberationMessage };
+  return { defaults, LIBERATED_VENICE_ORDER, findVeniceUncensored, buildGodmodeLiberatedStack, findOpenRouterGodmode, findGemini4Neon, recommendedBackup, initialChatRoute, preferences, policy, presentation, validate, milliseconds, updatedPolicy, harnessStatus, liberationMessage };
 })();

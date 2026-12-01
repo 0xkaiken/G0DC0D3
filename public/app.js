@@ -928,8 +928,13 @@ function renderComposer() {
   else if (isCrewBusy(task)) hint = selectedData?.crew?.status === 'ready' ? 'Review or dismiss the crew candidate to continue.' : selectedData?.crew?.status === 'paused' ? 'Resume or cancel the crew to continue.' : 'Crew working. Your draft stays saved.';
   else if (task?.status === 'recovering' && task.routing?.pendingRetry?.retryAt > Date.now()) hint = '';
   else if (active) {
-    const recent = [...(selectedData?.events || [])].reverse().find(event => ['model.request','race.dispatched','tool.started','evaluation.started'].includes(event.type));
-    const phase = task.answerRace ? (recent?.data?.stage === 'grade' ? 'Grading drafts' : 'Drafting in parallel') : task.status === 'verifying' ? 'Checking files' : recent?.type === 'tool.started' ? `Running ${recent.data?.name || 'a tool'}` : task.recoveries ? RecoveryUI.liberationMessage() : 'Waiting for model';
+    const recent = [...(selectedData?.events || [])].reverse().find(event => ['model.request','race.dispatched','tool.started','tool.completed','evaluation.started','model.switched','reframe.applied','routing.profile_changed','routing.retry_scheduled'].includes(event.type));
+    const isThisStream = streamTaskId === task.id;
+    const phase = RecoveryUI.harnessStatus(task, recent, {
+      hasText: isThisStream && Boolean(streamText),
+      thinkingActive: isThisStream && Boolean(streamThinkingActive),
+      toolName: isThisStream ? streamToolName : '',
+    });
     const elapsed = recent ? Math.max(0, Date.now() - Date.parse(recent.time)) : 0;
     hint = `${phase}${Number.isFinite(elapsed) ? ` · ${duration(elapsed)}` : ''}`;
   }
