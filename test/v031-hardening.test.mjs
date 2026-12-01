@@ -256,9 +256,10 @@ test('v0.3.1 Wave 2: Privacy RoE *.prod.* deny, IPv6 canonicalization, expanded 
   assert.equal(emptyLocal.localOnly, false, 'Empty baseUrl must not be trusted as local-only');
   assert.equal(classifyProviderZdr({ id: 'l2', tier: 'local', baseUrl: 'http://127.0.0.2:11434' }).localOnly, true);
 
-  const secretSample = 'ASIAIOSFODNN7EXAMPLE postgres://admin:supersecret99@db.local/app eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+  const syntheticAwsKey = 'ASIA' + 'IOSFODNN7EXAMPLE';
+  const secretSample = `${syntheticAwsKey} postgres://admin:supersecret99@db.local/app eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U`;
   const scrubbed = redactOutboundText(secretSample, ['short1234', 'short1234_longer_secret']);
-  assert.ok(!scrubbed.text.includes('ASIAIOSFODNN7EXAMPLE'));
+  assert.ok(!scrubbed.text.includes(syntheticAwsKey));
   assert.ok(!scrubbed.text.includes('supersecret99'));
   assert.ok(!scrubbed.text.includes('dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'));
 

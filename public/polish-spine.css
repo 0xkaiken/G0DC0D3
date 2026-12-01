@@ -1414,7 +1414,7 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   flex-direction: column;
   gap: 10px;
 }
-/* Cross-conversation conspicuous approval bar & sidebar badge */
+/* Cross-conversation conspicuous approval bar & sidebar badge (Silver + Blood Wine) */
 .global-approval-bar {
   display: flex;
   align-items: center;
@@ -1427,9 +1427,9 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   box-sizing: border-box;
   flex-shrink: 0;
   border-radius: 10px;
-  border: 1px solid rgba(245, 158, 11, 0.55);
-  background: linear-gradient(135deg, #2b2213 0%, #1f1910 100%);
-  color: var(--text-1, #f5f5f5);
+  border: 1px solid rgba(196, 77, 102, 0.30);
+  background: linear-gradient(135deg, #161114 0%, #0d0d10 100%);
+  color: var(--text-1, #f4f4f5);
   font-size: 12px;
   line-height: 1.35;
   flex-wrap: wrap;
@@ -1440,16 +1440,16 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   gap: 4px 8px;
 }
 :root[data-theme="light"] .global-approval-bar {
-  background: #fef3c7;
-  border-color: #d97706;
-  color: #451a03;
+  background: linear-gradient(135deg, #fff1f2 0%, #ffe4e6 100%);
+  border-color: #be123c;
+  color: #4c0519;
 }
 .global-approval-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 999px;
-  background: #f59e0b;
-  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.28);
+  background: #c44d66;
+  box-shadow: 0 0 0 3px rgba(196, 77, 102, 0.22);
   flex: 0 0 auto;
 }
 .global-approval-copy {
@@ -1470,7 +1470,7 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   white-space: nowrap;
 }
 :root[data-theme="light"] .global-approval-detail {
-  color: #78350f;
+  color: #881337;
 }
 .global-approval-actions {
   display: flex;
@@ -1483,8 +1483,8 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   justify-content: flex-end;
 }
 .global-approval-chip {
-  border: 1px solid rgba(245, 158, 11, 0.45);
-  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(196, 77, 102, 0.28);
+  background: rgba(255, 255, 255, 0.04);
   color: inherit;
   border-radius: 6px;
   padding: 3px 8px;
@@ -1500,6 +1500,39 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   font-size: 12px;
   white-space: nowrap;
   flex-shrink: 0;
+  background: #f4f4f5;
+  color: #09090b;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+:root[data-theme="light"] .global-approval-btn {
+  background: #18181b;
+  color: #fafafa;
+}
+.task-item-row.is-approval-waiting .task-item {
+  border-left: 2px solid #a83c54;
+  background: linear-gradient(90deg, rgba(168, 60, 84, 0.09) 0%, rgba(255, 255, 255, 0.015) 100%);
+}
+.task-item-row.is-approval-waiting .status-dot {
+  background: #c44d66;
+  box-shadow: 0 0 0 2px rgba(196, 77, 102, 0.24);
+}
+.task-approval-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: rgba(244, 244, 245, 0.92);
+  color: #09090b;
+  border: 1px solid rgba(196, 77, 102, 0.34);
+  flex: 0 0 auto;
+}
+:root[data-theme="light"] .task-approval-pill {
+  background: #be123c;
+  color: #fff1f2;
+  border-color: #9f1239;
 }
 #main-content:has(#approval-banner:not(.hidden)) .jump-latest {
   opacity: 0;
