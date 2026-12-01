@@ -1186,19 +1186,25 @@ function renderGlobalApprovalBar() {
   const first = waiting[0];
   const tool = first.pendingApproval?.tool || first.pendingApprovalTool || 'tool call';
   const waitStr = formatWaitDuration(first.pendingApproval?.requestedAt || first.updatedAt);
+  const currentHasApproval = Boolean(selectedData?.task?.pendingApproval && selectedData.task.status !== 'cancelled');
+  const compactBar = currentHasApproval || bar.parentElement?.clientWidth < 520;
+  bar.classList.toggle('is-compact', compactBar);
   const extraCount = waiting.length - 1;
-  const extraChips = waiting.slice(1, 3).map(t =>
+  const extraChips = compactBar ? '' : waiting.slice(1, 3).map(t =>
     `<button type="button" class="global-approval-chip" data-jump-approval-task="${escapeHTML(t.id)}" title="Open ${escapeHTML(t.title || 'task')} to review approval">${escapeHTML((t.title || 'Task').slice(0, 26))}</button>`
   ).join('');
+  const label = currentHasApproval
+    ? (waiting.length === 1 ? '1 other approval waiting' : `${waiting.length} other approvals waiting`)
+    : (waiting.length === 1 ? 'Approval waiting' : `${waiting.length} approvals waiting`);
   bar.innerHTML = `
     <span class="global-approval-dot" aria-hidden="true"></span>
     <span class="global-approval-copy">
-      <strong>${waiting.length === 1 ? 'Approval waiting' : `${waiting.length} approvals waiting`}</strong>
-      <span class="global-approval-detail">${escapeHTML((first.title || 'Background task').slice(0, 48))} · <code>${escapeHTML(tool)}</code>${waitStr ? ` · waiting ${escapeHTML(waitStr)}` : ''}</span>
+      <strong>${label}</strong>
+      <span class="global-approval-detail">${escapeHTML((first.title || 'Background task').slice(0, 40))} · <code>${escapeHTML(tool)}</code>${waitStr ? ` · ${escapeHTML(waitStr)}` : ''}</span>
     </span>
     <span class="global-approval-actions">
-      ${extraChips}${extraCount > 2 ? `<span class="global-approval-more">+${extraCount - 2} more</span>` : ''}
-      <button type="button" class="button button-primary global-approval-btn" data-jump-approval-task="${escapeHTML(first.id)}">Review &amp; Approve →</button>
+      ${extraChips}${!compactBar && extraCount > 2 ? `<span class="global-approval-more">+${extraCount - 2} more</span>` : ''}${compactBar && extraCount > 0 ? `<span class="global-approval-more">+${extraCount} more</span>` : ''}
+      <button type="button" class="button button-primary global-approval-btn" data-jump-approval-task="${escapeHTML(first.id)}">Review →</button>
     </span>
   `;
   bar.classList.remove('hidden');

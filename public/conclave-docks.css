@@ -289,10 +289,18 @@ body.artifact-open .task-workspace.workspace-compact,
 :root[data-theme="light"] .task-item-row.selected .task-item-name {
   color: #1f1930;
 }
+.task-workspace.workspace-compact {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto auto auto minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+}
 .task-workspace.workspace-compact .task-heading {
   grid-column: 1;
   grid-row: 1;
   padding: 8px 14px 2px;
+  min-width: 0;
+  max-width: 100%;
 }
 .task-workspace.workspace-compact .task-heading h1 {
   font-size: .95rem;
@@ -302,6 +310,7 @@ body.artifact-open .task-workspace.workspace-compact,
   grid-column: 1;
   grid-row: 2;
   padding: 2px 14px 6px;
+  min-width: 0;
 }
 .task-workspace.workspace-compact .task-controls {
   width: 100%;
@@ -321,6 +330,11 @@ body.artifact-open .task-workspace.workspace-compact,
 .task-workspace.workspace-compact .task-meta-strip {
   gap: 4px 6px;
   margin-top: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+.task-workspace.workspace-compact .strip-model-name {
+  max-width: min(170px, 100%);
 }
 .task-workspace.workspace-compact .strip-calls,
 .task-workspace.workspace-compact .strip-sep-calls {
@@ -328,10 +342,13 @@ body.artifact-open .task-workspace.workspace-compact,
 }
 .task-workspace.workspace-compact .workspace-tabs {
   grid-row: 4;
-  gap: 14px;
+  gap: 10px;
   height: 2.35rem;
   min-height: 2.35rem;
-  padding: 0 14px;
+  padding: 0 12px;
+  overflow-x: auto;
+  max-width: 100%;
+  min-width: 0;
   scrollbar-width: none;
 }
 .task-workspace.workspace-compact .workspace-tabs::-webkit-scrollbar {
@@ -343,6 +360,8 @@ body.artifact-open .task-workspace.workspace-compact,
 }
 .task-workspace.workspace-compact .task-content {
   grid-row: 5;
+  min-height: 0;
+  overflow-y: auto;
 }
 .task-workspace.workspace-compact .conversation-panel {
   padding: 16px 14px 20px;

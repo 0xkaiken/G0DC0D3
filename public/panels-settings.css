@@ -2032,7 +2032,11 @@ body.artifact-open .workspace {
 }
 body.artifact-open .task-workspace {
   min-height: 0;
-  grid-template-rows: auto auto auto minmax(5rem, 1fr);
+  overflow: hidden;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+}
+body.artifact-open .task-workspace.workspace-compact {
+  grid-template-rows: auto auto auto auto minmax(0, 1fr);
 }
 body.artifact-open .task-heading { padding: 4px 4px 4px 14px; }
 body.artifact-open .task-heading h1 { font-size: .95rem; line-height: 1.3; }
