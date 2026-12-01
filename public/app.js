@@ -1407,6 +1407,7 @@ const homeDashTimers = new Map();
 const homeDashStopwatches = new Map();
 const homeDashBreathing = new Map();
 const homeDashLive = new Map();
+let homeDashLiveSeq = 0;
 let homeDashTick = null;
 
 function saveHomeDashState() {
@@ -1500,22 +1501,53 @@ function fetchHomeDashLive(widgetId, kind, config, { forceRefresh = false } = {}
   const prev = homeDashLive.get(widgetId);
   const now = Date.now();
   const ttl = kind === 'crypto' || kind === 'stock' ? 60000 : 300000;
-  if (!forceRefresh && prev && prev.sig === sig && (prev.status === 'loading' || (prev.status === 'ready' && now - prev.fetchedAt < ttl))) {
-    return;
+  if (!forceRefresh && prev && prev.sig === sig) {
+    if (prev.status === 'loading') return;
+    if (prev.status === 'ready' && now - prev.fetchedAt < ttl) return;
+    if (prev.status === 'error' && now < (prev.retryAfter || 0)) return;
   }
-  homeDashLive.set(widgetId, { sig, status: 'loading', data: prev?.sig === sig ? prev.data : null, error: null, fetchedAt: now });
+  const reqSeq = ++homeDashLiveSeq;
+  const priorFailures = (!forceRefresh && prev && prev.sig === sig) ? (prev.failures || 0) : 0;
+  homeDashLive.set(widgetId, {
+    sig,
+    reqSeq,
+    status: 'loading',
+    data: prev?.sig === sig ? prev.data : null,
+    error: null,
+    fetchedAt: now,
+    failures: priorFailures,
+    retryAfter: 0,
+  });
   api('/api/widgets/data', {
     method: 'POST',
     body: JSON.stringify({ kind, config, forceRefresh })
   }).then(res => {
+    const current = homeDashLive.get(widgetId);
+    if (!current || current.reqSeq !== reqSeq || current.sig !== sig) return;
+    const completedAt = Date.now();
     if (res?.ok && res.data) {
-      homeDashLive.set(widgetId, { sig, status: 'ready', data: res.data, error: null, fetchedAt: Date.now() });
+      homeDashLive.set(widgetId, {
+        sig, reqSeq, status: 'ready', data: res.data, error: null, fetchedAt: completedAt, failures: 0, retryAfter: 0,
+      });
     } else {
-      homeDashLive.set(widgetId, { sig, status: 'error', data: null, error: res?.error || 'Live feed unavailable', fetchedAt: Date.now() });
+      const failures = priorFailures + 1;
+      const backoffMs = res?.blocked ? 300000 : Math.min(300000, 15000 * Math.pow(2, failures - 1));
+      homeDashLive.set(widgetId, {
+        sig, reqSeq, status: 'error', data: null, error: res?.error || 'Live feed unavailable',
+        fetchedAt: completedAt, failures, retryAfter: completedAt + backoffMs,
+      });
     }
     renderHomeDashboard();
   }).catch(err => {
-    homeDashLive.set(widgetId, { sig, status: 'error', data: null, error: err?.message || 'Live feed unavailable', fetchedAt: Date.now() });
+    const current = homeDashLive.get(widgetId);
+    if (!current || current.reqSeq !== reqSeq || current.sig !== sig) return;
+    const completedAt = Date.now();
+    const failures = priorFailures + 1;
+    const backoffMs = Math.min(300000, 15000 * Math.pow(2, failures - 1));
+    homeDashLive.set(widgetId, {
+      sig, reqSeq, status: 'error', data: null, error: err?.message || 'Live feed unavailable',
+      fetchedAt: completedAt, failures, retryAfter: completedAt + backoffMs,
+    });
     renderHomeDashboard();
   });
 }
@@ -1873,7 +1905,6 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
     || homeDashState.custom.some(w => w.kind === 'world_clock' || w.kind === 'countdown' || w.kind === 'pomodoro' || w.kind === 'stopwatch' || w.kind === 'breathing');
   if (needsTick && !homeDashTick) {
     homeDashTick = setInterval(() => {
-      if ($('#welcome')?.classList.contains('hidden')) return;
       for (const [, st] of homeDashTimers.entries()) {
         if (st.running && st.remaining > 0) {
           st.remaining -= 1;
@@ -1891,7 +1922,9 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
           st.remaining = phases[st.phaseIdx].seconds;
         }
       }
-      renderHomeDashboard({ tickOnly: true });
+      if (!$('#welcome')?.classList.contains('hidden')) {
+        renderHomeDashboard({ tickOnly: true });
+      }
     }, 1000);
   } else if (!needsTick && homeDashTick) {
     clearInterval(homeDashTick);

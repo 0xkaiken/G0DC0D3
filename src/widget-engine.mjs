@@ -235,10 +235,24 @@ export function sanitizeWidgetSpec(raw, fallbackPrompt = '') {
       : unitRaw === 'F' || unitRaw === 'FAHRENHEIT'
         ? 'F'
         : (METRIC_CITY_RE.test(city) ? 'C' : 'F');
+    const rawDays = cfg.forecastDays ?? cfg.forecast_days ?? cfg.days ?? raw?.forecastDays ?? raw?.forecast_days;
+    const promptDaysMatch = String(fallbackPrompt || '').match(/\b(\d{1,2})\s*[- ]?\s*day(?:s)?\b/i);
+    const parsedDays = Number.isFinite(Number(rawDays))
+      ? Math.round(Number(rawDays))
+      : promptDaysMatch
+        ? Math.round(Number(promptDaysMatch[1]))
+        : /\bweekly\b/i.test(String(fallbackPrompt || ''))
+          ? 7
+          : null;
     config.city = city;
     config.unit = unit;
+    if (parsedDays != null && Number.isFinite(parsedDays) && parsedDays >= 1) {
+      config.forecastDays = Math.min(14, Math.max(1, parsedDays));
+    }
     if (!value || /^[—–?\s°CF]+$/.test(value)) value = 'Loading…';
-    if (!sub) sub = `${city} · live weather`;
+    if (!sub) sub = config.forecastDays && config.forecastDays > 1
+      ? `${city} · ${config.forecastDays}-day forecast`
+      : `${city} · live weather`;
   } else if (kind === 'crypto') {
     const rawSyms = Array.isArray(cfg.symbols)
       ? cfg.symbols
@@ -435,13 +449,17 @@ export function fallbackWidgetFromPrompt(prompt) {
       : /\b(fahrenheit|°f|\bin f\b)\b/i.test(low)
         ? 'F'
         : (METRIC_CITY_RE.test(city) ? 'C' : 'F');
+    const forecastMatch = low.match(/\b(\d{1,2})\s*[- ]?\s*day(?:s)?\b/);
+    const forecastDays = forecastMatch
+      ? Math.min(14, Math.max(1, Number(forecastMatch[1])))
+      : /\bweekly\b/.test(low) ? 7 : undefined;
     return sanitizeWidgetSpec({
       kind: 'weather',
       title: city === 'San Francisco' && !cityMatch && !knownHit ? 'Weather' : `${city.slice(0, 24)} Weather`,
       icon: '⛅',
       value: 'Loading…',
-      sub: `${city} · live`,
-      config: { city, unit },
+      sub: forecastDays && forecastDays > 1 ? `${city} · ${forecastDays}-day forecast` : `${city} · live`,
+      config: { city, unit, ...(forecastDays ? { forecastDays } : {}) },
     }, s);
   }
 
@@ -944,7 +962,8 @@ async function fetchJson(url, { timeoutMs = 8000, headers = {} } = {}) {
 async function fetchWeatherData(config) {
   const city = cleanCityName(config?.city || 'San Francisco') || 'San Francisco';
   const unit = String(config?.unit || 'F').toUpperCase() === 'C' ? 'C' : 'F';
-  const cacheKey = `weather:${city.toLowerCase()}:${unit}`;
+  const forecastDays = Math.min(14, Math.max(1, Math.round(Number(config?.forecastDays ?? config?.forecast_days) || 1)));
+  const cacheKey = `weather:${city.toLowerCase()}:${unit}:${forecastDays}`;
   const cached = getCached(cacheKey);
   if (cached) return cached;
 
@@ -970,12 +989,25 @@ async function fetchWeatherData(config) {
   const wx = await fetchJson(
     `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}`
     + `&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day`
-    + `&daily=temperature_2m_max,temperature_2m_min&temperature_unit=${tempUnit}&wind_speed_unit=${windUnit}&timezone=auto&forecast_days=1`
+    + `&daily=temperature_2m_max,temperature_2m_min,weather_code&temperature_unit=${tempUnit}&wind_speed_unit=${windUnit}&timezone=auto&forecast_days=${forecastDays}`
   );
   const cur = wx?.current || {};
   const daily = wx?.daily || {};
   const wmo = WMO_CODES[Number(cur.weather_code)] || ['⛅', 'Fair'];
   const icon = (Number(cur.weather_code) === 0 && cur.is_day === 0) ? '☾' : wmo[0];
+  const dailyDates = Array.isArray(daily.time) ? daily.time : [];
+  const forecast = forecastDays > 1
+    ? dailyDates.slice(0, forecastDays).map((date, idx) => {
+        const dayWmo = WMO_CODES[Number(daily.weather_code?.[idx])] || ['⛅', 'Fair'];
+        return {
+          date,
+          icon: dayWmo[0],
+          condition: dayWmo[1],
+          high: Number.isFinite(Number(daily.temperature_2m_max?.[idx])) ? Math.round(Number(daily.temperature_2m_max[idx])) : null,
+          low: Number.isFinite(Number(daily.temperature_2m_min?.[idx])) ? Math.round(Number(daily.temperature_2m_min[idx])) : null,
+        };
+      })
+    : undefined;
   const result = {
     city: loc.name || city,
     region: loc.admin1 || loc.country_code || '',
@@ -989,6 +1021,8 @@ async function fetchWeatherData(config) {
     humidity: Number.isFinite(Number(cur.relative_humidity_2m)) ? Math.round(Number(cur.relative_humidity_2m)) : null,
     wind: Number.isFinite(Number(cur.wind_speed_10m)) ? Math.round(Number(cur.wind_speed_10m)) : null,
     windUnit: unit === 'C' ? 'km/h' : 'mph',
+    forecastDays,
+    ...(forecast ? { forecast } : {}),
     updatedAt: new Date().toISOString(),
   };
   setCached(cacheKey, result, 5 * 60 * 1000);
@@ -1156,7 +1190,13 @@ export async function fetchWidgetData(body, outboundOpts = {}) {
     throw fail(`Widget kind "${kind || 'unknown'}" does not use live data.`, 400);
   }
   const privacy = typeof outboundOpts?.getPrivacy === 'function' ? outboundOpts.getPrivacy() : outboundOpts?.privacy;
-  if (privacy?.mode === 'local_only') {
+  const isLocalOnly = Boolean(
+    privacy?.localOnly === true
+    || privacy?.settings?.localOnly === true
+    || privacy?.mode === 'local_only'
+    || privacy?.settings?.mode === 'local_only'
+  );
+  if (isLocalOnly) {
     return {
       ok: false,
       blocked: true,

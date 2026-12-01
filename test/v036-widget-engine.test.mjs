@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import vm from 'node:vm';
 import {
   generateHomeWidget,
   fetchWidgetData,
@@ -93,4 +96,120 @@ test('Widget Engine v2: rescues lazy LLM responses, blocks SSRF/traversal, and e
   assert.equal(/[<>]/.test(wx.config.city), false);
   const clk = sanitizeWidgetSpec({ kind: 'world_clock', config: { timeZone: 'Not/A_Real_Zone' } });
   assert.equal(clk.config.timeZone, 'UTC');
+});
+
+test('Widget Engine v2 audit regressions: localOnly:true, forecastDays, retry backoff, out-of-order race, and hidden-tab timers', async (t) => {
+  // Finding 1 (P1): Real runtime privacy shape { localOnly: true } and { settings: { localOnly: true } } must block with 0 outbound fetches
+  let outboundCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    outboundCalls += 1;
+    if (String(url).includes('geocoding-api.open-meteo.com')) {
+      return Response.json({ results: [{ name: 'Boston', admin1: 'Massachusetts', latitude: 42.36, longitude: -71.06 }] });
+    }
+    return Response.json({
+      current: { temperature_2m: 62, apparent_temperature: 60, relative_humidity_2m: 55, weather_code: 0, wind_speed_10m: 8, is_day: 1 },
+      daily: {
+        time: ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07'],
+        temperature_2m_max: [65, 64, 63, 62, 61, 60, 59],
+        temperature_2m_min: [48, 47, 46, 45, 44, 43, 42],
+        weather_code: [0, 1, 2, 3, 0, 1, 2],
+      },
+    });
+  });
+
+  for (const privacyShape of [
+    { privacy: { localOnly: true } },
+    { privacy: { settings: { localOnly: true } } },
+    { getPrivacy: () => ({ settings: { localOnly: true } }) },
+  ]) {
+    const blocked = await fetchWidgetData({ kind: 'weather', config: { city: 'Boston' } }, privacyShape);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.blocked, true);
+    assert.equal(blocked.code, 'PRIVACY_LOCAL_ONLY');
+  }
+  assert.equal(outboundCalls, 0, 'localOnly: true must block before any outbound fetch');
+
+  // Finding 4 (P2): forecastDays survives sanitizeWidgetSpec, fallbackWidgetFromPrompt, and fetchWidgetData
+  const sanitizedWx = sanitizeWidgetSpec({ kind: 'weather', config: { city: 'Boston', unit: 'F', forecastDays: 7 } });
+  assert.equal(sanitizedWx.config.forecastDays, 7);
+  const promptWx = fallbackWidgetFromPrompt('7-day weather forecast for Tokyo');
+  assert.equal(promptWx.config.forecastDays, 7);
+  const wxData = await fetchWidgetData({ kind: 'weather', config: { city: 'Boston', unit: 'F', forecastDays: 7 } }, { privacy: { localOnly: false } });
+  assert.equal(wxData.ok, true);
+  assert.equal(wxData.data.forecastDays, 7);
+  assert.equal(wxData.data.forecast?.length, 7);
+
+  // Extract fetchHomeDashLive & hidden-tab tick behavior directly from public/app.js
+  const appSrc = await fs.readFile(path.resolve('public/app.js'), 'utf8');
+  const fetchFnMatch = appSrc.match(/function fetchHomeDashLive[\s\S]*?\n\}/);
+  assert.ok(fetchFnMatch, 'fetchHomeDashLive must exist in public/app.js');
+
+  // Finding 2 (P1): Feed failures must back off instead of looping immediately on renderHomeDashboard()
+  let apiCalls = 0;
+  const ctxBackoff = {
+    Map, Date, Math, JSON, Promise,
+    homeDashLive: new Map(),
+    homeDashLiveSeq: 0,
+    api: async () => {
+      apiCalls += 1;
+      throw new Error('HTTP 503');
+    },
+    renderHomeDashboard: () => {
+      // Simulates renderRichLiveCard re-invoking fetchHomeDashLive on re-render
+      if (apiCalls < 6) {
+        ctxBackoff.fetchHomeDashLive('w1', 'feed', { query: 'AI' });
+      }
+    },
+  };
+  vm.runInNewContext(fetchFnMatch[0], ctxBackoff);
+  ctxBackoff.fetchHomeDashLive('w1', 'feed', { query: 'AI' });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(apiCalls, 1, 'HTTP 503 must not trigger immediate retry loop');
+  const errState = ctxBackoff.homeDashLive.get('w1');
+  assert.equal(errState.status, 'error');
+  assert.ok(errState.retryAfter > Date.now(), 'error state must set a future retryAfter backoff');
+
+  // Finding 3 (P2): Out-of-order late Boston response must NOT overwrite newer Tokyo selection
+  const deferred = [];
+  const ctxRace = {
+    Map, Date, Math, JSON, Promise,
+    homeDashLive: new Map(),
+    homeDashLiveSeq: 0,
+    api: (_url, init) => new Promise((resolve) => {
+      deferred.push({ body: JSON.parse(init.body), resolve });
+    }),
+    renderHomeDashboard: () => {},
+  };
+  vm.runInNewContext(fetchFnMatch[0], ctxRace);
+  ctxRace.fetchHomeDashLive('wx1', 'weather', { city: 'Boston', unit: 'F' });
+  ctxRace.fetchHomeDashLive('wx1', 'weather', { city: 'Tokyo', unit: 'C' });
+  assert.equal(deferred.length, 2);
+  // Resolve Tokyo (newer) first, then Boston (older) late
+  deferred[1].resolve({ ok: true, data: { city: 'Tokyo', temp: 18, unit: 'C' } });
+  await new Promise(r => setTimeout(r, 10));
+  deferred[0].resolve({ ok: true, data: { city: 'Boston', temp: 52, unit: 'F' } });
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(ctxRace.homeDashLive.get('wx1')?.data?.city, 'Tokyo', 'late Boston response must not overwrite Tokyo');
+
+  // Finding 5 (P2): Running 90-second timer must still tick down when #welcome dashboard is hidden
+  const tickMatch = appSrc.match(/homeDashTick = setInterval\(\(\) => \{[\s\S]*?\}, 1000\);/);
+  assert.ok(tickMatch, 'homeDashTick interval must exist in public/app.js');
+  let capturedTick = null;
+  let renderTicks = 0;
+  const timers = new Map([['focus', { running: true, remaining: 90 }]]);
+  const ctxTimer = {
+    homeDashTick: null,
+    homeDashTimers: timers,
+    homeDashBreathing: new Map(),
+    homeDashState: { custom: [] },
+    $: (sel) => (sel === '#welcome' ? { classList: { contains: (cls) => cls === 'hidden' } } : null),
+    toast: () => {},
+    renderHomeDashboard: () => { renderTicks += 1; },
+    setInterval: (fn) => { capturedTick = fn; return 1; },
+  };
+  vm.runInNewContext(tickMatch[0], ctxTimer);
+  assert.equal(typeof capturedTick, 'function');
+  for (let i = 0; i < 60; i++) capturedTick();
+  assert.equal(timers.get('focus').remaining, 30, '90s timer must reach 30s after 60 ticks even while dashboard is hidden');
+  assert.equal(renderTicks, 0, 'hidden dashboard should skip DOM re-renders while still advancing timers');
 });
