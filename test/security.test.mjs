@@ -174,6 +174,7 @@ test('every registered tool returns valid evidence on a disposable Git project',
     }
     assert.equal((await call('mcp.list', {})).ok, true);
     assert.equal((await call('mcp.call', { server: 'nonexistent', tool: 'ping' })).error.code, 'MCP_NOT_FOUND');
+    assert.equal((await call('ui.open', { target: 'link', url: 'https://example.com' })).ok, true);
     assert.deepEqual([...covered].sort(), taskTools(task).map(x => x.name).sort());
   } finally {
     store.close();

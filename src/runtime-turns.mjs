@@ -628,6 +628,9 @@ export class RuntimeTurnsMixin {
         let turnCheckPassed = false;
         const trackResult = (call, result) => {
           turnObservations.push({ call, result, hash: hashToolObservation(call, result) });
+          if (call.name === 'ui.open' && result?.ok) {
+            this._emitStream(id, { type: 'ui.open', target: result.target, path: result.path || null, line: result.line || null, url: result.url || null, title: result.title || result.opened || '' });
+          }
           if (call.name === 'check.run' && result?.status === 'pass') turnCheckPassed = true;
           if (['repo.write', 'repo.patch', 'repo.delete', 'repo.move', 'process.run'].includes(call.name) && result?.ok) writes = true;
           if (!result?.ok) return;
