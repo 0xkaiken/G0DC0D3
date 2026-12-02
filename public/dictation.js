@@ -592,7 +592,10 @@
           const useWhisper = Boolean(whisperInfo?.available);
           session.useWhisper = useWhisper;
           if (useWhisper) {
-            updateBar(session, 'Listening · Whisper (uncensored)');
+            session.whisperSeq = 0;
+            session.whisperPartialInFlight = false;
+            session.whisperFinalizing = false;
+            updateBar(session, 'Listening · Whisper');
             native.postMessage({ id: session.id, action: 'start', captureWavOnly: true });
           } else {
             const onDeviceOnly = Boolean(window.G0DApp?.getState?.()?.privacy?.settings?.localOnly);
@@ -618,7 +621,38 @@
   };
   loadWhisperStatus();
 
-  async function transcribeWhisperWav(session, wavBase64) {
+  async function transcribeWhisperWav(session, wavBase64, isFinal = true) {
+    if (!isFinal) {
+      if (!wavBase64 || session.stopping || session.whisperFinalizing || session.whisperPartialInFlight) return;
+      session.whisperPartialInFlight = true;
+      const seq = (session.whisperSeq || 0) + 1;
+      session.whisperSeq = seq;
+      try {
+        const res = await fetch('/api/voice/transcribe', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+          body: JSON.stringify({ wavBase64 }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.ok && active?.id === session.id && !session.stopping && !session.whisperFinalizing && seq === session.whisperSeq) {
+          const text = String(data.text || '').trim();
+          if (text) {
+            session.textState.committed = '';
+            session.textState.live = text;
+            writeTranscript(session);
+            updateBar(session, 'Listening · Whisper');
+          }
+        }
+      } catch {
+        // Ignore transient partial errors; final pass will transcribe the full buffer.
+      } finally {
+        session.whisperPartialInFlight = false;
+      }
+      return;
+    }
+
+    session.whisperFinalizing = true;
+    session.whisperSeq = (session.whisperSeq || 0) + 1;
     if (session.stopTimer) { clearTimeout(session.stopTimer); session.stopTimer = null; }
     if (!wavBase64) {
       cleanupSession(session);
@@ -636,6 +670,9 @@
         throw new Error(data?.error || `Whisper HTTP ${res.status}`);
       }
       if (active?.id === session.id) {
+        // Reset partial live buffer so the full-audio final pass commits cleanly without duplication.
+        session.textState.committed = '';
+        session.textState.live = '';
         handleNativeUpdate(session, data.text || '', true, '');
       }
     } catch (err) {
@@ -652,7 +689,7 @@
         if (d.error) {
           handleNativeUpdate(active, '', true, d.error);
         } else {
-          transcribeWhisperWav(active, d.wavBase64);
+          transcribeWhisperWav(active, d.wavBase64, Boolean(d.final));
         }
         return;
       }

@@ -32,10 +32,13 @@ final class Dictation {
     private var rotationTimer: Timer?
     private var finishTimer: Timer?
     private var configDebounceTimer: Timer?
+    private var wavPartialTimer: Timer?
+    private var lastPartialWavBytes = 0
     private var lastLevelAt: TimeInterval = 0
 
     private var reportHandler: ((String, Bool, String?) -> Void)?
     private var wavHandler: ((String?, String?) -> Void)?
+    private var wavPartialHandler: ((String) -> Void)?
     private var levelHandler: ((Double) -> Void)?
 
     deinit {
@@ -58,6 +61,7 @@ final class Dictation {
         audioQueue.async { [weak self] in
             self?.wavPcmData.removeAll(keepingCapacity: false)
             self?.wavConverter = nil
+            self?.lastPartialWavBytes = 0
         }
         committedText = ""
         currentSegmentText = ""
@@ -65,6 +69,7 @@ final class Dictation {
         consecutiveErrors = 0
         reportHandler = nil
         wavHandler = nil
+        wavPartialHandler = nil
         levelHandler = nil
     }
 
@@ -153,17 +158,19 @@ final class Dictation {
         return true
     }
 
-    func startWavCapture(onLevel: ((Double) -> Void)? = nil, onComplete: @escaping (String?, String?) -> Void) {
+    func startWavCapture(onLevel: ((Double) -> Void)? = nil, onPartial: ((String) -> Void)? = nil, onComplete: @escaping (String?, String?) -> Void) {
         cancel()
         let current = sessionGen
         captureWavOnly = true
         wavHandler = onComplete
+        wavPartialHandler = onPartial
         levelHandler = onLevel
         isListening = true
         isStopping = false
         audioQueue.async { [weak self] in
             self?.wavPcmData.removeAll(keepingCapacity: false)
             self?.wavConverter = nil
+            self?.lastPartialWavBytes = 0
         }
 
         AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
@@ -177,6 +184,23 @@ final class Dictation {
                 do {
                     try self.installTapAndStartEngine(session: current)
                     self.observeConfigChanges(session: current)
+                    if onPartial != nil {
+                        self.wavPartialTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+                            guard let self = self, self.sessionGen == current, self.isListening, !self.isStopping, self.captureWavOnly else { return }
+                            self.audioQueue.async { [weak self] in
+                                guard let self = self else { return }
+                                // Require at least ~0.5s total audio and ~0.2s of new PCM since last partial snapshot
+                                guard self.wavPcmData.count >= 16000, self.wavPcmData.count >= self.lastPartialWavBytes + 6400 else { return }
+                                let pcm = self.wavPcmData
+                                self.lastPartialWavBytes = pcm.count
+                                let wavB64 = Self.buildWavData(fromPcm16: pcm).base64EncodedString()
+                                DispatchQueue.main.async { [weak self] in
+                                    guard let self = self, self.sessionGen == current, self.isListening, !self.isStopping else { return }
+                                    self.wavPartialHandler?(wavB64)
+                                }
+                            }
+                        }
+                    }
                 } catch {
                     let msg = error.localizedDescription
                     self.cancel()
@@ -500,6 +524,8 @@ final class Dictation {
         rotationTimer = nil
         finishTimer?.invalidate()
         finishTimer = nil
+        wavPartialTimer?.invalidate()
+        wavPartialTimer = nil
     }
 
     private func stopAudioEngine() {

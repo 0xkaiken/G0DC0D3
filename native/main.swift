@@ -326,6 +326,8 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
                 if captureWavOnly {
                     dictation.startWavCapture(onLevel: { level in
                         self.emit("godcode-dictation-level", ["id": id, "level": level] as [String: Any])
+                    }, onPartial: { partialWav in
+                        self.emit("godcode-dictation", ["id": id, "text": "", "wavBase64": partialWav, "final": false, "error": ""] as [String: Any])
                     }) { wavBase64, error in
                         self.emit("godcode-dictation", ["id": id, "text": "", "wavBase64": wavBase64 ?? "", "final": true, "error": error ?? ""] as [String: Any])
                     }
