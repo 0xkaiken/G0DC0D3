@@ -9,10 +9,12 @@ import {
   AntigravityCliProvider,
   GeminiCliProvider,
   CopilotCliProvider,
+  GrokCliProvider,
   claudeSubscriptionEnvironment,
   antigravitySubscriptionEnvironment,
   geminiSubscriptionEnvironment,
   copilotSubscriptionEnvironment,
+  grokSubscriptionEnvironment,
   cliEnvironment,
   normalizeCliSettings
 } from './providers.mjs';
@@ -72,6 +74,17 @@ const DEFINITIONS = Object.freeze({
     suggestedModels: ['claude-opus-5.5', 'claude-sonnet-5.5', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-5.6-sol', 'gemini-4-neon'],
     defaultModels: ['claude-opus-5.5', 'claude-sonnet-5.5', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-5.6-sol', 'gemini-4-neon'],
     Provider: CopilotCliProvider
+  },
+  'grok-cli': {
+    name: 'Grok (xAI)',
+    subscription: 'SuperGrok / Grok Build CLI',
+    env: 'G0D_GROK_BINARY',
+    modelEnv: 'G0D_GROK_MODEL',
+    args: ['models'],
+    loginHint: 'Run "grok login" in your terminal, then refresh.',
+    suggestedModels: ['grok-4.7', 'grok-4.7-build-fast', 'grok-4.6', 'grok-4.5'],
+    defaultModels: ['grok-4.7', 'grok-4.7-build-fast', 'grok-4.6', 'grok-4.5'],
+    Provider: GrokCliProvider
   }
 });
 
@@ -160,6 +173,11 @@ function candidates(id, env, home) {
     binName = 'gemini';
     fixed = [
       '/opt/homebrew/bin/gemini', '/usr/local/bin/gemini', path.join(home, '.local/bin/gemini'), path.join(home, '.npm-global/bin/gemini'), '/usr/bin/gemini'
+    ];
+  } else if (id === 'grok-cli') {
+    binName = 'grok';
+    fixed = [
+      path.join(home, '.grok/bin/grok'), '/opt/homebrew/bin/grok', '/usr/local/bin/grok', path.join(home, '.local/bin/grok'), '/usr/bin/grok'
     ];
   } else {
     binName = 'copilot';
@@ -268,6 +286,40 @@ async function probeCopilotAuth(env, home) {
   if (await hasNonEmptyFile(path.join(copilotDir, 'config.json')) || await hasNonEmptyFile(path.join(ghConfigDir, 'hosts.yml'))) return true;
   return false;
 }
+export async function readLocalGrokModelsCache(env, home) {
+  // Non-destructive read of ~/.grok/models_cache.json (model catalog only; never reads auth.json).
+  const grokHome = env.GROK_HOME && path.isAbsolute(env.GROK_HOME) ? env.GROK_HOME : path.join(home, '.grok');
+  const cachePath = path.join(grokHome, 'models_cache.json');
+  try {
+    const handle = await fs.open(cachePath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+    try {
+      const st = await handle.stat();
+      if (!st.isFile() || st.size > 512 * 1024) return null;
+      const parsed = JSON.parse(await handle.readFile('utf8'));
+      const rawModels = parsed?.models;
+      if (!rawModels || typeof rawModels !== 'object') return null;
+      const slugs = [], displayNames = {}, reasoningLevels = {};
+      const seen = new Set();
+      for (const [key, entry] of Object.entries(rawModels)) {
+        const info = entry?.info || entry || {};
+        if (info.hidden === true) continue;
+        const slug = String(info.id || key || '').trim();
+        if (!slug || !validModel(slug) || seen.has(slug)) continue;
+        seen.add(slug);
+        slugs.push(slug);
+        if (typeof info.name === 'string' && info.name.trim()) displayNames[slug] = info.name.trim().slice(0, 80);
+        if (info.supports_reasoning_effort) reasoningLevels[slug] = ['low', 'medium', 'high', 'xhigh', 'max'];
+        if (slugs.length >= MAX_CLI_MODELS) break;
+      }
+      if (!slugs.length) return null;
+      return { slugs, displayNames, reasoningLevels, count: slugs.length };
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
+}
 function probe(binary, args, env, timeoutMs) {
   return new Promise(resolve => {
     const child = spawn(binary, args, { cwd: tmpdir(), env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
@@ -342,7 +394,9 @@ export async function createCliConnections({ dataDir, providers, environment = p
           ? geminiSubscriptionEnvironment(environment)
           : subscriptionId === 'copilot-cli'
             ? copilotSubscriptionEnvironment(environment)
-            : codexEnvironment(environment);
+            : subscriptionId === 'grok-cli'
+              ? grokSubscriptionEnvironment(environment)
+              : codexEnvironment(environment);
     return new Provider({
       id: providerId,
       subscriptionId,
@@ -411,10 +465,13 @@ export async function createCliConnections({ dataDir, providers, environment = p
         ]);
         if (localCfg) localDefaultsMap[id] = localCfg;
         if (localModels) localCacheMap[id] = localModels;
+      } else if (id === 'grok-cli') {
+        const localModels = await readLocalGrokModelsCache(environment, home);
+        if (localModels) localCacheMap[id] = localModels;
       }
       const binary = await discover(id, environment, home);
       if (!binary) { setAvailableForKind(false); return { id, binary: null, installed: false, authenticated: false, detail: `CLI not installed. ${definition.loginHint}` }; }
-      const env = id === 'claude-code' ? claudeSubscriptionEnvironment(environment) : id === 'antigravity-cli' ? antigravitySubscriptionEnvironment(environment) : id === 'gemini-cli' ? geminiSubscriptionEnvironment(environment) : id === 'copilot-cli' ? copilotSubscriptionEnvironment(environment) : codexEnvironment(environment);
+      const env = id === 'claude-code' ? claudeSubscriptionEnvironment(environment) : id === 'antigravity-cli' ? antigravitySubscriptionEnvironment(environment) : id === 'gemini-cli' ? geminiSubscriptionEnvironment(environment) : id === 'copilot-cli' ? copilotSubscriptionEnvironment(environment) : id === 'grok-cli' ? grokSubscriptionEnvironment(environment) : codexEnvironment(environment);
       const effectiveTimeoutMs = id === 'antigravity-cli' ? Math.max(probeTimeoutMs, 20000) : probeTimeoutMs;
       const result = await probe(binary, definition.args, env, effectiveTimeoutMs);
       let authenticated = false, signInDetected = false;
@@ -448,6 +505,19 @@ export async function createCliConnections({ dataDir, providers, environment = p
           signInDetected = await probeGeminiAuth(environment, home);
         } else if (id === 'copilot-cli') {
           signInDetected = await probeCopilotAuth(environment, home);
+        } else if (id === 'grok-cli') {
+          const cleanOut = String(result.stdout || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+          const parsedSlugs = [];
+          for (const rawLine of cleanOut.split('\n')) {
+            const m = rawLine.trim().match(/^[*•-]\s+([a-zA-Z0-9][a-zA-Z0-9._:/-]{1,80})/);
+            if (m && validModel(m[1])) parsedSlugs.push(m[1]);
+          }
+          const uniqueSlugs = [...new Set(parsedSlugs)];
+          if (uniqueSlugs.length > 0 && !localCacheMap[id]?.slugs?.length) {
+            localCacheMap[id] = { slugs: uniqueSlugs, count: uniqueSlugs.length };
+          }
+          authenticated = !/not authenticated|not logged in|please sign in|login required/i.test(result.output)
+            && (uniqueSlugs.length > 0 || Boolean(localCacheMap[id]?.slugs?.length));
         }
       }
       setAvailableForKind(authenticated || signInDetected);

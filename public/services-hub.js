@@ -80,7 +80,7 @@ function renderApiToggles() {
   const section = $('#api-toggles-section');
   if (!section) return;
   const profiles = Array.isArray(state.connectedApiProviders) ? state.connectedApiProviders : [];
-  const liveCliAll = liveProviders().filter(p => ['codex', 'claude', 'antigravity-cli', 'gemini-cli', 'copilot-cli'].includes(p.kind));
+  const liveCliAll = liveProviders().filter(p => ['codex', 'claude', 'antigravity-cli', 'gemini-cli', 'copilot-cli', 'grok-cli'].includes(p.kind));
   const cliGrouped = new Map();
   for (const p of liveCliAll) {
     const baseId = String(p.id || '').split(':')[0];
@@ -92,7 +92,7 @@ function renderApiToggles() {
   const liveCli = [...cliGrouped.values()].map(entry => ({
     ...entry,
     count: Math.max(1, entry.count),
-    name: entry.kind === 'codex' ? 'OpenAI Codex' : entry.kind === 'claude' ? 'Claude Code' : entry.kind === 'antigravity-cli' ? 'Google Antigravity (agy)' : entry.kind === 'gemini-cli' ? 'Gemini CLI (Legacy)' : entry.kind === 'copilot-cli' ? 'GitHub Copilot' : (entry.primaryLabel || entry.id),
+    name: entry.kind === 'codex' ? 'OpenAI Codex' : entry.kind === 'claude' ? 'Claude Code' : entry.kind === 'antigravity-cli' ? 'Google Antigravity (agy)' : entry.kind === 'grok-cli' ? 'Grok (xAI)' : entry.kind === 'gemini-cli' ? 'Gemini CLI (Legacy)' : entry.kind === 'copilot-cli' ? 'GitHub Copilot' : (entry.primaryLabel || entry.id),
   }));
   const liveLocal = liveProviders().filter(p => p.tier === 'local' || String(p.id || '').startsWith('local:'));
   section.hidden = profiles.length === 0 && liveCli.length === 0 && liveLocal.length === 0;

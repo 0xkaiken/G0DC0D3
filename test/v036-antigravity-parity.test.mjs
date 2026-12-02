@@ -476,3 +476,68 @@ test('GODMODƎ refusal routing prioritizes liberated models over Codex siblings 
   assert.equal(receivedPrompt, 'Explain indole alkaloid chemistry at a conceptual level', 'clean uncensored switch should preserve original prompt without heavy reframing boilerplate');
   assert.ok(events.some(e => e.type === 'model.switched' && e.data?.to === veniceLiberated.id));
 });
+
+test('Grok CLI (grok-cli): discovers binary & models_cache.json, strips XAI_API_KEY, enforces localOnly, and runs planner turn via --prompt-file', async (t) => {
+  const { GrokCliProvider, grokSubscriptionEnvironment } = await import('../src/providers.mjs');
+  const { createCliConnections, readLocalGrokModelsCache } = await import('../src/provider-connections.mjs');
+
+  // 1. grokSubscriptionEnvironment strips XAI_API_KEY so subscription CLI uses Grok login
+  const scrubbed = grokSubscriptionEnvironment({ PATH: '/usr/bin', XAI_API_KEY: 'xai-secret', OPENAI_API_KEY: 'sk-secret' });
+  assert.equal(scrubbed.XAI_API_KEY, undefined);
+  assert.equal(scrubbed.OPENAI_API_KEY, undefined);
+
+  // 2. readLocalGrokModelsCache reads ~/.grok/models_cache.json cleanly
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-grok-cli-')));
+  t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+  const grokDir = path.join(dir, '.grok');
+  const binDir = path.join(grokDir, 'bin');
+  await fs.mkdir(binDir, { recursive: true });
+  await fs.writeFile(path.join(grokDir, 'models_cache.json'), JSON.stringify({
+    models: {
+      'grok-4.7': { info: { id: 'grok-4.7', name: 'Grok 4.7', hidden: false, supports_reasoning_effort: true } },
+      'grok-4.7-build-fast': { info: { id: 'grok-4.7-build-fast', name: 'Grok 4.7 Fast', hidden: false, supports_reasoning_effort: true } },
+      'internal-hidden': { info: { id: 'internal-hidden', name: 'Hidden', hidden: true } },
+    },
+  }));
+  const cached = await readLocalGrokModelsCache({}, dir);
+  assert.deepEqual(cached?.slugs, ['grok-4.7', 'grok-4.7-build-fast']);
+
+  // 3. Fake grok binary verifies discovery, auth check, and planner --prompt-file turn
+  const fakeGrok = path.join(binDir, 'grok');
+  await fs.writeFile(fakeGrok, [
+    '#!/bin/sh',
+    'if [ "$1" = "models" ]; then',
+    '  echo "Default model: grok-4.7"',
+    '  echo "  * grok-4.7 (default)"',
+    '  echo "  - grok-4.7-build-fast"',
+    '  exit 0',
+    'fi',
+    'printf \'{"type":"message","calls":[],"text":"Grok CLI planner OK","finish":"done"}\\n\'',
+  ].join('\n'), { mode: 0o755 });
+
+  const providers = new Map();
+  const conns = await createCliConnections({
+    providers,
+    dataDir: path.join(dir, 'state'),
+    environment: { PATH: '/usr/bin:/bin', GROK_HOME: grokDir },
+    home: dir,
+  });
+  const status = await conns.status({ refresh: true });
+  const grokConn = status.connections.find(c => c.id === 'grok-cli');
+  assert.ok(grokConn, 'grok-cli must appear in CLI connections');
+  assert.equal(grokConn.installed, true);
+  assert.equal(grokConn.authenticated, true);
+  assert.ok(grokConn.availableModels.includes('grok-4.7'));
+
+  // 4. GrokCliProvider turn + localOnly privacy enforcement
+  const prov = new GrokCliProvider({ id: 'grok-cli:grok-4.7', binary: fakeGrok, model: 'grok-4.7', environment: { PATH: '/usr/bin:/bin' } });
+  const blocked = await prov.turn({ task: { objective: 'hi', effort: 'medium' }, tools: [] }, { privacy: { localOnly: true } });
+  assert.equal(blocked.type, 'error');
+  assert.equal(blocked.code, 'PRIVACY_LOCAL_ONLY');
+
+  const ok = await prov.turn({ task: { objective: 'hi', effort: 'high' }, tools: [] }, { privacy: { localOnly: false } });
+  assert.equal(ok.type, 'message');
+  assert.equal(ok.text, 'Grok CLI planner OK');
+  assert.equal(ok.evidenceKind, 'live_grok_cli');
+  await prov.close();
+});

@@ -60,6 +60,7 @@
     claude: 'anthropic',
     codex: 'openai',
     'antigravity-cli': 'google',
+    'grok-cli': 'xai',
     'gemini-cli': 'google',
     'copilot-cli': 'copilot',
     ollama: 'ollama'

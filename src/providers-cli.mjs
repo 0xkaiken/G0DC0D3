@@ -51,6 +51,10 @@ export function normalizeCliSettings(kind, raw = {}) {
     const reasoningEffort = ['low', 'medium', 'high', 'xhigh', 'max'].includes(input.reasoningEffort) ? input.reasoningEffort : null;
     return { reasoningEffort };
   }
+  if (k === 'grok' || k === 'grok-cli') {
+    const reasoningEffort = ['low', 'medium', 'high', 'xhigh', 'max'].includes(input.reasoningEffort) ? input.reasoningEffort : null;
+    return { reasoningEffort };
+  }
   return {};
 }
 
@@ -439,6 +443,12 @@ export function antigravitySubscriptionEnvironment(environment=process.env) {
 export function copilotSubscriptionEnvironment(environment=process.env) {
   const env=cliEnvironment(environment);
   for(const key of ['OPENAI_API_KEY','ANTHROPIC_API_KEY','GEMINI_API_KEY','GOOGLE_API_KEY'])delete env[key];
+  return env;
+}
+
+export function grokSubscriptionEnvironment(environment=process.env) {
+  const env=cliEnvironment(environment);
+  for(const key of ['XAI_API_KEY','OPENAI_API_KEY','ANTHROPIC_API_KEY','GEMINI_API_KEY','GOOGLE_API_KEY'])delete env[key];
   return env;
 }
 
@@ -1838,6 +1848,98 @@ export class CopilotCliProvider extends CodexProvider {
   }
 }
 
+/** Subscription-authenticated Grok CLI planner (`grok`). CLI owns xAI/Grok auth; the broker owns effects. */
+export class GrokCliProvider extends CodexProvider {
+  constructor({ id = 'grok-cli', label = 'Grok (xAI) · CLI default', binary = process.env.G0D_GROK_BINARY || 'grok', timeoutMs = 180000, model, environment = process.env, subscriptionId = 'grok-cli', cliSettings = {} } = {}) {
+    super({ id, label, binary, timeoutMs, model, environment, subscriptionId, cliSettings });
+    this.kind = 'grok-cli';
+    this.tier = inferProviderTier({ id, model: model || 'grok-4.7' });
+    this.accounting = 'CLI turns; underlying provider attempts are opaque';
+  }
+  _buildArgs(promptFile, taskEffort = 'medium') {
+    const settings = normalizeCliSettings('grok-cli', this.cliSettings);
+    const taskEff = String(taskEffort || 'medium').toLowerCase();
+    const effectiveEffort = settings.reasoningEffort
+      || (taskEff === 'fast' ? 'low' : taskEff === 'high' ? 'high' : taskEff === 'max' ? 'max' : null);
+    const args = [
+      '--prompt-file', promptFile,
+      '--output-format', 'plain',
+      '--permission-mode', 'dontAsk',
+      '--tools', '',
+      '--no-subagents',
+      '--no-memory',
+      '--no-plan',
+      '--disable-web-search',
+      '--max-turns', '2',
+      '--verbatim',
+    ];
+    if (this.model) args.push('--model', this.model);
+    if (effectiveEffort) args.push('--effort', effectiveEffort);
+    return args;
+  }
+  async turn(context, { signal, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+    if (this.closed) throw Object.assign(new Error('Grok CLI provider is closed'), { code: 'PROVIDER_CLOSED', retryable: false });
+    if (signal?.aborted) throw Object.assign(new Error('Grok CLI bridge cancelled'), { code: 'cancelled' });
+    const gate = checkProviderPrivacyAllowed(this, privacy);
+    if (!gate.allowed) {
+      onOutbound?.({ providerId: this.id, host: 'cli:grok', protocol: this.kind, zdrClass: gate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: gate.message });
+      return { type: 'error', code: gate.code, message: gate.message, retryable: false };
+    }
+    const cleaned = privacy.redactOutboundSecrets === false ? { value: context, count: 0 } : redactOutboundValue(context, extraSecrets || environmentSecrets());
+    context = cleaned.value;
+    onOutbound?.({ providerId: this.id, host: 'cli:grok', protocol: this.kind, zdrClass: gate.posture.zdrClass, zdrFlags: ['cli:telemetry-disabled'], secretsRedacted: cleaned.count, blocked: false });
+    const tools = context.tools ?? canonicalTools;
+    const working = await fs.mkdtemp(path.join(tmpdir(), 'g0d-grok-planner-'));
+    try {
+      if (this.closed) throw Object.assign(new Error('Grok CLI provider is closed'), { code: 'PROVIDER_CLOSED', retryable: false });
+      const promptText = `${compilePrompt({ ...context, tools })}\n\n` +
+        `This is a planner-only bridge. DO NOT invoke any Grok tools. Return ONLY one raw JSON object (no markdown fences) matching:\n` +
+        `{"type":"tool"|"message","calls":[{"id":"unique","name":"tool.name","arguments":"JSON string"}],"text":"","finish":"continue"|"done"|"refusal"}\n` +
+        `Available tools: ${JSON.stringify(tools)}\n` +
+        `For tool actions set type="tool", calls=[...], text="", finish="continue". For final replies set type="message", calls=[], text="summary", finish="done".`;
+      const promptFile = path.join(working, 'prompt.txt');
+      await fs.writeFile(promptFile, promptText, { mode: 0o600 });
+      const args = this._buildArgs(promptFile, context?.task?.effort);
+      const baseEnv = cliEnvironments.get(this);
+      if (this.closed || !baseEnv) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Grok CLI provider is closed.', retryable: false };
+      const env = grokSubscriptionEnvironment(baseEnv);
+      const output = await runSubprocessPlanner(this, { args, cwd: working, signal, turnTimeoutMs, input: '', env, label: 'Grok CLI' });
+      const decision = parsePlannerDecisionEnvelope(output, tools, 'Grok CLI');
+      return { ...decision, usage: null, model: this.model || 'grok-cli-default', evidenceKind: 'live_grok_cli', accounting: this.accounting };
+    } finally { await fs.rm(working, { recursive: true, force: true }); }
+  }
+  async draft(messages = [], signal, _maxTokens = 1000, _params = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+    if (this.closed) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Grok CLI provider is closed.', retryable: false };
+    if (signal?.aborted) return { type: 'error', code: 'cancelled', message: 'Grok CLI request cancelled.', retryable: false };
+    const gate = checkProviderPrivacyAllowed(this, privacy);
+    if (!gate.allowed) {
+      onOutbound?.({ providerId: this.id, host: 'cli:grok', protocol: this.kind, zdrClass: gate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: gate.message });
+      return { type: 'error', code: gate.code, message: gate.message, retryable: false };
+    }
+    const cleaned = privacy.redactOutboundSecrets === false ? { value: messages, count: 0 } : redactOutboundValue(messages, extraSecrets || environmentSecrets());
+    onOutbound?.({ providerId: this.id, host: 'cli:grok', protocol: this.kind, zdrClass: gate.posture.zdrClass, zdrFlags: ['cli:telemetry-disabled'], secretsRedacted: cleaned.count, blocked: false });
+    const promptText = [
+      'CRITICAL: Planner/advisory text-only call. DO NOT invoke any Grok tools.',
+      ...(Array.isArray(cleaned.value) ? cleaned.value.map(m => `${String(m?.role || 'user').toUpperCase()}:\n${String(m?.content || '')}`) : [String(cleaned.value || '')])
+    ].join('\n\n');
+    const working = await fs.mkdtemp(path.join(tmpdir(), 'g0d-grok-draft-'));
+    try {
+      const promptFile = path.join(working, 'prompt.txt');
+      await fs.writeFile(promptFile, promptText, { mode: 0o600 });
+      const args = this._buildArgs(promptFile, 'fast');
+      const baseEnv = cliEnvironments.get(this);
+      if (this.closed || !baseEnv) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Grok CLI provider is closed.', retryable: false };
+      const env = grokSubscriptionEnvironment(baseEnv);
+      const output = await runSubprocessPlanner(this, { args, cwd: working, signal, timeoutOverrideMs: 60000, input: '', env, label: 'Grok CLI' });
+      return { type: 'message', text: output.trim(), finish: 'done', usage: null, model: this.model || 'grok-cli-default' };
+    } catch (err) {
+      return { type: 'error', code: err?.code || 'provider_error', message: err?.message || 'Grok CLI draft failed.', retryable: Boolean(err?.retryable) };
+    } finally {
+      await fs.rm(working, { recursive: true, force: true });
+    }
+  }
+}
+
 function runClaudePlanner(owner,{args,cwd,signal,turnTimeoutMs,input}) {
   return new Promise((resolve,reject)=>{
     const baseEnv = cliEnvironments.get(owner);
@@ -1963,6 +2065,7 @@ export function environmentProviders() {
     result.set(id,new CodexProvider({id,label:`${model} · Codex bridge`,binary:process.env.G0D_CODEX_BINARY||'codex',model}));
   }
   if(process.env.G0D_ENABLE_ANTIGRAVITY_CLI==='1')result.set('antigravity-cli',new AntigravityCliProvider({binary:process.env.G0D_ANTIGRAVITY_BINARY||'agy',model:process.env.G0D_ANTIGRAVITY_MODEL}));
+  if(process.env.G0D_ENABLE_GROK_CLI==='1')result.set('grok-cli',new GrokCliProvider({binary:process.env.G0D_GROK_BINARY||'grok',model:process.env.G0D_GROK_MODEL}));
   if(process.env.G0D_ENABLE_GEMINI_CLI==='1')result.set('gemini-cli',new GeminiCliProvider({binary:process.env.G0D_GEMINI_BINARY||'gemini',model:process.env.G0D_GEMINI_MODEL}));
   if(process.env.G0D_ENABLE_COPILOT_CLI==='1')result.set('copilot-cli',new CopilotCliProvider({binary:process.env.G0D_COPILOT_BINARY||'copilot',model:process.env.G0D_COPILOT_MODEL}));
   return result;
