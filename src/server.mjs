@@ -37,7 +37,7 @@ import { rankInitialProviders, isLiberatedModel } from './routing.mjs';
 import { createScriptedProviders, scriptedScenarios } from '../bench/scripted.mjs';
 import { fixtures } from '../fixtures/index.mjs';
 import { createConversationTask, createFixtureTask, createImportedTask, previewWorkspace, fileDiff } from './workspaces.mjs';
-import { classifyBoundaryError } from './workspace-grants.mjs';
+import { classifyBoundaryError, resolveTaskTargetRoot } from './workspace-grants.mjs';
 import { resolveWorkflow, listWorkflows, WORKFLOW_NAMES } from './workflows.mjs';
 import { PERMISSION_PRESETS } from './permissions.mjs';
 import { createPreviewRegistry } from './preview.mjs';
@@ -1124,13 +1124,14 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,200,{diff:newDiff});
         }
         if(req.method==='GET'&&action==='file') {
-          const slim = runtime.store._getTaskSlim?.(id) || runtime.getTask(id);
-          if (!slim) return send(res, 404, { error: { code: 'TASK_NOT_FOUND', message: 'Task not found.' } });
+          const fullTask = runtime.getTask(id);
+          if (!fullTask) return send(res, 404, { error: { code: 'TASK_NOT_FOUND', message: 'Task not found.' } });
           const relPath = url.searchParams.get('path') || '';
           if (!relPath || relPath.length > 512) {
-            return send(res, 400, { error: { code: 'INVALID_PATH', message: 'Provide a valid workspace-relative file path.' } });
+            return send(res, 400, { error: { code: 'INVALID_PATH', message: 'Provide a valid file path.' } });
           }
-          const inspected = await scopedPath(slim.workspace, relPath, { withStat: true });
+          const targetScope = await resolveTaskTargetRoot(fullTask, relPath, { writing: false });
+          const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
           const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
           if (data.includes(0)) {
             return send(res, 200, { path: relPath, content: null, binary: true, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') });

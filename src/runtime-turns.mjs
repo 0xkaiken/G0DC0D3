@@ -767,9 +767,29 @@ export class RuntimeTurnsMixin {
           const permTask = this.getTask(id);
           // Codex-style just-in-time folder permission prompt: if a file tool targets an ungranted
           // eligible host folder (e.g. ~/Desktop/notes.md), ask the owner inline instead of hard-failing.
-          if (['repo.read', 'repo.write', 'repo.patch', 'repo.delete', 'repo.search', 'repo.glob'].includes(call.name) && typeof call.args?.path === 'string' && !permTask.fixtureId && !permTask.crewMember) {
-            const isMutating = ['repo.write', 'repo.patch', 'repo.delete'].includes(call.name);
-            const folderProbe = await probeExternalFolderGrant(permTask, call.args.path, { writing: isMutating });
+          const folderProbeTargets = !permTask.fixtureId && !permTask.crewMember ? (() => {
+            if (['repo.read', 'repo.search'].includes(call.name) && typeof call.args?.path === 'string') {
+              return [{ path: call.args.path, writing: false }];
+            }
+            if (['repo.write', 'repo.patch', 'repo.delete'].includes(call.name) && typeof call.args?.path === 'string') {
+              return [{ path: call.args.path, writing: true }];
+            }
+            if (call.name === 'repo.glob' && typeof call.args?.pattern === 'string') {
+              return [{ path: call.args.pattern, writing: false }];
+            }
+            if (call.name === 'repo.move') {
+              const list = [];
+              if (typeof call.args?.from === 'string') list.push({ path: call.args.from, writing: true });
+              if (typeof call.args?.to === 'string') list.push({ path: call.args.to, writing: true });
+              return list;
+            }
+            if (call.name === 'ui.open' && call.args?.target !== 'link' && typeof call.args?.path === 'string') {
+              return [{ path: call.args.path, writing: false }];
+            }
+            return [];
+          })() : [];
+          for (const probeTarget of folderProbeTargets) {
+            const folderProbe = await probeExternalFolderGrant(permTask, probeTarget.path, { writing: probeTarget.writing });
             if (folderProbe.needsApproval) {
               const modeText = folderProbe.requestedAccess === 'rw' ? 'read/write' : 'read-only';
               const approval = {
@@ -787,7 +807,7 @@ export class RuntimeTurnsMixin {
                 rule: null,
                 reason: `Allow ${modeText} access to ${folderProbe.targetDir} for this session?`,
                 suggestedPattern: null,
-                risk: { level: isMutating ? 'medium' : 'low', tags: ['filesystem', folderProbe.requestedAccess] },
+                risk: { level: probeTarget.writing ? 'medium' : 'low', tags: ['filesystem', folderProbe.requestedAccess] },
                 createdAt: new Date().toISOString()
               };
               const paused = this.store.updateTask(id, current => {

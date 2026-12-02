@@ -289,7 +289,11 @@ export async function probeExternalFolderGrant(task, rawPath, { writing = false 
   if (trimmed.startsWith('@extra/') || (!trimmed.startsWith('~/') && !path.isAbsolute(trimmed))) {
     return { needsApproval: false };
   }
-  const expanded = path.resolve(expandHomePath(trimmed));
+  // If this is a glob pattern like "~/Desktop/**/*.md", strip from the first glob wildcard segment.
+  const rawExpanded = expandHomePath(trimmed);
+  const globIdx = rawExpanded.search(/[*?[{]/);
+  const baseForResolve = globIdx >= 0 ? path.dirname(rawExpanded.slice(0, globIdx) || rawExpanded) : rawExpanded;
+  const expanded = path.resolve(baseForResolve);
   const wsRoot = await fs.realpath(task.workspace).catch(() => path.resolve(task.workspace));
   if (expanded === wsRoot || expanded.startsWith(wsRoot + path.sep)) {
     return { needsApproval: false };
@@ -309,12 +313,28 @@ export async function probeExternalFolderGrant(task, rawPath, { writing = false 
       };
     }
   }
-  // Determine candidate directory (the file's parent folder, or the path itself if it's an existing dir)
-  let candidateDir = path.dirname(expanded);
+  // Determine candidate directory: the path itself if it's an existing dir (or glob base),
+  // otherwise walk up to the nearest existing ancestor directory (stopping before home/root).
+  let candidateDir = globIdx >= 0 ? expanded : path.dirname(expanded);
   try {
     const st = await fs.lstat(expanded);
     if (st.isDirectory()) candidateDir = expanded;
   } catch {}
+  const homeDir = path.resolve(os.homedir());
+  const fsRoot = path.parse(candidateDir).root;
+  while (candidateDir && candidateDir !== fsRoot && candidateDir !== homeDir) {
+    try {
+      const st = await fs.lstat(candidateDir);
+      if (st.isDirectory()) break;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') break;
+    }
+    const parent = path.dirname(candidateDir);
+    if (parent === candidateDir) break;
+    candidateDir = parent;
+  }
+  // Resolve canonical path for candidateDir if it's a symlinked macOS temp dir? No, keep strict symlink rejection
+  // inside createSessionDirectoryGrant so symlinked folders are never silently granted.
   try {
     const requestedAccess = writing ? 'rw' : 'ro';
     const pendingGrant = await createSessionDirectoryGrant({
@@ -422,6 +442,13 @@ export async function resolveTaskTargetRoot(task, rawPath, { writing = false } =
         readOnly: mode === 'live_ro',
       };
     }
+    // External absolute or ~/ path that is NOT inside the primary workspace or any granted extra directory.
+    throw boundaryError(
+      'PATH_DENIED',
+      isProtectedDirectoryPath(expanded)
+        ? `Path "${rawPath}" targets a protected system or credential directory and is blocked.`
+        : `External path "${rawPath}" is outside this session's granted workspace folders. Grant the folder via Session Boundary Controls or approve the folder access prompt.`
+    );
   }
 
   const mode = task?.workspaceMode || 'copy';

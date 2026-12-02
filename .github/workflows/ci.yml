@@ -56,6 +56,9 @@ jobs:
       - name: Run E2E smoke suite
         run: npm run smoke
 
+      - name: Run real-world feature smoke suite
+        run: npm run smoke:features
+
       - name: Ensure Chromium binary is available for deep browser smoke
         if: runner.os == 'Linux'
         run: |

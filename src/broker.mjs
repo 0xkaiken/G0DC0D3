@@ -307,9 +307,11 @@ export async function evaluateBounded(evaluator, task, { signal, timeoutMs = eva
 }
 
 export async function scopedPath(workspace, relative, { writing = false, withStat = false } = {}) {
-  if (typeof relative !== 'string' || !relative || relative.includes('\0') || path.isAbsolute(relative) || relative.includes('\\')) throw error('PATH_DENIED', 'Use a nonempty repository-relative path.');
+  if (typeof relative !== 'string' || relative.includes('\0') || relative.includes('\\')) throw error('PATH_DENIED', 'Use a valid file path without null bytes or backslashes.');
+  if (!relative) throw error('PATH_DENIED', 'Path points to a directory root, not a file. Specify a file path or use repo.glob / repo.search.');
+  if (path.isAbsolute(relative)) throw error('PATH_DENIED', 'Path must be workspace-relative or inside a granted session folder.');
   const cleaned = relative.replace(/^(?:\.\/)+/, '');
-  if (!cleaned) throw error('PATH_DENIED', 'Use a nonempty repository-relative path.');
+  if (!cleaned) throw error('PATH_DENIED', 'Path points to a directory root, not a file. Specify a file path or use repo.glob / repo.search.');
   const components = cleaned.split('/');
   if (components.some(part => {
     const lower = part.toLowerCase();
@@ -756,15 +758,17 @@ export class Broker {
       return { ok: true, matches, truncated };
     }
     if (call.name === 'repo.glob') {
-      const extraRef = parseExtraDirRef(call.args.pattern);
+      const rawPattern = String(call.args.pattern || '').trim();
+      const extraRef = parseExtraDirRef(rawPattern);
+      const isExternalPattern = Boolean(extraRef) || rawPattern.startsWith('~/') || path.isAbsolute(rawPattern);
       let globRoot = task.workspace;
-      let globPattern = call.args.pattern;
+      let globPattern = rawPattern || '**/*';
       let prefix = '';
-      if (extraRef) {
-        const targetScope = await resolveTaskTargetRoot(task, call.args.pattern, { writing: false });
+      if (isExternalPattern) {
+        const targetScope = await resolveTaskTargetRoot(task, rawPattern, { writing: false });
         globRoot = targetScope.root;
         globPattern = targetScope.relPath || '**/*';
-        prefix = `@extra/${targetScope.grant.alias}/`;
+        prefix = targetScope.isExtra ? `@extra/${targetScope.grant.alias}/` : '';
       } else {
         await resolveTaskTargetRoot(task, '', { writing: false });
       }
@@ -1285,21 +1289,14 @@ export class Broker {
         } else {
           const rawPath = String(call.args.path || '').trim();
           if (!rawPath) {
-            result = { ok: false, error: { code: 'INVALID_TOOL', message: `ui.open target="${target}" requires a workspace-relative path.` } };
+            result = { ok: false, error: { code: 'INVALID_TOOL', message: `ui.open target="${target}" requires a file path.` } };
           } else {
-            // If the model supplied an absolute path inside the current workspace, normalize it to workspace-relative.
-            let candidatePath = rawPath;
-            if (path.isAbsolute(candidatePath)) {
-              const wsReal = await fs.realpath(task.workspace).catch(() => path.resolve(task.workspace));
-              const resolvedAbs = path.resolve(candidatePath);
-              if (resolvedAbs.startsWith(wsReal + path.sep)) {
-                candidatePath = path.relative(wsReal, resolvedAbs).split(path.sep).join('/');
-              }
-            }
-            const inspected = await scopedPath(task.workspace, candidatePath, { withStat: true });
-            const relative = candidatePath.replace(/^(?:\.\/)+/, '');
+            const targetScope = await resolveTaskTargetRoot(task, rawPath, { writing: false });
+            const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
+            const cleanedRel = targetScope.relPath.replace(/^(?:\.\/)+/, '');
+            const relative = targetScope.isExtra ? `@extra/${targetScope.grant.alias}/${cleanedRel}` : cleanedRel;
             if (!inspected?.stat || !inspected.stat.isFile()) {
-              result = { ok: false, error: { code: 'ENOENT', message: `File not found in workspace: ${relative}` } };
+              result = { ok: false, error: { code: 'ENOENT', message: `File not found: ${relative}` } };
             } else {
               const line = Number.isInteger(call.args.line) && call.args.line > 0 ? call.args.line : null;
               const title = typeof call.args.title === 'string' && call.args.title.trim() ? call.args.title.trim().slice(0, 120) : relative;
@@ -1419,7 +1416,8 @@ export class Broker {
     if (['repo.write', 'repo.patch'].includes(operation.name) && operation.postHash) {
       const task = this.store.requireTask(operation.taskId);
       try {
-        const inspected = await scopedPath(task.workspace, operation.args.path, { writing: true, withStat: true });
+        const targetScope = await resolveTaskTargetRoot(task, operation.args.path, { writing: true });
+        const inspected = await scopedPath(targetScope.root, targetScope.relPath, { writing: true, withStat: true });
         const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
         const hash = data === null ? null : sha256(data);
         if (hash === operation.postHash) {
@@ -1433,7 +1431,8 @@ export class Broker {
     } else if (operation.name === 'repo.delete' && operation.preHash) {
       const task = this.store.requireTask(operation.taskId);
       try {
-        const inspected = await scopedPath(task.workspace, operation.args.path, { writing: true, withStat: true });
+        const targetScope = await resolveTaskTargetRoot(task, operation.args.path, { writing: true });
+        const inspected = await scopedPath(targetScope.root, targetScope.relPath, { writing: true, withStat: true });
         const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
         if (data === null) {
           operation.status = 'succeeded';
@@ -1446,8 +1445,10 @@ export class Broker {
     } else if (operation.name === 'repo.move' && operation.preHash && operation.postHash) {
       const task = this.store.requireTask(operation.taskId);
       try {
-        const src = await scopedPath(task.workspace, operation.args.from, { writing: true, withStat: true });
-        const dst = await scopedPath(task.workspace, operation.args.to, { writing: true, withStat: true });
+        const fromScope = await resolveTaskTargetRoot(task, operation.args.from, { writing: true });
+        const toScope = await resolveTaskTargetRoot(task, operation.args.to, { writing: true });
+        const src = await scopedPath(fromScope.root, fromScope.relPath, { writing: true, withStat: true });
+        const dst = await scopedPath(toScope.root, toScope.relPath, { writing: true, withStat: true });
         const caseOnly = operation.args.from.toLowerCase() === operation.args.to.toLowerCase() && path.dirname(src.target) === path.dirname(dst.target);
         if (caseOnly) {
           const dirEntries = await fs.readdir(path.dirname(src.target));
