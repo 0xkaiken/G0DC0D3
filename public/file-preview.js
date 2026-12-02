@@ -65,16 +65,7 @@ function renderDocumentPreview(pane, name, source) {
   const extension = name.split('.').pop().toLowerCase();
   const text = source.slice(0, 160000);
   if (['md', 'markdown'].includes(extension)) {
-    const sections = text.split(/(```[\s\S]*?(?:```|$))/g);
-    pane.innerHTML = sections
-      .map((section) => {
-        if (!section.startsWith('```')) return messageMarkdown(section);
-        const match = /^```([^\n]*)\n([\s\S]*?)(?:```$|$)/.exec(section);
-        return match
-          ? '<pre><code>' + highlightCode(match[2], match[1].trim()) + '</code></pre>'
-          : messageEscape(section);
-      })
-      .join('');
+    pane.innerHTML = formatMessageBody(text, true, { cache: false, fileCards: false });
   } else if (extension === 'csv' || extension === 'tsv') {
     pane.innerHTML = tabularPreview(text, extension === 'tsv' ? '\t' : ',');
   } else if (extension === 'html' || extension === 'htm') {

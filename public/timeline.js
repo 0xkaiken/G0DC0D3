@@ -459,10 +459,15 @@ function conversationWork(events, openDetails) {
 const userClosedDetails = new Set();
 
 function liveTurnAnchor(task, turnEvents, previous) {
+  const followup = task.followups?.findLast(item => item.contractVersion === task.contractVersion);
+  const boundary = Date.parse(followup?.createdAt || '');
   const anchor = Number(previous?.dataset?.turnStarted || 0);
-  if (anchor > 0 && previous?.dataset?.conversationTurn === `${task.id}:${task.contractVersion || 1}`) return anchor;
+  if (anchor > 0 && (!Number.isFinite(boundary) || anchor >= boundary) && previous?.dataset?.conversationTurn === `${task.id}:${task.contractVersion || 1}`) return anchor;
   const started = Date.parse(turnEvents[0]?.time || '');
   const updated = Date.parse(task.updatedAt || '');
+  // A task-summary poll can arrive before its new events. Never latch that
+  // reply's clock to old conversation history while the event fetch catches up.
+  if (Number.isFinite(boundary) && (!Number.isFinite(started) || started < boundary)) return boundary;
   return Number.isFinite(started) ? started : (streamTurnStartedAt || (Number.isFinite(updated) ? updated : Date.now()));
 }
 
@@ -692,7 +697,9 @@ function renderTimeline(events, total, task) {
             ? toolPhaseLabel(streamToolName).replace(/…$/, '')
             : recent?.type === 'tool.started'
               ? toolPhaseLabel(recent.data?.name || 'tool').replace(/…$/, '')
-              : task.recoveries
+              : streamTaskId === task.id && streamText
+                ? 'Responding'
+              : task.status === 'recovering'
                 ? `Recovering${activeProvLabel ? ` · ${activeProvLabel}` : ''}`
                 : 'Thinking';
 

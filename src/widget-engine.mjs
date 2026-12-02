@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { planWidgetRequest, WIDGET_CAPABILITY_INSTRUCTIONS } from './widget-contract.mjs';
 import { veniceEndpoint } from './venice-catalog.mjs';
 import { checkProviderPrivacyAllowed } from './privacy.mjs';
 
@@ -272,9 +273,8 @@ export function sanitizeWidgetSpec(raw, fallbackPrompt = '') {
   } else if (kind === 'fx') {
     config.base = normalizeCurrency(cfg.base || cfg.from, 'USD');
     config.target = normalizeCurrency(cfg.target || cfg.to, config.base === 'EUR' ? 'USD' : 'EUR');
-    if (config.target === config.base) config.target = config.base === 'USD' ? 'EUR' : 'USD';
     const amt = Number(cfg.amount);
-    config.amount = Number.isFinite(amt) && amt > 0 && amt <= 1e9 ? amt : 1;
+    config.amount = Number.isFinite(amt) && amt >= 0 && amt <= 1e9 ? amt : 1;
     if (!value) value = 'Loading…';
     if (!sub) sub = `${config.base} → ${config.target} live`;
   } else if (kind === 'github_repo') {
@@ -289,8 +289,10 @@ export function sanitizeWidgetSpec(raw, fallbackPrompt = '') {
     if (!value) value = 'Loading…';
     if (!sub) sub = config.query ? `HN · ${config.query}` : 'Hacker News top';
   } else if (kind === 'pomodoro') {
-    config.minutes = Math.max(1, Math.min(180, Math.round(Number(cfg.minutes) || 25)));
-    if (!value) value = `${String(config.minutes).padStart(2, '0')}:00`;
+    const seconds = Number(cfg.seconds ?? Number(cfg.minutes ?? 25) * 60);
+    config.seconds = Math.min(10800, Math.max(1, Number.isFinite(seconds) ? Math.round(seconds) : 1500));
+    config.minutes = config.seconds / 60;
+    value = `${String(Math.floor(config.seconds / 60)).padStart(2, '0')}:${String(config.seconds % 60).padStart(2, '0')}`;
     if (!sub) sub = 'Click start · dbl-click reset';
   } else if (kind === 'stopwatch') {
     config.elapsedMs = 0;
@@ -437,7 +439,7 @@ export function sanitizeWidgetSpec(raw, fallbackPrompt = '') {
 export function fallbackWidgetFromPrompt(prompt) {
   const s = String(prompt || '').trim();
   const low = s.toLowerCase();
-  const minMatch = low.match(/(\d+)\s*(?:m|min|minute|minutes)\b/);
+  const minMatch = low.match(/(-?\d+(?:\.\d+)?)\s*(?:m|min|minute|minutes)\b/);
 
   // 1. Live Weather
   if (/\b(weather|forecast|temperature|temp|rain|humidity)\b/.test(low) && !/\bconvert(er)?\b/.test(low)) {
@@ -632,7 +634,7 @@ export function fallbackWidgetFromPrompt(prompt) {
   // 10. Pomodoro / countdown timer
   if (/\b(pomodoro|timer|sprint|focus)\b/.test(low)) {
     const minutes = minMatch ? Math.max(1, Math.min(180, Number(minMatch[1]))) : 25;
-    const customLabel = s.replace(/\b(\d+\s*(?:m|min|minute|minutes)|build|make|create|add|a|an|me|my|widget|for|pomodoro|focus)\b/gi, '').replace(/\s+/g, ' ').trim();
+    const customLabel = s.replace(/\b(-?\d+(?:\.\d+)?\s*(?:m|min|minutes?|s|secs?|seconds?|h|hrs?|hours?)|build|make|create|add|a|an|me|my|widget|for|pomodoro|focus)\b/gi, '').replace(/\s+/g, ' ').trim();
     const title = customLabel && !/^timer$/i.test(customLabel) ? titleCase(customLabel).slice(0, 28) : `${minutes}m Focus`;
     return sanitizeWidgetSpec({
       kind: 'pomodoro',
@@ -809,7 +811,7 @@ function isTextCapableProvider(p, privacy) {
 }
 
 function pickWidgetProviders(providers, outboundOpts = {}) {
-  const privacy = outboundOpts?.privacy || null;
+  const privacy = typeof outboundOpts?.getPrivacy === 'function' ? outboundOpts.getPrivacy() : outboundOpts?.privacy || null;
   const list = [];
   const pushUnique = (p) => {
     if (p && isTextCapableProvider(p, privacy) && !list.some(x => x.id === p.id)) list.push(p);
@@ -825,6 +827,10 @@ function pickWidgetProviders(providers, outboundOpts = {}) {
 }
 
 async function callWidgetProvider(provider, systemPrompt, userPrompt, { maxTokens = 1600, signal, outboundOpts = {} } = {}) {
+  const privacy = typeof outboundOpts?.getPrivacy === 'function' ? outboundOpts.getPrivacy() : outboundOpts?.privacy;
+  const gate = checkProviderPrivacyAllowed(provider, privacy);
+  if (!gate.allowed) throw Object.assign(fail(gate.message, 403), { code: gate.code });
+  signal?.throwIfAborted();
   const messages = [
     { role: 'system', content: systemPrompt },
     { role: 'user', content: userPrompt },
@@ -867,9 +873,27 @@ export async function generateHomeWidget(providers, body, outboundOpts = {}) {
   if (!rawPrompt || rawPrompt.length > 800) {
     throw fail('Widget idea must contain between 1 and 800 characters.');
   }
+  const generationEpoch = dataCacheEpoch;
+  const assertCurrent = () => {
+    if (generationEpoch !== dataCacheEpoch) throw fail('Widget generation cancelled because the session was cleared.', 409);
+  };
+  const heuristic = fallbackWidgetFromPrompt(rawPrompt);
+  const plan = planWidgetRequest(rawPrompt, heuristic, body?.answers);
+  if (plan.status !== 'ready') return { ...plan, widget: null, fallback: false };
+  const finalize = raw => {
+    const matches = raw?.kind === plan.kind;
+    const base = matches ? raw : { ...heuristic, kind: plan.kind };
+    const config = { ...(matches ? raw.config : heuristic.kind === plan.kind ? heuristic.config : {}), ...plan.config };
+    const widget = sanitizeWidgetSpec({ ...base, kind: plan.kind, config }, rawPrompt);
+    // Initial live values are never supplied by the language model.
+    if (LIVE_WIDGET_KINDS.has(widget.kind)) widget.value = 'Loading…';
+    if (widget.kind === 'weather') { widget.title = `${widget.config.city} Weather`.slice(0, 40); widget.sub = widget.config.forecastDays > 1 ? `${widget.config.forecastDays}-day forecast` : 'Current conditions'; }
+    return widget;
+  };
+  if (plan.fast) return { status: 'ready', widget: finalize(heuristic), model: 'built-in', fallback: false };
   const candidates = pickWidgetProviders(providers, outboundOpts);
   if (!candidates.length) {
-    return { widget: fallbackWidgetFromPrompt(rawPrompt), model: 'local-fallback', fallback: true };
+    return { status: 'ready', widget: finalize(heuristic), model: 'local-fallback', fallback: true };
   }
   const todayIso = new Date().toISOString().slice(0, 10);
   const systemPrompt = [
@@ -878,7 +902,7 @@ export async function generateHomeWidget(providers, body, outboundOpts = {}) {
     'Return ONLY raw valid JSON (no markdown fences, no commentary) with shape:',
     '{"title":"2-3 crisp words","kind":"<one of the 18 kinds below>","icon":"1 minimal unicode glyph","value":"short initial display","sub":"short hint","config":{...}}',
     'LIVE DATA WIDGETS (the app fetches REAL live data for these automatically — ALWAYS use them for live info, NEVER prompt_shortcut!):',
-    '1. weather: {"city":"City Name","unit":"F|C"} — real live weather! If user says "weather tracker" with no city, default to {"city":"San Francisco","unit":"F"} (they can click to change city). For non-US cities use "C".',
+    '1. weather: {"city":"user-provided city","unit":"F|C","forecastDays":3} — current modeled weather plus 1–14 daily forecasts. Never infer a user location.',
     '2. crypto: {"symbols":["BTC","ETH"]} — real live crypto prices & 24h change (1-3 ticker symbols).',
     '3. stock: {"symbols":["NVDA","SPY"]} — real live stock/ETF prices & day change (1-3 ticker symbols).',
     '4. fx: {"base":"USD","target":"EUR","amount":1} — real live currency exchange rate.',
@@ -897,38 +921,51 @@ export async function generateHomeWidget(providers, body, outboundOpts = {}) {
     '16. quote: {"quotes":[{"text":"Short real quote <=90 chars","author":"Name"},...]} — 3-5 cycling quotes.',
     '17. prompt_shortcut: {"prompt":"complete actionable prompt"} — ONLY for AI/agent workflow launchers (e.g. code audit, !SMOKE, git diff review).',
     '18. note: {"text":"Pinned note text"} — editable pinned note (only if nothing more specialized fits).',
+    WIDGET_CAPABILITY_INSTRUCTIONS,
+    `Validated request: ${JSON.stringify({ kind: plan.kind, requiredConfig: plan.config })}. Preserve these fields.`,
   ].join('\n');
 
   for (const provider of candidates) {
     const signal = AbortSignal.timeout(25000);
     try {
+      assertCurrent();
       const result = await callWidgetProvider(provider, systemPrompt, rawPrompt, {
         maxTokens: 1600,
         signal,
         outboundOpts,
       });
+      assertCurrent();
+      const currentPrivacy = typeof outboundOpts?.getPrivacy === 'function' ? outboundOpts.getPrivacy() : outboundOpts?.privacy;
+      if (!checkProviderPrivacyAllowed(provider, currentPrivacy).allowed) continue;
       if (!result || result.type === 'error' || !result.text) continue;
       const parsed = extractJsonObject(result.text);
-      const widget = sanitizeWidgetSpec(parsed, rawPrompt);
+      if (parsed.status === 'needs_input' || parsed.status === 'unsupported') {
+        return { status: parsed.status, widget: null, message: String(parsed.message || 'Please describe the missing requirement.').slice(0, 400), fallback: false };
+      }
+      if (!VALID_WIDGET_KINDS.has(parsed.kind)) continue;
+      const widget = finalize(parsed);
       // Guardrail: if the LLM still tried to punt an obvious live-data request to prompt_shortcut/note, upgrade via smart parser.
       const low = rawPrompt.toLowerCase();
       if ((widget.kind === 'prompt_shortcut' || widget.kind === 'note')
         && /\b(weather|forecast|temperature|btc|bitcoin|eth|ethereum|crypto|stock|stocks|ticker|nvda|aapl|exchange rate|forex|hacker news|github\.com\/)\b/.test(low)) {
         const upgraded = fallbackWidgetFromPrompt(rawPrompt);
         if (LIVE_WIDGET_KINDS.has(upgraded.kind)) {
-          return { widget: upgraded, model: `${provider.label || provider.model || provider.id} (upgraded)`, fallback: false };
+          return { status: 'ready', widget: finalize(upgraded), model: `${provider.label || provider.model || provider.id} (upgraded)`, fallback: false };
         }
       }
-      return { widget, model: provider.label || provider.model || provider.id, fallback: false };
+      return { status: 'ready', widget, model: provider.label || provider.model || provider.id, fallback: false };
     } catch {
+      assertCurrent();
       // Try next candidate provider before local fallback.
     }
   }
-  return { widget: fallbackWidgetFromPrompt(rawPrompt), model: 'local-fallback', fallback: true };
+  return { status: 'ready', widget: finalize(heuristic), model: 'local-fallback', fallback: true };
 }
 
 // ── Live Data Proxy (SSRF-safe, cached, privacy-aware) ─────────────────────
 const dataCache = new Map();
+let dataCacheEpoch = 0;
+export function clearWidgetDataCache() { dataCache.clear(); dataCacheEpoch++; }
 const MAX_CACHE_ENTRIES = 128;
 
 function getCached(key) {
@@ -949,32 +986,46 @@ function setCached(key, value, ttlMs) {
   dataCache.set(key, { value, expiresAt: Date.now() + ttlMs });
 }
 
-async function fetchJson(url, { timeoutMs = 8000, headers = {} } = {}) {
+function widgetPrivacyBlocked(outboundOpts) {
+  const privacy = typeof outboundOpts?.getPrivacy === 'function' ? outboundOpts.getPrivacy() : outboundOpts?.privacy;
+  return privacy?.localOnly === true || privacy?.settings?.localOnly === true
+    || privacy?.mode === 'local_only' || privacy?.settings?.mode === 'local_only';
+}
+
+async function fetchJson(url, { timeoutMs = 8000, headers = {}, assertAllowed = () => {}, signal } = {}) {
+  assertAllowed();
   const res = await fetch(url, {
     method: 'GET',
     headers: { 'User-Agent': 'G0DC0D3-Widget/0.3.6', Accept: 'application/json', ...headers },
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
+    redirect: 'error',
   });
+  assertAllowed();
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  const data = await res.json();
+  assertAllowed();
+  return data;
 }
 
-async function fetchWeatherData(config) {
-  const city = cleanCityName(config?.city || 'San Francisco') || 'San Francisco';
+const finiteWidgetNumber = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
+
+async function fetchWeatherData(config, request, assertAllowed) {
+  const city = cleanCityName(config?.city || '');
+  if (!city) throw fail('Choose a city before requesting weather data.');
   const unit = String(config?.unit || 'F').toUpperCase() === 'C' ? 'C' : 'F';
   const forecastDays = Math.min(14, Math.max(1, Math.round(Number(config?.forecastDays ?? config?.forecast_days) || 1)));
   const cacheKey = `weather:${city.toLowerCase()}:${unit}:${forecastDays}`;
   const cached = getCached(cacheKey);
   if (cached) return cached;
 
-  const geo = await fetchJson(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=5&language=en&format=json`);
+  const geo = await request(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=5&language=en&format=json`);
   let loc = Array.isArray(geo?.results) ? geo.results[0] : null;
   if (!loc && city.includes(' ')) {
     // Handle "Austin Texas" or "Portland Oregon" without comma by geocoding the city part and matching admin1/country
     const parts = city.split(/[,\s]+/).filter(Boolean);
     const tail = parts.slice(1).join(' ').toLowerCase();
     const head = parts[0];
-    const geo2 = await fetchJson(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(head)}&count=8&language=en&format=json`);
+    const geo2 = await request(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(head)}&count=8&language=en&format=json`);
     const list = Array.isArray(geo2?.results) ? geo2.results : [];
     loc = list.find(r => {
       const hay = `${r.admin1 || ''} ${r.country || ''} ${r.country_code || ''}`.toLowerCase();
@@ -986,50 +1037,51 @@ async function fetchWeatherData(config) {
   }
   const tempUnit = unit === 'C' ? 'celsius' : 'fahrenheit';
   const windUnit = unit === 'C' ? 'kmh' : 'mph';
-  const wx = await fetchJson(
+  const wx = await request(
     `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}`
     + `&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day`
     + `&daily=temperature_2m_max,temperature_2m_min,weather_code&temperature_unit=${tempUnit}&wind_speed_unit=${windUnit}&timezone=auto&forecast_days=${forecastDays}`
   );
   const cur = wx?.current || {};
   const daily = wx?.daily || {};
-  const wmo = WMO_CODES[Number(cur.weather_code)] || ['⛅', 'Fair'];
+  const wmo = finiteWidgetNumber(cur.weather_code) ? WMO_CODES[Number(cur.weather_code)] || ['?', 'Unavailable'] : ['?', 'Unavailable'];
   const icon = (Number(cur.weather_code) === 0 && cur.is_day === 0) ? '☾' : wmo[0];
   const dailyDates = Array.isArray(daily.time) ? daily.time : [];
   const forecast = forecastDays > 1
     ? dailyDates.slice(0, forecastDays).map((date, idx) => {
-        const dayWmo = WMO_CODES[Number(daily.weather_code?.[idx])] || ['⛅', 'Fair'];
+        const dayWmo = finiteWidgetNumber(daily.weather_code?.[idx]) ? WMO_CODES[Number(daily.weather_code[idx])] || ['?', 'Unavailable'] : ['?', 'Unavailable'];
         return {
           date,
           icon: dayWmo[0],
           condition: dayWmo[1],
-          high: Number.isFinite(Number(daily.temperature_2m_max?.[idx])) ? Math.round(Number(daily.temperature_2m_max[idx])) : null,
-          low: Number.isFinite(Number(daily.temperature_2m_min?.[idx])) ? Math.round(Number(daily.temperature_2m_min[idx])) : null,
+          high: finiteWidgetNumber(daily.temperature_2m_max?.[idx]) ? Math.round(Number(daily.temperature_2m_max[idx])) : null,
+          low: finiteWidgetNumber(daily.temperature_2m_min?.[idx]) ? Math.round(Number(daily.temperature_2m_min[idx])) : null,
         };
       })
     : undefined;
   const result = {
     city: loc.name || city,
     region: loc.admin1 || loc.country_code || '',
-    temp: Math.round(Number(cur.temperature_2m)),
-    feelsLike: Math.round(Number(cur.apparent_temperature ?? cur.temperature_2m)),
+    temp: finiteWidgetNumber(cur.temperature_2m) ? Math.round(Number(cur.temperature_2m)) : null,
+    feelsLike: finiteWidgetNumber(cur.apparent_temperature ?? cur.temperature_2m) ? Math.round(Number(cur.apparent_temperature ?? cur.temperature_2m)) : null,
     unit,
     icon,
     condition: wmo[1],
-    high: Number.isFinite(Number(daily.temperature_2m_max?.[0])) ? Math.round(Number(daily.temperature_2m_max[0])) : null,
-    low: Number.isFinite(Number(daily.temperature_2m_min?.[0])) ? Math.round(Number(daily.temperature_2m_min[0])) : null,
-    humidity: Number.isFinite(Number(cur.relative_humidity_2m)) ? Math.round(Number(cur.relative_humidity_2m)) : null,
-    wind: Number.isFinite(Number(cur.wind_speed_10m)) ? Math.round(Number(cur.wind_speed_10m)) : null,
+    high: finiteWidgetNumber(daily.temperature_2m_max?.[0]) ? Math.round(Number(daily.temperature_2m_max[0])) : null,
+    low: finiteWidgetNumber(daily.temperature_2m_min?.[0]) ? Math.round(Number(daily.temperature_2m_min[0])) : null,
+    humidity: finiteWidgetNumber(cur.relative_humidity_2m) ? Math.round(Number(cur.relative_humidity_2m)) : null,
+    wind: finiteWidgetNumber(cur.wind_speed_10m) ? Math.round(Number(cur.wind_speed_10m)) : null,
     windUnit: unit === 'C' ? 'km/h' : 'mph',
     forecastDays,
     ...(forecast ? { forecast } : {}),
     updatedAt: new Date().toISOString(),
   };
+  assertAllowed();
   setCached(cacheKey, result, 5 * 60 * 1000);
   return result;
 }
 
-async function fetchCryptoData(config) {
+async function fetchCryptoData(config, request, assertAllowed) {
   const raw = Array.isArray(config?.symbols) ? config.symbols : ['BTC'];
   const symbols = [...new Set(raw.map(normalizeCryptoSymbol).filter(Boolean))].slice(0, 3);
   if (!symbols.length) throw fail('At least one crypto symbol is required.');
@@ -1041,14 +1093,14 @@ async function fetchCryptoData(config) {
   let quotes = [];
   try {
     const ids = idPairs.map(([, id]) => id).join(',');
-    const cg = await fetchJson(`https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(ids)}&vs_currencies=usd&include_24hr_change=true`);
+    const cg = await request(`https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(ids)}&vs_currencies=usd&include_24hr_change=true`);
     for (const [sym, id] of idPairs) {
       const row = cg?.[id];
-      if (row && Number.isFinite(Number(row.usd))) {
+      if (row && finiteWidgetNumber(row.usd)) {
         quotes.push({
           symbol: sym,
           price: Number(row.usd),
-          change24h: Number.isFinite(Number(row.usd_24h_change)) ? Number(row.usd_24h_change) : null,
+          change24h: finiteWidgetNumber(row.usd_24h_change) ? Number(row.usd_24h_change) : null,
         });
       }
     }
@@ -1058,18 +1110,19 @@ async function fetchCryptoData(config) {
   const missing = symbols.filter(sym => !quotes.some(q => q.symbol === sym));
   for (const sym of missing) {
     try {
-      const cb = await fetchJson(`https://api.coinbase.com/v2/prices/${encodeURIComponent(sym)}-USD/spot`, { timeoutMs: 5000 });
+      const cb = await request(`https://api.coinbase.com/v2/prices/${encodeURIComponent(sym)}-USD/spot`, { timeoutMs: 5000 });
       const amt = Number(cb?.data?.amount);
-      if (Number.isFinite(amt)) quotes.push({ symbol: sym, price: amt, change24h: null });
+      if (finiteWidgetNumber(cb?.data?.amount)) quotes.push({ symbol: sym, price: amt, change24h: null });
     } catch {}
   }
   if (!quotes.length) throw fail(`Could not fetch live crypto prices for ${symbols.join(', ')}.`, 502);
   const result = { quotes, updatedAt: new Date().toISOString() };
+  assertAllowed();
   setCached(cacheKey, result, 60 * 1000);
   return result;
 }
 
-async function fetchStockData(config) {
+async function fetchStockData(config, request, assertAllowed) {
   const raw = Array.isArray(config?.symbols) ? config.symbols : ['SPY'];
   const symbols = [...new Set(raw.map(normalizeStockSymbol).filter(Boolean))].slice(0, 3);
   if (!symbols.length) throw fail('At least one stock ticker is required.');
@@ -1080,23 +1133,24 @@ async function fetchStockData(config) {
   const quotes = [];
   for (const sym of symbols) {
     try {
-      const yf = await fetchJson(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=2d`, { timeoutMs: 6000 });
+      const yf = await request(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=2d`, { timeoutMs: 6000 });
       const meta = yf?.chart?.result?.[0]?.meta;
       const price = Number(meta?.regularMarketPrice);
       const prev = Number(meta?.chartPreviousClose ?? meta?.previousClose);
-      if (Number.isFinite(price)) {
-        const changePct = (Number.isFinite(prev) && prev > 0) ? ((price - prev) / prev) * 100 : null;
-        quotes.push({ symbol: sym, price, changePct, currency: meta?.currency || 'USD' });
+      if (finiteWidgetNumber(meta?.regularMarketPrice)) {
+        const changePct = (finiteWidgetNumber(meta?.chartPreviousClose ?? meta?.previousClose) && prev > 0) ? ((price - prev) / prev) * 100 : null;
+        quotes.push({ symbol: sym, price, changePct, currency: typeof meta?.currency === 'string' ? meta.currency.slice(0, 8) : '' });
       }
     } catch {}
   }
   if (!quotes.length) throw fail(`Could not fetch live stock quote for ${symbols.join(', ')}.`, 502);
   const result = { quotes, updatedAt: new Date().toISOString() };
+  assertAllowed();
   setCached(cacheKey, result, 60 * 1000);
   return result;
 }
 
-async function fetchFxData(config) {
+async function fetchFxData(config, request, assertAllowed) {
   const rawBase = String(config?.base ?? 'USD').trim().toUpperCase();
   const rawTarget = String(config?.target ?? (rawBase === 'EUR' ? 'USD' : 'EUR')).trim().toUpperCase();
   if (!/^[A-Z]{3}$/.test(rawBase) || !/^[A-Z]{3}$/.test(rawTarget)) {
@@ -1104,34 +1158,36 @@ async function fetchFxData(config) {
   }
   const base = rawBase;
   const target = rawTarget;
-  const amount = Number.isFinite(Number(config?.amount)) && Number(config.amount) > 0 ? Number(config.amount) : 1;
+  const amount = finiteWidgetNumber(config?.amount) && Number(config.amount) >= 0 ? Number(config.amount) : 1;
+  if (base === target) return { base, target, rate: 1, amount, converted: amount, updatedAt: new Date().toISOString() };
   const cacheKey = `fx:${base}:${target}`;
   let rateObj = getCached(cacheKey);
   if (!rateObj) {
     let rate = null;
     try {
-      const fr = await fetchJson(`https://api.frankfurter.app/latest?from=${base}&to=${target}`, { timeoutMs: 6000 });
-      if (Number.isFinite(Number(fr?.rates?.[target]))) rate = Number(fr.rates[target]);
+      const fr = await request(`https://api.frankfurter.app/latest?from=${base}&to=${target}`, { timeoutMs: 6000 });
+      if (finiteWidgetNumber(fr?.rates?.[target])) rate = Number(fr.rates[target]);
     } catch {}
     if (rate === null) {
-      const er = await fetchJson(`https://open.er-api.com/v6/latest/${base}`, { timeoutMs: 6000 });
-      if (Number.isFinite(Number(er?.rates?.[target]))) rate = Number(er.rates[target]);
+      const er = await request(`https://open.er-api.com/v6/latest/${base}`, { timeoutMs: 6000 });
+      if (finiteWidgetNumber(er?.rates?.[target])) rate = Number(er.rates[target]);
     }
     if (rate === null) throw fail(`Could not fetch live FX rate for ${base}/${target}.`, 502);
     rateObj = { base, target, rate, updatedAt: new Date().toISOString() };
+    assertAllowed();
     setCached(cacheKey, rateObj, 10 * 60 * 1000);
   }
   return { ...rateObj, amount, converted: rateObj.rate * amount };
 }
 
-async function fetchGithubRepoData(config) {
+async function fetchGithubRepoData(config, request, assertAllowed) {
   const repo = normalizeRepoSlug(config?.repo || '');
   if (!repo) throw fail('Provide a valid GitHub repo slug like owner/repo.');
   const cacheKey = `gh:${repo.toLowerCase()}`;
   const cached = getCached(cacheKey);
   if (cached) return cached;
 
-  const data = await fetchJson(`https://api.github.com/repos/${repo}`, {
+  const data = await request(`https://api.github.com/repos/${repo}`, {
     timeoutMs: 7000,
     headers: { Accept: 'application/vnd.github+json' },
   });
@@ -1145,11 +1201,12 @@ async function fetchGithubRepoData(config) {
     url: data.html_url || `https://github.com/${repo}`,
     updatedAt: new Date().toISOString(),
   };
+  assertAllowed();
   setCached(cacheKey, result, 5 * 60 * 1000);
   return result;
 }
 
-async function fetchFeedData(config) {
+async function fetchFeedData(config, request, assertAllowed) {
   const query = String(config?.query || '').replace(/[<>"'`]/g, '').trim().slice(0, 60);
   const limit = Math.max(1, Math.min(4, Number(config?.limit) || 3));
   const cacheKey = `hn:${query.toLowerCase()}:${limit}`;
@@ -1158,14 +1215,14 @@ async function fetchFeedData(config) {
 
   let hits = [];
   if (query) {
-    const res = await fetchJson(`https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(query)}&tags=story&numericFilters=points>25&hitsPerPage=${limit + 2}`, { timeoutMs: 7000 });
+    const res = await request(`https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(query)}&tags=story&numericFilters=points>25&hitsPerPage=${limit + 2}`, { timeoutMs: 7000 });
     hits = Array.isArray(res?.hits) ? res.hits : [];
     if (hits.length < limit) {
-      const res2 = await fetchJson(`https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(query)}&tags=story&hitsPerPage=${limit + 2}`, { timeoutMs: 7000 });
+      const res2 = await request(`https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(query)}&tags=story&hitsPerPage=${limit + 2}`, { timeoutMs: 7000 });
       if (Array.isArray(res2?.hits) && res2.hits.length > hits.length) hits = res2.hits;
     }
   } else {
-    const res = await fetchJson(`https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=${limit + 2}`, { timeoutMs: 7000 });
+    const res = await request(`https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=${limit + 2}`, { timeoutMs: 7000 });
     hits = Array.isArray(res?.hits) ? res.hits : [];
   }
   const items = hits
@@ -1179,6 +1236,7 @@ async function fetchFeedData(config) {
         : `https://news.ycombinator.com/item?id=${encodeURIComponent(String(h.objectID || ''))}`,
     }));
   const result = { source: 'Hacker News', query, items, updatedAt: new Date().toISOString() };
+  assertAllowed();
   setCached(cacheKey, result, 3 * 60 * 1000);
   return result;
 }
@@ -1189,21 +1247,15 @@ export async function fetchWidgetData(body, outboundOpts = {}) {
   if (!LIVE_WIDGET_KINDS.has(kind)) {
     throw fail(`Widget kind "${kind || 'unknown'}" does not use live data.`, 400);
   }
-  const privacy = typeof outboundOpts?.getPrivacy === 'function' ? outboundOpts.getPrivacy() : outboundOpts?.privacy;
-  const isLocalOnly = Boolean(
-    privacy?.localOnly === true
-    || privacy?.settings?.localOnly === true
-    || privacy?.mode === 'local_only'
-    || privacy?.settings?.mode === 'local_only'
-  );
-  if (isLocalOnly) {
-    return {
-      ok: false,
-      blocked: true,
-      code: 'PRIVACY_LOCAL_ONLY',
-      error: 'Local-Only privacy mode blocks live web feeds.',
-    };
-  }
+  const cacheEpoch = dataCacheEpoch;
+  const blocked = () => ({ ok: false, blocked: true, code: 'PRIVACY_LOCAL_ONLY', error: 'Local-Only privacy mode blocks live web feeds.' });
+  const assertAllowed = () => {
+    if (cacheEpoch !== dataCacheEpoch) throw new Error('Widget refresh cancelled because the session was cleared.');
+    if (widgetPrivacyBlocked(outboundOpts)) throw Object.assign(new Error(blocked().error), { code: 'PRIVACY_LOCAL_ONLY' });
+    outboundOpts.signal?.throwIfAborted();
+  };
+  if (widgetPrivacyBlocked(outboundOpts)) return blocked();
+  const request = (url, options = {}) => fetchJson(url, { ...options, assertAllowed, signal: outboundOpts.signal });
   if (body?.forceRefresh) {
     // Allow explicit manual refresh to bypass cache for this specific key prefix
     for (const k of [...dataCache.keys()]) {
@@ -1213,15 +1265,18 @@ export async function fetchWidgetData(body, outboundOpts = {}) {
     }
   }
   try {
+    assertAllowed();
     let data;
-    if (kind === 'weather') data = await fetchWeatherData(config);
-    else if (kind === 'crypto') data = await fetchCryptoData(config);
-    else if (kind === 'stock') data = await fetchStockData(config);
-    else if (kind === 'fx') data = await fetchFxData(config);
-    else if (kind === 'github_repo') data = await fetchGithubRepoData(config);
-    else if (kind === 'feed') data = await fetchFeedData(config);
+    if (kind === 'weather') data = await fetchWeatherData(config, request, assertAllowed);
+    else if (kind === 'crypto') data = await fetchCryptoData(config, request, assertAllowed);
+    else if (kind === 'stock') data = await fetchStockData(config, request, assertAllowed);
+    else if (kind === 'fx') data = await fetchFxData(config, request, assertAllowed);
+    else if (kind === 'github_repo') data = await fetchGithubRepoData(config, request, assertAllowed);
+    else if (kind === 'feed') data = await fetchFeedData(config, request, assertAllowed);
+    assertAllowed();
     return { ok: true, kind, data };
   } catch (err) {
+    if (err?.code === 'PRIVACY_LOCAL_ONLY' || widgetPrivacyBlocked(outboundOpts)) return blocked();
     return {
       ok: false,
       error: err?.message || `Could not refresh ${kind} data.`,

@@ -1380,6 +1380,7 @@ const homeDashState = (() => {
     return {
       presets: Array.isArray(saved.presets) ? saved.presets : [],
       custom: Array.isArray(saved.custom) ? saved.custom : [],
+      timerState: saved.timerState && typeof saved.timerState === 'object' ? saved.timerState : {},
       customHeadline: typeof saved.customHeadline === 'string' ? saved.customHeadline : '',
       scratchpad: typeof saved.scratchpad === 'string' ? saved.scratchpad : '',
       presetWeather: saved.presetWeather && typeof saved.presetWeather === 'object'
@@ -1408,15 +1409,85 @@ const homeDashState = (() => {
     };
   }
 })();
-const homeDashTimers = new Map();
+const homeDashTimers = new Map(Object.entries(homeDashState.timerState || {}).filter(([id, st]) =>
+  (id === 'preset-focus' && homeDashState.presets.includes('focus') || homeDashState.custom.some(w => w.id === id && w.kind === 'pomodoro'))
+  && st && Number.isFinite(st.remainingMs) && st.remainingMs >= 0 && st.remainingMs <= 10800000
+).map(([id, st]) => [id, { remainingMs: st.remainingMs, remaining: Math.ceil(st.remainingMs / 1000), running: st.running === true && Number.isFinite(st.deadlineMs), deadlineMs: st.deadlineMs }]));
 const homeDashStopwatches = new Map();
 const homeDashBreathing = new Map();
 const homeDashLive = new Map();
 let homeDashLiveSeq = 0;
+let homeDashBuildSeq = 0;
 let homeDashTick = null;
 
 function saveHomeDashState() {
+  homeDashState.timerState = Object.fromEntries(homeDashTimers);
   try { localStorage.setItem(HOME_DASH_KEY, JSON.stringify(homeDashState)); } catch {}
+}
+
+function clearHomeDashSession(includeWidgets = false) {
+  homeDashTimers.clear();
+  homeDashStopwatches.clear();
+  homeDashBreathing.clear();
+  homeDashLive.clear();
+  homeDashLiveSeq++;
+  homeDashBuildSeq++;
+  homeDashState.timerState = {};
+  const genBtn = $('#welcome-dash-gen-btn');
+  if (genBtn) genBtn.disabled = false;
+  const genInput = $('#welcome-dash-gen-input');
+  if (genInput) genInput.value = '';
+  const genStatus = $('#welcome-dash-gen-status');
+  if (genStatus) genStatus.textContent = '';
+  if (includeWidgets) {
+    homeDashState.presets = [];
+    homeDashState.custom = [];
+    homeDashState.scratchpad = '';
+    homeDashState.customHeadline = '';
+    homeDashState.presetWeather = { city: 'San Francisco', unit: 'F' };
+    homeDashState.presetTasks = [];
+  }
+  if (homeDashTick) { clearInterval(homeDashTick); homeDashTick = null; }
+  if (includeWidgets) { try { localStorage.removeItem(HOME_DASH_KEY); } catch {} }
+  else saveHomeDashState();
+}
+
+function homeDashTimerSeconds(config) {
+  const value = Number(config?.seconds ?? Number(config?.minutes ?? 25) * 60);
+  return Math.min(10800, Math.max(1, Number.isFinite(value) ? Math.round(value) : 1500));
+}
+
+function advanceHomeDashTimer(st, now = Date.now()) {
+  if (!Number.isFinite(st.remainingMs)) st.remainingMs = Math.max(0, Number(st.remaining) || 0) * 1000;
+  if (st.running) {
+    if (!Number.isFinite(st.deadlineMs) || st.deadlineMs <= 0) st.deadlineMs = now + st.remainingMs;
+    st.remainingMs = Math.min(st.remainingMs, Math.max(0, st.deadlineMs - now));
+  }
+  st.remaining = Math.ceil(st.remainingMs / 1000);
+  const completed = st.running && st.remainingMs === 0;
+  if (completed) { st.running = false; st.deadlineMs = 0; }
+  return completed;
+}
+
+function getHomeDashTimer(id, seconds = 1500) {
+  let st = homeDashTimers.get(id);
+  if (!st) { st = { remaining: seconds, remainingMs: seconds * 1000, running: false, deadlineMs: 0 }; homeDashTimers.set(id, st); }
+  advanceHomeDashTimer(st);
+  return st;
+}
+
+function toggleHomeDashTimer(id, seconds = 1500) {
+  const st = getHomeDashTimer(id, seconds);
+  if (st.remainingMs <= 0) st.remainingMs = seconds * 1000;
+  st.running = !st.running;
+  st.deadlineMs = st.running ? Date.now() + st.remainingMs : 0;
+  st.remaining = Math.ceil(st.remainingMs / 1000);
+  saveHomeDashState();
+}
+
+function resetHomeDashTimer(id, seconds = 1500) {
+  homeDashTimers.set(id, { remaining: seconds, remainingMs: seconds * 1000, running: false, deadlineMs: 0 });
+  saveHomeDashState();
 }
 
 function formatClock(timeZone) {
@@ -1440,12 +1511,14 @@ function formatCountdown(targetIso) {
   return diff === 0 ? 'Reached' : `${d}d ${h}h ${m}m`;
 }
 
-function formatCompactPrice(n) {
+function formatCompactPrice(n, currency = 'USD') {
   const num = Number(n);
-  if (!Number.isFinite(num)) return '—';
-  if (num >= 1000) return `$${num.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
-  if (num >= 1) return `$${num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  return `$${num.toPrecision(4)}`;
+  if (n == null || n === '' || !Number.isFinite(num)) return '—';
+  const amount = Math.abs(num) < 1 && num !== 0 ? num.toPrecision(4) : num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (currency === 'USD') return `$${amount}`;
+  // Preserve the source's currency (including exchange subunits such as GBp).
+  // A missing currency stays explicit rather than silently acquiring a '$'.
+  return `${amount} ${currency || '(currency unavailable)'}`;
 }
 
 function formatCompactCount(n) {
@@ -1456,7 +1529,7 @@ function formatCompactCount(n) {
 }
 
 function formatDeltaBadge(pct) {
-  if (!Number.isFinite(Number(pct))) return '';
+  if (pct == null || pct === '' || !Number.isFinite(Number(pct))) return '';
   const v = Number(pct);
   const cls = v > 0.05 ? 'is-up' : (v < -0.05 ? 'is-down' : 'is-flat');
   const sign = v > 0 ? '+' : '';
@@ -1573,8 +1646,11 @@ function renderRichLiveCard(id, title, icon, kind, config, isPreset) {
       const hl = (d.high != null && d.low != null) ? `H:${d.high}° L:${d.low}°` : '';
       const metaRight = [hl, d.humidity != null ? `${d.humidity}%` : ''].filter(Boolean).join(' · ');
       bodyHtml = `<div class="wd-rich-head"><span class="wd-rich-title"><span aria-hidden="true">${escapeHTML(d.icon || icon)}</span><span>${escapeHTML(title)}</span></span><span class="wd-rich-actions">${unitBtn}${refreshBtn}</span></div>`
-        + `<div class="wd-wx-main"><span class="wd-wx-temp">${escapeHTML(String(d.temp))}°${escapeHTML(d.unit)}</span><span class="wd-wx-cond">${escapeHTML(d.condition)}</span></div>`
-        + `<div class="wd-wx-meta"><button type="button" class="wd-link-btn" data-wd-wx-city="${escapeHTML(id)}" title="Click to change city">${escapeHTML(d.city)}${d.region ? `, ${escapeHTML(d.region)}` : ''} ✎</button><span>${escapeHTML(metaRight)}</span></div>`;
+        + `<div class="wd-wx-main"><span class="wd-wx-temp">${escapeHTML(d.temp == null ? '—' : String(d.temp))}°${escapeHTML(d.unit)}</span><span class="wd-wx-cond">${escapeHTML(d.condition)}</span></div>`
+        + `<div class="wd-wx-meta"><button type="button" class="wd-link-btn" data-wd-wx-city="${escapeHTML(id)}" title="Click to change city">${escapeHTML(d.city)}${d.region ? `, ${escapeHTML(d.region)}` : ''} ✎</button><span>${escapeHTML(metaRight)}</span></div>`
+        + (Array.isArray(d.forecast) && d.forecast.length ? '<div class="wd-forecast-scroll" tabindex="0" role="region" aria-label="Daily weather forecast"><table class="wd-forecast"><thead><tr><th scope="col">Date</th><th scope="col">Weather</th><th scope="col">High</th><th scope="col">Low</th></tr></thead><tbody>' + d.forecast.slice(0, 14).map(day =>
+          `<tr><th scope="row">${escapeHTML(day.date)}</th><td><span aria-hidden="true">${escapeHTML(day.icon || '')}</span> ${escapeHTML(day.condition || 'Unavailable')}</td><td>${day.high == null ? '—' : escapeHTML(String(day.high)) + '°' + escapeHTML(d.unit)}</td><td>${day.low == null ? '—' : escapeHTML(String(day.low)) + '°' + escapeHTML(d.unit)}</td></tr>`
+        ).join('') + '</tbody></table></div>' : '');
     } else if (live?.status === 'error') {
       bodyHtml = `<div class="wd-rich-head"><span class="wd-rich-title"><span aria-hidden="true">${escapeHTML(icon)}</span><span>${escapeHTML(title)}</span></span><span class="wd-rich-actions">${unitBtn}${refreshBtn}</span></div>`
         + `<div class="wd-sub-muted">${escapeHTML(live.error || 'Weather unavailable')}</div>`
@@ -1586,14 +1662,14 @@ function renderRichLiveCard(id, title, icon, kind, config, isPreset) {
   } else if (kind === 'crypto' || kind === 'stock') {
     const syms = Array.isArray(config?.symbols) ? config.symbols : [];
     const rows = live?.status === 'ready' && Array.isArray(live.data?.quotes)
-      ? live.data.quotes.map(q => `<div class="wd-row"><span class="wd-row-sym">${escapeHTML(q.symbol)}</span><span class="wd-row-val">${escapeHTML(formatCompactPrice(q.price))}</span>${formatDeltaBadge(kind === 'crypto' ? q.change24h : q.changePct)}</div>`).join('')
+      ? live.data.quotes.map(q => `<div class="wd-row"><span class="wd-row-sym">${escapeHTML(q.symbol)}</span><span class="wd-row-val">${escapeHTML(formatCompactPrice(q.price, kind === 'stock' ? q.currency ?? '' : 'USD'))}</span>${formatDeltaBadge(kind === 'crypto' ? q.change24h : q.changePct)}</div>`).join('')
       : live?.status === 'error'
         ? `<div class="wd-sub-muted">${escapeHTML(live.error || 'Feed unavailable')}</div>`
         : `<div class="wd-sub-muted">Fetching ${escapeHTML(syms.join(', '))}…</div>`;
     bodyHtml = `<div class="wd-rich-head"><span class="wd-rich-title"><span aria-hidden="true">${escapeHTML(icon)}</span><span>${escapeHTML(title)}</span></span><span class="wd-rich-actions">${refreshBtn}</span></div><div class="wd-rows">${rows}</div>`;
   } else if (kind === 'fx') {
     const d = live?.status === 'ready' ? live.data : null;
-    const amt = Number(config?.amount || 1);
+    const amt = Number(config?.amount ?? 1);
     const valLine = d
       ? `<div class="wd-inline-row"><input type="number" class="wd-conv-input" data-wd-fx-amt="${escapeHTML(id)}" value="${escapeHTML(String(amt))}" aria-label="FX amount"> <span class="wd-conv-out">${escapeHTML((d.rate * amt).toFixed(2))} ${escapeHTML(d.target)}</span></div><div class="wd-sub-muted">1 ${escapeHTML(d.base)} = ${escapeHTML(d.rate.toFixed(4))} ${escapeHTML(d.target)}</div>`
       : live?.status === 'error'
@@ -1614,7 +1690,7 @@ function renderRichLiveCard(id, title, icon, kind, config, isPreset) {
       ? items.map(it => `<a class="wd-feed-item" href="${escapeHTML(it.url)}" target="_blank" rel="noopener noreferrer"><span class="wd-feed-title">${escapeHTML(it.title)}</span><span class="wd-feed-pts">▲${escapeHTML(String(it.points || 0))}</span></a>`).join('')
       : live?.status === 'error'
         ? `<div class="wd-sub-muted">${escapeHTML(live.error)}</div>`
-        : `<div class="wd-sub-muted">Fetching stories…</div>`;
+        : `<div class="wd-sub-muted">${live?.status === 'ready' ? 'No matching stories found.' : 'Fetching stories…'}</div>`;
     bodyHtml = `<div class="wd-rich-head"><span class="wd-rich-title"><span aria-hidden="true">${escapeHTML(icon)}</span><span>${escapeHTML(title)}</span></span><span class="wd-rich-actions">${refreshBtn}</span></div><div class="wd-feed-list">${listHtml}</div>`;
   }
 
@@ -1752,7 +1828,7 @@ function renderHomeDashCardData(id) {
     return { id, title: 'Memory & Skills', icon: '⌘', value: `${skillsN} skills`, sub: memN ? `${memN} memories saved` : 'Click to inspect library' };
   }
   if (id === 'focus') {
-    const st = homeDashTimers.get('preset-focus') || { remaining: 25 * 60, running: false };
+    const st = getHomeDashTimer('preset-focus');
     const mm = String(Math.floor(st.remaining / 60)).padStart(2, '0');
     const ss = String(st.remaining % 60).padStart(2, '0');
     return { id, title: 'Focus Sprint', icon: '⏱', value: `${mm}:${ss}`, sub: st.running ? 'Running · click to pause' : 'Click to start · dbl-click reset' };
@@ -1846,7 +1922,7 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
     } else if (cw.kind === 'countdown') {
       value = formatCountdown(cw.config?.targetIso);
     } else if (cw.kind === 'pomodoro') {
-      const st = homeDashTimers.get(cw.id) || { remaining: (cw.config?.minutes || 25) * 60, running: false };
+      const st = getHomeDashTimer(cw.id, homeDashTimerSeconds(cw.config));
       const mm = String(Math.floor(st.remaining / 60)).padStart(2, '0');
       const ss = String(st.remaining % 60).padStart(2, '0');
       value = `${mm}:${ss}`;
@@ -1911,9 +1987,9 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
   if (needsTick && !homeDashTick) {
     homeDashTick = setInterval(() => {
       for (const [, st] of homeDashTimers.entries()) {
-        if (st.running && st.remaining > 0) {
-          st.remaining -= 1;
-          if (st.remaining === 0) { st.running = false; toast('Focus timer complete!'); }
+        if (advanceHomeDashTimer(st)) {
+          saveHomeDashState();
+          toast('Focus timer complete!');
         }
       }
       for (const [wid, st] of homeDashBreathing.entries()) {
@@ -1980,14 +2056,7 @@ function wireHomeDashboard() {
     renderHomeDashboard();
   });
   clearBtn?.addEventListener('click', () => {
-    homeDashState.presets = [];
-    homeDashState.custom = [];
-    homeDashState.customHeadline = '';
-    homeDashTimers.clear();
-    homeDashStopwatches.clear();
-    homeDashBreathing.clear();
-    homeDashLive.clear();
-    saveHomeDashState();
+    clearHomeDashSession(true);
     syncWorkspaceContext();
     renderHomeDashboard();
   });
@@ -2008,9 +2077,14 @@ function wireHomeDashboard() {
     if (!prompt) return;
     if (genBtn) genBtn.disabled = true;
     if (genStatus) genStatus.textContent = 'Building widget…';
+    const buildSeq = ++homeDashBuildSeq;
     try {
       const res = await api('/api/widgets/generate', { method: 'POST', body: JSON.stringify({ prompt }) });
-      if (res?.widget) {
+      if (buildSeq !== homeDashBuildSeq) return;
+      if (res?.status === 'needs_input' || res?.status === 'unsupported') {
+        if (genStatus) genStatus.textContent = res.message || 'Please add more detail to the request.';
+        genInput?.focus();
+      } else if (res?.widget) {
         homeDashState.custom.push(res.widget);
         saveHomeDashState();
         if (genInput) genInput.value = '';
@@ -2021,9 +2095,10 @@ function wireHomeDashboard() {
         renderHomeDashboard();
       }
     } catch (err) {
+      if (buildSeq !== homeDashBuildSeq) return;
       if (genStatus) genStatus.textContent = err?.message || 'Could not build widget.';
     } finally {
-      if (genBtn) genBtn.disabled = false;
+      if (genBtn && buildSeq === homeDashBuildSeq) genBtn.disabled = false;
     }
   });
 
@@ -2046,7 +2121,7 @@ function wireHomeDashboard() {
       if (cw) {
         cw.config = cw.config || {};
         const amt = Number(fxIn.value);
-        cw.config.amount = Number.isFinite(amt) && amt > 0 ? amt : 1;
+        cw.config.amount = Number.isFinite(amt) && amt >= 0 ? amt : 1;
         const live = homeDashLive.get(cw.id);
         const outEl = fxIn.closest('[data-dash-card]')?.querySelector('.wd-conv-out');
         if (outEl && live?.data?.rate) outEl.textContent = `${(live.data.rate * cw.config.amount).toFixed(2)} ${live.data.target}`;
@@ -2244,10 +2319,7 @@ function wireHomeDashboard() {
     if (id === 'conclave') return $('#conclave-toggle-btn')?.click();
     if (id === 'memory') return openSettings('memory');
     if (id === 'focus') {
-      const st = homeDashTimers.get('preset-focus') || { remaining: 25 * 60, running: false };
-      if (st.remaining <= 0) st.remaining = 25 * 60;
-      st.running = !st.running;
-      homeDashTimers.set('preset-focus', st);
+      toggleHomeDashTimer('preset-focus');
       renderHomeDashboard({ tickOnly: true });
       return;
     }
@@ -2271,10 +2343,7 @@ function wireHomeDashboard() {
     const cw = homeDashState.custom.find(w => w.id === id);
     if (!cw) return;
     if (cw.kind === 'pomodoro') {
-      const st = homeDashTimers.get(cw.id) || { remaining: (cw.config?.minutes || 25) * 60, running: false };
-      if (st.remaining <= 0) st.remaining = (cw.config?.minutes || 25) * 60;
-      st.running = !st.running;
-      homeDashTimers.set(cw.id, st);
+      toggleHomeDashTimer(cw.id, homeDashTimerSeconds(cw.config));
       renderHomeDashboard();
     } else if (cw.kind === 'quote' && Array.isArray(cw.config?.quotes) && cw.config.quotes.length > 1) {
       cw.config.index = (Number(cw.config.index || 0) + 1) % cw.config.quotes.length;
@@ -2299,13 +2368,13 @@ function wireHomeDashboard() {
     const card = event.target.closest('[data-dash-card]');
     if (!card) return;
     if (card.dataset.dashCard === 'focus') {
-      homeDashTimers.set('preset-focus', { remaining: 25 * 60, running: false });
+      resetHomeDashTimer('preset-focus');
       renderHomeDashboard({ tickOnly: true });
       return;
     }
     const cw = homeDashState.custom.find(w => w.id === card.dataset.dashCard);
     if (cw?.kind === 'pomodoro') {
-      homeDashTimers.set(cw.id, { remaining: (cw.config?.minutes || 25) * 60, running: false });
+      resetHomeDashTimer(cw.id, homeDashTimerSeconds(cw.config));
       renderHomeDashboard({ tickOnly: true });
     }
   });

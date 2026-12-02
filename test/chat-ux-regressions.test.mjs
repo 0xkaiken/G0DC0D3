@@ -165,3 +165,15 @@ test('send-now UI handles errors without clearing the draft or deleting queued t
   c.api=async()=>({preempted:true});await c.sendQueuedMessageNow(button);
   assert.equal(refreshed,1);assert.match(c.notice,/Redirecting/);
 });
+
+test('a follow-up summary arriving before its events never inherits the old reply clock', () => {
+  const c = { streamTurnStartedAt: 0 }; vm.runInNewContext(fn(timelineSource, 'liveTurnAnchor'), c);
+  const boundary = '2026-01-01T00:10:00Z';
+  const task = { id: 'chat', contractVersion: 2, followups: [{ contractVersion: 2, createdAt: boundary }] };
+  const staleEvents = [{ time: '2026-01-01T00:00:00Z' }];
+  const staleAnchor = { dataset: { turnStarted: String(Date.parse(staleEvents[0].time)), conversationTurn: 'chat:2' } };
+  assert.equal(c.liveTurnAnchor(task, staleEvents, null), Date.parse(boundary));
+  assert.equal(c.liveTurnAnchor(task, staleEvents, staleAnchor), Date.parse(boundary));
+  const stableAnchor = { dataset: { turnStarted: String(Date.parse(boundary)), conversationTurn: 'chat:2' } };
+  assert.equal(c.liveTurnAnchor(task, [{ time: '2026-01-01T00:10:02Z' }], stableAnchor), Date.parse(boundary));
+});

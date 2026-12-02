@@ -160,6 +160,9 @@ export class RuntimeSubagentsConclaveMixin {
     return { task: this.getTask(taskId), promise: entry.promise, ...normalized };
   }
   _abortTaskSubagents(taskId) {
+    for (const spawn of this._subagentSpawns?.values() || []) {
+      if (spawn.taskId === taskId) spawn.controller.abort();
+    }
     const sessions = this._subagentSessions.get(taskId);
     if (!sessions) return;
     for (const s of sessions.values()) {
@@ -168,6 +171,7 @@ export class RuntimeSubagentsConclaveMixin {
   }
   async _cleanupTaskSubagents(taskId) {
     this._abortTaskSubagents(taskId);
+    await Promise.allSettled([...this._subagentSpawns.values()].filter(spawn => spawn.taskId === taskId).map(spawn => spawn.promise));
     const sessions = this._subagentSessions.get(taskId);
     if (sessions) {
       await Promise.allSettled([...sessions.values()].map(s => s.promise).filter(Boolean));
@@ -186,13 +190,39 @@ export class RuntimeSubagentsConclaveMixin {
   }
   async _executeAgentSpawn(id, epoch, call, signal) {
     validateTool('agent.spawn', call.args || {});
-    const spawnOpId = call?.id ? `${id}:${call.id}` : null;
-    if (spawnOpId) {
-      const existingOp = this.store.getOperation?.(spawnOpId);
-      if (existingOp && existingOp.result && ['succeeded', 'failed'].includes(existingOp.status)) {
-        return { ...existingOp.result, deduplicated: true };
+    // Snapshot the logical request before the first await. Reserve both the
+    // durable ID and its in-process promise before session/worktree setup.
+    call = { ...call, id: call.id || `sub-${randomUUID()}`, args: structuredClone(call.args || {}) };
+    const spawnOpId = `${id}:${call.id}`;
+    const argsHash = sha256(stableJson(call.args));
+    const existingOp = this.store.getOperation(spawnOpId);
+    if (existingOp) {
+      if (existingOp.name !== call.name || existingOp.argsHash !== argsHash) {
+        throw fault('OPERATION_ID_COLLISION', 'A tool call ID was reused with different arguments.');
       }
+      if (existingOp.result && ['succeeded', 'failed'].includes(existingOp.status)) return { ...existingOp.result, deduplicated: true };
+      const pending = this._subagentSpawns.get(spawnOpId);
+      if (pending) return { ...await pending.promise, deduplicated: true };
+      // An interrupted launch cannot safely be repeated just because its
+      // process-local session is gone. Explicit reconciliation is required.
+      throw fault('OUTCOME_UNKNOWN', 'A previous subagent launch has an unresolved outcome.');
     }
+    const controller = new AbortController();
+    const combinedSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    this.store.putOperation({ id: spawnOpId, taskId: id, callId: call.id, name: call.name, args: call.args,
+      argsHash, epoch, status: 'prepared', createdAt: new Date().toISOString() }, 'tool.started');
+    const entry = { taskId: id, controller, promise: null };
+    this._subagentSpawns.set(spawnOpId, entry);
+    entry.promise = Promise.resolve().then(() => this._executeReservedAgentSpawn(id, epoch, call, combinedSignal)).catch(error => {
+      const result = { ok: false, error: { code: error?.code || 'SUBAGENT_ERROR', message: error?.message || 'Subagent launch failed.' } };
+      if (!this.closed) this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }).finally(() => {
+      if (this._subagentSpawns.get(spawnOpId) === entry) this._subagentSpawns.delete(spawnOpId);
+    });
+    return entry.promise;
+  }
+  async _executeReservedAgentSpawn(id, epoch, call, signal) {
     const parentTask = this.getTask(id);
     const mode = call.args?.mode === 'worktree' ? 'worktree' : 'read_only';
     const background = Boolean(call.args?.background);
@@ -204,17 +234,9 @@ export class RuntimeSubagentsConclaveMixin {
     const existingSessions = this._subagentSessions.get(id);
     const workerId = String(call.id || `sub-${Date.now().toString(36)}`);
     if (existingSessions?.has(workerId)) {
-      const prev = existingSessions.get(workerId);
-      return {
-        ok: true,
-        deduplicated: true,
-        workerId,
-        role: prev.role,
-        mode: prev.mode,
-        status: prev.status,
-        providerId: prev.providerId || 'auto',
-        summary: prev.summary || `Subagent workerId="${workerId}" already exists (${prev.status}).`,
-      };
+      const result = { ok: false, error: { code: 'OUTCOME_UNKNOWN', message: 'A worker with this ID exists without a matching completed launch record.' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
     }
     const role = String(call.args?.role || 'explore').trim() || 'explore';
     const promptPreview = String(call.args?.prompt || '').slice(0, 400);

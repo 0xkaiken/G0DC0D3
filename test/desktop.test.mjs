@@ -88,7 +88,7 @@ test('Markdown previews keep links, inline code and fenced source; CSV keeps quo
   assert.match(pane.innerHTML, /<h3>Notes<\/h3>/);
   assert.match(pane.innerHTML, /<a href="https:\/\/example.com"/);
   assert.match(pane.innerHTML, /<code>code<\/code>/);
-  assert.match(pane.innerHTML, /<pre><code>const x = 1;/);
+  assert.match(pane.innerHTML, /<pre\b[^>]*><code>const x = 1;/);
   context.renderDocumentPreview(pane, 'rows.csv', 'name,value\r\n"one,two","a""b"\r\n');
   assert.match(pane.innerHTML, /<td>one,two<\/td><td>a&quot;b<\/td>/);
 });
@@ -162,8 +162,8 @@ test('chat tables distinguish escaped pipes from separators and optional borders
   for (const [line, expected] of [
     [String.raw`one | tail\|`, ['one', 'tail|']],
     [String.raw`| x || z |`, ['x', '', 'z']],
-    [String.raw`a\\|b`, [String.raw`a\\`, 'b']],
-    [String.raw`a\\\|b | c`, [String.raw`a\\|b`, 'c']],
+    [String.raw`a\\|b`, ['a\\', 'b']],
+    [String.raw`a\\\|b | c`, [String.raw`a\|b`, 'c']],
   ]) {
     const html = render([header, '| --- | --- |', line].join('\n'));
     assert.deepEqual(cells(html, 'th'), ['A|B', 'C']);

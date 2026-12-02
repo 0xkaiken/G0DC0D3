@@ -1789,3 +1789,28 @@ body[data-workspace-tab="files"] .todo-strip-wrap {
   font-weight: 500;
 }
 
+
+/* Rich replies retain readable type at any viewport; wide data scrolls locally. */
+.message-markdown, .document-preview { min-width: 0; overflow-wrap: anywhere; }
+.message-markdown li > .message-markdown > p { margin: 0; }
+.message-markdown li > .message-markdown > :is(ul, ol) { margin-top: .45rem; }
+.message-markdown .md-callout-body > .message-markdown { margin-top: .3rem; }
+.message-markdown th { font-variant-numeric: tabular-nums; }
+.message-markdown td { font-variant-numeric: tabular-nums; }
+.md-table-scroll:focus-visible, .mermaid-inline-canvas:focus-visible {
+  outline: 2px solid var(--violet); outline-offset: -2px;
+}
+.mermaid-inline-canvas { display: block; max-height: 520px; overflow: auto; }
+.mermaid-inline-canvas > svg { max-width: none; max-height: none; flex-shrink: 0; margin: 0 auto; }
+.mermaid-source-note { padding: .7rem 1rem; color: var(--text-secondary); font-size: .85rem; border-bottom: 1px solid var(--line); }
+.document-preview { overflow: auto; }
+.document-preview table { border-collapse: collapse; }
+.document-preview :is(td, th) { white-space: pre-wrap; }
+@media (max-width: 640px) {
+  .message-code-header { flex-wrap: wrap; gap: .5rem; }
+  .message-code-header .code-header-actions { flex-wrap: wrap; }
+  .mermaid-inline-canvas { padding: 8px; max-height: 400px; }
+}
+/* Global icon strokes must not outline diagram labels or canvas backgrounds. */
+.mermaid-inline-canvas > svg { stroke: none; }
+.md-table-scroll > table { display: table; width: max-content; min-width: 100%; overflow: visible; }

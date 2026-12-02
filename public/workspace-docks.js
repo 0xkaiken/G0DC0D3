@@ -1338,16 +1338,16 @@ function renderSelected(data, force = false, opts = {}) {
 }
 
 function findTrailingUnclosedFence(text) {
-  const re = /```([a-zA-Z0-9_.-]*)\r?\n|```/g;
-  let open = null, m;
-  while ((m = re.exec(text)) !== null) {
-    if (open) {
-      open = null;
-    } else {
-      open = { index: m.index, len: m[0].length, lang: m[1] || 'code' };
-    }
+  const lines = String(text).split(/\r\n?|\n/);
+  const breaks = [...String(text).matchAll(/\r\n?|\n/g)];
+  let offset = 0;
+  for (let i = 0; i < lines.length;) {
+    const fence = messageFenceAt(lines, i);
+    if (fence && !fence.closed) return { index: offset, len: lines[i].length + (breaks[i]?.[0].length || 0), lang: fence.language || 'code' };
+    const next = fence ? fence.next : i + 1;
+    for (; i < next; i++) offset += lines[i].length + (breaks[i]?.[0].length || 0);
   }
-  return open;
+  return null;
 }
 
 function renderStreamTextMarkup(text) {

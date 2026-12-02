@@ -1,5 +1,6 @@
 /* Extracted Runtime domain module: RuntimeOverseerOpsMixin */
 import { isCatalogModel } from './venice-catalog.mjs';
+import { clearWidgetDataCache } from './widget-engine.mjs';
 import { join, resolve, sep } from 'node:path';
 import { promises as fs } from 'node:fs';
 import { sha256, taskTools, stableJson, clearSnapshotFileCache } from './broker.mjs';
@@ -1117,6 +1118,7 @@ export class RuntimeOverseerOpsMixin {
   async burnSession({ includeTasks = false } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     this._burnEpoch += 1;
+    clearWidgetDataCache();
     // Pause all background autonomous loops immediately
     try { this.autopilot?.pauseAll?.('Stopped by Burn Bag wipe'); } catch {}
     try { await this.dreams?.pauseAll?.('Stopped by Burn Bag wipe'); } catch {}
@@ -1132,7 +1134,7 @@ export class RuntimeOverseerOpsMixin {
     for (const id of new Set([...this._sidecars.keys(), ...this._vizAborts.keys()])) {
       this._abortTaskSidecars(id);
     }
-    for (const id of [...this._subagentSessions.keys()]) {
+    for (const id of new Set([...this._subagentSessions.keys(), ...[...this._subagentSpawns.values()].map(spawn => spawn.taskId)])) {
       await this._cleanupTaskSubagents(id).catch(() => {});
     }
     this.outboundAudit.clear();
@@ -1203,6 +1205,7 @@ export class RuntimeOverseerOpsMixin {
       this.store.shredAndCompact();
       clearSnapshotFileCache();
     }
+    clearWidgetDataCache();
     try { this._onBurnSession?.({ includeTasks }); } catch {}
     return {
       burned: true,

@@ -45,7 +45,7 @@ test('message-format: protects \\$ currency without breaking inline math, render
   assert.ok(html.includes('<em>&quot;emphasis works&quot;</em>'), 'Quoted underscore italics must render as <em>');
   assert.ok(html.includes('snake_case_ident') && !html.includes('snake<em>case</em>ident'), 'snake_case identifiers must not turn into italics');
   assert.ok(!html.includes('PLAN_READY'), 'Raw PLAN_READY protocol marker must be stripped from rendered prose');
-  assert.ok(html.includes('<div class="md-table-scroll"><table>'), 'Markdown tables must be wrapped in a scrollable container');
+  assert.ok(/<div class="md-table-scroll"[^>]*><table>/.test(html), 'Markdown tables must be wrapped in a scrollable container');
 
   const split = ctx.splitHighlightedLines('<span class="hljs-comment">/* line 1\nline 2 */</span>');
   assert.equal(split.length, 2);

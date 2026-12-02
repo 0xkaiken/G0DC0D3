@@ -624,7 +624,7 @@ document.addEventListener('click', (event) => {
       blockEl.querySelectorAll('[data-mermaid-tab]').forEach(btn => {
         const active = btn.dataset.mermaidTab === mode;
         btn.classList.toggle('is-active', active);
-        btn.setAttribute('aria-selected', String(active));
+        btn.setAttribute('aria-pressed', String(active));
       });
       const canvasEl = blockEl.querySelector('.mermaid-inline-canvas');
       const preEl = blockEl.querySelector('pre.message-code');

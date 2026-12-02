@@ -92,6 +92,7 @@ export class Runtime {
     this.outboundAudit = new OutboundAuditLog({ maxEntries: 100 });
     this.activeSubagents = new Map();
     this._subagentSessions = new Map(); // taskId -> Map<workerId, session>
+    this._subagentSpawns = new Map(); // operationId -> { taskId, controller, promise }
     this._workerSteers = new Map();
     this._liveTurn = new Map();
     this._conclaveRuns = new Map();

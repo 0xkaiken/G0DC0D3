@@ -612,3 +612,11 @@ svg.model-brand-icon.is-stroke {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Forecasts retain date/condition labels; color is never the only signal. */
+.wd-forecast-scroll { max-height: 220px; overflow: auto; margin-top: 12px; }
+.wd-forecast { width: 100%; border-collapse: collapse; font-size: .75rem; font-variant-numeric: tabular-nums; }
+.wd-forecast th, .wd-forecast td { padding: 5px 6px; border-top: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.wd-forecast thead th { color: var(--text-secondary); font-weight: 500; }
+.wd-forecast tbody th { color: var(--text); font-weight: 500; }
+.wd-forecast-scroll:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }

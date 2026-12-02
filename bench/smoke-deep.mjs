@@ -1105,10 +1105,24 @@ try {
         '',
         '| Col A | Col B | Col C | Col D | Col E |',
         '| --- | --- | --- | --- | --- |',
-        '| Alpha | Beta | Gamma | Delta | Epsilon |',
+        '| ' + 'LongIdentifier'.repeat(25) + ' | Beta | Gamma | Delta | Epsilon |',
         '',
         '```js',
         longLine,
+        '```',
+        '',
+        '```mermaid',
+        'flowchart LR',
+        'A[Review evidence] --> B[Publish result]',
+        '```',
+        '',
+        '```mermaid',
+        'classDiagram',
+        'class Evidence',
+        '```',
+        '',
+        '```json',
+        '{"path":"result.txt","content":"example","importantStatus":"REVIEW_REQUIRED"}',
         '```',
         '',
         '<img src=x onerror="window.__smokeXss=1"><svg onload="window.__smokeXss=2"><script>window.__smokeXss=3</script>',
@@ -1133,7 +1147,16 @@ try {
           const hasCopy = Boolean(pre.parentElement?.querySelector('button') || pre.querySelector('button'));
           const xssFired = Boolean(window.__smokeXss);
           const rawScripts = document.querySelectorAll('.conversation .message-body script').length;
-          return { docOverflow, preExceedsWindow, hasCopy, xssFired, rawScripts };
+          const tableRegion = tbl.closest('.md-table-scroll');
+          const diagram = document.querySelector('.conversation .mermaid-inline-canvas svg');
+          const diagramText = diagram?.querySelector('text');
+          const fallback = document.querySelector('.conversation .mermaid-source-note');
+          return { docOverflow, preExceedsWindow, hasCopy, xssFired, rawScripts,
+            tableTabIndex: tableRegion?.tabIndex,
+            tableScrolls: tableRegion ? tableRegion.scrollWidth > tableRegion.clientWidth : false,
+            diagramTextStroke: diagramText ? getComputedStyle(diagramText).stroke : null,
+            unsupportedSource: Boolean(fallback?.parentElement.textContent.includes('class Evidence')),
+            metadataVisible: [...document.querySelectorAll('.conversation pre')].some(el => el.textContent.includes('REVIEW_REQUIRED')) };
         })()`);
         if (mdCheck) break;
         await new Promise((r) => setTimeout(r, 100));
@@ -1144,7 +1167,12 @@ try {
       assert.ok(mdCheck.docOverflow <= 2, `200-char code line / table blew out viewport (${mdCheck.docOverflow}px overflow)`);
       assert.equal(mdCheck.preExceedsWindow, false, '<pre> code block exceeded window right edge');
       assert.equal(mdCheck.hasCopy, true, 'Fenced code block must render a Copy button');
-      return `0 XSS · 0 <script> · 200c code line contained (overflow=${mdCheck.docOverflow}px) · table & Copy btn verified`;
+      assert.equal(mdCheck.tableTabIndex, 0, 'Wide tables must support keyboard scrolling');
+      assert.equal(mdCheck.tableScrolls, true, 'Wide data must scroll inside its focusable table region');
+      assert.equal(mdCheck.diagramTextStroke, 'none', 'Global icon styles must not outline diagram text');
+      assert.equal(mdCheck.unsupportedSource, true, 'Unsupported diagrams must preserve the full source');
+      assert.equal(mdCheck.metadataVisible, true, 'File-shaped JSON must not hide additional fields');
+      return `0 XSS · 0 <script> · code/table contained (overflow=${mdCheck.docOverflow}px) · keyboard table · readable diagram · honest fallback · JSON metadata`;
     });
 
     await runCheck('Layer 12 · Popovers, Modal Viewport Fit & Compact 860×680 Settings Dialog Audit', async () => {

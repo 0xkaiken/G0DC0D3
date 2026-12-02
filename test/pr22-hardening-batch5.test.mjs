@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { mkdtemp, mkdir, writeFile, readFile, rm, cp, realpath, chmod } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { Runtime } from '../src/runtime.mjs';
 import { adoptSubagentWorktree, runSpecialistSubagent } from '../src/subagents.mjs';
 import { snapshotWorkspace, applyPatchText } from '../src/broker.mjs';
@@ -78,15 +79,13 @@ test('2. Adoption stops immediately when task is paused mid-adopt and reports pa
   await writeFile(path.join(worktreeWs, 'a.txt'), 'new-a\n');
   await writeFile(path.join(worktreeWs, 'b.txt'), 'new-b\n');
 
-  // Simulate Pause occurring right after the first file (a.txt) is checked/adopted
+  // Pause after observing the first committed file, independently of how many
+  // ownership/preimage checks adoption performs while preparing that write.
   let status = 'running';
-  let checks = 0;
   const fakeRuntime = {
     _effectivePermissionRules: () => [],
     getTask: () => {
-      checks += 1;
-      // 1st file checks: top-of-loop (1), freshParent (2), before-mutate (3). After 1st file, task is paused!
-      if (checks >= 4) status = 'paused';
+      if (readFileSync(path.join(parentWs, 'a.txt'), 'utf8') === 'new-a\n') status = 'paused';
       return { id: 't-pause', status, epoch: 1, workspace: parentWs, permissionRules: [] };
     },
   };

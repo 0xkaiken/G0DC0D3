@@ -65,9 +65,12 @@ test('Widget Engine v2: rescues lazy LLM responses, blocks SSRF/traversal, and e
       };
     },
   };
-  const rescued = await generateHomeWidget(new Map([['lazy-llm', lazyProvider]]), { prompt: 'weather tracker' });
+  const missingCity = await generateHomeWidget(new Map([['lazy-llm', lazyProvider]]), { prompt: 'weather tracker' });
+  assert.equal(missingCity.status, 'needs_input');
+  assert.equal(missingCity.widget, null);
+  const rescued = await generateHomeWidget(new Map([['lazy-llm', lazyProvider]]), { prompt: 'weather tracker in Boston' });
   assert.equal(rescued.widget.kind, 'weather');
-  assert.equal(rescued.widget.config.city, 'San Francisco');
+  assert.equal(rescued.widget.config.city, 'Boston');
 
   // 2. Local-Only privacy blocks all 6 live data adapters without outbound fetches
   for (const kind of LIVE_WIDGET_KINDS) {
@@ -196,9 +199,12 @@ test('Widget Engine v2 audit regressions: localOnly:true, forecastDays, retry ba
   assert.ok(tickMatch, 'homeDashTick interval must exist in public/app.js');
   let capturedTick = null;
   let renderTicks = 0;
-  const timers = new Map([['focus', { running: true, remaining: 90 }]]);
+  let timerNow = 0;
+  const timers = new Map([['focus', { running: true, remaining: 90, remainingMs: 90000, deadlineMs: 90000 }]]);
   const ctxTimer = {
     homeDashTick: null,
+    Date: { now: () => timerNow },
+    saveHomeDashState() {},
     homeDashTimers: timers,
     homeDashBreathing: new Map(),
     homeDashState: { custom: [] },
@@ -207,9 +213,10 @@ test('Widget Engine v2 audit regressions: localOnly:true, forecastDays, retry ba
     renderHomeDashboard: () => { renderTicks += 1; },
     setInterval: (fn) => { capturedTick = fn; return 1; },
   };
-  vm.runInNewContext(tickMatch[0], ctxTimer);
+  const timerHelper = appSrc.slice(appSrc.indexOf('function advanceHomeDashTimer('), appSrc.indexOf('function getHomeDashTimer('));
+  vm.runInNewContext(timerHelper + '\n' + tickMatch[0], ctxTimer);
   assert.equal(typeof capturedTick, 'function');
-  for (let i = 0; i < 60; i++) capturedTick();
+  for (let i = 0; i < 60; i++) { timerNow += 1000; capturedTick(); }
   assert.equal(timers.get('focus').remaining, 30, '90s timer must reach 30s after 60 ticks even while dashboard is hidden');
   assert.equal(renderTicks, 0, 'hidden dashboard should skip DOM re-renders while still advancing timers');
 });

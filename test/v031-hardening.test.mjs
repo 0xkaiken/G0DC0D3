@@ -408,8 +408,7 @@ test('v0.3.1 Wave 4: frontend prototype-safe language lookup, mermaid empty-acto
   const mmdCtx = { window: {} };
   vm.runInNewContext(mmdSrc, mmdCtx);
   const svg = mmdCtx.window.renderMermaidToSvg('sequenceDiagram\nA->>   : empty target\nA->>B: ok');
-  assert.ok(svg && svg.startsWith('<svg'));
-  assert.ok(!svg.includes('NaN'), `Mermaid sequence SVG must not contain NaN: ${svg}`);
+  assert.equal(svg, null, 'An empty target keeps the whole diagram as source instead of silently dropping an edge');
 
   // 3. browser-live.js: fetchFrame must never receive Date.now() as seq (prevents takeover freeze)
   const blSrc = await fs.readFile(path.join(pubDir, 'browser-live.js'), 'utf8');
