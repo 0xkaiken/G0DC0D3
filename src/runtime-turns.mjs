@@ -853,8 +853,9 @@ export class RuntimeTurnsMixin {
           }
           const doom = this._checkDoomLoop(this.getTask(id), call);
           if (doom.triggered) {
-            const doomMsg = 'Identical tool call repeated 3 times with no progress. Change strategy, read different files, or summarize what is blocked.';
-            this.store.appendEvent(id, 'runtime.doom_loop', { callId: call.id, tool: call.name, args: call.args || {}, consecutive: 3 });
+            const count = doom.threshold || 5;
+            const doomMsg = `Identical tool call repeated ${count} times with no progress. Change strategy, read different files, or summarize what is blocked.`;
+            this.store.appendEvent(id, 'runtime.doom_loop', { callId: call.id, tool: call.name, args: call.args || {}, consecutive: count });
             this._emitStream(id, { type: 'runtime.doom_loop', callId: call.id, tool: call.name });
             this._recordInterceptedToolError(id, call, epoch, 'DOOM_LOOP_DETECTED', doomMsg);
             this.store.updateTask(id, current => { current.recentToolCalls = []; return current; });

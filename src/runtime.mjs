@@ -332,11 +332,15 @@ export class Runtime {
     return Array.isArray(globalRules) ? globalRules : [...DEFAULT_SAFE_PRESET];
   }
   _checkDoomLoop(task, call) {
-    if (call.name === 'check.run') return { triggered: false, sig: null };
+    if (call.name === 'check.run') return { triggered: false, sig: null, threshold: 0 };
+    const isPollingTool = ['process.logs', 'agent.wait', 'browser.snapshot', 'browser.screenshot'].includes(call.name);
+    const threshold = isPollingTool ? 8 : 5;
+    const neededPrior = threshold - 1;
     const sig = sha256(stableJson([call.name, call.args || {}]));
     const recent = Array.isArray(task.recentToolCalls) ? task.recentToolCalls : [];
-    const triggered = recent.length >= 2 && recent[recent.length - 1]?.sig === sig && recent[recent.length - 2]?.sig === sig;
-    return { triggered, sig };
+    const tail = recent.slice(-neededPrior);
+    const triggered = tail.length >= neededPrior && tail.every(entry => entry?.sig === sig);
+    return { triggered, sig, threshold };
   }
   _recordToolCallSig(taskId, call, sig, resetOnEdit = false) {
     this.store.updateTask(taskId, current => {
@@ -345,7 +349,7 @@ export class Runtime {
       } else if (call.name !== 'check.run' && sig) {
         const next = Array.isArray(current.recentToolCalls) ? [...current.recentToolCalls] : [];
         next.push({ tool: call.name, sig });
-        current.recentToolCalls = next.slice(-6);
+        current.recentToolCalls = next.slice(-10);
       }
       return current;
     });
