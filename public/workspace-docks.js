@@ -1757,7 +1757,7 @@ function manageStream(task) {
             scheduleStreamFlush();
             syncEnginePresence(selectedData?.task || task);
           } else if (delta.type === 'ui.open') {
-            if (delta.target === 'file' && delta.path) {
+            const openInFilesTab = () => {
               fileSelections.set(task.id, delta.path);
               if (Number.isInteger(delta.line) && delta.line > 0) {
                 const page = Math.floor((delta.line - 1) / 300);
@@ -1770,8 +1770,22 @@ function manageStream(task) {
               chooseTab('files');
               renderFileTree();
               renderFilePreview();
+              if (typeof loadTask === 'function') {
+                void loadTask(task.id).then(() => {
+                  fileSelections.set(task.id, delta.path);
+                  renderFileTree();
+                  renderFilePreview();
+                }).catch(() => {});
+              }
+            };
+            if (delta.target === 'file' && delta.path) {
+              openInFilesTab();
             } else if (delta.target === 'viewer' && delta.path) {
-              openLivePreview({ taskId: task.id, entry: delta.path, title: delta.title || delta.path, artifactKey: `ui-open:${delta.path}` });
+              if (/\.(?:html?|svg)$/i.test(delta.path)) {
+                openLivePreview({ taskId: task.id, entry: delta.path, title: delta.title || delta.path, artifactKey: `ui-open:${delta.path}` });
+              } else {
+                openInFilesTab();
+              }
             } else if (delta.target === 'link' && delta.url && /^https?:\/\//i.test(delta.url)) {
               try { window.open(delta.url, '_blank', 'noopener,noreferrer'); } catch {}
             }
