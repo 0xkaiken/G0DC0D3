@@ -51,7 +51,13 @@ export class SourceChanges {
     if (!task.sourcePath || !task.importManifest?.sourceIdentity) throw fail('SOURCE_IDENTITY_MISSING', 'This task has no recorded source-directory identity. Import the project again, or use the exported patch.');
     if (overlap(task.sourcePath, task.workspace) || overlap(task.sourcePath, this.store.dataDir)) throw fail('SOURCE_PATH_DENIED', 'Source application cannot target the task workspace or runtime storage.');
     if (expected && (task.epoch !== expected.epoch || task.contractVersion !== expected.contractVersion)) throw fail('SOURCE_PREVIEW_STALE', 'The task requirements changed. Preview the changes again.');
-    for (const other of this.store.listTaskSummaries()) if (!other.crewMember && overlap(other.workspace, task.sourcePath) && (!['completed', 'cancelled'].includes(other.status) || this.runtime.getOperations(other.id).some(operation => !['succeeded', 'failed'].includes(operation.status)))) throw fail('SOURCE_BUSY', 'Another unfinished task owns part of this source directory.');
+    for (const other of this.store.listTaskSummaries()) {
+      const otherOwnsSource = overlap(other.workspace, task.sourcePath)
+        || (Array.isArray(other.extraDirectories) && other.extraDirectories.some(grant => grant?.path && overlap(grant.path, task.sourcePath)));
+      if (!other.crewMember && otherOwnsSource && (!['completed', 'cancelled'].includes(other.status) || this.runtime.getOperations(other.id).some(operation => !['succeeded', 'failed'].includes(operation.status)))) {
+        throw fail('SOURCE_BUSY', 'Another unfinished task owns part of this source directory.');
+      }
+    }
     return task;
   }
   locked(id, fn) {

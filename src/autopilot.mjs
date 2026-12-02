@@ -634,9 +634,18 @@ export class ConversationAutopilotManager {
       const decision = await this._generateNextDecision(task, ap, stopCmdResult);
 
       // Re-verify task state did not race while prompter/stop-command ran
-      const latest = this.runtime.getTask(task.id);
-      if (!latest?.autopilot?.active) {
+      if (this._closed || !this._activeIds.has(task.id)) {
+        return { skipped: true, reason: 'stopped_during_prompt' };
+      }
+      let latest;
+      try {
+        latest = this.runtime.getTask(task.id);
+      } catch {
         this._activeIds.delete(task.id);
+        return { skipped: true, reason: 'missing' };
+      }
+      if (!latest?.autopilot?.active || latest.autopilot.startedAt !== ap.startedAt) {
+        if (!latest?.autopilot?.active) this._activeIds.delete(task.id);
         return { skipped: true, reason: 'stopped_during_prompt' };
       }
       if (latest.epoch !== startEpoch || latest.status !== startStatus || this.runtime.runs.has(task.id)) {

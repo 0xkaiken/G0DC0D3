@@ -76,6 +76,7 @@ export function computeCompactionWatermark(events = [], keepTail = COMPACTION_KE
   // user/assistant message events so a single multi-tool read batch never folds the entire prior chat.
   let substantiveKept = 0;
   let conversationMsgsKept = 0;
+  let metTarget = false;
   let cutoffIdx = observable.length - keepTail;
   const isConversationMsg = ev =>
     ev?.type === 'user.message'
@@ -88,16 +89,19 @@ export function computeCompactionWatermark(events = [], keepTail = COMPACTION_KE
     if (isConversationMsg(observable[i])) conversationMsgsKept += 1;
     if (substantiveKept >= keepTail && conversationMsgsKept >= targetConvMsgs) {
       cutoffIdx = Math.min(cutoffIdx, i);
+      metTarget = true;
       break;
     }
   }
+  if (!metTarget) return { compactedBeforeSeq: 0, foldedCount: 0, foldedEvents: [] };
   // Snap cutoffIdx backwards to a clean turn boundary (user.message / user.messages.applied / model.request)
   // when turn boundaries are present, so we never split a model.response from its tool.completed results!
+  const isTurnBoundary = ev => ['model.request', 'user.message', 'user.messages.applied'].includes(ev?.type);
   let boundaryIdx = cutoffIdx;
-  while (boundaryIdx > 0 && !['model.request', 'user.message', 'user.messages.applied'].includes(observable[boundaryIdx]?.type)) {
+  while (boundaryIdx > 0 && !isTurnBoundary(observable[boundaryIdx])) {
     boundaryIdx -= 1;
   }
-  if (boundaryIdx > 0) cutoffIdx = boundaryIdx;
+  if (isTurnBoundary(observable[boundaryIdx])) cutoffIdx = boundaryIdx;
 
   // Guarantee the retained window never splits a completed tool turn (e.g. a user.message
   // arriving mid-turn between model.response(type:'tool') and its tool.completed results,

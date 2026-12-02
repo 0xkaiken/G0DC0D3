@@ -582,7 +582,7 @@ export class MemoryStore {
   }
 
   listMemories({ scope = null, limit = 50, includeInvalidated = false } = {}) {
-    const cap = Math.max(1, Math.min(200, Math.trunc(Number(limit)) || 50));
+    const cap = Math.max(1, Math.min(2000, Math.trunc(Number(limit)) || 50));
     const activeClause = includeInvalidated ? '' : 'valid_until IS NULL';
     let rows;
     if (scope && scope !== 'all') {
@@ -922,7 +922,7 @@ export class MemoryStore {
     const nextKind = patch.kind !== undefined ? normalizeMemoryKind(patch.kind) : existing.kind;
     const nextScope = patch.scope !== undefined ? normalizeMemoryScope(patch.scope) : existing.scope;
     const nextTags = patch.tags !== undefined
-      ? normalizeTags(patch.tags.map(t => redactOutboundText(String(t), secrets).text))
+      ? normalizeTags(normalizeTags(patch.tags).map(t => redactOutboundText(t, secrets).text))
       : existing.tags;
     const poisonVerdict = detectMemoryPoisoning(nextTitle, `${nextContent}\n${nextTags.join(' ')}`);
     if (poisonVerdict.blocked) {
@@ -944,11 +944,10 @@ export class MemoryStore {
       if (patch.pinned) { pinnedSet.add(cleanId); mutedSet.delete(cleanId); nextImportance = 1.0; }
       else pinnedSet.delete(cleanId);
     }
-    this.updateControlPolicy({ mutedIds: [...mutedSet], pinnedIds: [...pinnedSet] });
-
     const now = new Date().toISOString();
     const tagsJson = JSON.stringify(nextTags);
     this.store.transaction(() => {
+      this.updateControlPolicy({ mutedIds: [...mutedSet], pinnedIds: [...pinnedSet] });
       this._stmt(
         'UPDATE memories SET title = ?, content = ?, tags = ?, kind = ?, scope = ?, importance = ?, updated_at = ? WHERE id = ?'
       ).run(nextTitle, nextContent, tagsJson, nextKind, nextScope, nextImportance, now, cleanId);

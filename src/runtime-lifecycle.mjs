@@ -256,6 +256,9 @@ export class RuntimeLifecycleMixin {
   }
   async commitWorkspace(id, { message = 'checkpoint' } = {}) {
     const task = this._assertOwnerSettingsIdle(id);
+    if (task.workspaceMode === 'live_ro') {
+      throw Object.assign(new Error('Workspace is opened in read-only live mode; git commits are disabled.'), { status: 403, code: 'WORKSPACE_READ_ONLY', boundaryCategory: 'workspace_scope' });
+    }
     const rawMsg = message === undefined || message === null || message === '' ? 'checkpoint' : message;
     if (typeof rawMsg !== 'string' || !rawMsg.trim() || rawMsg.trim().length > 500 || rawMsg.includes('\0')) {
       throw fault('INVALID_COMMIT', 'Commit message must be 1–500 characters.');
@@ -498,6 +501,9 @@ export class RuntimeLifecycleMixin {
       if (!Number.isInteger(steps) || steps < 1 || steps > 50) throw fault('INVALID_REWIND', 'Rewind steps must be an integer from 1 to 50.');
     }
     const task = this._assertOwnerSettingsIdle(id);
+    if (task.workspaceMode === 'live_ro') {
+      throw Object.assign(new Error('Workspace is opened in read-only live mode; git rewind is disabled.'), { status: 403, code: 'WORKSPACE_READ_ONLY', boundaryCategory: 'workspace_scope' });
+    }
     // Acquire the broker's workspace fence synchronously, before git can yield.
     // Run/resume, source changes, acceptance and owner edits all honor this lock.
     let release;

@@ -127,11 +127,11 @@ function sanitizeSchemaForGemini(schema) {
 export function extractTextToolCalls(text, aliases, tools = canonicalTools) {
   if (typeof text !== 'string' || !text.trim() || !Array.isArray(tools) || !tools.length) return [];
   const rawEntries = [];
-  // Strip markdown fenced code blocks before scanning for XML tool tags so quoted tutorials/docs cannot inject calls.
-  const withoutFences = text.replace(/```[\s\S]*?```/g, '');
-  const tagRegex = /<(?:tool_call|function_call)\s*>([\s\S]*?)<\/(?:tool_call|function_call)\s*>/gi;
-  for (const match of withoutFences.matchAll(tagRegex)) {
-    const inner = match[1]?.trim();
+  // Scan left-to-right so markdown fenced blocks outside tool tags are ignored while backticks inside <tool_call> JSON payloads are preserved.
+  const scanRegex = /(```[\s\S]*?```)|<(?:tool_call|function_call)\s*>([\s\S]*?)<\/(?:tool_call|function_call)\s*>/gi;
+  for (const match of text.matchAll(scanRegex)) {
+    if (match[1]) continue;
+    const inner = match[2]?.trim();
     if (!inner) continue;
     try {
       const parsed = JSON.parse(inner);
@@ -286,15 +286,20 @@ function sanitizeSamplingParams(model, protocol, body) {
  * instead of hanging for 10-15 minutes.
  */
 async function* iterateWithIdleTimeout(body, { idleMs = 60000, firstChunkMs = 90000 } = {}) {
-  const iter = body?.[Symbol.asyncIterator]?.();
-  if (!iter) return;
+  const isWebStream = typeof body?.getReader === 'function';
+  const reader = isWebStream ? body.getReader() : null;
+  const iter = !isWebStream ? body?.[Symbol.asyncIterator]?.() : null;
+  if (!reader && !iter) return;
   let first = true;
+  let done = false;
   try {
     while (true) {
       const waitMs = first ? firstChunkMs : idleMs;
       let timer = null;
+      const pending = reader ? reader.read() : iter.next();
+      pending.catch(() => {});
       const next = await Promise.race([
-        iter.next(),
+        pending,
         new Promise((_, reject) => {
           timer = setTimeout(() => {
             reject(Object.assign(new Error(`Provider stream idle timeout after ${Math.round(waitMs / 1000)}s without data.`), { code: 'STREAM_IDLE_TIMEOUT', retryable: true }));
@@ -303,14 +308,19 @@ async function* iterateWithIdleTimeout(body, { idleMs = 60000, firstChunkMs = 90
         }),
       ]).finally(() => { if (timer) clearTimeout(timer); });
       first = false;
-      if (next.done) break;
+      if (next.done) {
+        done = true;
+        break;
+      }
       yield next.value;
     }
-  } catch (err) {
-    if (err?.code === 'STREAM_IDLE_TIMEOUT') {
-      try { await body?.cancel?.(); } catch {}
+  } finally {
+    if (reader) {
+      if (!done) { try { await reader.cancel(); } catch {} }
+      try { reader.releaseLock(); } catch {}
+    } else if (iter && !done) {
+      try { await iter.return?.(); } catch {}
     }
-    throw err;
   }
 }
 
@@ -626,7 +636,10 @@ export class HttpProvider {
     if(credential!==undefined&&(typeof credential!=='string'||!credential.length||credential.length>8192||/[\r\n\0]/.test(credential)))throw Object.assign(new Error('Provider credential is invalid.'),{code:'provider_configuration',retryable:false});
     const resolvedTier = inferProviderTier({ id, baseUrl, model, tier });
     if(credential!==undefined)httpCredentials.set(this,credential);
-    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers,timeoutMs,tier:resolvedTier,allowPrivateHttp:Boolean(allowPrivateHttp)});
+    const normalizedHeaders = Object.fromEntries(
+      Object.entries(headers || {}).map(([k, v]) => [String(k).toLowerCase(), v])
+    );
+    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers:normalizedHeaders,timeoutMs,tier:resolvedTier,allowPrivateHttp:Boolean(allowPrivateHttp)});
     const catalogSpec = resolveCatalogEntry({ id, model, baseUrl: endpoint.href });
     const effectiveCeiling = Math.min(200000, Math.max(maxOutputTokensCeiling, Number(catalogSpec?.maxOutput || 0)));
     this.modelMetadata = {
@@ -731,12 +744,20 @@ export class HttpProvider {
       const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
       opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
       const res = await fetch(this.baseUrl + '/messages', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
-      let data = {};
+      let raw = '';
       try {
-        const raw = await readBoundedTextResponse(res, 8 * 1024 * 1024, 'Anthropic draft response');
-        data = raw ? JSON.parse(raw) : {};
+        raw = await readBoundedTextResponse(res, 8 * 1024 * 1024, 'Anthropic draft response');
       } catch (err) {
         if (err?.code === 'tool_protocol') return { type: 'error', code: 'tool_protocol', message: scrubKey(err.message) };
+        throw err;
+      }
+      let data = {};
+      if (raw) {
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          if (res.ok) return { type: 'error', code: 'PROVIDER_FAILURE', httpStatus: res.status, message: 'Anthropic returned invalid JSON.' };
+        }
       }
       if (!res.ok) return { type: 'error', code: res.status === 429 ? 'RATE_LIMIT' : 'PROVIDER_ERROR', httpStatus: res.status, message: scrubKey(data?.error?.message || `Anthropic HTTP ${res.status}`).slice(0, 1000) };
       const text = scrubKey((data.content || []).filter(b => b?.type === 'text').map(b => b.text).join('').trim());
@@ -766,12 +787,20 @@ export class HttpProvider {
       const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
       opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
       const res = await fetch(this.baseUrl + '/responses', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
-      let data = {};
+      let raw = '';
       try {
-        const raw = await readBoundedTextResponse(res, 8 * 1024 * 1024, 'OpenAI Responses draft response');
-        data = raw ? JSON.parse(raw) : {};
+        raw = await readBoundedTextResponse(res, 8 * 1024 * 1024, 'OpenAI Responses draft response');
       } catch (err) {
         if (err?.code === 'tool_protocol') return { type: 'error', code: 'tool_protocol', message: scrubKey(err.message) };
+        throw err;
+      }
+      let data = {};
+      if (raw) {
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          if (res.ok) return { type: 'error', code: 'PROVIDER_FAILURE', httpStatus: res.status, message: 'OpenAI Responses returned invalid JSON.' };
+        }
       }
       if (!res.ok) return { type: 'error', code: res.status === 429 ? 'RATE_LIMIT' : 'PROVIDER_ERROR', httpStatus: res.status, message: scrubKey(data?.error?.message || `OpenAI Responses HTTP ${res.status}`).slice(0, 1000) };
       const rawText = (typeof data.output_text === 'string' && data.output_text)

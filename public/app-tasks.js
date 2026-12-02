@@ -1436,8 +1436,12 @@ function chooseTab(name, { rememberScroll = true } = {}) {
   flushDirtyTab(name);
   scroller?.setAttribute('aria-label', `${name === 'timeline' ? 'Conversation' : humanize(name)} content`);
   if (changed && scroller && rememberScroll) {
-    const saved = tabScrollPositions.get(`${scopeKey}:${name}`);
-    scroller.scrollTop = typeof saved === 'number' ? saved : 0;
+    if (name === 'timeline' && selectedId && typeof restoreTaskScroll === 'function') {
+      restoreTaskScroll(selectedId, scroller);
+    } else {
+      const saved = tabScrollPositions.get(`${scopeKey}:${name}`);
+      scroller.scrollTop = typeof saved === 'number' ? saved : 0;
+    }
   }
   updateLatestButton();
 }
@@ -1525,7 +1529,8 @@ async function submitMessage(event) {
     return;
   }
   captureComposerDraft();
-  const key = selectedId || 'welcome', raw = $('#composer-input').value;
+  const startSelectedId = selectedId, startVersion = selectionVersion;
+  const key = startSelectedId || 'welcome', raw = $('#composer-input').value;
   if (messageBusyTasks.has(key)) return;
   let message = raw.trim();
   if ((!message && !composerFileAttachments.length && !composerAttachments.length) || $('#composer-send').disabled) return;
@@ -1546,6 +1551,7 @@ async function submitMessage(event) {
       return;
     }
     const slashResult = await executeSlashCommand(raw);
+    if (selectedId !== startSelectedId || selectionVersion !== startVersion) return;
     if (slashResult.handled) return;
     if (slashResult.overrideMessage) message = slashResult.overrideMessage;
     try { message = expandPromptCommand(message,selectedId ? 12000 : 30000); }

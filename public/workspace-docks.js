@@ -1916,10 +1916,14 @@ function manageStream(task) {
 }
 function disconnectStream() {
   if (streamSource) { try { streamSource.close(); } catch {} streamSource = null; }
+  if (typeof streamFlushRaf !== 'undefined' && streamFlushRaf) { cancelAnimationFrame(streamFlushRaf); streamFlushRaf = 0; }
+  if (typeof streamMdTrailTimer !== 'undefined' && streamMdTrailTimer) { clearTimeout(streamMdTrailTimer); streamMdTrailTimer = null; }
   streamTaskId = null;
   streamContractVersion = 0;
   streamText = '';
   streamThinking = '';
+  streamThinkingActive = false;
+  if (typeof streamThinkingSegments !== 'undefined') streamThinkingSegments = 0;
   streamThinkingExpanded = false;
   streamThinkingTall = false;
   streamThinkingPinned = true;
@@ -1929,6 +1933,8 @@ function disconnectStream() {
   syncLiveElapsedTimer(false);
   const slot = $('#stream-slot');
   if (slot) slot.innerHTML = '';
+  const reasonHost = $('#live-rail-reasoning');
+  if (reasonHost) reasonHost.innerHTML = '';
   $('#panel-commands')?.querySelectorAll('.terminal-live-block').forEach(el => el.remove());
   syncEnginePresence(null);
 }
@@ -2059,8 +2065,10 @@ async function refresh() {
       syncSecurityPostureChrome(state.privacy);
       renderOverseerEdge();
       if ($('#settings-dialog')?.open && typeof renderOverseerSection === 'function') renderOverseerSection();
-      if (typeof loadPromptLibrary === 'function' && data.promptCommandRevision !== promptRevision)
+      if (typeof loadPromptLibrary === 'function' && data.promptCommandRevision !== promptRevision) {
         await loadPromptLibrary(data.promptCommandRevision);
+        if (versionAtStart !== selectionVersion) { reschedule = true; return; }
+      }
       state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
       state.providers = Array.isArray(data.providers) ? data.providers : [];
       state.fixtures = Array.isArray(data.fixtures) ? data.fixtures : [];
@@ -2069,6 +2077,7 @@ async function refresh() {
       if (state.veniceConnectionId && veniceCatalogConnection !== state.veniceConnectionId) {
         veniceCatalogConnection = state.veniceConnectionId;
         await loadVeniceCatalog();
+        if (versionAtStart !== selectionVersion) { reschedule = true; return; }
       } else if (!state.veniceConnectionId) {
         veniceCatalogConnection = null;
         veniceCatalog = { connected: false, models: [], warning: '' };

@@ -87,6 +87,7 @@ export class Runtime {
     this._streamSubs = new Map();
     const browserPool = new BrowserPool({
       getSettings: () => this.getBrowserSettings(),
+      getOutboundOptions: () => this.outboundOptions(),
       onEvent: (evt) => {
         if (evt?.taskId) this._emitStream(evt.taskId, evt);
       }
@@ -1004,6 +1005,7 @@ export class Runtime {
     }
     const changed = this.store.updateTask(id, current => { current.status = 'paused'; current.epoch += 1; current.todos = reconcileTodosForStatus(current.todos, 'paused'); return current; }, 'task.status', { status: 'paused' });
     this.broker?.daemons?.stopAllForTask?.(id).catch(() => {});
+    try { this.broker?.browser?.setTakeover?.(id, false); } catch {}
     this.runs.get(id)?.controller.abort(); return changed;
   }
   cancel(id) {
@@ -1018,7 +1020,7 @@ export class Runtime {
     for (const p of new Set(this.providers.values())) {
       try { p?.dropTaskSession?.(id)?.catch?.(() => {}); } catch {}
     }
-    try { this.broker?.browser?.closeSession?.(id)?.catch?.(() => {}); } catch {}
+    try { this.broker?.browser?.closeSession?.(id, { resetPreferences: true })?.catch?.(() => {}); } catch {}
     if (terminal.has(task.status)) {
       this.runs.get(id)?.controller.abort();
       this._cleanupTaskSubagents(id).catch(() => {});

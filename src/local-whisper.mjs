@@ -246,13 +246,13 @@ export function createLocalWhisperService() {
       });
 
       proc.on('error', err => {
-        if (child === proc) { child = null; readyPromise = null; }
+        if (child === proc) { child = null; readyPromise = null; lineBuffer = ''; }
         if (!settled) { settled = true; reject(err); }
         failPending(err.message);
       });
 
       proc.on('exit', (code, signal) => {
-        if (child === proc) { child = null; readyPromise = null; }
+        if (child === proc) { child = null; readyPromise = null; lineBuffer = ''; }
         const reason = `Local Whisper worker exited (code=${code}, signal=${signal}): ${stderrTail.slice(-300)}`;
         if (!settled) { settled = true; reject(new Error(reason)); }
         failPending(reason);
@@ -286,15 +286,29 @@ export function createLocalWhisperService() {
         const tmpWav = path.join(os.tmpdir(), `g0d-voice-${randomUUID()}.wav`);
         await fs.writeFile(tmpWav, wavBuffer);
         try {
+          if (!child || !child.stdin || child.stdin.destroyed) {
+            throw new Error('Local Whisper worker is not running.');
+          }
           const res = await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-              reject(new Error('Local Whisper transcription timed out.'));
-            }, 60000);
-            pendingQueue.push({
+            const entry = {
               resolve: (val) => { clearTimeout(timer); resolve(val); },
               reject: (err) => { clearTimeout(timer); reject(err); },
-            });
-            child.stdin.write(JSON.stringify({ wavPath: tmpWav, language }) + '\n');
+            };
+            const timer = setTimeout(() => {
+              const i = pendingQueue.indexOf(entry);
+              if (i >= 0) pendingQueue.splice(i, 1);
+              reject(new Error('Local Whisper transcription timed out.'));
+              stopWorker();
+            }, 60000);
+            pendingQueue.push(entry);
+            try {
+              child.stdin.write(JSON.stringify({ wavPath: tmpWav, language }) + '\n');
+            } catch (writeErr) {
+              const i = pendingQueue.indexOf(entry);
+              if (i >= 0) pendingQueue.splice(i, 1);
+              clearTimeout(timer);
+              reject(writeErr);
+            }
           });
           resetIdle();
           if (!res?.ok) throw Object.assign(new Error(res?.error || 'Whisper transcription failed.'), { status: 500, code: 'WHISPER_ERROR' });

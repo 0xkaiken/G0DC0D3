@@ -184,8 +184,11 @@ export async function discoverSkills({ dataDir, workspace, sourcePath } = {}) {
   const skillsByName = new Map();
 
   if (typeof dataDir === 'string' && dataDir) {
-    await scanFlatMarkdownDir(dataDir, ['commands'], { scope: 'global', source: 'global:commands', skillsByName, allowShadowGlobal: true });
-    await scanFlatMarkdownDir(dataDir, ['skills'], { scope: 'global', source: 'global:skills', skillsByName, allowShadowGlobal: true });
+    try {
+      const dataReal = await fs.realpath(path.resolve(dataDir));
+      await scanFlatMarkdownDir(dataReal, ['commands'], { scope: 'global', source: 'global:commands', skillsByName, allowShadowGlobal: true });
+      await scanFlatMarkdownDir(dataReal, ['skills'], { scope: 'global', source: 'global:skills', skillsByName, allowShadowGlobal: true });
+    } catch {}
   }
 
   // Never scan writable workspace when sourcePath exists (prevents workspace self-hijacking).

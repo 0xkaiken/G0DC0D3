@@ -76,6 +76,7 @@ async function readSelected({ root, createdFiles = [] }, name) {
   if ((await fs.realpath(target)) !== target)
     throw new Error('Linked files are unavailable for preview.');
   const stat = await fs.lstat(target);
+  if (!stat.isFile()) throw new Error('Choose a regular tracked file.');
   if (stat.size > 12 * 1024 * 1024)
     throw new Error('This file exceeds the 12 MiB preview limit. Open it from the worktree folder.');
   const bytes = await readBoundedFile(target, stat.size, 'PREVIEW_SIZE', { expectedIdentity: stat });

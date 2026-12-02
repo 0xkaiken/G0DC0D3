@@ -14,6 +14,7 @@ import { fileDiff } from './workspaces.mjs';
 import { createGitPatch } from './patch-export.mjs';
 import { detectRefusal } from './routing.mjs';
 import { assertToolCallBatch, MAX_TOOL_BATCH_REPAIRS, toolBatchRepairGuidance } from './tool-batch.mjs';
+import { verifyDirectoryIdentity } from './workspace-grants.mjs';
 
 const SUBAGENT_READ_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'memory.search']);
 const SUBAGENT_WORKTREE_WRITE_TOOLS = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
@@ -450,11 +451,24 @@ async function adoptSubagentWorktreeLocked({ runtime, parentTask, session, paths
   if (session.status === 'running') {
     return { ok: false, error: { code: 'SUBAGENT_RUNNING', message: 'Wait for the background subagent to finish (agent.wait) before adopting its changes.' } };
   }
+  const latestParent = (typeof runtime?.getTask === 'function' && parentTask?.id)
+    ? (() => { try { return runtime.getTask(parentTask.id); } catch { return parentTask; } })()
+    : parentTask;
+  if (latestParent?.workspaceMode === 'live_ro') {
+    return { ok: false, error: { code: 'WORKSPACE_READ_ONLY', message: 'Cannot adopt worktree changes into a read-only live workspace.', boundaryCategory: 'workspace_scope' } };
+  }
+  if (latestParent?.workspaceMode === 'live_rw') {
+    await verifyDirectoryIdentity(latestParent.workspace, latestParent.workspaceIdentity, {
+      code: 'WORKSPACE_IDENTITY_CHANGED',
+      label: 'Live workspace directory',
+    });
+  }
   const checkAdoptActive = () => {
     if (signal?.aborted) return 'aborted';
     if (typeof runtime?.getTask === 'function' && parentTask?.id) {
       try {
         const fresh = runtime.getTask(parentTask.id);
+        if (fresh?.workspaceMode === 'live_ro') return 'workspace_read_only';
         if (['paused', 'cancelled'].includes(fresh?.status)) return `task_${fresh.status}`;
         if (epoch !== null && fresh?.epoch !== epoch) return 'ownership_lost';
       } catch {}
@@ -1217,9 +1231,13 @@ export async function driveSubagentSession(session, {
           if (typeof tc.args?.path === 'string' && tc.args.path.trim()) session.filesTouched.add(tc.args.path.trim());
           if (typeof tc.args?.to === 'string' && tc.args.to.trim()) session.filesTouched.add(tc.args.to.trim());
           emitProgress('tool', { calls: session.totalCalls, step: step + 1, maxTurns: boundTurns });
+          const baseParent = freshParent || liveParent || parentTask;
+          const liveSubTaskProxy = session.mode === 'worktree' && session.worktreeDir
+            ? { ...baseParent, workspace: effectiveWorkspace, workspaceMode: 'copy', workspaceIdentity: null }
+            : { ...baseParent, workspace: effectiveWorkspace };
           const toolRes = SUBAGENT_READ_TOOLS.has(tc.name)
-            ? await runtime.broker._runReadOnly(subTaskProxy, parentTask.id, tc, { signal: activeSignal, outbound })
-            : await executeWorktreeTool(effectiveWorkspace, parentTask, tc, { signal: activeSignal, privacy: outbound?.privacy || null });
+            ? await runtime.broker._runReadOnly(liveSubTaskProxy, parentTask.id, tc, { signal: activeSignal, outbound })
+            : await executeWorktreeTool(effectiveWorkspace, baseParent, tc, { signal: activeSignal, privacy: outbound?.privacy || null });
           await runLifecycleHooks('PostToolUse', liveParent || parentTask, tc.name, tc.args || {}, { signal: activeSignal }).catch(() => {});
           if (Array.isArray(toolRes?.files)) {
             for (const f of toolRes.files.slice(0, 4)) {

@@ -1497,6 +1497,15 @@ export class RuntimeOverseerOpsMixin {
         'PERMISSION_DENIED',
         'The owner denied this tool call. Choose a different approach or explain what is blocked.'
       );
+      for (const trailing of Array.isArray(approval.trailingCalls) ? approval.trailingCalls : []) {
+        this._recordInterceptedToolError(
+          id,
+          { id: trailing.id, name: trailing.name, args: {} },
+          updated.epoch,
+          'SKIPPED_AFTER_ABORT',
+          'Skipped trailing call in the batch because the owner denied an earlier approval request.'
+        );
+      }
     }
     this._emitStream(id, { type: 'permission.resolved', approvalId: approval.id, tool: approval.tool, decision });
     let resumed = false;

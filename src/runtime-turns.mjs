@@ -811,6 +811,7 @@ export class RuntimeTurnsMixin {
                 requestedAccess: folderProbe.requestedAccess,
                 pendingGrant: folderProbe.pendingGrant,
                 ...(folderProbe.upgradeExistingId ? { upgradeExistingId: folderProbe.upgradeExistingId } : {}),
+                trailingCalls: response.calls.slice(idx).map(c => ({ id: c.id, name: c.name })),
                 rule: null,
                 reason: `Allow ${modeText} access to ${folderProbe.targetDir} for this session?`,
                 suggestedPattern: null,
@@ -875,11 +876,17 @@ export class RuntimeTurnsMixin {
               }
             }
           }
+          const closeTrailingBatchCalls = (code, reason) => {
+            for (const trailing of response.calls.slice(idx)) {
+              this._recordInterceptedToolError(id, trailing, epoch, code, reason);
+            }
+          };
           if (effectiveAction === 'deny') {
             const denyMessage = effectiveReason || `Tool ${call.name} is denied by permission rule.`;
             this.store.appendEvent(id, 'permission.denied', { callId: call.id, tool: call.name, target: perm.target, rule: perm.rule, reason: denyMessage });
             this._emitStream(id, { type: 'permission.denied', callId: call.id, tool: call.name, target: perm.target, reason: denyMessage });
             this._recordInterceptedToolError(id, call, epoch, 'PERMISSION_DENIED', denyMessage);
+            closeTrailingBatchCalls('SKIPPED_AFTER_ABORT', `Skipped ${call.name} follow-up call because an earlier call in this batch was denied.`);
             this._recordToolCallSig(id, call, sha256(stableJson([call.name, call.args || {}])), false);
             deniedInTurn = true;
             break;
@@ -902,6 +909,7 @@ export class RuntimeTurnsMixin {
                 reason: effectiveReason,
                 suggestedPattern: derivePatternRule(call.name, call.args || {}),
                 risk: assessToolRisk(call.name, call.args || {}),
+                trailingCalls: response.calls.slice(idx).map(c => ({ id: c.id, name: c.name })),
                 createdAt: new Date().toISOString()
               };
               const paused = this.store.updateTask(id, current => {
@@ -929,6 +937,7 @@ export class RuntimeTurnsMixin {
             this.store.appendEvent(id, 'runtime.doom_loop', { callId: call.id, tool: call.name, args: call.args || {}, consecutive: count });
             this._emitStream(id, { type: 'runtime.doom_loop', callId: call.id, tool: call.name });
             this._recordInterceptedToolError(id, call, epoch, 'DOOM_LOOP_DETECTED', doomMsg);
+            closeTrailingBatchCalls('SKIPPED_AFTER_ABORT', 'Skipped trailing call because an earlier call in this batch triggered the doom-loop guard.');
             this.store.updateTask(id, current => { current.recentToolCalls = []; return current; });
             failure = { code: 'DOOM_LOOP_DETECTED', message: doomMsg };
             break;
@@ -950,6 +959,7 @@ export class RuntimeTurnsMixin {
               this.store.appendEvent(id, 'hook.blocked', { callId: call.id, tool: call.name, reason: hookMsg, results: preHook.results });
               this._emitStream(id, { type: 'hook.blocked', callId: call.id, tool: call.name, reason: hookMsg });
               this._recordInterceptedToolError(id, call, epoch, 'HOOK_BLOCKED', hookMsg);
+              closeTrailingBatchCalls('SKIPPED_AFTER_ABORT', 'Skipped trailing call because an earlier call in this batch was blocked by a PreToolUse hook.');
               deniedInTurn = true;
               break;
             }
@@ -1215,7 +1225,9 @@ export class RuntimeTurnsMixin {
           }
           if (snapshot.snapshotHash !== after.snapshotHash) {
             this._progress(id, epoch, task.providerId, after.snapshotHash);
-            try { if (await hasGit(task.workspace)) await gitAutoCommit(task.workspace, `turn ${task.calls} [${task.providerId}]`); } catch {}
+            if (task.workspaceMode !== 'live_ro' && task.workspaceMode !== 'live_rw') {
+              try { if (await hasGit(task.workspace)) await gitAutoCommit(task.workspace, `turn ${task.calls} [${task.providerId}]`); } catch {}
+            }
             // Periodic verification: run probes every N calls on fixture tasks to give incremental feedback.
             const pTask = this.getTask(id);
             if (pTask.fixtureId && this.evaluator && this._current(id, epoch, controller.signal)) {

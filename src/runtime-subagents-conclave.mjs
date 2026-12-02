@@ -547,6 +547,11 @@ export class RuntimeSubagentsConclaveMixin {
       this._recordSubagentOp(id, epoch, call, result);
       return result;
     }
+    if (parentTask.workspaceMode === 'live_ro') {
+      const result = { ok: false, error: { code: 'WORKSPACE_READ_ONLY', message: 'Cannot adopt worktree changes into a read-only live workspace.', boundaryCategory: 'workspace_scope' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
     const requestedId = String(call.args.workerId || '').trim();
     const { session, workerId } = this._resolveSubagentSession(id, requestedId);
     if (!session) {
