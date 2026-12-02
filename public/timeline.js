@@ -590,6 +590,11 @@ function renderTimeline(events, total, task) {
         messages.push(`<details class="overseer-audited-draft" data-disclosure="${escapeHTML(draftKey)}" ${openDetails.has(draftKey) ? 'open' : ''}><summary>Earlier draft sent back for revision by Overseer (${escapeHTML(provider ? provider.label : id || 'worker')})</summary><div class="overseer-audited-draft-body">${formatMessageBody(assistantText, true)}</div></details>`);
         continue;
       }
+      // Tool-turn progress asides (Codex/Antigravity-style inline commentary between tool batches)
+      if (event.data?.response?.type === 'tool' && event !== finalAssistantEvent) {
+        messages.push(`<div class="agent-aside" data-aside-seq="${escapeHTML(String(event.seq ?? ''))}"><span class="agent-aside-dot" aria-hidden="true"></span><div class="agent-aside-body">${formatMessageBody(assistantText, true)}</div></div>`);
+        continue;
+      }
       const assistantKey = `assistant-${event.id ?? event.seq}`;
       if (event === finalAssistantEvent && !ACTIVE.has(task.status)) {
         const liveThinkKey = `thinking-live-${task.id}${task.contractVersion > 1 ? `-${task.contractVersion}` : ''}`;
@@ -996,19 +1001,33 @@ function renderTimeline(events, total, task) {
     }
   };
 
-  const existingChildren = [...historyEl.children];
+  // Keyed reconciliation by tlHash: when older messages slide off the top of the 200-event window,
+  // surviving message DOM nodes are reused in-place (preserving selection, <details> state, and scroll anchor)
+  // instead of tearing down and rebuilding every node on index shift.
+  const existingPool = new Map();
+  for (const child of [...historyEl.children]) {
+    const h = child.dataset.tlHash;
+    if (h) {
+      let q = existingPool.get(h);
+      if (!q) { q = []; existingPool.set(h, q); }
+      q.push(child);
+    }
+  }
+  const desiredNodes = [];
+  const reusedSet = new Set();
   for (let i = 0; i < renderedMessages.length; i++) {
     const html = renderedMessages[i];
     const isPlanCard = isPlanReview && i === lastAssistantIdx;
-    // Decouple filesSig from historical message replacement so creating/deleting a file never replaces
-    // untouched message DOM nodes or drops active user text selection; instead linkify incrementally in-place.
     const hash = `${isPlanCard ? 'P' : 'N'}:${quickHash(html)}`;
-    const prev = existingChildren[i];
-    if (prev && prev.dataset.tlHash === hash) {
-      if (prev.dataset.tlFilesSig !== filesSig) {
-        prev.dataset.tlFilesSig = filesSig;
-        if (knownFiles.size) enhanceMessageNode(prev, isPlanCard);
+    const q = existingPool.get(hash);
+    const reused = q?.length ? q.shift() : null;
+    if (reused) {
+      reusedSet.add(reused);
+      if (reused.dataset.tlFilesSig !== filesSig) {
+        reused.dataset.tlFilesSig = filesSig;
+        if (knownFiles.size) enhanceMessageNode(reused, isPlanCard);
       }
+      desiredNodes.push(reused);
       continue;
     }
     const tpl = document.createElement('template');
@@ -1018,11 +1037,22 @@ function renderTimeline(events, total, task) {
     nextNode.dataset.tlHash = hash;
     nextNode.dataset.tlFilesSig = filesSig;
     enhanceMessageNode(nextNode, isPlanCard);
-    if (prev) historyEl.replaceChild(nextNode, prev);
-    else historyEl.appendChild(nextNode);
+    desiredNodes.push(nextNode);
   }
-  while (historyEl.children.length > renderedMessages.length) {
-    historyEl.lastElementChild.remove();
+  if (typeof historyEl.insertBefore === 'function') {
+    for (const child of [...historyEl.children]) {
+      if (!reusedSet.has(child)) child.remove();
+    }
+    for (let i = 0; i < desiredNodes.length; i++) {
+      const node = desiredNodes[i];
+      const cur = historyEl.children[i];
+      if (cur !== node) historyEl.insertBefore(node, cur || null);
+    }
+  } else if (typeof historyEl.replaceChildren === 'function') {
+    historyEl.replaceChildren(...desiredNodes);
+  } else {
+    historyEl.innerHTML = '';
+    for (const node of desiredNodes) historyEl.appendChild(node);
   }
 
   if (messages.__liveActive) {
@@ -1045,8 +1075,11 @@ function renderTimeline(events, total, task) {
       const prevSpine = coreEl.querySelector('.live-spine-list');
       const prevAtBottom = !prevSpine || (prevSpine.scrollHeight - prevSpine.scrollTop - prevSpine.clientHeight < 24);
       const prevScrollTop = prevSpine ? prevSpine.scrollTop : 0;
+      const prevHeight = coreEl.offsetHeight;
+      if (coreEl.style && prevHeight > 0) coreEl.style.minHeight = `${prevHeight}px`;
       coreEl.dataset.tlHash = coreHash;
       coreEl.innerHTML = nextCoreHtml;
+      if (coreEl.style) coreEl.style.minHeight = '';
       const nextSpine = coreEl.querySelector('.live-spine-list');
       if (nextSpine) {
         if (prevAtBottom) nextSpine.scrollTop = nextSpine.scrollHeight;

@@ -683,7 +683,7 @@ export class RuntimeLifecycleMixin {
         proposed.deferredMessages = restDeferred;
       }
       checkMessageLimit([...(task.followups || []), ...(proposed.pendingMessages || []), ...(proposed.deferredMessages || [])]);
-      if (!task.fixtureId) {
+      if (!task.fixtureId && !task.policy?.explicitMaxCalls) {
         const curMax = Number(task.policy?.maxCalls || 0);
         const curCalls = Number(task.calls || 0);
         if (curMax < 10000 && (curMax - curCalls) < 300) {
@@ -751,7 +751,7 @@ export class RuntimeLifecycleMixin {
       proposed.completionKind = null;
       delete proposed.completedAt;
       const maxCalls = Number(task.policy?.maxCalls || 0), calls = Number(task.calls || 0);
-      if (!task.fixtureId && maxCalls < 10000 && maxCalls - calls < 300) {
+      if (!task.fixtureId && !task.policy?.explicitMaxCalls && maxCalls < 10000 && maxCalls - calls < 300) {
         proposed.policy = { ...(task.policy || defaultPolicy), maxCalls: Math.min(10000, Math.max(maxCalls, calls + 300)) };
       }
     }
@@ -921,8 +921,9 @@ export class RuntimeLifecycleMixin {
       : task);
     const curMaxCalls = Number(baseTask.policy?.maxCalls || 0);
     const curCallsUsed = Number(task.calls || 0);
-    // Only grant fresh +300 headroom on manual human follow-ups (never let Autopilot silently defeat budget caps!)
-    const bumpedPolicy = !fromAutopilot && !task.fixtureId && curMaxCalls < 10000 && (curMaxCalls - curCallsUsed) < 300
+    // Only grant automatic +300 continuation headroom on default-budget manual follow-ups;
+    // preserve owner-selected hard limits (explicitMaxCalls) unless explicitly increased.
+    const bumpedPolicy = !fromAutopilot && !task.fixtureId && !baseTask.policy?.explicitMaxCalls && curMaxCalls < 10000 && (curMaxCalls - curCallsUsed) < 300
       ? { ...(baseTask.policy || defaultPolicy), maxCalls: Math.min(10000, Math.max(curMaxCalls, curCallsUsed + 300)) }
       : baseTask.policy;
     let proposed = {

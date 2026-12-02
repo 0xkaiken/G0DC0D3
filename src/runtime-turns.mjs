@@ -22,6 +22,8 @@ import { effectiveTurnTimeoutMs, normalizeEffort, extractFileWrites, buildContex
 import { checkProviderPrivacyAllowed } from './privacy.mjs';
 import { active, reconcileTodosForStatus, catalogWaitKey, fault, taskSnapshot } from './runtime-helpers.mjs';
 import { assertToolCallBatch } from './tool-batch.mjs';
+import { evaluateTurnProgress, decideTurnAction, hashToolObservation } from './recovery-controller.mjs';
+import { computeCompletionLedger } from './completion-ledger.mjs';
 
 function mergeTokenUsage(baseUsage, nextUsage) {
   if (!nextUsage || typeof nextUsage !== 'object') return baseUsage || undefined;
@@ -622,7 +624,11 @@ export class RuntimeTurnsMixin {
                             : call.name === 'browser.open' ? { url: String(call.args?.url || '').slice(0, 160) }
                               : call.name === 'browser.act' ? { action: String(call.args?.action || ''), ref: call.args?.ref || undefined }
                                 : call.name === 'web.search' ? { query: String(call.args?.query || '').slice(0, 120) } : {};
+        const turnObservations = [];
+        let turnCheckPassed = false;
         const trackResult = (call, result) => {
+          turnObservations.push({ call, result, hash: hashToolObservation(call, result) });
+          if (call.name === 'check.run' && result?.status === 'pass') turnCheckPassed = true;
           if (['repo.write', 'repo.patch', 'repo.delete', 'repo.move', 'process.run'].includes(call.name) && result?.ok) writes = true;
           if (!result?.ok) return;
           if (call.name === 'repo.delete' && typeof result.path === 'string') observedHashes.delete(result.path);
@@ -985,76 +991,78 @@ export class RuntimeTurnsMixin {
         else {
           const after = await taskSnapshot(this.getTask(id).workspace);
           if (!this._current(id, epoch, controller.signal)) break;
-          const signature = sha256(stableJson([snapshot.snapshotHash, response.calls.map(({ name, args }) => ({ name, args }))]));
-          const readOnlyCallNames = new Set(['repo.read', 'repo.list', 'repo.search', 'repo.glob', 'repo.symbols', 'git.status', 'git.diff', 'git.log', 'task.history']);
-          const allReadOnlyTurn = response.calls.length > 0 && response.calls.every(c => readOnlyCallNames.has(c.name));
-          const readTargets = allReadOnlyTurn ? response.calls.map(c => {
-            const a = c.args || {};
-            const loc = String(a.path || a.file || a.pattern || a.glob || '').slice(0, 120);
-            const q = a.query ? `?q=${String(a.query).slice(0, 80)}` : '';
-            const slice = (a.startLine !== undefined || a.endLine !== undefined)
-              ? `@L${a.startLine ?? 1}-${a.endLine ?? ''}`
-              : (a.offset !== undefined ? `@B${a.offset}` : (a.afterSeq !== undefined ? `@S${a.afterSeq}` : ''));
-            return `${c.name}:${loc}${q}${slice}`;
-          }).sort() : [];
-          const productiveNoWrite = response.calls.some(c => [
-            'process.run', 'process.start', 'process.stop', 'check.run', 'agent.spawn', 'agent.message', 'agent.wait', 'agent.adopt', 'task.todo', 'git.commit',
-            'browser.open', 'browser.act', 'browser.eval', 'browser.snapshot', 'browser.screenshot', 'browser.close',
-            'web.search', 'web.fetch', 'memory.save', 'mcp.call'
-          ].includes(c.name));
+          const liveNow = this.getTask(id);
+          const prevCompletedCount = Number(liveNow.completionLedger?.completedRequirements?.length || 0);
+          const nextLedger = computeCompletionLedger(liveNow, this.getRecentEvents(id, 120), this.getOperations(id));
+          const requirementProgress = nextLedger.completedRequirements.length > prevCompletedCount;
+          const progressEval = evaluateTurnProgress(liveNow.progressState, {
+            calls: response.calls,
+            observations: turnObservations,
+            beforeSnapshotHash: snapshot.snapshotHash,
+            afterSnapshotHash: after.snapshotHash,
+            requirementProgress,
+            checkPassed: turnCheckPassed,
+            callNumber: liveNow.calls,
+          });
+          const excursionStart = liveNow.routing?.excursion?.startedCall || 0;
+          const callsSinceSwitch = liveNow.calls - excursionStart;
+          const hasUnresolvedOps = this.getOperations(id).some(op => !['succeeded', 'failed'].includes(op.status));
+          const hasEligibleFallback = Array.isArray(liveNow.providers) && liveNow.providers.some(pid => pid !== liveNow.providerId);
+          const decision = decideTurnAction({
+            task: liveNow,
+            progressState: progressEval.state,
+            hasUnresolvedOps,
+            cancelled: Boolean(controller.signal.aborted),
+            hasEligibleFallback,
+            callsSinceSwitch,
+            completionLedger: nextLedger,
+          });
           const stalled = this.store.updateTask(id, current => {
-            if (snapshot.snapshotHash !== after.snapshotHash) {
-              current.stallSignature = null; current.stallTurns = 0; current.noWriteTurns = 0;
-              current.repeatedReadTurns = 0; current.recentReadTargets = [];
-              if (current.routing?.readLoopNudgedAtCall) {
-                delete current.routing.readLoopNudgedAtCall;
-                delete current.routing.overseerGuidance;
-              }
-            } else {
-              current.stallTurns = current.stallSignature === signature ? (current.stallTurns || 0) + 1 : 1; current.stallSignature = signature;
-              current.noWriteTurns = (writes || productiveNoWrite || current.planMode) ? 0 : (current.noWriteTurns || 0) + 1;
-              // Detect redundant repo.read spin-loops (e.g. re-reading index.html 20+ times) even in conversation workspaces!
-              if (allReadOnlyTurn && !writes && !productiveNoWrite && !current.planMode) {
-                const seenSet = new Set(Array.isArray(current.recentReadTargets) ? current.recentReadTargets : []);
-                const allAlreadySeen = readTargets.length > 0 && readTargets.every(k => seenSet.has(k));
-                current.repeatedReadTurns = allAlreadySeen ? (current.repeatedReadTurns || 0) + 1 : 0;
-                current.recentReadTargets = [...new Set([...seenSet, ...readTargets])].slice(-40);
-              } else {
-                current.repeatedReadTurns = 0;
-              }
+            current.progressState = decision.nextState;
+            current.completionLedger = nextLedger;
+            // Keep legacy counters mirrored from the single progress owner for telemetry compatibility
+            current.stallSignature = decision.nextState.lastActionSignature;
+            current.stallTurns = decision.nextState.identicalSignatureTurns;
+            current.noWriteTurns = decision.nextState.noArtifactTurns;
+            current.repeatedReadTurns = decision.nextState.noNewObservationTurns;
+            if (progressEval.madeArtifactProgress && current.routing) {
+              delete current.routing.readLoopNudgedAtCall;
+              delete current.routing.noWriteNudgedAtCall;
+              delete current.routing.overseerGuidance;
             }
             return current;
           });
-          const excursionStart = stalled.routing?.excursion?.startedCall || 0;
-          const callsSinceSwitch = stalled.calls - excursionStart;
-          const taskEffortStall = normalizeEffort(stalled.effort);
-          const noWriteThreshold = stalled.fixtureId ? 6 : taskEffortStall === 'max' ? 24 : taskEffortStall === 'high' ? 18 : 12;
-          const repeatedReadThreshold = stalled.fixtureId ? 5 : 8;
-          if (stalled.stallTurns >= stalled.policy.maxNoProgressTurns && callsSinceSwitch >= 2) {
-            const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall');
-            this.store.updateTask(id, current => { current.stallTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
-            await this._recover(id, epoch, { code: 'NO_PROGRESS', message: 'Equivalent tool actions repeated without changing the project or producing new evidence.' });
-          } else if (!stalled.planMode && (stalled.repeatedReadTurns || 0) >= repeatedReadThreshold && callsSinceSwitch >= 3) {
-            // Nudge the model in-context first instead of prematurely compacting & aborting the user's turn.
-            const alreadyNudged = Boolean(stalled.routing?.readLoopNudgedAtCall && (stalled.calls - stalled.routing.readLoopNudgedAtCall) <= repeatedReadThreshold);
-            if (!alreadyNudged) {
-              this.store.updateTask(id, current => {
-                current.repeatedReadTurns = Math.max(0, repeatedReadThreshold - 3);
-                current.routing ||= {};
-                current.routing.readLoopNudgedAtCall = current.calls;
-                current.routing.overseerGuidance = 'You already inspected these exact file slices/queries. Stop re-reading and directly synthesize your final answer or apply your concrete edit now.';
-                return current;
-              });
-            } else {
-              const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_read_loop');
-              this.store.updateTask(id, current => { current.repeatedReadTurns = 0; current.recentReadTargets = []; current.noWriteTurns = 0; if (current.routing) { delete current.routing.readLoopNudgedAtCall; delete current.routing.overseerGuidance; } current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_read_loop', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
-              await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model repeatedly re-read identical file slices without making progress after ${repeatedReadThreshold} turns; rotating or intervening.` });
-            }
-          } else if (!stalled.planMode && !(stalled.workspaceKind === 'conversation' && !stalled.sourcePath && !stalled.fixtureId) && stalled.noWriteTurns >= noWriteThreshold && callsSinceSwitch >= 3) {
-            const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_no_write');
-            this.store.updateTask(id, current => { current.noWriteTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_no_write', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
-            await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model engaged with read tools without writing files after ${noWriteThreshold} turns; rotating to a different model.` });
-          } else if (!stalled.fixtureId && stalled.calls > 0 && stalled.calls % 24 === 0 && (stalled.noWriteTurns || 0) < 4 && (stalled.workingSummary?.calls || 0) < stalled.calls) {
+
+          if (decision.action === 'stop') {
+            await this._status(id, epoch, decision.code === 'CALL_BUDGET' ? 'paused_budget' : 'blocked', {
+              code: decision.code || 'NO_PROGRESS',
+              message: decision.reason,
+            });
+          } else if (decision.action === 'coach') {
+            this.store.updateTask(id, current => {
+              current.routing ||= {};
+              current.routing.readLoopNudgedAtCall = current.calls;
+              current.routing.overseerGuidance = decision.guidance;
+              return current;
+            }, 'recovery.coached', { code: decision.code, reason: decision.reason, calls: stalled.calls });
+          } else if (decision.action === 'change_strategy' || decision.action === 'switch_model') {
+            const compactReason = decision.compactReason || 'stall';
+            const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), compactReason);
+            this.store.updateTask(id, current => {
+              if (current.routing) {
+                delete current.routing.readLoopNudgedAtCall;
+                delete current.routing.noWriteNudgedAtCall;
+                delete current.routing.overseerGuidance;
+              }
+              current.workingSummary = summary;
+              return current;
+            }, 'task.compacted', { reason: compactReason, calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
+            await this._recover(id, epoch, {
+              code: decision.code || 'NO_PROGRESS',
+              preferSwitch: decision.action === 'switch_model',
+              message: decision.reason,
+            });
+          } else if (!stalled.fixtureId && stalled.calls > 0 && stalled.calls % 24 === 0 && (stalled.progressState?.noNewObservationTurns || 0) < 2 && (stalled.workingSummary?.calls || 0) < stalled.calls) {
             // Only compact periodically when context utilization is genuinely high (>= 68%) to preserve prefix cache & avoid mid-chat noise.
             const utilPct = Number(context?.manifest?.utilizationPct || 0);
             if (utilPct >= 68) {
@@ -1078,24 +1086,38 @@ export class RuntimeTurnsMixin {
               }
             }
           }
-          // Proactive Overseer mid-run trajectory coaching every 6 turns on long non-fixture runs
-          if (!stalled.fixtureId && stalled.calls >= 6 && stalled.calls % 6 === 0 && (stalled.routing?.lastOverseerCoachCall || 0) < stalled.calls) {
+          // Proactive Overseer mid-run trajectory coaching every 12 turns on long non-fixture runs.
+          // Skip immediately when owner messages are pending, and allow instant steer preemption so
+          // coaching never blocks queued user messages.
+          const hasPendingForCoach = (this.getTask(id)?.pendingMessages?.length || 0) > 0;
+          if (!stalled.fixtureId && !hasPendingForCoach && stalled.calls >= 12 && stalled.calls % 12 === 0 && (stalled.routing?.lastOverseerCoachCall || 0) < stalled.calls) {
             const overseer = this._resolveOverseerForWorker(stalled.providerId);
             if (overseer && overseer.settings.autoCoachLongRuns) {
               const ev = this._overseerEvidence(id, stalled);
-              const coach = await coachTrajectory({
-                provider: overseer.provider,
-                backupProviders: overseer.backupProviders,
-                task: stalled,
-                candidates: this._overseerCandidateBriefs(stalled),
-                failingChecks: (stalled.routing?.probeProgress?.failing || []).slice(0, 6),
-                recentToolTrace: ev.recentToolTrace,
-                modifiedFiles: ev.modifiedFiles,
-                customInstructions: overseer.settings.customInstructions,
-                signal: controller.signal,
-                ...this.outboundOptions()
-              });
-              if (this._current(id, epoch, controller.signal) && coach.ok) {
+              const coachController = new AbortController();
+              const onParentAbort = () => coachController.abort();
+              controller.signal.addEventListener('abort', onParentAbort, { once: true });
+              this._activeTurnAbort.set(id, () => coachController.abort());
+              let coach;
+              try {
+                coach = await coachTrajectory({
+                  provider: overseer.provider,
+                  backupProviders: overseer.backupProviders,
+                  task: stalled,
+                  candidates: this._overseerCandidateBriefs(stalled),
+                  failingChecks: (stalled.routing?.probeProgress?.failing || []).slice(0, 6),
+                  recentToolTrace: ev.recentToolTrace,
+                  modifiedFiles: ev.modifiedFiles,
+                  customInstructions: overseer.settings.customInstructions,
+                  signal: coachController.signal,
+                  ...this.outboundOptions()
+                });
+              } finally {
+                controller.signal.removeEventListener('abort', onParentAbort);
+                this._activeTurnAbort.delete(id);
+                this._turnPreempted.delete(id);
+              }
+              if (this._current(id, epoch, controller.signal) && !coachController.signal.aborted && coach?.ok) {
                 this.store.updateTask(id, current => {
                   current.routing ||= {};
                   current.routing.lastOverseerCoachCall = stalled.calls;

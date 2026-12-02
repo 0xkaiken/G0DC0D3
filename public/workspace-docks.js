@@ -1264,6 +1264,24 @@ function renderSelected(data, force = false, opts = {}) {
   const scroller = $('#task-content');
   const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 95;
   const oldScroll = scroller.scrollTop;
+  // When user is scrolled up reading older history, anchor to the first visible message node
+  // so sliding-window evictions at the top of #timeline-history never shift their reading position.
+  let scrollAnchorNode = null;
+  let scrollAnchorOffset = 0;
+  if (!taskChanged && !opts.scrollToBottom && currentTab === 'timeline' && (!autoFollowPinned || !nearBottom)) {
+    const historyEl = $('#timeline-history');
+    if (historyEl && historyEl.children.length) {
+      const scrollerTop = scroller.getBoundingClientRect().top;
+      for (const child of historyEl.children) {
+        const r = child.getBoundingClientRect();
+        if (r.bottom > scrollerTop + 8) {
+          scrollAnchorNode = child;
+          scrollAnchorOffset = r.top - scrollerTop;
+          break;
+        }
+      }
+    }
+  }
   detailSignature = signature;
   const provider = providerById(task.providerId);
   setText('#selected-id', task.id.slice(0, 12));
@@ -1324,13 +1342,20 @@ function renderSelected(data, force = false, opts = {}) {
   $('#workspace-path').title = task.workspace ?? '';
   setVisible('#workspace-expired', Boolean(data.workspaceExpired));
   renderTasks();
+  const recentUpward = (Date.now() - lastUpwardScrollAt) < 450;
+  const activelyScrolling = (Date.now() - lastUserScrollAt) < 250;
   if (opts.scrollToBottom) {
+    autoFollowPinned = true;
     scroller.scrollTop = scroller.scrollHeight;
   } else if (taskChanged) {
     restoreTaskScroll(task.id, scroller);
-  } else if (currentTab === 'timeline' && nearBottom) {
+  } else if (currentTab === 'timeline' && autoFollowPinned && nearBottom && !recentUpward) {
     scroller.scrollTop = scroller.scrollHeight;
-  } else {
+  } else if (scrollAnchorNode && scrollAnchorNode.isConnected) {
+    const nextOffset = scrollAnchorNode.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    const delta = nextOffset - scrollAnchorOffset;
+    if (Math.abs(delta) > 1) scroller.scrollTop += delta;
+  } else if (!activelyScrolling && Math.abs(scroller.scrollTop - oldScroll) > 1) {
     scroller.scrollTop = oldScroll;
   }
   updateLatestButton();
@@ -1476,7 +1501,7 @@ function updateLiveStreamSlot() {
   if (!slot && !reasonHost) return;
   const scroller = $('#task-content');
   const distBefore = scroller ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) : 0;
-  const shouldFollow = Boolean(scroller && autoFollowPinned && distBefore < 95);
+  const shouldFollow = Boolean(scroller && autoFollowPinned && distBefore < 95 && (Date.now() - lastUpwardScrollAt) >= 450);
   const embedReasoning = Boolean(reasonHost);
 
   // 1) Update unified integrated reasoning drawer inside .live-work-rail (#live-rail-reasoning)

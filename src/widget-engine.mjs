@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { planWidgetRequest, WIDGET_CAPABILITY_INSTRUCTIONS } from './widget-contract.mjs';
+import { planWidgetRequest, parseDurationSeconds, parseWidgetNumber, WIDGET_CAPABILITY_INSTRUCTIONS } from './widget-contract.mjs';
 import { veniceEndpoint } from './venice-catalog.mjs';
 import { checkProviderPrivacyAllowed } from './privacy.mjs';
 
@@ -273,7 +273,7 @@ export function sanitizeWidgetSpec(raw, fallbackPrompt = '') {
   } else if (kind === 'fx') {
     config.base = normalizeCurrency(cfg.base || cfg.from, 'USD');
     config.target = normalizeCurrency(cfg.target || cfg.to, config.base === 'EUR' ? 'USD' : 'EUR');
-    const amt = Number(cfg.amount);
+    const amt = parseWidgetNumber(cfg.amount);
     config.amount = Number.isFinite(amt) && amt >= 0 && amt <= 1e9 ? amt : 1;
     if (!value) value = 'Loading…';
     if (!sub) sub = `${config.base} → ${config.target} live`;
@@ -439,7 +439,7 @@ export function sanitizeWidgetSpec(raw, fallbackPrompt = '') {
 export function fallbackWidgetFromPrompt(prompt) {
   const s = String(prompt || '').trim();
   const low = s.toLowerCase();
-  const minMatch = low.match(/(-?\d+(?:\.\d+)?)\s*(?:m|min|minute|minutes)\b/);
+  const parsedDuration = parseDurationSeconds(s);
 
   // 1. Live Weather
   if (/\b(weather|forecast|temperature|temp|rain|humidity)\b/.test(low) && !/\bconvert(er)?\b/.test(low)) {
@@ -486,13 +486,16 @@ export function fallbackWidgetFromPrompt(prompt) {
   if (fxMatch || /\b(exchange rate|forex|fx rate|currency rate)\b/.test(low)) {
     const base = normalizeCurrency(fxMatch?.[1], 'USD');
     const target = normalizeCurrency(fxMatch?.[2], base === 'EUR' ? 'USD' : 'EUR');
+    const fxAmtMatch = s.match(/(?<![\d.,])(-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|-?\.\d+)\s*(?:USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR|MXN|BRL|KRW|SGD|HKD)\b/i);
+    const parsedAmt = fxAmtMatch ? parseWidgetNumber(fxAmtMatch[1]) : 1;
+    const amount = Number.isFinite(parsedAmt) && parsedAmt >= 0 && parsedAmt <= 1e9 ? parsedAmt : 1;
     return sanitizeWidgetSpec({
       kind: 'fx',
       title: `${base} / ${target}`,
       icon: '⇄',
       value: 'Loading…',
       sub: 'Live FX rate',
-      config: { base, target, amount: 1 },
+      config: { base, target, amount },
     }, s);
   }
 
@@ -583,8 +586,8 @@ export function fallbackWidgetFromPrompt(prompt) {
 
   // 9. Unit / Temp converter (direction-aware + initial number extraction)
   if (/\b(convert|converter|km to mi|miles to km|kg to lb|lbs? to kg|pounds? to kg|px to rem|rem to px|celsius to fahrenheit|fahrenheit to celsius|f to c|c to f)\b/.test(low)) {
-    const numMatch = s.match(/\b(-?\d+(?:\.\d+)?)\b/);
-    const explicitNum = numMatch ? Number(numMatch[1]) : null;
+    const numMatch = s.match(/(?<![\d.,])(-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|-?\.\d+)(?!\d)/);
+    const explicitNum = numMatch ? parseWidgetNumber(numMatch[1]) : null;
     if (/\b(celsius|fahrenheit|f to c|c to f|temp)\b/.test(low)) {
       const cToF = /\b(celsius to fahrenheit|c to f)\b/.test(low);
       return sanitizeWidgetSpec({
@@ -633,16 +636,22 @@ export function fallbackWidgetFromPrompt(prompt) {
 
   // 10. Pomodoro / countdown timer
   if (/\b(pomodoro|timer|sprint|focus)\b/.test(low)) {
-    const minutes = minMatch ? Math.max(1, Math.min(180, Number(minMatch[1]))) : 25;
-    const customLabel = s.replace(/\b(-?\d+(?:\.\d+)?\s*(?:m|min|minutes?|s|secs?|seconds?|h|hrs?|hours?)|build|make|create|add|a|an|me|my|widget|for|pomodoro|focus)\b/gi, '').replace(/\s+/g, ' ').trim();
-    const title = customLabel && !/^timer$/i.test(customLabel) ? titleCase(customLabel).slice(0, 28) : `${minutes}m Focus`;
+    const seconds = parsedDuration.matched
+      ? Math.max(1, Math.min(10800, parsedDuration.seconds))
+      : 1500;
+    const minutes = seconds / 60;
+    const customLabel = s.replace(/(?<![\d.,])(?:-?(?:\d+(?:\.\d+)?|\.\d+)\s*(?:minutes?|mins?|m|seconds?|secs?|s|hours?|hrs?|h)\b)|\b(?:build|make|create|add|a|an|me|my|widget|for|pomodoro|focus)\b/gi, '').replace(/\s+/g, ' ').trim();
+    const durLabel = seconds < 60
+      ? `${seconds}s`
+      : (seconds % 60 === 0 ? `${seconds / 60}m` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`);
+    const title = customLabel && !/^timer$/i.test(customLabel) ? titleCase(customLabel).slice(0, 28) : `${durLabel} Focus`;
     return sanitizeWidgetSpec({
       kind: 'pomodoro',
       title,
       icon: '⏱',
-      value: `${String(minutes).padStart(2, '0')}:00`,
+      value: `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`,
       sub: 'Click start · dbl-click reset',
-      config: { minutes },
+      config: { seconds, minutes },
     }, s);
   }
 

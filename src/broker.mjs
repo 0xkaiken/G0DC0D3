@@ -1206,8 +1206,14 @@ export class Broker {
         const done = items.filter(item => item.status === 'done').length;
         const inProgress = items.filter(item => item.status === 'in_progress').length;
         const pending = items.filter(item => item.status === 'pending').length;
-        const summary = { count: items.length, done, inProgress, pending, items };
-        this.store.updateTask(taskId, current => { current.todos = items; return current; }, 'task.todo', summary);
+        const focus = typeof call.args.focus === 'string' && call.args.focus.trim() ? call.args.focus.trim().slice(0, 100) : null;
+        const summary = { count: items.length, done, inProgress, pending, items, ...(focus ? { focus } : {}) };
+        this.store.updateTask(taskId, current => {
+          current.todos = items;
+          if (focus) current.liveFocus = focus;
+          else if (done === items.length && items.length > 0) current.liveFocus = null;
+          return current;
+        }, 'task.todo', summary);
         result = { ok: true, ...summary };
       } else if (call.name === 'memory.save') {
         this.assertCurrent(taskId, epoch, signal);

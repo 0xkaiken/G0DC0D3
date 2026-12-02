@@ -49,6 +49,8 @@ const RecoveryUI = (() => {
       if (code === 'OUTPUT_LIMIT' || code === 'VENICE_OUTPUT_LIMIT') return 'Extending output ceiling';
       return 'Recovering turn';
     }
+    if (stream?.hasText) return 'Streaming response';
+    if (typeof task.liveFocus === 'string' && task.liveFocus.trim()) return task.liveFocus.trim();
     if (stream?.toolName) {
       return TOOL_STATUS_LABELS[stream.toolName] || `Running ${stream.toolName}`;
     }
@@ -57,7 +59,6 @@ const RecoveryUI = (() => {
       return TOOL_STATUS_LABELS[name] || `Running ${name || 'tool'}`;
     }
     if (recent?.type === 'evaluation.started') return 'Running checks';
-    if (stream?.hasText) return 'Streaming response';
     if (stream?.thinkingActive) return 'Reasoning';
     if (task.routing?.excursion?.providerId) return 'Running on fallback model';
     return 'Waiting for model';

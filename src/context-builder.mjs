@@ -15,6 +15,7 @@ export const defaultPolicy = {
   mode: 'adaptive',
   maxAttempts: 15,
   maxCalls: 600,
+  explicitMaxCalls: false,
   strategies: ['continue', 'decompose', 'reproduce-first', 'alternate-approach'],
   requestTimeoutMs: 600000,
   maxNoProgressTurns: 6,
@@ -36,7 +37,15 @@ export function effectiveTurnTimeoutMs(task) {
 }
 
 export function normalizePolicy(patch = {}, previous = defaultPolicy) {
-  const policy = { ...defaultPolicy, ...previous, ...patch };
+  const safePatch = (patch && typeof patch === 'object' && !Array.isArray(patch)) ? patch : {};
+  const policy = { ...defaultPolicy, ...previous, ...safePatch };
+  if (typeof safePatch.explicitMaxCalls === 'boolean') {
+    policy.explicitMaxCalls = safePatch.explicitMaxCalls;
+  } else if (safePatch.maxCalls !== undefined) {
+    policy.explicitMaxCalls = true;
+  } else {
+    policy.explicitMaxCalls = Boolean(previous?.explicitMaxCalls);
+  }
   if (!modes.has(policy.mode)) throw fault('INVALID_POLICY', 'Unknown recovery mode.');
   for (const [key, min, max] of [['maxAttempts', 0, 100], ['maxCalls', 1, 10000], ['requestTimeoutMs', 10, 900000], ['maxNoProgressTurns', 2, 30], ['maxContinuations', 0, 12]]) {
     if (!Number.isInteger(policy[key]) || policy[key] < min || policy[key] > max) {
@@ -46,7 +55,7 @@ export function normalizePolicy(patch = {}, previous = defaultPolicy) {
   if (!Array.isArray(policy.strategies) || policy.strategies.length > 20 || policy.strategies.some(value => typeof value !== 'string' || !value || value.length > 1000)) {
     throw fault('INVALID_POLICY', 'Strategies must be a bounded array of strings.');
   }
-  for (const key of ['returnToPrimary', 'stickyOnRefusal', 'learning', 'autoContinue']) {
+  for (const key of ['returnToPrimary', 'stickyOnRefusal', 'learning', 'autoContinue', 'explicitMaxCalls']) {
     if (typeof policy[key] !== 'boolean') throw fault('INVALID_POLICY', `${key} must be a boolean.`);
   }
   if (!['auto', 'off'].includes(policy.escalation)) throw fault('INVALID_POLICY', 'escalation must be "auto" or "off".');
@@ -283,6 +292,28 @@ export function compactToolResultObject(toolName, result) {
   return '[tool result truncated from ' + raw.length + ' chars]';
 }
 
+function compactToolCallsForHistory(calls, maxArgStr = 1024) {
+  if (!Array.isArray(calls)) return undefined;
+  return calls.map(c => {
+    const rawArgs = c?.args && typeof c.args === 'object' ? c.args : {};
+    const compactArgs = {};
+    for (const [k, v] of Object.entries(rawArgs)) {
+      if (typeof v === 'string' && v.length > maxArgStr) {
+        compactArgs[k] = `${v.slice(0, Math.floor(maxArgStr * 0.7))}…[${v.length} chars]`;
+      } else {
+        compactArgs[k] = v;
+      }
+    }
+    return {
+      id: c.id,
+      name: c.name,
+      args: compactArgs,
+      ...(c.extra_content ? { extra_content: c.extra_content } : {}),
+      ...(c.thoughtSignature ? { thoughtSignature: c.thoughtSignature } : {}),
+    };
+  });
+}
+
 export function compactEvent(event, tier) {
   if (!event.data || typeof event.data !== 'object') return event;
   // Never leak private/synthetic reasoning or partialThinking blocks into portable model context.
@@ -290,7 +321,26 @@ export function compactEvent(event, tier) {
   // Tier 1: Observation Masking — keep high-signal audit stubs (path, command, query, hash, exitCode, error) instead of bare {name, ok}
   if (tier >= 1) {
     if (event.type === 'tool.completed') return maskToolObservation(event);
-    if (event.type === 'model.response') return { ...event, data: { providerId: event.data.providerId, type: event.data.response?.type, response: { type: event.data.response?.type, ...(event.data.response?.finish ? { finish: event.data.response.finish } : {}) }, _compacted: 'tier1' } };
+    if (event.type === 'model.response') {
+      const resp = event.data.response || {};
+      const preservedCalls = resp.type === 'tool' && Array.isArray(resp.calls) && resp.calls.length
+        ? compactToolCallsForHistory(resp.calls, 512)
+        : undefined;
+      return {
+        ...event,
+        data: {
+          providerId: event.data.providerId,
+          type: resp.type,
+          ...(event.data.superseded ? { superseded: true } : {}),
+          response: {
+            type: resp.type,
+            ...(resp.finish ? { finish: resp.finish } : {}),
+            ...(preservedCalls ? { calls: preservedCalls } : {}),
+          },
+          _compacted: 'tier1',
+        },
+      };
+    }
     if (event.type === 'model.request') return { ...event, data: { providerId: event.data.providerId, call: event.data.call, strategy: event.data.strategy, _compacted: 'tier1' } };
   }
   // Tier 0: preserve structured tool fields (browser refs, web content, file hashes, stdout) before truncating
@@ -335,6 +385,29 @@ export function extractFileMentions(texts = [], files = []) {
     }
   }
   return found;
+}
+
+/** Single-owner follow-up retention: returns follow-ups surviving compaction watermark. */
+export function retainFollowupsForContext(task, history = []) {
+  const anchors = new Map();
+  for (const event of history || []) {
+    if (!event) continue;
+    if (event.type === 'user.message' && event.data?.id) anchors.set(event.data.id, event.seq);
+    if (event.type === 'user.messages.applied' && Array.isArray(event.data?.ids)) {
+      for (const id of event.data.ids) anchors.set(id, event.seq);
+    }
+    if (event.type === 'conversation.rewound' && event.data?.messageId) anchors.set(event.data.messageId, event.seq);
+  }
+  const compactedBeforeSeq = Number(task?.workingSummary?.compactedBeforeSeq || 0);
+  const allFollowups = Array.isArray(task?.followups) ? task.followups : [];
+  const activeFollowups = compactedBeforeSeq > 0
+    ? allFollowups.filter((item, idx) => {
+        const seq = anchors.get(item.id);
+        if (Number.isInteger(seq)) return seq > compactedBeforeSeq;
+        return idx === allFollowups.length - 1 && anchors.size === 0;
+      })
+    : allFollowups;
+  return { anchors, followups: activeFollowups };
 }
 
 /** Byte-bounded observable context with dynamic model-window scaling and watermark folding. */
@@ -507,8 +580,40 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   if (compactedBeforeSeq) {
     manifest.compactedEventCount = Math.max(0, visibleHistory.length - hotHistory.length);
   }
-  const recent = hotHistory.slice(-120);
+  let recentStart = Math.max(0, hotHistory.length - 120);
+  // Never slice a tool batch in half at the start of `recent`: include the parent model.response
+  // for any tool.completed present in `recent`.
+  const allCallOrigins = new Map();
+  for (let i = 0; i < hotHistory.length; i++) {
+    const ev = hotHistory[i];
+    if (ev?.type === 'model.response' && ev.data?.response?.type === 'tool' && Array.isArray(ev.data.response.calls)) {
+      for (const c of ev.data.response.calls) if (c?.id) allCallOrigins.set(c.id, i);
+    }
+  }
+  const extractToolCallId = (ev) => {
+    if (ev?.data?.callId) return String(ev.data.callId);
+    const opId = ev?.data?.operationId ? String(ev.data.operationId) : '';
+    if (!opId) return '';
+    const prefix = task?.id ? `${task.id}:` : '';
+    return prefix && opId.startsWith(prefix) ? opId.slice(prefix.length) : opId.slice(opId.indexOf(':') + 1);
+  };
+  for (let i = recentStart; i < hotHistory.length; i++) {
+    if (hotHistory[i]?.type === 'tool.completed') {
+      const origin = allCallOrigins.get(extractToolCallId(hotHistory[i]));
+      if (origin !== undefined && origin < recentStart) recentStart = origin;
+    }
+  }
+  const recent = hotHistory.slice(recentStart);
   const recentCutoff = Math.max(0, recent.length - 30);
+  // Preserve every tool result from the most recent completed tool turn verbatim (even for 15–20+ read batches)
+  const latestToolBatchCallIds = new Set();
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const ev = recent[i];
+    if (ev?.type === 'model.response' && !ev.data?.superseded && ev.data?.response?.type === 'tool' && Array.isArray(ev.data.response.calls) && ev.data.response.calls.length) {
+      for (const c of ev.data.response.calls) if (c?.id) latestToolBatchCallIds.add(c.id);
+      break;
+    }
+  }
   // Preserve strictly append-only tier-0 history for native multi-turn tool replay providers on single-provider streaks
   // so Anthropic/OpenAI prefix caches are never invalidated retroactively and native replay never collapses at Turn 11+.
   const nativePrefixStable = Boolean(
@@ -552,9 +657,11 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
           : '';
         const isDuplicateRead = Boolean(readKey && seenReadPaths.has(readKey));
         if (readKey) seenReadPaths.add(readKey);
-        const tier = (isDuplicateRead || keptRetrievals >= retrievalWindow) ? 1 : 0;
+        const cid = extractToolCallId(event);
+        const inLatestBatch = Boolean(cid && latestToolBatchCallIds.has(cid));
+        const tier = inLatestBatch ? 0 : ((isDuplicateRead || keptRetrievals >= retrievalWindow) ? 1 : 0);
         if (tier === 1) maskedToolCount += 1;
-        else keptRetrievals += 1;
+        else if (!inLatestBatch) keptRetrievals += 1;
         addEvent(event, tier);
       } else if (['browser.open', 'browser.act', 'browser.snapshot', 'browser.eval'].includes(name)) {
         const tier = keptBrowserSnapshots < 2 ? 0 : 1;
@@ -583,14 +690,39 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
       approxBytes += delta;
     }
   }
+  const includedToolCallIds = new Set();
+  for (const ev of context.history) {
+    if (ev?.type === 'tool.completed') {
+      const cid = extractToolCallId(ev);
+      if (cid) includedToolCallIds.add(cid);
+    }
+  }
   for (let idx = recent.length - 1; idx >= 0; idx--) {
     const event = recent[idx];
     if (included.has(event)) continue;
-    const tier = nativePrefixStable ? 0 : (idx < recentCutoff ? 1 : 0);
+    const isParentOfIncludedTools = event.type === 'model.response'
+      && event.data?.response?.type === 'tool'
+      && Array.isArray(event.data.response.calls)
+      && event.data.response.calls.some(c => c?.id && includedToolCallIds.has(c.id));
+    const tier = (nativePrefixStable || isParentOfIncludedTools) ? 0 : (idx < recentCutoff ? 1 : 0);
     if (tier >= 1 && event.type === 'tool.completed') maskedToolCount += 1;
-    const compacted = compactEvent(event, tier);
-    const evBytes = size(compacted);
-    if (evBytes > 36 * 1024) continue;
+    let compacted = compactEvent(event, tier);
+    let evBytes = size(compacted);
+    if (evBytes > 36 * 1024 && isParentOfIncludedTools) {
+      compacted = {
+        ...compacted,
+        data: {
+          ...compacted.data,
+          response: {
+            ...compacted.data.response,
+            calls: compactToolCallsForHistory(compacted.data.response.calls, 256),
+          },
+          _compacted: 'tier0_calls',
+        },
+      };
+      evBytes = size(compacted);
+    }
+    if (evBytes > 36 * 1024 && !isParentOfIncludedTools) continue;
     if (approxBytes + evBytes + 1 > byteLimit - 2048) continue;
     context.history.unshift(compacted);
     approxBytes += evBytes + 1;
@@ -718,6 +850,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     if (projectGuidance) context.projectGuidance = projectGuidance;
   }
   // Account for the manifest's own size field, detected stack, and project guidance before final byte accounting.
+  manifest.retentionOwner = 'context-builder';
   manifest.bytes = exactBytes;
   manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
   manifest.bytes = size(context);

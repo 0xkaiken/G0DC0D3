@@ -26,7 +26,7 @@ export const BUILTIN_SUBAGENTS = Object.freeze({
   explore: {
     name: 'explore',
     description: 'Fast read-only codebase researcher. Maps files, traces call paths, and returns concise file:line findings.',
-    instructions: `You are the Explore subagent (read-only). Trace the relevant architecture, call paths, and invariants using repo.list, repo.glob, repo.search, repo.read, and git.log/git.diff. Return a tight, decision-grade technical brief citing exact file:line references — zero filler.${SUBAGENT_PACING_DISCIPLINE}`
+    instructions: `You are the Explore subagent (read-only). Trace the relevant architecture, call paths, and invariants using only the tools advertised in this session. Return a tight, decision-grade technical brief citing exact file:line references — zero filler.${SUBAGENT_PACING_DISCIPLINE}`
   },
   reviewer: {
     name: 'reviewer',
@@ -37,7 +37,7 @@ export const BUILTIN_SUBAGENTS = Object.freeze({
     name: 'builder',
     description: 'Isolated workspace builder. Edits files and runs sandboxed tests inside a dedicated worktree copy without mutating the parent workspace until adopted.',
     autonomy: 'workspace_builder',
-    instructions: `You are the Builder subagent. In worktree mode, inspect surrounding callers first, implement clean minimal root-cause fixes inside your isolated workspace copy with zero stubs, run available tests/checks, and cite every modified file and verified check outcome.${SUBAGENT_PACING_DISCIPLINE}`
+    instructions: `You are the Builder subagent. Inspect surrounding callers first, implement clean minimal root-cause fixes inside your allowed capabilities with zero stubs, verify with available execution tools when permitted, and cite every modified file and verified outcome.${SUBAGENT_PACING_DISCIPLINE}`
   },
   uncensored: {
     name: 'uncensored',
@@ -977,11 +977,16 @@ export async function driveSubagentSession(session, {
     session.totalCalls += 1;
     runCalls += 1;
 
+    const stepTools = step === boundTurns - 1 ? [] : advertisedTools;
+    const stepToolNames = stepTools.map(t => t.name);
+    const hasWriteCaps = stepToolNames.some(n => SUBAGENT_WORKTREE_WRITE_TOOLS.has(n));
+    const hasExecCaps = stepToolNames.includes('process.run');
+    const capabilityLine = stepToolNames.length
+      ? `Executable tools available on this turn (${stepToolNames.length}): ${stepToolNames.join(', ')}. Do NOT call or reference any tool outside this list.`
+      : 'Executable tools available on this turn: none (final summary turn — do not invoke any tools).';
     const modeDirective = session.mode === 'worktree'
-      ? `Execution boundary: isolated WORKTREE mode. You may read, write, patch, delete, move files${parentTask.execution?.enabled ? ', and run sandboxed shell commands (process.run)' : ''} freely inside your private workspace copy without affecting the main repo until the parent adopts your changes.`
-      : spec.autonomy === 'workspace_builder'
-        ? 'Execution boundary: read-only specialist subagent. Do NOT attempt file writes or shell commands; return exact file paths, concrete implementation patches, and verification steps for the parent orchestrator.'
-        : 'Execution boundary: read-only specialist subagent.';
+      ? `Execution boundary: isolated WORKTREE mode.${hasWriteCaps ? ' You may edit files inside your private workspace copy without affecting the main repo until the parent adopts your changes.' : ''}${hasExecCaps ? ' Sandboxed shell execution (process.run) is enabled.' : ' Shell execution is disabled on this turn.'} ${capabilityLine}`
+      : `Execution boundary: read-only specialist subagent. Do NOT attempt file writes or shell commands.${spec.autonomy === 'workspace_builder' ? ' Return exact file paths, concrete implementation patches, and verification steps for the parent orchestrator.' : ''} ${capabilityLine}`;
 
     const recentObs = session.history
       .filter(e => e.type === 'tool.completed')
@@ -1000,7 +1005,7 @@ export async function driveSubagentSession(session, {
       recentObs ? `Previous tool observations:\n${recentObs}` : '',
       step === boundTurns - 1
         ? 'This is your final turn. Return your concise, actionable summary directly (no more tool calls).'
-        : 'Use your advertised tools if needed, or return your concise summary directly when done.'
+        : 'Use only the executable tools listed above if needed, or return your concise summary directly when done.'
     ].filter(Boolean).join('\n\n');
 
     const trimmedHistory = trimSubagentHistory(session.history);
@@ -1015,14 +1020,14 @@ export async function driveSubagentSession(session, {
         calls: session.totalCalls,
         ...(session.toolBatchRecovery ? { recoverySummary: session.toolBatchRecovery } : {}),
         attachments: Array.isArray(session.attachments) ? session.attachments : [],
-        constraints: [],
+        constraints: Array.isArray(parentTask.constraints) ? parentTask.constraints : [],
         followups: Array.isArray(session.followups) ? session.followups : [],
         execution: session.mode === 'worktree' && parentTask.execution?.enabled ? parentTask.execution : { enabled: false, network: false },
         policy: { maxCalls: boundTurns, maxAttempts: 1 }
       },
       history: trimmedHistory,
       files: [],
-      tools: step === boundTurns - 1 ? [] : advertisedTools,
+      tools: stepTools,
       manifest: { bytes: Buffer.byteLength(subPrompt), omittedEventCount: Math.max(0, session.history.length - trimmedHistory.length), omittedFiles: [] }
     };
 

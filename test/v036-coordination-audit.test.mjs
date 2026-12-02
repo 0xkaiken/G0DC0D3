@@ -242,3 +242,236 @@ test('Findings #6 & #7: Conclave respects route policy, counts physical attempts
   assert.equal(recordedOutcomes.length, 0, 'Conclave must honor policy.learning === false');
   assert.ok(rt.getTask(task.id).physicalAttempts >= 2, 'Conclave must count all physical synthesis attempts');
 });
+
+test('Long-session audit fixes: subagent alias resolution, helpful SUBAGENT_NOT_FOUND, Overseer modifiedFiles & dead-model cooldown', async (t) => {
+  const { callOverseerChain, resetOverseerCooldowns } = await import('../src/overseer.mjs');
+  resetOverseerCooldowns();
+
+  // 1. Subagent alias ("builder-1") resolves opaque workerId & SUBAGENT_NOT_FOUND lists available workers
+  const workerProv = { id: 'worker', available: true, capabilities: { tools: true }, async turn() { return { type: 'message', text: 'Done.', finish: 'done' }; } };
+  const { rt, ws } = await mkEnv(t, new Map([[workerProv.id, workerProv]]));
+  const task = await rt.createTask({ objective: 'Subagent alias & evidence test', workspace: ws, providers: ['worker'] });
+  const spawnRes = await rt._executeAgentSpawn(task.id, task.epoch, {
+    id: 'chatcmpl-tool-opaque1234',
+    name: 'agent.spawn',
+    args: { role: 'builder', mode: 'read_only', prompt: 'Inspect files' },
+  }, new AbortController().signal);
+  assert.equal(spawnRes.ok, true);
+
+  // Resolve by human-friendly alias "builder-1"
+  const msgByAlias = await rt._executeAgentMessage(task.id, task.epoch, {
+    id: 'msg-alias-1',
+    name: 'agent.message',
+    args: { workerId: 'builder-1', message: 'Follow up via alias' },
+  }, new AbortController().signal);
+  assert.equal(msgByAlias.ok, true, 'agent.message must resolve human-friendly alias "builder-1"');
+  assert.equal(msgByAlias.workerId, 'chatcmpl-tool-opaque1234');
+
+  // Unknown workerId returns helpful availableWorkers list in error message & payload
+  const missing = await rt._executeAgentMessage(task.id, task.epoch, {
+    id: 'msg-missing-1',
+    name: 'agent.message',
+    args: { workerId: 'builder-99', message: 'Who is there?' },
+  }, new AbortController().signal);
+  assert.equal(missing.ok, false);
+  assert.equal(missing.error.code, 'SUBAGENT_NOT_FOUND');
+  assert.match(missing.error.message, /builder-1/);
+  assert.match(missing.error.message, /chatcmpl-tool-opaque1234/);
+  assert.equal(missing.availableWorkers.length, 1);
+
+  // 2. _overseerEvidence tracks modifiedFiles across full operations + subagent.adopted even after >80 read events
+  const nowIso = new Date().toISOString();
+  rt.store.putOperation({
+    id: `${task.id}:write-1`, taskId: task.id, callId: 'write-1', name: 'repo.write',
+    args: { path: 'dataset_batch_001.jsonl' }, argsHash: 'h1', epoch: task.epoch,
+    status: 'succeeded', result: { ok: true, path: 'dataset_batch_001.jsonl' }, createdAt: nowIso, updatedAt: nowIso,
+  }, 'tool.completed', { operationId: `${task.id}:write-1`, name: 'repo.write', status: 'succeeded', result: { ok: true, path: 'dataset_batch_001.jsonl' } });
+  rt.store.putOperation({
+    id: `${task.id}:adopt-1`, taskId: task.id, callId: 'adopt-1', name: 'agent.adopt',
+    args: { workerId: 'chatcmpl-tool-opaque1234' }, argsHash: 'h2', epoch: task.epoch,
+    status: 'succeeded', result: { ok: true, appliedPaths: ['audit_harness.py'], deletedPaths: [] }, createdAt: nowIso, updatedAt: nowIso,
+  }, 'subagent.adopted', { workerId: 'chatcmpl-tool-opaque1234', appliedPaths: ['audit_harness.py'], deletedPaths: [] });
+  for (let i = 0; i < 90; i++) {
+    rt.store.appendEvent(task.id, 'tool.completed', { name: 'repo.read', status: 'succeeded', result: { ok: true, path: `file_${i}.txt` } });
+  }
+  const ev = rt._overseerEvidence(task.id, rt.getTask(task.id));
+  assert.ok(ev.modifiedFiles.includes('dataset_batch_001.jsonl'), 'Overseer must see earlier repo.write beyond 80-event window');
+  assert.ok(ev.modifiedFiles.includes('audit_harness.py'), 'Overseer must see subagent.adopted files');
+
+  // 3. callOverseerChain cools down broken primary so subsequent calls go straight to healthy backup
+  let brokenCalls = 0, backupCalls = 0;
+  const brokenPrimary = {
+    id: 'broken-overseer',
+    available: true,
+    async draft() { brokenCalls += 1; return { type: 'error', code: 'PROVIDER_ERROR', message: 'model not found' }; },
+  };
+  const healthyBackup = {
+    id: 'healthy-overseer',
+    available: true,
+    async draft() { backupCalls += 1; return { type: 'message', text: '{"status":"on_track","diagnosis":"ok"}', finish: 'done' }; },
+  };
+  const r1 = await callOverseerChain({ provider: brokenPrimary, backupProviders: [healthyBackup], system: 'sys', user: 'u1' });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.providerId, 'healthy-overseer');
+  assert.equal(r1.failoverFrom, 'broken-overseer');
+  assert.equal(brokenCalls, 1);
+
+  const r2 = await callOverseerChain({ provider: brokenPrimary, backupProviders: [healthyBackup], system: 'sys', user: 'u2' });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.providerId, 'healthy-overseer');
+  assert.equal(r2.failoverFrom, null, 'cooled-down primary should be skipped cleanly without repeating failover');
+  assert.equal(brokenCalls, 1, 'broken primary must NOT be called again while cooling down');
+  assert.equal(backupCalls, 2);
+  resetOverseerCooldowns();
+});
+
+test('Smoke: inline progress asides (.agent-aside) and task.todo liveFocus work end-to-end in runtime and browser DOM', async (t) => {
+  const { createApp } = await import('../src/server.mjs');
+  const { BrowserPool } = await import('../src/browser-env.mjs');
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-aside-smoke-')));
+  const ws = path.join(dir, 'ws');
+  await fs.mkdir(ws, { recursive: true });
+  await fs.writeFile(path.join(ws, 'seed.txt'), 'hello\n', 'utf8');
+
+  let turn = 0;
+  let observedLiveFocusMidRun = null;
+  const scriptedAsideProvider = {
+    id: 'mock:aside-smoke',
+    label: 'Aside Smoke Model',
+    kind: 'http',
+    available: true,
+    capabilities: { tools: true },
+    async turn() {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          type: 'tool',
+          text: 'Found 500 baseline records. Authoring batch 1 now.',
+          calls: [
+            {
+              id: 'c1',
+              name: 'task.todo',
+              args: {
+                focus: 'Authoring batch 1 of 2',
+                items: [
+                  { id: 's1', text: 'Write batch 1', status: 'in_progress' },
+                  { id: 's2', text: 'Verify output', status: 'pending' },
+                ],
+              },
+            },
+            { id: 'c2', name: 'repo.write', args: { path: 'batch1.txt', content: 'row-1\nrow-2\n' } },
+          ],
+          finish: 'continue',
+        };
+      }
+      if (turn === 2) {
+        observedLiveFocusMidRun = app.runtime.getTask(createdTaskId)?.liveFocus || null;
+        return {
+          type: 'tool',
+          text: 'Wrote batch1.txt cleanly. Marking checklist complete.',
+          calls: [
+            {
+              id: 'c3',
+              name: 'task.todo',
+              args: {
+                items: [
+                  { id: 's1', text: 'Write batch 1', status: 'done' },
+                  { id: 's2', text: 'Verify output', status: 'done' },
+                ],
+              },
+            },
+          ],
+          finish: 'continue',
+        };
+      }
+      return {
+        type: 'message',
+        text: 'All batches authored and verified cleanly.',
+        finish: 'done',
+      };
+    },
+  };
+
+  const app = await createApp({
+    dataDir: path.join(dir, 'state'),
+    auth: false,
+    providers: new Map([[scriptedAsideProvider.id, scriptedAsideProvider]]),
+  });
+  const pool = new BrowserPool({ dataDir: path.join(dir, 'browser') });
+  t.after(async () => {
+    await pool.closeAll().catch(() => {});
+    await app.close().catch(() => {});
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const baseUrl = await app.listen(0);
+  const task = await app.runtime.createTask({
+    objective: 'Author dataset batch and report progress asides',
+    workspace: ws,
+    workspaceKind: 'conversation',
+    providers: [scriptedAsideProvider.id],
+    policy: { mode: 'adaptive', maxCalls: 20 },
+  });
+  const createdTaskId = task.id;
+  await app.runtime.run(task.id);
+
+  const finalTask = app.runtime.getTask(task.id);
+  assert.equal(finalTask.status, 'completed');
+  assert.equal(observedLiveFocusMidRun, 'Authoring batch 1 of 2', 'task.todo focus must set task.liveFocus mid-run');
+  assert.equal(finalTask.liveFocus, null, 'completing all todos must clear task.liveFocus');
+
+  // Verify live browser DOM rendering of .agent-aside vs final assistant message & RecoveryUI.harnessStatus
+  const sid = 'aside-smoke';
+  await pool.open(sid, { url: `${baseUrl}/`, viewport: { width: 1280, height: 800 }, waitMs: 700 }, { privacy: { localOnly: false } });
+  await pool.evaluate(sid, {
+    expression: `(() => {
+      const btn = [...document.querySelectorAll('#task-list button, #task-list [data-task-id]')].find(el => (el.textContent || '').includes('Author dataset batch'));
+      if (btn) btn.click();
+    })()`,
+  });
+  await new Promise(r => setTimeout(r, 700));
+
+  const dom = JSON.parse((await pool.evaluate(sid, {
+    expression: `JSON.stringify((() => {
+      const asides = [...document.querySelectorAll('.agent-aside')].map(el => ({
+        text: el.textContent.trim(),
+        height: Math.round(el.getBoundingClientRect().height),
+        overflowX: el.scrollWidth - el.clientWidth,
+      }));
+      const finalMsgs = [...document.querySelectorAll('.message.message-assistant')].map(el => el.textContent.trim());
+      const focusStatus = typeof RecoveryUI !== 'undefined'
+        ? RecoveryUI.harnessStatus({ status: 'running', liveFocus: 'Authoring batch 1 of 2' }, null, {})
+        : null;
+      return { asides, finalMsgs, focusStatus };
+    })())`,
+  })).result);
+
+  assert.equal(dom.focusStatus, 'Authoring batch 1 of 2', 'RecoveryUI.harnessStatus must display task.liveFocus');
+  assert.equal(dom.asides.length, 2, `expected 2 inline .agent-aside blocks, got ${JSON.stringify(dom.asides)}`);
+  assert.match(dom.asides[0].text, /Found 500 baseline records/);
+  assert.match(dom.asides[1].text, /Wrote batch1\.txt cleanly/);
+  assert.ok(dom.asides.every(a => a.height > 16 && a.overflowX <= 1), `asides must render visibly with zero overflow: ${JSON.stringify(dom.asides)}`);
+  assert.ok(dom.finalMsgs.some(m => /All batches authored and verified cleanly/.test(m)), 'final reply must render as a full assistant message');
+
+  // Verify scrolling upward within 40px of the bottom stays unpinned and is NOT yanked back down on re-render
+  const scrollCheck = JSON.parse((await pool.evaluate(sid, {
+    expression: `JSON.stringify((() => {
+      const scroller = document.querySelector('#task-content');
+      const filler = document.createElement('div');
+      filler.style.height = '1800px';
+      document.querySelector('#panel-timeline')?.prepend(filler);
+      scroller.scrollTop = scroller.scrollHeight;
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }));
+      const targetTop = Math.max(0, scroller.scrollTop - 40);
+      scroller.scrollTop = targetTop;
+      updateLatestButton();
+      const pinnedAfterSmallUp = autoFollowPinned;
+      if (typeof renderSelected === 'function' && selectedData) renderSelected(selectedData, true);
+      const topAfterRender = scroller.scrollTop;
+      filler.remove();
+      return { targetTop: Math.round(targetTop), topAfterRender: Math.round(topAfterRender), pinnedAfterSmallUp };
+    })())`,
+  })).result);
+  assert.equal(scrollCheck.pinnedAfterSmallUp, false, 'upward wheel must stay unpinned even within 40px of bottom');
+  assert.ok(Math.abs(scrollCheck.topAfterRender - scrollCheck.targetTop) <= 2, `re-render must not yank scrollTop back to bottom: ${JSON.stringify(scrollCheck)}`);
+});

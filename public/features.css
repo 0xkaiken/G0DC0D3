@@ -620,3 +620,41 @@ svg.model-brand-icon.is-stroke {
 .wd-forecast thead th { color: var(--text-secondary); font-weight: 500; }
 .wd-forecast tbody th { color: var(--text); font-weight: 500; }
 .wd-forecast-scroll:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
+
+/* Inline agent progress asides (Codex/Antigravity-style commentary between tool batches) */
+.agent-aside {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 4px 0 6px;
+  padding: 6px 10px 6px 11px;
+  border-left: 2px solid color-mix(in srgb, var(--brand, var(--violet)) 55%, var(--line));
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--panel) 55%, transparent);
+  color: var(--text-secondary, var(--muted));
+  font-size: .84rem;
+  line-height: 1.48;
+}
+.agent-aside-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-top: 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand, var(--violet)) 75%, var(--muted));
+  opacity: .8;
+}
+.agent-aside-body {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.agent-aside-body p {
+  margin: 0;
+}
+.agent-aside-body p + p {
+  margin-top: 4px;
+}
+/* Prevent browser scroll-anchoring from jerking #task-content during live thinking/rail updates */
+#task-content {
+  overflow-anchor: none;
+}
