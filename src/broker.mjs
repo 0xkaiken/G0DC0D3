@@ -1233,9 +1233,18 @@ export class Broker {
           if (!rawPath) {
             result = { ok: false, error: { code: 'INVALID_TOOL', message: `ui.open target="${target}" requires a workspace-relative path.` } };
           } else {
-            const { full, relative } = await scopedPath(task.workspace, rawPath);
-            const stat = await fs.stat(full).catch(() => null);
-            if (!stat || !stat.isFile()) {
+            // If the model supplied an absolute path inside the current workspace, normalize it to workspace-relative.
+            let candidatePath = rawPath;
+            if (path.isAbsolute(candidatePath)) {
+              const wsReal = await fs.realpath(task.workspace).catch(() => path.resolve(task.workspace));
+              const resolvedAbs = path.resolve(candidatePath);
+              if (resolvedAbs.startsWith(wsReal + path.sep)) {
+                candidatePath = path.relative(wsReal, resolvedAbs).split(path.sep).join('/');
+              }
+            }
+            const inspected = await scopedPath(task.workspace, candidatePath, { withStat: true });
+            const relative = candidatePath.replace(/^(?:\.\/)+/, '');
+            if (!inspected?.stat || !inspected.stat.isFile()) {
               result = { ok: false, error: { code: 'ENOENT', message: `File not found in workspace: ${relative}` } };
             } else {
               const line = Number.isInteger(call.args.line) && call.args.line > 0 ? call.args.line : null;

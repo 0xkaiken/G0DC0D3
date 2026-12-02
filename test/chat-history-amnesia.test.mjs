@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { compactEvent, buildContext } from '../src/context-builder.mjs';
 import { computeCompactionWatermark, COMPACTION_KEEP_TAIL_EVENTS, COMPACTION_KEEP_CONVERSATION_TURNS } from '../src/compaction.mjs';
 import { catalogMessages } from '../src/providers-http.mjs';
+import { Runtime } from '../src/runtime.mjs';
+import { createScriptedProviders } from '../bench/scripted.mjs';
 
 test('tier-1 compaction preserves bounded assistant response text so catalogMessages never erases prior replies', () => {
   const shortResp = compactEvent({
@@ -73,4 +78,50 @@ test('computeCompactionWatermark keeps recent conversational turns even after a 
   const keptConvMsgs = kept.filter(e => e.type === 'user.message' || (e.type === 'model.response' && e.data?.response?.type === 'message'));
   assert.ok(keptConvMsgs.length >= COMPACTION_KEEP_CONVERSATION_TURNS, `expected at least ${COMPACTION_KEEP_CONVERSATION_TURNS} kept conv messages, got ${keptConvMsgs.length}`);
   assert.ok(COMPACTION_KEEP_TAIL_EVENTS >= 8);
+});
+
+test('ui.open resolves workspace-relative and in-workspace absolute paths cleanly', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-ui-open-')));
+  const dataDir = path.join(root, 'data');
+  const ws = path.join(root, 'ws');
+  await fs.mkdir(ws, { recursive: true });
+  await fs.writeFile(path.join(ws, 'prompts.md'), '# Prompts\nHello\n');
+  const runtime = new Runtime({ dataDir, providers: createScriptedProviders() });
+  try {
+    const task = await runtime.createTask({
+      objective: 'Open prompts.md',
+      workspace: ws,
+      providers: ['scripted-primary'],
+      acceptance: { mode: 'owner' },
+    });
+    runtime.store.updateTask(task.id, c => { c.status = 'running'; return c; });
+    const resRel = await runtime.broker.execute(task.id, {
+      id: 'u1',
+      name: 'ui.open',
+      args: { target: 'file', path: 'prompts.md' },
+    }, { epoch: task.epoch });
+    assert.equal(resRel.ok, true);
+    assert.equal(resRel.path, 'prompts.md');
+    assert.equal(resRel.target, 'file');
+
+    const resAbs = await runtime.broker.execute(task.id, {
+      id: 'u2',
+      name: 'ui.open',
+      args: { target: 'viewer', path: path.join(ws, 'prompts.md') },
+    }, { epoch: task.epoch });
+    assert.equal(resAbs.ok, true);
+    assert.equal(resAbs.path, 'prompts.md');
+    assert.equal(resAbs.target, 'viewer');
+
+    const resOutside = await runtime.broker.execute(task.id, {
+      id: 'u3',
+      name: 'ui.open',
+      args: { target: 'file', path: '/etc/passwd' },
+    }, { epoch: task.epoch });
+    assert.equal(resOutside.ok, false);
+    assert.equal(resOutside.error.code, 'PATH_DENIED');
+  } finally {
+    await runtime.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
