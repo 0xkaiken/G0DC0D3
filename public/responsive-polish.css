@@ -1618,27 +1618,36 @@ body[data-workspace-tab="files"] .todo-strip-wrap {
 }
 /* ── Unified GODMODƎ Workspace: Subtle Folder Pill + Auto-Hidden Sidebar Filter ── */
 .sidebar-filter-bar {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
+  align-items: center;
   gap: 2px;
   padding: 2px;
   margin: 0 2px 8px;
   border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
   background: color-mix(in srgb, var(--bg) 55%, var(--panel));
+  overflow: hidden;
+  box-sizing: border-box;
 }
 .sidebar-filter-bar.hidden {
   display: none;
 }
 .sidebar-filter-btn {
+  flex: 1 1 auto;
+  min-width: 0;
   border: 0;
   border-radius: 6px;
-  padding: 4px 4px;
+  padding: 4px 6px;
   background: transparent;
   color: var(--muted);
   font-family: var(--font);
   font-size: .71rem;
   font-weight: 500;
+  line-height: 1.25;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
   transition: background .14s ease, color .14s ease;
 }
