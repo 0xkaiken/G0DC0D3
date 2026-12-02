@@ -930,8 +930,8 @@ export class Runtime {
       return current;
     });
     const routing = task.routing, primary = routing.primaryId || task.providers[0];
-    // Sticky refusal failover: once we switched away from a declining model and the new model is making progress, stick with it!
-    const refusalExcursion = ['content_restriction', 'refusal'].includes(routing.excursion?.category)
+    // Sticky refusal/stall failover: once we switched away from a declining or stalled model and the new model is making progress, stick with it!
+    const refusalExcursion = ['content_restriction', 'refusal', 'stalled'].includes(routing.excursion?.category)
       || (Array.isArray(routing.declinedProviders) && routing.declinedProviders.includes(primary));
     if (task.policy.stickyOnRefusal !== false && refusalExcursion) return;
     if (task.policy.mode !== 'adaptive' || task.policy.returnToPrimary === false || routing.primaryReturnUsed || providerId === primary || routing.excursion?.providerId !== providerId) return;

@@ -31,6 +31,7 @@ import { classifyModel, MODEL_SORT_MODES } from './model-groups.mjs';
 import { createModelCatalog, MODEL_BRANDS } from './model-catalog.mjs';
 import { createServiceStatus } from './services.mjs';
 import { displayReplyOutcome, taskOutcome, displayOutcomes } from './outcomes.mjs';
+import { deriveTaskStatusView } from './completion-ledger.mjs';
 import { rankInitialProviders, isLiberatedModel } from './routing.mjs';
 import { createScriptedProviders, scriptedScenarios } from '../bench/scripted.mjs';
 import { fixtures } from '../fixtures/index.mjs';
@@ -156,7 +157,15 @@ function outcomeFor(task,runtime) {
 }
 function publicTask(task,runtime) {
   const {initialSnapshot,approvedOnceCall,recentToolCalls,...rest} = task;
-  return {...rest,pendingApproval:rest.pendingApproval||null,permissionRules:rest.permissionRules??null,todos:Array.isArray(rest.todos)?rest.todos:[],outcome:outcomeFor(task,runtime),crewBusy:Boolean(runtime?.crew.busy(task.id)),sourceBusy:Boolean(runtime?.sourceChanges.busy(task.id)),draining:!['running','recovering','verifying'].includes(task.status)&&Boolean(runtime?.runs.has(task.id)||runtime?.broker.locks.has(task.id))};
+  const draining = !['running','recovering','verifying'].includes(task.status)&&Boolean(runtime?.runs.has(task.id)||runtime?.broker.locks.has(task.id));
+  const liveRun = Boolean(runtime?.runs.has(task.id));
+  const statusView = deriveTaskStatusView(task, {
+    events: runtime ? runtime.getRecentEvents(task.id, 60) : [],
+    operations: runtime ? runtime.getOperations(task.id) : [],
+    liveRun,
+    draining,
+  });
+  return {...rest,pendingApproval:rest.pendingApproval||null,permissionRules:rest.permissionRules??null,todos:Array.isArray(rest.todos)?rest.todos:[],outcome:outcomeFor(task,runtime),statusView,completionLedger:statusView.completionLedger,crewBusy:Boolean(runtime?.crew.busy(task.id)),sourceBusy:Boolean(runtime?.sourceChanges.busy(task.id)),draining};
 }
 function taskSummary(task,runtime) {
   const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,planMode,parentTaskId,version,eventSeq,importedFrom,codeWorkspace}=task;

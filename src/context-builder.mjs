@@ -387,6 +387,29 @@ export function extractFileMentions(texts = [], files = []) {
   return found;
 }
 
+/** Single-owner follow-up retention: returns follow-ups surviving compaction watermark. */
+export function retainFollowupsForContext(task, history = []) {
+  const anchors = new Map();
+  for (const event of history || []) {
+    if (!event) continue;
+    if (event.type === 'user.message' && event.data?.id) anchors.set(event.data.id, event.seq);
+    if (event.type === 'user.messages.applied' && Array.isArray(event.data?.ids)) {
+      for (const id of event.data.ids) anchors.set(id, event.seq);
+    }
+    if (event.type === 'conversation.rewound' && event.data?.messageId) anchors.set(event.data.messageId, event.seq);
+  }
+  const compactedBeforeSeq = Number(task?.workingSummary?.compactedBeforeSeq || 0);
+  const allFollowups = Array.isArray(task?.followups) ? task.followups : [];
+  const activeFollowups = compactedBeforeSeq > 0
+    ? allFollowups.filter((item, idx) => {
+        const seq = anchors.get(item.id);
+        if (Number.isInteger(seq)) return seq > compactedBeforeSeq;
+        return idx === allFollowups.length - 1 && anchors.size === 0;
+      })
+    : allFollowups;
+  return { anchors, followups: activeFollowups };
+}
+
 /** Byte-bounded observable context with dynamic model-window scaling and watermark folding. */
 export function buildContext({ task, history, files, snapshotHash, learning, memories = [], transparency = null, provider = null, byteLimit = resolveContextByteLimit(provider, task), totalHistoryCount = history.length, hasEnabledMcpServers = true }) {
   history = activeHistory(task, history);
@@ -827,6 +850,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     if (projectGuidance) context.projectGuidance = projectGuidance;
   }
   // Account for the manifest's own size field, detected stack, and project guidance before final byte accounting.
+  manifest.retentionOwner = 'context-builder';
   manifest.bytes = exactBytes;
   manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
   manifest.bytes = size(context);
