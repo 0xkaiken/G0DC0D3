@@ -554,6 +554,21 @@ export class RuntimeRecoveryMixin {
               : effortNowAdaptive === 'high' ? Math.min(provider.capabilities.outputTokens.max, 32768) : 0
           )
         : 0;
+      if (diagnosis.category === 'output_limit' && incident.exhaustedReasoning && profile && profile.reasoningCap !== 'low'
+        && !candidateEligibility(provider, this._requiredTools(task))) {
+        const nextCap = (effortNowAdaptive === 'medium' || effortNowAdaptive === 'fast' || profile.reasoningCap === 'medium') ? 'low' : 'medium';
+        const nextProfile = {
+          ...profile,
+          maxOutputTokens: Math.min(Math.max(effectiveProfileMax * 2, 16384), provider.capabilities.outputTokens.max),
+          reasoningCap: nextCap,
+        };
+        return this.store.updateTask(id, current => {
+          current.routing.requestProfiles ||= {}; current.routing.requestProfiles[providerKey] = nextProfile;
+          current.routing.outputAdjustments ||= {}; current.routing.outputAdjustments[checkpointKey] = true;
+          current.strategy = failedStrategy;
+          return current;
+        }, 'routing.profile_changed', { providerId: task.providerId, diagnosis: diagnosis.category, before: profile, requestProfile: nextProfile, reason: `Internal reasoning exhausted output budget; retrying with ${nextCap} reasoning cap and ${nextProfile.maxOutputTokens} max output tokens.` });
+      }
       if (diagnosis.category === 'output_limit' && profile && !task.routing.outputAdjustments?.[checkpointKey]
         && effectiveProfileMax < provider.capabilities.outputTokens.max && !candidateEligibility(provider, this._requiredTools(task))) {
         const nextProfile = { maxOutputTokens: Math.min(Math.max(effectiveProfileMax * 2, 32768), provider.capabilities.outputTokens.max) };
@@ -563,16 +578,6 @@ export class RuntimeRecoveryMixin {
           current.strategy = failedStrategy;
           return current;
         }, 'routing.profile_changed', { providerId: task.providerId, diagnosis: diagnosis.category, before: profile, requestProfile: nextProfile, reason: 'Retry explicit token exhaustion within the configured output ceiling.' });
-      }
-      if (diagnosis.category === 'output_limit' && incident.exhaustedReasoning && ['high', 'max'].includes(effortNowAdaptive) && profile && profile.reasoningCap !== 'low'
-        && !candidateEligibility(provider, this._requiredTools(task))) {
-        const nextCap = profile.reasoningCap === 'medium' ? 'low' : 'medium';
-        const nextProfile = { ...profile, maxOutputTokens: Math.min(Math.max(profile.maxOutputTokens, 32768), provider.capabilities.outputTokens.max), reasoningCap: nextCap };
-        return this.store.updateTask(id, current => {
-          current.routing.requestProfiles ||= {}; current.routing.requestProfiles[providerKey] = nextProfile;
-          current.strategy = failedStrategy;
-          return current;
-        }, 'routing.profile_changed', { providerId: task.providerId, diagnosis: diagnosis.category, before: profile, requestProfile: nextProfile, reason: `Internal reasoning exhausted output budget; retrying same model with ${nextCap} reasoning cap.` });
       }
       // Ultra-Plinian recovery: consult pluggable Overseer (if configured & privacy-allowed)
       // and apply bandit-guided escalating semantic reframing before model switching.
