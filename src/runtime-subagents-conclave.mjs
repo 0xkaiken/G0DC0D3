@@ -288,6 +288,9 @@ export class RuntimeSubagentsConclaveMixin {
 
     let taskSessions = this._subagentSessions.get(id);
     if (!taskSessions) { taskSessions = new Map(); this._subagentSessions.set(id, taskSessions); }
+    const roleSlug = String(session.role || role || 'worker').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'worker';
+    const sameRoleCount = [...taskSessions.values()].filter(s => String(s?.role || '').toLowerCase() === String(session.role || '').toLowerCase()).length;
+    session.alias = `${roleSlug}-${sameRoleCount + 1}`;
     taskSessions.set(workerId, session);
 
     let activeMap = this.activeSubagents.get(id);
@@ -370,13 +373,48 @@ export class RuntimeSubagentsConclaveMixin {
     }, 'tool.completed', { operationId: opId, name: call.name, status: result?.ok ? 'succeeded' : 'failed', result });
     return result;
   }
+  _resolveSubagentSession(taskId, requestedId) {
+    const sessions = this._subagentSessions.get(taskId);
+    if (!sessions || !requestedId) return { session: null, workerId: requestedId };
+    if (sessions.has(requestedId)) return { session: sessions.get(requestedId), workerId: requestedId };
+    const needle = String(requestedId).trim().toLowerCase();
+    for (const [wid, s] of sessions.entries()) {
+      if (s?.alias && String(s.alias).toLowerCase() === needle) {
+        return { session: s, workerId: wid };
+      }
+    }
+    return { session: null, workerId: requestedId };
+  }
+  _subagentNotFoundResult(taskId, requestedId) {
+    const sessions = this._subagentSessions.get(taskId);
+    const availableWorkers = sessions
+      ? [...sessions.entries()].map(([wid, s]) => ({
+          workerId: wid,
+          ...(s?.alias ? { alias: s.alias } : {}),
+          role: s?.role || 'worker',
+          mode: s?.mode || 'read_only',
+          status: s?.status || 'unknown',
+        }))
+      : [];
+    const hint = availableWorkers.length
+      ? ` Available workers: ${availableWorkers.map(w => `${w.alias ? `${w.alias} (` : ''}${w.workerId}${w.alias ? ')' : ''} [${w.role}, ${w.status}]`).join(', ')}.`
+      : ' No subagent workers have been spawned in this task yet.';
+    return {
+      ok: false,
+      availableWorkers,
+      error: {
+        code: 'SUBAGENT_NOT_FOUND',
+        message: `No subagent session found with workerId "${requestedId}".${hint}`,
+      },
+    };
+  }
   async _executeAgentMessage(id, epoch, call, signal) {
     validateTool('agent.message', call.args || {});
-    const workerId = String(call.args.workerId || '').trim();
+    const requestedId = String(call.args.workerId || '').trim();
     const message = String(call.args.message || '').trim();
-    const session = this._subagentSessions.get(id)?.get(workerId);
+    const { session, workerId } = this._resolveSubagentSession(id, requestedId);
     if (!session) {
-      const result = { ok: false, error: { code: 'SUBAGENT_NOT_FOUND', message: `No subagent session found with workerId "${workerId}".` } };
+      const result = this._subagentNotFoundResult(id, requestedId);
       this._recordSubagentOp(id, epoch, call, result);
       return result;
     }
@@ -509,10 +547,10 @@ export class RuntimeSubagentsConclaveMixin {
       this._recordSubagentOp(id, epoch, call, result);
       return result;
     }
-    const workerId = String(call.args.workerId || '').trim();
-    const session = this._subagentSessions.get(id)?.get(workerId);
+    const requestedId = String(call.args.workerId || '').trim();
+    const { session, workerId } = this._resolveSubagentSession(id, requestedId);
     if (!session) {
-      const result = { ok: false, error: { code: 'SUBAGENT_NOT_FOUND', message: `No subagent session found with workerId "${workerId}".` } };
+      const result = this._subagentNotFoundResult(id, requestedId);
       this._recordSubagentOp(id, epoch, call, result);
       return result;
     }

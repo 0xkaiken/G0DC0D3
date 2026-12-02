@@ -345,18 +345,38 @@ async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PR
   }
 }
 
+const overseerCooldowns = new Map();
+export function resetOverseerCooldowns() { overseerCooldowns.clear(); }
+
 export async function callOverseerChain({ provider, backupProviders = [], system, user, privacy, getPrivacy = null, onOutbound, extraSecrets, signal, maxTokens }) {
-  const chain = [provider, ...backupProviders].filter(Boolean);
+  const rawChain = [provider, ...backupProviders].filter(Boolean);
+  const now = Date.now();
+  const deduped = [];
   const seen = new Set();
-  let lastResult = { ok: false, error: 'No Overseer provider available.' };
-  let failedPrimaryId = null;
-  for (const candidate of chain) {
-    if (signal?.aborted) break;
+  for (const candidate of rawChain) {
     if (!candidate?.id || seen.has(candidate.id)) continue;
     seen.add(candidate.id);
+    deduped.push(candidate);
+  }
+  const warm = deduped.filter(c => (overseerCooldowns.get(c.id)?.until || 0) <= now);
+  const cooling = deduped.filter(c => (overseerCooldowns.get(c.id)?.until || 0) > now);
+  // Skip broken/cooling primaries first so we don't repeatedly fail over on every coaching tick;
+  // fall back to cooling candidates only if all warm ones also fail.
+  const ordered = [...warm, ...cooling];
+  let lastResult = { ok: false, error: 'No Overseer provider available.' };
+  let failedPrimaryId = null;
+  for (const candidate of ordered) {
+    if (signal?.aborted) break;
     const res = await callSingleOverseer({ provider: candidate, system, user, privacy, getPrivacy, onOutbound, extraSecrets, signal, maxTokens });
     if (res.ok) {
+      overseerCooldowns.delete(candidate.id);
       return { ...res, failoverFrom: failedPrimaryId };
+    }
+    if (!signal?.aborted && !res.blocked) {
+      const prev = overseerCooldowns.get(candidate.id);
+      const failures = (prev?.failures || 0) + 1;
+      const cooldownMs = Math.min(30 * 60 * 1000, 5 * 60 * 1000 * Math.pow(2, failures - 1));
+      overseerCooldowns.set(candidate.id, { until: Date.now() + cooldownMs, failures, error: res.error || 'failed' });
     }
     if (!failedPrimaryId) failedPrimaryId = candidate.id;
     lastResult = res;

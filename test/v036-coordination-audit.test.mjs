@@ -242,3 +242,85 @@ test('Findings #6 & #7: Conclave respects route policy, counts physical attempts
   assert.equal(recordedOutcomes.length, 0, 'Conclave must honor policy.learning === false');
   assert.ok(rt.getTask(task.id).physicalAttempts >= 2, 'Conclave must count all physical synthesis attempts');
 });
+
+test('Long-session audit fixes: subagent alias resolution, helpful SUBAGENT_NOT_FOUND, Overseer modifiedFiles & dead-model cooldown', async (t) => {
+  const { callOverseerChain, resetOverseerCooldowns } = await import('../src/overseer.mjs');
+  resetOverseerCooldowns();
+
+  // 1. Subagent alias ("builder-1") resolves opaque workerId & SUBAGENT_NOT_FOUND lists available workers
+  const workerProv = { id: 'worker', available: true, capabilities: { tools: true }, async turn() { return { type: 'message', text: 'Done.', finish: 'done' }; } };
+  const { rt, ws } = await mkEnv(t, new Map([[workerProv.id, workerProv]]));
+  const task = await rt.createTask({ objective: 'Subagent alias & evidence test', workspace: ws, providers: ['worker'] });
+  const spawnRes = await rt._executeAgentSpawn(task.id, task.epoch, {
+    id: 'chatcmpl-tool-opaque1234',
+    name: 'agent.spawn',
+    args: { role: 'builder', mode: 'read_only', prompt: 'Inspect files' },
+  }, new AbortController().signal);
+  assert.equal(spawnRes.ok, true);
+
+  // Resolve by human-friendly alias "builder-1"
+  const msgByAlias = await rt._executeAgentMessage(task.id, task.epoch, {
+    id: 'msg-alias-1',
+    name: 'agent.message',
+    args: { workerId: 'builder-1', message: 'Follow up via alias' },
+  }, new AbortController().signal);
+  assert.equal(msgByAlias.ok, true, 'agent.message must resolve human-friendly alias "builder-1"');
+  assert.equal(msgByAlias.workerId, 'chatcmpl-tool-opaque1234');
+
+  // Unknown workerId returns helpful availableWorkers list in error message & payload
+  const missing = await rt._executeAgentMessage(task.id, task.epoch, {
+    id: 'msg-missing-1',
+    name: 'agent.message',
+    args: { workerId: 'builder-99', message: 'Who is there?' },
+  }, new AbortController().signal);
+  assert.equal(missing.ok, false);
+  assert.equal(missing.error.code, 'SUBAGENT_NOT_FOUND');
+  assert.match(missing.error.message, /builder-1/);
+  assert.match(missing.error.message, /chatcmpl-tool-opaque1234/);
+  assert.equal(missing.availableWorkers.length, 1);
+
+  // 2. _overseerEvidence tracks modifiedFiles across full operations + subagent.adopted even after >80 read events
+  const nowIso = new Date().toISOString();
+  rt.store.putOperation({
+    id: `${task.id}:write-1`, taskId: task.id, callId: 'write-1', name: 'repo.write',
+    args: { path: 'dataset_batch_001.jsonl' }, argsHash: 'h1', epoch: task.epoch,
+    status: 'succeeded', result: { ok: true, path: 'dataset_batch_001.jsonl' }, createdAt: nowIso, updatedAt: nowIso,
+  }, 'tool.completed', { operationId: `${task.id}:write-1`, name: 'repo.write', status: 'succeeded', result: { ok: true, path: 'dataset_batch_001.jsonl' } });
+  rt.store.putOperation({
+    id: `${task.id}:adopt-1`, taskId: task.id, callId: 'adopt-1', name: 'agent.adopt',
+    args: { workerId: 'chatcmpl-tool-opaque1234' }, argsHash: 'h2', epoch: task.epoch,
+    status: 'succeeded', result: { ok: true, appliedPaths: ['audit_harness.py'], deletedPaths: [] }, createdAt: nowIso, updatedAt: nowIso,
+  }, 'subagent.adopted', { workerId: 'chatcmpl-tool-opaque1234', appliedPaths: ['audit_harness.py'], deletedPaths: [] });
+  for (let i = 0; i < 90; i++) {
+    rt.store.appendEvent(task.id, 'tool.completed', { name: 'repo.read', status: 'succeeded', result: { ok: true, path: `file_${i}.txt` } });
+  }
+  const ev = rt._overseerEvidence(task.id, rt.getTask(task.id));
+  assert.ok(ev.modifiedFiles.includes('dataset_batch_001.jsonl'), 'Overseer must see earlier repo.write beyond 80-event window');
+  assert.ok(ev.modifiedFiles.includes('audit_harness.py'), 'Overseer must see subagent.adopted files');
+
+  // 3. callOverseerChain cools down broken primary so subsequent calls go straight to healthy backup
+  let brokenCalls = 0, backupCalls = 0;
+  const brokenPrimary = {
+    id: 'broken-overseer',
+    available: true,
+    async draft() { brokenCalls += 1; return { type: 'error', code: 'PROVIDER_ERROR', message: 'model not found' }; },
+  };
+  const healthyBackup = {
+    id: 'healthy-overseer',
+    available: true,
+    async draft() { backupCalls += 1; return { type: 'message', text: '{"status":"on_track","diagnosis":"ok"}', finish: 'done' }; },
+  };
+  const r1 = await callOverseerChain({ provider: brokenPrimary, backupProviders: [healthyBackup], system: 'sys', user: 'u1' });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.providerId, 'healthy-overseer');
+  assert.equal(r1.failoverFrom, 'broken-overseer');
+  assert.equal(brokenCalls, 1);
+
+  const r2 = await callOverseerChain({ provider: brokenPrimary, backupProviders: [healthyBackup], system: 'sys', user: 'u2' });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.providerId, 'healthy-overseer');
+  assert.equal(r2.failoverFrom, null, 'cooled-down primary should be skipped cleanly without repeating failover');
+  assert.equal(brokenCalls, 1, 'broken primary must NOT be called again while cooling down');
+  assert.equal(backupCalls, 2);
+  resetOverseerCooldowns();
+});

@@ -476,6 +476,26 @@ export class RuntimeOverseerOpsMixin {
     const events = this.getRecentEvents(id, 80);
     const toolTrace = [];
     const modifiedSet = new Set();
+    // Seed ground-truth modified files from workingSummary, full task operations (not just last 80 events),
+    // and adopted subagent paths so Overseer never falsely reports 0 modifiedFiles on long tasks.
+    for (const item of task?.workingSummary?.modifiedFiles || []) {
+      const p = typeof item === 'string' ? item : item?.path;
+      if (p) modifiedSet.add(p);
+    }
+    const ops = typeof this.getOperations === 'function' ? this.getOperations(id) : [];
+    for (const op of ops) {
+      if (op?.status !== 'succeeded') continue;
+      const res = op.result || {};
+      if (res.ok === false) continue;
+      if (['repo.write', 'repo.patch', 'repo.move', 'repo.delete'].includes(op.name)) {
+        const p = res.path || res.to || op.args?.path || op.args?.to || null;
+        if (p) modifiedSet.add(p);
+      } else if (op.name === 'agent.adopt') {
+        for (const p of [...(res.appliedPaths || []), ...(res.deletedPaths || [])]) {
+          if (p) modifiedSet.add(p);
+        }
+      }
+    }
     for (const ev of events) {
       if (ev.type === 'tool.completed') {
         const res = ev.data?.result || {};
@@ -490,6 +510,10 @@ export class RuntimeOverseerOpsMixin {
           ...(p ? { path: p } : {}),
           ...(res.error?.code ? { errorCode: res.error.code, error: String(res.error.message || '').slice(0, 140) } : {})
         });
+      } else if (ev.type === 'subagent.adopted') {
+        for (const p of [...(ev.data?.appliedPaths || []), ...(ev.data?.deletedPaths || [])]) {
+          if (p) modifiedSet.add(p);
+        }
       }
     }
     const priorStrategies = [...new Set((task?.routing?.attempts || []).map(a => a?.strategy).filter(Boolean))];
