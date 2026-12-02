@@ -61,9 +61,10 @@ function tabularPreview(text, delimiter) {
 function richDocument(name) {
   return /\.(?:md|markdown|html?|csv|tsv|json)$/i.test(name);
 }
-function renderDocumentPreview(pane, name, source) {
+function renderDocumentPreview(pane, name, source, { full = false } = {}) {
   const extension = name.split('.').pop().toLowerCase();
-  const text = source.slice(0, 160000);
+  const MAX_PREVIEW_CHARS = 1048576;
+  const text = full ? source : source.slice(0, MAX_PREVIEW_CHARS);
   if (['md', 'markdown'].includes(extension)) {
     pane.innerHTML = formatMessageBody(text, true, { cache: false, fileCards: false });
   } else if (extension === 'csv' || extension === 'tsv') {
@@ -113,13 +114,19 @@ function renderDocumentPreview(pane, name, source) {
         content = JSON.stringify(JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text), null, 2);
       } catch {}
     }
-    if (window.hljs?.getLanguage(language)) pre.innerHTML = highlightCode(content, language);
+    if (content.length <= 250000 && window.hljs?.getLanguage(language)) pre.innerHTML = highlightCode(content, language);
     else pre.textContent = content;
     pane.replaceChildren(pre);
   }
-  if (source.length > text.length) {
+  if (!full && source.length > text.length) {
     const note = document.createElement('small');
-    note.textContent = 'Preview limited to 160,000 characters.';
+    note.textContent = `Showing first ${MAX_PREVIEW_CHARS.toLocaleString()} of ${source.length.toLocaleString()} characters. `;
+    const expandBtn = document.createElement('button');
+    expandBtn.type = 'button';
+    expandBtn.className = 'button button-quiet';
+    expandBtn.textContent = 'Show full preview';
+    expandBtn.addEventListener('click', () => renderDocumentPreview(pane, name, source, { full: true }));
+    note.append(expandBtn);
     pane.append(note);
   }
 }
