@@ -3,6 +3,7 @@ import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
+import { revalidateTaskSandboxRoots } from './workspace-grants.mjs';
 
 const fault = (code, message) => Object.assign(new Error(message), { code });
 const sbQuote = value => JSON.stringify(value);
@@ -111,6 +112,7 @@ async function inspectHostMountEntries(paths) {
  */
 export function bwrapCommandArgs({
   workspace,
+  workspaceReadOnly = false,
   cwd,
   scratch,
   homeDir,
@@ -123,6 +125,7 @@ export function bwrapCommandArgs({
   runtimeFileEntries = null,
   toolchainRoots = [],
   extraReadOnlyRoots = [],
+  extraReadWriteRoots = [],
   systemEntries = [],
   resolvConfRealPath = null,
   maskedDirs = [],
@@ -184,8 +187,18 @@ export function bwrapCommandArgs({
     for (const file of runtimeFiles) addRoBind(file);
   }
 
-  // Only workspace, homeDir, and tmpDir are writable; .denied-* sentinels stay outside writable mounts.
-  args.push('--bind', workspace, workspace);
+  // Primary workspace is writable unless opened in read-only live mode; extra rw grants are bound writable.
+  if (workspaceReadOnly) {
+    args.push('--ro-bind', workspace, workspace);
+  } else {
+    args.push('--bind', workspace, workspace);
+  }
+  for (const rwRoot of extraReadWriteRoots) {
+    if (rwRoot && !bound.has(rwRoot)) {
+      bound.add(rwRoot);
+      args.push('--bind', rwRoot, rwRoot);
+    }
+  }
   if (homeDir && tmpDir) {
     args.push('--bind', homeDir, homeDir);
     args.push('--bind', tmpDir, tmpDir);
@@ -308,18 +321,24 @@ export async function resolveAuthenticatedGh(command, { trustedBinDirs = TRUSTED
 }
 
 /** A deny-by-default Seatbelt profile. Grants contain only canonical task/runtime paths. */
-export function sandboxProfile({ workspace, scratch, homeDir = null, tmpDir = null, nodeFile, npmRoot = null, runtimeFiles = [], toolchainRoots = [], extraReadOnlyRoots = [], network = false, allowLoopback = false, allowKeychain = false }) {
-  const readRoots = ['/System/Library', '/System/Cryptexes', '/usr/bin', '/usr/lib', '/usr/libexec', '/usr/share', '/bin', '/sbin', '/Library/Apple', ...(npmRoot ? [npmRoot] : []), ...toolchainRoots, ...extraReadOnlyRoots, workspace, scratch];
+export function sandboxProfile({ workspace, workspaceReadOnly = false, scratch, homeDir = null, tmpDir = null, nodeFile, npmRoot = null, runtimeFiles = [], toolchainRoots = [], extraReadOnlyRoots = [], extraReadWriteRoots = [], protectedRootDirs = null, network = false, allowLoopback = false, allowKeychain = false }) {
+  const readRoots = ['/System/Library', '/System/Cryptexes', '/usr/bin', '/usr/lib', '/usr/libexec', '/usr/share', '/bin', '/sbin', '/Library/Apple', ...(npmRoot ? [npmRoot] : []), ...toolchainRoots, ...extraReadOnlyRoots, ...extraReadWriteRoots, workspace, scratch];
   if (typeof nodeFile !== 'string' || !path.isAbsolute(nodeFile)) throw fault('ISOLATION_UNAVAILABLE', 'A canonical Node executable is required.');
   const ancestors = new Set(); for (const root of [...readRoots, nodeFile, ...runtimeFiles]) { let part = path.dirname(root); while (part !== path.dirname(part)) { ancestors.add(part); part = path.dirname(part); } }
-  const writeRoots = homeDir && tmpDir ? [workspace, homeDir, tmpDir] : [workspace, scratch];
-  const wsEsc = sbRegexEscape(workspace.replace(/\/+$/, ''));
-  // Case-insensitive SBPL regexes block .git / .g0dc0d3 AND uppercase variants (.GIT, .G0DC0D3) on case-insensitive APFS,
-  // and block writes into .claude / .opencode so sandboxed commands cannot plant workspace skills or agents.
-  const gitCaseRegex = `^${wsEsc}/\\.[gG][iI][tT](/|$)`;
-  const g0dCaseRegex = `^${wsEsc}/\\.[gG]0[dD][cC]0[dD]3(/|$)`;
-  const claudeCaseRegex = `^${wsEsc}/\\.[cC][lL][aA][uU][dD][eE](/|$)`;
-  const opencodeCaseRegex = `^${wsEsc}/\\.[oO][pP][eE][nN][cC][oO][dD][eE](/|$)`;
+  const baseWriteRoots = workspaceReadOnly ? [] : [workspace];
+  const writeRoots = homeDir && tmpDir ? [...baseWriteRoots, ...extraReadWriteRoots, homeDir, tmpDir] : [...baseWriteRoots, ...extraReadWriteRoots, scratch];
+  const rootsToProtect = [...new Set([workspace, ...(Array.isArray(protectedRootDirs) ? protectedRootDirs : []), ...extraReadWriteRoots].filter(Boolean))];
+  const denyReadWriteClauses = [];
+  const denyWriteClauses = [];
+  for (const dir of rootsToProtect) {
+    const esc = sbRegexEscape(dir.replace(/\/+$/, ''));
+    const gitCaseRegex = `^${esc}/\\.[gG][iI][tT](/|$)`;
+    const g0dCaseRegex = `^${esc}/\\.[gG]0[dD][cC]0[dD]3(/|$)`;
+    const claudeCaseRegex = `^${esc}/\\.[cC][lL][aA][uU][dD][eE](/|$)`;
+    const opencodeCaseRegex = `^${esc}/\\.[oO][pP][eE][nN][cC][oO][dD][eE](/|$)`;
+    denyReadWriteClauses.push(`(subpath ${sbQuote(path.join(dir, '.git'))}) (subpath ${sbQuote(path.join(dir, '.g0dc0d3'))}) (regex #${sbQuote(gitCaseRegex)}) (regex #${sbQuote(g0dCaseRegex)})`);
+    denyWriteClauses.push(`(subpath ${sbQuote(path.join(dir, '.claude'))}) (subpath ${sbQuote(path.join(dir, '.opencode'))}) (regex #${sbQuote(claudeCaseRegex)}) (regex #${sbQuote(opencodeCaseRegex)})`);
+  }
   const keychainMach = allowKeychain ? ' (global-name "com.apple.SecurityServer")' : '';
   const machServices = network
     ? `(allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.system.opendirectoryd.libinfo")${keychainMach} (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent") (global-name "com.apple.ocspd") (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.networkd") (global-name "com.apple.SystemConfiguration.DNSConfiguration") (global-name "com.apple.mDNSResponder") (global-name "com.apple.dnssd.service"))\n(allow system-socket)\n(allow ipc-posix-shm-read-data (ipc-posix-name "com.apple.AppleDatabaseChanged"))`
@@ -330,7 +349,7 @@ export function sandboxProfile({ workspace, scratch, homeDir = null, tmpDir = nu
     : allowLoopback
       ? '(deny network*)\n(allow network-bind (local ip "localhost:*"))\n(allow network-inbound (local ip "localhost:*"))'
       : '(deny network*)';
-  return `(version 1)\n(deny default)\n(allow process-exec process-fork)\n(allow signal (target self))\n(allow sysctl-read)\n${machServices}\n(allow file-read-metadata ${[...ancestors].map(root => `(literal ${sbQuote(root)})`).join(' ')})\n(allow file-read* file-map-executable ${[nodeFile, ...runtimeFiles].map(file => `(literal ${sbQuote(file)})`).join(' ')} ${readRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')})\n(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") (literal "/private/var/select/sh") (literal "/private/etc/localtime") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf")${extraNetworkRead})\n(allow file-write* ${writeRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')} (literal "/dev/null"))\n(deny file-read* file-write* (subpath ${sbQuote(path.join(workspace, '.git'))}) (subpath ${sbQuote(path.join(workspace, '.g0dc0d3'))}) (regex #${sbQuote(gitCaseRegex)}) (regex #${sbQuote(g0dCaseRegex)}))\n(deny file-write* (subpath ${sbQuote(path.join(workspace, '.claude'))}) (subpath ${sbQuote(path.join(workspace, '.opencode'))}) (regex #${sbQuote(claudeCaseRegex)}) (regex #${sbQuote(opencodeCaseRegex)}))\n${networkRules}\n`;
+  return `(version 1)\n(deny default)\n(allow process-exec process-fork)\n(allow signal (target self))\n(allow sysctl-read)\n${machServices}\n(allow file-read-metadata ${[...ancestors].map(root => `(literal ${sbQuote(root)})`).join(' ')})\n(allow file-read* file-map-executable ${[nodeFile, ...runtimeFiles].map(file => `(literal ${sbQuote(file)})`).join(' ')} ${readRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')})\n(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") (literal "/private/var/select/sh") (literal "/private/etc/localtime") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf")${extraNetworkRead})\n(allow file-write* ${writeRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')} (literal "/dev/null"))\n(deny file-read* file-write* ${denyReadWriteClauses.join(' ')})\n(deny file-write* ${denyWriteClauses.join(' ')})\n${networkRules}\n`;
 }
 
 /** Grant the exact executable and the verified npm package, never its install
@@ -690,6 +709,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
   if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
   // Enforce Local-Only Airgap centrally: never allow network egress when localOnly is active!
   const effectiveNetwork = Boolean(grant.network) && !Boolean(privacy?.localOnly);
+  const { workspaceReadOnly, extraReadOnlyDirs, extraReadWriteDirs } = await revalidateTaskSandboxRoots(task);
   const { root, cwd: directory } = await resolveDirectory(task.workspace, cwd);
   const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0dc0d3-run-')));
   try {
@@ -698,7 +718,9 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       existingToolchainRoots(),
       resolveReadOnlySourceNodeModules(task, root)
     ]);
-    const extraReadOnlyRoots = sourceDeps ? [sourceDeps.dir] : [];
+    const extraReadOnlyRoots = [...(sourceDeps ? [sourceDeps.dir] : []), ...extraReadOnlyDirs];
+    const extraReadWriteRoots = [...extraReadWriteDirs];
+    const extraRootsSig = `${workspaceReadOnly ? 'ro' : 'rw'}:${extraReadOnlyDirs.join(',')}|${extraReadWriteDirs.join(',')}`;
     const devNetworkEnv = {};
     const authenticatedGh = effectiveNetwork && isReadOnlyGhCommand(command)
       ? await resolveAuthenticatedGh(command, { deniedRoots: [root, task.sourcePath, sourceDeps?.dir, scratch] })
@@ -788,7 +810,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
           else maskedFiles.push(candidate);
         } catch (err) {
           if (err?.code === 'SYMLINK_DENIED') throw err;
-          if (err?.code === 'ENOENT') {
+          if (err?.code === 'ENOENT' && !workspaceReadOnly) {
             if (await acquireLinuxPlaceholder(candidate)) {
               heldPlaceholders.push(candidate);
               maskedDirs.push(candidate);
@@ -816,12 +838,33 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
             readOnlyPaths.push(candidate);
           }
         } catch (err) {
-          if (err?.code === 'ENOENT') {
+          if (err?.code === 'ENOENT' && !workspaceReadOnly) {
             if (await acquireLinuxPlaceholder(candidate)) {
               heldPlaceholders.push(candidate);
               maskedDirs.push(candidate);
             }
           }
+        }
+      }
+      for (const extraDir of [...extraReadOnlyDirs, ...extraReadWriteDirs]) {
+        for (const name of ['.git', '.g0dc0d3']) {
+          const candidate = path.join(extraDir, name);
+          try {
+            const st = await fs.lstat(candidate);
+            if (st.isSymbolicLink()) maskedFiles.push(candidate);
+            else if (st.isDirectory()) maskedDirs.push(candidate);
+            else maskedFiles.push(candidate);
+          } catch {}
+        }
+      }
+      for (const extraRwDir of extraReadWriteDirs) {
+        for (const name of ['.claude', '.opencode']) {
+          const candidate = path.join(extraRwDir, name);
+          try {
+            const st = await fs.lstat(candidate);
+            if (st.isSymbolicLink()) maskedFiles.push(candidate);
+            else readOnlyPaths.push(candidate);
+          } catch {}
         }
       }
       const [systemEntries, runtimeFileEntries] = await Promise.all([
@@ -833,12 +876,12 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         try { resolvConfRealPath = await fs.realpath('/etc/resolv.conf'); } catch {}
       }
       const common = {
-        workspace: root, cwd: directory, scratch, homeDir: home, tmpDir: temporary, deniedDir, deniedFile,
-        ...runtime, runtimeFileEntries, toolchainRoots, extraReadOnlyRoots, systemEntries, resolvConfRealPath, maskedDirs, maskedFiles, readOnlyPaths,
+        workspace: root, workspaceReadOnly, cwd: directory, scratch, homeDir: home, tmpDir: temporary, deniedDir, deniedFile,
+        ...runtime, runtimeFileEntries, toolchainRoots, extraReadOnlyRoots, extraReadWriteRoots, systemEntries, resolvConfRealPath, maskedDirs, maskedFiles, readOnlyPaths,
         env, network: effectiveNetwork,
       };
-      // Real launch probe (cached per platform+network+bwrap+workspace, bounded): fails closed if user namespaces / AppArmor deny bwrap entry.
-      const linuxProbeKey = `linux:${effectiveNetwork ? 1 : 0}:${bwrap}:${root}:${sourceDeps?.dir || ''}`;
+      // Real launch probe (cached per platform+network+bwrap+workspace+grants, bounded): fails closed if user namespaces / AppArmor deny bwrap entry.
+      const linuxProbeKey = `linux:${effectiveNetwork ? 1 : 0}:${bwrap}:${root}:${sourceDeps?.dir || ''}:${extraRootsSig}`;
       if (!verifiedSandboxProbes.has(linuxProbeKey)) {
         const probeArgs = bwrapCommandArgs({ ...common, command: [node, '-e', 'process.exit(0)'] });
         const probe = await spawnBounded(bwrap, probeArgs, { cwd: directory, env, timeoutMs: 2500, signal, sampleDescendants: false });
@@ -854,7 +897,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
       const runArgs = bwrapCommandArgs({ ...common, command });
       const result = await spawnBounded(bwrap, runArgs, { cwd: directory, env, timeoutMs: Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs), signal, onOutput, sampleDescendants: false });
-      return { ...result, executionBoundary: 'linux-bwrap', network: effectiveNetwork, lifecycleBoundary: 'linux-pid-namespace-die-with-parent' };
+      return { ...result, executionBoundary: executionBoundaryForPlatform('linux', { readOnly: workspaceReadOnly }), network: effectiveNetwork, lifecycleBoundary: 'linux-pid-namespace-die-with-parent' };
       } finally {
         for (const ph of heldPlaceholders) {
           await releaseLinuxPlaceholder(ph);
@@ -862,10 +905,23 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       }
     }
 
-    const profile = sandboxProfile({ workspace: root, scratch, homeDir: home, tmpDir: temporary, ...runtime, toolchainRoots, extraReadOnlyRoots, network: effectiveNetwork, allowKeychain: allowGhAuth });
+    const profile = sandboxProfile({
+      workspace: root,
+      workspaceReadOnly,
+      scratch,
+      homeDir: home,
+      tmpDir: temporary,
+      ...runtime,
+      toolchainRoots,
+      extraReadOnlyRoots,
+      extraReadWriteRoots,
+      protectedRootDirs: [...extraReadOnlyDirs, ...extraReadWriteDirs],
+      network: effectiveNetwork,
+      allowKeychain: allowGhAuth,
+    });
     const profileFile = path.join(scratch, 'runner.sb'); await fs.writeFile(profileFile, profile, { mode: 0o600 });
-    // Real launch probe (cached per platform+network+workspace, bounded): fails closed when Seatbelt cannot be entered.
-    const macProbeKey = `darwin:${effectiveNetwork ? 1 : 0}:${root}:${sourceDeps?.dir || ''}`;
+    // Real launch probe (cached per platform+network+workspace+grants, bounded): fails closed when Seatbelt cannot be entered.
+    const macProbeKey = `darwin:${effectiveNetwork ? 1 : 0}:${root}:${sourceDeps?.dir || ''}:${extraRootsSig}`;
     if (!verifiedSandboxProbes.has(macProbeKey)) {
       const probe = await spawnBounded('/usr/bin/sandbox-exec', ['-f', profileFile, node, '-e', 'process.exit(0)'], { cwd: directory, env, timeoutMs: 2000, signal });
       if (probe.exitCode !== 0 || probe.timedOut || probe.cancelled) throw fault(probe.cancelled ? 'EXECUTION_CANCELLED' : 'ISOLATION_UNAVAILABLE', `Could not enter the required OS sandbox (exit ${probe.exitCode}, signal ${probe.signal}, timeout ${probe.timedOut}): ${probe.stderr.slice(0, 300)}`);
@@ -874,7 +930,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     }
     if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
     const result = await spawnBounded('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], { cwd: directory, env, timeoutMs: Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs), signal, onOutput });
-    return { ...result, executionBoundary: 'macos-seatbelt', network: effectiveNetwork, lifecycleBoundary: 'experimental-foreground-best-effort-descendant-cleanup' };
+    return { ...result, executionBoundary: executionBoundaryForPlatform('darwin', { readOnly: workspaceReadOnly }), network: effectiveNetwork, lifecycleBoundary: 'experimental-foreground-best-effort-descendant-cleanup' };
   } finally {
     // Restore permissions on chmod 0000 sentinels before recursive cleanup.
     await fs.chmod(path.join(scratch, '.denied-dir'), 0o700).catch(() => {});

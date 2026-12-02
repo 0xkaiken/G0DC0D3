@@ -5,7 +5,7 @@ const array = items => ({ type: 'array', items });
 const status = { type: 'string', enum: ['pass', 'fail', 'unknown'] };
 const ok = { type: 'boolean', const: true };
 const nullableHash = { type: ['string', 'null'], pattern: '^[0-9a-f]{64}$' };
-const failure = object({ ok: { const: false, type: 'boolean' }, error: object({ code: str, message: str }), reconciled: bool }, ['ok', 'error']);
+const failure = object({ ok: { const: false, type: 'boolean' }, error: object({ code: str, message: str, boundaryCategory: { type: 'string', enum: ['workspace_scope', 'action_approval', 'network_grant'] } }, ['code', 'message']), reconciled: bool }, ['ok', 'error']);
 const diagnostic = object({ line: { type: ['integer', 'null'], minimum: 1 }, message: str }, ['message']);
 const writeResult = object({ ok, path: str, sha256: hash, bytes: integer, reconciled: bool, diagnostics: array(diagnostic) }, ['ok', 'path', 'sha256']);
 const deleteResult = object({ ok, path: str, deleted: bool, sha256: hash, reconciled: bool }, ['ok', 'path', 'deleted']);
@@ -31,7 +31,7 @@ const memoryItem = object({
   updatedAt: str
 }, ['id', 'scope', 'title', 'content', 'tags', 'createdAt', 'updatedAt']);
 const todoItem = object({ id: { type: 'string', minLength: 1, maxLength: 80 }, text: { type: 'string', minLength: 1, maxLength: 400 }, status: { type: 'string', enum: ['pending', 'in_progress', 'done'] } }, ['id', 'text', 'status']);
-export const PROCESS_RESULT_SCHEMA = object({ ok, exitCode: { type: ['integer', 'null'] }, signal: { type: ['string', 'null'] }, stdout: str, stderr: str, timedOut: bool, cancelled: bool, truncated: bool, detachedObserved: bool, drainUncertain: bool, durationMs: integer, lifecycleBoundary: { type: 'string', enum: ['experimental-foreground-best-effort-descendant-cleanup', 'linux-pid-namespace-die-with-parent'] }, executionBoundary: { type: 'string', enum: ['macos-seatbelt', 'linux-bwrap'] }, network: bool });
+export const PROCESS_RESULT_SCHEMA = object({ ok, exitCode: { type: ['integer', 'null'] }, signal: { type: ['string', 'null'] }, stdout: str, stderr: str, timedOut: bool, cancelled: bool, truncated: bool, detachedObserved: bool, drainUncertain: bool, durationMs: integer, lifecycleBoundary: { type: 'string', enum: ['experimental-foreground-best-effort-descendant-cleanup', 'linux-pid-namespace-die-with-parent'] }, executionBoundary: { type: 'string', enum: ['macos-seatbelt', 'macos-seatbelt-read-only', 'linux-bwrap', 'linux-bwrap-read-only'] }, network: bool });
 // Evaluators carry explicit evidence metadata; checks may add measured details.
 export const EVALUATION_SCHEMA = object({ status, snapshotHash: nullableHash, checks: { type: 'array', minItems: 1, items: object({ name: str, status, detail: str }, ['name', 'status'], true) } }, ['status', 'snapshotHash', 'checks'], true);
 const tool = (name, description, parameters, result) => ({ name, description, parameters, result: { anyOf: [result, failure] } });

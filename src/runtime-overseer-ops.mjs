@@ -1358,7 +1358,8 @@ export class RuntimeOverseerOpsMixin {
       let ws = task.workspace ? resolve(task.workspace) : '';
       try { if (ws) ws = await fs.realpath(ws); } catch {}
       let workspaceDeleted = false, workspaceError = null;
-      if (ws && (ws.startsWith(managedRoot) || ws.startsWith(crewsRoot) || ws.startsWith(dreamWsRoot))) {
+      const isLiveUserDir = task.workspaceMode === 'live_ro' || task.workspaceMode === 'live_rw';
+      if (!isLiveUserDir && ws && (ws.startsWith(managedRoot) || ws.startsWith(crewsRoot) || ws.startsWith(dreamWsRoot))) {
         try { await fs.rm(ws, { recursive: true, force: true }); workspaceDeleted = true; }
         catch { workspaceError = 'The chat was deleted, but its managed workspace could not be removed.'; }
       }

@@ -230,10 +230,89 @@ function positionProjectPopover() {
   pop.style.bottom = `${Math.round(bottom)}px`;
 }
 
+function renderProjectBoundaryDialog(task) {
+  if (!task) return;
+  const b = task.boundary || {};
+  const ws = b.workspaceScope || {};
+  const appr = b.actionApprovals || {};
+  const net = b.networkGrant || {};
+  const mode = ws.mode || task.workspaceMode || 'copy';
+  const modeLabel = mode === 'live_ro' ? 'Live folder (read-only)' : mode === 'live_rw' ? 'Live folder (editable)' : mode === 'conversation' ? 'Isolated chat' : 'Isolated copy';
+  const extras = Array.isArray(ws.extraDirectories) ? ws.extraDirectories : (Array.isArray(task.extraDirectories) ? task.extraDirectories : []);
+  const savedDirs = Array.isArray(state?.savedDirectories) ? state.savedDirectories : [];
+  const extrasHtml = extras.length
+    ? `<ul class="boundary-grants-list">${extras.map(g => `<li><code>@extra/${escapeHTML(g.alias)}</code> <span>${escapeHTML(g.path)}</span> <span class="meta-chip neutral">${escapeHTML(g.access === 'rw' ? 'read/write' : 'read-only')}</span> <button type="button" class="button button-quiet" data-revoke-grant="${escapeHTML(g.id)}">Revoke</button></li>`).join('')}</ul>`
+    : '<p class="field-help">No extra directories granted for this session.</p>';
+  const savedOptions = savedDirs.length
+    ? `<select id="boundary-saved-dir"><option value="">Or choose a saved directory…</option>${savedDirs.map(d => `<option value="${escapeHTML(d.id)}">${escapeHTML(d.label)} (${escapeHTML(d.maxAccess === 'rw' ? 'max rw' : 'max ro')}) — ${escapeHTML(d.path)}</option>`).join('')}</select>`
+    : '';
+
+  $('#project-location').innerHTML = `
+    <section class="project-location">
+      <h3>1. Workspace Scope</h3>
+      <p><strong>${escapeHTML(modeLabel)}</strong>${ws.hasGit ? ' · Git repo' : ''}</p>
+      <code title="${escapeHTML(task.workspace || '')}">${escapeHTML(ws.path || task.workspace || '')}</code>
+      <p class="field-help">${escapeHTML(ws.undoBehavior || (mode === 'copy' ? 'Changes reach the original folder only after reviewed Apply.' : ''))}</p>
+      ${task.sourcePath && mode === 'copy' ? `<p class="field-help">Original folder: <code>${escapeHTML(task.sourcePath)}</code></p>` : ''}
+      <h4>Extra Directory Grants</h4>
+      ${extrasHtml}
+      <div class="boundary-grant-form">
+        ${savedOptions}
+        <input id="boundary-extra-path" type="text" placeholder="/path/to/docs-or-lib" autocomplete="off">
+        <select id="boundary-extra-access"><option value="ro" selected>Read-only (default)</option><option value="rw">Read / Write</option></select>
+        <button type="button" class="button button-secondary" id="boundary-grant-add">Grant directory</button>
+      </div>
+      <p id="boundary-grant-error" class="field-error hidden"></p>
+    </section>
+    <section class="project-location">
+      <h3>2. Action Approvals</h3>
+      <p>Preset: <strong>${escapeHTML(appr.preset || 'safe')}</strong> (${escapeHTML(appr.source || 'inherited')}) · ${escapeHTML(String(appr.ruleCount ?? 0))} rules</p>
+      <p class="field-help">Changing the approval preset never widens filesystem scope or enables network access.</p>
+    </section>
+    <section class="project-location">
+      <h3>3. Network Grant</h3>
+      <p>Commands: <strong>${net.commandExecution ? 'Enabled' : 'Disabled'}</strong> · Network: <strong>${net.effective ? 'Allowed' : 'Denied'}</strong>${net.blockedByLocalOnly ? ' (blocked by Local-Only airgap)' : ''}</p>
+      <p class="field-help">Network access is controlled independently from workspace scope and approval presets.</p>
+    </section>`;
+
+  $('#boundary-grant-add')?.addEventListener('click', async () => {
+    const savedId = $('#boundary-saved-dir')?.value || '';
+    const rawPath = ($('#boundary-extra-path')?.value || '').trim();
+    const access = $('#boundary-extra-access')?.value || 'ro';
+    const errEl = $('#boundary-grant-error');
+    if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+    if (!savedId && !rawPath) {
+      if (errEl) { errEl.textContent = 'Choose a saved directory or enter an absolute path.'; errEl.classList.remove('hidden'); }
+      return;
+    }
+    try {
+      const payload = savedId ? { savedId, access } : { path: rawPath, access };
+      const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/workspace-grants`, { method: 'POST', body: JSON.stringify(payload) });
+      if (selectedData && selectedData.task?.id === task.id) selectedData.task = res.task;
+      renderProjectBoundaryDialog(res.task);
+    } catch (err) {
+      if (errEl) { errEl.textContent = err.message || 'Could not grant directory.'; errEl.classList.remove('hidden'); }
+    }
+  });
+
+  $$('#project-location [data-revoke-grant]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const grantId = btn.dataset.revokeGrant;
+      try {
+        const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/workspace-grants/${encodeURIComponent(grantId)}`, { method: 'DELETE', body: '{}' });
+        if (selectedData && selectedData.task?.id === task.id) selectedData.task = res.task;
+        renderProjectBoundaryDialog(res.task);
+      } catch (err) {
+        const errEl = $('#boundary-grant-error');
+        if (errEl) { errEl.textContent = err.message || 'Could not revoke grant.'; errEl.classList.remove('hidden'); }
+      }
+    });
+  });
+}
+
 function openProjectLocationsDialog(task) {
   if (!task) return;
-  const shortWs = task.workspace ? task.workspace.split(/[\\/]/).pop() || task.workspace : '';
-  $('#project-location').innerHTML = `<section class="project-location"><h3>Working copy</h3><code title="${escapeHTML(task.workspace)}">${escapeHTML(shortWs)}</code><p class="field-help">The agent edits this copy.</p></section>${task.sourcePath ? `<section class="project-location"><h3>Original project</h3><code>${escapeHTML(task.sourcePath)}</code><p class="field-help">Changes reach this folder only after reviewed Apply.</p></section>` : '<p class="field-help">Example project. Your own files are unchanged.</p>'}`;
+  renderProjectBoundaryDialog(task);
   dismissDrawers();
   $('#project-dialog').showModal();
 }
@@ -248,15 +327,16 @@ function renderProjectPopover() {
   if (task) {
     const label = task.codeWorkspace ? task.codeWorkspace.repository : (projectLabel(task) || 'Current workspace');
     const pathLine = task.sourcePath || task.codeWorkspace?.root || task.workspace || '';
+    const modeBadge = task.codeWorkspace ? 'Worktree' : task.workspaceMode === 'live_ro' ? 'Live RO' : task.workspaceMode === 'live_rw' ? 'Live RW' : task.sourcePath ? 'Copy' : 'Chat';
     activeHtml = `
       <div class="project-pop-active">
         <div class="project-pop-active-top">
           <strong>${escapeHTML(label)}</strong>
-          <span class="project-pop-item-badge">${task.codeWorkspace ? 'Worktree' : task.sourcePath ? 'Copy' : 'Chat'}</span>
+          <span class="project-pop-item-badge">${modeBadge}</span>
         </div>
         ${pathLine ? `<code class="project-pop-path" title="${escapeHTML(pathLine)}">${escapeHTML(pathLine)}</code>` : ''}
         <div class="project-pop-actions-row">
-          ${task.workspaceKind === 'conversation' ? `<button type="button" class="button button-secondary" data-project-open-worktree>${task.codeWorkspace ? 'Open Git Worktree…' : 'Attach Git Worktree…'}</button>` : `<button type="button" class="button button-secondary" data-project-inspect>Inspect paths</button>`}
+          ${task.workspaceKind === 'conversation' ? `<button type="button" class="button button-secondary" data-project-open-worktree>${task.codeWorkspace ? 'Open Git Worktree…' : 'Attach Git Worktree…'}</button>` : `<button type="button" class="button button-secondary" data-project-inspect>Inspect boundaries</button>`}
           <button type="button" class="button button-quiet" data-project-new-task>New project task…</button>
         </div>
       </div>`;

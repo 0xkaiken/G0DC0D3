@@ -25,6 +25,15 @@ import { MemoryStore } from './memory.mjs';
 import { distillTaskToSkill, extractEpisodicMemories } from './brain.mjs';
 import { saveUserSkill } from './skills.mjs';
 import { validatePermissionRules, evaluatePermission, derivePatternRule, assessToolRisk, DEFAULT_SAFE_PRESET } from './permissions.mjs';
+import { isSandboxSupportedPlatform } from './runner.mjs';
+import {
+  WORKSPACE_MODES,
+  DIR_ACCESS_LEVELS,
+  normalizeSavedDirectories,
+  createSavedDirectoryRecord,
+  createSessionDirectoryGrant,
+  computeEffectiveBoundary,
+} from './workspace-grants.mjs';
 import { discoverHooks, runLifecycleHooks } from './hooks.mjs';
 import { AUTO_COMPACT_MIN_CALL_GAP, AUTO_COMPACT_MIN_NEW_SUBSTANTIVE, AUTO_COMPACT_UTILIZATION_THRESHOLD, COMPACTION_KEEP_TAIL_EVENTS, COMPACTION_SUBSTANTIVE_EVENTS, resolveContextByteLimit } from './compaction.mjs';
 import { hasEnabledMcpServersSync } from './mcp-registry.mjs';
@@ -237,15 +246,27 @@ export class Runtime {
     const permissionRules = (input.permissionRules !== undefined && input.permissionRules !== null) ? validatePermissionRules(input.permissionRules) : null;
     const now = new Date().toISOString();
     const explicitTitle = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : '';
+    const workspaceMode = input.workspaceMode && WORKSPACE_MODES.includes(input.workspaceMode) ? input.workspaceMode : 'copy';
+    const workspaceIdentity = input.workspaceIdentity && typeof input.workspaceIdentity === 'object'
+      ? { dev: input.workspaceIdentity.dev, ino: input.workspaceIdentity.ino, birthtimeMs: input.workspaceIdentity.birthtimeMs }
+      : null;
+    const workspaceGitInfo = input.workspaceGitInfo && typeof input.workspaceGitInfo === 'object'
+      ? { hasGit: Boolean(input.workspaceGitInfo.hasGit), undoBehavior: String(input.workspaceGitInfo.undoBehavior || '') }
+      : null;
+    const extraDirectories = Array.isArray(input.extraDirectories) ? input.extraDirectories.map(g => ({ ...g })) : [];
     const task = {
       id: randomUUID(), title: explicitTitle || cleanInstantTitle(input.objective), titleSource: explicitTitle ? 'explicit' : 'auto_draft', objective: input.objective,
       constraints, workspace, status: 'queued', providers: [...new Set(providerIds)], providerId: providerIds[0], providerIndex: 0,
       epoch: 0, step: 0, calls: 0, recoveries: 0, policy: normalizePolicy(input.policy), strategy: 'continue',
       fixtureId: input.fixtureId || null, scenario: input.scenario || null, acceptance: input.acceptance || null,
       ...(input.workspaceKind === 'conversation' ? { workspaceKind: 'conversation' } : {}),
+      workspaceMode,
+      ...(workspaceIdentity ? { workspaceIdentity } : {}),
+      ...(workspaceGitInfo ? { workspaceGitInfo } : {}),
+      extraDirectories,
       verification: null, completionKind: null, createdAt: now, updatedAt: now, version: 1, eventSeq: 0,
       initialSnapshot: initial, failures: {}, contractVersion: 1,
-      execution: normalizeExecution(input.execution), checks: normalizeChecks(input.checks), checksContractVersion: 1, persona: normalizePersona(input.persona),
+      execution: normalizeExecution(input.execution), executionSource: input.execution ? 'session' : 'default', checks: normalizeChecks(input.checks), checksContractVersion: 1, persona: normalizePersona(input.persona),
       effort: normalizeEffort(input.effort),
       ...(answerRace ? {answerRace} : {}),
       generation: sanitizedGen.generation,
@@ -1061,10 +1082,107 @@ export class Runtime {
   updateExecution(id, patch) {
     const task = this._assertOwnerSettingsIdle(id), execution = normalizeExecution(patch, task.execution);
     return this.store.updateTask(id, current => {
-      current.execution = execution; current.epoch += 1; current.verification = null;
+      current.execution = execution; current.executionSource = 'session'; current.epoch += 1; current.verification = null;
       if (current.status === 'completed') { current.status = 'paused'; current.completionKind = null; delete current.completedAt; delete current.acceptedSnapshotHash; }
       return current;
     }, 'execution.updated', { execution, source: 'owner' });
+  }
+  getSavedDirectories() {
+    return normalizeSavedDirectories(this.store.getLocalState('savedWorkspaceDirectories', []));
+  }
+  async addSavedDirectory(input = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const record = await createSavedDirectoryRecord(input);
+    const list = this.getSavedDirectories();
+    const existingIdx = list.findIndex(item => item.path === record.path);
+    if (existingIdx >= 0) {
+      const updated = { ...list[existingIdx], label: record.label, maxAccess: record.maxAccess, identity: record.identity };
+      list[existingIdx] = updated;
+      this.store.setLocalState('savedWorkspaceDirectories', list);
+      return { directory: updated, directories: list };
+    }
+    const next = [...list, record];
+    this.store.setLocalState('savedWorkspaceDirectories', next);
+    return { directory: record, directories: next };
+  }
+  updateSavedDirectory(dirId, patch = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const list = this.getSavedDirectories();
+    const idx = list.findIndex(item => item.id === dirId);
+    if (idx < 0) throw fault('DIRECTORY_NOT_FOUND', `Unknown saved directory "${dirId}".`);
+    const nextMax = patch.maxAccess !== undefined ? patch.maxAccess : list[idx].maxAccess;
+    if (!DIR_ACCESS_LEVELS.includes(nextMax)) {
+      throw fault('INVALID_ACCESS_LEVEL', 'maxAccess must be "ro" or "rw".');
+    }
+    const nextLabel = typeof patch.label === 'string' && patch.label.trim() ? patch.label.trim().slice(0, 80) : list[idx].label;
+    list[idx] = { ...list[idx], maxAccess: nextMax, label: nextLabel };
+    this.store.setLocalState('savedWorkspaceDirectories', list);
+    return { directory: list[idx], directories: list };
+  }
+  removeSavedDirectory(dirId) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const list = this.getSavedDirectories();
+    const next = list.filter(item => item.id !== dirId);
+    if (next.length === list.length) throw fault('DIRECTORY_NOT_FOUND', `Unknown saved directory "${dirId}".`);
+    this.store.setLocalState('savedWorkspaceDirectories', next);
+    return { removed: dirId, directories: next };
+  }
+  async grantExtraDirectory(id, input = {}) {
+    const task = this._assertOwnerSettingsIdle(id);
+    const savedList = this.getSavedDirectories();
+    const savedEntry = input.savedId ? savedList.find(s => s.id === input.savedId) || null : null;
+    if (input.savedId && !savedEntry) {
+      throw Object.assign(new Error(`Unknown saved directory "${input.savedId}".`), { code: 'EXTRA_DIR_UNAVAILABLE', boundaryCategory: 'workspace_scope' });
+    }
+    const existingGrants = Array.isArray(task.extraDirectories) ? task.extraDirectories : [];
+    const grant = await createSessionDirectoryGrant({
+      dirPath: savedEntry ? savedEntry.path : input.path,
+      access: input.access ?? 'ro',
+      alias: input.alias || null,
+      savedEntry,
+      primaryRoot: task.workspace,
+      existingGrants,
+    });
+    const updatedTask = this.store.updateTask(
+      id,
+      current => {
+        const list = Array.isArray(current.extraDirectories) ? [...current.extraDirectories] : [];
+        list.push(grant);
+        current.extraDirectories = list;
+        current.epoch += 1;
+        return current;
+      },
+      'workspace.grant_added',
+      { id: grant.id, alias: grant.alias, path: grant.path, access: grant.access, savedId: grant.savedId, source: 'owner' }
+    );
+    return { task: updatedTask, grant };
+  }
+  revokeExtraDirectory(id, grantIdOrAlias) {
+    const task = this._assertOwnerSettingsIdle(id);
+    const existing = Array.isArray(task.extraDirectories) ? task.extraDirectories : [];
+    const target = existing.find(g => g && (g.id === grantIdOrAlias || g.alias === grantIdOrAlias));
+    if (!target) {
+      throw Object.assign(new Error(`No active extra directory grant matching "${grantIdOrAlias}".`), { code: 'EXTRA_DIR_REVOKED', boundaryCategory: 'workspace_scope' });
+    }
+    const updatedTask = this.store.updateTask(
+      id,
+      current => {
+        current.extraDirectories = (Array.isArray(current.extraDirectories) ? current.extraDirectories : []).filter(g => g && g.id !== target.id);
+        current.epoch += 1;
+        return current;
+      },
+      'workspace.grant_revoked',
+      { id: target.id, alias: target.alias, path: target.path, access: target.access, source: 'owner' }
+    );
+    return { task: updatedTask, revoked: target };
+  }
+  getTaskBoundary(id) {
+    const task = this.getTask(id);
+    return computeEffectiveBoundary(task, {
+      globalPermissions: this.getGlobalPermissions(),
+      privacy: this.getPrivacy(),
+      executionAvailable: isSandboxSupportedPlatform(),
+    });
   }
   updateChecks(id, checks) {
     this._assertOwnerSettingsIdle(id); checks = normalizeChecks(checks);
