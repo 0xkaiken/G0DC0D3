@@ -1003,6 +1003,7 @@ export class Runtime {
       return task;
     }
     const changed = this.store.updateTask(id, current => { current.status = 'paused'; current.epoch += 1; current.todos = reconcileTodosForStatus(current.todos, 'paused'); return current; }, 'task.status', { status: 'paused' });
+    this.broker?.daemons?.stopAllForTask?.(id).catch(() => {});
     this.runs.get(id)?.controller.abort(); return changed;
   }
   cancel(id) {

@@ -46,10 +46,13 @@ export function isProtectedDirectoryPath(canonicalPath) {
  * Rejects relative paths, symlinks, filesystem roots, system directories, and protected dot-directories.
  */
 export async function validateCandidateDirectory(rawPath) {
-  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0') || !path.isAbsolute(rawPath.trim())) {
+  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
     throw boundaryError('INVALID_DIRECTORY', 'Choose an absolute directory path.');
   }
-  const trimmed = rawPath.trim();
+  const trimmed = expandHomePath(rawPath);
+  if (!path.isAbsolute(trimmed)) {
+    throw boundaryError('INVALID_DIRECTORY', 'Choose an absolute directory path.');
+  }
   let lst;
   try {
     lst = await fs.lstat(trimmed);
@@ -292,7 +295,10 @@ export async function probeExternalFolderGrant(task, rawPath, { writing = false 
   // If this is a glob pattern like "~/Desktop/**/*.md", strip from the first glob wildcard segment.
   const rawExpanded = expandHomePath(trimmed);
   const globIdx = rawExpanded.search(/[*?[{]/);
-  const baseForResolve = globIdx >= 0 ? path.dirname(rawExpanded.slice(0, globIdx) || rawExpanded) : rawExpanded;
+  const globPrefix = globIdx >= 0 ? rawExpanded.slice(0, globIdx) : '';
+  const baseForResolve = globIdx >= 0
+    ? (globPrefix.endsWith('/') ? (globPrefix.replace(/\/+$/, '') || '/') : path.dirname(globPrefix || rawExpanded))
+    : rawExpanded;
   const expanded = path.resolve(baseForResolve);
   const wsRoot = await fs.realpath(task.workspace).catch(() => path.resolve(task.workspace));
   if (expanded === wsRoot || expanded.startsWith(wsRoot + path.sep)) {

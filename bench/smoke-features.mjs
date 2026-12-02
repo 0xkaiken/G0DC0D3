@@ -22,6 +22,7 @@ import path from 'node:path';
 import { createApp } from '../src/server.mjs';
 import { buildToolPlaybook, buildSessionEnvironmentBlock } from '../src/prompts.mjs';
 import { createConversationTask, createLiveWorkspaceTask } from '../src/workspaces.mjs';
+import { probeExternalFolderGrant } from '../src/workspace-grants.mjs';
 
 const results = [];
 
@@ -411,6 +412,103 @@ await scenario('7 · Prompt & Session Environment Integrity', async () => {
   assert.match(playbook, /read-only workspace/i);
 
   return 'session env block + 10-capability playbook + live_ro awareness verified';
+});
+
+// ---------------------------------------------------------------------------
+// Scenario 8: Adversarial Regressions (Loops 1–4: >1 MiB glob, CRLF/indent patch,
+//             glob-prefix scoping, nonexistent cwd, live_ro process.start, parallel read folder_grant)
+// ---------------------------------------------------------------------------
+await scenario('8 · Adversarial Regressions (>1MiB glob, CRLF patch, glob scope, bad cwd, live_ro daemon, batch folder_grant)', async () => {
+  const dataDir = await makeTempDir('g0d-feat-s8-data-');
+  const extDir = await makeTempDir('g0d-feat-s8-ext-');
+  await fs.writeFile(path.join(extDir, 'ext.md'), '# External\n');
+  let step = 0;
+  const provider = makeDummyProvider('fake:adv-smoke', async () => {
+    step += 1;
+    if (step === 1) {
+      return {
+        type: 'tool',
+        calls: [
+          { id: 'r-local', name: 'repo.read', args: { path: 'local.txt' } },
+          { id: 'r-ext', name: 'repo.read', args: { path: path.join(extDir, 'ext.md') } },
+        ],
+      };
+    }
+    return { type: 'message', text: 'done', finish: 'done' };
+  });
+  const srv = await createApp({ dataDir, host: '127.0.0.1', port: 0, noPersistProviders: true, providers: new Map([[provider.id, provider]]) });
+  try {
+    const task = await createConversationTask(srv.runtime, dataDir, { objective: 'Adversarial regression checks', providerIds: [provider.id] });
+    srv.runtime.updateExecution(task.id, { enabled: true, network: false, timeoutMs: 15000 });
+    const active = activateTask(srv, task.id);
+
+    // 1. >1 MiB file in workspace must NOT crash repo.glob
+    await fs.writeFile(path.join(active.workspace, 'big.bin'), Buffer.alloc(1.2 * 1024 * 1024, 0x41));
+    await execTool(srv, active, 'repo.write', { path: 'local.txt', content: 'hello\n' });
+    const g = await execTool(srv, active, 'repo.glob', { pattern: '**/*' });
+    assert.equal(g.ok, true, `repo.glob crashed on >1 MiB file: ${JSON.stringify(g)}`);
+    assert.ok(g.files.some(f => f.path === 'local.txt'));
+    await fs.unlink(path.join(active.workspace, 'big.bin'));
+
+    // 2. CRLF single-line -> multi-line patch + nested indent preservation when oldIndent === ''
+    await execTool(srv, active, 'repo.write', { path: 'crlf.py', content: 'def f():\r\n    if True:\r\n        return 1\r\n' });
+    const patched = await execTool(srv, active, 'repo.patch', {
+      path: 'crlf.py',
+      oldText: 'if True:\n  return 1',
+      newText: 'if True:\n  x = 2\n  return x',
+    });
+    assert.equal(patched.ok, true, `CRLF/indent patch failed: ${JSON.stringify(patched)}`);
+    const afterPatch = await fs.readFile(path.join(active.workspace, 'crlf.py'), 'utf8');
+    assert.ok(afterPatch.includes('    if True:\r\n      x = 2\r\n      return x\r\n'), `Unexpected patched content: ${JSON.stringify(afterPatch)}`);
+
+    // 3. probeExternalFolderGrant on "<extDir>/*.md" must target extDir, NOT parent dir
+    const probe = await probeExternalFolderGrant(active, path.join(extDir, '*.md'), { writing: false });
+    assert.equal(probe.needsApproval, true);
+    assert.equal(probe.targetDir, extDir, `Glob prefix over-scoped to ${probe.targetDir} instead of ${extDir}`);
+
+    // 4. process.run with nonexistent cwd must return PATH_DENIED cleanly (never brick task into OUTCOME_UNKNOWN)
+    const badCwd = await execTool(srv, active, 'process.run', { command: 'echo hi', cwd: 'does-not-exist-dir' });
+    assert.equal(badCwd.ok, false);
+    assert.equal(badCwd.error.code, 'PATH_DENIED');
+    const ops = srv.runtime.store.getOperations(task.id);
+    assert.equal(ops.some(o => o.status === 'outcome_unknown'), false, 'Nonexistent cwd must not leave outcome_unknown');
+
+    // 5. Parallel read batch containing an ungranted external file must pause for folder_grant (never bypass)
+    srv.runtime.store.updateTask(task.id, c => { c.status = 'queued'; return c; });
+    await srv.runtime.run(task.id);
+    const paused = srv.runtime.getTask(task.id);
+    assert.equal(paused.status, 'paused', `Parallel read batch bypassed folder_grant! status=${paused.status} blocker=${JSON.stringify(paused.blocker)}`);
+    assert.equal(paused.pendingApproval?.kind, 'folder_grant');
+    assert.equal(paused.pendingApproval?.targetDir, extDir);
+
+    // 6. process.start on live_ro workspace must enforce read-only
+    const roDir = await makeTempDir('g0d-feat-s8-ro-');
+    try {
+      const roTask = await createLiveWorkspaceTask(srv.runtime, dataDir, {
+        sourcePath: roDir,
+        workspaceMode: 'live_ro',
+        objective: 'RO daemon check',
+        providerIds: [provider.id],
+      });
+      srv.runtime.updateExecution(roTask.id, { enabled: true, network: false, timeoutMs: 10000 });
+      const activeRo = activateTask(srv, roTask.id);
+      const roDaemon = await execTool(srv, activeRo, 'process.start', {
+        command: `${process.execPath} -e "require('fs').writeFileSync('escaped.txt','nope')"`,
+        waitMs: 400,
+      });
+      assert.equal(roDaemon.ok, true);
+      const escapedExists = await fs.access(path.join(roDir, 'escaped.txt')).then(() => true, () => false);
+      assert.equal(escapedExists, false, 'process.start escaped live_ro read-only sandbox!');
+    } finally {
+      await fs.rm(roDir, { recursive: true, force: true });
+    }
+
+    return '>1MiB glob · CRLF/indent patch · glob scope · bad cwd · batch folder_grant · live_ro daemon all green';
+  } finally {
+    await srv.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+    await fs.rm(extDir, { recursive: true, force: true });
+  }
 });
 
 // ---------------------------------------------------------------------------

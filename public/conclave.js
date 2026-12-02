@@ -550,14 +550,26 @@
 
   async function resolveApprovalFromConclave(decision) {
     if (!currentTaskId || !data?.pendingApproval) return;
+    const approval = data.pendingApproval;
+    const isFolderGrant = approval.kind === 'folder_grant';
     try {
       const res = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/approval`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
-        body: JSON.stringify({ decision, resume: true }),
+        body: JSON.stringify({
+          decision,
+          approvalId: approval.id,
+          argsHash: approval.argsHash,
+          resume: true,
+        }),
       });
       if (!res.ok) throw new Error('Approval action failed.');
-      if (typeof window.toast === 'function') window.toast(decision === 'deny' ? 'Denied — resuming with feedback.' : 'Allowed once — resuming.');
+      if (typeof window.toast === 'function') {
+        const msg = decision === 'deny'
+          ? (isFolderGrant ? 'Folder access denied — resuming.' : 'Denied — resuming with feedback.')
+          : (isFolderGrant ? 'Folder access granted for this session — resuming.' : 'Allowed once — resuming.');
+        window.toast(msg);
+      }
       await loadSnapshot(currentTaskId);
       if (typeof window.refresh === 'function') window.refresh();
     } catch (err) {

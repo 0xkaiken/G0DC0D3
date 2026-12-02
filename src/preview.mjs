@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { scopedPath, readBoundedFile } from './broker.mjs';
+import { resolveTaskTargetRoot } from './workspace-grants.mjs';
 import { injectIntoHtmlHead } from './html-utils.mjs';
 
 const MAX_SESSIONS = 32;
@@ -105,7 +106,8 @@ export function createPreviewRegistry(runtime) {
       const task = runtime.getTask(String(taskId));
       const snap = await runtime.snapshotTask(task.id);
       const htmlFiles = snap.files.map(f => f.path).filter(p => /\.(?:html?|svg)$/i.test(p));
-      let chosen = typeof entry === 'string' && entry.trim() ? entry.trim().replace(/^\/+/, '') : '';
+      let rawEntry = typeof entry === 'string' && entry.trim() ? entry.trim() : '';
+      let chosen = rawEntry;
       if (!chosen) {
         chosen = htmlFiles.find(p => /^index\.html?$/i.test(p))
           || htmlFiles.find(p => /\/index\.html?$/i.test(p))
@@ -113,13 +115,16 @@ export function createPreviewRegistry(runtime) {
           || '';
       }
       if (!chosen) throw Object.assign(new Error('No HTML or SVG file found in this workspace to preview.'), { status: 400, code: 'NO_PREVIEW_ENTRY' });
-      if (!/\.(?:html?|svg)$/i.test(chosen) || chosen.split('/').some(seg => seg.startsWith('.'))) {
+      const targetScope = await resolveTaskTargetRoot(task, chosen, { writing: false });
+      const cleanRel = targetScope.relPath.replace(/^(?:\.\/|\/)+/, '');
+      if (!cleanRel || !/\.(?:html?|svg)$/i.test(cleanRel) || cleanRel.split('/').some(seg => seg.startsWith('.'))) {
         throw Object.assign(new Error('Workspace preview entry must be a non-hidden HTML or SVG file.'), { status: 400, code: 'INVALID_PREVIEW_ENTRY' });
       }
-      await scopedPath(task.workspace, chosen);
-      remember(token, { kind: 'workspace', taskId: task.id, workspace: task.workspace, entry: chosen, createdAt: Date.now() });
-      const encodedPath = chosen.split('/').map(encodeURIComponent).join('/');
-      return { token, url: `/preview/${token}/${encodedPath}`, entry: chosen, kind: 'workspace' };
+      await scopedPath(targetScope.root, cleanRel);
+      const extraAlias = targetScope.isExtra ? targetScope.grant.alias : null;
+      remember(token, { kind: 'workspace', taskId: task.id, workspace: targetScope.root, extraAlias, entry: cleanRel, createdAt: Date.now() });
+      const encodedPath = cleanRel.split('/').map(encodeURIComponent).join('/');
+      return { token, url: `/preview/${token}/${encodedPath}`, entry: extraAlias ? `@extra/${extraAlias}/${cleanRel}` : cleanRel, kind: 'workspace' };
     }
     if (files && typeof files === 'object' && !Array.isArray(files)) {
       const map = new Map();
@@ -250,7 +255,9 @@ export function createPreviewRegistry(runtime) {
     let target;
     try {
       const readFileSafe = async () => {
-        const resolved = await scopedPath(activeWorkspace, relPath, { withStat: true });
+        const lookupPath = record.extraAlias ? `@extra/${record.extraAlias}/${relPath}` : relPath;
+        const targetScope = await resolveTaskTargetRoot(liveTask, lookupPath, { writing: false });
+        const resolved = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
         target = resolved.target;
         return readBoundedFile(target, MAX_PREVIEW_FILE_BYTES, 'PREVIEW_SIZE', { expectedIdentity: resolved.stat });
       };

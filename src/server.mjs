@@ -1095,6 +1095,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
               throw Object.assign(new Error('Task changed while preparing hunk edit.'),{status:409});
             const diff=fileDiff(liveTask.initialSnapshot.files,snapshot.files);
             if(!diff.find(d=>d.path===filePath))throw Object.assign(new Error('File not in diff.'),{status:404});
+            await resolveTaskTargetRoot(liveTask, filePath, { writing: true });
             const wsFile=await scopedPath(liveTask.workspace,filePath,{writing:true});
             let fileMode = 0o600;
             try {
@@ -1111,6 +1112,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
                 await handle.chmod(fileMode);
                 await handle.sync();
               } finally { await handle.close(); }
+              await resolveTaskTargetRoot(liveTask, filePath, { writing: true });
               const verifiedWsFile = await scopedPath(liveTask.workspace, filePath, { writing: true });
               await fs.rename(tmpFile, verifiedWsFile);
               renamed = true;

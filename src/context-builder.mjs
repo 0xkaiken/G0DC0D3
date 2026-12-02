@@ -582,6 +582,12 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     learning: learningContext(learning, task.policy.learning !== false),
     memories: !task.fixtureId && Array.isArray(memories) ? memories : []
   };
+  if (!task.fixtureId && Array.isArray(files) && files.length) {
+    const detectedStack = detectWorkspaceStack(files);
+    if (detectedStack.length) context.detectedStack = detectedStack;
+    const projectGuidance = extractProjectGuidance(files);
+    if (projectGuidance) context.projectGuidance = projectGuidance;
+  }
   const hotHistory = compactedBeforeSeq
     ? visibleHistory.filter(event => !Number.isInteger(event.seq) || event.seq > compactedBeforeSeq)
     : visibleHistory;
@@ -733,6 +739,10 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     if (evBytes > 36 * 1024 && !isParentOfIncludedTools) continue;
     if (approxBytes + evBytes + 1 > byteLimit - 2048) continue;
     context.history.unshift(compacted);
+    if (event.type === 'tool.completed') {
+      const cid = extractToolCallId(event);
+      if (cid) includedToolCallIds.add(cid);
+    }
     approxBytes += evBytes + 1;
     included.add(event);
   }
@@ -851,13 +861,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
       exactBytes = size(context);
     }
   }
-  if (!task.fixtureId && Array.isArray(files) && files.length) {
-    const detectedStack = detectWorkspaceStack(files);
-    if (detectedStack.length) context.detectedStack = detectedStack;
-    const projectGuidance = extractProjectGuidance(files);
-    if (projectGuidance) context.projectGuidance = projectGuidance;
-  }
-  // Account for the manifest's own size field, detected stack, and project guidance before final byte accounting.
+  // Account for the manifest's own size field before final byte accounting.
   manifest.retentionOwner = 'context-builder';
   manifest.bytes = exactBytes;
   manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));

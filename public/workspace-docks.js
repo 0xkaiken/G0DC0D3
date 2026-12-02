@@ -830,7 +830,14 @@ function ensureOmittedFileLoaded(file) {
     .finally(() => loadingOmittedFiles.delete(key));
 }
 function renderFilePreview() {
-  const file = selectedData?.files?.find(file => file.path === fileSelections.get(selectedId));
+  if (!$('#file-preview')) return;
+  const selPath = fileSelections.get(selectedId);
+  let file = selectedData?.files?.find(f => f.path === selPath);
+  if (!file && typeof selPath === 'string' && selPath.startsWith('@extra/') && selectedData) {
+    selectedData.files = Array.isArray(selectedData.files) ? selectedData.files : [];
+    file = { path: selPath, content: null, omitted: true };
+    selectedData.files.push(file);
+  }
   if (!file) return;
   const targetLine = (fileJumpTarget && fileJumpTarget.path === file.path) ? fileJumpTarget.line : null;
   const highlightSlice = (sliceLines, ext) => {
@@ -1775,11 +1782,14 @@ function manageStream(task) {
                 fileJumpTarget = null;
               }
               chooseTab('files');
+              if (typeof renderFiles === 'function' && selectedData) renderFiles(selectedData.files || []);
               renderFileTree();
               renderFilePreview();
-              if (typeof loadTask === 'function') {
-                void loadTask(task.id).then(() => {
+              if (typeof refresh === 'function') {
+                void refresh().then(() => {
+                  if (selectedId !== task.id) return;
                   fileSelections.set(task.id, delta.path);
+                  if (typeof renderFiles === 'function' && selectedData) renderFiles(selectedData.files || []);
                   renderFileTree();
                   renderFilePreview();
                 }).catch(() => {});
@@ -2273,6 +2283,7 @@ function openCreate(fixtureId, options = {}) {
   if (fixtureId) $('#create-fixture').value = fixtureId;
   $('#create-scenario').innerHTML = '<option value="">Normal run (default)</option>' + (state.scenarios ?? []).filter((scenario) => scenario !== 'normal').map((scenario) => `<option value="${escapeHTML(scenario)}">${escapeHTML(humanize(scenario))}</option>`).join('');
   setCreateSource(options.source ?? 'fixture');
+  if (typeof syncCreateWorkspaceModeUI === 'function') syncCreateWorkspaceModeUI();
   renderCreateRecentProjects();
   const initialPath = (options.sourcePath ?? (options.source === 'project' ? pendingProject?.path : '') ?? '').trim();
   if (createSource === 'project' && initialPath) {

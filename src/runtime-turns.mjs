@@ -663,6 +663,13 @@ export class RuntimeTurnsMixin {
             const simRecent = Array.isArray(liveTask.recentToolCalls) ? [...liveTask.recentToolCalls] : [];
             for (const c of batch) {
               if (evaluatePermission(effectiveRules, c.name, c.args).action !== 'allow') { canBatch = false; break; }
+              if (!liveTask.fixtureId && !liveTask.crewMember) {
+                const probePath = c.name === 'repo.glob' ? c.args?.pattern : (['repo.read', 'repo.search', 'repo.symbols'].includes(c.name) ? c.args?.path : null);
+                if (typeof probePath === 'string' && probePath.trim()) {
+                  const fp = await probeExternalFolderGrant(liveTask, probePath, { writing: false });
+                  if (fp.needsApproval) { canBatch = false; break; }
+                }
+              }
               const sig = sha256(stableJson([c.name, c.args || {}]));
               if (simRecent.length >= 2 && simRecent[simRecent.length - 1]?.sig === sig && simRecent[simRecent.length - 2]?.sig === sig) {
                 canBatch = false; break;
@@ -768,7 +775,7 @@ export class RuntimeTurnsMixin {
           // Codex-style just-in-time folder permission prompt: if a file tool targets an ungranted
           // eligible host folder (e.g. ~/Desktop/notes.md), ask the owner inline instead of hard-failing.
           const folderProbeTargets = !permTask.fixtureId && !permTask.crewMember ? (() => {
-            if (['repo.read', 'repo.search'].includes(call.name) && typeof call.args?.path === 'string') {
+            if (['repo.read', 'repo.search', 'repo.symbols'].includes(call.name) && typeof call.args?.path === 'string') {
               return [{ path: call.args.path, writing: false }];
             }
             if (['repo.write', 'repo.patch', 'repo.delete'].includes(call.name) && typeof call.args?.path === 'string') {

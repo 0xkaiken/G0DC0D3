@@ -1546,8 +1546,10 @@ function renderFiles(files) {
   fileSignature = signature;
   filePanelTaskId = selectedId;
   const panel = $('#panel-files');
-  if (!files.length) { panel.innerHTML = '<div class="panel-empty"><div><h3>No files yet</h3><p>Workspace files appear here.</p></div></div>'; return; }
-  if (!files.some(file => file.path === fileSelections.get(selectedId))) fileSelections.set(selectedId, files[0].path);
+  const currentSel = fileSelections.get(selectedId);
+  const hasExtraSel = typeof currentSel === 'string' && currentSel.startsWith('@extra/');
+  if (!files.length && !hasExtraSel) { panel.innerHTML = '<div class="panel-empty"><div><h3>No files yet</h3><p>Workspace files appear here.</p></div></div>'; return; }
+  if (!hasExtraSel && !files.some(file => file.path === currentSel)) fileSelections.set(selectedId, files[0].path);
   const focused = document.activeElement?.id === 'file-filter';
   const previousScroll = $('.file-code', panel)?.scrollTop || 0;
   panel.innerHTML = `<div class="file-workspace"><aside class="file-tree" aria-label="Workspace files"><label class="visually-hidden" for="file-filter">Filter files</label><input id="file-filter" type="search" placeholder="Find a file…" value="${escapeHTML(fileQueries.get(selectedId) || '')}"><div id="file-tree-list"></div></aside><div id="file-tree-splitter" class="panel-splitter file-tree-splitter" role="separator" aria-orientation="vertical" aria-label="Resize file explorer" title="Drag to resize file list · Double-click to reset" tabindex="0"></div><section class="file-preview" id="file-preview" aria-label="Selected file"></section></div>`;
@@ -1558,9 +1560,11 @@ function renderFiles(files) {
 }
 
 function renderFileTree() {
+  const list = $('#file-tree-list');
+  if (!list) return;
   const query = (fileQueries.get(selectedId) || '').toLowerCase();
   const files = (selectedData?.files || []).filter(file => file.path.toLowerCase().includes(query));
-  $('#file-tree-list').innerHTML = files.length ? files.map(file => `<button type="button" class="file-tree-item ${fileSelections.get(selectedId) === file.path ? 'selected' : ''}" data-open-file="${escapeHTML(file.path)}" aria-current="${fileSelections.get(selectedId) === file.path ? 'true' : 'false'}" title="${escapeHTML(file.path)}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2h6l4 4v12H5zM11 2v5h4"/></svg><span>${escapeHTML(file.path)}</span></button>`).join('') : '<p class="field-help">No matching files.</p>';
+  list.innerHTML = files.length ? files.map(file => `<button type="button" class="file-tree-item ${fileSelections.get(selectedId) === file.path ? 'selected' : ''}" data-open-file="${escapeHTML(file.path)}" aria-current="${fileSelections.get(selectedId) === file.path ? 'true' : 'false'}" title="${escapeHTML(file.path)}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2h6l4 4v12H5zM11 2v5h4"/></svg><span>${escapeHTML(file.path)}</span></button>`).join('') : '<p class="field-help">No matching files.</p>';
 }
 
 function previewEntryForWorkspace(files, preferredPath = '') {

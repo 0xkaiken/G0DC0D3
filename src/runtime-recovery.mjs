@@ -466,7 +466,7 @@ export class RuntimeRecoveryMixin {
             current.noWriteTurns = 0;
             current.stallSignature = null;
             current.stallTurns = 0;
-            current.recoveryController = null;
+            current.progressState = null;
             current.lastIncident = { ...incident, diagnosis: 'stalled' };
             current.recoveries += 1;
             current.status = 'recovering';
@@ -839,7 +839,7 @@ export class RuntimeRecoveryMixin {
         if (['content_restriction', 'refusal'].includes(diagnosis.category) && (task.routing?.reframePass || 0) > 0 && (task.routing?.reframePass || 0) < 10) {
           const cleared = this.store.updateTask(id, current => {
             current.routing.cooldowns = {};
-            current.routing.declinedProviders = [];
+            current.routing.declinedProviders = current.providerId ? [current.providerId] : [];
             return current;
           }, 'routing.cooldowns_cleared', { reason: 'Content restriction recovery: clearing cooldowns to retry with reframed objective.' });
           const retry = rankCandidates({ task: withAugmentedProviders(this.getTask(id)), providers: recoveryProviders, learning: task.policy.learning !== false ? this.getLearning() : null, diagnosis, requiredTools: this._requiredTools(task), fingerprint, excludeCurrent: true });
@@ -849,14 +849,14 @@ export class RuntimeRecoveryMixin {
               current.providerId = retryNext.id; current.providerIndex = current.providers.indexOf(retryNext.id);
               // preserve recovery-count-based strategy cycling from line 571
               current.routing.excursion = { providerId: retryNext.id, from: task.providerId, category: diagnosis.category, startedCall: current.calls, snapshotHash: current.lastSnapshotHash };
-              current.stallSignature = null; current.stallTurns = 0;
+              current.stallSignature = null; current.stallTurns = 0; current.progressState = null;
               return current;
             }, 'model.switched', { from: task.providerId, to: retryNext.id, reason: 'cooldowns_cleared_for_reframe', diagnosis: diagnosis.category });
           }
           // Single-model (or no eligible alternate) GodMode reframe retry:
           // Do not stop with 0 retries when GodMode is enabled; escalate reframing and retry on the current model.
           if ((diagnosis.category === 'content_restriction' || diagnosis.category === 'refusal')
-            && task.recoveries <= task.policy.maxAttempts
+            && (task.recoveries - (task.routing?.transportRecoveries || 0)) <= task.policy.maxAttempts
             && !candidateEligibility(this.providers.get(task.providerId), this._requiredTools(task))) {
             const currentPass = task.routing?.reframePass || 1;
             const retryHasFollowups = Array.isArray(task.followups) && task.followups.length > 0;
@@ -882,7 +882,7 @@ export class RuntimeRecoveryMixin {
                   current.objective = retryResult.objective;
                 }
               }
-              current.stallSignature = null; current.stallTurns = 0;
+              current.stallSignature = null; current.stallTurns = 0; current.progressState = null;
               return current;
             }, 'routing.reframe_retry', { providerId: task.providerId, pass: currentPass, level: overseerReframed ? 'overseer' : retryResult.level, diagnosis: diagnosis.category, reason: 'No alternate fallback available; retrying with reframed objective.' });
           }
@@ -926,7 +926,7 @@ export class RuntimeRecoveryMixin {
         current.providerId = next.id; current.providerIndex = current.providers.indexOf(next.id);
         if (next.nextStrategy) current.strategy = next.nextStrategy;
         current.routing.excursion = { providerId: next.id, from: task.providerId, category: diagnosis.category, startedCall: current.calls, snapshotHash: current.lastSnapshotHash, ...(escalated ? { escalated: true, fromTier, toTier } : {}) };
-        current.stallSignature = null; current.stallTurns = 0;
+        current.stallSignature = null; current.stallTurns = 0; current.progressState = null;
         return current;
       }, 'model.switched', {
         from: task.providerId,

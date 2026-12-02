@@ -1250,6 +1250,8 @@ function renderApprovalBanner(task, loading = false) {
   const show = Boolean(approval && !task.draining && !ACTIVE.has(task.status) && task.status !== 'cancelled');
   setVisible('#approval-banner', show);
   if (!show) return;
+  const isFolderGrant = approval.kind === 'folder_grant';
+  setText('#approval-title', isFolderGrant ? 'Folder access requested' : 'Approval required');
   setText('#approval-tool', approval.tool || 'tool');
   const riskEl = $('#approval-risk');
   if (riskEl) {
@@ -1258,10 +1260,18 @@ function renderApprovalBanner(task, loading = false) {
     riskEl.textContent = level ? `${level.toUpperCase()} RISK${tags}` : '';
     riskEl.className = `approval-risk ${level ? `risk-${level}` : 'hidden'}`;
   }
+  const onceBtn = $('#approval-once');
+  if (onceBtn) {
+    onceBtn.textContent = isFolderGrant
+      ? `Grant ${approval.requestedAccess === 'rw' ? 'read/write' : 'read-only'} for session`
+      : 'Allow once';
+  }
+  const alwaysBtn = $('#approval-always');
+  if (alwaysBtn) alwaysBtn.classList.toggle('hidden', isFolderGrant);
   const patBtn = $('#approval-always-pattern');
   if (patBtn) {
     const suggested = approval.suggestedPattern;
-    patBtn.classList.toggle('hidden', !suggested?.label);
+    patBtn.classList.toggle('hidden', isFolderGrant || !suggested?.label);
     if (suggested?.label) patBtn.textContent = `Allow "${suggested.label}"`;
   }
   const targetText = approval.target || (approval.args && Object.keys(approval.args).length ? JSON.stringify(approval.args).slice(0, 220) : '');
@@ -1275,6 +1285,8 @@ function renderApprovalBanner(task, loading = false) {
 async function resolveApprovalAction(task, decision) {
   if (!task || !task.pendingApproval || approvalBusy || actionBusy) return false;
   if (!['once', 'always', 'always_pattern', 'deny'].includes(decision)) return false;
+  const isFolderGrant = task.pendingApproval.kind === 'folder_grant';
+  const requestedAccess = task.pendingApproval.requestedAccess;
   approvalBusy = true;
   renderApprovalBanner(task, false);
   try {
@@ -1290,12 +1302,19 @@ async function resolveApprovalAction(task, decision) {
     if (selectedData && res.task && selectedData.task?.id === task.id) {
       renderSelected({ ...selectedData, task: res.task }, true);
     }
-    const labels = {
-      once: 'Allowed once — resuming.',
-      always: 'This exact call is allowed for this chat — resuming.',
-      always_pattern: 'Allowed matching pattern for this chat — resuming.',
-      deny: 'Tool call denied — resuming with feedback.',
-    };
+    const labels = isFolderGrant
+      ? {
+          once: `Folder access (${requestedAccess === 'rw' ? 'read/write' : 'read-only'}) granted for this session — resuming.`,
+          always: `Folder access (${requestedAccess === 'rw' ? 'read/write' : 'read-only'}) granted for this session — resuming.`,
+          always_pattern: `Folder access granted for this session — resuming.`,
+          deny: 'Folder access denied — resuming with feedback.',
+        }
+      : {
+          once: 'Allowed once — resuming.',
+          always: 'This exact call is allowed for this chat — resuming.',
+          always_pattern: 'Allowed matching pattern for this chat — resuming.',
+          deny: 'Tool call denied — resuming with feedback.',
+        };
     toast(labels[decision] || 'Approval recorded.');
     await refresh();
     return true;

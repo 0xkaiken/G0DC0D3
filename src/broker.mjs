@@ -199,7 +199,9 @@ async function globWorkspace(workspace, matcher, { limit = 200, maxFileBytes = M
       const filename = path.join(root, name);
       if (await fs.realpath(filename) !== filename) throw error('SNAPSHOT_CHANGED', 'A workspace file was redirected.');
       const inspected = await fs.lstat(filename);
-      const data = await readBoundedFile(filename, maxFileBytes, 'READ_LIMIT', { expectedIdentity: inspected });
+      if (inspected.size > maxFileBytes) continue;
+      const data = await readBoundedFile(filename, maxFileBytes, 'READ_LIMIT', { expectedIdentity: inspected }).catch(err => (err?.code === 'READ_LIMIT' ? null : Promise.reject(err)));
+      if (!data) continue;
       files.push({ path: name, sha256: sha256(data), bytes: data.length });
     }
   };
@@ -570,12 +572,12 @@ export function applyPatchText(text, args = {}) {
       if (origIndent !== oldIndent) {
         replacement = replacement.split('\n').map(line => {
           if (!line.trim()) return line;
-          if (oldIndent && line.startsWith(oldIndent)) return origIndent + line.slice(oldIndent.length);
+          if (line.startsWith(oldIndent)) return origIndent + line.slice(oldIndent.length);
           return origIndent + line.replace(/^[ \t]*/, '');
         }).join('\n');
       }
     }
-    if (matchedOriginal.includes('\r\n') && !replacement.includes('\r\n') && replacement.includes('\n')) {
+    if (text.includes('\r\n') && !replacement.includes('\r\n') && replacement.includes('\n')) {
       replacement = replacement.replace(/\n/g, '\r\n');
     }
     spans.push({ start: found.start, end: found.end, newText: replacement });
@@ -777,7 +779,15 @@ export class Broker {
       return { ok: true, files: prefix ? files.map(f => ({ ...f, path: prefix + f.path })) : files, truncated };
     }
     if (call.name === 'repo.symbols') {
-      return queryWorkspaceSymbols(task.workspace, call.args || {});
+      const targetScope = await resolveTaskTargetRoot(task, call.args?.path || '', { writing: false });
+      const searchScope = targetScope.relPath ? await scopedSearchPath(targetScope.root, targetScope.relPath) : null;
+      const symRes = await queryWorkspaceSymbols(targetScope.root, { ...(call.args || {}), path: searchScope?.normalized || '' });
+      if (targetScope.isExtra && symRes?.ok) {
+        const prefix = `@extra/${targetScope.grant.alias}/`;
+        if (Array.isArray(symRes.symbols)) symRes.symbols = symRes.symbols.map(s => ({ ...s, path: prefix + s.path }));
+        if (Array.isArray(symRes.references)) symRes.references = symRes.references.map(r => ({ ...r, path: prefix + r.path }));
+      }
+      return symRes;
     }
     if (call.name === 'task.history') {
       return this.store.searchEvents(taskId, call.args);
@@ -1006,98 +1016,7 @@ export class Broker {
         if (call.name === 'repo.patch') {
           const text = previous === null ? null : decodeText(previous);
           if (text === null) throw error('PATCH_TARGET_INVALID', 'Patch target must be an existing UTF-8 text file.');
-          const hasEdits = Array.isArray(call.args.edits);
-          const hasSingle = Object.hasOwn(call.args, 'oldText') || Object.hasOwn(call.args, 'newText');
-          if ((hasEdits && hasSingle) || (!hasEdits && (!Object.hasOwn(call.args, 'oldText') || !Object.hasOwn(call.args, 'newText')))) {
-            throw error('INVALID_TOOL', 'Provide either oldText and newText or a non-empty edits array.');
-          }
-          const hunks = hasEdits ? call.args.edits : [{ oldText: call.args.oldText, newText: call.args.newText }];
-          if (!hunks.length) throw error('INVALID_TOOL', 'edits must contain at least one hunk.');
-          // 3-tier unique matcher: exact -> CRLF/trailing-ws normalized -> trimmed-indentation line match.
-          const findUniqueHunkSpan = (source, target) => {
-            const exact = source.indexOf(target);
-            if (exact >= 0) {
-              if (source.indexOf(target, exact + 1) >= 0) return { ambiguous: true };
-              return { start: exact, end: exact + target.length };
-            }
-            const srcLines = source.match(/[^\n]*\n|[^\n]+/g) || [];
-            const offsets = [];
-            let pos = 0;
-            for (const l of srcLines) { offsets.push(pos); pos += l.length; }
-            const tgtLines = target.replace(/\r\n/g, '\n').split('\n');
-            if (tgtLines.length && tgtLines[tgtLines.length - 1] === '' && target.endsWith('\n')) tgtLines.pop();
-            if (!tgtLines.length || tgtLines.length > srcLines.length) return { notFound: true };
-            const matchWith = (normFn, tier) => {
-              const normTgt = tgtLines.map(normFn);
-              const hits = [];
-              for (let i = 0; i <= srcLines.length - normTgt.length; i++) {
-                let ok = true;
-                for (let j = 0; j < normTgt.length; j++) {
-                  if (normFn(srcLines[i + j].replace(/\r?\n$/, '')) !== normTgt[j]) { ok = false; break; }
-                }
-                if (ok) {
-                  const start = offsets[i];
-                  const lastIdx = i + normTgt.length - 1;
-                  const lastRaw = srcLines[lastIdx];
-                  const end = offsets[lastIdx] + (target.endsWith('\n') ? lastRaw.length : lastRaw.replace(/\r?\n$/, '').length);
-                  hits.push({ start, end, tier, startLine: i });
-                }
-              }
-              return hits;
-            };
-            const tiers = [
-              { fn: s => s.replace(/\r$/, '').replace(/[ \t]+$/, ''), tier: 'ws' },
-              { fn: s => s.trim(), tier: 'trim' },
-            ];
-            for (const { fn, tier } of tiers) {
-              const hits = matchWith(fn, tier);
-              if (hits.length === 1) return hits[0];
-              if (hits.length > 1) return { ambiguous: true };
-            }
-            return { notFound: true };
-          };
-          const spans = [];
-          for (let i = 0; i < hunks.length; i++) {
-            const hunk = hunks[i];
-            const found = findUniqueHunkSpan(text, hunk.oldText);
-            if (found.ambiguous) {
-              throw error('PATCH_AMBIGUOUS', hasEdits ? `edits[${i}].oldText matched multiple locations in the current file; include more surrounding context.` : 'oldText matched multiple locations in the current file; include more surrounding context.');
-            }
-            if (found.notFound) {
-              throw error('PATCH_NOT_FOUND', hasEdits ? `edits[${i}].oldText was not found in the current file.` : 'oldText was not found in the current file.');
-            }
-            let replacement = hunk.newText;
-            const matchedOriginal = text.slice(found.start, found.end);
-            if (found.tier === 'trim') {
-              const origFirst = matchedOriginal.split(/\r?\n/).find(l => l.trim().length > 0) || '';
-              const oldFirst = hunk.oldText.split(/\r?\n/).find(l => l.trim().length > 0) || '';
-              const origIndent = (origFirst.match(/^[ \t]*/) || [''])[0];
-              const oldIndent = (oldFirst.match(/^[ \t]*/) || [''])[0];
-              if (origIndent !== oldIndent) {
-                replacement = replacement.split('\n').map(line => {
-                  if (!line.trim()) return line;
-                  if (oldIndent && line.startsWith(oldIndent)) return origIndent + line.slice(oldIndent.length);
-                  return origIndent + line.replace(/^[ \t]*/, '');
-                }).join('\n');
-              }
-            }
-            if (matchedOriginal.includes('\r\n') && !replacement.includes('\r\n') && replacement.includes('\n')) {
-              replacement = replacement.replace(/\n/g, '\r\n');
-            }
-            spans.push({ start: found.start, end: found.end, newText: replacement });
-          }
-          spans.sort((a, b) => a.start - b.start);
-          for (let i = 1; i < spans.length; i++) {
-            if (spans[i - 1].end > spans[i].start) {
-              throw error('PATCH_OVERLAP', 'Patch edits overlap in the target file.');
-            }
-          }
-          content = text;
-          for (let i = spans.length - 1; i >= 0; i--) {
-            content = content.slice(0, spans[i].start) + spans[i].newText + content.slice(spans[i].end);
-          }
-          if (content.includes('\0')) throw error('INVALID_TOOL', 'Patched file cannot contain NUL bytes.');
-          if (Buffer.byteLength(content) > MAX_TEXT_FILE_BYTES) throw error('INVALID_TOOL', 'Patched file exceeds 1 MiB.');
+          content = applyPatchText(text, call.args);
         }
         operation.preHash = preHash;
         operation.postHash = sha256(content);
@@ -1215,7 +1134,7 @@ export class Broker {
         if (this.store.requireTask(taskId).verification) {
           this.store.updateTask(taskId, current => { current.verification = null; return current; });
         }
-        result = await this.daemons.start(task, call.args || {}, { privacy: outbound?.privacy || null });
+        result = await this.daemons.start(task, call.args || {}, { signal, privacy: outbound?.privacy || null });
       } else if (call.name === 'process.stop') {
         this.assertCurrent(taskId, epoch, signal);
         result = await this.daemons.stop(taskId, call.args || {});
@@ -1401,7 +1320,7 @@ export class Broker {
       this.store.putOperation(operation, 'tool.completed', { operationId: id, name: operation.name, result });
       return result;
     } catch (cause) {
-      const preDispatchFailure = ['EXECUTION_DENIED', 'ISOLATION_UNAVAILABLE', 'INVALID_EXECUTION', 'INVALID_TOOL', 'PATH_DENIED', 'WORKSPACE_CHANGED', 'WORKSPACE_READ_ONLY', 'WORKSPACE_IDENTITY_CHANGED', 'EXTRA_DIR_REVOKED', 'EXTRA_DIR_UNAVAILABLE', 'PROTECTED_DIRECTORY', 'CROSS_ROOT_MOVE_DENIED', 'EXECUTION_CANCELLED', 'MCP_NOT_FOUND', 'MCP_INVALID_COMMAND', 'LOCAL_ONLY_BLOCKED', 'MCP_SPAWN_ERROR', 'MCP_TOOL_ERROR'].includes(cause.code);
+      const preDispatchFailure = ['EXECUTION_DENIED', 'ISOLATION_UNAVAILABLE', 'INVALID_EXECUTION', 'INVALID_TOOL', 'PATH_DENIED', 'ENOENT', 'ENOTDIR', 'SYMLINK_DENIED', 'GH_BINARY_UNAVAILABLE', 'WORKSPACE_CHANGED', 'WORKSPACE_READ_ONLY', 'WORKSPACE_IDENTITY_CHANGED', 'EXTRA_DIR_REVOKED', 'EXTRA_DIR_UNAVAILABLE', 'PROTECTED_DIRECTORY', 'CROSS_ROOT_MOVE_DENIED', 'EXECUTION_CANCELLED', 'MCP_NOT_FOUND', 'MCP_INVALID_COMMAND', 'LOCAL_ONLY_BLOCKED', 'MCP_SPAWN_ERROR', 'MCP_TOOL_ERROR'].includes(cause.code);
       const uncertain = operation.effectObserved || operation.status === 'dispatching' && !preDispatchFailure || (call.name === 'process.run' || operation.customCommands) && operation.status === 'effect_recorded';
       const boundaryCategory = classifyBoundaryError(cause);
       operation.status = uncertain ? 'outcome_unknown' : 'failed';
