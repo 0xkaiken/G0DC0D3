@@ -416,11 +416,12 @@ function setSnapshotCacheEntry(key, entry) {
 }
 
 export async function snapshotWorkspace(workspace, limits = {}) {
-  const { maxFiles = 2500, maxFileBytes = 1024 * 1024, maxTotalBytes = 32 * 1024 * 1024, expectedRoot, strictSymlinks = false } = limits;
+  const { maxFiles = 2500, maxFileBytes = 1024 * 1024, maxTotalBytes = 32 * 1024 * 1024, expectedRoot, strictSymlinks = false, strictLimits = false } = limits;
   const root = await fs.realpath(workspace);
   if (expectedRoot && root !== path.resolve(expectedRoot)) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
   const files = [];
   let totalBytes = 0;
+  let oversizedCount = 0;
   const visit = async relative => {
     const directory = path.join(root, relative);
     if (await fs.realpath(directory) !== directory) throw error('SNAPSHOT_CHANGED', 'A snapshot directory was redirected.');
@@ -442,6 +443,18 @@ export async function snapshotWorkspace(workspace, limits = {}) {
       const filename = path.join(root, name);
       if (await fs.realpath(filename) !== filename) throw error('SNAPSHOT_CHANGED', 'A snapshot file was redirected.');
       const inspected = await fs.lstat(filename);
+      if (!strictLimits && inspected.size > maxFileBytes) {
+        if (files.length >= maxFiles) throw error('SNAPSHOT_LIMIT', `Project exceeds workspace snapshot limit (${maxFiles} files / ${Math.round(maxTotalBytes / (1024 * 1024))} MiB / ${Math.round(maxFileBytes / 1024)} KiB per file).`);
+        oversizedCount += 1;
+        files.push({
+          path: name,
+          content: null,
+          sha256: sha256(`oversized:${inspected.size}:${inspected.mtimeMs}`),
+          bytes: inspected.size,
+          oversized: true,
+        });
+        continue;
+      }
       const cached = SNAPSHOT_FILE_CACHE.get(filename);
       if (
         cached
@@ -473,7 +486,15 @@ export async function snapshotWorkspace(workspace, limits = {}) {
   };
   await visit('');
   files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  return { snapshotHash: sha256(JSON.stringify(files.map(({ path, sha256 }) => [path, sha256]))), files, totalBytes };
+  const snapshotWarning = oversizedCount > 0
+    ? `${oversizedCount} file${oversizedCount === 1 ? '' : 's'} exceed the ${Math.round(maxFileBytes / 1024)} KiB inline snapshot limit and were indexed by metadata only.`
+    : null;
+  return {
+    snapshotHash: sha256(JSON.stringify(files.map(({ path, sha256 }) => [path, sha256]))),
+    files,
+    totalBytes,
+    ...(oversizedCount > 0 ? { oversizedCount, snapshotWarning } : {}),
+  };
 }
 
 const IMAGE_EXT_MIME = new Map([
@@ -691,9 +712,10 @@ export class Broker {
           mimeType: imgMime, imageAttached: true,
         };
       }
-      const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
+      const MAX_READ_FILE_BYTES = 8 * 1024 * 1024;
+      const data = await readBoundedFile(inspected.target, MAX_READ_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
       const text = decodeText(data);
-      if (text === null) throw error('READ_LIMIT', 'Only valid UTF-8 files without NUL bytes and up to 1 MiB are supported.');
+      if (text === null) throw error('READ_LIMIT', 'Only valid UTF-8 files without NUL bytes and up to 8 MiB are supported.');
       const lineMode = call.args.startLine !== undefined || call.args.endLine !== undefined;
       if (lineMode) {
         if (call.args.startLine !== undefined && call.args.endLine !== undefined && call.args.endLine < call.args.startLine) {

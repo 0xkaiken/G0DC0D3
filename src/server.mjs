@@ -1134,7 +1134,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           }
           const targetScope = await resolveTaskTargetRoot(fullTask, relPath, { writing: false });
           const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
-          const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
+          const MAX_VIEW_FILE_BYTES = 8 * 1024 * 1024;
+          const data = await readBoundedFile(inspected.target, MAX_VIEW_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
           if (data.includes(0)) {
             return send(res, 200, { path: relPath, content: null, binary: true, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') });
           }
@@ -1165,13 +1166,16 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             return res.end();
           }
           const task = runtime.getTask(id);
-          let snapshot, workspaceExpired=false, snapshotWarning=null;
-          try { snapshot=await runtime.snapshotTask(id); } catch(e) {
+          let snapshot, workspaceExpired=false, snapshotWarning=null, snapshotFailed=false;
+          try {
+            snapshot=await runtime.snapshotTask(id);
+            if (snapshot?.snapshotWarning) snapshotWarning = snapshot.snapshotWarning;
+          } catch(e) {
             if (e.code === 'ENOENT') { snapshot = { files: [], snapshotHash: '' }; workspaceExpired = true; }
-            else if (e.code === 'SNAPSHOT_LIMIT' || e.code === 'SNAPSHOT_UNSUPPORTED') { snapshot = { files: [], snapshotHash: '' }; snapshotWarning = e.message; }
+            else if (e.code === 'SNAPSHOT_LIMIT' || e.code === 'SNAPSHOT_UNSUPPORTED') { snapshot = { files: [], snapshotHash: '' }; snapshotWarning = e.message; snapshotFailed = true; }
             else throw e;
           }
-          const diffList = (workspaceExpired||snapshotWarning)?[]:fileDiff(task.initialSnapshot.files,snapshot.files);
+          const diffList = (workspaceExpired||snapshotFailed)?[]:fileDiff(task.initialSnapshot.files,snapshot.files);
           const changedPaths = new Set(diffList.map(entry => entry.path));
           let inlineFileBytes = 0;
           const MAX_INLINE_TASK_FILE_BYTES = 4 * 1024 * 1024;
