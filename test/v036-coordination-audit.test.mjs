@@ -324,3 +324,132 @@ test('Long-session audit fixes: subagent alias resolution, helpful SUBAGENT_NOT_
   assert.equal(backupCalls, 2);
   resetOverseerCooldowns();
 });
+
+test('Smoke: inline progress asides (.agent-aside) and task.todo liveFocus work end-to-end in runtime and browser DOM', async (t) => {
+  const { createApp } = await import('../src/server.mjs');
+  const { BrowserPool } = await import('../src/browser-env.mjs');
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-aside-smoke-')));
+  const ws = path.join(dir, 'ws');
+  await fs.mkdir(ws, { recursive: true });
+  await fs.writeFile(path.join(ws, 'seed.txt'), 'hello\n', 'utf8');
+
+  let turn = 0;
+  let observedLiveFocusMidRun = null;
+  const scriptedAsideProvider = {
+    id: 'mock:aside-smoke',
+    label: 'Aside Smoke Model',
+    kind: 'http',
+    available: true,
+    capabilities: { tools: true },
+    async turn() {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          type: 'tool',
+          text: 'Found 500 baseline records. Authoring batch 1 now.',
+          calls: [
+            {
+              id: 'c1',
+              name: 'task.todo',
+              args: {
+                focus: 'Authoring batch 1 of 2',
+                items: [
+                  { id: 's1', text: 'Write batch 1', status: 'in_progress' },
+                  { id: 's2', text: 'Verify output', status: 'pending' },
+                ],
+              },
+            },
+            { id: 'c2', name: 'repo.write', args: { path: 'batch1.txt', content: 'row-1\nrow-2\n' } },
+          ],
+          finish: 'continue',
+        };
+      }
+      if (turn === 2) {
+        observedLiveFocusMidRun = app.runtime.getTask(createdTaskId)?.liveFocus || null;
+        return {
+          type: 'tool',
+          text: 'Wrote batch1.txt cleanly. Marking checklist complete.',
+          calls: [
+            {
+              id: 'c3',
+              name: 'task.todo',
+              args: {
+                items: [
+                  { id: 's1', text: 'Write batch 1', status: 'done' },
+                  { id: 's2', text: 'Verify output', status: 'done' },
+                ],
+              },
+            },
+          ],
+          finish: 'continue',
+        };
+      }
+      return {
+        type: 'message',
+        text: 'All batches authored and verified cleanly.',
+        finish: 'done',
+      };
+    },
+  };
+
+  const app = await createApp({
+    dataDir: path.join(dir, 'state'),
+    auth: false,
+    providers: new Map([[scriptedAsideProvider.id, scriptedAsideProvider]]),
+  });
+  const pool = new BrowserPool({ dataDir: path.join(dir, 'browser') });
+  t.after(async () => {
+    await pool.closeAll().catch(() => {});
+    await app.close().catch(() => {});
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const baseUrl = await app.listen(0);
+  const task = await app.runtime.createTask({
+    objective: 'Author dataset batch and report progress asides',
+    workspace: ws,
+    workspaceKind: 'conversation',
+    providers: [scriptedAsideProvider.id],
+    policy: { mode: 'adaptive', maxCalls: 20 },
+  });
+  const createdTaskId = task.id;
+  await app.runtime.run(task.id);
+
+  const finalTask = app.runtime.getTask(task.id);
+  assert.equal(finalTask.status, 'completed');
+  assert.equal(observedLiveFocusMidRun, 'Authoring batch 1 of 2', 'task.todo focus must set task.liveFocus mid-run');
+  assert.equal(finalTask.liveFocus, null, 'completing all todos must clear task.liveFocus');
+
+  // Verify live browser DOM rendering of .agent-aside vs final assistant message & RecoveryUI.harnessStatus
+  const sid = 'aside-smoke';
+  await pool.open(sid, { url: `${baseUrl}/`, viewport: { width: 1280, height: 800 }, waitMs: 700 }, { privacy: { localOnly: false } });
+  await pool.evaluate(sid, {
+    expression: `(() => {
+      const btn = [...document.querySelectorAll('#task-list button, #task-list [data-task-id]')].find(el => (el.textContent || '').includes('Author dataset batch'));
+      if (btn) btn.click();
+    })()`,
+  });
+  await new Promise(r => setTimeout(r, 700));
+
+  const dom = JSON.parse((await pool.evaluate(sid, {
+    expression: `JSON.stringify((() => {
+      const asides = [...document.querySelectorAll('.agent-aside')].map(el => ({
+        text: el.textContent.trim(),
+        height: Math.round(el.getBoundingClientRect().height),
+        overflowX: el.scrollWidth - el.clientWidth,
+      }));
+      const finalMsgs = [...document.querySelectorAll('.message.message-assistant')].map(el => el.textContent.trim());
+      const focusStatus = typeof RecoveryUI !== 'undefined'
+        ? RecoveryUI.harnessStatus({ status: 'running', liveFocus: 'Authoring batch 1 of 2' }, null, {})
+        : null;
+      return { asides, finalMsgs, focusStatus };
+    })())`,
+  })).result);
+
+  assert.equal(dom.focusStatus, 'Authoring batch 1 of 2', 'RecoveryUI.harnessStatus must display task.liveFocus');
+  assert.equal(dom.asides.length, 2, `expected 2 inline .agent-aside blocks, got ${JSON.stringify(dom.asides)}`);
+  assert.match(dom.asides[0].text, /Found 500 baseline records/);
+  assert.match(dom.asides[1].text, /Wrote batch1\.txt cleanly/);
+  assert.ok(dom.asides.every(a => a.height > 16 && a.overflowX <= 1), `asides must render visibly with zero overflow: ${JSON.stringify(dom.asides)}`);
+  assert.ok(dom.finalMsgs.some(m => /All batches authored and verified cleanly/.test(m)), 'final reply must render as a full assistant message');
+});
