@@ -589,8 +589,15 @@
 
       try {
         if (native) {
-          const onDeviceOnly = Boolean(window.G0DApp?.getState?.()?.privacy?.settings?.localOnly);
-          native.postMessage({ id: session.id, action: 'start', ...(onDeviceOnly ? { onDeviceOnly: true } : {}) });
+          const useWhisper = Boolean(whisperInfo?.available);
+          session.useWhisper = useWhisper;
+          if (useWhisper) {
+            updateBar(session, 'Listening · Whisper (uncensored)');
+            native.postMessage({ id: session.id, action: 'start', captureWavOnly: true });
+          } else {
+            const onDeviceOnly = Boolean(window.G0DApp?.getState?.()?.privacy?.settings?.localOnly);
+            native.postMessage({ id: session.id, action: 'start', ...(onDeviceOnly ? { onDeviceOnly: true } : {}) });
+          }
         } else {
           startWebRecognition(session);
         }
@@ -601,9 +608,54 @@
     };
   }
 
+  let whisperInfo = null;
+  const loadWhisperStatus = () => {
+    if (typeof fetch !== 'function') return Promise.resolve(null);
+    return fetch('/api/voice/status')
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => { if (data && typeof data === 'object') whisperInfo = data; return whisperInfo; })
+      .catch(() => null);
+  };
+  loadWhisperStatus();
+
+  async function transcribeWhisperWav(session, wavBase64) {
+    if (session.stopTimer) { clearTimeout(session.stopTimer); session.stopTimer = null; }
+    if (!wavBase64) {
+      cleanupSession(session);
+      return;
+    }
+    updateBar(session, 'Transcribing (Whisper)…');
+    try {
+      const res = await fetch('/api/voice/transcribe', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+        body: JSON.stringify({ wavBase64 }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `Whisper HTTP ${res.status}`);
+      }
+      if (active?.id === session.id) {
+        handleNativeUpdate(session, data.text || '', true, '');
+      }
+    } catch (err) {
+      if (active?.id === session.id) {
+        handleNativeUpdate(session, '', true, err?.message || 'Local Whisper transcription failed.');
+      }
+    }
+  }
+
   window.addEventListener('godcode-dictation', (e) => {
     const d = e.detail;
     if (d && active?.id === d.id) {
+      if (d.wavBase64 !== undefined && active.useWhisper) {
+        if (d.error) {
+          handleNativeUpdate(active, '', true, d.error);
+        } else {
+          transcribeWhisperWav(active, d.wavBase64);
+        }
+        return;
+      }
       handleNativeUpdate(active, d.text, d.final, d.error);
     }
   });

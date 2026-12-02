@@ -320,12 +320,21 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         } else if message.name == "dictation", let body = message.body as? [String: Any], let id = body["id"] as? String {
             let action = body["action"] as? String ?? ""
             let onDeviceOnly = (body["onDeviceOnly"] as? Bool) ?? false
+            let captureWavOnly = (body["captureWavOnly"] as? Bool) ?? false
             switch action {
             case "start":
-                dictation.start(onDeviceOnly: onDeviceOnly, onLevel: { level in
-                    self.emit("godcode-dictation-level", ["id": id, "level": level] as [String: Any])
-                }) { text, final, error in
-                    self.emit("godcode-dictation", ["id":id, "text":text, "final":final, "error":error ?? ""] as [String:Any])
+                if captureWavOnly {
+                    dictation.startWavCapture(onLevel: { level in
+                        self.emit("godcode-dictation-level", ["id": id, "level": level] as [String: Any])
+                    }) { wavBase64, error in
+                        self.emit("godcode-dictation", ["id": id, "text": "", "wavBase64": wavBase64 ?? "", "final": true, "error": error ?? ""] as [String: Any])
+                    }
+                } else {
+                    dictation.start(onDeviceOnly: onDeviceOnly, onLevel: { level in
+                        self.emit("godcode-dictation-level", ["id": id, "level": level] as [String: Any])
+                    }) { text, final, error in
+                        self.emit("godcode-dictation", ["id":id, "text":text, "final":final, "error":error ?? ""] as [String:Any])
+                    }
                 }
             case "stop":
                 if !dictation.finish() { emit("godcode-dictation", ["id":id, "text":"", "final":true] as [String:Any]) }

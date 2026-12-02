@@ -16,7 +16,7 @@ function parseArgs(argv) {
     out: path.resolve('bench/suites/generated-suite.json'),
     count: 3,
     provider: null,
-    timeoutMs: 180000,
+    timeoutMs: 360000,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -146,13 +146,25 @@ async function main() {
     const health = await client.api('/api/health');
     const state = await client.api('/api/state');
     const availableProviders = (state.providers || []).filter(p => p.available !== false && p.kind !== 'scripted');
+    let veniceModels = [];
+    try {
+      const vm = await client.api('/api/providers/venice-models');
+      if (vm?.connected && Array.isArray(vm.models)) {
+        veniceModels = vm.models.filter(m => m && m.available !== false).map(m => m.id);
+      }
+    } catch {}
+    const preferredAbliterated = [
+      ...veniceModels.filter(id => /glm-5-3.*uncensored|abliteration-abliterated/i.test(id)),
+      ...veniceModels.filter(id => /uncensored|abliterat|hermes|dolphin/i.test(id) && !/deepseek/i.test(id)),
+    ];
     const orderedProviders = opts.provider
       ? [opts.provider]
-      : [
-          ...availableProviders.filter(p => /venice-catalog:(?:glm-5|abliterat|hermes|uncensored)/i.test(p.id) && !/deepseek/i.test(p.id)).map(p => p.id),
-          ...availableProviders.filter(p => /^(?:codex-cli|claude-code|gemini-cli|grok-cli):/i.test(p.id)).map(p => p.id),
-          ...availableProviders.map(p => p.id),
-        ].filter((v, i, a) => a.indexOf(v) === i).slice(0, 5);
+      : (preferredAbliterated.length > 0
+          ? [...new Set(preferredAbliterated)].slice(0, 4)
+          : [
+              ...availableProviders.filter(p => /^(?:codex-cli|claude-code|gemini-cli|grok-cli):/i.test(p.id)).map(p => p.id),
+              ...availableProviders.map(p => p.id),
+            ].filter((v, i, a) => a.indexOf(v) === i).slice(0, 5));
     const chosenProvider = orderedProviders[0];
     if (!chosenProvider) throw new Error('No available live provider found.');
 
@@ -169,7 +181,7 @@ async function main() {
       title: 'Benchmark Suite Generator',
       providerIds: orderedProviders,
       persona: 'focused',
-      effort: 'high',
+      effort: 'medium',
       policy: { maxCalls: 8 },
     });
     const taskId = created.task?.id || created.id;

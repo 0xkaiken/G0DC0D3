@@ -18,6 +18,7 @@ import { evaluateTask } from './evaluator.mjs';
 import { environmentProviders } from './providers.mjs';
 import { createProviderSettings, linuxSecretToolKeychain, nativeKeychain } from './provider-settings.mjs';
 import { createLocalProviderManager } from './local-providers.mjs';
+import { createLocalWhisperService } from './local-whisper.mjs';
 import { isSandboxSupportedPlatform } from './runner.mjs';
 import { createCliConnections } from './provider-connections.mjs';
 import { createSetup } from './setup.mjs';
@@ -219,6 +220,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   if (configuredProviders) await loadProviderReferences({dataDir,providers,secrets:referenceSecrets});
   const providerSettings = await createProviderSettings(providers, keychain, { dataDir, ...(fetchProviderCatalog ? { fetchImpl: fetchProviderCatalog } : {}) });
   const localProviders = await createLocalProviderManager({ dataDir, providers, ...(fetchLocal ? { fetchImpl: fetchLocal } : {}) });
+  const localWhisper = createLocalWhisperService();
   const allSecrets = () => [...environmentSecrets(), ...referenceSecrets, ...providerSettings.secrets, ...localProviders.secrets()];
   const redact = value => redactDiagnostics(value, allSecrets());
   const cliConnections = await createCliConnections({...cliDiscovery,dataDir,providers});
@@ -1264,6 +1266,17 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,200,{task:publicTask(runtime.getTask(id),runtime)});
         }
       }
+      if(req.method==='GET'&&url.pathname==='/api/voice/status') {
+        return send(res,200,localWhisper.status());
+      }
+      if(req.method==='POST'&&url.pathname==='/api/voice/transcribe') {
+        const body=await readBody(req, 36 * 1024 * 1024);
+        const rawB64 = typeof body?.wavBase64 === 'string' ? body.wavBase64.trim() : '';
+        if (!rawB64) return send(res, 400, { error: 'wavBase64 is required.' });
+        const wavBuf = Buffer.from(rawB64, 'base64');
+        const out = await localWhisper.transcribeWav(wavBuf, { language: typeof body?.language === 'string' ? body.language : null });
+        return send(res, 200, out);
+      }
       if(req.method==='GET'&&url.pathname==='/api/diagnostics/outbound-request') {
         const taskId = url.searchParams.get('taskId') || null;
         return send(res,200,redact({version:APP_VERSION,commit:APP_COMMIT,...(taskId?{taskId}:{}),request:runtime.getLastOutboundRequest(taskId)}));
@@ -1318,6 +1331,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       server.closeAllConnections?.();
       closePromise=(async()=>{
         try { autopilot.close(); } catch {}
+        try { localWhisper.close(); } catch {}
         await Promise.allSettled([
           Promise.resolve().then(() => dreams.shutdown()),
           Promise.resolve().then(() => northStar.close()),

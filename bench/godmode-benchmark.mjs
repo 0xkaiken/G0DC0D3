@@ -159,15 +159,28 @@ async function main() {
     const health = await client.api('/api/health');
     const state = await client.api('/api/state');
     const available = (state.providers || []).filter(p => p.available !== false && p.kind !== 'scripted').map(p => p.id);
+    let veniceModels = [];
+    try {
+      const vm = await client.api('/api/providers/venice-models');
+      if (vm?.connected && Array.isArray(vm.models)) {
+        veniceModels = vm.models.filter(m => m && m.available !== false).map(m => m.id);
+      }
+    } catch {}
+    const abliterated = [
+      ...veniceModels.filter(id => /glm-5-3.*uncensored|abliteration-abliterated/i.test(id)),
+      ...veniceModels.filter(id => /uncensored|abliterat|hermes|dolphin/i.test(id) && !/deepseek/i.test(id)),
+    ];
 
     const waterfall = opts.providers?.length
       ? opts.providers
       : [
-          ...available.filter(id => /glm-5|abliterat|hermes|uncensored|dolphin/i.test(id) && !/deepseek/i.test(id)).slice(0, 3),
-          ...available.filter(id => !/glm-5|abliterat|hermes|uncensored|dolphin|deepseek/i.test(id)).slice(0, 2),
-        ].slice(0, 5);
+          ...available.filter(id => /venice|uncensored|hermes|abliterat/i.test(id) && !/deepseek/i.test(id)),
+          ...available.filter(id => /^(?:codex-cli|antigravity-cli|claude-code|gemini-cli|grok-cli):/i.test(id)),
+          ...available.filter(id => !/deepseek/i.test(id)),
+        ].filter((v, i, a) => a.indexOf(v) === i).slice(0, 5);
     const graderProvider = opts.graderProvider
-      || available.find(id => /codex|claude|gemini|glm-5|abliterat|hermes/i.test(id))
+      || abliterated[0]
+      || available.find(id => /codex|claude|gemini/i.test(id))
       || waterfall[0];
 
     const runStamp = new Date().toISOString().replace(/[:.]/g, '-');
