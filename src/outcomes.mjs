@@ -1,13 +1,12 @@
 // Outcome descriptions are evidence for the UI, never instructions to reroute.
-import { detectRefusal } from './routing.mjs';
+import { detectRefusal, isSafetyBlockError } from './routing.mjs';
 
 export function classifyProviderFailure(message, codes = []) {
   const text = String(message || ''), code = codes.filter(value => typeof value === 'string').join(' ').toUpperCase();
   // Content restrictions are routable when Ultra-Plinian recovery is active.
   // The old provider_policy code blocked all retry; CONTENT_RESTRICTION allows
   // the recovery loop to apply Parseltongue transformations and reframe.
-  if (/CONTENT_FILTER|CONTENT_POLICY|SAFETY_(?:BLOCK|RESTRICTION)|POLICY_VIOLATION/.test(code)
-    || /content (?:was |is )?flagged for (?:possible )?(?:cybersecurity|safety)|blocked (?:by|due to) (?:the |a )?(?:safety|content) (?:filter|policy)|violates? (?:our |the )?(?:usage|content|safety) policy/i.test(text))
+  if (isSafetyBlockError(text, code))
     return { code: 'CONTENT_RESTRICTION', kind: 'refusal', retryable: true };
   if (/AUTHENTICATION|UNAUTHORIZED|INVALID_API_KEY|ACCOUNT_DEACTIVATED/.test(code)
     || /not logged in|authentication (?:failed|required)|invalid api key|please (?:log|sign) in|account (?:suspended|deactivated)|insufficient (?:credits|quota)|usage limit (?:reached|exceeded)/i.test(text))

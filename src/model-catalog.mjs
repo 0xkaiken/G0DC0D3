@@ -41,6 +41,7 @@ const KIND_BRAND_FALLBACK = Object.freeze({
   claude: 'anthropic',
   codex: 'openai',
   'antigravity-cli': 'google',
+  'grok-cli': 'xai',
   'gemini-cli': 'google',
   'copilot-cli': 'copilot',
   ollama: 'ollama'
@@ -663,7 +664,7 @@ export function resolveCatalogEntry(provider, liveMap = null) {
   const tags = new Set(matched?.tags || []);
 
   // CLI subscription bridges default to frontier coding capability if no explicit model matched
-  const isSubscription = ['claude', 'codex', 'antigravity-cli', 'gemini-cli', 'copilot-cli'].includes(provider?.kind);
+  const isSubscription = ['claude', 'codex', 'antigravity-cli', 'gemini-cli', 'copilot-cli', 'grok-cli'].includes(provider?.kind);
   if (isSubscription) {
     tags.add('coding');
     if (!matched) {

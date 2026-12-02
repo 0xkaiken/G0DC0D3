@@ -18,12 +18,23 @@ export class RuntimeSubagentsConclaveMixin {
     if (!text) throw fault('INVALID_MESSAGE', 'Steer message cannot be empty.');
     const task = this.getTask(taskId);
     const activeMap = this.activeSubagents.get(taskId);
-    if (activeMap?.has(cleanWorkerId)) {
-      const key = `${taskId}:${cleanWorkerId}`;
-      const next = [...(this._workerSteers.get(key) || []), text].slice(-6);
-      this._workerSteers.set(key, next);
-      this._emitStream(taskId, { type: 'conclave.steered', workerId: cleanWorkerId, message: text, target: 'subagent' });
-      return { ok: true, target: 'subagent', workerId: cleanWorkerId, queued: next.length };
+    const existingSession = this._subagentSessions.get(taskId)?.get(cleanWorkerId);
+    if (existingSession || activeMap?.has(cleanWorkerId)) {
+      const steerItem = { id: randomUUID(), text, state: 'queued', queuedAt: new Date().toISOString(), consumedAt: null };
+      let queuedCount = 0;
+      if (existingSession) {
+        existingSession.steerQueue = Array.isArray(existingSession.steerQueue) ? existingSession.steerQueue : [];
+        existingSession.steerQueue.push(steerItem);
+        queuedCount = existingSession.steerQueue.filter(item => (typeof item === 'string' || item?.state === 'queued')).length;
+      } else {
+        const key = `${taskId}:${cleanWorkerId}`;
+        const next = [...(this._workerSteers.get(key) || []), steerItem].slice(-12);
+        this._workerSteers.set(key, next);
+        queuedCount = next.filter(item => (typeof item === 'string' || item?.state === 'queued')).length;
+      }
+      this.store.appendEvent(taskId, 'conclave.steered', { workerId: cleanWorkerId, steerId: steerItem.id, message: text, state: 'queued', target: 'subagent' });
+      this._emitStream(taskId, { type: 'conclave.steered', workerId: cleanWorkerId, steerId: steerItem.id, message: text, state: 'queued', target: 'subagent' });
+      return { ok: true, target: 'subagent', workerId: cleanWorkerId, steerId: steerItem.id, state: 'queued', queued: queuedCount };
     }
     const crew = this.crew?.record(taskId);
     if (crew && Object.values(crew.members || {}).includes(cleanWorkerId)) {
@@ -58,8 +69,24 @@ export class RuntimeSubagentsConclaveMixin {
     const key = `${taskId}:${workerId}`;
     const list = this._workerSteers.get(key);
     if (!list?.length) return [];
-    this._workerSteers.delete(key);
-    return list;
+    const nowIso = new Date().toISOString();
+    const out = [];
+    for (const item of list) {
+      if (typeof item === 'string') {
+        out.push(item);
+      } else if (item && item.state === 'queued') {
+        item.state = 'consumed';
+        item.consumedAt = nowIso;
+        out.push(item.text);
+      }
+    }
+    return out;
+  }
+  peekWorkerSteer(taskId, workerId) {
+    const key = `${taskId}:${workerId}`;
+    const list = this._workerSteers.get(key);
+    if (!list?.length) return false;
+    return list.some(item => typeof item === 'string' || item?.state === 'queued');
   }
   startConclaveRun(taskId, input = {}, { recordUserMessage = true } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
@@ -145,6 +172,7 @@ export class RuntimeSubagentsConclaveMixin {
     if (sessions) {
       await Promise.allSettled([...sessions.values()].map(s => s.promise).filter(Boolean));
       await Promise.allSettled([...sessions.values()].map(s => cleanupSubagentWorktree(s)));
+      for (const wid of sessions.keys()) this._workerSteers.delete(`${taskId}:${wid}`);
       this._subagentSessions.delete(taskId);
     }
     const cleanId = String(taskId || '').replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 64);
@@ -158,6 +186,13 @@ export class RuntimeSubagentsConclaveMixin {
   }
   async _executeAgentSpawn(id, epoch, call, signal) {
     validateTool('agent.spawn', call.args || {});
+    const spawnOpId = call?.id ? `${id}:${call.id}` : null;
+    if (spawnOpId) {
+      const existingOp = this.store.getOperation?.(spawnOpId);
+      if (existingOp && existingOp.result && ['succeeded', 'failed'].includes(existingOp.status)) {
+        return { ...existingOp.result, deduplicated: true };
+      }
+    }
     const parentTask = this.getTask(id);
     const mode = call.args?.mode === 'worktree' ? 'worktree' : 'read_only';
     const background = Boolean(call.args?.background);
@@ -167,9 +202,19 @@ export class RuntimeSubagentsConclaveMixin {
       return result;
     }
     const existingSessions = this._subagentSessions.get(id);
-    let workerId = String(call.id || `sub-${Date.now().toString(36)}`);
+    const workerId = String(call.id || `sub-${Date.now().toString(36)}`);
     if (existingSessions?.has(workerId)) {
-      workerId = `${workerId}-${randomUUID().slice(0, 8)}`;
+      const prev = existingSessions.get(workerId);
+      return {
+        ok: true,
+        deduplicated: true,
+        workerId,
+        role: prev.role,
+        mode: prev.mode,
+        status: prev.status,
+        providerId: prev.providerId || 'auto',
+        summary: prev.summary || `Subagent workerId="${workerId}" already exists (${prev.status}).`,
+      };
     }
     const role = String(call.args?.role || 'explore').trim() || 'explore';
     const promptPreview = String(call.args?.prompt || '').slice(0, 400);
@@ -188,6 +233,33 @@ export class RuntimeSubagentsConclaveMixin {
       });
     } catch (err) {
       const result = { ok: false, error: { code: err?.code || 'SUBAGENT_ERROR', message: err?.message || 'Failed to initialize subagent session.' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
+
+    // Re-check cancellation, pause, and epoch ownership AFTER async session/worktree setup
+    // so a worker never launches after the parent task has paused or been cancelled.
+    const freshParent = (() => { try { return this.getTask(id); } catch { return null; } })();
+    const stoppedAfterSetup = Boolean(
+      signal?.aborted
+      || this.closed
+      || !freshParent
+      || ['paused', 'cancelled'].includes(freshParent.status)
+      || (Number.isInteger(epoch) && freshParent.epoch !== epoch)
+      || (mode === 'worktree' && freshParent.planMode === true)
+    );
+    if (stoppedAfterSetup) {
+      await cleanupSubagentWorktree(session).catch(() => {});
+      const code = (mode === 'worktree' && freshParent?.planMode === true) ? 'PLAN_MODE_READ_ONLY' : 'SUBAGENT_CANCELLED';
+      const result = {
+        ok: false,
+        aborted: true,
+        workerId,
+        role: session.role,
+        mode,
+        status: 'cancelled',
+        error: { code, message: code === 'PLAN_MODE_READ_ONLY' ? 'Parent entered Plan Mode before worktree worker could launch.' : 'Parent task paused or cancelled before worker could launch.' }
+      };
       this._recordSubagentOp(id, epoch, call, result);
       return result;
     }
@@ -238,7 +310,6 @@ export class RuntimeSubagentsConclaveMixin {
         finished = true;
         activeMap.delete(workerId);
         if (activeMap.size === 0) this.activeSubagents.delete(id);
-        this._workerSteers.delete(`${id}:${workerId}`);
       });
       session.promise = p;
       return p;

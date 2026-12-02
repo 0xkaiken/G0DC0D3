@@ -1736,6 +1736,30 @@ $('#overseer-popover')?.addEventListener('change', event => {
   }
 });
 $('#panel-timeline')?.addEventListener('click', (event) => {
+  const directToggle = event.target.closest('[data-toggle-live-spine]');
+  const headerClick = !directToggle && !event.target.closest('button, a, input, select')
+    ? event.target.closest('.live-work-head')
+    : null;
+  const spineToggle = directToggle || headerClick?.querySelector('[data-toggle-live-spine]');
+  if (spineToggle) {
+    const key = spineToggle.dataset.toggleLiveSpine;
+    if (key) {
+      const store = (window.__g0dLiveSpineOpen ||= new Set());
+      const nextOpen = !store.has(key);
+      if (nextOpen) store.add(key);
+      else store.delete(key);
+      const rail = spineToggle.closest('.live-work-rail');
+      const list = rail?.querySelector('.live-spine-list');
+      if (list) list.classList.toggle('is-collapsed', !nextOpen);
+      const latest = rail?.querySelector('.live-rail-latest-step');
+      if (latest) latest.classList.toggle('hidden', nextOpen);
+      spineToggle.setAttribute('aria-expanded', String(nextOpen));
+      spineToggle.title = nextOpen ? 'Collapse activity steps' : 'Expand activity steps';
+      const caret = spineToggle.querySelector('span[aria-hidden]');
+      if (caret) caret.textContent = nextOpen ? '▴' : '▾';
+    }
+    return;
+  }
   const inlineApply = event.target.closest('[data-advisor-apply-inline]');
   if (inlineApply) { applyAdvisorProposalAction(inlineApply.dataset.advisorApplyInline); return; }
   if (event.target.closest('[data-advisor-open-panel]')) { openSettings('advisor'); }
@@ -1803,8 +1827,10 @@ function scheduleRefresh() {
   if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
   if (document.hidden) return;
   const activeNow = hasActiveWorkForPolling();
-  if (activeNow) lastActiveWorkAt = Date.now();
-  const intervalMs = activeNow ? 1100 : (Date.now() - lastActiveWorkAt < 10000 ? 1500 : 4000);
+  const now = Date.now();
+  if (activeNow) lastActiveWorkAt = now;
+  const idleMs = now - lastActiveWorkAt;
+  const intervalMs = activeNow ? 1100 : (idleMs < 15000 ? 2000 : (idleMs < 60000 ? 5000 : 10000));
   refreshTimer = setTimeout(async () => {
     refreshTimer = null;
     if (!document.hidden) await refresh();
@@ -1815,6 +1841,13 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
   } else {
+    lastActiveWorkAt = Date.now();
+    refresh().finally(scheduleRefresh);
+  }
+});
+window.addEventListener('focus', () => {
+  if (!document.hidden && Date.now() - lastActiveWorkAt >= 15000) {
+    lastActiveWorkAt = Date.now();
     refresh().finally(scheduleRefresh);
   }
 });

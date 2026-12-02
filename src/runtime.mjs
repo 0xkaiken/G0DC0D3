@@ -11,7 +11,7 @@ import { Store } from './store.mjs';
 import { CronScheduler } from './cron.mjs';
 import { Broker, sha256, taskTools, conversationWithoutChecks, bindVerification, stableJson, evaluateBounded, scopedPath, READ_ONLY_TOOLS } from './broker.mjs';
 import { BrowserPool } from './browser-env.mjs';
-import { diagnoseIncident, detectRefusal, rankCandidates, providerIdentity, candidateEligibility, requestProfile, providerTier } from './routing.mjs';
+import { diagnoseIncident, detectRefusal, rankCandidates, providerIdentity, candidateEligibility, requestProfile, providerTier, isLiberatedModel } from './routing.mjs';
 import { extractDeclineSignature } from './learning.mjs';
 import { HYPERTUNER_MODES, PROFILE_BY_ID, defaultHyperTunerState, normalizeHyperTunerState, normalizeModelKey, normalizeDomain, selectHyperTunerParams, recordHyperTunerOutcome, summarizeHyperTunerState } from './hypertuner.mjs';
 import { buildVisualizerPayload, generateTaskVisualizer, readTaskVisualizerHtml, deleteTaskVisualizer } from './visualizer.mjs';
@@ -172,7 +172,19 @@ export class Runtime {
   }
   validateCatalogRoute(providerIds, workspaceKind) {
     if (!Array.isArray(providerIds) || !providerIds.some(isCatalogModel)) return;
-    if (workspaceKind !== 'conversation' || providerIds.length > 6 || !providerIds.every(isCatalogModel) || new Set(providerIds).size !== providerIds.length)
+    const distinct = new Set(providerIds).size === providerIds.length;
+    if (providerIds.every(isCatalogModel)) {
+      if (workspaceKind !== 'conversation' || providerIds.length > 6 || !distinct)
+        throw fault('INVALID_PROVIDER', 'Choose up to 6 distinct Venice catalog models for direct chat and Venice outage backup.');
+      return;
+    }
+    // Mixed conversation route: allow liberated Venice catalog models as GODMODƎ refusal fallbacks
+    // behind a non-catalog primary (e.g. antigravity-cli / codex-cli / claude-cli / direct API).
+    const primaryIsCatalog = isCatalogModel(providerIds[0]);
+    const catalogFallbacks = providerIds.slice(1).filter(isCatalogModel);
+    const allLiberatedFallbacks = catalogFallbacks.length > 0
+      && catalogFallbacks.every(id => isLiberatedModel(id, this.catalog?.get(id)));
+    if (workspaceKind !== 'conversation' || primaryIsCatalog || !allLiberatedFallbacks || providerIds.length > 10 || !distinct)
       throw fault('INVALID_PROVIDER', 'Choose up to 6 distinct Venice catalog models for direct chat and Venice outage backup.');
   }
   async createTask(input = {}) {

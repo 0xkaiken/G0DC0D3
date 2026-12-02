@@ -497,6 +497,7 @@ export async function adoptSubagentWorktree({ runtime, parentTask, session, path
       const target = await scopedPath(parentTask.workspace, d.path, { writing: true });
       await fs.unlink(target).catch(err => { if (err?.code !== 'ENOENT') throw err; });
       await runLifecycleHooks('PostToolUse', freshParent, 'repo.delete', { path: d.path }, { signal }).catch(() => {});
+      baselineByPath.delete(d.path);
       deletedPaths.push(d.path);
     } else {
       const fileEntry = currentByPath.get(d.path);
@@ -545,8 +546,18 @@ export async function adoptSubagentWorktree({ runtime, parentTask, session, path
       try { srcMode = (await fs.lstat(srcPath)).mode & 0o777; } catch {}
       await atomicWriteUtf8(parentTask.workspace, d.path, fileEntry.content, srcMode);
       await runLifecycleHooks('PostToolUse', freshParent, 'repo.write', { path: d.path }, { signal }).catch(() => {});
+      baselineByPath.set(d.path, { ...fileEntry });
       appliedPaths.push(d.path);
     }
+  }
+  // Advance the accepted baseline ONLY for successfully adopted files so a resumed
+  // worker's subsequent edits or reverts compare against its accepted state while
+  // preserving conflict detection for concurrent owner edits and partial adoption.
+  if (appliedPaths.length > 0 || deletedPaths.length > 0) {
+    session.baselineSnapshot = {
+      ...session.baselineSnapshot,
+      files: [...baselineByPath.values()].sort((a, b) => a.path.localeCompare(b.path)),
+    };
   }
   const aborted = Boolean(abortReason);
   const partial = aborted && (appliedPaths.length > 0 || deletedPaths.length > 0);
@@ -865,9 +876,32 @@ export async function driveSubagentSession(session, {
       return out;
     }
 
+    const consumeSessionSteers = () => {
+      const consumed = [];
+      const nowIso = new Date().toISOString();
+      for (const item of session.steerQueue) {
+        if (typeof item === 'string') {
+          consumed.push(item);
+        } else if (item && item.state === 'queued') {
+          item.state = 'consumed';
+          item.consumedAt = nowIso;
+          consumed.push(item.text);
+        }
+      }
+      // Convert legacy raw strings to consumed records so nothing is re-consumed
+      session.steerQueue = session.steerQueue.map(item => (
+        typeof item === 'string'
+          ? { id: `sa-st-${session.seq}`, text: item, state: 'consumed', queuedAt: nowIso, consumedAt: nowIso }
+          : item
+      ));
+      return consumed;
+    };
+    const countPendingSteers = () => session.steerQueue.filter(item => typeof item === 'string' || item?.state === 'queued').length
+      + (runtime.peekWorkerSteer?.(parentTask.id, wId) ? 1 : 0);
+
     const freshSteers = [
       ...(runtime.drainWorkerSteer?.(parentTask.id, wId) || []),
-      ...session.steerQueue.splice(0),
+      ...consumeSessionSteers(),
     ];
     for (const note of freshSteers) {
       session.seq += 1;
@@ -1011,8 +1045,58 @@ export async function driveSubagentSession(session, {
       : res;
     session.history.push({ id: session.seq, seq: session.seq, type: 'model.response', time: new Date().toISOString(), data: { providerId: session.providerId, response: storedRes } });
 
-    if (res?.type === 'tool' && Array.isArray(res.calls) && res.calls.length && step < boundTurns - 1) {
-      const batch = res.calls.slice(0, 6);
+    if (res?.type === 'tool' && Array.isArray(res.calls) && res.calls.length) {
+      if (step >= boundTurns - 1) {
+        const unexecutedCalls = [];
+        for (const tc of res.calls) {
+          session.seq += 1;
+          const errRes = { ok: false, error: { code: 'TURN_BUDGET_EXHAUSTED', message: `Subagent reached turn budget (${boundTurns}) before executing ${tc.name}.` } };
+          unexecutedCalls.push({ id: tc.id, name: tc.name });
+          session.history.push({
+            id: session.seq,
+            seq: session.seq,
+            type: 'tool.completed',
+            time: new Date().toISOString(),
+            data: { operationId: `${parentTask.id}:subagent:${wId}:${tc.id}`, callId: tc.id, name: tc.name, args: tc.args, status: 'failed', result: errRes },
+          });
+        }
+        const endedAt = new Date().toISOString();
+        const durationMs = Date.now() - startedRun;
+        const diffInfo = await computeSubagentDiffSummary(session);
+        const pendingSteers = countPendingSteers();
+        const summary = `Subagent hit turn budget (${boundTurns}) with ${unexecutedCalls.length} unexecuted tool call(s): ${unexecutedCalls.map(c => c.name).join(', ')}.`;
+        session.status = 'incomplete';
+        session.endedAt = endedAt;
+        session.summary = summary;
+        emitProgress('failed', { calls: session.totalCalls, durationMs, endedAt, summary, error: summary });
+        const incompleteResult = {
+          ok: false,
+          incomplete: true,
+          outcome: 'budget_exhausted',
+          workerId: wId,
+          role: spec.name,
+          mode: session.mode,
+          status: 'incomplete',
+          providerId: session.providerId,
+          modelLabel: session.modelLabel,
+          calls: session.totalCalls,
+          startedAt: session.startedAt,
+          endedAt,
+          durationMs,
+          files: [...session.filesTouched].slice(0, 24),
+          ...diffInfo,
+          tools: session.toolsUsed.slice(-24),
+          unexecutedCalls,
+          ...(pendingSteers > 0 ? { pendingSteers } : {}),
+          summary,
+          error: { code: 'TURN_BUDGET_EXHAUSTED', message: summary },
+        };
+        session.lastResult = incompleteResult;
+        return incompleteResult;
+      }
+      const MAX_SUBAGENT_BATCH = 32;
+      const batch = res.calls.slice(0, MAX_SUBAGENT_BATCH);
+      const overflowCalls = res.calls.slice(MAX_SUBAGENT_BATCH);
       const runOneCall = async (tc) => {
         if (!allowedToolsSet.has(tc.name)) {
           return {
@@ -1095,12 +1179,23 @@ export async function driveSubagentSession(session, {
           data: { operationId: `${parentTask.id}:subagent:${wId}:${tc.id}`, callId: tc.id, name: tc.name, args: tc.args, status: toolRes?.ok === false ? 'failed' : 'succeeded', result: boundedRes },
         });
       }
+      for (const tc of overflowCalls) {
+        session.seq += 1;
+        const overflowRes = { ok: false, error: { code: 'BATCH_LIMIT', message: `Tool call ${tc.name} exceeded per-turn batch limit (${MAX_SUBAGENT_BATCH}).` } };
+        session.history.push({
+          id: session.seq,
+          seq: session.seq,
+          type: 'tool.completed',
+          time: new Date().toISOString(),
+          data: { operationId: `${parentTask.id}:subagent:${wId}:${tc.id}`, callId: tc.id, name: tc.name, args: tc.args, status: 'failed', result: overflowRes },
+        });
+      }
       continue;
     }
 
     finalSummary = String(res?.text || '').trim();
     if (finalSummary) streamTail = finalSummary.slice(-600);
-    if (step < boundTurns - 1 && (session.steerQueue.length > 0 || runtime.peekWorkerSteer?.(parentTask.id, wId))) {
+    if (step < boundTurns - 1 && countPendingSteers() > 0) {
       continue;
     }
     break;
@@ -1109,6 +1204,8 @@ export async function driveSubagentSession(session, {
   const endedAt = new Date().toISOString();
   const durationMs = Date.now() - startedRun;
   const diffInfo = await computeSubagentDiffSummary(session);
+  const pendingSteers = session.steerQueue.filter(item => typeof item === 'string' || item?.state === 'queued').length
+    + (runtime.peekWorkerSteer?.(parentTask.id, wId) ? 1 : 0);
   const summary = (finalSummary || (diffInfo.filesChanged.length ? `Worktree edits ready: ${diffInfo.diffStat}` : 'Subagent completed with no text output.')).slice(0, 12000);
   session.status = 'completed';
   session.endedAt = endedAt;
@@ -1129,6 +1226,7 @@ export async function driveSubagentSession(session, {
     files: [...session.filesTouched].slice(0, 24),
     ...diffInfo,
     tools: session.toolsUsed.slice(-24),
+    ...(pendingSteers > 0 ? { pendingSteers } : {}),
     summary,
   };
   session.lastResult = result;

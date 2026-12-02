@@ -86,6 +86,7 @@ export class CrewController {
   }
   _assertParent(crew) {
     const parent = this.runtime.getTask(crew.parentId);
+    if (parent.planMode === true) throw fault('PLAN_MODE_ACTIVE', 'Exit Plan Mode on the parent task before running or adopting crew edits.');
     if (parent.crewMember || parent.status === 'cancelled' || parent.epoch !== crew.parentEpoch || parent.workspace !== crew.originalWorkspace || contractHash(parent) !== crew.parentContractHash || parent.pendingMessages?.length) throw fault('CREW_STALE_PARENT', 'The task contract or workspace changed. Start a new crew from the current task.');
     if (this.runtime.runs.has(parent.id) || this.runtime.broker.locks.has(parent.id) || this.runtime.sourceChanges.busy(parent.id) || this.runtime.getOperations(parent.id).some(op => !['succeeded','failed'].includes(op.status))) throw fault('CREW_BUSY', 'Parent task effects must settle before crew work.');
     return parent;
@@ -100,6 +101,7 @@ export class CrewController {
   _canStart(parent) {
     if (this.closed || this.runtime.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     if (parent.crewMember) throw fault('CREW_MEMBER', 'Start a crew from its parent conversation.');
+    if (parent.planMode === true) throw fault('PLAN_MODE_ACTIVE', 'Exit Plan Mode on the parent task before starting a crew.');
     this.assertIdle(parent.id);
     if (activeTask.has(parent.status) || parent.status === 'cancelled' || this.runtime.runs.has(parent.id) || this.runtime.broker.locks.has(parent.id) || this.runtime.sourceChanges.busy(parent.id)) throw fault('CREW_BUSY', 'Pause and settle the task before starting a crew.');
     if (parent.pendingMessages?.length) throw fault('PENDING_MESSAGES', 'Apply or remove queued instructions before starting a crew.');

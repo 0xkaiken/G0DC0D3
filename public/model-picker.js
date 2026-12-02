@@ -303,7 +303,7 @@ function selectableModels(task) {
   // unless it is the active model for this task.
   const cliSubIdsWithChildren = new Set(
     configured
-      .filter(p => ['codex', 'claude', 'antigravity-cli', 'gemini-cli', 'copilot-cli'].includes(p.kind) && p.id.includes(':'))
+      .filter(p => ['codex', 'claude', 'antigravity-cli', 'gemini-cli', 'copilot-cli', 'grok-cli'].includes(p.kind) && p.id.includes(':'))
       .map(p => p.id.split(':')[0])
   );
   const base = [
@@ -377,6 +377,7 @@ function pickerBucketOf(p) {
   if (p?.kind === 'codex' || id === 'codex-cli' || id.startsWith('codex-cli:')) return 'codex-cli';
   if (p?.kind === 'claude' || id === 'claude-code' || id.startsWith('claude-code:')) return 'claude-code';
   if (p?.kind === 'antigravity-cli' || p?.kind === 'antigravity' || id === 'antigravity-cli' || id.startsWith('antigravity-cli:') || id.startsWith('antigravity:')) return 'antigravity-cli';
+  if (p?.kind === 'grok-cli' || id === 'grok-cli' || id.startsWith('grok-cli:')) return 'grok-cli';
   if (p?.kind === 'gemini-cli' || id === 'gemini-cli' || id.startsWith('gemini-cli:')) return 'gemini-cli';
   if (p?.kind === 'copilot-cli' || id === 'copilot-cli' || id.startsWith('copilot-cli:')) return 'copilot-cli';
   if (p?.catalogProvider === 'openrouter' || id.startsWith('openrouter:')) return 'openrouter';
@@ -396,6 +397,7 @@ const PICKER_BUCKET_BRANDS = {
   'codex-cli': 'openai',
   'claude-code': 'anthropic',
   'antigravity-cli': 'google',
+  'grok-cli': 'xai',
   'gemini-cli': 'google',
   'copilot-cli': 'copilot',
   openrouter: 'openrouter',
@@ -414,6 +416,7 @@ const PICKER_BUCKET_LABELS = {
   'codex-cli': 'Codex',
   'claude-code': 'Claude Code',
   'antigravity-cli': 'Antigravity',
+  'grok-cli': 'Grok CLI',
   'gemini-cli': 'Gemini CLI',
   'copilot-cli': 'Copilot',
   openrouter: 'OpenRouter',
@@ -456,7 +459,7 @@ function renderModelPicker() {
   if (filterBar) {
     if (bucketCounts.size >= 2) {
       filterBar.classList.remove('hidden');
-      const order = ['codex-cli', 'claude-code', 'antigravity-cli', 'gemini-cli', 'copilot-cli', 'openai', 'anthropic', 'xai', 'gemini', 'meta', 'openrouter', 'venice', 'nous', 'local', 'cli', 'other'].filter(b => bucketCounts.has(b));
+      const order = ['codex-cli', 'claude-code', 'antigravity-cli', 'grok-cli', 'gemini-cli', 'copilot-cli', 'openai', 'anthropic', 'xai', 'gemini', 'meta', 'openrouter', 'venice', 'nous', 'local', 'cli', 'other'].filter(b => bucketCounts.has(b));
       const chips = [
         `<button type="button" class="model-filter-chip${pickerProviderFilter === 'all' ? ' active' : ''}" data-picker-filter="all" aria-pressed="${pickerProviderFilter === 'all'}">All · ${models.length}</button>`,
         ...order.map(b => {
@@ -666,12 +669,27 @@ async function selectModel(id, {scope = pickerScope, backup} = {}) {
       fallbacks = automatic && automatic !== id ? [automatic] : [];
     }
   } else if (!catalogId(id) && backup === undefined) {
-    if (godmodeOn && Array.isArray(state.modelGroups)) {
-      const allGroup = state.modelGroups.find(g => g.id === 'all-smartest');
-      const liveSet = new Set(liveProviders().map(p => p.id));
+    if (godmodeOn) {
+      const allGroup = Array.isArray(state.modelGroups) ? state.modelGroups.find(g => g.id === 'all-smartest') : null;
+      const live = liveProviders();
+      const liveSet = new Set(live.map(p => p.id));
+      const isConvScope = !task || task.workspaceKind === 'conversation';
+      const veniceAllowed = isConvScope && Boolean(state.veniceConnectionId) && !state.privacy?.settings?.localOnly;
+      const liberatedStack = (RecoveryUI.buildGodmodeLiberatedStack?.(
+        live,
+        veniceAllowed ? state.veniceConnectionId : null,
+        veniceAllowed ? veniceCatalog.models : [],
+        6
+      ) || []).filter(other => other !== id && (liveSet.has(other) || (veniceAllowed && catalogId(other))));
+      const liberatedSet = new Set(liberatedStack);
       const customNonCat = customStack.filter(other => !catalogId(other) && liveSet.has(other));
-      if (customNonCat.length || allGroup?.providerIds?.length) {
-        fallbacks = [...new Set([...customNonCat, ...fallbacks, ...(allGroup?.providerIds || []).filter(other => liveSet.has(other))])].filter(other => other !== id && !catalogId(other) && liveSet.has(other));
+      if (liberatedStack.length || customNonCat.length || allGroup?.providerIds?.length) {
+        fallbacks = [...new Set([
+          ...customNonCat,
+          ...liberatedStack,
+          ...fallbacks,
+          ...(allGroup?.providerIds || []).filter(other => liveSet.has(other)),
+        ])].filter(other => other !== id && (liveSet.has(other) || liberatedSet.has(other)));
       }
     }
   }

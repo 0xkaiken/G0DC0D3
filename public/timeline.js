@@ -1,14 +1,55 @@
 /* G0DC0D3 Timeline, Unified Calm Spine, Diff & Inspector Controller (split from app.js) */
 'use strict';
 
+const eventJsonByDisclosure = new WeakMap();
+const eventJsonByPanel = new WeakMap();
+
+function populateEventJson(disclosure) {
+  const payload = eventJsonByDisclosure.get(disclosure);
+  if (!disclosure?.open || !payload) return;
+  if (payload.text === undefined) {
+    payload.text = pretty(payload.data);
+    delete payload.data;
+    delete payload.searchText;
+  }
+  const pre = $('pre', disclosure);
+  if (pre && pre.textContent !== payload.text) pre.textContent = payload.text;
+  eventJsonByDisclosure.delete(disclosure);
+}
+
+function bindEventJson(panel, scope, payloads) {
+  const previous = eventJsonByPanel.get(panel);
+  const entries = new Map();
+  for (const disclosure of $$('details[data-event-json]', panel)) {
+    const { key, data } = payloads[disclosure.dataset.eventJson];
+    const cached = previous?.scope === scope ? previous.entries.get(key) : undefined;
+    const payload = cached ?? (typeof data === 'string'
+      ? { text: data.replace(/\r\n?/g, '\n').replace(/^\n|\0/g, '') }
+      : { data });
+    entries.set(key, payload);
+    eventJsonByDisclosure.set(disclosure, payload);
+    if (disclosure.open) {
+      populateEventJson(disclosure);
+    } else {
+      const pre = $('pre', disclosure);
+      if (pre) pre.textContent = payload.text ?? (payload.searchText ??= JSON.stringify(data) ?? '');
+    }
+  }
+  eventJsonByPanel.set(panel, { scope, entries });
+}
+
+document.addEventListener('toggle', event => populateEventJson(event.target), true);
+
 function renderActivity(events, total = events.length) {
   const panel = $('#panel-activity');
   if (!panel) return;
   if (!events.length) {
     panel.innerHTML = '<div class="panel-empty"><span class="panel-empty-icon" aria-hidden="true">↗</span><div><h3>The next move is yours.</h3><p>Run the task to see model requests, tool operations,<br>recoveries, and verification appear here.</p></div></div>';
+    eventJsonByPanel.delete(panel);
     return;
   }
   const openEvents = new Set($$('.activity-details[open]', panel).map((item) => item.dataset.event));
+  const eventPayloads = [];
   const evLimit = selectedData?.displayLimits?.events || 200;
   const notice = events.length >= evLimit && total > events.length ? `<div class="history-notice">Showing the latest ${events.length} of ${total} events. <a href="/api/tasks/${encodeURIComponent(selectedId)}/export" download>Export the full ledger ↗</a></div>` : '';
   panel.innerHTML = notice + events.map((event) => {
@@ -16,8 +57,10 @@ function renderActivity(events, total = events.length) {
     const summary = typeof rawSummary === 'string' ? rawSummary : pretty(rawSummary);
     const data = event.data ?? {};
     const key = String(event.id ?? event.seq);
-    return `<article class="activity-entry"><span class="activity-icon ${iconClass}" aria-hidden="true">${icon}</span><div class="activity-entry-header"><h3 class="activity-title">${escapeHTML(title)}</h3><time class="activity-time" title="${escapeHTML(event.time)}">${escapeHTML(timeLabel(event.time))}</time></div>${summary ? `<p class="activity-subtitle">${escapeHTML(summary.slice(0, 1400))}${summary.length > 1400 ? '…' : ''}</p>` : ''}<details class="activity-details" data-event="${escapeHTML(key)}" ${openEvents.has(key) ? 'open' : ''}><summary>EVENT ${escapeHTML(event.seq ?? '—')} · ${escapeHTML(event.type)}</summary><pre class="activity-code" tabindex="0" role="region" aria-label="Event details">${escapeHTML(pretty(data))}</pre></details></article>`;
+    const payloadIdx = eventPayloads.push({ key: `${key}/${event.time}/${event.type}`, data }) - 1;
+    return `<article class="activity-entry"><span class="activity-icon ${iconClass}" aria-hidden="true">${icon}</span><div class="activity-entry-header"><h3 class="activity-title">${escapeHTML(title)}</h3><time class="activity-time" title="${escapeHTML(event.time)}">${escapeHTML(timeLabel(event.time))}</time></div>${summary ? `<p class="activity-subtitle">${escapeHTML(summary.slice(0, 1400))}${summary.length > 1400 ? '…' : ''}</p>` : ''}<details class="activity-details" data-event="${escapeHTML(key)}" data-event-json="${payloadIdx}" ${openEvents.has(key) ? 'open' : ''}><summary>EVENT ${escapeHTML(event.seq ?? '—')} · ${escapeHTML(event.type)}</summary><pre class="activity-code" tabindex="0" role="region" aria-label="Event details"></pre></details></article>`;
   }).join('');
+  bindEventJson(panel, selectedId, eventPayloads);
 }
 
 function conversationMessage({ role, text, time, provider, providerObj, key, raw, outcome, thinking, attachments }, openDetails) {
@@ -685,10 +728,16 @@ function renderTimeline(events, total, task) {
     const recoveryChipHtml = liveRecoveryCount
       ? `<span class="live-rail-recovery-chip" title="GODMODƎ adaptive recovery handled ${liveRecoveryCount} ${liveRecoveryCount === 1 ? 'transition' : 'transitions'}">↻ ${liveRecoveryCount}</span>`
       : '';
-    // Chronological Calm Spine: render live steps directly going down the list inside a height-capped
-    // scroll region so long multi-recovery runs march downward smoothly with zero outer layout jumping.
+    // Chronological Calm Spine: collapsed by default to keep compressed/long chats clean and scroll-smooth;
+    // users can 1-click the steps pill to expand or collapse, with state preserved across live updates.
+    const liveSpineKey = `live-spine:${task.id}`;
+    const liveSpineExpanded = Boolean(window.__g0dLiveSpineOpen?.has(liveSpineKey));
+    const latestStepSummary = combinedSteps.length ? humanizeToolStep(combinedSteps[combinedSteps.length - 1]) : null;
+    const latestStepInline = !liveSpineExpanded && latestStepSummary
+      ? `<span class="live-rail-latest-step" title="${escapeHTML(`${latestStepSummary.verb} ${latestStepSummary.target}`)}">· ${escapeHTML(latestStepSummary.verb)} ${escapeHTML(latestStepSummary.target)}</span>`
+      : '';
     const trailHtml = combinedSteps.length
-      ? `<div class="live-rail-list live-spine-list" role="log" aria-label="Chronological activity steps">${combinedSteps.map(renderRailStep).join('')}</div>`
+      ? `<div class="live-rail-list live-spine-list${liveSpineExpanded ? '' : ' is-collapsed'}" role="log" aria-label="Chronological activity steps">${combinedSteps.map(renderRailStep).join('')}</div>`
       : '';
 
     const thoughtTickerHtml = '';
@@ -759,7 +808,9 @@ function renderTimeline(events, total, task) {
       workersHtml = `<div class="inline-worker-strip" aria-label="Parallel subagent workers"><div class="inline-worker-strip-head"><span class="inline-worker-strip-title"><span aria-hidden="true">⑂</span> Parallel workers · ${activeWorkers ? `${activeWorkers} running` : 'all finished'}${doneWorkers && activeWorkers ? ` · ${doneWorkers} done` : ''}</span><button type="button" class="button button-quiet inline-worker-conclave-btn" data-open-conclave="1">Conclave ↗</button></div><div class="inline-worker-grid">${workerPills}</div></div>`;
     }
 
-    const stepCountChip = combinedSteps.length ? `<span class="live-rail-count">${combinedSteps.length} ${combinedSteps.length === 1 ? 'step' : 'steps'}</span>` : '';
+    const stepCountChip = combinedSteps.length
+      ? `<button type="button" class="live-rail-count live-rail-count-btn" data-toggle-live-spine="${escapeHTML(liveSpineKey)}" aria-expanded="${liveSpineExpanded ? 'true' : 'false'}" title="${liveSpineExpanded ? 'Collapse activity steps' : 'Expand activity steps'}">${combinedSteps.length} ${combinedSteps.length === 1 ? 'step' : 'steps'} <span aria-hidden="true">${liveSpineExpanded ? '▴' : '▾'}</span></button>`
+      : '';
     const existingElapsedEl = panel.querySelector('.live-work-elapsed[data-turn-started]');
     const existingAnchor = Number(existingElapsedEl?.dataset?.turnStarted || 0);
     const parsedTurnStart = fullTurnEvents[0]?.time ? Date.parse(fullTurnEvents[0].time) : NaN;
@@ -769,7 +820,7 @@ function renderTimeline(events, total, task) {
       : (Number.isFinite(parsedTurnStart) ? parsedTurnStart : (streamTurnStartedAt || (Number.isFinite(parsedUpdated) ? parsedUpdated : Date.now())));
     const elapsedSec = Math.max(0, Math.floor((Date.now() - turnAnchorTime) / 1000));
     const elapsedLabel = elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s` : `${elapsedSec}s`;
-    const liveCoreHtml = `<div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span></span><div class="live-rail-head-right">${recoveryChipHtml}${stepCountChip}<span class="live-work-elapsed" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span><span>Visualize</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}`;
+    const liveCoreHtml = `<div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span>${latestStepInline}</span><div class="live-rail-head-right">${recoveryChipHtml}${stepCountChip}<span class="live-work-elapsed" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span><span>Visualize</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}`;
     messages.__liveCoreHtml = liveCoreHtml;
     messages.__liveActive = true;
   } else if (task.draining) {

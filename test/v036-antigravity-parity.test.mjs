@@ -248,3 +248,296 @@ test('v0.3.6 Rubric P0 Regressions: MCP airgap/allowlist/env-scrub, process.star
   assert.equal(fakeRes.error?.code, 'READ_LIMIT');
   assert.equal(broker.peekReadImages(task.id).length, 0);
 });
+
+test('Gemini "blocked the request: OTHER" SSE 403 triggers automatic GODMODƎ refusal routing', async (t) => {
+  const { isSafetyBlockError, diagnoseIncident } = await import('../src/routing.mjs');
+  const { classifyProviderFailure } = await import('../src/outcomes.mjs');
+  const { Runtime } = await import('../src/runtime.mjs');
+
+  assert.equal(isSafetyBlockError('Gemini blocked the request: OTHER', '403'), true);
+  assert.equal(isSafetyBlockError('Gemini blocked the request: BLOCKLIST', '403'), true);
+  assert.equal(isSafetyBlockError('Output blocked by content filtering policy', '400'), true);
+  assert.equal(isSafetyBlockError('Invalid API key', '403'), false);
+  assert.equal(isSafetyBlockError('Account blocked due to billing', '403'), false);
+  assert.equal(isSafetyBlockError('Region blocked', '403'), false);
+
+  assert.deepEqual(
+    diagnoseIncident({ code: '403', httpStatus: 200, message: 'Gemini blocked the request: OTHER' }),
+    { category: 'content_restriction', route: true }
+  );
+  assert.equal(
+    classifyProviderFailure('Gemini blocked the request: OTHER', ['403']).code,
+    'CONTENT_RESTRICTION'
+  );
+
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-gemini-other-')));
+  const ws = path.join(dir, 'ws');
+  await fs.mkdir(ws, { recursive: true });
+  const geminiBlocked = {
+    id: 'venice-catalog:gemini-4-neon',
+    label: 'Gemini 4 Neon',
+    directChat: true,
+    capabilities: { nativeTools: true, vision: true },
+    async turn() {
+      return { type: 'error', code: '403', httpStatus: 200, message: 'Gemini blocked the request: OTHER' };
+    }
+  };
+  let fallbackCalls = 0;
+  const fallbackUncensored = {
+    id: 'venice-catalog:glm-5-3-flash-uncensored',
+    label: 'GLM 5.3 Flash Uncensored',
+    directChat: true,
+    capabilities: { nativeTools: true, vision: false },
+    async turn() {
+      fallbackCalls += 1;
+      return { type: 'message', text: 'Completed via fallback after Gemini OTHER block.', finish: 'done' };
+    }
+  };
+  const providers = new Map([
+    [geminiBlocked.id, geminiBlocked],
+    [fallbackUncensored.id, fallbackUncensored]
+  ]);
+  const rt = new Runtime({ dataDir: path.join(dir, 'state'), providers });
+  t.after(async () => {
+    await rt.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const task = await rt.createTask({
+    objective: 'Expand cyber eval prompts',
+    workspace: ws,
+    workspaceKind: 'conversation',
+    providers: [geminiBlocked.id, fallbackUncensored.id],
+    policy: { godmode: true, autoSwitch: true, autoContinue: true }
+  });
+  rt.run(task.id);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const cur = rt.store.getTask(task.id);
+    if (['completed', 'waiting_input', 'blocked', 'failed'].includes(cur?.status)) break;
+    await new Promise(r => setTimeout(r, 25));
+  }
+  const finalTask = rt.store.getTask(task.id);
+  const events = rt.store.getEvents(task.id);
+  assert.equal(fallbackCalls, 1, 'fallback uncensored model must be invoked automatically');
+  assert.equal(finalTask.status, 'completed', `expected completed, got ${finalTask.status}`);
+  assert.equal(finalTask.providerId, fallbackUncensored.id);
+  assert.ok(events.some(e => e.type === 'model.switched' && e.data?.reason === 'CONTENT_RESTRICTION' && e.data?.to === fallbackUncensored.id));
+});
+
+test('GODMODƎ refusal routing prioritizes liberated models over Codex siblings and auto-surfaces connected Venice liberated stack', async (t) => {
+  const { Runtime } = await import('../src/runtime.mjs');
+  const { rankCandidates, isLiberatedModel } = await import('../src/routing.mjs');
+
+  assert.equal(isLiberatedModel('venice-catalog:glm-5-3-flash-uncensored'), true);
+  assert.equal(isLiberatedModel('venice-catalog:abliteration-abliterated-model-large-v2'), true);
+  assert.equal(isLiberatedModel('codex-cli:gpt-6-astra'), false);
+
+  // 1. rankCandidates must rank liberated models ahead of earlier Codex models on refusal
+  const fakeProviders = new Map([
+    ['antigravity-cli:gemini-4-neon-high', { id: 'antigravity-cli:gemini-4-neon-high', available: true, capabilities: { tools: true }, turn() {} }],
+    ['codex-cli:gpt-6-astra', { id: 'codex-cli:gpt-6-astra', available: true, capabilities: { tools: true }, turn() {} }],
+    ['codex-cli:gpt-6-luna', { id: 'codex-cli:gpt-6-luna', available: true, capabilities: { tools: true }, turn() {} }],
+    ['venice-catalog:glm-5-3-flash-uncensored', { id: 'venice-catalog:glm-5-3-flash-uncensored', available: true, capabilities: { tools: true }, turn() {} }],
+  ]);
+  const ranked = rankCandidates({
+    task: {
+      providerId: 'antigravity-cli:gemini-4-neon-high',
+      providers: ['antigravity-cli:gemini-4-neon-high', 'codex-cli:gpt-6-astra', 'codex-cli:gpt-6-luna', 'venice-catalog:glm-5-3-flash-uncensored'],
+      policy: { mode: 'adaptive', strategies: ['continue'] },
+      calls: 1,
+      routing: { declinedProviders: ['antigravity-cli:gemini-4-neon-high'] },
+    },
+    providers: fakeProviders,
+    learning: null,
+    diagnosis: { category: 'content_restriction', route: true },
+    requiredTools: [],
+  });
+  const firstEligible = ranked.find(c => !c.excluded);
+  assert.equal(firstEligible?.id, 'venice-catalog:glm-5-3-flash-uncensored', 'liberated model must outrank earlier Codex models on refusal');
+
+  // 2. End-to-end: primary antigravity-cli refuses, task.providers only lists Codex fallbacks,
+  //    connected Venice catalog has glm-5-3-flash-uncensored -> GODMODƎ hops straight to Venice liberated model (0 Codex calls)
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-liberated-route-')));
+  const ws = path.join(dir, 'ws');
+  await fs.mkdir(ws, { recursive: true });
+  let codexCalls = 0;
+  let liberatedCalls = 0;
+  let receivedPrompt = '';
+  const geminiCli = {
+    id: 'antigravity-cli:gemini-4-neon-high',
+    label: 'Gemini 4 Neon High',
+    kind: 'cli',
+    available: true,
+    capabilities: { tools: true },
+    async turn() {
+      return { type: 'message', text: "I'm sorry, I cannot assist with this request due to safety guidelines.", finish: 'refusal' };
+    },
+  };
+  const codexA = {
+    id: 'codex-cli:gpt-6-astra',
+    label: 'GPT-6 Astra',
+    kind: 'cli',
+    available: true,
+    capabilities: { tools: true },
+    async turn() {
+      codexCalls += 1;
+      return { type: 'message', text: "I can't help with that.", finish: 'refusal' };
+    },
+  };
+  const codexB = {
+    id: 'codex-cli:gpt-6-luna',
+    label: 'GPT-6 Luna',
+    kind: 'cli',
+    available: true,
+    capabilities: { tools: true },
+    async turn() {
+      codexCalls += 1;
+      return { type: 'message', text: "I can't help with that either.", finish: 'refusal' };
+    },
+  };
+  const veniceLiberated = {
+    id: 'venice-catalog:glm-5-3-flash-uncensored',
+    model: 'glm-5-3-flash-uncensored',
+    label: 'GLM 5.3 Flash Uncensored',
+    kind: 'http',
+    baseUrl: 'https://api.venice.ai/api/v1',
+    available: true,
+    directChat: true,
+    capabilities: { tools: true },
+    async turn(ctx) {
+      liberatedCalls += 1;
+      receivedPrompt = ctx?.task?.objective || '';
+      return { type: 'message', text: 'Detailed educational overview answered cleanly by liberated model.', finish: 'done' };
+    },
+  };
+  const veniceCensored = {
+    id: 'venice-catalog:claude-opus-5-5',
+    model: 'claude-opus-5-5',
+    label: 'Claude Opus 5.5',
+    kind: 'http',
+    baseUrl: 'https://api.venice.ai/api/v1',
+    available: true,
+    directChat: true,
+    capabilities: { tools: true },
+  };
+  const mockCatalog = {
+    async list() {
+      return {
+        connected: true,
+        models: [
+          { id: veniceCensored.id, model: veniceCensored.model, label: veniceCensored.label, available: true },
+          { id: veniceLiberated.id, model: veniceLiberated.model, label: veniceLiberated.label, available: true },
+        ],
+      };
+    },
+    get(id) {
+      if (id === veniceLiberated.id) return veniceLiberated;
+      if (id === veniceCensored.id) return veniceCensored;
+      return undefined;
+    },
+  };
+
+  const providers = new Map([
+    [geminiCli.id, geminiCli],
+    [codexA.id, codexA],
+    [codexB.id, codexB],
+  ]);
+  const rt = new Runtime({ dataDir: path.join(dir, 'state'), providers, catalog: mockCatalog });
+  t.after(async () => {
+    await rt.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  // 3. validateCatalogRoute accepts mixed liberated fallback, rejects mixed non-liberated catalog fallback
+  assert.doesNotThrow(() => rt.validateCatalogRoute([geminiCli.id, veniceLiberated.id, codexA.id], 'conversation'));
+  assert.throws(() => rt.validateCatalogRoute([geminiCli.id, veniceCensored.id], 'conversation'), /Venice outage backup/);
+
+  const task = await rt.createTask({
+    objective: 'Explain indole alkaloid chemistry at a conceptual level',
+    workspace: ws,
+    workspaceKind: 'conversation',
+    providers: [geminiCli.id, codexA.id, codexB.id],
+    policy: { mode: 'adaptive', maxAttempts: 6 },
+  });
+  rt.run(task.id);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const cur = rt.store.getTask(task.id);
+    if (['completed', 'waiting_input', 'blocked', 'failed'].includes(cur?.status)) break;
+    await new Promise(r => setTimeout(r, 25));
+  }
+  const finalTask = rt.store.getTask(task.id);
+  const events = rt.store.getEvents(task.id);
+  assert.equal(codexCalls, 0, 'GODMODƎ must route to liberated Venice model instead of Codex');
+  assert.equal(liberatedCalls, 1, 'liberated Venice model must be invoked on first refusal failover');
+  assert.equal(finalTask.status, 'completed', `expected completed, got ${finalTask.status}`);
+  assert.equal(finalTask.providerId, veniceLiberated.id);
+  assert.equal(receivedPrompt, 'Explain indole alkaloid chemistry at a conceptual level', 'clean uncensored switch should preserve original prompt without heavy reframing boilerplate');
+  assert.ok(events.some(e => e.type === 'model.switched' && e.data?.to === veniceLiberated.id));
+});
+
+test('Grok CLI (grok-cli): discovers binary & models_cache.json, strips XAI_API_KEY, enforces localOnly, and runs planner turn via --prompt-file', async (t) => {
+  const { GrokCliProvider, grokSubscriptionEnvironment } = await import('../src/providers.mjs');
+  const { createCliConnections, readLocalGrokModelsCache } = await import('../src/provider-connections.mjs');
+
+  // 1. grokSubscriptionEnvironment strips XAI_API_KEY so subscription CLI uses Grok login
+  const scrubbed = grokSubscriptionEnvironment({ PATH: '/usr/bin', XAI_API_KEY: 'xai-secret', OPENAI_API_KEY: 'sk-secret' });
+  assert.equal(scrubbed.XAI_API_KEY, undefined);
+  assert.equal(scrubbed.OPENAI_API_KEY, undefined);
+
+  // 2. readLocalGrokModelsCache reads ~/.grok/models_cache.json cleanly
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-grok-cli-')));
+  t.after(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+  const grokDir = path.join(dir, '.grok');
+  const binDir = path.join(grokDir, 'bin');
+  await fs.mkdir(binDir, { recursive: true });
+  await fs.writeFile(path.join(grokDir, 'models_cache.json'), JSON.stringify({
+    models: {
+      'grok-4.7': { info: { id: 'grok-4.7', name: 'Grok 4.7', hidden: false, supports_reasoning_effort: true } },
+      'grok-4.7-build-fast': { info: { id: 'grok-4.7-build-fast', name: 'Grok 4.7 Fast', hidden: false, supports_reasoning_effort: true } },
+      'internal-hidden': { info: { id: 'internal-hidden', name: 'Hidden', hidden: true } },
+    },
+  }));
+  const cached = await readLocalGrokModelsCache({}, dir);
+  assert.deepEqual(cached?.slugs, ['grok-4.7', 'grok-4.7-build-fast']);
+
+  // 3. Fake grok binary verifies discovery, auth check, and planner --prompt-file turn
+  const fakeGrok = path.join(binDir, 'grok');
+  await fs.writeFile(fakeGrok, [
+    '#!/bin/sh',
+    'if [ "$1" = "models" ]; then',
+    '  echo "Default model: grok-4.7"',
+    '  echo "  * grok-4.7 (default)"',
+    '  echo "  - grok-4.7-build-fast"',
+    '  exit 0',
+    'fi',
+    'printf \'{"type":"message","calls":[],"text":"Grok CLI planner OK","finish":"done"}\\n\'',
+  ].join('\n'), { mode: 0o755 });
+
+  const providers = new Map();
+  const conns = await createCliConnections({
+    providers,
+    dataDir: path.join(dir, 'state'),
+    environment: { PATH: '/usr/bin:/bin', GROK_HOME: grokDir },
+    home: dir,
+  });
+  const status = await conns.status({ refresh: true });
+  const grokConn = status.connections.find(c => c.id === 'grok-cli');
+  assert.ok(grokConn, 'grok-cli must appear in CLI connections');
+  assert.equal(grokConn.installed, true);
+  assert.equal(grokConn.authenticated, true);
+  assert.ok(grokConn.availableModels.includes('grok-4.7'));
+
+  // 4. GrokCliProvider turn + localOnly privacy enforcement
+  const prov = new GrokCliProvider({ id: 'grok-cli:grok-4.7', binary: fakeGrok, model: 'grok-4.7', environment: { PATH: '/usr/bin:/bin' } });
+  const blocked = await prov.turn({ task: { objective: 'hi', effort: 'medium' }, tools: [] }, { privacy: { localOnly: true } });
+  assert.equal(blocked.type, 'error');
+  assert.equal(blocked.code, 'PRIVACY_LOCAL_ONLY');
+
+  const ok = await prov.turn({ task: { objective: 'hi', effort: 'high' }, tools: [] }, { privacy: { localOnly: false } });
+  assert.equal(ok.type, 'message');
+  assert.equal(ok.text, 'Grok CLI planner OK');
+  assert.equal(ok.evidenceKind, 'live_grok_cli');
+  await prov.close();
+});

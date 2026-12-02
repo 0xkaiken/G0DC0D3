@@ -603,6 +603,29 @@ try {
       assert.ok(expandedCheck.openBodyH >= 48, `Expanded live thinking body too small (${expandedCheck.openBodyH}px)`);
       assert.ok(expandedCheck.jumpCenterDrift <= 6, `Jump-latest button not centered in workspace (drift=${expandedCheck.jumpCenterDrift}px)`);
 
+      // Verify scroll-chaining (no overscroll-behavior: contain scroll traps), single scroller, and collapsible live spine
+      const scrollCheck = await ev(`(() => {
+        const tbBody = document.querySelector('.thinking-block.thinking-live .thinking-body');
+        const spine = document.querySelector('.live-work-rail .live-spine-list');
+        const toggleBtn = document.querySelector('[data-toggle-live-spine]');
+        const ws = document.querySelector('.workspace');
+        const initiallyCollapsed = Boolean(spine?.classList.contains('is-collapsed'));
+        if (toggleBtn) toggleBtn.click();
+        const expandedAfterClick = Boolean(document.querySelector('.live-work-rail .live-spine-list') && !document.querySelector('.live-work-rail .live-spine-list').classList.contains('is-collapsed'));
+        return {
+          thinkingOverscroll: tbBody ? getComputedStyle(tbBody).overscrollBehaviorY : 'none',
+          spineOverscroll: spine ? getComputedStyle(spine).overscrollBehaviorY : 'none',
+          wsOverflowY: ws ? getComputedStyle(ws).overflowY : 'none',
+          initiallyCollapsed,
+          expandedAfterClick,
+        };
+      })()`);
+      assert.notEqual(scrollCheck.thinkingOverscroll, 'contain', 'Thinking body must not trap scroll with overscroll-behavior: contain');
+      assert.notEqual(scrollCheck.spineOverscroll, 'contain', 'Live spine list must not trap scroll with overscroll-behavior: contain');
+      assert.equal(scrollCheck.wsOverflowY, 'hidden', 'Outer .workspace must not double-scroll when a task is open');
+      assert.equal(scrollCheck.initiallyCollapsed, true, 'Live thinking steps should start collapsed by default');
+      assert.equal(scrollCheck.expandedAfterClick, true, 'Clicking steps pill must expand the live spine steps');
+
       for (const themeId of ['minimal', 'light', 'mosaic']) {
         await ev(`(() => { window.G0DThemes?.apply?.(${JSON.stringify(themeId)}, { persist: false, notify: false }); return true; })()`);
         await new Promise((r) => setTimeout(r, 180));

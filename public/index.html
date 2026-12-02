@@ -139,17 +139,25 @@
               <strong>Home Widgets</strong>
               <button type="button" class="button button-quiet welcome-dash-clear-btn" id="welcome-dash-clear">Clear all</button>
             </div>
-            <p class="welcome-dash-pop-sub">Keep it clean, toggle live trackers, or prompt Overseer to build a custom widget.</p>
+            <p class="welcome-dash-pop-sub">Toggle live macOS-style essentials or describe any live tracker, timer, checklist, or tool to build.</p>
             <div class="welcome-dash-presets" id="welcome-dash-presets"></div>
             <label class="welcome-dash-headline-field">
               <span>Optional headline</span>
               <input type="text" id="welcome-dash-headline-input" maxlength="80" placeholder="Leave blank for clean studio…" autocomplete="off">
             </label>
             <form class="welcome-dash-gen-form" id="welcome-dash-gen-form" autocomplete="off">
-              <label for="welcome-dash-gen-input">Prompt a new widget</label>
+              <label for="welcome-dash-gen-input">Build any custom widget</label>
               <div class="welcome-dash-gen-row">
-                <input type="text" id="welcome-dash-gen-input" maxlength="240" placeholder="e.g. 25m Pomodoro, Tokyo clock, !SMOKE launcher, habit counter…" autocomplete="off">
+                <input type="text" id="welcome-dash-gen-input" maxlength="240" placeholder="e.g. Weather in Tokyo, BTC & SOL ticker, Box breathing, Release checklist…" autocomplete="off">
                 <button type="submit" class="button button-primary" id="welcome-dash-gen-btn">Build</button>
+              </div>
+              <div class="welcome-dash-ideas" id="welcome-dash-ideas" aria-label="Quick widget ideas">
+                <button type="button" class="wd-idea-chip" data-wd-idea="Weather in Tokyo">⛅ Tokyo Weather</button>
+                <button type="button" class="wd-idea-chip" data-wd-idea="BTC ETH SOL live price tracker">₿ Crypto</button>
+                <button type="button" class="wd-idea-chip" data-wd-idea="NVDA and SPY stock ticker">↗ Stocks</button>
+                <button type="button" class="wd-idea-chip" data-wd-idea="Hacker News AI headlines">◈ HN AI</button>
+                <button type="button" class="wd-idea-chip" data-wd-idea="Box breathing pacer">◎ Breath</button>
+                <button type="button" class="wd-idea-chip" data-wd-idea="Daily gym habit streak">● Habit</button>
               </div>
               <span class="welcome-dash-gen-status" id="welcome-dash-gen-status" role="status"></span>
             </form>

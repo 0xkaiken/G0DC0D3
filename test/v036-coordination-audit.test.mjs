@@ -1,0 +1,244 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import { promises as fs } from 'node:fs';
+import { Runtime } from '../src/runtime.mjs';
+import { createSubagentSession, driveSubagentSession, adoptSubagentWorktree } from '../src/subagents.mjs';
+import { runConclaveSession } from '../src/conclave-engine.mjs';
+
+async function mkEnv(t, providers) {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-coord-audit-')));
+  const ws = path.join(dir, 'ws');
+  await fs.mkdir(ws, { recursive: true });
+  await fs.writeFile(path.join(ws, 'app.txt'), 'v0\n', 'utf8');
+  const rt = new Runtime({ dataDir: path.join(dir, 'state'), providers });
+  t.after(async () => {
+    await rt.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  return { dir, ws, rt };
+}
+
+test('Finding #1: Crew blocks start and adoption while parent task is in Plan Mode', async (t) => {
+  const p = {
+    id: 'mock:p1', label: 'Mock',
+    async turn() { return { type: 'message', text: 'ok', finish: 'done' }; }
+  };
+  const { ws, rt } = await mkEnv(t, new Map([[p.id, p]]));
+  const task = await rt.createTask({
+    objective: 'Fix app.txt',
+    workspace: ws,
+    providers: [p.id],
+    planMode: true,
+    acceptance: { checkType: 'command', command: 'true' },
+    execution: { enabled: true },
+  });
+  await assert.rejects(
+    () => rt.crew.start(task.id),
+    err => err?.code === 'PLAN_MODE_ACTIVE'
+  );
+});
+
+test('Finding #2: UI steering uses queued/consumed states and preserves pending instructions on worker completion', async (t) => {
+  let turns = 0;
+  const p = {
+    id: 'mock:steer', label: 'SteerMock',
+    async turn() {
+      turns += 1;
+      return { type: 'message', text: `Done turn ${turns}`, finish: 'done' };
+    }
+  };
+  const { ws, rt } = await mkEnv(t, new Map([[p.id, p]]));
+  const task = await rt.createTask({ objective: 'Inspect', workspace: ws, providers: [p.id] });
+  const session = await createSubagentSession({ runtime: rt, parentTask: task, role: 'explore', prompt: 'Check', mode: 'read_only', workerId: 'w-steer-1' });
+  rt._subagentSessions.set(task.id, new Map([[session.workerId, session]]));
+
+  // Queue a steer before running; verify queued -> consumed transition
+  const ack1 = await rt.queueWorkerSteer(task.id, session.workerId, 'Focus on security');
+  assert.equal(ack1.ok, true);
+  assert.equal(ack1.state, 'queued');
+  assert.equal(ack1.queued, 1);
+
+  const res = await driveSubagentSession(session, { runtime: rt, parentTask: task, maxTurns: 2 });
+  assert.equal(res.ok, true);
+  assert.equal(session.steerQueue[0].state, 'consumed');
+  assert.ok(session.steerQueue[0].consumedAt);
+
+  // Queue a steer AFTER worker completes: must be preserved (not silently dropped!)
+  const ack2 = await rt.queueWorkerSteer(task.id, session.workerId, 'Follow up on auth');
+  assert.equal(ack2.ok, true);
+  assert.equal(ack2.state, 'queued');
+  assert.equal(session.steerQueue.filter(s => s.state === 'queued').length, 1);
+});
+
+test('Finding #3: Replayed spawn IDs deduplicate via operation journal and paused parent blocks post-setup launch', async (t) => {
+  let turnCalls = 0;
+  const p = {
+    id: 'mock:spawn', label: 'SpawnMock',
+    async turn() {
+      turnCalls += 1;
+      return { type: 'message', text: 'Worker finished', finish: 'done' };
+    }
+  };
+  const { ws, rt } = await mkEnv(t, new Map([[p.id, p]]));
+  const task = await rt.createTask({ objective: 'Build', workspace: ws, providers: [p.id] });
+
+  // 1. Replayed spawn call ID returns deduplicated result without launching a 2nd worker
+  const call = { id: 'spawn-replay-1', name: 'agent.spawn', args: { role: 'explore', prompt: 'Inspect app.txt', mode: 'read_only' } };
+  const r1 = await rt._executeAgentSpawn(task.id, task.epoch, call, new AbortController().signal);
+  assert.equal(r1.ok, true);
+  assert.equal(turnCalls, 1);
+  const r2 = await rt._executeAgentSpawn(task.id, task.epoch, call, new AbortController().signal);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.deduplicated, true);
+  assert.equal(turnCalls, 1, 'replayed spawn call must not invoke provider a second time');
+
+  // 2. Paused parent blocks worker launch after async setup
+  rt.store.updateTask(task.id, cur => ({ ...cur, status: 'paused' }));
+  const callPaused = { id: 'spawn-paused-1', name: 'agent.spawn', args: { role: 'builder', prompt: 'Edit', mode: 'worktree' } };
+  const rPaused = await rt._executeAgentSpawn(task.id, task.epoch, callPaused, new AbortController().signal);
+  assert.equal(rPaused.ok, false);
+  assert.equal(rPaused.aborted, true);
+  assert.equal(turnCalls, 1, 'worker must not launch when parent is paused');
+});
+
+test('Finding #4: Resumed worker 2nd adoption & revert succeed while preserving owner-edit conflict protection', async (t) => {
+  const p = { id: 'mock:wt', label: 'WtMock', async turn() { return { type: 'message', text: 'ok', finish: 'done' }; } };
+  const { ws, rt } = await mkEnv(t, new Map([[p.id, p]]));
+  await fs.writeFile(path.join(ws, 'other.txt'), 'owner0\n', 'utf8');
+  const task = await rt.createTask({
+    objective: 'Edit files',
+    workspace: ws,
+    providers: [p.id],
+    permissionRules: [{ tool: 'repo.write', pattern: '*', action: 'allow' }],
+  });
+  const session = await createSubagentSession({ runtime: rt, parentTask: task, role: 'builder', prompt: 'Edit', mode: 'worktree', workerId: 'w-adopt-1' });
+  session.status = 'completed';
+
+  // Cycle 1: worker edits app.txt v0 -> v1, parent adopts
+  await fs.writeFile(path.join(session.worktreeDir, 'app.txt'), 'v1\n', 'utf8');
+  const adopt1 = await adoptSubagentWorktree({ runtime: rt, parentTask: task, session });
+  assert.equal(adopt1.ok, true);
+  assert.deepEqual(adopt1.appliedPaths, ['app.txt']);
+  assert.equal(await fs.readFile(path.join(ws, 'app.txt'), 'utf8'), 'v1\n');
+
+  // Cycle 2: resumed worker edits app.txt v1 -> v2 -> must NOT conflict with its own 1st edit!
+  await fs.writeFile(path.join(session.worktreeDir, 'app.txt'), 'v2\n', 'utf8');
+  const adopt2 = await adoptSubagentWorktree({ runtime: rt, parentTask: task, session });
+  assert.equal(adopt2.ok, true, `expected 2nd adoption to succeed, got conflicts: ${JSON.stringify(adopt2.conflicts)}`);
+  assert.deepEqual(adopt2.appliedPaths, ['app.txt']);
+  assert.equal(await fs.readFile(path.join(ws, 'app.txt'), 'utf8'), 'v2\n');
+
+  // Cycle 3: resumed worker REVERTS app.txt back to original v0 -> must NOT silently no-op!
+  await fs.writeFile(path.join(session.worktreeDir, 'app.txt'), 'v0\n', 'utf8');
+  const adoptRevert = await adoptSubagentWorktree({ runtime: rt, parentTask: task, session });
+  assert.equal(adoptRevert.ok, true);
+  assert.deepEqual(adoptRevert.appliedPaths, ['app.txt']);
+  assert.equal(await fs.readFile(path.join(ws, 'app.txt'), 'utf8'), 'v0\n');
+
+  // Owner conflict protection still holds for concurrent owner edits
+  await fs.writeFile(path.join(ws, 'other.txt'), 'owner-concurrent-edit\n', 'utf8');
+  await fs.writeFile(path.join(session.worktreeDir, 'other.txt'), 'worker-edit\n', 'utf8');
+  const adoptConflict = await adoptSubagentWorktree({ runtime: rt, parentTask: task, session });
+  assert.equal(adoptConflict.ok, false);
+  assert.equal(adoptConflict.conflicts.length, 1);
+  assert.equal(adoptConflict.conflicts[0].path, 'other.txt');
+  assert.equal(await fs.readFile(path.join(ws, 'other.txt'), 'utf8'), 'owner-concurrent-edit\n');
+});
+
+test('Finding #5: 7 requested tool calls all execute and final-turn tool call reports explicit incomplete/budget_exhausted', async (t) => {
+  let step = 0;
+  const p7 = {
+    id: 'mock:seven', label: 'SevenMock',
+    async turn() {
+      step += 1;
+      if (step === 1) {
+        return {
+          type: 'tool',
+          calls: Array.from({ length: 7 }, (_, i) => ({ id: `tc-${i + 1}`, name: 'repo.read', args: { path: 'app.txt' } })),
+        };
+      }
+      return { type: 'message', text: 'Read all 7.', finish: 'done' };
+    }
+  };
+  const { ws, rt } = await mkEnv(t, new Map([[p7.id, p7]]));
+  const task = await rt.createTask({ objective: 'Read 7 times', workspace: ws, providers: [p7.id] });
+  const s1 = await createSubagentSession({ runtime: rt, parentTask: task, role: 'explore', prompt: 'Read 7', mode: 'read_only', workerId: 'w-seven' });
+  const r1 = await driveSubagentSession(s1, { runtime: rt, parentTask: task, maxTurns: 3 });
+  assert.equal(r1.ok, true);
+  const completedToolEvents = s1.history.filter(e => e.type === 'tool.completed');
+  assert.equal(completedToolEvents.length, 7, 'all 7 requested tool calls must produce tool.completed records');
+
+  // Final-turn tool call on maxTurns=1 must report incomplete / budget_exhausted (NOT completed)
+  const pExhaust = {
+    id: 'mock:exhaust', label: 'ExhaustMock',
+    async turn() {
+      return { type: 'tool', calls: [{ id: 'final-tc-1', name: 'repo.read', args: { path: 'app.txt' } }] };
+    }
+  };
+  rt.providers.set(pExhaust.id, pExhaust);
+  const ws2 = path.join(path.dirname(ws), 'ws2');
+  await fs.mkdir(ws2, { recursive: true });
+  await fs.writeFile(path.join(ws2, 'app.txt'), 'v0\n', 'utf8');
+  const task2 = await rt.createTask({ objective: 'Exhaust', workspace: ws2, providers: [pExhaust.id] });
+  const s2 = await createSubagentSession({ runtime: rt, parentTask: task2, role: 'explore', prompt: 'Exhaust', mode: 'read_only', workerId: 'w-exhaust' });
+  const r2 = await driveSubagentSession(s2, { runtime: rt, parentTask: task2, maxTurns: 1 });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.status, 'incomplete');
+  assert.equal(r2.outcome, 'budget_exhausted');
+  assert.equal(r2.unexecutedCalls.length, 1);
+  assert.ok(s2.history.some(e => e.type === 'tool.completed' && e.data?.callId === 'final-tc-1' && e.data?.result?.error?.code === 'TURN_BUDGET_EXHAUSTED'));
+});
+
+test('Findings #6 & #7: Conclave respects route policy, counts physical attempts, reports all-failed honestly, and honors learning toggle', async (t) => {
+  let unselectedCalled = 0;
+  let primaryCalled = 0;
+  const pPrimary = {
+    id: 'mock:primary-fail', label: 'PrimaryFail',
+    async turn() { primaryCalled += 1; return { type: 'error', code: 'PROVIDER_ERROR', message: 'boom' }; },
+    async draft() { primaryCalled += 1; return { type: 'error', code: 'PROVIDER_ERROR', message: 'boom' }; }
+  };
+  const pFallback = {
+    id: 'mock:fallback-fail', label: 'FallbackFail',
+    async turn() { return { type: 'error', code: 'PROVIDER_ERROR', message: 'boom2' }; },
+    async draft() { return { type: 'error', code: 'PROVIDER_ERROR', message: 'boom2' }; }
+  };
+  const pUnselected = {
+    id: 'mock:unselected', label: 'Unselected',
+    async turn() { unselectedCalled += 1; return { type: 'message', text: 'Should never be called', finish: 'done' }; },
+    async draft() { unselectedCalled += 1; return { type: 'message', text: 'Should never be called', finish: 'done' }; }
+  };
+  const { ws, rt } = await mkEnv(t, new Map([
+    [pPrimary.id, pPrimary],
+    [pFallback.id, pFallback],
+    [pUnselected.id, pUnselected],
+  ]));
+
+  const recordedOutcomes = [];
+  const origRecord = rt.store.recordDomainOutcome.bind(rt.store);
+  rt.store.recordDomainOutcome = (arg) => { recordedOutcomes.push(arg); return origRecord(arg); };
+
+  const task = await rt.createTask({
+    objective: 'Conclave failure test',
+    workspace: ws,
+    workspaceKind: 'conversation',
+    providers: [pPrimary.id, pFallback.id],
+    policy: { learning: false, maxCalls: 20, maxAttempts: 2, mode: 'adaptive' },
+  });
+
+  const out = await runConclaveSession({
+    runtime: rt,
+    taskId: task.id,
+    mission: 'Analyze system',
+    mode: 'parallel',
+    agents: ['explore', 'analyst'],
+  });
+
+  assert.equal(unselectedCalled, 0, 'Conclave must NOT call unselected providers outside task.providers');
+  assert.equal(out.ok, false);
+  assert.equal(out.outcome, 'failed');
+  assert.equal(rt.getTask(task.id).status, 'failed', 'all-failed Conclave must report failed, never completed');
+  assert.equal(recordedOutcomes.length, 0, 'Conclave must honor policy.learning === false');
+  assert.ok(rt.getTask(task.id).physicalAttempts >= 2, 'Conclave must count all physical synthesis attempts');
+});

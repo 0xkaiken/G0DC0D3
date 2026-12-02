@@ -2014,10 +2014,11 @@ function syncSettingsLocks() {
   $$('[name="settings-mode"], #settings-attempts').forEach(el => el.disabled = policyLocked);
   $('#settings-ultra').disabled = policyLocked || recoveryToggleBusy;
   $$('#execution-form input, #checks-form textarea, #checks-form button, [name="settings-persona"]').forEach(el => el.disabled = ownerLocked);
-  $$('[data-permission-preset]').forEach(el => el.disabled = task ? ownerLocked : settingsBusy);
+  const permLocked = settingsBusy || task?.status === 'cancelled';
+  $$('[data-permission-preset]').forEach(el => el.disabled = permLocked);
   $('#settings-network').disabled = ownerLocked || !$('#settings-execution').checked;
   $$('[data-settings-scope]').forEach(el => el.disabled = settingsBusy);
-  setText('#settings-tools-locked', ownerLocked && !settingsBusy ? 'Pause and settle the task to change permissions or checks.' : '');
+  setText('#settings-tools-locked', ownerLocked && !settingsBusy ? 'Pause and settle the task to change shell execution or checks.' : '');
 }
 function renderSettingsValues() {
   const task = settingsTask(), prefs = RecoveryUI.preferences(), view = RecoveryUI.presentation(task, Date.now(), newConversationProviders());

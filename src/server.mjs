@@ -2,7 +2,7 @@ import { createVeniceCatalog, isCatalogModel, veniceEndpoint } from './venice-ca
 import { APP_VERSION } from './version.mjs';
 import { VISUALIZER_CSP } from './visualizer.mjs';
 import http from 'node:http';
-import { createPromptCommands, revisePromptCommand, generateHomeWidget } from './prompt-commands.mjs';
+import { createPromptCommands, revisePromptCommand, generateHomeWidget, fetchWidgetData } from './prompt-commands.mjs';
 import { discoverEcosystem, importEcosystem } from './import-ecosystem.mjs';
 import { MCP_CATALOG, loadMcpServers, upsertMcpServer, updateMcpServer, deleteMcpServer, probeMcpServer, redactMcpServerForApi } from './mcp-registry.mjs';
 import { WorktreeProjects } from './worktree-projects.mjs';
@@ -31,7 +31,7 @@ import { classifyModel, MODEL_SORT_MODES } from './model-groups.mjs';
 import { createModelCatalog, MODEL_BRANDS } from './model-catalog.mjs';
 import { createServiceStatus } from './services.mjs';
 import { displayReplyOutcome, taskOutcome, displayOutcomes } from './outcomes.mjs';
-import { rankInitialProviders } from './routing.mjs';
+import { rankInitialProviders, isLiberatedModel } from './routing.mjs';
 import { createScriptedProviders, scriptedScenarios } from '../bench/scripted.mjs';
 import { fixtures } from '../fixtures/index.mjs';
 import { createConversationTask, createFixtureTask, createImportedTask, previewWorkspace, fileDiff } from './workspaces.mjs';
@@ -253,6 +253,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   };
   let closing=false, closePromise, sessionReady = !auth;
   const sseClients = new Set();
+  const sseQueueLimit = Math.max(16 * 1024, Number(process.env.G0D_SSE_MAX_QUEUED_BYTES || 256 * 1024) || 256 * 1024);
   const activeRaceTimers = new Set();
   const run = id => { runtime.run(id).catch(error=>process.stderr.write(`Task ${id}: ${redact(String(error?.message || error))}\n`)); };
   const server=http.createServer(async(req,res)=>{
@@ -363,6 +364,8 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         return send(res,200,await revisePromptCommand(providers,await readBody(req),{ ...runtime.outboundOptions(), overseerProvider: runtime._resolveOverseer?.()?.provider || null }));
       if (req.method === 'POST' && url.pathname === '/api/widgets/generate')
         return send(res,200,await generateHomeWidget(providers,await readBody(req),{ ...runtime.outboundOptions(), overseerProvider: runtime._resolveOverseer?.()?.provider || null }));
+      if (req.method === 'POST' && url.pathname === '/api/widgets/data')
+        return send(res,200,await fetchWidgetData(await readBody(req), runtime.outboundOptions()));
       if (req.method === 'GET' && url.pathname === '/api/ecosystem/discover') {
         const resDisc = await discoverEcosystem({ homeDir: importHomeDir });
         return send(res, 200, { sources: resDisc.sources, skills: resDisc.skills, mcpServers: resDisc.mcpServers });
@@ -556,20 +559,21 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             if (routerSettings.mode === 'auto_arena' && Array.isArray(raceContenders) && raceContenders.length >= 2 && decision.judgeId && !promptNeedsLiveTools(body.objective)) {
               body.answerRace = { models: raceContenders, judge: decision.judgeId };
               const leadIsCat = isCatalogModel(raceContenders[0]);
-              const compat = decision.waterfallIds.filter(id => isCatalogModel(id) === leadIsCat);
+              const compat = decision.waterfallIds.filter(id => isCatalogModel(id) === leadIsCat || (!leadIsCat && isCatalogModel(id) && isLiberatedModel(id, catalog.get(id))));
               body.providerIds = leadIsCat ? compat.slice(0, 6) : compat.slice(0, 8);
               if (!body.providerIds.length) body.providerIds = [raceContenders[0]];
             } else {
-              // Ensure homogeneous route compatibility (catalog models stay with catalog models; connected providers stay with connected providers)
+              // Keep all-catalog routes homogeneous, while allowing liberated Venice catalog models
+              // as GODMODƎ fallbacks behind non-catalog primaries.
               const primaryIsCat = isCatalogModel(decision.selectedId);
-              const compatible = decision.waterfallIds.filter(id => isCatalogModel(id) === primaryIsCat);
+              const compatible = decision.waterfallIds.filter(id => isCatalogModel(id) === primaryIsCat || (!primaryIsCat && isCatalogModel(id) && isLiberatedModel(id, catalog.get(id))));
               if (compatible.length) body.providerIds = primaryIsCat ? compatible.slice(0, 6) : compatible.slice(0, 8);
             }
           }
         }
         if(!routingReceipt && body.providerIds && body.providerIds.length > 1) {
           const learning = runtime.getLearning();
-          body.providerIds = rankInitialProviders(body.providerIds, providers, learning);
+          body.providerIds = rankInitialProviders(body.providerIds, providers, learning, catalog);
         }
         if (body.answerRace) await catalog.list();
         await loadSelected(body.providerIds);
@@ -715,6 +719,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         res.write(':ok\n\n');
         let cleaned = false;
         let heartbeat = null;
+        let forceClose = null;
         let unsub = () => {};
         const client = {
           taskId,
@@ -727,6 +732,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           if (cleaned) return;
           cleaned = true;
           if (heartbeat) clearInterval(heartbeat);
+          if (forceClose) { clearTimeout(forceClose); forceClose = null; }
           try { unsub(); } catch {}
           sseClients.delete(client);
           let hasOther = false;
@@ -737,16 +743,32 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             runtime.broker.browser.setScreencastWatching(taskId, false).catch(() => {});
           }
         };
-        const MAX_SSE_BUFFER_BYTES = 2 * 1024 * 1024;
+        const sendResync = () => {
+          if (forceClose && !res.destroyed && !res.writableEnded && res.writableLength === 0) {
+            try { res.end('event: resync\ndata: {}\n\n'); } catch {}
+          }
+        };
         const safeWrite = chunk => {
           if (cleaned || res.writableEnded || res.destroyed) return;
           const queuedBytes = (res.writableLength || 0) + (res.socket?.writableLength || 0);
-          if (queuedBytes > MAX_SSE_BUFFER_BYTES) {
+          if (queuedBytes > sseQueueLimit) {
             cleanup();
-            try { res.destroy(); } catch {}
+            forceClose = setTimeout(() => { try { res.destroy(); } catch {} }, 250);
+            forceClose.unref?.();
+            res.once('drain', sendResync);
             return;
           }
-          try { res.write(chunk); } catch { cleanup(); }
+          try {
+            const ready = res.write(chunk);
+            const postQueued = (res.writableLength || 0) + (res.socket?.writableLength || 0);
+            if (postQueued > sseQueueLimit) {
+              cleanup();
+              forceClose = setTimeout(() => { try { res.destroy(); } catch {} }, 250);
+              forceClose.unref?.();
+              if (!ready) res.once('drain', sendResync);
+              else sendResync();
+            }
+          } catch { cleanup(); }
         };
         sseClients.add(client);
         req.on('close', cleanup);
