@@ -63,12 +63,12 @@ function renderActivity(events, total = events.length) {
   bindEventJson(panel, selectedId, eventPayloads);
 }
 
-function conversationMessage({ role, text, time, provider, providerObj, key, raw, outcome, thinking, attachments }, openDetails) {
+function conversationMessage({ role, text, time, provider, providerObj, key, raw, outcome, thinking, attachments, autoExpandThinking = true }, openDetails) {
   const title = role === 'user' ? 'You' : '<span class="wordmark" role="img" aria-label="GodMode">GODMODƎ</span>';
   const long = role === 'user' && String(text).length > 1800;
   const expandedKey = `message-${key}`;
   const thinkingKey = `thinking-${key}`;
-  const thinkingOpen = openDetails.has(thinkingKey) || (qolPrefs.expandThinking && !userClosedDetails.has(thinkingKey));
+  const thinkingOpen = openDetails.has(thinkingKey) || (autoExpandThinking && qolPrefs.expandThinking && !userClosedDetails.has(thinkingKey));
   const thinkingHtml = role === 'assistant' && typeof thinking === 'string' && thinking.trim()
     ? `<details class="thinking-block" data-disclosure="${escapeHTML(thinkingKey)}" ${thinkingOpen ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span>Reasoning</span><span class="thinking-meta">${escapeHTML(thinking.trim().length.toLocaleString())} chars</span><button type="button" class="thinking-expand-btn" data-expand-thinking aria-pressed="false" title="Expand thinking box height" aria-label="Expand thinking box height">⤢</button></summary><pre class="thinking-body" tabindex="0" role="region" aria-label="Model reasoning">${escapeHTML(thinking.trim())}</pre></details>`
     : '';
@@ -458,6 +458,14 @@ function conversationWork(events, openDetails) {
 
 const userClosedDetails = new Set();
 
+function liveTurnAnchor(task, turnEvents, previous) {
+  const anchor = Number(previous?.dataset?.turnStarted || 0);
+  if (anchor > 0 && previous?.dataset?.conversationTurn === `${task.id}:${task.contractVersion || 1}`) return anchor;
+  const started = Date.parse(turnEvents[0]?.time || '');
+  const updated = Date.parse(task.updatedAt || '');
+  return Number.isFinite(started) ? started : (streamTurnStartedAt || (Number.isFinite(updated) ? updated : Date.now()));
+}
+
 function renderTimeline(events, total, task) {
   const panel = $('#panel-timeline');
   const openDetails = new Set($$('details[open][data-disclosure]', panel).map((element) => element.dataset.disclosure));
@@ -579,7 +587,7 @@ function renderTimeline(events, total, task) {
       }
       const assistantKey = `assistant-${event.id ?? event.seq}`;
       if (event === finalAssistantEvent && !ACTIVE.has(task.status)) {
-        const liveThinkKey = `thinking-live-${task.id}`;
+        const liveThinkKey = `thinking-live-${task.id}${task.contractVersion > 1 ? `-${task.contractVersion}` : ''}`;
         if (userClosedDetails.has(liveThinkKey)) {
           userClosedDetails.add(`thinking-${assistantKey}`);
           userClosedDetails.delete(liveThinkKey);
@@ -593,15 +601,17 @@ function renderTimeline(events, total, task) {
       flush();
       const id = event.data.providerId;
       const provider = providerById(id);
-      const pText = (event.data.partialText || '').trim() || '*(Generation stopped while thinking)*';
+      const steered = event.data.reason === 'steer_preempted';
+      const pText = (event.data.partialText || '').trim() || (steered ? '*(Interrupted by your update)*' : '*(Generation stopped while thinking)*');
       messages.push(conversationMessage({
         role: 'assistant',
         text: pText,
         time: event.time,
-        provider: `${provider ? provider.label : id || 'model'} · Stopped`,
+        provider: `${provider ? provider.label : id || 'model'} · ${steered ? 'Redirected' : 'Stopped'}`,
         providerObj: provider || id,
         key: `interrupted-${event.id ?? event.seq}`,
         thinking: event.data.partialThinking || undefined,
+        autoExpandThinking: false,
       }, openDetails));
     } else if (event.type === 'router.selected' && event.data?.selected) {
       // Keep routing metadata calm & tucked inside Activity/Details instead of interrupting chat prose
@@ -658,7 +668,7 @@ function renderTimeline(events, total, task) {
   // When the task is actively running, keep the trailing work inside the unified Live Work Rail
   // instead of rendering a duplicate floating "18 tools used" box right above it!
   if (!ACTIVE.has(task.status)) flush();
-  if (typeof renderConversationQueue === 'function') messages.push(renderConversationQueue(task));
+  if (typeof renderConversationQueue === 'function') messages.push(renderConversationQueue(task, openDetails));
   const visiblePartial = task.outcome?.kind === 'partial' && conversationEvents.findLast(e => e.type === 'model.response' && !e.data?.superseded)?.data?.replyOutcome?.kind === 'partial';
   const suppressUnregisteredChecks = task.blocker?.code === 'UNREGISTERED_ACCEPTANCE';
   if (task.blocker?.message && !suppressUnregisteredChecks && !visiblePartial && !ACTIVE.has(task.status) && !TERMINAL.has(task.status)) messages.push(conversationMessage({ role: 'system', text: task.outcome ? `${task.outcome.label}\n\n${task.outcome.detail}` : task.blocker.message, raw: task.outcome ? task.blocker : null, time: task.updatedAt, key: `blocker-${task.id}` }, openDetails));
@@ -812,15 +822,10 @@ function renderTimeline(events, total, task) {
       ? `<button type="button" class="live-rail-count live-rail-count-btn" data-toggle-live-spine="${escapeHTML(liveSpineKey)}" aria-expanded="${liveSpineExpanded ? 'true' : 'false'}" title="${liveSpineExpanded ? 'Collapse activity steps' : 'Expand activity steps'}">${combinedSteps.length} ${combinedSteps.length === 1 ? 'step' : 'steps'} <span aria-hidden="true">${liveSpineExpanded ? '▴' : '▾'}</span></button>`
       : '';
     const existingElapsedEl = panel.querySelector('.live-work-elapsed[data-turn-started]');
-    const existingAnchor = Number(existingElapsedEl?.dataset?.turnStarted || 0);
-    const parsedTurnStart = fullTurnEvents[0]?.time ? Date.parse(fullTurnEvents[0].time) : NaN;
-    const parsedUpdated = task.updatedAt ? Date.parse(task.updatedAt) : NaN;
-    const turnAnchorTime = (existingAnchor > 0 && panel.querySelector(':scope > .conversation')?.dataset?.taskId === task.id)
-      ? existingAnchor
-      : (Number.isFinite(parsedTurnStart) ? parsedTurnStart : (streamTurnStartedAt || (Number.isFinite(parsedUpdated) ? parsedUpdated : Date.now())));
+    const turnAnchorTime = liveTurnAnchor(task, fullTurnEvents, existingElapsedEl);
     const elapsedSec = Math.max(0, Math.floor((Date.now() - turnAnchorTime) / 1000));
     const elapsedLabel = elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s` : `${elapsedSec}s`;
-    const liveCoreHtml = `<div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span>${latestStepInline}</span><div class="live-rail-head-right">${recoveryChipHtml}${stepCountChip}<span class="live-work-elapsed" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span><span>Visualize</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}`;
+    const liveCoreHtml = `<div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span>${latestStepInline}</span><div class="live-rail-head-right">${recoveryChipHtml}${stepCountChip}<span class="live-work-elapsed" data-conversation-turn="${escapeHTML(`${task.id}:${task.contractVersion || 1}`)}" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span><span>Visualize</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}`;
     messages.__liveCoreHtml = liveCoreHtml;
     messages.__liveActive = true;
   } else if (task.draining) {

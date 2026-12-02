@@ -1,0 +1,139 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+import { Runtime } from '../src/runtime.mjs';
+
+const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+const docks = await readFile(new URL('../public/workspace-docks.js', import.meta.url), 'utf8');
+const fn = (source, name) => {
+  const start = source.indexOf(`function ${name}(`);
+  assert.ok(start >= 0);
+  return source.slice(start, source.indexOf('\n}', start) + 2);
+};
+const escapeHTML = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+function inbox() {
+  let writes = 0;
+  const bar = { open: false, classList: { add() {}, remove() {} } };
+  const list = { dataset: {}, set innerHTML(value) { this.html = value; writes++; }, replaceChildren() { this.html = ''; } };
+  const context = { state: { tasks: [] }, selectedId: 'active', escapeHTML, setText: (_sel, value) => { context.count = value; }, $: sel => sel === '#global-approval-bar' ? bar : list };
+  vm.runInNewContext(fn(app, 'renderGlobalApprovalBar'), context);
+  return { context, bar, list, writes: () => writes };
+}
+const pending = (id, extra = {}) => ({ id, title: id, status: 'waiting_input', pendingApproval: { id: 'approval-' + id, tool: 'repo.write', requestedAt: '2026-01-01T00:00:00Z' }, ...extra });
+
+test('old and current approvals are discoverable without opening the inbox', () => {
+  const { context, bar, list } = inbox();
+  context.state.tasks = [pending('old'), pending('active'), pending('cancelled', { status: 'cancelled' })];
+  context.renderGlobalApprovalBar();
+  assert.equal(context.count, '2');
+  assert.equal(bar.open, false);
+  assert.match(list.html, /data-jump-approval-task="old"/);
+  assert.match(list.html, /data-jump-approval-task="active"/);
+  assert.doesNotMatch(list.html, /data-jump-approval-task="cancelled"/);
+  assert.equal(context.state.tasks[0].pendingApproval.id, 'approval-old');
+});
+test('refresh preserves an open inbox and row nodes; empty-to-pending repopulates', () => {
+  const { context, bar, list, writes } = inbox();
+  const tasks = [pending('old')]; context.state.tasks = tasks;
+  context.renderGlobalApprovalBar(); bar.open = true;
+  context.renderGlobalApprovalBar();
+  assert.equal(bar.open, true); assert.equal(writes(), 1);
+  context.state.tasks = []; context.renderGlobalApprovalBar();
+  assert.equal(bar.open, false); assert.equal(list.html, '');
+  context.state.tasks = tasks; context.renderGlobalApprovalBar();
+  assert.match(list.html, /data-jump-approval-task="old"/);
+  assert.equal(bar.open, false);
+});
+test('approval task titles and tool labels cannot inject inbox markup', () => {
+  const { context, list } = inbox();
+  context.state.tasks = [pending('x" onclick="bad', { title: '<img src=x onerror=bad>', pendingApproval: { tool: '<script>bad</script>' } })];
+  context.renderGlobalApprovalBar();
+  assert.doesNotMatch(list.html, /<img|<script| onclick="bad/);
+  assert.match(list.html, /&lt;img/);
+});
+function stream() {
+  const removed = [];
+  const context = { streamContractVersion: 1, streamTaskId: 'chat', streamThinking: 'old reasoning', streamText: 'partial answer', streamThinkingExpanded: true, streamThinkingTall: true, streamThinkingPinned: false, streamThinkingSegments: 3, streamThinkingActive: true, streamToolName: '', streamTextStartedAt: 100, streamTurnStartedAt: 100, escapeHTML, formatLiveThinkingMeta: () => '', $: sel => ({ replaceChildren() { removed.push(sel); } }) };
+  vm.runInNewContext(fn(app, 'syncStreamConversation') + '\n' + fn(docks, 'buildLiveReasoningHtml'), context);
+  return { context, removed };
+}
+test('steering starts a clean collapsed reasoning disclosure', () => {
+  const { context: c, removed } = stream(); c.syncStreamConversation(2);
+  assert.equal(c.streamThinking, ''); assert.equal(c.streamText, '');
+  assert.equal(c.streamThinkingExpanded, false); assert.equal(c.streamThinkingTall, false);
+  assert.equal(c.streamThinkingSegments, 0); assert.equal(removed.length, 2);
+  c.streamThinking = 'new reasoning';
+  const html = c.buildLiveReasoningHtml(new Set(['thinking-live-chat']));
+  assert.match(html, /thinking-live-chat-2/);
+  assert.doesNotMatch(html, / open[ >]/);
+});
+test('tool passes and retry calls preserve reasoning and the user expansion choice', () => {
+  const { context: c, removed } = stream(); c.syncStreamConversation(1);
+  assert.equal(c.streamThinking, 'old reasoning'); assert.equal(c.streamThinkingExpanded, true);
+  assert.equal(removed.length, 0);
+});
+test('stale polls and missing versions cannot reset a newer stream', () => {
+  const { context: c } = stream(); c.syncStreamConversation(3); c.streamThinking = 'new turn';
+  for (const version of [1, 2, undefined, NaN, '4']) c.syncStreamConversation(version);
+  assert.equal(c.streamContractVersion, 3); assert.equal(c.streamThinking, 'new turn');
+});
+test('late subscriptions replay only the current conversation, never the previous reply', () => {
+  let version = 1;
+  const runtime = { _streamSubs: new Map(), _liveTurn: new Map(), runs: new Map([['chat', true]]), getTask: () => ({ contractVersion: version }) };
+  const events = []; Runtime.prototype.subscribeStream.call(runtime, 'chat', e => events.push(e));
+  Runtime.prototype._emitStream.call(runtime, 'chat', { type: 'turn_start' });
+  Runtime.prototype._emitStream.call(runtime, 'chat', { type: 'thinking', text: 'First reply' });
+  const replay = []; Runtime.prototype.subscribeStream.call(runtime, 'chat', e => replay.push(e));
+  assert.equal(replay[0].contractVersion, 1);
+  assert.equal(replay[1].text, 'First reply');
+  version = 2;
+  const late = []; Runtime.prototype.subscribeStream.call(runtime, 'chat', e => late.push(e));
+  assert.equal(late.length, 0, 'Old snapshot must not appear under a new user message');
+  Runtime.prototype._emitStream.call(runtime, 'chat', { type: 'turn_start' });
+  assert.equal(events.at(-1).contractVersion, 2);
+  assert.equal(late[0].contractVersion, 2);
+  assert.equal(runtime._liveTurn.get('chat').thinking, '');
+});
+
+const taskSource = await readFile(new URL('../public/app-tasks.js', import.meta.url), 'utf8');
+const queueSource = await readFile(new URL('../public/conversation-controls.js', import.meta.url), 'utf8');
+test('chat switching restores a reader but follows new content for a chat left at the bottom', () => {
+  const scroller = { scrollTop: 120, scrollHeight: 1800, clientHeight: 400 };
+  const c = { selectedId: 'a', selectedData: { task: { id: 'a' } }, currentTab: 'timeline', tabScrollPositions: new Map(), autoFollowPinned: true, $: () => scroller };
+  vm.runInNewContext(fn(taskSource, 'rememberTaskScroll') + '\n' + fn(taskSource, 'restoreTaskScroll'), c);
+  c.rememberTaskScroll(); scroller.scrollTop = 999; scroller.scrollHeight = 2200;
+  c.restoreTaskScroll('a', scroller);
+  assert.equal(scroller.scrollTop, 120); assert.equal(c.autoFollowPinned, false);
+  scroller.scrollTop = 1800; c.rememberTaskScroll(); scroller.scrollHeight = 2600;
+  c.restoreTaskScroll('a', scroller);
+  assert.equal(scroller.scrollTop, 2600); assert.equal(c.autoFollowPinned, true);
+});
+test('a stale task view cannot overwrite another conversation reading position', () => {
+  const c = { selectedId: 'new', selectedData: { task: { id: 'old' } }, currentTab: 'activity', tabScrollPositions: new Map(), $: () => ({ scrollTop: 88 }) };
+  vm.runInNewContext(fn(taskSource, 'rememberTaskScroll'), c); c.rememberTaskScroll();
+  assert.equal(c.tabScrollPositions.size, 0);
+});
+test('long queues start compact, preserve explicit expansion, and retain edit/reorder/remove controls', () => {
+  const c = { escapeHTML }; vm.runInNewContext(fn(queueSource, 'renderConversationQueue'), c);
+  const task = { id: 'chat', status: 'running', deferredMessages: Array.from({ length: 3 }, (_, i) => ({ id: String(i), message: '<img src=x> ' + 'A detailed follow-up. '.repeat(40) })) };
+  const html = c.renderConversationQueue(task);
+  assert.match(html, /<details class="queued-instructions"/);
+  assert.doesNotMatch(html, / open[ >]|<img/);
+  assert.match(html, /Queued · 3/);
+  assert.equal((html.match(/data-edit-queued=/g) || []).length, 3);
+  assert.equal((html.match(/data-remove-message=/g) || []).length, 3);
+  const expanded = c.renderConversationQueue(task, new Set(['queue-chat-deferredMessages']));
+  assert.match(expanded, /data-disclosure="queue-chat-deferredMessages" open/);
+  assert.match(expanded, /data-move-queued=/);
+});
+
+const timelineSource = await readFile(new URL('../public/timeline.js', import.meta.url), 'utf8');
+test('the elapsed timer stays stable within a reply and resets on a steer or different chat', () => {
+  const c = { streamTurnStartedAt: 9000 }; vm.runInNewContext(fn(timelineSource, 'liveTurnAnchor'), c);
+  const previous = { dataset: { turnStarted: '1000', conversationTurn: 'chat:1' } };
+  const events = [{ time: '2026-01-01T00:01:00Z' }];
+  assert.equal(c.liveTurnAnchor({ id: 'chat', contractVersion: 1 }, events, previous), 1000);
+  assert.equal(c.liveTurnAnchor({ id: 'chat', contractVersion: 2 }, events, previous), Date.parse(events[0].time));
+  assert.equal(c.liveTurnAnchor({ id: 'other', contractVersion: 1 }, [], previous), 9000);
+});

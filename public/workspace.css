@@ -1437,3 +1437,12 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 .todo-in_progress .todo-text { color: var(--text); font-weight: 500; }
 .todo-pending .todo-glyph { color: var(--muted); }
 .todo-pending .todo-text { color: var(--text-secondary); }
+
+/* Queued instructions are secondary to the conversation; expand to manage them. */
+.queued-instructions > .queue-summary { display: flex; align-items: center; gap: 10px; min-width: 0; cursor: pointer; list-style: none; font-size: .8125rem; }
+.queue-summary::-webkit-details-marker { display: none; }
+.queue-summary::before { content: '▸'; color: var(--muted); }
+.queued-instructions[open] > .queue-summary::before { content: '▾'; }
+.queue-summary strong { flex-shrink: 0; }
+.queue-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
+.queue-list { max-height: min(32vh, 280px); overflow-y: auto; margin-top: 10px; }

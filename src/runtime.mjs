@@ -128,9 +128,11 @@ export class Runtime {
     if (!this._streamSubs.has(taskId)) this._streamSubs.set(taskId, new Set());
     this._streamSubs.get(taskId).add(callback);
     const live = this._liveTurn.get(taskId);
-    if (live && this.runs.has(taskId)) {
+    // A follow-up can advance the task before the next provider request starts.
+    // Never replay the previous reply's snapshot into that newer conversation turn.
+    if (live && this.runs.has(taskId) && (live.contractVersion || 1) === (this.getTask(taskId).contractVersion || 1)) {
       try {
-        callback({ type: 'turn_start', replay: true });
+        callback({ type: 'turn_start', replay: true, contractVersion: live.contractVersion });
         if (live.thinking) callback({ type: 'thinking', text: live.thinking });
         if (live.text) callback({ type: 'text', text: live.text });
         if (live.toolName) callback({ type: 'tool.start', name: live.toolName, ...(live.toolArgs ? { args: live.toolArgs } : {}) });
@@ -141,7 +143,8 @@ export class Runtime {
   _emitStream(taskId, event) {
     if (event && typeof event === 'object') {
       if (event.type === 'turn_start') {
-        this._liveTurn.set(taskId, { text: '', thinking: '', toolName: '', toolArgs: null, startedAt: Date.now() });
+        event = { ...event, contractVersion: this.getTask(taskId).contractVersion || 1 };
+        this._liveTurn.set(taskId, { text: '', thinking: '', toolName: '', toolArgs: null, startedAt: Date.now(), contractVersion: event.contractVersion });
       } else if ((event.type === 'thinking' || event.type === 'reasoning') && typeof event.text === 'string') {
         const cur = this._liveTurn.get(taskId) || { text: '', thinking: '', toolName: '', toolArgs: null, startedAt: Date.now() };
         if (cur.thinking.length < 24576) cur.thinking = (cur.thinking + event.text).slice(0, 24576);

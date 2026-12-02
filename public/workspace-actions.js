@@ -1475,6 +1475,13 @@ document.addEventListener('keydown', (event) => {
   }
   const taskMenu = $('.task-more[open]');
   if(taskMenu){taskMenu.open=false;$('summary',taskMenu)?.focus();consumeEsc();return;}
+  const approvalInbox = $('#global-approval-bar');
+  if (approvalInbox?.open) {
+    approvalInbox.open = false;
+    $('summary', approvalInbox)?.focus();
+    consumeEsc();
+    return;
+  }
   if (document.body.classList.contains('inspector-open')) { setInspector(false, true); consumeEsc(); return; }
   if (narrowLayout.matches && document.body.classList.contains('sidebar-open')) { setSidebar(false); $('#sidebar-toggle').focus(); consumeEsc(); return; }
   const zoomOverlay = $('.preview-overlay');

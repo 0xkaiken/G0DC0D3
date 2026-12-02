@@ -149,12 +149,14 @@ function refreshGenerationLimits(task, force=false) {
   if(force || generationControls.key!==JSON.stringify([ids,cap]))generationControls.load(ids,{cap});
 }
 
-function renderConversationQueue(task) {
+function renderConversationQueue(task, openDetails = new Set()) {
   const cancelled = task.status === 'cancelled';
   return [['pendingMessages','Steering','Applied together at the next request or tool boundary.'],['deferredMessages','Queued','Each message starts a separate turn after the current turn finishes.']].map(([field,title,help]) => {
     const queue = task[field] || [];
     if (!queue.length) return '';
-    return `<section class="queued-instructions" aria-label="${title} messages"><h3>${title} · ${queue.length}</h3><p>${cancelled ? 'Cancelled before application.' : help}</p>${queue.map((item,i) => `<article class="queued-instruction" data-queue-id="${escapeHTML(item.id)}"><header><strong>${title === 'Queued' ? 'Turn' : 'Instruction'} ${i+1}</strong>${cancelled ? '' : `<div class="queue-actions"><button type="button" class="button button-quiet" data-edit-queued="${escapeHTML(item.id)}">Edit</button><button type="button" class="button button-quiet" data-move-queued="${escapeHTML(item.id)}" data-direction="-1" aria-label="Move message ${i+1} up" ${i === 0 ? 'disabled' : ''}>↑</button><button type="button" class="button button-quiet" data-move-queued="${escapeHTML(item.id)}" data-direction="1" aria-label="Move message ${i+1} down" ${i === queue.length-1 ? 'disabled' : ''}>↓</button><button type="button" class="button button-quiet" data-remove-message="${escapeHTML(item.id)}">Remove</button></div>`}</header><div class="queued-text" tabindex="0">${escapeHTML(item.message)}</div></article>`).join('')}</section>`;
+    const disclosure = `queue-${task.id}-${field}`;
+    const preview = String(queue[0].message || '').replace(/\s+/g, ' ').slice(0, 140);
+    return `<details class="queued-instructions" data-disclosure="${escapeHTML(disclosure)}" ${openDetails.has(disclosure) ? 'open' : ''}><summary class="queue-summary"><strong>${title} · ${queue.length}</strong><span class="queue-preview">${escapeHTML(preview)}</span></summary><div class="queue-list"><p>${cancelled ? 'Cancelled before application.' : help}</p>${queue.map((item,i) => `<article class="queued-instruction" data-queue-id="${escapeHTML(item.id)}"><header><strong>${title === 'Queued' ? 'Turn' : 'Instruction'} ${i+1}</strong>${cancelled ? '' : `<div class="queue-actions"><button type="button" class="button button-quiet" data-edit-queued="${escapeHTML(item.id)}">Edit</button><button type="button" class="button button-quiet" data-move-queued="${escapeHTML(item.id)}" data-direction="-1" aria-label="Move message ${i+1} up" ${i === 0 ? 'disabled' : ''}>↑</button><button type="button" class="button button-quiet" data-move-queued="${escapeHTML(item.id)}" data-direction="1" aria-label="Move message ${i+1} down" ${i === queue.length-1 ? 'disabled' : ''}>↓</button><button type="button" class="button button-quiet" data-remove-message="${escapeHTML(item.id)}">Remove</button></div>`}</header><div class="queued-text" tabindex="0">${escapeHTML(item.message)}</div></article>`).join('')}</div></details>`;
   }).join('');
 }
 

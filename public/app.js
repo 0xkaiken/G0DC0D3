@@ -50,6 +50,30 @@ let streamTaskId = null;
 let streamText = '';
 let streamThinking = '';
 let streamThinkingExpanded = false;
+let streamContractVersion = 0;
+
+function syncStreamConversation(version) {
+  if (!Number.isInteger(version) || version <= streamContractVersion) return;
+  const isFollowup = streamContractVersion > 0;
+  streamContractVersion = version;
+  if (!isFollowup) return;
+  streamText = '';
+  streamThinking = '';
+  streamThinkingSegments = 0;
+  streamThinkingActive = false;
+  streamThinkingExpanded = false;
+  streamThinkingTall = false;
+  streamThinkingPinned = true;
+  streamToolName = '';
+  streamTextStartedAt = 0;
+  streamTurnStartedAt = Date.now();
+  for (const selector of ['#live-rail-reasoning', '#stream-slot']) {
+    const host = $(selector);
+    if (host) host.replaceChildren();
+  }
+}
+
+
 let streamThinkingSegments = 0;
 let streamThinkingActive = false;
 let streamToolName = '';
@@ -1183,53 +1207,34 @@ function formatWaitDuration(isoOrMs) {
   return `${mins}m ${String(rem).padStart(2, '0')}s`;
 }
 
-let globalApprovalTicker = null;
 function renderGlobalApprovalBar() {
   const bar = $('#global-approval-bar');
   if (!bar) return;
-  const waiting = (state.tasks || []).filter(t => t && t.pendingApproval && t.status !== 'cancelled' && t.id !== selectedId);
+  const waiting = (state.tasks || []).filter(t => t && t.pendingApproval && t.status !== 'cancelled');
+  setText('#approval-inbox-count', String(waiting.length));
   if (!waiting.length) {
     bar.classList.add('hidden');
-    bar.innerHTML = '';
-    if (globalApprovalTicker) { clearInterval(globalApprovalTicker); globalApprovalTicker = null; }
+    bar.open = false;
+    $('#approval-inbox-list').replaceChildren();
+    delete $('#approval-inbox-list').dataset.html;
     return;
   }
-  const first = waiting[0];
-  const tool = first.pendingApproval?.tool || first.pendingApprovalTool || 'tool call';
-  const waitStr = formatWaitDuration(first.pendingApproval?.requestedAt || first.updatedAt);
-  const currentHasApproval = Boolean(selectedData?.task?.pendingApproval && selectedData.task.status !== 'cancelled');
-  const compactBar = currentHasApproval || bar.parentElement?.clientWidth < 520;
-  bar.classList.toggle('is-compact', compactBar);
-  const extraCount = waiting.length - 1;
-  const extraChips = compactBar ? '' : waiting.slice(1, 3).map(t =>
-    `<button type="button" class="global-approval-chip" data-jump-approval-task="${escapeHTML(t.id)}" title="Open ${escapeHTML(t.title || 'task')} to review approval">${escapeHTML((t.title || 'Task').slice(0, 26))}</button>`
-  ).join('');
-  const label = currentHasApproval
-    ? (waiting.length === 1 ? '1 other approval waiting' : `${waiting.length} other approvals waiting`)
-    : (waiting.length === 1 ? 'Approval waiting' : `${waiting.length} approvals waiting`);
-  bar.innerHTML = `
-    <span class="global-approval-dot" aria-hidden="true"></span>
-    <span class="global-approval-copy">
-      <strong>${label}</strong>
-      <span class="global-approval-detail">${escapeHTML((first.title || 'Background task').slice(0, 40))} · <code>${escapeHTML(tool)}</code>${waitStr ? ` · ${escapeHTML(waitStr)}` : ''}</span>
-    </span>
-    <span class="global-approval-actions">
-      ${extraChips}${!compactBar && extraCount > 2 ? `<span class="global-approval-more">+${extraCount - 2} more</span>` : ''}${compactBar && extraCount > 0 ? `<span class="global-approval-more">+${extraCount} more</span>` : ''}
-      <button type="button" class="button button-primary global-approval-btn" data-jump-approval-task="${escapeHTML(first.id)}">Review →</button>
-    </span>
-  `;
+  const list = $('#approval-inbox-list');
+  const html = waiting.map(t => {
+    const tool = t.pendingApproval?.tool || t.pendingApprovalTool || 'tool call';
+    const ts = Date.parse(t.pendingApproval?.requestedAt || t.updatedAt || '');
+    const requested = Number.isFinite(ts) ? new Date(ts).toLocaleString() : '';
+    return `<button type="button" class="approval-inbox-item" data-jump-approval-task="${escapeHTML(t.id)}"><strong>${escapeHTML(t.title || 'Conversation')}</strong><span>${escapeHTML(tool)}</span>${requested ? `<small>${escapeHTML(requested)}</small>` : ''}</button>`;
+  }).join('');
+  // Keep the disclosure and focused row intact during ordinary state refreshes.
+  if (list.dataset.html !== html) { list.innerHTML = html; list.dataset.html = html; }
   bar.classList.remove('hidden');
-  if (!globalApprovalTicker) {
-    globalApprovalTicker = setInterval(() => {
-      if (document.hidden) return;
-      renderGlobalApprovalBar();
-    }, 5000);
-  }
 }
 
 $('#global-approval-bar')?.addEventListener('click', event => {
   const btn = event.target.closest('[data-jump-approval-task]');
   if (!btn) return;
+  $('#global-approval-bar').open = false;
   const tid = btn.dataset.jumpApprovalTask;
   if (tid && typeof selectTask === 'function') selectTask(tid);
 });
@@ -1333,7 +1338,7 @@ function renderTodoStrip(task) {
   strip.dataset.toggleKey = toggleKey;
   const desiredOpen = todoStripUiState.userToggled.has(toggleKey)
     ? todoStripUiState.userToggled.get(toggleKey)
-    : (isActive && !allDone);
+    : false;
   if (strip.open !== desiredOpen) {
     todoStripUiState.programmatic = true;
     strip.open = desiredOpen;
