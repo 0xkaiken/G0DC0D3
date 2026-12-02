@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { hasGit } from './git.mjs';
@@ -269,10 +270,76 @@ export function parseExtraDirRef(rawPath) {
   return alias ? { alias, relPath } : null;
 }
 
+export function expandHomePath(rawPath) {
+  if (typeof rawPath !== 'string') return '';
+  const trimmed = rawPath.trim();
+  if (trimmed === '~') return os.homedir();
+  if (trimmed.startsWith('~/')) return path.join(os.homedir(), trimmed.slice(2));
+  return trimmed;
+}
+
+/**
+ * Inspect whether a file-tool path targets an external host folder (e.g. "~/Desktop/notes.md"
+ * or "/Users/alice/Desktop/notes.md") that is NOT yet granted to this session, and if eligible,
+ * prepare a validated session directory grant for inline owner approval (Codex-style).
+ */
+export async function probeExternalFolderGrant(task, rawPath, { writing = false } = {}) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return { needsApproval: false };
+  const trimmed = rawPath.trim();
+  if (trimmed.startsWith('@extra/') || (!trimmed.startsWith('~/') && !path.isAbsolute(trimmed))) {
+    return { needsApproval: false };
+  }
+  const expanded = path.resolve(expandHomePath(trimmed));
+  const wsRoot = await fs.realpath(task.workspace).catch(() => path.resolve(task.workspace));
+  if (expanded === wsRoot || expanded.startsWith(wsRoot + path.sep)) {
+    return { needsApproval: false };
+  }
+  const grants = Array.isArray(task?.extraDirectories) ? task.extraDirectories : [];
+  for (const grant of grants) {
+    if (!grant?.path) continue;
+    if (expanded === grant.path || expanded.startsWith(grant.path + path.sep)) {
+      if (!writing || grant.access === 'rw') return { needsApproval: false };
+      // Already granted read-only, now requesting write access -> ask owner to upgrade to rw
+      return {
+        needsApproval: true,
+        upgradeExistingId: grant.id,
+        targetDir: grant.path,
+        requestedAccess: 'rw',
+        pendingGrant: { ...grant, access: 'rw' },
+      };
+    }
+  }
+  // Determine candidate directory (the file's parent folder, or the path itself if it's an existing dir)
+  let candidateDir = path.dirname(expanded);
+  try {
+    const st = await fs.lstat(expanded);
+    if (st.isDirectory()) candidateDir = expanded;
+  } catch {}
+  try {
+    const requestedAccess = writing ? 'rw' : 'ro';
+    const pendingGrant = await createSessionDirectoryGrant({
+      dirPath: candidateDir,
+      access: requestedAccess,
+      primaryRoot: wsRoot,
+      existingGrants: grants,
+    });
+    return {
+      needsApproval: true,
+      targetDir: pendingGrant.path,
+      requestedAccess,
+      pendingGrant,
+    };
+  } catch {
+    // Protected system/credential directory, missing dir, symlink, or overlap -> do not prompt; let broker fail closed.
+    return { needsApproval: false };
+  }
+}
+
 /**
  * Resolve and revalidate the target root for a file tool call on a task.
  * Enforces primary workspace mode (copy / live_ro / live_rw), primary identity on live workspaces,
- * extra-directory grant presence, extra-directory identity, and ro/rw access level.
+ * extra-directory grant presence (via @extra/<alias>/... OR direct ~/ / absolute path inside a granted dir),
+ * extra-directory identity, and ro/rw access level.
  */
 export async function resolveTaskTargetRoot(task, rawPath, { writing = false } = {}) {
   const extraRef = parseExtraDirRef(rawPath);
@@ -302,6 +369,59 @@ export async function resolveTaskTargetRoot(task, rawPath, { writing = false } =
       grant,
       readOnly: grant.access !== 'rw',
     };
+  }
+
+  // Transparent absolute or ~/ path matching against granted extra directories or primary workspace
+  if (typeof rawPath === 'string' && (rawPath.trim().startsWith('~/') || path.isAbsolute(rawPath.trim()))) {
+    const expanded = path.resolve(expandHomePath(rawPath));
+    const grants = Array.isArray(task?.extraDirectories) ? task.extraDirectories : [];
+    for (const grant of grants) {
+      if (!grant?.path) continue;
+      if (expanded === grant.path || expanded.startsWith(grant.path + path.sep)) {
+        await verifyDirectoryIdentity(grant.path, grant.identity, {
+          code: 'EXTRA_DIR_UNAVAILABLE',
+          label: `Extra directory "${grant.alias}"`,
+        });
+        if (writing && grant.access !== 'rw') {
+          throw boundaryError(
+            'WORKSPACE_READ_ONLY',
+            `Extra directory "${grant.alias}" (${grant.path}) is granted read-only. Re-grant with read/write access to modify files there.`
+          );
+        }
+        const relPath = path.relative(grant.path, expanded).split(path.sep).join('/');
+        return {
+          root: grant.path,
+          relPath,
+          isExtra: true,
+          grant,
+          readOnly: grant.access !== 'rw',
+        };
+      }
+    }
+    const wsRoot = await fs.realpath(task.workspace).catch(() => path.resolve(task.workspace));
+    if (expanded === wsRoot || expanded.startsWith(wsRoot + path.sep)) {
+      const mode = task?.workspaceMode || 'copy';
+      if (mode === 'live_ro' || mode === 'live_rw') {
+        await verifyDirectoryIdentity(task.workspace, task.workspaceIdentity, {
+          code: 'WORKSPACE_IDENTITY_CHANGED',
+          label: 'Live workspace directory',
+        });
+      }
+      if (writing && mode === 'live_ro') {
+        throw boundaryError(
+          'WORKSPACE_READ_ONLY',
+          `Workspace (${task.workspace}) is opened in read-only live mode. Open it for editing or switch to a copy workspace to modify files.`
+        );
+      }
+      const relPath = path.relative(wsRoot, expanded).split(path.sep).join('/');
+      return {
+        root: task.workspace,
+        relPath,
+        isExtra: false,
+        grant: null,
+        readOnly: mode === 'live_ro',
+      };
+    }
   }
 
   const mode = task?.workspaceMode || 'copy';

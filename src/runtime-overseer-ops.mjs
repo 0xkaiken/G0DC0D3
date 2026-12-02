@@ -1447,7 +1447,20 @@ export class RuntimeOverseerOpsMixin {
       current.pendingApproval = null;
       current.lastResolvedApproval = { id: approvalId, argsHash: curHash, decision, resolvedAt: now };
       if (current.blocker?.code === 'APPROVAL_REQUIRED') current.blocker = null;
-      if (decision === 'once') {
+      if (approval.kind === 'folder_grant' && decision !== 'deny' && approval.pendingGrant) {
+        const list = Array.isArray(current.extraDirectories) ? [...current.extraDirectories] : [];
+        const grant = approval.pendingGrant;
+        const existingIdx = approval.upgradeExistingId
+          ? list.findIndex(g => g && g.id === approval.upgradeExistingId)
+          : list.findIndex(g => g && g.path === grant.path);
+        if (existingIdx >= 0) {
+          list[existingIdx] = { ...list[existingIdx], access: grant.access, grantedAt: now };
+        } else {
+          list.push({ ...grant, grantedAt: now });
+        }
+        current.extraDirectories = list;
+        current.epoch += 1;
+      } else if (decision === 'once') {
         current.approvedOnceCall = { tool: approval.tool, argsHash: sha256(stableJson(approval.args || {})), approvedAt: now };
       } else if (decision === 'always') {
         const nextRules = Array.isArray(current.permissionRules) ? [...current.permissionRules] : [...effectiveBefore];

@@ -566,3 +566,71 @@ test('HTTP API exercises saved directories, live workspace creation, grants, rev
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('Codex-style inline folder permission prompt grants extra directory on approval and allows direct absolute path writes', async () => {
+  const root = await makeTempRoot();
+  const dataDir = path.join(root, 'data');
+  const wsDir = path.join(root, 'ws');
+  const externalDir = path.join(root, 'Desktop');
+  await fs.mkdir(wsDir, { recursive: true });
+  await fs.mkdir(externalDir, { recursive: true });
+  await fs.writeFile(path.join(wsDir, 'index.js'), '1;\n');
+  const targetFile = path.join(externalDir, 'saved.md');
+
+  let step = 0;
+  const stub = {
+    id: 'folder-prompt-stub',
+    label: 'Folder Prompt Stub',
+    kind: 'live',
+    available: true,
+    async turn() {
+      step += 1;
+      if (step <= 2) {
+        return {
+          type: 'tool',
+          calls: [{ id: `fw-${step}`, name: 'repo.write', args: { path: targetFile, content: 'Saved to Desktop!\n' } }],
+        };
+      }
+      return { type: 'message', text: 'Saved directly to Desktop.', finish: 'done' };
+    },
+  };
+  const providers = new Map([['folder-prompt-stub', stub]]);
+  const runtime = new Runtime({ dataDir, providers });
+  try {
+    const task = await runtime.createTask({
+      objective: 'Save saved.md to Desktop',
+      workspace: wsDir,
+      providers: ['folder-prompt-stub'],
+      acceptance: { mode: 'owner' },
+    });
+
+    // Turn 1: triggers inline folder_grant approval card instead of hard-failing
+    await runtime.run(task.id);
+    const paused = runtime.getTask(task.id);
+    assert.equal(paused.status, 'paused');
+    assert.equal(paused.pendingApproval?.kind, 'folder_grant');
+    assert.equal(paused.pendingApproval?.targetDir, externalDir);
+    assert.equal(paused.pendingApproval?.requestedAccess, 'rw');
+
+    // Approve inline -> adds extraDirectory grant without modifying permissionRules or execution.network
+    const res = runtime.resolveApproval(task.id, {
+      decision: 'always',
+      approvalId: paused.pendingApproval.id,
+      argsHash: paused.pendingApproval.argsHash,
+      resume: false,
+    });
+    assert.equal(res.task.extraDirectories.length, 1);
+    assert.equal(res.task.extraDirectories[0].path, externalDir);
+    assert.equal(res.task.extraDirectories[0].access, 'rw');
+    assert.equal(res.task.permissionRules, null);
+    assert.equal(res.task.execution.network, false);
+
+    // Resume -> direct absolute path write succeeds and lands on disk!
+    runtime.resume(task.id);
+    await runtime.run(task.id);
+    assert.equal(await fs.readFile(targetFile, 'utf8'), 'Saved to Desktop!\n');
+  } finally {
+    await runtime.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
