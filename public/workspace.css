@@ -1446,3 +1446,9 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 .queue-summary strong { flex-shrink: 0; }
 .queue-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
 .queue-list { max-height: min(32vh, 280px); overflow-y: auto; margin-top: 10px; }
+
+.queue-summary .queue-preview { flex: 1; min-width: 0; }
+.queue-send-now { white-space: nowrap; }
+.queue-summary .queue-send-next { flex-shrink: 0; margin-left: auto; min-height: 30px; padding: 4px 8px; font-size: .75rem; }
+.queue-attachments { display: block; margin-top: 5px; color: var(--muted); font-size: .75rem; }
+@media (max-width: 600px) { .queue-summary { flex-wrap: wrap; } .queue-summary .queue-preview { flex-basis: 30%; } }

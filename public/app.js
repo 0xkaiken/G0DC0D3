@@ -968,7 +968,7 @@ function renderComposer() {
     const elapsed = recent ? Math.max(0, Date.now() - Date.parse(recent.time)) : 0;
     hint = `${phase}${Number.isFinite(elapsed) ? ` · ${duration(elapsed)}` : ''}`;
   }
-  else if (task?.pendingMessages?.length || task?.deferredMessages?.length) hint = 'Resume to continue queued messages.';
+  else if (task?.pendingMessages?.length || task?.deferredMessages?.length) hint = 'Send a queued message now, or resume to continue.';
   else if (busy) hint = 'Sending…';
   if (input.value) hint += `${hint ? ' · ' : ''}${draftStorageAvailable ? 'Draft saved' : 'Draft saved in this window only'}`;
   setText('#composer-hint', hint);

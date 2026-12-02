@@ -124,10 +124,10 @@ function renderConversationControls(task) {
   const deliveryVal = deliveryEl?.value || 'steer';
   if (deliveryEl) {
     deliveryEl.title = deliveryVal === 'steer'
-      ? 'Steer: redirect at the next step'
+      ? 'Send now: redirect the current reply at the next safe step'
       : deliveryVal === 'parallel'
-        ? 'Parallel: run alongside the main turn'
-        : 'Queue: send after this turn finishes';
+        ? 'Ask alongside: get a separate answer without interrupting'
+        : 'Add to queue: send after the current reply finishes';
   }
   const deliveryHelp = $('#composer-delivery-help');
   if (deliveryHelp) {
@@ -151,13 +151,34 @@ function refreshGenerationLimits(task, force=false) {
 
 function renderConversationQueue(task, openDetails = new Set()) {
   const cancelled = task.status === 'cancelled';
-  return [['pendingMessages','Steering','Applied together at the next request or tool boundary.'],['deferredMessages','Queued','Each message starts a separate turn after the current turn finishes.']].map(([field,title,help]) => {
+  const running = ['running', 'recovering', 'verifying'].includes(task.status);
+  const blocked = cancelled ? 'This conversation is cancelled.'
+    : task.pendingApproval ? 'Review the pending approval before sending queued messages.'
+      : task.draining ? 'Previous work is still settling.'
+        : typeof isCrewBusy === 'function' && isCrewBusy(task) ? 'Wait for the crew to finish before sending queued messages.' : '';
+  const sendButton = (item, label, className = '') => `<button type="button" class="button button-secondary queue-send-now ${className}" data-send-queued="${escapeHTML(item.id)}" data-queue-task="${escapeHTML(task.id)}" title="${escapeHTML(blocked || 'Redirect the current reply at the next safe step. Keep the other messages queued.')}" ${blocked ? 'disabled' : ''}>${label}</button>`;
+  return [['pendingMessages','Steering','Applied together at the next safe step.'],['deferredMessages','Queued','Each message starts a separate turn. Send now redirects the current reply and keeps the rest queued.']].map(([field,title,help]) => {
     const queue = task[field] || [];
     if (!queue.length) return '';
+    const canSend = field === 'deferredMessages' || !running;
     const disclosure = `queue-${task.id}-${field}`;
     const preview = String(queue[0].message || '').replace(/\s+/g, ' ').slice(0, 140);
-    return `<details class="queued-instructions" data-disclosure="${escapeHTML(disclosure)}" ${openDetails.has(disclosure) ? 'open' : ''}><summary class="queue-summary"><strong>${title} · ${queue.length}</strong><span class="queue-preview">${escapeHTML(preview)}</span></summary><div class="queue-list"><p>${cancelled ? 'Cancelled before application.' : help}</p>${queue.map((item,i) => `<article class="queued-instruction" data-queue-id="${escapeHTML(item.id)}"><header><strong>${title === 'Queued' ? 'Turn' : 'Instruction'} ${i+1}</strong>${cancelled ? '' : `<div class="queue-actions"><button type="button" class="button button-quiet" data-edit-queued="${escapeHTML(item.id)}">Edit</button><button type="button" class="button button-quiet" data-move-queued="${escapeHTML(item.id)}" data-direction="-1" aria-label="Move message ${i+1} up" ${i === 0 ? 'disabled' : ''}>↑</button><button type="button" class="button button-quiet" data-move-queued="${escapeHTML(item.id)}" data-direction="1" aria-label="Move message ${i+1} down" ${i === queue.length-1 ? 'disabled' : ''}>↓</button><button type="button" class="button button-quiet" data-remove-message="${escapeHTML(item.id)}">Remove</button></div>`}</header><div class="queued-text" tabindex="0">${escapeHTML(item.message)}</div></article>`).join('')}</div></details>`;
+    return `<details class="queued-instructions" data-disclosure="${escapeHTML(disclosure)}" ${openDetails.has(disclosure) ? 'open' : ''}><summary class="queue-summary"><strong>${title} · ${queue.length}</strong><span class="queue-preview">${escapeHTML(preview)}</span>${!cancelled && canSend ? sendButton(queue[0], 'Send next now', 'queue-send-next') : ''}</summary><div class="queue-list"><p>${escapeHTML(blocked || help)}</p>${queue.map((item,i) => `<article class="queued-instruction" data-queue-id="${escapeHTML(item.id)}"><header><strong>${title === 'Queued' ? 'Turn' : 'Instruction'} ${i+1}</strong>${cancelled ? '' : `<div class="queue-actions">${canSend ? sendButton(item, 'Send now') : ''}<button type="button" class="button button-quiet" data-edit-queued="${escapeHTML(item.id)}">Edit</button><button type="button" class="button button-quiet" data-move-queued="${escapeHTML(item.id)}" data-direction="-1" aria-label="Move message ${i+1} up" ${i === 0 ? 'disabled' : ''}>↑</button><button type="button" class="button button-quiet" data-move-queued="${escapeHTML(item.id)}" data-direction="1" aria-label="Move message ${i+1} down" ${i === queue.length-1 ? 'disabled' : ''}>↓</button><button type="button" class="button button-quiet" data-remove-message="${escapeHTML(item.id)}">Remove</button></div>`}</header><div class="queued-text" tabindex="0">${escapeHTML(item.message)}${item.attachments?.length ? `<span class="queue-attachments">${item.attachments.length} attachment${item.attachments.length === 1 ? '' : 's'}</span>` : ''}</div></article>`).join('')}</div></details>`;
   }).join('');
+}
+
+async function sendQueuedMessageNow(button) {
+  const task = selectedData?.task;
+  if (!task || task.id !== button.dataset.queueTask) return;
+  const item = [...(task.pendingMessages || []), ...(task.deferredMessages || [])].find(message => message.id === button.dataset.sendQueued);
+  if (!item || button.disabled) return;
+  button.disabled = true;
+  try {
+    const result = await api(`/api/tasks/${encodeURIComponent(task.id)}/message`, { method: 'PATCH', body: JSON.stringify({ action: 'send_now', messageId: item.id, expectedMessage: item.message }) });
+    toast(result.duplicate ? 'Already sent.' : result.preempted ? 'Sent now. Redirecting the current reply.' : 'Sending at the next safe step.');
+    await refresh();
+  } catch (error) { toast(error.message); }
+  finally { button.disabled = false; }
 }
 
 function openChatEdit(messageId, queued = false) {
@@ -205,6 +226,8 @@ $('#chat-edit-text').addEventListener('keydown', event => {
 });
 $('#chat-rewind').addEventListener('click', () => saveChatEdit(false));
 document.addEventListener('click', async event => {
+  const sendNow = event.target.closest('[data-send-queued]');
+  if (sendNow) { event.preventDefault(); event.stopPropagation(); await sendQueuedMessageNow(sendNow); return; }
   const chat = event.target.closest('[data-edit-chat]'), queued = event.target.closest('[data-edit-queued]'), move = event.target.closest('[data-move-queued]');
   if (chat) openChatEdit(chat.dataset.editChat.startsWith('objective-') ? 'objective' : chat.dataset.editChat.slice('followup-'.length));
   if (queued) openChatEdit(queued.dataset.editQueued, true);

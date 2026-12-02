@@ -720,6 +720,52 @@ export class RuntimeLifecycleMixin {
     }
     return { task: await this.addMessage(id, message, messageId, validAttachments), queued: false, start: true };
   }
+  sendQueuedMessageNow(id, { messageId, expectedMessage }) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    validateMessage(expectedMessage, messageId);
+    this.crew.assertIdle(id);
+    const task = this.getTask(id);
+    const field = ['pendingMessages', 'deferredMessages'].find(key => task[key]?.some(item => item.id === messageId));
+    const item = field ? task[field].find(item => item.id === messageId) : task.followups?.find(item => item.id === messageId);
+    if (!item) throw fault('MESSAGE_NOT_PENDING', 'This message is no longer queued. Refresh the conversation.');
+    if (item.message !== expectedMessage) throw fault('MESSAGE_STALE', 'This queued message changed. Review it before sending.');
+    // A retry after consumption must acknowledge the original delivery, never send it twice.
+    if (!field) return { task, duplicate: true, queued: false };
+    if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot send queued messages.');
+    if (task.pendingApproval) throw fault('APPROVAL_PENDING', 'Review the pending approval before sending a queued message.');
+    if (this.sourceChanges.busy(id)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
+    const isRunning = active.has(task.status);
+    if (!isRunning && (this.runs.has(id) || this.broker.locks.has(id))) throw fault('RUN_DRAINING', 'Previous work is still settling; retry shortly.');
+    if (!isRunning && this.getOperations(id).some(operation => !['succeeded', 'failed'].includes(operation.status))) {
+      throw fault('OUTCOME_UNKNOWN', 'Reconcile unresolved operations before sending queued messages.');
+    }
+    if (field === 'pendingMessages' && isRunning) return { task, duplicate: true, queued: true };
+    const proposed = { ...(isRunning ? task : this._ensureLiveProviderTask(task)) };
+    if (field === 'deferredMessages') {
+      proposed.deferredMessages = task.deferredMessages.filter(message => message.id !== messageId);
+      proposed.pendingMessages = [...(task.pendingMessages || []), { ...item, mode: 'steer' }];
+    }
+    if (!isRunning) {
+      proposed.status = 'queued';
+      proposed.blocker = null;
+      proposed.completionKind = null;
+      delete proposed.completedAt;
+      const maxCalls = Number(task.policy?.maxCalls || 0), calls = Number(task.calls || 0);
+      if (!task.fixtureId && maxCalls < 10000 && maxCalls - calls < 300) {
+        proposed.policy = { ...(task.policy || defaultPolicy), maxCalls: Math.min(10000, Math.max(maxCalls, calls + 300)) };
+      }
+    }
+    // Move the existing record atomically: retain its ID, attachments and the order of all other messages.
+    const updated = this.store.updateTask(id, () => proposed, 'user.message.promoted', { id: messageId, source: 'owner' });
+    this.autopilot?.onUserMessage?.(id);
+    let preempted = false;
+    if (isRunning && this._activeTurnAbort.has(id)) {
+      this._turnPreempted.add(id);
+      preempted = true;
+      try { this._activeTurnAbort.get(id)(); } catch {}
+    }
+    return { task: updated, queued: true, preempted, ...(!isRunning ? { start: true } : {}) };
+  }
   removeQueuedMessage(id, messageId) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     this.crew.assertIdle(id);

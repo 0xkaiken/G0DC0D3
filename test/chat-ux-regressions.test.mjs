@@ -137,3 +137,31 @@ test('the elapsed timer stays stable within a reply and resets on a steer or dif
   assert.equal(c.liveTurnAnchor({ id: 'chat', contractVersion: 2 }, events, previous), Date.parse(events[0].time));
   assert.equal(c.liveTurnAnchor({ id: 'other', contractVersion: 1 }, [], previous), 9000);
 });
+
+test('queued messages expose one-click sending from the collapsed summary and from each item', () => {
+  const c={escapeHTML};vm.runInNewContext(fn(queueSource,'renderConversationQueue'),c);
+  const task={id:'chat',status:'running',deferredMessages:[{id:'a',message:'Later'},{id:'b',message:'Urgent',attachments:[{name:'pixel.png'}]}]};
+  const html=c.renderConversationQueue(task);
+  assert.match(html,/<summary[^>]*>[\s\S]*data-send-queued="a"[\s\S]*Send next now[\s\S]*<\/summary>/);
+  assert.match(html,/data-send-queued="b"/);
+  assert.equal((html.match(/data-send-queued=/g)||[]).length,3);
+  assert.match(html,/1 attachment/);
+  const blocked=c.renderConversationQueue({...task,pendingApproval:{id:'approval'}});
+  const buttons=blocked.match(/<button[^>]*data-send-queued[^>]*>/g);
+  assert.ok(buttons.every(button=>button.includes('disabled')));
+  assert.match(blocked,/Review the pending approval/);
+  assert.doesNotMatch(c.renderConversationQueue({...task,status:'cancelled'}),/data-send-queued/);
+});
+
+test('send-now UI handles errors without clearing the draft or deleting queued text', async () => {
+  const item={id:'b',message:'Urgent'};let request,refreshed=0;
+  const c={selectedData:{task:{id:'chat',deferredMessages:[item]}},api:async(url,init)=>{request={url,body:JSON.parse(init.body)};throw new Error('Connection lost');},toast:message=>{c.notice=message;},refresh:async()=>{refreshed++;}};
+  vm.runInNewContext('async '+fn(queueSource,'sendQueuedMessageNow'),c);
+  const button={dataset:{queueTask:'chat',sendQueued:'b'},disabled:false};
+  await c.sendQueuedMessageNow(button);
+  assert.equal(button.disabled,false);assert.equal(c.notice,'Connection lost');
+  assert.equal(request.body.action,'send_now');assert.equal(request.body.expectedMessage,'Urgent');
+  assert.equal(c.selectedData.task.deferredMessages[0],item);assert.equal(refreshed,0);
+  c.api=async()=>({preempted:true});await c.sendQueuedMessageNow(button);
+  assert.equal(refreshed,1);assert.match(c.notice,/Redirecting/);
+});
