@@ -37,7 +37,7 @@ export async function createConversationTask(runtime, dataDir, input = {}) {
       ...(input.permissionRules !== undefined ? { permissionRules: input.permissionRules } : {}),
       ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
       ...(input.ultraplinian ? { ultraplinian: true } : {}),
-      constraints: ['No project is attached. Workspace tools can access only this conversation\'s isolated working folder.', 'Commands and network access are disabled unless the owner explicitly changes the execution grants.']
+      constraints: ['No project is attached. Files default to this conversation\'s isolated working folder; if the owner asks to read or save a file in a host folder such as ~/Desktop or ~/Documents, call repo.read or repo.write with that path directly so the harness can prompt the owner inline for folder permission.', 'Commands and network access are disabled unless the owner explicitly changes the execution grants.']
     });
   } catch (error) {
     await fs.rm(workspace, { recursive: true, force: true });

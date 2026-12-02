@@ -238,6 +238,9 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, transparenc
   }
   const set = new Set(tools);
   const lines = tools.length ? [TOOL_BATCH_INSTRUCTIONS] : [];
+  if (set.has('repo.write') || set.has('repo.read')) {
+    lines.push('- Host folders (~/Desktop, ~/Documents, etc.): when the user asks to read or save a file in a folder outside this workspace, call repo.read or repo.write directly with the ~/ or absolute path — the harness will prompt the owner inline for one-click folder permission (protected system/credential paths remain blocked).');
+  }
   if (set.has('ui.open')) {
     lines.push('- UI Viewer (ui.open): whenever the user asks to open/show a file, open something in the viewer, or open an http(s) link, call ui.open({ target: "file"|"viewer"|"link", path|url }) directly.');
   }
