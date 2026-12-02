@@ -588,7 +588,7 @@ export class GeminiCliProvider extends CodexProvider {
         `This is a planner-only bridge. DO NOT invoke any Gemini CLI tools. Return ONLY raw JSON matching:\n` +
         `{"type":"tool"|"message","calls":[{"id":"unique","name":"tool.name","arguments":"JSON string"}],"text":"","finish":"continue"|"done"|"refusal"}\n` +
         `Available tools: ${JSON.stringify(tools)}\n` +
-        `For tool actions set type="tool", calls=[...], text="", finish="continue". For final replies set type="message", calls=[], text="summary", finish="done".`;
+        `For tool actions set type="tool", calls=[...], text="optional 1-2 sentence progress aside at phase transitions (or empty string)", finish="continue". For final replies set type="message", calls=[], text="summary", finish="done".`;
       const baseEnv = cliEnvironments.get(this);
       if (this.closed || !baseEnv) return { type: 'error', code: 'PROVIDER_CLOSED', message: 'Gemini CLI provider is closed.', retryable: false };
       const env = geminiSubscriptionEnvironment(baseEnv);
@@ -1013,7 +1013,7 @@ export class AntigravityCliProvider extends CodexProvider {
         `Return ONLY raw JSON matching:\n` +
         `{"type":"tool"|"message","calls":[{"id":"unique","name":"tool.name","arguments":"JSON string"}],"text":"","finish":"continue"|"done"|"refusal"}\n` +
         `Available tools: ${JSON.stringify(compactToolCatalog(tools))}\n` +
-        `For tool actions set type="tool", calls=[...], text="", finish="continue". For final replies set type="message", calls=[], text="summary", finish="done".`;
+        `For tool actions set type="tool", calls=[...], text="optional 1-2 sentence progress aside at phase transitions (or empty string)", finish="continue". For final replies set type="message", calls=[], text="summary", finish="done".`;
 
       const invokeAndParse = async (conversationId, timeoutOverrideMs = null) => {
         const args = buildArgs(conversationId);
@@ -1802,7 +1802,7 @@ export class CopilotCliProvider extends CodexProvider {
         `This is a planner-only bridge. DO NOT invoke any Copilot tools. Return ONLY one raw JSON object (no markdown fences) matching:\n` +
         `{"type":"tool"|"message","calls":[{"id":"unique","name":"tool.name","arguments":"JSON string"}],"text":"","finish":"continue"|"done"|"refusal"}\n` +
         `Available tools: ${JSON.stringify(tools)}\n` +
-        `For tool actions set type="tool", calls=[...], text="", finish="continue". For final replies set type="message", calls=[], text="summary", finish="done".`;
+        `For tool actions set type="tool", calls=[...], text="optional 1-2 sentence progress aside at phase transitions (or empty string)", finish="continue". For final replies set type="message", calls=[], text="summary", finish="done".`;
       // Intentionally omit --allow-all-tools so Copilot cannot execute local tools directly.
       // Pipe the full prompt over stdin (with a short -p directive) to avoid argv E2BIG crashes & ps aux leaks.
       const directive = 'Read the complete planner prompt from stdin and return ONLY the single raw JSON decision envelope.';
@@ -1896,7 +1896,7 @@ export class GrokCliProvider extends CodexProvider {
         `This is a planner-only bridge. DO NOT invoke any Grok tools. Return ONLY one raw JSON object (no markdown fences) matching:\n` +
         `{"type":"tool"|"message","calls":[{"id":"unique","name":"tool.name","arguments":"JSON string"}],"text":"","finish":"continue"|"done"|"refusal"}\n` +
         `Available tools: ${JSON.stringify(tools)}\n` +
-        `For tool actions set type="tool", calls=[...], text="", finish="continue". For final replies set type="message", calls=[], text="summary", finish="done".`;
+        `For tool actions set type="tool", calls=[...], text="optional 1-2 sentence progress aside at phase transitions (or empty string)", finish="continue". For final replies set type="message", calls=[], text="summary", finish="done".`;
       const promptFile = path.join(working, 'prompt.txt');
       await fs.writeFile(promptFile, promptText, { mode: 0o600 });
       const args = this._buildArgs(promptFile, context?.task?.effort);
