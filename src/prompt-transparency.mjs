@@ -3,6 +3,7 @@
  * Zero-dependency, local-only state persisted in SQLite via store.getLocalState.
  */
 import { TOOLS } from './tool-schema.mjs';
+import { TOOL_BATCH_INSTRUCTIONS } from './tool-batch.mjs';
 import {
   DEFAULT_AGENT_CONTRACT,
   DEFAULT_CATALOG_TOOLS_HEADER,
@@ -516,7 +517,7 @@ export function buildCatalogSystemPrompt(context, { enableTools = true } = {}) {
       || Boolean(transparency?.prompts && Object.hasOwn(transparency.prompts, 'toolPlaybook'));
     const playbook = includeFullPlaybook
       ? buildToolPlaybook(toolNames, { execEnabled: context.task?.execution?.enabled === true, transparency })
-      : '';
+      : `\n${TOOL_BATCH_INSTRUCTIONS}`;
     systemContent += `${effortInstructions(effort, transparency)}${toolsHeader ? `\n\n${toolsHeader}` : ''}${playbook}`;
   } else if (effort && effort !== 'medium') {
     systemContent += effortInstructions(effort, transparency);

@@ -13,6 +13,7 @@ import { runCommand } from './runner.mjs';
 import { fileDiff } from './workspaces.mjs';
 import { createGitPatch } from './patch-export.mjs';
 import { detectRefusal } from './routing.mjs';
+import { assertToolCallBatch, MAX_TOOL_BATCH_REPAIRS, toolBatchRepairGuidance } from './tool-batch.mjs';
 
 const SUBAGENT_READ_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'memory.search']);
 const SUBAGENT_WORKTREE_WRITE_TOOLS = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
@@ -1012,6 +1013,7 @@ export async function driveSubagentSession(session, {
         objective: subPrompt,
         planMode: session.mode !== 'worktree',
         calls: session.totalCalls,
+        ...(session.toolBatchRecovery ? { recoverySummary: session.toolBatchRecovery } : {}),
         attachments: Array.isArray(session.attachments) ? session.attachments : [],
         constraints: [],
         followups: Array.isArray(session.followups) ? session.followups : [],
@@ -1050,11 +1052,13 @@ export async function driveSubagentSession(session, {
       turnErr = null;
       try {
         res = await prov.turn(context, { signal: activeSignal, onDelta, ...outbound });
+        if (res?.type === 'tool') assertToolCallBatch(res.calls);
       } catch (err) {
         turnErr = err;
         res = null;
       }
       if (activeSignal?.aborted) break;
+      if ((turnErr || res)?.code === 'TOOL_BATCH_LIMIT') break;
       const isRefusal = res?.type === 'message' && (res.finish === 'refusal' || Boolean(detectRefusal(res)));
       const isProvError = Boolean(turnErr) || res?.type === 'error';
       if (!isRefusal && !isProvError) break;
@@ -1075,6 +1079,24 @@ export async function driveSubagentSession(session, {
       session.lastResult = out;
       return out;
     }
+    if ((turnErr || res)?.code === 'TOOL_BATCH_LIMIT') {
+      const owner = runtime.getTask(parentTask.id);
+      const attempts = session.toolBatchRepairAttempts || 0;
+      if (attempts < MAX_TOOL_BATCH_REPAIRS && step < boundTurns - 1
+        && owner.policy.mode !== 'ask' && owner.policy.autoContinue !== false
+        && owner.recoveries < owner.policy.maxAttempts && owner.calls < owner.policy.maxCalls
+        && !owner.pendingApproval && !owner.pendingMessages?.length
+        && runtime.crew.reserveRecovery(parentTask.id)) {
+        session.toolBatchRepairAttempts = attempts + 1;
+        session.toolBatchRecovery = { code: 'TOOL_BATCH_LIMIT', message: toolBatchRepairGuidance(attempts + 1) };
+        runtime.store.updateTask(parentTask.id, current => { current.recoveries += 1; return current; });
+        session.seq += 1;
+        session.history.push({ id: session.seq, seq: session.seq, type: 'model.response', time: new Date().toISOString(),
+          data: { providerId: session.providerId, response: { type: 'error', ...session.toolBatchRecovery } } });
+        emitProgress('recovering', { calls: session.totalCalls, reason: 'tool_batch_repair', retry: attempts + 1 });
+        continue;
+      }
+    }
     if (turnErr || res?.type === 'error') {
       lastError = turnErr
         ? { code: turnErr.code || 'SUBAGENT_ERROR', message: turnErr.message || 'Subagent provider call failed.' }
@@ -1087,6 +1109,7 @@ export async function driveSubagentSession(session, {
       return out;
     }
 
+    delete session.toolBatchRecovery;
     session.seq += 1;
     const storedRes = res && typeof res === 'object' && Object.hasOwn(res, 'thinking')
       ? (({ thinking: _omit, ...rest }) => rest)(res)

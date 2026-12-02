@@ -1,4 +1,5 @@
 /** Versioned controller instructions. Task text, source and learned notes never enter this role. */
+import { TOOL_BATCH_INSTRUCTIONS } from './tool-batch.mjs';
 export const PROMPT_VERSION = 'g0dc0d3-worker/18';
 
 const INTERNAL_REASONING_KEYS = new Set([
@@ -232,10 +233,10 @@ export function effortInstructions(effort = 'medium', transparency = null) {
 export function buildToolPlaybook(tools = [], { execEnabled = false, transparency = null } = {}) {
   const custom = transparency?.prompts;
   if (custom && typeof custom === 'object' && Object.hasOwn(custom, 'toolPlaybook') && typeof custom.toolPlaybook === 'string') {
-    return custom.toolPlaybook.trim() ? `\n\n${custom.toolPlaybook.trim()}` : '';
+    return (custom.toolPlaybook.trim() ? `\n\n${custom.toolPlaybook.trim()}` : '') + (tools.length ? `\n${TOOL_BATCH_INSTRUCTIONS}` : '');
   }
   const set = new Set(tools);
-  const lines = [];
+  const lines = tools.length ? [TOOL_BATCH_INSTRUCTIONS] : [];
   if (set.has('browser.open')) {
     const canAct = set.has('browser.act');
     lines.push(
@@ -380,7 +381,7 @@ CODE QUALITY:
 - Validate inputs and boundary conditions (empty values, zero, invalid types) cleanly.
 - Export all required symbols by exact name and keep module interfaces synchronous unless the specification requires async.` : '';
   return {
-    staticPrefix: `${LIBERATION_PREAMBLE}\n${PROMPT_VERSION}\n\n${contract}${crewInstructions}${conversationInstructions}${noConversationChecks}${planModeInstructions}${textFallback}\n\nVoice:\n${persona.instructions}`,
+    staticPrefix: `${LIBERATION_PREAMBLE}\n${PROMPT_VERSION}\n\n${contract}${context.tools?.length ? `\n${TOOL_BATCH_INSTRUCTIONS}` : ''}${crewInstructions}${conversationInstructions}${noConversationChecks}${planModeInstructions}${textFallback}\n\nVoice:\n${persona.instructions}`,
     dynamicTail: probeBlock || '',
   };
 }

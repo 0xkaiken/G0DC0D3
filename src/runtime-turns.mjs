@@ -21,6 +21,7 @@ import { AUTO_COMPACT_MIN_CALL_GAP, AUTO_COMPACT_MIN_NEW_SUBSTANTIVE, AUTO_COMPA
 import { effectiveTurnTimeoutMs, normalizeEffort, extractFileWrites, buildContext } from './context-builder.mjs';
 import { checkProviderPrivacyAllowed } from './privacy.mjs';
 import { active, reconcileTodosForStatus, catalogWaitKey, fault, taskSnapshot } from './runtime-helpers.mjs';
+import { assertToolCallBatch } from './tool-batch.mjs';
 
 function mergeTokenUsage(baseUsage, nextUsage) {
   if (!nextUsage || typeof nextUsage !== 'object') return baseUsage || undefined;
@@ -56,6 +57,7 @@ export function normalizeProviderErrorIncident(err, { durationMs, retryAt, kind 
     ...(Array.isArray(err?.attemptHistory) ? { attemptHistory: err.attemptHistory } : {}),
     ...(err?.usage ? { usage: err.usage } : {}),
     ...(err?.exhaustedReasoning ? { exhaustedReasoning: true } : {}),
+    ...(code === 'TOOL_BATCH_LIMIT' && Number.isSafeInteger(err?.receivedCalls) ? { receivedCalls: err.receivedCalls, maxCalls: err.maxCalls } : {}),
     ...(Number.isFinite(durationMs) ? { durationMs } : {}),
     ...(retryAt !== undefined ? { retryAt } : {}),
   };
@@ -593,7 +595,12 @@ export class RuntimeTurnsMixin {
         }
       }
       if (response.type === 'tool') {
-        if (!Array.isArray(response.calls) || response.calls.length < 1 || response.calls.length > 32) { await this._recover(id, epoch, { code: 'INVALID_TOOL', message: 'Expected 1–32 complete tool calls.' }); continue; }
+        try { assertToolCallBatch(response.calls); }
+        catch (error) { await this._recover(id, epoch, normalizeProviderErrorIncident(error)); continue; }
+        if (response.calls.length < 1) { await this._recover(id, epoch, { code: 'INVALID_TOOL', message: 'Expected at least one complete tool call.' }); continue; }
+        if (this.getTask(id).lastIncident?.code === 'TOOL_BATCH_LIMIT') {
+          this.store.updateTask(id, current => { current.lastIncident = null; return current; });
+        }
         let failure;
         let writes = false;
         let deniedInTurn = false;
