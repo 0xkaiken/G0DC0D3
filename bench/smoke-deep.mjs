@@ -1513,12 +1513,14 @@ try {
         return Boolean(chip1h);
       })()`);
       assert.equal(quickClickRes, true, 'Right-click 1h quick-start chip must be clickable');
-      await new Promise((r) => setTimeout(r, 400));
-      const quickActive = await ev(`(() => {
-        const bannerOn = !document.querySelector('#autopilot-live-banner')?.classList.contains('hidden');
-        window.G0DAutopilot?.stop?.(${JSON.stringify(apTid)});
-        return bannerOn;
-      })()`);
+      let quickActive = false;
+      const quickDeadline = Date.now() + 2500;
+      while (Date.now() < quickDeadline) {
+        quickActive = await ev(`!document.querySelector('#autopilot-live-banner')?.classList.contains('hidden')`);
+        if (quickActive) break;
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      await ev(`window.G0DAutopilot?.stop?.(${JSON.stringify(apTid)})`);
       assert.equal(quickActive, true, 'Clicking 1h quick-start chip must activate Autopilot live banner');
       await new Promise((r) => setTimeout(r, 250));
 

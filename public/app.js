@@ -1017,8 +1017,8 @@ function renderRecoveryControl(task, loading = false) {
       : view.detail);
   const recoveryStrip = document.querySelector('.recovery-strip');
   if (recoveryStrip) {
-    const showStrip = Boolean(task && task.blocker?.message);
-    recoveryStrip.classList.toggle('is-idle', !showStrip);
+    // Keep the composer footer clean; retry/call caps and blockers surface in the chat history when they occur.
+    recoveryStrip.classList.add('is-idle');
   }
   $('#composer-ultra').setAttribute('aria-checked', String(view.enabled));
   $('#composer-ultra').classList.toggle('enabled', view.enabled);
