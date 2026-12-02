@@ -1121,8 +1121,29 @@ export class RuntimeOverseerOpsMixin {
       privacy: this.getPrivacy().settings,
       getPrivacy: () => this.getPrivacy().settings,
       extraSecrets: this.outboundSecrets(),
-      onOutbound: entry => this.outboundAudit.record(entry),
+      onOutbound: entry => {
+        if (!entry || typeof entry !== 'object') return;
+        const { requestSnapshot, ...auditEntry } = entry;
+        this.outboundAudit.record(auditEntry);
+        if (requestSnapshot && typeof requestSnapshot === 'object') {
+          this._lastOutboundRequest = requestSnapshot;
+          if (!this._lastOutboundRequests) this._lastOutboundRequests = new Map();
+          const key = requestSnapshot.taskId || entry.taskId;
+          if (key) {
+            this._lastOutboundRequests.delete(key);
+            this._lastOutboundRequests.set(key, requestSnapshot);
+            while (this._lastOutboundRequests.size > 32) {
+              const oldest = this._lastOutboundRequests.keys().next().value;
+              this._lastOutboundRequests.delete(oldest);
+            }
+          }
+        }
+      },
     };
+  }
+  getLastOutboundRequest(taskId = null) {
+    if (taskId) return this._lastOutboundRequests?.get(taskId) || null;
+    return this._lastOutboundRequest || null;
   }
   updatePrivacy(patch = {}) {
     const current = this.getPrivacy().settings;
@@ -1137,11 +1158,15 @@ export class RuntimeOverseerOpsMixin {
   }
   clearOutboundAudit() {
     this.outboundAudit.clear();
+    this._lastOutboundRequest = null;
+    this._lastOutboundRequests?.clear?.();
     return this.getPrivacy();
   }
   async burnSession({ includeTasks = false } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     this._burnEpoch += 1;
+    this._lastOutboundRequest = null;
+    this._lastOutboundRequests?.clear?.();
     clearWidgetDataCache();
     // Pause all background autonomous loops immediately
     try { this.autopilot?.pauseAll?.('Stopped by Burn Bag wipe'); } catch {}

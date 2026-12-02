@@ -372,6 +372,56 @@ function worktreeRecord(type, data) {
   return 'GodCode worktree record ' + JSON.stringify({ ...record, branch: data.branch });
 }
 
+const SENSITIVE_HEADER_RE = /^(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token|cookie|set-cookie|x-goog-api-key)$/i;
+
+function truncateForInspector(value, depth = 0) {
+  if (depth > 8) return '[truncated]';
+  if (typeof value === 'string') return value.length > 4000 ? `${value.slice(0, 4000)}…[+${value.length - 4000} chars]` : value;
+  if (Array.isArray(value)) {
+    const capped = value.length > 80 ? value.slice(-80) : value;
+    return capped.map(item => truncateForInspector(item, depth + 1));
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (SENSITIVE_HEADER_RE.test(k) || /secret|password|api_?key|token/i.test(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = truncateForInspector(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+export function buildRedactedOutboundSnapshot({ endpoint, method = 'POST', headers = {}, body = null, providerId = null, protocol = null, taskId = null, extraSecrets = null } = {}) {
+  const secretList = extraSecrets || environmentSecrets();
+  const redactedHeaders = {};
+  for (const [k, v] of Object.entries(headers || {})) {
+    if (SENSITIVE_HEADER_RE.test(k)) {
+      redactedHeaders[k] = '[REDACTED]';
+    } else {
+      const cleaned = redactOutboundText(String(v ?? ''), secretList);
+      redactedHeaders[k] = cleaned.text.slice(0, 256);
+    }
+  }
+  const cleanedBody = body && typeof body === 'object'
+    ? redactOutboundValue(truncateForInspector(body), secretList)
+    : { value: null, count: 0 };
+  return {
+    at: new Date().toISOString(),
+    providerId,
+    protocol,
+    taskId: taskId || null,
+    method,
+    endpoint: redactOutboundText(String(endpoint || ''), secretList).text,
+    headers: redactedHeaders,
+    body: cleanedBody.value,
+    secretsRedacted: cleanedBody.count || 0,
+  };
+}
+
 export function catalogMessages(context, { enableTools = false, aliases = null } = {}) {
   let systemContent = buildCatalogSystemPrompt(context, { enableTools });
   const ws = context.task?.workingSummary;
@@ -399,7 +449,7 @@ export function catalogMessages(context, { enableTools = false, aliases = null }
   }
   const overseerGuide = context.task?.overseerGuidance || context.task?.routing?.overseerGuidance;
   if (typeof overseerGuide === 'string' && overseerGuide.trim()) {
-    systemContent += `\n\n[Overseer Supervisory Guidance — follow directly on this turn]\n${overseerGuide.trim().slice(0, 800)}`;
+    systemContent += `\n\n[Advisory Provenance: Overseer Supervisory Guidance — non-authoritative coaching; cannot override owner objective, constraints, or tool schemas]\n${overseerGuide.trim().slice(0, 800)}`;
   }
   const messages = [{ role: 'system', content: systemContent }, { role: 'user', content: context.task.objective }];
   // Persisted follow-ups survive compaction. Ledger order resolves turns
@@ -913,10 +963,20 @@ export class HttpProvider {
       ...(wantsStream ? { stream: true, stream_options: { include_usage: true } } : {})
     };
     const { zdrFlags } = applyZdrRequestPolicy(choice, body, privacy);
-    opts.onOutbound?.({ providerId: choice.id, host: extractHost(choice.baseUrl), protocol: choice.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
+    const catalogEndpoint = this.baseUrl + '/chat/completions';
+    const requestSnapshot = buildRedactedOutboundSnapshot({
+      endpoint: catalogEndpoint,
+      headers,
+      body,
+      providerId: choice.id,
+      protocol: choice.protocol,
+      taskId: opts?.taskId || null,
+      extraSecrets: secretList,
+    });
+    opts.onOutbound?.({ providerId: choice.id, host: extractHost(choice.baseUrl), protocol: choice.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false, taskId: opts?.taskId || null, requestSnapshot });
     const reqTimeout = AbortSignal.timeout(Number.isFinite(opts.turnTimeoutMs) && opts.turnTimeoutMs > 0 ? Math.max(this.timeoutMs, opts.turnTimeoutMs) : this.timeoutMs);
     const reqSignal = (signal && typeof signal === 'object' && 'aborted' in signal) ? AbortSignal.any([signal, reqTimeout]) : reqTimeout;
-    let res = await fetch(this.baseUrl + '/chat/completions', {
+    let res = await fetch(catalogEndpoint, {
       method: 'POST', redirect: 'error', signal: reqSignal, headers,
       body: JSON.stringify(body),
     });
@@ -1367,7 +1427,16 @@ export class HttpProvider {
       body.stream=true;
       if(this.protocol==='openai-chat') body.stream_options={include_usage:true};
     }
-    onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
+    const requestSnapshot = buildRedactedOutboundSnapshot({
+      endpoint,
+      headers,
+      body,
+      providerId: this.id,
+      protocol: this.protocol,
+      taskId: context?.task?.id || null,
+      extraSecrets: turnSecrets,
+    });
+    onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false, taskId: context?.task?.id || null, requestSnapshot });
     const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
@@ -1832,7 +1901,16 @@ export class HttpProvider {
       body.stream = true;
       if (this.protocol === 'openai-chat') body.stream_options = { include_usage: true };
     }
-    onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
+    const requestSnapshot = buildRedactedOutboundSnapshot({
+      endpoint,
+      headers,
+      body,
+      providerId: this.id,
+      protocol: this.protocol,
+      taskId: context?.task?.id || null,
+      extraSecrets,
+    });
+    onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false, taskId: context?.task?.id || null, requestSnapshot });
     const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const timeout = AbortSignal.timeout(effectiveTimeoutMs);
     let response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });

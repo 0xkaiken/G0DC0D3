@@ -987,21 +987,40 @@ export class RuntimeTurnsMixin {
           if (!this._current(id, epoch, controller.signal)) break;
           const signature = sha256(stableJson([snapshot.snapshotHash, response.calls.map(({ name, args }) => ({ name, args }))]));
           const readOnlyCallNames = new Set(['repo.read', 'repo.list', 'repo.search', 'repo.glob', 'repo.symbols', 'git.status', 'git.diff', 'git.log', 'task.history']);
-          const allReadOnlyTurn = response.calls.length > 0 && response.calls.every(c => readOnlyCallNames.has(c.name));
-          const readTargets = allReadOnlyTurn ? response.calls.map(c => {
+          const isTrivialInspectionCommand = (rawCmd) => {
+            const cmd = String(rawCmd || '').trim();
+            if (!cmd) return true;
+            // Commands with output redirection or file-mutating flags are not trivial inspection.
+            if (/(?:^|[^0-9])>>?(?!&)|\btee\b|\brm\b|\bmv\b|\bcp\b|\bmkdir\b|\btouch\b|\bchmod\b|\bchown\b|\bnpm\b|\bnode\b|\bpython3?\b|\bpytest\b|\bcargo\b|\bgo\s+(?:test|build|run)\b|\bmake\b|\bgit\s+(?:add|commit|checkout|switch|merge|rebase|reset|stash|apply|push|pull)\b/i.test(cmd)) {
+              return false;
+            }
+            const firstSeg = cmd.split(/&&|\|\||;|\|/)[0].trim();
+            return /^(?:ls|ll|la|cat|head|tail|wc|find|grep|egrep|fgrep|rg|ag|fd|pwd|echo|printf|stat|file|tree|du|df|which|type|env|printenv|uname|date|whoami|id|true|false|test|\[|sed\s+-n|awk\b|git\s+(?:status|log|diff|branch|show|rev-parse|ls-files))\b/i.test(firstSeg);
+          };
+          const isInspectionCall = (c) => readOnlyCallNames.has(c.name) || (c.name === 'process.run' && isTrivialInspectionCommand(c.args?.command || c.args?.cmd));
+          const isBookkeepingCall = (c) => c.name === 'task.todo';
+          const allInspectionOrBookkeeping = response.calls.length > 0 && response.calls.every(c => isInspectionCall(c) || isBookkeepingCall(c));
+          const inspectionTargets = response.calls.filter(isInspectionCall).map(c => {
             const a = c.args || {};
+            if (c.name === 'process.run') {
+              return `process.run:${String(a.command || a.cmd || '').trim().replace(/\s+/g, ' ').slice(0, 140)}`;
+            }
             const loc = String(a.path || a.file || a.pattern || a.glob || '').slice(0, 120);
             const q = a.query ? `?q=${String(a.query).slice(0, 80)}` : '';
             const slice = (a.startLine !== undefined || a.endLine !== undefined)
               ? `@L${a.startLine ?? 1}-${a.endLine ?? ''}`
               : (a.offset !== undefined ? `@B${a.offset}` : (a.afterSeq !== undefined ? `@S${a.afterSeq}` : ''));
             return `${c.name}:${loc}${q}${slice}`;
-          }).sort() : [];
-          const productiveNoWrite = response.calls.some(c => [
-            'process.run', 'process.start', 'process.stop', 'check.run', 'agent.spawn', 'agent.message', 'agent.wait', 'agent.adopt', 'task.todo', 'git.commit',
-            'browser.open', 'browser.act', 'browser.eval', 'browser.snapshot', 'browser.screenshot', 'browser.close',
-            'web.search', 'web.fetch', 'memory.save', 'mcp.call'
-          ].includes(c.name));
+          }).sort();
+          const productiveNoWrite = response.calls.some(c => {
+            if (c.name === 'process.run') return !isTrivialInspectionCommand(c.args?.command || c.args?.cmd);
+            return [
+              'process.start', 'process.stop', 'check.run', 'agent.spawn', 'agent.message', 'agent.wait', 'agent.adopt', 'git.commit',
+              'browser.open', 'browser.act', 'browser.eval', 'browser.snapshot', 'browser.screenshot', 'browser.close',
+              'web.search', 'web.fetch', 'memory.save', 'mcp.call'
+            ].includes(c.name);
+          });
+          const hadExplicitFileWrite = response.calls.some(c => ['repo.write', 'repo.patch', 'repo.delete', 'repo.move'].includes(c.name));
           const stalled = this.store.updateTask(id, current => {
             if (snapshot.snapshotHash !== after.snapshotHash) {
               current.stallSignature = null; current.stallTurns = 0; current.noWriteTurns = 0;
@@ -1010,15 +1029,25 @@ export class RuntimeTurnsMixin {
                 delete current.routing.readLoopNudgedAtCall;
                 delete current.routing.overseerGuidance;
               }
+              if (current.routing?.noWriteNudgedAtCall) {
+                delete current.routing.noWriteNudgedAtCall;
+              }
             } else {
               current.stallTurns = current.stallSignature === signature ? (current.stallTurns || 0) + 1 : 1; current.stallSignature = signature;
-              current.noWriteTurns = (writes || productiveNoWrite || current.planMode) ? 0 : (current.noWriteTurns || 0) + 1;
-              // Detect redundant repo.read spin-loops (e.g. re-reading index.html 20+ times) even in conversation workspaces!
-              if (allReadOnlyTurn && !writes && !productiveNoWrite && !current.planMode) {
+              current.noWriteTurns = (hadExplicitFileWrite || productiveNoWrite || current.planMode) ? 0 : (current.noWriteTurns || 0) + 1;
+              // Detect redundant inspection/bookkeeping spin-loops across mixed tool sequences
+              // (e.g. alternating repo.read, task.todo, and trivial process.run commands) without resetting on task.todo.
+              if (allInspectionOrBookkeeping && !hadExplicitFileWrite && !productiveNoWrite && !current.planMode) {
                 const seenSet = new Set(Array.isArray(current.recentReadTargets) ? current.recentReadTargets : []);
-                const allAlreadySeen = readTargets.length > 0 && readTargets.every(k => seenSet.has(k));
-                current.repeatedReadTurns = allAlreadySeen ? (current.repeatedReadTurns || 0) + 1 : 0;
-                current.recentReadTargets = [...new Set([...seenSet, ...readTargets])].slice(-40);
+                const hasNewEvidence = inspectionTargets.length > 0 && inspectionTargets.some(k => !seenSet.has(k));
+                if (hasNewEvidence) {
+                  current.repeatedReadTurns = 0;
+                } else {
+                  current.repeatedReadTurns = (current.repeatedReadTurns || 0) + 1;
+                }
+                if (inspectionTargets.length > 0) {
+                  current.recentReadTargets = [...new Set([...seenSet, ...inspectionTargets])].slice(-80);
+                }
               } else {
                 current.repeatedReadTurns = 0;
               }

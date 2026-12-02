@@ -1009,18 +1009,28 @@ export class Runtime {
     this._cleanupTaskSubagents(id).catch(() => {});
     return changed;
   }
-  resume(id) {
+  resume(id, options = {}) {
     this.crew.assertIdle(id);
     const task = this.getTask(id);
     const hasQueued = Boolean(task.pendingMessages?.length || task.deferredMessages?.length);
     if (task.status === 'cancelled' || (terminal.has(task.status) && !hasQueued) || active.has(task.status) || task.status === 'queued') return task;
     if (this.runs.has(id) || this.broker.locks.has(id)) throw fault('RUN_DRAINING', 'Workspace work is still settling; retry resume shortly.');
+    const explicitBudgetIncrease = Boolean(options?.increaseBudget === true || (Number.isInteger(options?.maxCalls) && options.maxCalls > (task.policy?.maxCalls || 0)));
     this._promotePendingProviders(id);
     return this.store.updateTask(id, current => {
       const ensured = this._ensureLiveProviderTask(current);
-      const nextPolicy = !current.fixtureId && current.status === 'paused_budget' && current.calls >= (current.policy?.maxCalls || 0)
-        ? { ...(current.policy || defaultPolicy), maxCalls: Math.min(10000, Math.max((current.policy?.maxCalls || 600), current.calls + 300)) }
-        : ensured.policy;
+      const curMax = Number(current.policy?.maxCalls || defaultPolicy.maxCalls);
+      let nextPolicy = ensured.policy;
+      if (current.status === 'paused_budget' && current.calls >= curMax) {
+        if (explicitBudgetIncrease) {
+          const requestedMax = Number.isInteger(options?.maxCalls)
+            ? Math.min(10000, Math.max(curMax, options.maxCalls))
+            : Math.min(10000, Math.max(curMax, current.calls + 300));
+          nextPolicy = { ...(current.policy || defaultPolicy), maxCalls: requestedMax };
+        } else if (!current.fixtureId && !current.policy?.explicitMaxCalls) {
+          nextPolicy = { ...(current.policy || defaultPolicy), maxCalls: Math.min(10000, Math.max(curMax, current.calls + 300)) };
+        }
+      }
       return {
         ...ensured,
         policy: nextPolicy,

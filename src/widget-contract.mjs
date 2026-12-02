@@ -22,16 +22,45 @@ for (const [unit, dimension, scale, aliases] of [
   ['px','css',1,['px']], ['rem','css',16,['rem']],
 ]) for (const alias of aliases) unitAliases.set(alias,{unit,dimension,scale});
 
+const NUM_TOKEN = '(-?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?|-?\\.\\d+)';
+const DURATION_PART_RE = new RegExp(`(?<![\\d.,])${NUM_TOKEN}\\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\\b`, 'gi');
+const FX_AMOUNT_RE = new RegExp(`(?<![\\d.,])${NUM_TOKEN}\\s*(?:[A-Z]{3})\\b`, 'i');
+const CONV_RE = new RegExp(`(?:\\bconvert(?:er)?\\s*)?(?:(?<![\\d.,])${NUM_TOKEN}\\s*)?(°?[a-z]+)\\s+(?:to|into|→)\\s*(°?[a-z]+)\\b`, 'i');
+
+export function parseWidgetNumber(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : NaN;
+  if (typeof raw !== 'string') return NaN;
+  const cleaned = raw.trim().replace(/,/g, '');
+  if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(cleaned)) return NaN;
+  return Number(cleaned);
+}
+
+export function parseDurationSeconds(text) {
+  const s = String(text || '');
+  let total = 0;
+  let matched = false;
+  for (const m of s.matchAll(DURATION_PART_RE)) {
+    const val = parseWidgetNumber(m[1]);
+    if (!Number.isFinite(val)) continue;
+    const unit = m[2].toLowerCase();
+    const mult = unit.startsWith('h') ? 3600 : unit.startsWith('m') ? 60 : 1;
+    total += val * mult;
+    matched = true;
+  }
+  return matched ? { matched: true, seconds: Math.round(total) } : { matched: false, seconds: null };
+}
+
 function conversion(prompt) {
-  const match=prompt.match(/\b(?:convert(?:er)?\s*)?(-?\d+(?:\.\d+)?)?\s*(°?[a-z]+)\s+(?:to|into|→)\s*(°?[a-z]+)\b/i);
+  const match = prompt.match(CONV_RE);
   if (!match) return ask('Which units and starting amount should this converter use?');
-  const input=match[1]===undefined ? 1 : Number(match[1]);
-  const from=match[2].toLowerCase(),to=match[3].toLowerCase();
-  const temps={c:'°C','°c':'°C',celsius:'°C',f:'°F','°f':'°F',fahrenheit:'°F'};
-  if (temps[from]&&temps[to]&&temps[from]!==temps[to]) return ready('converter',{preset:'temp',fromUnit:temps[from],toUnit:temps[to],input},{fast:true});
-  const a=unitAliases.get(from),b=unitAliases.get(to);
-  if (!a||!b||a.dimension!==b.dimension) return unsupported('This conversion is not supported. Choose compatible length, weight, volume, temperature, or px/rem units.');
-  return ready('converter',{fromUnit:a.unit,toUnit:b.unit,factor:a.scale/b.scale,input},{fast:true});
+  const input = match[1] === undefined ? 1 : parseWidgetNumber(match[1]);
+  if (!Number.isFinite(input)) return ask('Which units and starting amount should this converter use?');
+  const from = match[2].toLowerCase(), to = match[3].toLowerCase();
+  const temps = { c: '°C', '°c': '°C', celsius: '°C', f: '°F', '°f': '°F', fahrenheit: '°F' };
+  if (temps[from] && temps[to] && temps[from] !== temps[to]) return ready('converter', { preset: 'temp', fromUnit: temps[from], toUnit: temps[to], input }, { fast: true });
+  const a = unitAliases.get(from), b = unitAliases.get(to);
+  if (!a || !b || a.dimension !== b.dimension) return unsupported('This conversion is not supported. Choose compatible length, weight, volume, temperature, or px/rem units.');
+  return ready('converter', { fromUnit: a.unit, toUnit: b.unit, factor: a.scale / b.scale, input }, { fast: true });
 }
 
 export function planWidgetRequest(prompt, heuristic, answers = {}) {
@@ -85,19 +114,18 @@ export function planWidgetRequest(prompt, heuristic, answers = {}) {
   }
   const fx=s.match(/\b([A-Z]{3})\s*(?:to|\/|→)\s*([A-Z]{3})\b/i);
   if (fx&&heuristic.kind==='fx') {
-    const amountMatch=s.match(/(-?\d+(?:\.\d+)?)\s*[A-Z]{3}\b/i);
-    const amount=amountMatch?Number(amountMatch[1]):1;
+    const amountMatch=s.match(FX_AMOUNT_RE);
+    const amount=amountMatch?parseWidgetNumber(amountMatch[1]):1;
     if (!Number.isFinite(amount)||amount<0||amount>1e9) return ask('Choose an exchange amount between 0 and 1,000,000,000.');
     return ready('fx',{base:fx[1].toUpperCase(),target:fx[2].toUpperCase(),amount},{fast:true});
   }
   if (/\bconvert(?:er)?\b/i.test(s)) return conversion(s);
   if (heuristic.kind==='pomodoro') {
-    const duration=s.match(/(-?\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b/i);
-    if (duration) {
-      const multiplier=/^(?:h|hour|hr)/i.test(duration[2])?3600:/^(?:m|min)/i.test(duration[2])?60:1;
-      const seconds=Math.round(Number(duration[1])*multiplier);
-      if (seconds<1||seconds>10800) return ask('Choose a timer duration between one second and three hours.');
-      return ready('pomodoro',{seconds,minutes:seconds/60});
+    const parsedDur = parseDurationSeconds(s);
+    if (parsedDur.matched) {
+      const seconds = parsedDur.seconds;
+      if (seconds < 1 || seconds > 10800) return ask('Choose a timer duration between one second and three hours.');
+      return ready('pomodoro', { seconds, minutes: seconds / 60 });
     }
     return ready('pomodoro');
   }

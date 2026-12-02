@@ -1039,13 +1039,20 @@ function renderTimeline(events, total, task) {
     enhanceMessageNode(nextNode, isPlanCard);
     desiredNodes.push(nextNode);
   }
-  for (const child of [...historyEl.children]) {
-    if (!reusedSet.has(child)) child.remove();
-  }
-  for (let i = 0; i < desiredNodes.length; i++) {
-    const node = desiredNodes[i];
-    const cur = historyEl.children[i];
-    if (cur !== node) historyEl.insertBefore(node, cur || null);
+  if (typeof historyEl.insertBefore === 'function') {
+    for (const child of [...historyEl.children]) {
+      if (!reusedSet.has(child)) child.remove();
+    }
+    for (let i = 0; i < desiredNodes.length; i++) {
+      const node = desiredNodes[i];
+      const cur = historyEl.children[i];
+      if (cur !== node) historyEl.insertBefore(node, cur || null);
+    }
+  } else if (typeof historyEl.replaceChildren === 'function') {
+    historyEl.replaceChildren(...desiredNodes);
+  } else {
+    historyEl.innerHTML = '';
+    for (const node of desiredNodes) historyEl.appendChild(node);
   }
 
   if (messages.__liveActive) {
@@ -1069,10 +1076,10 @@ function renderTimeline(events, total, task) {
       const prevAtBottom = !prevSpine || (prevSpine.scrollHeight - prevSpine.scrollTop - prevSpine.clientHeight < 24);
       const prevScrollTop = prevSpine ? prevSpine.scrollTop : 0;
       const prevHeight = coreEl.offsetHeight;
-      if (prevHeight > 0) coreEl.style.minHeight = `${prevHeight}px`;
+      if (coreEl.style && prevHeight > 0) coreEl.style.minHeight = `${prevHeight}px`;
       coreEl.dataset.tlHash = coreHash;
       coreEl.innerHTML = nextCoreHtml;
-      coreEl.style.minHeight = '';
+      if (coreEl.style) coreEl.style.minHeight = '';
       const nextSpine = coreEl.querySelector('.live-spine-list');
       if (nextSpine) {
         if (prevAtBottom) nextSpine.scrollTop = nextSpine.scrollHeight;

@@ -1,5 +1,5 @@
 import { createVeniceCatalog, isCatalogModel, veniceEndpoint } from './venice-catalog.mjs';
-import { APP_VERSION } from './version.mjs';
+import { APP_VERSION, APP_COMMIT } from './version.mjs';
 import { VISUALIZER_CSP } from './visualizer.mjs';
 import http from 'node:http';
 import { createPromptCommands, revisePromptCommand, generateHomeWidget, fetchWidgetData } from './prompt-commands.mjs';
@@ -301,7 +301,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       if(req.method==='GET' && url.pathname==='/api/health') {
         if (!sessionReady) return send(res, 503, { error: 'Local session initializing' });
-        return send(res,200,{app:'g0dc0d3',version:APP_VERSION,authRequired:auth,acp:true,desktopWorktrees:true,chatWorktrees:true,patchRequestPreview:true,veniceCatalog:true});
+        return send(res,200,{app:'g0dc0d3',version:APP_VERSION,commit:APP_COMMIT,authRequired:auth,acp:true,desktopWorktrees:true,chatWorktrees:true,patchRequestPreview:true,veniceCatalog:true});
       }
       if(req.method==='POST' && url.pathname==='/api/session') {
         const now = Date.now();
@@ -496,7 +496,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             connectedApiProviders,
             localProviders:localProviderList,
             tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).filter(task=>!task.crewMember).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
-            fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary,northstarSummary,twinState,autopilotSummary,autopilotSettings:autopilot.getSettings(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta,modelBrands:MODEL_BRANDS
+            fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,commit:APP_COMMIT,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary,northstarSummary,twinState,autopilotSummary,autopilotSettings:autopilot.getSettings(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta,modelBrands:MODEL_BRANDS
           };
           const rawJson = JSON.stringify(statePayload);
           const etag = `W/"${createHash('sha256').update(rawJson).digest('hex').slice(0, 20)}"`;
@@ -891,7 +891,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, runtime.broker.browser.getStatus(taskId));
         }
       }
-      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|todos-clear|fork|transcript|commit|title|retitle|file|autopilot))?$/);
+      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|outbound-request|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|todos-clear|fork|transcript|commit|title|retitle|file|autopilot))?$/);
       if(match) {
         const id=decodeURIComponent(match[1]);
         const action=match[2];
@@ -942,6 +942,10 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,200,redact({task,events:runtime.getEvents(id),operations:runtime.getOperations(id),crews,exportNote:'Recognized credentials redacted. Review source and logs before sharing; arbitrary secrets may remain.'}));
         }
         if(req.method==='GET'&&action==='prompt')return send(res,200,redact(inspectPrompt(await runtime.contextForTask(id))));
+        if(req.method==='GET'&&action==='outbound-request') {
+          runtime.getTask(id);
+          return send(res,200,redact({version:APP_VERSION,commit:APP_COMMIT,taskId:id,request:runtime.getLastOutboundRequest(id)}));
+        }
         if(req.method==='PATCH'&&action==='execution')return send(res,200,{task:publicTask(runtime.updateExecution(id,await readBody(req)),runtime)});
         if(req.method==='PATCH'&&action==='checks'){const body=await readBody(req);return send(res,200,{task:publicTask(runtime.updateChecks(id,body.checks),runtime)});}
         if(req.method==='PATCH'&&action==='persona'){const body=await readBody(req);return send(res,200,{task:publicTask(runtime.updatePersona(id,body.persona),runtime)});}
@@ -1242,14 +1246,18 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,201,result);
         }
         if(req.method==='POST'&&['run','pause','resume','cancel','accept'].includes(action)) {
-          await readBody(req);
+          const body=await readBody(req);
           if(['run','resume','accept'].includes(action))runtime.crew.assertIdle(id);
           if(['run','resume','accept'].includes(action)&&runtime.sourceChanges.busy(id))return send(res,409,{error:'Source changes are still settling.',code:'SOURCE_BUSY'});
           if(action==='run')run(id);
-          else if(action==='resume'){await runtime.resume(id);run(id);}
+          else if(action==='resume'){await runtime.resume(id,{increaseBudget:body?.increaseBudget===true,...(Number.isInteger(body?.maxCalls)?{maxCalls:body.maxCalls}:{})});run(id);}
           else await runtime[action](id);
           return send(res,200,{task:publicTask(runtime.getTask(id),runtime)});
         }
+      }
+      if(req.method==='GET'&&url.pathname==='/api/diagnostics/outbound-request') {
+        const taskId = url.searchParams.get('taskId') || null;
+        return send(res,200,redact({version:APP_VERSION,commit:APP_COMMIT,...(taskId?{taskId}:{}),request:runtime.getLastOutboundRequest(taskId)}));
       }
       if(req.method==='GET'&&url.pathname==='/api/bench')return send(res,200,benchmark);
       if(req.method==='POST'&&url.pathname==='/api/bench') {

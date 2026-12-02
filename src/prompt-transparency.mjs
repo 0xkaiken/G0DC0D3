@@ -260,7 +260,7 @@ function toolCategory(name) {
   return 'Agents & Tasks';
 }
 
-function validateParametersSchema(schema, toolName) {
+function validateParametersSchema(schema, toolName, canonicalParameters = null) {
   if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
     throw fault('INVALID_TOOL_SCHEMA', `Tool "${toolName}" parameters must be a JSON Schema object.`);
   }
@@ -272,6 +272,33 @@ function validateParametersSchema(schema, toolName) {
   }
   if (schema.required !== undefined && (!Array.isArray(schema.required) || schema.required.some(k => typeof k !== 'string'))) {
     throw fault('INVALID_TOOL_SCHEMA', `Tool "${toolName}" parameters.required must be an array of strings.`);
+  }
+  if (canonicalParameters && typeof canonicalParameters === 'object') {
+    const canonProps = canonicalParameters.properties && typeof canonicalParameters.properties === 'object' ? canonicalParameters.properties : {};
+    const canonStrict = canonicalParameters.additionalProperties === false;
+    if (canonStrict && schema.additionalProperties === true) {
+      throw fault('INVALID_TOOL_SCHEMA', `Tool "${toolName}" override cannot enable additionalProperties when the broker schema forbids them.`);
+    }
+    for (const [propName, propSpec] of Object.entries(schema.properties)) {
+      if (canonStrict && !Object.hasOwn(canonProps, propName)) {
+        throw fault('INVALID_TOOL_SCHEMA', `Tool "${toolName}" override advertises unknown argument "${propName}" that the broker rejects.`);
+      }
+      if (Object.hasOwn(canonProps, propName) && propSpec && typeof propSpec === 'object') {
+        const canonType = canonProps[propName]?.type;
+        const ovType = propSpec.type;
+        const typeCompatible = !canonType || !ovType || canonType === ovType || (canonType === 'number' && ovType === 'integer');
+        if (!typeCompatible) {
+          throw fault('INVALID_TOOL_SCHEMA', `Tool "${toolName}" argument "${propName}" type "${ovType}" is incompatible with broker type "${canonType}".`);
+        }
+      }
+    }
+    const canonRequired = Array.isArray(canonicalParameters.required) ? canonicalParameters.required : [];
+    const ovRequired = new Set(Array.isArray(schema.required) ? schema.required : []);
+    for (const reqKey of canonRequired) {
+      if (!Object.hasOwn(schema.properties, reqKey) || !ovRequired.has(reqKey)) {
+        throw fault('INVALID_TOOL_SCHEMA', `Tool "${toolName}" override must keep broker-required argument "${reqKey}".`);
+      }
+    }
   }
   const serialized = JSON.stringify(schema);
   if (serialized.length > 32768) {
@@ -347,7 +374,7 @@ export function normalizeTransparencyConfig(input = {}, previous = DEFAULT_TRANS
           if (patch.parameters === null) {
             delete entry.parameters;
           } else {
-            const clean = validateParametersSchema(patch.parameters, name);
+            const clean = validateParametersSchema(patch.parameters, name, canonical.parameters);
             if (JSON.stringify(clean) === JSON.stringify(canonical.parameters)) delete entry.parameters;
             else entry.parameters = clean;
           }
@@ -389,10 +416,18 @@ export function applyToolOverrides(tools = [], config = null) {
     const ov = overrides[tool.name];
     if (!ov) { out.push(tool); continue; }
     if (ov.enabled === false) continue;
+    let safeParameters = null;
+    if (ov.parameters && typeof ov.parameters === 'object') {
+      try {
+        safeParameters = validateParametersSchema(ov.parameters, tool.name, tool.parameters);
+      } catch {
+        safeParameters = null;
+      }
+    }
     out.push({
       ...tool,
       ...(typeof ov.description === 'string' && ov.description.trim() ? { description: ov.description } : {}),
-      ...(ov.parameters && typeof ov.parameters === 'object' ? { parameters: ov.parameters } : {}),
+      ...(safeParameters ? { parameters: safeParameters } : {}),
     });
   }
   return out;
@@ -524,6 +559,13 @@ export function buildCatalogSystemPrompt(context, { enableTools = true } = {}) {
   }
   const memoryBlock = !context?.task?.fixtureId ? formatPersistentMemoryBlock(context?.memories) : '';
   if (memoryBlock) systemContent += memoryBlock;
+  const rawConstraints = Array.isArray(context?.task?.constraints) ? context.task.constraints : [];
+  const taskConstraints = [...new Set(rawConstraints
+    .filter(c => typeof c === 'string' && c.trim())
+    .map(c => c.trim().slice(0, 800)))].slice(0, 20);
+  if (taskConstraints.length) {
+    systemContent += `\n\n[Owner Task Constraints — binding requirements]\n${taskConstraints.map(c => `- ${c}`).join('\n')}`;
+  }
   return applySystemEnvelope(systemContent, transparency);
 }
 
