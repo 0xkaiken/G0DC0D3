@@ -130,3 +130,33 @@ function renderDocumentPreview(pane, name, source, { full = false } = {}) {
     pane.append(note);
   }
 }
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('keydown', (event) => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+    if (String(event.key || '').toLowerCase() !== 'a') return;
+    const activeEl = document.activeElement;
+    if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable)) return;
+
+    const findScopedBox = (node) => {
+      const el = node && node.nodeType === 1 ? node : node?.parentElement;
+      return el?.closest?.('.file-code, pre[aria-label], .code-block pre') || null;
+    };
+
+    const sel = typeof window.getSelection === 'function' ? window.getSelection() : null;
+    let targetBox = findScopedBox(activeEl) || findScopedBox(sel?.anchorNode);
+    if (!targetBox) {
+      const filesPanel = document.getElementById('panel-files');
+      if (filesPanel && !filesPanel.classList.contains('hidden')) {
+        targetBox = filesPanel.querySelector('.file-code');
+      }
+    }
+    if (!targetBox || !sel || typeof document.createRange !== 'function') return;
+
+    event.preventDefault();
+    const range = document.createRange();
+    range.selectNodeContents(targetBox);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+}
