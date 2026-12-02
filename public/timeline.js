@@ -1001,19 +1001,33 @@ function renderTimeline(events, total, task) {
     }
   };
 
-  const existingChildren = [...historyEl.children];
+  // Keyed reconciliation by tlHash: when older messages slide off the top of the 200-event window,
+  // surviving message DOM nodes are reused in-place (preserving selection, <details> state, and scroll anchor)
+  // instead of tearing down and rebuilding every node on index shift.
+  const existingPool = new Map();
+  for (const child of [...historyEl.children]) {
+    const h = child.dataset.tlHash;
+    if (h) {
+      let q = existingPool.get(h);
+      if (!q) { q = []; existingPool.set(h, q); }
+      q.push(child);
+    }
+  }
+  const desiredNodes = [];
+  const reusedSet = new Set();
   for (let i = 0; i < renderedMessages.length; i++) {
     const html = renderedMessages[i];
     const isPlanCard = isPlanReview && i === lastAssistantIdx;
-    // Decouple filesSig from historical message replacement so creating/deleting a file never replaces
-    // untouched message DOM nodes or drops active user text selection; instead linkify incrementally in-place.
     const hash = `${isPlanCard ? 'P' : 'N'}:${quickHash(html)}`;
-    const prev = existingChildren[i];
-    if (prev && prev.dataset.tlHash === hash) {
-      if (prev.dataset.tlFilesSig !== filesSig) {
-        prev.dataset.tlFilesSig = filesSig;
-        if (knownFiles.size) enhanceMessageNode(prev, isPlanCard);
+    const q = existingPool.get(hash);
+    const reused = q?.length ? q.shift() : null;
+    if (reused) {
+      reusedSet.add(reused);
+      if (reused.dataset.tlFilesSig !== filesSig) {
+        reused.dataset.tlFilesSig = filesSig;
+        if (knownFiles.size) enhanceMessageNode(reused, isPlanCard);
       }
+      desiredNodes.push(reused);
       continue;
     }
     const tpl = document.createElement('template');
@@ -1023,11 +1037,15 @@ function renderTimeline(events, total, task) {
     nextNode.dataset.tlHash = hash;
     nextNode.dataset.tlFilesSig = filesSig;
     enhanceMessageNode(nextNode, isPlanCard);
-    if (prev) historyEl.replaceChild(nextNode, prev);
-    else historyEl.appendChild(nextNode);
+    desiredNodes.push(nextNode);
   }
-  while (historyEl.children.length > renderedMessages.length) {
-    historyEl.lastElementChild.remove();
+  for (const child of [...historyEl.children]) {
+    if (!reusedSet.has(child)) child.remove();
+  }
+  for (let i = 0; i < desiredNodes.length; i++) {
+    const node = desiredNodes[i];
+    const cur = historyEl.children[i];
+    if (cur !== node) historyEl.insertBefore(node, cur || null);
   }
 
   if (messages.__liveActive) {

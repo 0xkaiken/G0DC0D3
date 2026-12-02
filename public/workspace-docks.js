@@ -1264,6 +1264,24 @@ function renderSelected(data, force = false, opts = {}) {
   const scroller = $('#task-content');
   const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 95;
   const oldScroll = scroller.scrollTop;
+  // When user is scrolled up reading older history, anchor to the first visible message node
+  // so sliding-window evictions at the top of #timeline-history never shift their reading position.
+  let scrollAnchorNode = null;
+  let scrollAnchorOffset = 0;
+  if (!taskChanged && !opts.scrollToBottom && currentTab === 'timeline' && (!autoFollowPinned || !nearBottom)) {
+    const historyEl = $('#timeline-history');
+    if (historyEl && historyEl.children.length) {
+      const scrollerTop = scroller.getBoundingClientRect().top;
+      for (const child of historyEl.children) {
+        const r = child.getBoundingClientRect();
+        if (r.bottom > scrollerTop + 8) {
+          scrollAnchorNode = child;
+          scrollAnchorOffset = r.top - scrollerTop;
+          break;
+        }
+      }
+    }
+  }
   detailSignature = signature;
   const provider = providerById(task.providerId);
   setText('#selected-id', task.id.slice(0, 12));
@@ -1333,6 +1351,10 @@ function renderSelected(data, force = false, opts = {}) {
     restoreTaskScroll(task.id, scroller);
   } else if (currentTab === 'timeline' && autoFollowPinned && nearBottom && !recentUpward) {
     scroller.scrollTop = scroller.scrollHeight;
+  } else if (scrollAnchorNode && scrollAnchorNode.isConnected) {
+    const nextOffset = scrollAnchorNode.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    const delta = nextOffset - scrollAnchorOffset;
+    if (Math.abs(delta) > 1) scroller.scrollTop += delta;
   } else if (!activelyScrolling && Math.abs(scroller.scrollTop - oldScroll) > 1) {
     scroller.scrollTop = oldScroll;
   }
