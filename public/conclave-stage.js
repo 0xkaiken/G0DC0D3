@@ -16,6 +16,23 @@
     default: '#c084fc',
   };
 
+  const ROLE_COLORS_LIGHT = {
+    explore: '#1d4ed8', builder: '#047857', designer: '#be185d', reviewer: '#6d28d9',
+    analyst: '#0e7490', strategist: '#92400e', uncensored: '#be185d', solver: '#047857',
+    challenger: '#92400e', verifier: '#0f766e', judge: '#92400e', default: '#7e22ce',
+  };
+
+  function roleColorForTheme(role, light = document.documentElement.dataset.theme === 'light') {
+    const colors = light ? ROLE_COLORS_LIGHT : ROLE_COLORS;
+    return colors[String(role || '').toLowerCase()] || colors.default;
+  }
+
+  function hasActiveStageMotion(data) {
+    return (data?.workers || []).some(worker => STATUS_META[worker.status]?.active) ||
+      ['drafting', 'grading'].includes(data?.arena?.status) ||
+      (data?.worktreeRace?.candidates || []).some(candidate => ['queued', 'running', 'generating'].includes(candidate.status));
+  }
+
   const CONCLAVE_MODES = [
     { id: 'parallel', label: 'Parallel Squad', hint: 'Specialists tackle distinct angles concurrently, then the lead synthesizes one cohesive deliverable.' },
     { id: 'critique', label: 'Draft & Critique', hint: 'Lead specialist builds or drafts while reviewers stress-test edge cases, logic, and polish.' },
@@ -51,7 +68,7 @@
     streaming:  { label: 'Streaming',  tone: 'violet', active: true },
     tool:       { label: 'Tool',       tone: 'amber',  active: true },
     recovering: { label: 'GODMODƎ',    tone: 'gold',   active: true },
-    completed:  { label: 'Verified',   tone: 'sage',   active: false },
+    completed:  { label: 'Completed',   tone: 'sage',   active: false },
     failed:     { label: 'Failed',     tone: 'coral',  active: false },
     paused:     { label: 'Paused',     tone: 'amber',  active: false },
     queued:     { label: 'Queued',     tone: 'muted',  active: false },
@@ -69,10 +86,10 @@
       muted: cs.getPropertyValue('--text-muted').trim() || (isLight ? '#646873' : '#8d92a0'),
       violet: cs.getPropertyValue('--violet').trim() || (isLight ? '#6d28d9' : '#a78bfa'),
       sage: cs.getPropertyValue('--sage').trim() || (isLight ? '#15803d' : '#4ade80'),
-      amber: '#f59e0b',
-      gold: '#fbbf24',
-      coral: '#f87171',
-      blue: '#60a5fa',
+      amber: isLight ? '#92400e' : '#f59e0b',
+      gold: isLight ? '#92400e' : '#fbbf24',
+      coral: isLight ? '#b91c1c' : '#f87171',
+      blue: isLight ? '#1d4ed8' : '#60a5fa',
     };
   }
 
@@ -179,7 +196,8 @@
 
 
   function drawRadarChart(canvas, stats, { compact = false } = {}) {
-    if (!canvas || !stats?.radar) return;
+    if (!canvas) return;
+    stats = { ...stats, radar: stats?.radar || {} };
     const w = compact ? 92 : 196;
     const h = compact ? 84 : 176;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -188,6 +206,7 @@
       canvas.height = Math.round(h * dpr);
     }
     const ctx = canvas.getContext('2d');
+    if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
@@ -239,8 +258,16 @@
       ctx.font = compact ? '600 7.5px ui-monospace, SFMono-Regular, monospace' : '600 9px ui-monospace, SFMono-Regular, monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(compact ? ax.label.slice(0, 3) : `${ax.label} ${stats.radar[ax.key] ?? 0}`, lx, ly);
+      ctx.fillText(compact ? ax.label.slice(0, 3) : `${ax.label} ${Number.isFinite(stats.radar[ax.key]) ? stats.radar[ax.key] : 'N/A'}`, lx, ly);
     });
+
+    // Missing capability data is unknown, never an invented 70/100 score.
+    if (axes.some(ax => !Number.isFinite(stats.radar[ax.key]))) {
+      ctx.fillStyle = pal.muted;
+      ctx.font = compact ? '600 8px system-ui' : '500 11px system-ui';
+      ctx.fillText(compact ? 'N/A' : 'Incomplete data', cx, cy);
+      return;
+    }
 
     // Data polygon
     const fillTone = stats.overall >= 92 ? (pal.isLight ? 'rgba(217, 119, 6, 0.24)' : 'rgba(251, 191, 36, 0.24)')
@@ -249,7 +276,7 @@
 
     ctx.beginPath();
     axes.forEach((ax, i) => {
-      const val = Math.max(12, Math.min(100, Number(stats.radar[ax.key] ?? 70))) / 100;
+      const val = Math.max(0, Math.min(100, Number(stats.radar[ax.key]))) / 100;
       const ang = -Math.PI / 2 + (i * Math.PI * 2) / n;
       const x = cx + Math.cos(ang) * radius * val;
       const y = cy + Math.sin(ang) * radius * val;
@@ -265,7 +292,7 @@
 
     // Glowing vertices
     axes.forEach((ax, i) => {
-      const val = Math.max(12, Math.min(100, Number(stats.radar[ax.key] ?? 70))) / 100;
+      const val = Math.max(0, Math.min(100, Number(stats.radar[ax.key]))) / 100;
       const ang = -Math.PI / 2 + (i * Math.PI * 2) / n;
       const x = cx + Math.cos(ang) * radius * val;
       const y = cy + Math.sin(ang) * radius * val;
@@ -277,19 +304,33 @@
   }
 
 
+  function fitCanvasText(ctx, value, maxWidth) {
+    const text = String(value ?? '');
+    if (ctx.measureText(text).width <= maxWidth) return text;
+    const chars = Array.from(text);
+    let low = 0, high = chars.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (ctx.measureText(chars.slice(0, mid).join('') + '…').width <= maxWidth) low = mid;
+      else high = mid - 1;
+    }
+    return ctx.measureText('…').width <= maxWidth ? chars.slice(0, low).join('') + '…' : '';
+  }
+
   function createStageDrawers(env) {
     const { fmtMs, shortModel, roleColor, statusInfo, resolveWorkerTimes, getEffectiveData, raceStateKey } = env;
-  function prepCanvas(canvas) {
+  function prepCanvas(canvas, contentHeight = null) {
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
     const w = Math.max(260, Math.round(rect.width));
-    const h = Math.max(220, Math.round(rect.height));
+    const h = contentHeight ?? Math.max(220, Math.round(rect.height));
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
     }
     const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     return { ctx, w, h };
   }
@@ -302,7 +343,11 @@
   function drawStage() {
     const { currentTaskId, data, selectedWorkerId, hoveredWorkerId, animPhase, blindMode, blindRevealedRaces, stageHitTargets, timelineHitTargets } = env.getCtx();
     const canvas = document.getElementById('conclave-canvas');
-    const prep = prepCanvas(canvas);
+    const stageData = getEffectiveData();
+    const columns = Math.max(2, Math.min(4, Math.floor((canvas?.getBoundingClientRect().width || 360) / 180)));
+    const crowded = (stageData?.workers?.length || 0) > 6;
+    const raceHeight = stageData?.mode === 'arena' ? Math.max(2, Math.min(4, stageData.arena?.contenders?.length || 0)) * 108 + 120 : 410;
+    const prep = prepCanvas(canvas, crowded ? Math.ceil(stageData.workers.length / columns) * 124 + 140 : raceHeight);
     if (!prep) return;
     const { ctx, w, h } = prep;
     const pal = themePalette();
@@ -331,6 +376,7 @@
       drawArenaRace(ctx, w, h, pal, viewData.arena);
       return;
     }
+    canvas.setAttribute?.('aria-label', 'Worker constellation. Select workers using the buttons below.');
     if (viewData?.mode === 'diff_race' && viewData?.worktreeRace) {
       drawDiffRace(ctx, w, h, pal, viewData.worktreeRace);
       return;
@@ -338,9 +384,9 @@
 
     const cx = w * 0.5;
     const hasTicker = (viewData?.mode === 'swarm' || viewData?.mode === 'crew') && (viewData?.workers || []).length > 0;
-    const cy = viewData?.mode === 'standby' ? h * 0.35 : hasTicker ? h * 0.38 : h * 0.48;
+    const cy = crowded ? 48 : h * 0.48;
     const rx = Math.min(w * 0.33, 215);
-    const ry = Math.min(h * (hasTicker ? 0.25 : 0.31), hasTicker ? 132 : 148);
+    const ry = Math.max(24, Math.min(cy - 58, h - cy - 80, 132));
 
     // Latent-space harmonic resonance ripples & soft ambient stardust
     ctx.save();
@@ -378,13 +424,13 @@
     const standbyDrift = workers[0]?.ghost ? Math.sin(animPhase * 0.35) * 0.08 : 0;
     workers.forEach((wk, i) => {
       const angle = -Math.PI / 2 + standbyDrift + (i * Math.PI * 2) / Math.max(1, count);
-      const x = cx + Math.cos(angle) * rx;
-      const y = cy + Math.sin(angle) * ry;
+      const x = crowded ? (i % columns + 0.5) * w / columns : cx + Math.cos(angle) * rx;
+      const y = crowded ? 150 + Math.floor(i / columns) * 124 : cy + Math.sin(angle) * ry;
       coords.set(wk.workerId, { x, y, angle });
     });
 
     // Soft inter-agent latent attention web (links active peers gently)
-    if (!workers[0]?.ghost && workers.length >= 2) {
+    if (!workers[0]?.ghost && workers.length >= 2 && !crowded) {
       ctx.save();
       ctx.strokeStyle = pal.isLight ? 'rgba(109, 40, 217, 0.09)' : 'rgba(167, 139, 250, 0.12)';
       ctx.lineWidth = 1;
@@ -796,11 +842,14 @@
     const judgeX = w - 80;
     const trackW = Math.max(130, judgeX - leftX - 46);
     const laneColors = [pal.violet, pal.blue, '#2dd4bf', '#f472b6'];
-    const cardH = n >= 4 ? 64 : n === 3 ? 72 : 82;
-    const gap = n >= 4 ? 10 : 14;
+    const cardH = 96;
+    const gap = 12;
     const totalH = n * cardH + (n - 1) * gap;
-    const topStart = Math.max(46, (h - 76 - totalH) / 2 + 14);
+    const topStart = 46;
     const centerY = topStart + totalH / 2;
+
+    const accessible = contenders.map(c => `${hideNames ? `Contender ${c.slot}` : `${c.slot}: ${c.label}`}, ${c.status}${c.grade ? `, score ${c.grade.total} of 15` : ''}`).join('; ');
+    document.getElementById('conclave-canvas')?.setAttribute?.('aria-label', `Conclave race. ${accessible}. ${arena.note || ''} Full details are also available in Cards.`);
 
     // Header title inside stage
     ctx.save();
@@ -812,7 +861,7 @@
 
     contenders.forEach((c, idx) => {
       const cardTop = topStart + idx * (cardH + gap);
-      const ly = cardTop + (n >= 4 ? 26 : 32);
+      const ly = cardTop + 48;
       const done = c.status === 'completed';
       const failed = c.status === 'declined' || c.status === 'failed';
       const gradeRevealed = c._replayGradeRevealed !== undefined ? c._replayGradeRevealed : Boolean(c.grade);
@@ -833,19 +882,19 @@
 
       // Label above track
       ctx.fillStyle = pal.text;
-      ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.textAlign = 'left';
       const displayLabel = hideNames ? `Contender ${c.slot}` : `${c.slot} · ${c.label}`;
-      ctx.fillText(`${c.isWinner ? '♛ ' : ''}${displayLabel}`, leftX, ly - 11);
+      ctx.fillText(fitCanvasText(ctx, `${c.isWinner ? '♛ ' : ''}${displayLabel}`, trackW), leftX, cardTop + 20);
 
       // Duration / Score right-aligned
       ctx.fillStyle = c.isWinner ? pal.gold : pal.muted;
-      ctx.font = '600 10.5px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = '500 11px ui-monospace, SFMono-Regular, monospace';
       ctx.textAlign = 'right';
-      const rightTxt = (c.grade && gradeRevealed)
+      const rightTxt = failed ? (c.status === 'declined' ? 'DECLINED' : 'FAILED') : (c.grade && gradeRevealed)
         ? `${c.grade.total}/15 · ${fmtMs(c.durationMs)}`
         : (done ? `READY · ${fmtMs(c.durationMs)}` : 'DRAFTING…');
-      ctx.fillText(rightTxt, leftX + trackW, ly - 11);
+      ctx.fillText(fitCanvasText(ctx, rightTxt, trackW), leftX + trackW, cardTop + 37);
 
       // Track rail
       ctx.fillStyle = pal.isLight ? 'rgba(24,25,27,0.08)' : 'rgba(255,255,255,0.08)';
@@ -885,18 +934,19 @@
           ['Clarity', c.grade.clarity]
         ];
         const colW = Math.floor(trackW / 3);
-        const rY = ly + (n >= 4 ? 20 : 23);
+        const rY = cardTop + 73;
         rubrics.forEach(([lbl, val], ri) => {
           const rx0 = leftX + ri * colW;
           ctx.fillStyle = pal.muted;
-          ctx.font = '500 9px ui-monospace, SFMono-Regular, monospace';
+          ctx.font = '500 10px -apple-system, BlinkMacSystemFont, sans-serif';
           ctx.textAlign = 'left';
-          ctx.fillText(`${lbl} ${val}/5`, rx0, rY);
+          ctx.fillText(fitCanvasText(ctx, lbl, colW - 6), rx0, rY);
+          ctx.fillText(fitCanvasText(ctx, `${val}/5`, colW - 6), rx0, rY + 12);
           ctx.fillStyle = pal.isLight ? 'rgba(24,25,27,0.1)' : 'rgba(255,255,255,0.1)';
-          drawRoundedRect(ctx, rx0, rY + 5, colW - 14, 3.5, 2);
+          drawRoundedRect(ctx, rx0, rY + 16, colW - 14, 3.5, 2);
           ctx.fill();
           ctx.fillStyle = color;
-          drawRoundedRect(ctx, rx0, rY + 5, ((colW - 14) * Math.max(0, Math.min(5, val))) / 5, 3.5, 2);
+          drawRoundedRect(ctx, rx0, rY + 16, ((colW - 14) * Math.max(0, Math.min(5, val))) / 5, 3.5, 2);
           ctx.fill();
         });
       } else {
@@ -904,7 +954,7 @@
         ctx.fillStyle = pal.muted;
         ctx.font = '500 9px ui-monospace, SFMono-Regular, monospace';
         ctx.textAlign = 'left';
-        ctx.fillText(done ? 'Submitted blindly to Judge — awaiting rubric scores…' : 'Streaming independent draft in isolated lane…', leftX, ly + 22);
+        ctx.fillText(fitCanvasText(ctx, failed ? 'No draft submitted.' : done ? 'Awaiting rubric scores…' : 'Draft in progress…', trackW), leftX, ly + 27);
       }
       ctx.restore();
     });
@@ -941,7 +991,7 @@
     if (arena.judge?.label) {
       ctx.fillStyle = pal.muted;
       ctx.font = '500 9.5px -apple-system, BlinkMacSystemFont, sans-serif';
-      ctx.fillText(hideNames ? 'Blind Judge' : shortModel(arena.judge.label).slice(0, 14), judgeX, jy + 46);
+      ctx.fillText(fitCanvasText(ctx, hideNames ? 'Blind Judge' : arena.judge.label, 100), judgeX, jy + 46);
     }
 
     // Verdict / live phase banner neatly anchored below all lanes
@@ -956,9 +1006,9 @@
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = arena.winnerId ? pal.gold : pal.text;
-      ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.font = '500 12px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(arena.note.slice(0, 96), w / 2, bannerY + 1, Math.max(120, bannerW - 20));
+      ctx.fillText(fitCanvasText(ctx, arena.note, Math.max(120, bannerW - 20)), w / 2, bannerY + 1);
     }
     ctx.restore();
   }
@@ -972,7 +1022,7 @@
     if (emptyEl) emptyEl.classList.toggle('hidden', workers.length > 0);
     if (canvas) canvas.classList.toggle('hidden', workers.length === 0);
     if (!workers.length) return;
-    const prep = prepCanvas(canvas);
+    const prep = prepCanvas(canvas, 28 + workers.length * 42 + 16);
     if (!prep) return;
     const { ctx, w, h } = prep;
     const pal = themePalette();
@@ -1002,7 +1052,6 @@
 
     times.forEach(({ wk, s, e }, idx) => {
       const y = topPad + idx * rowH;
-      if (y + rowH > h) return;
       const st = statusInfo(wk.status);
       const x1 = labelW + ((s - minT) / span) * barAreaW;
       const fullBw = Math.max(24, ((e - s) / span) * barAreaW);
@@ -1070,6 +1119,10 @@
 
   window.__G0DConclaveStage = {
     ROLE_COLORS,
+    ROLE_COLORS_LIGHT,
+    roleColorForTheme,
+    hasActiveStageMotion,
+    fitCanvasText,
     CONCLAVE_MODES,
     LONG_FORM_TEMPLATES,
     DEFAULT_STARTER_AGENTS,

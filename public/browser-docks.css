@@ -2107,3 +2107,58 @@ body.browser-open.sidebar-collapsed .browser-dock { grid-column: 2; }
   max-height: 220px;
 }
 
+
+/* Keep the visual stage decorative; real status and controls remain readable. */
+.conclave-dock .conclave-stage-view { overflow-y: auto; }
+.conclave-dock .conclave-canvas {
+  flex: 0 0 auto;
+  width: 100%;
+  height: auto;
+  min-height: 410px;
+}
+.conclave-dock .conclave-live-ticker {
+  position: static;
+  flex: 0 0 auto;
+  margin: 4px 14px 12px;
+  max-height: 220px;
+  backdrop-filter: none;
+  background: var(--panel);
+}
+.conclave-dock .conclave-legend {
+  position: static;
+  flex: 0 0 auto;
+  margin: 0 14px 12px;
+  gap: 8px 12px;
+}
+.conclave-dock .conclave-round-banner { order: -1; flex-shrink: 0; margin-top: 10px; }
+.conclave-dock .conclave-timeline-canvas { flex: 0 0 auto; height: auto; min-height: 0; }
+.conclave-timeline-workers { display: grid; gap: 5px; margin-bottom: 12px; flex-shrink: 0; }
+.conclave-dock .plt-row { min-height: 34px; }
+.conclave-dock .plt-row:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
+.conclave-dock .conclave-header-controls { min-width: 0; }
+.conclave-dock .conclave-lenses { overflow-x: auto; }
+.conclave-dock .conclave-lens { min-height: 32px; }
+:root[data-theme="light"] .conclave-dock .tone-amber,
+:root[data-theme="light"] .conclave-dock .tone-gold,
+:root[data-theme="light"] .conclave-dock .tone-amber .plt-phase,
+:root[data-theme="light"] .conclave-dock .tone-gold .plt-phase { color: #92400e; }
+:root[data-theme="light"] .conclave-dock .tone-sage,
+:root[data-theme="light"] .conclave-dock .tone-sage .plt-phase { color: #047857; }
+:root[data-theme="light"] .conclave-dock .tone-coral,
+:root[data-theme="light"] .conclave-dock .tone-coral .plt-phase { color: #b91c1c; }
+@media (max-width: 640px) {
+  .conclave-dock .conclave-header { flex-wrap: wrap; gap: 8px; }
+  .conclave-dock .conclave-title-wrap { flex: 1 1 100%; }
+  .conclave-dock .conclave-header-controls { flex: 1 1 100%; }
+  .conclave-dock .conclave-lenses { flex: 1; }
+  .conclave-dock .conclave-lens { flex: 1; padding: 4px 6px; }
+  .conclave-dock .plt-row { grid-template-columns: 8px minmax(0, 1fr) auto; }
+  .conclave-dock .plt-phase { grid-column: 2; grid-row: 2; justify-self: start; }
+  .conclave-dock .plt-thought { grid-column: 2 / -1; grid-row: 3; }
+  .conclave-dock .plt-time { grid-column: 3; grid-row: 1; }
+  .conclave-dock .conclave-approval-strip { flex-wrap: wrap; }
+  .conclave-dock .conclave-approval-copy { flex-wrap: wrap; overflow-wrap: anywhere; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .conclave-dock .plt-dot.is-pulsing { animation: none; }
+}
