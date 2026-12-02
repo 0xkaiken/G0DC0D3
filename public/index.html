@@ -95,6 +95,10 @@
       <button type="button" id="open-worktrees" class="sidebar-link godcode-only"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="4.5" r="2"/><circle cx="6" cy="15.5" r="2"/><circle cx="14.5" cy="7.5" r="2"/><path d="M6 6.5v7M14.5 9.5c0 2.8-2.5 3.8-8.5 3.8"/></svg><span>Git Worktrees</span></button>
       <button type="button" class="sidebar-link command-trigger" id="command-open" aria-haspopup="dialog" aria-expanded="false" aria-keyshortcuts="Meta+K Control+K"><svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><span>Search</span><kbd>⌘ K</kbd></button>
       <input id="task-search" type="search" class="hidden" placeholder="Search tasks" aria-label="Find a task" tabindex="-1">
+      <details class="approval-inbox hidden" id="global-approval-bar">
+        <summary class="sidebar-link"><span>Approvals</span><span class="number-badge" id="approval-inbox-count">0</span></summary>
+        <div class="approval-inbox-list" id="approval-inbox-list" aria-label="Pending approvals"></div>
+      </details>
       <div class="sidebar-section-title"><span id="sidebar-list-label">Chats</span><span id="task-count" class="number-badge">0</span></div>
       <div class="sidebar-filter-bar hidden" id="sidebar-filter-bar" role="tablist" aria-label="Filter conversations"><button type="button" class="sidebar-filter-btn active" data-sidebar-filter="all" role="tab" aria-selected="true">All</button><button type="button" class="sidebar-filter-btn" data-sidebar-filter="chats" role="tab" aria-selected="false">Chats</button><button type="button" class="sidebar-filter-btn" data-sidebar-filter="projects" role="tab" aria-selected="false">Projects</button></div>
       <div class="task-list" id="task-list"><p class="sidebar-empty">Opening your workspace…</p></div>
@@ -118,7 +122,6 @@
 
     <main id="main-content" class="workspace" tabindex="-1">
       <div class="inline-error hidden" id="global-error" role="alert"></div>
-      <div class="global-approval-bar hidden" id="global-approval-bar" role="alert" aria-live="assertive"></div>
       <div class="workspace-notice hidden" id="workspace-expired" role="status">This workspace has expired. The conversation is read-only.</div>
       <div class="workspace-loading" id="initial-loading"><span class="spinner"></span><p>Opening the workspace</p></div>
       <section class="loops-view hidden" id="loops-view" aria-label="Loops hub"></section>
@@ -241,7 +244,7 @@
         <div id="autopilot-live-banner" class="autopilot-live-banner hidden" role="region" aria-label="Conversation Autopilot status"></div>
         <form id="composer-form" class="composer-form">
           <div id="composer-splitter" class="panel-splitter-h composer-splitter" role="separator" aria-orientation="horizontal" aria-label="Resize message input" title="Drag up or down to resize input · Double-click to auto-size" tabindex="0"></div>
-          <div class="conversation-controls"><label id="composer-delivery-label" hidden>While working <select id="composer-delivery" aria-label="Delivery of follow-up messages"><option value="steer">Steer now (preempt)</option><option value="queue">Queue next turn</option><option value="parallel">Parallel (sidecar)</option></select></label><button type="button" class="button button-quiet" id="composer-parameters" aria-haspopup="dialog" aria-expanded="false">Model controls</button><span id="composer-delivery-help"></span></div>
+          <div class="conversation-controls"><label id="composer-delivery-label" hidden>While working <select id="composer-delivery" aria-label="Delivery of follow-up messages"><option value="steer">Send now</option><option value="queue">Add to queue</option><option value="parallel">Ask alongside</option></select></label><button type="button" class="button button-quiet" id="composer-parameters" aria-haspopup="dialog" aria-expanded="false">Model controls</button><span id="composer-delivery-help"></span></div>
           <div class="composer-mentions hidden" id="composer-mentions" role="list" aria-label="Referenced files"></div>
           <div class="composer-attachments hidden" id="composer-attachments" role="list" aria-label="Attached files and images"></div>
           <input type="file" id="composer-image-input" accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.csv,.tsv,.xml,.yaml,.yml,.toml,.ini,.log,.html,.htm,.css,.js,.mjs,.ts,.tsx,.jsx,.py,.rs,.go,.java,.c,.cpp,.h,.swift,.sh,.sql,.pdf" multiple hidden>

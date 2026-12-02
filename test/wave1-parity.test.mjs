@@ -42,7 +42,7 @@ test('55+ languages highlight cleanly with line numbers, wrap/collapse controls,
 
   const nestedMd = ctx.messageMarkdown('- Parent\n  - Child item\n> Quote line 1\n> Quote line 2');
   assert.match(nestedMd, /md-nested-item/);
-  assert.match(nestedMd, /Quote line 1<br>Quote line 2/);
+  assert.match(nestedMd, /Quote line 1\nQuote line 2/);
 
   const richMd = ctx.messageMarkdown('> [!WARNING]\n> Watch out for $\\alpha + \\beta \\leq \\infty$ and $100 prices!\n\n$$E = mc^2$$\n');
   assert.match(richMd, /md-callout callout-warning/);

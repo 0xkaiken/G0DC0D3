@@ -1171,6 +1171,12 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         if(req.method==='PATCH'&&action==='message') {
           const body=await readBody(req);
+          if(body.action === 'send_now') {
+            if(Object.keys(body).some(key=>!['action','messageId','expectedMessage'].includes(key)))throw Object.assign(new Error('Only action, messageId and expectedMessage are accepted when sending a queued message.'),{status:400});
+            const result=runtime.sendQueuedMessageNow(id,body);
+            if(result.start)run(id);
+            return send(res,200,{task:publicTask(runtime.getTask(id),runtime),queued:Boolean(result.queued),preempted:Boolean(result.preempted),duplicate:Boolean(result.duplicate)});
+          }
           if(Object.keys(body).some(key=>!['messageId','message','expectedMessage','direction'].includes(key)))throw new Error('Unknown queued message field.');
           return send(res,200,{task:publicTask(runtime.updateQueuedMessage(id,body),runtime)});
         }

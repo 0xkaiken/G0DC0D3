@@ -13,6 +13,7 @@ import { runCommand } from './runner.mjs';
 import { fileDiff } from './workspaces.mjs';
 import { createGitPatch } from './patch-export.mjs';
 import { detectRefusal } from './routing.mjs';
+import { assertToolCallBatch, MAX_TOOL_BATCH_REPAIRS, toolBatchRepairGuidance } from './tool-batch.mjs';
 
 const SUBAGENT_READ_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'memory.search']);
 const SUBAGENT_WORKTREE_WRITE_TOOLS = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
@@ -233,7 +234,18 @@ function safeDirSegment(raw, fallback = 'item') {
   return clean || fallback;
 }
 
-async function atomicWriteUtf8(workspaceRoot, relativePath, content, mode = 0o600) {
+async function adoptionPreimage(workspaceRoot, relativePath, expectedHash) {
+  const inspected = await scopedPath(workspaceRoot, relativePath, { writing: true, withStat: true });
+  const bytes = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat })
+    .catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+  const actualHash = bytes === null ? null : sha256(bytes);
+  if (actualHash !== expectedHash) throw Object.assign(new Error('Parent file changed while adoption was being prepared.'), {
+    code: 'ADOPT_PREIMAGE_MISMATCH', actualHash,
+  });
+  return inspected.target;
+}
+
+async function atomicWriteUtf8(workspaceRoot, relativePath, content, mode = 0o600, { expectedHash, assertActive } = {}) {
   if (typeof content !== 'string' || content.includes('\0')) {
     throw Object.assign(new Error('File content must be valid UTF-8 without NUL bytes.'), { code: 'INVALID_TOOL' });
   }
@@ -258,7 +270,10 @@ async function atomicWriteUtf8(workspaceRoot, relativePath, content, mode = 0o60
     } finally {
       await handle.close();
     }
-    const verified = await scopedPath(workspaceRoot, relativePath, { writing: true });
+    const verified = expectedHash !== undefined
+      ? await adoptionPreimage(workspaceRoot, relativePath, expectedHash)
+      : await scopedPath(workspaceRoot, relativePath, { writing: true });
+    assertActive?.();
     await fs.rename(tmpFile, verified);
     renamed = true;
     return { target: verified, sha: sha256(content), bytes: Buffer.byteLength(content, 'utf8') };
@@ -419,7 +434,16 @@ function trimSubagentHistory(history) {
   return out;
 }
 
-export async function adoptSubagentWorktree({ runtime, parentTask, session, paths = null, signal = null, epoch = null }) {
+export async function adoptSubagentWorktree(options) {
+  // Share the owner's broker lock: a queued repo mutation must settle before
+  // capturing the parent snapshot, and cannot race this adoption's commit.
+  if (options.runtime?.broker?.serialize && options.parentTask?.id) {
+    return options.runtime.broker.serialize(options.parentTask.id, () => adoptSubagentWorktreeLocked(options));
+  }
+  return adoptSubagentWorktreeLocked(options);
+}
+
+async function adoptSubagentWorktreeLocked({ runtime, parentTask, session, paths = null, signal = null, epoch = null }) {
   if (!session || session.mode !== 'worktree' || !session.worktreeDir || !session.baselineSnapshot) {
     return { ok: false, error: { code: 'NOT_A_WORKTREE', message: 'This subagent did not run in isolated worktree mode.' } };
   }
@@ -449,6 +473,16 @@ export async function adoptSubagentWorktree({ runtime, parentTask, session, path
   const baselineByPath = new Map(session.baselineSnapshot.files.map(f => [f.path, f]));
   const parentByPath = new Map(parentNow.files.map(f => [f.path, f]));
   let abortReason = null;
+  const assertAdoptActive = () => {
+    const reason = checkAdoptActive();
+    if (reason) throw Object.assign(new Error(reason), { code: 'ADOPT_INTERRUPTED' });
+  };
+  const recordCommitConflict = (error, d, baseFile) => {
+    if (!['ADOPT_PREIMAGE_MISMATCH', 'FILE_CHANGED_DURING_READ', 'SYMLINK_DENIED'].includes(error?.code)) return false;
+    conflicts.push({ path: d.path, reason: 'parent_changed_during_adoption', baselineSha256: baseFile?.sha256 || null, parentSha256: error.actualHash ?? null });
+    skippedPaths.push(`${d.path} (conflict:parent_changed)`);
+    return true;
+  };
 
   for (const d of diffs) {
     const stopNow = checkAdoptActive();
@@ -494,8 +528,15 @@ export async function adoptSubagentWorktree({ runtime, parentTask, session, path
         abortReason = stopBeforeMutate;
         break;
       }
-      const target = await scopedPath(parentTask.workspace, d.path, { writing: true });
-      await fs.unlink(target).catch(err => { if (err?.code !== 'ENOENT') throw err; });
+      try {
+        const target = await adoptionPreimage(parentTask.workspace, d.path, parentFile?.sha256 || null);
+        assertAdoptActive();
+        await fs.unlink(target).catch(err => { if (err?.code !== 'ENOENT') throw err; });
+      } catch (error) {
+        if (error?.code === 'ADOPT_INTERRUPTED') { abortReason = error.message; break; }
+        if (recordCommitConflict(error, d, baseFile)) continue;
+        throw error;
+      }
       await runLifecycleHooks('PostToolUse', freshParent, 'repo.delete', { path: d.path }, { signal }).catch(() => {});
       baselineByPath.delete(d.path);
       deletedPaths.push(d.path);
@@ -544,7 +585,15 @@ export async function adoptSubagentWorktree({ runtime, parentTask, session, path
       const srcPath = await scopedPath(session.worktreeDir, d.path);
       let srcMode = 0o600;
       try { srcMode = (await fs.lstat(srcPath)).mode & 0o777; } catch {}
-      await atomicWriteUtf8(parentTask.workspace, d.path, fileEntry.content, srcMode);
+      try {
+        await atomicWriteUtf8(parentTask.workspace, d.path, fileEntry.content, srcMode, {
+          expectedHash: parentFile?.sha256 || null, assertActive: assertAdoptActive,
+        });
+      } catch (error) {
+        if (error?.code === 'ADOPT_INTERRUPTED') { abortReason = error.message; break; }
+        if (recordCommitConflict(error, d, baseFile)) continue;
+        throw error;
+      }
       await runLifecycleHooks('PostToolUse', freshParent, 'repo.write', { path: d.path }, { signal }).catch(() => {});
       baselineByPath.set(d.path, { ...fileEntry });
       appliedPaths.push(d.path);
@@ -964,6 +1013,7 @@ export async function driveSubagentSession(session, {
         objective: subPrompt,
         planMode: session.mode !== 'worktree',
         calls: session.totalCalls,
+        ...(session.toolBatchRecovery ? { recoverySummary: session.toolBatchRecovery } : {}),
         attachments: Array.isArray(session.attachments) ? session.attachments : [],
         constraints: [],
         followups: Array.isArray(session.followups) ? session.followups : [],
@@ -1002,11 +1052,13 @@ export async function driveSubagentSession(session, {
       turnErr = null;
       try {
         res = await prov.turn(context, { signal: activeSignal, onDelta, ...outbound });
+        if (res?.type === 'tool') assertToolCallBatch(res.calls);
       } catch (err) {
         turnErr = err;
         res = null;
       }
       if (activeSignal?.aborted) break;
+      if ((turnErr || res)?.code === 'TOOL_BATCH_LIMIT') break;
       const isRefusal = res?.type === 'message' && (res.finish === 'refusal' || Boolean(detectRefusal(res)));
       const isProvError = Boolean(turnErr) || res?.type === 'error';
       if (!isRefusal && !isProvError) break;
@@ -1027,6 +1079,24 @@ export async function driveSubagentSession(session, {
       session.lastResult = out;
       return out;
     }
+    if ((turnErr || res)?.code === 'TOOL_BATCH_LIMIT') {
+      const owner = runtime.getTask(parentTask.id);
+      const attempts = session.toolBatchRepairAttempts || 0;
+      if (attempts < MAX_TOOL_BATCH_REPAIRS && step < boundTurns - 1
+        && owner.policy.mode !== 'ask' && owner.policy.autoContinue !== false
+        && owner.recoveries < owner.policy.maxAttempts && owner.calls < owner.policy.maxCalls
+        && !owner.pendingApproval && !owner.pendingMessages?.length
+        && runtime.crew.reserveRecovery(parentTask.id)) {
+        session.toolBatchRepairAttempts = attempts + 1;
+        session.toolBatchRecovery = { code: 'TOOL_BATCH_LIMIT', message: toolBatchRepairGuidance(attempts + 1) };
+        runtime.store.updateTask(parentTask.id, current => { current.recoveries += 1; return current; });
+        session.seq += 1;
+        session.history.push({ id: session.seq, seq: session.seq, type: 'model.response', time: new Date().toISOString(),
+          data: { providerId: session.providerId, response: { type: 'error', ...session.toolBatchRecovery } } });
+        emitProgress('recovering', { calls: session.totalCalls, reason: 'tool_batch_repair', retry: attempts + 1 });
+        continue;
+      }
+    }
     if (turnErr || res?.type === 'error') {
       lastError = turnErr
         ? { code: turnErr.code || 'SUBAGENT_ERROR', message: turnErr.message || 'Subagent provider call failed.' }
@@ -1039,6 +1109,7 @@ export async function driveSubagentSession(session, {
       return out;
     }
 
+    delete session.toolBatchRecovery;
     session.seq += 1;
     const storedRes = res && typeof res === 'object' && Object.hasOwn(res, 'thinking')
       ? (({ thinking: _omit, ...rest }) => rest)(res)

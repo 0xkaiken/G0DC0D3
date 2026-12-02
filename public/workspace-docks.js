@@ -1324,10 +1324,12 @@ function renderSelected(data, force = false, opts = {}) {
   $('#workspace-path').title = task.workspace ?? '';
   setVisible('#workspace-expired', Boolean(data.workspaceExpired));
   renderTasks();
-  if (opts.scrollToBottom || (currentTab === 'timeline' && (taskChanged || nearBottom))) {
+  if (opts.scrollToBottom) {
     scroller.scrollTop = scroller.scrollHeight;
   } else if (taskChanged) {
-    scroller.scrollTop = 0;
+    restoreTaskScroll(task.id, scroller);
+  } else if (currentTab === 'timeline' && nearBottom) {
+    scroller.scrollTop = scroller.scrollHeight;
   } else {
     scroller.scrollTop = oldScroll;
   }
@@ -1336,16 +1338,16 @@ function renderSelected(data, force = false, opts = {}) {
 }
 
 function findTrailingUnclosedFence(text) {
-  const re = /```([a-zA-Z0-9_.-]*)\r?\n|```/g;
-  let open = null, m;
-  while ((m = re.exec(text)) !== null) {
-    if (open) {
-      open = null;
-    } else {
-      open = { index: m.index, len: m[0].length, lang: m[1] || 'code' };
-    }
+  const lines = String(text).split(/\r\n?|\n/);
+  const breaks = [...String(text).matchAll(/\r\n?|\n/g)];
+  let offset = 0;
+  for (let i = 0; i < lines.length;) {
+    const fence = messageFenceAt(lines, i);
+    if (fence && !fence.closed) return { index: offset, len: lines[i].length + (breaks[i]?.[0].length || 0), lang: fence.language || 'code' };
+    const next = fence ? fence.next : i + 1;
+    for (; i < next; i++) offset += lines[i].length + (breaks[i]?.[0].length || 0);
   }
-  return open;
+  return null;
 }
 
 function renderStreamTextMarkup(text) {
@@ -1423,10 +1425,9 @@ function syncEnginePresence(task = selectedData?.task || null) {
 
 let streamThinkingTall = false;
 let streamThinkingPinned = true;
-
 function buildLiveReasoningHtml(openDetails = null) {
   if (!streamThinking) return '';
-  const liveKey = `thinking-live-${streamTaskId || 'active'}`;
+  const liveKey = `thinking-live-${streamTaskId || 'active'}${streamContractVersion > 1 ? `-${streamContractVersion}` : ''}`;
   const isOpen = openDetails ? openDetails.has(liveKey) : streamThinkingExpanded;
   const isActivelyThinking = Boolean(streamThinking && streamThinkingActive && !streamText);
   const tallCls = streamThinkingTall ? ' is-tall' : '';
@@ -1645,6 +1646,7 @@ let streamLastTaskId = null;
 function manageStream(task) {
   const isActive = Boolean(task && ACTIVE.has(task.status));
   const shouldStream = Boolean(task && (isActive || window.G0DBrowserLive?.isOpen?.()));
+  if (task && streamTaskId === task.id) syncStreamConversation(task.contractVersion || 1);
   if (!isActive && (streamText || streamThinking || streamToolName)) {
     streamText = '';
     streamThinking = '';
@@ -1668,6 +1670,7 @@ function manageStream(task) {
     if (streamLastTaskId !== task.id) { streamBackoffMs = 0; streamRetryUntil = 0; streamLastTaskId = task.id; }
     disconnectStream();
     streamTaskId = task.id;
+    streamContractVersion = task.contractVersion || 1;
     streamText = '';
     streamThinking = '';
     streamThinkingSegments = 0;
@@ -1708,8 +1711,8 @@ function manageStream(task) {
         try {
           const delta = JSON.parse(event.data);
           if (delta.type === 'turn_start') {
-            // Keep accumulated streamThinking anchored inside the unified card across mid-run turns & recoveries
-            // so the Reasoning drawer never pops out and back in or shifts chat scroll position.
+            // Keep tool/retry passes together, but never carry an old reply's reasoning into a user follow-up.
+            syncStreamConversation(delta.contractVersion);
             streamText = '';
             streamThinkingActive = false;
             streamToolName = '';
@@ -1839,6 +1842,7 @@ function manageStream(task) {
 function disconnectStream() {
   if (streamSource) { try { streamSource.close(); } catch {} streamSource = null; }
   streamTaskId = null;
+  streamContractVersion = 0;
   streamText = '';
   streamThinking = '';
   streamThinkingExpanded = false;
@@ -1884,6 +1888,7 @@ function renderEmpty() {
 }
 
 async function selectTask(id) {
+  rememberTaskScroll();
   window.G0DLoops?.close?.({ silent: true });
   if (id !== selectedId) {
     window.closeChatCode?.({ remember: true });
@@ -1910,7 +1915,7 @@ async function selectTask(id) {
   try { localStorage.setItem('g0dc0d3.selectedTask', id); } catch { /* Optional preference. */ }
   routeDirty = false;
   commitFormOpen = false;
-  chooseTab('timeline');
+  chooseTab('timeline', { rememberScroll: false });
   renderComposer();
   loadSkills(id);
   if (narrowLayout.matches) setSidebar(false);

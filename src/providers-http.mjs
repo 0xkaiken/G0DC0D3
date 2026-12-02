@@ -33,6 +33,7 @@ import {
   createAcpSandboxHandlers
 } from './acp-client.mjs';
 import { parametersFor, parameterLimits } from './conversation-controls.mjs';
+import { assertToolCallBatch, MAX_TOOL_CALLS_PER_RESPONSE } from './tool-batch.mjs';
 
 export { compilePrompt, compileInstructions, compileTaskContext, inspectPrompt, PROMPT_VERSION, PERSONAS } from './prompts.mjs';
 
@@ -57,7 +58,7 @@ export function decisionSchema(tools = canonicalTools) {
   return {
     type: 'object', properties: {
       type: { type: 'string', enum: ['tool', 'message'] },
-      calls: { type: 'array', ...(tools.length?{}:{maxItems:0}), items: { type: 'object', properties: {
+      calls: { type: 'array', maxItems: tools.length ? MAX_TOOL_CALLS_PER_RESPONSE : 0, items: { type: 'object', properties: {
         id: { type: 'string' }, name: { type: 'string', ...(tools.length?{enum:tools.map(tool=>tool.name)}:{}) }, arguments: { type: 'string' }
       }, required: ['id', 'name', 'arguments'], additionalProperties: false } },
       text: { type: 'string' }, finish: { type: 'string', enum: ['continue', 'done', 'refusal'] }
@@ -66,7 +67,7 @@ export function decisionSchema(tools = canonicalTools) {
 }
 
 function normalizeCalls(calls, aliases, tools = canonicalTools) {
-  if (!Array.isArray(calls) || calls.length > 32) throw Object.assign(new Error('Tool call batch must contain at most 32 calls'), { code: 'tool_protocol' });
+  assertToolCallBatch(calls);
   const seen = new Set();
   return calls.map((call) => {
     if (!call || typeof call !== 'object') throw Object.assign(new Error('Invalid tool call'), { code: 'tool_protocol' });
@@ -165,7 +166,8 @@ export function extractTextToolCalls(text, aliases, tools = canonicalTools) {
   if (!shaped.length) return [];
   try {
     return normalizeCalls(shaped, aliases || toolAliases(tools), tools);
-  } catch {
+  } catch (error) {
+    if (error?.code === 'TOOL_BATCH_LIMIT') throw error;
     return [];
   }
 }
@@ -493,6 +495,10 @@ export function catalogMessages(context, { enableTools = false, aliases = null }
     } else {
       messages.push({ role: turn.role, content: turn.content });
     }
+  }
+  const recovery = context.task?.recoverySummary;
+  if (enableTools && recovery?.code === 'TOOL_BATCH_LIMIT') {
+    messages.push({ role: 'user', content: `[Tool batch repair]\n${String(recovery.message || '').slice(0, 1000)}` });
   }
   return messages;
 }
@@ -1145,6 +1151,10 @@ export class HttpProvider {
         ? answer.message.reasoning.trim()
         : '';
     const cleanThinking = rawThinking ? (key ? rawThinking.split(key).join('[redacted credential]') : rawThinking) : '';
+    if (toolsActiveForParse && !declined && answer?.finish_reason !== 'length'
+      && answer?.message?.tool_calls != null && !Array.isArray(answer.message.tool_calls)) {
+      return { type: 'error', code: 'tool_protocol', message: 'Tool calls must be an array.', httpStatus: res.status };
+    }
     const rawToolCalls = toolsActiveForParse && !declined && answer?.finish_reason !== 'length' && Array.isArray(answer?.message?.tool_calls)
       ? answer.message.tool_calls.map(tc => ({
         id: tc?.id,
@@ -1168,6 +1178,8 @@ export class HttpProvider {
           ...(cleanThinking ? { thinking: cleanThinking } : {})
         };
       } catch (err) {
+        if (err.code === 'TOOL_BATCH_LIMIT') return { type: 'error', httpStatus: res.status, code: err.code,
+          message: err.message, receivedCalls: err.receivedCalls, maxCalls: err.maxCalls, retryable: true };
         if (typeof answer?.message?.content !== 'string' || !answer.message.content.trim()) {
           return { type: 'error', httpStatus: res.status, code: err.code || 'tool_protocol', message: err.message || 'Malformed tool call from Venice.' };
         }
@@ -1717,6 +1729,7 @@ export class HttpProvider {
       if(rawThinking)thinking=appendThinking(thinking,rawThinking);
       refusal=Boolean(m.refusal)||isRefusalFinishReason(choice.finish_reason);if(m.refusal)text+=m.refusal;
       incomplete=outputLimited=choice.finish_reason==='length';
+      if (m.tool_calls != null && !Array.isArray(m.tool_calls)) assertToolCallBatch(m.tool_calls);
       calls=(m.tool_calls||[]).map(c=>({
         id:c.id,
         ...c.function,

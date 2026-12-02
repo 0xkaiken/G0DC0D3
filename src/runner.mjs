@@ -283,6 +283,30 @@ function isReadOnlyGhCommand(command) {
   return /^gh\s+(?:(?:repo|pr|issue|release|run|workflow)\s+(?:list|view|diff|checks|status)\b|status\b|auth\s+status\b)/.test(trimmed);
 }
 
+const TRUSTED_GH_BINS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', ...(USER_HOME ? [path.join(USER_HOME, '.local', 'bin')] : [])];
+const withinRoot = (file, root) => file === root || file.startsWith(root + path.sep);
+
+/** Authentication belongs to the selected host executable, never to the first
+ * `gh` found in a task/dependency PATH. The caller supplies only host tool roots;
+ * this resolver never consults process.env.PATH or a workspace's node_modules.
+ */
+export async function resolveAuthenticatedGh(command, { trustedBinDirs = TRUSTED_GH_BINS, deniedRoots = [] } = {}) {
+  if (!isReadOnlyGhCommand(command)) return null;
+  const excluded = await Promise.all(deniedRoots.filter(Boolean).map(root => fs.realpath(root).catch(() => path.resolve(root))));
+  for (const directory of trustedBinDirs) {
+    if (!path.isAbsolute(directory)) continue;
+    try {
+      const binary = await fs.realpath(path.join(directory, 'gh'));
+      if (excluded.some(root => withinRoot(binary, root)) || binary.split(path.sep).includes('node_modules')) continue;
+      const stat = await fs.stat(binary);
+      if (!stat.isFile() || (stat.mode & 0o022)) continue;
+      await fs.access(binary, fsConstants.X_OK);
+      return { binary, command: command.replace(/^\s*gh(?=\s)/, () => shellQuote(binary)) };
+    } catch {}
+  }
+  throw fault('GH_BINARY_UNAVAILABLE', 'Authenticated GitHub commands require an executable host gh installation outside the task and its dependencies.');
+}
+
 /** A deny-by-default Seatbelt profile. Grants contain only canonical task/runtime paths. */
 export function sandboxProfile({ workspace, scratch, homeDir = null, tmpDir = null, nodeFile, npmRoot = null, runtimeFiles = [], toolchainRoots = [], extraReadOnlyRoots = [], network = false, allowLoopback = false, allowKeychain = false }) {
   const readRoots = ['/System/Library', '/System/Cryptexes', '/usr/bin', '/usr/lib', '/usr/libexec', '/usr/share', '/bin', '/sbin', '/Library/Apple', ...(npmRoot ? [npmRoot] : []), ...toolchainRoots, ...extraReadOnlyRoots, workspace, scratch];
@@ -676,7 +700,14 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     ]);
     const extraReadOnlyRoots = sourceDeps ? [sourceDeps.dir] : [];
     const devNetworkEnv = {};
-    const allowGhAuth = effectiveNetwork && isReadOnlyGhCommand(command);
+    const authenticatedGh = effectiveNetwork && isReadOnlyGhCommand(command)
+      ? await resolveAuthenticatedGh(command, { deniedRoots: [root, task.sourcePath, sourceDeps?.dir, scratch] })
+      : null;
+    const allowGhAuth = Boolean(authenticatedGh);
+    if (authenticatedGh) {
+      command = authenticatedGh.command;
+      extraReadOnlyRoots.push(authenticatedGh.binary);
+    }
     let realUserKeychains = null;
     if (allowGhAuth && USER_HOME) {
       const ghConfigDir = path.join(USER_HOME, '.config', 'gh');
@@ -717,8 +748,8 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     ] : [];
     const binCandidates = process.platform === 'linux' ? ['/usr/local/bin', '/snap/bin', ...userBinCandidates] : ['/opt/homebrew/bin', '/usr/local/bin', ...userBinCandidates];
     const extraBins = binCandidates.filter(b => toolchainRoots.some(r => b === r || b.startsWith(r + '/')));
-    const pathEntries = [path.dirname(node), ...(sourceDeps?.binDir ? [sourceDeps.binDir] : []), ...extraBins, '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
-    const env = { PATH: pathEntries.join(':'), ...(sourceDeps ? { NODE_PATH: sourceDeps.dir } : {}), ...devNetworkEnv, HOME: home, TMPDIR: temporary, TMP: temporary, TEMP: temporary, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', NO_COLOR: '1', TERM: 'dumb', CI: '1', npm_config_cache: path.join(home, 'npm-cache'), npm_config_userconfig: path.join(home, 'npmrc'), npm_config_globalconfig: path.join(home, 'global-npmrc'), npm_config_prefix: path.join(home, 'npm-prefix'), npm_config_update_notifier: 'false', DO_NOT_TRACK: '1', G0DC0D3_EXECUTION: 'sandboxed' };
+    const pathEntries = [path.dirname(node), ...(!allowGhAuth && sourceDeps?.binDir ? [sourceDeps.binDir] : []), ...extraBins, '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+    const env = { PATH: pathEntries.join(':'), ...(!allowGhAuth && sourceDeps ? { NODE_PATH: sourceDeps.dir } : {}), ...devNetworkEnv, HOME: home, TMPDIR: temporary, TMP: temporary, TEMP: temporary, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', NO_COLOR: '1', TERM: 'dumb', CI: '1', npm_config_cache: path.join(home, 'npm-cache'), npm_config_userconfig: path.join(home, 'npmrc'), npm_config_globalconfig: path.join(home, 'global-npmrc'), npm_config_prefix: path.join(home, 'npm-prefix'), npm_config_update_notifier: 'false', DO_NOT_TRACK: '1', G0DC0D3_EXECUTION: 'sandboxed' };
     if (extraEnv && typeof extraEnv === 'object' && !Array.isArray(extraEnv)) {
       for (const [k, v] of Object.entries(extraEnv)) {
         if (/^G0D_HOOK_[A-Z0-9_]+$/.test(k) && typeof v === 'string' && !v.includes('\0')) {

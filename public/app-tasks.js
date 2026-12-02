@@ -1407,21 +1407,35 @@ function flushDirtyTab(name) {
   else if (name === 'files') renderFiles(selectedData.files || []);
 }
 
-function chooseTab(name) {
+function rememberTaskScroll() {
+  const scroller = $('#task-content');
+  if (!scroller || !selectedId || selectedData?.task?.id !== selectedId) return;
+  tabScrollPositions.set(`${selectedId}:${currentTab}`, scroller.scrollTop);
+  if (currentTab === 'timeline') {
+    tabScrollPositions.set(`${selectedId}:follow-latest`, scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 95);
+  }
+}
+
+function restoreTaskScroll(taskId, scroller) {
+  const saved = tabScrollPositions.get(`${taskId}:${currentTab}`);
+  const follow = currentTab === 'timeline' && tabScrollPositions.get(`${taskId}:follow-latest`) !== false;
+  scroller.scrollTop = follow ? scroller.scrollHeight : (typeof saved === 'number' ? saved : 0);
+  if (currentTab === 'timeline') autoFollowPinned = follow;
+}
+
+function chooseTab(name, { rememberScroll = true } = {}) {
   if (!['timeline', 'changes', 'files', 'commands', 'activity'].includes(name)) return;
   const scroller = $('#task-content');
   const scopeKey = selectedId || 'welcome';
   const changed = currentTab !== name;
-  if (changed && scroller) {
-    tabScrollPositions.set(`${scopeKey}:${currentTab}`, scroller.scrollTop);
-  }
+  if (changed && rememberScroll) rememberTaskScroll();
   currentTab = name;
   document.body.dataset.workspaceTab = name;
   $$('.workspace-tab').forEach((element) => { const active = element.dataset.tab === name; element.classList.toggle('active', active); element.setAttribute('aria-selected', String(active)); element.tabIndex = active ? 0 : -1; });
   ['timeline', 'changes', 'files', 'commands', 'activity'].forEach((tab) => setVisible(`#panel-${tab}`, tab === name));
   flushDirtyTab(name);
   scroller?.setAttribute('aria-label', `${name === 'timeline' ? 'Conversation' : humanize(name)} content`);
-  if (changed && scroller) {
+  if (changed && scroller && rememberScroll) {
     const saved = tabScrollPositions.get(`${scopeKey}:${name}`);
     scroller.scrollTop = typeof saved === 'number' ? saved : 0;
   }
@@ -1429,6 +1443,7 @@ function chooseTab(name) {
 }
 
 function newConversation({ keepPendingProject = false } = {}) {
+  rememberTaskScroll();
   window.G0DLoops?.close?.({ silent: true });
   window.closeChatCode?.();
   if (document.body.classList.contains('inspector-open')) setInspector(false);

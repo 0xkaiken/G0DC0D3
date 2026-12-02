@@ -1,7 +1,7 @@
 'use strict';
 
 (function initG0DConclave() {
-  const { ROLE_COLORS, CONCLAVE_MODES, LONG_FORM_TEMPLATES, DEFAULT_STARTER_AGENTS, STATUS_META, themePalette, motionReduced, buildDemoState, drawRadarChart, createStageDrawers } = window.__G0DConclaveStage;
+  const { ROLE_COLORS, CONCLAVE_MODES, LONG_FORM_TEMPLATES, DEFAULT_STARTER_AGENTS, STATUS_META, roleColorForTheme, hasActiveStageMotion, themePalette, motionReduced, buildDemoState, drawRadarChart, createStageDrawers } = window.__G0DConclaveStage;
   let launchMission = '';
   let launchMode = 'parallel'; // 'parallel' | 'critique' | 'debate'
   let launchManualTeam = false;
@@ -68,15 +68,26 @@
     if (!picked.length) return { ovr: 0, tier: rankTierForElo(1500), families: 0, specs: [], hint: 'Pick 1–4 specialists' };
     const specs = [...new Set(picked.map(a => String(a.primarySpecialty || 'general').replace(/_/g, ' ')))];
     const engines = new Set(picked.map(a => a.engineLabel || a.resolvedProviderId || a.slug));
-    const avgOvr = Math.round(picked.reduce((s, a) => s + Number(a.stats?.overall || 86), 0) / picked.length);
+    const rated = picked.every(agent => Number.isFinite(agent.stats?.overall));
+    const avgOvr = rated ? Math.round(picked.reduce((sum, agent) => sum + agent.stats.overall, 0) / picked.length) : null;
     const estElo = 1380 + Math.round((avgOvr - 70) * 10);
     const diversityBonus = engines.size >= 3 ? '+3 Family Synergy' : engines.size === 2 ? '+2 Dual-Family' : 'Single Engine';
-    return { ovr: avgOvr, tier: rankTierForElo(estElo), families: engines.size, specs, diversityBonus };
+    return { ovr: avgOvr ?? 'N/A', tier: rated ? rankTierForElo(estElo) : { id: 'unknown', sigil: '◇', label: 'Unrated' }, families: engines.size, specs, diversityBonus };
   }
 
   const esc = (s) => String(s ?? '')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+  const scoreText = value => Number.isFinite(value) && value >= 0 && value <= 100 ? String(value) : 'N/A';
+  function statsTier(stats) {
+    if (scoreText(stats?.overall) === 'N/A') return '';
+    const score = stats.overall;
+    // Same bands as computeAgentStats in src/conclave-roster.mjs. A stale or
+    // contradictory grade must not appear beside an updated numeric score.
+    const expected = score >= 93 ? 'S+' : score >= 88 ? 'S' : score >= 82 ? 'A+' : score >= 75 ? 'A' : 'B';
+    return stats.tier === expected ? expected : '';
+  }
 
   const fmtTokens = (n) => {
     const v = Number(n || 0);
@@ -103,7 +114,7 @@
     return String(label).replace(/\s*·\s*(OpenRouter|Venice|Anthropic|OpenAI|Gemini|Nous).*$/i, '').slice(0, 24);
   };
 
-  const roleColor = (role) => ROLE_COLORS[String(role || '').toLowerCase()] || ROLE_COLORS.default;
+  const roleColor = roleColorForTheme;
   const statusInfo = (status) => STATUS_META[String(status || 'queued').toLowerCase()] || STATUS_META.queued;
 
   function dockEl() { return document.getElementById('conclave-dock'); }
@@ -123,11 +134,11 @@
         </div>
         <div class="conclave-header-controls">
           <div class="conclave-lenses" role="tablist" aria-label="Conclave views">
-            <button type="button" class="conclave-lens active" role="tab" aria-selected="true" data-conclave-lens="stage">Stage</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="cards">Cards</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="timeline">Timeline</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="roster">Roster</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" data-conclave-lens="ranks">Ranks</button>
+            <button type="button" class="conclave-lens active" role="tab" aria-selected="true" id="conclave-tab-stage" aria-controls="conclave-view-stage" tabindex="0" data-conclave-lens="stage">Stage</button>
+            <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-cards" aria-controls="conclave-view-cards" tabindex="-1" data-conclave-lens="cards">Cards</button>
+            <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-timeline" aria-controls="conclave-view-timeline" tabindex="-1" data-conclave-lens="timeline">Timeline</button>
+            <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-roster" aria-controls="conclave-view-roster" tabindex="-1" data-conclave-lens="roster">Roster</button>
+            <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-ranks" aria-controls="conclave-view-ranks" tabindex="-1" data-conclave-lens="ranks">Ranks</button>
           </div>
           <button type="button" class="icon-button conclave-expand-btn" id="conclave-expand" title="Expand or restore Conclave stage" aria-label="Expand Conclave stage" aria-pressed="false">⤢</button>
           <button type="button" class="icon-button" id="conclave-close" title="Close Conclave" aria-label="Close Conclave">×</button>
@@ -162,8 +173,8 @@
         </div>
       </div>
       <div class="conclave-stage-body">
-        <section class="conclave-view conclave-stage-view" id="conclave-view-stage" role="tabpanel">
-          <canvas id="conclave-canvas" class="conclave-canvas" aria-label="Interactive multi-agent constellation stage"></canvas>
+        <section class="conclave-view conclave-stage-view" id="conclave-view-stage" role="tabpanel" aria-labelledby="conclave-tab-stage">
+          <canvas id="conclave-canvas" class="conclave-canvas" role="img" aria-label="Worker constellation. Select workers using the buttons below."></canvas>
           <div class="conclave-standby-bar hidden" id="conclave-standby-bar">
             <div class="clp-head">
               <div>
@@ -201,22 +212,23 @@
           </div>
           <div class="conclave-diff-actions hidden" id="conclave-diff-actions"></div>
           <div class="conclave-round-banner hidden" id="conclave-round-banner" aria-live="polite"></div>
-          <div class="conclave-live-ticker hidden" id="conclave-live-ticker" aria-label="Live latent activity feed"></div>
+          <div class="conclave-live-ticker hidden" id="conclave-live-ticker" aria-label="Workers: inspect and steer"></div>
           <div class="conclave-legend" id="conclave-legend">
             <span><i class="p-dot p-dot-violet"></i>Streaming</span>
             <span><i class="p-dot p-dot-amber"></i>Tool</span>
             <span><i class="p-dot p-dot-gold"></i>GODMODƎ</span>
-            <span><i class="p-dot p-dot-sage"></i>Verified</span>
-            <span class="conclave-legend-hint">Click any node to inspect or steer</span>
+            <span><i class="p-dot p-dot-sage"></i>Completed</span>
+            <span class="conclave-legend-hint">Select a worker below to inspect or steer</span>
           </div>
         </section>
-        <section class="conclave-view conclave-cards-view hidden" id="conclave-view-cards" role="tabpanel"></section>
-        <section class="conclave-view conclave-timeline-view hidden" id="conclave-view-timeline" role="tabpanel">
-          <canvas id="conclave-timeline-canvas" class="conclave-timeline-canvas" aria-label="Parallel worker execution timeline"></canvas>
+        <section class="conclave-view conclave-cards-view hidden" id="conclave-view-cards" role="tabpanel" aria-labelledby="conclave-tab-cards"></section>
+        <section class="conclave-view conclave-timeline-view hidden" id="conclave-view-timeline" role="tabpanel" aria-labelledby="conclave-tab-timeline">
+          <div id="conclave-timeline-workers" class="conclave-timeline-workers" aria-label="Timeline workers: inspect and steer"></div>
+          <canvas id="conclave-timeline-canvas" class="conclave-timeline-canvas" role="img" aria-label="Parallel worker timeline. Select workers using the buttons above."></canvas>
           <div class="conclave-timeline-empty hidden" id="conclave-timeline-empty">No worker runs recorded yet. Launch a squad or click <strong>Preview Swarm</strong> above.</div>
         </section>
-        <section class="conclave-view conclave-roster-view hidden" id="conclave-view-roster" role="tabpanel"></section>
-        <section class="conclave-view conclave-ranks-view hidden" id="conclave-view-ranks" role="tabpanel"></section>
+        <section class="conclave-view conclave-roster-view hidden" id="conclave-view-roster" role="tabpanel" aria-labelledby="conclave-tab-roster"></section>
+        <section class="conclave-view conclave-ranks-view hidden" id="conclave-view-ranks" role="tabpanel" aria-labelledby="conclave-tab-ranks"></section>
       </div>
       <section class="conclave-inspector hidden" id="conclave-inspector" aria-label="Worker inspector">
         <header class="conclave-inspector-head">
@@ -474,6 +486,26 @@
       }
     });
 
+    dock.querySelector('.conclave-lenses')?.addEventListener('keydown', event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      const tabs = [...dock.querySelectorAll('[data-conclave-lens]')];
+      const current = tabs.indexOf(event.target);
+      if (current < 0) return;
+      event.preventDefault();
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+        (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+      setLens(tabs[next].dataset.conclaveLens);
+      tabs[next].focus();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stopLoop(); else startLoop();
+    });
+    window.matchMedia?.('(prefers-reduced-motion: reduce)')?.addEventListener?.('change', () => {
+      stopLoop();
+      if (isOpenState && activeLens === 'stage') drawStage();
+      startLoop();
+    });
+
     const stageCanvas = dock.querySelector('#conclave-canvas');
     stageCanvas?.addEventListener('mousemove', (e) => {
       const rect = stageCanvas.getBoundingClientRect();
@@ -643,6 +675,7 @@
       const on = btn.dataset.conclaveLens === activeLens;
       btn.classList.toggle('active', on);
       btn.setAttribute('aria-selected', String(on));
+      btn.tabIndex = on ? 0 : -1;
     });
     dock.querySelector('#conclave-view-stage')?.classList.toggle('hidden', activeLens !== 'stage');
     dock.querySelector('#conclave-view-cards')?.classList.toggle('hidden', activeLens !== 'cards');
@@ -652,6 +685,7 @@
     if (activeLens === 'stage') { drawStage(); startLoop(); }
     if (activeLens === 'cards') renderCards();
     if (activeLens === 'timeline') drawTimeline();
+    renderLiveTicker();
     if (activeLens === 'roster') loadRoster();
     if (activeLens === 'ranks') loadLeaderboard();
     updateReplayBar();
@@ -660,6 +694,7 @@
   function selectWorker(workerId) {
     selectedWorkerId = workerId || null;
     renderInspector();
+    renderLiveTicker();
     if (activeLens === 'stage') drawStage();
     if (activeLens === 'cards') renderCards();
   }
@@ -783,13 +818,17 @@
     return { ...data, workers: projected, _replayCursorFrac: frac };
   }
 
+  function shouldAnimate() {
+    return isOpenState && !document.hidden && (replayPlaying ||
+      (activeLens === 'stage' && !forceShowLaunchpad && !motionReduced() && hasActiveStageMotion(data)));
+  }
+
   function startLoop() {
-    if (rafId !== null || !isOpenState) return;
-    if (!replayPlaying && (activeLens !== 'stage' || motionReduced())) return;
+    if (rafId !== null || !shouldAnimate()) return;
     lastFrameMs = performance.now();
     const tick = (now) => {
-      if (!isOpenState) { rafId = null; return; }
-      if (!replayPlaying && (activeLens !== 'stage' || motionReduced())) { rafId = null; return; }
+      if (!shouldAnimate()) { rafId = null; return; }
+      if (now - lastFrameMs < 1000 / 30) { rafId = requestAnimationFrame(tick); return; }
       if (document.hidden) {
         lastFrameMs = now;
         rafId = requestAnimationFrame(tick);
@@ -1180,17 +1219,21 @@
   }
 
   function renderLiveTicker() {
-    const el = document.getElementById('conclave-live-ticker');
+    const stageList = document.getElementById('conclave-live-ticker');
+    const timelineList = document.getElementById('conclave-timeline-workers');
+    stageList?.classList.toggle('hidden', activeLens !== 'stage' || forceShowLaunchpad);
+    timelineList?.classList.toggle('hidden', activeLens !== 'timeline');
+    const el = activeLens === 'timeline' ? timelineList : stageList;
     if (!el) return;
     const viewData = getEffectiveData();
     const workers = viewData?.workers || [];
-    const show = activeLens === 'stage' && !forceShowLaunchpad && (viewData?.mode === 'swarm' || viewData?.mode === 'crew') && workers.length > 0;
+    const show = ['stage', 'timeline'].includes(activeLens) && !forceShowLaunchpad && workers.length > 0;
     el.classList.toggle('hidden', !show);
     if (!show) {
       el.dataset.lastHtml = '';
       return;
     }
-    const html = workers.slice(0, 4).map(wk => {
+    const html = workers.map(wk => {
       const st = statusInfo(wk.status);
       const isSel = wk.workerId === selectedWorkerId;
       const actionBadge = wk.status === 'recovering'
@@ -1200,8 +1243,8 @@
           : wk.isMvp
             ? '★ MVP'
             : st.label;
-      const thought = String(wk.streamTail || wk.summary || wk.prompt || 'Reasoning in latent space…').replace(/\s+/g, ' ').slice(0, 88);
-      return `<button type="button" class="plt-row tone-${st.tone} ${isSel ? 'is-selected' : ''}" data-ticker-select="${esc(wk.workerId)}" title="Click to inspect &amp; steer ${esc(wk.role)}">
+      const thought = String(wk.streamTail || wk.summary || wk.prompt || 'Waiting for an update…').replace(/\s+/g, ' ').slice(0, 88);
+      return `<button type="button" class="plt-row tone-${st.tone} ${isSel ? 'is-selected' : ''}" data-ticker-select="${esc(wk.workerId)}" aria-pressed="${isSel}" title="Click to inspect &amp; steer ${esc(wk.role)}">
         <i class="plt-dot ${st.active ? 'is-pulsing' : ''}"></i>
         <span class="plt-role">${esc(wk.role)}</span>
         <span class="plt-phase">${esc(actionBadge)}</span>
@@ -1210,8 +1253,10 @@
       </button>`;
     }).join('');
     if (el.dataset.lastHtml === html) return;
+    const focusedId = el.contains(document.activeElement) ? document.activeElement?.dataset?.tickerSelect : null;
     el.dataset.lastHtml = html;
     el.innerHTML = html;
+    if (focusedId) [...el.querySelectorAll('[data-ticker-select]')].find(button => button.dataset.tickerSelect === focusedId)?.focus({ preventScroll: true });
   }
 
   function renderDiffActionsBar() {
@@ -1342,6 +1387,7 @@
     if (activeLens === 'cards') renderCards();
     if (activeLens === 'timeline') drawTimeline();
     renderInspector();
+    if (shouldAnimate()) startLoop(); else stopLoop();
   }
 
   function renderCards() {
@@ -1782,7 +1828,7 @@
   function deploySquadSlugs(slugs) {
     const agents = (rosterData?.agents || []).filter(a => slugs.includes(a.slug));
     if (!agents.length) return;
-    const lines = agents.map(a => `- agent.spawn(role: "${a.slug}"${a.resolvedProviderId ? `, model: "${a.resolvedProviderId}"` : ''}) — ${a.name} [${a.engineLabel}, OVR ${a.stats?.overall || 85}, ${a.primarySpecialty.replace(/_/g, ' ')}]`);
+    const lines = agents.map(a => `- agent.spawn(role: "${a.slug}"${a.resolvedProviderId ? `, model: "${a.resolvedProviderId}"` : ''}) — ${a.name} [${a.engineLabel}, OVR ${scoreText(a.stats?.overall)}, ${a.primarySpecialty.replace(/_/g, ' ')}]`);
     const prompt = `Convene a parallel Conclave Squad (${agents.length} specialist${agents.length === 1 ? '' : 's'}) using agent.spawn concurrently:\n${lines.join('\n')}\n\nSynthesize their findings and deliver a verified final result for: `;
     const input = document.getElementById('composer-input');
     if (input) {
@@ -1927,15 +1973,16 @@
     const st = builderStats;
     if (!st) return;
     const setT = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = String(val); };
-    setT('pb-ovr-num', st.overall ?? 85);
-    setT('pb-tier-badge', st.tier || 'A+');
+    setT('pb-ovr-num', scoreText(st.overall));
+    setT('pb-tier-badge', statsTier(st));
+    document.getElementById('pb-tier-badge')?.classList.toggle('hidden', !statsTier(st));
     setT('pb-family-label', `${st.family || 'Model'} · ${fmtCtx(st.contextWindow)}`);
-    setT('pb-speed-val', `${st.speed ?? 75}`);
-    setT('pb-cost-val', `${st.costIndex ?? 70}`);
+    setT('pb-speed-val', `${scoreText(st.speed)}`);
+    setT('pb-cost-val', `${scoreText(st.costIndex)}`);
     const sp = document.getElementById('pb-speed-bar');
-    if (sp) sp.value = st.speed ?? 75;
+    if (sp) sp.value = Number.isFinite(st.speed) ? st.speed : 0;
     const cp = document.getElementById('pb-cost-bar');
-    if (cp) cp.value = st.costIndex ?? 70;
+    if (cp) cp.value = Number.isFinite(st.costIndex) ? st.costIndex : 0;
     const customWrap = document.getElementById('pb-custom-cmd-wrap');
     if (customWrap) customWrap.classList.toggle('hidden', builderDraft?.engineType !== 'custom_cli');
     drawRadarChart(document.getElementById('pb-radar-canvas'), st, { compact: false });
@@ -1945,7 +1992,7 @@
     const el = document.getElementById('conclave-view-roster');
     if (!el) return;
     if (!rosterData) {
-      el.innerHTML = '<div class="conclave-empty-cards"><p>Loading Conclave Roster &amp; real benchmark matrix…</p></div>';
+      el.innerHTML = '<div class="conclave-empty-cards"><p>Loading Conclave roster &amp; configured model priors…</p></div>';
       return;
     }
     const agents = rosterData.agents || [];
@@ -1964,7 +2011,7 @@
         <header class="pb-head">
           <div>
             <h3>⚒ Forge Conclave Agent</h3>
-            <p>Stats are calculated live from real benchmark priors &amp; your local per-domain Elo.</p>
+            <p>Estimated model-fit scores use configured priors. Local results may adjust agent scores.</p>
           </div>
           <button type="button" class="button button-quiet" id="pb-best-fit" title="Auto-select highest OVR engine for these specialties">✦ Best Fit</button>
         </header>
@@ -1976,12 +2023,12 @@
           <div class="pb-readout">
             <div class="pb-ovr-row">
               <span class="pb-ovr-label">OVR</span>
-              <strong class="pb-ovr-num" id="pb-ovr-num">${esc(builderStats?.overall ?? 85)}</strong>
-              <span class="pb-tier-badge" id="pb-tier-badge">${esc(builderStats?.tier || 'A+')}</span>
+              <strong class="pb-ovr-num" id="pb-ovr-num">${esc(scoreText(builderStats?.overall))}</strong>
+              <span class="pb-tier-badge${statsTier(builderStats) ? '' : ' hidden'}" id="pb-tier-badge">${esc(statsTier(builderStats))}</span>
             </div>
             <p class="pb-family" id="pb-family-label">${esc(builderStats?.family || 'Model')} · ${fmtCtx(builderStats?.contextWindow)}</p>
-            <div class="pb-meter-row"><span>Speed</span><progress id="pb-speed-bar" max="100" value="${esc(builderStats?.speed ?? 75)}"></progress><strong id="pb-speed-val">${esc(builderStats?.speed ?? 75)}</strong></div>
-            <div class="pb-meter-row"><span>Efficiency</span><progress id="pb-cost-bar" max="100" value="${esc(builderStats?.costIndex ?? 70)}"></progress><strong id="pb-cost-val">${esc(builderStats?.costIndex ?? 70)}</strong></div>
+            <div class="pb-meter-row"><span>Speed</span><progress id="pb-speed-bar" max="100" value="${esc(Number.isFinite(builderStats?.speed) ? builderStats.speed : 0)}"></progress><strong id="pb-speed-val">${esc(scoreText(builderStats?.speed))}</strong></div>
+            <div class="pb-meter-row"><span>Efficiency</span><progress id="pb-cost-bar" max="100" value="${esc(Number.isFinite(builderStats?.costIndex) ? builderStats.costIndex : 0)}"></progress><strong id="pb-cost-val">${esc(scoreText(builderStats?.costIndex))}</strong></div>
           </div>
         </div>
         <form id="pb-form" class="pb-form" autocomplete="off">
@@ -1995,9 +2042,9 @@
           <label>Backing Engine or External Harness
             <select id="pb-engine">
               <option value="" ${!currentEngineVal ? 'selected' : ''}>Auto-Route Best Connected Engine</option>
-              ${engines.length ? `<optgroup label="Connected Raw APIs &amp; Stack Models">${engines.map(e => `<option value="api::${esc(e.id)}" ${currentEngineVal === `api::${e.id}` ? 'selected' : ''}>${esc(e.label)} (OVR ${esc(e.stats?.overall ?? 80)})</option>`).join('')}</optgroup>` : ''}
+              ${engines.length ? `<optgroup label="Connected Raw APIs &amp; Stack Models">${engines.map(e => `<option value="api::${esc(e.id)}" ${currentEngineVal === `api::${e.id}` ? 'selected' : ''}>${esc(e.label)} (OVR ${esc(scoreText(e.stats?.overall))})</option>`).join('')}</optgroup>` : ''}
               <optgroup label="External Harnesses (Codex, Claude Code, Antigravity, Hermes, Grok…)">
-                ${harnesses.map(h => `<option value="harness::${esc(h.id)}" ${currentEngineVal === `harness::${h.id}` ? 'selected' : ''}>${esc(h.name)} · ${h.status === 'connected' ? 'Connected' : h.status === 'installed' ? 'CLI Installed' : 'Bridge'} (OVR ${esc(h.stats?.overall ?? 85)})</option>`).join('')}
+                ${harnesses.map(h => `<option value="harness::${esc(h.id)}" ${currentEngineVal === `harness::${h.id}` ? 'selected' : ''}>${esc(h.name)} · ${h.status === 'connected' ? 'Connected' : h.status === 'installed' ? 'CLI Installed' : 'Bridge'} (OVR ${esc(scoreText(h.stats?.overall))})</option>`).join('')}
               </optgroup>
               <option value="custom_cli" ${currentEngineVal === 'custom_cli' ? 'selected' : ''}>Custom Local CLI Harness Bridge…</option>
             </select>
@@ -2058,6 +2105,7 @@
           <button type="button" class="button button-secondary" id="roster-deploy-squad">✦ Deploy Squad</button>
         </div>
       </div>
+      <p class="conclave-standby-copy" id="conclave-score-provenance">Estimated model-fit scores from configured priors; not a measured harness comparison. Local results may adjust agent scores.</p>
       ${formationFormHtml}
       <div class="roster-formations" aria-label="Saved 1-click formations">
         <span class="roster-strip-label">Formations</span>
@@ -2068,7 +2116,7 @@
       <div class="roster-harnesses" aria-label="External harnesses and bridges">
         <span class="roster-strip-label">Harnesses</span>
         <div class="roster-harness-pills">
-          ${harnesses.map(h => `<button type="button" class="roster-harness-pill status-${esc(h.status)}" data-roster-harness="${esc(h.id)}" title="${esc(`${h.name} (${h.status}) — click to forge an agent for this harness`)}"><i class="rh-dot"></i><span>${esc(h.shortName)}</span><small>${esc(h.stats?.overall ?? 85)}</small></button>`).join('')}
+          ${harnesses.map(h => `<button type="button" class="roster-harness-pill status-${esc(h.status)}" data-roster-harness="${esc(h.id)}" aria-describedby="conclave-score-provenance" title="${esc(`${h.name} (${h.status}) — click to forge an agent for this harness`)}"><i class="rh-dot"></i><span>${esc(h.shortName)}</span><small>Est. OVR ${esc(scoreText(h.stats?.overall))}</small></button>`).join('')}
         </div>
       </div>
       ${builderHtml}
@@ -2076,6 +2124,7 @@
         ${agents.map(ag => {
           const inSquad = selectedSquad.has(ag.slug);
           const r = ag.stats?.radar || {};
+          const tier = statsTier(ag.stats);
           const xp = ag.xp || { level: 1, xp: 0, runs: 0 };
           return `<article class="roster-card ${inSquad ? 'is-in-squad' : ''}">
             <header class="roster-card-head">
@@ -2087,19 +2136,19 @@
                 </div>
               </div>
               <div class="roster-badges-col">
-                <span class="roster-ovr-pill tier-${esc(String(ag.stats?.tier || 'A').replace('+', 'p'))}">OVR ${esc(ag.stats?.overall ?? 85)} · ${esc(ag.stats?.tier || 'A')}</span>
+                <span class="roster-ovr-pill tier-${esc((tier || 'unknown').replace('+', 'p'))}">OVR ${esc(scoreText(ag.stats?.overall))}${tier ? ` · ${esc(tier)}` : ''}</span>
                 <span class="roster-xp-pill" title="${esc(`${xp.xp} XP · ${xp.runs} runs`)}">Lv.${esc(xp.level)}${xp.runs ? ` · ${xp.runs}r` : ''}</span>
               </div>
             </header>
             <div class="roster-card-body">
               <canvas class="roster-mini-radar" data-mini-radar="${esc(ag.slug)}" width="92" height="84" aria-hidden="true"></canvas>
               <div class="roster-stat-grid">
-                <span>SWE <strong>${esc(r.swe ?? 80)}</strong></span>
-                <span>UI <strong>${esc(r.ui ?? 78)}</strong></span>
-                <span>MATH <strong>${esc(r.math ?? 78)}</strong></span>
-                <span>SEC <strong>${esc(r.sec ?? 75)}</strong></span>
-                <span>PROSE <strong>${esc(r.prose ?? 78)}</strong></span>
-                <span>AGY <strong>${esc(r.agency ?? 72)}</strong></span>
+                <span>SWE <strong>${esc(scoreText(r.swe))}</strong></span>
+                <span>UI <strong>${esc(scoreText(r.ui))}</strong></span>
+                <span>MATH <strong>${esc(scoreText(r.math))}</strong></span>
+                <span>SEC <strong>${esc(scoreText(r.sec))}</strong></span>
+                <span>PROSE <strong>${esc(scoreText(r.prose))}</strong></span>
+                <span>AGY <strong>${esc(scoreText(r.agency))}</strong></span>
               </div>
             </div>
             <div class="roster-tags">

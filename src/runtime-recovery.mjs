@@ -9,6 +9,7 @@ import { classifyPromptDomain } from './ultra-router.mjs';
 import { reframe as reframeObjective, rewritePrompt } from './reframe.mjs';
 import { effectiveTurnTimeoutMs, normalizeEffort } from './context-builder.mjs';
 import { catalogWaitKey } from './runtime-helpers.mjs';
+import { MAX_TOOL_CALLS_PER_RESPONSE, MAX_TOOL_BATCH_REPAIRS, toolBatchRepairGuidance } from './tool-batch.mjs';
 
 export class RuntimeRecoveryMixin {
   async _recoveryProvidersFor(task, diagnosis, { allowCatalogAugment = false } = {}) {
@@ -96,6 +97,37 @@ export class RuntimeRecoveryMixin {
     if (!this._current(id, epoch, signal)) return;
     if (this.getOperations(id).some(operation => !['succeeded', 'failed'].includes(operation.status))) return this._status(id, epoch, 'blocked', { code: 'OUTCOME_UNKNOWN', message: 'Unresolved command or tool effects require owner review before any retry or model switch.' });
     let task = this.getTask(id);
+    if (incident.code === 'TOOL_BATCH_LIMIT') {
+      // This is a rejected response, not a failed tool execution. Nothing from
+      // the batch may be dispatched or truncated before the model repairs it.
+      // Handle catalog and ordinary providers identically, without switching.
+      if (task.pendingMessages?.length) return task;
+      if (task.calls >= task.policy.maxCalls) return this._status(id, epoch, 'paused_budget', {
+        code: 'CALL_BUDGET', message: 'The call budget is exhausted. Continue with more call budget to retry smaller tool batches.', lastIncident: incident,
+      });
+      const contractVersion = task.contractVersion || 1;
+      const prior = task.routing?.toolBatchRetries;
+      const attempts = prior?.contractVersion === contractVersion ? prior.attempts : 0;
+      const canRetry = task.policy.mode !== 'ask' && task.policy.autoContinue !== false
+        && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls
+        && !task.pendingApproval && attempts < MAX_TOOL_BATCH_REPAIRS;
+      if (!canRetry) return this._status(id, epoch, 'waiting_input', { ...incident, retryable: false,
+        message: `The model exceeded the ${MAX_TOOL_CALLS_PER_RESPONSE}-call batch limit. No tools from the rejected batch were executed. Automatic batch repair is unavailable or exhausted; send a follow-up requesting smaller batches.` });
+      if (!this.crew.reserveRecovery(id)) return this._status(id, epoch, 'blocked', {
+        code: 'CREW_BUDGET', message: 'The shared crew recovery budget is exhausted.', lastIncident: incident,
+      });
+      const suggestedBatchSize = MAX_TOOL_CALLS_PER_RESPONSE / (2 ** (attempts + 1));
+      const guidance = toolBatchRepairGuidance(attempts + 1);
+      return this.store.updateTask(id, current => {
+        current.routing ||= {};
+        current.routing.toolBatchRetries = { contractVersion, attempts: attempts + 1 };
+        current.lastIncident = { ...incident, diagnosis: 'protocol', message: guidance };
+        current.recoveries += 1;
+        current.status = 'recovering';
+        return current;
+      }, 'recovery.started', { incident, diagnosis: 'protocol', providerId: task.providerId,
+        retry: attempts + 1, maxRetries: MAX_TOOL_BATCH_REPAIRS, suggestedBatchSize });
+    }
     if (isCatalogModel(task.providerId)) {
       const switchEnabled = ['adaptive', 'switch_model', 'hybrid'].includes(task.policy.mode);
       const godmodeOn = task.policy.mode !== 'ask' && task.policy.maxAttempts > 0;

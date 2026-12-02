@@ -33,7 +33,7 @@ test('pass16: empty Mermaid fence renders graceful empty note without ▶ Diagra
   const longSvg = ctx.window.renderMermaidToSvg('flowchart LR\n  A["<img src=x onerror=alert(1)>SuperLongNodeLabelHere"] --> B((OAuth IdP))');
   assert.ok(longSvg.includes('<ellipse'), 'Circle nodes should render as label-fitted <ellipse> to prevent label clipping');
   assert.ok(longSvg.includes('&lt;img') && !longSvg.includes('<img'), 'HTML inside Mermaid labels must be escaped');
-  assert.ok(longSvg.includes('…'), 'Ultra-long Mermaid labels should ellipsize cleanly inside node bounds with full <title>');
+  assert.ok(longSvg.includes('<tspan') && !longSvg.includes('…'), 'Long Mermaid labels wrap without silently abbreviating their text');
 });
 
 test('pass16: Chromium /v-safe #save-skill-slug pattern, empty-string-safe timeline reconciliation, reactive sovereignty & responsive 1024px docks', async () => {

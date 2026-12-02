@@ -1443,100 +1443,22 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   flex-direction: column;
   gap: 10px;
 }
-/* Cross-conversation conspicuous approval bar & sidebar badge (Silver + Blood Wine) */
-.global-approval-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px 10px;
-  padding: 7px 12px;
-  margin: 6px 12px 4px;
-  width: calc(100% - 24px);
-  max-width: calc(100% - 24px);
-  min-width: 0;
-  box-sizing: border-box;
-  flex-shrink: 0;
-  border-radius: 10px;
-  border: 1px solid rgba(196, 77, 102, 0.30);
-  background: linear-gradient(135deg, #161114 0%, #0d0d10 100%);
-  color: var(--text-1, #f4f4f5);
-  font-size: 12px;
-  line-height: 1.35;
-  flex-wrap: wrap;
-  overflow: hidden;
+/* Background approvals stay discoverable without displacing the current chat. */
+.approval-inbox { flex-shrink: 0; min-width: 0; }
+.approval-inbox > summary { cursor: pointer; list-style: none; }
+.approval-inbox > summary::-webkit-details-marker { display: none; }
+.approval-inbox > summary::before { content: '▸'; color: var(--muted); }
+.approval-inbox[open] > summary::before { content: '▾'; }
+.approval-inbox .number-badge { margin-left: auto; }
+.approval-inbox-list { max-height: min(32vh, 280px); overflow-y: auto; padding: 0 8px 8px; }
+.approval-inbox-item {
+  display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0;
+  padding: 10px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--text); text-align: left; cursor: pointer;
 }
-.global-approval-bar.is-compact {
-  padding: 5px 10px;
-  gap: 4px 8px;
-}
-:root[data-theme="light"] .global-approval-bar {
-  background: linear-gradient(135deg, #fff1f2 0%, #ffe4e6 100%);
-  border-color: #be123c;
-  color: #4c0519;
-}
-.global-approval-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: #c44d66;
-  box-shadow: 0 0 0 3px rgba(196, 77, 102, 0.22);
-  flex: 0 0 auto;
-}
-.global-approval-copy {
-  display: flex;
-  align-items: center;
-  gap: 4px 8px;
-  flex: 1 1 180px;
-  min-width: 0;
-  max-width: 100%;
-  flex-wrap: wrap;
-}
-.global-approval-detail {
-  color: var(--text-2, #d4d4d8);
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-:root[data-theme="light"] .global-approval-detail {
-  color: #881337;
-}
-.global-approval-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  flex: 1 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  justify-content: flex-end;
-}
-.global-approval-chip {
-  border: 1px solid rgba(196, 77, 102, 0.28);
-  background: rgba(255, 255, 255, 0.04);
-  color: inherit;
-  border-radius: 6px;
-  padding: 3px 8px;
-  font-size: 11.5px;
-  max-width: 132px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.global-approval-btn {
-  padding: 4px 10px;
-  font-size: 12px;
-  white-space: nowrap;
-  flex-shrink: 0;
-  background: #f4f4f5;
-  color: #09090b;
-  border-color: rgba(255, 255, 255, 0.22);
-}
-:root[data-theme="light"] .global-approval-btn {
-  background: #18181b;
-  color: #fafafa;
-}
+.approval-inbox-item:hover { background: var(--panel-soft); }
+.approval-inbox-item strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.approval-inbox-item span, .approval-inbox-item small { color: var(--text-secondary); overflow-wrap: anywhere; }
 .task-item-row.is-approval-waiting .task-item {
   border-left: 2px solid #a83c54;
   background: linear-gradient(90deg, rgba(168, 60, 84, 0.09) 0%, rgba(255, 255, 255, 0.015) 100%);
