@@ -1054,6 +1054,16 @@ export class RuntimeTurnsMixin {
             const summary = this._buildWorkingSummary(stalled, after, this.getRecentEvents(id, 60), 'stall_no_write');
             this.store.updateTask(id, current => { current.noWriteTurns = 0; current.workingSummary = summary; return current; }, 'task.compacted', { reason: 'stall_no_write', calls: stalled.calls, modifiedFiles: summary.modifiedFiles.length, failingChecks: summary.latestFailingChecks.length });
             await this._recover(id, epoch, { code: 'NO_PROGRESS', message: `Model engaged with read tools without writing files after ${noWriteThreshold} turns; rotating to a different model.` });
+          } else if (!stalled.planMode && (stalled.noWriteTurns || 0) >= 6 && callsSinceSwitch >= 3) {
+            const alreadyNoWriteNudged = Boolean(stalled.routing?.noWriteNudgedAtCall && (stalled.calls - stalled.routing.noWriteNudgedAtCall) < 6);
+            if (!alreadyNoWriteNudged) {
+              this.store.updateTask(id, current => {
+                current.routing ||= {};
+                current.routing.noWriteNudgedAtCall = current.calls;
+                current.routing.overseerGuidance = `You have spent ${current.noWriteTurns} consecutive turns reading/listing without writing files or replying. Stop re-reading and immediately either answer the user's latest message directly or write the next concrete deliverable now.`;
+                return current;
+              });
+            }
           } else if (!stalled.fixtureId && stalled.calls > 0 && stalled.calls % 24 === 0 && (stalled.noWriteTurns || 0) < 4 && (stalled.workingSummary?.calls || 0) < stalled.calls) {
             // Only compact periodically when context utilization is genuinely high (>= 68%) to preserve prefix cache & avoid mid-chat noise.
             const utilPct = Number(context?.manifest?.utilizationPct || 0);
@@ -1078,24 +1088,38 @@ export class RuntimeTurnsMixin {
               }
             }
           }
-          // Proactive Overseer mid-run trajectory coaching every 6 turns on long non-fixture runs
-          if (!stalled.fixtureId && stalled.calls >= 6 && stalled.calls % 6 === 0 && (stalled.routing?.lastOverseerCoachCall || 0) < stalled.calls) {
+          // Proactive Overseer mid-run trajectory coaching every 12 turns on long non-fixture runs.
+          // Skip immediately when owner messages are pending, and allow instant steer preemption so
+          // coaching never blocks queued user messages.
+          const hasPendingForCoach = (this.getTask(id)?.pendingMessages?.length || 0) > 0;
+          if (!stalled.fixtureId && !hasPendingForCoach && stalled.calls >= 12 && stalled.calls % 12 === 0 && (stalled.routing?.lastOverseerCoachCall || 0) < stalled.calls) {
             const overseer = this._resolveOverseerForWorker(stalled.providerId);
             if (overseer && overseer.settings.autoCoachLongRuns) {
               const ev = this._overseerEvidence(id, stalled);
-              const coach = await coachTrajectory({
-                provider: overseer.provider,
-                backupProviders: overseer.backupProviders,
-                task: stalled,
-                candidates: this._overseerCandidateBriefs(stalled),
-                failingChecks: (stalled.routing?.probeProgress?.failing || []).slice(0, 6),
-                recentToolTrace: ev.recentToolTrace,
-                modifiedFiles: ev.modifiedFiles,
-                customInstructions: overseer.settings.customInstructions,
-                signal: controller.signal,
-                ...this.outboundOptions()
-              });
-              if (this._current(id, epoch, controller.signal) && coach.ok) {
+              const coachController = new AbortController();
+              const onParentAbort = () => coachController.abort();
+              controller.signal.addEventListener('abort', onParentAbort, { once: true });
+              this._activeTurnAbort.set(id, () => coachController.abort());
+              let coach;
+              try {
+                coach = await coachTrajectory({
+                  provider: overseer.provider,
+                  backupProviders: overseer.backupProviders,
+                  task: stalled,
+                  candidates: this._overseerCandidateBriefs(stalled),
+                  failingChecks: (stalled.routing?.probeProgress?.failing || []).slice(0, 6),
+                  recentToolTrace: ev.recentToolTrace,
+                  modifiedFiles: ev.modifiedFiles,
+                  customInstructions: overseer.settings.customInstructions,
+                  signal: coachController.signal,
+                  ...this.outboundOptions()
+                });
+              } finally {
+                controller.signal.removeEventListener('abort', onParentAbort);
+                this._activeTurnAbort.delete(id);
+                this._turnPreempted.delete(id);
+              }
+              if (this._current(id, epoch, controller.signal) && !coachController.signal.aborted && coach?.ok) {
                 this.store.updateTask(id, current => {
                   current.routing ||= {};
                   current.routing.lastOverseerCoachCall = stalled.calls;
