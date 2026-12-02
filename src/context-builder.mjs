@@ -692,7 +692,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     const next = { ...file };
     const previous = context.files[i];
     const delta = size(next) - size(previous);
-    const cap = prioritizedSet.has(file.path) ? byteLimit * 0.78 : opportunisticCap;
+    const cap = prioritizedSet.has(file.path) ? byteLimit * 0.88 : opportunisticCap;
     if (approxBytes + delta <= cap) {
       context.files[i] = next;
       approxBytes += delta;
