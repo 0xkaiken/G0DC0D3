@@ -285,7 +285,7 @@ function sanitizeSamplingParams(model, protocol, body) {
  * so half-open/stalled proxy connections fail fast with retryable STREAM_IDLE_TIMEOUT
  * instead of hanging for 10-15 minutes.
  */
-async function* iterateWithIdleTimeout(body, { idleMs = 90000, firstChunkMs = 150000 } = {}) {
+async function* iterateWithIdleTimeout(body, { idleMs = 60000, firstChunkMs = 90000 } = {}) {
   const iter = body?.[Symbol.asyncIterator]?.();
   if (!iter) return;
   let first = true;

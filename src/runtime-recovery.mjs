@@ -441,8 +441,10 @@ export class RuntimeRecoveryMixin {
         const orderedAll = curIdx >= 0
           ? [...task.providers.slice(curIdx + 1), ...task.providers.slice(0, curIdx)]
           : [...task.providers];
-        const skipSet = new Set([task.providerId, ...stalledProviders]);
-        const nextHop = nextCatalogHop(stalledProviders, { preferDifferentFamily: true })
+        const declinedSet = Array.isArray(task.routing?.declinedProviders) ? task.routing.declinedProviders : [];
+        const excludedForStall = [...new Set([task.providerId, ...stalledProviders, ...declinedSet])];
+        const skipSet = new Set(excludedForStall);
+        const nextHop = nextCatalogHop(excludedForStall, { preferDifferentFamily: true })
           || orderedAll.find(pid => !skipSet.has(pid) && isEligibleFallback(pid))
           || null;
         if (nextHop) {
@@ -464,6 +466,7 @@ export class RuntimeRecoveryMixin {
             current.noWriteTurns = 0;
             current.stallSignature = null;
             current.stallTurns = 0;
+            current.recoveryController = null;
             current.lastIncident = { ...incident, diagnosis: 'stalled' };
             current.recoveries += 1;
             current.status = 'recovering';

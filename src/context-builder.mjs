@@ -326,6 +326,13 @@ export function compactEvent(event, tier) {
       const preservedCalls = resp.type === 'tool' && Array.isArray(resp.calls) && resp.calls.length
         ? compactToolCallsForHistory(resp.calls, 512)
         : undefined;
+      let preservedText;
+      if (typeof resp.text === 'string' && resp.text.trim()) {
+        const raw = resp.text;
+        preservedText = raw.length > 1200
+          ? raw.slice(0, 850) + `\n[…compacted ${raw.length} chars…]\n` + raw.slice(-300)
+          : raw;
+      }
       return {
         ...event,
         data: {
@@ -334,6 +341,7 @@ export function compactEvent(event, tier) {
           ...(event.data.superseded ? { superseded: true } : {}),
           response: {
             type: resp.type,
+            ...(preservedText !== undefined ? { text: preservedText } : {}),
             ...(resp.finish ? { finish: resp.finish } : {}),
             ...(preservedCalls ? { calls: preservedCalls } : {}),
           },
