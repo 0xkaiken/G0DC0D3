@@ -768,13 +768,16 @@ function resizeComposer() {
 }
 
 let autoFollowPinned = true;
+let lastUpwardScrollAt = 0;
+let lastUserScrollAt = 0;
 function updateLatestButton() {
   const scroller = $('#task-content');
   if (!scroller) return;
   const distFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+  const recentUpward = (Date.now() - lastUpwardScrollAt) < 450;
   if (currentTab === 'timeline') {
-    if (distFromBottom <= 28) autoFollowPinned = true;
-    else if (distFromBottom > 95) autoFollowPinned = false;
+    if (distFromBottom <= 16 && !recentUpward) autoFollowPinned = true;
+    else if (distFromBottom > 48 || recentUpward) autoFollowPinned = false;
   }
   setVisible('#jump-latest', Boolean(selectedId) && currentTab === 'timeline' && distFromBottom > 95);
 }

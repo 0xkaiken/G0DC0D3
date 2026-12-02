@@ -1050,8 +1050,11 @@ function renderTimeline(events, total, task) {
       const prevSpine = coreEl.querySelector('.live-spine-list');
       const prevAtBottom = !prevSpine || (prevSpine.scrollHeight - prevSpine.scrollTop - prevSpine.clientHeight < 24);
       const prevScrollTop = prevSpine ? prevSpine.scrollTop : 0;
+      const prevHeight = coreEl.offsetHeight;
+      if (prevHeight > 0) coreEl.style.minHeight = `${prevHeight}px`;
       coreEl.dataset.tlHash = coreHash;
       coreEl.innerHTML = nextCoreHtml;
+      coreEl.style.minHeight = '';
       const nextSpine = coreEl.querySelector('.live-spine-list');
       if (nextSpine) {
         if (prevAtBottom) nextSpine.scrollTop = nextSpine.scrollHeight;

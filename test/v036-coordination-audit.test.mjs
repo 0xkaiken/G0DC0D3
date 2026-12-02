@@ -452,4 +452,26 @@ test('Smoke: inline progress asides (.agent-aside) and task.todo liveFocus work 
   assert.match(dom.asides[1].text, /Wrote batch1\.txt cleanly/);
   assert.ok(dom.asides.every(a => a.height > 16 && a.overflowX <= 1), `asides must render visibly with zero overflow: ${JSON.stringify(dom.asides)}`);
   assert.ok(dom.finalMsgs.some(m => /All batches authored and verified cleanly/.test(m)), 'final reply must render as a full assistant message');
+
+  // Verify scrolling upward within 40px of the bottom stays unpinned and is NOT yanked back down on re-render
+  const scrollCheck = JSON.parse((await pool.evaluate(sid, {
+    expression: `JSON.stringify((() => {
+      const scroller = document.querySelector('#task-content');
+      const filler = document.createElement('div');
+      filler.style.height = '1800px';
+      document.querySelector('#panel-timeline')?.prepend(filler);
+      scroller.scrollTop = scroller.scrollHeight;
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }));
+      const targetTop = Math.max(0, scroller.scrollTop - 40);
+      scroller.scrollTop = targetTop;
+      updateLatestButton();
+      const pinnedAfterSmallUp = autoFollowPinned;
+      if (typeof renderSelected === 'function' && selectedData) renderSelected(selectedData, true);
+      const topAfterRender = scroller.scrollTop;
+      filler.remove();
+      return { targetTop: Math.round(targetTop), topAfterRender: Math.round(topAfterRender), pinnedAfterSmallUp };
+    })())`,
+  })).result);
+  assert.equal(scrollCheck.pinnedAfterSmallUp, false, 'upward wheel must stay unpinned even within 40px of bottom');
+  assert.ok(Math.abs(scrollCheck.topAfterRender - scrollCheck.targetTop) <= 2, `re-render must not yank scrollTop back to bottom: ${JSON.stringify(scrollCheck)}`);
 });

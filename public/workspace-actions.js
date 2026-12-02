@@ -1566,7 +1566,21 @@ $('#panel-timeline')?.addEventListener('toggle', event => {
   }
 }, true);
 $('#task-content').addEventListener('wheel', event => {
-  if (event.deltaY < 0) autoFollowPinned = false;
+  lastUserScrollAt = Date.now();
+  if (event.deltaY < 0) {
+    lastUpwardScrollAt = lastUserScrollAt;
+    autoFollowPinned = false;
+  }
+}, { passive: true });
+$('#task-content').addEventListener('pointerdown', event => {
+  const scroller = $('#task-content');
+  if (!scroller) return;
+  // Clicking/dragging the vertical scrollbar track unpins auto-follow immediately
+  if (event.clientX >= scroller.getBoundingClientRect().right - 18) {
+    lastUserScrollAt = Date.now();
+    lastUpwardScrollAt = lastUserScrollAt;
+    autoFollowPinned = false;
+  }
 }, { passive: true });
 $('#task-content').addEventListener('scroll', updateLatestButton, { passive: true });
 let latestResizeRaf = 0;

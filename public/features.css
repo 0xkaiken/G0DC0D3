@@ -654,3 +654,7 @@ svg.model-brand-icon.is-stroke {
 .agent-aside-body p + p {
   margin-top: 4px;
 }
+/* Prevent browser scroll-anchoring from jerking #task-content during live thinking/rail updates */
+#task-content {
+  overflow-anchor: none;
+}
