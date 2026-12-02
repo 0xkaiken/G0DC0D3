@@ -285,7 +285,7 @@ function sanitizeSamplingParams(model, protocol, body) {
  * so half-open/stalled proxy connections fail fast with retryable STREAM_IDLE_TIMEOUT
  * instead of hanging for 10-15 minutes.
  */
-async function* iterateWithIdleTimeout(body, { idleMs = 90000, firstChunkMs = 150000 } = {}) {
+async function* iterateWithIdleTimeout(body, { idleMs = 60000, firstChunkMs = 90000 } = {}) {
   const iter = body?.[Symbol.asyncIterator]?.();
   if (!iter) return;
   let first = true;
@@ -1228,8 +1228,20 @@ export class HttpProvider {
         }
       }
     }
-    const content = answer?.message?.refusal || answer?.message?.content || (declined && `${providerDisplay} declined this request.`);
+    const rawContent = answer?.message?.refusal || answer?.message?.content || (declined && `${providerDisplay} declined this request.`);
+    const LEAKED_TOKEN_RE = /<\/?｜(?:DSML｜[^>]*|begin▁of▁sentence｜|end▁of▁sentence｜|User｜|Assistant｜)>|<\|(?:begin|end)_of_(?:text|sentence)\|>/gi;
+    const hasLeakedTokens = typeof rawContent === 'string' && !declined && LEAKED_TOKEN_RE.test(rawContent);
+    const content = hasLeakedTokens ? rawContent.replace(LEAKED_TOKEN_RE, '') : rawContent;
+    const hadOnlyLeakedTokens = hasLeakedTokens && rawContent.trim().length > 0 && content.trim().length === 0;
     const limited = !declined && answer?.finish_reason === 'length';
+    if (hadOnlyLeakedTokens) {
+      return {
+        type: 'error',
+        httpStatus: res.status,
+        code: 'tool_protocol',
+        message: `${providerDisplay} returned malformed control-token fragments instead of a reply.`,
+      };
+    }
     if (typeof content !== 'string' || !content.trim()) return { type: 'error', httpStatus: res.status,
       code: limited ? (isVenice ? 'VENICE_OUTPUT_LIMIT' : 'output_limit') : 'PROVIDER_FAILURE',
       message: limited
@@ -1385,7 +1397,7 @@ export class HttpProvider {
       delete body.max_tokens;
     }
     const taskEffort = String(context.task?.effort || 'medium').toLowerCase();
-    const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|gemini[-_.]?(?:2\.5|3|4)|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
+    const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|gemini[-_.]?(?:2\.5|3|4)|glm[-_.]?5|qwen[-_.]?3|kimi[-_.]?k2|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
     const supportsXhigh = /(?:gpt-5\.[234]|gpt-6)/i.test(String(this.model || ''));
     if (this.protocol === 'openai-responses' && context.task?.id && !privacy?.ephemeralSession && !privacy?.strictZdr) {
       body.prompt_cache_key = `g0d:${String(context.task.id).slice(0, 48)}`;

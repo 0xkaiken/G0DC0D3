@@ -232,7 +232,8 @@ export class Runtime {
     if (typeof input.objective !== 'string' || !input.objective.trim() || input.objective.length > messageCharLimit(input.objective, 30000)) throw fault('INVALID_TASK', 'An objective of 1–30000 characters is required.');
     if (input.workspaceKind !== undefined && input.workspaceKind !== 'conversation') throw fault('INVALID_TASK', 'Unknown workspace kind.');
     const answerRace = validateAnswerRace(input.answerRace,this.catalog,input.workspaceKind,this.providers);
-    const providerIds = input.providers || [...this.providers.keys()];
+    const rawProviderIds = input.providers || [...this.providers.keys()];
+    const providerIds = Array.isArray(rawProviderIds) ? [...new Set(rawProviderIds)] : rawProviderIds;
     this.validateCatalogRoute(providerIds, input.workspaceKind);
     if (!Array.isArray(providerIds) || !providerIds.length || providerIds.some(id => typeof id !== 'string' || !this.selectedProvider(id, input.workspaceKind))) throw fault('INVALID_PROVIDER', 'Select at least one configured provider.');
     const targetProviders = [...new Set([...providerIds, ...(answerRace?.models || [])])].map(id => this.selectedProvider(id, input.workspaceKind)).filter(Boolean);
@@ -352,11 +353,15 @@ export class Runtime {
     return Array.isArray(globalRules) ? globalRules : [...DEFAULT_SAFE_PRESET];
   }
   _checkDoomLoop(task, call) {
-    if (call.name === 'check.run') return { triggered: false, sig: null };
+    if (call.name === 'check.run') return { triggered: false, sig: null, threshold: 0 };
+    const isPollingTool = ['process.logs', 'agent.wait', 'browser.snapshot', 'browser.screenshot'].includes(call.name);
+    const threshold = isPollingTool ? 8 : 5;
+    const neededPrior = threshold - 1;
     const sig = sha256(stableJson([call.name, call.args || {}]));
     const recent = Array.isArray(task.recentToolCalls) ? task.recentToolCalls : [];
-    const triggered = recent.length >= 2 && recent[recent.length - 1]?.sig === sig && recent[recent.length - 2]?.sig === sig;
-    return { triggered, sig };
+    const tail = recent.slice(-neededPrior);
+    const triggered = tail.length >= neededPrior && tail.every(entry => entry?.sig === sig);
+    return { triggered, sig, threshold };
   }
   _recordToolCallSig(taskId, call, sig, resetOnEdit = false) {
     this.store.updateTask(taskId, current => {
@@ -365,7 +370,7 @@ export class Runtime {
       } else if (call.name !== 'check.run' && sig) {
         const next = Array.isArray(current.recentToolCalls) ? [...current.recentToolCalls] : [];
         next.push({ tool: call.name, sig });
-        current.recentToolCalls = next.slice(-6);
+        current.recentToolCalls = next.slice(-10);
       }
       return current;
     });

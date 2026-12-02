@@ -31,7 +31,7 @@ const excluded = new Set(['.git', '.g0dc0d3', '.claude', '.opencode', 'node_modu
 const error = (code, message) => Object.assign(new Error(message), { code });
 const activeStates = new Set(['running', 'recovering', 'verifying']);
 export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot', 'process.logs', 'mcp.list']);
-export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'autopilot.stop', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
+export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'ui.open', 'autopilot.stop', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
 const challengerTools = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history']);
 const mutatingFileOps = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
 const execTools = new Set(['process.run', 'process.start', 'process.logs', 'process.stop']);
@@ -1269,6 +1269,52 @@ export class Broker {
           return current;
         }, 'task.todo', summary);
         result = { ok: true, ...summary };
+      } else if (call.name === 'ui.open') {
+        this.assertCurrent(taskId, epoch, signal);
+        const target = call.args.target;
+        if (target === 'link') {
+          let parsed;
+          try { parsed = new URL(String(call.args.url || '')); } catch { parsed = null; }
+          if (!parsed || !['http:', 'https:'].includes(parsed.protocol)) {
+            result = { ok: false, error: { code: 'INVALID_TOOL', message: 'ui.open target="link" requires a valid http:// or https:// url.' } };
+          } else {
+            const href = parsed.toString();
+            const title = typeof call.args.title === 'string' && call.args.title.trim() ? call.args.title.trim().slice(0, 120) : parsed.hostname;
+            result = { ok: true, target: 'link', opened: href, url: href, title, note: 'Opened link in user browser.' };
+          }
+        } else {
+          const rawPath = String(call.args.path || '').trim();
+          if (!rawPath) {
+            result = { ok: false, error: { code: 'INVALID_TOOL', message: `ui.open target="${target}" requires a workspace-relative path.` } };
+          } else {
+            // If the model supplied an absolute path inside the current workspace, normalize it to workspace-relative.
+            let candidatePath = rawPath;
+            if (path.isAbsolute(candidatePath)) {
+              const wsReal = await fs.realpath(task.workspace).catch(() => path.resolve(task.workspace));
+              const resolvedAbs = path.resolve(candidatePath);
+              if (resolvedAbs.startsWith(wsReal + path.sep)) {
+                candidatePath = path.relative(wsReal, resolvedAbs).split(path.sep).join('/');
+              }
+            }
+            const inspected = await scopedPath(task.workspace, candidatePath, { withStat: true });
+            const relative = candidatePath.replace(/^(?:\.\/)+/, '');
+            if (!inspected?.stat || !inspected.stat.isFile()) {
+              result = { ok: false, error: { code: 'ENOENT', message: `File not found in workspace: ${relative}` } };
+            } else {
+              const line = Number.isInteger(call.args.line) && call.args.line > 0 ? call.args.line : null;
+              const title = typeof call.args.title === 'string' && call.args.title.trim() ? call.args.title.trim().slice(0, 120) : relative;
+              result = {
+                ok: true,
+                target,
+                opened: relative,
+                path: relative,
+                line,
+                title,
+                note: target === 'viewer' ? 'Opened in live Artifact Viewer.' : 'Opened in Files viewer.',
+              };
+            }
+          }
+        }
       } else if (call.name === 'memory.save') {
         this.assertCurrent(taskId, epoch, signal);
         if (outbound?.privacy?.ephemeralSession) {

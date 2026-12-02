@@ -1035,7 +1035,7 @@ body[data-app-mode="godcode"] .composer-options #composer-race {
 .composer-options #composer-race:hover {
   color: var(--text);
 }
-/* Right utility icons + concentric primary Send button */
+/* Left + attach button, right voice + primary Send cluster */
 .composer-toolbar .composer-attach-btn,
 .composer-toolbar .dictation,
 .composer-toolbar .composer-options-toggle {
@@ -1043,9 +1043,18 @@ body[data-app-mode="godcode"] .composer-options #composer-race {
   height: 30px;
   min-width: 30px;
   min-height: 30px;
-  border-radius: 9px;
+  border-radius: 999px;
   color: var(--muted);
-  transition: background-color .14s ease, color .14s ease, transform .1s ease;
+  transition: background-color .14s ease, color .14s ease, border-color .14s ease, transform .1s ease;
+}
+.composer-toolbar .composer-attach-btn {
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  background: color-mix(in srgb, var(--panel-soft) 55%, transparent);
+  margin-right: 2px;
+}
+.composer-toolbar .dictation {
+  background: color-mix(in srgb, var(--panel-soft) 72%, transparent);
+  margin-right: 4px;
 }
 .composer-toolbar .composer-attach-btn:hover,
 .composer-toolbar .dictation:hover,
@@ -1056,6 +1065,7 @@ body[data-app-mode="godcode"] .composer-options #composer-race {
 .composer-toolbar .composer-attach-btn svg {
   width: 15px;
   height: 15px;
+  stroke-width: 2;
 }
 .composer-send {
   display: grid;

@@ -227,11 +227,11 @@ export class Store {
   }
   requireTask(id) { const task = this.getTask(id); if (!task) throw Object.assign(new Error('Task not found'), { code: 'TASK_NOT_FOUND' }); return task; }
   listTasks() {
-    return this._stmt('SELECT t.data, t.event_seq, s.initial_snapshot, s.import_manifest FROM tasks t LEFT JOIN task_snapshots s ON s.task_id=t.id ORDER BY t.rowid DESC')
+    return this._stmt("SELECT t.data, t.event_seq, s.initial_snapshot, s.import_manifest FROM tasks t LEFT JOIN task_snapshots s ON s.task_id=t.id ORDER BY COALESCE(json_extract(t.data, '$.lastMessageAt'), json_extract(t.data, '$.updatedAt'), json_extract(t.data, '$.createdAt')) DESC, t.rowid DESC")
       .all().map(row => this._hydrateTaskRow(row, { includeSnapshots: true })).filter(Boolean);
   }
   listTaskSummaries() {
-    return this._stmt("SELECT json_remove(data, '$.initialSnapshot', '$.importManifest') AS data, event_seq FROM tasks ORDER BY rowid DESC")
+    return this._stmt("SELECT json_remove(data, '$.initialSnapshot', '$.importManifest') AS data, event_seq FROM tasks ORDER BY COALESCE(json_extract(data, '$.lastMessageAt'), json_extract(data, '$.updatedAt'), json_extract(data, '$.createdAt')) DESC, rowid DESC")
       .all().map(row => this._hydrateTaskRow(row, { includeSnapshots: false })).filter(Boolean);
   }
   hasNativeFileEdits(taskId) {

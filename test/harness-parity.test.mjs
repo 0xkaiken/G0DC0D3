@@ -235,7 +235,7 @@ test('Permission rules (allow/ask/deny), interactive approval gate (once/always/
     assert.equal(finished.pendingApproval, null);
     assert.equal(await fs.readFile(path.join(workDir, 'created.txt'), 'utf8'), 'ok\n');
 
-    // Doom-loop guard: 3 consecutive identical calls return DOOM_LOOP_DETECTED
+    // Doom-loop guard: 5 consecutive identical calls return DOOM_LOOP_DETECTED
     const loopDir = path.join(dir, 'loop-work');
     await fs.mkdir(loopDir, { recursive: true });
     await fs.writeFile(path.join(loopDir, 'app.js'), 'export const x = 1;\n');
@@ -243,6 +243,8 @@ test('Permission rules (allow/ask/deny), interactive approval gate (once/always/
       () => ({ type: 'tool', calls: [{ id: 'l1', name: 'repo.read', args: { path: 'app.js' } }] }),
       () => ({ type: 'tool', calls: [{ id: 'l2', name: 'repo.read', args: { path: 'app.js' } }] }),
       () => ({ type: 'tool', calls: [{ id: 'l3', name: 'repo.read', args: { path: 'app.js' } }] }),
+      () => ({ type: 'tool', calls: [{ id: 'l4', name: 'repo.read', args: { path: 'app.js' } }] }),
+      () => ({ type: 'tool', calls: [{ id: 'l5', name: 'repo.read', args: { path: 'app.js' } }] }),
       () => ({ type: 'message', text: 'Broke out of loop.', finish: 'done' })
     ]);
     runtime.providers.set('loop-live', loopStub);

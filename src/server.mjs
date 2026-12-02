@@ -18,6 +18,7 @@ import { evaluateTask } from './evaluator.mjs';
 import { environmentProviders } from './providers.mjs';
 import { createProviderSettings, linuxSecretToolKeychain, nativeKeychain } from './provider-settings.mjs';
 import { createLocalProviderManager } from './local-providers.mjs';
+import { createLocalWhisperService } from './local-whisper.mjs';
 import { isSandboxSupportedPlatform } from './runner.mjs';
 import { createCliConnections } from './provider-connections.mjs';
 import { createSetup } from './setup.mjs';
@@ -170,10 +171,10 @@ function publicTask(task,runtime) {
   return {...rest,workspaceMode:rest.workspaceMode||'copy',extraDirectories:Array.isArray(rest.extraDirectories)?rest.extraDirectories:[],boundary,pendingApproval:rest.pendingApproval||null,permissionRules:rest.permissionRules??null,todos:Array.isArray(rest.todos)?rest.todos:[],outcome:outcomeFor(task,runtime),statusView,completionLedger:statusView.completionLedger,crewBusy:Boolean(runtime?.crew.busy(task.id)),sourceBusy:Boolean(runtime?.sourceChanges.busy(task.id)),draining};
 }
 function taskSummary(task,runtime) {
-  const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,workspaceMode,extraDirectories,planMode,parentTaskId,version,eventSeq,importedFrom,codeWorkspace}=task;
+  const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,lastMessageAt,completionKind,fixtureId,sourcePath,workspaceKind,workspaceMode,extraDirectories,planMode,parentTaskId,version,eventSeq,importedFrom,codeWorkspace}=task;
   const cw = codeWorkspace ? { id: codeWorkspace.id || null, repository: codeWorkspace.repository || null, branch: codeWorkspace.branch || null } : null;
   const draining = !['running','recovering','verifying'].includes(status) && Boolean(runtime?.runs.has(id) || runtime?.broker.locks.has(id));
-  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,workspaceMode:workspaceMode||'copy',extraDirectoryCount:Array.isArray(extraDirectories)?extraDirectories.length:0,codeWorkspace:cw,draining,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,importedFrom:importedFrom||null,autopilot:summarizeAutopilot(task.autopilot),outcome:outcomeFor(task,runtime)};
+  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,lastMessageAt:lastMessageAt||updatedAt||createdAt,completionKind,fixtureId,sourcePath,workspaceKind,workspaceMode:workspaceMode||'copy',extraDirectoryCount:Array.isArray(extraDirectories)?extraDirectories.length:0,codeWorkspace:cw,draining,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,importedFrom:importedFrom||null,autopilot:summarizeAutopilot(task.autopilot),outcome:outcomeFor(task,runtime)};
 }
 const DISPLAY_TEXT_KEYS = new Set(['text', 'message', 'thinking']);
 function displayValue(value, depth = 0, key = '') {
@@ -221,6 +222,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   if (configuredProviders) await loadProviderReferences({dataDir,providers,secrets:referenceSecrets});
   const providerSettings = await createProviderSettings(providers, keychain, { dataDir, ...(fetchProviderCatalog ? { fetchImpl: fetchProviderCatalog } : {}) });
   const localProviders = await createLocalProviderManager({ dataDir, providers, ...(fetchLocal ? { fetchImpl: fetchLocal } : {}) });
+  const localWhisper = createLocalWhisperService();
   const allSecrets = () => [...environmentSecrets(), ...referenceSecrets, ...providerSettings.secrets, ...localProviders.secrets()];
   const redact = value => redactDiagnostics(value, allSecrets());
   const cliConnections = await createCliConnections({...cliDiscovery,dataDir,providers});
@@ -1301,6 +1303,17 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,200,{task:publicTask(runtime.getTask(id),runtime)});
         }
       }
+      if(req.method==='GET'&&url.pathname==='/api/voice/status') {
+        return send(res,200,localWhisper.status());
+      }
+      if(req.method==='POST'&&url.pathname==='/api/voice/transcribe') {
+        const body=await readBody(req, 36 * 1024 * 1024);
+        const rawB64 = typeof body?.wavBase64 === 'string' ? body.wavBase64.trim() : '';
+        if (!rawB64) return send(res, 400, { error: 'wavBase64 is required.' });
+        const wavBuf = Buffer.from(rawB64, 'base64');
+        const out = await localWhisper.transcribeWav(wavBuf, { language: typeof body?.language === 'string' ? body.language : null });
+        return send(res, 200, out);
+      }
       if(req.method==='GET'&&url.pathname==='/api/diagnostics/outbound-request') {
         const taskId = url.searchParams.get('taskId') || null;
         return send(res,200,redact({version:APP_VERSION,commit:APP_COMMIT,...(taskId?{taskId}:{}),request:runtime.getLastOutboundRequest(taskId)}));
@@ -1368,6 +1381,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       server.closeAllConnections?.();
       closePromise=(async()=>{
         try { autopilot.close(); } catch {}
+        try { localWhisper.close(); } catch {}
         await Promise.allSettled([
           Promise.resolve().then(() => dreams.shutdown()),
           Promise.resolve().then(() => northStar.close()),
