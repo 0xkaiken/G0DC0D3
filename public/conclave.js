@@ -1992,7 +1992,7 @@
     const el = document.getElementById('conclave-view-roster');
     if (!el) return;
     if (!rosterData) {
-      el.innerHTML = '<div class="conclave-empty-cards"><p>Loading Conclave Roster &amp; real benchmark matrix…</p></div>';
+      el.innerHTML = '<div class="conclave-empty-cards"><p>Loading Conclave roster &amp; configured model priors…</p></div>';
       return;
     }
     const agents = rosterData.agents || [];
@@ -2011,7 +2011,7 @@
         <header class="pb-head">
           <div>
             <h3>⚒ Forge Conclave Agent</h3>
-            <p>Stats are calculated live from real benchmark priors &amp; your local per-domain Elo.</p>
+            <p>Estimated model-fit scores use configured priors. Local results may adjust agent scores.</p>
           </div>
           <button type="button" class="button button-quiet" id="pb-best-fit" title="Auto-select highest OVR engine for these specialties">✦ Best Fit</button>
         </header>
@@ -2105,6 +2105,7 @@
           <button type="button" class="button button-secondary" id="roster-deploy-squad">✦ Deploy Squad</button>
         </div>
       </div>
+      <p class="conclave-standby-copy" id="conclave-score-provenance">Estimated model-fit scores from configured priors; not a measured harness comparison. Local results may adjust agent scores.</p>
       ${formationFormHtml}
       <div class="roster-formations" aria-label="Saved 1-click formations">
         <span class="roster-strip-label">Formations</span>
@@ -2115,7 +2116,7 @@
       <div class="roster-harnesses" aria-label="External harnesses and bridges">
         <span class="roster-strip-label">Harnesses</span>
         <div class="roster-harness-pills">
-          ${harnesses.map(h => `<button type="button" class="roster-harness-pill status-${esc(h.status)}" data-roster-harness="${esc(h.id)}" title="${esc(`${h.name} (${h.status}) — click to forge an agent for this harness`)}"><i class="rh-dot"></i><span>${esc(h.shortName)}</span><small>${esc(scoreText(h.stats?.overall))}</small></button>`).join('')}
+          ${harnesses.map(h => `<button type="button" class="roster-harness-pill status-${esc(h.status)}" data-roster-harness="${esc(h.id)}" aria-describedby="conclave-score-provenance" title="${esc(`${h.name} (${h.status}) — click to forge an agent for this harness`)}"><i class="rh-dot"></i><span>${esc(h.shortName)}</span><small>Est. OVR ${esc(scoreText(h.stats?.overall))}</small></button>`).join('')}
         </div>
       </div>
       ${builderHtml}
