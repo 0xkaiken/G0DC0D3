@@ -19,6 +19,11 @@ final class Dictation {
     private var isListening = false
     private var isStopping = false
     private var onDeviceOnly = false
+    private var captureWavOnly = false
+    private var wavPcmData = Data()
+    private var wavConverter: AVAudioConverter?
+    private let wavOutFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
+    private let maxWavPcmBytes = 16000 * 2 * 120 // 120 seconds of 16kHz mono 16-bit PCM
 
     private var committedText = ""
     private var currentSegmentText = ""
@@ -27,9 +32,13 @@ final class Dictation {
     private var rotationTimer: Timer?
     private var finishTimer: Timer?
     private var configDebounceTimer: Timer?
+    private var wavPartialTimer: Timer?
+    private var lastPartialWavBytes = 0
     private var lastLevelAt: TimeInterval = 0
 
     private var reportHandler: ((String, Bool, String?) -> Void)?
+    private var wavHandler: ((String?, String?) -> Void)?
+    private var wavPartialHandler: ((String) -> Void)?
     private var levelHandler: ((Double) -> Void)?
 
     deinit {
@@ -48,12 +57,45 @@ final class Dictation {
         stopAudioEngine()
         swapAndFinishRequest(newRequest: nil, cancelTask: true)
         recognizer = nil
+        captureWavOnly = false
+        audioQueue.async { [weak self] in
+            self?.wavPcmData.removeAll(keepingCapacity: false)
+            self?.wavConverter = nil
+            self?.lastPartialWavBytes = 0
+        }
         committedText = ""
         currentSegmentText = ""
         lastSegmentEndTime = 0
         consecutiveErrors = 0
         reportHandler = nil
+        wavHandler = nil
+        wavPartialHandler = nil
         levelHandler = nil
+    }
+
+    private static func buildWavData(fromPcm16 pcm: Data, sampleRate: UInt32 = 16000, channels: UInt16 = 1) -> Data {
+        var header = Data()
+        let byteRate = sampleRate * UInt32(channels) * 2
+        let blockAlign = channels * 2
+        let dataSize = UInt32(pcm.count)
+        let chunkSize = 36 + dataSize
+        func appendLE32(_ v: UInt32) { var x = v.littleEndian; withUnsafeBytes(of: &x) { header.append(contentsOf: $0) } }
+        func appendLE16(_ v: UInt16) { var x = v.littleEndian; withUnsafeBytes(of: &x) { header.append(contentsOf: $0) } }
+        header.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // RIFF
+        appendLE32(chunkSize)
+        header.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // WAVE
+        header.append(contentsOf: [0x66, 0x6d, 0x74, 0x20]) // fmt 
+        appendLE32(16)
+        appendLE16(1) // PCM
+        appendLE16(channels)
+        appendLE32(sampleRate)
+        appendLE32(byteRate)
+        appendLE16(blockAlign)
+        appendLE16(16) // bits per sample
+        header.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // data
+        appendLE32(dataSize)
+        header.append(pcm)
+        return header
     }
 
     func finish() -> Bool {
@@ -61,11 +103,31 @@ final class Dictation {
             cancel()
             return false
         }
+        let wasWavMode = captureWavOnly
+        let savedWavCb = wavHandler
         isListening = false
         isStopping = true
         invalidateTimers()
         removeConfigObserver()
         stopAudioEngine()
+
+        if wasWavMode {
+            audioQueue.async { [weak self] in
+                guard let self = self else { return }
+                let pcm = self.wavPcmData
+                self.wavPcmData.removeAll(keepingCapacity: false)
+                self.wavConverter = nil
+                let wavB64 = pcm.isEmpty ? "" : Self.buildWavData(fromPcm16: pcm).base64EncodedString()
+                DispatchQueue.main.async {
+                    self.captureWavOnly = false
+                    self.isStopping = false
+                    self.wavHandler = nil
+                    self.levelHandler = nil
+                    savedWavCb?(wavB64, nil)
+                }
+            }
+            return true
+        }
 
         let snapshot = combinedText()
         let currentSession = sessionGen
@@ -94,6 +156,58 @@ final class Dictation {
             cb?(snapshot, true, nil)
         }
         return true
+    }
+
+    func startWavCapture(onLevel: ((Double) -> Void)? = nil, onPartial: ((String) -> Void)? = nil, onComplete: @escaping (String?, String?) -> Void) {
+        cancel()
+        let current = sessionGen
+        captureWavOnly = true
+        wavHandler = onComplete
+        wavPartialHandler = onPartial
+        levelHandler = onLevel
+        isListening = true
+        isStopping = false
+        audioQueue.async { [weak self] in
+            self?.wavPcmData.removeAll(keepingCapacity: false)
+            self?.wavConverter = nil
+            self?.lastPartialWavBytes = 0
+        }
+
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+            DispatchQueue.main.async {
+                guard let self = self, self.sessionGen == current, self.isListening else { return }
+                guard granted else {
+                    self.cancel()
+                    onComplete(nil, "Allow microphone access in System Settings to dictate.")
+                    return
+                }
+                do {
+                    try self.installTapAndStartEngine(session: current)
+                    self.observeConfigChanges(session: current)
+                    if onPartial != nil {
+                        self.wavPartialTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+                            guard let self = self, self.sessionGen == current, self.isListening, !self.isStopping, self.captureWavOnly else { return }
+                            self.audioQueue.async { [weak self] in
+                                guard let self = self else { return }
+                                // Require at least ~0.5s total audio and ~0.2s of new PCM since last partial snapshot
+                                guard self.wavPcmData.count >= 16000, self.wavPcmData.count >= self.lastPartialWavBytes + 6400 else { return }
+                                let pcm = self.wavPcmData
+                                self.lastPartialWavBytes = pcm.count
+                                let wavB64 = Self.buildWavData(fromPcm16: pcm).base64EncodedString()
+                                DispatchQueue.main.async { [weak self] in
+                                    guard let self = self, self.sessionGen == current, self.isListening, !self.isStopping else { return }
+                                    self.wavPartialHandler?(wavB64)
+                                }
+                            }
+                        }
+                    }
+                } catch {
+                    let msg = error.localizedDescription
+                    self.cancel()
+                    onComplete(nil, msg)
+                }
+            }
+        }
     }
 
     func start(onDeviceOnly: Bool = false, onLevel: ((Double) -> Void)? = nil, report: @escaping (String, Bool, String?) -> Void) {
@@ -163,7 +277,36 @@ final class Dictation {
             guard let copied = Dictation.copyBuffer(buffer) else { return }
             self.audioQueue.async { [weak self] in
                 guard let self = self else { return }
-                self.activeRequest?.append(copied)
+                if self.captureWavOnly {
+                    if self.wavPcmData.count < self.maxWavPcmBytes {
+                        if self.wavConverter == nil || self.wavConverter?.inputFormat != copied.format {
+                            self.wavConverter = AVAudioConverter(from: copied.format, to: self.wavOutFormat)
+                        }
+                        if let conv = self.wavConverter {
+                            let ratio = self.wavOutFormat.sampleRate / max(1.0, copied.format.sampleRate)
+                            let outCap = AVAudioFrameCount(max(64, Int(ceil(Double(copied.frameLength) * ratio)) + 32))
+                            if let outBuf = AVAudioPCMBuffer(pcmFormat: self.wavOutFormat, frameCapacity: outCap) {
+                                var fed = false
+                                var convErr: NSError?
+                                conv.convert(to: outBuf, error: &convErr) { _, outStatus in
+                                    if fed {
+                                        outStatus.pointee = .noDataNow
+                                        return nil
+                                    }
+                                    fed = true
+                                    outStatus.pointee = .haveData
+                                    return copied
+                                }
+                                if convErr == nil, outBuf.frameLength > 0, let ch0 = outBuf.int16ChannelData?[0] {
+                                    let byteCount = Int(outBuf.frameLength) * 2
+                                    self.wavPcmData.append(UnsafeBufferPointer(start: ch0, count: byteCount / 2))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    self.activeRequest?.append(copied)
+                }
                 let now = CACurrentMediaTime()
                 if now - self.lastLevelAt >= 0.08 {
                     self.lastLevelAt = now
@@ -194,7 +337,9 @@ final class Dictation {
                 self.commitCurrentSegment()
                 do {
                     try self.installTapAndStartEngine(session: current)
-                    self.beginRecognitionTask(session: current, gracefulOverlap: false)
+                    if !self.captureWavOnly {
+                        self.beginRecognitionTask(session: current, gracefulOverlap: false)
+                    }
                 } catch {
                     let finalText = self.combinedText()
                     let cb = self.reportHandler
@@ -379,6 +524,8 @@ final class Dictation {
         rotationTimer = nil
         finishTimer?.invalidate()
         finishTimer = nil
+        wavPartialTimer?.invalidate()
+        wavPartialTimer = nil
     }
 
     private func stopAudioEngine() {

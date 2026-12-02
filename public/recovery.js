@@ -221,10 +221,15 @@ const RecoveryUI = (() => {
       if (task.outcome && task.outcome.kind !== 'answered') detail = task.outcome.detail;
       else if (task.status === 'waiting_input' && task.blocker?.message) detail = task.blocker.message;
       if (['blocked','failed'].includes(task.status)) state = 'Stopped';
-      if (!cancelled && (!task.outcome || task.outcome.kind === 'answered') && (task.calls >= value.maxCalls || (enabled && task.recoveries >= value.maxAttempts))) {
-        if(enabled && state !== 'Stopped')state = 'Limit reached';
-        // A final reserved request can still finish; exhausted budgets cannot promise another retry.
-        if (!['running', 'recovering', 'verifying'].includes(task.status)) detail = task.status === 'completed' ? 'Increase limits for your next message' : 'Increase limits to continue';
+      const hitCallCap = task.calls >= value.maxCalls;
+      const hitRetryCap = enabled && task.recoveries >= value.maxAttempts;
+      if (!cancelled && (!task.outcome || task.outcome.kind === 'answered') && (hitCallCap || hitRetryCap)) {
+        // Keep the GODMODƎ pill state clean (ON/OFF); surface cap details in the status strip / chat card.
+        if (!['running', 'recovering', 'verifying'].includes(task.status)) {
+          detail = hitCallCap
+            ? `Call cap (${task.calls}/${value.maxCalls}) · raise Max calls to continue`
+            : `Retry cap (${task.recoveries}/${value.maxAttempts} recoveries) · raise Max recoveries to continue`;
+        }
       }
     }
     if (locked && (!task || ['queued','completed'].includes(task.status))) detail = 'Turn on to set up a Venice outage backup';

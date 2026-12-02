@@ -5,6 +5,12 @@ import { createHash } from 'node:crypto';
 import { readBoundedFile } from './broker.mjs';
 import { getFixture } from '../fixtures/index.mjs';
 import { gitInit } from './git.mjs';
+import {
+  WORKSPACE_MODES,
+  validateCandidateDirectory,
+  detectGitUndoInfo,
+  createSessionDirectoryGrant,
+} from './workspace-grants.mjs';
 
 /** Start a conversation without importing or granting access to a project. */
 export async function createConversationTask(runtime, dataDir, input = {}) {
@@ -31,7 +37,7 @@ export async function createConversationTask(runtime, dataDir, input = {}) {
       ...(input.permissionRules !== undefined ? { permissionRules: input.permissionRules } : {}),
       ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
       ...(input.ultraplinian ? { ultraplinian: true } : {}),
-      constraints: ['No project is attached. Workspace tools can access only this conversation\'s isolated working folder.', 'Commands and network access are disabled unless the owner explicitly changes the execution grants.']
+      constraints: ['No project is attached. Files default to this conversation\'s isolated working folder; if the owner asks to read or save a file in a host folder such as ~/Desktop or ~/Documents, call repo.read or repo.write with that path directly so the harness can prompt the owner inline for folder permission.', 'Commands and network access are disabled unless the owner explicitly changes the execution grants.']
     });
   } catch (error) {
     await fs.rm(workspace, { recursive: true, force: true });
@@ -224,29 +230,159 @@ export async function previewWorkspace(sourcePath,{includeContent=false}={}) {
   }
   await walk(root);
   await verifyPath(root,stat);
-  if(!files.length)throw new Error('No supported source files found in that directory');
+  const gitUndoCopy = await detectGitUndoInfo(root, 'copy');
+  const gitUndoLiveRo = await detectGitUndoInfo(root, 'live_ro');
+  const gitUndoLiveRw = await detectGitUndoInfo(root, 'live_rw');
+  if(!files.length && !arguments[1]?.allowEmpty)throw new Error('No supported source files found in that directory');
   const snapshotHash=hash(JSON.stringify(files.map(({path,sha256})=>[path,sha256])));
   const suggestedChecks=detectProjectChecks(checkCandidates);
-  return {sourcePath:root,sourceIdentity:{dev:stat.dev,ino:stat.ino,birthtimeMs:stat.birthtimeMs},files,omitted,totalBytes,snapshotHash,suggestedChecks,copyPolicy:'UTF-8 source files & safe config dotfiles (.gitignore, .github, .env.example, lint/format configs); up to 2,500 files / 32 MiB / 1 MiB per file; secrets, .git, dependencies, and linked paths excluded'};
+  return {
+    sourcePath:root,
+    sourceIdentity:{dev:stat.dev,ino:stat.ino,birthtimeMs:stat.birthtimeMs},
+    hasGit:gitUndoLiveRw.hasGit,
+    undoBehaviors:{
+      copy:gitUndoCopy.undoBehavior,
+      live_ro:gitUndoLiveRo.undoBehavior,
+      live_rw:gitUndoLiveRw.undoBehavior,
+    },
+    files,omitted,totalBytes,snapshotHash,suggestedChecks,
+    copyPolicy:'UTF-8 source files & safe config dotfiles (.gitignore, .github, .env.example, lint/format configs); up to 2,500 files / 32 MiB / 1 MiB per file; secrets, .git, dependencies, and linked paths excluded'
+  };
+}
+
+async function resolveInitialExtraDirectories(runtime, primaryRoot, rawExtras) {
+  if (!Array.isArray(rawExtras) || !rawExtras.length) return [];
+  const savedList = typeof runtime?.getSavedDirectories === 'function' ? runtime.getSavedDirectories() : [];
+  const grants = [];
+  for (const item of rawExtras) {
+    if (!item || typeof item !== 'object') continue;
+    const savedEntry = item.savedId ? savedList.find(s => s.id === item.savedId) || null : null;
+    if (item.savedId && !savedEntry) {
+      throw Object.assign(new Error(`Unknown saved directory "${item.savedId}".`), { code: 'EXTRA_DIR_UNAVAILABLE', boundaryCategory: 'workspace_scope' });
+    }
+    const grant = await createSessionDirectoryGrant({
+      dirPath: savedEntry ? savedEntry.path : item.path,
+      access: item.access ?? 'ro',
+      alias: item.alias || null,
+      savedEntry,
+      primaryRoot,
+      existingGrants: grants,
+    });
+    grants.push(grant);
+  }
+  return grants;
+}
+
+export async function createLiveWorkspaceTask(runtime, _dataDir, input = {}) {
+  const mode = input.workspaceMode;
+  if (mode !== 'live_ro' && mode !== 'live_rw') {
+    throw Object.assign(new Error('workspaceMode must be "live_ro" or "live_rw".'), { code: 'INVALID_WORKSPACE_MODE', boundaryCategory: 'workspace_scope' });
+  }
+  if (typeof input.objective !== 'string' || !input.objective.trim()) {
+    throw new Error('Describe the task or question for this live folder');
+  }
+  const providerIds = input.providerIds || [];
+  if (!Array.isArray(providerIds) || !providerIds.length || providerIds.some(id => {
+    const p = typeof id === 'string' && runtime.providers.get(id);
+    return !p || (p.kind === 'scripted' && !input.allowScripted) || p.available === false || p.closed;
+  })) throw new Error('Choose a configured live provider for your project');
+
+  const validated = await validateCandidateDirectory(input.sourcePath);
+  const gitInfo = await detectGitUndoInfo(validated.path, mode);
+  if (mode === 'live_rw' && input.liveEditConfirmed !== true) {
+    throw Object.assign(
+      new Error(`Explicit owner confirmation is required before opening live folder "${validated.path}" for editing. ${gitInfo.undoBehavior}`),
+      {
+        code: 'LIVE_EDIT_CONFIRMATION_REQUIRED',
+        boundaryCategory: 'workspace_scope',
+        effectivePath: validated.path,
+        hasGit: gitInfo.hasGit,
+        undoBehavior: gitInfo.undoBehavior,
+      }
+    );
+  }
+  const extraDirectories = await resolveInitialExtraDirectories(runtime, validated.path, input.extraDirectories);
+  const modeConstraint = mode === 'live_ro'
+    ? `Live folder (${validated.path}) is opened READ-ONLY. File mutations and subprocess writes to the workspace are blocked.`
+    : `Live folder (${validated.path}) is opened FOR EDITING with owner confirmation. Edits write directly to this directory. ${gitInfo.undoBehavior}`;
+  const extraConstraint = extraDirectories.length
+    ? `Approved extra directories: ${extraDirectories.map(g => `@extra/${g.alias} -> ${g.path} (${g.access})`).join(', ')}.`
+    : null;
+  const task = await runtime.createTask({
+    title: input.title || validated.label,
+    objective: input.objective,
+    workspace: validated.path,
+    workspaceMode: mode,
+    workspaceIdentity: validated.identity,
+    workspaceGitInfo: gitInfo,
+    extraDirectories,
+    providers: providerIds,
+    policy: input.policy,
+    execution: input.execution,
+    checks: input.checks,
+    persona: input.persona,
+    ...(input.effort !== undefined ? { effort: input.effort } : {}),
+    planMode: Boolean(input.planMode),
+    ...(input.permissionRules !== undefined ? { permissionRules: input.permissionRules } : {}),
+    ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
+    ...(input.ultraplinian ? { ultraplinian: true } : {}),
+    constraints: [
+      modeConstraint,
+      input.execution?.enabled
+        ? 'Run commands only through process.run within the owner execution, filesystem, and network grants.'
+        : 'Process execution is disabled unless the owner grants it.',
+      ...(extraConstraint ? [extraConstraint] : []),
+    ],
+    acceptance: { mode: 'owner' },
+    fixtureId: null,
+  });
+  return runtime.store.updateTask(
+    task.id,
+    current => {
+      current.sourcePath = validated.path;
+      current.workspaceMode = mode;
+      current.workspaceIdentity = validated.identity;
+      current.workspaceGitInfo = gitInfo;
+      current.extraDirectories = extraDirectories;
+      return current;
+    },
+    'workspace.live_opened',
+    {
+      mode,
+      sourcePath: validated.path,
+      hasGit: gitInfo.hasGit,
+      undoBehavior: gitInfo.undoBehavior,
+      extraDirectories: extraDirectories.map(g => ({ id: g.id, alias: g.alias, path: g.path, access: g.access })),
+    }
+  );
 }
 
 export async function createImportedTask(runtime,dataDir,input) {
+  const requestedMode = input?.workspaceMode || 'copy';
+  if (!WORKSPACE_MODES.includes(requestedMode)) {
+    throw Object.assign(new Error(`Unknown workspaceMode "${requestedMode}". Choose copy, live_ro, or live_rw.`), { code: 'INVALID_WORKSPACE_MODE', boundaryCategory: 'workspace_scope' });
+  }
+  if (requestedMode === 'live_ro' || requestedMode === 'live_rw') {
+    return createLiveWorkspaceTask(runtime, dataDir, input);
+  }
   if(typeof input.objective!=='string'||!input.objective.trim())throw new Error('Describe the change to make');
   const providerIds=input.providerIds||[];
-  if(!Array.isArray(providerIds)||!providerIds.length||providerIds.some(id=>{const p=typeof id==='string'&&runtime.providers.get(id);return !p||p.kind==='scripted'||p.available===false||p.closed;}))throw new Error('Choose a configured live provider for your project');
+  if(!Array.isArray(providerIds)||!providerIds.length||providerIds.some(id=>{const p=typeof id==='string'&&runtime.providers.get(id);return !p||(p.kind==='scripted'&&!input.allowScripted)||p.available===false||p.closed;}))throw new Error('Choose a configured live provider for your project');
   const capture=await previewWorkspace(input.sourcePath,{includeContent:true});
   if(input.previewHash&&input.previewHash!==capture.snapshotHash)throw new Error('Source files changed since preview; preview the copy again');
   const workspace=path.join(path.resolve(dataDir),'workspaces',randomUUID());await fs.mkdir(workspace,{recursive:true,mode:0o700});
   try {
     for(const file of capture.files){const full=path.join(workspace,file.path);await fs.mkdir(path.dirname(full),{recursive:true});await fs.writeFile(full,file.content,{mode:file.executable?0o700:0o600});}
     try { await gitInit(workspace); } catch {}
+    const extraDirectories = await resolveInitialExtraDirectories(runtime, workspace, input.extraDirectories);
+    const gitInfo = await detectGitUndoInfo(capture.sourcePath, 'copy');
     const manifest={...capture,files:capture.files.map(({content,...file})=>file)};
-    const task=await runtime.createTask({title:input.title||path.basename(capture.sourcePath),objective:input.objective,workspace,providers:providerIds,policy:input.policy,execution:input.execution,checks:input.checks,persona:input.persona,...(input.effort !== undefined ? { effort: input.effort } : {}),planMode:Boolean(input.planMode),
+    const task=await runtime.createTask({title:input.title||path.basename(capture.sourcePath),objective:input.objective,workspace,workspaceMode:'copy',workspaceGitInfo:gitInfo,extraDirectories,providers:providerIds,policy:input.policy,execution:input.execution,checks:input.checks,persona:input.persona,...(input.effort !== undefined ? { effort: input.effort } : {}),planMode:Boolean(input.planMode),
       ...(input.permissionRules !== undefined ? { permissionRules: input.permissionRules } : {}),
       ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
       ...(input.ultraplinian ? { ultraplinian: true } : {}),
       constraints:['Work only on the copied files. The original project must remain unchanged.',input.execution?.enabled ? 'Run commands only in the copied project through process.run, within the owner execution and network grants. This alpha supports foreground commands; do not launch detached/background daemons. Claim test evidence only from recorded results.' : 'Process execution is disabled unless the owner grants it. Do not claim tests were run without recorded execution evidence.','Read the import manifest: excluded or omitted files are unknown. Preserve existing public interfaces unless the objective requests a change.'],
       acceptance:{mode:'owner'},fixtureId:null});
-    return runtime.store.updateTask(task.id,current=>{current.sourcePath=capture.sourcePath;current.importManifest=manifest;return current;},'workspace.imported',{sourcePath:capture.sourcePath,files:capture.files.length,omitted:capture.omitted.length,snapshotHash:capture.snapshotHash});
+    return runtime.store.updateTask(task.id,current=>{current.sourcePath=capture.sourcePath;current.importManifest=manifest;current.workspaceMode='copy';current.workspaceGitInfo=gitInfo;current.extraDirectories=extraDirectories;return current;},'workspace.imported',{sourcePath:capture.sourcePath,workspaceMode:'copy',files:capture.files.length,omitted:capture.omitted.length,snapshotHash:capture.snapshotHash});
   } catch(error){await fs.rm(workspace,{recursive:true,force:true});throw error;}
 }

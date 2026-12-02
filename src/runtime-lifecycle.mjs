@@ -676,7 +676,7 @@ export class RuntimeLifecycleMixin {
       };
       const field = mode === 'queue' ? 'deferredMessages' : 'pendingMessages';
       const baseForPending = shouldStart ? this._ensureLiveProviderTask(task) : task;
-      const proposed = { ...baseForPending, [field]: [...(task[field] || []), pending] };
+      const proposed = { ...baseForPending, lastMessageAt: new Date().toISOString(), [field]: [...(task[field] || []), pending] };
       if (shouldStart && !proposed.pendingMessages?.length && proposed.deferredMessages?.length) {
         const [nextDeferred, ...restDeferred] = proposed.deferredMessages;
         proposed.pendingMessages = [nextDeferred];
@@ -928,6 +928,7 @@ export class RuntimeLifecycleMixin {
       : baseTask.policy;
     let proposed = {
       ...withFollowups(baseTask, followups),
+      lastMessageAt: new Date().toISOString(),
       policy: bumpedPolicy,
       pendingProviders: null,
       pendingApproval: null,

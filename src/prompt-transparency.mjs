@@ -13,6 +13,8 @@ import {
   DEFAULT_PLAN_MODE_INSTRUCTIONS,
   PERSONAS,
   applySystemEnvelope,
+  buildCompactFastPlaybook,
+  buildSessionEnvironmentBlock,
   buildToolPlaybook,
   compileInstructions,
   effortInstructions,
@@ -551,12 +553,14 @@ export function buildCatalogSystemPrompt(context, { enableTools = true } = {}) {
     const includeFullPlaybook = effort !== 'fast' || taskNeedsFullPlaybookInFastMode(context?.task)
       || Boolean(transparency?.prompts && Object.hasOwn(transparency.prompts, 'toolPlaybook'));
     const playbook = includeFullPlaybook
-      ? buildToolPlaybook(toolNames, { execEnabled: context.task?.execution?.enabled === true, transparency })
-      : `\n${TOOL_BATCH_INSTRUCTIONS}`;
+      ? buildToolPlaybook(toolNames, { execEnabled: context.task?.execution?.enabled === true, readOnly: context.task?.workspaceMode === 'live_ro', transparency })
+      : buildCompactFastPlaybook(toolNames);
     systemContent += `${effortInstructions(effort, transparency)}${toolsHeader ? `\n\n${toolsHeader}` : ''}${playbook}`;
   } else if (effort && effort !== 'medium') {
     systemContent += effortInstructions(effort, transparency);
   }
+  const envBlock = buildSessionEnvironmentBlock(context?.task);
+  if (envBlock) systemContent += envBlock;
   const memoryBlock = !context?.task?.fixtureId ? formatPersistentMemoryBlock(context?.memories) : '';
   if (memoryBlock) systemContent += memoryBlock;
   const rawConstraints = Array.isArray(context?.task?.constraints) ? context.task.constraints : [];

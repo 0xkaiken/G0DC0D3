@@ -19,6 +19,7 @@ import { parameterLimits } from './conversation-controls.mjs';
 export const DEFAULT_CONTEXT_BYTE_LIMIT = 128 * 1024;
 export const AUTO_COMPACT_UTILIZATION_THRESHOLD = 0.75;
 export const COMPACTION_KEEP_TAIL_EVENTS = 8;
+export const COMPACTION_KEEP_CONVERSATION_TURNS = 4;
 export const AUTO_COMPACT_MIN_NEW_SUBSTANTIVE = 10;
 export const AUTO_COMPACT_MIN_CALL_GAP = 4;
 export const COMPACTION_SUBSTANTIVE_EVENTS = new Set([
@@ -65,17 +66,27 @@ export function resolveContextByteLimit(provider, task = null) {
  * never sliced in half (preventing compaction amnesia loops).
  */
 export function computeCompactionWatermark(events = [], keepTail = COMPACTION_KEEP_TAIL_EVENTS) {
+  const explicitSmallKeepTail = arguments.length >= 2 && keepTail < COMPACTION_KEEP_TAIL_EVENTS;
   const observable = (Array.isArray(events) ? events : [])
     .filter(e => e && Number.isInteger(e.seq) && !['user.message.queued', 'user.message.removed', 'task.compacted'].includes(e.type))
     .sort((a, b) => a.seq - b.seq);
   if (observable.length <= keepTail) return { compactedBeforeSeq: 0, foldedCount: 0, foldedEvents: [] };
   // Walk backwards from newest events until we have kept `keepTail` substantive events
-  // (or at least `keepTail` observable events when substantive events are sparse).
+  // AND (when using the default window) at least `COMPACTION_KEEP_CONVERSATION_TURNS` conversational
+  // user/assistant message events so a single multi-tool read batch never folds the entire prior chat.
   let substantiveKept = 0;
+  let conversationMsgsKept = 0;
   let cutoffIdx = observable.length - keepTail;
+  const isConversationMsg = ev =>
+    ev?.type === 'user.message'
+    || ev?.type === 'user.messages.applied'
+    || (ev?.type === 'model.response' && !ev.data?.superseded && ev.data?.response?.type === 'message' && Boolean(ev.data?.response?.text));
+  const totalConvMsgs = explicitSmallKeepTail ? 0 : observable.filter(isConversationMsg).length;
+  const targetConvMsgs = Math.min(totalConvMsgs, COMPACTION_KEEP_CONVERSATION_TURNS);
   for (let i = observable.length - 1; i >= 0; i--) {
     if (COMPACTION_SUBSTANTIVE_EVENTS.has(observable[i].type)) substantiveKept += 1;
-    if (substantiveKept >= keepTail) {
+    if (isConversationMsg(observable[i])) conversationMsgsKept += 1;
+    if (substantiveKept >= keepTail && conversationMsgsKept >= targetConvMsgs) {
       cutoffIdx = Math.min(cutoffIdx, i);
       break;
     }
@@ -197,9 +208,9 @@ export function extractDeterministicHighlights(task, foldedEvents = [], previous
   }
 
   return {
-    userClarifications: clarifications.slice(-8),
+    userClarifications: clarifications.slice(-12),
     failedApproaches: failedApproaches.slice(-8),
-    keyFindings: keyFindings.slice(-6),
+    keyFindings: keyFindings.slice(-12),
   };
 }
 

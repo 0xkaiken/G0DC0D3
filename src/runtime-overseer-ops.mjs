@@ -1358,7 +1358,8 @@ export class RuntimeOverseerOpsMixin {
       let ws = task.workspace ? resolve(task.workspace) : '';
       try { if (ws) ws = await fs.realpath(ws); } catch {}
       let workspaceDeleted = false, workspaceError = null;
-      if (ws && (ws.startsWith(managedRoot) || ws.startsWith(crewsRoot) || ws.startsWith(dreamWsRoot))) {
+      const isLiveUserDir = task.workspaceMode === 'live_ro' || task.workspaceMode === 'live_rw';
+      if (!isLiveUserDir && ws && (ws.startsWith(managedRoot) || ws.startsWith(crewsRoot) || ws.startsWith(dreamWsRoot))) {
         try { await fs.rm(ws, { recursive: true, force: true }); workspaceDeleted = true; }
         catch { workspaceError = 'The chat was deleted, but its managed workspace could not be removed.'; }
       }
@@ -1446,7 +1447,20 @@ export class RuntimeOverseerOpsMixin {
       current.pendingApproval = null;
       current.lastResolvedApproval = { id: approvalId, argsHash: curHash, decision, resolvedAt: now };
       if (current.blocker?.code === 'APPROVAL_REQUIRED') current.blocker = null;
-      if (decision === 'once') {
+      if (approval.kind === 'folder_grant' && decision !== 'deny' && approval.pendingGrant) {
+        const list = Array.isArray(current.extraDirectories) ? [...current.extraDirectories] : [];
+        const grant = approval.pendingGrant;
+        const existingIdx = approval.upgradeExistingId
+          ? list.findIndex(g => g && g.id === approval.upgradeExistingId)
+          : list.findIndex(g => g && g.path === grant.path);
+        if (existingIdx >= 0) {
+          list[existingIdx] = { ...list[existingIdx], access: grant.access, grantedAt: now };
+        } else {
+          list.push({ ...grant, grantedAt: now });
+        }
+        current.extraDirectories = list;
+        current.epoch += 1;
+      } else if (decision === 'once') {
         current.approvedOnceCall = { tool: approval.tool, argsHash: sha256(stableJson(approval.args || {})), approvedAt: now };
       } else if (decision === 'always') {
         const nextRules = Array.isArray(current.permissionRules) ? [...current.permissionRules] : [...effectiveBefore];

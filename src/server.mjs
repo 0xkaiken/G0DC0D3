@@ -18,6 +18,7 @@ import { evaluateTask } from './evaluator.mjs';
 import { environmentProviders } from './providers.mjs';
 import { createProviderSettings, linuxSecretToolKeychain, nativeKeychain } from './provider-settings.mjs';
 import { createLocalProviderManager } from './local-providers.mjs';
+import { createLocalWhisperService } from './local-whisper.mjs';
 import { isSandboxSupportedPlatform } from './runner.mjs';
 import { createCliConnections } from './provider-connections.mjs';
 import { createSetup } from './setup.mjs';
@@ -36,6 +37,7 @@ import { rankInitialProviders, isLiberatedModel } from './routing.mjs';
 import { createScriptedProviders, scriptedScenarios } from '../bench/scripted.mjs';
 import { fixtures } from '../fixtures/index.mjs';
 import { createConversationTask, createFixtureTask, createImportedTask, previewWorkspace, fileDiff } from './workspaces.mjs';
+import { classifyBoundaryError } from './workspace-grants.mjs';
 import { resolveWorkflow, listWorkflows, WORKFLOW_NAMES } from './workflows.mjs';
 import { PERMISSION_PRESETS } from './permissions.mjs';
 import { createPreviewRegistry } from './preview.mjs';
@@ -165,13 +167,14 @@ function publicTask(task,runtime) {
     liveRun,
     draining,
   });
-  return {...rest,pendingApproval:rest.pendingApproval||null,permissionRules:rest.permissionRules??null,todos:Array.isArray(rest.todos)?rest.todos:[],outcome:outcomeFor(task,runtime),statusView,completionLedger:statusView.completionLedger,crewBusy:Boolean(runtime?.crew.busy(task.id)),sourceBusy:Boolean(runtime?.sourceChanges.busy(task.id)),draining};
+  const boundary = runtime ? runtime.getTaskBoundary(task.id) : null;
+  return {...rest,workspaceMode:rest.workspaceMode||'copy',extraDirectories:Array.isArray(rest.extraDirectories)?rest.extraDirectories:[],boundary,pendingApproval:rest.pendingApproval||null,permissionRules:rest.permissionRules??null,todos:Array.isArray(rest.todos)?rest.todos:[],outcome:outcomeFor(task,runtime),statusView,completionLedger:statusView.completionLedger,crewBusy:Boolean(runtime?.crew.busy(task.id)),sourceBusy:Boolean(runtime?.sourceChanges.busy(task.id)),draining};
 }
 function taskSummary(task,runtime) {
-  const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,planMode,parentTaskId,version,eventSeq,importedFrom,codeWorkspace}=task;
+  const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,lastMessageAt,completionKind,fixtureId,sourcePath,workspaceKind,workspaceMode,extraDirectories,planMode,parentTaskId,version,eventSeq,importedFrom,codeWorkspace}=task;
   const cw = codeWorkspace ? { id: codeWorkspace.id || null, repository: codeWorkspace.repository || null, branch: codeWorkspace.branch || null } : null;
   const draining = !['running','recovering','verifying'].includes(status) && Boolean(runtime?.runs.has(id) || runtime?.broker.locks.has(id));
-  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,completionKind,fixtureId,sourcePath,workspaceKind,codeWorkspace:cw,draining,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,importedFrom:importedFrom||null,autopilot:summarizeAutopilot(task.autopilot),outcome:outcomeFor(task,runtime)};
+  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,lastMessageAt:lastMessageAt||updatedAt||createdAt,completionKind,fixtureId,sourcePath,workspaceKind,workspaceMode:workspaceMode||'copy',extraDirectoryCount:Array.isArray(extraDirectories)?extraDirectories.length:0,codeWorkspace:cw,draining,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,importedFrom:importedFrom||null,autopilot:summarizeAutopilot(task.autopilot),outcome:outcomeFor(task,runtime)};
 }
 const DISPLAY_TEXT_KEYS = new Set(['text', 'message', 'thinking']);
 function displayValue(value, depth = 0, key = '') {
@@ -219,6 +222,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   if (configuredProviders) await loadProviderReferences({dataDir,providers,secrets:referenceSecrets});
   const providerSettings = await createProviderSettings(providers, keychain, { dataDir, ...(fetchProviderCatalog ? { fetchImpl: fetchProviderCatalog } : {}) });
   const localProviders = await createLocalProviderManager({ dataDir, providers, ...(fetchLocal ? { fetchImpl: fetchLocal } : {}) });
+  const localWhisper = createLocalWhisperService();
   const allSecrets = () => [...environmentSecrets(), ...referenceSecrets, ...providerSettings.secrets, ...localProviders.secrets()];
   const redact = value => redactDiagnostics(value, allSecrets());
   const cliConnections = await createCliConnections({...cliDiscovery,dataDir,providers});
@@ -505,7 +509,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             connectedApiProviders,
             localProviders:localProviderList,
             tasks:(runtime.store.listTaskSummaries?.() || runtime.listTasks()).filter(task=>!task.crewMember).map(task=>taskSummary(task,runtime)),providers:[...providers.values()].map(provider=>({id:provider.id,label:provider.label,model:provider.model||null,kind:provider.kind,available:provider.available??true,accounting:provider.accounting,tier:provider.tier||'standard',zdr:classifyProviderZdr(provider),meta:classifyModel(provider,{catalog:modelCatalog,learning})})),
-            fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,commit:APP_COMMIT,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary,northstarSummary,twinState,autopilotSummary,autopilotSettings:autopilot.getSettings(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta,modelBrands:MODEL_BRANDS
+            fixtures:fixtures.map(({id,title,description,objective})=>({id,title,description,objective})),scenarios:scriptedScenarios,benchmark,version:APP_VERSION,commit:APP_COMMIT,capabilities,limitations,personas:PERSONAS,tools:TOOLS.map(({name,description,parameters,result})=>({name,description,parameters,resultSchema:result})),executionAvailable:isSandboxSupportedPlatform(),sessionProtected:auth,workflows:listWorkflows(),permissions:runtime.getGlobalPermissions(),savedDirectories:runtime.getSavedDirectories(),privacy:runtime.getPrivacy(),overseer:runtime.getOverseer(),overwatch:runtime.getOverwatch(),advisor:runtime.getAdvisor(),router:runtime.getRouterSettings(),hypertuner:runtime.getHyperTuner(),schedulesSummary:runtime.getSchedulesSummary(),dreamsSummary,northstarSummary,twinState,autopilotSummary,autopilotSettings:autopilot.getSettings(),modelGroups:runtime.getModelGroups({sortBy,catalog:modelCatalog}),sortModes:MODEL_SORT_MODES,catalogMeta,modelBrands:MODEL_BRANDS
           };
           const rawJson = JSON.stringify(statePayload);
           const etag = `W/"${createHash('sha256').update(rawJson).digest('hex').slice(0, 20)}"`;
@@ -713,7 +717,33 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         return send(res, 201, { tasks: tasks.map(t => publicTask(t, runtime)), fixtureCount: fixtureIds.length, providerCount: ranked.length });
       }
       if(req.method==='POST'&&(url.pathname==='/api/import/preview'||url.pathname==='/api/workspaces/preview')) {
-        const body=await readBody(req);return send(res,200,await previewWorkspace(body.sourcePath));
+        const body=await readBody(req);
+        const allowEmpty = body.workspaceMode === 'live_ro' || body.workspaceMode === 'live_rw' || body.allowEmpty === true;
+        return send(res,200,await previewWorkspace(body.sourcePath, { allowEmpty }));
+      }
+      if (url.pathname === '/api/workspace-directories') {
+        if (req.method === 'GET') return send(res, 200, { directories: runtime.getSavedDirectories() });
+        if (req.method === 'POST') {
+          const body = await readBody(req);
+          return send(res, 201, await runtime.addSavedDirectory(body));
+        }
+      }
+      const savedDirMatch = url.pathname.match(/^\/api\/workspace-directories\/([^/]+)$/);
+      if (savedDirMatch) {
+        const dirId = decodeURIComponent(savedDirMatch[1]);
+        if (req.method === 'PATCH') return send(res, 200, runtime.updateSavedDirectory(dirId, await readBody(req)));
+        if (req.method === 'DELETE') {
+          await readOptionalBody(req);
+          return send(res, 200, runtime.removeSavedDirectory(dirId));
+        }
+      }
+      const taskGrantDeleteMatch = url.pathname.match(/^\/api\/tasks\/([^/]+)\/workspace-grants\/([^/]+)$/);
+      if (taskGrantDeleteMatch && req.method === 'DELETE') {
+        const taskId = decodeURIComponent(taskGrantDeleteMatch[1]);
+        const grantId = decodeURIComponent(taskGrantDeleteMatch[2]);
+        await readOptionalBody(req);
+        const result = runtime.revokeExtraDirectory(taskId, grantId);
+        return send(res, 200, { task: publicTask(result.task, runtime), revoked: result.revoked, boundary: runtime.getTaskBoundary(taskId) });
       }
       const streamMatch=url.pathname.match(/^\/api\/tasks\/([^/]+)\/stream$/);
       if(streamMatch&&req.method==='GET') {
@@ -900,11 +930,19 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, runtime.broker.browser.getStatus(taskId));
         }
       }
-      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|outbound-request|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|todos-clear|fork|transcript|commit|title|retitle|file|autopilot))?$/);
+      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|outbound-request|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|todos-clear|fork|transcript|commit|title|retitle|file|autopilot|boundary|workspace-grants))?$/);
       if(match) {
         const id=decodeURIComponent(match[1]);
         const action=match[2];
         if(mutation&&runtime.getTask(id).crewMember)throw Object.assign(new Error('Control crew workers through their parent conversation.'),{code:'CREW_MEMBER'});
+        if(action==='boundary' && req.method==='GET') {
+          return send(res, 200, { boundary: runtime.getTaskBoundary(id) });
+        }
+        if(action==='workspace-grants' && req.method==='POST') {
+          const body = await readBody(req);
+          const result = await runtime.grantExtraDirectory(id, body);
+          return send(res, 201, { task: publicTask(result.task, runtime), grant: result.grant, boundary: runtime.getTaskBoundary(id) });
+        }
         if(action==='autopilot') {
           if(req.method==='GET') return send(res,200,{autopilot:runtime.getTask(id).autopilot||null});
           if(req.method==='POST') {
@@ -1044,6 +1082,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           if(content.includes('\0')) throw Object.assign(new Error('Hunk content cannot contain NUL bytes.'),{status:400});
           if(Buffer.byteLength(content)>1024*1024)throw Object.assign(new Error('Content exceeds 1 MiB.'),{status:400});
           const task=runtime.getTask(id);
+          if(task.workspaceMode==='live_ro')throw Object.assign(new Error('Workspace is opened in read-only live mode; hunk edits are disabled.'),{status:403,code:'WORKSPACE_READ_ONLY',boundaryCategory:'workspace_scope'});
           runtime.crew.assertIdle(id);
           if(runtime.sourceChanges.busy(id))throw Object.assign(new Error('Source changes are still settling.'),{status:409});
           if(['running','recovering','verifying'].includes(task.status)||runtime.runs.has(id)||runtime.broker.locks.has(id))
@@ -1264,6 +1303,17 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,200,{task:publicTask(runtime.getTask(id),runtime)});
         }
       }
+      if(req.method==='GET'&&url.pathname==='/api/voice/status') {
+        return send(res,200,localWhisper.status());
+      }
+      if(req.method==='POST'&&url.pathname==='/api/voice/transcribe') {
+        const body=await readBody(req, 36 * 1024 * 1024);
+        const rawB64 = typeof body?.wavBase64 === 'string' ? body.wavBase64.trim() : '';
+        if (!rawB64) return send(res, 400, { error: 'wavBase64 is required.' });
+        const wavBuf = Buffer.from(rawB64, 'base64');
+        const out = await localWhisper.transcribeWav(wavBuf, { language: typeof body?.language === 'string' ? body.language : null });
+        return send(res, 200, out);
+      }
       if(req.method==='GET'&&url.pathname==='/api/diagnostics/outbound-request') {
         const taskId = url.searchParams.get('taskId') || null;
         return send(res,200,redact({version:APP_VERSION,commit:APP_COMMIT,...(taskId?{taskId}:{}),request:runtime.getLastOutboundRequest(taskId)}));
@@ -1296,7 +1346,20 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       return send(res,404,{error:'Not found'});
     } catch(error) {
-      if(!res.headersSent)send(res,error.status||(error.code==='TASK_NOT_FOUND'?404:400),{error:redact(String(error?.message||'Request failed')),code:error.code||'REQUEST_ERROR'});
+      const boundaryCategory = classifyBoundaryError(error);
+      const status = error.status
+        || (error.code === 'TASK_NOT_FOUND' || error.code === 'DIRECTORY_NOT_FOUND' ? 404
+          : error.code === 'WORKSPACE_READ_ONLY' || error.code === 'PROTECTED_DIRECTORY' || error.code === 'GRANT_EXCEEDS_SAVED_MAX' ? 403
+          : error.code === 'LIVE_EDIT_CONFIRMATION_REQUIRED' || error.code === 'OVERLAPPING_ROOT' || error.code === 'WORKSPACE_IDENTITY_CHANGED' ? 409
+          : 400);
+      if(!res.headersSent)send(res,status,{
+        error:redact(String(error?.message||'Request failed')),
+        code:error.code||'REQUEST_ERROR',
+        ...(boundaryCategory ? { boundaryCategory } : {}),
+        ...(error.effectivePath ? { effectivePath: error.effectivePath } : {}),
+        ...(error.hasGit !== undefined ? { hasGit: Boolean(error.hasGit) } : {}),
+        ...(error.undoBehavior ? { undoBehavior: error.undoBehavior } : {}),
+      });
       else res.end();
     }
   });
@@ -1318,6 +1381,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       server.closeAllConnections?.();
       closePromise=(async()=>{
         try { autopilot.close(); } catch {}
+        try { localWhisper.close(); } catch {}
         await Promise.allSettled([
           Promise.resolve().then(() => dreams.shutdown()),
           Promise.resolve().then(() => northStar.close()),

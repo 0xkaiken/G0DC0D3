@@ -16,6 +16,7 @@ import { looksAmbiguousEvasion, judgeAmbiguousReply, judgePermissionRisk, auditC
 import { replyOutcome } from './outcomes.mjs';
 import { gitAutoCommit, hasGit } from './git.mjs';
 import { evaluatePermission, derivePatternRule, assessToolRisk } from './permissions.mjs';
+import { probeExternalFolderGrant } from './workspace-grants.mjs';
 import { discoverHooks, runLifecycleHooks } from './hooks.mjs';
 import { AUTO_COMPACT_MIN_CALL_GAP, AUTO_COMPACT_MIN_NEW_SUBSTANTIVE, AUTO_COMPACT_UTILIZATION_THRESHOLD, COMPACTION_KEEP_TAIL_EVENTS, COMPACTION_SUBSTANTIVE_EVENTS } from './compaction.mjs';
 import { effectiveTurnTimeoutMs, normalizeEffort, extractFileWrites, buildContext } from './context-builder.mjs';
@@ -628,6 +629,9 @@ export class RuntimeTurnsMixin {
         let turnCheckPassed = false;
         const trackResult = (call, result) => {
           turnObservations.push({ call, result, hash: hashToolObservation(call, result) });
+          if (call.name === 'ui.open' && result?.ok) {
+            this._emitStream(id, { type: 'ui.open', target: result.target, path: result.path || null, line: result.line || null, url: result.url || null, title: result.title || result.opened || '' });
+          }
           if (call.name === 'check.run' && result?.status === 'pass') turnCheckPassed = true;
           if (['repo.write', 'repo.patch', 'repo.delete', 'repo.move', 'process.run'].includes(call.name) && result?.ok) writes = true;
           if (!result?.ok) return;
@@ -761,6 +765,49 @@ export class RuntimeTurnsMixin {
           }
           const call = response.calls[idx++];
           const permTask = this.getTask(id);
+          // Codex-style just-in-time folder permission prompt: if a file tool targets an ungranted
+          // eligible host folder (e.g. ~/Desktop/notes.md), ask the owner inline instead of hard-failing.
+          if (['repo.read', 'repo.write', 'repo.patch', 'repo.delete', 'repo.search', 'repo.glob'].includes(call.name) && typeof call.args?.path === 'string' && !permTask.fixtureId && !permTask.crewMember) {
+            const isMutating = ['repo.write', 'repo.patch', 'repo.delete'].includes(call.name);
+            const folderProbe = await probeExternalFolderGrant(permTask, call.args.path, { writing: isMutating });
+            if (folderProbe.needsApproval) {
+              const modeText = folderProbe.requestedAccess === 'rw' ? 'read/write' : 'read-only';
+              const approval = {
+                id: randomUUID(),
+                kind: 'folder_grant',
+                callId: call.id,
+                tool: call.name,
+                args: call.args || {},
+                argsHash: sha256(stableJson(call.args || {})),
+                target: folderProbe.targetDir,
+                targetDir: folderProbe.targetDir,
+                requestedAccess: folderProbe.requestedAccess,
+                pendingGrant: folderProbe.pendingGrant,
+                ...(folderProbe.upgradeExistingId ? { upgradeExistingId: folderProbe.upgradeExistingId } : {}),
+                rule: null,
+                reason: `Allow ${modeText} access to ${folderProbe.targetDir} for this session?`,
+                suggestedPattern: null,
+                risk: { level: isMutating ? 'medium' : 'low', tags: ['filesystem', folderProbe.requestedAccess] },
+                createdAt: new Date().toISOString()
+              };
+              const paused = this.store.updateTask(id, current => {
+                current.status = 'paused';
+                current.epoch += 1;
+                current.pendingApproval = approval;
+                if (writes) current.verification = null;
+                current.blocker = {
+                  code: 'APPROVAL_REQUIRED',
+                  message: `Folder access requested (${modeText}): ${folderProbe.targetDir}`
+                };
+                return current;
+              }, 'permission.requested', approval);
+              if (writes) {
+                this.store.appendEvent(id, 'workspace.changed', { reason: 'partial_batch_before_approval' });
+              }
+              this._emitStream(id, { type: 'permission.requested', approval });
+              return paused;
+            }
+          }
           const permRules = this._effectivePermissionRules(permTask);
           const perm = evaluatePermission(permRules, call.name, call.args);
           let effectiveAction = perm.action;
@@ -850,8 +897,9 @@ export class RuntimeTurnsMixin {
           }
           const doom = this._checkDoomLoop(this.getTask(id), call);
           if (doom.triggered) {
-            const doomMsg = 'Identical tool call repeated 3 times with no progress. Change strategy, read different files, or summarize what is blocked.';
-            this.store.appendEvent(id, 'runtime.doom_loop', { callId: call.id, tool: call.name, args: call.args || {}, consecutive: 3 });
+            const count = doom.threshold || 5;
+            const doomMsg = `Identical tool call repeated ${count} times with no progress. Change strategy, read different files, or summarize what is blocked.`;
+            this.store.appendEvent(id, 'runtime.doom_loop', { callId: call.id, tool: call.name, args: call.args || {}, consecutive: count });
             this._emitStream(id, { type: 'runtime.doom_loop', callId: call.id, tool: call.name });
             this._recordInterceptedToolError(id, call, epoch, 'DOOM_LOOP_DETECTED', doomMsg);
             this.store.updateTask(id, current => { current.recentToolCalls = []; return current; });

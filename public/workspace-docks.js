@@ -1294,7 +1294,14 @@ function renderSelected(data, force = false, opts = {}) {
   const tierBadge = provider?.tier ? `<span class="meta-chip tier-chip tier-${escapeHTML(tierName)}" title="Provider tier">${escapeHTML(provider.tier)}</span>` : '';
   $('#selected-status').innerHTML = `${statusHtml}${planBadge}`;
   renderTaskMetaStrip(task);
-  $('#task-meta').innerHTML = `${provider ? `<span class="meta-chip">${escapeHTML(provider.label)}</span><span class="meta-chip ${escapeHTML(provider.kind)}">${escapeHTML(kindLabel(provider.kind))}</span>${tierBadge}` : `<span class="meta-chip neutral">${escapeHTML(task.providerId ?? 'No provider selected')}</span>`}${task.planMode ? '<span class="meta-chip">Plan Mode</span>' : ''}${task.fixtureId ? `<span class="meta-chip neutral">${escapeHTML(task.fixtureId)}</span>` : task.sourcePath ? '<span class="meta-chip neutral">Project copy · owner review</span>' : ''}${task.scenario ? `<span class="meta-chip neutral">Scenario: ${escapeHTML(task.scenario)}</span>` : ''}`;
+  const wsModeBadge = task.workspaceMode === 'live_ro'
+    ? '<span class="meta-chip neutral">Live folder · read-only</span>'
+    : task.workspaceMode === 'live_rw'
+      ? '<span class="meta-chip">Live folder · editable</span>'
+      : task.sourcePath ? '<span class="meta-chip neutral">Project copy · owner review</span>' : '';
+  const extraDirsCount = Array.isArray(task.extraDirectories) ? task.extraDirectories.length : 0;
+  const extraDirsBadge = extraDirsCount ? `<span class="meta-chip neutral">+${extraDirsCount} extra ${extraDirsCount === 1 ? 'dir' : 'dirs'}</span>` : '';
+  $('#task-meta').innerHTML = `${provider ? `<span class="meta-chip">${escapeHTML(provider.label)}</span><span class="meta-chip ${escapeHTML(provider.kind)}">${escapeHTML(kindLabel(provider.kind))}</span>${tierBadge}` : `<span class="meta-chip neutral">${escapeHTML(task.providerId ?? 'No provider selected')}</span>`}${task.planMode ? '<span class="meta-chip">Plan Mode</span>' : ''}${task.fixtureId ? `<span class="meta-chip neutral">${escapeHTML(task.fixtureId)}</span>` : wsModeBadge}${extraDirsBadge}${task.scenario ? `<span class="meta-chip neutral">Scenario: ${escapeHTML(task.scenario)}</span>` : ''}`;
   renderControls(task);
   renderCrew();
   const events = Array.isArray(data.events) ? data.events : [];
@@ -1756,6 +1763,39 @@ function manageStream(task) {
             streamToolName = '';
             scheduleStreamFlush();
             syncEnginePresence(selectedData?.task || task);
+          } else if (delta.type === 'ui.open') {
+            const openInFilesTab = () => {
+              fileSelections.set(task.id, delta.path);
+              if (Number.isInteger(delta.line) && delta.line > 0) {
+                const page = Math.floor((delta.line - 1) / 300);
+                filePages.set(`${task.id}:${delta.path}`, page);
+                filePages.set(`${task.id}:${delta.path}:pane-left`, page);
+                fileJumpTarget = { path: delta.path, line: delta.line };
+              } else {
+                fileJumpTarget = null;
+              }
+              chooseTab('files');
+              renderFileTree();
+              renderFilePreview();
+              if (typeof loadTask === 'function') {
+                void loadTask(task.id).then(() => {
+                  fileSelections.set(task.id, delta.path);
+                  renderFileTree();
+                  renderFilePreview();
+                }).catch(() => {});
+              }
+            };
+            if (delta.target === 'file' && delta.path) {
+              openInFilesTab();
+            } else if (delta.target === 'viewer' && delta.path) {
+              if (/\.(?:html?|svg)$/i.test(delta.path)) {
+                openLivePreview({ taskId: task.id, entry: delta.path, title: delta.title || delta.path, artifactKey: `ui-open:${delta.path}` });
+              } else {
+                openInFilesTab();
+              }
+            } else if (delta.target === 'link' && delta.url && /^https?:\/\//i.test(delta.url)) {
+              try { window.open(delta.url, '_blank', 'noopener,noreferrer'); } catch {}
+            }
           } else if (delta.type === 'text' && delta.text) {
             if (!streamText) streamTextStartedAt = Date.now();
             streamThinkingActive = false;
@@ -2165,9 +2205,20 @@ function setCreateSource(mode) {
   renderCreateProviders();
 }
 
+function syncCreateWorkspaceModeUI() {
+  const mode = $('#create-workspace-mode')?.value || 'copy';
+  setVisible('#create-live-confirm-box', mode === 'live_rw');
+  const undoHelp = importPreview?.undoBehaviors?.[mode]
+    || (mode === 'live_rw'
+      ? 'Edits write directly to the selected live folder. Review Git status or back up important files before confirming.'
+      : '');
+  setText('#create-live-undo-help', undoHelp);
+}
+
 async function previewImport({ silentError = false } = {}) {
   const sourcePath = $('#create-source-path').value.trim();
   if (!sourcePath) { if (!silentError) errorIn('#create-error', new Error('Enter an absolute project directory.')); return null; }
+  const workspaceMode = $('#create-workspace-mode')?.value || 'copy';
   const version = ++importPreviewVersion;
   importPreview = null;
   importPreviewBusy = true;
@@ -2177,9 +2228,10 @@ async function previewImport({ silentError = false } = {}) {
   $('#import-preview').innerHTML = '';
   updateCreateAvailability();
   try {
-    const preview = await api('/api/workspaces/preview', { method: 'POST', body: JSON.stringify({ sourcePath }) });
+    const preview = await api('/api/workspaces/preview', { method: 'POST', body: JSON.stringify({ sourcePath, workspaceMode }) });
     if (version !== importPreviewVersion || createSource !== 'project') return null;
     importPreview = { ...preview, sourceInput: sourcePath };
+    syncCreateWorkspaceModeUI();
     const files = preview.files ?? [];
     const omitted = preview.omitted ?? [];
     const suggestedChecks = Array.isArray(preview.suggestedChecks) ? preview.suggestedChecks : [];
@@ -2187,14 +2239,19 @@ async function previewImport({ silentError = false } = {}) {
     const suggestedHtml = suggestedChecks.length
       ? `<div class="suggested-checks"><span class="suggested-checks-label">Detected project checks (click to add)</span><div class="suggested-checks-list">${suggestedChecks.map(check => `<button type="button" class="check-chip ${existingLines.has(check.command) ? 'is-added' : ''}" data-add-check="${escapeHTML(check.command)}" title="Detected in ${escapeHTML(check.source)}"><span class="check-chip-plus" aria-hidden="true">${existingLines.has(check.command) ? '✓' : '+'}</span><span class="check-chip-name">${escapeHTML(check.name)}</span><code>${escapeHTML(check.command)}</code></button>`).join('')}</div></div>`
       : '';
-    $('#import-preview').innerHTML = `<div class="import-summary"><strong>${files.length} ${files.length === 1 ? 'file' : 'files'} ready to copy</strong><span>${(Number(preview.totalBytes ?? 0) / 1024).toFixed(1)} KiB · ${omitted.length} omitted</span><p>${escapeHTML(preview.copyPolicy ?? 'Review the included and omitted paths. This is a source-file copy, not a complete environment snapshot.')}</p></div>${suggestedHtml}<details class="import-file-list"><summary>Included files (${files.length})</summary><ul>${files.map((file) => `<li><code>${escapeHTML(file.path)}</code><span>${escapeHTML(file.bytes ?? '')} B</span></li>`).join('')}</ul></details>${omitted.length ? `<details class="import-file-list"><summary>Omitted paths (${omitted.length})</summary><ul>${omitted.map((file) => `<li><code>${escapeHTML(file.path)}</code><span>${escapeHTML(file.reason)}</span></li>`).join('')}</ul></details>` : ''}`;
+    const modeNote = preview.undoBehaviors?.[workspaceMode] || preview.copyPolicy || '';
+    $('#import-preview').innerHTML = `<div class="import-summary"><strong>${files.length} ${files.length === 1 ? 'file' : 'files'} scanned${preview.hasGit ? ' · Git repo' : ' · No Git'}</strong><span>${(Number(preview.totalBytes ?? 0) / 1024).toFixed(1)} KiB · ${omitted.length} omitted</span><p>${escapeHTML(modeNote)}</p></div>${suggestedHtml}<details class="import-file-list"><summary>Included files (${files.length})</summary><ul>${files.map((file) => `<li><code>${escapeHTML(file.path)}</code><span>${escapeHTML(file.bytes ?? '')} B</span></li>`).join('')}</ul></details>${omitted.length ? `<details class="import-file-list"><summary>Omitted paths (${omitted.length})</summary><ul>${omitted.map((file) => `<li><code>${escapeHTML(file.path)}</code><span>${escapeHTML(file.reason)}</span></li>`).join('')}</ul></details>` : ''}`;
     return importPreview;
   } catch (error) {
     if (version === importPreviewVersion && !silentError) errorIn('#create-error', error);
     return null;
   }
-  finally { if (version === importPreviewVersion) { importPreviewBusy = false; $('#preview-import').disabled = false; setText('#preview-import', importPreview ? 'Re-scan' : 'Preview copy'); updateCreateAvailability(); } }
+  finally { if (version === importPreviewVersion) { importPreviewBusy = false; $('#preview-import').disabled = false; setText('#preview-import', importPreview ? 'Re-scan' : 'Preview'); updateCreateAvailability(); } }
 }
+$('#create-workspace-mode')?.addEventListener('change', () => {
+  syncCreateWorkspaceModeUI();
+  if ($('#create-source-path')?.value.trim()) void previewImport({ silentError: true });
+});
 window.G0DPreviewCreateImport = () => previewImport();
 
 function openCreate(fixtureId, options = {}) {
@@ -2244,7 +2301,15 @@ async function createTask(event) {
       if (!scanned) return;
     }
     request.sourcePath = importPreview.sourcePath;
-    request.previewHash = importPreview.snapshotHash;
+    request.workspaceMode = $('#create-workspace-mode')?.value || 'copy';
+    if (request.workspaceMode === 'copy') request.previewHash = importPreview.snapshotHash;
+    if (request.workspaceMode === 'live_rw') {
+      if (!$('#create-live-edit-confirm')?.checked) {
+        errorIn('#create-error', new Error('Confirm direct live-folder editing before starting this session.'));
+        return;
+      }
+      request.liveEditConfirmed = true;
+    }
     request.execution = { enabled: $('#create-execution').checked, network: $('#create-network').checked, timeoutMs: 30000 };
     request.checks = $('#create-checks').value.split('\n').map(x => x.trim()).filter(Boolean).map((command, i) => ({name: `Project check ${i+1}`, command}));
   } else request.fixtureId = $('#create-fixture').value;

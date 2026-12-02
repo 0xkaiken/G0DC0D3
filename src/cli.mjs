@@ -25,7 +25,7 @@ if (command === '--version' || command === '-v' || command === 'version') {
   process.stdout.write(`G0DM0D3 ${APP_VERSION}\n`);
   process.exit(0);
 }
-const BOOLEAN_FLAGS = new Set(['plan', 'help', 'h', 'respect-enabled', 'due-only', 'no-source', 'godmode-off']);
+const BOOLEAN_FLAGS = new Set(['plan', 'help', 'h', 'respect-enabled', 'due-only', 'no-source', 'godmode-off', 'confirm-live-edit']);
 const parsedOptions = new Map();
 const parsedFlags = new Set();
 const positionals = [];
@@ -82,6 +82,9 @@ function chatHelpText() {
     '  /undo [steps]   Rewind workspace git checkpoints (default 1)',
     '  /verify         Run acceptance evaluator on current workspace',
     '  /status         Show task status, provider, tier, calls, and mode',
+    '  /boundary       Show workspace scope, action approvals, and network grant',
+    '  /grant-dir <path> [ro|rw]  Grant an extra directory to this session (default: ro)',
+    '  /revoke-dir <alias>        Revoke an extra directory grant from this session',
     '  /clear          Start a fresh conversation',
     '  /help           Show this help message',
     '  /quit           Exit cleanly'
@@ -96,6 +99,17 @@ async function runChat(runtime, providers) {
     policy.maxAttempts = 0;
   }
   const sourcePath = !hasFlag('no-source') && option('source') ? path.resolve(option('source')) : undefined;
+  const rawWsMode = (option('workspace-mode') || 'copy').trim().toLowerCase().replace(/-/g, '_');
+  const workspaceMode = ['copy', 'live_ro', 'live_rw'].includes(rawWsMode) ? rawWsMode : 'copy';
+  const liveEditConfirmed = hasFlag('confirm-live-edit');
+  const cliExtraDirs = (option('add-dir') || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean)
+    .map(spec => {
+      const m = spec.match(/^(.*):(ro|rw)$/i);
+      return m ? { path: path.resolve(m[1]), access: m[2].toLowerCase() } : { path: path.resolve(spec), access: 'ro' };
+    });
   const fixtureId = option('fixture');
   const oneShotPrompt = option('prompt')?.trim() || '';
   const explicitProviders = option('providers')?.split(',').map(s => s.trim()).filter(Boolean);
@@ -227,11 +241,43 @@ async function runChat(runtime, providers) {
             out('Started fresh conversation.');
           } else if (cmd === '/status') {
             if (!task) {
-              out(`No task yet · mode=${planMode ? 'plan' : 'build'} · providers=${providerIds.join(',')}`);
+              out(`No task yet · mode=${planMode ? 'plan' : 'build'} · workspaceMode=${workspaceMode} · providers=${providerIds.join(',')}`);
             } else {
               task = runtime.getTask(task.id);
               const prov = providers.get(task.providerId);
-              out(`Task ${task.id} · status=${task.status} · mode=${task.planMode ? 'plan' : 'build'} · provider=${task.providerId} (${prov?.tier || 'standard'}) · calls=${task.calls}/${task.policy?.maxCalls} · recoveries=${task.recoveries}/${task.policy?.maxAttempts} · verification=${task.verification?.status || 'none'}`);
+              out(`Task ${task.id} · status=${task.status} · mode=${task.planMode ? 'plan' : 'build'} · workspace=${task.workspaceMode || 'copy'} · provider=${task.providerId} (${prov?.tier || 'standard'}) · calls=${task.calls}/${task.policy?.maxCalls} · recoveries=${task.recoveries}/${task.policy?.maxAttempts} · verification=${task.verification?.status || 'none'}`);
+            }
+          } else if (cmd === '/boundary') {
+            if (!task) {
+              out(`Workspace: ${sourcePath ? `${workspaceMode} (${sourcePath})` : 'isolated chat'} · Extra dirs: ${cliExtraDirs.length ? cliExtraDirs.map(d => `${d.path} (${d.access})`).join(', ') : 'none'}`);
+            } else {
+              const b = runtime.getTaskBoundary(task.id);
+              out([
+                `Workspace Scope: mode=${b.workspaceScope.mode} readOnly=${b.workspaceScope.readOnly} path=${b.workspaceScope.path}`,
+                `  Undo: ${b.workspaceScope.undoBehavior}`,
+                `  Extra directories: ${b.workspaceScope.extraDirectories.length ? b.workspaceScope.extraDirectories.map(g => `@extra/${g.alias} -> ${g.path} (${g.access})`).join('; ') : 'none'}`,
+                `Action Approvals: preset=${b.actionApprovals.preset} (${b.actionApprovals.source}) · rules=${b.actionApprovals.ruleCount}`,
+                `Network Grant: commands=${b.networkGrant.commandExecution ? 'enabled' : 'disabled'} · network=${b.networkGrant.effective ? 'allowed' : 'denied'}${b.networkGrant.blockedByLocalOnly ? ' (blocked by Local-Only airgap)' : ''}`,
+              ].join('\n'));
+            }
+          } else if (cmd === '/grant-dir') {
+            if (!task) out('No active task yet. Send a message first or pass --add-dir.');
+            else if (!arg) out('Usage: /grant-dir <absolute-path> [ro|rw]');
+            else {
+              const parts = arg.split(/\s+/);
+              const maybeAccess = parts.length > 1 && ['ro', 'rw'].includes(parts.at(-1).toLowerCase()) ? parts.pop().toLowerCase() : 'ro';
+              const dirPath = path.resolve(parts.join(' '));
+              const res = await runtime.grantExtraDirectory(task.id, { path: dirPath, access: maybeAccess });
+              task = res.task;
+              out(`Granted @extra/${res.grant.alias} -> ${res.grant.path} (${res.grant.access}).`);
+            }
+          } else if (cmd === '/revoke-dir') {
+            if (!task) out('No active task yet.');
+            else if (!arg) out('Usage: /revoke-dir <alias-or-id>');
+            else {
+              const res = runtime.revokeExtraDirectory(task.id, arg);
+              task = res.task;
+              out(`Revoked extra directory @extra/${res.revoked.alias} (${res.revoked.path}).`);
             }
           } else {
             out(`Unknown command ${cmd}. Type /help for available commands.`);
@@ -248,6 +294,7 @@ async function runChat(runtime, providers) {
           if (sourcePath) {
             task = await createImportedTask(runtime, dataDir, {
               sourcePath, objective: line, providerIds, policy,
+              workspaceMode, liveEditConfirmed, extraDirectories: cliExtraDirs,
               execution: workflow?.execution, persona: workflow?.persona, planMode
             });
           } else if (fixtureId) {

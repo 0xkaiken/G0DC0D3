@@ -658,7 +658,10 @@ test('v0.3.5 Conversation Autopilot: real HttpProvider.draft() wire test, securi
     assert.equal(step1.source, 'llm', 'P0-2: Real HttpProvider.draft() must produce LLM verdict, not fallback');
     assert.equal(step1.usedTwin, true);
     assert.ok(JSON.stringify(seenDraftBodies[0]).includes('Always verify with real tests before shipping.'), 'Twin style directives must reach wire request');
-    await new Promise(r => setTimeout(r, 120));
+    const waitDeadline = Date.now() + 2000;
+    while (srv.runtime.runs.has(created.id) && Date.now() < waitDeadline) {
+      await new Promise(r => setTimeout(r, 20));
+    }
     assert.equal(srv.runtime.getTask(created.id).autopilot.active, true, 'Autopilot turn must NOT trip pauseOnUserMessage');
 
     // 3. Step 2: REAL HttpProvider.draft() returns milestoneMet=true -> clean auto-stop

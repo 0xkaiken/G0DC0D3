@@ -231,13 +231,69 @@ export function effortInstructions(effort = 'medium', transparency = null) {
   return text ? `\n\n${text}` : '';
 }
 
-export function buildToolPlaybook(tools = [], { execEnabled = false, transparency = null } = {}) {
+export function buildSessionEnvironmentBlock(task = null) {
+  if (!task || task.fixtureId) return '';
+  const platformLabel = process.platform === 'darwin' ? 'macOS (darwin)' : process.platform === 'linux' ? 'Linux' : process.platform;
+  const today = new Date().toISOString().slice(0, 10);
+  const mode = task.workspaceKind === 'conversation' && !task.sourcePath && !task.workspaceMode
+    ? 'isolated chat workspace'
+    : task.workspaceMode === 'live_ro'
+      ? 'live folder (read-only — writes blocked)'
+      : task.workspaceMode === 'live_rw'
+        ? 'live folder (editable — writes land directly on disk)'
+        : 'isolated project copy';
+  const extras = Array.isArray(task.extraDirectories) && task.extraDirectories.length
+    ? task.extraDirectories.map(g => `${g.path} (${g.access}, @extra/${g.alias})`).join('; ')
+    : null;
+  const execEnabled = task.execution?.enabled === true;
+  const netEnabled = execEnabled && task.execution?.network === true;
+  const execLine = execEnabled
+    ? `Commands: enabled (network: ${netEnabled ? 'on' : 'off'}; shell commands and deletes may pause for inline owner approval)`
+    : 'Commands: disabled by default (tell the owner they can enable shell commands in Inspect boundaries / Permissions if needed)';
+  const parts = [
+    `Runtime: ${platformLabel} · Date: ${today}`,
+    `Workspace: ${mode}${extras ? ` · Granted extra folders: ${extras}` : ''}`,
+    execLine,
+  ];
+  return `\n\n[Session Environment]\n${parts.map(p => `- ${p}`).join('\n')}`;
+}
+
+export function buildCompactFastPlaybook(tools = []) {
+  const set = new Set(tools);
+  const lines = [TOOL_BATCH_INSTRUCTIONS];
+  if (set.has('repo.write') || set.has('repo.read')) {
+    lines.push('- Host folders (~/Desktop, ~/Documents, etc.): call repo.read / repo.write directly with ~/ or absolute paths — the harness prompts the owner inline for one-click folder access.');
+  }
+  if (set.has('ui.open')) {
+    lines.push('- UI Viewer (ui.open): call ui.open({ target: "file"|"viewer"|"link", path|url }) whenever asked to open a file, live HTML/SVG preview, or link.');
+  }
+  if (set.has('task.history')) {
+    lines.push('- History recall (task.history): if earlier turns were compacted, query task.history({ query }) for exact prior messages or tool outputs.');
+  }
+  return `\n${lines.join('\n')}`;
+}
+
+export function buildToolPlaybook(tools = [], { execEnabled = false, readOnly = false, transparency = null } = {}) {
   const custom = transparency?.prompts;
   if (custom && typeof custom === 'object' && Object.hasOwn(custom, 'toolPlaybook') && typeof custom.toolPlaybook === 'string') {
     return (custom.toolPlaybook.trim() ? `\n\n${custom.toolPlaybook.trim()}` : '') + (tools.length ? `\n${TOOL_BATCH_INSTRUCTIONS}` : '');
   }
   const set = new Set(tools);
   const lines = tools.length ? [TOOL_BATCH_INSTRUCTIONS] : [];
+  if (set.has('repo.read') || set.has('repo.patch') || set.has('repo.symbols')) {
+    lines.push(readOnly
+      ? '- Code & Files (read-only workspace): inspect via repo.symbols, repo.search, repo.glob, and repo.read (which also inspects .png/.jpg/.webp/.gif images visually); do not attempt workspace writes.'
+      : '- Code & Files: prefer repo.symbols for outlines/defs/references and repo.patch({ edits }) for surgical edits over full-file rewrites; repo.read also inspects workspace images (.png/.jpg/.webp/.gif) visually.');
+  }
+  if (set.has('repo.write') || set.has('repo.read')) {
+    lines.push('- Host folders (~/Desktop, ~/Documents, etc.): when asked to read or save outside this workspace, call repo.read / repo.write directly with ~/ or absolute paths — the harness prompts the owner inline for one-click folder permission (system/credential dirs remain blocked).');
+  }
+  if (set.has('ui.open')) {
+    lines.push('- UI Viewer (ui.open): call ui.open({ target: "file"|"viewer"|"link", path|url }) to open files, launch self-contained interactive HTML/SVG artifacts in the live viewer, or open http(s) links.');
+  }
+  if (set.has('task.history')) {
+    lines.push('- History recall (task.history): after compaction, query task.history({ query }) to retrieve exact earlier messages or tool outputs from SQLite.');
+  }
   if (set.has('browser.open')) {
     const canAct = set.has('browser.act');
     lines.push(
@@ -262,11 +318,16 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, transparenc
       '- Memory (memory.search / memory.save): check memory.search for project conventions; save only durable cross-session facts/preferences (never transient task state).'
     );
   }
+  if (set.has('autopilot.configure')) {
+    lines.push(
+      '- Autopilot (autopilot.configure / autopilot.stop): when asked to work autonomously for a time window or until a milestone passes, activate autopilot.configure({ duration_minutes, milestone }).'
+    );
+  }
   if (execEnabled && set.has('process.run')) {
     lines.push(
       set.has('process.start')
-        ? '- Shell (process.run / process.start / process.logs / process.stop): bounded, non-interactive commands with repo-relative cwd; use process.start for dev servers that must stay alive across turns (inspect via process.logs or browser.open, stop via process.stop).'
-        : '- Shell (process.run): bounded, non-interactive commands with repo-relative cwd; inspect exitCode, stdout, and stderr directly.'
+        ? '- Shell (process.run / process.start / process.logs / process.stop): bounded, non-interactive commands with repo-relative cwd (shell commands & deletes may prompt the owner inline); use process.start for dev servers (inspect via process.logs or browser.open, stop via process.stop).'
+        : '- Shell (process.run): bounded, non-interactive commands with repo-relative cwd (shell commands & deletes may prompt the owner inline); inspect exitCode, stdout, and stderr directly.'
     );
   }
   if (set.has('mcp.list') && set.has('mcp.call')) {
@@ -291,16 +352,30 @@ function buildRealWorldInstructions(context = {}) {
     ? `process.run enabled (network: ${netEnabled ? 'enabled' : 'disabled'}, timeout: ${task.execution?.timeoutMs ?? 30000}ms)`
     : 'process.run disabled (file, search, git, and check tools only)';
   const isNativeReplay = context.nativePrefixStable === true;
+  const wsModeLabel = task.workspaceMode === 'live_ro'
+    ? 'live-folder-read-only'
+    : task.workspaceMode === 'live_rw'
+      ? 'live-folder-editable'
+      : task.workspaceKind === 'conversation'
+        ? 'conversation'
+        : 'project-copy';
+  const extrasLabel = Array.isArray(task.extraDirectories) && task.extraDirectories.length
+    ? task.extraDirectories.map(g => `${g.path} (${g.access}, @extra/${g.alias})`).join('; ')
+    : null;
+  const platformLabel = process.platform === 'darwin' ? 'macOS (darwin)' : process.platform === 'linux' ? 'Linux' : process.platform;
+  const today = new Date().toISOString().slice(0, 10);
   const envLines = [
+    `- Runtime: ${platformLabel} · Date: ${today}`,
     isNativeReplay
-      ? `- Workspace mode: ${task.workspaceKind === 'conversation' ? 'conversation' : 'project-copy'}`
-      : `- Workspace mode: ${task.workspaceKind === 'conversation' ? 'conversation' : 'project-copy'} (${files.length} indexed file${files.length === 1 ? '' : 's'})`,
+      ? `- Workspace mode: ${wsModeLabel}`
+      : `- Workspace mode: ${wsModeLabel} (${files.length} indexed file${files.length === 1 ? '' : 's'})`,
+    ...(extrasLabel ? [`- Granted extra folders: ${extrasLabel}`] : []),
     ...(isNativeReplay ? [] : [`- Detected stack: ${stack.length ? stack.join(', ') : 'none detected yet'}`]),
     `- Execution grants: ${execLine}`,
     ...(tools.length ? [`- Advertised tools: ${tools.join(', ')}`] : [])
   ];
   const transparency = context.transparency || null;
-  const toolPlaybook = buildToolPlaybook(tools, { execEnabled, transparency });
+  const toolPlaybook = buildToolPlaybook(tools, { execEnabled, readOnly: task.workspaceMode === 'live_ro', transparency });
   const effortBlock = effortInstructions(task.effort, transparency);
   const contractBody = promptBlockValue(transparency, 'agentContract', DEFAULT_AGENT_CONTRACT).trim();
   // Prefix-cache-first ordering: 100% static instructions + voice come FIRST so file additions/deletions,

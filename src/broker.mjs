@@ -8,6 +8,12 @@ import { safeWebFetch, safeWebSearch } from './web-fetch.mjs';
 import { BrowserPool } from './browser-env.mjs';
 import { ProcessDaemonPool } from './process-daemons.mjs';
 import { loadMcpServers, probeMcpServer, callMcpServerTool } from './mcp-registry.mjs';
+import {
+  resolveTaskTargetRoot,
+  parseExtraDirRef,
+  verifyDirectoryIdentity,
+  classifyBoundaryError,
+} from './workspace-grants.mjs';
 export { TOOLS } from './tool-schema.mjs';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -25,7 +31,7 @@ const excluded = new Set(['.git', '.g0dc0d3', '.claude', '.opencode', 'node_modu
 const error = (code, message) => Object.assign(new Error(message), { code });
 const activeStates = new Set(['running', 'recovering', 'verifying']);
 export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot', 'process.logs', 'mcp.list']);
-export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'autopilot.stop', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
+export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'ui.open', 'autopilot.stop', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
 const challengerTools = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history']);
 const mutatingFileOps = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
 const execTools = new Set(['process.run', 'process.start', 'process.logs', 'process.stop']);
@@ -644,11 +650,25 @@ export class Broker {
   }
   async _runReadOnly(task, taskId, call, { signal, outbound } = {}) {
     if (call.name === 'repo.list') {
+      await resolveTaskTargetRoot(task, '', { writing: false });
       const snapshot = await snapshotWorkspace(task.workspace, { expectedRoot: task.workspace });
-      return { ok: true, files: snapshot.files.map(({ path, sha256, bytes }) => ({ path, sha256, bytes })) };
+      const files = snapshot.files.map(({ path: filePath, sha256: digest, bytes }) => ({ path: filePath, sha256: digest, bytes }));
+      for (const grant of Array.isArray(task.extraDirectories) ? task.extraDirectories : []) {
+        if (!grant?.path || !grant?.alias) continue;
+        await verifyDirectoryIdentity(grant.path, grant.identity, {
+          code: 'EXTRA_DIR_UNAVAILABLE',
+          label: `Extra directory "${grant.alias}"`,
+        });
+        const extraSnap = await snapshotWorkspace(grant.path, { expectedRoot: grant.path });
+        for (const f of extraSnap.files) {
+          files.push({ path: `@extra/${grant.alias}/${f.path}`, sha256: f.sha256, bytes: f.bytes });
+        }
+      }
+      return { ok: true, files };
     }
     if (call.name === 'repo.read') {
-      const inspected = await scopedPath(task.workspace, call.args.path, { withStat: true });
+      const targetScope = await resolveTaskTargetRoot(task, call.args.path, { writing: false });
+      const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
       const imgMime = IMAGE_EXT_MIME.get(path.extname(inspected.target).toLowerCase());
       if (imgMime) {
         const imgData = await readBoundedFile(inspected.target, MAX_IMAGE_READ_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
@@ -711,12 +731,15 @@ export class Broker {
       return { ok: true, path: call.args.path, content: text.slice(offset, end), sha256: sha256(data), offset, totalChars: text.length, nextOffset: end < text.length ? end : null, truncated: offset > 0 || end < text.length };
     }
     if (call.name === 'repo.search') {
-      const searchScope = call.args.path ? await scopedSearchPath(task.workspace, call.args.path) : null;
+      const targetScope = await resolveTaskTargetRoot(task, call.args.path || '', { writing: false });
+      const searchScope = targetScope.relPath ? await scopedSearchPath(targetScope.root, targetScope.relPath) : null;
       const globMatcher = call.args.glob ? compileGlob(call.args.glob) : null;
-      const snapshot = await snapshotWorkspace(task.workspace, { expectedRoot: task.workspace });
+      const snapshot = await snapshotWorkspace(targetScope.root, { expectedRoot: targetScope.root });
+      const prefix = targetScope.isExtra ? `@extra/${targetScope.grant.alias}/` : '';
       const files = snapshot.files.filter(file => file.content !== null
         && (!searchScope || !searchScope.normalized || (searchScope.isDir ? (file.path === searchScope.normalized || file.path.startsWith(searchScope.normalized + '/')) : file.path === searchScope.normalized))
-        && (!globMatcher || globMatcher(file.path)));
+        && (!globMatcher || globMatcher(file.path)))
+        .map(file => prefix ? { ...file, path: prefix + file.path } : file);
       const matches = [], limit = call.args.limit ?? 40; let truncated = false;
       if (call.args.regex) return regexSearch(files, call.args.query, limit, { signal });
       for (const file of files) {
@@ -733,9 +756,21 @@ export class Broker {
       return { ok: true, matches, truncated };
     }
     if (call.name === 'repo.glob') {
-      const matcher = compileGlob(call.args.pattern);
-      const { files, truncated } = await globWorkspace(task.workspace, matcher, { limit: call.args.limit ?? 200, expectedRoot: task.workspace });
-      return { ok: true, files, truncated };
+      const extraRef = parseExtraDirRef(call.args.pattern);
+      let globRoot = task.workspace;
+      let globPattern = call.args.pattern;
+      let prefix = '';
+      if (extraRef) {
+        const targetScope = await resolveTaskTargetRoot(task, call.args.pattern, { writing: false });
+        globRoot = targetScope.root;
+        globPattern = targetScope.relPath || '**/*';
+        prefix = `@extra/${targetScope.grant.alias}/`;
+      } else {
+        await resolveTaskTargetRoot(task, '', { writing: false });
+      }
+      const matcher = compileGlob(globPattern);
+      const { files, truncated } = await globWorkspace(globRoot, matcher, { limit: call.args.limit ?? 200, expectedRoot: globRoot });
+      return { ok: true, files: prefix ? files.map(f => ({ ...f, path: prefix + f.path })) : files, truncated };
     }
     if (call.name === 'repo.symbols') {
       return queryWorkspaceSymbols(task.workspace, call.args || {});
@@ -906,8 +941,9 @@ export class Broker {
         entry.result = outcome.result;
       } else {
         const cause = outcome.cause;
+        const boundaryCategory = classifyBoundaryError(cause);
         entry.operation.status = 'failed';
-        entry.operation.result = { ok: false, error: { code: cause.code || 'TOOL_ERROR', message: cause.message } };
+        entry.operation.result = { ok: false, error: { code: cause.code || 'TOOL_ERROR', message: cause.message, ...(boundaryCategory ? { boundaryCategory } : {}) } };
         entry.operation.finishedAt = new Date().toISOString();
         this.store.putOperation(entry.operation, 'tool.completed', { operationId: entry.id, name: entry.operation.name, status: entry.operation.status, result: entry.operation.result });
         entry.result = entry.operation.result;
@@ -954,7 +990,8 @@ export class Broker {
         result = await this._runReadOnly(task, taskId, call, { signal, outbound });
       } else if (call.name === 'repo.write' || call.name === 'repo.patch') {
         if (call.name === 'repo.write' && (typeof call.args.content !== 'string' || call.args.content.includes('\0') || Buffer.byteLength(call.args.content) > MAX_TEXT_FILE_BYTES)) throw error('INVALID_TOOL', 'Write content must be a UTF-8 text string without NUL bytes up to 1 MiB.');
-        const inspected = await scopedPath(task.workspace, call.args.path, { writing: true, withStat: true });
+        const targetScope = await resolveTaskTargetRoot(task, call.args.path, { writing: true });
+        const inspected = await scopedPath(targetScope.root, targetScope.relPath, { writing: true, withStat: true });
         const target = inspected.target;
         const previous = await readBoundedFile(target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
         const previousMode = previous === null ? 0o644 : (inspected.stat?.mode ?? 0o644) & 0o777;
@@ -1070,7 +1107,8 @@ export class Broker {
           const handle = await fs.open(temporary, 'wx', previousMode);
           try { await handle.writeFile(content); await handle.chmod(previousMode); await handle.sync(); } finally { await handle.close(); }
           this.assertCurrent(taskId, epoch, signal);
-          const beforeWrite = await scopedPath(task.workspace, call.args.path, { writing: true, withStat: true });
+          const recheckScope = await resolveTaskTargetRoot(this.store.requireTask(taskId), call.args.path, { writing: true });
+          const beforeWrite = await scopedPath(recheckScope.root, recheckScope.relPath, { writing: true, withStat: true });
           const immediatelyBefore = await readBoundedFile(target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: beforeWrite.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
           if ((immediatelyBefore === null ? null : sha256(immediatelyBefore)) !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed during write preparation.');
           this.assertCurrent(taskId, epoch, signal);
@@ -1086,7 +1124,8 @@ export class Broker {
           result = { ok: true, path: call.args.path, sha256: operation.postHash, bytes: Buffer.byteLength(content), ...(diagnostics?.length ? { diagnostics } : {}) };
         } finally { await fs.unlink(temporary).catch(() => {}); }
       } else if (call.name === 'repo.delete') {
-        const inspected = await scopedPath(task.workspace, call.args.path, { withStat: true });
+        const targetScope = await resolveTaskTargetRoot(task, call.args.path, { writing: true });
+        const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
         const previous = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
         const preHash = sha256(previous);
         if (call.args.expectedHash !== undefined && call.args.expectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed since the expected snapshot; read it again.');
@@ -1094,7 +1133,8 @@ export class Broker {
         operation.postHash = null;
         this.store.putOperation(operation);
         this.assertCurrent(taskId, epoch, signal);
-        const beforeDelete = await scopedPath(task.workspace, call.args.path, { withStat: true });
+        const recheckScope = await resolveTaskTargetRoot(this.store.requireTask(taskId), call.args.path, { writing: true });
+        const beforeDelete = await scopedPath(recheckScope.root, recheckScope.relPath, { withStat: true });
         const immediatelyBefore = await readBoundedFile(beforeDelete.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: beforeDelete.stat });
         if (sha256(immediatelyBefore) !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed during delete preparation.');
         this.assertCurrent(taskId, epoch, signal);
@@ -1109,8 +1149,13 @@ export class Broker {
         const cleanFrom = String(call.args.from || '').replace(/^(?:\.\/)+/, '');
         const cleanTo = String(call.args.to || '').replace(/^(?:\.\/)+/, '');
         if (cleanFrom === cleanTo) throw error('INVALID_TOOL', 'Source and destination paths must differ.');
-        const src = await scopedPath(task.workspace, call.args.from, { withStat: true });
-        const dst = await scopedPath(task.workspace, call.args.to, { writing: true, withStat: true });
+        const fromScope = await resolveTaskTargetRoot(task, call.args.from, { writing: true });
+        const toScope = await resolveTaskTargetRoot(task, call.args.to, { writing: true });
+        if (fromScope.root !== toScope.root) {
+          throw Object.assign(new Error('Cannot move files across different workspace roots.'), { code: 'CROSS_ROOT_MOVE_DENIED', boundaryCategory: 'workspace_scope' });
+        }
+        const src = await scopedPath(fromScope.root, fromScope.relPath, { withStat: true });
+        const dst = await scopedPath(toScope.root, toScope.relPath, { writing: true, withStat: true });
         const isCaseOnlyRename = Boolean(
           dst.stat && src.stat
           && dst.stat.dev === src.stat.dev
@@ -1128,8 +1173,11 @@ export class Broker {
         this.store.putOperation(operation);
         this.assertCurrent(taskId, epoch, signal);
         await fs.mkdir(path.dirname(dst.target), { recursive: true });
-        const srcBefore = await scopedPath(task.workspace, call.args.from, { withStat: true });
-        const dstBefore = await scopedPath(task.workspace, call.args.to, { writing: true, withStat: true });
+        const latestTask = this.store.requireTask(taskId);
+        const recheckFrom = await resolveTaskTargetRoot(latestTask, call.args.from, { writing: true });
+        const recheckTo = await resolveTaskTargetRoot(latestTask, call.args.to, { writing: true });
+        const srcBefore = await scopedPath(recheckFrom.root, recheckFrom.relPath, { withStat: true });
+        const dstBefore = await scopedPath(recheckTo.root, recheckTo.relPath, { writing: true, withStat: true });
         const sameInodeBefore = Boolean(
           isCaseOnlyRename
           && dstBefore.stat && srcBefore.stat
@@ -1177,11 +1225,16 @@ export class Broker {
         }
         operation.status = 'dispatching';
         this.store.putOperation(operation);
+        const mcpWritablePaths = [];
+        if (task?.workspace && task.workspaceMode !== 'live_ro') mcpWritablePaths.push(task.workspace);
+        for (const grant of Array.isArray(task?.extraDirectories) ? task.extraDirectories : []) {
+          if (grant?.path && grant.access === 'rw') mcpWritablePaths.push(grant.path);
+        }
         const callRes = await callMcpServerTool(srv, call.args.tool, call.args.arguments || {}, {
           timeoutMs: call.args.timeoutMs || 15000,
           signal,
           privacy: outbound?.privacy || null,
-          writablePaths: task?.workspace ? [task.workspace] : [],
+          writablePaths: mcpWritablePaths,
         });
         if (!callRes.ok) {
           throw error(callRes.error?.code || 'MCP_TOOL_ERROR', callRes.error?.message || 'MCP tool call failed.');
@@ -1195,6 +1248,7 @@ export class Broker {
           untrustedExternalContent: true,
         };
       } else if (call.name === 'git.commit') {
+        await resolveTaskTargetRoot(task, '', { writing: true });
         if (!await hasGit(task.workspace)) result = { ok: true, committed: false, hash: null, summary: 'No git repository in this workspace.' };
         else {
           this.assertCurrent(taskId, epoch, signal);
@@ -1215,6 +1269,52 @@ export class Broker {
           return current;
         }, 'task.todo', summary);
         result = { ok: true, ...summary };
+      } else if (call.name === 'ui.open') {
+        this.assertCurrent(taskId, epoch, signal);
+        const target = call.args.target;
+        if (target === 'link') {
+          let parsed;
+          try { parsed = new URL(String(call.args.url || '')); } catch { parsed = null; }
+          if (!parsed || !['http:', 'https:'].includes(parsed.protocol)) {
+            result = { ok: false, error: { code: 'INVALID_TOOL', message: 'ui.open target="link" requires a valid http:// or https:// url.' } };
+          } else {
+            const href = parsed.toString();
+            const title = typeof call.args.title === 'string' && call.args.title.trim() ? call.args.title.trim().slice(0, 120) : parsed.hostname;
+            result = { ok: true, target: 'link', opened: href, url: href, title, note: 'Opened link in user browser.' };
+          }
+        } else {
+          const rawPath = String(call.args.path || '').trim();
+          if (!rawPath) {
+            result = { ok: false, error: { code: 'INVALID_TOOL', message: `ui.open target="${target}" requires a workspace-relative path.` } };
+          } else {
+            // If the model supplied an absolute path inside the current workspace, normalize it to workspace-relative.
+            let candidatePath = rawPath;
+            if (path.isAbsolute(candidatePath)) {
+              const wsReal = await fs.realpath(task.workspace).catch(() => path.resolve(task.workspace));
+              const resolvedAbs = path.resolve(candidatePath);
+              if (resolvedAbs.startsWith(wsReal + path.sep)) {
+                candidatePath = path.relative(wsReal, resolvedAbs).split(path.sep).join('/');
+              }
+            }
+            const inspected = await scopedPath(task.workspace, candidatePath, { withStat: true });
+            const relative = candidatePath.replace(/^(?:\.\/)+/, '');
+            if (!inspected?.stat || !inspected.stat.isFile()) {
+              result = { ok: false, error: { code: 'ENOENT', message: `File not found in workspace: ${relative}` } };
+            } else {
+              const line = Number.isInteger(call.args.line) && call.args.line > 0 ? call.args.line : null;
+              const title = typeof call.args.title === 'string' && call.args.title.trim() ? call.args.title.trim().slice(0, 120) : relative;
+              result = {
+                ok: true,
+                target,
+                opened: relative,
+                path: relative,
+                line,
+                title,
+                note: target === 'viewer' ? 'Opened in live Artifact Viewer.' : 'Opened in Files viewer.',
+              };
+            }
+          }
+        }
       } else if (call.name === 'memory.save') {
         this.assertCurrent(taskId, epoch, signal);
         if (outbound?.privacy?.ephemeralSession) {
@@ -1304,10 +1404,11 @@ export class Broker {
       this.store.putOperation(operation, 'tool.completed', { operationId: id, name: operation.name, result });
       return result;
     } catch (cause) {
-      const preDispatchFailure = ['EXECUTION_DENIED', 'ISOLATION_UNAVAILABLE', 'INVALID_EXECUTION', 'INVALID_TOOL', 'PATH_DENIED', 'WORKSPACE_CHANGED', 'EXECUTION_CANCELLED', 'MCP_NOT_FOUND', 'MCP_INVALID_COMMAND', 'LOCAL_ONLY_BLOCKED', 'MCP_SPAWN_ERROR', 'MCP_TOOL_ERROR'].includes(cause.code);
+      const preDispatchFailure = ['EXECUTION_DENIED', 'ISOLATION_UNAVAILABLE', 'INVALID_EXECUTION', 'INVALID_TOOL', 'PATH_DENIED', 'WORKSPACE_CHANGED', 'WORKSPACE_READ_ONLY', 'WORKSPACE_IDENTITY_CHANGED', 'EXTRA_DIR_REVOKED', 'EXTRA_DIR_UNAVAILABLE', 'PROTECTED_DIRECTORY', 'CROSS_ROOT_MOVE_DENIED', 'EXECUTION_CANCELLED', 'MCP_NOT_FOUND', 'MCP_INVALID_COMMAND', 'LOCAL_ONLY_BLOCKED', 'MCP_SPAWN_ERROR', 'MCP_TOOL_ERROR'].includes(cause.code);
       const uncertain = operation.effectObserved || operation.status === 'dispatching' && !preDispatchFailure || (call.name === 'process.run' || operation.customCommands) && operation.status === 'effect_recorded';
+      const boundaryCategory = classifyBoundaryError(cause);
       operation.status = uncertain ? 'outcome_unknown' : 'failed';
-      operation.result = { ok: false, error: { code: cause.code || 'TOOL_ERROR', message: cause.message } };
+      operation.result = { ok: false, error: { code: cause.code || 'TOOL_ERROR', message: cause.message, ...(boundaryCategory ? { boundaryCategory } : {}) } };
       operation.finishedAt = new Date().toISOString();
       this.store.putOperation(operation, 'tool.completed', { operationId: id, name: operation.name, status: operation.status, result: operation.result });
       if (cause.code === 'STALE_RUN' || uncertain || cause.simulateCrash) throw cause;
