@@ -223,7 +223,8 @@ export class Runtime {
     if (typeof input.objective !== 'string' || !input.objective.trim() || input.objective.length > messageCharLimit(input.objective, 30000)) throw fault('INVALID_TASK', 'An objective of 1–30000 characters is required.');
     if (input.workspaceKind !== undefined && input.workspaceKind !== 'conversation') throw fault('INVALID_TASK', 'Unknown workspace kind.');
     const answerRace = validateAnswerRace(input.answerRace,this.catalog,input.workspaceKind,this.providers);
-    const providerIds = input.providers || [...this.providers.keys()];
+    const rawProviderIds = input.providers || [...this.providers.keys()];
+    const providerIds = Array.isArray(rawProviderIds) ? [...new Set(rawProviderIds)] : rawProviderIds;
     this.validateCatalogRoute(providerIds, input.workspaceKind);
     if (!Array.isArray(providerIds) || !providerIds.length || providerIds.some(id => typeof id !== 'string' || !this.selectedProvider(id, input.workspaceKind))) throw fault('INVALID_PROVIDER', 'Select at least one configured provider.');
     const targetProviders = [...new Set([...providerIds, ...(answerRace?.models || [])])].map(id => this.selectedProvider(id, input.workspaceKind)).filter(Boolean);

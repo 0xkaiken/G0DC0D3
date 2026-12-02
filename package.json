@@ -31,6 +31,8 @@
     "smoke": "node bench/smoke-e2e.mjs",
     "smoke:deep": "node bench/smoke-deep.mjs",
     "eval:long-form": "node bench/long-form-eval.mjs",
+    "bench:generate-suite": "node bench/generate-suite.mjs",
+    "bench:godmode": "node bench/godmode-benchmark.mjs",
     "cli": "node src/cli.mjs"
   }
 }

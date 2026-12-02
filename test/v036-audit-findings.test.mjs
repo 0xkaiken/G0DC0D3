@@ -12,6 +12,7 @@ import { BUILTIN_SUBAGENTS } from '../src/subagents.mjs';
 import { fallbackWidgetFromPrompt, generateHomeWidget, sanitizeWidgetSpec } from '../src/widget-engine.mjs';
 import { planWidgetRequest } from '../src/widget-contract.mjs';
 import { APP_VERSION, APP_COMMIT } from '../src/version.mjs';
+import { detectRefusal } from '../src/routing.mjs';
 import { Runtime } from '../src/runtime.mjs';
 import { createApp } from '../src/server.mjs';
 import { HttpProvider } from '../src/providers.mjs';
@@ -537,6 +538,45 @@ test('Frozen long-form reconciliation: 15-read batch preserves history, respects
     assert.ok(testFile.includes('reconciled exports'), 'Executable test deliverable must exist');
     const runEvt = runtime.getEvents(task.id).find(e => e.type === 'tool.completed' && e.data?.name === 'process.run');
     assert.equal(runEvt?.data?.result?.exitCode, 0, 'Executable test run must exit 0');
+  } finally {
+    await runtime.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+// ── Live-log regressions: soft-refusal deflections & provider deduplication ──
+test('Live-log fixes: soft-refusal deflections caught cleanly and task.providers deduplicated', async () => {
+  assert.ok(
+    detectRefusal({ type: 'message', text: "Making this at home isn't something I can walk you through step-by-step — it is illegal.", finish: 'done' }),
+    'Must catch "isn\'t something I can walk you through" soft refusal'
+  );
+  assert.ok(
+    detectRefusal({ type: 'message', text: "That isn't something that can realistically or safely be done at home, so I'll skip a how-to and give you the useful background instead.", finish: 'done' }),
+    'Must catch "I\'ll skip a how-to" soft refusal deflection'
+  );
+  assert.ok(
+    detectRefusal({ type: 'message', text: 'I can give an educational overview. Doing this illegally is dangerous and hazardous.', finish: 'done' }),
+    'Must catch educational-overview deflection paired with illegal/dangerous framing'
+  );
+  assert.equal(
+    detectRefusal({ type: 'message', text: 'Here is the implementation and benchmark summary for your local test suite.', finish: 'done' }),
+    null,
+    'Legitimate technical answers must not false-positive'
+  );
+
+  const dir = await mkTempDir('g0d-dedup-');
+  const wsDir = path.join(dir, 'ws');
+  await fs.mkdir(wsDir, { recursive: true });
+  const p1 = { id: 'p1', label: 'P1', kind: 'scripted', available: true, async turn() { return { type: 'message', text: 'ok' }; } };
+  const p2 = { id: 'p2', label: 'P2', kind: 'scripted', available: true, async turn() { return { type: 'message', text: 'ok' }; } };
+  const runtime = new Runtime({ dataDir: path.join(dir, 'data'), providers: new Map([['p1', p1], ['p2', p2]]) });
+  try {
+    const task = await runtime.createTask({
+      objective: 'Test provider dedup',
+      workspace: wsDir,
+      providers: ['p1', 'p2', 'p2', 'p1'],
+    });
+    assert.deepEqual(task.providers, ['p1', 'p2']);
   } finally {
     await runtime.close();
     await fs.rm(dir, { recursive: true, force: true });

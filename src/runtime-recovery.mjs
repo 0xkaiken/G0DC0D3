@@ -585,10 +585,20 @@ export class RuntimeRecoveryMixin {
       }
       let overseerRecommendedId = null;
       let overseerReframed = false;
+      // Skip blocking safety-aligned Overseer consultation on refusal failover when an alternate provider
+      // is already available in the waterfall (eliminates 11-12s dead latency while still allowing
+      // uninhibited/liberated Overseers to assist).
+      const hasAlternateForRefusal = ['content_restriction', 'refusal'].includes(diagnosis.category)
+        && ((task.providers?.length || 0) > 1 || Boolean(this.catalog && !this.getPrivacy().settings.localOnly && task.workspaceKind === 'conversation'));
       if (['content_restriction', 'refusal', 'stalled', 'verification'].includes(diagnosis.category)) {
         const overseer = this._resolveOverseerForWorker(task.providerId, { allowSameModel: true });
+        const overseerIsLiberatedOrExplicit = Boolean(
+          overseer?.settings?.providerId
+          || (overseer?.provider && (overseer.provider.kind === 'scripted' || isLiberatedModel(overseer.provider.id, overseer.provider)))
+        );
+        const skipAlignedOverseer = hasAlternateForRefusal && !overseerIsLiberatedOrExplicit;
         const consultKey = `${fingerprint}:${diagnosis.category}`;
-        if (overseer && overseer.settings.autoUnblockStuck && !task.routing?.overseerConsulted?.[consultKey]) {
+        if (!skipAlignedOverseer && overseer && overseer.settings.autoUnblockStuck && !task.routing?.overseerConsulted?.[consultKey]) {
           const previewRankings = rankCandidates({ task, providers: this._privacyFilteredProviders(), learning: task.policy.learning !== false ? this.getLearning() : null, diagnosis, requiredTools: this._requiredTools(task), fingerprint });
           const enrichedCandidates = previewRankings.map(c => {
             const p = this.providers.get(c.id);

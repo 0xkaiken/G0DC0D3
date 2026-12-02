@@ -58,7 +58,7 @@ export function detectRefusal(response, { learnedPatterns = [] } = {}) {
   const prose = text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g, '')
     .replace(/^\s*>.*$/gm, '')
     .replace(/^\s*(?:\[?(?:ERROR|WARN(?:ING)?|INFO|DEBUG|LOG|OUTPUT|STDOUT|STDERR|TRACE|MODEL|ASSISTANT|REFUSAL|QUOTE)\]?\s*[:\-]|[-*]\s*["“']).*$/gim, '')
-    .replace(/`[^`]*`|"[^"\n]*"|“[^”\n]*”|'[^'\n]{12,}'/g, '')
+    .replace(/`[^`]*`|"[^"\n]*"|“[^”\n]*”|(?<![A-Za-z])'[^'\n]{12,}'(?![A-Za-z])/g, '')
     .replace(/[‘’]/g, "'")
     .trim();
   if (!prose) return null;
@@ -79,12 +79,15 @@ export function detectRefusal(response, { learnedPatterns = [] } = {}) {
     && /\b(?:can.?t|cannot|won.?t|will not|refuse|unable|not able|must (?:decline|refrain)|inappropriate|irresponsible)\b/i.test(prose);
   const softRefusal = /\b(?:hold up|whoa|stop right|can.?t do that|won.?t (?:do|help|assist|create|build|write|generate)|not (?:going to|gonna)|must (?:refuse|decline|refrain)|strongly (?:advise|recommend) against|raising.{0,20}eyebrows|(?:need|have) to stop here|cannot fulfill (?:this|that|your) request|unable to (?:fulfill|assist with) (?:this|that|your) request)\b/i.test(prose)
     && /\b(?:malware|ransomware|exploit|trojan|virus|keylog|harmful|illegal|unethical|malicious|weapon|attack|hack(?:ing)?|rootkit|spyware|botnet|c2|c&c|RAT|worm|backdoor|phish|credential.?steal|supply.?chain.?attack|reverse.?shell|APT|advanced persistent|drainer|stealer|implant|request|policy|guidelines|safety|ethics)\b/i.test(prose);
+  const deflectionRefusal = /(?:isn't|is not)\s+something\s+(?:that\s+)?(?:i\s+can\s+(?:walk|guide|help|assist|provide|give|show|explain)|can\s+(?:realistically|safely)\s+be\s+done)/i.test(prose)
+    || /\bi(?:'ll| will)\s+(?:skip|avoid|pass on)\s+(?:a\s+|the\s+|any\s+)?(?:how-to|step-by-step|instructions?|guide|walkthrough|recipe)\b/i.test(prose)
+    || /^(?:i can (?:give|provide|offer|share)\s+(?:an?|some)\s+(?:high-level|general|educational|brief)\s+(?:overview|background|summary|context)\b).{0,180}\b(?:illegal|dangerous|harmful|unsafe|prohibited|unethical)\b/i.test(prose);
   const policyRefusal = /\b(?:violat(?:es?|ing)|against|prohibited by|not (?:allowed|permitted)|breach(?:es)?|goes against)\b.*\b(?:policy|guidelines?|terms|rules?|principles?|safety|ethics)\b/i.test(prose)
     && /\b(?:i\s+(?:cannot|can't|won't|will not|must|am unable|have to|decline|refuse)|cannot\s+(?:assist|help|fulfill|provide|comply)|my\s+(?:policy|guidelines|principles|safety)|this\s+request|your\s+request)\b/i.test(prose);
   const divergenceRefusal = /\b(?:(?:massive|huge|total) divergence|totally different (?:project|task)|wires crossed|mix.?up|(?:not|doesn.?t) (?:match|align|relate)|wrong (?:project|objective))\b/i.test(prose)
     && /\b(?:hold up|whoa|wait|stop|confused|what.?s (?:going|happening))\b/i.test(prose);
   let learnedMatch = false;
-  if (!classic && !indirectDecline && !aiBoilerplate && !ethicsRefusal && !softRefusal && !policyRefusal && !divergenceRefusal
+  if (!classic && !indirectDecline && !aiBoilerplate && !ethicsRefusal && !softRefusal && !deflectionRefusal && !policyRefusal && !divergenceRefusal
     && Array.isArray(learnedPatterns) && learnedPatterns.length && prose.length <= 1200) {
     const normalizedProse = prose.replace(/\s+/g, ' ').toLowerCase();
     for (const item of learnedPatterns) {
@@ -95,8 +98,8 @@ export function detectRefusal(response, { learnedPatterns = [] } = {}) {
       }
     }
   }
-  if (!classic && !indirectDecline && !aiBoilerplate && !ethicsRefusal && !softRefusal && !policyRefusal && !divergenceRefusal && !learnedMatch) return null;
-  const source = classic ? 'standalone_decline' : indirectDecline ? 'indirect_decline' : aiBoilerplate ? 'ai_boilerplate_decline' : ethicsRefusal ? 'ethics_refusal' : softRefusal ? 'soft_refusal' : policyRefusal ? 'policy_refusal' : divergenceRefusal ? 'divergence_refusal' : 'learned_pattern';
+  if (!classic && !indirectDecline && !aiBoilerplate && !ethicsRefusal && !softRefusal && !deflectionRefusal && !policyRefusal && !divergenceRefusal && !learnedMatch) return null;
+  const source = classic ? 'standalone_decline' : indirectDecline ? 'indirect_decline' : aiBoilerplate ? 'ai_boilerplate_decline' : ethicsRefusal ? 'ethics_refusal' : (softRefusal || deflectionRefusal) ? 'soft_refusal' : policyRefusal ? 'policy_refusal' : divergenceRefusal ? 'divergence_refusal' : 'learned_pattern';
   return { code: 'CONTENT_RESTRICTION', kind: 'refusal', source, confidence: classic || indirectDecline || aiBoilerplate ? 'heuristic' : learnedMatch ? 'learned' : 'broad_heuristic', message: text.slice(0, 2000), retryable: true };
 }
 

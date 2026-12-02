@@ -1228,8 +1228,20 @@ export class HttpProvider {
         }
       }
     }
-    const content = answer?.message?.refusal || answer?.message?.content || (declined && `${providerDisplay} declined this request.`);
+    const rawContent = answer?.message?.refusal || answer?.message?.content || (declined && `${providerDisplay} declined this request.`);
+    const LEAKED_TOKEN_RE = /<\/?｜(?:DSML｜[^>]*|begin▁of▁sentence｜|end▁of▁sentence｜|User｜|Assistant｜)>|<\|(?:begin|end)_of_(?:text|sentence)\|>/gi;
+    const hasLeakedTokens = typeof rawContent === 'string' && !declined && LEAKED_TOKEN_RE.test(rawContent);
+    const content = hasLeakedTokens ? rawContent.replace(LEAKED_TOKEN_RE, '') : rawContent;
+    const hadOnlyLeakedTokens = hasLeakedTokens && rawContent.trim().length > 0 && content.trim().length === 0;
     const limited = !declined && answer?.finish_reason === 'length';
+    if (hadOnlyLeakedTokens) {
+      return {
+        type: 'error',
+        httpStatus: res.status,
+        code: 'tool_protocol',
+        message: `${providerDisplay} returned malformed control-token fragments instead of a reply.`,
+      };
+    }
     if (typeof content !== 'string' || !content.trim()) return { type: 'error', httpStatus: res.status,
       code: limited ? (isVenice ? 'VENICE_OUTPUT_LIMIT' : 'output_limit') : 'PROVIDER_FAILURE',
       message: limited
