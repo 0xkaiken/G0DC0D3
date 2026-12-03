@@ -1968,3 +1968,117 @@ body.is-loops-view .composer-dock {
 .loops-mini-btn:hover {
   border-color: var(--line);
 }
+
+/* ── Guided Local-Only Dream Setup Workflow ── */
+.loops-setup-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  border: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.loops-setup-guide.is-highlighted {
+  border-color: var(--signal-line);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--signal) 18%, transparent);
+}
+.loops-setup-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.loops-setup-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.loops-setup-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.loops-setup-step.is-pending {
+  opacity: 0.62;
+}
+.loops-step-num {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--line-subtle);
+  background: var(--panel-soft);
+  color: var(--muted);
+  margin-top: 1px;
+}
+.loops-setup-step.is-active .loops-step-num {
+  border-color: var(--signal-line);
+  background: var(--signal-surface);
+  color: var(--signal);
+}
+.loops-setup-step.is-done .loops-step-num {
+  border-color: var(--signal-line);
+  background: var(--signal-surface);
+  color: var(--signal);
+}
+.loops-step-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.loops-step-title {
+  font-size: 13px;
+  color: var(--text);
+}
+.loops-step-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.loops-step-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.loops-rec-cmd-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+}
+.loops-rec-cmd-row .loops-rec-cmd {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.loops-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--signal-line);
+  background: var(--signal-surface);
+  color: var(--text);
+  font-size: 12.5px;
+}

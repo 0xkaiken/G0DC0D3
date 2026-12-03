@@ -1,8 +1,61 @@
+import { promises as fs } from 'node:fs';
+import { spawn } from 'node:child_process';
 import {
   DREAM_PRESETS,
   probeHardwareProfile,
   recommendLocalDreamModels,
 } from '../dream.mjs';
+
+async function pathExists(p) {
+  try { await fs.access(p); return true; } catch { return false; }
+}
+
+async function detectInstalledLocalStacks() {
+  const isMac = process.platform === 'darwin';
+  const ollamaCandidates = isMac
+    ? ['/Applications/Ollama.app', '/opt/homebrew/bin/ollama', '/usr/local/bin/ollama']
+    : ['/usr/local/bin/ollama', '/usr/bin/ollama'];
+  const lmStudioCandidates = isMac ? ['/Applications/LM Studio.app'] : [];
+  let ollamaPath = null;
+  for (const p of ollamaCandidates) {
+    if (await pathExists(p)) { ollamaPath = p; break; }
+  }
+  let lmStudioPath = null;
+  for (const p of lmStudioCandidates) {
+    if (await pathExists(p)) { lmStudioPath = p; break; }
+  }
+  return {
+    ollamaInstalled: Boolean(ollamaPath),
+    ollamaPath,
+    lmStudioInstalled: Boolean(lmStudioPath),
+    lmStudioPath,
+  };
+}
+
+function collectDiscoveredModels(discovered, registeredProviders) {
+  const registeredKeys = new Set(
+    (registeredProviders || []).map(p => String(p?.model || '').trim().toLowerCase())
+  );
+  const out = [];
+  const seen = new Set();
+  for (const stack of (discovered?.stacks || [])) {
+    if (!stack?.reachable) continue;
+    for (const model of (stack.models || [])) {
+      const m = String(model || '').trim();
+      if (!m) continue;
+      const key = `${stack.id}:${m.toLowerCase()}`;
+      if (seen.has(key) || registeredKeys.has(m.toLowerCase())) continue;
+      seen.add(key);
+      out.push({
+        stackId: stack.id,
+        stackName: stack.name,
+        baseUrl: stack.baseUrl,
+        model: m,
+      });
+    }
+  }
+  return out;
+}
 
 export async function handleLoopsRoutes({
   req,
@@ -93,13 +146,97 @@ export async function handleLoopsRoutes({
   }
 
   if (req.method === 'GET' && url.pathname === '/api/dreams/hardware') {
-    const hardware = await probeHardwareProfile({ dataDir });
+    const [hardware, installedStacks] = await Promise.all([
+      probeHardwareProfile({ dataDir }),
+      detectInstalledLocalStacks(),
+    ]);
     const discovered = localProviders
       ? await localProviders.discover({ privacy: runtime.getPrivacy().settings }).catch(() => null)
       : null;
     const registered = providers ? [...providers.values()] : [];
     const recommendation = recommendLocalDreamModels(hardware, discovered, registered);
-    send(res, 200, recommendation);
+    send(res, 200, {
+      ...recommendation,
+      installedStacks,
+      discoveredModels: collectDiscoveredModels(discovered, registered),
+    });
+    return true;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/dreams/local/start-stack') {
+    const body = await readBody(req);
+    const stack = String(body.stack || 'ollama').trim().toLowerCase();
+    const installed = await detectInstalledLocalStacks();
+    if (stack === 'ollama') {
+      if (!installed.ollamaInstalled) {
+        throw Object.assign(new Error('Ollama is not installed on this machine yet. Install Ollama from ollama.com/download or via Homebrew, then click Rescan.'), { status: 400, code: 'OLLAMA_NOT_INSTALLED' });
+      }
+      if (process.platform === 'darwin' && installed.ollamaPath === '/Applications/Ollama.app') {
+        spawn('open', ['-a', 'Ollama'], { detached: true, stdio: 'ignore' }).unref();
+      } else {
+        spawn(installed.ollamaPath || 'ollama', ['serve'], { detached: true, stdio: 'ignore' }).unref();
+      }
+      // Wait up to 5s for Ollama loopback API to respond
+      let reachable = false;
+      for (let i = 0; i < 10; i++) {
+        await new Promise(r => setTimeout(r, 500));
+        try {
+          const r = await fetch('http://127.0.0.1:11434/api/tags', { signal: AbortSignal.timeout(700) });
+          if (r.ok) { reachable = true; break; }
+        } catch {}
+      }
+      const [hardware, discovered] = await Promise.all([
+        probeHardwareProfile({ dataDir }),
+        localProviders ? localProviders.discover({ privacy: runtime.getPrivacy().settings }).catch(() => null) : null,
+      ]);
+      const registered = providers ? [...providers.values()] : [];
+      const recommendation = recommendLocalDreamModels(hardware, discovered, registered);
+      send(res, 200, {
+        ok: true,
+        stack: 'ollama',
+        launched: true,
+        reachable,
+        recommendation: {
+          ...recommendation,
+          installedStacks: installed,
+          discoveredModels: collectDiscoveredModels(discovered, registered),
+        },
+      });
+      return true;
+    }
+    if (stack === 'lmstudio') {
+      if (!installed.lmStudioInstalled) {
+        throw Object.assign(new Error('LM Studio is not installed in /Applications.'), { status: 400, code: 'LMSTUDIO_NOT_INSTALLED' });
+      }
+      spawn('open', ['-a', 'LM Studio'], { detached: true, stdio: 'ignore' }).unref();
+      send(res, 200, { ok: true, stack: 'lmstudio', launched: true, reachable: false });
+      return true;
+    }
+    throw Object.assign(new Error('Unsupported local stack. Choose ollama or lmstudio.'), { status: 400, code: 'INVALID_LOCAL_STACK' });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/dreams/local/connect-model') {
+    const body = await readBody(req);
+    const model = String(body.model || '').trim();
+    const baseUrl = String(body.baseUrl || '').trim();
+    const stackId = String(body.stackId || 'ollama').trim().toLowerCase();
+    const stackName = String(body.stackName || stackId).trim();
+    if (!model || !baseUrl) {
+      throw Object.assign(new Error('Provide model and baseUrl to connect a local model.'), { status: 400, code: 'INVALID_LOCAL_MODEL' });
+    }
+    if (!localProviders) {
+      throw Object.assign(new Error('Local provider manager is unavailable.'), { status: 503, code: 'LOCAL_UNAVAILABLE' });
+    }
+    const cleanBase = baseUrl.replace(/\/+$/, '');
+    const apiBase = cleanBase.endsWith('/v1') ? cleanBase : `${cleanBase}/v1`;
+    const reg = await localProviders.register({
+      baseUrl: apiBase,
+      model,
+      label: `${model} · ${stackName}`.slice(0, 120),
+      stack: stackId,
+      tier: 'local',
+    });
+    send(res, 200, { ok: true, ...reg });
     return true;
   }
 

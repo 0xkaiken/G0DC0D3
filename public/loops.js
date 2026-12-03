@@ -27,6 +27,10 @@
   let hardwareInfo = null;
   let hardwareLoading = false;
   let pullingModel = '';
+  let startingStack = '';
+  let connectingModel = '';
+  let dreamLaunchError = '';
+  let setupHighlight = false;
   let pollTimer = null;
 
   // Dream composer state
@@ -209,6 +213,86 @@
     const recs = hardwareInfo?.recommendations || [];
     const readyProviders = hardwareInfo?.readyLocalProviders || [];
     const stacks = hardwareInfo?.runningStacks || [];
+    const installedStacks = hardwareInfo?.installedStacks || {};
+    const discoveredModels = hardwareInfo?.discoveredModels || [];
+    const topPick = hardwareInfo?.topPick || recs[0] || null;
+    const hasRunningStack = stacks.length > 0;
+    const hasReadyModel = readyProviders.length > 0;
+
+    const guidedSetupHtml = !hasReadyModel ? `
+      <div class="loops-setup-guide ${setupHighlight ? 'is-highlighted' : ''}" id="loops-local-setup">
+        <div class="loops-setup-head">
+          <div>
+            <strong>Set up $0 Local-Only Dreaming</strong>
+            <p class="loops-hw-sub">Complete these quick steps once — then overnight Dreams run 100% locally with zero API spend.</p>
+          </div>
+          <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="switch-hybrid">Use Hybrid Cloud instead</button>
+        </div>
+        <ol class="loops-setup-steps">
+          <li class="loops-setup-step ${hasRunningStack ? 'is-done' : 'is-active'}">
+            <span class="loops-step-num" aria-hidden="true">${hasRunningStack ? '✓' : '1'}</span>
+            <div class="loops-step-body">
+              <div class="loops-step-title">
+                <strong>${hasRunningStack ? `Local runtime running (${stacks.map(s => esc(s.name)).join(', ')})` : 'Start a local runtime (Ollama or LM Studio)'}</strong>
+              </div>
+              ${!hasRunningStack ? `
+                <p class="loops-step-desc">
+                  ${installedStacks.ollamaInstalled
+                    ? 'Ollama is installed on this machine but isn’t running yet. Start it in one click.'
+                    : 'Install Ollama (free, open-source) or open LM Studio with its local server enabled, then click Rescan.'}
+                </p>
+                <div class="loops-step-actions">
+                  ${installedStacks.ollamaInstalled
+                    ? `<button type="button" class="button button-primary loops-mini-btn" data-loops-start-stack="ollama" ${startingStack ? 'disabled' : ''}>${startingStack === 'ollama' ? 'Starting Ollama…' : '▶ Start Ollama'}</button>`
+                    : `<a class="button button-primary loops-mini-btn" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Download Ollama</a><button type="button" class="button button-secondary loops-mini-btn" data-loops-copy="brew install ollama && ollama serve">Copy brew install</button>`}
+                  ${installedStacks.lmStudioInstalled
+                    ? `<button type="button" class="button button-secondary loops-mini-btn" data-loops-start-stack="lmstudio" ${startingStack ? 'disabled' : ''}>${startingStack === 'lmstudio' ? 'Opening LM Studio…' : 'Open LM Studio'}</button>`
+                    : ''}
+                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="refresh-hw">Rescan</button>
+                </div>
+              ` : ''}
+            </div>
+          </li>
+          <li class="loops-setup-step ${hasRunningStack ? 'is-active' : 'is-pending'}">
+            <span class="loops-step-num" aria-hidden="true">2</span>
+            <div class="loops-step-body">
+              <div class="loops-step-title">
+                <strong>${discoveredModels.length > 0 ? 'Connect an installed local model' : 'Download or connect a local model'}</strong>
+              </div>
+              ${discoveredModels.length > 0 ? `
+                <p class="loops-step-desc">Found ${discoveredModels.length} local model${discoveredModels.length === 1 ? '' : 's'} already on your machine — connect one in a single click:</p>
+                <div class="loops-step-actions">
+                  ${discoveredModels.slice(0, 4).map(m => `
+                    <button type="button" class="button button-primary loops-mini-btn" data-loops-connect-model="${esc(m.model)}" data-loops-connect-url="${esc(m.baseUrl)}" data-loops-connect-stack="${esc(m.stackId)}" data-loops-connect-name="${esc(m.stackName)}" ${connectingModel ? 'disabled' : ''}>
+                      ${connectingModel === m.model ? 'Connecting…' : `Connect ${esc(m.model)}`}
+                    </button>
+                  `).join('')}
+                </div>
+              ` : hasRunningStack && topPick?.canApprovePull ? `
+                <p class="loops-step-desc">Pull our recommended Top Pick for your hardware directly via Ollama:</p>
+                <div class="loops-step-actions">
+                  <button type="button" class="button button-primary loops-mini-btn" data-loops-approve-pull="${esc(topPick.ollamaTag)}" ${pullingModel ? 'disabled' : ''}>
+                    ${pullingModel === topPick.ollamaTag ? `Pulling ${esc(topPick.label)}…` : `Approve &amp; Load ${esc(topPick.label)} (${esc(topPick.sizeGb)} GB)`}
+                  </button>
+                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="open-local-settings">Custom Local Server…</button>
+                </div>
+              ` : `
+                <p class="loops-step-desc">Once your local runtime is running, click <strong>Approve &amp; Load</strong> on any recommended model below, or connect a custom endpoint in Settings.</p>
+                <div class="loops-step-actions">
+                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="open-local-settings">Open Local Models in Settings</button>
+                </div>
+              `}
+            </div>
+          </li>
+          <li class="loops-setup-step is-pending">
+            <span class="loops-step-num" aria-hidden="true">3</span>
+            <div class="loops-step-body">
+              <div class="loops-step-title"><strong>Click ☾ Start Dreaming</strong></div>
+            </div>
+          </li>
+        </ol>
+      </div>
+    ` : '';
 
     return `
       <div class="loops-hw-card">
@@ -221,6 +305,7 @@
           </div>
           <div class="loops-hw-badges">
             <span class="loops-pill is-accent">$0 Local Only</span>
+            ${hasReadyModel ? '<span class="loops-pill is-ok">✓ Local Ready</span>' : ''}
             ${hw?.supportsCaffeinate ? '<span class="loops-pill">Anti-Sleep</span>' : ''}
             <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="refresh-hw">Rescan</button>
           </div>
@@ -233,9 +318,7 @@
               ${readyProviders.map(p => `<option value="${esc(p.id)}" ${p.id === selectedLocalProviderId ? 'selected' : ''}>${esc(p.label)} (${esc(p.model)})</option>`).join('')}
             </select>
           </label>
-        ` : `
-          <p class="loops-hw-notice">No local model registered yet. ${stacks.length ? `Detected ${stacks.map(s => esc(s.name)).join(', ')}.` : 'Start Ollama, LM Studio, or MLX, or approve our Top Pick below.'}</p>
-        `}
+        ` : guidedSetupHtml}
 
         <div class="loops-rec-grid">
           ${recs.map((m) => `
@@ -254,7 +337,7 @@
                   ? `<button type="button" class="button button-quiet loops-mini-btn" data-loops-select-provider="${esc(m.providerId)}">${selectedLocalProviderId === m.providerId ? '✓ Selected' : 'Use Model'}</button>`
                   : m.canApprovePull
                     ? `<button type="button" class="button button-primary loops-mini-btn" data-loops-approve-pull="${esc(m.ollamaTag)}" ${pullingModel ? 'disabled' : ''}>${pullingModel === m.ollamaTag ? 'Pulling via Ollama…' : `Approve &amp; Load (${esc(m.sizeGb)} GB)`}</button>`
-                    : `<code class="loops-rec-cmd">${esc(m.launchHint)}</code>`
+                    : `<div class="loops-rec-cmd-row"><code class="loops-rec-cmd">${esc(m.launchHint)}</code><button type="button" class="button button-quiet loops-mini-btn" data-loops-copy="ollama pull ${esc(m.ollamaTag)}">Copy</button></div>`
                 }
               </div>
             </div>
@@ -298,6 +381,18 @@
         </label>
 
         ${renderLocalHardwareCard()}
+
+        ${dreamLaunchError ? `
+          <div class="loops-error-banner" role="alert">
+            <span>${esc(dreamLaunchError)}</span>
+            <div class="loops-step-actions">
+              ${localOnly
+                ? '<button type="button" class="button button-secondary loops-mini-btn" data-loops-action="switch-hybrid">Use Hybrid Cloud</button>'
+                : '<button type="button" class="button button-primary loops-mini-btn" data-loops-action="open-models-settings">Connect a Model</button><button type="button" class="button button-secondary loops-mini-btn" data-loops-action="enable-local-only">Set up Local Only ($0)</button>'}
+              <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="dismiss-dream-error">Dismiss</button>
+            </div>
+          </div>
+        ` : ''}
 
         <div class="loops-controls-row">
           <div class="loops-control-group">
@@ -646,10 +741,13 @@
     if (!view || !view.contains(event.target)) return;
     if (event.target.id === 'loops-local-only') {
       localOnly = Boolean(event.target.checked);
+      dreamLaunchError = '';
+      setupHighlight = false;
       render();
       if (localOnly) void loadHardware();
     } else if (event.target.id === 'loops-local-provider-select') {
       selectedLocalProviderId = event.target.value;
+      dreamLaunchError = '';
     }
   });
 
@@ -728,6 +826,110 @@
       return;
     }
 
+    const copyBtn = event.target.closest('[data-loops-copy]');
+    if (copyBtn) {
+      const cmd = copyBtn.dataset.loopsCopy || '';
+      if (cmd && navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(cmd).then(
+          () => window.toast?.(`Copied: ${cmd}`),
+          () => window.toast?.(cmd)
+        );
+      } else if (cmd) {
+        window.toast?.(cmd);
+      }
+      return;
+    }
+
+    const startStackBtn = event.target.closest('[data-loops-start-stack]');
+    if (startStackBtn) {
+      const stack = startStackBtn.dataset.loopsStartStack;
+      startingStack = stack;
+      dreamLaunchError = '';
+      render();
+      try {
+        const res = await req('/api/dreams/local/start-stack', {
+          method: 'POST',
+          body: JSON.stringify({ stack }),
+        });
+        if (res?.recommendation) {
+          hardwareInfo = res.recommendation;
+          if (!selectedLocalProviderId && hardwareInfo?.readyLocalProviders?.length) {
+            selectedLocalProviderId = hardwareInfo.readyLocalProviders[0].id;
+          }
+        }
+        if (stack === 'ollama') {
+          window.toast?.(res?.reachable ? 'Ollama is running! Pick or connect a model below.' : 'Launched Ollama — click Rescan in a few seconds.');
+        } else {
+          window.toast?.('Opened LM Studio — enable its Local Server, then click Rescan.');
+        }
+      } catch (err) {
+        dreamLaunchError = err.message || `Could not start ${stack}.`;
+        window.toast?.(dreamLaunchError);
+      } finally {
+        startingStack = '';
+        render();
+      }
+      return;
+    }
+
+    const connectBtn = event.target.closest('[data-loops-connect-model]');
+    if (connectBtn) {
+      const model = connectBtn.dataset.loopsConnectModel;
+      const baseUrl = connectBtn.dataset.loopsConnectUrl;
+      const stackId = connectBtn.dataset.loopsConnectStack;
+      const stackName = connectBtn.dataset.loopsConnectName;
+      connectingModel = model;
+      dreamLaunchError = '';
+      render();
+      try {
+        const res = await req('/api/dreams/local/connect-model', {
+          method: 'POST',
+          body: JSON.stringify({ model, baseUrl, stackId, stackName }),
+        });
+        const newId = res?.registered?.[0] || res?.provider?.id || '';
+        if (newId) selectedLocalProviderId = newId;
+        setupHighlight = false;
+        window.toast?.(`Connected ${model} — ready for $0 Local-Only Dreaming!`);
+        await loadHardware(true);
+      } catch (err) {
+        dreamLaunchError = err.message || `Could not connect ${model}.`;
+        window.toast?.(dreamLaunchError);
+      } finally {
+        connectingModel = '';
+        render();
+      }
+      return;
+    }
+
+    const actionBtn = event.target.closest('[data-loops-action]');
+    if (actionBtn) {
+      const act = actionBtn.dataset.loopsAction;
+      if (act === 'switch-hybrid') {
+        localOnly = false;
+        dreamLaunchError = '';
+        setupHighlight = false;
+        render();
+        return;
+      }
+      if (act === 'enable-local-only') {
+        localOnly = true;
+        dreamLaunchError = '';
+        setupHighlight = true;
+        render();
+        void loadHardware(true);
+        return;
+      }
+      if (act === 'dismiss-dream-error') {
+        dreamLaunchError = '';
+        render();
+        return;
+      }
+      if (act === 'open-local-settings' || act === 'open-models-settings') {
+        window.openSettings?.('models');
+        return;
+      }
+    }
+
     if (event.target.closest('#loops-start-dream-btn')) {
       const presets = overview?.presets || [];
       const activePreset = presets.find(p => p.id === selectedPresetId) || presets[0];
@@ -736,9 +938,22 @@
         window.toast?.('Enter a goal for your Dream loop.');
         return;
       }
+      if (localOnly) {
+        if (!hardwareInfo) await loadHardware(true);
+        const readyCount = hardwareInfo?.readyLocalProviders?.length || 0;
+        if (readyCount === 0) {
+          setupHighlight = true;
+          dreamLaunchError = 'Finish setting up a local model above to run a $0 Local-Only Dream — or switch to Hybrid Cloud.';
+          render();
+          document.getElementById('loops-local-setup')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          window.toast?.('Follow the quick Local-Only setup steps above to connect a local model.');
+          return;
+        }
+      }
       const maxHours = Math.max(0.25, Math.min(24, Number(document.getElementById('loops-dream-hours')?.value || maxHoursDraft) || 6));
       const maxBudgetUsd = localOnly ? 0 : Math.max(0.1, Math.min(50, Number(document.getElementById('loops-dream-budget')?.value || maxBudgetDraft) || 1.0));
       creatingDream = true;
+      dreamLaunchError = '';
       render();
       try {
         await req('/api/dreams', {
@@ -756,10 +971,16 @@
           }),
         });
         goalDraft = '';
+        setupHighlight = false;
         window.toast?.(localOnly ? '☾ Local-Only Dream started ($0).' : '☾ Dream Loop started.');
         await refresh();
       } catch (err) {
-        window.toast?.(err.message || 'Could not start Dream.');
+        dreamLaunchError = err.message || 'Could not start Dream.';
+        if (localOnly) {
+          setupHighlight = true;
+          void loadHardware(true);
+        }
+        window.toast?.(dreamLaunchError);
       } finally {
         creatingDream = false;
         render();
