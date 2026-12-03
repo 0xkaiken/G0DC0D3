@@ -2948,3 +2948,151 @@ body.is-resizing-panel-h iframe { pointer-events: none; }
 .mcp-catalog-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .mcp-catalog-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
 .mcp-catalog-foot code { font-size: .72rem; color: var(--muted); }
+
+/* ==========================================================================
+   Mega !zen Pass II — Settings Studio, Popovers, Modals & Nested UI
+   ========================================================================== */
+
+/* 1. Settings Studio: serene chrome, no truncated nav labels, no double-boxed active item */
+.settings-modal {
+  border-color: var(--line-subtle);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .48);
+}
+.settings-modal > .modal-header.settings-header {
+  border-bottom-color: var(--line-subtle);
+}
+.settings-nav {
+  border-right-color: var(--line-subtle);
+}
+.settings-nav-badge {
+  padding: 1px 6px;
+  font-size: .64rem;
+  border-color: var(--line-subtle);
+  background: transparent;
+}
+.settings-nav-btn[aria-selected="true"],
+.settings-nav-btn.active {
+  border-color: transparent;
+  background: var(--panel-raised);
+}
+.settings-search-box {
+  border-color: var(--line-subtle);
+  background: var(--panel-soft);
+}
+.settings-search-box:focus-within {
+  border-color: var(--control-line);
+}
+.settings-search-box:focus-within kbd {
+  opacity: 0;
+}
+
+/* 2. Settings Cards & Tip Bars: strip nested box clutter */
+.settings-card {
+  border-color: var(--line-subtle);
+  background: var(--panel-soft);
+  padding: 18px 20px;
+}
+.settings-card-head {
+  border-bottom-color: var(--line-subtle);
+}
+.settings-tip-bar {
+  border-color: transparent;
+  background: transparent;
+  padding: 6px 2px;
+  color: var(--muted);
+}
+.settings-callout {
+  border-color: var(--line-subtle);
+  background: var(--panel);
+}
+.settings-modal .button-quiet:not(.settings-nav-btn):not(.mem-chip-btn):not(.mem-act-btn) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+.settings-modal .button-quiet:not(.settings-nav-btn):not(.mem-chip-btn):not(.mem-act-btn):hover:not(:disabled) {
+  border-color: var(--line-subtle);
+  background: var(--panel-raised);
+  color: var(--text);
+}
+
+/* Slim, whisper-quiet Settings footer */
+.settings-footer {
+  min-height: 2.15rem;
+  padding: .42rem 1.75rem;
+  background: transparent;
+  border-top-color: var(--line-subtle);
+  color: var(--muted);
+  font-size: .75rem;
+}
+
+/* 3. Permission Presets & Unified Rule List (macOS System Settings style) */
+.permission-preset-card {
+  border-color: var(--line-subtle);
+  background: var(--panel);
+}
+.permission-preset-card:hover:not(:disabled) {
+  border-color: var(--control-line);
+  background: var(--panel-raised);
+}
+.permission-rule-items {
+  gap: 0;
+  border: 1px solid var(--line-subtle);
+  border-radius: 10px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.permission-rule-items > li {
+  border: 0;
+  border-bottom: 1px solid var(--line-subtle);
+  border-radius: 0;
+  background: transparent;
+  margin: 0;
+}
+.permission-rule-items > li:last-child {
+  border-bottom: 0;
+}
+.permission-rule-items > li:hover {
+  background: var(--panel-raised);
+}
+
+/* 4. Floating Popovers & Theme Picker: crisp glass elevation & tighter scannable cards */
+.theme-popover,
+.overseer-popover,
+.ultra-popover,
+.effort-popover,
+.project-popover {
+  border-color: var(--line-subtle);
+  box-shadow: 0 20px 52px rgba(0, 0, 0, .46);
+}
+.theme-popover-head {
+  border-bottom-color: var(--line-subtle);
+}
+.theme-popover-grid .theme-card {
+  padding: 8px 9px;
+  border-color: var(--line-subtle);
+}
+.theme-popover-grid .theme-card-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.38;
+}
+
+/* 5. Nested Inspector, Modals, Memory/Skill cards: softer hairlines */
+.inspector {
+  border-left-color: var(--line-subtle);
+}
+.inspector-section {
+  border-bottom-color: var(--line-subtle);
+}
+.memory-card,
+.skill-card {
+  border-color: var(--line-subtle);
+  background: var(--panel);
+}
+.openrouter-row {
+  border-color: var(--line-subtle);
+  background: var(--panel);
+}
