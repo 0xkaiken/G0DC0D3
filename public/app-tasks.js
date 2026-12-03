@@ -1491,7 +1491,7 @@ function newConversation({ keepPendingProject = false } = {}) {
 
 function composeOutgoingMessage(message) {
   if (!composerFileAttachments.length) return message;
-  const maxTotal = 99500;
+  const maxTotal = 495000;
   const baseLen = message ? message.length + 2 : 0;
   let budget = Math.max(0, maxTotal - baseLen);
   const blocks = [];

@@ -16,7 +16,7 @@ import {
 export async function createConversationTask(runtime, dataDir, input = {}) {
   if (Object.keys(input).some(key => !['objective', 'title', 'providerIds', 'persona', 'effort', 'policy', 'answerRace', 'ultraplinian', 'generation', 'planMode', 'permissionRules', 'attachments'].includes(key)))
     throw Object.assign(new Error('Conversations accept objective, title, providerIds, persona, effort, policy, generation, planMode, permissionRules, attachments, ultraplinian and an optional answer race.'), { code: 'INVALID_CONVERSATION' });
-  const objectiveLimit = typeof input.objective === 'string' && input.objective.includes('<attached_file ') ? 100000 : 30000;
+  const objectiveLimit = typeof input.objective === 'string' && input.objective.includes('<attached_file ') ? 500000 : 250000;
   if (typeof input.objective !== 'string' || !input.objective.trim() || input.objective.length > objectiveLimit)
     throw Object.assign(new Error(`A message of 1–${objectiveLimit} characters is required.`), { code: 'INVALID_CONVERSATION' });
   if (input.title !== undefined && (typeof input.title !== 'string' || input.title.length > 200))
