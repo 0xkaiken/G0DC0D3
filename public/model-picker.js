@@ -361,7 +361,7 @@ function highlightPickerModel(index, scroll = false) {
 }
 
 const CLEAN_MODEL_VENDOR_PREFIX = /^(?:google|openai|anthropic|x-ai|xai|meta-llama|meta|deepseek|qwen|mistralai|mistral|nousresearch|moonshotai|z-ai|minimax|cohere|perplexity|nvidia|allenai|microsoft|alibaba|bytedance|stepfun|xiaomi|baidu)\//i;
-const CLEAN_MODEL_PROVIDER_SUFFIX = /\s*·\s*(?:Antigravity|OpenRouter|Venice|Codex|Claude Code|Claude|Gemini API|Gemini|OpenAI API|OpenAI|Anthropic API|Anthropic|xAI \(Grok\)|xAI|Grok|Meta AI(?: \([^)]+\))?|Nous Portal|Nous|Copilot|GitHub Copilot|Ollama|LM Studio|Local GPU|Local|llama\.cpp|MLX|vLLM)\s*$/i;
+const CLEAN_MODEL_PROVIDER_SUFFIX = /\s*·\s*(?:(?:Google|OpenAI|Anthropic|Meta|GitHub)\s+)?(?:Antigravity|OpenRouter|Venice|Codex|Claude Code|Claude|Gemini API|Gemini|OpenAI API|OpenAI|Anthropic API|Anthropic|xAI|Grok|Meta AI|Nous|Copilot|Ollama|LM Studio|Local|llama\.cpp|MLX|vLLM).*$/i;
 const CLEAN_MODEL_EFFORT_SUFFIX = /-(xhigh|high|medium|low|minimal)$/i;
 const CLEAN_MODEL_TOKEN_MAP = Object.freeze({
   gpt: 'GPT',

@@ -1406,6 +1406,10 @@ $('#composer-race').addEventListener('click', event => {
   event.stopPropagation();
   toggleUltraPopover();
 });
+$('#ultra-mode-strip')?.addEventListener('click', event => {
+  event.stopPropagation();
+  toggleUltraPopover();
+});
 
 $('#ultra-popover')?.addEventListener('click', async event => {
   if (event.target.closest('[data-close-ultra-popover]')) { closeUltraPopover(); return; }

@@ -1012,16 +1012,56 @@ function renderRecoveryControl(task, loading = false) {
   setVisible('#composer-race', !task || task.workspaceKind === 'conversation');
   $('#composer-race').classList.toggle('race-enabled', ultraOn);
   const arenaN = racing?.models?.length || state.router?.arenaSize || ultraRouterData?.settings?.arenaSize || 3;
-  const raceLabel = routerMode === 'auto_route' && !racing
-    ? 'Ultra-Plinian · Auto'
-    : routerMode === 'auto_arena' && !racing
-      ? `Ultra-Plinian · Conclave ${arenaN}×`
-      : racing
-        ? `Ultra-Plinian · Custom ${arenaN}×`
+  const activeUltraForm = racing ? 'manual_arena' : (routerMode === 'auto_route' || routerMode === 'auto_arena' ? routerMode : 'off');
+  const raceLabel = activeUltraForm === 'auto_route'
+    ? '✦ Auto-Route'
+    : activeUltraForm === 'auto_arena'
+      ? `⚡ Conclave ${arenaN}×`
+      : activeUltraForm === 'manual_arena'
+        ? `◈ Custom ${arenaN}×`
         : 'Ultra-Plinian';
   const raceLabelEl = $('#composer-race-label');
   if (raceLabelEl) raceLabelEl.textContent = raceLabel;
   else $('#composer-race').textContent = `${raceLabel} ⌄`;
+  const composerFormEl = $('#composer-form');
+  if (composerFormEl) {
+    if (activeUltraForm === 'off') composerFormEl.removeAttribute('data-ultra-mode');
+    else composerFormEl.setAttribute('data-ultra-mode', activeUltraForm);
+  }
+  const ultraStripEl = $('#ultra-mode-strip');
+  if (ultraStripEl) {
+    if (activeUltraForm === 'off') {
+      ultraStripEl.classList.add('hidden');
+      ultraStripEl.innerHTML = '';
+    } else {
+      const metaMode = state.router?.metacognition || 'smart';
+      const metaBadge = metaMode === 'auto_forge' ? '<span class="ultra-strip-pill">Auto-Forge</span>' : '';
+      let leftHtml = '';
+      let rightHtml = '';
+      if (activeUltraForm === 'auto_route') {
+        leftHtml = '<span class="ultra-strip-sigil" aria-hidden="true">✦</span><span class="ultra-strip-title">ULTRA-PLINIAN</span><span class="ultra-strip-sep" aria-hidden="true">·</span><span class="ultra-strip-mode">Auto-Route</span>';
+        rightHtml = `${metaBadge}<span class="ultra-strip-detail">Live Elo routing</span>`;
+      } else if (activeUltraForm === 'auto_arena') {
+        const pips = Array.from({ length: arenaN }, () => '<span class="ultra-pip" aria-hidden="true"></span>').join('');
+        leftHtml = `<span class="ultra-strip-sigil" aria-hidden="true">⚡</span><span class="ultra-strip-title">ULTRA-PLINIAN</span><span class="ultra-strip-sep" aria-hidden="true">·</span><span class="ultra-strip-mode">${arenaN}× Conclave Race</span>`;
+        rightHtml = `${metaBadge}<span class="ultra-strip-pips" aria-hidden="true">${pips}<span class="ultra-strip-arrow">→</span><span class="ultra-strip-judge">◈ Judge</span></span>`;
+      } else {
+        const writerIds = Array.isArray(racing?.models) ? racing.models : [];
+        const icons = writerIds.slice(0, 4).map(id => {
+          const p = providerById(id) || id;
+          return window.G0DModelIcons ? `<span class="ultra-writer-ico">${window.G0DModelIcons.svg(p, { size: 12 })}</span>` : '<span class="ultra-pip"></span>';
+        }).join('');
+        leftHtml = `<span class="ultra-strip-sigil" aria-hidden="true">◈</span><span class="ultra-strip-title">ULTRA-PLINIAN</span><span class="ultra-strip-sep" aria-hidden="true">·</span><span class="ultra-strip-mode">Custom ${writerIds.length || arenaN}×</span>`;
+        rightHtml = `${metaBadge}<span class="ultra-strip-pips">${icons}<span class="ultra-strip-arrow" aria-hidden="true">→</span><span class="ultra-strip-judge">◈ Judge</span></span>`;
+      }
+      const nextHtml = `<span class="ultra-strip-left">${leftHtml}</span><span class="ultra-strip-right">${rightHtml}</span>`;
+      if (ultraStripEl.dataset.lastHtml !== nextHtml) {
+        ultraStripEl.dataset.lastHtml = nextHtml;
+        ultraStripEl.innerHTML = nextHtml;
+      }
+      ultraStripEl.classList.remove('hidden');
+    }
+  }
   $('#composer-race').title = routerMode === 'auto_route' && !racing
     ? 'Ultra-Plinian Auto-Route · Click to switch mode'
     : ultraOn
