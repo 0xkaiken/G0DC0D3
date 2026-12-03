@@ -1641,3 +1641,110 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 .composer-form:focus-within .composer-shortcut {
   opacity: 0;
 }
+
+/* ==========================================================================
+   Reasoning & Thinking !zen Pass — editorial marginalia, zero double boxes
+   ========================================================================== */
+
+/* 1. Live Work Rail: whisper-quiet single-line status, no heavy rectangle */
+.live-work-rail {
+  border: 0;
+  background: transparent;
+  padding: 2px 4px 4px;
+  box-shadow: none;
+}
+.live-work-rail .live-rail-head {
+  padding: 2px 0;
+  color: var(--muted);
+}
+.live-work-rail .live-viz-btn {
+  border-color: transparent;
+  background: transparent;
+  opacity: .55;
+}
+.live-work-rail .live-viz-btn:hover {
+  opacity: 1;
+  background: var(--panel-soft);
+}
+
+/* 2. All Thinking Blocks (live, collapsed, expanded): borderless editorial marginalia */
+.thinking-block,
+.thinking-block:hover,
+.thinking-block.thinking-live,
+.thinking-block.thinking-live.is-streaming {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  margin: 0 0 12px;
+  overflow: visible;
+}
+.thinking-block > .thinking-summary {
+  width: fit-content;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 4px 10px 4px 4px;
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: .82rem;
+  font-weight: 500;
+  gap: 7px;
+  background: transparent;
+}
+.thinking-block > .thinking-summary:hover {
+  color: var(--text);
+  background: var(--panel-soft);
+}
+.thinking-block.thinking-live.is-streaming > .thinking-summary {
+  color: var(--text-secondary);
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--signal) 10%, transparent) 50%, transparent 100%);
+  background-size: 220% 100%;
+}
+.thinking-block .thinking-meta {
+  margin-left: 4px;
+  font-size: .74rem;
+  opacity: .72;
+}
+.thinking-block .thinking-expand-btn {
+  border-color: transparent;
+  background: transparent;
+  opacity: .42;
+}
+.thinking-block:hover .thinking-expand-btn,
+.thinking-block .thinking-expand-btn:hover,
+.thinking-block .thinking-expand-btn[aria-pressed="true"] {
+  opacity: .95;
+}
+
+/* 3. Expanded Thinking Body: calm proportional marginalia with vertical thread guide */
+.thinking-block[open] > .thinking-body {
+  margin: 4px 0 6px 8px;
+  padding: 4px 12px 8px 15px;
+  border-top: 0;
+  border-left: 2px solid var(--line-subtle);
+  font: .84rem/1.66 var(--font);
+  color: var(--muted);
+}
+.thinking-block[open]:hover > .thinking-body {
+  border-left-color: var(--line);
+}
+
+/* 4. Calm breathing thinking dots (no jittery bounce) */
+.thinking-dots {
+  gap: 4px;
+  margin-left: 2px;
+}
+.thinking-dots > span {
+  width: 3.5px;
+  height: 3.5px;
+  background: var(--muted);
+  animation: dotBreathe 1.4s ease-in-out infinite;
+}
+.thinking-dots > span:nth-child(2) { animation-delay: .22s; }
+.thinking-dots > span:nth-child(3) { animation-delay: .44s; }
+@keyframes dotBreathe {
+  0%, 100% { opacity: .25; transform: scale(.85); }
+  50% { opacity: .9; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thinking-dots > span { animation: none; opacity: .6; }
+}

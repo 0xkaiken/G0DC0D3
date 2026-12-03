@@ -1875,3 +1875,37 @@ body[data-app-mode="godmode"] #composer-permissions {
   justify-content: space-between;
   gap: 8px;
 }
+
+/* ==========================================================================
+   Live Work Rail & Embedded Reasoning !zen Override
+   ========================================================================== */
+.live-work-rail,
+.live-work-rail:has(.thinking-live.is-streaming),
+:root[data-theme="light"] .live-work-rail {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+#live-rail-core {
+  padding: 4px 2px;
+}
+#live-rail-reasoning {
+  border-top: 0;
+  background: transparent;
+  margin-top: 2px;
+}
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary {
+  padding: 4px 10px 4px 2px;
+  min-height: 28px;
+}
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-body {
+  border-top: 0;
+  border-left: 2px solid var(--line-subtle);
+  margin: 4px 0 6px 8px;
+  padding: 4px 12px 8px 15px;
+  background: transparent;
+  font: .84rem/1.66 var(--font);
+  color: var(--muted);
+}
