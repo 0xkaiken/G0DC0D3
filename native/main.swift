@@ -193,6 +193,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         configuration.userContentController.add(self, name: "quickLook")
         configuration.userContentController.add(self, name: "setAppearance")
         configuration.userContentController.add(self, name: "alerts")
+        configuration.userContentController.add(self, name: "appUpdater")
         webView = GodModeWebView(frame: .zero, configuration: configuration)
         webView.allowsMagnification = true
         webView.pageZoom = Self.loadSavedZoom()
@@ -322,6 +323,11 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             panel.makeKeyAndOrderFront(nil)
         } else if message.name == "alerts", let body = message.body as? [String: Any], let action = body["action"] as? String {
             handleAlertMessage(action: action, body: body)
+        } else if message.name == "appUpdater", let body = message.body as? [String: Any], let action = body["action"] as? String {
+            if action == "quitForUpdate" {
+                quitting = true
+                DispatchQueue.main.async { NSApp.terminate(nil) }
+            }
         } else if message.name == "dictation", let body = message.body as? [String: Any], let id = body["id"] as? String {
             let action = body["action"] as? String ?? ""
             let onDeviceOnly = (body["onDeviceOnly"] as? Bool) ?? false
@@ -604,6 +610,8 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         processEnvironment["DISABLE_TELEMETRY"] = "1"
         processEnvironment["G0D_DATA_DIR"] = data.path
         processEnvironment["G0D_PORT"] = String(port)
+        processEnvironment["G0D_APP_BUNDLE"] = Bundle.main.bundlePath
+        processEnvironment["G0D_NATIVE_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         processEnvironment["TMPDIR"] = NSTemporaryDirectory()
         if processEnvironment["G0D_CODEX_BINARY"] == nil {
             let candidates = ["/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex", "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", "/Applications/Codex.app/Contents/Resources/codex", "/Applications/ChatGPT.app/Contents/Resources/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex"]

@@ -1732,44 +1732,189 @@ $('#sched-list')?.addEventListener('click', async event => {
 });
 
 let updateCheckBusy = false;
-function renderUpdateResult(result, errorMessage = '') {
+let updateStatusCache = null;
+let updatePollTimer = null;
+
+function formatUpdateBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+function syncUpdatePill(status) {
+  const pill = $('#update-ready-pill');
+  const label = $('#update-ready-label');
+  const ver = $('#update-ready-ver');
+  if (!pill || !label || !ver) return;
+  if (!status || status.localOnly) {
+    pill.classList.add('hidden');
+    return;
+  }
+  const st = status.state;
+  const tag = status.latest?.tagName || (status.latest?.latestVersion ? `v${status.latest.latestVersion}` : '');
+  pill.classList.remove('is-ready', 'is-downloading');
+  if (st === 'ready') {
+    pill.classList.remove('hidden');
+    pill.classList.add('is-ready');
+    label.textContent = status.canAutoInstall ? 'Restart to update' : 'Update ready';
+    ver.textContent = tag;
+    pill.title = status.canAutoInstall
+      ? `Click to install ${tag} and relaunch G0DM0D3`
+      : `Click to open verified installer for ${tag}`;
+  } else if (st === 'downloading' || st === 'verifying') {
+    pill.classList.remove('hidden');
+    pill.classList.add('is-downloading');
+    const pct = Math.max(0, Math.min(100, Number(status.progress?.percent) || 0));
+    label.textContent = st === 'verifying' ? 'Verifying update…' : `Downloading ${pct}%`;
+    ver.textContent = tag;
+    pill.title = `Downloading ${tag} in background`;
+  } else if (st === 'available' && status.latest?.updateAvailable && status.prefs?.skippedVersion !== status.latest?.latestVersion) {
+    pill.classList.remove('hidden');
+    label.textContent = 'Update available';
+    ver.textContent = tag;
+    pill.title = `Click to view and download ${tag}`;
+  } else {
+    pill.classList.add('hidden');
+  }
+}
+
+function renderUpdateStatus(status, errorMessage = '') {
+  if (status) updateStatusCache = status;
+  syncUpdatePill(status);
+  const autoCheckEl = $('#updates-auto-check');
+  const autoDownloadEl = $('#updates-auto-download');
+  if (status?.prefs) {
+    if (autoCheckEl) autoCheckEl.checked = status.prefs.autoCheck !== false;
+    if (autoDownloadEl) autoDownloadEl.checked = status.prefs.autoDownload !== false;
+  }
   const box = $('#settings-update-result');
   const summary = $('#settings-update-summary');
   const verChip = $('#settings-app-version');
-  if (verChip && (result?.currentVersion || state?.version)) {
-    verChip.textContent = 'v' + String(result?.currentVersion || state.version).replace(/^v/i, '');
+  const curVer = status?.currentVersion || status?.latest?.currentVersion || state?.version;
+  if (verChip && curVer) {
+    verChip.textContent = 'v' + String(curVer).replace(/^v/i, '');
   }
   if (!box) return;
-  if (errorMessage) {
+  const errText = errorMessage || (status?.state === 'error' ? status.error : '');
+  if (errText) {
     box.className = 'update-status-card is-error';
-    box.innerHTML = `<div class="update-status-head"><span class="update-status-badge is-error">Check unavailable</span></div><p class="update-status-detail">${escapeHTML(errorMessage)}</p>`;
-    if (summary) summary.textContent = errorMessage;
+    box.innerHTML = `<div class="update-status-head"><span class="update-status-badge is-error">Update check issue</span></div><p class="update-status-detail">${escapeHTML(errText)}</p>`;
+    if (summary) summary.textContent = errText;
     return;
   }
-  if (!result) {
+  if (!status || status.state === 'idle') {
     box.className = 'update-status-card hidden';
     box.innerHTML = '';
+    if (summary && status?.localOnly) {
+      summary.textContent = 'Paused while Local-Only privacy mode is enabled.';
+    }
     return;
   }
-  const pubDate = result.publishedAt ? new Date(result.publishedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
-  const safeReleaseUrl = typeof result.releaseUrl === 'string' && /^https:\/\//i.test(result.releaseUrl) ? result.releaseUrl : 'https://github.com/elder-plinius/G0DC0D3/releases';
-  const safeSiteUrl = typeof result.siteUrl === 'string' && /^https:\/\//i.test(result.siteUrl) ? result.siteUrl : 'https://godcode.gg';
-  const safeAssetUrl = typeof result.downloadAsset?.url === 'string' && /^https:\/\//i.test(result.downloadAsset.url) ? result.downloadAsset.url : '';
-  if (result.updateAvailable) {
+  const result = status.latest;
+  const pubDate = result?.publishedAt ? new Date(result.publishedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
+  const safeReleaseUrl = typeof result?.releaseUrl === 'string' && /^https:\/\//i.test(result.releaseUrl) ? result.releaseUrl : 'https://github.com/elder-plinius/G0DC0D3/releases';
+  const safeSiteUrl = typeof result?.siteUrl === 'string' && /^https:\/\//i.test(result.siteUrl) ? result.siteUrl : 'https://godcode.gg';
+  const tag = result?.tagName || (result?.latestVersion ? `v${result.latestVersion}` : '');
+  const notesBlock = result?.notesPreview ? `<pre class="update-notes-preview">${escapeHTML(result.notesPreview)}</pre>` : '';
+
+  if (status.state === 'downloading' || status.state === 'verifying') {
+    const pct = Math.max(0, Math.min(100, Number(status.progress?.percent) || 0));
+    const detail = status.state === 'verifying'
+      ? 'Verifying SHA-256 cryptographic checksum…'
+      : status.progress?.totalBytes
+        ? `${formatUpdateBytes(status.progress.bytesDownloaded)} / ${formatUpdateBytes(status.progress.totalBytes)} · ${pct}%`
+        : `${formatUpdateBytes(status.progress?.bytesDownloaded)} downloaded…`;
     box.className = 'update-status-card is-available';
-    const downloadLink = safeAssetUrl
-      ? `<a class="button button-primary" href="${escapeHTML(safeAssetUrl)}" target="_blank" rel="noopener noreferrer">Download ${escapeHTML(result.downloadAsset.name)}</a>`
+    box.innerHTML = `<div class="update-status-head"><span class="update-status-badge is-available">${status.state === 'verifying' ? 'Verifying' : 'Downloading'}</span><strong>${escapeHTML(tag)}</strong></div><p class="update-status-detail">${escapeHTML(detail)}</p><progress class="update-progress-bar" max="100" value="${pct}"></progress>`;
+    if (summary) summary.textContent = status.state === 'verifying' ? `Verifying ${tag}…` : `Downloading ${tag} (${pct}%)…`;
+    return;
+  }
+
+  if (status.state === 'ready' || status.state === 'installing') {
+    const verifiedBadge = status.stagedFile?.verifiedSha256 ? '<span class="update-status-date">SHA-256 verified</span>' : '';
+    const installLabel = status.state === 'installing'
+      ? 'Installing & restarting…'
+      : (status.canAutoInstall ? `Restart & Update to ${tag}` : `Open Installer (${status.stagedFile?.name || tag})`);
+    box.className = 'update-status-card is-available';
+    box.innerHTML = `<div class="update-status-head"><span class="update-status-badge is-current">Ready to install</span><strong>v${escapeHTML(curVer)} → ${escapeHTML(tag)}</strong>${verifiedBadge}</div>${notesBlock}<div class="update-links"><button type="button" class="button button-primary" id="settings-install-update-btn"${status.state === 'installing' ? ' disabled' : ''}>${escapeHTML(installLabel)}</button><a class="button button-secondary" href="${escapeHTML(safeReleaseUrl)}" target="_blank" rel="noopener noreferrer">Release notes</a></div>`;
+    $('#settings-install-update-btn')?.addEventListener('click', () => void installStagedUpdate());
+    if (summary) summary.textContent = `${tag} is downloaded and ready to apply.`;
+    return;
+  }
+
+  if (status.state === 'available' && result?.updateAvailable) {
+    box.className = 'update-status-card is-available';
+    const hasAsset = Boolean(result.downloadAsset?.url);
+    const primaryBtn = hasAsset
+      ? `<button type="button" class="button button-primary" id="settings-download-update-btn">Download &amp; Verify ${escapeHTML(tag)}</button>`
       : '';
-    const notesBlock = result.notesPreview ? `<pre class="update-notes-preview">${escapeHTML(result.notesPreview)}</pre>` : '';
-    box.innerHTML = `<div class="update-status-head"><span class="update-status-badge is-available">Update available</span><strong>v${escapeHTML(result.currentVersion)} → ${escapeHTML(result.tagName || ('v' + result.latestVersion))}</strong>${pubDate ? `<span class="update-status-date">Released ${escapeHTML(pubDate)}</span>` : ''}</div>${notesBlock}<div class="update-links">${downloadLink}<a class="button button-secondary" href="${escapeHTML(safeReleaseUrl)}" target="_blank" rel="noopener noreferrer">View release notes</a><a class="button button-quiet" href="${escapeHTML(safeSiteUrl)}" target="_blank" rel="noopener noreferrer">godcode.gg</a></div>`;
-    if (summary) summary.textContent = `Version ${result.latestVersion} is available (you are on v${result.currentVersion}).`;
-  } else {
-    const isAhead = result.status === 'ahead';
+    box.innerHTML = `<div class="update-status-head"><span class="update-status-badge is-available">Update available</span><strong>v${escapeHTML(curVer)} → ${escapeHTML(tag)}</strong>${pubDate ? `<span class="update-status-date">Released ${escapeHTML(pubDate)}</span>` : ''}</div>${notesBlock}<div class="update-links">${primaryBtn}<a class="button button-secondary" href="${escapeHTML(safeReleaseUrl)}" target="_blank" rel="noopener noreferrer">Release notes</a><a class="button button-quiet" href="${escapeHTML(safeSiteUrl)}" target="_blank" rel="noopener noreferrer">godcode.gg</a></div>`;
+    $('#settings-download-update-btn')?.addEventListener('click', () => void downloadAvailableUpdate());
+    if (summary) summary.textContent = `Version ${result.latestVersion} is available (you are on v${curVer}).`;
+    return;
+  }
+
+  if (result) {
+    const isAhead = status.state === 'ahead' || result.status === 'ahead';
     box.className = 'update-status-card is-current';
-    box.innerHTML = `<div class="update-status-head"><span class="update-status-badge is-current">${isAhead ? 'Development build' : 'Up to date'}</span><strong>v${escapeHTML(result.currentVersion)}</strong>${pubDate ? `<span class="update-status-date">Latest release: ${escapeHTML(result.tagName || ('v' + result.latestVersion))} (${escapeHTML(pubDate)})</span>` : ''}</div><div class="update-links"><a class="button button-quiet" href="${escapeHTML(safeReleaseUrl)}" target="_blank" rel="noopener noreferrer">GitHub Releases</a><a class="button button-quiet" href="${escapeHTML(safeSiteUrl)}" target="_blank" rel="noopener noreferrer">godcode.gg</a></div>`;
+    box.innerHTML = `<div class="update-status-head"><span class="update-status-badge is-current">${isAhead ? 'Development build' : 'Up to date'}</span><strong>v${escapeHTML(curVer)}</strong>${pubDate ? `<span class="update-status-date">Latest release: ${escapeHTML(tag)} (${escapeHTML(pubDate)})</span>` : ''}</div><div class="update-links"><a class="button button-quiet" href="${escapeHTML(safeReleaseUrl)}" target="_blank" rel="noopener noreferrer">GitHub Releases</a><a class="button button-quiet" href="${escapeHTML(safeSiteUrl)}" target="_blank" rel="noopener noreferrer">godcode.gg</a></div>`;
     if (summary) summary.textContent = isAhead
-      ? `Running newer local build v${result.currentVersion} (latest public release: v${result.latestVersion}).`
-      : `You are running the latest release (v${result.currentVersion}).`;
+      ? `Running newer local build v${curVer} (latest public release: v${result.latestVersion}).`
+      : `You are running the latest release (v${curVer}).`;
+  }
+}
+
+async function pollUpdateStatus() {
+  try {
+    const status = await api('/api/updates/status');
+    renderUpdateStatus(status);
+    if (status.state === 'downloading' || status.state === 'verifying' || status.state === 'checking') {
+      clearTimeout(updatePollTimer);
+      updatePollTimer = setTimeout(() => void pollUpdateStatus(), 1000);
+    }
+    return status;
+  } catch {
+    return null;
+  }
+}
+
+async function downloadAvailableUpdate() {
+  try {
+    clearTimeout(updatePollTimer);
+    updatePollTimer = setTimeout(() => void pollUpdateStatus(), 600);
+    const status = await api('/api/updates/download', { method: 'POST', body: '{}' });
+    clearTimeout(updatePollTimer);
+    renderUpdateStatus(status);
+    if (status.state === 'ready') {
+      toast(`Update ${status.latest?.tagName || ''} verified and ready to install.`);
+    }
+  } catch (error) {
+    clearTimeout(updatePollTimer);
+    const msg = error?.message || 'Update download failed.';
+    renderUpdateStatus(updateStatusCache, msg);
+    toast(msg);
+  }
+}
+
+async function installStagedUpdate() {
+  try {
+    toast('Preparing verified update…');
+    const res = await api('/api/updates/install', { method: 'POST', body: '{}' });
+    if (res?.mode === 'auto_relaunch') {
+      toast(`Installing v${res.version} & restarting G0DM0D3…`);
+      if (window.webkit?.messageHandlers?.appUpdater) {
+        setTimeout(() => {
+          window.webkit.messageHandlers.appUpdater.postMessage({ action: 'quitForUpdate' });
+        }, 250);
+      }
+    } else {
+      toast(`Opened verified installer for v${res?.version || ''}.`);
+    }
+  } catch (error) {
+    const msg = error?.message || 'Could not install update.';
+    renderUpdateStatus(updateStatusCache, msg);
+    toast(msg);
   }
 }
 
@@ -1783,10 +1928,11 @@ async function checkForUpdates({ openSettings: shouldOpenSettings = false } = {}
   const btn = $('#settings-check-updates');
   if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
   const summary = $('#settings-update-summary');
-  if (summary) summary.textContent = 'Checking GitHub Releases (no telemetry sent)…';
+  if (summary) summary.textContent = 'Checking GitHub Releases (zero telemetry)…';
   try {
     const result = await api('/api/updates/check', { method: 'POST', body: '{}' });
-    renderUpdateResult(result);
+    const status = result?.manager || await pollUpdateStatus();
+    if (status) renderUpdateStatus(status);
     if (result.updateAvailable) {
       toast(`Update available: ${result.tagName || ('v' + result.latestVersion)} (current v${result.currentVersion})`);
     } else if (shouldOpenSettings) {
@@ -1795,7 +1941,7 @@ async function checkForUpdates({ openSettings: shouldOpenSettings = false } = {}
     return result;
   } catch (error) {
     const msg = error?.message || 'Could not check for updates.';
-    renderUpdateResult(null, msg);
+    renderUpdateStatus(updateStatusCache, msg);
     toast(msg);
     return null;
   } finally {
@@ -1805,6 +1951,28 @@ async function checkForUpdates({ openSettings: shouldOpenSettings = false } = {}
 }
 window.checkForUpdates = checkForUpdates;
 $('#settings-check-updates')?.addEventListener('click', () => void checkForUpdates({ openSettings: false }));
+$('#updates-auto-check')?.addEventListener('change', async (e) => {
+  try {
+    const status = await api('/api/updates/prefs', { method: 'PATCH', body: JSON.stringify({ autoCheck: Boolean(e.target.checked) }) });
+    renderUpdateStatus(status);
+  } catch (err) { toast(err?.message || 'Could not save update preference.'); }
+});
+$('#updates-auto-download')?.addEventListener('change', async (e) => {
+  try {
+    const status = await api('/api/updates/prefs', { method: 'PATCH', body: JSON.stringify({ autoDownload: Boolean(e.target.checked) }) });
+    renderUpdateStatus(status);
+  } catch (err) { toast(err?.message || 'Could not save update preference.'); }
+});
+$('#update-ready-pill')?.addEventListener('click', () => {
+  if (updateStatusCache?.state === 'ready') {
+    void installStagedUpdate();
+  } else {
+    void openSettings('general').then(() => $('#settings-updates-card')?.scrollIntoView({ block: 'nearest' }));
+  }
+});
+// Quietly sync background auto-update status after initial paint and periodically
+setTimeout(() => void pollUpdateStatus(), 2500);
+setInterval(() => { if (!document.hidden) void pollUpdateStatus(); }, 5 * 60 * 1000);
 $('#settings-open-shortcuts-modal')?.addEventListener('click', () => {
   $('#settings-dialog')?.close();
   const dlg = $('#shortcuts-dialog');

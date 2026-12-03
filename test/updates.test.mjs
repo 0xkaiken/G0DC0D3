@@ -4,13 +4,18 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { createHash } from 'node:crypto';
 import {
   RELEASES_WEB_URL,
   SITE_URL,
   checkForUpdates,
   compareSemver,
+  createUpdateManager,
+  parseChecksumForAsset,
   parseSemver,
+  pickChecksumAsset,
   pickPlatformAsset,
+  sanitizeDownloadUrl,
   sanitizeReleaseUrl,
 } from '../src/updates.mjs';
 import { createApp } from '../src/server.mjs';
@@ -121,8 +126,115 @@ test('updates: POST /api/updates/check enforces CSRF header and Local-Only mode 
     assert.equal(localRes.status, 403);
     const localJson = await localRes.json();
     assert.equal(localJson.code, 'PRIVACY_LOCAL_ONLY');
+
+    // GET /api/updates/status & PATCH /api/updates/prefs
+    const statusRes = await fetch(`${baseUrl}/api/updates/status`);
+    assert.equal(statusRes.status, 200);
+    const statusJson = await statusRes.json();
+    assert.equal(statusJson.prefs.autoCheck, true);
+    assert.equal(statusJson.prefs.autoDownload, true);
+    assert.equal(statusJson.localOnly, true);
+
+    const prefsRes = await fetch(`${baseUrl}/api/updates/prefs`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({ autoDownload: false }),
+    });
+    assert.equal(prefsRes.status, 200);
+    const prefsJson = await prefsRes.json();
+    assert.equal(prefsJson.prefs.autoDownload, false);
   } finally {
     await app.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('updates: UpdateManager downloads, SHA-256 verifies, rejects tampered payloads & blocks untrusted redirects', async () => {
+  assert.equal(sanitizeDownloadUrl('https://objects.githubusercontent.com/github-production-release-asset/123'), 'https://objects.githubusercontent.com/github-production-release-asset/123');
+  assert.equal(sanitizeDownloadUrl('https://evil.example/G0DM0D3.dmg'), '');
+  assert.equal(sanitizeDownloadUrl('http://objects.githubusercontent.com/file'), '');
+
+  const payload = Buffer.from('fake-dmg-binary-contents-v0.3.7');
+  const goodHash = createHash('sha256').update(payload).digest('hex');
+  const badHash = '0'.repeat(64);
+  const checksumText = `${goodHash}  G0DM0D3-0.3.7-macos-arm64.dmg\n`;
+  assert.equal(parseChecksumForAsset(checksumText, 'G0DM0D3-0.3.7-macos-arm64.dmg'), goodHash);
+
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-updater-mgr-'));
+  try {
+    let checksumToServe = checksumText;
+    let redirectToEvil = false;
+    const mockFetch = async (url, opts = {}) => {
+      const s = String(url);
+      if (s.includes('/releases/latest')) {
+        if (opts.headers?.['If-None-Match'] === '"etag-v037"') {
+          return new Response(null, { status: 304, headers: { etag: '"etag-v037"' } });
+        }
+        return new Response(JSON.stringify({
+          tag_name: 'v0.3.7',
+          name: 'G0DC0D3 v0.3.7',
+          draft: false,
+          prerelease: false,
+          published_at: '2026-12-03T12:00:00Z',
+          html_url: 'https://github.com/elder-plinius/G0DC0D3/releases/tag/v0.3.7',
+          body: 'Auto-updater & !zen polish',
+          assets: [
+            { name: 'G0DM0D3-0.3.7-macos-arm64.dmg', browser_download_url: 'https://github.com/elder-plinius/G0DC0D3/releases/download/v0.3.7/G0DM0D3-0.3.7-macos-arm64.dmg', size: payload.length },
+            { name: 'SHA256SUMS.txt', browser_download_url: 'https://github.com/elder-plinius/G0DC0D3/releases/download/v0.3.7/SHA256SUMS.txt', size: checksumToServe.length },
+          ],
+        }), { status: 200, headers: { 'content-type': 'application/json', etag: '"etag-v037"' } });
+      }
+      if (s === 'https://objects.githubusercontent.com/release-037.dmg') {
+        return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } });
+      }
+      if (s.endsWith('SHA256SUMS.txt')) {
+        return new Response(checksumToServe, { status: 200 });
+      }
+      if (s.endsWith('.dmg')) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: redirectToEvil ? 'https://evil.example/malware.dmg' : 'https://objects.githubusercontent.com/release-037.dmg' },
+        });
+      }
+      throw new Error(`Unexpected URL: ${s}`);
+    };
+
+    const mgr = createUpdateManager({
+      dataDir: dir,
+      currentVersion: '0.3.6',
+      platform: 'darwin',
+      arch: 'arm64',
+      fetchImpl: mockFetch,
+      initialDelayMs: 0,
+    });
+    await mgr.start();
+    const checkRes = await mgr.check({ manual: true });
+    assert.equal(checkRes.updateAvailable, true);
+    assert.equal(checkRes.checksumAsset?.name, 'SHA256SUMS.txt');
+
+    // 1. Reject tampered checksum
+    checksumToServe = `${badHash}  G0DM0D3-0.3.7-macos-arm64.dmg\n`;
+    await assert.rejects(() => mgr.download(), err => err.code === 'UPDATE_CHECKSUM_MISMATCH');
+
+    // 2. Reject untrusted redirect host
+    checksumToServe = checksumText;
+    redirectToEvil = true;
+    await assert.rejects(() => mgr.download(), err => err.code === 'UPDATE_REDIRECT_DENIED');
+
+    // 3. Valid download + SHA-256 verification succeeds and stages file
+    redirectToEvil = false;
+    const ready = await mgr.download();
+    assert.equal(ready.state, 'ready');
+    assert.equal(ready.stagedFile?.verifiedSha256, true);
+    assert.equal(ready.stagedFile?.sha256, goodHash);
+    assert.equal(ready.progress.percent, 100);
+    await fs.access(ready.stagedFile.path);
+
+    // 4. ETag 304 background check succeeds without refetching body
+    const bg = await mgr.check({ manual: false });
+    assert.equal(bg.latestVersion, '0.3.7');
+    mgr.close();
+  } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

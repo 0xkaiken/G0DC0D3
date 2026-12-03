@@ -1618,6 +1618,48 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
 :root[data-theme="light"] .update-status-badge.is-available { background: #ede9fe; color: #5b21b6; }
 :root[data-theme="light"] .update-status-badge.is-current { background: #dcfce7; color: #166534; }
 :root[data-theme="light"] .update-status-badge.is-error { background: #fee2e2; color: #b91c1c; }
+
+/* Auto-updater sidebar pill & native progress bar */
+.update-ready-pill {
+  background: var(--signal-surface);
+  border: 1px solid var(--signal-line);
+  color: var(--signal);
+  font-weight: 550;
+  margin-bottom: 4px;
+}
+.update-ready-pill:hover {
+  background: color-mix(in srgb, var(--signal) 18%, var(--panel));
+  color: var(--text);
+}
+.update-ready-pill.is-downloading {
+  background: var(--panel-soft);
+  border-color: var(--line-subtle);
+  color: var(--text-secondary);
+}
+.update-ready-ver {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  opacity: 0.85;
+}
+.update-progress-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  appearance: none;
+  border: none;
+  background: var(--panel-raised);
+  accent-color: var(--signal);
+}
+.update-progress-bar::-webkit-progress-bar {
+  background: var(--panel-raised);
+  border-radius: 999px;
+}
+.update-progress-bar::-webkit-progress-value {
+  background: var(--signal);
+  border-radius: 999px;
+}
 :root[data-theme="light"] .update-notes-preview { background: rgba(15, 23, 42, 0.04); }
 /* ── v0.3.1 UI & Settings Declutter ────────────────────────────────────── */
 .sidebar-utility-strip {
