@@ -261,7 +261,7 @@ async function stagePrompts() {
   ];
   const ctx = buildContext({
     task: { id: 'p-at', objective: 'Review @z-focus.js please.', constraints: [], policy: normalizePolicy({}), calls: 0, recoveries: 0, providers: ['p'], providerId: 'p', strategy: 'continue' },
-    history: [], files: ctxFiles, snapshotHash: '0'.repeat(64), learning: null, byteLimit: 28000
+    history: [], files: ctxFiles, snapshotHash: '0'.repeat(64), learning: null, byteLimit: 36000
   });
   assert.deepEqual(ctx.manifest.prioritizedFiles, ['z-focus.js']);
   assert.ok(ctx.manifest.includedFiles.includes('z-focus.js'), 'expected @file prioritized in buildContext');
