@@ -1,6 +1,6 @@
 import { CRON_PRESETS } from '../cron.mjs';
 
-export async function handleScheduleRoutes({ req, res, url, readBody, send, runtime }) {
+export async function handleScheduleRoutes({ req, res, url, readBody, readOptionalBody = readBody, send, runtime }) {
   if (req.method === 'GET' && url.pathname === '/api/schedules') {
     send(res, 200, { jobs: runtime.listScheduledJobs(), summary: runtime.getSchedulesSummary(), presets: CRON_PRESETS, serverTime: new Date().toISOString() });
     return true;
@@ -16,7 +16,7 @@ export async function handleScheduleRoutes({ req, res, url, readBody, send, runt
   }
   const schedRunMatch = req.method === 'POST' && url.pathname.match(/^\/api\/schedules\/([^/]+)\/run$/);
   if (schedRunMatch) {
-    const body = req.headers['content-length'] === '0' ? {} : await readBody(req);
+    const body = await readOptionalBody(req);
     if (body?.wait) { req.setTimeout?.(0); res.setTimeout?.(0); }
     const result = await runtime.runScheduledJobNow(decodeURIComponent(schedRunMatch[1]), { wait: Boolean(body?.wait) });
     send(res, 202, { ...result, summary: runtime.getSchedulesSummary() });
@@ -34,7 +34,7 @@ export async function handleScheduleRoutes({ req, res, url, readBody, send, runt
       return true;
     }
     if (req.method === 'DELETE') {
-      if (req.headers['content-length'] !== '0') await readBody(req);
+      await readOptionalBody(req);
       send(res, 200, { ...runtime.deleteScheduledJob(schedId), summary: runtime.getSchedulesSummary() });
       return true;
     }

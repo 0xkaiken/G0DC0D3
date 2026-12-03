@@ -249,7 +249,17 @@ export function createPreviewRegistry(runtime) {
     }
     if (!relPath || relPath.endsWith('/')) relPath = (relPath || '') + 'index.html';
     const ext = path.extname(relPath).toLowerCase();
-    if (relPath.split('/').some(seg => seg.startsWith('.')) || !Object.hasOwn(MIME_TYPES, ext)) {
+    const trimmedRel = relPath.trim();
+    if (
+      !trimmedRel
+      || trimmedRel.startsWith('/')
+      || trimmedRel === '~' || trimmedRel.startsWith('~/')
+      || trimmedRel === '@extra' || trimmedRel.startsWith('@extra/')
+      || trimmedRel === '@artifacts' || trimmedRel.startsWith('@artifacts/')
+      || trimmedRel.includes('\\') || trimmedRel.includes('\0')
+      || trimmedRel.split('/').some(seg => seg.startsWith('.'))
+      || !Object.hasOwn(MIME_TYPES, ext)
+    ) {
       res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
       res.end('File type or hidden path is not permitted in workspace preview.');
       return;
@@ -259,6 +269,10 @@ export function createPreviewRegistry(runtime) {
       const readFileSafe = async () => {
         const lookupPath = record.isArtifacts ? `@artifacts/${relPath}` : (record.extraAlias ? `@extra/${record.extraAlias}/${relPath}` : relPath);
         const targetScope = await resolveTaskTargetRoot(liveTask, lookupPath, { writing: false, dataDir: runtime.store?.dataDir });
+        const resolvedAlias = targetScope.isExtra ? (targetScope.grant?.alias || null) : null;
+        if (Boolean(targetScope.isArtifacts) !== Boolean(record.isArtifacts) || resolvedAlias !== (record.extraAlias || null)) {
+          throw Object.assign(new Error('Preview path escapes the bound preview root.'), { code: 'PATH_DENIED' });
+        }
         const resolved = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
         target = resolved.target;
         return readBoundedFile(target, MAX_PREVIEW_FILE_BYTES, 'PREVIEW_SIZE', { expectedIdentity: resolved.stat });

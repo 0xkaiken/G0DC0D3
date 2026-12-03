@@ -782,8 +782,12 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             runtime.broker.browser.setScreencastWatching(taskId, false).catch(() => {});
           }
         };
+        const clearForceClose = () => {
+          if (forceClose) { clearTimeout(forceClose); forceClose = null; }
+        };
         const sendResync = () => {
           if (forceClose && !res.destroyed && !res.writableEnded && res.writableLength === 0) {
+            clearForceClose();
             try { res.end('event: resync\ndata: {}\n\n'); } catch {}
           }
         };
@@ -792,8 +796,9 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const queuedBytes = (res.writableLength || 0) + (res.socket?.writableLength || 0);
           if (queuedBytes > sseQueueLimit) {
             cleanup();
-            forceClose = setTimeout(() => { try { res.destroy(); } catch {} }, 250);
+            forceClose = setTimeout(() => { forceClose = null; try { res.destroy(); } catch {} }, 250);
             forceClose.unref?.();
+            res.once('close', clearForceClose);
             res.once('drain', sendResync);
             return;
           }
@@ -802,8 +807,9 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             const postQueued = (res.writableLength || 0) + (res.socket?.writableLength || 0);
             if (postQueued > sseQueueLimit) {
               cleanup();
-              forceClose = setTimeout(() => { try { res.destroy(); } catch {} }, 250);
+              forceClose = setTimeout(() => { forceClose = null; try { res.destroy(); } catch {} }, 250);
               forceClose.unref?.();
+              res.once('close', clearForceClose);
               if (!ready) res.once('drain', sendResync);
               else sendResync();
             }

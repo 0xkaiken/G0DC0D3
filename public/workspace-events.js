@@ -392,9 +392,7 @@ document.addEventListener('click', (event) => {
     } else {
       fileJumpTarget = null;
     }
-    chooseTab('files');
-    renderFileTree();
-    renderFilePreview();
+    const d = dirtyTabs.files; chooseTab('files'); if (!d) { renderFileTree(); renderFilePreview(); }
     return;
   }
   const toggleDockBtn = event.target.closest('[data-toggle-artifact-dock]');
@@ -447,14 +445,14 @@ document.addEventListener('click', (event) => {
   }
   const inlineCrown = event.target.closest('[data-inline-crown]');
   if (inlineCrown && selectedData?.task) {
+    const inlineTaskId = selectedData.task.id;
     const winnerId = inlineCrown.dataset.inlineCrown;
     const raceId = inlineCrown.dataset.inlineRaceId || null;
     inlineCrown.disabled = true;
-    api(`/api/tasks/${encodeURIComponent(selectedData.task.id)}/race-crown`, {
+    api(`/api/tasks/${encodeURIComponent(inlineTaskId)}/race-crown`, {
       method: 'POST',
       body: JSON.stringify({ winnerId, raceId })
     }).then(res => {
-      const inlineTaskId = selectedData.task.id;
       const lbl = providerById(winnerId)?.label || winnerId;
       const d = res.delta >= 0 ? `+${res.delta}` : String(res.delta);
       toast(`👑 Crowned ${lbl} (${d} Elo → ${res.eloAfter} · ${res.tier?.label || 'Ranked'})`);
@@ -670,7 +668,8 @@ document.addEventListener('click', (event) => {
         openLivePreview({ html: svg, files: { 'diagram.mmd': sourceText, 'diagram.svg': svg }, entry: 'diagram.svg', title: 'Mermaid Diagram', auto: false });
         return;
       }
-      const rawMsgText = msgEl?.querySelector('.copy-response')?.dataset.copyText || '';
+      const copyEl = msgEl?.querySelector('.copy-response[data-copy-text], .copy-response[data-copy-key]');
+      const rawMsgText = copyEl?.dataset.copyText || (copyEl?.dataset.copyKey ? window.__copyTextStore?.get(copyEl.dataset.copyKey) : '') || '';
       const bundle = lang === 'svg'
         ? { html: codeEl.textContent, files: { 'preview.svg': codeEl.textContent }, entry: 'preview.svg', title: 'preview.svg' }
         : (rawMsgText ? extractArtifactBundle(rawMsgText) : null) || (msgEl ? extractBundleFromMessageElement(msgEl, blockEl) : null);
@@ -1094,7 +1093,7 @@ $('#composer-input')?.addEventListener('paste', event => {
     toast(`Attached long paste (${lineCount.toLocaleString()} lines · ${kb} KB${wasTruncated ? ' · truncated at 480k chars' : ''}).`);
   }
 });
-$('#timeline')?.addEventListener('toggle', event => {
+$('#panel-timeline')?.addEventListener('toggle', event => {
   const details = event.target;
   if (!(details instanceof HTMLDetailsElement) || !details.open) return;
   const lazyKey = details.dataset.lazyFileDisclosure;

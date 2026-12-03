@@ -412,7 +412,8 @@ export function retainFollowupsForContext(task, history = []) {
     ? allFollowups.filter((item, idx) => {
         const seq = anchors.get(item.id);
         if (Number.isInteger(seq)) return seq > compactedBeforeSeq;
-        return idx === allFollowups.length - 1 && anchors.size === 0;
+        if (idx === allFollowups.length - 1) return true;
+        return false;
       })
     : allFollowups;
   return { anchors, followups: activeFollowups };

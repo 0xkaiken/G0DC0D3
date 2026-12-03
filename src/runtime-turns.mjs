@@ -495,7 +495,7 @@ export class RuntimeTurnsMixin {
         await this._recover(id, epoch, normalizeProviderErrorIncident(turnError, { kind: 'provider_error', durationMs: turnDurationMs }), controller.signal);
         continue;
       }
-      const superseded = Boolean(this.getTask(id).pendingMessages?.length);
+      let superseded = Boolean(this.getTask(id).pendingMessages?.length);
       // Auto-keep-it-rolling: seamlessly continue truncated replies across ALL providers (Venice catalog + OpenAI/Anthropic/OpenRouter/Gemini/Nous/Ollama) with live streaming!
       const baseContHops = Number.isInteger(task.policy.maxContinuations) ? task.policy.maxContinuations : 6;
       const taskEffortNow = normalizeEffort(task.effort);
@@ -587,6 +587,7 @@ export class RuntimeTurnsMixin {
           ...(mergedUsage ? { usage: mergedUsage } : {}),
         };
       }
+      superseded = superseded || Boolean(this.getTask(id).pendingMessages?.length);
       // Save the deadline with the receipt, even if newer owner input supersedes this response.
       const retryAt = provider.directChat && Number.isFinite(response?.retryAfterMs)
         ? Math.max(task.providerNotBefore?.[catalogWaitKey] || 0, Math.min(Number.MAX_SAFE_INTEGER, Date.now() + response.retryAfterMs))
@@ -1191,10 +1192,12 @@ export class RuntimeTurnsMixin {
           });
 
           if (decision.action === 'stop') {
-            await this._status(id, epoch, decision.code === 'CALL_BUDGET' ? 'paused_budget' : 'blocked', {
-              code: decision.code || 'NO_PROGRESS',
-              message: decision.reason,
-            });
+            if (decision.code !== 'CALL_BUDGET' || snapshot.snapshotHash === after.snapshotHash) {
+              return this._status(id, epoch, decision.code === 'CALL_BUDGET' ? 'paused_budget' : 'blocked', {
+                code: decision.code || 'NO_PROGRESS',
+                message: decision.reason,
+              });
+            }
           } else if (decision.action === 'coach') {
             this.store.updateTask(id, current => {
               current.routing ||= {};
@@ -1219,6 +1222,7 @@ export class RuntimeTurnsMixin {
               preferSwitch: decision.action === 'switch_model',
               message: decision.reason,
             });
+            if (!this._current(id, epoch, controller.signal)) break;
           } else if (!stalled.fixtureId && stalled.calls > 0 && stalled.calls % 24 === 0 && (stalled.progressState?.noNewObservationTurns || 0) < 2 && (stalled.workingSummary?.calls || 0) < stalled.calls) {
             // Only compact periodically when context utilization is genuinely high (>= 68%) to preserve prefix cache & avoid mid-chat noise.
             const utilPct = Number(context?.manifest?.utilizationPct || 0);
@@ -1588,6 +1592,20 @@ export class RuntimeTurnsMixin {
               continue;
             }
           }
+        }
+      }
+      // A non-refusal assistant reply resets inspection/no-artifact spin-loop tracking.
+      if (response.type === 'message' && response.finish !== 'refusal' && typeof response.text === 'string' && response.text.trim()) {
+        const curForReset = this.getTask(id);
+        if (curForReset?.progressState || curForReset?.noWriteTurns || curForReset?.stallTurns) {
+          this.store.updateTask(id, current => {
+            current.progressState = null;
+            current.stallSignature = null;
+            current.stallTurns = 0;
+            current.noWriteTurns = 0;
+            current.repeatedReadTurns = 0;
+            return current;
+          });
         }
       }
       // Multi-Model Overseer Consensus Gate (requires chosen reviewer quorum before shipping major deliverables)

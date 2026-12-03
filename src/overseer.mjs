@@ -319,7 +319,7 @@ async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PR
     const tempParams = (!reasoningLocked && tempField && tempField.supported !== false)
       ? { temperature: Math.min(tempField.max ?? 2, Math.max(tempField.min ?? 0, 0.2)) }
       : {};
-    const outOpts = { privacy, ...(typeof getPrivacy === 'function' ? { getPrivacy } : {}), onOutbound, ...(extraSecrets ? { extraSecrets } : {}) };
+    const outOpts = { privacy: livePrivacy, ...(typeof getPrivacy === 'function' ? { getPrivacy } : {}), onOutbound, ...(extraSecrets ? { extraSecrets } : {}) };
     if (typeof provider.draft === 'function') {
       const res = await provider.draft(
         [{ role: 'system', content: system }, { role: 'user', content: user }],

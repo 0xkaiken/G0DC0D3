@@ -843,7 +843,8 @@ export class HttpProvider {
     };
     choice.continueChat = (context, partialText, signal, opts = {}) => {
       const msgs = catalogMessages(context);
-      const attachments = context.task?.attachments;
+      const supportsVision = choice.modelMetadata?.supportsVision !== false;
+      const attachments = supportsVision ? context.task?.attachments : null;
       if (Array.isArray(attachments) && attachments.length && msgs.length) {
         const lastIdx = msgs.findLastIndex(m => m.role === 'user' && typeof m.content === 'string');
         if (lastIdx >= 0) msgs[lastIdx] = { ...msgs[lastIdx], content: formatUserContent('openai-chat', msgs[lastIdx].content, attachments) };
@@ -880,10 +881,20 @@ export class HttpProvider {
     const tools = rawTools?.length ? rawTools : null;
     const aliases = tools ? toolAliases(tools) : null;
     const msgs = catalogMessages(tools ? { ...context, tools } : context, { enableTools: Boolean(tools), aliases });
-    const attachments = context.task?.attachments;
+    const supportsVision = choice.modelMetadata?.supportsVision !== false;
+    const attachments = supportsVision ? context.task?.attachments : null;
     if (Array.isArray(attachments) && attachments.length && msgs.length) {
       const lastIdx = msgs.findLastIndex(m => m.role === 'user' && typeof m.content === 'string');
       if (lastIdx >= 0) msgs[lastIdx] = { ...msgs[lastIdx], content: formatUserContent('openai-chat', msgs[lastIdx].content, attachments) };
+    }
+    const visualObs = supportsVision && Array.isArray(context.visualObservations) ? context.visualObservations : [];
+    if (visualObs.length) {
+      const lastMsg = msgs.at(-1);
+      if (lastMsg && lastMsg.role === 'user' && typeof lastMsg.content === 'string') {
+        msgs[msgs.length - 1] = { ...lastMsg, content: formatUserContent('openai-chat', lastMsg.content, visualObs) };
+      } else {
+        msgs.push({ role: 'user', content: formatUserContent('openai-chat', 'Visual observation(s) from recent tool output:', visualObs) });
+      }
     }
     const injected = applyMessageInjections(msgs, context.task?.fixtureId ? null : context.transparency, { allowAssistantPrefill: true });
     const baseReasoningEffort = choice.supportsReasoning
@@ -1184,7 +1195,7 @@ export class HttpProvider {
       }
       const assembledCalls = [...toolAccum.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
       if (assembledCalls.length && (!sFinish || sFinish === 'length')) {
-        return { type: 'error', code: sFinish === 'length' ? 'VENICE_OUTPUT_LIMIT' : 'provider_incomplete', httpStatus: res.status, retryable: sFinish !== 'length', message: 'Streaming tool call ended before completion; no tool calls were executed.', ...(sThinking ? { thinking: sThinking } : {}) };
+        return { type: 'error', code: sFinish === 'length' ? (isVenice ? 'VENICE_OUTPUT_LIMIT' : 'output_limit') : 'provider_incomplete', httpStatus: res.status, retryable: true, message: 'Streaming tool call ended before completion; no tool calls were executed.', ...(sThinking ? { thinking: sThinking } : {}) };
       }
       if (!sFinish && !sRefusal) {
         return { type: 'error', code: 'provider_incomplete', httpStatus: res.status, retryable: true, message: 'Streaming response ended before a finish reason arrived.', ...(sThinking ? { thinking: sThinking } : {}) };
@@ -1565,10 +1576,11 @@ export class HttpProvider {
         if(lineBuf.trim())for(const line of lineBuf.split('\n'))processLine(line);
         if(streamError) {
           const errType=String(streamError.type||'provider_error');
-          const retryable=['overloaded_error','rate_limit_error','api_error'].includes(errType);
           let errMsg=String(streamError.message||'Anthropic stream error');
           if(key)errMsg=errMsg.split(key).join('[redacted credential]');
-          return {type:'error',code:errType==='rate_limit_error'?'rate_limit':errType,message:errMsg.slice(0,1000),retryable,usage:usage||null,model:modelId};
+          const isSafety = isSafetyBlockError(errMsg, errType);
+          const retryable=isSafety || ['overloaded_error','rate_limit_error','api_error'].includes(errType);
+          return {type:'error',code:isSafety?'CONTENT_RESTRICTION':errType==='rate_limit_error'?'rate_limit':errType,...(isSafety?{kind:'refusal'}:{}),message:errMsg.slice(0,1000),retryable,usage:usage||null,model:modelId};
         }
         if(!messageStopped||!stopReason) {
           return {type:'error',code:'provider_incomplete',message:'Anthropic stream ended before message_stop and a stop reason; no tool calls were executed.',retryable:true,usage:usage||null,model:modelId,...formatThinking(thinking)};
@@ -1789,10 +1801,13 @@ export class HttpProvider {
     if(!response.ok) {
       let message=String(data.error?.message||`Provider HTTP ${response.status}`);
       if(key)message=message.split(key).join('[redacted credential]');
-      const retryable=response.status===429||response.status===408||response.status>=500;
+      const isSafety403 = response.status === 403 && isSafetyBlockError(message, String(data.error?.type || data.error?.code || ''));
+      const isEntitlement403 = response.status === 403 && !isSafety403 && /(?:model|tier|plan|subscription|access|entitlement|not enabled|not allowed|not authorized for)/i.test(message);
+      const retryable=isSafety403 || response.status===429 || response.status===408 || response.status>=500;
       const retryHeader = response.headers?.get('retry-after') || response.headers?.get('x-ratelimit-reset-requests') || response.headers?.get('x-ratelimit-reset-tokens');
       const retryAfterMs=retryable?retryAfterMilliseconds(retryHeader):undefined;
-      return {type:'error',code:response.status===401||response.status===403?'authentication':response.status===429?'rate_limit':`http_${response.status}`,message:message.slice(0,1000),retryable,...(retryAfterMs===undefined?{}:{retryAfterMs})};
+      const errCode = isSafety403 ? 'CONTENT_RESTRICTION' : isEntitlement403 ? 'MODEL_ENTITLEMENT' : (response.status===401||response.status===403)?'authentication':response.status===429?'rate_limit':`http_${response.status}`;
+      return {type:'error',code:errCode,...(isSafety403?{kind:'refusal'}:{}),httpStatus:response.status,message:message.slice(0,1000),retryable,...(retryAfterMs===undefined?{}:{retryAfterMs})};
     }
     if(!data||typeof data!=='object'||Array.isArray(data))throw Object.assign(new Error('Provider returned a malformed response object'),{code:'tool_protocol'});
     let calls=[],text='',thinking='',refusal=false,incomplete=false,outputLimited=false;

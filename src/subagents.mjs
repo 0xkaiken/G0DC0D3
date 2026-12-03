@@ -977,15 +977,30 @@ export async function driveSubagentSession(session, {
     }
 
     if (!reserveCallSlot()) {
-      if (runCalls === 0) {
-        session.status = 'failed';
-        emitProgress('failed', { calls: session.totalCalls, error: 'Parent task call budget exhausted.' });
-        const diffInfo = await computeSubagentDiffSummary(session);
-        const out = { ok: false, workerId: wId, role: spec.name, mode: session.mode, status: 'failed', providerId: session.providerId, modelLabel: session.modelLabel, calls: session.totalCalls, startedAt: session.startedAt, endedAt: new Date().toISOString(), durationMs: Date.now() - startedRun, files: [...session.filesTouched], ...diffInfo, tools: session.toolsUsed, error: { code: 'CALL_BUDGET', message: 'Parent task has no remaining call budget for a subagent.' } };
-        session.lastResult = out;
-        return out;
-      }
-      break;
+      const endedAt = new Date().toISOString();
+      const durationMs = Date.now() - startedRun;
+      const diffInfo = await computeSubagentDiffSummary(session);
+      const isInitial = runCalls === 0;
+      const status = isInitial ? 'failed' : 'incomplete';
+      const msg = isInitial
+        ? 'Parent task has no remaining call budget for a subagent.'
+        : 'Parent task call budget exhausted before subagent finished.';
+      session.status = status;
+      session.endedAt = endedAt;
+      session.summary = msg;
+      emitProgress('failed', { calls: session.totalCalls, durationMs, endedAt, summary: msg, error: msg });
+      const out = {
+        ok: false,
+        ...(isInitial ? {} : { incomplete: true, outcome: 'budget_exhausted' }),
+        workerId: wId, role: spec.name, mode: session.mode, status,
+        providerId: session.providerId, modelLabel: session.modelLabel,
+        calls: session.totalCalls, startedAt: session.startedAt, endedAt, durationMs,
+        files: [...session.filesTouched], ...diffInfo, tools: session.toolsUsed,
+        summary: msg,
+        error: { code: 'CALL_BUDGET', message: msg },
+      };
+      session.lastResult = out;
+      return out;
     }
 
     session.totalCalls += 1;

@@ -1810,10 +1810,13 @@ function manageStream(task) {
               } else {
                 fileJumpTarget = null;
               }
+              const wasDirty = dirtyTabs.files;
               chooseTab('files');
-              if (typeof renderFiles === 'function' && selectedData) renderFiles(selectedData.files || []);
-              renderFileTree();
-              renderFilePreview();
+              if (!wasDirty) {
+                if (typeof renderFiles === 'function' && selectedData) renderFiles(selectedData.files || []);
+                renderFileTree();
+                renderFilePreview();
+              }
               if (typeof refresh === 'function') {
                 void refresh().then(() => {
                   if (selectedId !== task.id) return;

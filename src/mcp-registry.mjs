@@ -166,10 +166,10 @@ function buildMcpEnv(extraEnv = {}) {
 /** @param {McpServerConfig} server */
 export function isMcpServerLocalOnlySafe(server) {
   const baseCmd = path.basename(String(server?.command || ''));
-  if (NETWORK_LAUNCHERS.has(baseCmd)) return false;
+  if (baseCmd !== 'node' && baseCmd !== 'python' && baseCmd !== 'python3') return false;
   const catalogMatch = MCP_CATALOG.find(c => c.id === server?.name);
   if (catalogMatch) return catalogMatch.localOnlySafe === true;
-  return baseCmd === 'node' || baseCmd === 'python' || baseCmd === 'python3';
+  return true;
 }
 
 /** @param {any} child */

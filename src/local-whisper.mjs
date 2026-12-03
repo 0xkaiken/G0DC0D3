@@ -220,22 +220,34 @@ export function createLocalWhisperService() {
         },
       });
       child = proc;
+      let procLineBuffer = '';
+      const startTimer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          if (child === proc) { child = null; readyPromise = null; lineBuffer = ''; }
+          try { proc.kill('SIGKILL'); } catch {}
+          reject(new Error('Local Whisper worker startup timed out after 45s.'));
+        }
+      }, 45000);
+      startTimer.unref?.();
 
       proc.stderr.on('data', chunk => {
         stderrTail = (stderrTail + chunk.toString('utf8')).slice(-1200);
       });
 
       proc.stdout.on('data', chunk => {
-        lineBuffer += chunk.toString('utf8');
+        if (child !== proc) return;
+        procLineBuffer += chunk.toString('utf8');
         let nl;
-        while ((nl = lineBuffer.indexOf('\n')) >= 0) {
-          const line = lineBuffer.slice(0, nl).trim();
-          lineBuffer = lineBuffer.slice(nl + 1);
+        while ((nl = procLineBuffer.indexOf('\n')) >= 0) {
+          const line = procLineBuffer.slice(0, nl).trim();
+          procLineBuffer = procLineBuffer.slice(nl + 1);
           if (!line) continue;
           let msg;
           try { msg = JSON.parse(line); } catch { continue; }
           if (!settled && msg.ready) {
             settled = true;
+            clearTimeout(startTimer);
             resetIdle();
             resolve();
             continue;
@@ -246,16 +258,20 @@ export function createLocalWhisperService() {
       });
 
       proc.on('error', err => {
-        if (child === proc) { child = null; readyPromise = null; lineBuffer = ''; }
+        clearTimeout(startTimer);
+        const isCurrent = child === proc;
+        if (isCurrent) { child = null; readyPromise = null; lineBuffer = ''; }
         if (!settled) { settled = true; reject(err); }
-        failPending(err.message);
+        if (isCurrent) failPending(err.message);
       });
 
       proc.on('exit', (code, signal) => {
-        if (child === proc) { child = null; readyPromise = null; lineBuffer = ''; }
+        clearTimeout(startTimer);
+        const isCurrent = child === proc;
+        if (isCurrent) { child = null; readyPromise = null; lineBuffer = ''; }
         const reason = `Local Whisper worker exited (code=${code}, signal=${signal}): ${stderrTail.slice(-300)}`;
         if (!settled) { settled = true; reject(new Error(reason)); }
-        failPending(reason);
+        if (isCurrent) failPending(reason);
       });
     });
 

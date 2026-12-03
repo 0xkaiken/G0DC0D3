@@ -61,10 +61,18 @@ export function resolveContextByteLimit(provider, task = null) {
   // dynamically expand the byte budget up to the model's safe context ceiling so valid
   // 100k–500k pastes never fail with a false CONTEXT_LIMIT error.
   if (task) {
-    const objLen = typeof task.objective === 'string' ? task.objective.length : 0;
-    const hasAttached = (typeof task.objective === 'string' && task.objective.includes('<attached_file '))
-      || (Array.isArray(task.followups) && task.followups.some(f => typeof f?.message === 'string' && (f.message.length > 64 * 1024 || f.message.includes('<attached_file '))));
-    if (objLen > 64 * 1024 || hasAttached) {
+    const objStr = typeof task.objective === 'string' ? task.objective : '';
+    let totalUserBytes = objStr ? Buffer.byteLength(objStr, 'utf8') : 0;
+    let hasAttached = objStr.includes('<attached_file ');
+    if (Array.isArray(task.followups)) {
+      for (const f of task.followups) {
+        if (typeof f?.message === 'string') {
+          totalUserBytes += Buffer.byteLength(f.message, 'utf8');
+          if (!hasAttached && f.message.includes('<attached_file ')) hasAttached = true;
+        }
+      }
+    }
+    if (totalUserBytes > 64 * 1024 || hasAttached) {
       const effectiveCtx = (Number.isFinite(ctxWin) && ctxWin > 0) ? ctxWin : 200000;
       const expandedCap = Math.min(1536 * 1024, Math.floor(effectiveCtx * 3.2));
       return Math.max(baseLimit, expandedCap);
@@ -98,14 +106,20 @@ export function computeCompactionWatermark(events = [], keepTail = COMPACTION_KE
     || (ev?.type === 'model.response' && !ev.data?.superseded && ev.data?.response?.type === 'message' && Boolean(ev.data?.response?.text));
   const totalConvMsgs = explicitSmallKeepTail ? 0 : observable.filter(isConversationMsg).length;
   const targetConvMsgs = Math.min(totalConvMsgs, COMPACTION_KEEP_CONVERSATION_TURNS);
+  let substantiveCutoffIdx = -1;
   for (let i = observable.length - 1; i >= 0; i--) {
     if (COMPACTION_SUBSTANTIVE_EVENTS.has(observable[i].type)) substantiveKept += 1;
     if (isConversationMsg(observable[i])) conversationMsgsKept += 1;
+    if (substantiveKept >= keepTail && substantiveCutoffIdx < 0) substantiveCutoffIdx = i;
     if (substantiveKept >= keepTail && conversationMsgsKept >= targetConvMsgs) {
       cutoffIdx = Math.min(cutoffIdx, i);
       metTarget = true;
       break;
     }
+  }
+  if (metTarget && substantiveCutoffIdx > cutoffIdx) {
+    const prefixSub = observable.slice(0, cutoffIdx).filter(ev => COMPACTION_SUBSTANTIVE_EVENTS.has(ev.type)).length;
+    if (prefixSub < 4) cutoffIdx = substantiveCutoffIdx;
   }
   if (!metTarget) return { compactedBeforeSeq: 0, foldedCount: 0, foldedEvents: [] };
   // Snap cutoffIdx backwards to a clean turn boundary (user.message / user.messages.applied / model.request)
@@ -134,8 +148,12 @@ export function computeCompactionWatermark(events = [], keepTail = COMPACTION_KE
     adjusted = false;
     for (let i = cutoffIdx; i < observable.length; i++) {
       const ev = observable[i];
-      if (ev.type === 'tool.completed') {
-        const cid = ev.data?.callId;
+      if (ev.type === 'tool.completed' || ev.type === 'tool.reconciled' || ev.type === 'tool.failed') {
+        const rawOp = ev.data?.operationId ? String(ev.data.operationId) : '';
+        const prefix = ev.taskId ? `${ev.taskId}:` : '';
+        const cid = ev.data?.callId
+          ? String(ev.data.callId)
+          : (rawOp ? (prefix && rawOp.startsWith(prefix) ? rawOp.slice(prefix.length) : rawOp.slice(rawOp.indexOf(':') + 1)) : '');
         const origin = cid ? callOriginIdx.get(cid) : undefined;
         if (origin !== undefined && origin < cutoffIdx) {
           cutoffIdx = origin > 0 && observable[origin - 1]?.type === 'model.request' ? origin - 1 : origin;

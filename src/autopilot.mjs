@@ -1,6 +1,6 @@
 import { checkProviderPrivacyAllowed } from './privacy.mjs';
 import { runCommand } from './runner.mjs';
-import { evaluatePermission } from './permissions.mjs';
+import { evaluatePermission, HARD_DENY_SHELL_RULES } from './permissions.mjs';
 import { parameterLimits } from './conversation-controls.mjs';
 
 export const AUTOPILOT_PRESETS_MIN = Object.freeze([60, 120, 180, 360, 720]);
@@ -391,11 +391,19 @@ export class ConversationAutopilotManager {
         summary: 'Stop command skipped while Plan Mode (read-only) is active.',
       };
     }
+    if (task.workspaceMode === 'live_ro') {
+      return {
+        ok: false,
+        exitCode: null,
+        blocked: true,
+        summary: 'Stop command blocked while workspace is opened in read-only live mode (live_ro).',
+      };
+    }
     // Correct signature: evaluatePermission(rules, toolName, args) -> { action, rule, target, reason }
     const rules = Array.isArray(task.permissionRules)
       ? task.permissionRules
       : (Array.isArray(this.runtime.getGlobalPermissions()?.rules) ? this.runtime.getGlobalPermissions().rules : []);
-    const perm = evaluatePermission(rules, 'process.run', { command: cmd });
+    const perm = evaluatePermission([...rules, ...HARD_DENY_SHELL_RULES], 'process.run', { command: cmd });
     if (perm?.action !== 'allow') {
       return {
         ok: false,

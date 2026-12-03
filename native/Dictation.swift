@@ -99,6 +99,7 @@ final class Dictation {
     }
 
     func finish() -> Bool {
+        if isStopping { return true }
         guard isListening || task != nil else {
             cancel()
             return false

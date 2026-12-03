@@ -423,7 +423,10 @@ class CdpSession {
   constructor({ taskId, binaryPath, viewport = { width: 1280, height: 800 }, headless = true, profileDir = null, onEvent = null, onUnexpectedExit = null, getOutboundOptions = null }) {
     this.taskId = taskId;
     this.binaryPath = binaryPath;
-    this.viewport = viewport;
+    this.viewport = {
+      width: Math.max(320, Math.min(2560, Number.isInteger(viewport?.width) ? viewport.width : 1280)),
+      height: Math.max(240, Math.min(2000, Number.isInteger(viewport?.height) ? viewport.height : 800)),
+    };
     this.headless = headless !== false;
     this.proc = null;
     this.profileDir = profileDir || null;
@@ -479,7 +482,8 @@ class CdpSession {
       viewport: this.viewport,
       profileDir: this.profileDir,
     });
-    this.proc = spawn(this.binaryPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
+    const proc = spawn(this.binaryPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
+    this.proc = proc;
     if (this.closed) {
       await this.close().catch(() => {});
       throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
@@ -492,23 +496,25 @@ class CdpSession {
         const m = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(stderrBuf);
         if (m) {
           clearTimeout(timer);
-          this.proc.stderr.off('data', onData);
-          this.proc.stderr.resume();
+          proc.stderr?.off('data', onData);
+          proc.stderr?.resume();
           resolve(Number(m[1]));
         }
       };
-      this.proc.stderr.on('data', onData);
-      this.proc.once('error', err => { clearTimeout(timer); reject(fault('BROWSER_LAUNCH_FAILED', err.message)); });
-      this.proc.once('exit', code => {
+      proc.stderr?.on('data', onData);
+      proc.once('error', err => { clearTimeout(timer); reject(fault('BROWSER_LAUNCH_FAILED', err.message)); });
+      proc.once('exit', code => {
         clearTimeout(timer);
         reject(fault('BROWSER_LAUNCH_FAILED', `Contained browser exited early (code ${code}). ${stderrBuf.slice(-300)}`));
       });
     });
+    if (this.closed) throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
 
     this.debugPort = debugPort;
 
     // Discover page target WebSocket on loopback DevTools server
     const targetsRes = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(5000) });
+    if (this.closed) throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
     if (!targetsRes.ok) throw fault('BROWSER_LAUNCH_FAILED', `DevTools target list returned HTTP ${targetsRes.status}.`);
     const targets = await targetsRes.json();
     const pageTarget = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl) || targets.find(t => t.webSocketDebuggerUrl);
@@ -532,7 +538,8 @@ class CdpSession {
         if (!this.closed && this.onUnexpectedExit) this.onUnexpectedExit(this);
       });
     });
-    this.proc.once('exit', () => {
+    if (this.closed) throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
+    proc.once('exit', () => {
       this.disconnected = true;
       if (!this.closed && this.onUnexpectedExit) this.onUnexpectedExit(this);
     });

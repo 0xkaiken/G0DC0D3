@@ -810,11 +810,11 @@ export class Broker {
       return { ok: true, files: prefix ? files.map(f => ({ ...f, path: prefix + f.path })) : files, truncated };
     }
     if (call.name === 'repo.symbols') {
-      const targetScope = await resolveTaskTargetRoot(task, call.args?.path || '', { writing: false });
+      const targetScope = await resolveTaskTargetRoot(task, call.args?.path || '', { writing: false, dataDir: this.store?.dataDir });
       const searchScope = targetScope.relPath ? await scopedSearchPath(targetScope.root, targetScope.relPath) : null;
       const symRes = await queryWorkspaceSymbols(targetScope.root, { ...(call.args || {}), path: searchScope?.normalized || '' });
-      if (targetScope.isExtra && symRes?.ok) {
-        const prefix = `@extra/${targetScope.grant.alias}/`;
+      if ((targetScope.isExtra || targetScope.isArtifacts) && symRes?.ok) {
+        const prefix = targetScope.isArtifacts ? '@artifacts/' : `@extra/${targetScope.grant.alias}/`;
         if (Array.isArray(symRes.symbols)) symRes.symbols = symRes.symbols.map(s => ({ ...s, path: prefix + s.path }));
         if (Array.isArray(symRes.references)) symRes.references = symRes.references.map(r => ({ ...r, path: prefix + r.path }));
       }
@@ -1129,8 +1129,8 @@ export class Broker {
         const cleanFrom = String(call.args.from || '').replace(/^(?:\.\/)+/, '');
         const cleanTo = String(call.args.to || '').replace(/^(?:\.\/)+/, '');
         if (cleanFrom === cleanTo) throw error('INVALID_TOOL', 'Source and destination paths must differ.');
-        const fromScope = await resolveTaskTargetRoot(task, call.args.from, { writing: true });
-        const toScope = await resolveTaskTargetRoot(task, call.args.to, { writing: true });
+        const fromScope = await resolveTaskTargetRoot(task, call.args.from, { writing: true, dataDir: this.store?.dataDir });
+        const toScope = await resolveTaskTargetRoot(task, call.args.to, { writing: true, dataDir: this.store?.dataDir });
         if (fromScope.root !== toScope.root) {
           throw Object.assign(new Error('Cannot move files across different workspace roots.'), { code: 'CROSS_ROOT_MOVE_DENIED', boundaryCategory: 'workspace_scope' });
         }
@@ -1154,8 +1154,8 @@ export class Broker {
         this.assertCurrent(taskId, epoch, signal);
         await fs.mkdir(path.dirname(dst.target), { recursive: true });
         const latestTask = this.store.requireTask(taskId);
-        const recheckFrom = await resolveTaskTargetRoot(latestTask, call.args.from, { writing: true });
-        const recheckTo = await resolveTaskTargetRoot(latestTask, call.args.to, { writing: true });
+        const recheckFrom = await resolveTaskTargetRoot(latestTask, call.args.from, { writing: true, dataDir: this.store?.dataDir });
+        const recheckTo = await resolveTaskTargetRoot(latestTask, call.args.to, { writing: true, dataDir: this.store?.dataDir });
         const srcBefore = await scopedPath(recheckFrom.root, recheckFrom.relPath, { withStat: true });
         const dstBefore = await scopedPath(recheckTo.root, recheckTo.relPath, { writing: true, withStat: true });
         const sameInodeBefore = Boolean(
@@ -1392,7 +1392,7 @@ export class Broker {
     if (['repo.write', 'repo.patch'].includes(operation.name) && operation.postHash) {
       const task = this.store.requireTask(operation.taskId);
       try {
-        const targetScope = await resolveTaskTargetRoot(task, operation.args.path, { writing: true });
+        const targetScope = await resolveTaskTargetRoot(task, operation.args.path, { writing: true, dataDir: this.store?.dataDir });
         const inspected = await scopedPath(targetScope.root, targetScope.relPath, { writing: true, withStat: true });
         const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
         const hash = data === null ? null : sha256(data);
@@ -1407,7 +1407,7 @@ export class Broker {
     } else if (operation.name === 'repo.delete' && operation.preHash) {
       const task = this.store.requireTask(operation.taskId);
       try {
-        const targetScope = await resolveTaskTargetRoot(task, operation.args.path, { writing: true });
+        const targetScope = await resolveTaskTargetRoot(task, operation.args.path, { writing: true, dataDir: this.store?.dataDir });
         const inspected = await scopedPath(targetScope.root, targetScope.relPath, { writing: true, withStat: true });
         const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
         if (data === null) {
@@ -1421,8 +1421,8 @@ export class Broker {
     } else if (operation.name === 'repo.move' && operation.preHash && operation.postHash) {
       const task = this.store.requireTask(operation.taskId);
       try {
-        const fromScope = await resolveTaskTargetRoot(task, operation.args.from, { writing: true });
-        const toScope = await resolveTaskTargetRoot(task, operation.args.to, { writing: true });
+        const fromScope = await resolveTaskTargetRoot(task, operation.args.from, { writing: true, dataDir: this.store?.dataDir });
+        const toScope = await resolveTaskTargetRoot(task, operation.args.to, { writing: true, dataDir: this.store?.dataDir });
         const src = await scopedPath(fromScope.root, fromScope.relPath, { writing: true, withStat: true });
         const dst = await scopedPath(toScope.root, toScope.relPath, { writing: true, withStat: true });
         const caseOnly = operation.args.from.toLowerCase() === operation.args.to.toLowerCase() && path.dirname(src.target) === path.dirname(dst.target);

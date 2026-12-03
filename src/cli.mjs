@@ -222,7 +222,7 @@ async function runChat(runtime, providers) {
               out(`Unavailable or unknown model "${arg}". Available: ${liveIds.slice(0, 15).join(', ')}`);
             } else {
               providerIds = [arg, ...providerIds.filter(id => id !== arg)];
-              if (task) task = await runtime.updateTaskProviders(task.id, providerIds);
+              if (task) task = runtime.setProviders(task.id, providerIds);
               out(`Switched active model to ${arg}.`);
             }
           } else if (cmd === '/godmode') {
@@ -382,7 +382,7 @@ async function runChat(runtime, providers) {
   }
 }
 
-if (command === 'help' || command === '--help' || command === '-h') {
+if (command === 'help' || command === '--help' || command === '-h' || hasFlag('help') || hasFlag('h') || positionals.includes('-h')) {
   process.stdout.write(`G0DC0D3 — controlled coding harness\n\n  node src/cli.mjs fixtures\n  node src/cli.mjs run --fixture task-board [--providers scripted-primary,scripted-fallback] [--workflow standard] [--scenario refusal] [--plan]\n  node src/cli.mjs run --source /path/to/repo --objective "..." --providers ... [--workflow high] [--plan]\n  node src/cli.mjs chat [--source DIR] [--providers ...] [--workflow ...] [--plan]\n  node src/cli.mjs list\n  node src/cli.mjs inspect TASK_ID\n  node src/cli.mjs resume TASK_ID [--calls 30]\n  node src/cli.mjs verify TASK_ID\n  node src/cli.mjs cron list|add|run|pause|resume|rm|plist ...\n  node src/cli.mjs bench [--output DIRECTORY]\n\nWorkflows: ${WORKFLOW_NAMES.join(', ')}\nAll task commands accept --data DIRECTORY. G0D_ENABLE_CODEX=1 opts in to the authenticated experimental CLI bridge.\nServer and CLI must use different data directories while running simultaneously.\n`);
 } else if (command === 'fixtures') print(fixtures.map(({ files, ...fixture }) => ({ ...fixture, files: Object.keys(files) })));
 else if (command === 'bench') {

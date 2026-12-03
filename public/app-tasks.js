@@ -1472,6 +1472,8 @@ function newConversation({ keepPendingProject = false } = {}) {
   selectedData = null;
   selectionVersion += 1;
   detailSignature = '';
+  const selIdEl = $('#selected-id');
+  if (selIdEl) delete selIdEl.dataset.fullId;
   routeDirty = false;
   commitFormOpen = false;
   splitPaneFile = null;

@@ -293,6 +293,7 @@ function isReadOnlyGhCommand(command) {
   if (typeof command !== 'string') return false;
   const trimmed = command.trim();
   if (/[;&|`$<>()\r\n]/.test(trimmed)) return false;
+  if (/(?:^|\s)(?:-t|--show-token)(?:=|\s|$)/.test(trimmed)) return false;
   return /^gh\s+(?:(?:repo|pr|issue|release|run|workflow)\s+(?:list|view|diff|checks|status)\b|status\b|auth\s+status\b)/.test(trimmed);
 }
 

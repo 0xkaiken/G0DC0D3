@@ -1019,6 +1019,12 @@ export class RuntimeOverseerOpsMixin {
     if (active.has(task.status) || this.runs.has(id) || this.broker.locks.has(id)) throw fault('TASK_RUNNING', 'Wait for the current turn to finish before flagging a refusal.');
     const needsCatalog = [...(task.providers || []), ...(task.answerRace?.models || []), ...(task.answerRace?.judge ? [task.answerRace.judge] : [])].some(pid => isCatalogModel(pid));
     if (needsCatalog && this.catalog?.list) await this.catalog.list().catch(() => {});
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const liveTask = this.getTask(id);
+    if (liveTask.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot be recovered.');
+    this.crew.assertIdle(id);
+    if (this.sourceChanges.busy(id)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
+    if (active.has(liveTask.status) || this.runs.has(id) || this.broker.locks.has(id)) throw fault('TASK_RUNNING', 'Wait for the current turn to finish before flagging a refusal.');
     const provider = this.selectedProvider(task.providerId, task.workspaceKind);
     const providerKey = providerIdentity(task.providerId, provider || {});
     if (task.policy?.learning !== false && !this.getPrivacy().settings.ephemeralSession) {

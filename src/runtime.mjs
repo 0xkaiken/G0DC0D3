@@ -734,7 +734,20 @@ export class Runtime {
             throw ctxErr;
           }
         }
-        this.store.updateTask(id, () => proposed, 'user.messages.applied', { ids: [message.id], contractVersion: proposed.contractVersion, source: 'owner', ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}) });
+        if (this.closed || controller.signal.aborted) break;
+        const applied = this.store.updateTask(id, live => {
+          if (!turnFinished(live) || live.epoch !== current.epoch) return live;
+          const liveQueue = live[queueField] || [];
+          const msgIdx = liveQueue.findIndex(m => m?.id === message.id);
+          if (msgIdx < 0) return live;
+          const nextQueue = [...liveQueue.slice(0, msgIdx), ...liveQueue.slice(msgIdx + 1)];
+          return {
+            ...proposed,
+            [queueField]: nextQueue,
+            ...(queueField === 'deferredMessages' ? { pendingMessages: live.pendingMessages || [] } : { deferredMessages: live.deferredMessages || [] }),
+          };
+        }, 'user.messages.applied', { ids: [message.id], contractVersion: proposed.contractVersion, source: 'owner', ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}) });
+        if (applied.status !== 'queued') break;
       } while (!controller.signal.aborted);
       this._promotePendingProviders(id);
       const finalTask = this.getTask(id);
@@ -1074,8 +1087,15 @@ export class Runtime {
           nextPolicy = { ...(current.policy || defaultPolicy), maxCalls: Math.min(10000, Math.max(curMax, current.calls + 300)) };
         }
       }
+      const promoteDeferred = turnFinished(current) && !ensured.pendingMessages?.length && ensured.deferredMessages?.length;
+      const queuePatch = promoteDeferred
+        ? { pendingMessages: [ensured.deferredMessages[0]], deferredMessages: ensured.deferredMessages.slice(1) }
+        : {};
+      const resetProgress = current.status === 'blocked' || current.blocker?.code === 'NO_PROGRESS';
       return {
         ...ensured,
+        ...queuePatch,
+        ...(resetProgress ? { progressState: null, stallSignature: null, stallTurns: 0, noWriteTurns: 0, repeatedReadTurns: 0 } : {}),
         policy: nextPolicy,
         status: 'queued',
         blocker: null,

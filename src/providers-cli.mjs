@@ -1739,6 +1739,9 @@ export class AcpHarnessProvider {
       entry.followupsHash = followupsPrefixHash(followups.length);
 
       const refused = detectRefusal({ type: 'message', text: res.text });
+      if (refused) {
+        await this.acpPool.drop(effectiveKey).catch(() => {});
+      }
       return {
         type: 'message',
         text: res.text,
