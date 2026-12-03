@@ -2138,3 +2138,125 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   align-items: center;
   gap: 5px;
 }
+
+/* ── !zen Pass V: The Conclave Dock Visual Calm & Hierarchy ── */
+.conclave-dock {
+  border-left-color: var(--line-subtle);
+}
+.conclave-header {
+  border-bottom-color: var(--line-subtle);
+  padding: 12px 14px;
+}
+.conclave-lenses {
+  background: color-mix(in srgb, var(--panel-soft) 65%, transparent);
+  border: 1px solid var(--line-subtle);
+  border-radius: 10px;
+  padding: 2px;
+  gap: 2px;
+}
+.conclave-lenses button,
+.conclave-lens-btn {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 8px;
+}
+.conclave-lenses button:hover,
+.conclave-lens-btn:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--panel-raised) 50%, transparent);
+}
+.conclave-lenses button.active,
+.conclave-lenses button.is-active,
+.conclave-lens-btn.active,
+.conclave-lens-btn.is-active {
+  background: var(--panel-raised);
+  border-color: var(--line-subtle);
+  color: var(--text);
+  font-weight: 600;
+}
+.conclave-demo-toggle {
+  border-color: var(--line-subtle);
+  background: transparent;
+  color: var(--muted);
+}
+.conclave-demo-toggle:hover {
+  border-color: var(--line);
+  color: var(--text);
+}
+.conclave-standby-bar {
+  border-color: var(--line-subtle);
+  border-radius: 14px;
+}
+.clp-tpl-chip {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--panel-raised) 46%, transparent);
+  color: var(--text-secondary);
+}
+.clp-tpl-chip:hover {
+  border-color: var(--line-subtle);
+  background: var(--panel-raised);
+  color: var(--text);
+}
+.clp-tpl-chip.active {
+  border-color: color-mix(in srgb, var(--violet) 65%, var(--line));
+  background: color-mix(in srgb, var(--violet) 16%, var(--panel));
+  color: var(--text);
+  font-weight: 600;
+}
+.clp-mission-input {
+  border-color: var(--line-subtle);
+  border-radius: 10px;
+}
+.clp-agent-pill {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--panel-raised) 44%, transparent);
+  color: var(--text-secondary);
+}
+.clp-agent-pill:hover {
+  border-color: var(--line-subtle);
+  background: var(--panel-raised);
+  color: var(--text);
+}
+.clp-agent-pill.active {
+  border-color: color-mix(in srgb, var(--violet) 72%, var(--line));
+  background: color-mix(in srgb, var(--violet) 16%, var(--panel));
+  color: var(--text);
+  font-weight: 600;
+}
+.clp-mode-tabs {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  background: color-mix(in srgb, var(--panel-soft) 65%, transparent);
+  border: 1px solid var(--line-subtle);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 3px;
+}
+.clp-mode-btn {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 7px;
+}
+.clp-mode-btn:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--panel-raised) 45%, transparent);
+}
+.clp-mode-btn.active {
+  border-color: color-mix(in srgb, var(--violet) 55%, var(--line-subtle));
+  background: color-mix(in srgb, var(--violet) 15%, var(--panel-raised));
+  color: var(--text);
+  font-weight: 600;
+}
+.clp-links .button,
+.conclave-presets .button {
+  border-color: var(--line-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+}
+.clp-links .button:hover,
+.conclave-presets .button:hover {
+  border-color: var(--line);
+  background: var(--panel-raised);
+  color: var(--text);
+}

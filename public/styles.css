@@ -1813,3 +1813,100 @@ body.is-loops-view .composer-dock {
   opacity: 0.7;
 }
 .timer-pill-cancel:hover { opacity: 1; }
+
+/* ── !zen Pass V: Loops Hub Visual Calm & Hierarchy ── */
+.loops-view {
+  padding: 32px 28px 72px;
+}
+.loops-shell {
+  gap: 20px;
+}
+.loops-header h2 {
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+.loops-tabs {
+  gap: 4px;
+  padding-bottom: 12px;
+  border-bottom-color: var(--line-subtle);
+}
+.loops-tab {
+  color: var(--muted);
+  border-color: transparent;
+}
+.loops-tab:hover {
+  background: color-mix(in srgb, var(--panel-raised) 55%, transparent);
+  color: var(--text);
+}
+.loops-tab.is-active,
+.loops-tab[aria-selected="true"] {
+  background: var(--panel-raised);
+  border-color: var(--line-subtle);
+  color: var(--text);
+  font-weight: 600;
+}
+.loops-card,
+.loops-hw-card {
+  border-color: var(--line-subtle);
+  border-radius: 14px;
+  padding: 18px 20px;
+  background: color-mix(in srgb, var(--panel) 84%, transparent);
+}
+.loops-preset-btn {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--panel-raised) 48%, transparent);
+  color: var(--text-secondary);
+  border-radius: 10px;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.loops-preset-btn:hover {
+  border-color: var(--line-subtle);
+  background: var(--panel-raised);
+  color: var(--text);
+}
+.loops-preset-btn.is-selected {
+  border-color: var(--signal-line);
+  background: var(--signal-surface);
+  color: var(--signal);
+  font-weight: 600;
+}
+.loops-toggle-pill {
+  border-color: var(--line-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+}
+.loops-toggle-pill:hover {
+  border-color: var(--line);
+  color: var(--text);
+}
+.loops-field textarea,
+.loops-field select,
+.loops-field input[type="text"],
+.loops-inline-num input {
+  border-color: var(--line-subtle);
+  background: var(--surface);
+  border-radius: 10px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.loops-field textarea:focus,
+.loops-field select:focus,
+.loops-field input[type="text"]:focus,
+.loops-inline-num input:focus {
+  border-color: var(--signal-line);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--signal) 16%, transparent);
+  outline: none;
+}
+.loops-empty {
+  border: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--panel-soft) 50%, transparent);
+  border-radius: 12px;
+  padding: 28px 20px;
+}
+.loops-outline-btn,
+.loops-mini-btn {
+  border-color: var(--line-subtle);
+}
+.loops-outline-btn:hover,
+.loops-mini-btn:hover {
+  border-color: var(--line);
+}
