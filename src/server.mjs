@@ -55,6 +55,7 @@ import { handlePrivacyOpsRoutes } from './routes/privacy-ops.mjs';
 import { handleProviderRoutes } from './routes/providers.mjs';
 import { handleImportRoutes } from './routes/import.mjs';
 import { createUpdateManager } from './updates.mjs';
+import { createLocalEngineManager } from './local-engine.mjs';
 
 const projectDir = fileURLToPath(new URL('../',import.meta.url));
 const publicDir = path.join(projectDir,'public');
@@ -259,6 +260,11 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
     initialDelayMs: startScheduler ? 12000 : 0,
   });
   await updateManager.start();
+  const localEngine = createLocalEngineManager({
+    dataDir,
+    localProviders,
+    getPrivacy: () => runtime.getPrivacy().settings,
+  });
   const previews = createPreviewRegistry(runtime);
   async function loadSelected(ids) {
     if (Array.isArray(ids) && ids.some(id => isCatalogModel(id) || providers.get(id)?.baseUrl === veniceEndpoint)) await catalog.list();
@@ -534,7 +540,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       const routeCtx = {
         req, res, url, readBody, readOptionalBody, send,
-        runtime, northStar, dreams, twin, autopilot, updateManager, providers, providerSettings, localProviders,
+        runtime, northStar, dreams, twin, autopilot, updateManager, localEngine, providers, providerSettings, localProviders,
         cliConnections, modelCatalog, catalog, serviceStatus, setup, cliDiscovery,
         dataDir, importHomeDir, loadSelected, publicTask, previews, sseClients,
       };
@@ -1421,6 +1427,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         try { updateManager.close(); } catch {}
         try { localWhisper.close(); } catch {}
         await Promise.allSettled([
+          Promise.resolve().then(() => localEngine.close()),
           Promise.resolve().then(() => dreams.shutdown()),
           Promise.resolve().then(() => northStar.close()),
           Promise.resolve().then(() => worktrees.close()),

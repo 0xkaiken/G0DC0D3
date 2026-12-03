@@ -84,6 +84,7 @@ export async function handleLoopsRoutes({
   twin,
   autopilot,
   localProviders,
+  localEngine,
   providers,
   dataDir,
 }) {
@@ -162,9 +163,10 @@ export async function handleLoopsRoutes({
 
   if (req.method === 'GET' && url.pathname === '/api/dreams/hardware') {
     const customBaseUrl = String(url.searchParams.get('baseUrl') || '').trim();
-    const [hardware, installedStacks] = await Promise.all([
+    const [hardware, installedStacks, engineStatus] = await Promise.all([
       probeHardwareProfile({ dataDir }),
       detectInstalledLocalStacks(),
+      localEngine ? localEngine.getStatus().catch(() => null) : null,
     ]);
     const discovered = localProviders
       ? await localProviders.discover({ customBaseUrl, privacy: runtime.getPrivacy().settings }).catch(() => null)
@@ -174,8 +176,41 @@ export async function handleLoopsRoutes({
     send(res, 200, {
       ...recommendation,
       installedStacks,
+      localEngine: engineStatus,
       discoveredModels: collectDiscoveredModels(discovered, registered),
     });
+    return true;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/local-engine/status') {
+    if (!localEngine) throw Object.assign(new Error('Local GPU engine is unavailable.'), { status: 503, code: 'ENGINE_UNAVAILABLE' });
+    send(res, 200, await localEngine.getStatus());
+    return true;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/local-engine/install') {
+    if (!localEngine) throw Object.assign(new Error('Local GPU engine is unavailable.'), { status: 503, code: 'ENGINE_UNAVAILABLE' });
+    await readBody(req);
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
+    send(res, 200, { ok: true, engine: await localEngine.installEngine() });
+    return true;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/local-engine/start') {
+    if (!localEngine) throw Object.assign(new Error('Local GPU engine is unavailable.'), { status: 503, code: 'ENGINE_UNAVAILABLE' });
+    const body = await readBody(req);
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
+    const engine = await localEngine.start({ modelPath: body.modelPath, ctxSize: body.ctxSize });
+    send(res, 200, { ok: true, engine, providerId: engine.activeModel?.providerId || '' });
+    return true;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/local-engine/stop') {
+    if (!localEngine) throw Object.assign(new Error('Local GPU engine is unavailable.'), { status: 503, code: 'ENGINE_UNAVAILABLE' });
+    await readBody(req);
+    send(res, 200, { ok: true, engine: await localEngine.stop() });
     return true;
   }
 

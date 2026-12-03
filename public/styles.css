@@ -2104,3 +2104,42 @@ body.is-loops-view .composer-dock {
   color: var(--text);
   font-size: 12.5px;
 }
+.loops-direct-gpu {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  border: 1px solid var(--signal-line);
+  background: color-mix(in srgb, var(--signal-surface) 45%, var(--surface));
+}
+.loops-gguf-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.loops-gguf-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--panel) 86%, transparent);
+}
+.loops-gguf-row.is-loaded {
+  border-color: var(--signal-line);
+}
+.loops-gguf-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.loops-gguf-meta strong {
+  font-size: 13px;
+  color: var(--text);
+  word-break: break-word;
+}

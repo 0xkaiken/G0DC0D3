@@ -29,6 +29,7 @@
   let pullingModel = '';
   let startingStack = '';
   let connectingModel = '';
+  let loadingGgufPath = '';
   let dreamLaunchError = '';
   let setupHighlight = false;
   let customLocalUrlDraft = '';
@@ -246,6 +247,36 @@
 
     const lmStudioRunning = stacks.some(s => s.id === 'lmstudio');
     const ollamaRunning = stacks.some(s => s.id === 'ollama');
+    const engine = hardwareInfo?.localEngine || null;
+    const ggufModels = engine?.ggufModels || [];
+    const directGpuHtml = ggufModels.length > 0 ? `
+      <div class="loops-direct-gpu">
+        <div class="loops-setup-head">
+          <div>
+            <strong>⚡ Direct Local GPU · Zero Config</strong>
+            <p class="loops-hw-sub">Found ${ggufModels.length} local GGUF model${ggufModels.length === 1 ? '' : 's'} on disk — load straight onto your GPU without running LM Studio or Ollama.</p>
+          </div>
+          ${engine?.running ? '<button type="button" class="button button-quiet loops-mini-btn" data-loops-action="stop-local-engine">Unload GPU</button>' : ''}
+        </div>
+        <div class="loops-gguf-list">
+          ${ggufModels.slice(0, 6).map(m => {
+            const isLoaded = engine?.running && engine?.activeModel?.filePath === m.filePath;
+            const isLoading = loadingGgufPath === m.filePath;
+            return `
+              <div class="loops-gguf-row ${isLoaded ? 'is-loaded' : ''}">
+                <div class="loops-gguf-meta">
+                  <strong>${esc(m.name)}</strong>
+                  <span class="loops-hw-sub">${esc(m.sizeGb)} GB · ${m.source === 'lmstudio' ? 'LM Studio folder' : 'G0DM0D3 folder'}</span>
+                </div>
+                ${isLoaded
+                  ? '<span class="loops-pill is-ok">✓ Loaded on GPU</span>'
+                  : `<button type="button" class="button button-primary loops-mini-btn" data-loops-load-gguf="${esc(m.filePath)}" ${loadingGgufPath ? 'disabled' : ''}>${isLoading ? 'Loading on GPU…' : '▶ Load on GPU'}</button>`}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    ` : '';
 
     const guidedSetupHtml = !hasReadyModel ? `
       <div class="loops-setup-guide ${setupHighlight ? 'is-highlighted' : ''}" id="loops-local-setup">
@@ -350,6 +381,8 @@
             <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="refresh-hw">Rescan</button>
           </div>
         </div>
+
+        ${directGpuHtml}
 
         ${readyProviders.length > 0 ? `
           <label class="loops-field">
@@ -943,9 +976,45 @@
       return;
     }
 
+    const loadGgufBtn = event.target.closest('[data-loops-load-gguf]');
+    if (loadGgufBtn) {
+      const modelPath = loadGgufBtn.dataset.loopsLoadGguf;
+      loadingGgufPath = modelPath;
+      dreamLaunchError = '';
+      render();
+      try {
+        window.toast?.('Loading GGUF model directly onto your local GPU…');
+        const res = await req('/api/local-engine/start', {
+          method: 'POST',
+          body: JSON.stringify({ modelPath }),
+        });
+        if (res?.providerId) selectedLocalProviderId = res.providerId;
+        setupHighlight = false;
+        window.toast?.(`⚡ Loaded ${res?.engine?.activeModel?.name || 'model'} on local GPU — ready to Dream!`);
+        await loadHardware(true);
+      } catch (err) {
+        dreamLaunchError = err.message || 'Could not load local GGUF model on GPU.';
+        window.toast?.(dreamLaunchError);
+      } finally {
+        loadingGgufPath = '';
+        render();
+      }
+      return;
+    }
+
     const actionBtn = event.target.closest('[data-loops-action]');
     if (actionBtn) {
       const act = actionBtn.dataset.loopsAction;
+      if (act === 'stop-local-engine') {
+        try {
+          await req('/api/local-engine/stop', { method: 'POST', body: '{}' });
+          window.toast?.('Unloaded local GPU engine.');
+          await loadHardware(true);
+        } catch (err) {
+          window.toast?.(err.message || 'Could not unload local GPU engine.');
+        }
+        return;
+      }
       if (act === 'switch-hybrid') {
         localOnly = false;
         dreamLaunchError = '';

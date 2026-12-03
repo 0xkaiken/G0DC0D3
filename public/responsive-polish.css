@@ -719,106 +719,114 @@ body[data-workspace-tab="files"] .todo-strip-wrap {
 #settings-pane-schedules {
   padding-top: 8px;
 }
-/* ── Unmistakable GODMODƎ ON / OFF Hardware Switch (Obsidian Violet, Zero Yellow) ── */
+/* ── GODMODƎ Recessed Precision Hardware Switch (Right-Side Actuator + Depth Press-In) ── */
 .composer-options .ultra-switch {
   margin: 0 3px;
   height: 30px;
   min-height: 30px;
-  padding: 0 9px;
-  border-radius: 9px;
+  padding: 0 7px 0 11px;
+  border-radius: 999px;
   font-size: .74rem;
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  background: transparent;
-  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-  color: var(--muted);
-  opacity: .76;
-  box-shadow: none;
-  transition: background .16s ease, border-color .16s ease, color .16s ease, box-shadow .18s ease, opacity .16s ease;
+  gap: 8px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--panel-raised) 92%, #fff 8%) 0%, var(--panel-soft) 100%);
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  border-bottom-width: 2px;
+  border-bottom-color: rgba(0, 0, 0, .58);
+  color: var(--text-secondary);
+  opacity: .92;
+  transform: translateY(-0.5px);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, .38), inset 0 1px 0 rgba(255, 255, 255, .09);
+  transition: background .16s ease, border-color .16s ease, color .16s ease, box-shadow .16s ease, transform .14s cubic-bezier(.2,.8,.2,1), opacity .16s ease;
 }
 .composer-options .ultra-switch::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  flex-shrink: 0;
-  background: transparent;
-  border: 1.5px solid currentColor;
-  opacity: .68;
-  transition: background .16s ease, border-color .16s ease, box-shadow .18s ease, opacity .16s ease;
+  display: none;
+  content: none;
 }
 .composer-options .ultra-switch:hover {
-  opacity: .96;
-  background: color-mix(in srgb, var(--panel-soft) 65%, transparent);
+  opacity: 1;
   border-color: var(--control-line);
-  color: var(--text-secondary);
+  color: var(--text);
 }
-.composer-options .ultra-switch #composer-ultra-state {
-  color: inherit;
-  opacity: .8;
-  border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent);
-  padding-left: 6px;
+.composer-options .ultra-switch-track {
+  width: 24px;
+  height: 14px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg) 82%, #000);
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .68);
+  position: relative;
+  flex-shrink: 0;
+  transition: background .18s ease, border-color .18s ease;
+}
+.composer-options .ultra-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--muted);
+  transition: transform .18s cubic-bezier(.2,.9,.3,1.1), background .18s ease, box-shadow .18s ease;
 }
 .composer-options .ultra-switch.enabled,
 .composer-options .ultra-switch[aria-checked="true"] {
   opacity: 1;
   color: var(--text);
-  background: var(--signal-surface, color-mix(in srgb, var(--signal) 14%, transparent));
+  transform: translateY(1px);
+  border-bottom-width: 1px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 68%, var(--signal) 10%) 0%, color-mix(in srgb, var(--panel) 84%, var(--signal) 12%) 100%);
   border-color: var(--signal-line, color-mix(in srgb, var(--signal) 48%, var(--line)));
-  box-shadow: none;
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, .68),
+    inset 0 -1px 0 color-mix(in srgb, var(--signal) 30%, transparent),
+    0 0 14px -5px color-mix(in srgb, var(--signal) 45%, transparent);
 }
-.composer-options .ultra-switch.enabled::before,
-.composer-options .ultra-switch[aria-checked="true"]::before {
+.composer-options .ultra-switch.enabled .ultra-switch-track,
+.composer-options .ultra-switch[aria-checked="true"] .ultra-switch-track {
+  background: color-mix(in srgb, var(--signal) 22%, var(--bg));
+  border-color: color-mix(in srgb, var(--signal) 55%, var(--line));
+}
+.composer-options .ultra-switch.enabled .ultra-switch-thumb,
+.composer-options .ultra-switch[aria-checked="true"] .ultra-switch-thumb {
+  transform: translateX(10px);
   background: var(--signal);
-  border-color: var(--signal);
-  opacity: 1;
-  box-shadow: 0 0 6px color-mix(in srgb, var(--signal) 45%, transparent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--signal) 85%, transparent);
 }
 .composer-options .ultra-switch.enabled:hover,
 .composer-options .ultra-switch[aria-checked="true"]:hover {
-  background: color-mix(in srgb, var(--signal) 18%, var(--panel-raised));
-  border-color: color-mix(in srgb, var(--signal) 64%, var(--line));
+  border-color: color-mix(in srgb, var(--signal) 68%, var(--line));
   color: var(--text);
-}
-.composer-options .ultra-switch.enabled #composer-ultra-state,
-.composer-options .ultra-switch[aria-checked="true"] #composer-ultra-state {
-  color: var(--signal);
-  opacity: 1;
-  border-left-color: color-mix(in srgb, var(--signal) 34%, transparent);
 }
 :root[data-theme="light"] .composer-options .ultra-switch {
-  background: transparent;
+  background: linear-gradient(180deg, #ffffff 0%, var(--panel-soft) 100%);
   border-color: var(--line);
+  border-bottom-color: rgba(0, 0, 0, .22);
   color: var(--muted);
-  opacity: .84;
-  box-shadow: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .10), inset 0 1px 0 rgba(255, 255, 255, .9);
 }
-:root[data-theme="light"] .composer-options .ultra-switch:hover {
-  opacity: 1;
-  background: var(--panel-soft);
-  border-color: var(--control-line, var(--line));
-  color: var(--text);
+:root[data-theme="light"] .composer-options .ultra-switch-track {
+  background: color-mix(in srgb, var(--line) 45%, var(--panel-soft));
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .18);
 }
 :root[data-theme="light"] .composer-options .ultra-switch.enabled,
 :root[data-theme="light"] .composer-options .ultra-switch[aria-checked="true"] {
-  opacity: 1;
-  background: var(--signal-surface, color-mix(in srgb, var(--signal) 12%, var(--panel)));
+  background: color-mix(in srgb, var(--signal) 11%, var(--panel-soft));
   border-color: var(--signal-line, var(--control-line));
   color: var(--text);
-  box-shadow: none;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, .14), inset 0 -1px 0 rgba(255, 255, 255, .75);
 }
-:root[data-theme="light"] .composer-options .ultra-switch.enabled::before,
-:root[data-theme="light"] .composer-options .ultra-switch[aria-checked="true"]::before {
+:root[data-theme="light"] .composer-options .ultra-switch.enabled .ultra-switch-track,
+:root[data-theme="light"] .composer-options .ultra-switch[aria-checked="true"] .ultra-switch-track {
+  background: color-mix(in srgb, var(--signal) 22%, #ffffff);
+  border-color: color-mix(in srgb, var(--signal) 50%, var(--line));
+}
+:root[data-theme="light"] .composer-options .ultra-switch.enabled .ultra-switch-thumb,
+:root[data-theme="light"] .composer-options .ultra-switch[aria-checked="true"] .ultra-switch-thumb {
   background: var(--signal);
-  border-color: var(--signal);
-  box-shadow: none;
-}
-:root[data-theme="light"] .composer-options .ultra-switch.enabled #composer-ultra-state,
-:root[data-theme="light"] .composer-options .ultra-switch[aria-checked="true"] #composer-ultra-state {
-  color: #552ea8;
-  border-left-color: rgba(109, 63, 209, .30);
+  box-shadow: 0 0 4px color-mix(in srgb, var(--signal) 45%, transparent);
 }
 /* ── Inline Mermaid Diagram Canvas & Diagram|Source Toggle ── */
 .mermaid-tab-group {
