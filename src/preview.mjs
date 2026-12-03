@@ -115,16 +115,18 @@ export function createPreviewRegistry(runtime) {
           || '';
       }
       if (!chosen) throw Object.assign(new Error('No HTML or SVG file found in this workspace to preview.'), { status: 400, code: 'NO_PREVIEW_ENTRY' });
-      const targetScope = await resolveTaskTargetRoot(task, chosen, { writing: false });
+      const targetScope = await resolveTaskTargetRoot(task, chosen, { writing: false, dataDir: runtime.store?.dataDir });
       const cleanRel = targetScope.relPath.replace(/^(?:\.\/|\/)+/, '');
       if (!cleanRel || !/\.(?:html?|svg)$/i.test(cleanRel) || cleanRel.split('/').some(seg => seg.startsWith('.'))) {
         throw Object.assign(new Error('Workspace preview entry must be a non-hidden HTML or SVG file.'), { status: 400, code: 'INVALID_PREVIEW_ENTRY' });
       }
       await scopedPath(targetScope.root, cleanRel);
       const extraAlias = targetScope.isExtra ? targetScope.grant.alias : null;
-      remember(token, { kind: 'workspace', taskId: task.id, workspace: targetScope.root, extraAlias, entry: cleanRel, createdAt: Date.now() });
+      const isArtifacts = Boolean(targetScope.isArtifacts);
+      remember(token, { kind: 'workspace', taskId: task.id, workspace: targetScope.root, extraAlias, isArtifacts, entry: cleanRel, createdAt: Date.now() });
       const encodedPath = cleanRel.split('/').map(encodeURIComponent).join('/');
-      return { token, url: `/preview/${token}/${encodedPath}`, entry: extraAlias ? `@extra/${extraAlias}/${cleanRel}` : cleanRel, kind: 'workspace' };
+      const entryLabel = isArtifacts ? `@artifacts/${cleanRel}` : (extraAlias ? `@extra/${extraAlias}/${cleanRel}` : cleanRel);
+      return { token, url: `/preview/${token}/${encodedPath}`, entry: entryLabel, kind: 'workspace' };
     }
     if (files && typeof files === 'object' && !Array.isArray(files)) {
       const map = new Map();
@@ -255,8 +257,8 @@ export function createPreviewRegistry(runtime) {
     let target;
     try {
       const readFileSafe = async () => {
-        const lookupPath = record.extraAlias ? `@extra/${record.extraAlias}/${relPath}` : relPath;
-        const targetScope = await resolveTaskTargetRoot(liveTask, lookupPath, { writing: false });
+        const lookupPath = record.isArtifacts ? `@artifacts/${relPath}` : (record.extraAlias ? `@extra/${record.extraAlias}/${relPath}` : relPath);
+        const targetScope = await resolveTaskTargetRoot(liveTask, lookupPath, { writing: false, dataDir: runtime.store?.dataDir });
         const resolved = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
         target = resolved.target;
         return readBoundedFile(target, MAX_PREVIEW_FILE_BYTES, 'PREVIEW_SIZE', { expectedIdentity: resolved.stat });

@@ -517,6 +517,108 @@ await scenario('8 · Adversarial Regressions (>1MiB glob, CRLF patch, glob scope
 });
 
 // ---------------------------------------------------------------------------
+// Scenario 9: Antigravity-Inspired Architecture (@artifacts/ in live_ro + Preview +
+//             Inline command_grant Escalation + Clean Purge)
+// ---------------------------------------------------------------------------
+await scenario('9 · Per-Conversation @artifacts/ (even in live_ro), Preview, Inline command_grant & Purge', async () => {
+  const dataDir = await makeTempDir('g0d-feat-s9-data-');
+  const roDir = await makeTempDir('g0d-feat-s9-ro-');
+  await fs.writeFile(path.join(roDir, 'src.js'), 'export const x = 1;\n');
+  let step = 0;
+  const provider = makeDummyProvider('fake:cmd-grant', async () => {
+    step += 1;
+    if (step <= 2) {
+      return {
+        type: 'tool',
+        calls: [{ id: `cmd-${step}`, name: 'process.run', args: { command: `${process.execPath} -e "console.log('CMD_GRANT_OK')"` } }],
+      };
+    }
+    return { type: 'message', text: 'Command executed cleanly.', finish: 'done' };
+  });
+  const srv = await createApp({ dataDir, host: '127.0.0.1', port: 0, noPersistProviders: true, providers: new Map([[provider.id, provider]]) });
+  try {
+    // 1. In live_ro mode, @artifacts/ writes succeed WITHOUT polluting roDir!
+    const roTask = activateTask(srv, (await createLiveWorkspaceTask(srv.runtime, dataDir, {
+      sourcePath: roDir,
+      workspaceMode: 'live_ro',
+      objective: 'Audit live_ro and write artifact report',
+      providerIds: [provider.id],
+    })).id);
+    const wPlan = await execTool(srv, roTask, 'repo.write', { path: '@artifacts/plan.md', content: '# Audit Plan\nZero repo pollution.\n' });
+    assert.equal(wPlan.ok, true, `@artifacts write failed in live_ro: ${JSON.stringify(wPlan)}`);
+    const wHtml = await execTool(srv, roTask, 'repo.write', { path: '@artifacts/report.html', content: '<!doctype html><h1>Artifact Report OK</h1>' });
+    assert.equal(wHtml.ok, true);
+    // Verify roDir is untouched
+    const roEntries = await fs.readdir(roDir);
+    assert.deepEqual(roEntries, ['src.js'], 'live_ro repo must not be polluted by @artifacts/');
+
+    // Read, glob, ui.open, HTTP /file, and /preview/<token>/ on @artifacts/
+    const rPlan = await execTool(srv, roTask, 'repo.read', { path: '@artifacts/plan.md' });
+    assert.equal(rPlan.ok, true);
+    assert.match(rPlan.content, /Zero repo pollution/);
+    const gArt = await execTool(srv, roTask, 'repo.glob', { pattern: '@artifacts/**/*' });
+    assert.equal(gArt.ok, true);
+    assert.ok(gArt.files.some(f => f.path === '@artifacts/plan.md'));
+    const uiArt = await execTool(srv, roTask, 'ui.open', { target: 'viewer', path: '@artifacts/report.html' });
+    assert.equal(uiArt.ok, true);
+    assert.equal(uiArt.path, '@artifacts/report.html');
+
+    const { baseUrl, headers } = await listenAndAuth(srv);
+    const fRes = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(roTask.id)}/file?path=${encodeURIComponent('@artifacts/plan.md')}`, { headers });
+    assert.equal(fRes.status, 200);
+    assert.match((await fRes.json()).content, /Zero repo pollution/);
+    const pRes = await fetch(`${baseUrl}/api/preview/session`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ taskId: roTask.id, entry: '@artifacts/report.html' }),
+    });
+    assert.equal(pRes.status, 201);
+    const pBody = await pRes.json();
+    const htmlRes = await fetch(`${baseUrl}${pBody.url}`);
+    assert.equal(htmlRes.status, 200);
+    assert.match(await htmlRes.text(), /Artifact Report OK/);
+
+    // Purge cleans up artifacts directory
+    const artDirPath = path.join(dataDir, 'artifacts', roTask.id);
+    assert.ok(await fs.stat(artDirPath).then(s => s.isDirectory(), () => false));
+    srv.runtime.store.purgeTask(roTask.id);
+    assert.equal(await fs.access(artDirPath).then(() => true, () => false), false, 'purgeTask must delete task artifacts dir');
+
+    // 2. Inline command_grant escalation when execution.enabled === false
+    const cmdTask = await createConversationTask(srv.runtime, dataDir, {
+      objective: 'Run node version check',
+      providerIds: [provider.id],
+    });
+    assert.equal(cmdTask.execution.enabled, false);
+    await srv.runtime.run(cmdTask.id);
+    const paused = srv.runtime.getTask(cmdTask.id);
+    assert.equal(paused.status, 'paused', `Expected paused for command_grant, got ${paused.status}`);
+    assert.equal(paused.pendingApproval?.kind, 'command_grant');
+
+    // Approve -> enables execution.enabled while keeping network: false!
+    srv.runtime.resolveApproval(cmdTask.id, {
+      decision: 'once',
+      approvalId: paused.pendingApproval.id,
+      argsHash: paused.pendingApproval.argsHash,
+      resume: false,
+    });
+    const afterApprove = srv.runtime.getTask(cmdTask.id);
+    assert.equal(afterApprove.execution.enabled, true);
+    assert.equal(afterApprove.execution.network, false, 'command_grant must preserve network: false');
+    srv.runtime.resume(cmdTask.id);
+    await srv.runtime.run(cmdTask.id);
+    const done = srv.runtime.getTask(cmdTask.id);
+    assert.ok(['completed', 'waiting_input'].includes(done.status), `Expected completed/waiting_input after command_grant, got ${done.status}`);
+
+    return '@artifacts/ in live_ro + preview + purge + inline command_grant (network:false) all green';
+  } finally {
+    await srv.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+    await fs.rm(roDir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Scoreboard
 // ---------------------------------------------------------------------------
 console.log('\nGODMODƎ Feature !SMOKE Scoreboard');

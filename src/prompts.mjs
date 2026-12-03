@@ -287,6 +287,7 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, readOnly = 
   }
   if (set.has('repo.write') || set.has('repo.read')) {
     lines.push('- Host folders (~/Desktop, ~/Documents, etc.): when asked to read or save outside this workspace, call repo.read / repo.write directly with ~/ or absolute paths — the harness prompts the owner inline for one-click folder permission (system/credential dirs remain blocked).');
+    lines.push('- Conversation artifacts (@artifacts/...): write plans, reports, walkthroughs, HTML/SVG visualizations, and scratch scripts to @artifacts/<name> (always writable even in read-only live mode so the user’s repo stays clean; open via ui.open).');
   }
   if (set.has('ui.open')) {
     lines.push('- UI Viewer (ui.open): call ui.open({ target: "file"|"viewer"|"link", path|url }) to open files, launch self-contained interactive HTML/SVG artifacts in the live viewer, or open http(s) links.');

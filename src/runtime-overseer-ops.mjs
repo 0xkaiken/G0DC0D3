@@ -1460,6 +1460,10 @@ export class RuntimeOverseerOpsMixin {
         }
         current.extraDirectories = list;
         current.epoch += 1;
+      } else if (approval.kind === 'command_grant' && decision !== 'deny') {
+        current.execution = { ...(current.execution || { network: false, timeoutMs: 30000 }), enabled: true };
+        current.approvedOnceCall = { tool: approval.tool, argsHash: sha256(stableJson(approval.args || {})), approvedAt: now };
+        current.epoch += 1;
       } else if (decision === 'once') {
         current.approvedOnceCall = { tool: approval.tool, argsHash: sha256(stableJson(approval.args || {})), approvedAt: now };
       } else if (decision === 'always') {

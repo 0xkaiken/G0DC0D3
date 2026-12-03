@@ -273,6 +273,36 @@ export function parseExtraDirRef(rawPath) {
   return alias ? { alias, relPath } : null;
 }
 
+/**
+ * Parse a per-conversation artifact/scratch reference of the form "@artifacts" or "@artifacts/<relPath>".
+ * Artifacts live in a private per-task directory outside the user's repo so plans, reports,
+ * HTML visualizations, and scratch scripts never pollute live_rw/live_ro workspaces.
+ */
+export function parseArtifactsRef(rawPath) {
+  if (typeof rawPath !== 'string') return null;
+  const trimmed = rawPath.trim();
+  if (trimmed === '@artifacts' || trimmed === '@artifacts/') return { relPath: '' };
+  if (!trimmed.startsWith('@artifacts/')) return null;
+  return { relPath: trimmed.slice('@artifacts/'.length) };
+}
+
+export async function resolveTaskArtifactsDir(task, dataDir = null, { create = false } = {}) {
+  const safeId = String(task?.id || '').replace(/[^a-zA-Z0-9._-]/g, '');
+  const baseDir = task?.artifactsDir || (dataDir && safeId ? path.join(dataDir, 'artifacts', safeId) : null);
+  if (!baseDir) return null;
+  if (create) {
+    await fs.mkdir(baseDir, { recursive: true, mode: 0o700 });
+  } else {
+    try {
+      const st = await fs.lstat(baseDir);
+      if (!st.isDirectory() || st.isSymbolicLink()) return null;
+    } catch {
+      return null;
+    }
+  }
+  return fs.realpath(baseDir);
+}
+
 export function expandHomePath(rawPath) {
   if (typeof rawPath !== 'string') return '';
   const trimmed = rawPath.trim();
@@ -289,7 +319,7 @@ export function expandHomePath(rawPath) {
 export async function probeExternalFolderGrant(task, rawPath, { writing = false } = {}) {
   if (typeof rawPath !== 'string' || !rawPath.trim()) return { needsApproval: false };
   const trimmed = rawPath.trim();
-  if (trimmed.startsWith('@extra/') || (!trimmed.startsWith('~/') && !path.isAbsolute(trimmed))) {
+  if (trimmed.startsWith('@extra/') || trimmed.startsWith('@artifacts') || (!trimmed.startsWith('~/') && !path.isAbsolute(trimmed))) {
     return { needsApproval: false };
   }
   // If this is a glob pattern like "~/Desktop/**/*.md", strip from the first glob wildcard segment.
@@ -367,7 +397,22 @@ export async function probeExternalFolderGrant(task, rawPath, { writing = false 
  * extra-directory grant presence (via @extra/<alias>/... OR direct ~/ / absolute path inside a granted dir),
  * extra-directory identity, and ro/rw access level.
  */
-export async function resolveTaskTargetRoot(task, rawPath, { writing = false } = {}) {
+export async function resolveTaskTargetRoot(task, rawPath, { writing = false, dataDir = null } = {}) {
+  const artRef = parseArtifactsRef(rawPath);
+  if (artRef) {
+    const artRoot = await resolveTaskArtifactsDir(task, dataDir, { create: writing });
+    if (!artRoot) {
+      throw Object.assign(new Error(`No conversation artifacts exist yet for "${rawPath}". Write an artifact first with repo.write({ path: "@artifacts/...", content: "..." }).`), { code: 'ENOENT' });
+    }
+    return {
+      root: artRoot,
+      relPath: artRef.relPath,
+      isArtifacts: true,
+      isExtra: false,
+      grant: null,
+      readOnly: false,
+    };
+  }
   const extraRef = parseExtraDirRef(rawPath);
   if (extraRef) {
     const grants = Array.isArray(task?.extraDirectories) ? task.extraDirectories : [];

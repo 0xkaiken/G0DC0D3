@@ -184,6 +184,42 @@ export class RuntimeTurnsMixin {
         }
       }
       lastTurnProvider = provider;
+      // Reactive async completion mailbox: surface newly-finished background subagents and
+      // exited background processes directly into the event stream so the parent never wastes polling turns.
+      if (!task.fixtureId) {
+        const subMap = this._subagentSessions?.get(id);
+        if (subMap && subMap.size) {
+          for (const sess of subMap.values()) {
+            if (!sess || sess.status === 'running' || sess._reactiveNotified) continue;
+            sess._reactiveNotified = true;
+            const summary = String(sess.summary || sess.error || '').trim().slice(0, 400);
+            this.store.appendEvent(id, 'async.completed', {
+              kind: 'subagent',
+              workerId: sess.workerId,
+              role: sess.role,
+              status: sess.status,
+              summary,
+            });
+            this._emitStream(id, { type: 'async.completed', kind: 'subagent', workerId: sess.workerId, role: sess.role, status: sess.status });
+          }
+        }
+        const daemonMap = this.broker?.daemons?.byTask?.get(id);
+        if (daemonMap && daemonMap.size) {
+          for (const rec of daemonMap.values()) {
+            if (!rec || rec.running || rec._reactiveNotified) continue;
+            rec._reactiveNotified = true;
+            const tail = String(rec.stderr || rec.stdout || '').trim().slice(-400);
+            this.store.appendEvent(id, 'async.completed', {
+              kind: 'process',
+              processId: rec.processId,
+              command: String(rec.command || '').slice(0, 140),
+              exitCode: rec.exitCode ?? null,
+              tail,
+            });
+            this._emitStream(id, { type: 'async.completed', kind: 'process', processId: rec.processId, exitCode: rec.exitCode ?? null });
+          }
+        }
+      }
       const profile = requestProfile(task, provider);
       let context;
       const buildTurnContext = currentTask => this._buildDispatchContext(id, {
@@ -835,6 +871,42 @@ export class RuntimeTurnsMixin {
               this._emitStream(id, { type: 'permission.requested', approval });
               return paused;
             }
+          }
+          // Sandboxed-first inline command escalation: if the model requests process.run/process.start
+          // before the owner enabled commands for this session, prompt inline instead of failing silently.
+          if (['process.run', 'process.start'].includes(call.name) && !permTask.fixtureId && !permTask.crewMember && !permTask.execution?.enabled) {
+            const cmdPreview = String(call.args?.command || '').trim().slice(0, 140);
+            const approval = {
+              id: randomUUID(),
+              kind: 'command_grant',
+              callId: call.id,
+              tool: call.name,
+              args: call.args || {},
+              argsHash: sha256(stableJson(call.args || {})),
+              target: cmdPreview,
+              trailingCalls: response.calls.slice(idx).map(c => ({ id: c.id, name: c.name })),
+              rule: null,
+              reason: `Enable sandboxed command execution (network: off) for this session to run: ${cmdPreview || call.name}?`,
+              suggestedPattern: null,
+              risk: assessToolRisk(call.name, call.args || {}),
+              createdAt: new Date().toISOString()
+            };
+            const paused = this.store.updateTask(id, current => {
+              current.status = 'paused';
+              current.epoch += 1;
+              current.pendingApproval = approval;
+              if (writes) current.verification = null;
+              current.blocker = {
+                code: 'APPROVAL_REQUIRED',
+                message: `Sandboxed command execution requested: ${cmdPreview || call.name}`
+              };
+              return current;
+            }, 'permission.requested', approval);
+            if (writes) {
+              this.store.appendEvent(id, 'workspace.changed', { reason: 'partial_batch_before_approval' });
+            }
+            this._emitStream(id, { type: 'permission.requested', approval });
+            return paused;
           }
           const permRules = this._effectivePermissionRules(permTask);
           const perm = evaluatePermission(permRules, call.name, call.args);

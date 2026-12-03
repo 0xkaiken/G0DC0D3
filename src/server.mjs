@@ -1132,7 +1132,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           if (!relPath || relPath.length > 512) {
             return send(res, 400, { error: { code: 'INVALID_PATH', message: 'Provide a valid file path.' } });
           }
-          const targetScope = await resolveTaskTargetRoot(fullTask, relPath, { writing: false });
+          const targetScope = await resolveTaskTargetRoot(fullTask, relPath, { writing: false, dataDir: runtime.store?.dataDir });
           const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
           const MAX_VIEW_FILE_BYTES = 8 * 1024 * 1024;
           const data = await readBoundedFile(inspected.target, MAX_VIEW_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });

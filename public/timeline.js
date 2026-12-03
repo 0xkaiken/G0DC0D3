@@ -1547,7 +1547,7 @@ function renderFiles(files) {
   filePanelTaskId = selectedId;
   const panel = $('#panel-files');
   const currentSel = fileSelections.get(selectedId);
-  const hasExtraSel = typeof currentSel === 'string' && currentSel.startsWith('@extra/');
+  const hasExtraSel = typeof currentSel === 'string' && (currentSel.startsWith('@extra/') || currentSel.startsWith('@artifacts/'));
   if (!files.length && !hasExtraSel) { panel.innerHTML = '<div class="panel-empty"><div><h3>No files yet</h3><p>Workspace files appear here.</p></div></div>'; return; }
   if (!hasExtraSel && !files.some(file => file.path === currentSel)) fileSelections.set(selectedId, files[0].path);
   const focused = document.activeElement?.id === 'file-filter';

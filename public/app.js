@@ -1251,7 +1251,9 @@ function renderApprovalBanner(task, loading = false) {
   setVisible('#approval-banner', show);
   if (!show) return;
   const isFolderGrant = approval.kind === 'folder_grant';
-  setText('#approval-title', isFolderGrant ? 'Folder access requested' : 'Approval required');
+  const isCommandGrant = approval.kind === 'command_grant';
+  const isSessionGrant = isFolderGrant || isCommandGrant;
+  setText('#approval-title', isFolderGrant ? 'Folder access requested' : isCommandGrant ? 'Command execution requested' : 'Approval required');
   setText('#approval-tool', approval.tool || 'tool');
   const riskEl = $('#approval-risk');
   if (riskEl) {
@@ -1264,14 +1266,16 @@ function renderApprovalBanner(task, loading = false) {
   if (onceBtn) {
     onceBtn.textContent = isFolderGrant
       ? `Grant ${approval.requestedAccess === 'rw' ? 'read/write' : 'read-only'} for session`
-      : 'Allow once';
+      : isCommandGrant
+        ? 'Enable sandboxed commands for session'
+        : 'Allow once';
   }
   const alwaysBtn = $('#approval-always');
-  if (alwaysBtn) alwaysBtn.classList.toggle('hidden', isFolderGrant);
+  if (alwaysBtn) alwaysBtn.classList.toggle('hidden', isSessionGrant);
   const patBtn = $('#approval-always-pattern');
   if (patBtn) {
     const suggested = approval.suggestedPattern;
-    patBtn.classList.toggle('hidden', isFolderGrant || !suggested?.label);
+    patBtn.classList.toggle('hidden', isSessionGrant || !suggested?.label);
     if (suggested?.label) patBtn.textContent = `Allow "${suggested.label}"`;
   }
   const targetText = approval.target || (approval.args && Object.keys(approval.args).length ? JSON.stringify(approval.args).slice(0, 220) : '');
@@ -1286,6 +1290,7 @@ async function resolveApprovalAction(task, decision) {
   if (!task || !task.pendingApproval || approvalBusy || actionBusy) return false;
   if (!['once', 'always', 'always_pattern', 'deny'].includes(decision)) return false;
   const isFolderGrant = task.pendingApproval.kind === 'folder_grant';
+  const isCommandGrant = task.pendingApproval.kind === 'command_grant';
   const requestedAccess = task.pendingApproval.requestedAccess;
   approvalBusy = true;
   renderApprovalBanner(task, false);
@@ -1309,12 +1314,19 @@ async function resolveApprovalAction(task, decision) {
           always_pattern: `Folder access granted for this session — resuming.`,
           deny: 'Folder access denied — resuming with feedback.',
         }
-      : {
-          once: 'Allowed once — resuming.',
-          always: 'This exact call is allowed for this chat — resuming.',
-          always_pattern: 'Allowed matching pattern for this chat — resuming.',
-          deny: 'Tool call denied — resuming with feedback.',
-        };
+      : isCommandGrant
+        ? {
+            once: 'Sandboxed command execution enabled (network: off) — resuming.',
+            always: 'Sandboxed command execution enabled (network: off) — resuming.',
+            always_pattern: 'Sandboxed command execution enabled (network: off) — resuming.',
+            deny: 'Command execution denied — resuming with feedback.',
+          }
+        : {
+            once: 'Allowed once — resuming.',
+            always: 'This exact call is allowed for this chat — resuming.',
+            always_pattern: 'Allowed matching pattern for this chat — resuming.',
+            deny: 'Tool call denied — resuming with feedback.',
+          };
     toast(labels[decision] || 'Approval recorded.');
     await refresh();
     return true;

@@ -833,7 +833,7 @@ function renderFilePreview() {
   if (!$('#file-preview')) return;
   const selPath = fileSelections.get(selectedId);
   let file = selectedData?.files?.find(f => f.path === selPath);
-  if (!file && typeof selPath === 'string' && selPath.startsWith('@extra/') && selectedData) {
+  if (!file && typeof selPath === 'string' && (selPath.startsWith('@extra/') || selPath.startsWith('@artifacts/')) && selectedData) {
     selectedData.files = Array.isArray(selectedData.files) ? selectedData.files : [];
     file = { path: selPath, content: null, omitted: true };
     selectedData.files.push(file);

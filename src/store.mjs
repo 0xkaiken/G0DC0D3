@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, chmodSync, openSync, closeSync, writeFileSync, readFileSync, unlinkSync, fsyncSync, linkSync, realpathSync } from 'node:fs';
+import { mkdirSync, chmodSync, openSync, closeSync, writeFileSync, readFileSync, unlinkSync, fsyncSync, linkSync, realpathSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -641,6 +641,10 @@ export class Store {
         if (child?.id && child.id !== taskId) this._purgeSingleTaskRows(child.id);
       }
       this._purgeSingleTaskRows(taskId);
+      const safeArtId = String(taskId || '').replace(/[^a-zA-Z0-9._-]/g, '');
+      if (safeArtId && this.dataDir) {
+        try { rmSync(join(this.dataDir, 'artifacts', safeArtId), { recursive: true, force: true }); } catch {}
+      }
       return { deleted: true, task };
     });
   }

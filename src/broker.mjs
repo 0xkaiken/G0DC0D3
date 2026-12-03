@@ -11,6 +11,7 @@ import { loadMcpServers, probeMcpServer, callMcpServerTool } from './mcp-registr
 import {
   resolveTaskTargetRoot,
   parseExtraDirRef,
+  parseArtifactsRef,
   verifyDirectoryIdentity,
   classifyBoundaryError,
 } from './workspace-grants.mjs';
@@ -692,7 +693,7 @@ export class Broker {
       return { ok: true, files };
     }
     if (call.name === 'repo.read') {
-      const targetScope = await resolveTaskTargetRoot(task, call.args.path, { writing: false });
+      const targetScope = await resolveTaskTargetRoot(task, call.args.path, { writing: false, dataDir: this.store?.dataDir });
       const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
       const imgMime = IMAGE_EXT_MIME.get(path.extname(inspected.target).toLowerCase());
       if (imgMime) {
@@ -757,11 +758,11 @@ export class Broker {
       return { ok: true, path: call.args.path, content: text.slice(offset, end), sha256: sha256(data), offset, totalChars: text.length, nextOffset: end < text.length ? end : null, truncated: offset > 0 || end < text.length };
     }
     if (call.name === 'repo.search') {
-      const targetScope = await resolveTaskTargetRoot(task, call.args.path || '', { writing: false });
+      const targetScope = await resolveTaskTargetRoot(task, call.args.path || '', { writing: false, dataDir: this.store?.dataDir });
       const searchScope = targetScope.relPath ? await scopedSearchPath(targetScope.root, targetScope.relPath) : null;
       const globMatcher = call.args.glob ? compileGlob(call.args.glob) : null;
       const snapshot = await snapshotWorkspace(targetScope.root, { expectedRoot: targetScope.root });
-      const prefix = targetScope.isExtra ? `@extra/${targetScope.grant.alias}/` : '';
+      const prefix = targetScope.isArtifacts ? '@artifacts/' : (targetScope.isExtra ? `@extra/${targetScope.grant.alias}/` : '');
       const files = snapshot.files.filter(file => file.content !== null
         && (!searchScope || !searchScope.normalized || (searchScope.isDir ? (file.path === searchScope.normalized || file.path.startsWith(searchScope.normalized + '/')) : file.path === searchScope.normalized))
         && (!globMatcher || globMatcher(file.path)))
@@ -783,18 +784,19 @@ export class Broker {
     }
     if (call.name === 'repo.glob') {
       const rawPattern = String(call.args.pattern || '').trim();
+      const artRef = parseArtifactsRef(rawPattern);
       const extraRef = parseExtraDirRef(rawPattern);
-      const isExternalPattern = Boolean(extraRef) || rawPattern.startsWith('~/') || path.isAbsolute(rawPattern);
+      const isExternalPattern = Boolean(artRef) || Boolean(extraRef) || rawPattern.startsWith('~/') || path.isAbsolute(rawPattern);
       let globRoot = task.workspace;
       let globPattern = rawPattern || '**/*';
       let prefix = '';
       if (isExternalPattern) {
-        const targetScope = await resolveTaskTargetRoot(task, rawPattern, { writing: false });
+        const targetScope = await resolveTaskTargetRoot(task, rawPattern, { writing: false, dataDir: this.store?.dataDir });
         globRoot = targetScope.root;
         globPattern = targetScope.relPath || '**/*';
-        prefix = targetScope.isExtra ? `@extra/${targetScope.grant.alias}/` : '';
+        prefix = targetScope.isArtifacts ? '@artifacts/' : (targetScope.isExtra ? `@extra/${targetScope.grant.alias}/` : '');
       } else {
-        await resolveTaskTargetRoot(task, '', { writing: false });
+        await resolveTaskTargetRoot(task, '', { writing: false, dataDir: this.store?.dataDir });
       }
       const matcher = compileGlob(globPattern);
       const { files, truncated } = await globWorkspace(globRoot, matcher, { limit: call.args.limit ?? 200, expectedRoot: globRoot });
@@ -1026,7 +1028,7 @@ export class Broker {
         result = await this._runReadOnly(task, taskId, call, { signal, outbound });
       } else if (call.name === 'repo.write' || call.name === 'repo.patch') {
         if (call.name === 'repo.write' && (typeof call.args.content !== 'string' || call.args.content.includes('\0') || Buffer.byteLength(call.args.content) > MAX_TEXT_FILE_BYTES)) throw error('INVALID_TOOL', 'Write content must be a UTF-8 text string without NUL bytes up to 1 MiB.');
-        const targetScope = await resolveTaskTargetRoot(task, call.args.path, { writing: true });
+        const targetScope = await resolveTaskTargetRoot(task, call.args.path, { writing: true, dataDir: this.store?.dataDir });
         const inspected = await scopedPath(targetScope.root, targetScope.relPath, { writing: true, withStat: true });
         const target = inspected.target;
         const previous = await readBoundedFile(target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
@@ -1052,7 +1054,7 @@ export class Broker {
           const handle = await fs.open(temporary, 'wx', previousMode);
           try { await handle.writeFile(content); await handle.chmod(previousMode); await handle.sync(); } finally { await handle.close(); }
           this.assertCurrent(taskId, epoch, signal);
-          const recheckScope = await resolveTaskTargetRoot(this.store.requireTask(taskId), call.args.path, { writing: true });
+          const recheckScope = await resolveTaskTargetRoot(this.store.requireTask(taskId), call.args.path, { writing: true, dataDir: this.store?.dataDir });
           const beforeWrite = await scopedPath(recheckScope.root, recheckScope.relPath, { writing: true, withStat: true });
           const immediatelyBefore = await readBoundedFile(target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: beforeWrite.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
           if ((immediatelyBefore === null ? null : sha256(immediatelyBefore)) !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed during write preparation.');
@@ -1069,7 +1071,7 @@ export class Broker {
           result = { ok: true, path: call.args.path, sha256: operation.postHash, bytes: Buffer.byteLength(content), ...(diagnostics?.length ? { diagnostics } : {}) };
         } finally { await fs.unlink(temporary).catch(() => {}); }
       } else if (call.name === 'repo.delete') {
-        const targetScope = await resolveTaskTargetRoot(task, call.args.path, { writing: true });
+        const targetScope = await resolveTaskTargetRoot(task, call.args.path, { writing: true, dataDir: this.store?.dataDir });
         const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
         const previous = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
         const preHash = sha256(previous);
@@ -1078,7 +1080,7 @@ export class Broker {
         operation.postHash = null;
         this.store.putOperation(operation);
         this.assertCurrent(taskId, epoch, signal);
-        const recheckScope = await resolveTaskTargetRoot(this.store.requireTask(taskId), call.args.path, { writing: true });
+        const recheckScope = await resolveTaskTargetRoot(this.store.requireTask(taskId), call.args.path, { writing: true, dataDir: this.store?.dataDir });
         const beforeDelete = await scopedPath(recheckScope.root, recheckScope.relPath, { withStat: true });
         const immediatelyBefore = await readBoundedFile(beforeDelete.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: beforeDelete.stat });
         if (sha256(immediatelyBefore) !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed during delete preparation.');
@@ -1232,10 +1234,10 @@ export class Broker {
           if (!rawPath) {
             result = { ok: false, error: { code: 'INVALID_TOOL', message: `ui.open target="${target}" requires a file path.` } };
           } else {
-            const targetScope = await resolveTaskTargetRoot(task, rawPath, { writing: false });
+            const targetScope = await resolveTaskTargetRoot(task, rawPath, { writing: false, dataDir: this.store?.dataDir });
             const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
             const cleanedRel = targetScope.relPath.replace(/^(?:\.\/)+/, '');
-            const relative = targetScope.isExtra ? `@extra/${targetScope.grant.alias}/${cleanedRel}` : cleanedRel;
+            const relative = targetScope.isArtifacts ? `@artifacts/${cleanedRel}` : (targetScope.isExtra ? `@extra/${targetScope.grant.alias}/${cleanedRel}` : cleanedRel);
             if (!inspected?.stat || !inspected.stat.isFile()) {
               result = { ok: false, error: { code: 'ENOENT', message: `File not found: ${relative}` } };
             } else {
