@@ -61,14 +61,14 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     });
     return true;
   }
-  if (req.method === 'POST' && url.pathname === '/api/router/preview') { send(res, 200, await runtime.previewUltraRoute(await readBody(req))); return true; }
+  if (req.method === 'POST' && url.pathname === '/api/router/preview') { send(res, 200, await runtime.previewUltraRoute(await readBody(req, 12 * 1024 * 1024))); return true; }
   if (req.method === 'DELETE' && url.pathname === '/api/router/reset') {
     await readOptionalBody(req);
     runtime.resetRouter();
     send(res, 200, await runtime.getRouterState());
     return true;
   }
-  if (req.method === 'POST' && url.pathname === '/api/metacognition/forge') { send(res, 200, await runtime.forgeMetapromptPreview(await readBody(req))); return true; }
+  if (req.method === 'POST' && url.pathname === '/api/metacognition/forge') { send(res, 200, await runtime.forgeMetapromptPreview(await readBody(req, 4 * 1024 * 1024))); return true; }
   if (req.method === 'GET' && url.pathname === '/api/hypertuner') {
     send(res, 200, runtime.getHyperTuner());
     return true;

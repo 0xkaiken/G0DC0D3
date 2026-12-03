@@ -43,20 +43,34 @@ export function resolveContextByteLimit(provider, task = null) {
     || provider?.contextWindow
     || 0
   );
+  let baseLimit;
   if (!Number.isFinite(ctxWin) || ctxWin <= 0) {
     const modelHint = String(provider?.model || provider?.id || '');
-    if (modelHint && HIGH_CONTEXT_CLOUD_MODEL_RE.test(modelHint)) {
-      return 256 * 1024;
+    baseLimit = (modelHint && HIGH_CONTEXT_CLOUD_MODEL_RE.test(modelHint))
+      ? 256 * 1024
+      : DEFAULT_CONTEXT_BYTE_LIMIT;
+  } else if (ctxWin <= 16384) baseLimit = 28 * 1024;
+  else if (ctxWin <= 32768) baseLimit = 48 * 1024;
+  else if (ctxWin <= 65536) baseLimit = 96 * 1024;
+  else if (ctxWin <= 131072) baseLimit = 160 * 1024;
+  else if (ctxWin <= 270000) baseLimit = 256 * 1024;
+  else if (ctxWin <= 520000) baseLimit = 384 * 1024;
+  else baseLimit = 768 * 1024;
+
+  // When a non-fixture task carries a large user paste or <attached_file> payload,
+  // dynamically expand the byte budget up to the model's safe context ceiling so valid
+  // 100k–500k pastes never fail with a false CONTEXT_LIMIT error.
+  if (task) {
+    const objLen = typeof task.objective === 'string' ? task.objective.length : 0;
+    const hasAttached = (typeof task.objective === 'string' && task.objective.includes('<attached_file '))
+      || (Array.isArray(task.followups) && task.followups.some(f => typeof f?.message === 'string' && (f.message.length > 64 * 1024 || f.message.includes('<attached_file '))));
+    if (objLen > 64 * 1024 || hasAttached) {
+      const effectiveCtx = (Number.isFinite(ctxWin) && ctxWin > 0) ? ctxWin : 200000;
+      const expandedCap = Math.min(1536 * 1024, Math.floor(effectiveCtx * 3.2));
+      return Math.max(baseLimit, expandedCap);
     }
-    return DEFAULT_CONTEXT_BYTE_LIMIT;
   }
-  if (ctxWin <= 16384) return 28 * 1024;
-  if (ctxWin <= 32768) return 48 * 1024;
-  if (ctxWin <= 65536) return 96 * 1024;
-  if (ctxWin <= 131072) return 160 * 1024;
-  if (ctxWin <= 270000) return 256 * 1024;
-  if (ctxWin <= 520000) return 384 * 1024;
-  return 768 * 1024;
+  return baseLimit;
 }
 
 /**

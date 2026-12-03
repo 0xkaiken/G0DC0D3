@@ -890,9 +890,10 @@ export class Broker {
       const res = await this.browser.screenshot(taskId, call.args, { signal });
       if (!res?.ok) return res;
       let artifactPath;
+      const shot = this.browser.getLatestScreenshot?.(taskId);
+      const isEphemeral = Boolean(outbound?.privacy?.ephemeralSession);
       try {
-        const shot = this.browser.getLatestScreenshot?.(taskId);
-        if (shot?.buffer && shot.buffer.byteLength > 0 && this.store?.dataDir) {
+        if (!isEphemeral && shot?.buffer && shot.buffer.byteLength > 0 && this.store?.dataDir) {
           const artScope = await resolveTaskTargetRoot(task, '@artifacts/browser-screenshot.png', { writing: true, dataDir: this.store.dataDir });
           const artTarget = path.join(artScope.root, artScope.relPath);
           await fs.mkdir(path.dirname(artTarget), { recursive: true });
@@ -900,9 +901,10 @@ export class Broker {
           artifactPath = '@artifacts/browser-screenshot.png';
         }
       } catch {}
-      const supportsVision = typeof this.providerSupportsVision === 'function'
+      const shotFitsVision = Boolean(shot?.buffer && shot.buffer.byteLength > 0 && shot.buffer.byteLength <= 2 * 1024 * 1024);
+      const supportsVision = (typeof this.providerSupportsVision === 'function'
         ? this.providerSupportsVision(task.providerId)
-        : true;
+        : true) && shotFitsVision;
       const note = supportsVision
         ? `Image is attached directly to your next turn as a visual observation${artifactPath ? ` (also saved to ${artifactPath})` : ''}. Do not call repo.read on screenshotUrl.`
         : `Screenshot captured for the user's live viewer${artifactPath ? ` (saved to ${artifactPath})` : ''}. Your active model is text-only and cannot view images — use browser.snapshot or browser.eval to inspect page text and DOM instead of taking more screenshots.`;

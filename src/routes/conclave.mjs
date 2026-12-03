@@ -36,7 +36,7 @@ export async function handleConclaveRoutes({ req, res, url, readBody, send, runt
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/conclave/run') {
-    const body = await readBody(req);
+    const body = await readBody(req, 4 * 1024 * 1024);
     let taskId = typeof body.taskId === 'string' && body.taskId.trim() ? body.taskId.trim() : null;
     let recordUserMessage = true;
     if (!taskId) {

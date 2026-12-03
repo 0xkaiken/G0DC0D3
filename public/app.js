@@ -463,11 +463,24 @@ function saveComposerDraft(key, text) {
     composerDrafts.delete(oldest);
     composerDraftTimes.delete(oldest);
   }
-  try {
-    if (composerDrafts.size) localStorage.setItem('g0dc0d3.drafts.v1', JSON.stringify([...composerDrafts].map(([key, text]) => ({ key, text, savedAt: composerDraftTimes.get(key) }))));
-    else localStorage.removeItem('g0dc0d3.drafts.v1');
-    draftStorageAvailable = true;
-  } catch { draftStorageAvailable = false; }
+  let saved = false;
+  while (!saved) {
+    try {
+      if (composerDrafts.size) localStorage.setItem('g0dc0d3.drafts.v1', JSON.stringify([...composerDrafts].map(([k, t]) => ({ key: k, text: t, savedAt: composerDraftTimes.get(k) }))));
+      else localStorage.removeItem('g0dc0d3.drafts.v1');
+      draftStorageAvailable = true;
+      saved = true;
+    } catch {
+      if (composerDrafts.size > 1) {
+        const oldest = composerDrafts.keys().next().value;
+        composerDrafts.delete(oldest);
+        composerDraftTimes.delete(oldest);
+      } else {
+        draftStorageAvailable = false;
+        break;
+      }
+    }
+  }
 }
 const composerProviderDrafts = new Map();
 const composerErrors = new Map();

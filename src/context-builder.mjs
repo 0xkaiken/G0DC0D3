@@ -712,12 +712,18 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     }
   }
   // Exclude abandoned/refused message replies that immediately preceded a CONTENT_RESTRICTION switch
-  // so fallback models start clean instead of recycling truncated/declined HTML from a prior model.
+  // or refusal retry so fallback models start clean instead of recycling truncated/declined HTML.
+  const isRefusalDiag = d => d === 'content_restriction' || d === 'refusal';
   const rejectedResponseIndices = new Set();
   for (let i = 0; i < recent.length; i++) {
     const ev = recent[i];
-    const isContentSwitch = (ev?.type === 'model.switched' && (ev.data?.reason === 'CONTENT_RESTRICTION' || ev.data?.code === 'CONTENT_RESTRICTION'))
-      || (ev?.type === 'overseer.judged' && ev.data?.isRefusal === true);
+    const isContentSwitch =
+      (ev?.type === 'model.switched' && (ev.data?.reason === 'CONTENT_RESTRICTION' || ev.data?.code === 'CONTENT_RESTRICTION' || isRefusalDiag(ev.data?.diagnosis)))
+      || (ev?.type === 'recovery.started' && (isRefusalDiag(ev.data?.diagnosis) || ev.data?.incident?.code === 'CONTENT_RESTRICTION' || ev.data?.triggerCode === 'CONTENT_RESTRICTION'))
+      || ev?.type === 'reframe.applied'
+      || ev?.type === 'routing.reframe_retry'
+      || (ev?.type === 'overseer.judged' && ev.data?.isRefusal === true)
+      || (ev?.type === 'overseer.audited' && ev.data?.verdict === 'needs_work');
     if (!isContentSwitch) continue;
     for (let j = i - 1; j >= 0; j--) {
       const prev = recent[j];
@@ -754,7 +760,8 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
       };
       evBytes = size(compacted);
     }
-    if (evBytes > 36 * 1024 && !isParentOfIncludedTools) continue;
+    const isUserMessageEvent = event.type === 'user.message' || event.type === 'code.intent';
+    if (evBytes > 36 * 1024 && !isParentOfIncludedTools && !isUserMessageEvent) continue;
     if (approxBytes + evBytes + 1 > byteLimit - 2048) continue;
     context.history.unshift(compacted);
     if (event.type === 'tool.completed') {

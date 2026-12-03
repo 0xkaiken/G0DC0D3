@@ -93,7 +93,12 @@ export class Runtime {
       }
     });
     this.broker = new Broker({ store: this.store, evaluator: this.evaluator, faultInjector, memory: this.memory, browser: browserPool });
-    this.broker.providerSupportsVision = (providerId) => this.providers.get(providerId)?.modelMetadata?.supportsVision !== false;
+    this.broker.providerSupportsVision = (providerId) => {
+      const p = this.selectedProvider?.(providerId, 'conversation') || this.providers.get(providerId) || this.catalog?.get?.(providerId);
+      if (!p) return false;
+      if (p.modelMetadata?.supportsVision === false) return false;
+      return p.kind === 'http' || p.id === 'codex-cli' || p.id === 'antigravity-cli' || p.modelMetadata?.supportsVision === true;
+    };
     this.runs = new Map();
     this.closed = false;
     this.sourceChanges = new SourceChanges(this);

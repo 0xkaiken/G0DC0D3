@@ -1503,15 +1503,16 @@ function composeOutgoingMessage(message) {
     const sep = blocks.length ? 2 : 0;
     const overhead = sep + header.length + footer.length;
     if (budget <= overhead) break;
+    const rawContent = String(f.content || '').replace(/<\/attached_file>/gi, '<\\/attached_file>');
     const avail = budget - overhead;
     const truncTag = '\n[…truncated to fit message budget…]';
     let body;
-    if (f.content.length <= avail) {
-      body = f.content;
+    if (rawContent.length <= avail) {
+      body = rawContent;
     } else if (avail > truncTag.length) {
-      body = f.content.slice(0, avail - truncTag.length) + truncTag;
+      body = rawContent.slice(0, avail - truncTag.length) + truncTag;
     } else {
-      body = f.content.slice(0, avail);
+      body = rawContent.slice(0, avail);
     }
     blocks.push(`${header}${body}${footer}`);
     budget = Math.max(0, budget - overhead - body.length);

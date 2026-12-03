@@ -179,7 +179,7 @@ function taskSummary(task,runtime) {
 const DISPLAY_TEXT_KEYS = new Set(['text', 'message', 'thinking']);
 function displayValue(value, depth = 0, key = '') {
   if (typeof value === 'string') {
-    const limit = DISPLAY_TEXT_KEYS.has(key) ? 200000 : 32000;
+    const limit = DISPLAY_TEXT_KEYS.has(key) ? 520000 : 32000;
     return value.length > limit ? value.slice(0, limit) + '\n[Display truncated; export the task for full evidence.]' : value;
   }
   if (depth > 12) return '[Display depth limit]';
@@ -334,7 +334,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if(url.pathname.startsWith('/api/') && !session.accepts(req))return send(res,401,{error:'Open the private launch link printed by this runtime, or use the native app.',code:'SESSION_REQUIRED'});
       const handoff = url.pathname.match(/^\/api\/conversations\/([^/]+)\/(repository|build-intent)$/);
       if (handoff && req.method === 'POST') {
-        const [, id, action] = handoff, body = await readBody(req);
+        const [, id, action] = handoff, body = await readBody(req, 4 * 1024 * 1024);
         if (action === 'repository') return send(res, 200, await worktrees.attach(id, body.repository));
         const task = worktrees.buildIntent(id, body.message, body.messageId);
         return send(res, 200, { task: publicTask(task, runtime) });
@@ -354,7 +354,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         if(req.method==='GET' && action==='file') return send(res,200,await worktrees.file(id,url.searchParams.get('path')));
         if(req.method==='GET' && action==='progress') return send(res,200,worktrees.progress(id,url.searchParams.get('after')));
         if(req.method==='POST' && (action==='build-preview' || action==='build')) {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           await loadSelected(body.providerIds);
           return send(res,200,await (action==='build' ? worktrees.build(id,body) : worktrees.preview(id,body)));
         }
@@ -454,7 +454,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, { name: mcpName, ...(await probeMcpServer(target, 4000, { privacy: runtime.outboundOptions().privacy })) });
         }
         if (!mcpAction && req.method === 'PATCH') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const server = await updateMcpServer(dataDir, mcpName, body);
           return send(res, 200, { server: redactMcpServerForApi(server), servers: Object.values(await loadMcpServers(dataDir)).map(redactMcpServerForApi) });
         }
@@ -546,7 +546,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         const body=await readBody(req, 8 * 1024 * 1024);
         if(typeof body.dataBase64!=='string'||!body.dataBase64.trim())throw Object.assign(new Error('Provide base64 file data.'),{status:400,code:'INVALID_ATTACHMENT'});
         const raw=Buffer.from(body.dataBase64,'base64');
-        const extracted=extractPdfText(raw);
+        const extracted=extractPdfText(raw, 400000);
         return send(res,200,{...extracted,name:String(body.name||'document.pdf').slice(0,120)});
       }
       if(req.method==='POST' && url.pathname==='/api/conversations') {
@@ -631,7 +631,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         return send(res,201,{task:publicTask(runtime.getTask(task.id),runtime)});
       }
       if(req.method==='POST' && url.pathname==='/api/tasks') {
-        const body=await readBody(req);
+        const body=await readBody(req, 12 * 1024 * 1024);
         const workflowName=body.workflow||null;
         if(body.workflow) {
           const preset=resolveWorkflow(body.workflow);
@@ -724,7 +724,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if (url.pathname === '/api/workspace-directories') {
         if (req.method === 'GET') return send(res, 200, { directories: runtime.getSavedDirectories() });
         if (req.method === 'POST') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           return send(res, 201, await runtime.addSavedDirectory(body));
         }
       }
@@ -828,13 +828,13 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         if (req.method === 'POST' && subAction === 'steer') {
           if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const result = await runtime.queueWorkerSteer(id, body.workerId || 'orchestrator', body.message || '');
           return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
         }
         if (req.method === 'POST' && subAction === 'run') {
           if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const started = runtime.startConclaveRun(id, body, { recordUserMessage: true });
           return send(res, 202, { ok: true, task: publicTask(started.task, runtime), mode: started.mode, agents: started.agents, conclave: runtime.getConclaveState(id) });
         }
@@ -889,17 +889,17 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, await runtime.broker.browser.getGrounding(taskId));
         }
         if (req.method === 'POST' && sub === 'takeover') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const status = runtime.broker.browser.setTakeover(taskId, Boolean(body.active));
           return send(res, 200, status);
         }
         if (req.method === 'POST' && sub === 'interact') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const result = await runtime.broker.browser.interact(taskId, body, runtime.outboundOptions());
           return send(res, 200, result);
         }
         if (req.method === 'POST' && sub === 'qa-preview') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const rawUrl = String(body.url || '').trim();
           let parsed;
           try { parsed = new URL(rawUrl, `http://${expectedHost}`); }
@@ -911,7 +911,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, report);
         }
         if (req.method === 'POST' && sub === 'mode') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           if (typeof body.visibleWindow !== 'boolean') {
             throw Object.assign(new Error('visibleWindow must be a boolean.'), { status: 400, code: 'INVALID_BROWSER_MODE' });
           }
@@ -920,7 +920,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, status);
         }
         if (req.method === 'POST' && sub === 'screencast') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const status = await runtime.broker.browser.setScreencastWatching(taskId, Boolean(body.active));
           return send(res, 200, status);
         }
@@ -939,7 +939,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, { boundary: runtime.getTaskBoundary(id) });
         }
         if(action==='workspace-grants' && req.method==='POST') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const result = await runtime.grantExtraDirectory(id, body);
           return send(res, 201, { task: publicTask(result.task, runtime), grant: result.grant, boundary: runtime.getTaskBoundary(id) });
         }
@@ -1188,7 +1188,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             }
             return { path: file.path, sha256: file.sha256, bytes: file.bytes ?? fileBytes, content: null, omitted: true };
           });
-          return send(res,200,{task:publicTask(task,runtime),crew:crewSummary,crewBusy:crewBusyNow,sourceApplications:sourceApps,events:displayOutcomes(runtime.getRecentEvents(id,200)).map(value=>displayValue(value)),eventCount:task.eventSeq,displayLimits:{events:200,stringCharacters:32000,messageCharacters:200000,exportUrl:`/api/tasks/${id}/export`},operations:runtime.getOperations(id).slice(-100).map(value=>displayValue(value)),files:responseFiles,diff:diffList,workspaceExpired,...(snapshotWarning?{snapshotWarning}:{})});
+          return send(res,200,{task:publicTask(task,runtime),crew:crewSummary,crewBusy:crewBusyNow,sourceApplications:sourceApps,events:displayOutcomes(runtime.getRecentEvents(id,200)).map(value=>displayValue(value)),eventCount:task.eventSeq,displayLimits:{events:200,stringCharacters:32000,messageCharacters:520000,exportUrl:`/api/tasks/${id}/export`},operations:runtime.getOperations(id).slice(-100).map(value=>displayValue(value)),files:responseFiles,diff:diffList,workspaceExpired,...(snapshotWarning?{snapshotWarning}:{})});
         }
         if(req.method==='DELETE'&&!action) {
           await readBody(req);
@@ -1245,7 +1245,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,200,{task:publicTask(runtime.updateGeneration(id,await readBody(req)),runtime)});
         }
         if(req.method==='POST'&&action==='rewind') {
-          const body=await readBody(req, 512 * 1024);
+          const body=await readBody(req, 4 * 1024 * 1024);
           if (!Object.hasOwn(body,'messageId') && !Object.hasOwn(body,'revision') && !Object.hasOwn(body,'regenerate') && !Object.hasOwn(body,'message')) {
             if (Object.keys(body).some(key=>!['hash','steps'].includes(key))) throw Object.assign(new Error('Unknown checkpoint rewind field.'),{status:400});
             const opts=body.hash!==undefined?{hash:body.hash}:{steps:body.steps===undefined?1:body.steps};

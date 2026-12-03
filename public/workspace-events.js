@@ -497,7 +497,8 @@ document.addEventListener('click', (event) => {
   const saveTurnSkillBtn = event.target.closest('[data-save-turn-skill]');
   if (saveTurnSkillBtn && selectedData?.task) {
     const msgEl = saveTurnSkillBtn.closest('.message-assistant');
-    const msgText = msgEl?.querySelector('.copy-response[data-copy-text]')?.dataset.copyText || msgEl?.querySelector('.message-body')?.innerText || '';
+    const copyEl = msgEl?.querySelector('.copy-response[data-copy-text], .copy-response[data-copy-key]');
+    const msgText = copyEl?.dataset.copyText || (copyEl?.dataset.copyKey ? window.__copyTextStore?.get(copyEl.dataset.copyKey) : '') || msgEl?.querySelector('.message-body')?.innerText || '';
     const stripMd = s => String(s || '').replace(/^#+\s*/, '').replace(/[*_`~]/g, '').replace(/\s+/g, ' ').trim();
     const firstHeading = msgText.split('\n').map(stripMd).find(Boolean) || '';
     const taskTitleClean = stripMd(selectedData.task.title || '');
@@ -857,11 +858,12 @@ document.addEventListener('click', event => {
   if (diffItem) { changeSelections.set(selectedId, diffItem.dataset.selectDiff); renderChanges(selectedData?.diff || []); return; }
   const viewChange = event.target.closest('[data-view-change]');
   if (viewChange) { changeSelections.set(selectedId, viewChange.dataset.viewChange); $$('.workspace-tab').find(tab => tab.dataset.tab === 'changes')?.click(); return; }
-  const copyBtn = event.target.closest('[data-copy-text]');
+  const copyBtn = event.target.closest('[data-copy-text], [data-copy-key]');
   if (copyBtn) {
     if (!copyBtn.dataset.origHtml) copyBtn.dataset.origHtml = copyBtn.innerHTML;
     const isIconOnly = Boolean(copyBtn.querySelector('svg')) && !copyBtn.textContent.trim();
-    navigator.clipboard.writeText(copyBtn.dataset.copyText).then(() => {
+    const copyVal = copyBtn.dataset.copyText ?? window.__copyTextStore?.get(copyBtn.dataset.copyKey) ?? '';
+    navigator.clipboard.writeText(copyVal).then(() => {
       copyBtn.classList.add('copied');
       if (isIconOnly) {
         copyBtn.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -1070,20 +1072,45 @@ $('#composer-input')?.addEventListener('paste', event => {
   const lineCount = pasted.split(/\r?\n/).length;
   if (pasted.length > 4000 || lineCount >= 80) {
     event.preventDefault();
+    if (composerFileAttachments.length >= 6) {
+      toast('Up to 6 document/paste attachments per message.');
+      return;
+    }
     let text = pasted;
-    if (text.length > 480000) text = text.slice(0, 480000) + '\n[…truncated at 480,000 chars…]';
-    const existingPastes = composerFileAttachments.filter(f => /^pasted-\d+\.txt$/i.test(f.name)).length;
+    const wasTruncated = text.length > 480000;
+    if (wasTruncated) text = text.slice(0, 480000) + '\n[…truncated at 480,000 chars…]';
+    const maxPasteIdx = composerFileAttachments.reduce((max, f) => {
+      const m = /^pasted-(\d+)\.txt$/i.exec(f.name || '');
+      return m ? Math.max(max, Number(m[1])) : max;
+    }, 0);
     const kb = Math.max(0.1, text.length / 1024).toFixed(1);
     composerFileAttachments.push({
-      name: `pasted-${existingPastes + 1}.txt`,
+      name: `pasted-${maxPasteIdx + 1}.txt`,
       content: text,
       meta: `${lineCount.toLocaleString()} lines · ${kb} KB`,
     });
     renderComposerAttachments();
-    if (typeof syncComposer === 'function') syncComposer();
-    toast(`Attached long paste (${lineCount.toLocaleString()} lines · ${kb} KB).`);
+    renderComposer();
+    toast(`Attached long paste (${lineCount.toLocaleString()} lines · ${kb} KB${wasTruncated ? ' · truncated at 480k chars' : ''}).`);
   }
 });
+$('#timeline')?.addEventListener('toggle', event => {
+  const details = event.target;
+  if (!(details instanceof HTMLDetailsElement) || !details.open) return;
+  const lazyKey = details.dataset.lazyFileDisclosure;
+  if (!lazyKey) return;
+  const fullText = window.__lazyFileBodies?.get(lazyKey);
+  if (typeof fullText !== 'string') return;
+  const pre = details.querySelector('pre.message-file-body');
+  if (pre && !pre.textContent) {
+    pre.textContent = fullText;
+    return;
+  }
+  const div = details.querySelector('div.message-full');
+  if (div && !div.innerHTML) {
+    div.innerHTML = formatMessageBody(fullText);
+  }
+}, true);
 $('#composer-form')?.addEventListener('dragover', event => {
   if ([...(event.dataTransfer?.types || [])].includes('Files')) {
     event.preventDefault();

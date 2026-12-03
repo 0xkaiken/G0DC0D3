@@ -131,6 +131,7 @@ export function evaluateTurnProgress(rawState, {
     next.identicalSignatureTurns = prev.lastActionSignature === actionSignature ? prev.identicalSignatureTurns + 1 : 1;
     next.lastActionSignature = actionSignature;
     next.noArtifactTurns = explicitArtifactWrite ? 0 : prev.noArtifactTurns + 1;
+    if (explicitArtifactWrite) next.noArtifactCoachCount = 0;
     if (hasNewObservation) {
       next.noNewObservationTurns = 0;
       next.lastProgressKind = 'observation';
@@ -259,7 +260,9 @@ export function decideTurnAction({
 
   // 3. Bounded research-loop guard: prevent runaway 100+ call inspection/browser loops with zero file writes or replies.
   if (!isFixture && callsSinceSwitch >= 2) {
-    if (state.noArtifactTurns >= 32 && state.noArtifactCoachCount >= 2) {
+    const isReadOnlyMode = task?.workspaceMode === 'live_ro';
+    const stopLimit = isReadOnlyMode ? 48 : 32;
+    if (state.noArtifactTurns >= stopLimit && state.noArtifactCoachCount >= 2) {
       return {
         action: 'stop',
         code: 'NO_PROGRESS',
@@ -299,11 +302,14 @@ export function decideTurnAction({
       const unresolved = completionLedger?.nextUnresolvedStep
         ? ` Next unresolved requirement: ${completionLedger.nextUnresolvedStep}.`
         : '';
+      const directive = isReadOnlyMode
+        ? 'Synthesize your findings and respond directly to the user now (or report what is blocking you).'
+        : 'Stop gathering more references and either write the requested deliverable to the workspace now or respond directly to the user explaining what is blocking you.';
       return {
         action: 'coach',
         code: 'NO_ARTIFACT_COACH',
         reason: `${state.noArtifactTurns} consecutive tool turns without workspace changes or user reply; steering toward action.`,
-        guidance: `You have executed ${state.noArtifactTurns} consecutive inspection/research turns without writing any files or replying to the user.${unresolved} Stop gathering more references and either write the requested deliverable to the workspace now or respond directly to the user explaining what is blocking you.`,
+        guidance: `You have executed ${state.noArtifactTurns} consecutive inspection/research turns without writing any files or replying to the user.${unresolved} ${directive}`,
         nextState: {
           ...state,
           noArtifactCoachCount: 1,
