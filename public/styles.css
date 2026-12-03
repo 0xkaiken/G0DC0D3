@@ -2056,6 +2056,28 @@ body.is-loops-view .composer-dock {
   flex-wrap: wrap;
   margin-top: 2px;
 }
+.loops-custom-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  max-width: 440px;
+}
+.loops-custom-url-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-subtle);
+  background: var(--panel-soft);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.loops-custom-url-input:focus {
+  border-color: var(--signal-line);
+  outline: none;
+}
 .loops-rec-cmd-row {
   display: flex;
   align-items: flex-start;

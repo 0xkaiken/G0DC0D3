@@ -415,10 +415,11 @@ export function recommendLocalDreamModels(hardwareProfile, discovered = null, re
   // Index installed models from running local stacks + registered loopback providers
   const installedByKey = new Map();
   for (const stack of runningStacks) {
-    for (const model of (stack.models || [])) {
-      const key = normalizeModelKey(model);
+    for (const rawModel of (stack.models || [])) {
+      const modelName = typeof rawModel === 'string' ? rawModel : (rawModel?.model || rawModel?.id || '');
+      const key = normalizeModelKey(modelName);
       if (key && !installedByKey.has(key)) {
-        installedByKey.set(key, { stackId: stack.id, stackName: stack.name, model, baseUrl: stack.baseUrl });
+        installedByKey.set(key, { stackId: stack.id, stackName: stack.name, model: modelName, baseUrl: stack.baseUrl });
       }
     }
   }

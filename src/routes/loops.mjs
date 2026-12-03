@@ -1,4 +1,6 @@
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
   DREAM_PRESETS,
@@ -12,10 +14,17 @@ async function pathExists(p) {
 
 async function detectInstalledLocalStacks() {
   const isMac = process.platform === 'darwin';
+  const home = os.homedir();
   const ollamaCandidates = isMac
     ? ['/Applications/Ollama.app', '/opt/homebrew/bin/ollama', '/usr/local/bin/ollama']
     : ['/usr/local/bin/ollama', '/usr/bin/ollama'];
   const lmStudioCandidates = isMac ? ['/Applications/LM Studio.app'] : [];
+  const lmsCliCandidates = [
+    path.join(home, '.lmstudio', 'bin', 'lms'),
+    path.join(home, '.cache', 'lm-studio', 'bin', 'lms'),
+    '/opt/homebrew/bin/lms',
+    '/usr/local/bin/lms',
+  ];
   let ollamaPath = null;
   for (const p of ollamaCandidates) {
     if (await pathExists(p)) { ollamaPath = p; break; }
@@ -24,11 +33,17 @@ async function detectInstalledLocalStacks() {
   for (const p of lmStudioCandidates) {
     if (await pathExists(p)) { lmStudioPath = p; break; }
   }
+  let lmsCliPath = null;
+  for (const p of lmsCliCandidates) {
+    if (await pathExists(p)) { lmsCliPath = p; break; }
+  }
   return {
     ollamaInstalled: Boolean(ollamaPath),
     ollamaPath,
     lmStudioInstalled: Boolean(lmStudioPath),
     lmStudioPath,
+    lmsCliInstalled: Boolean(lmsCliPath),
+    lmsCliPath,
   };
 }
 
@@ -40,8 +55,8 @@ function collectDiscoveredModels(discovered, registeredProviders) {
   const seen = new Set();
   for (const stack of (discovered?.stacks || [])) {
     if (!stack?.reachable) continue;
-    for (const model of (stack.models || [])) {
-      const m = String(model || '').trim();
+    for (const rawModel of (stack.models || [])) {
+      const m = String(typeof rawModel === 'string' ? rawModel : (rawModel?.model || rawModel?.id || '')).trim();
       if (!m) continue;
       const key = `${stack.id}:${m.toLowerCase()}`;
       if (seen.has(key) || registeredKeys.has(m.toLowerCase())) continue;
@@ -146,12 +161,13 @@ export async function handleLoopsRoutes({
   }
 
   if (req.method === 'GET' && url.pathname === '/api/dreams/hardware') {
+    const customBaseUrl = String(url.searchParams.get('baseUrl') || '').trim();
     const [hardware, installedStacks] = await Promise.all([
       probeHardwareProfile({ dataDir }),
       detectInstalledLocalStacks(),
     ]);
     const discovered = localProviders
-      ? await localProviders.discover({ privacy: runtime.getPrivacy().settings }).catch(() => null)
+      ? await localProviders.discover({ customBaseUrl, privacy: runtime.getPrivacy().settings }).catch(() => null)
       : null;
     const registered = providers ? [...providers.values()] : [];
     const recommendation = recommendLocalDreamModels(hardware, discovered, registered);
@@ -205,11 +221,40 @@ export async function handleLoopsRoutes({
       return true;
     }
     if (stack === 'lmstudio') {
-      if (!installed.lmStudioInstalled) {
+      if (!installed.lmStudioInstalled && !installed.lmsCliInstalled) {
         throw Object.assign(new Error('LM Studio is not installed in /Applications.'), { status: 400, code: 'LMSTUDIO_NOT_INSTALLED' });
       }
-      spawn('open', ['-a', 'LM Studio'], { detached: true, stdio: 'ignore' }).unref();
-      send(res, 200, { ok: true, stack: 'lmstudio', launched: true, reachable: false });
+      if (installed.lmsCliInstalled) {
+        spawn(installed.lmsCliPath, ['server', 'start'], { detached: true, stdio: 'ignore' }).unref();
+      } else {
+        spawn('open', ['-a', 'LM Studio'], { detached: true, stdio: 'ignore' }).unref();
+      }
+      let reachable = false;
+      for (let i = 0; i < 8; i++) {
+        await new Promise(r => setTimeout(r, 500));
+        try {
+          const r = await fetch('http://127.0.0.1:1234/v1/models', { signal: AbortSignal.timeout(700) });
+          if (r.ok) { reachable = true; break; }
+        } catch {}
+      }
+      const [hardware, discovered] = await Promise.all([
+        probeHardwareProfile({ dataDir }),
+        localProviders ? localProviders.discover({ privacy: runtime.getPrivacy().settings }).catch(() => null) : null,
+      ]);
+      const registered = providers ? [...providers.values()] : [];
+      const recommendation = recommendLocalDreamModels(hardware, discovered, registered);
+      send(res, 200, {
+        ok: true,
+        stack: 'lmstudio',
+        launched: true,
+        usedCli: Boolean(installed.lmsCliInstalled),
+        reachable,
+        recommendation: {
+          ...recommendation,
+          installedStacks: installed,
+          discoveredModels: collectDiscoveredModels(discovered, registered),
+        },
+      });
       return true;
     }
     throw Object.assign(new Error('Unsupported local stack. Choose ollama or lmstudio.'), { status: 400, code: 'INVALID_LOCAL_STACK' });
