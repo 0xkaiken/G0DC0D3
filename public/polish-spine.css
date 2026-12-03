@@ -708,7 +708,7 @@
   transition: border-color .16s ease;
 }
 #live-rail-core {
-  padding: 11px 15px;
+  padding: 10px 14px;
 }
 #live-rail-core:empty {
   display: none;
@@ -718,7 +718,7 @@
 }
 #live-rail-reasoning {
   border-top: 1px solid var(--line-subtle, var(--line));
-  background: color-mix(in srgb, var(--panel-raised, var(--panel-soft)) 45%, transparent);
+  background: color-mix(in srgb, var(--panel-raised, var(--panel-soft)) 30%, transparent);
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded {
   margin: 0;
@@ -727,17 +727,17 @@
   background: transparent;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary {
-  padding: 9px 15px;
+  padding: 8px 14px;
   min-height: 38px;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-body {
   border-top: 1px solid var(--line-subtle, var(--line));
   margin: 0;
-  padding: 10px 15px 12px;
-  background: color-mix(in srgb, var(--bg) 52%, transparent);
+  padding: 10px 14px 12px;
+  background: color-mix(in srgb, var(--bg) 56%, transparent);
 }
 .live-work-rail:has(.thinking-live.is-streaming) {
-  border-color: color-mix(in srgb, var(--signal) 38%, var(--line));
+  border-color: color-mix(in srgb, var(--signal) 34%, var(--line));
 }
 .live-rail-recovery-chip {
   display: inline-flex;
@@ -783,15 +783,19 @@
 .live-viz-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 9px;
+  justify-content: center;
+  gap: 0;
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
   min-height: 26px;
-  font-size: .74rem;
+  padding: 0;
+  font-size: .78rem;
   font-weight: 500;
   color: var(--text-secondary);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-subtle, var(--line));
   border-radius: 999px;
-  background: var(--panel-raised);
+  background: transparent;
 }
 .button.live-viz-btn:hover:not(:disabled) {
   background: var(--signal-surface, var(--panel-raised));

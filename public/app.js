@@ -960,7 +960,7 @@ function renderComposer() {
   else if (task?.sourceBusy || sourceActionBusy) hint = 'Updating source files…';
   else if (isCrewBusy(task)) hint = selectedData?.crew?.status === 'ready' ? 'Review or dismiss the crew candidate to continue.' : selectedData?.crew?.status === 'paused' ? 'Resume or cancel the crew to continue.' : 'Crew working. Your draft stays saved.';
   else if (task?.status === 'recovering' && task.routing?.pendingRetry?.retryAt > Date.now()) hint = '';
-  else if (active) {
+  else if (active && currentTab !== 'timeline') {
     const recent = [...(selectedData?.events || [])].reverse().find(event => ['model.request','race.dispatched','tool.started','tool.completed','evaluation.started','model.switched','reframe.applied','routing.profile_changed','routing.retry_scheduled'].includes(event.type));
     const isThisStream = streamTaskId === task.id;
     const phase = RecoveryUI.harnessStatus(task, recent, {
