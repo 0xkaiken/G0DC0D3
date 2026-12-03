@@ -903,8 +903,15 @@ function renderComposer() {
   const preferred = providerById(newConversationProviders()[0]);
   const race = task ? task.answerRace : RecoveryUI.preferences().answerRace;
   const pendingNextId = task && Array.isArray(task.pendingProviders) && task.pendingProviders.length ? task.pendingProviders[0] : null;
-  const currentModelLabel = task ? providerById(task.providerId)?.label || task.providerId || preferred?.label || 'Auto' : preferred?.label || 'Connect model';
-  const pendingNextLabel = pendingNextId ? (providerById(pendingNextId)?.label || pendingNextId) : '';
+  const cleanModel = (p, fallback) => {
+    const raw = p ? (p.label || p.model || p.id) : fallback;
+    if (!raw || raw === 'Auto' || raw === 'Connect model') return raw;
+    return typeof window.formatCleanModelName === 'function' ? window.formatCleanModelName(p || raw) : raw;
+  };
+  const currentModelLabel = task
+    ? cleanModel(providerById(task.providerId), task.providerId || cleanModel(preferred, 'Auto'))
+    : cleanModel(preferred, 'Connect model');
+  const pendingNextLabel = pendingNextId ? cleanModel(providerById(pendingNextId), pendingNextId) : '';
   const activeModelObj = race
     ? 'conclave'
     : pendingNextId

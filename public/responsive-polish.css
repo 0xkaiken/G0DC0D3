@@ -824,6 +824,19 @@ body[data-workspace-tab="files"] .todo-strip-wrap {
   background: var(--signal);
   box-shadow: 0 0 4px color-mix(in srgb, var(--signal) 40%, transparent);
 }
+/* ── Stable Full-Width Composer Toolbar Anchoring (Zero Button Drift on Model Switch) ── */
+@media (min-width: 960px) {
+  .composer-shell:not(.composer-compact) .composer-options {
+    flex: 1 1 auto;
+    gap: 8px;
+  }
+  .composer-shell:not(.composer-compact) .composer-options #composer-effort {
+    margin-left: auto;
+  }
+  .composer-shell:not(.composer-compact) .composer-options #composer-model {
+    max-width: 240px;
+  }
+}
 /* ── Inline Mermaid Diagram Canvas & Diagram|Source Toggle ── */
 .mermaid-tab-group {
   display: inline-flex;

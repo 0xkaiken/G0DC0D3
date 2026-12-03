@@ -360,6 +360,96 @@ function highlightPickerModel(index, scroll = false) {
   if (scroll) row?.scrollIntoView({block:'nearest'});
 }
 
+const CLEAN_MODEL_VENDOR_PREFIX = /^(?:google|openai|anthropic|x-ai|xai|meta-llama|meta|deepseek|qwen|mistralai|mistral|nousresearch|moonshotai|z-ai|minimax|cohere|perplexity|nvidia|allenai|microsoft|alibaba|bytedance|stepfun|xiaomi|baidu)\//i;
+const CLEAN_MODEL_PROVIDER_SUFFIX = /\s*·\s*(?:Antigravity|OpenRouter|Venice|Codex|Claude Code|Claude|Gemini API|Gemini|OpenAI API|OpenAI|Anthropic API|Anthropic|xAI \(Grok\)|xAI|Grok|Meta AI(?: \([^)]+\))?|Nous Portal|Nous|Copilot|GitHub Copilot|Ollama|LM Studio|Local GPU|Local|llama\.cpp|MLX|vLLM)\s*$/i;
+const CLEAN_MODEL_EFFORT_SUFFIX = /-(xhigh|high|medium|low|minimal)$/i;
+const CLEAN_MODEL_TOKEN_MAP = Object.freeze({
+  gpt: 'GPT',
+  o1: 'o1',
+  o3: 'o3',
+  o4: 'o4',
+  r1: 'R1',
+  v2: 'V2',
+  v3: 'V3',
+  v4: 'V4',
+  glm: 'GLM',
+  deepseek: 'DeepSeek',
+  minimax: 'MiniMax',
+  codestral: 'Codestral',
+  devstral: 'Devstral',
+  qwen: 'Qwen',
+  qwen2: 'Qwen 2',
+  qwen3: 'Qwen 3',
+  llama: 'Llama',
+  gemini: 'Gemini',
+  claude: 'Claude',
+  grok: 'Grok',
+  hermes: 'Hermes',
+  kimi: 'Kimi',
+  mistral: 'Mistral',
+  moe: 'MoE',
+  it: 'IT',
+  fp8: 'FP8',
+  gguf: 'GGUF',
+  xhigh: 'xHigh',
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
+  minimal: 'Minimal',
+});
+
+function formatCleanModelName(input) {
+  const rawLabel = typeof input === 'string'
+    ? input
+    : (input?.label || input?.model || input?.id || '');
+  let s = String(rawLabel || '').trim();
+  if (!s) return '';
+  if (/·\s*CLI default$/i.test(s)) return s.replace(/\s*·\s*CLI default$/i, ' (Default)');
+  s = s.replace(CLEAN_MODEL_PROVIDER_SUFFIX, '').trim();
+  // Strip redundant provider prefix on raw IDs like "openrouter:google/gemini-4-neon"
+  if (/^[a-z0-9_-]+:/.test(s) && !/\s/.test(s)) {
+    s = s.replace(/^[a-z0-9_-]+:/, '');
+  }
+  s = s.replace(CLEAN_MODEL_VENDOR_PREFIX, '').trim();
+  // Already a clean human-formatted name (e.g. Venice "Gemini 4 Neon", "GPT-6.2 Astra Pro")
+  if (/\s/.test(s) && /[A-Z]/.test(s) && !/^[a-z0-9._-]+\s+\(/.test(s)) {
+    return s;
+  }
+  // Extract optional trailing effort suffix (-high, -xhigh, -medium, -low)
+  let effortLabel = '';
+  const effMatch = CLEAN_MODEL_EFFORT_SUFFIX.exec(s);
+  if (effMatch) {
+    effortLabel = CLEAN_MODEL_TOKEN_MAP[effMatch[1].toLowerCase()] || effMatch[1];
+    s = s.slice(0, effMatch.index);
+  }
+  // Normalize hyphenated minor versions like "opus-5-5" or "gemini-2-5-pro" -> "5.5", "2.5"
+  s = s.replace(/(?<=[a-z]-)(\d)-(\d)(?=$|-)/gi, '$1.$2');
+  const tokens = s.split(/[-_]+/).filter(Boolean);
+  if (!tokens.length) return rawLabel;
+  const formatted = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    const lower = t.toLowerCase();
+    if (CLEAN_MODEL_TOKEN_MAP[lower]) {
+      formatted.push(CLEAN_MODEL_TOKEN_MAP[lower]);
+    } else if (/^qwen(\d+(?:\.\d+)?)$/i.test(t)) {
+      formatted.push(`Qwen ${t.slice(4)}`);
+    } else if (/^(\d+(?:\.\d+)?)(b|k|m)$/i.test(t)) {
+      formatted.push(t.toUpperCase());
+    } else if (/^a\d+b$/i.test(t)) {
+      formatted.push(t.toUpperCase());
+    } else if (/^\d/.test(t)) {
+      formatted.push(t);
+    } else {
+      formatted.push(t.charAt(0).toUpperCase() + t.slice(1));
+    }
+  }
+  let out = formatted.join(' ').replace(/\bGPT (\d)/g, 'GPT-$1');
+  if (effortLabel) out = `${out} (${effortLabel})`;
+  return out;
+}
+window.formatCleanModelName = formatCleanModelName;
+
 function modelMetaById(id) {
   if (!id || !Array.isArray(state.modelGroups)) return null;
   const all = state.modelGroups.find(g => g.id === 'all-smartest');
@@ -519,7 +609,7 @@ function renderModelPicker() {
     : null;
   setText('#model-picker-note', lock || activeNote || (race ? 'Ultra-Plinian is on. This selects the model used when comparison is off.' : task ? 'Select a model for your next message.' : 'Select the default for new chats.'));
   const rowsHtml = pickerModels.map((p,i) => {
-    const name = p.label || p.model || p.id;
+    const name = formatCleanModelName(p) || p.label || p.model || p.id;
     const isOr = p.id?.startsWith('openrouter:') || p.catalogProvider === 'openrouter';
     const isOpenAi = p.id?.startsWith('openai:') || p.catalogProvider === 'openai';
     const isAnthropic = p.id?.startsWith('anthropic:') || p.catalogProvider === 'anthropic';
