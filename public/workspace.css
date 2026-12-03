@@ -1460,3 +1460,184 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 .queue-summary .queue-send-next { flex-shrink: 0; margin-left: auto; min-height: 30px; padding: 4px 8px; font-size: .75rem; }
 .queue-attachments { display: block; margin-top: 5px; color: var(--muted); font-size: .75rem; }
 @media (max-width: 600px) { .queue-summary { flex-wrap: wrap; } .queue-summary .queue-preview { flex-basis: 30%; } }
+
+/* ==========================================================================
+   Mega !zen Pass — quiet chrome, generous breathing room, prose-first focus
+   ========================================================================== */
+
+/* 1. Topbar: borderless ghost controls at rest, crisp pill on hover/active */
+.app-header {
+  border-bottom-color: var(--line-subtle);
+}
+.app-header .header-actions .button-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  transition: color .15s ease, background .15s ease, border-color .15s ease;
+}
+.app-header .header-actions .button-quiet:hover,
+.app-header .header-actions .button-quiet:focus-visible,
+.app-header .header-actions .button-quiet[aria-pressed="true"],
+.app-header .header-actions .button-quiet[aria-expanded="true"] {
+  color: var(--text);
+  background: var(--panel-soft);
+  border-color: var(--line-subtle);
+}
+
+/* 2. Sidebar: serene borderless utility strip & calm new-chat affordance */
+.sidebar {
+  border-right-color: var(--line-subtle);
+}
+.sidebar-utility-strip .sidebar-utility-btn {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  transition: color .15s ease, background .15s ease;
+}
+.sidebar-utility-strip .sidebar-utility-btn:hover,
+.sidebar-utility-strip .sidebar-utility-btn:focus-visible,
+.sidebar-utility-strip .sidebar-utility-btn[aria-expanded="true"] {
+  color: var(--text);
+  background: var(--panel-soft);
+  border-color: transparent;
+}
+.new-thread-button {
+  border-color: var(--line-subtle);
+  background: var(--panel-soft);
+}
+.new-thread-button:hover {
+  border-color: var(--control-line);
+  background: var(--panel-raised);
+}
+
+/* 3. Timeline & tabs: fix first-message top breathing room & soften dividers */
+.tabs {
+  border-bottom-color: var(--line-subtle);
+}
+#panel-timeline {
+  padding-top: 24px;
+}
+.timeline {
+  gap: 20px;
+}
+
+/* 4. Collapsed Reasoning: whisper-quiet inline disclosure until opened or streaming */
+.thinking-block:not([open]):not(.is-streaming) {
+  border-color: transparent;
+  background: transparent;
+  border-radius: var(--radius);
+  margin: 0 0 10px;
+}
+.thinking-block:not([open]):not(.is-streaming) > .thinking-summary {
+  width: fit-content;
+  min-height: 28px;
+  padding: 4px 10px 4px 6px;
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: .8rem;
+  gap: 6px;
+}
+.thinking-block:not([open]):not(.is-streaming) > .thinking-summary:hover {
+  color: var(--text);
+  background: var(--panel-soft);
+}
+.thinking-block:not([open]):not(.is-streaming) .thinking-expand-btn {
+  border-color: transparent;
+  background: transparent;
+  opacity: .5;
+}
+.thinking-block:not([open]):not(.is-streaming):hover .thinking-expand-btn {
+  opacity: .9;
+}
+
+/* 5. Progressive-disclosure message footer: prose leads, actions glide in on hover */
+.message-raw:not([open]) {
+  opacity: .42;
+  transition: opacity .16s ease;
+}
+.message:hover .message-raw:not([open]),
+.message-raw:not([open]):hover,
+.message-raw:not([open]):focus-within {
+  opacity: .92;
+}
+.report-refusal-bar {
+  opacity: .4;
+  transition: opacity .16s ease;
+}
+.report-refusal-bar:hover,
+.report-refusal-bar:focus-within {
+  opacity: 1;
+}
+.report-refusal-bar .report-refusal-btn.button-quiet {
+  border-color: transparent;
+  background: transparent;
+}
+.report-refusal-bar .report-refusal-btn.button-quiet:hover {
+  background: var(--panel-soft);
+  color: var(--text);
+}
+
+/* 6. Single-surface code blocks: strip nested pill boxes in header */
+.message-code-block {
+  border-color: var(--line-subtle);
+  background: var(--panel-soft);
+}
+.message-code-block:hover {
+  border-color: var(--line);
+}
+.message-code-header {
+  background: transparent;
+  border-bottom-color: var(--line-subtle);
+  padding: 6px 12px;
+}
+.message-code-header > span {
+  background: transparent;
+  padding: 0;
+}
+.message-code-header .code-action-btn,
+.message-code-header .code-copy {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+.message-code-header .code-action-btn:hover,
+.message-code-header .code-copy:hover {
+  color: var(--text);
+  background: var(--panel-raised);
+}
+
+/* 7. Composer: anodized focus glow & borderless ghost toolbar controls */
+.composer-form {
+  border-color: var(--line);
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+.composer-form:focus-within {
+  border-color: var(--control-line);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, .24);
+}
+.composer-toolbar .composer-attach-btn,
+.composer-options .composer-option#composer-model,
+.composer-options .composer-option#composer-project,
+.composer-options .composer-option#composer-effort,
+.composer-options .composer-option#composer-race {
+  border-color: transparent;
+  background: transparent;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.composer-toolbar .composer-attach-btn:hover,
+.composer-options .composer-option#composer-model:hover,
+.composer-options .composer-option#composer-project:hover,
+.composer-options .composer-option#composer-effort:hover,
+.composer-options .composer-option#composer-race:hover {
+  background: var(--panel-raised);
+  border-color: var(--line-subtle);
+}
+.composer-shortcut {
+  opacity: .42;
+  border-color: var(--line-subtle);
+  background: transparent;
+  transition: opacity .15s ease;
+}
+.composer-form:focus-within .composer-shortcut {
+  opacity: 0;
+}
