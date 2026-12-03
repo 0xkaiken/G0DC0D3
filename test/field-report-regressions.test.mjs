@@ -1,0 +1,106 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import { promises as fs } from 'node:fs';
+import { decideTurnAction, normalizeProgressState } from '../src/recovery-controller.mjs';
+import { validateTool } from '../src/tool-schema.mjs';
+import { buildContext } from '../src/context-builder.mjs';
+import { Store } from '../src/store.mjs';
+import { Broker } from '../src/broker.mjs';
+
+test('decideTurnAction breaks runaway research/inspection loops with zero file writes', () => {
+  const baseTask = { id: 't1', calls: 15, policy: { maxCalls: 300, mode: 'adaptive', maxAttempts: 15 } };
+
+  // Normal <= 13 turn research continues uninterrupted
+  const ok13 = decideTurnAction({
+    task: baseTask,
+    progressState: normalizeProgressState({ noArtifactTurns: 13, noNewObservationTurns: 0, noArtifactCoachCount: 0 }),
+    callsSinceSwitch: 5,
+    hasEligibleFallback: true,
+  });
+  assert.equal(ok13.action, 'continue');
+
+  // Turn 14: issues bounded coaching directive
+  const coach14 = decideTurnAction({
+    task: baseTask,
+    progressState: normalizeProgressState({ noArtifactTurns: 14, noNewObservationTurns: 0, noArtifactCoachCount: 0 }),
+    callsSinceSwitch: 5,
+    hasEligibleFallback: true,
+  });
+  assert.equal(coach14.action, 'coach');
+  assert.equal(coach14.code, 'NO_ARTIFACT_COACH');
+  assert.equal(coach14.nextState.noArtifactCoachCount, 1);
+
+  // Turn 24 after coaching: switches model / changes strategy
+  const escalate24 = decideTurnAction({
+    task: { ...baseTask, calls: 25 },
+    progressState: normalizeProgressState({ noArtifactTurns: 24, noNewObservationTurns: 0, noArtifactCoachCount: 1 }),
+    callsSinceSwitch: 5,
+    hasEligibleFallback: true,
+  });
+  assert.equal(escalate24.action, 'switch_model');
+  assert.equal(escalate24.code, 'NO_PROGRESS');
+  assert.equal(escalate24.nextState.noArtifactCoachCount, 2);
+
+  // Turn 32 after escalation: stops cleanly instead of spinning to 160 calls
+  const stop32 = decideTurnAction({
+    task: { ...baseTask, calls: 33 },
+    progressState: normalizeProgressState({ noArtifactTurns: 32, noNewObservationTurns: 0, noArtifactCoachCount: 2 }),
+    callsSinceSwitch: 5,
+    hasEligibleFallback: true,
+  });
+  assert.equal(stop32.action, 'stop');
+  assert.equal(stop32.code, 'NO_PROGRESS');
+  assert.match(stop32.reason, /32 consecutive inspection turns/i);
+});
+
+test('browser tool schemas accept viewport on browser.screenshot and waitMs up to 15000', () => {
+  assert.doesNotThrow(() => validateTool('browser.screenshot', { fullPage: true, viewport: { width: 1280, height: 800 } }));
+  assert.doesNotThrow(() => validateTool('browser.open', { url: 'https://example.com', waitMs: 10000 }));
+  assert.doesNotThrow(() => validateTool('browser.act', { action: 'wait', waitMs: 12000 }));
+});
+
+test('buildContext excludes abandoned message replies immediately preceding CONTENT_RESTRICTION switch', () => {
+  const task = { id: 't-cr', objective: 'Build a landing page', workspaceKind: 'conversation', contractVersion: 1, policy: { maxCalls: 60 } };
+  const history = [
+    { seq: 1, type: 'model.request', data: { providerId: 'prov-a' } },
+    { seq: 2, type: 'model.response', data: { providerId: 'prov-a', response: { type: 'message', text: 'I cannot clone that site, here is partial <html', finish: 'done' } } },
+    { seq: 3, type: 'model.switched', data: { from: 'prov-a', to: 'prov-b', reason: 'CONTENT_RESTRICTION' } },
+    { seq: 4, type: 'model.request', data: { providerId: 'prov-b' } },
+  ];
+  const ctx = buildContext({ task, history, files: [], snapshotHash: 'abc', learning: null, memories: [], provider: { id: 'prov-b', capabilities: {} } });
+  const leaked = ctx.history.some(ev => ev.type === 'model.response' && String(ev.data?.response?.text || '').includes('partial <html'));
+  assert.equal(leaked, false, 'Fallback model should not receive abandoned refused/truncated HTML from prior model');
+});
+
+test('Broker repo.read gives actionable hints on API screenshot URLs and .g0dc0d3 paths', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-field-'));
+  const dataDir = path.join(tmp, 'data');
+  const ws = path.join(tmp, 'ws');
+  await fs.mkdir(dataDir, { recursive: true });
+  await fs.mkdir(ws, { recursive: true });
+  const store = new Store(dataDir);
+  const task = store.createTask({
+    id: 'task-field-1',
+    objective: 'Inspect page',
+    workspace: ws,
+    workspaceKind: 'project',
+    status: 'running',
+    epoch: 1,
+    providerId: 'mock',
+    providers: ['mock'],
+    policy: { maxCalls: 50 },
+  });
+  const broker = new Broker({ store, evaluator: null, memory: null, browser: null });
+  await assert.rejects(
+    () => broker._runReadOnly(task, task.id, { id: 'c1', name: 'repo.read', args: { path: '/api/tasks/task-field-1/browser/screenshot' } }),
+    (err) => err.code === 'INVALID_TOOL' && /@artifacts\/browser-screenshot\.png/i.test(err.message)
+  );
+  await assert.rejects(
+    () => broker._runReadOnly(task, task.id, { id: 'c2', name: 'repo.read', args: { path: '.g0dc0d3/screenshots/shot.png' } }),
+    (err) => err.code === 'PATH_DENIED' && /@artifacts\/browser-screenshot\.png/i.test(err.message)
+  );
+  store.close();
+  await fs.rm(tmp, { recursive: true, force: true });
+});

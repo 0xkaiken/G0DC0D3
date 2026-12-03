@@ -693,6 +693,13 @@ export class Broker {
       return { ok: true, files };
     }
     if (call.name === 'repo.read') {
+      const rawReadPath = String(call.args.path || '').trim();
+      if (/^(?:https?:\/\/|\/api\/tasks\/)/i.test(rawReadPath)) {
+        throw error('INVALID_TOOL', 'repo.read expects a workspace-relative path (or @artifacts/<file>), not an HTTP or API URL. Browser screenshots are already attached directly to vision-capable models and saved at @artifacts/browser-screenshot.png.');
+      }
+      if (/^(?:\.\/)?\.g0dc0d3(?:\/|$)/.test(rawReadPath)) {
+        throw error('PATH_DENIED', '.g0dc0d3/ is internal harness storage and cannot be read with repo.read. Use @artifacts/ for task-generated artifacts and @artifacts/browser-screenshot.png for the latest browser screenshot.');
+      }
       const targetScope = await resolveTaskTargetRoot(task, call.args.path, { writing: false, dataDir: this.store?.dataDir });
       const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
       const imgMime = IMAGE_EXT_MIME.get(path.extname(inspected.target).toLowerCase());
@@ -880,7 +887,31 @@ export class Broker {
       return res?.ok ? { ...res, untrustedExternalContent: true } : res;
     }
     if (call.name === 'browser.screenshot') {
-      return await this.browser.screenshot(taskId, call.args, { signal });
+      const res = await this.browser.screenshot(taskId, call.args, { signal });
+      if (!res?.ok) return res;
+      let artifactPath;
+      try {
+        const shot = this.browser.getLatestScreenshot?.(taskId);
+        if (shot?.buffer && shot.buffer.byteLength > 0 && this.store?.dataDir) {
+          const artScope = await resolveTaskTargetRoot(task, '@artifacts/browser-screenshot.png', { writing: true, dataDir: this.store.dataDir });
+          const artTarget = path.join(artScope.root, artScope.relPath);
+          await fs.mkdir(path.dirname(artTarget), { recursive: true });
+          await fs.writeFile(artTarget, shot.buffer);
+          artifactPath = '@artifacts/browser-screenshot.png';
+        }
+      } catch {}
+      const supportsVision = typeof this.providerSupportsVision === 'function'
+        ? this.providerSupportsVision(task.providerId)
+        : true;
+      const note = supportsVision
+        ? `Image is attached directly to your next turn as a visual observation${artifactPath ? ` (also saved to ${artifactPath})` : ''}. Do not call repo.read on screenshotUrl.`
+        : `Screenshot captured for the user's live viewer${artifactPath ? ` (saved to ${artifactPath})` : ''}. Your active model is text-only and cannot view images — use browser.snapshot or browser.eval to inspect page text and DOM instead of taking more screenshots.`;
+      return {
+        ...res,
+        ...(artifactPath ? { artifactPath } : {}),
+        visualAttached: Boolean(supportsVision),
+        note,
+      };
     }
     throw error('INVALID_TOOL', `Unsupported read-only tool: ${call.name}`);
   }

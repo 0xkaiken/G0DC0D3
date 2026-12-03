@@ -45,6 +45,7 @@ export function normalizeProgressState(raw) {
     identicalSignatureTurns: Number.isInteger(s.identicalSignatureTurns) && s.identicalSignatureTurns >= 0 ? s.identicalSignatureTurns : 0,
     lastActionSignature: typeof s.lastActionSignature === 'string' ? s.lastActionSignature : null,
     coachCount: Number.isInteger(s.coachCount) && s.coachCount >= 0 ? s.coachCount : 0,
+    noArtifactCoachCount: Number.isInteger(s.noArtifactCoachCount) && s.noArtifactCoachCount >= 0 ? s.noArtifactCoachCount : 0,
     lastCoachedAtCall: Number.isInteger(s.lastCoachedAtCall) ? s.lastCoachedAtCall : null,
     totalNewObservations: Number.isInteger(s.totalNewObservations) && s.totalNewObservations >= 0 ? s.totalNewObservations : 0,
     lastProgressKind: typeof s.lastProgressKind === 'string' ? s.lastProgressKind : null,
@@ -119,6 +120,7 @@ export function evaluateTurnProgress(rawState, {
       identicalSignatureTurns: 0,
       lastActionSignature: null,
       coachCount: 0,
+      noArtifactCoachCount: 0,
       lastCoachedAtCall: null,
       lastProgressKind: checkPassed ? 'verification' : 'artifact',
       lastProgressSummary: summary,
@@ -255,7 +257,63 @@ export function decideTurnAction({
     };
   }
 
-  // 3. Useful research (new observations every turn!) continues WITHOUT false stall warnings.
+  // 3. Bounded research-loop guard: prevent runaway 100+ call inspection/browser loops with zero file writes or replies.
+  if (!isFixture && callsSinceSwitch >= 2) {
+    if (state.noArtifactTurns >= 32 && state.noArtifactCoachCount >= 2) {
+      return {
+        action: 'stop',
+        code: 'NO_PROGRESS',
+        reason: `Stopped after ${state.noArtifactTurns} consecutive inspection turns with no workspace changes or reply to the user.`,
+        compactReason: 'stall_no_artifacts',
+        nextState: { ...state, noNewObservationTurns: 0, identicalSignatureTurns: 0 },
+      };
+    }
+    if (state.noArtifactTurns >= 24 && state.noArtifactCoachCount === 1) {
+      if (!autoRecoverAllowed) {
+        return {
+          action: 'stop',
+          code: 'NO_PROGRESS',
+          reason: `Stopped after ${state.noArtifactTurns} consecutive inspection turns with no workspace changes or reply to the user.`,
+          compactReason: 'stall_no_artifacts',
+          nextState: { ...state, noNewObservationTurns: 0, identicalSignatureTurns: 0 },
+        };
+      }
+      const action = (mode === 'switch_model' || (['adaptive', 'hybrid'].includes(mode) && hasEligibleFallback))
+        ? 'switch_model'
+        : 'change_strategy';
+      return {
+        action,
+        code: 'NO_PROGRESS',
+        reason: `Still inspecting without writing any files or replying after ${state.noArtifactTurns} consecutive turns.`,
+        compactReason: 'stall_no_artifacts',
+        nextState: {
+          ...state,
+          noNewObservationTurns: 0,
+          identicalSignatureTurns: 0,
+          noArtifactCoachCount: 2,
+          lastCoachedAtCall: calls,
+        },
+      };
+    }
+    if (state.noArtifactTurns >= 14 && state.noArtifactCoachCount === 0) {
+      const unresolved = completionLedger?.nextUnresolvedStep
+        ? ` Next unresolved requirement: ${completionLedger.nextUnresolvedStep}.`
+        : '';
+      return {
+        action: 'coach',
+        code: 'NO_ARTIFACT_COACH',
+        reason: `${state.noArtifactTurns} consecutive tool turns without workspace changes or user reply; steering toward action.`,
+        guidance: `You have executed ${state.noArtifactTurns} consecutive inspection/research turns without writing any files or replying to the user.${unresolved} Stop gathering more references and either write the requested deliverable to the workspace now or respond directly to the user explaining what is blocking you.`,
+        nextState: {
+          ...state,
+          noArtifactCoachCount: 1,
+          lastCoachedAtCall: calls,
+        },
+      };
+    }
+  }
+
+  // 4. Useful research (new observations every turn!) continues WITHOUT false stall warnings.
   return {
     action: 'continue',
     code: null,

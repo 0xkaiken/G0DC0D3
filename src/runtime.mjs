@@ -93,6 +93,7 @@ export class Runtime {
       }
     });
     this.broker = new Broker({ store: this.store, evaluator: this.evaluator, faultInjector, memory: this.memory, browser: browserPool });
+    this.broker.providerSupportsVision = (providerId) => this.providers.get(providerId)?.modelMetadata?.supportsVision !== false;
     this.runs = new Map();
     this.closed = false;
     this.sourceChanges = new SourceChanges(this);
@@ -833,7 +834,15 @@ export class Runtime {
       task.blocker = blocker;
       task.todos = reconcileTodosForStatus(task.todos, status, blocker?.code || null);
       return task;
-    }, 'task.status', { status, blocker });
+    }, 'task.status', current => ({
+      status,
+      blocker,
+      ...(blocker?.code ? { code: blocker.code } : {}),
+      ...(blocker?.message ? { reason: blocker.message } : {}),
+      ...(['paused', 'paused_budget', 'blocked', 'waiting_input'].includes(status)
+        ? { calls: current.calls, maxCalls: current.policy?.maxCalls ?? null }
+        : {}),
+    }));
   }
   async _waitForRetry(id, epoch, signal) {
     while (this._current(id, epoch, signal)) {

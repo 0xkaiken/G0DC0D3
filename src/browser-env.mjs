@@ -963,7 +963,7 @@ class CdpSession {
       throw fault('BROWSER_NAV_FAILED', `Navigation failed: ${nav.errorText}`);
     }
     await this.waitForLoad(15000);
-    await this.wait(waitMs);
+    await this.wait(Math.max(0, Math.min(8000, Number(waitMs) || 0)));
     if (this.lastBlockedNavError) {
       const blocked = this.lastBlockedNavError;
       this.lastBlockedNavError = null;
@@ -1776,6 +1776,19 @@ export class BrowserPool {
       const session = this.sessions.get(taskId);
       if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
       session.touch();
+      const vp = args?.viewport;
+      if (vp && Number.isInteger(vp.width) && Number.isInteger(vp.height)) {
+        session.viewport = {
+          width: Math.max(320, Math.min(2560, vp.width)),
+          height: Math.max(240, Math.min(2000, vp.height)),
+        };
+        await session.send('Emulation.setDeviceMetricsOverride', {
+          width: session.viewport.width,
+          height: session.viewport.height,
+          deviceScaleFactor: 1,
+          mobile: session.viewport.width <= 540,
+        }).catch(() => {});
+      }
       const shot = await session.captureScreenshot(args);
       return {
         ok: true,

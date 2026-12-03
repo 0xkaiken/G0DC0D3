@@ -711,7 +711,25 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
       if (cid) includedToolCallIds.add(cid);
     }
   }
+  // Exclude abandoned/refused message replies that immediately preceded a CONTENT_RESTRICTION switch
+  // so fallback models start clean instead of recycling truncated/declined HTML from a prior model.
+  const rejectedResponseIndices = new Set();
+  for (let i = 0; i < recent.length; i++) {
+    const ev = recent[i];
+    const isContentSwitch = (ev?.type === 'model.switched' && (ev.data?.reason === 'CONTENT_RESTRICTION' || ev.data?.code === 'CONTENT_RESTRICTION'))
+      || (ev?.type === 'overseer.judged' && ev.data?.isRefusal === true);
+    if (!isContentSwitch) continue;
+    for (let j = i - 1; j >= 0; j--) {
+      const prev = recent[j];
+      if (prev?.type === 'model.request' || prev?.type === 'user.messages.applied') break;
+      if (prev?.type === 'model.response' && prev.data?.response?.type === 'message') {
+        rejectedResponseIndices.add(j);
+        break;
+      }
+    }
+  }
   for (let idx = recent.length - 1; idx >= 0; idx--) {
+    if (rejectedResponseIndices.has(idx)) continue;
     const event = recent[idx];
     if (included.has(event)) continue;
     const isParentOfIncludedTools = event.type === 'model.response'
