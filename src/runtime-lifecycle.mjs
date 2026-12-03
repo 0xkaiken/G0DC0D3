@@ -814,7 +814,7 @@ export class RuntimeLifecycleMixin {
     const original = messageId === 'objective';
     const index = (task.followups || []).findIndex(item => item.id === messageId);
     if (!original && index < 0) throw fault('INVALID_MESSAGE', 'This message is not in the current conversation.');
-    if (typeof message !== 'string' || !message.trim() || message.length > messageCharLimit(message, original ? 30000 : 12000)) throw fault('INVALID_MESSAGE', 'Enter a nonempty message within the character limit.');
+    if (typeof message !== 'string' || !message.trim() || message.length > messageCharLimit(message, 250000)) throw fault('INVALID_MESSAGE', 'Enter a nonempty message within the character limit.');
     const events = this.getEvents(id);
     const anchor = original ? null : events.findLast(event => (event.type === 'user.message' && event.data.id === messageId) || (event.type === 'user.messages.applied' && event.data.ids.includes(messageId)) || (event.type === 'conversation.rewound' && event.data.messageId === messageId));
     if (!original && !anchor) throw fault('INVALID_MESSAGE', 'The message checkpoint is unavailable.');

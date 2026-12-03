@@ -1018,7 +1018,7 @@ async function addComposerFiles(fileList, sourceLabel = '') {
       let text = await file.text();
       if (composerScope !== startScope || selectionVersion !== startVersion) return added;
       if (text.includes('\u0000')) { toast(`${file.name} appears to be binary — attach images, PDFs, or text/code files.`); continue; }
-      if (text.length > 120000) text = text.slice(0, 120000) + '\n[…truncated at 120,000 chars…]';
+      if (text.length > 250000) text = text.slice(0, 250000) + '\n[…truncated at 250,000 chars…]';
       const kb = Math.max(0.1, text.length / 1024).toFixed(1);
       composerFileAttachments.push({ name: (file.name || 'file.txt').slice(0, 120), content: text, meta: `${kb} KB` });
       added++;
@@ -1063,6 +1063,25 @@ $('#composer-input')?.addEventListener('paste', event => {
   if (files.length) {
     event.preventDefault();
     addComposerFiles(files, 'pasted ');
+    return;
+  }
+  const pasted = event.clipboardData?.getData('text/plain') || '';
+  if (!pasted) return;
+  const lineCount = pasted.split(/\r?\n/).length;
+  if (pasted.length > 4000 || lineCount >= 80) {
+    event.preventDefault();
+    let text = pasted;
+    if (text.length > 250000) text = text.slice(0, 250000) + '\n[…truncated at 250,000 chars…]';
+    const existingPastes = composerFileAttachments.filter(f => /^pasted-\d+\.txt$/i.test(f.name)).length;
+    const kb = Math.max(0.1, text.length / 1024).toFixed(1);
+    composerFileAttachments.push({
+      name: `pasted-${existingPastes + 1}.txt`,
+      content: text,
+      meta: `${lineCount.toLocaleString()} lines · ${kb} KB`,
+    });
+    renderComposerAttachments();
+    if (typeof syncComposer === 'function') syncComposer();
+    toast(`Attached long paste (${lineCount.toLocaleString()} lines · ${kb} KB).`);
   }
 });
 $('#composer-form')?.addEventListener('dragover', event => {

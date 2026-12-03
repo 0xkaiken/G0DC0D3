@@ -1554,7 +1554,7 @@ async function submitMessage(event) {
     if (selectedId !== startSelectedId || selectionVersion !== startVersion) return;
     if (slashResult.handled) return;
     if (slashResult.overrideMessage) message = slashResult.overrideMessage;
-    try { message = expandPromptCommand(message,selectedId ? 12000 : 30000); }
+    try { message = expandPromptCommand(message, 250000); }
     catch (error) { composerErrors.set(key,error.message); renderComposer(); return; }
     message = composeOutgoingMessage(message);
     if (!selectedId) { handoffBusy = true; await startConversation(raw,message); return; }

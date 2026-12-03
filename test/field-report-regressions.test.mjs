@@ -8,6 +8,7 @@ import { validateTool } from '../src/tool-schema.mjs';
 import { buildContext } from '../src/context-builder.mjs';
 import { Store } from '../src/store.mjs';
 import { Broker } from '../src/broker.mjs';
+import { validateMessage, messageCharLimit } from '../src/runtime-helpers.mjs';
 
 test('decideTurnAction breaks runaway research/inspection loops with zero file writes', () => {
   const baseTask = { id: 't1', calls: 15, policy: { maxCalls: 300, mode: 'adaptive', maxAttempts: 15 } };
@@ -103,4 +104,10 @@ test('Broker repo.read gives actionable hints on API screenshot URLs and .g0dc0d
   );
   store.close();
   await fs.rm(tmp, { recursive: true, force: true });
+});
+
+test('validateMessage supports long 250k plain messages and 500k attached-file pastes', () => {
+  assert.doesNotThrow(() => validateMessage('x'.repeat(60000)));
+  assert.doesNotThrow(() => validateMessage('<attached_file name="pasted-1.txt">\n' + 'y'.repeat(300000) + '\n</attached_file>'));
+  assert.equal(messageCharLimit('<attached_file name="a.txt">hi</attached_file>', 250000), 500000);
 });

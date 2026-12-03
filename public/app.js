@@ -437,7 +437,7 @@ try {
   const records = JSON.parse(localStorage.getItem('g0dc0d3.drafts.v1') || '[]');
   if (Array.isArray(records)) for (const record of records.slice(-20)) {
     if (record && typeof record.key === 'string' && record.key.length < 100
-      && typeof record.text === 'string' && record.text.length <= 30000
+      && typeof record.text === 'string' && record.text.length <= 250000
       && Number.isFinite(record.savedAt) && Date.now() - record.savedAt < 7 * 86400000) {
       composerDrafts.set(record.key, record.text);
       composerDraftTimes.set(record.key, record.savedAt);
@@ -850,7 +850,7 @@ function renderComposer() {
   const busy = messageBusyTasks.has(key);
   const online = $('#connection')?.classList.contains('online');
   input.disabled = loading || cancelled;
-  input.maxLength = selectedId ? 12000 : 30000;
+  input.maxLength = 250000;
   const remaining = input.maxLength - input.value.length;
   setText('#composer-count', `${input.value.length.toLocaleString()} / ${input.maxLength.toLocaleString()} characters`);
   setVisible('#composer-count', remaining <= input.maxLength * .2);

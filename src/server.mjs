@@ -1229,7 +1229,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,result.queued||result.parallel?202:200,{task:publicTask(runtime.getTask(id),runtime),queued:Boolean(result.queued),parallel:Boolean(result.parallel),preempted:Boolean(result.preempted),workerId:result.workerId||null,duplicate:Boolean(result.duplicate)});
         }
         if(req.method==='PATCH'&&action==='message') {
-          const body=await readBody(req);
+          const body=await readBody(req, 4 * 1024 * 1024);
           if(body.action === 'send_now') {
             if(Object.keys(body).some(key=>!['action','messageId','expectedMessage'].includes(key)))throw Object.assign(new Error('Only action, messageId and expectedMessage are accepted when sending a queued message.'),{status:400});
             const result=runtime.sendQueuedMessageNow(id,body);
