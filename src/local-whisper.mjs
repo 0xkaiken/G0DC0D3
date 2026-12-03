@@ -193,7 +193,15 @@ export function createLocalWhisperService() {
     readyPromise = null;
     lineBuffer = '';
     if (proc) {
+      try { proc.stdin?.end(); } catch {}
       try { proc.kill('SIGTERM'); } catch {}
+      const killTimer = setTimeout(() => {
+        if (proc.exitCode === null && proc.signalCode === null) {
+          try { proc.kill('SIGKILL'); } catch {}
+        }
+      }, 3000);
+      killTimer.unref?.();
+      proc.once('exit', () => clearTimeout(killTimer));
     }
     failPending('Local Whisper worker stopped.');
   };
@@ -220,22 +228,34 @@ export function createLocalWhisperService() {
         },
       });
       child = proc;
+      let procLineBuffer = '';
+      const startTimer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          if (child === proc) { child = null; readyPromise = null; lineBuffer = ''; }
+          try { proc.kill('SIGKILL'); } catch {}
+          reject(new Error('Local Whisper worker startup timed out after 45s.'));
+        }
+      }, 45000);
+      startTimer.unref?.();
 
       proc.stderr.on('data', chunk => {
         stderrTail = (stderrTail + chunk.toString('utf8')).slice(-1200);
       });
 
       proc.stdout.on('data', chunk => {
-        lineBuffer += chunk.toString('utf8');
+        if (child !== proc) return;
+        procLineBuffer += chunk.toString('utf8');
         let nl;
-        while ((nl = lineBuffer.indexOf('\n')) >= 0) {
-          const line = lineBuffer.slice(0, nl).trim();
-          lineBuffer = lineBuffer.slice(nl + 1);
+        while ((nl = procLineBuffer.indexOf('\n')) >= 0) {
+          const line = procLineBuffer.slice(0, nl).trim();
+          procLineBuffer = procLineBuffer.slice(nl + 1);
           if (!line) continue;
           let msg;
           try { msg = JSON.parse(line); } catch { continue; }
           if (!settled && msg.ready) {
             settled = true;
+            clearTimeout(startTimer);
             resetIdle();
             resolve();
             continue;
@@ -246,16 +266,20 @@ export function createLocalWhisperService() {
       });
 
       proc.on('error', err => {
-        if (child === proc) { child = null; readyPromise = null; }
+        clearTimeout(startTimer);
+        const isCurrent = child === proc;
+        if (isCurrent) { child = null; readyPromise = null; lineBuffer = ''; }
         if (!settled) { settled = true; reject(err); }
-        failPending(err.message);
+        if (isCurrent) failPending(err.message);
       });
 
       proc.on('exit', (code, signal) => {
-        if (child === proc) { child = null; readyPromise = null; }
+        clearTimeout(startTimer);
+        const isCurrent = child === proc;
+        if (isCurrent) { child = null; readyPromise = null; lineBuffer = ''; }
         const reason = `Local Whisper worker exited (code=${code}, signal=${signal}): ${stderrTail.slice(-300)}`;
         if (!settled) { settled = true; reject(new Error(reason)); }
-        failPending(reason);
+        if (isCurrent) failPending(reason);
       });
     });
 
@@ -286,15 +310,29 @@ export function createLocalWhisperService() {
         const tmpWav = path.join(os.tmpdir(), `g0d-voice-${randomUUID()}.wav`);
         await fs.writeFile(tmpWav, wavBuffer);
         try {
+          if (!child || !child.stdin || child.stdin.destroyed) {
+            throw new Error('Local Whisper worker is not running.');
+          }
           const res = await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-              reject(new Error('Local Whisper transcription timed out.'));
-            }, 60000);
-            pendingQueue.push({
+            const entry = {
               resolve: (val) => { clearTimeout(timer); resolve(val); },
               reject: (err) => { clearTimeout(timer); reject(err); },
-            });
-            child.stdin.write(JSON.stringify({ wavPath: tmpWav, language }) + '\n');
+            };
+            const timer = setTimeout(() => {
+              const i = pendingQueue.indexOf(entry);
+              if (i >= 0) pendingQueue.splice(i, 1);
+              reject(new Error('Local Whisper transcription timed out.'));
+              stopWorker();
+            }, 60000);
+            pendingQueue.push(entry);
+            try {
+              child.stdin.write(JSON.stringify({ wavPath: tmpWav, language }) + '\n');
+            } catch (writeErr) {
+              const i = pendingQueue.indexOf(entry);
+              if (i >= 0) pendingQueue.splice(i, 1);
+              clearTimeout(timer);
+              reject(writeErr);
+            }
           });
           resetIdle();
           if (!res?.ok) throw Object.assign(new Error(res?.error || 'Whisper transcription failed.'), { status: 500, code: 'WHISPER_ERROR' });

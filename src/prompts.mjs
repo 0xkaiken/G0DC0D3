@@ -287,6 +287,7 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, readOnly = 
   }
   if (set.has('repo.write') || set.has('repo.read')) {
     lines.push('- Host folders (~/Desktop, ~/Documents, etc.): when asked to read or save outside this workspace, call repo.read / repo.write directly with ~/ or absolute paths — the harness prompts the owner inline for one-click folder permission (system/credential dirs remain blocked).');
+    lines.push('- Conversation artifacts (@artifacts/...): write plans, reports, walkthroughs, HTML/SVG visualizations, and scratch scripts to @artifacts/<name> (always writable even in read-only live mode so the user’s repo stays clean; open via ui.open).');
   }
   if (set.has('ui.open')) {
     lines.push('- UI Viewer (ui.open): call ui.open({ target: "file"|"viewer"|"link", path|url }) to open files, launch self-contained interactive HTML/SVG artifacts in the live viewer, or open http(s) links.');
@@ -321,6 +322,21 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, readOnly = 
   if (set.has('autopilot.configure')) {
     lines.push(
       '- Autopilot (autopilot.configure / autopilot.stop): when asked to work autonomously for a time window or until a milestone passes, activate autopilot.configure({ duration_minutes, milestone }).'
+    );
+  }
+  if (set.has('task.schedule')) {
+    lines.push(
+      '- Wait Timers & Schedules (task.schedule / task.schedule.cancel): arm non-blocking one-shot wait timers (durationSeconds) or recurring checks (intervalSeconds) instead of shell sleep; end your turn and the harness wakes this task reactively (optionally early via wakeOn="subagent"|"process"|"any").'
+    );
+  }
+  if (set.has('ui.ask')) {
+    lines.push(
+      '- Clarifying Questions (ui.ask): present 1–4 structured multiple-choice questions (with automatic custom "Other" input) when user design choices are genuinely needed; the task pauses cleanly and resumes with their answers.'
+    );
+  }
+  if (set.has('workflow.run')) {
+    lines.push(
+      '- Parallel Fan-Out (workflow.run): fan out 1–20 independent items across concurrency-limited subagents with a shared {{item}} promptTemplate and collect structured per-item results in one call.'
     );
   }
   if (execEnabled && set.has('process.run')) {

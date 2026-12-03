@@ -184,8 +184,11 @@ export async function discoverSkills({ dataDir, workspace, sourcePath } = {}) {
   const skillsByName = new Map();
 
   if (typeof dataDir === 'string' && dataDir) {
-    await scanFlatMarkdownDir(dataDir, ['commands'], { scope: 'global', source: 'global:commands', skillsByName, allowShadowGlobal: true });
-    await scanFlatMarkdownDir(dataDir, ['skills'], { scope: 'global', source: 'global:skills', skillsByName, allowShadowGlobal: true });
+    try {
+      const dataReal = await fs.realpath(path.resolve(dataDir));
+      await scanFlatMarkdownDir(dataReal, ['commands'], { scope: 'global', source: 'global:commands', skillsByName, allowShadowGlobal: true });
+      await scanFlatMarkdownDir(dataReal, ['skills'], { scope: 'global', source: 'global:skills', skillsByName, allowShadowGlobal: true });
+    } catch {}
   }
 
   // Never scan writable workspace when sourcePath exists (prevents workspace self-hijacking).
@@ -253,7 +256,7 @@ export async function saveUserSkill(dataDir, { name, description = '', body, mod
   const target = path.join(skillsDir, `${slug}.md`);
   try {
     const existingStat = await fs.lstat(target);
-    if (existingStat.isSymbolicLink()) throw error('SYMLINK_DENIED', 'Cannot overwrite a symbolic link.');
+    if (existingStat.isSymbolicLink() || !existingStat.isFile()) throw error('SYMLINK_DENIED', 'Cannot overwrite a symbolic link or non-regular file.');
   } catch (cause) {
     if (cause.code !== 'ENOENT') throw cause;
   }

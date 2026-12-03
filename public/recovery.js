@@ -218,7 +218,7 @@ const RecoveryUI = (() => {
         detail = `Retry scheduled · ${Math.max(0, Math.ceil((task.routing.pendingRetry.retryAt - now) / 1000))}s`;
       } else if (task.status === 'recovering') detail = `Recovery · attempt ${task.recoveries} of ${value.maxAttempts}`;
       else if (task.recoveries && task.status === 'running') detail = `Awaiting response · ${task.providerId}`;
-      if (task.outcome && task.outcome.kind !== 'answered') detail = task.outcome.detail;
+      if (task.outcome && task.outcome.kind !== 'answered' && task.outcome.detail) detail = task.outcome.detail;
       else if (task.status === 'waiting_input' && task.blocker?.message) detail = task.blocker.message;
       if (['blocked','failed'].includes(task.status)) state = 'Stopped';
       const hitCallCap = task.calls >= value.maxCalls;
@@ -232,7 +232,7 @@ const RecoveryUI = (() => {
         }
       }
     }
-    if (locked && (!task || ['queued','completed'].includes(task.status))) detail = 'Turn on to set up a Venice outage backup';
+    if (locked && (!task || (['queued', 'completed'].includes(task.status) && !task.recoveries && (!task.outcome || task.outcome.kind === 'answered') && !(task.calls >= value.maxCalls)))) detail = 'Turn on to set up a Venice outage backup';
     return { label, state, detail, enabled, locked, policy: value };
   }
   return { defaults, LIBERATED_VENICE_ORDER, findVeniceUncensored, buildGodmodeLiberatedStack, findOpenRouterGodmode, findGemini4Neon, recommendedBackup, initialChatRoute, preferences, policy, presentation, validate, milliseconds, updatedPolicy, harnessStatus, liberationMessage };

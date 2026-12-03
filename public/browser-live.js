@@ -606,6 +606,12 @@
       if (taskId !== currentTaskId) return;
       statusData = json;
       if (json.settings) browserSettings = json.settings;
+      frameLoadGen += 1;
+      frameInFlight = false;
+      pendingFrameUrl = null;
+      pendingFrameSeq = 0;
+      currentImgSeq = 0;
+      if (!json.active) currentImg = null;
       if (isOpenState && json.active && json.hasFrame) {
         fetchFrame(`/api/tasks/${encodeURIComponent(taskId)}/browser/frame?v=${json.frameSeq || Date.now()}`, json.frameSeq || 0, taskId);
       }

@@ -318,6 +318,32 @@ export function compactEvent(event, tier) {
   if (!event.data || typeof event.data !== 'object') return event;
   // Never leak private/synthetic reasoning or partialThinking blocks into portable model context.
   event = scrubPortableEvent(event);
+  // Never leak abandoned/truncated refusal text into fallback model context via recovery/switch metadata.
+  if (event.type === 'recovery.started') {
+    const inc = event.data.incident;
+    const isRefusal = inc?.code === 'CONTENT_RESTRICTION' || inc?.kind === 'refusal'
+      || event.data.diagnosis === 'content_restriction' || event.data.diagnosis === 'refusal'
+      || event.data.triggerCode === 'CONTENT_RESTRICTION';
+    if (isRefusal) {
+      const nextData = { ...event.data };
+      if (inc && typeof inc === 'object') {
+        nextData.incident = { ...inc, message: 'Previous model declined the request; retrying cleanly on an alternate route.' };
+      }
+      if (typeof nextData.message === 'string') {
+        nextData.message = 'Previous model declined the request; retrying cleanly on an alternate route.';
+      }
+      if (typeof nextData.triggerDetail === 'string') {
+        nextData.triggerDetail = 'Previous model declined the request; retrying cleanly on an alternate route.';
+      }
+      event = { ...event, data: nextData };
+    }
+  } else if (event.type === 'model.switched') {
+    const isRefusal = event.data.reason === 'CONTENT_RESTRICTION' || event.data.code === 'CONTENT_RESTRICTION'
+      || event.data.diagnosis === 'content_restriction' || event.data.diagnosis === 'refusal';
+    if (isRefusal && typeof event.data.reasonDetail === 'string') {
+      event = { ...event, data: { ...event.data, reasonDetail: 'Previous model declined the request; switched to a fresh model.' } };
+    }
+  }
   // Tier 1: Observation Masking — keep high-signal audit stubs (path, command, query, hash, exitCode, error) instead of bare {name, ok}
   if (tier >= 1) {
     if (event.type === 'tool.completed') return maskToolObservation(event);
@@ -412,7 +438,8 @@ export function retainFollowupsForContext(task, history = []) {
     ? allFollowups.filter((item, idx) => {
         const seq = anchors.get(item.id);
         if (Number.isInteger(seq)) return seq > compactedBeforeSeq;
-        return idx === allFollowups.length - 1 && anchors.size === 0;
+        if (idx === allFollowups.length - 1) return true;
+        return false;
       })
     : allFollowups;
   return { anchors, followups: activeFollowups };
@@ -482,9 +509,17 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   delete projected.historyExclusions;
   delete projected.approvedOnceCall;
   delete projected.recentToolCalls;
+  const isRefusalIncident = task.lastIncident && (
+    task.lastIncident.code === 'CONTENT_RESTRICTION'
+    || task.lastIncident.kind === 'refusal'
+    || task.lastIncident.diagnosis === 'content_restriction'
+    || task.lastIncident.diagnosis === 'refusal'
+  );
   projected.recoverySummary = task.lastIncident ? {
     code: task.lastIncident.code, diagnosis: task.lastIncident.diagnosis,
-    message: String(task.lastIncident.message || '').slice(0, 1000),
+    message: isRefusalIncident
+      ? 'Previous model declined the request; switched to a fresh model.'
+      : String(task.lastIncident.message || '').slice(0, 1000),
     failingChecks: (task.lastIncident.checks || []).filter(check => check.status !== 'pass').slice(0, 5)
       .map(check => ({ name: String(check.name || '').slice(0, 150), detail: String(check.detail || '').slice(0, 300) })),
     attemptsUsed: task.recoveries, attemptsRemaining: Math.max(0, task.policy.maxAttempts - task.recoveries)
@@ -582,6 +617,12 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     learning: learningContext(learning, task.policy.learning !== false),
     memories: !task.fixtureId && Array.isArray(memories) ? memories : []
   };
+  if (!task.fixtureId && Array.isArray(files) && files.length) {
+    const detectedStack = detectWorkspaceStack(files);
+    if (detectedStack.length) context.detectedStack = detectedStack;
+    const projectGuidance = extractProjectGuidance(files);
+    if (projectGuidance) context.projectGuidance = projectGuidance;
+  }
   const hotHistory = compactedBeforeSeq
     ? visibleHistory.filter(event => !Number.isInteger(event.seq) || event.seq > compactedBeforeSeq)
     : visibleHistory;
@@ -705,7 +746,31 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
       if (cid) includedToolCallIds.add(cid);
     }
   }
+  // Exclude abandoned/refused message replies that immediately preceded a CONTENT_RESTRICTION switch
+  // or refusal retry so fallback models start clean instead of recycling truncated/declined HTML.
+  const isRefusalDiag = d => d === 'content_restriction' || d === 'refusal';
+  const rejectedResponseIndices = new Set();
+  for (let i = 0; i < recent.length; i++) {
+    const ev = recent[i];
+    const isContentSwitch =
+      (ev?.type === 'model.switched' && (ev.data?.reason === 'CONTENT_RESTRICTION' || ev.data?.code === 'CONTENT_RESTRICTION' || isRefusalDiag(ev.data?.diagnosis)))
+      || (ev?.type === 'recovery.started' && (isRefusalDiag(ev.data?.diagnosis) || ev.data?.incident?.code === 'CONTENT_RESTRICTION' || ev.data?.triggerCode === 'CONTENT_RESTRICTION'))
+      || ev?.type === 'reframe.applied'
+      || ev?.type === 'routing.reframe_retry'
+      || (ev?.type === 'overseer.judged' && ev.data?.isRefusal === true)
+      || (ev?.type === 'overseer.audited' && ev.data?.verdict === 'needs_work');
+    if (!isContentSwitch) continue;
+    for (let j = i - 1; j >= 0; j--) {
+      const prev = recent[j];
+      if (prev?.type === 'model.request' || prev?.type === 'user.messages.applied') break;
+      if (prev?.type === 'model.response' && prev.data?.response?.type === 'message') {
+        rejectedResponseIndices.add(j);
+        break;
+      }
+    }
+  }
   for (let idx = recent.length - 1; idx >= 0; idx--) {
+    if (rejectedResponseIndices.has(idx)) continue;
     const event = recent[idx];
     if (included.has(event)) continue;
     const isParentOfIncludedTools = event.type === 'model.response'
@@ -730,9 +795,14 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
       };
       evBytes = size(compacted);
     }
-    if (evBytes > 36 * 1024 && !isParentOfIncludedTools) continue;
+    const isUserMessageEvent = event.type === 'user.message' || event.type === 'code.intent';
+    if (evBytes > 36 * 1024 && !isParentOfIncludedTools && !isUserMessageEvent) continue;
     if (approxBytes + evBytes + 1 > byteLimit - 2048) continue;
     context.history.unshift(compacted);
+    if (event.type === 'tool.completed') {
+      const cid = extractToolCallId(event);
+      if (cid) includedToolCallIds.add(cid);
+    }
     approxBytes += evBytes + 1;
     included.add(event);
   }
@@ -851,17 +921,31 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
       exactBytes = size(context);
     }
   }
-  if (!task.fixtureId && Array.isArray(files) && files.length) {
-    const detectedStack = detectWorkspaceStack(files);
-    if (detectedStack.length) context.detectedStack = detectedStack;
-    const projectGuidance = extractProjectGuidance(files);
-    if (projectGuidance) context.projectGuidance = projectGuidance;
+  if (exactBytes > byteLimit && !task.fixtureId && Array.isArray(context.task?.followups) && context.task.followups.length > 1) {
+    const trimmed = [...context.task.followups];
+    while (exactBytes > byteLimit && trimmed.length > 1) {
+      trimmed.shift();
+      context.task.followups = trimmed;
+      manifest.foldedFollowupCount = (manifest.foldedFollowupCount || 0) + 1;
+      refreshManifest();
+      exactBytes = size(context);
+    }
   }
-  // Account for the manifest's own size field, detected stack, and project guidance before final byte accounting.
+  // Account for the manifest's own size field before final byte accounting.
   manifest.retentionOwner = 'context-builder';
   manifest.bytes = exactBytes;
   manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
   manifest.bytes = size(context);
+  if (manifest.bytes > byteLimit && !task.fixtureId && Array.isArray(context.task?.followups) && context.task.followups.length > 1) {
+    const trimmed = [...context.task.followups];
+    while (manifest.bytes > byteLimit && trimmed.length > 1) {
+      trimmed.shift();
+      context.task.followups = trimmed;
+      manifest.foldedFollowupCount = (manifest.foldedFollowupCount || 0) + 1;
+      refreshManifest();
+      manifest.bytes = size(context);
+    }
+  }
   manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
   if (manifest.bytes > byteLimit) throw fault('CONTEXT_LIMIT', `Mandatory task context and file manifest exceed the ${Math.round(byteLimit / 1024)} KiB context budget; narrow the task.`);
   if (taskAttachments) context.task.attachments = taskAttachments;

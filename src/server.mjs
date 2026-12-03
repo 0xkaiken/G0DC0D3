@@ -37,7 +37,7 @@ import { rankInitialProviders, isLiberatedModel } from './routing.mjs';
 import { createScriptedProviders, scriptedScenarios } from '../bench/scripted.mjs';
 import { fixtures } from '../fixtures/index.mjs';
 import { createConversationTask, createFixtureTask, createImportedTask, previewWorkspace, fileDiff } from './workspaces.mjs';
-import { classifyBoundaryError } from './workspace-grants.mjs';
+import { classifyBoundaryError, resolveTaskTargetRoot } from './workspace-grants.mjs';
 import { resolveWorkflow, listWorkflows, WORKFLOW_NAMES } from './workflows.mjs';
 import { PERMISSION_PRESETS } from './permissions.mjs';
 import { createPreviewRegistry } from './preview.mjs';
@@ -168,7 +168,7 @@ function publicTask(task,runtime) {
     draining,
   });
   const boundary = runtime ? runtime.getTaskBoundary(task.id) : null;
-  return {...rest,workspaceMode:rest.workspaceMode||'copy',extraDirectories:Array.isArray(rest.extraDirectories)?rest.extraDirectories:[],boundary,pendingApproval:rest.pendingApproval||null,permissionRules:rest.permissionRules??null,todos:Array.isArray(rest.todos)?rest.todos:[],outcome:outcomeFor(task,runtime),statusView,completionLedger:statusView.completionLedger,crewBusy:Boolean(runtime?.crew.busy(task.id)),sourceBusy:Boolean(runtime?.sourceChanges.busy(task.id)),draining};
+  return {...rest,workspaceMode:rest.workspaceMode||'copy',extraDirectories:Array.isArray(rest.extraDirectories)?rest.extraDirectories:[],boundary,pendingApproval:rest.pendingApproval||null,pendingQuestion:rest.pendingQuestion||null,timers:Array.isArray(rest.timers)?rest.timers:[],permissionRules:rest.permissionRules??null,todos:Array.isArray(rest.todos)?rest.todos:[],outcome:outcomeFor(task,runtime),statusView,completionLedger:statusView.completionLedger,crewBusy:Boolean(runtime?.crew.busy(task.id)),sourceBusy:Boolean(runtime?.sourceChanges.busy(task.id)),draining};
 }
 function taskSummary(task,runtime) {
   const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,lastMessageAt,completionKind,fixtureId,sourcePath,workspaceKind,workspaceMode,extraDirectories,planMode,parentTaskId,version,eventSeq,importedFrom,codeWorkspace}=task;
@@ -179,7 +179,7 @@ function taskSummary(task,runtime) {
 const DISPLAY_TEXT_KEYS = new Set(['text', 'message', 'thinking']);
 function displayValue(value, depth = 0, key = '') {
   if (typeof value === 'string') {
-    const limit = DISPLAY_TEXT_KEYS.has(key) ? 200000 : 32000;
+    const limit = DISPLAY_TEXT_KEYS.has(key) ? 520000 : 32000;
     return value.length > limit ? value.slice(0, limit) + '\n[Display truncated; export the task for full evidence.]' : value;
   }
   if (depth > 12) return '[Display depth limit]';
@@ -334,7 +334,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if(url.pathname.startsWith('/api/') && !session.accepts(req))return send(res,401,{error:'Open the private launch link printed by this runtime, or use the native app.',code:'SESSION_REQUIRED'});
       const handoff = url.pathname.match(/^\/api\/conversations\/([^/]+)\/(repository|build-intent)$/);
       if (handoff && req.method === 'POST') {
-        const [, id, action] = handoff, body = await readBody(req);
+        const [, id, action] = handoff, body = await readBody(req, 4 * 1024 * 1024);
         if (action === 'repository') return send(res, 200, await worktrees.attach(id, body.repository));
         const task = worktrees.buildIntent(id, body.message, body.messageId);
         return send(res, 200, { task: publicTask(task, runtime) });
@@ -354,7 +354,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         if(req.method==='GET' && action==='file') return send(res,200,await worktrees.file(id,url.searchParams.get('path')));
         if(req.method==='GET' && action==='progress') return send(res,200,worktrees.progress(id,url.searchParams.get('after')));
         if(req.method==='POST' && (action==='build-preview' || action==='build')) {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           await loadSelected(body.providerIds);
           return send(res,200,await (action==='build' ? worktrees.build(id,body) : worktrees.preview(id,body)));
         }
@@ -454,7 +454,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, { name: mcpName, ...(await probeMcpServer(target, 4000, { privacy: runtime.outboundOptions().privacy })) });
         }
         if (!mcpAction && req.method === 'PATCH') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const server = await updateMcpServer(dataDir, mcpName, body);
           return send(res, 200, { server: redactMcpServerForApi(server), servers: Object.values(await loadMcpServers(dataDir)).map(redactMcpServerForApi) });
         }
@@ -546,7 +546,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         const body=await readBody(req, 8 * 1024 * 1024);
         if(typeof body.dataBase64!=='string'||!body.dataBase64.trim())throw Object.assign(new Error('Provide base64 file data.'),{status:400,code:'INVALID_ATTACHMENT'});
         const raw=Buffer.from(body.dataBase64,'base64');
-        const extracted=extractPdfText(raw);
+        const extracted=extractPdfText(raw, 400000);
         return send(res,200,{...extracted,name:String(body.name||'document.pdf').slice(0,120)});
       }
       if(req.method==='POST' && url.pathname==='/api/conversations') {
@@ -631,7 +631,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         return send(res,201,{task:publicTask(runtime.getTask(task.id),runtime)});
       }
       if(req.method==='POST' && url.pathname==='/api/tasks') {
-        const body=await readBody(req);
+        const body=await readBody(req, 12 * 1024 * 1024);
         const workflowName=body.workflow||null;
         if(body.workflow) {
           const preset=resolveWorkflow(body.workflow);
@@ -724,7 +724,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if (url.pathname === '/api/workspace-directories') {
         if (req.method === 'GET') return send(res, 200, { directories: runtime.getSavedDirectories() });
         if (req.method === 'POST') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           return send(res, 201, await runtime.addSavedDirectory(body));
         }
       }
@@ -782,8 +782,12 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             runtime.broker.browser.setScreencastWatching(taskId, false).catch(() => {});
           }
         };
+        const clearForceClose = () => {
+          if (forceClose) { clearTimeout(forceClose); forceClose = null; }
+        };
         const sendResync = () => {
           if (forceClose && !res.destroyed && !res.writableEnded && res.writableLength === 0) {
+            clearForceClose();
             try { res.end('event: resync\ndata: {}\n\n'); } catch {}
           }
         };
@@ -792,8 +796,9 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const queuedBytes = (res.writableLength || 0) + (res.socket?.writableLength || 0);
           if (queuedBytes > sseQueueLimit) {
             cleanup();
-            forceClose = setTimeout(() => { try { res.destroy(); } catch {} }, 250);
+            forceClose = setTimeout(() => { forceClose = null; try { res.destroy(); } catch {} }, 250);
             forceClose.unref?.();
+            res.once('close', clearForceClose);
             res.once('drain', sendResync);
             return;
           }
@@ -802,8 +807,9 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             const postQueued = (res.writableLength || 0) + (res.socket?.writableLength || 0);
             if (postQueued > sseQueueLimit) {
               cleanup();
-              forceClose = setTimeout(() => { try { res.destroy(); } catch {} }, 250);
+              forceClose = setTimeout(() => { forceClose = null; try { res.destroy(); } catch {} }, 250);
               forceClose.unref?.();
+              res.once('close', clearForceClose);
               if (!ready) res.once('drain', sendResync);
               else sendResync();
             }
@@ -828,13 +834,13 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         if (req.method === 'POST' && subAction === 'steer') {
           if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const result = await runtime.queueWorkerSteer(id, body.workerId || 'orchestrator', body.message || '');
           return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
         }
         if (req.method === 'POST' && subAction === 'run') {
           if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const started = runtime.startConclaveRun(id, body, { recordUserMessage: true });
           return send(res, 202, { ok: true, task: publicTask(started.task, runtime), mode: started.mode, agents: started.agents, conclave: runtime.getConclaveState(id) });
         }
@@ -889,17 +895,17 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, await runtime.broker.browser.getGrounding(taskId));
         }
         if (req.method === 'POST' && sub === 'takeover') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const status = runtime.broker.browser.setTakeover(taskId, Boolean(body.active));
           return send(res, 200, status);
         }
         if (req.method === 'POST' && sub === 'interact') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const result = await runtime.broker.browser.interact(taskId, body, runtime.outboundOptions());
           return send(res, 200, result);
         }
         if (req.method === 'POST' && sub === 'qa-preview') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const rawUrl = String(body.url || '').trim();
           let parsed;
           try { parsed = new URL(rawUrl, `http://${expectedHost}`); }
@@ -911,7 +917,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, report);
         }
         if (req.method === 'POST' && sub === 'mode') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           if (typeof body.visibleWindow !== 'boolean') {
             throw Object.assign(new Error('visibleWindow must be a boolean.'), { status: 400, code: 'INVALID_BROWSER_MODE' });
           }
@@ -920,7 +926,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, status);
         }
         if (req.method === 'POST' && sub === 'screencast') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const status = await runtime.broker.browser.setScreencastWatching(taskId, Boolean(body.active));
           return send(res, 200, status);
         }
@@ -930,7 +936,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, runtime.broker.browser.getStatus(taskId));
         }
       }
-      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|outbound-request|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|todos-clear|fork|transcript|commit|title|retitle|file|autopilot|boundary|workspace-grants))?$/);
+      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|outbound-request|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|question|timers|timers-cancel|reconcile|todos-clear|fork|transcript|commit|title|retitle|file|autopilot|boundary|workspace-grants))?$/);
       if(match) {
         const id=decodeURIComponent(match[1]);
         const action=match[2];
@@ -939,7 +945,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, { boundary: runtime.getTaskBoundary(id) });
         }
         if(action==='workspace-grants' && req.method==='POST') {
-          const body = await readBody(req);
+          const body = await readBody(req, 4 * 1024 * 1024);
           const result = await runtime.grantExtraDirectory(id, body);
           return send(res, 201, { task: publicTask(result.task, runtime), grant: result.grant, boundary: runtime.getTaskBoundary(id) });
         }
@@ -1030,6 +1036,22 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const result=runtime.resolveApproval(id,{decision:body.decision,approvalId:body.approvalId,argsHash:body.argsHash,resume:body.resume!==false});
           return send(res,200,{task:publicTask(result.task,runtime),resumed:result.resumed,duplicate:Boolean(result.duplicate)});
         }
+        if(req.method==='POST'&&action==='question'){
+          const body=await readBody(req);
+          const result=await runtime.answerQuestion(id,{questionId:body.questionId,answers:body.answers,skipped:Boolean(body.skipped),resume:body.resume!==false});
+          if(result.resumed) run(id);
+          return send(res,200,{task:publicTask(result.task,runtime),answers:result.answers,resumed:result.resumed});
+        }
+        if(req.method==='GET'&&action==='timers'){
+          runtime.getTask(id);
+          return send(res,200,{timers:runtime.timers.list(id)});
+        }
+        if(req.method==='POST'&&action==='timers-cancel'){
+          const body=await readOptionalBody(req);
+          runtime.getTask(id);
+          const result=runtime.timers.cancel(id,body.timerId||'all',body.reason||'Cancelled by owner');
+          return send(res,200,{...result,task:publicTask(runtime.getTask(id),runtime)});
+        }
         if(req.method==='POST'&&action==='reconcile'){
           const body=await readOptionalBody(req);
           const result=runtime.resolveUnknownOperations(id,{resolution:body.resolution||'failed',note:body.note,resume:body.resume!==false});
@@ -1095,6 +1117,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
               throw Object.assign(new Error('Task changed while preparing hunk edit.'),{status:409});
             const diff=fileDiff(liveTask.initialSnapshot.files,snapshot.files);
             if(!diff.find(d=>d.path===filePath))throw Object.assign(new Error('File not in diff.'),{status:404});
+            await resolveTaskTargetRoot(liveTask, filePath, { writing: true });
             const wsFile=await scopedPath(liveTask.workspace,filePath,{writing:true});
             let fileMode = 0o600;
             try {
@@ -1111,6 +1134,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
                 await handle.chmod(fileMode);
                 await handle.sync();
               } finally { await handle.close(); }
+              await resolveTaskTargetRoot(liveTask, filePath, { writing: true });
               const verifiedWsFile = await scopedPath(liveTask.workspace, filePath, { writing: true });
               await fs.rename(tmpFile, verifiedWsFile);
               renamed = true;
@@ -1124,14 +1148,16 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,200,{diff:newDiff});
         }
         if(req.method==='GET'&&action==='file') {
-          const slim = runtime.store._getTaskSlim?.(id) || runtime.getTask(id);
-          if (!slim) return send(res, 404, { error: { code: 'TASK_NOT_FOUND', message: 'Task not found.' } });
+          const fullTask = runtime.getTask(id);
+          if (!fullTask) return send(res, 404, { error: { code: 'TASK_NOT_FOUND', message: 'Task not found.' } });
           const relPath = url.searchParams.get('path') || '';
           if (!relPath || relPath.length > 512) {
-            return send(res, 400, { error: { code: 'INVALID_PATH', message: 'Provide a valid workspace-relative file path.' } });
+            return send(res, 400, { error: { code: 'INVALID_PATH', message: 'Provide a valid file path.' } });
           }
-          const inspected = await scopedPath(slim.workspace, relPath, { withStat: true });
-          const data = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
+          const targetScope = await resolveTaskTargetRoot(fullTask, relPath, { writing: false, dataDir: runtime.store?.dataDir });
+          const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
+          const MAX_VIEW_FILE_BYTES = 8 * 1024 * 1024;
+          const data = await readBoundedFile(inspected.target, MAX_VIEW_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
           if (data.includes(0)) {
             return send(res, 200, { path: relPath, content: null, binary: true, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') });
           }
@@ -1162,13 +1188,16 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             return res.end();
           }
           const task = runtime.getTask(id);
-          let snapshot, workspaceExpired=false, snapshotWarning=null;
-          try { snapshot=await runtime.snapshotTask(id); } catch(e) {
+          let snapshot, workspaceExpired=false, snapshotWarning=null, snapshotFailed=false;
+          try {
+            snapshot=await runtime.snapshotTask(id);
+            if (snapshot?.snapshotWarning) snapshotWarning = snapshot.snapshotWarning;
+          } catch(e) {
             if (e.code === 'ENOENT') { snapshot = { files: [], snapshotHash: '' }; workspaceExpired = true; }
-            else if (e.code === 'SNAPSHOT_LIMIT' || e.code === 'SNAPSHOT_UNSUPPORTED') { snapshot = { files: [], snapshotHash: '' }; snapshotWarning = e.message; }
+            else if (e.code === 'SNAPSHOT_LIMIT' || e.code === 'SNAPSHOT_UNSUPPORTED') { snapshot = { files: [], snapshotHash: '' }; snapshotWarning = e.message; snapshotFailed = true; }
             else throw e;
           }
-          const diffList = (workspaceExpired||snapshotWarning)?[]:fileDiff(task.initialSnapshot.files,snapshot.files);
+          const diffList = (workspaceExpired||snapshotFailed)?[]:fileDiff(task.initialSnapshot.files,snapshot.files);
           const changedPaths = new Set(diffList.map(entry => entry.path));
           let inlineFileBytes = 0;
           const MAX_INLINE_TASK_FILE_BYTES = 4 * 1024 * 1024;
@@ -1181,7 +1210,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             }
             return { path: file.path, sha256: file.sha256, bytes: file.bytes ?? fileBytes, content: null, omitted: true };
           });
-          return send(res,200,{task:publicTask(task,runtime),crew:crewSummary,crewBusy:crewBusyNow,sourceApplications:sourceApps,events:displayOutcomes(runtime.getRecentEvents(id,200)).map(value=>displayValue(value)),eventCount:task.eventSeq,displayLimits:{events:200,stringCharacters:32000,messageCharacters:200000,exportUrl:`/api/tasks/${id}/export`},operations:runtime.getOperations(id).slice(-100).map(value=>displayValue(value)),files:responseFiles,diff:diffList,workspaceExpired,...(snapshotWarning?{snapshotWarning}:{})});
+          return send(res,200,{task:publicTask(task,runtime),crew:crewSummary,crewBusy:crewBusyNow,sourceApplications:sourceApps,events:displayOutcomes(runtime.getRecentEvents(id,200)).map(value=>displayValue(value)),eventCount:task.eventSeq,displayLimits:{events:200,stringCharacters:32000,messageCharacters:520000,exportUrl:`/api/tasks/${id}/export`},operations:runtime.getOperations(id).slice(-100).map(value=>displayValue(value)),files:responseFiles,diff:diffList,workspaceExpired,...(snapshotWarning?{snapshotWarning}:{})});
         }
         if(req.method==='DELETE'&&!action) {
           await readBody(req);
@@ -1222,7 +1251,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,result.queued||result.parallel?202:200,{task:publicTask(runtime.getTask(id),runtime),queued:Boolean(result.queued),parallel:Boolean(result.parallel),preempted:Boolean(result.preempted),workerId:result.workerId||null,duplicate:Boolean(result.duplicate)});
         }
         if(req.method==='PATCH'&&action==='message') {
-          const body=await readBody(req);
+          const body=await readBody(req, 4 * 1024 * 1024);
           if(body.action === 'send_now') {
             if(Object.keys(body).some(key=>!['action','messageId','expectedMessage'].includes(key)))throw Object.assign(new Error('Only action, messageId and expectedMessage are accepted when sending a queued message.'),{status:400});
             const result=runtime.sendQueuedMessageNow(id,body);
@@ -1238,7 +1267,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res,200,{task:publicTask(runtime.updateGeneration(id,await readBody(req)),runtime)});
         }
         if(req.method==='POST'&&action==='rewind') {
-          const body=await readBody(req, 512 * 1024);
+          const body=await readBody(req, 4 * 1024 * 1024);
           if (!Object.hasOwn(body,'messageId') && !Object.hasOwn(body,'revision') && !Object.hasOwn(body,'regenerate') && !Object.hasOwn(body,'message')) {
             if (Object.keys(body).some(key=>!['hash','steps'].includes(key))) throw Object.assign(new Error('Unknown checkpoint rewind field.'),{status:400});
             const opts=body.hash!==undefined?{hash:body.hash}:{steps:body.steps===undefined?1:body.steps};

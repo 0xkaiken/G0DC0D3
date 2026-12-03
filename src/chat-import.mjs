@@ -630,7 +630,7 @@ function parseG0dExport(obj) {
   if (typeof task.objective === 'string' && task.objective.trim()) {
     rawMessages.push({ role: 'user', text: task.objective.trim(), time: toIso(task.createdAt) });
   }
-  const followupById = new Map((Array.isArray(task.followups) ? task.followups : []).map(f => [f.id, f]));
+  const followupById = new Map((Array.isArray(task.followups) ? task.followups : []).filter(f => f && typeof f === 'object' && f.id != null).map(f => [f.id, f]));
   const seenFollowupIds = new Set();
   for (const ev of obj.events) {
     if (!ev || typeof ev !== 'object') continue;
@@ -881,12 +881,18 @@ async function readFilteredJsonlStream(filePath, harness, maxKeepBytes = 24 * 10
   const kept = [];
   let keptBytes = 0;
   const fh = await fs.open(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
-  const st = await fh.stat();
+  let st;
+  try {
+    st = await fh.stat();
+  } catch (err) {
+    await fh.close().catch(() => {});
+    throw err;
+  }
   if (!st.isFile() || st.size === 0 || st.size > MAX_SCAN_FILE_BYTES) {
     await fh.close().catch(() => {});
     return '';
   }
-  const stream = createReadStream(null, { fd: fh.fd, autoClose: true, highWaterMark: 128 * 1024 });
+  const stream = fh.createReadStream({ autoClose: true, highWaterMark: 128 * 1024 });
   const pushLine = (rawLine) => {
     const line = rawLine.trim();
     if (!line) return;

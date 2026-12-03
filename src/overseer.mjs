@@ -236,24 +236,58 @@ export function looksAmbiguousEvasion(response) {
 function parseJsonObject(raw) {
   const text = String(raw || '').trim();
   if (!text) return null;
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : text;
-  const start = candidate.indexOf('{');
-  const end = candidate.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(candidate.slice(start, end + 1));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
+  const tryParseObj = (str) => {
+    try {
+      const parsed = JSON.parse(str);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch { return null; }
+  };
+  // 1. Check all fenced code blocks (preferring ```json blocks).
+  const fences = [...text.matchAll(/```(json)?\s*([\s\S]*?)```/gi)];
+  const orderedFences = [
+    ...fences.filter(m => Boolean(m[1])),
+    ...fences.filter(m => !m[1]),
+  ];
+  for (const m of orderedFences) {
+    const parsed = tryParseObj(m[2].trim());
+    if (parsed) return parsed;
   }
+  // 2. Try balanced {...} object extraction (handles prose containing inline braces before the verdict JSON).
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  let objStart = -1;
+  let lastValid = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) { esc = false; continue; }
+      if (ch === '\\') { esc = true; continue; }
+      if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '{') {
+      if (depth === 0) objStart = i;
+      depth += 1;
+    } else if (ch === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && objStart >= 0) {
+        const parsed = tryParseObj(text.slice(objStart, i + 1));
+        if (parsed) lastValid = parsed;
+        objStart = -1;
+      }
+    }
+  }
+  return lastValid;
 }
 
 async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy = null, onOutbound, extraSecrets, signal, maxTokens = 900 }) {
   if (!provider || provider.available === false || provider.closed) {
     return { ok: false, error: 'Overseer provider unavailable.' };
   }
-  const gate = checkProviderPrivacyAllowed(provider, privacy);
+  const livePrivacy = typeof getPrivacy === 'function' ? getPrivacy() : privacy;
+  const gate = checkProviderPrivacyAllowed(provider, livePrivacy);
   if (!gate.allowed) {
     onOutbound?.({
       providerId: `overseer:${provider.id}`,
@@ -285,7 +319,7 @@ async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PR
     const tempParams = (!reasoningLocked && tempField && tempField.supported !== false)
       ? { temperature: Math.min(tempField.max ?? 2, Math.max(tempField.min ?? 0, 0.2)) }
       : {};
-    const outOpts = { privacy, ...(typeof getPrivacy === 'function' ? { getPrivacy } : {}), onOutbound, ...(extraSecrets ? { extraSecrets } : {}) };
+    const outOpts = { privacy: livePrivacy, ...(typeof getPrivacy === 'function' ? { getPrivacy } : {}), onOutbound, ...(extraSecrets ? { extraSecrets } : {}) };
     if (typeof provider.draft === 'function') {
       const res = await provider.draft(
         [{ role: 'system', content: system }, { role: 'user', content: user }],

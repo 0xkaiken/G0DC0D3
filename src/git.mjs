@@ -15,6 +15,14 @@ export const SAFE_GIT_FLAGS = [
   '-c', 'core.sshCommand=/usr/bin/false',
 ];
 
+function sanitizedGitEnv(extra = {}) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('GIT_')) delete env[key];
+  }
+  return { ...env, ...extra };
+}
+
 export async function neutralizeRepoGitConfigFlags(repoRoot) {
   const extra = [];
   if (!repoRoot) return extra;
@@ -30,13 +38,12 @@ export async function neutralizeRepoGitConfigFlags(repoRoot) {
       cwd: repoRoot,
       timeout: 4000,
       maxBuffer: MAX_BUFFER,
-      env: {
-        ...process.env,
+      env: sanitizedGitEnv({
         GIT_CEILING_DIRECTORIES: ceiling,
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_CONFIG_GLOBAL: '/dev/null',
         GIT_TERMINAL_PROMPT: '0',
-      },
+      }),
     }, (error, stdout, stderr) => {
       if (error) { error.stderr = stderr; reject(error); }
       else resolve(stdout);
@@ -83,8 +90,7 @@ async function run(args, { cwd, timeout = 5000 } = {}) {
       cwd,
       timeout,
       maxBuffer: MAX_BUFFER,
-      env: {
-        ...process.env,
+      env: sanitizedGitEnv({
         ...(ceiling ? { GIT_CEILING_DIRECTORIES: ceiling } : {}),
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_CONFIG_GLOBAL: '/dev/null',
@@ -92,8 +98,8 @@ async function run(args, { cwd, timeout = 5000 } = {}) {
         GIT_AUTHOR_NAME: 'g0dc0d3',
         GIT_AUTHOR_EMAIL: 'g0dc0d3@local',
         GIT_COMMITTER_NAME: 'g0dc0d3',
-        GIT_COMMITTER_EMAIL: 'g0dc0d3@local'
-      }
+        GIT_COMMITTER_EMAIL: 'g0dc0d3@local',
+      }),
     }, (error, stdout, stderr) => {
       if (error) { error.stderr = stderr; reject(error); }
       else resolve(stdout);

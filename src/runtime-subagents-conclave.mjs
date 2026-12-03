@@ -323,6 +323,7 @@ export class RuntimeSubagentsConclaveMixin {
             this.store.appendEvent(id, 'subagent.completed', { workerId, callId: call.id, ...result });
             this.recordConclaveAgentRun(result?.role || role, { ok: Boolean(result?.ok), durationMs: result?.durationMs || 0 });
             this._emitStream(id, { type: 'subagent.completed', worker: { ...initialState, ...result, status: result?.ok ? 'completed' : 'failed' } });
+            this.timers?.notifyEvent(id, 'subagent', `Subagent ${workerId} (${initialState.role}) ${result?.ok ? 'completed' : 'failed'}: ${String(result?.summary || '').slice(0, 200)}`);
           } catch {}
         }
         return result;
@@ -547,6 +548,11 @@ export class RuntimeSubagentsConclaveMixin {
       this._recordSubagentOp(id, epoch, call, result);
       return result;
     }
+    if (parentTask.workspaceMode === 'live_ro') {
+      const result = { ok: false, error: { code: 'WORKSPACE_READ_ONLY', message: 'Cannot adopt worktree changes into a read-only live workspace.', boundaryCategory: 'workspace_scope' } };
+      this._recordSubagentOp(id, epoch, call, result);
+      return result;
+    }
     const requestedId = String(call.args.workerId || '').trim();
     const { session, workerId } = this._resolveSubagentSession(id, requestedId);
     if (!session) {
@@ -568,6 +574,100 @@ export class RuntimeSubagentsConclaveMixin {
       this._emitStream(id, { type: 'conclave.update', kind: 'adopted', workerId, appliedPaths: result.appliedPaths, deletedPaths: result.deletedPaths });
     }
     return result;
+  }
+  async _executeWorkflowRun(id, epoch, call, signal) {
+    try {
+      validateTool('workflow.run', call.args || {});
+    } catch (valErr) {
+      const errRes = { ok: false, error: { code: valErr?.code || 'INVALID_TOOL', message: valErr?.message || 'Invalid workflow.run arguments.' } };
+      this._recordSubagentOp(id, epoch, call, errRes);
+      return errRes;
+    }
+    const parentTask = this.getTask(id);
+    const items = (call.args.items || []).map(x => String(x));
+    const template = String(call.args.promptTemplate || '');
+    const role = String(call.args.role || 'explore').trim() || 'explore';
+    const mode = parentTask.planMode === true ? 'read_only' : (call.args.mode === 'worktree' ? 'worktree' : 'read_only');
+    const concurrency = Math.max(1, Math.min(6, Number(call.args.concurrency) || 3));
+    const maxTurns = Math.max(1, Math.min(12, Number(call.args.maxTurnsPerItem) || 6));
+    const model = call.args.model ? String(call.args.model) : undefined;
+    const t0 = Date.now();
+    const results = new Array(items.length);
+    let cursor = 0;
+
+    const runOne = async (index) => {
+      if (signal?.aborted) {
+        results[index] = { item: items[index], ok: false, workerId: null, status: 'cancelled', summary: '', filesChanged: [], error: 'Workflow cancelled.' };
+        return;
+      }
+      const item = items[index];
+      const prompt = template.includes('{{item}}')
+        ? template.replaceAll('{{item}}', item)
+        : `${template}\n\nItem: ${item}`;
+      const subCall = {
+        id: `${call.id}_wf_${index}`,
+        name: 'agent.spawn',
+        args: {
+          role,
+          prompt: prompt.slice(0, 8000),
+          mode,
+          background: false,
+          maxTurns,
+          ...(model ? { model } : {}),
+        },
+      };
+      try {
+        const res = await this._executeAgentSpawn(id, epoch, subCall, signal);
+        results[index] = {
+          item,
+          ok: Boolean(res?.ok),
+          workerId: res?.workerId || null,
+          status: res?.status || (res?.ok ? 'completed' : 'failed'),
+          summary: String(res?.summary || '').slice(0, 2000),
+          filesChanged: Array.isArray(res?.filesChanged) ? res.filesChanged : [],
+          error: res?.ok ? null : String(res?.error?.message || 'Subagent item failed'),
+        };
+      } catch (err) {
+        results[index] = {
+          item,
+          ok: false,
+          workerId: null,
+          status: 'failed',
+          summary: '',
+          filesChanged: [],
+          error: String(err?.message || 'Workflow item failed'),
+        };
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+      while (true) {
+        if (signal?.aborted) break;
+        const idx = cursor++;
+        if (idx >= items.length) break;
+        await runOne(idx);
+      }
+    });
+    await Promise.all(workers);
+
+    for (let i = 0; i < items.length; i++) {
+      if (!results[i]) {
+        results[i] = { item: items[i], ok: false, workerId: null, status: 'cancelled', summary: '', filesChanged: [], error: 'Workflow cancelled.' };
+      }
+    }
+    const succeeded = results.filter(r => r.ok).length;
+    const failed = results.length - succeeded;
+    const finalResult = {
+      ok: true,
+      total: results.length,
+      succeeded,
+      failed,
+      durationMs: Date.now() - t0,
+      results,
+    };
+    this._recordSubagentOp(id, epoch, call, finalResult);
+    this._emitStream(id, { type: 'workflow.completed', total: finalResult.total, succeeded, failed, durationMs: finalResult.durationMs });
+    return finalResult;
   }
   _recordSubagentOp(id, epoch, call, result) {
     const opId = `${id}:${call.id}`;

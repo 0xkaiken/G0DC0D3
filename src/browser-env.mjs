@@ -202,7 +202,7 @@ export async function assertBrowserUrlDnsAllowed(rawUrl, outboundOpts = {}) {
         const ipUrl = ip.includes(':') ? `http://[${ip}]/` : `http://${ip}/`;
         const scope = checkTargetScope(ipUrl, { ...privacy, scopeAllow: [], scopeDeny });
         if (!scope.allowed) {
-          throw fault('SCOPE_DENIED', `Blocked DNS resolution of "${host}" to scope-denied IP (${ip}): ${scope.reason || 'denied by scope policy'}.`);
+          throw fault('SCOPE_DENIED', `Blocked DNS resolution of "${host}" to scope-denied IP (${ip}): ${scope.message || 'denied by scope policy'}.`);
         }
       }
     }
@@ -314,7 +314,7 @@ const SNAPSHOT_SCRIPT = `(maxChars => {
     el.setAttribute('data-g0d-ref', ref);
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag);
-    const rawText = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.value || (tag === 'canvas' ? 'canvas ' + Math.round(r.width) + 'x' + Math.round(r.height) : '')).replace(/\\s+/g, ' ').trim();
+    const rawText = String(el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.value || (tag === 'canvas' ? 'canvas ' + Math.round(r.width) + 'x' + Math.round(r.height) : '') || '').replace(/\\s+/g, ' ').trim();
     const isCheck = tag === 'input' && (el.type === 'checkbox' || el.type === 'radio');
     const stateFlags = [];
     if (el.getAttribute('aria-expanded') === 'true') stateFlags.push('expanded');
@@ -420,15 +420,19 @@ const CONTAINMENT_INIT_SCRIPT = `(() => {
 })();`;
 
 class CdpSession {
-  constructor({ taskId, binaryPath, viewport = { width: 1280, height: 800 }, headless = true, profileDir = null, onEvent = null, onUnexpectedExit = null }) {
+  constructor({ taskId, binaryPath, viewport = { width: 1280, height: 800 }, headless = true, profileDir = null, onEvent = null, onUnexpectedExit = null, getOutboundOptions = null }) {
     this.taskId = taskId;
     this.binaryPath = binaryPath;
-    this.viewport = viewport;
+    this.viewport = {
+      width: Math.max(320, Math.min(2560, Number.isInteger(viewport?.width) ? viewport.width : 1280)),
+      height: Math.max(240, Math.min(2000, Number.isInteger(viewport?.height) ? viewport.height : 800)),
+    };
     this.headless = headless !== false;
     this.proc = null;
     this.profileDir = profileDir || null;
     this.onEvent = typeof onEvent === 'function' ? onEvent : null;
     this.onUnexpectedExit = typeof onUnexpectedExit === 'function' ? onUnexpectedExit : null;
+    this.getOutboundOptions = typeof getOutboundOptions === 'function' ? getOutboundOptions : null;
     this.ws = null;
     this.nextId = 1;
     this.pending = new Map();
@@ -478,7 +482,8 @@ class CdpSession {
       viewport: this.viewport,
       profileDir: this.profileDir,
     });
-    this.proc = spawn(this.binaryPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
+    const proc = spawn(this.binaryPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
+    this.proc = proc;
     if (this.closed) {
       await this.close().catch(() => {});
       throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
@@ -491,23 +496,25 @@ class CdpSession {
         const m = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(stderrBuf);
         if (m) {
           clearTimeout(timer);
-          this.proc.stderr.off('data', onData);
-          this.proc.stderr.resume();
+          proc.stderr?.off('data', onData);
+          proc.stderr?.resume();
           resolve(Number(m[1]));
         }
       };
-      this.proc.stderr.on('data', onData);
-      this.proc.once('error', err => { clearTimeout(timer); reject(fault('BROWSER_LAUNCH_FAILED', err.message)); });
-      this.proc.once('exit', code => {
+      proc.stderr?.on('data', onData);
+      proc.once('error', err => { clearTimeout(timer); reject(fault('BROWSER_LAUNCH_FAILED', err.message)); });
+      proc.once('exit', code => {
         clearTimeout(timer);
         reject(fault('BROWSER_LAUNCH_FAILED', `Contained browser exited early (code ${code}). ${stderrBuf.slice(-300)}`));
       });
     });
+    if (this.closed) throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
 
     this.debugPort = debugPort;
 
     // Discover page target WebSocket on loopback DevTools server
     const targetsRes = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(5000) });
+    if (this.closed) throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
     if (!targetsRes.ok) throw fault('BROWSER_LAUNCH_FAILED', `DevTools target list returned HTTP ${targetsRes.status}.`);
     const targets = await targetsRes.json();
     const pageTarget = targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl) || targets.find(t => t.webSocketDebuggerUrl);
@@ -531,7 +538,8 @@ class CdpSession {
         if (!this.closed && this.onUnexpectedExit) this.onUnexpectedExit(this);
       });
     });
-    this.proc.once('exit', () => {
+    if (this.closed) throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
+    proc.once('exit', () => {
       this.disconnected = true;
       if (!this.closed && this.onUnexpectedExit) this.onUnexpectedExit(this);
     });
@@ -716,7 +724,8 @@ class CdpSession {
     let blockedErr = null;
     if (/^https?:/i.test(reqUrl)) {
       try {
-        await assertBrowserUrlDnsAllowed(reqUrl, this.activeOutboundOpts);
+        const liveOutbound = this.getOutboundOptions ? this.getOutboundOptions() : this.activeOutboundOpts;
+        await assertBrowserUrlDnsAllowed(reqUrl, liveOutbound);
         const parsedReq = new URL(reqUrl);
         const reqIsLoopback = isLoopbackHost(parsedReq.hostname);
         if (reqIsLoopback) {
@@ -736,6 +745,21 @@ class CdpSession {
           } else if (!this.topLevelIsLoopback) {
             allowed = false;
             blockedErr = fault('SSRF_BLOCKED', 'Blocked cross-origin subframe or resource request from external page to loopback host.');
+          } else {
+            // Even on a loopback top-level page, block external iframes from issuing loopback requests.
+            const reqHeaders = params?.request?.headers || {};
+            for (const [hk, hv] of Object.entries(reqHeaders)) {
+              const lk = String(hk).toLowerCase();
+              if ((lk === 'origin' || lk === 'referer') && typeof hv === 'string' && /^https?:/i.test(hv)) {
+                try {
+                  if (!isLoopbackHost(new URL(hv).hostname)) {
+                    allowed = false;
+                    blockedErr = fault('SSRF_BLOCKED', 'Blocked loopback request initiated by an external subframe.');
+                    break;
+                  }
+                } catch {}
+              }
+            }
           }
         } else if (isMainFrameDoc) {
           // Immediately clear loopback trust before loading any external document (closes loopback->external redirect TOCTOU).
@@ -860,6 +884,9 @@ class CdpSession {
         returnByValue: true,
       }, 10000);
     }
+    if (evaluated?.exceptionDetails) {
+      throw fault('BROWSER_SNAPSHOT_ERROR', String(evaluated.exceptionDetails.exception?.description || evaluated.exceptionDetails.text || 'Snapshot evaluation failed').slice(0, 600));
+    }
     const val = evaluated?.result?.value || { url: this.lastUrl, title: this.lastTitle, viewport: this.viewport, text: '', truncated: false, elements: [] };
     this.lastUrl = val.url || this.lastUrl;
     this.lastTitle = val.title || this.lastTitle;
@@ -943,7 +970,7 @@ class CdpSession {
       throw fault('BROWSER_NAV_FAILED', `Navigation failed: ${nav.errorText}`);
     }
     await this.waitForLoad(15000);
-    await this.wait(waitMs);
+    await this.wait(Math.max(0, Math.min(8000, Number(waitMs) || 0)));
     if (this.lastBlockedNavError) {
       const blocked = this.lastBlockedNavError;
       this.lastBlockedNavError = null;
@@ -976,6 +1003,7 @@ class CdpSession {
   async act(args, outboundOpts) {
     this.touch();
     this.activeOutboundOpts = outboundOpts || {};
+    this.lastBlockedNavError = null;
     const action = String(args.action || '').toLowerCase();
     let actPt = null;
     let actLabel = args.ref || args.selector || args.key || (typeof args.text === 'string' ? args.text.slice(0, 40) : '') || action;
@@ -1000,7 +1028,7 @@ class CdpSession {
       } else {
         const deadline = Date.now() + budgetMs;
         let matched = false;
-        while (Date.now() <= deadline) {
+        while (Date.now() <= deadline && !this.closed && !this.disconnected) {
           try {
             const probe = await this.send('Runtime.evaluate', {
               expression: `(() => {
@@ -1032,8 +1060,13 @@ class CdpSession {
               returnByValue: true,
             }, 3000);
             if (probe?.result?.value === true) { matched = true; break; }
-          } catch {}
+          } catch (err) {
+            if (this.closed || this.disconnected || err?.code === 'BROWSER_CLOSED') throw err;
+          }
           await this.wait(100);
+        }
+        if (this.closed || this.disconnected) {
+          throw fault('BROWSER_CLOSED', 'Contained browser session closed while waiting.');
         }
         if (!matched) {
           throw fault('BROWSER_WAIT_TIMEOUT', `Timed out after ${budgetMs}ms waiting for ${[css ? `selector "${css}"` : '', wantText ? `text "${wantText}"` : ''].filter(Boolean).join(' and ')}.`);
@@ -1136,6 +1169,14 @@ class CdpSession {
     }
 
     // Re-check current URL after click/navigation against privacy policy
+    if (this.lastBlockedNavError) {
+      const blocked = this.lastBlockedNavError;
+      this.lastBlockedNavError = null;
+      this.explicitLoopbackNavPending = false;
+      this.topLevelIsLoopback = false;
+      await this.send('Page.navigate', { url: 'about:blank' }, 5000).catch(() => {});
+      throw blocked;
+    }
     const snap = await this.snapshot();
     if (snap.url && snap.url !== 'about:blank') {
       try {
@@ -1182,8 +1223,12 @@ class CdpSession {
         throw err;
       }
     }
-    const val = res?.result?.value;
-    const serialized = val === undefined ? 'undefined' : typeof val === 'string' ? val : JSON.stringify(val, null, 2);
+    const remote = res?.result;
+    const serialized = remote?.unserializableValue !== undefined
+      ? String(remote.unserializableValue)
+      : remote?.value !== undefined
+        ? (typeof remote.value === 'string' ? remote.value : JSON.stringify(remote.value, null, 2))
+        : (remote?.type && remote.type !== 'undefined' && remote?.description ? String(remote.description) : 'undefined');
     const truncated = serialized.length > MAX_EVAL_CHARS;
     return {
       ok: true,
@@ -1243,13 +1288,14 @@ class CdpSession {
 }
 
 export class BrowserPool {
-  constructor({ getSettings = null, onEvent = null, forceHeadless = false } = {}) {
+  constructor({ getSettings = null, getOutboundOptions = null, onEvent = null, forceHeadless = false } = {}) {
     this.sessions = new Map();
     this.transitions = new Map();
     this.sessionVisibleOverrides = new Map();
     this.screencastWatchers = new Set();
     this.takeoverGates = new Map();
     this.getSettings = typeof getSettings === 'function' ? getSettings : (() => DEFAULT_BROWSER_SETTINGS);
+    this.getOutboundOptions = typeof getOutboundOptions === 'function' ? getOutboundOptions : null;
     this.onEvent = typeof onEvent === 'function' ? onEvent : null;
     this.forceHeadless = Boolean(forceHeadless);
     this.reapTimer = setInterval(() => this._reapIdle(), 60 * 1000);
@@ -1335,6 +1381,7 @@ export class BrowserPool {
       headless,
       profileDir,
       onEvent: this.onEvent,
+      getOutboundOptions: this.getOutboundOptions,
       onUnexpectedExit: (dead) => this._handleUnexpectedExit(taskId, dead),
     });
     this.sessions.set(taskId, next);
@@ -1741,6 +1788,19 @@ export class BrowserPool {
       const session = this.sessions.get(taskId);
       if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
       session.touch();
+      const vp = args?.viewport;
+      if (vp && Number.isInteger(vp.width) && Number.isInteger(vp.height)) {
+        session.viewport = {
+          width: Math.max(320, Math.min(2560, vp.width)),
+          height: Math.max(240, Math.min(2000, vp.height)),
+        };
+        await session.send('Emulation.setDeviceMetricsOverride', {
+          width: session.viewport.width,
+          height: session.viewport.height,
+          deviceScaleFactor: 1,
+          mobile: session.viewport.width <= 540,
+        }).catch(() => {});
+      }
       const shot = await session.captureScreenshot(args);
       return {
         ok: true,
@@ -1763,22 +1823,33 @@ export class BrowserPool {
   }
 
   closeSession(taskId, { resetPreferences = false } = {}) {
+    // Immediately unblock Human Takeover and close any live CDP session BEFORE queuing on _serialize,
+    // so cancel/close never stalls behind a slow open/navigate/snapshot operation.
+    const gateNow = this.takeoverGates.get(taskId);
+    if (gateNow) {
+      gateNow.active = false;
+      this.takeoverGates.delete(taskId);
+      try { (gateNow.reject || gateNow.resolve)?.(fault('BROWSER_CLOSED', 'Contained browser session closed during Human Takeover.')); } catch {}
+    }
+    const liveNow = this.sessions.get(taskId);
+    let liveClosePromise = null;
+    if (liveNow) {
+      this.sessions.delete(taskId);
+      liveClosePromise = liveNow.close().catch(() => {});
+    }
     return this._serialize(taskId, async () => {
-      const gate = this.takeoverGates.get(taskId);
-      if (gate) {
-        gate.active = false;
-        this.takeoverGates.delete(taskId);
-        try { (gate.reject || gate.resolve)?.(fault('BROWSER_CLOSED', 'Contained browser session closed during Human Takeover.')); } catch {}
-      }
       if (resetPreferences) {
         this.sessionVisibleOverrides.delete(taskId);
         this.screencastWatchers.delete(taskId);
       }
+      if (liveClosePromise) await liveClosePromise;
       const session = this.sessions.get(taskId);
-      if (!session) return { ok: true, closed: false };
-      this.sessions.delete(taskId);
-      await session.close();
-      return { ok: true, closed: true };
+      if (session) {
+        this.sessions.delete(taskId);
+        await session.close();
+        return { ok: true, closed: true };
+      }
+      return { ok: true, closed: Boolean(liveNow) };
     });
   }
 

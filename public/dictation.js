@@ -394,7 +394,7 @@
       commitLive(session.textState);
       writeTranscript(session);
     }
-    if (error && !session.stopping && typeof toast === 'function') {
+    if (error && (!session.stopping || session.mode === 'native-whisper') && typeof toast === 'function') {
       toast(error);
     }
     if (isFinal) {

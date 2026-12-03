@@ -392,9 +392,7 @@ document.addEventListener('click', (event) => {
     } else {
       fileJumpTarget = null;
     }
-    chooseTab('files');
-    renderFileTree();
-    renderFilePreview();
+    const d = dirtyTabs.files; chooseTab('files'); if (!d) { renderFileTree(); renderFilePreview(); }
     return;
   }
   const toggleDockBtn = event.target.closest('[data-toggle-artifact-dock]');
@@ -447,14 +445,14 @@ document.addEventListener('click', (event) => {
   }
   const inlineCrown = event.target.closest('[data-inline-crown]');
   if (inlineCrown && selectedData?.task) {
+    const inlineTaskId = selectedData.task.id;
     const winnerId = inlineCrown.dataset.inlineCrown;
     const raceId = inlineCrown.dataset.inlineRaceId || null;
     inlineCrown.disabled = true;
-    api(`/api/tasks/${encodeURIComponent(selectedData.task.id)}/race-crown`, {
+    api(`/api/tasks/${encodeURIComponent(inlineTaskId)}/race-crown`, {
       method: 'POST',
       body: JSON.stringify({ winnerId, raceId })
     }).then(res => {
-      const inlineTaskId = selectedData.task.id;
       const lbl = providerById(winnerId)?.label || winnerId;
       const d = res.delta >= 0 ? `+${res.delta}` : String(res.delta);
       toast(`👑 Crowned ${lbl} (${d} Elo → ${res.eloAfter} · ${res.tier?.label || 'Ranked'})`);
@@ -497,7 +495,8 @@ document.addEventListener('click', (event) => {
   const saveTurnSkillBtn = event.target.closest('[data-save-turn-skill]');
   if (saveTurnSkillBtn && selectedData?.task) {
     const msgEl = saveTurnSkillBtn.closest('.message-assistant');
-    const msgText = msgEl?.querySelector('.copy-response[data-copy-text]')?.dataset.copyText || msgEl?.querySelector('.message-body')?.innerText || '';
+    const copyEl = msgEl?.querySelector('.copy-response[data-copy-text], .copy-response[data-copy-key]');
+    const msgText = copyEl?.dataset.copyText || (copyEl?.dataset.copyKey ? window.__copyTextStore?.get(copyEl.dataset.copyKey) : '') || msgEl?.querySelector('.message-body')?.innerText || '';
     const stripMd = s => String(s || '').replace(/^#+\s*/, '').replace(/[*_`~]/g, '').replace(/\s+/g, ' ').trim();
     const firstHeading = msgText.split('\n').map(stripMd).find(Boolean) || '';
     const taskTitleClean = stripMd(selectedData.task.title || '');
@@ -669,7 +668,8 @@ document.addEventListener('click', (event) => {
         openLivePreview({ html: svg, files: { 'diagram.mmd': sourceText, 'diagram.svg': svg }, entry: 'diagram.svg', title: 'Mermaid Diagram', auto: false });
         return;
       }
-      const rawMsgText = msgEl?.querySelector('.copy-response')?.dataset.copyText || '';
+      const copyEl = msgEl?.querySelector('.copy-response[data-copy-text], .copy-response[data-copy-key]');
+      const rawMsgText = copyEl?.dataset.copyText || (copyEl?.dataset.copyKey ? window.__copyTextStore?.get(copyEl.dataset.copyKey) : '') || '';
       const bundle = lang === 'svg'
         ? { html: codeEl.textContent, files: { 'preview.svg': codeEl.textContent }, entry: 'preview.svg', title: 'preview.svg' }
         : (rawMsgText ? extractArtifactBundle(rawMsgText) : null) || (msgEl ? extractBundleFromMessageElement(msgEl, blockEl) : null);
@@ -857,11 +857,12 @@ document.addEventListener('click', event => {
   if (diffItem) { changeSelections.set(selectedId, diffItem.dataset.selectDiff); renderChanges(selectedData?.diff || []); return; }
   const viewChange = event.target.closest('[data-view-change]');
   if (viewChange) { changeSelections.set(selectedId, viewChange.dataset.viewChange); $$('.workspace-tab').find(tab => tab.dataset.tab === 'changes')?.click(); return; }
-  const copyBtn = event.target.closest('[data-copy-text]');
+  const copyBtn = event.target.closest('[data-copy-text], [data-copy-key]');
   if (copyBtn) {
     if (!copyBtn.dataset.origHtml) copyBtn.dataset.origHtml = copyBtn.innerHTML;
     const isIconOnly = Boolean(copyBtn.querySelector('svg')) && !copyBtn.textContent.trim();
-    navigator.clipboard.writeText(copyBtn.dataset.copyText).then(() => {
+    const copyVal = copyBtn.dataset.copyText ?? window.__copyTextStore?.get(copyBtn.dataset.copyKey) ?? '';
+    navigator.clipboard.writeText(copyVal).then(() => {
       copyBtn.classList.add('copied');
       if (isIconOnly) {
         copyBtn.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -1013,12 +1014,12 @@ async function addComposerFiles(fileList, sourceLabel = '') {
       }
       continue;
     }
-    if (file.size > 512 * 1024) { toast(`${file.name} is too large (max 512 KB for text/code files).`); continue; }
+    if (file.size > 2 * 1024 * 1024) { toast(`${file.name} is too large (max 2 MB for text/code files).`); continue; }
     try {
       let text = await file.text();
       if (composerScope !== startScope || selectionVersion !== startVersion) return added;
       if (text.includes('\u0000')) { toast(`${file.name} appears to be binary — attach images, PDFs, or text/code files.`); continue; }
-      if (text.length > 120000) text = text.slice(0, 120000) + '\n[…truncated at 120,000 chars…]';
+      if (text.length > 480000) text = text.slice(0, 480000) + '\n[…truncated at 480,000 chars…]';
       const kb = Math.max(0.1, text.length / 1024).toFixed(1);
       composerFileAttachments.push({ name: (file.name || 'file.txt').slice(0, 120), content: text, meta: `${kb} KB` });
       added++;
@@ -1063,8 +1064,52 @@ $('#composer-input')?.addEventListener('paste', event => {
   if (files.length) {
     event.preventDefault();
     addComposerFiles(files, 'pasted ');
+    return;
+  }
+  const pasted = event.clipboardData?.getData('text/plain') || '';
+  if (!pasted) return;
+  const lineCount = pasted.split(/\r?\n/).length;
+  if (pasted.length > 4000 || lineCount >= 80) {
+    event.preventDefault();
+    if (composerFileAttachments.length >= 6) {
+      toast('Up to 6 document/paste attachments per message.');
+      return;
+    }
+    let text = pasted;
+    const wasTruncated = text.length > 480000;
+    if (wasTruncated) text = text.slice(0, 480000) + '\n[…truncated at 480,000 chars…]';
+    const maxPasteIdx = composerFileAttachments.reduce((max, f) => {
+      const m = /^pasted-(\d+)\.txt$/i.exec(f.name || '');
+      return m ? Math.max(max, Number(m[1])) : max;
+    }, 0);
+    const kb = Math.max(0.1, text.length / 1024).toFixed(1);
+    composerFileAttachments.push({
+      name: `pasted-${maxPasteIdx + 1}.txt`,
+      content: text,
+      meta: `${lineCount.toLocaleString()} lines · ${kb} KB`,
+    });
+    renderComposerAttachments();
+    renderComposer();
+    toast(`Attached long paste (${lineCount.toLocaleString()} lines · ${kb} KB${wasTruncated ? ' · truncated at 480k chars' : ''}).`);
   }
 });
+$('#panel-timeline')?.addEventListener('toggle', event => {
+  const details = event.target;
+  if (!(details instanceof HTMLDetailsElement) || !details.open) return;
+  const lazyKey = details.dataset.lazyFileDisclosure;
+  if (!lazyKey) return;
+  const fullText = window.__lazyFileBodies?.get(lazyKey);
+  if (typeof fullText !== 'string') return;
+  const pre = details.querySelector('pre.message-file-body');
+  if (pre && !pre.textContent) {
+    pre.textContent = fullText;
+    return;
+  }
+  const div = details.querySelector('div.message-full');
+  if (div && !div.innerHTML) {
+    div.innerHTML = formatMessageBody(fullText);
+  }
+}, true);
 $('#composer-form')?.addEventListener('dragover', event => {
   if ([...(event.dataTransfer?.types || [])].includes('Files')) {
     event.preventDefault();

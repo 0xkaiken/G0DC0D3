@@ -162,8 +162,18 @@ function renderConversationQueue(task, openDetails = new Set()) {
     if (!queue.length) return '';
     const canSend = field === 'deferredMessages' || !running;
     const disclosure = `queue-${task.id}-${field}`;
-    const preview = String(queue[0].message || '').replace(/\s+/g, ' ').slice(0, 140);
-    return `<details class="queued-instructions" data-disclosure="${escapeHTML(disclosure)}" ${openDetails.has(disclosure) ? 'open' : ''}><summary class="queue-summary"><strong>${title} · ${queue.length}</strong><span class="queue-preview">${escapeHTML(preview)}</span>${!cancelled && canSend ? sendButton(queue[0], 'Send next now', 'queue-send-next') : ''}</summary><div class="queue-list"><p>${escapeHTML(blocked || help)}</p>${queue.map((item,i) => `<article class="queued-instruction" data-queue-id="${escapeHTML(item.id)}"><header><strong>${title === 'Queued' ? 'Turn' : 'Instruction'} ${i+1}</strong>${cancelled ? '' : `<div class="queue-actions">${canSend ? sendButton(item, 'Send now') : ''}<button type="button" class="button button-quiet" data-edit-queued="${escapeHTML(item.id)}">Edit</button><button type="button" class="button button-quiet" data-move-queued="${escapeHTML(item.id)}" data-direction="-1" aria-label="Move message ${i+1} up" ${i === 0 ? 'disabled' : ''}>↑</button><button type="button" class="button button-quiet" data-move-queued="${escapeHTML(item.id)}" data-direction="1" aria-label="Move message ${i+1} down" ${i === queue.length-1 ? 'disabled' : ''}>↓</button><button type="button" class="button button-quiet" data-remove-message="${escapeHTML(item.id)}">Remove</button></div>`}</header><div class="queued-text" tabindex="0">${escapeHTML(item.message)}${item.attachments?.length ? `<span class="queue-attachments">${item.attachments.length} attachment${item.attachments.length === 1 ? '' : 's'}</span>` : ''}</div></article>`).join('')}</div></details>`;
+    const preview = String(queue[0].message || '').replace(/<attached_file\s+name="([^"]*)"[^>]*>[\s\S]*?<\/attached_file>/g, '[$1]').replace(/\s+/g, ' ').trim().slice(0, 140);
+    const renderQueuedBody = (rawMsg) => {
+      const files = [];
+      const prose = String(rawMsg || '').replace(/<attached_file\s+name="([^"]*)"(?:\s+info="([^"]*)")?>\n?[\s\S]*?\n?<\/attached_file>/g, (_, n, info) => {
+        files.push(info ? `${n} (${info})` : n);
+        return '';
+      }).trim();
+      const shortProse = prose.length > 600 ? `${prose.slice(0, 600)}…` : prose;
+      const pills = files.map(f => `<span class="queue-attachments">📄 ${escapeHTML(f)}</span>`).join('');
+      return `${escapeHTML(shortProse)}${pills}`;
+    };
+    return `<details class="queued-instructions" data-disclosure="${escapeHTML(disclosure)}" ${openDetails.has(disclosure) ? 'open' : ''}><summary class="queue-summary"><strong>${title} · ${queue.length}</strong><span class="queue-preview">${escapeHTML(preview)}</span>${!cancelled && canSend ? sendButton(queue[0], 'Send next now', 'queue-send-next') : ''}</summary><div class="queue-list"><p>${escapeHTML(blocked || help)}</p>${queue.map((item,i) => `<article class="queued-instruction" data-queue-id="${escapeHTML(item.id)}"><header><strong>${title === 'Queued' ? 'Turn' : 'Instruction'} ${i+1}</strong>${cancelled ? '' : `<div class="queue-actions">${canSend ? sendButton(item, 'Send now') : ''}<button type="button" class="button button-quiet" data-edit-queued="${escapeHTML(item.id)}">Edit</button><button type="button" class="button button-quiet" data-move-queued="${escapeHTML(item.id)}" data-direction="-1" aria-label="Move message ${i+1} up" ${i === 0 ? 'disabled' : ''}>↑</button><button type="button" class="button button-quiet" data-move-queued="${escapeHTML(item.id)}" data-direction="1" aria-label="Move message ${i+1} down" ${i === queue.length-1 ? 'disabled' : ''}>↓</button><button type="button" class="button button-quiet" data-remove-message="${escapeHTML(item.id)}">Remove</button></div>`}</header><div class="queued-text" tabindex="0">${renderQueuedBody(item.message)}${item.attachments?.length ? `<span class="queue-attachments">${item.attachments.length} attachment${item.attachments.length === 1 ? '' : 's'}</span>` : ''}</div></article>`).join('')}</div></details>`;
   }).join('');
 }
 
@@ -192,7 +202,7 @@ function openChatEdit(messageId, queued = false) {
   $('#chat-edit-title').textContent = queued ? 'Edit queued message' : 'Edit or rewind chat';
   $('#chat-edit-help').textContent = queued ? 'Your change keeps this message in its current queue position.' : 'Continue from this message. Later replies leave the active conversation and remain in the full history export. Repository files stay as they are.';
   $('#chat-edit-text').value = message;
-  $('#chat-edit-text').maxLength = message.includes('<attached_file ') ? 100000 : (messageId === 'objective' ? 30000 : 12000);
+  $('#chat-edit-text').maxLength = message.includes('<attached_file ') ? 500000 : 250000;
   $('#chat-edit-error').textContent = '';
   $('#chat-rewind').hidden = queued;
   $('#chat-edit-save').textContent = queued ? 'Save message' : 'Save & regenerate';
@@ -203,9 +213,11 @@ function openLatestChatEdit() {
   const task = selectedData?.task;
   if (task?.workspaceKind === 'conversation') openChatEdit(task.followups?.at(-1)?.id || 'objective');
 }
+let chatEditBusy = false;
 async function saveChatEdit(regenerate) {
   const context = chatEditContext;
-  if (!context || !$('#chat-edit-form').reportValidity()) return;
+  if (!context || chatEditBusy || !$('#chat-edit-form').reportValidity()) return;
+  chatEditBusy = true;
   const buttons = [...$('#chat-edit-form').querySelectorAll('button')];
   buttons.forEach(button => button.disabled = true);
   try {
@@ -218,8 +230,9 @@ async function saveChatEdit(regenerate) {
       $('#composer-input')?.focus();
     }
   } catch (error) { $('#chat-edit-error').textContent = error.message; }
-  finally { buttons.forEach(button => button.disabled = false); }
+  finally { chatEditBusy = false; buttons.forEach(button => button.disabled = false); }
 }
+$('#chat-edit-dialog')?.addEventListener('close', () => { chatEditContext = null; });
 $('#chat-edit-form').addEventListener('submit', event => { event.preventDefault(); saveChatEdit(true); });
 $('#chat-edit-text').addEventListener('keydown', event => {
   if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); saveChatEdit(true); }

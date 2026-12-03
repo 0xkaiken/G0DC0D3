@@ -173,7 +173,7 @@
       if (targetId) {
         const detail = await req(`/api/northstar/${encodeURIComponent(targetId)}`).catch(() => null);
         if (seq !== refreshSeq || targetId !== selectedRunId) return;
-        if (detail) selectedExps = detail.experiments || [];
+        selectedExps = Array.isArray(detail?.experiments) ? detail.experiments : [];
       } else {
         selectedExps = [];
       }

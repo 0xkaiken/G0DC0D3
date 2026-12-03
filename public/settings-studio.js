@@ -554,7 +554,8 @@ $('#permission-rule-add-form')?.addEventListener('submit', event => {
   if (!tool) return;
   const { rules } = activePermissionRulesForScope();
   const nextRule = { tool, action, ...(pattern ? { pattern } : {}), ...(reason ? { reason } : {}) };
-  saveCustomPermissionRules([...rules, nextRule], `Added ${action.toUpperCase()} rule for ${tool}.`).then(() => {
+  saveCustomPermissionRules([...rules, nextRule], `Added ${action.toUpperCase()} rule for ${tool}.`).then(ok => {
+    if (!ok) return;
     if ($('#perm-rule-tool')) $('#perm-rule-tool').value = '';
     if ($('#perm-rule-pattern')) $('#perm-rule-pattern').value = '';
     if ($('#perm-rule-reason')) $('#perm-rule-reason').value = '';

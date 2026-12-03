@@ -437,7 +437,7 @@ try {
   const records = JSON.parse(localStorage.getItem('g0dc0d3.drafts.v1') || '[]');
   if (Array.isArray(records)) for (const record of records.slice(-20)) {
     if (record && typeof record.key === 'string' && record.key.length < 100
-      && typeof record.text === 'string' && record.text.length <= 30000
+      && typeof record.text === 'string' && record.text.length <= 250000
       && Number.isFinite(record.savedAt) && Date.now() - record.savedAt < 7 * 86400000) {
       composerDrafts.set(record.key, record.text);
       composerDraftTimes.set(record.key, record.savedAt);
@@ -463,11 +463,24 @@ function saveComposerDraft(key, text) {
     composerDrafts.delete(oldest);
     composerDraftTimes.delete(oldest);
   }
-  try {
-    if (composerDrafts.size) localStorage.setItem('g0dc0d3.drafts.v1', JSON.stringify([...composerDrafts].map(([key, text]) => ({ key, text, savedAt: composerDraftTimes.get(key) }))));
-    else localStorage.removeItem('g0dc0d3.drafts.v1');
-    draftStorageAvailable = true;
-  } catch { draftStorageAvailable = false; }
+  let saved = false;
+  while (!saved) {
+    try {
+      if (composerDrafts.size) localStorage.setItem('g0dc0d3.drafts.v1', JSON.stringify([...composerDrafts].map(([k, t]) => ({ key: k, text: t, savedAt: composerDraftTimes.get(k) }))));
+      else localStorage.removeItem('g0dc0d3.drafts.v1');
+      draftStorageAvailable = true;
+      saved = true;
+    } catch {
+      if (composerDrafts.size > 1) {
+        const oldest = composerDrafts.keys().next().value;
+        composerDrafts.delete(oldest);
+        composerDraftTimes.delete(oldest);
+      } else {
+        draftStorageAvailable = false;
+        break;
+      }
+    }
+  }
 }
 const composerProviderDrafts = new Map();
 const composerErrors = new Map();
@@ -850,7 +863,7 @@ function renderComposer() {
   const busy = messageBusyTasks.has(key);
   const online = $('#connection')?.classList.contains('online');
   input.disabled = loading || cancelled;
-  input.maxLength = selectedId ? 12000 : 30000;
+  input.maxLength = 250000;
   const remaining = input.maxLength - input.value.length;
   setText('#composer-count', `${input.value.length.toLocaleString()} / ${input.maxLength.toLocaleString()} characters`);
   setVisible('#composer-count', remaining <= input.maxLength * .2);
@@ -949,6 +962,8 @@ function renderComposer() {
   }
   renderPlanReadyBanner(task, loading || !online);
   renderApprovalBanner(task, loading || !online);
+  renderQuestionBanner(task, loading || !online);
+  renderTimersBanner(task);
   renderTodoStrip(task);
   renderComposerMentions();
   let hint = '';
@@ -960,7 +975,7 @@ function renderComposer() {
   else if (task?.sourceBusy || sourceActionBusy) hint = 'Updating source files…';
   else if (isCrewBusy(task)) hint = selectedData?.crew?.status === 'ready' ? 'Review or dismiss the crew candidate to continue.' : selectedData?.crew?.status === 'paused' ? 'Resume or cancel the crew to continue.' : 'Crew working. Your draft stays saved.';
   else if (task?.status === 'recovering' && task.routing?.pendingRetry?.retryAt > Date.now()) hint = '';
-  else if (active) {
+  else if (active && currentTab !== 'timeline') {
     const recent = [...(selectedData?.events || [])].reverse().find(event => ['model.request','race.dispatched','tool.started','tool.completed','evaluation.started','model.switched','reframe.applied','routing.profile_changed','routing.retry_scheduled'].includes(event.type));
     const isThisStream = streamTaskId === task.id;
     const phase = RecoveryUI.harnessStatus(task, recent, {
@@ -1017,8 +1032,8 @@ function renderRecoveryControl(task, loading = false) {
       : view.detail);
   const recoveryStrip = document.querySelector('.recovery-strip');
   if (recoveryStrip) {
-    const showStrip = Boolean(task && task.blocker?.message);
-    recoveryStrip.classList.toggle('is-idle', !showStrip);
+    // Keep the composer footer clean; retry/call caps and blockers surface in the chat history when they occur.
+    recoveryStrip.classList.add('is-idle');
   }
   $('#composer-ultra').setAttribute('aria-checked', String(view.enabled));
   $('#composer-ultra').classList.toggle('enabled', view.enabled);
@@ -1250,6 +1265,10 @@ function renderApprovalBanner(task, loading = false) {
   const show = Boolean(approval && !task.draining && !ACTIVE.has(task.status) && task.status !== 'cancelled');
   setVisible('#approval-banner', show);
   if (!show) return;
+  const isFolderGrant = approval.kind === 'folder_grant';
+  const isCommandGrant = approval.kind === 'command_grant';
+  const isSessionGrant = isFolderGrant || isCommandGrant;
+  setText('#approval-title', isFolderGrant ? 'Folder access requested' : isCommandGrant ? 'Command execution requested' : 'Approval required');
   setText('#approval-tool', approval.tool || 'tool');
   const riskEl = $('#approval-risk');
   if (riskEl) {
@@ -1258,10 +1277,20 @@ function renderApprovalBanner(task, loading = false) {
     riskEl.textContent = level ? `${level.toUpperCase()} RISK${tags}` : '';
     riskEl.className = `approval-risk ${level ? `risk-${level}` : 'hidden'}`;
   }
+  const onceBtn = $('#approval-once');
+  if (onceBtn) {
+    onceBtn.textContent = isFolderGrant
+      ? `Grant ${approval.requestedAccess === 'rw' ? 'read/write' : 'read-only'} for session`
+      : isCommandGrant
+        ? 'Enable sandboxed commands for session'
+        : 'Allow once';
+  }
+  const alwaysBtn = $('#approval-always');
+  if (alwaysBtn) alwaysBtn.classList.toggle('hidden', isSessionGrant);
   const patBtn = $('#approval-always-pattern');
   if (patBtn) {
     const suggested = approval.suggestedPattern;
-    patBtn.classList.toggle('hidden', !suggested?.label);
+    patBtn.classList.toggle('hidden', isSessionGrant || !suggested?.label);
     if (suggested?.label) patBtn.textContent = `Allow "${suggested.label}"`;
   }
   const targetText = approval.target || (approval.args && Object.keys(approval.args).length ? JSON.stringify(approval.args).slice(0, 220) : '');
@@ -1275,6 +1304,9 @@ function renderApprovalBanner(task, loading = false) {
 async function resolveApprovalAction(task, decision) {
   if (!task || !task.pendingApproval || approvalBusy || actionBusy) return false;
   if (!['once', 'always', 'always_pattern', 'deny'].includes(decision)) return false;
+  const isFolderGrant = task.pendingApproval.kind === 'folder_grant';
+  const isCommandGrant = task.pendingApproval.kind === 'command_grant';
+  const requestedAccess = task.pendingApproval.requestedAccess;
   approvalBusy = true;
   renderApprovalBanner(task, false);
   try {
@@ -1290,12 +1322,26 @@ async function resolveApprovalAction(task, decision) {
     if (selectedData && res.task && selectedData.task?.id === task.id) {
       renderSelected({ ...selectedData, task: res.task }, true);
     }
-    const labels = {
-      once: 'Allowed once — resuming.',
-      always: 'This exact call is allowed for this chat — resuming.',
-      always_pattern: 'Allowed matching pattern for this chat — resuming.',
-      deny: 'Tool call denied — resuming with feedback.',
-    };
+    const labels = isFolderGrant
+      ? {
+          once: `Folder access (${requestedAccess === 'rw' ? 'read/write' : 'read-only'}) granted for this session — resuming.`,
+          always: `Folder access (${requestedAccess === 'rw' ? 'read/write' : 'read-only'}) granted for this session — resuming.`,
+          always_pattern: `Folder access granted for this session — resuming.`,
+          deny: 'Folder access denied — resuming with feedback.',
+        }
+      : isCommandGrant
+        ? {
+            once: 'Sandboxed command execution enabled (network: off) — resuming.',
+            always: 'Sandboxed command execution enabled (network: off) — resuming.',
+            always_pattern: 'Sandboxed command execution enabled (network: off) — resuming.',
+            deny: 'Command execution denied — resuming with feedback.',
+          }
+        : {
+            once: 'Allowed once — resuming.',
+            always: 'This exact call is allowed for this chat — resuming.',
+            always_pattern: 'Allowed matching pattern for this chat — resuming.',
+            deny: 'Tool call denied — resuming with feedback.',
+          };
     toast(labels[decision] || 'Approval recorded.');
     await refresh();
     return true;
@@ -1311,6 +1357,142 @@ async function resolveApprovalAction(task, decision) {
 }
 
 const todoStripUiState = { userToggled: new Map(), programmatic: false };
+
+let questionBusy = false;
+let renderedQuestionId = null;
+let timerCountdownInterval = null;
+
+function formatTimerCountdown(nextFireAt) {
+  const ms = Math.max(0, new Date(nextFireAt).getTime() - Date.now());
+  const totalSec = Math.ceil(ms / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return mins > 0 ? `${mins}m ${String(secs).padStart(2, '0')}s` : `${secs}s`;
+}
+
+function renderTimersBanner(task) {
+  const banner = $('#timers-banner');
+  if (!banner) return;
+  const timers = Array.isArray(task?.timers) ? task.timers : [];
+  if (!timers.length) {
+    setVisible('#timers-banner', false);
+    banner.textContent = '';
+    if (timerCountdownInterval) { clearInterval(timerCountdownInterval); timerCountdownInterval = null; }
+    return;
+  }
+  setVisible('#timers-banner', true);
+  banner.innerHTML = timers.map(t => {
+    const rem = formatTimerCountdown(t.nextFireAt);
+    const iter = t.mode === 'interval' ? ` (${t.iteration || 0}/${t.maxIterations || 20})` : '';
+    return `<span class="timer-pill" data-timer-id="${escapeHTML(t.timerId)}" data-next-fire="${escapeHTML(t.nextFireAt)}" title="${escapeHTML(t.prompt || '')}">`
+      + `<span class="timer-pill-label">⏱ ${escapeHTML(t.label || 'Timer')}${escapeHTML(iter)}</span>`
+      + `<span class="timer-pill-countdown">${escapeHTML(rem)}</span>`
+      + `<button type="button" class="timer-pill-cancel" data-cancel-timer="${escapeHTML(t.timerId)}" aria-label="Cancel timer">×</button>`
+      + `</span>`;
+  }).join('');
+  banner.querySelectorAll('[data-cancel-timer]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.getAttribute('data-cancel-timer');
+      if (!task?.id || !tid || btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await api(`/api/tasks/${task.id}/timers-cancel`, { method: 'POST', body: JSON.stringify({ timerId: tid }) });
+        toast('Timer cancelled.');
+        await refresh();
+      } catch (err) {
+        btn.disabled = false;
+        toast(err?.message || 'Failed to cancel timer.');
+      }
+    });
+  });
+  if (!timerCountdownInterval) {
+    timerCountdownInterval = setInterval(() => {
+      const pills = document.querySelectorAll('#timers-banner .timer-pill[data-next-fire]');
+      if (!pills.length) { clearInterval(timerCountdownInterval); timerCountdownInterval = null; return; }
+      pills.forEach(pill => {
+        const cd = pill.querySelector('.timer-pill-countdown');
+        if (cd) cd.textContent = formatTimerCountdown(pill.getAttribute('data-next-fire'));
+      });
+    }, 1000);
+  }
+}
+
+function renderQuestionBanner(task, disabled = false) {
+  const banner = $('#question-banner');
+  const body = $('#question-banner-body');
+  const titleEl = $('#question-banner-title');
+  const submitBtn = $('#question-submit-btn');
+  const skipBtn = $('#question-skip-btn');
+  if (!banner || !body) return;
+  const pq = task?.pendingQuestion || null;
+  if (!pq || !Array.isArray(pq.questions) || !pq.questions.length) {
+    setVisible('#question-banner', false);
+    if (renderedQuestionId !== null) {
+      body.textContent = '';
+      renderedQuestionId = null;
+    }
+    return;
+  }
+  setVisible('#question-banner', true);
+  if (titleEl) titleEl.textContent = pq.title || 'Clarifying question';
+  if (submitBtn) submitBtn.disabled = Boolean(disabled || questionBusy);
+  if (skipBtn) skipBtn.disabled = Boolean(disabled || questionBusy);
+  if (renderedQuestionId === pq.id) return;
+  renderedQuestionId = pq.id;
+  body.innerHTML = pq.questions.map((q, qi) => {
+    const inputType = q.multiSelect ? 'checkbox' : 'radio';
+    const name = `ui-ask-${escapeHTML(pq.id)}-${qi}`;
+    const opts = (q.options || []).map((opt, oi) =>
+      `<label class="question-option"><input type="${inputType}" name="${name}" value="${escapeHTML(opt)}"${!q.multiSelect && oi === 0 ? ' checked' : ''}><span>${escapeHTML(opt)}</span></label>`
+    ).join('');
+    return `<div class="question-item" data-question-id="${escapeHTML(q.id || `q${qi + 1}`)}" data-question-text="${escapeHTML(q.question || '')}">`
+      + `<p class="question-prompt">${escapeHTML(q.question || '')}</p>`
+      + `<div class="question-options">${opts}</div>`
+      + `<input type="text" class="question-other-input" placeholder="Other (optional)..." aria-label="Other answer">`
+      + `</div>`;
+  }).join('');
+
+  body.querySelectorAll('.question-item').forEach(item => {
+    const otherInput = item.querySelector('.question-other-input');
+    const radios = item.querySelectorAll('input[type="radio"]');
+    if (otherInput && radios.length) {
+      otherInput.addEventListener('input', () => {
+        if (otherInput.value.trim()) radios.forEach(r => { r.checked = false; });
+      });
+    }
+  });
+
+  const submitAnswers = async (skipped = false) => {
+    if (questionBusy || !task?.id) return;
+    questionBusy = true;
+    renderQuestionBanner(task, true);
+    try {
+      const answers = [];
+      body.querySelectorAll('.question-item').forEach(item => {
+        const qid = item.getAttribute('data-question-id') || '';
+        const qtext = item.getAttribute('data-question-text') || '';
+        const selected = [...item.querySelectorAll('input[type="radio"]:checked, input[type="checkbox"]:checked')].map(el => el.value);
+        const other = item.querySelector('.question-other-input')?.value?.trim() || '';
+        answers.push({ id: qid, question: qtext, selected, ...(other ? { other } : {}) });
+      });
+      await api(`/api/tasks/${task.id}/question`, {
+        method: 'POST',
+        body: JSON.stringify({ questionId: pq.id, answers, skipped }),
+      });
+      renderedQuestionId = null;
+      toast(skipped ? 'Question skipped — resuming.' : 'Answers submitted — resuming.');
+      await refresh();
+    } catch (err) {
+      toast(err?.message || 'Failed to submit answers.');
+    } finally {
+      questionBusy = false;
+      renderQuestionBanner(selectedData?.task || null, false);
+    }
+  };
+
+  if (submitBtn) submitBtn.onclick = () => submitAnswers(false);
+  if (skipBtn) skipBtn.onclick = () => submitAnswers(true);
+}
 
 function renderTodoStrip(task) {
   const strip = $('#todo-strip');
@@ -1383,6 +1565,7 @@ const homeDashState = (() => {
     return {
       presets: Array.isArray(saved.presets) ? saved.presets : [],
       custom: Array.isArray(saved.custom) ? saved.custom : [],
+      order: Array.isArray(saved.order) ? saved.order.filter(k => typeof k === 'string') : [],
       timerState: saved.timerState && typeof saved.timerState === 'object' ? saved.timerState : {},
       customHeadline: typeof saved.customHeadline === 'string' ? saved.customHeadline : '',
       scratchpad: typeof saved.scratchpad === 'string' ? saved.scratchpad : '',
@@ -1401,6 +1584,7 @@ const homeDashState = (() => {
     return {
       presets: [],
       custom: [],
+      order: [],
       customHeadline: '',
       scratchpad: '',
       presetWeather: { city: 'San Francisco', unit: 'F' },
@@ -1445,6 +1629,7 @@ function clearHomeDashSession(includeWidgets = false) {
   if (includeWidgets) {
     homeDashState.presets = [];
     homeDashState.custom = [];
+    homeDashState.order = [];
     homeDashState.scratchpad = '';
     homeDashState.customHeadline = '';
     homeDashState.presetWeather = { city: 'San Francisco', unit: 'F' };
@@ -1846,6 +2031,52 @@ function renderHomeDashCardData(id) {
   return null;
 }
 
+function isDashCustomizing() {
+  const pop = $('#welcome-dash-popover');
+  return Boolean(pop && !pop.classList.contains('hidden'));
+}
+
+function syncHomeDashOrder() {
+  const activeKeys = [
+    ...homeDashState.presets.map(pid => `preset:${pid}`),
+    ...homeDashState.custom.filter(cw => cw && cw.enabled !== false).map(cw => `custom:${cw.id}`),
+  ];
+  const activeSet = new Set(activeKeys);
+  const existing = Array.isArray(homeDashState.order) ? homeDashState.order.filter(k => activeSet.has(k)) : [];
+  const seen = new Set(existing);
+  for (const k of activeKeys) {
+    if (!seen.has(k)) { existing.push(k); seen.add(k); }
+  }
+  homeDashState.order = existing;
+  return existing;
+}
+
+function moveHomeDashCard(fromKey, toKey, placeAfter = false) {
+  if (!fromKey || !toKey || fromKey === toKey) return false;
+  const order = syncHomeDashOrder();
+  const fromIdx = order.indexOf(fromKey);
+  const toIdx = order.indexOf(toKey);
+  if (fromIdx < 0 || toIdx < 0) return false;
+  order.splice(fromIdx, 1);
+  const nextToIdx = order.indexOf(toKey);
+  const insertAt = placeAfter ? nextToIdx + 1 : nextToIdx;
+  order.splice(insertAt, 0, fromKey);
+  homeDashState.order = order;
+  saveHomeDashState();
+  renderHomeDashboard();
+  return true;
+}
+
+function syncDashCustomizeState() {
+  const grid = $('#welcome-dash-grid');
+  if (!grid) return;
+  const customizing = isDashCustomizing();
+  grid.classList.toggle('is-customizing', customizing);
+  grid.querySelectorAll('.welcome-dash-card').forEach(card => {
+    card.draggable = customizing;
+  });
+}
+
 function renderHomeDashboard({ tickOnly = false } = {}) {
   const grid = $('#welcome-dash-grid');
   const presetsWrap = $('#welcome-dash-presets');
@@ -1869,30 +2100,31 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
     }
   }
   if (!grid) return;
-  const htmlCards = [];
+  const renderedByKey = new Map();
   const simpleCards = [];
 
   for (const pid of homeDashState.presets) {
+    const key = `preset:${pid}`;
     if (pid === 'weather') {
-      htmlCards.push(renderRichLiveCard('weather', 'Weather', '⛅', 'weather', homeDashState.presetWeather || { city: 'San Francisco', unit: 'F' }, true));
+      renderedByKey.set(key, renderRichLiveCard('weather', 'Weather', '⛅', 'weather', homeDashState.presetWeather || { city: 'San Francisco', unit: 'F' }, true));
       continue;
     }
     if (pid === 'markets') {
-      htmlCards.push(renderRichLiveCard('markets', 'Markets', '↗', 'crypto', { symbols: ['BTC', 'ETH', 'SOL'] }, true));
+      renderedByKey.set(key, renderRichLiveCard('markets', 'Markets', '↗', 'crypto', { symbols: ['BTC', 'ETH', 'SOL'] }, true));
       continue;
     }
     if (pid === 'calendar') {
-      htmlCards.push(renderRichInteractiveCard({ id: 'calendar', kind: 'calendar', title: 'Calendar', icon: '▦' }, true));
+      renderedByKey.set(key, renderRichInteractiveCard({ id: 'calendar', kind: 'calendar', title: 'Calendar', icon: '▦' }, true));
       continue;
     }
     if (pid === 'checklist') {
-      htmlCards.push(renderRichInteractiveCard({ id: 'checklist', kind: 'checklist', title: 'Tasks', icon: '✓', config: { items: homeDashState.presetTasks } }, true));
+      renderedByKey.set(key, renderRichInteractiveCard({ id: 'checklist', kind: 'checklist', title: 'Tasks', icon: '✓', config: { items: homeDashState.presetTasks } }, true));
       continue;
     }
     const card = renderHomeDashCardData(pid);
     if (card) {
       simpleCards.push(card);
-      htmlCards.push(
+      renderedByKey.set(key,
         `<div class="welcome-dash-card" data-dash-card="${escapeHTML(card.id)}" data-dash-kind="${escapeHTML(card.id)}">`
         + `<button type="button" class="welcome-dash-card-btn">`
         + `<span class="welcome-dash-card-head"><span class="welcome-dash-card-icon" aria-hidden="true">${escapeHTML(card.icon)}</span><span>${escapeHTML(card.title)}</span></span>`
@@ -1907,13 +2139,14 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
 
   for (const cw of homeDashState.custom) {
     if (!cw || cw.enabled === false) continue;
+    const key = `custom:${cw.id}`;
     if (LIVE_DASH_KINDS.has(cw.kind)) {
-      htmlCards.push(renderRichLiveCard(cw.id, cw.title, cw.icon || '✦', cw.kind, cw.config || {}, false));
+      renderedByKey.set(key, renderRichLiveCard(cw.id, cw.title, cw.icon || '✦', cw.kind, cw.config || {}, false));
       continue;
     }
     const rich = renderRichInteractiveCard(cw, false);
     if (rich) {
-      htmlCards.push(rich);
+      renderedByKey.set(key, rich);
       continue;
     }
     let value = cw.value || '';
@@ -1940,7 +2173,7 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
       sub = 'Click to edit note';
     }
     simpleCards.push({ id: cw.id, value, sub });
-    htmlCards.push(
+    renderedByKey.set(key,
       `<div class="welcome-dash-card" data-dash-card="${escapeHTML(cw.id)}" data-dash-kind="${escapeHTML(cw.kind || cw.id)}">`
       + `<button type="button" class="welcome-dash-card-btn">`
       + `<span class="welcome-dash-card-head"><span class="welcome-dash-card-icon" aria-hidden="true">${escapeHTML(cw.icon || '✦')}</span><span>${escapeHTML(cw.title)}</span></span>`
@@ -1952,14 +2185,19 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
     );
   }
 
+  const orderedKeys = syncHomeDashOrder().filter(k => renderedByKey.has(k));
+  const htmlCards = orderedKeys.map(k => renderedByKey.get(k));
+
   if (!htmlCards.length) {
     grid.classList.add('hidden');
+    grid.classList.remove('is-customizing');
     grid.innerHTML = '';
     if (homeDashTick) { clearInterval(homeDashTick); homeDashTick = null; }
     return;
   }
 
   const activeInput = document.activeElement && grid.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
+  const isDraggingCard = Boolean(grid.querySelector('.welcome-dash-card.is-dragging'));
   if (tickOnly && grid.children.length === htmlCards.length) {
     for (const c of simpleCards) {
       const el = grid.querySelector(`[data-dash-card="${CSS.escape(c.id)}"]`);
@@ -1969,20 +2207,31 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
       if (valEl && valEl.textContent !== c.value) valEl.textContent = c.value;
       if (subEl && subEl.textContent !== (c.sub || '')) subEl.textContent = c.sub || '';
     }
-    for (const cw of homeDashState.custom) {
-      if (cw.kind === 'stopwatch' || cw.kind === 'breathing' || (cw.kind === 'world_clock' && cw.config?.zones?.length > 1)) {
-        const el = grid.querySelector(`[data-dash-card="${CSS.escape(cw.id)}"]`);
-        if (el) {
-          const temp = document.createElement('div');
-          temp.innerHTML = renderRichInteractiveCard(cw, false);
-          if (temp.firstElementChild) el.replaceWith(temp.firstElementChild);
+    if (!isDraggingCard) {
+      for (const cw of homeDashState.custom) {
+        if (cw.kind === 'stopwatch' || cw.kind === 'breathing' || (cw.kind === 'world_clock' && cw.config?.zones?.length > 1)) {
+          const el = grid.querySelector(`[data-dash-card="${CSS.escape(cw.id)}"]`);
+          if (el) {
+            const temp = document.createElement('div');
+            temp.innerHTML = renderRichInteractiveCard(cw, false);
+            if (temp.firstElementChild) {
+              temp.firstElementChild.dataset.dashKey = `custom:${cw.id}`;
+              temp.firstElementChild.draggable = isDashCustomizing();
+              el.replaceWith(temp.firstElementChild);
+            }
+          }
         }
       }
     }
-  } else if (!activeInput) {
+  } else if (!activeInput && !isDraggingCard) {
     grid.innerHTML = htmlCards.join('');
+    const children = [...grid.children];
+    orderedKeys.forEach((k, i) => {
+      if (children[i]) children[i].dataset.dashKey = k;
+    });
   }
   grid.classList.remove('hidden');
+  syncDashCustomizeState();
 
   const needsTick = homeDashState.presets.includes('clock')
     || homeDashState.presets.includes('focus')
@@ -2040,21 +2289,97 @@ function wireHomeDashboard() {
     pop.classList.toggle('hidden', !next);
     btn.setAttribute('aria-expanded', String(next));
     if (next) renderHomeDashboard();
+    else syncDashCustomizeState();
   });
   pop.addEventListener('click', (event) => { event.stopPropagation(); });
   document.addEventListener('click', (event) => {
-    if (!pop.classList.contains('hidden') && !pop.contains(event.target) && event.target !== btn) {
+    if (!pop.classList.contains('hidden') && !pop.contains(event.target) && event.target !== btn && !(grid && grid.contains(event.target))) {
       pop.classList.add('hidden');
       btn.setAttribute('aria-expanded', 'false');
+      syncDashCustomizeState();
     }
+  });
+
+  // Drag-and-drop widget reordering while in Customize mode
+  let dragDashKey = null;
+  let dragDropTargetKey = null;
+  let dragDropAfter = false;
+  const clearDragClasses = () => {
+    grid?.querySelectorAll('.is-dragging, .is-drop-before, .is-drop-after').forEach(el => {
+      el.classList.remove('is-dragging', 'is-drop-before', 'is-drop-after');
+    });
+  };
+  grid?.addEventListener('dragstart', (event) => {
+    if (!isDashCustomizing()) { event.preventDefault(); return; }
+    if (event.target.closest('input, textarea, select, [data-dash-remove]')) { event.preventDefault(); return; }
+    const card = event.target.closest('.welcome-dash-card[data-dash-key]');
+    if (!card) return;
+    dragDashKey = card.dataset.dashKey;
+    dragDropTargetKey = null;
+    dragDropAfter = false;
+    card.classList.add('is-dragging');
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      try { event.dataTransfer.setData('text/plain', dragDashKey); } catch {}
+    }
+  });
+  grid?.addEventListener('dragover', (event) => {
+    if (!dragDashKey || !isDashCustomizing()) return;
+    const card = event.target.closest('.welcome-dash-card[data-dash-key]');
+    if (!card || card.dataset.dashKey === dragDashKey) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    const rect = card.getBoundingClientRect();
+    const after = event.clientX > rect.left + rect.width / 2;
+    dragDropTargetKey = card.dataset.dashKey;
+    dragDropAfter = after;
+    grid.querySelectorAll('.is-drop-before, .is-drop-after').forEach(el => {
+      if (el !== card) el.classList.remove('is-drop-before', 'is-drop-after');
+    });
+    card.classList.toggle('is-drop-before', !after);
+    card.classList.toggle('is-drop-after', after);
+  });
+  grid?.addEventListener('dragleave', (event) => {
+    const card = event.target.closest('.welcome-dash-card[data-dash-key]');
+    if (card && !card.contains(event.relatedTarget)) {
+      card.classList.remove('is-drop-before', 'is-drop-after');
+    }
+  });
+  grid?.addEventListener('drop', (event) => {
+    if (!dragDashKey || !isDashCustomizing()) return;
+    event.preventDefault();
+    const card = event.target.closest('.welcome-dash-card[data-dash-key]');
+    const targetKey = card?.dataset.dashKey || dragDropTargetKey;
+    let after = dragDropAfter;
+    if (card) {
+      const rect = card.getBoundingClientRect();
+      after = event.clientX > rect.left + rect.width / 2;
+    }
+    const fromKey = dragDashKey;
+    dragDashKey = null;
+    dragDropTargetKey = null;
+    clearDragClasses();
+    if (targetKey && targetKey !== fromKey) {
+      moveHomeDashCard(fromKey, targetKey, after);
+    }
+  });
+  grid?.addEventListener('dragend', () => {
+    dragDashKey = null;
+    dragDropTargetKey = null;
+    clearDragClasses();
   });
   presetsWrap?.addEventListener('click', (event) => {
     const pill = event.target.closest('[data-dash-preset]');
     if (!pill) return;
     const pid = pill.dataset.dashPreset;
     const idx = homeDashState.presets.indexOf(pid);
-    if (idx >= 0) homeDashState.presets.splice(idx, 1);
-    else homeDashState.presets.push(pid);
+    if (idx >= 0) {
+      homeDashState.presets.splice(idx, 1);
+      if (pid === 'focus') homeDashTimers.delete('preset-focus');
+      homeDashLive.delete(pid);
+    } else {
+      homeDashState.presets.push(pid);
+    }
     saveHomeDashState();
     renderHomeDashboard();
   });

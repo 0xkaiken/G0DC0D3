@@ -609,6 +609,7 @@ export class DreamManager {
 
   async clearAll() {
     this._clearEpoch = (this._clearEpoch || 0) + 1;
+    const taskIdsToStop = [...this.dreams.values()].map(d => d?.lastTaskId).filter(Boolean);
     for (const [, loop] of this.activeLoops) {
       loop.abort = true;
       if (loop.timer) clearTimeout(loop.timer);
@@ -617,6 +618,10 @@ export class DreamManager {
     this.activeLoops.clear();
     this.dreams.clear();
     this._syncCaffeinate();
+    await Promise.allSettled(taskIdsToStop.map(tid => (
+      typeof this.runtime?.cancel === 'function' ? this.runtime.cancel(tid) : this.runtime?.pause?.(tid)
+    )));
+    await Promise.allSettled(taskIdsToStop.map(tid => this.runtime?.runs?.get?.(tid)?.promise).filter(Boolean));
     this._saveQueue = this._saveQueue.then(async () => {
       await fs.rm(this.filePath, { force: true }).catch(() => {});
       await fs.rm(path.join(this.dataDir, 'dream-workspaces'), { recursive: true, force: true }).catch(() => {});
@@ -902,19 +907,20 @@ export class DreamManager {
           // and subsequent cycles naturally build on earlier edits.
           const workspace = path.join(this.dataDir, 'dream-workspaces', dream.id);
           const wsExisted = await fs.stat(workspace).then(st => st.isDirectory()).catch(() => false);
-          await fs.mkdir(workspace, { recursive: true });
           if (!wsExisted) {
-            if (dream.sourceDir) {
-              // Reuse hardened workspace importer: enforces secret exclusions (.env, *.pem, *.key,
-              // credential dirs), symlink rejection, source-root safety, and 2500-file / 32 MiB caps.
-              const preview = await previewWorkspace(dream.sourceDir, { includeContent: true });
-              for (const file of preview.files) {
+            const preview = dream.sourceDir ? await previewWorkspace(dream.sourceDir, { includeContent: true }) : null;
+            await fs.mkdir(workspace, { recursive: true });
+            try {
+              for (const file of (preview?.files || [])) {
                 const dest = path.join(workspace, file.path);
                 await fs.mkdir(path.dirname(dest), { recursive: true });
                 await fs.writeFile(dest, file.content, { encoding: 'utf8', mode: file.executable ? 0o700 : 0o600 });
               }
+              await gitInit(workspace).catch(() => {});
+            } catch (importErr) {
+              await fs.rm(workspace, { recursive: true, force: true }).catch(() => {});
+              throw importErr;
             }
-            await gitInit(workspace).catch(() => {});
           }
           if (controller.abort || dream.status !== 'running' || !this.dreams.has(id)) {
             dream.currentCycle = Math.max(0, cycleIndex - 1);
@@ -939,6 +945,14 @@ export class DreamManager {
             effort: dream.effort || 'medium',
             ...(taskProviders.length ? { providers: taskProviders } : {}),
           };
+          if (dream.lastTaskId) {
+            try {
+              const prev = this.runtime.getTask(dream.lastTaskId);
+              if (prev && prev.status !== 'completed' && prev.status !== 'cancelled') {
+                await this.runtime.cancel(dream.lastTaskId);
+              }
+            } catch {}
+          }
           const task = await this.runtime.createTask(taskOpts);
           dream.lastTaskId = task.id;
           await this._persist();
@@ -975,11 +989,6 @@ export class DreamManager {
           }
           // Checkpoint cycle outputs in git so every cycle's work is durably preserved
           await gitCommit(workspace, { message: `Dream cycle ${cycleIndex}` }).catch(() => {});
-          if (controller.abort || dream.status !== 'running') {
-            dream.currentCycle = Math.max(0, cycleIndex - 1);
-            if (this.dreams.has(id)) await this._persist();
-            break;
-          }
           const latest = this.runtime.store?.latestModelResponse?.(task.id);
           const rawReply = String(latest?.text || latest?.content || latest?.summary || done?.summary || '').trim();
           const usedProviderId = done?.providerId || dream.providerId || 'auto';
@@ -997,6 +1006,11 @@ export class DreamManager {
           }
           if (Number.isFinite(cycleCostUsd) && cycleCostUsd > 0) {
             dream.spentUsd = Math.round(((Number(dream.spentUsd) || 0) + cycleCostUsd) * 100000) / 100000;
+          }
+          if (controller.abort || dream.status !== 'running') {
+            dream.currentCycle = Math.max(0, cycleIndex - 1);
+            if (this.dreams.has(id)) await this._persist();
+            break;
           }
           const snippet = rawReply.slice(0, 900);
           const summaryLine = rawReply.split(/\r?\n/).find(l => l.trim().length > 8)?.replace(/^#+\s*/, '').slice(0, 180) || 'Cycle completed.';
@@ -1044,6 +1058,11 @@ export class DreamManager {
           dream.updatedAt = new Date().toISOString();
           await this._persist();
         } catch (err) {
+          if (controller.abort || !this.dreams.has(id)) {
+            dream.currentCycle = Math.max(0, cycleIndex - 1);
+            if (this.dreams.has(id)) await this._persist();
+            break;
+          }
           cycleRecord = {
             index: cycleIndex,
             taskId: dream.lastTaskId,
@@ -1093,6 +1112,7 @@ export class DreamManager {
   }
 
   async shutdown() {
+    const taskIdsToPause = [];
     for (const [id, controller] of this.activeLoops.entries()) {
       controller.abort = true;
       if (controller.timer) {
@@ -1104,9 +1124,13 @@ export class DreamManager {
       if (d && d.status === 'running') {
         d.status = 'paused';
         d.pauseReason = 'Paused on shutdown.';
+        if (d.lastTaskId) taskIdsToPause.push(d.lastTaskId);
       }
     }
     this.activeLoops.clear();
+    if (taskIdsToPause.length) {
+      await Promise.allSettled(taskIdsToPause.map(tid => this.runtime?.pause?.(tid)));
+    }
     if (this.caffeinateProc) {
       try { this.caffeinateProc.kill('SIGTERM'); } catch {}
       this.caffeinateProc = null;

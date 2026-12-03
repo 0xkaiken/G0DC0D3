@@ -63,9 +63,29 @@ function renderActivity(events, total = events.length) {
   bindEventJson(panel, selectedId, eventPayloads);
 }
 
+window.__lazyFileBodies ||= new Map();
+window.__copyTextStore ||= new Map();
+function splitAttachedFileBlocks(rawText) {
+  const src = String(rawText || '');
+  if (!src.includes('<attached_file ')) return { prose: src, files: [] };
+  const files = [];
+  const prose = src.replace(/<attached_file\s+name="([^"]*)"(?:\s+info="([^"]*)")?>\n?([\s\S]*?)\n?<\/attached_file>/g, (_, name, info, content) => {
+    files.push({
+      name: name || 'file.txt',
+      info: info || `${Math.max(0.1, content.length / 1024).toFixed(1)} KB`,
+      content: content.replace(/<\\\/attached_file>/gi, '</attached_file>'),
+    });
+    return '';
+  }).trim();
+  return { prose, files };
+}
+
 function conversationMessage({ role, text, time, provider, providerObj, key, raw, outcome, thinking, attachments, autoExpandThinking = true }, openDetails) {
   const title = role === 'user' ? 'You' : '<span class="wordmark" role="img" aria-label="GodMode">GODMODƎ</span>';
-  const long = role === 'user' && String(text).length > 1800;
+  const parsedUser = role === 'user' ? splitAttachedFileBlocks(text) : { prose: String(text || ''), files: [] };
+  const displayProse = parsedUser.prose;
+  const attachedFiles = parsedUser.files;
+  const long = role === 'user' && displayProse.length > 1800;
   const expandedKey = `message-${key}`;
   const thinkingKey = `thinking-${key}`;
   const thinkingOpen = openDetails.has(thinkingKey) || (autoExpandThinking && qolPrefs.expandThinking && !userClosedDetails.has(thinkingKey));
@@ -76,7 +96,23 @@ function conversationMessage({ role, text, time, provider, providerObj, key, raw
   const attachmentsHtml = attList.length
     ? `<div class="message-attachments">${attList.map(att => `<button type="button" class="message-attachment-btn" data-zoom-image="${escapeHTML(att.dataUrl)}" data-zoom-name="${escapeHTML(att.name || 'image')}" title="View ${escapeHTML(att.name || 'image')}"><img src="${escapeHTML(att.dataUrl)}" alt="${escapeHTML(att.name || 'Attached image')}"><span>${escapeHTML(att.name || 'image')}</span></button>`).join('')}</div>`
     : '';
-  const body = long ? `<details class="message-long" data-disclosure="${escapeHTML(expandedKey)}" ${openDetails.has(expandedKey) ? 'open' : ''}><summary><span class="message-preview">${escapeHTML(String(text).slice(0, 600))}…</span><span class="message-expand-label">Read full request · ${String(text).length.toLocaleString()} characters</span></summary><div class="message-full" tabindex="0" role="region" aria-label="Full request">${formatMessageBody(text)}</div></details>` : formatMessageBody(text, role === 'assistant');
+  const attachedFilesHtml = attachedFiles.length
+    ? `<div class="message-file-attachments">${attachedFiles.map((f, idx) => {
+        const fKey = `msg-file-${key}-${idx}`;
+        window.__lazyFileBodies.set(fKey, f.content);
+        if (window.__lazyFileBodies.size > 200) window.__lazyFileBodies.delete(window.__lazyFileBodies.keys().next().value);
+        const isOpen = openDetails.has(fKey);
+        return `<details class="message-long message-file-attachment" data-disclosure="${escapeHTML(fKey)}" data-lazy-file-disclosure="${escapeHTML(fKey)}" ${isOpen ? 'open' : ''}><summary><span class="message-preview">📄 ${escapeHTML(f.name)}</span><span class="message-expand-label">${escapeHTML(f.info)}</span></summary><pre class="message-full message-file-body" tabindex="0" role="region" aria-label="${escapeHTML(f.name)}">${isOpen ? escapeHTML(f.content) : ''}</pre></details>`;
+      }).join('')}</div>`
+    : '';
+  if (long) {
+    window.__lazyFileBodies.set(expandedKey, displayProse);
+    if (window.__lazyFileBodies.size > 200) window.__lazyFileBodies.delete(window.__lazyFileBodies.keys().next().value);
+  }
+  const longOpen = long && openDetails.has(expandedKey);
+  const body = long
+    ? `<details class="message-long" data-disclosure="${escapeHTML(expandedKey)}" data-lazy-file-disclosure="${escapeHTML(expandedKey)}" ${longOpen ? 'open' : ''}><summary><span class="message-preview">${escapeHTML(displayProse.slice(0, 600))}…</span><span class="message-expand-label">Read full request · ${displayProse.length.toLocaleString()} characters</span></summary><div class="message-full" tabindex="0" role="region" aria-label="Full request">${longOpen ? formatMessageBody(displayProse) : ''}</div></details>`
+    : (displayProse ? formatMessageBody(displayProse, role === 'assistant') : '');
   const score = raw?.scorecard;
   const scoreKey = 'score-'+key;
   const scoreTitle = score?.status === 'godmode_recovered' ? 'Ultra-Plinian · G0DM0D3 recovered' : score?.status === 'single_completion' ? 'Ultra-Plinian result' : 'Ultra-Plinian scorecard';
@@ -86,7 +122,17 @@ function conversationMessage({ role, text, time, provider, providerObj, key, raw
   const crownedByRace = selectedData?.task?.crownedRaces || {};
   const crownedForThisRace = score?.raceId ? (crownedByRace[score.raceId]?.winnerId || score.crownedWinnerId || null) : (score?.crownedWinnerId || null);
   const scorecard = score ? `<details class="race-scorecard" data-disclosure="${escapeHTML(scoreKey)}" ${openDetails.has(scoreKey)?'open':''}><summary>${scoreTitle}</summary>${score.note ? `<p>${escapeHTML(score.note)}</p>` : `<p>Tastemaker Judge · ${escapeHTML(providerById(score.judgeId)?.label || score.judgeId)}</p>`}${(score.grades || []).map(g=>{ const isCrowned = crownedForThisRace === g.providerId; return `<div class="scorecard-contender-row"><div class="scorecard-contender-top"><strong>${modelBrandSvg(g.providerId, 12)}<span>${escapeHTML(providerById(g.providerId)?.label || g.providerId)} · ${escapeHTML(g.total)}/15${g.providerId===score.winnerId?' · ♛ winner':''}</span></strong><button type="button" class="button button-quiet race-crown-inline" data-inline-crown="${escapeHTML(g.providerId)}" data-inline-race-id="${escapeHTML(score.raceId || '')}"${isCrowned ? ' disabled' : ''} title="Crown this answer as your pick (+local Elo)">${isCrowned ? '👑 Crowned' : '👑 Crown'}</button></div><small>Fidelity ${escapeHTML(g.fidelity)} · Completeness ${escapeHTML(g.completeness)} · Clarity ${escapeHTML(g.clarity)}</small><p>${escapeHTML(g.reason)}</p></div>`; }).join('')}${scoreOutcomes}</details>` : '';
-  const copyBtn = text ? `<button type="button" class="copy-response" data-copy-text="${escapeHTML(text)}" title="${role === 'user' ? 'Copy message' : 'Copy response'}" aria-label="${role === 'user' ? 'Copy message' : 'Copy response'}"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6" y="6" width="10" height="11" rx="2"/><path d="M12 6V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg></button>` : '';
+  let copyAttr = '';
+  if (text) {
+    if (String(text).length <= 4000) {
+      copyAttr = `data-copy-text="${escapeHTML(text)}"`;
+    } else {
+      window.__copyTextStore.set(key, String(text));
+      if (window.__copyTextStore.size > 200) window.__copyTextStore.delete(window.__copyTextStore.keys().next().value);
+      copyAttr = `data-copy-key="${escapeHTML(key)}"`;
+    }
+  }
+  const copyBtn = text ? `<button type="button" class="copy-response" ${copyAttr} title="${role === 'user' ? 'Copy message' : 'Copy response'}" aria-label="${role === 'user' ? 'Copy message' : 'Copy response'}"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6" y="6" width="10" height="11" rx="2"/><path d="M12 6V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg></button>` : '';
   const saveSkillBtn = role === 'assistant' && text && selectedData?.task
     ? `<button type="button" class="copy-response save-turn-skill-btn" data-save-turn-skill title="Save this response as a reusable /skill" aria-label="Save response as reusable /skill"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 3.5h9a1.5 1.5 0 0 1 1.5 1.5v11.5l-6-3.4-6 3.4V5a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="M10 6.5v4M8 8.5h4"/></svg></button>`
     : '';
@@ -116,7 +162,7 @@ function conversationMessage({ role, text, time, provider, providerObj, key, raw
   const actionsHtml = (regenBtn || forkHereBtn || saveSkillBtn || copyBtn || editChatBtn)
     ? `<span class="message-actions">${regenBtn}${forkHereBtn}${saveSkillBtn}${copyBtn}${editChatBtn}</span>`
     : '';
-  return `<article class="message message-${role}${isConclave ? ' is-conclave-message' : ''}" data-message="${escapeHTML(key)}">${avatarHtml}<div class="message-main"><header class="message-header">${authorHtml}${providerHtml}<time class="message-time" title="${escapeHTML(time)}">${escapeHTML(shortDate(time))}</time>${actionsHtml}</header>${['declined','partial'].includes(outcome?.kind) ? `<p class="reply-outcome" title="${outcome.source === 'text_heuristic' ? 'Detected from reply wording; no retry decision is made by this label.' : 'Reported by provider'}">${escapeHTML(outcome.label)}</p>` : ''}${thinkingHtml}${attachmentsHtml}<div class="message-body">${body}</div>${scorecard}${raw ? `<details class="message-raw" data-disclosure="raw-${escapeHTML(key)}" ${openDetails.has(`raw-${key}`) ? 'open' : ''}><summary>Response details</summary><pre tabindex="0" role="region" aria-label="Model response details">${escapeHTML(pretty(raw))}</pre></details>` : ''}</div></article>`;
+  return `<article class="message message-${role}${isConclave ? ' is-conclave-message' : ''}" data-message="${escapeHTML(key)}">${avatarHtml}<div class="message-main"><header class="message-header">${authorHtml}${providerHtml}<time class="message-time" title="${escapeHTML(time)}">${escapeHTML(shortDate(time))}</time>${actionsHtml}</header>${['declined','partial'].includes(outcome?.kind) ? `<p class="reply-outcome" title="${outcome.source === 'text_heuristic' ? 'Detected from reply wording; no retry decision is made by this label.' : 'Reported by provider'}">${escapeHTML(outcome.label)}</p>` : ''}${thinkingHtml}${attachmentsHtml}${attachedFilesHtml}${body ? `<div class="message-body">${body}</div>` : ''}${scorecard}${raw ? `<details class="message-raw" data-disclosure="raw-${escapeHTML(key)}" ${openDetails.has(`raw-${key}`) ? 'open' : ''}><summary>Response details</summary><pre tabindex="0" role="region" aria-label="Model response details">${escapeHTML(pretty(raw))}</pre></details>` : ''}</div></article>`;
 }
 
 function shortUrlLabel(rawUrl) {
@@ -837,7 +883,7 @@ function renderTimeline(events, total, task) {
     const turnAnchorTime = liveTurnAnchor(task, fullTurnEvents, existingElapsedEl);
     const elapsedSec = Math.max(0, Math.floor((Date.now() - turnAnchorTime) / 1000));
     const elapsedLabel = elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s` : `${elapsedSec}s`;
-    const liveCoreHtml = `<div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span>${latestStepInline}</span><div class="live-rail-head-right">${recoveryChipHtml}${stepCountChip}<span class="live-work-elapsed" data-conversation-turn="${escapeHTML(`${task.id}:${task.contractVersion || 1}`)}" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span><span>Visualize</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}`;
+    const liveCoreHtml = `<div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span>${latestStepInline}</span><div class="live-rail-head-right">${recoveryChipHtml}${stepCountChip}<span class="live-work-elapsed" data-conversation-turn="${escapeHTML(`${task.id}:${task.contractVersion || 1}`)}" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" aria-label="Visualize live activity" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}`;
     messages.__liveCoreHtml = liveCoreHtml;
     messages.__liveActive = true;
   } else if (task.draining) {
@@ -1546,8 +1592,10 @@ function renderFiles(files) {
   fileSignature = signature;
   filePanelTaskId = selectedId;
   const panel = $('#panel-files');
-  if (!files.length) { panel.innerHTML = '<div class="panel-empty"><div><h3>No files yet</h3><p>Workspace files appear here.</p></div></div>'; return; }
-  if (!files.some(file => file.path === fileSelections.get(selectedId))) fileSelections.set(selectedId, files[0].path);
+  const currentSel = fileSelections.get(selectedId);
+  const hasExtraSel = typeof currentSel === 'string' && (currentSel.startsWith('@extra/') || currentSel.startsWith('@artifacts/'));
+  if (!files.length && !hasExtraSel) { panel.innerHTML = '<div class="panel-empty"><div><h3>No files yet</h3><p>Workspace files appear here.</p></div></div>'; return; }
+  if (!hasExtraSel && !files.some(file => file.path === currentSel)) fileSelections.set(selectedId, files[0].path);
   const focused = document.activeElement?.id === 'file-filter';
   const previousScroll = $('.file-code', panel)?.scrollTop || 0;
   panel.innerHTML = `<div class="file-workspace"><aside class="file-tree" aria-label="Workspace files"><label class="visually-hidden" for="file-filter">Filter files</label><input id="file-filter" type="search" placeholder="Find a file…" value="${escapeHTML(fileQueries.get(selectedId) || '')}"><div id="file-tree-list"></div></aside><div id="file-tree-splitter" class="panel-splitter file-tree-splitter" role="separator" aria-orientation="vertical" aria-label="Resize file explorer" title="Drag to resize file list · Double-click to reset" tabindex="0"></div><section class="file-preview" id="file-preview" aria-label="Selected file"></section></div>`;
@@ -1558,9 +1606,11 @@ function renderFiles(files) {
 }
 
 function renderFileTree() {
+  const list = $('#file-tree-list');
+  if (!list) return;
   const query = (fileQueries.get(selectedId) || '').toLowerCase();
   const files = (selectedData?.files || []).filter(file => file.path.toLowerCase().includes(query));
-  $('#file-tree-list').innerHTML = files.length ? files.map(file => `<button type="button" class="file-tree-item ${fileSelections.get(selectedId) === file.path ? 'selected' : ''}" data-open-file="${escapeHTML(file.path)}" aria-current="${fileSelections.get(selectedId) === file.path ? 'true' : 'false'}" title="${escapeHTML(file.path)}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2h6l4 4v12H5zM11 2v5h4"/></svg><span>${escapeHTML(file.path)}</span></button>`).join('') : '<p class="field-help">No matching files.</p>';
+  list.innerHTML = files.length ? files.map(file => `<button type="button" class="file-tree-item ${fileSelections.get(selectedId) === file.path ? 'selected' : ''}" data-open-file="${escapeHTML(file.path)}" aria-current="${fileSelections.get(selectedId) === file.path ? 'true' : 'false'}" title="${escapeHTML(file.path)}"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2h6l4 4v12H5zM11 2v5h4"/></svg><span>${escapeHTML(file.path)}</span></button>`).join('') : '<p class="field-help">No matching files.</p>';
 }
 
 function previewEntryForWorkspace(files, preferredPath = '') {

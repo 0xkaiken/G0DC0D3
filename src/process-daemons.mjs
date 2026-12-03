@@ -16,11 +16,12 @@ import {
   existingToolchainRoots,
   isSandboxSupportedPlatform,
   nodeRuntimePaths,
-  resolveDirectory,
   resolveReadOnlySourceNodeModules,
+  resolveTaskCommandDirectory,
   sandboxProfile,
   validateExecution,
 } from './runner.mjs';
+import { revalidateTaskSandboxRoots } from './workspace-grants.mjs';
 
 const MAX_DAEMONS_PER_TASK = 4;
 const MAX_LOG_CHARS = 32768;
@@ -67,9 +68,9 @@ export class ProcessDaemonPool {
    * Launch a sandboxed background process (e.g. dev server) and wait briefly for startup output.
    * @param {any} task
    * @param {{ command?: string, cwd?: string, waitMs?: number }} args
-   * @param {{ privacy?: any }} [opts]
+   * @param {{ signal?: AbortSignal | null, privacy?: any }} [opts]
    */
-  async start(task, { command, cwd = '.', waitMs = 1500 } = {}, { privacy = null } = {}) {
+  async start(task, { command, cwd = '.', waitMs = 1500 } = {}, { signal = null, privacy = null } = {}) {
     const grant = validateExecution(task.execution);
     if (!grant.enabled) throw fault('EXECUTION_DENIED', 'The owner has not enabled command execution for this task.');
     if (!isSandboxSupportedPlatform() || process.platform !== 'darwin') {
@@ -78,6 +79,7 @@ export class ProcessDaemonPool {
     if (typeof command !== 'string' || !command.trim() || command.includes('\0') || command.length > RUNNER_LIMITS.maxCommandChars) {
       throw fault('INVALID_TOOL', 'Command must be nonempty and at most 16000 characters.');
     }
+    if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Background process cancelled before dispatch.');
     const taskId = String(task.id || 'default');
     let map = this.byTask.get(taskId);
     if (!map) {
@@ -90,7 +92,8 @@ export class ProcessDaemonPool {
     }
 
     const effectiveNetwork = Boolean(grant.network) && !Boolean(privacy?.localOnly);
-    const { root, cwd: directory } = await resolveDirectory(task.workspace, cwd);
+    const { workspaceReadOnly, extraReadOnlyDirs, extraReadWriteDirs } = await revalidateTaskSandboxRoots(task);
+    const { root, cwd: directory } = await resolveTaskCommandDirectory(task, cwd);
     const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0dc0d3-daemon-')));
     let profileFile;
     let env;
@@ -105,18 +108,22 @@ export class ProcessDaemonPool {
         existingToolchainRoots(),
         resolveReadOnlySourceNodeModules(task, root),
       ]);
-      const extraReadOnlyRoots = sourceDeps ? [sourceDeps.dir] : [];
+      const extraReadOnlyRoots = [...(sourceDeps ? [sourceDeps.dir] : []), ...extraReadOnlyDirs];
       const profile = sandboxProfile({
         workspace: root,
+        workspaceReadOnly,
         scratch,
         homeDir: home,
         tmpDir: temporary,
         ...runtime,
         toolchainRoots,
         extraReadOnlyRoots,
+        extraReadWriteRoots: extraReadWriteDirs,
+        protectedRootDirs: [...extraReadOnlyDirs, ...extraReadWriteDirs],
         network: effectiveNetwork,
         allowLoopback: true,
       });
+      if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Background process cancelled before spawn.');
       profileFile = path.join(scratch, 'daemon.sb');
       await fs.writeFile(profileFile, profile, { mode: 0o600 });
 
@@ -189,7 +196,6 @@ export class ProcessDaemonPool {
       if (text) record.stderr = appendRing(record.stderr, text);
     });
     child.on('exit', (code, sig) => {
-      flushDecoders();
       record.running = false;
       record.exitCode = code;
       record.signal = sig || null;
@@ -197,6 +203,9 @@ export class ProcessDaemonPool {
       if (Number.isInteger(record.pid)) {
         try { process.kill(-record.pid, 'SIGKILL'); } catch {}
       }
+    });
+    child.on('close', () => {
+      flushDecoders();
       fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
       // Evict oldest exited records to prevent unbounded log memory retention
       evictExitedDaemons(map);
@@ -218,12 +227,25 @@ export class ProcessDaemonPool {
     map.set(processId, record);
 
     const boundedWait = Math.max(150, Math.min(5000, Number.isFinite(waitMs) ? Number(waitMs) : 1500));
+    let abortedDuringWait = false;
     await new Promise(resolve => {
-      const done = () => { clearTimeout(t); child.off('exit', done); child.off('error', done); resolve(undefined); };
+      const done = () => {
+        clearTimeout(t);
+        child.off('close', done);
+        child.off('error', done);
+        signal?.removeEventListener('abort', onAbort);
+        resolve(undefined);
+      };
+      const onAbort = () => { abortedDuringWait = true; done(); };
       const t = setTimeout(done, boundedWait);
-      child.once('exit', done);
+      child.once('close', done);
       child.once('error', done);
+      signal?.addEventListener('abort', onAbort, { once: true });
     });
+    if (abortedDuringWait || signal?.aborted) {
+      await this.stop(taskId, { processId }).catch(() => {});
+      throw fault('EXECUTION_CANCELLED', 'Background process cancelled during startup.');
+    }
 
     return {
       ok: true,
@@ -279,25 +301,32 @@ export class ProcessDaemonPool {
     const record = processId ? map?.get(processId) : null;
     if (!record) throw fault('PROCESS_NOT_FOUND', `No background process with id "${processId}" exists for this task.`);
     if (record.ttlTimer) { clearTimeout(record.ttlTimer); record.ttlTimer = null; }
-    if (Number.isInteger(record.pid)) {
-      let groupAlive = record.running;
-      if (!groupAlive) {
-        try { process.kill(-record.pid, 0); groupAlive = true; } catch { groupAlive = false; }
-      }
+    if (Number.isInteger(record.pid) && record.running) {
+      let groupAlive = true;
       if (groupAlive) {
         try { process.kill(-record.pid, 'SIGTERM'); } catch {}
         await new Promise(resolve => {
-          const t = setTimeout(() => {
-            try { process.kill(-record.pid, 'SIGKILL'); } catch {}
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(t);
+            record.child.off('exit', onExit);
             resolve(undefined);
-          }, 500);
-          record.child.once('exit', () => {
+          };
+          const onExit = () => {
+            clearTimeout(t);
             setTimeout(() => {
               try { process.kill(-record.pid, 'SIGKILL'); } catch {}
-              clearTimeout(t);
-              resolve(undefined);
+              finish();
             }, 60);
-          });
+          };
+          const t = setTimeout(() => {
+            try { process.kill(-record.pid, 'SIGKILL'); } catch {}
+            try { record.child.kill('SIGKILL'); } catch {}
+            finish();
+          }, 500);
+          record.child.once('exit', onExit);
         });
       }
     }

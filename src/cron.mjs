@@ -453,7 +453,7 @@ export function renderLaunchdPlist(job, { nodePath = process.execPath, cliPath =
   } else if (job.kind === 'cron' && job.expression) {
     try {
       const parsed = parseCron(job.expression);
-      if (parsed.normalized === '* * * * *') {
+      if (parsed.minute.isWildcard && parsed.hour.isWildcard && parsed.dom.isWildcard && parsed.month.isWildcard && parsed.dow.isWildcard) {
         intervalXml = `  <key>StartInterval</key>\n  <integer>60</integer>`;
       } else {
         const mins = parsed.minute.isWildcard ? [null] : parsed.minute.sorted;
@@ -672,6 +672,10 @@ export class CronScheduler {
       if (!job.enabled || !job.nextRunAt) continue;
       const dueMs = Date.parse(job.nextRunAt);
       if (!Number.isFinite(dueMs) || dueMs > nowMs) continue;
+      if (job.maxRuns && (job.runCount || 0) >= job.maxRuns) {
+        this.store.putScheduledJob({ ...job, enabled: false, nextRunAt: null, updatedAt: now.toISOString() });
+        continue;
+      }
 
       // Compute and persist the NEXT occurrence BEFORE dispatching so a slow run cannot re-fire the same slot
       let nextRunAt = null;

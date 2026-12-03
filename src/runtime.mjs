@@ -9,6 +9,7 @@ import { promises as fs } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Store } from './store.mjs';
 import { CronScheduler } from './cron.mjs';
+import { TaskTimerManager } from './task-timers.mjs';
 import { Broker, sha256, taskTools, conversationWithoutChecks, bindVerification, stableJson, evaluateBounded, scopedPath, READ_ONLY_TOOLS } from './broker.mjs';
 import { BrowserPool } from './browser-env.mjs';
 import { diagnoseIncident, detectRefusal, rankCandidates, providerIdentity, candidateEligibility, requestProfile, providerTier, isLiberatedModel } from './routing.mjs';
@@ -87,11 +88,23 @@ export class Runtime {
     this._streamSubs = new Map();
     const browserPool = new BrowserPool({
       getSettings: () => this.getBrowserSettings(),
+      getOutboundOptions: () => this.outboundOptions(),
       onEvent: (evt) => {
         if (evt?.taskId) this._emitStream(evt.taskId, evt);
       }
     });
     this.broker = new Broker({ store: this.store, evaluator: this.evaluator, faultInjector, memory: this.memory, browser: browserPool });
+    this.timers = new TaskTimerManager({
+      store: this.store,
+      onFire: (taskId, payload) => { this._onTimerFire(taskId, payload).catch(() => {}); },
+    });
+    this.broker.timers = this.timers;
+    this.broker.providerSupportsVision = (providerId) => {
+      const p = this.selectedProvider?.(providerId, 'conversation') || this.providers.get(providerId) || this.catalog?.get?.(providerId);
+      if (!p) return false;
+      if (p.modelMetadata?.supportsVision === false) return false;
+      return p.kind === 'http' || p.id === 'codex-cli' || p.id === 'antigravity-cli' || p.modelMetadata?.supportsVision === true;
+    };
     this.runs = new Map();
     this.closed = false;
     this.sourceChanges = new SourceChanges(this);
@@ -219,7 +232,7 @@ export class Runtime {
       if (!Number.isSafeInteger(contract.contractVersion) || contract.contractVersion < 1
         || !Number.isSafeInteger(contract.checksContractVersion) || contract.checksContractVersion < 1 || contract.checksContractVersion > contract.contractVersion
         || !Array.isArray(followups) || followups.some(followup => !followup || typeof followup !== 'object'
-          || typeof followup.message !== 'string' || !followup.message.trim() || followup.message.length > messageCharLimit(followup.message, 12000)
+          || typeof followup.message !== 'string' || !followup.message.trim() || followup.message.length > messageCharLimit(followup.message, 250000)
           || !Number.isSafeInteger(followup.contractVersion) || followup.contractVersion < 2 || followup.contractVersion > contract.contractVersion))
         throw fault('INVALID_CREW_MEMBER', 'Crew contract versions and owner follow-ups must match the parent contract.');
       checkMessageLimit(followups);
@@ -229,7 +242,7 @@ export class Runtime {
         ...(Object.hasOwn(contract, 'originalAcceptance') ? { originalAcceptance: structuredClone(contract.originalAcceptance) } : {}),
         ...(contract.crewEvidence !== undefined ? { crewEvidence: structuredClone(contract.crewEvidence) } : {}) };
     } else if (input.crewContract !== undefined) throw fault('INVALID_CREW_MEMBER', 'Crew contracts require a registered worker.');
-    if (typeof input.objective !== 'string' || !input.objective.trim() || input.objective.length > messageCharLimit(input.objective, 30000)) throw fault('INVALID_TASK', 'An objective of 1–30000 characters is required.');
+    if (typeof input.objective !== 'string' || !input.objective.trim() || input.objective.length > messageCharLimit(input.objective, 250000)) throw fault('INVALID_TASK', 'An objective of 1–250000 characters is required.');
     if (input.workspaceKind !== undefined && input.workspaceKind !== 'conversation') throw fault('INVALID_TASK', 'Unknown workspace kind.');
     const answerRace = validateAnswerRace(input.answerRace,this.catalog,input.workspaceKind,this.providers);
     const rawProviderIds = input.providers || [...this.providers.keys()];
@@ -727,7 +740,20 @@ export class Runtime {
             throw ctxErr;
           }
         }
-        this.store.updateTask(id, () => proposed, 'user.messages.applied', { ids: [message.id], contractVersion: proposed.contractVersion, source: 'owner', ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}) });
+        if (this.closed || controller.signal.aborted) break;
+        const applied = this.store.updateTask(id, live => {
+          if (!turnFinished(live) || live.epoch !== current.epoch) return live;
+          const liveQueue = live[queueField] || [];
+          const msgIdx = liveQueue.findIndex(m => m?.id === message.id);
+          if (msgIdx < 0) return live;
+          const nextQueue = [...liveQueue.slice(0, msgIdx), ...liveQueue.slice(msgIdx + 1)];
+          return {
+            ...proposed,
+            [queueField]: nextQueue,
+            ...(queueField === 'deferredMessages' ? { pendingMessages: live.pendingMessages || [] } : { deferredMessages: live.deferredMessages || [] }),
+          };
+        }, 'user.messages.applied', { ids: [message.id], contractVersion: proposed.contractVersion, source: 'owner', ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}) });
+        if (applied.status !== 'queued') break;
       } while (!controller.signal.aborted);
       this._promotePendingProviders(id);
       const finalTask = this.getTask(id);
@@ -832,7 +858,15 @@ export class Runtime {
       task.blocker = blocker;
       task.todos = reconcileTodosForStatus(task.todos, status, blocker?.code || null);
       return task;
-    }, 'task.status', { status, blocker });
+    }, 'task.status', current => ({
+      status,
+      blocker,
+      ...(blocker?.code ? { code: blocker.code } : {}),
+      ...(blocker?.message ? { reason: blocker.message } : {}),
+      ...(['paused', 'paused_budget', 'blocked', 'waiting_input'].includes(status)
+        ? { calls: current.calls, maxCalls: current.policy?.maxCalls ?? null }
+        : {}),
+    }));
   }
   async _waitForRetry(id, epoch, signal) {
     while (this._current(id, epoch, signal)) {
@@ -990,10 +1024,31 @@ export class Runtime {
     });
     return task;
   }
+  async _onTimerFire(taskId, payload) {
+    if (this.closed) return;
+    let task;
+    try { task = this.getTask(taskId); } catch { return; }
+    if (!task || task.status === 'cancelled' || task.status === 'paused' || task.pendingApproval || task.pendingQuestion) return;
+    const tag = payload.earlyWake
+      ? `[Scheduled Wakeup · ${payload.label} (early wake)]`
+      : payload.mode === 'interval'
+        ? `[Scheduled Wakeup · ${payload.label} · ${payload.iteration}/${payload.maxIterations}]`
+        : `[Scheduled Wakeup · ${payload.label}]`;
+    const wakeupText = `${tag}\n${payload.prompt}${payload.eventSummary ? `\n\nTrigger event: ${payload.eventSummary}` : ''}`;
+    const msgId = `timer_${payload.timerId}_${payload.iteration}`;
+    try {
+      const res = await this.submitMessage(taskId, wakeupText, msgId, 'queue');
+      this._emitStream(taskId, { type: 'timer.fired', ...payload });
+      if (res?.start) this.run(taskId).catch(() => {});
+    } catch {
+      // Task may have been cancelled or purged concurrently.
+    }
+  }
   pause(id) {
     // Crew pause fences each worker. Keep the parent's contract epoch stable so
     // resuming the same crew can continue its original budget and deadline.
     this._turnPreempted.delete(id);
+    this.timers?.clearTask(id, 'Task paused');
     this._abortTaskSidecars(id);
     this._abortTaskSubagents(id);
     if (this.crew.busy(id)) { this.crew.pause(id); return this.getTask(id); }
@@ -1003,10 +1058,13 @@ export class Runtime {
       return task;
     }
     const changed = this.store.updateTask(id, current => { current.status = 'paused'; current.epoch += 1; current.todos = reconcileTodosForStatus(current.todos, 'paused'); return current; }, 'task.status', { status: 'paused' });
+    this.broker?.daemons?.stopAllForTask?.(id).catch(() => {});
+    try { this.broker?.browser?.setTakeover?.(id, false); } catch {}
     this.runs.get(id)?.controller.abort(); return changed;
   }
   cancel(id) {
     this._turnPreempted.delete(id);
+    this.timers?.clearTask(id, 'Task cancelled');
     this._abortTaskSidecars(id);
     this._abortTaskSubagents(id);
     this.crew.cancel(id);
@@ -1017,7 +1075,7 @@ export class Runtime {
     for (const p of new Set(this.providers.values())) {
       try { p?.dropTaskSession?.(id)?.catch?.(() => {}); } catch {}
     }
-    try { this.broker?.browser?.closeSession?.(id)?.catch?.(() => {}); } catch {}
+    try { this.broker?.browser?.closeSession?.(id, { resetPreferences: true })?.catch?.(() => {}); } catch {}
     if (terminal.has(task.status)) {
       this.runs.get(id)?.controller.abort();
       this._cleanupTaskSubagents(id).catch(() => {});
@@ -1027,6 +1085,7 @@ export class Runtime {
       current.status = 'cancelled';
       current.epoch += 1;
       current.pendingApproval = null;
+      current.pendingQuestion = null;
       current.approvedOnceCall = null;
       current.todos = reconcileTodosForStatus(current.todos, 'cancelled');
       return current;
@@ -1057,8 +1116,15 @@ export class Runtime {
           nextPolicy = { ...(current.policy || defaultPolicy), maxCalls: Math.min(10000, Math.max(curMax, current.calls + 300)) };
         }
       }
+      const promoteDeferred = turnFinished(current) && !ensured.pendingMessages?.length && ensured.deferredMessages?.length;
+      const queuePatch = promoteDeferred
+        ? { pendingMessages: [ensured.deferredMessages[0]], deferredMessages: ensured.deferredMessages.slice(1) }
+        : {};
+      const resetProgress = current.status === 'blocked' || current.blocker?.code === 'NO_PROGRESS';
       return {
         ...ensured,
+        ...queuePatch,
+        ...(resetProgress ? { progressState: null, stallSignature: null, stallTurns: 0, noWriteTurns: 0, repeatedReadTurns: 0 } : {}),
         policy: nextPolicy,
         status: 'queued',
         blocker: null,

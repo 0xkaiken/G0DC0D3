@@ -376,7 +376,8 @@ export function createAcpPermissionHandler({
         return { outcome };
       }
       // Require an explicit web.fetch allow rule (never silently allow unsandboxed host fetches).
-      const explicitAllow = Array.isArray(permissionRules) && permissionRules.some(r => r?.tool === 'web.fetch' && r?.action === 'allow');
+      const liveRawRules = typeof getPermissionRules === 'function' ? getPermissionRules() : permissionRules;
+      const explicitAllow = Array.isArray(liveRawRules) && liveRawRules.some(r => r?.tool === 'web.fetch' && r?.action === 'allow');
       const verdict = explicitAllow ? evaluatePermission(rules, 'web.fetch', { url: targetUrl }) : { action: 'deny', reason: 'web_fetch_requires_explicit_rule' };
       const allowed = verdict.action === 'allow';
       const outcome = selectPermissionOption(options, allowed);
@@ -1277,6 +1278,7 @@ export class AcpClient {
     let idleTimer = null;
     let rejectOnIdle = null;
     const idlePromise = new Promise((_, reject) => { rejectOnIdle = reject; });
+    idlePromise.catch(() => {});
     const resetIdleTimer = () => {
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
@@ -1285,7 +1287,6 @@ export class AcpClient {
       }, idleTimeoutMs);
       idleTimer?.unref?.();
     };
-    resetIdleTimer();
     this._idleResetters.add(resetIdleTimer);
 
     const listener = (update) => {
@@ -1331,6 +1332,7 @@ export class AcpClient {
     let abortGraceTimer = null;
     let rejectOnAbortGrace = null;
     const abortGracePromise = new Promise((_, reject) => { rejectOnAbortGrace = reject; });
+    abortGracePromise.catch(() => {});
     const onAbort = () => {
       this.notify('session/cancel', { sessionId });
       abortGraceTimer = setTimeout(() => {
@@ -1338,12 +1340,16 @@ export class AcpClient {
       }, CANCEL_GRACE_MS);
       abortGraceTimer?.unref?.();
     };
-    signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
       if (typeof beforeDispatch === 'function') {
         await beforeDispatch();
       }
+      if (signal?.aborted) {
+        throw Object.assign(new Error('ACP prompt cancelled.'), { code: 'cancelled', retryable: false });
+      }
+      resetIdleTimer();
+      signal?.addEventListener('abort', onAbort, { once: true });
       const reqId = this.nextId;
       const reqPromise = this.request('session/prompt', { sessionId, prompt: blocks }, hardTimeoutMs);
       reqPromise.catch(() => {});

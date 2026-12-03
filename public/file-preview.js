@@ -145,7 +145,7 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
 
     const sel = typeof window.getSelection === 'function' ? window.getSelection() : null;
     let targetBox = findScopedBox(activeEl) || findScopedBox(sel?.anchorNode);
-    if (!targetBox) {
+    if (!targetBox && !document.querySelector('dialog[open]')) {
       const filesPanel = document.getElementById('panel-files');
       if (filesPanel && !filesPanel.classList.contains('hidden')) {
         targetBox = filesPanel.querySelector('.file-code');

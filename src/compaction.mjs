@@ -43,20 +43,42 @@ export function resolveContextByteLimit(provider, task = null) {
     || provider?.contextWindow
     || 0
   );
+  let baseLimit;
   if (!Number.isFinite(ctxWin) || ctxWin <= 0) {
     const modelHint = String(provider?.model || provider?.id || '');
-    if (modelHint && HIGH_CONTEXT_CLOUD_MODEL_RE.test(modelHint)) {
-      return 256 * 1024;
+    baseLimit = (modelHint && HIGH_CONTEXT_CLOUD_MODEL_RE.test(modelHint))
+      ? 256 * 1024
+      : DEFAULT_CONTEXT_BYTE_LIMIT;
+  } else if (ctxWin <= 16384) baseLimit = 28 * 1024;
+  else if (ctxWin <= 32768) baseLimit = 48 * 1024;
+  else if (ctxWin <= 65536) baseLimit = 96 * 1024;
+  else if (ctxWin <= 131072) baseLimit = 160 * 1024;
+  else if (ctxWin <= 270000) baseLimit = 256 * 1024;
+  else if (ctxWin <= 520000) baseLimit = 384 * 1024;
+  else baseLimit = 768 * 1024;
+
+  // When a non-fixture task carries a large user paste or <attached_file> payload,
+  // dynamically expand the byte budget up to the model's safe context ceiling so valid
+  // 100k–500k pastes never fail with a false CONTEXT_LIMIT error.
+  if (task) {
+    const objStr = typeof task.objective === 'string' ? task.objective : '';
+    let totalUserBytes = objStr ? Buffer.byteLength(objStr, 'utf8') : 0;
+    let hasAttached = objStr.includes('<attached_file ');
+    if (Array.isArray(task.followups)) {
+      for (const f of task.followups) {
+        if (typeof f?.message === 'string') {
+          totalUserBytes += Buffer.byteLength(f.message, 'utf8');
+          if (!hasAttached && f.message.includes('<attached_file ')) hasAttached = true;
+        }
+      }
     }
-    return DEFAULT_CONTEXT_BYTE_LIMIT;
+    if (totalUserBytes > 64 * 1024 || hasAttached) {
+      const effectiveCtx = (Number.isFinite(ctxWin) && ctxWin > 0) ? ctxWin : 200000;
+      const expandedCap = Math.min(1536 * 1024, Math.floor(effectiveCtx * 3.2));
+      return Math.max(baseLimit, expandedCap);
+    }
   }
-  if (ctxWin <= 16384) return 28 * 1024;
-  if (ctxWin <= 32768) return 48 * 1024;
-  if (ctxWin <= 65536) return 96 * 1024;
-  if (ctxWin <= 131072) return 160 * 1024;
-  if (ctxWin <= 270000) return 256 * 1024;
-  if (ctxWin <= 520000) return 384 * 1024;
-  return 768 * 1024;
+  return baseLimit;
 }
 
 /**
@@ -76,6 +98,7 @@ export function computeCompactionWatermark(events = [], keepTail = COMPACTION_KE
   // user/assistant message events so a single multi-tool read batch never folds the entire prior chat.
   let substantiveKept = 0;
   let conversationMsgsKept = 0;
+  let metTarget = false;
   let cutoffIdx = observable.length - keepTail;
   const isConversationMsg = ev =>
     ev?.type === 'user.message'
@@ -83,21 +106,30 @@ export function computeCompactionWatermark(events = [], keepTail = COMPACTION_KE
     || (ev?.type === 'model.response' && !ev.data?.superseded && ev.data?.response?.type === 'message' && Boolean(ev.data?.response?.text));
   const totalConvMsgs = explicitSmallKeepTail ? 0 : observable.filter(isConversationMsg).length;
   const targetConvMsgs = Math.min(totalConvMsgs, COMPACTION_KEEP_CONVERSATION_TURNS);
+  let substantiveCutoffIdx = -1;
   for (let i = observable.length - 1; i >= 0; i--) {
     if (COMPACTION_SUBSTANTIVE_EVENTS.has(observable[i].type)) substantiveKept += 1;
     if (isConversationMsg(observable[i])) conversationMsgsKept += 1;
+    if (substantiveKept >= keepTail && substantiveCutoffIdx < 0) substantiveCutoffIdx = i;
     if (substantiveKept >= keepTail && conversationMsgsKept >= targetConvMsgs) {
       cutoffIdx = Math.min(cutoffIdx, i);
+      metTarget = true;
       break;
     }
   }
+  if (metTarget && substantiveCutoffIdx > cutoffIdx) {
+    const prefixSub = observable.slice(0, cutoffIdx).filter(ev => COMPACTION_SUBSTANTIVE_EVENTS.has(ev.type)).length;
+    if (prefixSub < 4) cutoffIdx = substantiveCutoffIdx;
+  }
+  if (!metTarget) return { compactedBeforeSeq: 0, foldedCount: 0, foldedEvents: [] };
   // Snap cutoffIdx backwards to a clean turn boundary (user.message / user.messages.applied / model.request)
   // when turn boundaries are present, so we never split a model.response from its tool.completed results!
+  const isTurnBoundary = ev => ['model.request', 'user.message', 'user.messages.applied'].includes(ev?.type);
   let boundaryIdx = cutoffIdx;
-  while (boundaryIdx > 0 && !['model.request', 'user.message', 'user.messages.applied'].includes(observable[boundaryIdx]?.type)) {
+  while (boundaryIdx > 0 && !isTurnBoundary(observable[boundaryIdx])) {
     boundaryIdx -= 1;
   }
-  if (boundaryIdx > 0) cutoffIdx = boundaryIdx;
+  if (isTurnBoundary(observable[boundaryIdx])) cutoffIdx = boundaryIdx;
 
   // Guarantee the retained window never splits a completed tool turn (e.g. a user.message
   // arriving mid-turn between model.response(type:'tool') and its tool.completed results,
@@ -116,8 +148,12 @@ export function computeCompactionWatermark(events = [], keepTail = COMPACTION_KE
     adjusted = false;
     for (let i = cutoffIdx; i < observable.length; i++) {
       const ev = observable[i];
-      if (ev.type === 'tool.completed') {
-        const cid = ev.data?.callId;
+      if (ev.type === 'tool.completed' || ev.type === 'tool.reconciled' || ev.type === 'tool.failed') {
+        const rawOp = ev.data?.operationId ? String(ev.data.operationId) : '';
+        const prefix = ev.taskId ? `${ev.taskId}:` : '';
+        const cid = ev.data?.callId
+          ? String(ev.data.callId)
+          : (rawOp ? (prefix && rawOp.startsWith(prefix) ? rawOp.slice(prefix.length) : rawOp.slice(rawOp.indexOf(':') + 1)) : '');
         const origin = cid ? callOriginIdx.get(cid) : undefined;
         if (origin !== undefined && origin < cutoffIdx) {
           cutoffIdx = origin > 0 && observable[origin - 1]?.type === 'model.request' ? origin - 1 : origin;

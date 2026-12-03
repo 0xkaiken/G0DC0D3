@@ -1328,6 +1328,7 @@ function closeAllPopovers(exceptId = null) {
   if (exceptId !== 'welcome-dash-popover') {
     $('#welcome-dash-popover')?.classList.add('hidden');
     $('#welcome-dash-customize-btn')?.setAttribute('aria-expanded', 'false');
+    if (typeof syncDashCustomizeState === 'function') syncDashCustomizeState();
   }
   if (exceptId !== 'composer-options') {
     setComposerOptionsOpen(false);
@@ -1436,8 +1437,12 @@ function chooseTab(name, { rememberScroll = true } = {}) {
   flushDirtyTab(name);
   scroller?.setAttribute('aria-label', `${name === 'timeline' ? 'Conversation' : humanize(name)} content`);
   if (changed && scroller && rememberScroll) {
-    const saved = tabScrollPositions.get(`${scopeKey}:${name}`);
-    scroller.scrollTop = typeof saved === 'number' ? saved : 0;
+    if (name === 'timeline' && selectedId && typeof restoreTaskScroll === 'function') {
+      restoreTaskScroll(selectedId, scroller);
+    } else {
+      const saved = tabScrollPositions.get(`${scopeKey}:${name}`);
+      scroller.scrollTop = typeof saved === 'number' ? saved : 0;
+    }
   }
   updateLatestButton();
 }
@@ -1458,6 +1463,7 @@ function newConversation({ keepPendingProject = false } = {}) {
   }
   window.G0DDictation?.flushAndStop?.();
   if (selectedId) captureComposerDraft();
+  composerScope = 'welcome';
   saveComposerDraft('welcome', '');
   const composerEl = $('#composer-input');
   if (composerEl) { composerEl.value = ''; resizeComposer(); }
@@ -1468,6 +1474,8 @@ function newConversation({ keepPendingProject = false } = {}) {
   selectedData = null;
   selectionVersion += 1;
   detailSignature = '';
+  const selIdEl = $('#selected-id');
+  if (selIdEl) delete selIdEl.dataset.fullId;
   routeDirty = false;
   commitFormOpen = false;
   splitPaneFile = null;
@@ -1487,7 +1495,7 @@ function newConversation({ keepPendingProject = false } = {}) {
 
 function composeOutgoingMessage(message) {
   if (!composerFileAttachments.length) return message;
-  const maxTotal = 99500;
+  const maxTotal = 495000;
   const baseLen = message ? message.length + 2 : 0;
   let budget = Math.max(0, maxTotal - baseLen);
   const blocks = [];
@@ -1499,15 +1507,16 @@ function composeOutgoingMessage(message) {
     const sep = blocks.length ? 2 : 0;
     const overhead = sep + header.length + footer.length;
     if (budget <= overhead) break;
+    const rawContent = String(f.content || '').replace(/<\/attached_file>/gi, '<\\/attached_file>');
     const avail = budget - overhead;
     const truncTag = '\n[…truncated to fit message budget…]';
     let body;
-    if (f.content.length <= avail) {
-      body = f.content;
+    if (rawContent.length <= avail) {
+      body = rawContent;
     } else if (avail > truncTag.length) {
-      body = f.content.slice(0, avail - truncTag.length) + truncTag;
+      body = rawContent.slice(0, avail - truncTag.length) + truncTag;
     } else {
-      body = f.content.slice(0, avail);
+      body = rawContent.slice(0, avail);
     }
     blocks.push(`${header}${body}${footer}`);
     budget = Math.max(0, budget - overhead - body.length);
@@ -1525,7 +1534,8 @@ async function submitMessage(event) {
     return;
   }
   captureComposerDraft();
-  const key = selectedId || 'welcome', raw = $('#composer-input').value;
+  const startSelectedId = selectedId, startVersion = selectionVersion;
+  const key = startSelectedId || 'welcome', raw = $('#composer-input').value;
   if (messageBusyTasks.has(key)) return;
   let message = raw.trim();
   if ((!message && !composerFileAttachments.length && !composerAttachments.length) || $('#composer-send').disabled) return;
@@ -1546,9 +1556,10 @@ async function submitMessage(event) {
       return;
     }
     const slashResult = await executeSlashCommand(raw);
+    if (selectedId !== startSelectedId || selectionVersion !== startVersion) return;
     if (slashResult.handled) return;
     if (slashResult.overrideMessage) message = slashResult.overrideMessage;
-    try { message = expandPromptCommand(message,selectedId ? 12000 : 30000); }
+    try { message = expandPromptCommand(message, 250000); }
     catch (error) { composerErrors.set(key,error.message); renderComposer(); return; }
     message = composeOutgoingMessage(message);
     if (!selectedId) { handoffBusy = true; await startConversation(raw,message); return; }
@@ -1606,9 +1617,10 @@ async function submitMessage(event) {
     await refresh();
   } catch (error) {
     composerErrors.set(key, error.message);
+    if (!composerDrafts.get(key)) saveComposerDraft(key, raw);
     if (composerScope === key) {
       const inp = $('#composer-input');
-      if (inp && !inp.value) { inp.value = raw; saveComposerDraft(key, raw); resizeComposer(); }
+      if (inp && !inp.value) { inp.value = raw; resizeComposer(); }
     }
   } finally {
     messageBusyTasks.delete(key);
@@ -1708,9 +1720,12 @@ async function startConversation(raw, message = raw.trim()) {
     await refresh();
   } catch (error) {
     composerErrors.set(createdId || 'welcome', error.message);
-    if (!createdId && composerScope === 'welcome') {
-      const inp = $('#composer-input');
-      if (inp && !inp.value) { inp.value = raw; saveComposerDraft('welcome', raw); resizeComposer(); }
+    if (!createdId) {
+      if (!composerDrafts.get('welcome')) saveComposerDraft('welcome', raw);
+      if (composerScope === 'welcome') {
+        const inp = $('#composer-input');
+        if (inp && !inp.value) { inp.value = raw; resizeComposer(); }
+      }
     }
   } finally {
     messageBusyTasks.delete('welcome');

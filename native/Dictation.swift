@@ -99,6 +99,7 @@ final class Dictation {
     }
 
     func finish() -> Bool {
+        if isStopping { return true }
         guard isListening || task != nil else {
             cancel()
             return false
@@ -112,16 +113,20 @@ final class Dictation {
         stopAudioEngine()
 
         if wasWavMode {
+            let current = sessionGen
             audioQueue.async { [weak self] in
                 guard let self = self else { return }
                 let pcm = self.wavPcmData
                 self.wavPcmData.removeAll(keepingCapacity: false)
+                self.lastPartialWavBytes = 0
                 self.wavConverter = nil
                 let wavB64 = pcm.isEmpty ? "" : Self.buildWavData(fromPcm16: pcm).base64EncodedString()
                 DispatchQueue.main.async {
+                    guard self.sessionGen == current else { return }
                     self.captureWavOnly = false
                     self.isStopping = false
                     self.wavHandler = nil
+                    self.wavPartialHandler = nil
                     self.levelHandler = nil
                     savedWavCb?(wavB64, nil)
                 }
@@ -341,10 +346,16 @@ final class Dictation {
                         self.beginRecognitionTask(session: current, gracefulOverlap: false)
                     }
                 } catch {
-                    let finalText = self.combinedText()
-                    let cb = self.reportHandler
-                    self.cancel()
-                    cb?(finalText, true, "Microphone changed: \(error.localizedDescription)")
+                    if self.captureWavOnly {
+                        let wavCb = self.wavHandler
+                        self.cancel()
+                        wavCb?(nil, "Microphone changed: \(error.localizedDescription)")
+                    } else {
+                        let finalText = self.combinedText()
+                        let cb = self.reportHandler
+                        self.cancel()
+                        cb?(finalText, true, "Microphone changed: \(error.localizedDescription)")
+                    }
                 }
             }
         }

@@ -1404,8 +1404,16 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 .welcome-dash-card-sub { font-size: .72rem; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .welcome-dash-card-rm { position: absolute; top: 6px; right: 6px; opacity: 0; border: 0; background: transparent; color: var(--muted); font-size: .82rem; line-height: 1; padding: 2px 5px; border-radius: 5px; cursor: pointer; transition: opacity .14s ease, color .14s ease, background .14s ease; }
 .welcome-dash-card:hover .welcome-dash-card-rm,
-.welcome-dash-card:focus-within .welcome-dash-card-rm { opacity: .85; }
+.welcome-dash-card:focus-within .welcome-dash-card-rm,
+.welcome-dash-grid.is-customizing .welcome-dash-card-rm { opacity: .85; }
 .welcome-dash-card-rm:hover { opacity: 1; color: var(--text); background: rgba(255, 255, 255, .08); }
+.welcome-dash-grid.is-customizing .welcome-dash-card { cursor: grab; border-style: dashed; border-color: var(--control-line); }
+.welcome-dash-grid.is-customizing .welcome-dash-card:active { cursor: grabbing; }
+.welcome-dash-grid.is-customizing .welcome-dash-card-btn { cursor: grab; }
+.welcome-dash-grid.is-customizing .welcome-dash-card:hover { border-color: var(--signal-line, var(--control-line)); }
+.welcome-dash-card.is-dragging { opacity: .42; transform: scale(.97); }
+.welcome-dash-card.is-drop-before { box-shadow: -3px 0 0 0 var(--signal, var(--violet)); border-color: var(--signal-line, var(--control-line)); }
+.welcome-dash-card.is-drop-after { box-shadow: 3px 0 0 0 var(--signal, var(--violet)); border-color: var(--signal-line, var(--control-line)); }
 @media (hover: none) {
   .welcome-dash-customize-btn { opacity: .82; }
   .welcome-dash-card-rm { opacity: .85; }
@@ -1452,3 +1460,336 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 .queue-summary .queue-send-next { flex-shrink: 0; margin-left: auto; min-height: 30px; padding: 4px 8px; font-size: .75rem; }
 .queue-attachments { display: block; margin-top: 5px; color: var(--muted); font-size: .75rem; }
 @media (max-width: 600px) { .queue-summary { flex-wrap: wrap; } .queue-summary .queue-preview { flex-basis: 30%; } }
+
+/* ==========================================================================
+   Mega !zen Pass — quiet chrome, generous breathing room, prose-first focus
+   ========================================================================== */
+
+/* 1. Topbar: borderless ghost controls at rest, crisp pill on hover/active */
+.app-header {
+  border-bottom-color: var(--line-subtle);
+}
+.app-header .header-actions .button-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  transition: color .15s ease, background .15s ease, border-color .15s ease;
+}
+.app-header .header-actions .button-quiet:hover,
+.app-header .header-actions .button-quiet:focus-visible,
+.app-header .header-actions .button-quiet[aria-pressed="true"],
+.app-header .header-actions .button-quiet[aria-expanded="true"] {
+  color: var(--text);
+  background: var(--panel-soft);
+  border-color: var(--line-subtle);
+}
+
+/* 2. Sidebar: serene borderless utility strip & calm new-chat affordance */
+.sidebar {
+  border-right-color: var(--line-subtle);
+}
+.sidebar-utility-strip .sidebar-utility-btn {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  transition: color .15s ease, background .15s ease;
+}
+.sidebar-utility-strip .sidebar-utility-btn:hover,
+.sidebar-utility-strip .sidebar-utility-btn:focus-visible,
+.sidebar-utility-strip .sidebar-utility-btn[aria-expanded="true"] {
+  color: var(--text);
+  background: var(--panel-soft);
+  border-color: transparent;
+}
+.new-thread-button {
+  border-color: var(--line-subtle);
+  background: var(--panel-soft);
+}
+.new-thread-button:hover {
+  border-color: var(--control-line);
+  background: var(--panel-raised);
+}
+
+/* 3. Timeline & tabs: fix first-message top breathing room & soften dividers */
+.tabs {
+  border-bottom-color: var(--line-subtle);
+}
+#panel-timeline {
+  padding-top: 24px;
+}
+.timeline {
+  gap: 20px;
+}
+
+/* 4. Collapsed Reasoning: whisper-quiet inline disclosure until opened or streaming */
+.thinking-block:not([open]):not(.is-streaming) {
+  border-color: transparent;
+  background: transparent;
+  border-radius: var(--radius);
+  margin: 0 0 10px;
+}
+.thinking-block:not([open]):not(.is-streaming) > .thinking-summary {
+  width: fit-content;
+  min-height: 28px;
+  padding: 4px 10px 4px 6px;
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: .8rem;
+  gap: 6px;
+}
+.thinking-block:not([open]):not(.is-streaming) > .thinking-summary:hover {
+  color: var(--text);
+  background: var(--panel-soft);
+}
+.thinking-block:not([open]):not(.is-streaming) .thinking-expand-btn {
+  border-color: transparent;
+  background: transparent;
+  opacity: .5;
+}
+.thinking-block:not([open]):not(.is-streaming):hover .thinking-expand-btn {
+  opacity: .9;
+}
+
+/* 5. Progressive-disclosure message footer: prose leads, actions glide in on hover */
+.message-raw:not([open]) {
+  opacity: .42;
+  transition: opacity .16s ease;
+}
+.message:hover .message-raw:not([open]),
+.message-raw:not([open]):hover,
+.message-raw:not([open]):focus-within {
+  opacity: .92;
+}
+.report-refusal-bar {
+  opacity: .4;
+  transition: opacity .16s ease;
+}
+.report-refusal-bar:hover,
+.report-refusal-bar:focus-within {
+  opacity: 1;
+}
+.report-refusal-bar .report-refusal-btn.button-quiet {
+  border-color: transparent;
+  background: transparent;
+}
+.report-refusal-bar .report-refusal-btn.button-quiet:hover {
+  background: var(--panel-soft);
+  color: var(--text);
+}
+
+/* 6. Single-surface code blocks: strip nested pill boxes in header */
+.message-code-block {
+  border-color: var(--line-subtle);
+  background: var(--panel-soft);
+}
+.message-code-block:hover {
+  border-color: var(--line);
+}
+.message-code-header {
+  background: transparent;
+  border-bottom-color: var(--line-subtle);
+  padding: 6px 12px;
+}
+.message-code-header > span {
+  background: transparent;
+  padding: 0;
+}
+.message-code-header .code-action-btn,
+.message-code-header .code-copy {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+.message-code-header .code-action-btn:hover,
+.message-code-header .code-copy:hover {
+  color: var(--text);
+  background: var(--panel-raised);
+}
+
+/* 7. Composer: anodized focus glow & borderless ghost toolbar controls */
+.composer-form {
+  border-color: var(--line);
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+.composer-form:focus-within {
+  border-color: var(--control-line);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, .24);
+}
+.composer-toolbar .composer-attach-btn,
+.composer-options .composer-option#composer-model,
+.composer-options .composer-option#composer-project,
+.composer-options .composer-option#composer-effort,
+.composer-options .composer-option#composer-race {
+  border-color: transparent;
+  background: transparent;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.composer-toolbar .composer-attach-btn:hover,
+.composer-options .composer-option#composer-model:hover,
+.composer-options .composer-option#composer-project:hover,
+.composer-options .composer-option#composer-effort:hover,
+.composer-options .composer-option#composer-race:hover {
+  background: var(--panel-raised);
+  border-color: var(--line-subtle);
+}
+.composer-shortcut {
+  opacity: .42;
+  border-color: var(--line-subtle);
+  background: transparent;
+  transition: opacity .15s ease;
+}
+.composer-form:focus-within .composer-shortcut {
+  opacity: 0;
+}
+
+/* ==========================================================================
+   Reasoning & Thinking !zen Pass — editorial marginalia at all chat widths
+   ========================================================================== */
+
+/* 1. Live Work Rail: whisper-quiet single-line status, no heavy rectangle */
+.live-work-rail {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  box-shadow: none;
+}
+.live-work-rail .live-rail-head {
+  padding: 2px 0;
+  color: var(--muted);
+}
+.live-work-rail .live-viz-btn {
+  border-color: transparent;
+  background: transparent;
+  opacity: .5;
+}
+.live-work-rail .live-viz-btn:hover {
+  opacity: 1;
+  background: var(--panel-soft);
+}
+
+/* 2. All Thinking Blocks (live, collapsed, expanded): crisp pixel-aligned disclosure */
+.thinking-block,
+.thinking-block:hover,
+.thinking-block.thinking-live,
+.thinking-block.thinking-live.is-streaming {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  margin: 0 0 10px;
+  width: 100%;
+  max-width: 100%;
+  overflow: visible;
+}
+.thinking-block > .thinking-summary {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  column-gap: 6px;
+  width: auto;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 3px 8px 3px 0;
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: .8125rem;
+  font-weight: 500;
+  background: transparent;
+  transition: color .15s ease, background .15s ease, padding .15s ease;
+}
+.thinking-block[open] > .thinking-summary {
+  display: flex;
+  width: 100%;
+  padding: 3px 2px 4px 0;
+  color: var(--text-secondary);
+}
+.thinking-block > .thinking-summary:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--panel-soft) 75%, transparent);
+  padding-left: 6px;
+}
+.thinking-block[open] > .thinking-summary:hover {
+  background: transparent;
+  padding-left: 0;
+}
+.thinking-block.thinking-live.is-streaming > .thinking-summary {
+  color: var(--text-secondary);
+  background: transparent;
+  animation: none;
+}
+.thinking-block.thinking-live.is-streaming > .thinking-summary > .thinking-label {
+  background: linear-gradient(90deg, var(--muted) 0%, var(--text) 45%, var(--muted) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: thinkingShimmer 2.2s ease-in-out infinite;
+}
+.thinking-block .thinking-icon {
+  font-size: .78rem;
+  opacity: .75;
+  flex-shrink: 0;
+}
+.thinking-block .thinking-meta {
+  margin-left: 2px;
+  font-size: .73rem;
+  color: var(--muted);
+  opacity: .68;
+  white-space: nowrap;
+}
+.thinking-block[open] .thinking-meta {
+  margin-left: auto;
+}
+/* Hide expand/tall button when collapsed so collapsed thinking has zero stray icon chrome */
+.thinking-block:not([open]) .thinking-expand-btn {
+  display: none;
+}
+.thinking-block[open] .thinking-expand-btn {
+  border-color: transparent;
+  background: transparent;
+  opacity: .45;
+  margin-left: 4px;
+}
+.thinking-block[open]:hover .thinking-expand-btn,
+.thinking-block[open] .thinking-expand-btn:hover,
+.thinking-block[open] .thinking-expand-btn[aria-pressed="true"] {
+  opacity: .95;
+  background: var(--panel-soft);
+}
+
+/* 3. Expanded Thinking Body: anchored soft editorial marginalia card with thread guide */
+.thinking-block[open] > .thinking-body {
+  margin: 4px 0 6px 6px;
+  padding: 10px 14px 12px 15px;
+  border-top: 0;
+  border-left: 2px solid var(--line);
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--panel-soft) 58%, transparent);
+  font: .835rem/1.64 var(--font);
+  color: var(--text-secondary);
+}
+.thinking-block[open]:hover > .thinking-body {
+  border-left-color: var(--control-line);
+}
+
+/* 4. Calm breathing thinking dots (no jittery bounce) */
+.thinking-dots {
+  gap: 3.5px;
+  margin-left: 2px;
+}
+.thinking-dots > span {
+  width: 3.5px;
+  height: 3.5px;
+  background: var(--muted);
+  animation: dotBreathe 1.4s ease-in-out infinite;
+}
+.thinking-dots > span:nth-child(2) { animation-delay: .22s; }
+.thinking-dots > span:nth-child(3) { animation-delay: .44s; }
+@keyframes dotBreathe {
+  0%, 100% { opacity: .25; transform: scale(.85); }
+  50% { opacity: .9; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thinking-dots > span { animation: none; opacity: .6; }
+  .thinking-block.thinking-live.is-streaming > .thinking-summary > .thinking-label { animation: none; color: var(--text-secondary); background: none; }
+}

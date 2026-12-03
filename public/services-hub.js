@@ -317,8 +317,12 @@ function updateHeaderServicesBadge() {
   dot.className = `svc-dot ${aiCount > 0 ? 'svc-connected' : 'svc-signin'}`;
 }
 
+let servicesPendingForce = null;
 async function loadServices(force = false) {
-  if (servicesBusy) return;
+  if (servicesBusy) {
+    servicesPendingForce = Boolean(servicesPendingForce || force);
+    return;
+  }
   servicesBusy = true;
   if ($('#settings-dialog')?.open) renderServicesHub();
   try {
@@ -333,6 +337,11 @@ async function loadServices(force = false) {
   } finally {
     servicesBusy = false;
     if ($('#settings-dialog')?.open) renderServicesHub();
+    if (servicesPendingForce !== null) {
+      const nextForce = servicesPendingForce;
+      servicesPendingForce = null;
+      void loadServices(nextForce);
+    }
   }
 }
 
@@ -1326,6 +1335,7 @@ async function updateUltraRouter(patch, successMsg = 'Ultra-Plinian router updat
         overseerData = ultraRouterData.overseer;
       }
       renderOverseerEdge();
+      if (typeof renderOverseerSection === 'function') renderOverseerSection();
       finalMsg = `${successMsg} Overseer was turned off automatically so it won't conflict with GODMODƎ.`;
     }
     toast(finalMsg);

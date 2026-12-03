@@ -283,8 +283,8 @@ export async function forgeTaskMegaprompt({
     : FORGE_SYSTEM_PROMPT;
   try {
     if (typeof runner.draft === 'function') {
-      const baseModel = String(runner.model || runner.id || '').toLowerCase().split('/').pop();
-      const samplingLocked = /^(?:o1|o3|o4|gpt-[56])(?:$|[.-])/.test(baseModel);
+      const baseModel = String(runner.model || runner.id || '').toLowerCase().split('/').pop().split(':').pop();
+      const samplingLocked = /^(?:o1|o3|o4|gpt-[56]|gemini-[34])(?:$|[.-])/.test(baseModel);
       const res = await runner.draft(
         [{ role: 'system', content: forgeSystem }, { role: 'user', content: userBrief }],
         combinedSignal,

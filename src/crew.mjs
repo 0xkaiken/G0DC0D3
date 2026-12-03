@@ -87,6 +87,7 @@ export class CrewController {
   _assertParent(crew) {
     const parent = this.runtime.getTask(crew.parentId);
     if (parent.planMode === true) throw fault('PLAN_MODE_ACTIVE', 'Exit Plan Mode on the parent task before running or adopting crew edits.');
+    if (parent.workspaceMode === 'live_ro') throw fault('WORKSPACE_READ_ONLY', 'Cannot run or adopt a crew on a read-only live workspace.');
     if (parent.crewMember || parent.status === 'cancelled' || parent.epoch !== crew.parentEpoch || parent.workspace !== crew.originalWorkspace || contractHash(parent) !== crew.parentContractHash || parent.pendingMessages?.length) throw fault('CREW_STALE_PARENT', 'The task contract or workspace changed. Start a new crew from the current task.');
     if (this.runtime.runs.has(parent.id) || this.runtime.broker.locks.has(parent.id) || this.runtime.sourceChanges.busy(parent.id) || this.runtime.getOperations(parent.id).some(op => !['succeeded','failed'].includes(op.status))) throw fault('CREW_BUSY', 'Parent task effects must settle before crew work.');
     return parent;
@@ -102,6 +103,7 @@ export class CrewController {
     if (this.closed || this.runtime.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     if (parent.crewMember) throw fault('CREW_MEMBER', 'Start a crew from its parent conversation.');
     if (parent.planMode === true) throw fault('PLAN_MODE_ACTIVE', 'Exit Plan Mode on the parent task before starting a crew.');
+    if (parent.workspaceMode === 'live_ro') throw fault('WORKSPACE_READ_ONLY', 'Cannot run or adopt a crew on a read-only live workspace.');
     this.assertIdle(parent.id);
     if (activeTask.has(parent.status) || parent.status === 'cancelled' || this.runtime.runs.has(parent.id) || this.runtime.broker.locks.has(parent.id) || this.runtime.sourceChanges.busy(parent.id)) throw fault('CREW_BUSY', 'Pause and settle the task before starting a crew.');
     if (parent.pendingMessages?.length) throw fault('PENDING_MESSAGES', 'Apply or remove queued instructions before starting a crew.');
@@ -191,6 +193,7 @@ export class CrewController {
   _stop(parentId, status, error = null) {
     const crew = this.record(parentId); if (!crew || ['applied','cancelled','failed'].includes(crew.status)) return this.summary(parentId);
     if (crew.status === 'applying') throw fault('CREW_BUSY', 'Candidate adoption is settling.');
+    if (status === 'paused' && !working.has(crew.status)) return this.summary(parentId);
     this._update(crew.id, { status, error }, `crew.${status}`);
     const job = this.jobs.get(parentId);
     if (job?.timer) clearTimeout(job.timer);
@@ -198,6 +201,10 @@ export class CrewController {
     for (const id of Object.values(crew.members)) {
       const task = this.store.getTask(id);
       if (task && !['completed','cancelled'].includes(task.status)) this.runtime.pause(id);
+      if (status === 'cancelled') this.runtime._cleanupTaskSubagents?.(id)?.catch?.(() => {});
+    }
+    if (status === 'cancelled' && !job) {
+      this._cleanupDisposableDirs(this.store.getCrew(crew.id)).catch(() => {});
     }
     return this.summary(parentId);
   }
@@ -209,7 +216,11 @@ export class CrewController {
     if (!crew || crew.status !== 'paused') throw fault('CREW_STATE', 'Only a paused crew can resume.');
     if (this.jobs.has(parentId)) throw fault('RUN_DRAINING', 'Crew workers are still settling.');
     this._assertParent(crew);
-    if (Date.now() >= crew.deadlineAt) { this._update(crew.id, { status: 'failed', error: { code: 'CREW_DEADLINE', message: 'The original crew deadline expired.' } }, 'crew.failed'); throw fault('CREW_DEADLINE', 'The original crew deadline expired.'); }
+    if (Date.now() >= crew.deadlineAt) {
+      this._update(crew.id, { status: 'failed', error: { code: 'CREW_DEADLINE', message: 'The original crew deadline expired.' } }, 'crew.failed');
+      this._cleanupDisposableDirs(this.store.getCrew(crew.id)).catch(() => {});
+      throw fault('CREW_DEADLINE', 'The original crew deadline expired.');
+    }
     if (crew.baseSnapshot && (await snapshot(crew.originalWorkspace)).snapshotHash !== crew.baseSnapshot.snapshotHash) throw fault('CREW_STALE_PARENT', 'Parent files changed while the crew was paused.');
     if (this.closed || this.runtime.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     if (this.jobs.has(parentId)) throw fault('RUN_DRAINING', 'Crew workers are still settling.');

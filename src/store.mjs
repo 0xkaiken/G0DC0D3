@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, chmodSync, openSync, closeSync, writeFileSync, readFileSync, unlinkSync, fsyncSync, linkSync, realpathSync } from 'node:fs';
+import { mkdirSync, chmodSync, openSync, closeSync, writeFileSync, readFileSync, unlinkSync, fsyncSync, linkSync, realpathSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -245,7 +245,7 @@ export class Store {
       // Lightweight indexed/columnar workspace-overlap check (never parses full task snapshots under BEGIN IMMEDIATE)
       const existingRows = this._stmt("SELECT id, json_extract(data,'$.workspace') AS workspace, json_extract(data,'$.status') AS status FROM tasks").all();
       for (const existing of existingRows) {
-        if (!existing.workspace) continue;
+        if (!existing.workspace || !task.workspace) continue;
         const overlaps = existing.workspace === task.workspace || existing.workspace.startsWith(task.workspace + sep) || task.workspace.startsWith(existing.workspace + sep);
         if (!overlaps) continue;
         const unresolved = this.getOperations(existing.id).some(operation => !['succeeded', 'failed'].includes(operation.status));
@@ -342,8 +342,24 @@ export class Store {
       // Return plain object with lazy-safe snapshot access if caller inspects it immediately
       if (nextInit !== undefined) slim.initialSnapshot = nextInit;
       else if (initLoaded && initVal !== undefined) slim.initialSnapshot = initVal;
+      else Object.defineProperty(slim, 'initialSnapshot', {
+        configurable: true,
+        enumerable: false,
+        get: () => {
+          if (!initLoaded && !this.closed) { initVal = this._loadTaskSnapshotField(id, 'initial_snapshot'); initLoaded = true; }
+          return initVal;
+        },
+      });
       if (nextManifest !== undefined) slim.importManifest = nextManifest;
       else if (manifestLoaded && manifestVal !== undefined) slim.importManifest = manifestVal;
+      else Object.defineProperty(slim, 'importManifest', {
+        configurable: true,
+        enumerable: false,
+        get: () => {
+          if (!manifestLoaded && !this.closed) { manifestVal = this._loadTaskSnapshotField(id, 'import_manifest'); manifestLoaded = true; }
+          return manifestVal;
+        },
+      });
       return slim;
     });
   }
@@ -470,8 +486,11 @@ export class Store {
       const crew = this.getCrew(crewId);
       if (!crew) throw Object.assign(new Error('Crew not found.'), { code: 'CREW_STALE_PARENT' });
       const parent = this.requireTask(crew.parentId);
+      if (parent.workspaceMode === 'live_ro') throw Object.assign(new Error('Cannot adopt crew candidate into a read-only live workspace.'), { code: 'WORKSPACE_READ_ONLY', boundaryCategory: 'workspace_scope' });
       if (crew.status !== 'applying' || parent.epoch !== crew.parentEpoch || parent.workspace !== crew.originalWorkspace || parent.contractVersion !== crew.contractVersion) throw Object.assign(new Error('Task changed before candidate adoption.'), { code: 'CREW_STALE_PARENT' });
-      parent.workspace = workspace; parent.epoch += 1; parent.status = 'completed'; parent.completionKind = 'verified';
+      parent.workspace = workspace;
+      if (parent.workspaceMode === 'live_rw') { parent.workspaceMode = 'copy'; delete parent.workspaceIdentity; }
+      parent.epoch += 1; parent.status = 'completed'; parent.completionKind = 'verified';
       parent.verification = verification; parent.blocker = null; parent.completedAt = new Date().toISOString();
       delete parent.acceptedSnapshotHash;
       crew.status = 'applied'; crew.phase = 'done'; crew.adoptedWorkspace = workspace; crew.appliedAt = parent.completedAt;
@@ -622,6 +641,10 @@ export class Store {
         if (child?.id && child.id !== taskId) this._purgeSingleTaskRows(child.id);
       }
       this._purgeSingleTaskRows(taskId);
+      const safeArtId = String(taskId || '').replace(/[^a-zA-Z0-9._-]/g, '');
+      if (safeArtId && safeArtId !== '.' && safeArtId !== '..' && this.dataDir) {
+        try { rmSync(join(this.dataDir, 'artifacts', safeArtId), { recursive: true, force: true }); } catch {}
+      }
       return { deleted: true, task };
     });
   }

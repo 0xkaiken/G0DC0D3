@@ -76,6 +76,7 @@ async function readSelected({ root, createdFiles = [] }, name) {
   if ((await fs.realpath(target)) !== target)
     throw new Error('Linked files are unavailable for preview.');
   const stat = await fs.lstat(target);
+  if (!stat.isFile()) throw new Error('Choose a regular tracked file.');
   if (stat.size > 12 * 1024 * 1024)
     throw new Error('This file exceeds the 12 MiB preview limit. Open it from the worktree folder.');
   const bytes = await readBoundedFile(target, stat.size, 'PREVIEW_SIZE', { expectedIdentity: stat });
@@ -118,7 +119,8 @@ export class WorktreeProjects {
   }
   buildIntent(chatId, message, messageId) {
     const task = this.store.requireTask(chatId);
-    if (task.workspaceKind !== 'conversation' || typeof message !== 'string' || !message.trim() || message.length > 12000 ||
+    const maxMessageLen = typeof message === 'string' && message.includes('<attached_file ') ? 500000 : 250000;
+    if (task.workspaceKind !== 'conversation' || typeof message !== 'string' || !message.trim() || message.length > maxMessageLen ||
         typeof messageId !== 'string' || !/^[\w-]{1,120}$/.test(messageId)) throw new Error('Choose a chat and enter a build request.');
     const prior = this._stmt("SELECT json_extract(data,'$.data.message') AS message FROM events WHERE task_id=? AND type='code.intent' AND json_extract(data,'$.data.id')=? LIMIT 1").get(chatId, messageId);
     if (prior) {
@@ -281,7 +283,8 @@ export class WorktreeProjects {
     return paths;
   }
   async prepare(project, { objective, files = [], newFiles = [], providerIds, parameters }) {
-    if (typeof objective !== 'string' || !objective.trim() || objective.length > 30000)
+    const maxObjectiveLen = typeof objective === 'string' && objective.includes('<attached_file ') ? 500000 : 250000;
+    if (typeof objective !== 'string' || !objective.trim() || objective.length > maxObjectiveLen)
       throw new Error('Enter a build request.');
     if (!Array.isArray(files) || !Array.isArray(newFiles)) throw new Error('Choose files for this build.');
     const paths = [...files, ...newFiles];

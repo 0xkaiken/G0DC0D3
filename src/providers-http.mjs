@@ -127,11 +127,11 @@ function sanitizeSchemaForGemini(schema) {
 export function extractTextToolCalls(text, aliases, tools = canonicalTools) {
   if (typeof text !== 'string' || !text.trim() || !Array.isArray(tools) || !tools.length) return [];
   const rawEntries = [];
-  // Strip markdown fenced code blocks before scanning for XML tool tags so quoted tutorials/docs cannot inject calls.
-  const withoutFences = text.replace(/```[\s\S]*?```/g, '');
-  const tagRegex = /<(?:tool_call|function_call)\s*>([\s\S]*?)<\/(?:tool_call|function_call)\s*>/gi;
-  for (const match of withoutFences.matchAll(tagRegex)) {
-    const inner = match[1]?.trim();
+  // Scan left-to-right so markdown fenced blocks outside tool tags are ignored while backticks inside <tool_call> JSON payloads are preserved.
+  const scanRegex = /(```[\s\S]*?```)|<(?:tool_call|function_call)\s*>([\s\S]*?)<\/(?:tool_call|function_call)\s*>/gi;
+  for (const match of text.matchAll(scanRegex)) {
+    if (match[1]) continue;
+    const inner = match[2]?.trim();
     if (!inner) continue;
     try {
       const parsed = JSON.parse(inner);
@@ -286,15 +286,20 @@ function sanitizeSamplingParams(model, protocol, body) {
  * instead of hanging for 10-15 minutes.
  */
 async function* iterateWithIdleTimeout(body, { idleMs = 60000, firstChunkMs = 90000 } = {}) {
-  const iter = body?.[Symbol.asyncIterator]?.();
-  if (!iter) return;
+  const isWebStream = typeof body?.getReader === 'function';
+  const reader = isWebStream ? body.getReader() : null;
+  const iter = !isWebStream ? body?.[Symbol.asyncIterator]?.() : null;
+  if (!reader && !iter) return;
   let first = true;
+  let done = false;
   try {
     while (true) {
       const waitMs = first ? firstChunkMs : idleMs;
       let timer = null;
+      const pending = reader ? reader.read() : iter.next();
+      pending.catch(() => {});
       const next = await Promise.race([
-        iter.next(),
+        pending,
         new Promise((_, reject) => {
           timer = setTimeout(() => {
             reject(Object.assign(new Error(`Provider stream idle timeout after ${Math.round(waitMs / 1000)}s without data.`), { code: 'STREAM_IDLE_TIMEOUT', retryable: true }));
@@ -303,14 +308,19 @@ async function* iterateWithIdleTimeout(body, { idleMs = 60000, firstChunkMs = 90
         }),
       ]).finally(() => { if (timer) clearTimeout(timer); });
       first = false;
-      if (next.done) break;
+      if (next.done) {
+        done = true;
+        break;
+      }
       yield next.value;
     }
-  } catch (err) {
-    if (err?.code === 'STREAM_IDLE_TIMEOUT') {
-      try { await body?.cancel?.(); } catch {}
+  } finally {
+    if (reader) {
+      if (!done) { try { await reader.cancel(); } catch {} }
+      try { reader.releaseLock(); } catch {}
+    } else if (iter && !done) {
+      try { await iter.return?.(); } catch {}
     }
-    throw err;
   }
 }
 
@@ -626,7 +636,10 @@ export class HttpProvider {
     if(credential!==undefined&&(typeof credential!=='string'||!credential.length||credential.length>8192||/[\r\n\0]/.test(credential)))throw Object.assign(new Error('Provider credential is invalid.'),{code:'provider_configuration',retryable:false});
     const resolvedTier = inferProviderTier({ id, baseUrl, model, tier });
     if(credential!==undefined)httpCredentials.set(this,credential);
-    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers,timeoutMs,tier:resolvedTier,allowPrivateHttp:Boolean(allowPrivateHttp)});
+    const normalizedHeaders = Object.fromEntries(
+      Object.entries(headers || {}).map(([k, v]) => [String(k).toLowerCase(), v])
+    );
+    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers:normalizedHeaders,timeoutMs,tier:resolvedTier,allowPrivateHttp:Boolean(allowPrivateHttp)});
     const catalogSpec = resolveCatalogEntry({ id, model, baseUrl: endpoint.href });
     const effectiveCeiling = Math.min(200000, Math.max(maxOutputTokensCeiling, Number(catalogSpec?.maxOutput || 0)));
     this.modelMetadata = {
@@ -731,12 +744,20 @@ export class HttpProvider {
       const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
       opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
       const res = await fetch(this.baseUrl + '/messages', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
-      let data = {};
+      let raw = '';
       try {
-        const raw = await readBoundedTextResponse(res, 8 * 1024 * 1024, 'Anthropic draft response');
-        data = raw ? JSON.parse(raw) : {};
+        raw = await readBoundedTextResponse(res, 8 * 1024 * 1024, 'Anthropic draft response');
       } catch (err) {
         if (err?.code === 'tool_protocol') return { type: 'error', code: 'tool_protocol', message: scrubKey(err.message) };
+        throw err;
+      }
+      let data = {};
+      if (raw) {
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          if (res.ok) return { type: 'error', code: 'PROVIDER_FAILURE', httpStatus: res.status, message: 'Anthropic returned invalid JSON.' };
+        }
       }
       if (!res.ok) return { type: 'error', code: res.status === 429 ? 'RATE_LIMIT' : 'PROVIDER_ERROR', httpStatus: res.status, message: scrubKey(data?.error?.message || `Anthropic HTTP ${res.status}`).slice(0, 1000) };
       const text = scrubKey((data.content || []).filter(b => b?.type === 'text').map(b => b.text).join('').trim());
@@ -766,12 +787,20 @@ export class HttpProvider {
       const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
       opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
       const res = await fetch(this.baseUrl + '/responses', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
-      let data = {};
+      let raw = '';
       try {
-        const raw = await readBoundedTextResponse(res, 8 * 1024 * 1024, 'OpenAI Responses draft response');
-        data = raw ? JSON.parse(raw) : {};
+        raw = await readBoundedTextResponse(res, 8 * 1024 * 1024, 'OpenAI Responses draft response');
       } catch (err) {
         if (err?.code === 'tool_protocol') return { type: 'error', code: 'tool_protocol', message: scrubKey(err.message) };
+        throw err;
+      }
+      let data = {};
+      if (raw) {
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          if (res.ok) return { type: 'error', code: 'PROVIDER_FAILURE', httpStatus: res.status, message: 'OpenAI Responses returned invalid JSON.' };
+        }
       }
       if (!res.ok) return { type: 'error', code: res.status === 429 ? 'RATE_LIMIT' : 'PROVIDER_ERROR', httpStatus: res.status, message: scrubKey(data?.error?.message || `OpenAI Responses HTTP ${res.status}`).slice(0, 1000) };
       const rawText = (typeof data.output_text === 'string' && data.output_text)
@@ -814,7 +843,8 @@ export class HttpProvider {
     };
     choice.continueChat = (context, partialText, signal, opts = {}) => {
       const msgs = catalogMessages(context);
-      const attachments = context.task?.attachments;
+      const supportsVision = choice.modelMetadata?.supportsVision !== false;
+      const attachments = supportsVision ? context.task?.attachments : null;
       if (Array.isArray(attachments) && attachments.length && msgs.length) {
         const lastIdx = msgs.findLastIndex(m => m.role === 'user' && typeof m.content === 'string');
         if (lastIdx >= 0) msgs[lastIdx] = { ...msgs[lastIdx], content: formatUserContent('openai-chat', msgs[lastIdx].content, attachments) };
@@ -851,10 +881,20 @@ export class HttpProvider {
     const tools = rawTools?.length ? rawTools : null;
     const aliases = tools ? toolAliases(tools) : null;
     const msgs = catalogMessages(tools ? { ...context, tools } : context, { enableTools: Boolean(tools), aliases });
-    const attachments = context.task?.attachments;
+    const supportsVision = choice.modelMetadata?.supportsVision !== false;
+    const attachments = supportsVision ? context.task?.attachments : null;
     if (Array.isArray(attachments) && attachments.length && msgs.length) {
       const lastIdx = msgs.findLastIndex(m => m.role === 'user' && typeof m.content === 'string');
       if (lastIdx >= 0) msgs[lastIdx] = { ...msgs[lastIdx], content: formatUserContent('openai-chat', msgs[lastIdx].content, attachments) };
+    }
+    const visualObs = supportsVision && Array.isArray(context.visualObservations) ? context.visualObservations : [];
+    if (visualObs.length) {
+      const lastMsg = msgs.at(-1);
+      if (lastMsg && lastMsg.role === 'user' && typeof lastMsg.content === 'string') {
+        msgs[msgs.length - 1] = { ...lastMsg, content: formatUserContent('openai-chat', lastMsg.content, visualObs) };
+      } else {
+        msgs.push({ role: 'user', content: formatUserContent('openai-chat', 'Visual observation(s) from recent tool output:', visualObs) });
+      }
     }
     const injected = applyMessageInjections(msgs, context.task?.fixtureId ? null : context.transparency, { allowAssistantPrefill: true });
     const baseReasoningEffort = choice.supportsReasoning
@@ -1155,7 +1195,7 @@ export class HttpProvider {
       }
       const assembledCalls = [...toolAccum.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
       if (assembledCalls.length && (!sFinish || sFinish === 'length')) {
-        return { type: 'error', code: sFinish === 'length' ? 'VENICE_OUTPUT_LIMIT' : 'provider_incomplete', httpStatus: res.status, retryable: sFinish !== 'length', message: 'Streaming tool call ended before completion; no tool calls were executed.', ...(sThinking ? { thinking: sThinking } : {}) };
+        return { type: 'error', code: sFinish === 'length' ? (isVenice ? 'VENICE_OUTPUT_LIMIT' : 'output_limit') : 'provider_incomplete', httpStatus: res.status, retryable: true, message: 'Streaming tool call ended before completion; no tool calls were executed.', ...(sThinking ? { thinking: sThinking } : {}) };
       }
       if (!sFinish && !sRefusal) {
         return { type: 'error', code: 'provider_incomplete', httpStatus: res.status, retryable: true, message: 'Streaming response ended before a finish reason arrived.', ...(sThinking ? { thinking: sThinking } : {}) };
@@ -1536,10 +1576,11 @@ export class HttpProvider {
         if(lineBuf.trim())for(const line of lineBuf.split('\n'))processLine(line);
         if(streamError) {
           const errType=String(streamError.type||'provider_error');
-          const retryable=['overloaded_error','rate_limit_error','api_error'].includes(errType);
           let errMsg=String(streamError.message||'Anthropic stream error');
           if(key)errMsg=errMsg.split(key).join('[redacted credential]');
-          return {type:'error',code:errType==='rate_limit_error'?'rate_limit':errType,message:errMsg.slice(0,1000),retryable,usage:usage||null,model:modelId};
+          const isSafety = isSafetyBlockError(errMsg, errType);
+          const retryable=isSafety || ['overloaded_error','rate_limit_error','api_error'].includes(errType);
+          return {type:'error',code:isSafety?'CONTENT_RESTRICTION':errType==='rate_limit_error'?'rate_limit':errType,...(isSafety?{kind:'refusal'}:{}),message:errMsg.slice(0,1000),retryable,usage:usage||null,model:modelId};
         }
         if(!messageStopped||!stopReason) {
           return {type:'error',code:'provider_incomplete',message:'Anthropic stream ended before message_stop and a stop reason; no tool calls were executed.',retryable:true,usage:usage||null,model:modelId,...formatThinking(thinking)};
@@ -1760,10 +1801,13 @@ export class HttpProvider {
     if(!response.ok) {
       let message=String(data.error?.message||`Provider HTTP ${response.status}`);
       if(key)message=message.split(key).join('[redacted credential]');
-      const retryable=response.status===429||response.status===408||response.status>=500;
+      const isSafety403 = response.status === 403 && isSafetyBlockError(message, String(data.error?.type || data.error?.code || ''));
+      const isEntitlement403 = response.status === 403 && !isSafety403 && /(?:model|tier|plan|subscription|access|entitlement|not enabled|not allowed|not authorized for)/i.test(message);
+      const retryable=isSafety403 || response.status===429 || response.status===408 || response.status>=500;
       const retryHeader = response.headers?.get('retry-after') || response.headers?.get('x-ratelimit-reset-requests') || response.headers?.get('x-ratelimit-reset-tokens');
       const retryAfterMs=retryable?retryAfterMilliseconds(retryHeader):undefined;
-      return {type:'error',code:response.status===401||response.status===403?'authentication':response.status===429?'rate_limit':`http_${response.status}`,message:message.slice(0,1000),retryable,...(retryAfterMs===undefined?{}:{retryAfterMs})};
+      const errCode = isSafety403 ? 'CONTENT_RESTRICTION' : isEntitlement403 ? 'MODEL_ENTITLEMENT' : (response.status===401||response.status===403)?'authentication':response.status===429?'rate_limit':`http_${response.status}`;
+      return {type:'error',code:errCode,...(isSafety403?{kind:'refusal'}:{}),httpStatus:response.status,message:message.slice(0,1000),retryable,...(retryAfterMs===undefined?{}:{retryAfterMs})};
     }
     if(!data||typeof data!=='object'||Array.isArray(data))throw Object.assign(new Error('Provider returned a malformed response object'),{code:'tool_protocol'});
     let calls=[],text='',thinking='',refusal=false,incomplete=false,outputLimited=false;

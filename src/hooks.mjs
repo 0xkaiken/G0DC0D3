@@ -173,7 +173,12 @@ export async function runLifecycleHooks(event, task, toolName, args = {}, { sign
   for (const hook of matching) {
     try {
       const res = await runCommand(
-        { workspace: task.workspace, execution: { enabled: true, network: false, timeoutMs: hook.timeoutMs } },
+        {
+          workspace: task.workspace,
+          workspaceMode: task.planMode ? 'live_ro' : task.workspaceMode,
+          workspaceIdentity: task.workspaceIdentity,
+          execution: { enabled: true, network: false, timeoutMs: hook.timeoutMs },
+        },
         { command: hook.command, timeoutMs: hook.timeoutMs },
         {
           signal,

@@ -1446,11 +1446,12 @@ function renderPermissionsSection() {
 }
 
 async function saveCustomPermissionRules(nextRules, toastMsg) {
-  if (settingsBusy) return;
+  if (settingsBusy) return false;
   const task = settingsTask();
   settingsBusy = true;
   syncSettingsLocks();
   settingsFeedback('Saving permission rules…');
+  let saved = false;
   try {
     if (task) {
       const { task: updated } = await api(`/api/tasks/${encodeURIComponent(task.id)}/permissions`, {
@@ -1466,6 +1467,7 @@ async function saveCustomPermissionRules(nextRules, toastMsg) {
       globalPermissionsState = updated;
       state.permissions = updated;
     }
+    saved = true;
     settingsFeedback(toastMsg || 'Permission rules saved.');
     toast(toastMsg || 'Permission rules saved.');
   } catch (error) {
@@ -1477,6 +1479,7 @@ async function saveCustomPermissionRules(nextRules, toastMsg) {
     renderPermissionsSection();
     renderComposer();
   }
+  return saved;
 }
 
 async function loadPermissionsSettings() {

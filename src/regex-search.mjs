@@ -10,7 +10,7 @@ export function regexSearch(files, query, limit, { signal } = {}) {
     const worker = new Worker(new URL(import.meta.url), {
       workerData: { kind: 'repo.regex-search', files, query, limit },
       execArgv: [],
-      resourceLimits: { maxOldGenerationSizeMb: 32, stackSizeMb: 2 }
+      resourceLimits: { maxOldGenerationSizeMb: 128, stackSizeMb: 2 }
     });
     let settled = false;
     const finish = async (cause, result) => {
@@ -37,22 +37,40 @@ export function regexSearch(files, query, limit, { signal } = {}) {
 }
 
 if (!isMainThread && workerData?.kind === 'repo.regex-search') {
+  let regex;
   try {
-    const regex = new RegExp(workerData.query);
-    const matches = [];
-    let truncated = false;
-    for (const file of workerData.files) {
-      const lines = file.content.split('\n');
-      for (let line = 0; line < lines.length; line++) {
-        const found = regex.exec(lines[line]);
-        if (!found) continue;
-        if (matches.length === workerData.limit) { truncated = true; break; }
-        matches.push({ path: file.path, line: line + 1, text: lines[line].slice(Math.max(0, found.index - 80), found.index + 240), sha256: file.sha256 });
-      }
-      if (truncated) break;
-    }
-    parentPort.postMessage({ result: { ok: true, matches, truncated } });
+    regex = new RegExp(workerData.query);
   } catch (cause) {
     parentPort.postMessage({ error: { code: 'INVALID_TOOL', message: `Invalid regular expression: ${cause.message}` } });
+    regex = null;
+  }
+  if (regex) {
+    try {
+      const matches = [];
+      let truncated = false;
+      for (const file of workerData.files) {
+        if (typeof file?.content !== 'string') continue;
+        const text = file.content;
+        let line = 0;
+        let pos = 0;
+        while (pos <= text.length) {
+          const nl = text.indexOf('\n', pos);
+          const end = nl === -1 ? text.length : nl;
+          const lineStr = text.slice(pos, end);
+          const found = regex.exec(lineStr);
+          if (found) {
+            if (matches.length === workerData.limit) { truncated = true; break; }
+            matches.push({ path: file.path, line: line + 1, text: lineStr.slice(Math.max(0, found.index - 80), found.index + 240), sha256: file.sha256 });
+          }
+          if (nl === -1) break;
+          pos = nl + 1;
+          line += 1;
+        }
+        if (truncated) break;
+      }
+      parentPort.postMessage({ result: { ok: true, matches, truncated } });
+    } catch (cause) {
+      parentPort.postMessage({ error: { code: 'SEARCH_FAILED', message: `Search failed: ${cause.message}` } });
+    }
   }
 }

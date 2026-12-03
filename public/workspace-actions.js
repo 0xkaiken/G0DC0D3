@@ -275,7 +275,8 @@ function renderProjectBoundaryDialog(task) {
       <p class="field-help">Network access is controlled independently from workspace scope and approval presets.</p>
     </section>`;
 
-  $('#boundary-grant-add')?.addEventListener('click', async () => {
+  const addBtn = $('#boundary-grant-add');
+  addBtn?.addEventListener('click', async () => {
     const savedId = $('#boundary-saved-dir')?.value || '';
     const rawPath = ($('#boundary-extra-path')?.value || '').trim();
     const access = $('#boundary-extra-access')?.value || 'ro';
@@ -285,12 +286,18 @@ function renderProjectBoundaryDialog(task) {
       if (errEl) { errEl.textContent = 'Choose a saved directory or enter an absolute path.'; errEl.classList.remove('hidden'); }
       return;
     }
+    addBtn.disabled = true;
     try {
       const payload = savedId ? { savedId, access } : { path: rawPath, access };
       const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/workspace-grants`, { method: 'POST', body: JSON.stringify(payload) });
-      if (selectedData && selectedData.task?.id === task.id) selectedData.task = res.task;
+      if (selectedData && selectedData.task?.id === task.id) {
+        selectedData.task = res.task;
+        renderSelected(selectedData, true);
+      }
       renderProjectBoundaryDialog(res.task);
+      void refresh();
     } catch (err) {
+      addBtn.disabled = false;
       if (errEl) { errEl.textContent = err.message || 'Could not grant directory.'; errEl.classList.remove('hidden'); }
     }
   });
@@ -298,11 +305,24 @@ function renderProjectBoundaryDialog(task) {
   $$('#project-location [data-revoke-grant]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const grantId = btn.dataset.revokeGrant;
+      const revokedGrant = (task.extraDirectories || []).find(g => g.id === grantId);
+      btn.disabled = true;
       try {
         const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/workspace-grants/${encodeURIComponent(grantId)}`, { method: 'DELETE', body: '{}' });
-        if (selectedData && selectedData.task?.id === task.id) selectedData.task = res.task;
+        if (selectedData && selectedData.task?.id === task.id) {
+          selectedData.task = res.task;
+          renderSelected(selectedData, true);
+        }
+        if (revokedGrant?.alias && typeof artifactDockState !== 'undefined' && artifactDockState.open) {
+          const prefix = `@extra/${revokedGrant.alias}/`;
+          if (String(artifactDockState.key || '').includes(prefix) || String(artifactDockState.title || '').includes(prefix)) {
+            if (typeof closeArtifactDock === 'function') closeArtifactDock();
+          }
+        }
         renderProjectBoundaryDialog(res.task);
+        void refresh();
       } catch (err) {
+        btn.disabled = false;
         const errEl = $('#boundary-grant-error');
         if (errEl) { errEl.textContent = err.message || 'Could not revoke grant.'; errEl.classList.remove('hidden'); }
       }
@@ -336,7 +356,8 @@ function renderProjectPopover() {
         </div>
         ${pathLine ? `<code class="project-pop-path" title="${escapeHTML(pathLine)}">${escapeHTML(pathLine)}</code>` : ''}
         <div class="project-pop-actions-row">
-          ${task.workspaceKind === 'conversation' ? `<button type="button" class="button button-secondary" data-project-open-worktree>${task.codeWorkspace ? 'Open Git Worktree…' : 'Attach Git Worktree…'}</button>` : `<button type="button" class="button button-secondary" data-project-inspect>Inspect boundaries</button>`}
+          ${task.workspaceKind === 'conversation' ? `<button type="button" class="button button-secondary" data-project-open-worktree>${task.codeWorkspace ? 'Open Git Worktree…' : 'Attach Git Worktree…'}</button>` : ''}
+          <button type="button" class="button button-secondary" data-project-inspect>Inspect boundaries</button>
           <button type="button" class="button button-quiet" data-project-new-task>New project task…</button>
         </div>
       </div>`;

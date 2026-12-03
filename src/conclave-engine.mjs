@@ -228,8 +228,15 @@ export async function runConclaveSession({
   const startedMs = Date.now();
   const conclaveRunId = `conclave_${randomUUID().slice(0, 10)}`;
   const task = runtime.getTask(taskId);
+  const startEpoch = task.epoch;
+  if (signal?.aborted || task.status === 'cancelled') {
+    throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
+  }
   const discovered = await discoverSubagents(task, runtime);
   const roster = await runtime.getConclaveRoster().catch(() => ({ agents: [] }));
+  if (signal?.aborted) {
+    throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
+  }
   const rosterBySlug = new Map((roster.agents || []).map(a => [a.slug.toLowerCase(), a]));
 
   const specs = agents.map(slug => {
@@ -255,6 +262,9 @@ export async function runConclaveSession({
     const followupId = randomUUID();
     const nowIso = new Date().toISOString();
     runtime.store.updateTask(taskId, current => {
+      if (signal?.aborted || current.status === 'cancelled') {
+        throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
+      }
       current.status = 'running';
       current.epoch += 1;
       current.blocker = null;
@@ -272,6 +282,9 @@ export async function runConclaveSession({
     }, 'user.message', { id: followupId, message: `✦ Conclave (${modeLabel}): ${mission}`, conclaveRunId, source: 'owner' });
   } else {
     runtime.store.updateTask(taskId, current => {
+      if (signal?.aborted || current.status === 'cancelled') {
+        throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
+      }
       current.status = 'running';
       current.epoch += 1;
       current.blocker = null;

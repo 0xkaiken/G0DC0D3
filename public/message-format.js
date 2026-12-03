@@ -359,7 +359,7 @@ function splitMessageFences(source) {
 function messageMarkdown(text, options = {}) {
   const source = String(text);
   const normalized = source.replace(/\r\n?/g, '\n');
-  if ((options.depth || 0) > 12 || markdownBudgetRemaining(normalized) < 0) return messagePlainText(source);
+  if ((options.depth || 0) > 12 || (!options.budgetChecked && markdownBudgetRemaining(normalized) < 0)) return messagePlainText(source);
   const lines = normalized.split('\n');
   const tableDivider = /^\|?\s*[-:][-| :]*$/;
   const blocks = [];
@@ -636,7 +636,7 @@ function formatMessageBody(text, markdown = false, { cache = true, fileCards = t
     return `<div class="message-code-block${collapsedCls}"><div class="message-code-header"><span class="code-lang-group"><span class="message-code-lang">${messageEscape(displayLang)}</span>${lineLabel}</span><span class="code-header-actions">${previewCodeBtn}${collapseBtn}${wrapBtn}<button type="button" class="code-copy" data-copy-code aria-label="Copy code block">Copy</button></span></div>${diagramNote}<pre class="message-code hljs${numberedCls}" tabindex="0" role="region" aria-label="Code block"><code>${numbered}</code></pre></div>`;
   };
   const rendered = markdown
-    ? messageMarkdown(normalizedRaw, { renderFence })
+    ? messageMarkdown(normalizedRaw, { renderFence, budgetChecked: true })
     : parts.map(part => part.text === undefined ? renderFence(part) : messagePlainText(part.text)).join('');
   if (canCache && !hasFileCard) {
     if (FORMAT_BODY_CACHE.size >= FORMAT_BODY_CACHE_MAX) {

@@ -3,7 +3,7 @@ import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
-import { revalidateTaskSandboxRoots } from './workspace-grants.mjs';
+import { revalidateTaskSandboxRoots, resolveTaskTargetRoot } from './workspace-grants.mjs';
 
 const fault = (code, message) => Object.assign(new Error(message), { code });
 const sbQuote = value => JSON.stringify(value);
@@ -293,6 +293,7 @@ function isReadOnlyGhCommand(command) {
   if (typeof command !== 'string') return false;
   const trimmed = command.trim();
   if (/[;&|`$<>()\r\n]/.test(trimmed)) return false;
+  if (/(?:^|\s)(?:-t|--show-token)(?:=|\s|$)/.test(trimmed)) return false;
   return /^gh\s+(?:(?:repo|pr|issue|release|run|workflow)\s+(?:list|view|diff|checks|status)\b|status\b|auth\s+status\b)/.test(trimmed);
 }
 
@@ -347,7 +348,7 @@ export function sandboxProfile({ workspace, workspaceReadOnly = false, scratch, 
   const networkRules = network
     ? '(allow network*)'
     : allowLoopback
-      ? '(deny network*)\n(allow network-bind (local ip "localhost:*"))\n(allow network-inbound (local ip "localhost:*"))'
+      ? '(deny network*)\n(allow network-bind (local ip "localhost:*"))\n(allow network-inbound (local ip "localhost:*"))\n(allow network-outbound (remote ip "localhost:*"))'
       : '(deny network*)';
   return `(version 1)\n(deny default)\n(allow process-exec process-fork)\n(allow signal (target self))\n(allow sysctl-read)\n${machServices}\n(allow file-read-metadata ${[...ancestors].map(root => `(literal ${sbQuote(root)})`).join(' ')})\n(allow file-read* file-map-executable ${[nodeFile, ...runtimeFiles].map(file => `(literal ${sbQuote(file)})`).join(' ')} ${readRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')})\n(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") (literal "/private/var/select/sh") (literal "/private/etc/localtime") (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf")${extraNetworkRead})\n(allow file-write* ${writeRoots.map(root => `(subpath ${sbQuote(root)})`).join(' ')} (literal "/dev/null"))\n(deny file-read* file-write* ${denyReadWriteClauses.join(' ')})\n(deny file-write* ${denyWriteClauses.join(' ')})\n${networkRules}\n`;
 }
@@ -400,9 +401,28 @@ export async function resolveDirectory(workspace, relative = '.') {
   if (root !== path.resolve(workspace)) throw fault('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
   if (typeof relative !== 'string' || path.isAbsolute(relative) || relative.includes('\\') || relative.includes('\0') || relative.split('/').some(part => part === '..' || ['.git', '.g0dc0d3'].includes(part.toLowerCase()))) throw fault('PATH_DENIED', 'Use a repository-relative working directory.');
   const candidate = path.resolve(root, relative);
-  const canonical = await fs.realpath(candidate);
+  let canonical;
+  try {
+    canonical = await fs.realpath(candidate);
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+      throw fault('PATH_DENIED', `Working directory "${relative}" does not exist inside this workspace.`);
+    }
+    throw err;
+  }
   if (canonical !== candidate || !(canonical === root || canonical.startsWith(root + path.sep)) || !(await fs.stat(canonical)).isDirectory()) throw fault('PATH_DENIED', 'Working directory is outside the copied project or traverses a link.');
   return { root, cwd: canonical };
+}
+
+export async function resolveTaskCommandDirectory(task, rawCwd = '.') {
+  const trimmed = typeof rawCwd === 'string' ? rawCwd.trim() : '.';
+  if (trimmed && (trimmed.startsWith('@extra/') || trimmed.startsWith('~/') || path.isAbsolute(trimmed))) {
+    const scope = await resolveTaskTargetRoot(task, trimmed, { writing: false });
+    const { cwd } = await resolveDirectory(scope.root, scope.relPath || '.');
+    const root = await fs.realpath(task.workspace);
+    return { root, cwd };
+  }
+  return resolveDirectory(task.workspace, trimmed || '.');
 }
 
 function trimIncompleteTrailingUtf8(buf) {
@@ -649,6 +669,7 @@ async function acquireLinuxPlaceholder(candidate) {
 async function releaseLinuxPlaceholder(candidate) {
   return withLinuxPlaceholderLock(candidate, async () => {
     const count = linuxPlaceholderRefcounts.get(candidate) || 0;
+    if (count <= 0) return;
     if (count > 1) {
       linuxPlaceholderRefcounts.set(candidate, count - 1);
       return;
@@ -710,7 +731,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
   // Enforce Local-Only Airgap centrally: never allow network egress when localOnly is active!
   const effectiveNetwork = Boolean(grant.network) && !Boolean(privacy?.localOnly);
   const { workspaceReadOnly, extraReadOnlyDirs, extraReadWriteDirs } = await revalidateTaskSandboxRoots(task);
-  const { root, cwd: directory } = await resolveDirectory(task.workspace, cwd);
+  const { root, cwd: directory } = await resolveTaskCommandDirectory(task, cwd);
   const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0dc0d3-run-')));
   try {
     const [runtime, toolchainRoots, sourceDeps] = await Promise.all([
@@ -847,6 +868,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         }
       }
       for (const extraDir of [...extraReadOnlyDirs, ...extraReadWriteDirs]) {
+        const isExtraRw = extraReadWriteDirs.includes(extraDir);
         for (const name of ['.git', '.g0dc0d3']) {
           const candidate = path.join(extraDir, name);
           try {
@@ -854,7 +876,13 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
             if (st.isSymbolicLink()) maskedFiles.push(candidate);
             else if (st.isDirectory()) maskedDirs.push(candidate);
             else maskedFiles.push(candidate);
-          } catch {}
+          } catch (err) {
+            if (isExtraRw && err?.code === 'ENOENT') {
+              await acquireLinuxPlaceholder(candidate);
+              heldPlaceholders.push(candidate);
+              maskedDirs.push(candidate);
+            }
+          }
         }
       }
       for (const extraRwDir of extraReadWriteDirs) {
@@ -864,7 +892,13 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
             const st = await fs.lstat(candidate);
             if (st.isSymbolicLink()) maskedFiles.push(candidate);
             else readOnlyPaths.push(candidate);
-          } catch {}
+          } catch (err) {
+            if (err?.code === 'ENOENT') {
+              await acquireLinuxPlaceholder(candidate);
+              heldPlaceholders.push(candidate);
+              maskedDirs.push(candidate);
+            }
+          }
         }
       }
       const [systemEntries, runtimeFileEntries] = await Promise.all([

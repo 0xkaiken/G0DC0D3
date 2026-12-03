@@ -23,6 +23,7 @@ import { effectiveTurnTimeoutMs, normalizeEffort, extractFileWrites, buildContex
 import { checkProviderPrivacyAllowed } from './privacy.mjs';
 import { active, reconcileTodosForStatus, catalogWaitKey, fault, taskSnapshot } from './runtime-helpers.mjs';
 import { assertToolCallBatch } from './tool-batch.mjs';
+import { validateTool } from './tool-schema.mjs';
 import { evaluateTurnProgress, decideTurnAction, hashToolObservation } from './recovery-controller.mjs';
 import { computeCompletionLedger } from './completion-ledger.mjs';
 
@@ -184,6 +185,42 @@ export class RuntimeTurnsMixin {
         }
       }
       lastTurnProvider = provider;
+      // Reactive async completion mailbox: surface newly-finished background subagents and
+      // exited background processes directly into the event stream so the parent never wastes polling turns.
+      if (!task.fixtureId) {
+        const subMap = this._subagentSessions?.get(id);
+        if (subMap && subMap.size) {
+          for (const sess of subMap.values()) {
+            if (!sess || sess.status === 'running' || sess._reactiveNotified) continue;
+            sess._reactiveNotified = true;
+            const summary = String(sess.summary || sess.error || '').trim().slice(0, 400);
+            this.store.appendEvent(id, 'async.completed', {
+              kind: 'subagent',
+              workerId: sess.workerId,
+              role: sess.role,
+              status: sess.status,
+              summary,
+            });
+            this._emitStream(id, { type: 'async.completed', kind: 'subagent', workerId: sess.workerId, role: sess.role, status: sess.status });
+          }
+        }
+        const daemonMap = this.broker?.daemons?.byTask?.get(id);
+        if (daemonMap && daemonMap.size) {
+          for (const rec of daemonMap.values()) {
+            if (!rec || rec.running || rec._reactiveNotified) continue;
+            rec._reactiveNotified = true;
+            const tail = String(rec.stderr || rec.stdout || '').trim().slice(-400);
+            this.store.appendEvent(id, 'async.completed', {
+              kind: 'process',
+              processId: rec.processId,
+              command: String(rec.command || '').slice(0, 140),
+              exitCode: rec.exitCode ?? null,
+              tail,
+            });
+            this._emitStream(id, { type: 'async.completed', kind: 'process', processId: rec.processId, exitCode: rec.exitCode ?? null });
+          }
+        }
+      }
       const profile = requestProfile(task, provider);
       let context;
       const buildTurnContext = currentTask => this._buildDispatchContext(id, {
@@ -459,7 +496,7 @@ export class RuntimeTurnsMixin {
         await this._recover(id, epoch, normalizeProviderErrorIncident(turnError, { kind: 'provider_error', durationMs: turnDurationMs }), controller.signal);
         continue;
       }
-      const superseded = Boolean(this.getTask(id).pendingMessages?.length);
+      let superseded = Boolean(this.getTask(id).pendingMessages?.length);
       // Auto-keep-it-rolling: seamlessly continue truncated replies across ALL providers (Venice catalog + OpenAI/Anthropic/OpenRouter/Gemini/Nous/Ollama) with live streaming!
       const baseContHops = Number.isInteger(task.policy.maxContinuations) ? task.policy.maxContinuations : 6;
       const taskEffortNow = normalizeEffort(task.effort);
@@ -551,6 +588,7 @@ export class RuntimeTurnsMixin {
           ...(mergedUsage ? { usage: mergedUsage } : {}),
         };
       }
+      superseded = superseded || Boolean(this.getTask(id).pendingMessages?.length);
       // Save the deadline with the receipt, even if newer owner input supersedes this response.
       const retryAt = provider.directChat && Number.isFinite(response?.retryAfterMs)
         ? Math.max(task.providerNotBefore?.[catalogWaitKey] || 0, Math.min(Number.MAX_SAFE_INTEGER, Date.now() + response.retryAfterMs))
@@ -663,6 +701,13 @@ export class RuntimeTurnsMixin {
             const simRecent = Array.isArray(liveTask.recentToolCalls) ? [...liveTask.recentToolCalls] : [];
             for (const c of batch) {
               if (evaluatePermission(effectiveRules, c.name, c.args).action !== 'allow') { canBatch = false; break; }
+              if (!liveTask.fixtureId && !liveTask.crewMember) {
+                const probePath = c.name === 'repo.glob' ? c.args?.pattern : (['repo.read', 'repo.search', 'repo.symbols'].includes(c.name) ? c.args?.path : null);
+                if (typeof probePath === 'string' && probePath.trim()) {
+                  const fp = await probeExternalFolderGrant(liveTask, probePath, { writing: false });
+                  if (fp.needsApproval) { canBatch = false; break; }
+                }
+              }
               const sig = sha256(stableJson([c.name, c.args || {}]));
               if (simRecent.length >= 2 && simRecent[simRecent.length - 1]?.sig === sig && simRecent[simRecent.length - 2]?.sig === sig) {
                 canBatch = false; break;
@@ -767,9 +812,29 @@ export class RuntimeTurnsMixin {
           const permTask = this.getTask(id);
           // Codex-style just-in-time folder permission prompt: if a file tool targets an ungranted
           // eligible host folder (e.g. ~/Desktop/notes.md), ask the owner inline instead of hard-failing.
-          if (['repo.read', 'repo.write', 'repo.patch', 'repo.delete', 'repo.search', 'repo.glob'].includes(call.name) && typeof call.args?.path === 'string' && !permTask.fixtureId && !permTask.crewMember) {
-            const isMutating = ['repo.write', 'repo.patch', 'repo.delete'].includes(call.name);
-            const folderProbe = await probeExternalFolderGrant(permTask, call.args.path, { writing: isMutating });
+          const folderProbeTargets = !permTask.fixtureId && !permTask.crewMember ? (() => {
+            if (['repo.read', 'repo.search', 'repo.symbols'].includes(call.name) && typeof call.args?.path === 'string') {
+              return [{ path: call.args.path, writing: false }];
+            }
+            if (['repo.write', 'repo.patch', 'repo.delete'].includes(call.name) && typeof call.args?.path === 'string') {
+              return [{ path: call.args.path, writing: true }];
+            }
+            if (call.name === 'repo.glob' && typeof call.args?.pattern === 'string') {
+              return [{ path: call.args.pattern, writing: false }];
+            }
+            if (call.name === 'repo.move') {
+              const list = [];
+              if (typeof call.args?.from === 'string') list.push({ path: call.args.from, writing: true });
+              if (typeof call.args?.to === 'string') list.push({ path: call.args.to, writing: true });
+              return list;
+            }
+            if (call.name === 'ui.open' && call.args?.target !== 'link' && typeof call.args?.path === 'string') {
+              return [{ path: call.args.path, writing: false }];
+            }
+            return [];
+          })() : [];
+          for (const probeTarget of folderProbeTargets) {
+            const folderProbe = await probeExternalFolderGrant(permTask, probeTarget.path, { writing: probeTarget.writing });
             if (folderProbe.needsApproval) {
               const modeText = folderProbe.requestedAccess === 'rw' ? 'read/write' : 'read-only';
               const approval = {
@@ -784,10 +849,11 @@ export class RuntimeTurnsMixin {
                 requestedAccess: folderProbe.requestedAccess,
                 pendingGrant: folderProbe.pendingGrant,
                 ...(folderProbe.upgradeExistingId ? { upgradeExistingId: folderProbe.upgradeExistingId } : {}),
+                trailingCalls: response.calls.slice(idx).map(c => ({ id: c.id, name: c.name })),
                 rule: null,
                 reason: `Allow ${modeText} access to ${folderProbe.targetDir} for this session?`,
                 suggestedPattern: null,
-                risk: { level: isMutating ? 'medium' : 'low', tags: ['filesystem', folderProbe.requestedAccess] },
+                risk: { level: probeTarget.writing ? 'medium' : 'low', tags: ['filesystem', folderProbe.requestedAccess] },
                 createdAt: new Date().toISOString()
               };
               const paused = this.store.updateTask(id, current => {
@@ -807,6 +873,42 @@ export class RuntimeTurnsMixin {
               this._emitStream(id, { type: 'permission.requested', approval });
               return paused;
             }
+          }
+          // Sandboxed-first inline command escalation: if the model requests process.run/process.start
+          // before the owner enabled commands for this session, prompt inline instead of failing silently.
+          if (['process.run', 'process.start'].includes(call.name) && !permTask.fixtureId && !permTask.crewMember && !permTask.execution?.enabled) {
+            const cmdPreview = String(call.args?.command || '').trim().slice(0, 140);
+            const approval = {
+              id: randomUUID(),
+              kind: 'command_grant',
+              callId: call.id,
+              tool: call.name,
+              args: call.args || {},
+              argsHash: sha256(stableJson(call.args || {})),
+              target: cmdPreview,
+              trailingCalls: response.calls.slice(idx).map(c => ({ id: c.id, name: c.name })),
+              rule: null,
+              reason: `Enable sandboxed command execution (network: off) for this session to run: ${cmdPreview || call.name}?`,
+              suggestedPattern: null,
+              risk: assessToolRisk(call.name, call.args || {}),
+              createdAt: new Date().toISOString()
+            };
+            const paused = this.store.updateTask(id, current => {
+              current.status = 'paused';
+              current.epoch += 1;
+              current.pendingApproval = approval;
+              if (writes) current.verification = null;
+              current.blocker = {
+                code: 'APPROVAL_REQUIRED',
+                message: `Sandboxed command execution requested: ${cmdPreview || call.name}`
+              };
+              return current;
+            }, 'permission.requested', approval);
+            if (writes) {
+              this.store.appendEvent(id, 'workspace.changed', { reason: 'partial_batch_before_approval' });
+            }
+            this._emitStream(id, { type: 'permission.requested', approval });
+            return paused;
           }
           const permRules = this._effectivePermissionRules(permTask);
           const perm = evaluatePermission(permRules, call.name, call.args);
@@ -848,11 +950,17 @@ export class RuntimeTurnsMixin {
               }
             }
           }
+          const closeTrailingBatchCalls = (code, reason) => {
+            for (const trailing of response.calls.slice(idx)) {
+              this._recordInterceptedToolError(id, trailing, epoch, code, reason);
+            }
+          };
           if (effectiveAction === 'deny') {
             const denyMessage = effectiveReason || `Tool ${call.name} is denied by permission rule.`;
             this.store.appendEvent(id, 'permission.denied', { callId: call.id, tool: call.name, target: perm.target, rule: perm.rule, reason: denyMessage });
             this._emitStream(id, { type: 'permission.denied', callId: call.id, tool: call.name, target: perm.target, reason: denyMessage });
             this._recordInterceptedToolError(id, call, epoch, 'PERMISSION_DENIED', denyMessage);
+            closeTrailingBatchCalls('SKIPPED_AFTER_ABORT', `Skipped ${call.name} follow-up call because an earlier call in this batch was denied.`);
             this._recordToolCallSig(id, call, sha256(stableJson([call.name, call.args || {}])), false);
             deniedInTurn = true;
             break;
@@ -875,6 +983,7 @@ export class RuntimeTurnsMixin {
                 reason: effectiveReason,
                 suggestedPattern: derivePatternRule(call.name, call.args || {}),
                 risk: assessToolRisk(call.name, call.args || {}),
+                trailingCalls: response.calls.slice(idx).map(c => ({ id: c.id, name: c.name })),
                 createdAt: new Date().toISOString()
               };
               const paused = this.store.updateTask(id, current => {
@@ -902,6 +1011,7 @@ export class RuntimeTurnsMixin {
             this.store.appendEvent(id, 'runtime.doom_loop', { callId: call.id, tool: call.name, args: call.args || {}, consecutive: count });
             this._emitStream(id, { type: 'runtime.doom_loop', callId: call.id, tool: call.name });
             this._recordInterceptedToolError(id, call, epoch, 'DOOM_LOOP_DETECTED', doomMsg);
+            closeTrailingBatchCalls('SKIPPED_AFTER_ABORT', 'Skipped trailing call because an earlier call in this batch triggered the doom-loop guard.');
             this.store.updateTask(id, current => { current.recentToolCalls = []; return current; });
             failure = { code: 'DOOM_LOOP_DETECTED', message: doomMsg };
             break;
@@ -923,6 +1033,7 @@ export class RuntimeTurnsMixin {
               this.store.appendEvent(id, 'hook.blocked', { callId: call.id, tool: call.name, reason: hookMsg, results: preHook.results });
               this._emitStream(id, { type: 'hook.blocked', callId: call.id, tool: call.name, reason: hookMsg });
               this._recordInterceptedToolError(id, call, epoch, 'HOOK_BLOCKED', hookMsg);
+              closeTrailingBatchCalls('SKIPPED_AFTER_ABORT', 'Skipped trailing call because an earlier call in this batch was blocked by a PreToolUse hook.');
               deniedInTurn = true;
               break;
             }
@@ -939,7 +1050,50 @@ export class RuntimeTurnsMixin {
             this._emitStream(id, { type: 'tool.start', name: call.name, callId: call.id, args: streamArgsFor(call) });
             startedToolStream = true;
             let result;
-            if (call.name === 'agent.spawn') {
+            if (call.name === 'ui.ask') {
+              try {
+                validateTool('ui.ask', call.args || {});
+              } catch (valErr) {
+                result = { ok: false, error: { code: valErr?.code || 'INVALID_TOOL', message: valErr?.message || 'Invalid ui.ask arguments.' } };
+              }
+              if (!result) {
+                const qId = `q_${randomUUID().slice(0, 8)}`;
+                const opId = `${id}:${call.id}`;
+                const nowIso = new Date().toISOString();
+                const questions = (call.args.questions || []).map((q, qi) => ({
+                  id: String(q.id || `q${qi + 1}`).slice(0, 60),
+                  question: String(q.question || '').trim().slice(0, 400),
+                  options: (Array.isArray(q.options) ? q.options : []).map(o => String(o).trim().slice(0, 160)).filter(Boolean),
+                  multiSelect: Boolean(q.multiSelect),
+                }));
+                const pendingQuestion = {
+                  id: qId,
+                  callId: call.id,
+                  operationId: opId,
+                  title: typeof call.args.title === 'string' && call.args.title.trim() ? call.args.title.trim().slice(0, 120) : 'Clarifying Question',
+                  questions,
+                  createdAt: nowIso,
+                };
+                this.store.putOperation({
+                  id: opId, taskId: id, callId: call.id, name: 'ui.ask', args: call.args,
+                  argsHash: sha256(stableJson(call.args || {})), epoch,
+                  status: 'prepared', createdAt: nowIso, updatedAt: nowIso,
+                });
+                const updated = this.store.updateTask(id, current => {
+                  current.pendingQuestion = pendingQuestion;
+                  current.status = 'waiting_input';
+                  current.epoch += 1;
+                  current.blocker = { code: 'QUESTION_PENDING', message: questions[0]?.question || 'Waiting for your answer.' };
+                  current.todos = reconcileTodosForStatus(current.todos, 'waiting_input');
+                  return current;
+                }, 'question.requested', { question: pendingQuestion });
+                this._emitStream(id, { type: 'question.requested', question: pendingQuestion });
+                startedToolStream = false;
+                return updated;
+              }
+            } else if (call.name === 'workflow.run') {
+              result = await this._executeWorkflowRun(id, epoch, call, controller.signal);
+            } else if (call.name === 'agent.spawn') {
               result = await this._executeAgentSpawn(id, epoch, call, controller.signal);
             } else if (call.name === 'agent.message') {
               result = await this._executeAgentMessage(id, epoch, call, controller.signal);
@@ -1082,10 +1236,12 @@ export class RuntimeTurnsMixin {
           });
 
           if (decision.action === 'stop') {
-            await this._status(id, epoch, decision.code === 'CALL_BUDGET' ? 'paused_budget' : 'blocked', {
-              code: decision.code || 'NO_PROGRESS',
-              message: decision.reason,
-            });
+            if (decision.code !== 'CALL_BUDGET' || snapshot.snapshotHash === after.snapshotHash) {
+              return this._status(id, epoch, decision.code === 'CALL_BUDGET' ? 'paused_budget' : 'blocked', {
+                code: decision.code || 'NO_PROGRESS',
+                message: decision.reason,
+              });
+            }
           } else if (decision.action === 'coach') {
             this.store.updateTask(id, current => {
               current.routing ||= {};
@@ -1110,6 +1266,7 @@ export class RuntimeTurnsMixin {
               preferSwitch: decision.action === 'switch_model',
               message: decision.reason,
             });
+            if (!this._current(id, epoch, controller.signal)) break;
           } else if (!stalled.fixtureId && stalled.calls > 0 && stalled.calls % 24 === 0 && (stalled.progressState?.noNewObservationTurns || 0) < 2 && (stalled.workingSummary?.calls || 0) < stalled.calls) {
             // Only compact periodically when context utilization is genuinely high (>= 68%) to preserve prefix cache & avoid mid-chat noise.
             const utilPct = Number(context?.manifest?.utilizationPct || 0);
@@ -1188,7 +1345,9 @@ export class RuntimeTurnsMixin {
           }
           if (snapshot.snapshotHash !== after.snapshotHash) {
             this._progress(id, epoch, task.providerId, after.snapshotHash);
-            try { if (await hasGit(task.workspace)) await gitAutoCommit(task.workspace, `turn ${task.calls} [${task.providerId}]`); } catch {}
+            if (task.workspaceMode !== 'live_ro' && task.workspaceMode !== 'live_rw') {
+              try { if (await hasGit(task.workspace)) await gitAutoCommit(task.workspace, `turn ${task.calls} [${task.providerId}]`); } catch {}
+            }
             // Periodic verification: run probes every N calls on fixture tasks to give incremental feedback.
             const pTask = this.getTask(id);
             if (pTask.fixtureId && this.evaluator && this._current(id, epoch, controller.signal)) {
@@ -1479,6 +1638,20 @@ export class RuntimeTurnsMixin {
           }
         }
       }
+      // A non-refusal assistant reply resets inspection/no-artifact spin-loop tracking.
+      if (response.type === 'message' && response.finish !== 'refusal' && typeof response.text === 'string' && response.text.trim()) {
+        const curForReset = this.getTask(id);
+        if (curForReset?.progressState || curForReset?.noWriteTurns || curForReset?.stallTurns) {
+          this.store.updateTask(id, current => {
+            current.progressState = null;
+            current.stallSignature = null;
+            current.stallTurns = 0;
+            current.noWriteTurns = 0;
+            current.repeatedReadTurns = 0;
+            return current;
+          });
+        }
+      }
       // Multi-Model Overseer Consensus Gate (requires chosen reviewer quorum before shipping major deliverables)
       let ranConsensusGate = false;
       if (!task.fixtureId && !task.planMode && task.crewMember?.role !== 'challenger' && response.finish === 'done'
@@ -1640,7 +1813,7 @@ export class RuntimeTurnsMixin {
         if (this.getTask(id).pendingMessages?.length) continue;
         const readOnly = this.getOperations(id).every(operation => {
           if (!['succeeded', 'failed'].includes(operation.status)) return false;
-          if (READ_ONLY_TOOLS.has(operation.name) || ['task.todo', 'memory.save', 'memory.delete', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.act', 'browser.eval', 'browser.close'].includes(operation.name)) return true;
+          if (READ_ONLY_TOOLS.has(operation.name) || ['task.todo', 'task.focus', 'task.schedule', 'task.schedule.cancel', 'ui.ask', 'workflow.run', 'memory.save', 'memory.delete', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.act', 'browser.eval', 'browser.close'].includes(operation.name)) return true;
           if (operation.name === 'agent.adopt' && !(operation.result?.appliedPaths?.length) && !(operation.result?.deletedPaths?.length)) return true;
           // Includes legacy no-check observations. Unknown check metadata is
           // not verification credit and cannot excuse command or write effects.

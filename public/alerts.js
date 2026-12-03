@@ -532,7 +532,7 @@
     return postNative({ action: 'bounce', critical });
   }
 
-  function shouldDedupe(dedupeKey, cooldownMs = 3000) {
+  function shouldDedupe(dedupeKey, cooldownMs = 60000) {
     if (!dedupeKey) return false;
     const now = Date.now();
     const prev = recentDedupe.get(dedupeKey);
@@ -540,7 +540,7 @@
     recentDedupe.set(dedupeKey, now);
     if (recentDedupe.size > 120) {
       for (const [k, ts] of recentDedupe) {
-        if (now - ts > 30000) recentDedupe.delete(k);
+        if (now - ts > 60000) recentDedupe.delete(k);
       }
     }
     return false;
@@ -582,11 +582,12 @@
       const cur = {
         status: String(task.status || ''),
         pendingApproval: Boolean(task.pendingApproval),
+        pendingApprovalId: String(task.pendingApprovalId || task.pendingApproval?.id || ''),
         title: String(task.title || 'Conversation'),
       };
 
       if (seededTasks && prev) {
-        if (!prev.pendingApproval && cur.pendingApproval && cur.status !== 'cancelled') {
+        if (cur.pendingApproval && cur.status !== 'cancelled' && (!prev.pendingApproval || (cur.pendingApprovalId && cur.pendingApprovalId !== prev.pendingApprovalId))) {
           const toolName = task.pendingApprovalTool || task.pendingApproval?.tool || '';
           const tool = toolName ? ` (${toolName})` : '';
           triggered.push({ kind: 'approval', taskId: task.id });

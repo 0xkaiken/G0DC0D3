@@ -113,9 +113,12 @@
   }
 
   let lastOverviewSig = '';
+  let refreshSeq = 0;
   async function refresh({ fromPoll = false } = {}) {
+    const seq = ++refreshSeq;
     try {
       const nextOverview = await req('/api/loops/overview');
+      if (seq !== refreshSeq) return;
       const nextSig = JSON.stringify(nextOverview);
       overview = nextOverview;
       updateSidebarBadge(overview);

@@ -1019,6 +1019,12 @@ export class RuntimeOverseerOpsMixin {
     if (active.has(task.status) || this.runs.has(id) || this.broker.locks.has(id)) throw fault('TASK_RUNNING', 'Wait for the current turn to finish before flagging a refusal.');
     const needsCatalog = [...(task.providers || []), ...(task.answerRace?.models || []), ...(task.answerRace?.judge ? [task.answerRace.judge] : [])].some(pid => isCatalogModel(pid));
     if (needsCatalog && this.catalog?.list) await this.catalog.list().catch(() => {});
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const liveTask = this.getTask(id);
+    if (liveTask.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot be recovered.');
+    this.crew.assertIdle(id);
+    if (this.sourceChanges.busy(id)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
+    if (active.has(liveTask.status) || this.runs.has(id) || this.broker.locks.has(id)) throw fault('TASK_RUNNING', 'Wait for the current turn to finish before flagging a refusal.');
     const provider = this.selectedProvider(task.providerId, task.workspaceKind);
     const providerKey = providerIdentity(task.providerId, provider || {});
     if (task.policy?.learning !== false && !this.getPrivacy().settings.ephemeralSession) {
@@ -1336,6 +1342,7 @@ export class RuntimeOverseerOpsMixin {
       const purgeIds = [id, ...childTasks.map(c => c.id)];
       for (const pid of purgeIds) {
         this._streamSubs.delete(pid);
+        this.timers?.clearTask(pid, 'Task purged');
         for (const key of [...this._workerSteers.keys()]) {
           if (key.startsWith(`${pid}:`)) this._workerSteers.delete(key);
         }
@@ -1460,6 +1467,10 @@ export class RuntimeOverseerOpsMixin {
         }
         current.extraDirectories = list;
         current.epoch += 1;
+      } else if (approval.kind === 'command_grant' && decision !== 'deny') {
+        current.execution = { ...(current.execution || { network: false, timeoutMs: 30000 }), enabled: true };
+        current.approvedOnceCall = { tool: approval.tool, argsHash: sha256(stableJson(approval.args || {})), approvedAt: now };
+        current.epoch += 1;
       } else if (decision === 'once') {
         current.approvedOnceCall = { tool: approval.tool, argsHash: sha256(stableJson(approval.args || {})), approvedAt: now };
       } else if (decision === 'always') {
@@ -1497,6 +1508,15 @@ export class RuntimeOverseerOpsMixin {
         'PERMISSION_DENIED',
         'The owner denied this tool call. Choose a different approach or explain what is blocked.'
       );
+      for (const trailing of Array.isArray(approval.trailingCalls) ? approval.trailingCalls : []) {
+        this._recordInterceptedToolError(
+          id,
+          { id: trailing.id, name: trailing.name, args: {} },
+          updated.epoch,
+          'SKIPPED_AFTER_ABORT',
+          'Skipped trailing call in the batch because the owner denied an earlier approval request.'
+        );
+      }
     }
     this._emitStream(id, { type: 'permission.resolved', approvalId: approval.id, tool: approval.tool, decision });
     let resumed = false;

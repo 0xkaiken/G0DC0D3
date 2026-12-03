@@ -7,11 +7,18 @@ function isPlainObject(value) {
 function serializeToolResult(event) {
   const result = event?.data?.result;
   if (typeof result === 'string') return result;
-  try {
-    return JSON.stringify(result ?? { ok: true });
-  } catch {
-    return '{"ok":true}';
+  if (result !== undefined && result !== null) {
+    try { return JSON.stringify(result); } catch { return '{"ok":true}'; }
   }
+  const ok = event?.data?.ok !== false && event?.data?.status !== 'failed';
+  if (event?.data?.maskedSummary) {
+    return JSON.stringify({
+      ok,
+      ...(event.data.errorCode ? { errorCode: event.data.errorCode } : {}),
+      maskedSummary: event.data.maskedSummary,
+    });
+  }
+  return JSON.stringify({ ok });
 }
 
 function isToolError(event) {

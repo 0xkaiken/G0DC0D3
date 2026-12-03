@@ -1698,3 +1698,118 @@ body.is-loops-view .composer-dock {
   gap: 6px;
   flex-wrap: wrap;
 }
+
+/* Clarifying Multi-Choice Question Banner (ui.ask) */
+.question-banner {
+  margin: 0 0 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--control-line);
+  background: var(--panel-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.question-banner.hidden { display: none; }
+.question-banner-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.question-badge {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--signal);
+}
+.question-banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.question-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.question-prompt {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+.question-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.question-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-raised);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+.question-option:has(input:checked) {
+  border-color: var(--signal-line);
+  background: var(--signal-surface);
+  color: var(--signal);
+}
+.question-other-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+}
+.question-banner-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Active Wait Timers Strip (task.schedule) */
+.timers-banner {
+  margin: 0 0 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.timers-banner.hidden { display: none; }
+.timer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-soft);
+  font-size: 11px;
+  color: var(--muted);
+}
+.timer-pill-countdown {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--signal);
+}
+.timer-pill-cancel {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.7;
+}
+.timer-pill-cancel:hover { opacity: 1; }

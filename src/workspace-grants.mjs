@@ -46,10 +46,13 @@ export function isProtectedDirectoryPath(canonicalPath) {
  * Rejects relative paths, symlinks, filesystem roots, system directories, and protected dot-directories.
  */
 export async function validateCandidateDirectory(rawPath) {
-  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0') || !path.isAbsolute(rawPath.trim())) {
+  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
     throw boundaryError('INVALID_DIRECTORY', 'Choose an absolute directory path.');
   }
-  const trimmed = rawPath.trim();
+  const trimmed = expandHomePath(rawPath);
+  if (!path.isAbsolute(trimmed)) {
+    throw boundaryError('INVALID_DIRECTORY', 'Choose an absolute directory path.');
+  }
   let lst;
   try {
     lst = await fs.lstat(trimmed);
@@ -270,6 +273,36 @@ export function parseExtraDirRef(rawPath) {
   return alias ? { alias, relPath } : null;
 }
 
+/**
+ * Parse a per-conversation artifact/scratch reference of the form "@artifacts" or "@artifacts/<relPath>".
+ * Artifacts live in a private per-task directory outside the user's repo so plans, reports,
+ * HTML visualizations, and scratch scripts never pollute live_rw/live_ro workspaces.
+ */
+export function parseArtifactsRef(rawPath) {
+  if (typeof rawPath !== 'string') return null;
+  const trimmed = rawPath.trim();
+  if (trimmed === '@artifacts' || trimmed === '@artifacts/') return { relPath: '' };
+  if (!trimmed.startsWith('@artifacts/')) return null;
+  return { relPath: trimmed.slice('@artifacts/'.length) };
+}
+
+export async function resolveTaskArtifactsDir(task, dataDir = null, { create = false } = {}) {
+  const safeId = String(task?.id || '').replace(/[^a-zA-Z0-9._-]/g, '');
+  const baseDir = task?.artifactsDir || (dataDir && safeId ? path.join(dataDir, 'artifacts', safeId) : null);
+  if (!baseDir) return null;
+  if (create) {
+    await fs.mkdir(baseDir, { recursive: true, mode: 0o700 });
+  } else {
+    try {
+      const st = await fs.lstat(baseDir);
+      if (!st.isDirectory() || st.isSymbolicLink()) return null;
+    } catch {
+      return null;
+    }
+  }
+  return fs.realpath(baseDir);
+}
+
 export function expandHomePath(rawPath) {
   if (typeof rawPath !== 'string') return '';
   const trimmed = rawPath.trim();
@@ -286,10 +319,17 @@ export function expandHomePath(rawPath) {
 export async function probeExternalFolderGrant(task, rawPath, { writing = false } = {}) {
   if (typeof rawPath !== 'string' || !rawPath.trim()) return { needsApproval: false };
   const trimmed = rawPath.trim();
-  if (trimmed.startsWith('@extra/') || (!trimmed.startsWith('~/') && !path.isAbsolute(trimmed))) {
+  if (trimmed.startsWith('@extra/') || trimmed.startsWith('@artifacts') || (!trimmed.startsWith('~/') && !path.isAbsolute(trimmed))) {
     return { needsApproval: false };
   }
-  const expanded = path.resolve(expandHomePath(trimmed));
+  // If this is a glob pattern like "~/Desktop/**/*.md", strip from the first glob wildcard segment.
+  const rawExpanded = expandHomePath(trimmed);
+  const globIdx = rawExpanded.search(/[*?[{]/);
+  const globPrefix = globIdx >= 0 ? rawExpanded.slice(0, globIdx) : '';
+  const baseForResolve = globIdx >= 0
+    ? (globPrefix.endsWith('/') ? (globPrefix.replace(/\/+$/, '') || '/') : path.dirname(globPrefix || rawExpanded))
+    : rawExpanded;
+  const expanded = path.resolve(baseForResolve);
   const wsRoot = await fs.realpath(task.workspace).catch(() => path.resolve(task.workspace));
   if (expanded === wsRoot || expanded.startsWith(wsRoot + path.sep)) {
     return { needsApproval: false };
@@ -309,12 +349,31 @@ export async function probeExternalFolderGrant(task, rawPath, { writing = false 
       };
     }
   }
-  // Determine candidate directory (the file's parent folder, or the path itself if it's an existing dir)
-  let candidateDir = path.dirname(expanded);
+  // Determine candidate directory: the path itself if it's an existing dir (or glob base),
+  // otherwise walk up to the nearest existing ancestor directory (stopping before home/root).
+  let candidateDir = globIdx >= 0 ? expanded : path.dirname(expanded);
   try {
     const st = await fs.lstat(expanded);
     if (st.isDirectory()) candidateDir = expanded;
   } catch {}
+  const homeDir = path.resolve(os.homedir());
+  const fsRoot = path.parse(candidateDir).root;
+  while (candidateDir && candidateDir !== fsRoot && candidateDir !== homeDir) {
+    try {
+      const st = await fs.lstat(candidateDir);
+      if (st.isDirectory()) break;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') break;
+    }
+    const parent = path.dirname(candidateDir);
+    if (parent === candidateDir) break;
+    candidateDir = parent;
+  }
+  if (!candidateDir || candidateDir === fsRoot || candidateDir === homeDir) {
+    return { needsApproval: false };
+  }
+  // Resolve canonical path for candidateDir if it's a symlinked macOS temp dir? No, keep strict symlink rejection
+  // inside createSessionDirectoryGrant so symlinked folders are never silently granted.
   try {
     const requestedAccess = writing ? 'rw' : 'ro';
     const pendingGrant = await createSessionDirectoryGrant({
@@ -341,7 +400,22 @@ export async function probeExternalFolderGrant(task, rawPath, { writing = false 
  * extra-directory grant presence (via @extra/<alias>/... OR direct ~/ / absolute path inside a granted dir),
  * extra-directory identity, and ro/rw access level.
  */
-export async function resolveTaskTargetRoot(task, rawPath, { writing = false } = {}) {
+export async function resolveTaskTargetRoot(task, rawPath, { writing = false, dataDir = null } = {}) {
+  const artRef = parseArtifactsRef(rawPath);
+  if (artRef) {
+    const artRoot = await resolveTaskArtifactsDir(task, dataDir, { create: writing });
+    if (!artRoot) {
+      throw Object.assign(new Error(`No conversation artifacts exist yet for "${rawPath}". Write an artifact first with repo.write({ path: "@artifacts/...", content: "..." }).`), { code: 'ENOENT' });
+    }
+    return {
+      root: artRoot,
+      relPath: artRef.relPath,
+      isArtifacts: true,
+      isExtra: false,
+      grant: null,
+      readOnly: false,
+    };
+  }
   const extraRef = parseExtraDirRef(rawPath);
   if (extraRef) {
     const grants = Array.isArray(task?.extraDirectories) ? task.extraDirectories : [];
@@ -422,6 +496,13 @@ export async function resolveTaskTargetRoot(task, rawPath, { writing = false } =
         readOnly: mode === 'live_ro',
       };
     }
+    // External absolute or ~/ path that is NOT inside the primary workspace or any granted extra directory.
+    throw boundaryError(
+      'PATH_DENIED',
+      isProtectedDirectoryPath(expanded)
+        ? `Path "${rawPath}" targets a protected system or credential directory and is blocked.`
+        : `External path "${rawPath}" is outside this session's granted workspace folders. Grant the folder via Session Boundary Controls or approve the folder access prompt.`
+    );
   }
 
   const mode = task?.workspaceMode || 'copy';
