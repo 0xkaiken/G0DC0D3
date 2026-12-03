@@ -1643,14 +1643,14 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 }
 
 /* ==========================================================================
-   Reasoning & Thinking !zen Pass — editorial marginalia, zero double boxes
+   Reasoning & Thinking !zen Pass — editorial marginalia at all chat widths
    ========================================================================== */
 
 /* 1. Live Work Rail: whisper-quiet single-line status, no heavy rectangle */
 .live-work-rail {
   border: 0;
   background: transparent;
-  padding: 2px 4px 4px;
+  padding: 0;
   box-shadow: none;
 }
 .live-work-rail .live-rail-head {
@@ -1660,14 +1660,14 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 .live-work-rail .live-viz-btn {
   border-color: transparent;
   background: transparent;
-  opacity: .55;
+  opacity: .5;
 }
 .live-work-rail .live-viz-btn:hover {
   opacity: 1;
   background: var(--panel-soft);
 }
 
-/* 2. All Thinking Blocks (live, collapsed, expanded): borderless editorial marginalia */
+/* 2. All Thinking Blocks (live, collapsed, expanded): crisp pixel-aligned disclosure */
 .thinking-block,
 .thinking-block:hover,
 .thinking-block.thinking-live,
@@ -1675,62 +1675,106 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
   border: 0;
   border-radius: 0;
   background: transparent;
-  margin: 0 0 12px;
+  margin: 0 0 10px;
+  width: 100%;
+  max-width: 100%;
   overflow: visible;
 }
 .thinking-block > .thinking-summary {
-  width: fit-content;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  column-gap: 6px;
+  width: auto;
   max-width: 100%;
-  min-height: 28px;
-  padding: 4px 10px 4px 4px;
+  min-height: 26px;
+  padding: 3px 8px 3px 0;
   border-radius: var(--radius);
   color: var(--muted);
-  font-size: .82rem;
+  font-size: .8125rem;
   font-weight: 500;
-  gap: 7px;
   background: transparent;
+  transition: color .15s ease, background .15s ease, padding .15s ease;
+}
+.thinking-block[open] > .thinking-summary {
+  display: flex;
+  width: 100%;
+  padding: 3px 2px 4px 0;
+  color: var(--text-secondary);
 }
 .thinking-block > .thinking-summary:hover {
   color: var(--text);
-  background: var(--panel-soft);
+  background: color-mix(in srgb, var(--panel-soft) 75%, transparent);
+  padding-left: 6px;
+}
+.thinking-block[open] > .thinking-summary:hover {
+  background: transparent;
+  padding-left: 0;
 }
 .thinking-block.thinking-live.is-streaming > .thinking-summary {
   color: var(--text-secondary);
-  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--signal) 10%, transparent) 50%, transparent 100%);
-  background-size: 220% 100%;
+  background: transparent;
+  animation: none;
+}
+.thinking-block.thinking-live.is-streaming > .thinking-summary > .thinking-label {
+  background: linear-gradient(90deg, var(--muted) 0%, var(--text) 45%, var(--muted) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: thinkingShimmer 2.2s ease-in-out infinite;
+}
+.thinking-block .thinking-icon {
+  font-size: .78rem;
+  opacity: .75;
+  flex-shrink: 0;
 }
 .thinking-block .thinking-meta {
-  margin-left: 4px;
-  font-size: .74rem;
-  opacity: .72;
+  margin-left: 2px;
+  font-size: .73rem;
+  color: var(--muted);
+  opacity: .68;
+  white-space: nowrap;
 }
-.thinking-block .thinking-expand-btn {
+.thinking-block[open] .thinking-meta {
+  margin-left: auto;
+}
+/* Hide expand/tall button when collapsed so collapsed thinking has zero stray icon chrome */
+.thinking-block:not([open]) .thinking-expand-btn {
+  display: none;
+}
+.thinking-block[open] .thinking-expand-btn {
   border-color: transparent;
   background: transparent;
-  opacity: .42;
+  opacity: .45;
+  margin-left: 4px;
 }
-.thinking-block:hover .thinking-expand-btn,
-.thinking-block .thinking-expand-btn:hover,
-.thinking-block .thinking-expand-btn[aria-pressed="true"] {
+.thinking-block[open]:hover .thinking-expand-btn,
+.thinking-block[open] .thinking-expand-btn:hover,
+.thinking-block[open] .thinking-expand-btn[aria-pressed="true"] {
   opacity: .95;
+  background: var(--panel-soft);
 }
 
-/* 3. Expanded Thinking Body: calm proportional marginalia with vertical thread guide */
+/* 3. Expanded Thinking Body: anchored soft editorial marginalia card with thread guide */
 .thinking-block[open] > .thinking-body {
-  margin: 4px 0 6px 8px;
-  padding: 4px 12px 8px 15px;
+  margin: 4px 0 6px 6px;
+  padding: 10px 14px 12px 15px;
   border-top: 0;
-  border-left: 2px solid var(--line-subtle);
-  font: .84rem/1.66 var(--font);
-  color: var(--muted);
+  border-left: 2px solid var(--line);
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--panel-soft) 58%, transparent);
+  font: .835rem/1.64 var(--font);
+  color: var(--text-secondary);
 }
 .thinking-block[open]:hover > .thinking-body {
-  border-left-color: var(--line);
+  border-left-color: var(--control-line);
 }
 
 /* 4. Calm breathing thinking dots (no jittery bounce) */
 .thinking-dots {
-  gap: 4px;
+  gap: 3.5px;
   margin-left: 2px;
 }
 .thinking-dots > span {
@@ -1747,4 +1791,5 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .thinking-dots > span { animation: none; opacity: .6; }
+  .thinking-block.thinking-live.is-streaming > .thinking-summary > .thinking-label { animation: none; color: var(--text-secondary); background: none; }
 }

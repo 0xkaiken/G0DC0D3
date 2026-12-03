@@ -28,7 +28,8 @@ function decodeText(bytes) {
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
   catch { return null; }
 }
-const excluded = new Set(['.git', '.g0dc0d3', '.claude', '.opencode', 'node_modules', 'dist', 'build', 'target', 'coverage', '__pycache__', '.venv', 'venv', '.next', '.cache', '.pytest_cache']);
+const protectedComponents = new Set(['.git', '.g0dc0d3', '.claude', '.opencode', 'node_modules']);
+const excluded = new Set([...protectedComponents, 'dist', 'build', 'target', 'coverage', '__pycache__', '.venv', 'venv', '.next', '.cache', '.pytest_cache']);
 const error = (code, message) => Object.assign(new Error(message), { code });
 const activeStates = new Set(['running', 'recovering', 'verifying']);
 export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot', 'process.logs', 'mcp.list']);
@@ -313,13 +314,15 @@ export async function scopedPath(workspace, relative, { writing = false, withSta
   if (typeof relative !== 'string' || relative.includes('\0') || relative.includes('\\')) throw error('PATH_DENIED', 'Use a valid file path without null bytes or backslashes.');
   if (!relative) throw error('PATH_DENIED', 'Path points to a directory root, not a file. Specify a file path or use repo.glob / repo.search.');
   if (path.isAbsolute(relative)) throw error('PATH_DENIED', 'Path must be workspace-relative or inside a granted session folder.');
-  const cleaned = relative.replace(/^(?:\.\/)+/, '');
-  if (!cleaned) throw error('PATH_DENIED', 'Path points to a directory root, not a file. Specify a file path or use repo.glob / repo.search.');
-  const components = cleaned.split('/');
-  if (components.some(part => {
+  const cleaned = relative.replace(/\/+/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+  if (!cleaned || cleaned === '.') throw error('PATH_DENIED', 'Path points to a directory root, not a file. Specify a file path or use repo.glob / repo.search.');
+  const components = cleaned.split('/').filter(part => part !== '.');
+  if (!components.length) throw error('PATH_DENIED', 'Path points to a directory root, not a file. Specify a file path or use repo.glob / repo.search.');
+  const badPart = components.find(part => {
     const lower = part.toLowerCase();
-    return !part || part === '.' || part === '..' || excluded.has(lower) || lower.startsWith('.g0d-write-');
-  })) throw error('PATH_DENIED', 'Path contains a protected or traversal component.');
+    return !part || part === '..' || protectedComponents.has(lower) || lower.startsWith('.g0d-write-');
+  });
+  if (badPart !== undefined) throw error('PATH_DENIED', `Path component "${badPart}" is protected or traverses outside the workspace.`);
   const root = await fs.realpath(workspace);
   if (path.resolve(workspace) !== root) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
   let current = root;
@@ -352,13 +355,15 @@ export async function scopedSearchPath(workspace, rawPath) {
   if (typeof rawPath !== 'string' || rawPath.includes('\0') || path.isAbsolute(rawPath) || rawPath.includes('\\')) {
     throw error('PATH_DENIED', 'Use a repository-relative search path.');
   }
-  const trimmed = rawPath.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+  const trimmed = rawPath.replace(/\/+/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
   if (!trimmed || trimmed === '.') return { normalized: '', isDir: true };
-  const components = trimmed.split('/');
-  if (components.some(part => {
+  const components = trimmed.split('/').filter(part => part !== '.');
+  if (!components.length) return { normalized: '', isDir: true };
+  const badPart = components.find(part => {
     const lower = part.toLowerCase();
-    return !part || part === '.' || part === '..' || excluded.has(lower) || lower.startsWith('.g0d-write-');
-  })) throw error('PATH_DENIED', 'Path contains a protected or traversal component.');
+    return !part || part === '..' || protectedComponents.has(lower) || lower.startsWith('.g0d-write-');
+  });
+  if (badPart !== undefined) throw error('PATH_DENIED', `Path component "${badPart}" is protected or traverses outside the workspace.`);
   const root = await fs.realpath(workspace);
   if (path.resolve(workspace) !== root) throw error('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
   let current = root;

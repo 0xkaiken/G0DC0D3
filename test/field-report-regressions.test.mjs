@@ -153,3 +153,22 @@ test('buildContext sanitizes refusal text from recovery.started, model.switched,
   const serialized = JSON.stringify({ history: ctx.history, recoverySummary: ctx.task.recoverySummary });
   assert.equal(serialized.includes('<meta garbled'), false, 'Abandoned refusal HTML must not leak via recovery/switch metadata');
 });
+
+test('scopedPath allows explicit dist/build/normal paths while blocking protected dirs and traversal with clear message', async () => {
+  const { scopedPath } = await import('../src/broker.mjs');
+  const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-scope-')));
+  try {
+    await fs.mkdir(path.join(tmp, 'dist'), { recursive: true });
+    await fs.writeFile(path.join(tmp, 'dist', 'bundle.js'), 'export const ok = true;\n');
+    await fs.mkdir(path.join(tmp, 'src'), { recursive: true });
+    await fs.writeFile(path.join(tmp, 'src', 'app.js'), 'export const a = 1;\n');
+    const resDist = await scopedPath(tmp, 'dist/bundle.js');
+    assert.equal(resDist.endsWith(path.join('dist', 'bundle.js')), true);
+    const resSlash = await scopedPath(tmp, 'src//./app.js');
+    assert.equal(resSlash.endsWith(path.join('src', 'app.js')), true);
+    await assert.rejects(() => scopedPath(tmp, '.git/HEAD'), (err) => err.code === 'PATH_DENIED' && err.message.includes('".git"'));
+    await assert.rejects(() => scopedPath(tmp, '../outside.txt'), (err) => err.code === 'PATH_DENIED' && err.message.includes('".."'));
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
