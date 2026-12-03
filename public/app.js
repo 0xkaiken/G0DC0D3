@@ -1565,6 +1565,7 @@ const homeDashState = (() => {
     return {
       presets: Array.isArray(saved.presets) ? saved.presets : [],
       custom: Array.isArray(saved.custom) ? saved.custom : [],
+      order: Array.isArray(saved.order) ? saved.order.filter(k => typeof k === 'string') : [],
       timerState: saved.timerState && typeof saved.timerState === 'object' ? saved.timerState : {},
       customHeadline: typeof saved.customHeadline === 'string' ? saved.customHeadline : '',
       scratchpad: typeof saved.scratchpad === 'string' ? saved.scratchpad : '',
@@ -1583,6 +1584,7 @@ const homeDashState = (() => {
     return {
       presets: [],
       custom: [],
+      order: [],
       customHeadline: '',
       scratchpad: '',
       presetWeather: { city: 'San Francisco', unit: 'F' },
@@ -1627,6 +1629,7 @@ function clearHomeDashSession(includeWidgets = false) {
   if (includeWidgets) {
     homeDashState.presets = [];
     homeDashState.custom = [];
+    homeDashState.order = [];
     homeDashState.scratchpad = '';
     homeDashState.customHeadline = '';
     homeDashState.presetWeather = { city: 'San Francisco', unit: 'F' };
@@ -2028,6 +2031,52 @@ function renderHomeDashCardData(id) {
   return null;
 }
 
+function isDashCustomizing() {
+  const pop = $('#welcome-dash-popover');
+  return Boolean(pop && !pop.classList.contains('hidden'));
+}
+
+function syncHomeDashOrder() {
+  const activeKeys = [
+    ...homeDashState.presets.map(pid => `preset:${pid}`),
+    ...homeDashState.custom.filter(cw => cw && cw.enabled !== false).map(cw => `custom:${cw.id}`),
+  ];
+  const activeSet = new Set(activeKeys);
+  const existing = Array.isArray(homeDashState.order) ? homeDashState.order.filter(k => activeSet.has(k)) : [];
+  const seen = new Set(existing);
+  for (const k of activeKeys) {
+    if (!seen.has(k)) { existing.push(k); seen.add(k); }
+  }
+  homeDashState.order = existing;
+  return existing;
+}
+
+function moveHomeDashCard(fromKey, toKey, placeAfter = false) {
+  if (!fromKey || !toKey || fromKey === toKey) return false;
+  const order = syncHomeDashOrder();
+  const fromIdx = order.indexOf(fromKey);
+  const toIdx = order.indexOf(toKey);
+  if (fromIdx < 0 || toIdx < 0) return false;
+  order.splice(fromIdx, 1);
+  const nextToIdx = order.indexOf(toKey);
+  const insertAt = placeAfter ? nextToIdx + 1 : nextToIdx;
+  order.splice(insertAt, 0, fromKey);
+  homeDashState.order = order;
+  saveHomeDashState();
+  renderHomeDashboard();
+  return true;
+}
+
+function syncDashCustomizeState() {
+  const grid = $('#welcome-dash-grid');
+  if (!grid) return;
+  const customizing = isDashCustomizing();
+  grid.classList.toggle('is-customizing', customizing);
+  grid.querySelectorAll('.welcome-dash-card').forEach(card => {
+    card.draggable = customizing;
+  });
+}
+
 function renderHomeDashboard({ tickOnly = false } = {}) {
   const grid = $('#welcome-dash-grid');
   const presetsWrap = $('#welcome-dash-presets');
@@ -2051,30 +2100,31 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
     }
   }
   if (!grid) return;
-  const htmlCards = [];
+  const renderedByKey = new Map();
   const simpleCards = [];
 
   for (const pid of homeDashState.presets) {
+    const key = `preset:${pid}`;
     if (pid === 'weather') {
-      htmlCards.push(renderRichLiveCard('weather', 'Weather', '⛅', 'weather', homeDashState.presetWeather || { city: 'San Francisco', unit: 'F' }, true));
+      renderedByKey.set(key, renderRichLiveCard('weather', 'Weather', '⛅', 'weather', homeDashState.presetWeather || { city: 'San Francisco', unit: 'F' }, true));
       continue;
     }
     if (pid === 'markets') {
-      htmlCards.push(renderRichLiveCard('markets', 'Markets', '↗', 'crypto', { symbols: ['BTC', 'ETH', 'SOL'] }, true));
+      renderedByKey.set(key, renderRichLiveCard('markets', 'Markets', '↗', 'crypto', { symbols: ['BTC', 'ETH', 'SOL'] }, true));
       continue;
     }
     if (pid === 'calendar') {
-      htmlCards.push(renderRichInteractiveCard({ id: 'calendar', kind: 'calendar', title: 'Calendar', icon: '▦' }, true));
+      renderedByKey.set(key, renderRichInteractiveCard({ id: 'calendar', kind: 'calendar', title: 'Calendar', icon: '▦' }, true));
       continue;
     }
     if (pid === 'checklist') {
-      htmlCards.push(renderRichInteractiveCard({ id: 'checklist', kind: 'checklist', title: 'Tasks', icon: '✓', config: { items: homeDashState.presetTasks } }, true));
+      renderedByKey.set(key, renderRichInteractiveCard({ id: 'checklist', kind: 'checklist', title: 'Tasks', icon: '✓', config: { items: homeDashState.presetTasks } }, true));
       continue;
     }
     const card = renderHomeDashCardData(pid);
     if (card) {
       simpleCards.push(card);
-      htmlCards.push(
+      renderedByKey.set(key,
         `<div class="welcome-dash-card" data-dash-card="${escapeHTML(card.id)}" data-dash-kind="${escapeHTML(card.id)}">`
         + `<button type="button" class="welcome-dash-card-btn">`
         + `<span class="welcome-dash-card-head"><span class="welcome-dash-card-icon" aria-hidden="true">${escapeHTML(card.icon)}</span><span>${escapeHTML(card.title)}</span></span>`
@@ -2089,13 +2139,14 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
 
   for (const cw of homeDashState.custom) {
     if (!cw || cw.enabled === false) continue;
+    const key = `custom:${cw.id}`;
     if (LIVE_DASH_KINDS.has(cw.kind)) {
-      htmlCards.push(renderRichLiveCard(cw.id, cw.title, cw.icon || '✦', cw.kind, cw.config || {}, false));
+      renderedByKey.set(key, renderRichLiveCard(cw.id, cw.title, cw.icon || '✦', cw.kind, cw.config || {}, false));
       continue;
     }
     const rich = renderRichInteractiveCard(cw, false);
     if (rich) {
-      htmlCards.push(rich);
+      renderedByKey.set(key, rich);
       continue;
     }
     let value = cw.value || '';
@@ -2122,7 +2173,7 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
       sub = 'Click to edit note';
     }
     simpleCards.push({ id: cw.id, value, sub });
-    htmlCards.push(
+    renderedByKey.set(key,
       `<div class="welcome-dash-card" data-dash-card="${escapeHTML(cw.id)}" data-dash-kind="${escapeHTML(cw.kind || cw.id)}">`
       + `<button type="button" class="welcome-dash-card-btn">`
       + `<span class="welcome-dash-card-head"><span class="welcome-dash-card-icon" aria-hidden="true">${escapeHTML(cw.icon || '✦')}</span><span>${escapeHTML(cw.title)}</span></span>`
@@ -2134,14 +2185,19 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
     );
   }
 
+  const orderedKeys = syncHomeDashOrder().filter(k => renderedByKey.has(k));
+  const htmlCards = orderedKeys.map(k => renderedByKey.get(k));
+
   if (!htmlCards.length) {
     grid.classList.add('hidden');
+    grid.classList.remove('is-customizing');
     grid.innerHTML = '';
     if (homeDashTick) { clearInterval(homeDashTick); homeDashTick = null; }
     return;
   }
 
   const activeInput = document.activeElement && grid.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
+  const isDraggingCard = Boolean(grid.querySelector('.welcome-dash-card.is-dragging'));
   if (tickOnly && grid.children.length === htmlCards.length) {
     for (const c of simpleCards) {
       const el = grid.querySelector(`[data-dash-card="${CSS.escape(c.id)}"]`);
@@ -2151,20 +2207,31 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
       if (valEl && valEl.textContent !== c.value) valEl.textContent = c.value;
       if (subEl && subEl.textContent !== (c.sub || '')) subEl.textContent = c.sub || '';
     }
-    for (const cw of homeDashState.custom) {
-      if (cw.kind === 'stopwatch' || cw.kind === 'breathing' || (cw.kind === 'world_clock' && cw.config?.zones?.length > 1)) {
-        const el = grid.querySelector(`[data-dash-card="${CSS.escape(cw.id)}"]`);
-        if (el) {
-          const temp = document.createElement('div');
-          temp.innerHTML = renderRichInteractiveCard(cw, false);
-          if (temp.firstElementChild) el.replaceWith(temp.firstElementChild);
+    if (!isDraggingCard) {
+      for (const cw of homeDashState.custom) {
+        if (cw.kind === 'stopwatch' || cw.kind === 'breathing' || (cw.kind === 'world_clock' && cw.config?.zones?.length > 1)) {
+          const el = grid.querySelector(`[data-dash-card="${CSS.escape(cw.id)}"]`);
+          if (el) {
+            const temp = document.createElement('div');
+            temp.innerHTML = renderRichInteractiveCard(cw, false);
+            if (temp.firstElementChild) {
+              temp.firstElementChild.dataset.dashKey = `custom:${cw.id}`;
+              temp.firstElementChild.draggable = isDashCustomizing();
+              el.replaceWith(temp.firstElementChild);
+            }
+          }
         }
       }
     }
-  } else if (!activeInput) {
+  } else if (!activeInput && !isDraggingCard) {
     grid.innerHTML = htmlCards.join('');
+    const children = [...grid.children];
+    orderedKeys.forEach((k, i) => {
+      if (children[i]) children[i].dataset.dashKey = k;
+    });
   }
   grid.classList.remove('hidden');
+  syncDashCustomizeState();
 
   const needsTick = homeDashState.presets.includes('clock')
     || homeDashState.presets.includes('focus')
@@ -2222,13 +2289,84 @@ function wireHomeDashboard() {
     pop.classList.toggle('hidden', !next);
     btn.setAttribute('aria-expanded', String(next));
     if (next) renderHomeDashboard();
+    else syncDashCustomizeState();
   });
   pop.addEventListener('click', (event) => { event.stopPropagation(); });
   document.addEventListener('click', (event) => {
-    if (!pop.classList.contains('hidden') && !pop.contains(event.target) && event.target !== btn) {
+    if (!pop.classList.contains('hidden') && !pop.contains(event.target) && event.target !== btn && !(grid && grid.contains(event.target))) {
       pop.classList.add('hidden');
       btn.setAttribute('aria-expanded', 'false');
+      syncDashCustomizeState();
     }
+  });
+
+  // Drag-and-drop widget reordering while in Customize mode
+  let dragDashKey = null;
+  let dragDropTargetKey = null;
+  let dragDropAfter = false;
+  const clearDragClasses = () => {
+    grid?.querySelectorAll('.is-dragging, .is-drop-before, .is-drop-after').forEach(el => {
+      el.classList.remove('is-dragging', 'is-drop-before', 'is-drop-after');
+    });
+  };
+  grid?.addEventListener('dragstart', (event) => {
+    if (!isDashCustomizing()) { event.preventDefault(); return; }
+    if (event.target.closest('input, textarea, select, [data-dash-remove]')) { event.preventDefault(); return; }
+    const card = event.target.closest('.welcome-dash-card[data-dash-key]');
+    if (!card) return;
+    dragDashKey = card.dataset.dashKey;
+    dragDropTargetKey = null;
+    dragDropAfter = false;
+    card.classList.add('is-dragging');
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      try { event.dataTransfer.setData('text/plain', dragDashKey); } catch {}
+    }
+  });
+  grid?.addEventListener('dragover', (event) => {
+    if (!dragDashKey || !isDashCustomizing()) return;
+    const card = event.target.closest('.welcome-dash-card[data-dash-key]');
+    if (!card || card.dataset.dashKey === dragDashKey) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    const rect = card.getBoundingClientRect();
+    const after = event.clientX > rect.left + rect.width / 2;
+    dragDropTargetKey = card.dataset.dashKey;
+    dragDropAfter = after;
+    grid.querySelectorAll('.is-drop-before, .is-drop-after').forEach(el => {
+      if (el !== card) el.classList.remove('is-drop-before', 'is-drop-after');
+    });
+    card.classList.toggle('is-drop-before', !after);
+    card.classList.toggle('is-drop-after', after);
+  });
+  grid?.addEventListener('dragleave', (event) => {
+    const card = event.target.closest('.welcome-dash-card[data-dash-key]');
+    if (card && !card.contains(event.relatedTarget)) {
+      card.classList.remove('is-drop-before', 'is-drop-after');
+    }
+  });
+  grid?.addEventListener('drop', (event) => {
+    if (!dragDashKey || !isDashCustomizing()) return;
+    event.preventDefault();
+    const card = event.target.closest('.welcome-dash-card[data-dash-key]');
+    const targetKey = card?.dataset.dashKey || dragDropTargetKey;
+    let after = dragDropAfter;
+    if (card) {
+      const rect = card.getBoundingClientRect();
+      after = event.clientX > rect.left + rect.width / 2;
+    }
+    const fromKey = dragDashKey;
+    dragDashKey = null;
+    dragDropTargetKey = null;
+    clearDragClasses();
+    if (targetKey && targetKey !== fromKey) {
+      moveHomeDashCard(fromKey, targetKey, after);
+    }
+  });
+  grid?.addEventListener('dragend', () => {
+    dragDashKey = null;
+    dragDropTargetKey = null;
+    clearDragClasses();
   });
   presetsWrap?.addEventListener('click', (event) => {
     const pill = event.target.closest('[data-dash-preset]');
@@ -2338,6 +2476,10 @@ function wireHomeDashboard() {
       }
       saveHomeDashState();
       renderHomeDashboard();
+      return;
+    }
+    if (isDashCustomizing()) {
+      event.stopPropagation();
       return;
     }
     // Live data manual refresh

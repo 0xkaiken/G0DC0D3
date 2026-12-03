@@ -1404,8 +1404,16 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
 .welcome-dash-card-sub { font-size: .72rem; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .welcome-dash-card-rm { position: absolute; top: 6px; right: 6px; opacity: 0; border: 0; background: transparent; color: var(--muted); font-size: .82rem; line-height: 1; padding: 2px 5px; border-radius: 5px; cursor: pointer; transition: opacity .14s ease, color .14s ease, background .14s ease; }
 .welcome-dash-card:hover .welcome-dash-card-rm,
-.welcome-dash-card:focus-within .welcome-dash-card-rm { opacity: .85; }
+.welcome-dash-card:focus-within .welcome-dash-card-rm,
+.welcome-dash-grid.is-customizing .welcome-dash-card-rm { opacity: .85; }
 .welcome-dash-card-rm:hover { opacity: 1; color: var(--text); background: rgba(255, 255, 255, .08); }
+.welcome-dash-grid.is-customizing .welcome-dash-card { cursor: grab; border-style: dashed; border-color: var(--control-line); }
+.welcome-dash-grid.is-customizing .welcome-dash-card:active { cursor: grabbing; }
+.welcome-dash-grid.is-customizing .welcome-dash-card-btn { cursor: grab; }
+.welcome-dash-grid.is-customizing .welcome-dash-card:hover { border-color: var(--signal-line, var(--control-line)); }
+.welcome-dash-card.is-dragging { opacity: .42; transform: scale(.97); }
+.welcome-dash-card.is-drop-before { box-shadow: -3px 0 0 0 var(--signal, var(--violet)); border-color: var(--signal-line, var(--control-line)); }
+.welcome-dash-card.is-drop-after { box-shadow: 3px 0 0 0 var(--signal, var(--violet)); border-color: var(--signal-line, var(--control-line)); }
 @media (hover: none) {
   .welcome-dash-customize-btn { opacity: .82; }
   .welcome-dash-card-rm { opacity: .85; }

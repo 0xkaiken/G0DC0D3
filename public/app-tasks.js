@@ -1328,6 +1328,7 @@ function closeAllPopovers(exceptId = null) {
   if (exceptId !== 'welcome-dash-popover') {
     $('#welcome-dash-popover')?.classList.add('hidden');
     $('#welcome-dash-customize-btn')?.setAttribute('aria-expanded', 'false');
+    if (typeof syncDashCustomizeState === 'function') syncDashCustomizeState();
   }
   if (exceptId !== 'composer-options') {
     setComposerOptionsOpen(false);
