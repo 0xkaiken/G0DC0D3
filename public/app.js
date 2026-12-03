@@ -2478,10 +2478,6 @@ function wireHomeDashboard() {
       renderHomeDashboard();
       return;
     }
-    if (isDashCustomizing()) {
-      event.stopPropagation();
-      return;
-    }
     // Live data manual refresh
     const refBtn = event.target.closest('[data-wd-refresh]');
     if (refBtn) {
