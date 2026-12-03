@@ -148,6 +148,9 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(withTitle: "Actual Size", action: #selector(zoomReset), keyEquivalent: "0")
         viewMenu.addItem(withTitle: "Zoom In", action: #selector(zoomIn), keyEquivalent: "=")
+        let zoomInShift = viewMenu.addItem(withTitle: "Zoom In", action: #selector(zoomIn), keyEquivalent: "+")
+        zoomInShift.keyEquivalentModifierMask = [.command, .shift]
+        zoomInShift.isAlternate = true
         viewMenu.addItem(withTitle: "Zoom Out", action: #selector(zoomOut), keyEquivalent: "-")
         viewMenu.addItem(.separator())
         let fsItem = viewMenu.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
@@ -191,6 +194,8 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         configuration.userContentController.add(self, name: "setAppearance")
         configuration.userContentController.add(self, name: "alerts")
         webView = GodModeWebView(frame: .zero, configuration: configuration)
+        webView.allowsMagnification = true
+        webView.pageZoom = Self.loadSavedZoom()
         webView.onFolderDrag = { [weak self] active in
             self?.emit("godcode-folder-drag", ["active": active])
         }
@@ -971,9 +976,27 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         webView.evaluateJavaScript("typeof checkForUpdates==='function'&&checkForUpdates({openSettings:true})", completionHandler: nil)
     }
     @objc private func newChatMenu() { showWindow(); guard webViewReady else { return }; webView.evaluateJavaScript("typeof newConversation==='function'&&newConversation()", completionHandler: nil) }
-    @objc private func zoomIn() { webView.pageZoom = min(2.0, webView.pageZoom + 0.1) }
-    @objc private func zoomOut() { webView.pageZoom = max(0.6, webView.pageZoom - 0.1) }
-    @objc private func zoomReset() { webView.pageZoom = 1.0 }
+    private static let pageZoomDefaultsKey = "G0DM0D3PageZoom"
+    private static func loadSavedZoom() -> CGFloat {
+        let saved = UserDefaults.standard.double(forKey: pageZoomDefaultsKey)
+        guard saved >= 0.6 && saved <= 2.0 else { return 1.0 }
+        return CGFloat((saved * 10.0).rounded() / 10.0)
+    }
+    private func applyZoom(_ next: CGFloat, resetPinch: Bool = false) {
+        let clamped = min(2.0, max(0.6, next))
+        let snapped = (clamped * 10.0).rounded() / 10.0
+        webView.pageZoom = snapped
+        if resetPinch { webView.magnification = 1.0 }
+        UserDefaults.standard.set(Double(snapped), forKey: Self.pageZoomDefaultsKey)
+        let pct = Int((snapped * 100.0).rounded())
+        let label = pct == 100 && resetPinch ? "Zoom 100% · Actual Size" : "Zoom \(pct)%"
+        if webViewReady {
+            webView.evaluateJavaScript("typeof toast==='function'&&toast('\(label)')", completionHandler: nil)
+        }
+    }
+    @objc private func zoomIn() { applyZoom(webView.pageZoom + 0.1) }
+    @objc private func zoomOut() { applyZoom(webView.pageZoom - 0.1) }
+    @objc private func zoomReset() { applyZoom(1.0, resetPinch: true) }
     @objc private func reload() {
         if !webView.isHidden { webView.reload() }
         else { webContentRestarts = 0; connect() }
