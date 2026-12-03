@@ -32,7 +32,7 @@ const excluded = new Set(['.git', '.g0dc0d3', '.claude', '.opencode', 'node_modu
 const error = (code, message) => Object.assign(new Error(message), { code });
 const activeStates = new Set(['running', 'recovering', 'verifying']);
 export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot', 'process.logs', 'mcp.list']);
-export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'ui.open', 'autopilot.stop', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
+export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'task.focus', 'task.schedule', 'task.schedule.cancel', 'ui.open', 'ui.ask', 'workflow.run', 'autopilot.stop', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
 const challengerTools = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history']);
 const mutatingFileOps = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
 const execTools = new Set(['process.run', 'process.start', 'process.logs', 'process.stop']);
@@ -1351,6 +1351,34 @@ export class Broker {
           this.autopilot.stop(taskId, { status: 'completed_milestone', reason });
           result = { ok: true, active: false, reason };
         }
+      } else if (call.name === 'task.focus') {
+        this.assertCurrent(taskId, epoch, signal);
+        const focus = String(call.args?.focus || '').trim().slice(0, 100);
+        if (!focus) {
+          result = { ok: false, error: { code: 'INVALID_TOOL', message: 'task.focus requires a non-empty focus phrase.' } };
+        } else {
+          this.store.updateTask(taskId, current => {
+            current.liveFocus = focus;
+            return current;
+          }, 'task.focus', { focus });
+          result = { ok: true, focus };
+        }
+      } else if (call.name === 'task.schedule') {
+        this.assertCurrent(taskId, epoch, signal);
+        if (!this.timers) {
+          result = { ok: false, error: { code: 'TIMER_UNAVAILABLE', message: 'Task timer manager is unavailable.' } };
+        } else {
+          result = this.timers.schedule(taskId, call.args || {});
+        }
+      } else if (call.name === 'task.schedule.cancel') {
+        this.assertCurrent(taskId, epoch, signal);
+        if (!this.timers) {
+          result = { ok: false, error: { code: 'TIMER_UNAVAILABLE', message: 'Task timer manager is unavailable.' } };
+        } else {
+          result = this.timers.cancel(taskId, call.args?.timerId || 'all', call.args?.reason || 'Cancelled by agent');
+        }
+      } else if (call.name === 'ui.ask' || call.name === 'workflow.run') {
+        result = { ok: false, error: { code: 'RUNTIME_REQUIRED', message: `${call.name} requires an active Runtime controller.` } };
       } else if (call.name === 'agent.spawn' || call.name === 'agent.message' || call.name === 'agent.wait' || call.name === 'agent.adopt') {
         result = { ok: false, error: { code: 'SUBAGENT_RUNTIME_REQUIRED', message: `${call.name} requires an active Runtime controller.` } };
       } else if (unavailableCheck) {

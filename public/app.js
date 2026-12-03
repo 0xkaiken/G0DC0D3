@@ -962,6 +962,8 @@ function renderComposer() {
   }
   renderPlanReadyBanner(task, loading || !online);
   renderApprovalBanner(task, loading || !online);
+  renderQuestionBanner(task, loading || !online);
+  renderTimersBanner(task);
   renderTodoStrip(task);
   renderComposerMentions();
   let hint = '';
@@ -1355,6 +1357,142 @@ async function resolveApprovalAction(task, decision) {
 }
 
 const todoStripUiState = { userToggled: new Map(), programmatic: false };
+
+let questionBusy = false;
+let renderedQuestionId = null;
+let timerCountdownInterval = null;
+
+function formatTimerCountdown(nextFireAt) {
+  const ms = Math.max(0, new Date(nextFireAt).getTime() - Date.now());
+  const totalSec = Math.ceil(ms / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return mins > 0 ? `${mins}m ${String(secs).padStart(2, '0')}s` : `${secs}s`;
+}
+
+function renderTimersBanner(task) {
+  const banner = $('#timers-banner');
+  if (!banner) return;
+  const timers = Array.isArray(task?.timers) ? task.timers : [];
+  if (!timers.length) {
+    setVisible('#timers-banner', false);
+    banner.textContent = '';
+    if (timerCountdownInterval) { clearInterval(timerCountdownInterval); timerCountdownInterval = null; }
+    return;
+  }
+  setVisible('#timers-banner', true);
+  banner.innerHTML = timers.map(t => {
+    const rem = formatTimerCountdown(t.nextFireAt);
+    const iter = t.mode === 'interval' ? ` (${t.iteration || 0}/${t.maxIterations || 20})` : '';
+    return `<span class="timer-pill" data-timer-id="${escapeHTML(t.timerId)}" data-next-fire="${escapeHTML(t.nextFireAt)}" title="${escapeHTML(t.prompt || '')}">`
+      + `<span class="timer-pill-label">⏱ ${escapeHTML(t.label || 'Timer')}${escapeHTML(iter)}</span>`
+      + `<span class="timer-pill-countdown">${escapeHTML(rem)}</span>`
+      + `<button type="button" class="timer-pill-cancel" data-cancel-timer="${escapeHTML(t.timerId)}" aria-label="Cancel timer">×</button>`
+      + `</span>`;
+  }).join('');
+  banner.querySelectorAll('[data-cancel-timer]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const tid = btn.getAttribute('data-cancel-timer');
+      if (!task?.id || !tid || btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await api(`/api/tasks/${task.id}/timers-cancel`, { method: 'POST', body: JSON.stringify({ timerId: tid }) });
+        toast('Timer cancelled.');
+        await refresh();
+      } catch (err) {
+        btn.disabled = false;
+        toast(err?.message || 'Failed to cancel timer.');
+      }
+    });
+  });
+  if (!timerCountdownInterval) {
+    timerCountdownInterval = setInterval(() => {
+      const pills = document.querySelectorAll('#timers-banner .timer-pill[data-next-fire]');
+      if (!pills.length) { clearInterval(timerCountdownInterval); timerCountdownInterval = null; return; }
+      pills.forEach(pill => {
+        const cd = pill.querySelector('.timer-pill-countdown');
+        if (cd) cd.textContent = formatTimerCountdown(pill.getAttribute('data-next-fire'));
+      });
+    }, 1000);
+  }
+}
+
+function renderQuestionBanner(task, disabled = false) {
+  const banner = $('#question-banner');
+  const body = $('#question-banner-body');
+  const titleEl = $('#question-banner-title');
+  const submitBtn = $('#question-submit-btn');
+  const skipBtn = $('#question-skip-btn');
+  if (!banner || !body) return;
+  const pq = task?.pendingQuestion || null;
+  if (!pq || !Array.isArray(pq.questions) || !pq.questions.length) {
+    setVisible('#question-banner', false);
+    if (renderedQuestionId !== null) {
+      body.textContent = '';
+      renderedQuestionId = null;
+    }
+    return;
+  }
+  setVisible('#question-banner', true);
+  if (titleEl) titleEl.textContent = pq.title || 'Clarifying question';
+  if (submitBtn) submitBtn.disabled = Boolean(disabled || questionBusy);
+  if (skipBtn) skipBtn.disabled = Boolean(disabled || questionBusy);
+  if (renderedQuestionId === pq.id) return;
+  renderedQuestionId = pq.id;
+  body.innerHTML = pq.questions.map((q, qi) => {
+    const inputType = q.multiSelect ? 'checkbox' : 'radio';
+    const name = `ui-ask-${escapeHTML(pq.id)}-${qi}`;
+    const opts = (q.options || []).map((opt, oi) =>
+      `<label class="question-option"><input type="${inputType}" name="${name}" value="${escapeHTML(opt)}"${!q.multiSelect && oi === 0 ? ' checked' : ''}><span>${escapeHTML(opt)}</span></label>`
+    ).join('');
+    return `<div class="question-item" data-question-id="${escapeHTML(q.id || `q${qi + 1}`)}" data-question-text="${escapeHTML(q.question || '')}">`
+      + `<p class="question-prompt">${escapeHTML(q.question || '')}</p>`
+      + `<div class="question-options">${opts}</div>`
+      + `<input type="text" class="question-other-input" placeholder="Other (optional)..." aria-label="Other answer">`
+      + `</div>`;
+  }).join('');
+
+  body.querySelectorAll('.question-item').forEach(item => {
+    const otherInput = item.querySelector('.question-other-input');
+    const radios = item.querySelectorAll('input[type="radio"]');
+    if (otherInput && radios.length) {
+      otherInput.addEventListener('input', () => {
+        if (otherInput.value.trim()) radios.forEach(r => { r.checked = false; });
+      });
+    }
+  });
+
+  const submitAnswers = async (skipped = false) => {
+    if (questionBusy || !task?.id) return;
+    questionBusy = true;
+    renderQuestionBanner(task, true);
+    try {
+      const answers = [];
+      body.querySelectorAll('.question-item').forEach(item => {
+        const qid = item.getAttribute('data-question-id') || '';
+        const qtext = item.getAttribute('data-question-text') || '';
+        const selected = [...item.querySelectorAll('input[type="radio"]:checked, input[type="checkbox"]:checked')].map(el => el.value);
+        const other = item.querySelector('.question-other-input')?.value?.trim() || '';
+        answers.push({ id: qid, question: qtext, selected, ...(other ? { other } : {}) });
+      });
+      await api(`/api/tasks/${task.id}/question`, {
+        method: 'POST',
+        body: JSON.stringify({ questionId: pq.id, answers, skipped }),
+      });
+      renderedQuestionId = null;
+      toast(skipped ? 'Question skipped — resuming.' : 'Answers submitted — resuming.');
+      await refresh();
+    } catch (err) {
+      toast(err?.message || 'Failed to submit answers.');
+    } finally {
+      questionBusy = false;
+      renderQuestionBanner(selectedData?.task || null, false);
+    }
+  };
+
+  if (submitBtn) submitBtn.onclick = () => submitAnswers(false);
+  if (skipBtn) skipBtn.onclick = () => submitAnswers(true);
+}
 
 function renderTodoStrip(task) {
   const strip = $('#todo-strip');

@@ -23,6 +23,7 @@ import { effectiveTurnTimeoutMs, normalizeEffort, extractFileWrites, buildContex
 import { checkProviderPrivacyAllowed } from './privacy.mjs';
 import { active, reconcileTodosForStatus, catalogWaitKey, fault, taskSnapshot } from './runtime-helpers.mjs';
 import { assertToolCallBatch } from './tool-batch.mjs';
+import { validateTool } from './tool-schema.mjs';
 import { evaluateTurnProgress, decideTurnAction, hashToolObservation } from './recovery-controller.mjs';
 import { computeCompletionLedger } from './completion-ledger.mjs';
 
@@ -1049,7 +1050,50 @@ export class RuntimeTurnsMixin {
             this._emitStream(id, { type: 'tool.start', name: call.name, callId: call.id, args: streamArgsFor(call) });
             startedToolStream = true;
             let result;
-            if (call.name === 'agent.spawn') {
+            if (call.name === 'ui.ask') {
+              try {
+                validateTool('ui.ask', call.args || {});
+              } catch (valErr) {
+                result = { ok: false, error: { code: valErr?.code || 'INVALID_TOOL', message: valErr?.message || 'Invalid ui.ask arguments.' } };
+              }
+              if (!result) {
+                const qId = `q_${randomUUID().slice(0, 8)}`;
+                const opId = `${id}:${call.id}`;
+                const nowIso = new Date().toISOString();
+                const questions = (call.args.questions || []).map((q, qi) => ({
+                  id: String(q.id || `q${qi + 1}`).slice(0, 60),
+                  question: String(q.question || '').trim().slice(0, 400),
+                  options: (Array.isArray(q.options) ? q.options : []).map(o => String(o).trim().slice(0, 160)).filter(Boolean),
+                  multiSelect: Boolean(q.multiSelect),
+                }));
+                const pendingQuestion = {
+                  id: qId,
+                  callId: call.id,
+                  operationId: opId,
+                  title: typeof call.args.title === 'string' && call.args.title.trim() ? call.args.title.trim().slice(0, 120) : 'Clarifying Question',
+                  questions,
+                  createdAt: nowIso,
+                };
+                this.store.putOperation({
+                  id: opId, taskId: id, callId: call.id, name: 'ui.ask', args: call.args,
+                  argsHash: sha256(stableJson(call.args || {})), epoch,
+                  status: 'prepared', createdAt: nowIso, updatedAt: nowIso,
+                });
+                const updated = this.store.updateTask(id, current => {
+                  current.pendingQuestion = pendingQuestion;
+                  current.status = 'waiting_input';
+                  current.epoch += 1;
+                  current.blocker = { code: 'QUESTION_PENDING', message: questions[0]?.question || 'Waiting for your answer.' };
+                  current.todos = reconcileTodosForStatus(current.todos, 'waiting_input');
+                  return current;
+                }, 'question.requested', { question: pendingQuestion });
+                this._emitStream(id, { type: 'question.requested', question: pendingQuestion });
+                startedToolStream = false;
+                return updated;
+              }
+            } else if (call.name === 'workflow.run') {
+              result = await this._executeWorkflowRun(id, epoch, call, controller.signal);
+            } else if (call.name === 'agent.spawn') {
               result = await this._executeAgentSpawn(id, epoch, call, controller.signal);
             } else if (call.name === 'agent.message') {
               result = await this._executeAgentMessage(id, epoch, call, controller.signal);
@@ -1769,7 +1813,7 @@ export class RuntimeTurnsMixin {
         if (this.getTask(id).pendingMessages?.length) continue;
         const readOnly = this.getOperations(id).every(operation => {
           if (!['succeeded', 'failed'].includes(operation.status)) return false;
-          if (READ_ONLY_TOOLS.has(operation.name) || ['task.todo', 'memory.save', 'memory.delete', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.act', 'browser.eval', 'browser.close'].includes(operation.name)) return true;
+          if (READ_ONLY_TOOLS.has(operation.name) || ['task.todo', 'task.focus', 'task.schedule', 'task.schedule.cancel', 'ui.ask', 'workflow.run', 'memory.save', 'memory.delete', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.act', 'browser.eval', 'browser.close'].includes(operation.name)) return true;
           if (operation.name === 'agent.adopt' && !(operation.result?.appliedPaths?.length) && !(operation.result?.deletedPaths?.length)) return true;
           // Includes legacy no-check observations. Unknown check metadata is
           // not verification credit and cannot excuse command or write effects.

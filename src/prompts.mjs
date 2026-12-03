@@ -324,6 +324,21 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, readOnly = 
       '- Autopilot (autopilot.configure / autopilot.stop): when asked to work autonomously for a time window or until a milestone passes, activate autopilot.configure({ duration_minutes, milestone }).'
     );
   }
+  if (set.has('task.schedule')) {
+    lines.push(
+      '- Wait Timers & Schedules (task.schedule / task.schedule.cancel): arm non-blocking one-shot wait timers (durationSeconds) or recurring checks (intervalSeconds) instead of shell sleep; end your turn and the harness wakes this task reactively (optionally early via wakeOn="subagent"|"process"|"any").'
+    );
+  }
+  if (set.has('ui.ask')) {
+    lines.push(
+      '- Clarifying Questions (ui.ask): present 1–4 structured multiple-choice questions (with automatic custom "Other" input) when user design choices are genuinely needed; the task pauses cleanly and resumes with their answers.'
+    );
+  }
+  if (set.has('workflow.run')) {
+    lines.push(
+      '- Parallel Fan-Out (workflow.run): fan out 1–20 independent items across concurrency-limited subagents with a shared {{item}} promptTemplate and collect structured per-item results in one call.'
+    );
+  }
   if (execEnabled && set.has('process.run')) {
     lines.push(
       set.has('process.start')

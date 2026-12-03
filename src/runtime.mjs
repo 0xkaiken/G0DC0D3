@@ -9,6 +9,7 @@ import { promises as fs } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Store } from './store.mjs';
 import { CronScheduler } from './cron.mjs';
+import { TaskTimerManager } from './task-timers.mjs';
 import { Broker, sha256, taskTools, conversationWithoutChecks, bindVerification, stableJson, evaluateBounded, scopedPath, READ_ONLY_TOOLS } from './broker.mjs';
 import { BrowserPool } from './browser-env.mjs';
 import { diagnoseIncident, detectRefusal, rankCandidates, providerIdentity, candidateEligibility, requestProfile, providerTier, isLiberatedModel } from './routing.mjs';
@@ -93,6 +94,11 @@ export class Runtime {
       }
     });
     this.broker = new Broker({ store: this.store, evaluator: this.evaluator, faultInjector, memory: this.memory, browser: browserPool });
+    this.timers = new TaskTimerManager({
+      store: this.store,
+      onFire: (taskId, payload) => { this._onTimerFire(taskId, payload).catch(() => {}); },
+    });
+    this.broker.timers = this.timers;
     this.broker.providerSupportsVision = (providerId) => {
       const p = this.selectedProvider?.(providerId, 'conversation') || this.providers.get(providerId) || this.catalog?.get?.(providerId);
       if (!p) return false;
@@ -1018,10 +1024,31 @@ export class Runtime {
     });
     return task;
   }
+  async _onTimerFire(taskId, payload) {
+    if (this.closed) return;
+    let task;
+    try { task = this.getTask(taskId); } catch { return; }
+    if (!task || task.status === 'cancelled' || task.status === 'paused' || task.pendingApproval || task.pendingQuestion) return;
+    const tag = payload.earlyWake
+      ? `[Scheduled Wakeup · ${payload.label} (early wake)]`
+      : payload.mode === 'interval'
+        ? `[Scheduled Wakeup · ${payload.label} · ${payload.iteration}/${payload.maxIterations}]`
+        : `[Scheduled Wakeup · ${payload.label}]`;
+    const wakeupText = `${tag}\n${payload.prompt}${payload.eventSummary ? `\n\nTrigger event: ${payload.eventSummary}` : ''}`;
+    const msgId = `timer_${payload.timerId}_${payload.iteration}`;
+    try {
+      const res = await this.submitMessage(taskId, wakeupText, msgId, 'queue');
+      this._emitStream(taskId, { type: 'timer.fired', ...payload });
+      if (res?.start) this.run(taskId).catch(() => {});
+    } catch {
+      // Task may have been cancelled or purged concurrently.
+    }
+  }
   pause(id) {
     // Crew pause fences each worker. Keep the parent's contract epoch stable so
     // resuming the same crew can continue its original budget and deadline.
     this._turnPreempted.delete(id);
+    this.timers?.clearTask(id, 'Task paused');
     this._abortTaskSidecars(id);
     this._abortTaskSubagents(id);
     if (this.crew.busy(id)) { this.crew.pause(id); return this.getTask(id); }
@@ -1037,6 +1064,7 @@ export class Runtime {
   }
   cancel(id) {
     this._turnPreempted.delete(id);
+    this.timers?.clearTask(id, 'Task cancelled');
     this._abortTaskSidecars(id);
     this._abortTaskSubagents(id);
     this.crew.cancel(id);
@@ -1057,6 +1085,7 @@ export class Runtime {
       current.status = 'cancelled';
       current.epoch += 1;
       current.pendingApproval = null;
+      current.pendingQuestion = null;
       current.approvedOnceCall = null;
       current.todos = reconcileTodosForStatus(current.todos, 'cancelled');
       return current;

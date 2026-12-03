@@ -168,7 +168,7 @@ function publicTask(task,runtime) {
     draining,
   });
   const boundary = runtime ? runtime.getTaskBoundary(task.id) : null;
-  return {...rest,workspaceMode:rest.workspaceMode||'copy',extraDirectories:Array.isArray(rest.extraDirectories)?rest.extraDirectories:[],boundary,pendingApproval:rest.pendingApproval||null,permissionRules:rest.permissionRules??null,todos:Array.isArray(rest.todos)?rest.todos:[],outcome:outcomeFor(task,runtime),statusView,completionLedger:statusView.completionLedger,crewBusy:Boolean(runtime?.crew.busy(task.id)),sourceBusy:Boolean(runtime?.sourceChanges.busy(task.id)),draining};
+  return {...rest,workspaceMode:rest.workspaceMode||'copy',extraDirectories:Array.isArray(rest.extraDirectories)?rest.extraDirectories:[],boundary,pendingApproval:rest.pendingApproval||null,pendingQuestion:rest.pendingQuestion||null,timers:Array.isArray(rest.timers)?rest.timers:[],permissionRules:rest.permissionRules??null,todos:Array.isArray(rest.todos)?rest.todos:[],outcome:outcomeFor(task,runtime),statusView,completionLedger:statusView.completionLedger,crewBusy:Boolean(runtime?.crew.busy(task.id)),sourceBusy:Boolean(runtime?.sourceChanges.busy(task.id)),draining};
 }
 function taskSummary(task,runtime) {
   const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,lastMessageAt,completionKind,fixtureId,sourcePath,workspaceKind,workspaceMode,extraDirectories,planMode,parentTaskId,version,eventSeq,importedFrom,codeWorkspace}=task;
@@ -936,7 +936,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, runtime.broker.browser.getStatus(taskId));
         }
       }
-      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|outbound-request|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|reconcile|todos-clear|fork|transcript|commit|title|retitle|file|autopilot|boundary|workspace-grants))?$/);
+      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|outbound-request|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|question|timers|timers-cancel|reconcile|todos-clear|fork|transcript|commit|title|retitle|file|autopilot|boundary|workspace-grants))?$/);
       if(match) {
         const id=decodeURIComponent(match[1]);
         const action=match[2];
@@ -1035,6 +1035,22 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const body=await readBody(req);
           const result=runtime.resolveApproval(id,{decision:body.decision,approvalId:body.approvalId,argsHash:body.argsHash,resume:body.resume!==false});
           return send(res,200,{task:publicTask(result.task,runtime),resumed:result.resumed,duplicate:Boolean(result.duplicate)});
+        }
+        if(req.method==='POST'&&action==='question'){
+          const body=await readBody(req);
+          const result=await runtime.answerQuestion(id,{questionId:body.questionId,answers:body.answers,skipped:Boolean(body.skipped),resume:body.resume!==false});
+          if(result.resumed) run(id);
+          return send(res,200,{task:publicTask(result.task,runtime),answers:result.answers,resumed:result.resumed});
+        }
+        if(req.method==='GET'&&action==='timers'){
+          runtime.getTask(id);
+          return send(res,200,{timers:runtime.timers.list(id)});
+        }
+        if(req.method==='POST'&&action==='timers-cancel'){
+          const body=await readOptionalBody(req);
+          runtime.getTask(id);
+          const result=runtime.timers.cancel(id,body.timerId||'all',body.reason||'Cancelled by owner');
+          return send(res,200,{...result,task:publicTask(runtime.getTask(id),runtime)});
         }
         if(req.method==='POST'&&action==='reconcile'){
           const body=await readOptionalBody(req);

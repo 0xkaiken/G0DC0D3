@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { READ_ONLY_SCHEDULE_RULES, validateScheduleInput, renderLaunchdPlist } from './cron.mjs';
 import { createConversationTask, createImportedTask } from './workspaces.mjs';
 import { fileURLToPath } from 'node:url';
-import { sha256 } from './broker.mjs';
+import { sha256, stableJson } from './broker.mjs';
 import { routeUltraPlinian } from './ultra-router.mjs';
 import { replyOutcome } from './outcomes.mjs';
 import { gitCheckpoints, gitCommit, gitDiffSummary, gitRewind, hasGit } from './git.mjs';
@@ -1196,6 +1196,74 @@ export class RuntimeLifecycleMixin {
       error: finalTask.blocker?.message || null,
     };
   }
+  async answerQuestion(id, { questionId, answers = [], skipped = false, resume = true } = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    let task = this.getTask(id);
+    if (!active.has(task.status) && this.runs.has(id)) {
+      const draining = this.runs.get(id);
+      if (draining?.promise) {
+        await Promise.race([draining.promise.catch(() => {}), delay(2500).catch(() => {})]);
+        if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+        task = this.getTask(id);
+      }
+    }
+    const pending = task.pendingQuestion;
+    if (!pending) {
+      throw fault('NO_PENDING_QUESTION', 'This task has no pending clarifying question.');
+    }
+    if (questionId && pending.id !== questionId) {
+      throw fault('QUESTION_MISMATCH', 'This clarifying question is no longer active. Refresh and try again.');
+    }
+    const rawAnswers = Array.isArray(answers) ? answers : [];
+    const normalizedAnswers = (pending.questions || []).map((q, idx) => {
+      const match = rawAnswers.find(a => a && ((q.id && a.id === q.id) || a.question === q.question)) || rawAnswers[idx] || {};
+      const selected = (Array.isArray(match.selected) ? match.selected : (typeof match.selected === 'string' && match.selected ? [match.selected] : []))
+        .map(s => String(s || '').trim().slice(0, 200))
+        .filter(Boolean);
+      const other = typeof match.other === 'string' ? match.other.trim().slice(0, 1000) : '';
+      return {
+        id: q.id || `q${idx + 1}`,
+        question: q.question,
+        selected: other ? [...selected, other] : selected,
+        ...(other ? { other } : {}),
+      };
+    });
+    const result = {
+      ok: true,
+      questionId: pending.id,
+      answered: !skipped,
+      skipped: Boolean(skipped),
+      answers: normalizedAnswers,
+    };
+    const opId = pending.operationId || `${id}:${pending.callId}`;
+    const existingOp = this.getOperations(id).find(op => op.id === opId);
+    const nowIso = new Date().toISOString();
+    this.store.putOperation({
+      id: opId,
+      taskId: id,
+      callId: pending.callId,
+      name: 'ui.ask',
+      args: existingOp?.args || { questions: pending.questions },
+      argsHash: existingOp?.argsHash || sha256(stableJson({ questions: pending.questions })),
+      epoch: existingOp?.epoch ?? task.epoch,
+      status: 'succeeded',
+      result,
+      createdAt: existingOp?.createdAt || pending.createdAt || nowIso,
+      updatedAt: nowIso,
+    }, 'tool.completed', { operationId: opId, callId: pending.callId, name: 'ui.ask', status: 'succeeded', result });
+
+    const updated = this.store.updateTask(id, current => {
+      current.pendingQuestion = null;
+      if (current.blocker?.code === 'QUESTION_PENDING') current.blocker = null;
+      if (resume && current.status === 'waiting_input') {
+        current.status = 'queued';
+        current.epoch += 1;
+      }
+      return current;
+    }, 'question.answered', { questionId: pending.id, skipped: Boolean(skipped), answers: normalizedAnswers });
+    this._emitStream(id, { type: 'question.answered', questionId: pending.id, skipped: Boolean(skipped), answers: normalizedAnswers });
+    return { task: updated, answers: normalizedAnswers, resumed: Boolean(resume && updated.status === 'queued') };
+  }
   close() {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
@@ -1215,6 +1283,7 @@ export class RuntimeLifecycleMixin {
           Promise.allSettled([...this.runs.values()].map(entry => entry.promise)),
           new Promise(r => setTimeout(r, 3000).unref?.()),
         ]);
+        this.timers?.clearAll();
         await this.broker.close();
         const allSidecarPromises = [...this._sidecars.values()].flatMap(set => [...set].map(e => e.promise).filter(Boolean));
         if (allSidecarPromises.length) await Promise.allSettled(allSidecarPromises);

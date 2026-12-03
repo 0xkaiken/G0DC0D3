@@ -1342,6 +1342,7 @@ export class RuntimeOverseerOpsMixin {
       const purgeIds = [id, ...childTasks.map(c => c.id)];
       for (const pid of purgeIds) {
         this._streamSubs.delete(pid);
+        this.timers?.clearTask(pid, 'Task purged');
         for (const key of [...this._workerSteers.keys()]) {
           if (key.startsWith(`${pid}:`)) this._workerSteers.delete(key);
         }

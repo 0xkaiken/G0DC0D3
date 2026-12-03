@@ -229,6 +229,17 @@
             <button type="button" class="button button-danger" id="approval-deny" data-approval-decision="deny">Deny</button>
           </div>
         </div>
+        <div class="question-banner hidden" id="question-banner" role="dialog" aria-labelledby="question-banner-title">
+          <div class="question-banner-header">
+            <span class="question-badge" id="question-banner-title">Clarifying question</span>
+            <button type="button" class="button button-quiet" id="question-skip-btn">Skip</button>
+          </div>
+          <div class="question-banner-body" id="question-banner-body"></div>
+          <div class="question-banner-actions">
+            <button type="button" class="button button-primary" id="question-submit-btn">Submit answers →</button>
+          </div>
+        </div>
+        <div class="timers-banner hidden" id="timers-banner" role="region" aria-label="Active wait timers"></div>
         <div class="todo-strip-wrap">
           <details class="todo-strip hidden" id="todo-strip" aria-label="Agent todo checklist">
             <summary class="todo-strip-summary">
