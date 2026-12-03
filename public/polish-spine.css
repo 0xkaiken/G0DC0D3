@@ -1910,3 +1910,71 @@ body[data-app-mode="godmode"] #composer-permissions {
   font: .835rem/1.64 var(--font);
   color: var(--text-secondary);
 }
+
+/* ==========================================================================
+   !zen Pass IV — Single-Line Live Thinking, Quiet Running Composer & Work Rail
+   ========================================================================== */
+
+/* 1. Single-line live thinking: merge redundant "Thinking" header with live disclosure */
+.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 12px;
+}
+.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) > #live-rail-reasoning {
+  order: -1;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.live-work-rail:has(.thinking-live.is-streaming[open]):not(:has(.live-rail-step)) > #live-rail-reasoning {
+  flex-basis: 100%;
+}
+.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) > #live-rail-core {
+  flex: 0 0 auto;
+  padding: 0;
+}
+.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) > #live-rail-core .activity-label,
+.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) > #live-rail-core .activity-spinner {
+  display: none;
+}
+
+/* 2. Quiet "While working" composer bar */
+.conversation-controls:has(#composer-delivery-label:not([hidden])) {
+  border-bottom-color: var(--line-subtle);
+  color: var(--muted);
+  font-size: .74rem;
+}
+.conversation-controls:has(#composer-delivery-label:not([hidden])) select {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: 6px;
+  transition: background .14s ease, color .14s ease;
+}
+.conversation-controls:has(#composer-delivery-label:not([hidden])) select:hover,
+.conversation-controls:has(#composer-delivery-label:not([hidden])) select:focus-visible {
+  background: var(--panel-raised);
+  color: var(--text);
+}
+.conversation-controls:has(#composer-delivery-label:not([hidden])) .button-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+.conversation-controls:has(#composer-delivery-label:not([hidden])) .button-quiet:hover {
+  background: var(--panel-raised);
+  color: var(--text);
+}
+
+/* 3. Work-group tool summary rail: whisper-quiet when collapsed */
+.work-group-rail:not([open]) {
+  border-color: transparent;
+  background: transparent;
+  padding-left: 0;
+}
+.work-group-rail[open] {
+  border-color: var(--line-subtle);
+  background: color-mix(in srgb, var(--panel-soft) 58%, transparent);
+}
