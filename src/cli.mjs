@@ -31,6 +31,10 @@ const parsedFlags = new Set();
 const positionals = [];
 for (let i = 0; i < rawArgv.length; i++) {
   const tok = rawArgv[i];
+  if (tok === '--') {
+    positionals.push(...rawArgv.slice(i + 1));
+    break;
+  }
   if (tok.startsWith('--')) {
     const eq = tok.indexOf('=');
     if (eq > 2) {

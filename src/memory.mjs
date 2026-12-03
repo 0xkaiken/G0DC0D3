@@ -1031,7 +1031,7 @@ export class MemoryStore {
 
     // Build exact prompt-block preview using active (non-muted) top memories
     const injectable = allActive
-      .filter(m => !m.muted && (!scope || m.scope === scope || m.scope === 'global'))
+      .filter(m => !m.muted && (!scope || scope === 'all' || m.scope === scope || m.scope === 'global'))
       .sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.importance - a.importance))
       .slice(0, 8);
     const promptLines = injectable.map(m =>

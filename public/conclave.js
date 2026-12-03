@@ -1585,11 +1585,14 @@
       fetchToken += 1;
       currentTaskId = nextId;
       selectedWorkerId = null;
+      hoveredWorkerId = null;
       forceShowLaunchpad = false;
       replayPlaying = false;
       replayProgress = 100;
       if (demoMode) stopDemo();
       data = null;
+      renderAll();
+      updateHeaderBadge();
     }
     if (nextId && !demoMode) {
       loadSnapshot(nextId);
@@ -1601,6 +1604,7 @@
 
   function ingestStreamEvent(delta) {
     if (!delta || !currentTaskId) return;
+    if (delta.taskId && delta.taskId !== currentTaskId) return;
     if (demoMode && (delta.type === 'subagent.started' || delta.type === 'race.dispatched' || delta.type === 'race.contender')) {
       stopDemo();
       data = null;

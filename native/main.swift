@@ -713,6 +713,8 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     }
 
     private func showError(_ title: String, _ detail: String) {
+        webViewReady = false
+        dictation.cancel()
         loadingTitle.stringValue = title
         loadingDetail.stringValue = detail
         loadingView.isHidden = false

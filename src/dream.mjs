@@ -609,6 +609,7 @@ export class DreamManager {
 
   async clearAll() {
     this._clearEpoch = (this._clearEpoch || 0) + 1;
+    const taskIdsToStop = [...this.dreams.values()].map(d => d?.lastTaskId).filter(Boolean);
     for (const [, loop] of this.activeLoops) {
       loop.abort = true;
       if (loop.timer) clearTimeout(loop.timer);
@@ -617,6 +618,10 @@ export class DreamManager {
     this.activeLoops.clear();
     this.dreams.clear();
     this._syncCaffeinate();
+    await Promise.allSettled(taskIdsToStop.map(tid => (
+      typeof this.runtime?.cancel === 'function' ? this.runtime.cancel(tid) : this.runtime?.pause?.(tid)
+    )));
+    await Promise.allSettled(taskIdsToStop.map(tid => this.runtime?.runs?.get?.(tid)?.promise).filter(Boolean));
     this._saveQueue = this._saveQueue.then(async () => {
       await fs.rm(this.filePath, { force: true }).catch(() => {});
       await fs.rm(path.join(this.dataDir, 'dream-workspaces'), { recursive: true, force: true }).catch(() => {});
@@ -1107,6 +1112,7 @@ export class DreamManager {
   }
 
   async shutdown() {
+    const taskIdsToPause = [];
     for (const [id, controller] of this.activeLoops.entries()) {
       controller.abort = true;
       if (controller.timer) {
@@ -1118,9 +1124,13 @@ export class DreamManager {
       if (d && d.status === 'running') {
         d.status = 'paused';
         d.pauseReason = 'Paused on shutdown.';
+        if (d.lastTaskId) taskIdsToPause.push(d.lastTaskId);
       }
     }
     this.activeLoops.clear();
+    if (taskIdsToPause.length) {
+      await Promise.allSettled(taskIdsToPause.map(tid => this.runtime?.pause?.(tid)));
+    }
     if (this.caffeinateProc) {
       try { this.caffeinateProc.kill('SIGTERM'); } catch {}
       this.caffeinateProc = null;

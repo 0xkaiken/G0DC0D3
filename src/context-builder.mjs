@@ -887,11 +887,31 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
       exactBytes = size(context);
     }
   }
+  if (exactBytes > byteLimit && !task.fixtureId && Array.isArray(context.task?.followups) && context.task.followups.length > 1) {
+    const trimmed = [...context.task.followups];
+    while (exactBytes > byteLimit && trimmed.length > 1) {
+      trimmed.shift();
+      context.task.followups = trimmed;
+      manifest.foldedFollowupCount = (manifest.foldedFollowupCount || 0) + 1;
+      refreshManifest();
+      exactBytes = size(context);
+    }
+  }
   // Account for the manifest's own size field before final byte accounting.
   manifest.retentionOwner = 'context-builder';
   manifest.bytes = exactBytes;
   manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
   manifest.bytes = size(context);
+  if (manifest.bytes > byteLimit && !task.fixtureId && Array.isArray(context.task?.followups) && context.task.followups.length > 1) {
+    const trimmed = [...context.task.followups];
+    while (manifest.bytes > byteLimit && trimmed.length > 1) {
+      trimmed.shift();
+      context.task.followups = trimmed;
+      manifest.foldedFollowupCount = (manifest.foldedFollowupCount || 0) + 1;
+      refreshManifest();
+      manifest.bytes = size(context);
+    }
+  }
   manifest.utilizationPct = Math.min(100, Math.round((manifest.bytes / Math.max(1, byteLimit)) * 100));
   if (manifest.bytes > byteLimit) throw fault('CONTEXT_LIMIT', `Mandatory task context and file manifest exceed the ${Math.round(byteLimit / 1024)} KiB context budget; narrow the task.`);
   if (taskAttachments) context.task.attachments = taskAttachments;

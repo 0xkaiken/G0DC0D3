@@ -154,12 +154,12 @@ export function checkTargetScope(rawUrl, privacy = DEFAULT_PRIVACY_SETTINGS) {
   let host = '';
   try {
     const parsed = new URL(String(rawUrl || ''));
-    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+    if (parsed.hostname) {
       host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     }
   } catch {}
   if (!host) {
-    let raw = String(rawUrl || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '');
+    let raw = String(rawUrl || '').trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, '').replace(/^[^@]*@/, '');
     const bracketed = raw.match(/^\[([^\]]+)\](?::\d+)?$/);
     if (bracketed) raw = bracketed[1];
     else if ((raw.match(/:/g) || []).length === 1) raw = raw.replace(/:\d+$/, '');
@@ -436,24 +436,24 @@ export function applyZdrRequestPolicy(provider, body, privacy = DEFAULT_PRIVACY_
 // High-confidence secret patterns scrubbed from outbound cloud prompts when redactOutboundSecrets is enabled.
 const OUTBOUND_SECRET_PATTERNS = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]{16,8192}?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g,
-  /\bsk-ant-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9._~+\/=-])/g,
-  /\bsk-proj-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9._~+\/=-])/g,
-  /\bsk-or-v1-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9._~+\/=-])/g,
-  /\bsk-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9._~+\/=-])/g,
-  /\bxai-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9._~+\/=-])/g,
-  /\bLLM\|[0-9]+\|[A-Za-z0-9_-]{16,}(?![A-Za-z0-9._~+\/=-])/g,
-  /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}(?![A-Za-z0-9._~+\/=-])/g,
-  /\bwhsec_[A-Za-z0-9]{20,}(?![A-Za-z0-9._~+\/=-])/g,
-  /\b(?:npm|glpat|dop_v1)[_-][A-Za-z0-9_-]{16,}(?![A-Za-z0-9._~+\/=-])/g,
-  /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}(?![A-Za-z0-9._~+\/=-])/g,
-  /\b(?:ghp|gho|ghu|ghs|ghr|github_pat|hf)_[A-Za-z0-9_]{16,}(?![A-Za-z0-9._~+\/=-])/g,
-  /\bAIza[0-9A-Za-z_-]{30,}(?![A-Za-z0-9._~+\/=-])/g,
+  /\bsk-ant-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g,
+  /\bsk-proj-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g,
+  /\bsk-or-v1-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g,
+  /\bsk-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
+  /\bxai-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
+  /\bLLM\|[0-9]+\|[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g,
+  /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}(?![A-Za-z0-9])/g,
+  /\bwhsec_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/g,
+  /\b(?:npm|glpat|dop_v1)[_-][A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g,
+  /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g,
+  /\b(?:ghp|gho|ghu|ghs|ghr|github_pat|hf)_[A-Za-z0-9_]{16,}(?![A-Za-z0-9_])/g,
+  /\bAIza[0-9A-Za-z_-]{30,}(?![A-Za-z0-9_-])/g,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/g,
-  /\b(?:xoxb|xoxp|xoxa|xoxr)-[0-9A-Za-z-]{16,}(?![A-Za-z0-9._~+\/=-])/g,
+  /\b(?:xoxb|xoxp|xoxa|xoxr)-[0-9A-Za-z-]{16,}(?![A-Za-z0-9-])/g,
   /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
   /\bBearer\s+[A-Za-z0-9._~+\/=-]{24,}(?![A-Za-z0-9._~+\/=-])/gi,
   /\bBasic\s+[A-Za-z0-9+\/]{16,}={0,2}(?![A-Za-z0-9+\/=])/gi,
-  /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|https?):\/\/[^\/\s:@]{1,64}:[^\/\s@]{6,}@/gi
+  /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|https?):\/\/[^\/\s:@]{0,64}:[^\/\s@]{6,}@/gi
 ];
 
 export function redactOutboundText(text, extraSecrets = []) {

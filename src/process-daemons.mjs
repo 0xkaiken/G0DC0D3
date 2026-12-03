@@ -301,11 +301,8 @@ export class ProcessDaemonPool {
     const record = processId ? map?.get(processId) : null;
     if (!record) throw fault('PROCESS_NOT_FOUND', `No background process with id "${processId}" exists for this task.`);
     if (record.ttlTimer) { clearTimeout(record.ttlTimer); record.ttlTimer = null; }
-    if (Number.isInteger(record.pid)) {
-      let groupAlive = record.running;
-      if (!groupAlive) {
-        try { process.kill(-record.pid, 0); groupAlive = true; } catch { groupAlive = false; }
-      }
+    if (Number.isInteger(record.pid) && record.running) {
+      let groupAlive = true;
       if (groupAlive) {
         try { process.kill(-record.pid, 'SIGTERM'); } catch {}
         await new Promise(resolve => {

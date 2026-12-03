@@ -193,6 +193,7 @@ export class CrewController {
   _stop(parentId, status, error = null) {
     const crew = this.record(parentId); if (!crew || ['applied','cancelled','failed'].includes(crew.status)) return this.summary(parentId);
     if (crew.status === 'applying') throw fault('CREW_BUSY', 'Candidate adoption is settling.');
+    if (status === 'paused' && !working.has(crew.status)) return this.summary(parentId);
     this._update(crew.id, { status, error }, `crew.${status}`);
     const job = this.jobs.get(parentId);
     if (job?.timer) clearTimeout(job.timer);

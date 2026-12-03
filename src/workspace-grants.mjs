@@ -369,6 +369,9 @@ export async function probeExternalFolderGrant(task, rawPath, { writing = false 
     if (parent === candidateDir) break;
     candidateDir = parent;
   }
+  if (!candidateDir || candidateDir === fsRoot || candidateDir === homeDir) {
+    return { needsApproval: false };
+  }
   // Resolve canonical path for candidateDir if it's a symlinked macOS temp dir? No, keep strict symlink rejection
   // inside createSessionDirectoryGrant so symlinked folders are never silently granted.
   try {

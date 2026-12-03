@@ -546,6 +546,10 @@ function extractTextOps(chunk) {
   let i = 0;
   while (i < len) {
     const ch = src[i];
+    if (ch === '%') {
+      while (i < len && src[i] !== '\n' && src[i] !== '\r') i += 1;
+      continue;
+    }
     if (ch === '(') {
       const parsed = readPdfLiteralString(src, i);
       if (!parsed) break;

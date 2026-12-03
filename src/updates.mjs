@@ -56,7 +56,7 @@ export function sanitizeReleaseUrl(rawUrl, fallback = RELEASES_WEB_URL) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return fallback;
   try {
     const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return fallback;
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return fallback;
     const host = parsed.hostname.toLowerCase();
     if (host === 'github.com' && (parsed.pathname === ALLOWED_GITHUB_PREFIX || parsed.pathname.startsWith(`${ALLOWED_GITHUB_PREFIX}/`))) {
       return parsed.href;
@@ -81,9 +81,11 @@ export function pickPlatformAsset(assets, { platform = process.platform, arch = 
     .filter(Boolean);
   if (!safe.length) return null;
   const archTokens = arch === 'arm64' ? ['arm64', 'aarch64', 'apple'] : arch === 'x64' ? ['x64', 'x86_64', 'amd64', 'intel'] : [arch];
+  const otherArchTokens = arch === 'arm64' ? ['x64', 'x86_64', 'amd64', 'intel'] : arch === 'x64' ? ['arm64', 'aarch64', 'apple'] : [];
   const score = (asset) => {
     const lower = asset.name.toLowerCase();
     if (lower.endsWith('.sha256') || lower.endsWith('.sig') || lower.endsWith('.asc') || lower.includes('checksum')) return -1;
+    if (otherArchTokens.some(tok => lower.includes(tok)) && !archTokens.some(tok => lower.includes(tok)) && !lower.includes('universal')) return -1;
     let s = 0;
     if (platform === 'darwin') {
       if (lower.endsWith('.dmg')) s += 50;
@@ -94,7 +96,8 @@ export function pickPlatformAsset(assets, { platform = process.platform, arch = 
       if (lower.endsWith('.appimage') || lower.endsWith('.tar.gz') || lower.endsWith('.deb')) s += 40;
       else return -1;
     } else if (platform === 'win32') {
-      if (lower.endsWith('.exe') || lower.endsWith('.msi') || lower.endsWith('.zip')) s += 40;
+      if (lower.endsWith('.exe') || lower.endsWith('.msi')) s += 40;
+      else if (lower.endsWith('.zip') && !lower.includes('mac') && !lower.includes('darwin') && !lower.includes('linux')) s += 40;
       else return -1;
     } else {
       return -1;

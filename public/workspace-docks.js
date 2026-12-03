@@ -1942,7 +1942,7 @@ function manageStream(task) {
           const retryDelay = streamBackoffMs + 60;
           disconnectStream();
           setTimeout(() => {
-            if (!streamSource && selectedData?.task && ACTIVE.has(selectedData.task.status)) {
+            if (!streamSource && selectedData?.task && (ACTIVE.has(selectedData.task.status) || window.G0DBrowserLive?.isOpen?.())) {
               manageStream(selectedData.task);
             }
           }, retryDelay);

@@ -1469,12 +1469,13 @@ export class AcpHarnessProvider {
     if (this.closed) throw Object.assign(new Error('ACP harness provider is closed'), { code: 'PROVIDER_CLOSED', retryable: false });
     if (signal?.aborted) throw Object.assign(new Error('ACP harness cancelled'), { code: 'cancelled', retryable: false });
     const currentPrivacy = () => (typeof getPrivacy === 'function' ? (getPrivacy() || DEFAULT_PRIVACY_SETTINGS) : privacy);
-    const gate = checkProviderPrivacyAllowed(this, currentPrivacy());
+    const activePrivacy = currentPrivacy();
+    const gate = checkProviderPrivacyAllowed(this, activePrivacy);
     if (!gate.allowed) {
       onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: gate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: gate.message });
       return { type: 'error', code: gate.code, message: gate.message, retryable: false };
     }
-    const cleaned = privacy.redactOutboundSecrets === false ? { value: context, count: 0 } : redactOutboundValue(context, extraSecrets || environmentSecrets());
+    const cleaned = activePrivacy.redactOutboundSecrets === false ? { value: context, count: 0 } : redactOutboundValue(context, extraSecrets || environmentSecrets());
     context = cleaned.value;
     onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: gate.posture.zdrClass, zdrFlags: ['acp:persistent-stdio', 'cli:telemetry-disabled'], secretsRedacted: cleaned.count, blocked: false });
 

@@ -213,9 +213,11 @@ function openLatestChatEdit() {
   const task = selectedData?.task;
   if (task?.workspaceKind === 'conversation') openChatEdit(task.followups?.at(-1)?.id || 'objective');
 }
+let chatEditBusy = false;
 async function saveChatEdit(regenerate) {
   const context = chatEditContext;
-  if (!context || !$('#chat-edit-form').reportValidity()) return;
+  if (!context || chatEditBusy || !$('#chat-edit-form').reportValidity()) return;
+  chatEditBusy = true;
   const buttons = [...$('#chat-edit-form').querySelectorAll('button')];
   buttons.forEach(button => button.disabled = true);
   try {
@@ -228,8 +230,9 @@ async function saveChatEdit(regenerate) {
       $('#composer-input')?.focus();
     }
   } catch (error) { $('#chat-edit-error').textContent = error.message; }
-  finally { buttons.forEach(button => button.disabled = false); }
+  finally { chatEditBusy = false; buttons.forEach(button => button.disabled = false); }
 }
+$('#chat-edit-dialog')?.addEventListener('close', () => { chatEditContext = null; });
 $('#chat-edit-form').addEventListener('submit', event => { event.preventDefault(); saveChatEdit(true); });
 $('#chat-edit-text').addEventListener('keydown', event => {
   if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); saveChatEdit(true); }

@@ -696,10 +696,11 @@ export async function runExternalHarnessSubagent({
       }
     };
 
+    let timer = null;
     const finish = (res) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', onAbort);
       resolve(res);
     };
@@ -714,7 +715,7 @@ export async function runExternalHarnessSubagent({
     }
 
     const boundedTimeout = Math.max(1000, Math.min(120000, Number(timeoutMs) || 45000));
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       terminate();
       finish({ ok: false, code: 'HARNESS_TIMEOUT', error: `${harnessLabel} timed out after ${Math.round(boundedTimeout / 1000)}s.`, harnessLabel, durationMs: Date.now() - started });
     }, boundedTimeout);

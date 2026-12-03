@@ -1028,7 +1028,7 @@ class CdpSession {
       } else {
         const deadline = Date.now() + budgetMs;
         let matched = false;
-        while (Date.now() <= deadline) {
+        while (Date.now() <= deadline && !this.closed && !this.disconnected) {
           try {
             const probe = await this.send('Runtime.evaluate', {
               expression: `(() => {
@@ -1060,8 +1060,13 @@ class CdpSession {
               returnByValue: true,
             }, 3000);
             if (probe?.result?.value === true) { matched = true; break; }
-          } catch {}
+          } catch (err) {
+            if (this.closed || this.disconnected || err?.code === 'BROWSER_CLOSED') throw err;
+          }
           await this.wait(100);
+        }
+        if (this.closed || this.disconnected) {
+          throw fault('BROWSER_CLOSED', 'Contained browser session closed while waiting.');
         }
         if (!matched) {
           throw fault('BROWSER_WAIT_TIMEOUT', `Timed out after ${budgetMs}ms waiting for ${[css ? `selector "${css}"` : '', wantText ? `text "${wantText}"` : ''].filter(Boolean).join(' and ')}.`);

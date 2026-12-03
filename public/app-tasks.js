@@ -1462,6 +1462,7 @@ function newConversation({ keepPendingProject = false } = {}) {
   }
   window.G0DDictation?.flushAndStop?.();
   if (selectedId) captureComposerDraft();
+  composerScope = 'welcome';
   saveComposerDraft('welcome', '');
   const composerEl = $('#composer-input');
   if (composerEl) { composerEl.value = ''; resizeComposer(); }

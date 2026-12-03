@@ -669,6 +669,7 @@ async function acquireLinuxPlaceholder(candidate) {
 async function releaseLinuxPlaceholder(candidate) {
   return withLinuxPlaceholderLock(candidate, async () => {
     const count = linuxPlaceholderRefcounts.get(candidate) || 0;
+    if (count <= 0) return;
     if (count > 1) {
       linuxPlaceholderRefcounts.set(candidate, count - 1);
       return;

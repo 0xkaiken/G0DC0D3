@@ -515,6 +515,34 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
     child.on('error', (err) => {
       finish({ ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: err.message });
     });
+    const handleLine = (line) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('{')) return;
+      try {
+        const msg = JSON.parse(trimmed);
+        if (msg.id === 1 && msg.error) {
+          finish({ ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: String(msg.error.message || 'MCP initialize failed.').slice(0, 500) });
+        } else if (msg.id === 1 && msg.result) {
+          serverInfo = msg.result.serverInfo || { name: server.name };
+          child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
+          child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n');
+        } else if (msg.id === 2 && msg.error) {
+          finish({ ok: false, serverInfo, toolCount: 0, tools: [], toolSchemas: [], error: String(msg.error.message || 'MCP tools/list failed.').slice(0, 500) });
+        } else if (msg.id === 2 && msg.result) {
+          const list = Array.isArray(msg.result.tools) ? msg.result.tools : [];
+          tools = list.map((/** @type {any} */ t) => String(t?.name || '')).filter(Boolean).slice(0, 60);
+          toolSchemas = list
+            .filter((/** @type {any} */ t) => t && typeof t.name === 'string' && t.name.trim())
+            .slice(0, 60)
+            .map((/** @type {any} */ t) => ({
+              name: String(t.name).trim().slice(0, 160),
+              description: String(t.description || '').trim().slice(0, 400),
+              inputSchema: boundMcpInputSchema(t.inputSchema),
+            }));
+          finish({ ok: true, serverInfo, toolCount: list.length, tools, toolSchemas });
+        }
+      } catch {}
+    };
     child.stdout?.on('data', (chunk) => {
       buffer += chunk.toString('utf8');
       if (buffer.length > MAX_MCP_STDOUT_BUF) {
@@ -523,32 +551,14 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
       }
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() || '';
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('{')) continue;
-        try {
-          const msg = JSON.parse(trimmed);
-          if (msg.id === 1 && msg.result) {
-            serverInfo = msg.result.serverInfo || { name: server.name };
-            child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
-            child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n');
-          } else if (msg.id === 2 && msg.result) {
-            const list = Array.isArray(msg.result.tools) ? msg.result.tools : [];
-            tools = list.map((/** @type {any} */ t) => String(t?.name || '')).filter(Boolean).slice(0, 60);
-            toolSchemas = list
-              .filter((/** @type {any} */ t) => t && typeof t.name === 'string' && t.name.trim())
-              .slice(0, 60)
-              .map((/** @type {any} */ t) => ({
-                name: String(t.name).trim().slice(0, 160),
-                description: String(t.description || '').trim().slice(0, 400),
-                inputSchema: boundMcpInputSchema(t.inputSchema),
-              }));
-            finish({ ok: true, serverInfo, toolCount: list.length, tools, toolSchemas });
-          }
-        } catch {}
-      }
+      for (const line of lines) handleLine(line);
     });
-    child.on('exit', (code) => {
+    child.on('close', (code) => {
+      if (buffer.trim()) {
+        const tail = buffer;
+        buffer = '';
+        handleLine(tail);
+      }
       if (!settled) {
         finish({ ok: Boolean(serverInfo), serverInfo, toolCount: tools.length, tools, toolSchemas, ...(serverInfo ? {} : { error: `Process exited with code ${code ?? 'unknown'}.` }) });
       }

@@ -245,7 +245,7 @@ export class Store {
       // Lightweight indexed/columnar workspace-overlap check (never parses full task snapshots under BEGIN IMMEDIATE)
       const existingRows = this._stmt("SELECT id, json_extract(data,'$.workspace') AS workspace, json_extract(data,'$.status') AS status FROM tasks").all();
       for (const existing of existingRows) {
-        if (!existing.workspace) continue;
+        if (!existing.workspace || !task.workspace) continue;
         const overlaps = existing.workspace === task.workspace || existing.workspace.startsWith(task.workspace + sep) || task.workspace.startsWith(existing.workspace + sep);
         if (!overlaps) continue;
         const unresolved = this.getOperations(existing.id).some(operation => !['succeeded', 'failed'].includes(operation.status));
@@ -642,7 +642,7 @@ export class Store {
       }
       this._purgeSingleTaskRows(taskId);
       const safeArtId = String(taskId || '').replace(/[^a-zA-Z0-9._-]/g, '');
-      if (safeArtId && this.dataDir) {
+      if (safeArtId && safeArtId !== '.' && safeArtId !== '..' && this.dataDir) {
         try { rmSync(join(this.dataDir, 'artifacts', safeArtId), { recursive: true, force: true }); } catch {}
       }
       return { deleted: true, task };

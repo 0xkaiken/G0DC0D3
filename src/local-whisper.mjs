@@ -193,7 +193,15 @@ export function createLocalWhisperService() {
     readyPromise = null;
     lineBuffer = '';
     if (proc) {
+      try { proc.stdin?.end(); } catch {}
       try { proc.kill('SIGTERM'); } catch {}
+      const killTimer = setTimeout(() => {
+        if (proc.exitCode === null && proc.signalCode === null) {
+          try { proc.kill('SIGKILL'); } catch {}
+        }
+      }, 3000);
+      killTimer.unref?.();
+      proc.once('exit', () => clearTimeout(killTimer));
     }
     failPending('Local Whisper worker stopped.');
   };

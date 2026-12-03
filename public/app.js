@@ -2097,8 +2097,13 @@ function wireHomeDashboard() {
     if (!pill) return;
     const pid = pill.dataset.dashPreset;
     const idx = homeDashState.presets.indexOf(pid);
-    if (idx >= 0) homeDashState.presets.splice(idx, 1);
-    else homeDashState.presets.push(pid);
+    if (idx >= 0) {
+      homeDashState.presets.splice(idx, 1);
+      if (pid === 'focus') homeDashTimers.delete('preset-focus');
+      homeDashLive.delete(pid);
+    } else {
+      homeDashState.presets.push(pid);
+    }
     saveHomeDashState();
     renderHomeDashboard();
   });

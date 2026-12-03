@@ -7,6 +7,7 @@ import { getFixture } from '../fixtures/index.mjs';
 import { gitInit } from './git.mjs';
 import {
   WORKSPACE_MODES,
+  isProtectedDirectoryPath,
   validateCandidateDirectory,
   detectGitUndoInfo,
   createSessionDirectoryGrant,
@@ -178,11 +179,18 @@ const FORBIDDEN_EXACT_DIRS = new Set(['/var', '/private/var']);
 
 export async function previewWorkspace(sourcePath,{includeContent=false}={}) {
   if(typeof sourcePath!=='string'||!path.isAbsolute(sourcePath))throw new Error('Choose an absolute project directory');
-  const root=await fs.realpath(sourcePath),stat=await fs.stat(root);
+  const resolvedInput = path.resolve(sourcePath);
+  if (isProtectedDirectoryPath(resolvedInput)) {
+    throw Object.assign(new Error('System directories and protected credential/metadata directories cannot be attached as a project workspace.'), { code: 'PROTECTED_DIRECTORY', boundaryCategory: 'workspace_scope' });
+  }
+  const lst = await fs.lstat(resolvedInput);
+  if (lst.isSymbolicLink()) {
+    throw Object.assign(new Error('Symbolic links cannot be selected as a project workspace.'), { code: 'SYMLINK_DENIED', boundaryCategory: 'workspace_scope' });
+  }
+  const root=await fs.realpath(resolvedInput),stat=await fs.stat(root);
   if(!stat.isDirectory()||root===path.parse(root).root)throw new Error('Choose a project directory, not a filesystem root');
-  const normalizedRoot = root.replace(/\/+$/, '');
-  if (FORBIDDEN_EXACT_DIRS.has(normalizedRoot) || FORBIDDEN_SYSTEM_SUBTREES.some(sys => normalizedRoot === sys || normalizedRoot.startsWith(`${sys}/`))) {
-    throw new Error('System directories cannot be attached as a project workspace.');
+  if (isProtectedDirectoryPath(root)) {
+    throw Object.assign(new Error('System directories and protected credential/metadata directories cannot be attached as a project workspace.'), { code: 'PROTECTED_DIRECTORY', boundaryCategory: 'workspace_scope' });
   }
   const files=[],omitted=[],checkCandidates=[];let totalBytes=0,entries=0;
   async function verifyPath(full,expected) {

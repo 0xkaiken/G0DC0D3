@@ -1335,6 +1335,7 @@ async function updateUltraRouter(patch, successMsg = 'Ultra-Plinian router updat
         overseerData = ultraRouterData.overseer;
       }
       renderOverseerEdge();
+      if (typeof renderOverseerSection === 'function') renderOverseerSection();
       finalMsg = `${successMsg} Overseer was turned off automatically so it won't conflict with GODMODƎ.`;
     }
     toast(finalMsg);
