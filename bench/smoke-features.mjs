@@ -267,6 +267,9 @@ await scenario('3 · Live Workspace Modes (live_ro, live_rw) & Protected Dir Har
 // Scenario 4: Local Dev Server Lifecycle (process.start, process.logs, process.stop)
 // ---------------------------------------------------------------------------
 await scenario('4 · Local Dev Server Lifecycle (process.start, process.logs, process.stop)', async () => {
+  if (process.platform !== 'darwin') {
+    return 'skipped on non-darwin (process.start daemons require macOS Seatbelt)';
+  }
   const dataDir = await makeTempDir('g0d-feat-s4-');
   const provider = makeDummyProvider();
   const srv = await createApp({ dataDir, host: '127.0.0.1', port: 0, noPersistProviders: true, providers: new Map([[provider.id, provider]]) });
@@ -481,26 +484,28 @@ await scenario('8 · Adversarial Regressions (>1MiB glob, CRLF patch, glob scope
     assert.equal(paused.pendingApproval?.kind, 'folder_grant');
     assert.equal(paused.pendingApproval?.targetDir, extDir);
 
-    // 6. process.start on live_ro workspace must enforce read-only
-    const roDir = await makeTempDir('g0d-feat-s8-ro-');
-    try {
-      const roTask = await createLiveWorkspaceTask(srv.runtime, dataDir, {
-        sourcePath: roDir,
-        workspaceMode: 'live_ro',
-        objective: 'RO daemon check',
-        providerIds: [provider.id],
-      });
-      srv.runtime.updateExecution(roTask.id, { enabled: true, network: false, timeoutMs: 10000 });
-      const activeRo = activateTask(srv, roTask.id);
-      const roDaemon = await execTool(srv, activeRo, 'process.start', {
-        command: `${process.execPath} -e "require('fs').writeFileSync('escaped.txt','nope')"`,
-        waitMs: 400,
-      });
-      assert.equal(roDaemon.ok, true);
-      const escapedExists = await fs.access(path.join(roDir, 'escaped.txt')).then(() => true, () => false);
-      assert.equal(escapedExists, false, 'process.start escaped live_ro read-only sandbox!');
-    } finally {
-      await fs.rm(roDir, { recursive: true, force: true });
+    // 6. process.start on live_ro workspace must enforce read-only (macOS Seatbelt)
+    if (process.platform === 'darwin') {
+      const roDir = await makeTempDir('g0d-feat-s8-ro-');
+      try {
+        const roTask = await createLiveWorkspaceTask(srv.runtime, dataDir, {
+          sourcePath: roDir,
+          workspaceMode: 'live_ro',
+          objective: 'RO daemon check',
+          providerIds: [provider.id],
+        });
+        srv.runtime.updateExecution(roTask.id, { enabled: true, network: false, timeoutMs: 10000 });
+        const activeRo = activateTask(srv, roTask.id);
+        const roDaemon = await execTool(srv, activeRo, 'process.start', {
+          command: `${process.execPath} -e "require('fs').writeFileSync('escaped.txt','nope')"`,
+          waitMs: 400,
+        });
+        assert.equal(roDaemon.ok, true);
+        const escapedExists = await fs.access(path.join(roDir, 'escaped.txt')).then(() => true, () => false);
+        assert.equal(escapedExists, false, 'process.start escaped live_ro read-only sandbox!');
+      } finally {
+        await fs.rm(roDir, { recursive: true, force: true });
+      }
     }
 
     return '>1MiB glob · CRLF/indent patch · glob scope · bad cwd · batch folder_grant · live_ro daemon all green';
