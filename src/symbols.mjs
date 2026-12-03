@@ -160,9 +160,11 @@ export async function queryWorkspaceSymbols(workspaceOrSnapshot, { path: targetP
   let referencesTruncated = false;
   if (includeReferences && q && /^[A-Za-z_$][\w$]*$/.test(q)) {
     const defSet = new Set(symbols.map(s => `${s.path}:${s.line}`));
-    const re = new RegExp(`\\b${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
+    const re = new RegExp(`(?<![A-Za-z0-9_$])${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_$])`);
     const maxRefs = 60;
     for (const file of files) {
+      if (typeof file?.content !== 'string') continue;
+      if (normPath && file.path !== normPath && !file.path.startsWith(normPath + '/')) continue;
       if (!CODE_EXTS.has(path.extname(file.path).toLowerCase())) continue;
       const lines = file.content.split(/\r?\n/);
       for (let i = 0; i < lines.length; i++) {

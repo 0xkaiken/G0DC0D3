@@ -19,11 +19,12 @@
       if (c === '\\') { current += c; escaped = true; continue; }
       if (c === '"') quote = quote ? '' : c;
       if (!quote && '([{'.includes(c)) brackets++;
-      if (!quote && ')]}'.includes(c)) brackets--;
+      if (!quote && ')]}'.includes(c)) brackets = Math.max(0, brackets - 1);
       const flowStatements = /^(?:flowchart|graph|stateDiagram)\b/.test(out[0] || current.trim());
       if ((c === '\n' || c === ';' && !brackets && flowStatements) && !quote) {
         if (current.trim() && !current.trim().startsWith('%%')) out.push(current.trim());
         current = '';
+        if (c === '\n') brackets = 0;
       } else current += c;
     }
     if (quote) return null;
@@ -156,12 +157,14 @@
       const edgeRe = /^(-->|-\.->|==>|---)\s*(?:\|([^|]+)\|)?\s*/;
       const parts = [];
       const ops = [];
-      let last = 0, quoted = false, nesting = 0;
+      let last = 0, quoted = false, escaped = false, nesting = 0;
       for (let k = 0; k < line.length; k++) {
-        if (line[k] === '"' && line[k - 1] !== '\\') quoted = !quoted;
+        if (escaped) { escaped = false; continue; }
+        if (line[k] === '\\') { escaped = true; continue; }
+        if (line[k] === '"') { quoted = !quoted; continue; }
         if (quoted) continue;
         if ('([{'.includes(line[k])) nesting++;
-        if (')]}'.includes(line[k])) nesting--;
+        if (')]}'.includes(line[k])) nesting = Math.max(0, nesting - 1);
         if (nesting) continue;
         const m = edgeRe.exec(line.slice(k));
         if (!m) continue;

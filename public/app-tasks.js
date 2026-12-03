@@ -1616,9 +1616,10 @@ async function submitMessage(event) {
     await refresh();
   } catch (error) {
     composerErrors.set(key, error.message);
+    if (!composerDrafts.get(key)) saveComposerDraft(key, raw);
     if (composerScope === key) {
       const inp = $('#composer-input');
-      if (inp && !inp.value) { inp.value = raw; saveComposerDraft(key, raw); resizeComposer(); }
+      if (inp && !inp.value) { inp.value = raw; resizeComposer(); }
     }
   } finally {
     messageBusyTasks.delete(key);
@@ -1718,9 +1719,12 @@ async function startConversation(raw, message = raw.trim()) {
     await refresh();
   } catch (error) {
     composerErrors.set(createdId || 'welcome', error.message);
-    if (!createdId && composerScope === 'welcome') {
-      const inp = $('#composer-input');
-      if (inp && !inp.value) { inp.value = raw; saveComposerDraft('welcome', raw); resizeComposer(); }
+    if (!createdId) {
+      if (!composerDrafts.get('welcome')) saveComposerDraft('welcome', raw);
+      if (composerScope === 'welcome') {
+        const inp = $('#composer-input');
+        if (inp && !inp.value) { inp.value = raw; resizeComposer(); }
+      }
     }
   } finally {
     messageBusyTasks.delete('welcome');

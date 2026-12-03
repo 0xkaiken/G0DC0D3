@@ -792,7 +792,7 @@ export class NorthStarManager {
   async getChampionDiff(id) {
     const run = this.getRun(id);
     try {
-      const diff = await gitExec(['diff', '--no-ext-diff', '--no-textconv', `${run.baselineSha}..${run.championSha}`], run.worktreePath, { configRepoRoot: run.isGitWorktree ? run.repoPath : run.worktreePath });
+      const diff = await gitExec(['diff', '--no-ext-diff', '--no-textconv', `${run.baselineSha}..${run.championSha}`], run.worktreePath, { configRepoRoot: run.isGitWorktree ? run.repoPath : run.worktreePath, trim: false });
       const stat = await gitExec(['diff', '--no-ext-diff', '--no-textconv', '--stat', `${run.baselineSha}..${run.championSha}`], run.worktreePath, { configRepoRoot: run.isGitWorktree ? run.repoPath : run.worktreePath });
       return { id: run.id, baselineSha: run.baselineSha, championSha: run.championSha, baselineScore: run.baselineScore, bestScore: run.bestScore, stat, diff };
     } catch (err) {
@@ -806,7 +806,7 @@ export class NorthStarManager {
     const { diff } = await this.getChampionDiff(id);
     if (!diff.trim()) return { ok: true, applied: false, message: 'Champion matches baseline; nothing to apply.' };
     const patchPath = path.join(this._runDir(id), 'champion.patch');
-    await fs.writeFile(patchPath, diff + '\n', { mode: 0o600 });
+    await fs.writeFile(patchPath, diff.endsWith('\n') ? diff : `${diff}\n`, { mode: 0o600 });
     try {
       const repoIsGit = await hasGit(run.repoPath);
       const extraFlags = repoIsGit ? await neutralizeRepoGitConfigFlags(run.repoPath) : [];

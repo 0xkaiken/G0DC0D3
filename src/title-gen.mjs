@@ -49,7 +49,8 @@ export function cleanInstantTitle(rawText = '', fallback = 'New conversation') {
 }
 
 export function sanitizeGeneratedTitle(raw = '', extraSecrets = []) {
-  const firstLine = String(raw || '').replace(/\0/g, '').split(/\r?\n/).map(l => l.trim()).find(Boolean) || '';
+  const cleanedRaw = String(raw || '').replace(/\0/g, '').replace(/^```[a-zA-Z0-9_-]*\s*\r?\n/g, '').replace(/\r?\n```\s*$/g, '');
+  const firstLine = cleanedRaw.split(/\r?\n/).map(l => l.trim()).find(Boolean) || '';
   let s = firstLine.replace(/\s+/g, ' ').trim();
   for (let i = 0; i < 4; i += 1) {
     const prev = s;
@@ -61,7 +62,8 @@ export function sanitizeGeneratedTitle(raw = '', extraSecrets = []) {
     if (s === prev) break;
   }
   if (!s || s.length < 3 || s.length > 72) return null;
-  if (/^(?:untitled|new\s+chat|new\s+conversation|conversation|chat)$/i.test(s)) return null;
+  if (s.startsWith('{') || s.startsWith('[')) return null;
+  if (/^(?:untitled|new\s+chat|new\s+conversation|conversation|chat|json|markdown|text)$/i.test(s)) return null;
   const red = redactOutboundText(s, Array.isArray(extraSecrets) ? extraSecrets : []);
   if (red.count > 0 || red.text !== s) return null;
   return s;
@@ -190,7 +192,8 @@ export async function generateWittyChatTitle({
     maxTokens: 120,
   });
 
-  const candidateTitle = sanitizeGeneratedTitle(res?.json?.title || res?.text || '', extraSecrets);
+  const rawCandidate = (res?.json && typeof res.json === 'object') ? (res.json.title || '') : (res?.text || '');
+  const candidateTitle = sanitizeGeneratedTitle(rawCandidate, extraSecrets);
   if (res?.ok && candidateTitle) {
     return {
       ok: true,

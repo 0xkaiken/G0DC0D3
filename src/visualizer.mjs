@@ -211,7 +211,7 @@ function render(data){
   const maxC=Math.max(1,...Object.values(counts));
   const bars=document.getElementById('v-bars');
   bars.innerHTML=Object.keys(counts).length
-    ? Object.entries(counts).sort((a,b)=>b[1]-a[1]).map(([k,v])=>'<div class="bar-row"><span class="mono">'+esc(k)+'</span><div class="bar-track"><div class="bar-fill" style="width:'+Math.round((v/maxC)*100)+'%"></div></div><span class="muted">'+v+'</span></div>').join('')
+    ? Object.entries(counts).sort((a,b)=>(Number(b[1])||0)-(Number(a[1])||0)).map(([k,v])=>{const n=Math.max(0,Number(v)||0);const pct=Math.max(0,Math.min(100,Math.round((n/maxC)*100)));return '<div class="bar-row"><span class="mono">'+esc(k)+'</span><div class="bar-track"><div class="bar-fill" style="width:'+pct+'%"></div></div><span class="muted">'+esc(String(n))+'</span></div>';}).join('')
     : '<div class="muted">Waiting for tool activity…</div>';
   const chips=document.getElementById('v-chips');
   chips.innerHTML=touched.length ? touched.map(f=>'<span class="chip">'+esc(f)+'</span>').join('') : '<span class="muted">No files modified yet</span>';
@@ -224,7 +224,7 @@ function render(data){
     : '<li class="muted">Live telemetry connected…</li>';
 }
 render(INITIAL);
-window.addEventListener('message',ev=>{ if(ev.data&&ev.data.type==='g0d:viz') render(ev.data); });
+window.addEventListener('message',ev=>{ if(ev.source!==window.parent) return; if(ev.data&&ev.data.type==='g0d:viz') render(ev.data); });
 </script>
 </body>
 </html>`;

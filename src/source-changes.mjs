@@ -39,7 +39,11 @@ export class SourceChanges {
       this.store.putSourceApplication(record, 'source.interrupted');
     }
   }
-  busy(id) { return [...this.jobs.values()].some(job => job.taskId === id); }
+  busy(id) {
+    const task = this.store.getTask(id);
+    const roots = task ? [task.workspace, task.sourcePath, ...(Array.isArray(task.extraDirectories) ? task.extraDirectories.map(g => g?.path) : [])].filter(Boolean) : [];
+    return [...this.jobs.values()].some(job => job.taskId === id || roots.some(root => overlap(job.root, root)));
+  }
   summaries(id) { return this.store.getSourceApplicationSummaries(id).slice(-10).map(applicationSummary); }
   assertSettled(id, expected) {
     this.runtime.crew?.assertIdle(id);

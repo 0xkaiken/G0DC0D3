@@ -256,7 +256,7 @@ export async function saveUserSkill(dataDir, { name, description = '', body, mod
   const target = path.join(skillsDir, `${slug}.md`);
   try {
     const existingStat = await fs.lstat(target);
-    if (existingStat.isSymbolicLink()) throw error('SYMLINK_DENIED', 'Cannot overwrite a symbolic link.');
+    if (existingStat.isSymbolicLink() || !existingStat.isFile()) throw error('SYMLINK_DENIED', 'Cannot overwrite a symbolic link or non-regular file.');
   } catch (cause) {
     if (cause.code !== 'ENOENT') throw cause;
   }

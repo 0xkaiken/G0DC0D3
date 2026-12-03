@@ -4,6 +4,7 @@ import path from 'node:path';
 import { resolveCatalogEntry } from './model-catalog.mjs';
 import { providerDomainStats, providerObservedStats } from './learning.mjs';
 import { providerIdentity } from './routing.mjs';
+import { checkProviderPrivacyAllowed } from './privacy.mjs';
 
 const BENCHMARK_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'model-benchmarks.json');
 
@@ -370,13 +371,13 @@ export function scoreCandidateForTask({ candidate = {}, classification = {}, mat
   };
 }
 
-export function routeUltraPlinian({ objective = '', files = [], attachments = [], history = [], candidates = [], learning = null, settings = DEFAULT_ROUTER_SETTINGS } = {}) {
+export function routeUltraPlinian({ objective = '', files = [], attachments = [], history = [], candidates = [], learning = null, settings = DEFAULT_ROUTER_SETTINGS, privacy = null } = {}) {
   const cfg = normalizeRouterSettings(settings || DEFAULT_ROUTER_SETTINGS);
   const matrix = loadBenchmarkMatrix(cfg.customBenchmarks);
   const classification = classifyPromptDomain(objective, { files, attachments, history });
   classification.needsTools = promptNeedsLiveTools(objective);
   const validCandidates = Array.isArray(candidates)
-    ? candidates.filter(c => c && typeof c.id === 'string' && c.id && c.available !== false && !c.closed && c.kind !== 'scripted')
+    ? candidates.filter(c => c && typeof c.id === 'string' && c.id && c.available !== false && !c.closed && c.kind !== 'scripted' && (!privacy || checkProviderPrivacyAllowed(c, privacy).allowed))
     : [];
   const byId = new Map(validCandidates.map(c => [c.id, c]));
   const ranked = validCandidates

@@ -202,7 +202,7 @@ export async function assertBrowserUrlDnsAllowed(rawUrl, outboundOpts = {}) {
         const ipUrl = ip.includes(':') ? `http://[${ip}]/` : `http://${ip}/`;
         const scope = checkTargetScope(ipUrl, { ...privacy, scopeAllow: [], scopeDeny });
         if (!scope.allowed) {
-          throw fault('SCOPE_DENIED', `Blocked DNS resolution of "${host}" to scope-denied IP (${ip}): ${scope.reason || 'denied by scope policy'}.`);
+          throw fault('SCOPE_DENIED', `Blocked DNS resolution of "${host}" to scope-denied IP (${ip}): ${scope.message || 'denied by scope policy'}.`);
         }
       }
     }

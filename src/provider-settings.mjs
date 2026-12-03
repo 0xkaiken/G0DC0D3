@@ -79,7 +79,7 @@ export function nativeKeychain(executable, dataDir) {
   function request(operation, provider, value) {
     return new Promise((resolve, reject) => {
       const child = execFile(executable, ['--provider-keychain', operation, scope + '.' + provider], {
-        env: { G0D_DATA_DIR: path.resolve(dataDir) }, timeout: 120000, maxBuffer: 16384, encoding: 'utf8',
+        env: { G0D_DATA_DIR: path.resolve(dataDir) }, timeout: 120000, maxBuffer: 65536, encoding: 'utf8',
       }, (error, output) => {
         if (error) reject(new Error('Device credential vault could not ' + operation + ' this provider key.'));
         else resolve(output);
@@ -124,7 +124,7 @@ export function linuxSecretToolKeychain(dataDir, { binary } = {}) {
       assertProviderName(provider);
       return new Promise((resolve, reject) => {
         execFile(resolvedBinary, ['lookup', 'application', 'g0dm0d3', 'scope', scope, 'provider', provider], {
-          env: safeEnv, timeout: 15000, maxBuffer: 16384, encoding: 'utf8',
+          env: safeEnv, timeout: 15000, maxBuffer: 65536, encoding: 'utf8',
         }, (error, stdout) => {
           if (error) {
             if (error.code === 1) { resolve(null); return; } // Not found
@@ -143,7 +143,7 @@ export function linuxSecretToolKeychain(dataDir, { binary } = {}) {
       return new Promise((resolve, reject) => {
         const label = `G0DM0D3 ${provider} API Key`;
         const child = execFile(resolvedBinary, ['store', `--label=${label}`, 'application', 'g0dm0d3', 'scope', scope, 'provider', provider], {
-          env: safeEnv, timeout: 15000, maxBuffer: 16384, encoding: 'utf8',
+          env: safeEnv, timeout: 15000, maxBuffer: 65536, encoding: 'utf8',
         }, error => {
           if (error) reject(new Error('Linux keyring (secret-tool) could not save this provider key.'));
           else resolve();

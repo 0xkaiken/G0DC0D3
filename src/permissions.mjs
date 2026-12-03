@@ -441,7 +441,7 @@ export function evaluatePermission(rules, toolName, args = {}) {
         if (isWildcardShellAllow && /[;&|`$<>()\r\n]/.test(value)) return false;
         if (isWildcardShellAllow && rule.pattern.endsWith('*') && !rule.pattern.endsWith(' *')) {
           const base = rule.pattern.slice(0, -1);
-          if (value !== base && !value.startsWith(base + ' ')) return false;
+          if (base && !/[*?]/.test(base) && value !== base && !value.startsWith(base + ' ')) return false;
         }
         return caseInsensitive
           ? (globMatch(rule.pattern.toLowerCase(), value.toLowerCase()) || globMatch(rule.pattern.toLowerCase(), normalizeShellForDeny(value)))

@@ -29,11 +29,13 @@ export function createPromptCommands(store) {
   const list = () => JSON.parse(read.get(key).data);
   let revision = randomUUID();
   function change(body, remove = false) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw fail('Invalid request body.', 400);
     const result = store.transaction(() => {
       const commands = list(), name = tag(body.tag);
       const original = body.originalTag === undefined ? name : tag(body.originalTag);
       const index = commands.findIndex(command => command.tag === original);
-      if ((commands[index]?.version ?? null) !== body.version || (remove && index < 0))
+      const expectedVersion = body.version ?? null;
+      if ((commands[index]?.version ?? null) !== expectedVersion || (remove && index < 0))
         throw fail('This command changed in another window. Reopen it to edit the latest version.', 409);
       if (remove) commands.splice(index, 1);
       else {
@@ -57,7 +59,7 @@ export function createPromptCommands(store) {
 
 function isTextCapableProvider(p, privacy) {
   if (!p || p.kind === 'scripted' || p.available === false || p.closed) return false;
-  if (typeof p.draft !== 'function' && typeof p.plainChat !== 'function' && typeof p.catalogChat !== 'function') return false;
+  if (typeof p.draft !== 'function' && typeof p.plainChat !== 'function' && !(typeof p.catalogChat === 'function' && p.baseUrl === veniceEndpoint)) return false;
   if (privacy && !checkProviderPrivacyAllowed(p, privacy).allowed) return false;
   return true;
 }
