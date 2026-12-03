@@ -318,6 +318,32 @@ export function compactEvent(event, tier) {
   if (!event.data || typeof event.data !== 'object') return event;
   // Never leak private/synthetic reasoning or partialThinking blocks into portable model context.
   event = scrubPortableEvent(event);
+  // Never leak abandoned/truncated refusal text into fallback model context via recovery/switch metadata.
+  if (event.type === 'recovery.started') {
+    const inc = event.data.incident;
+    const isRefusal = inc?.code === 'CONTENT_RESTRICTION' || inc?.kind === 'refusal'
+      || event.data.diagnosis === 'content_restriction' || event.data.diagnosis === 'refusal'
+      || event.data.triggerCode === 'CONTENT_RESTRICTION';
+    if (isRefusal) {
+      const nextData = { ...event.data };
+      if (inc && typeof inc === 'object') {
+        nextData.incident = { ...inc, message: 'Previous model declined the request; retrying cleanly on an alternate route.' };
+      }
+      if (typeof nextData.message === 'string') {
+        nextData.message = 'Previous model declined the request; retrying cleanly on an alternate route.';
+      }
+      if (typeof nextData.triggerDetail === 'string') {
+        nextData.triggerDetail = 'Previous model declined the request; retrying cleanly on an alternate route.';
+      }
+      event = { ...event, data: nextData };
+    }
+  } else if (event.type === 'model.switched') {
+    const isRefusal = event.data.reason === 'CONTENT_RESTRICTION' || event.data.code === 'CONTENT_RESTRICTION'
+      || event.data.diagnosis === 'content_restriction' || event.data.diagnosis === 'refusal';
+    if (isRefusal && typeof event.data.reasonDetail === 'string') {
+      event = { ...event, data: { ...event.data, reasonDetail: 'Previous model declined the request; switched to a fresh model.' } };
+    }
+  }
   // Tier 1: Observation Masking — keep high-signal audit stubs (path, command, query, hash, exitCode, error) instead of bare {name, ok}
   if (tier >= 1) {
     if (event.type === 'tool.completed') return maskToolObservation(event);
@@ -483,9 +509,17 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   delete projected.historyExclusions;
   delete projected.approvedOnceCall;
   delete projected.recentToolCalls;
+  const isRefusalIncident = task.lastIncident && (
+    task.lastIncident.code === 'CONTENT_RESTRICTION'
+    || task.lastIncident.kind === 'refusal'
+    || task.lastIncident.diagnosis === 'content_restriction'
+    || task.lastIncident.diagnosis === 'refusal'
+  );
   projected.recoverySummary = task.lastIncident ? {
     code: task.lastIncident.code, diagnosis: task.lastIncident.diagnosis,
-    message: String(task.lastIncident.message || '').slice(0, 1000),
+    message: isRefusalIncident
+      ? 'Previous model declined the request; switched to a fresh model.'
+      : String(task.lastIncident.message || '').slice(0, 1000),
     failingChecks: (task.lastIncident.checks || []).filter(check => check.status !== 'pass').slice(0, 5)
       .map(check => ({ name: String(check.name || '').slice(0, 150), detail: String(check.detail || '').slice(0, 300) })),
     attemptsUsed: task.recoveries, attemptsRemaining: Math.max(0, task.policy.maxAttempts - task.recoveries)

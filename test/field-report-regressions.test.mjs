@@ -111,3 +111,45 @@ test('validateMessage supports long 250k plain messages and 500k attached-file p
   assert.doesNotThrow(() => validateMessage('<attached_file name="pasted-1.txt">\n' + 'y'.repeat(300000) + '\n</attached_file>'));
   assert.equal(messageCharLimit('<attached_file name="a.txt">hi</attached_file>', 250000), 500000);
 });
+
+test('buildContext sanitizes refusal text from recovery.started, model.switched, and recoverySummary', () => {
+  const ctx = buildContext({
+    task: {
+      id: 't-refusal-meta',
+      title: 'T',
+      objective: 'Build deliverable.html',
+      policy: { maxCalls: 20, maxAttempts: 4 },
+      calls: 2,
+      recoveries: 1,
+      lastIncident: {
+        code: 'CONTENT_RESTRICTION',
+        kind: 'refusal',
+        diagnosis: 'content_restriction',
+        message: 'I cannot do that. <html><head><meta garbled',
+      },
+    },
+    history: [
+      { seq: 1, type: 'model.request', data: { providerId: 'p1', call: 1 } },
+      { seq: 2, type: 'model.response', data: { providerId: 'p1', response: { type: 'message', text: 'I cannot do that. <html><head><meta garbled', finish: 'refusal' } } },
+      {
+        seq: 3,
+        type: 'recovery.started',
+        data: {
+          diagnosis: 'content_restriction',
+          triggerCode: 'CONTENT_RESTRICTION',
+          triggerDetail: 'I cannot do that. <html><head><meta garbled',
+          incident: { code: 'CONTENT_RESTRICTION', kind: 'refusal', message: 'I cannot do that. <html><head><meta garbled' },
+        },
+      },
+      {
+        seq: 4,
+        type: 'model.switched',
+        data: { from: 'p1', to: 'p2', reason: 'CONTENT_RESTRICTION', reasonDetail: 'I cannot do that. <html><head><meta garbled' },
+      },
+    ],
+    files: [],
+    snapshotHash: 'abc',
+  });
+  const serialized = JSON.stringify({ history: ctx.history, recoverySummary: ctx.task.recoverySummary });
+  assert.equal(serialized.includes('<meta garbled'), false, 'Abandoned refusal HTML must not leak via recovery/switch metadata');
+});
