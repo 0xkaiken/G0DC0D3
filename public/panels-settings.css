@@ -3096,3 +3096,92 @@ body.is-resizing-panel-h iframe { pointer-events: none; }
   border-color: var(--line-subtle);
   background: var(--panel);
 }
+
+/* ==========================================================================
+   Mega !zen Pass III — Command Palette, Model Picker, Settings Rail & Modals
+   ========================================================================== */
+
+/* 1. Command Palette: strip repetitive [ACTION] pill boxes & elevate glass */
+#command-palette-dialog,
+dialog.modal {
+  border-color: var(--line-subtle);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .5);
+}
+#command-results .palette-kind {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  min-width: 48px;
+  font-size: .64rem;
+  letter-spacing: .06em;
+  color: var(--muted);
+  opacity: .56;
+  text-align: left;
+  flex-shrink: 0;
+}
+#command-results [role="option"]:hover .palette-kind,
+#command-results [aria-selected="true"] .palette-kind {
+  opacity: .88;
+}
+#command-results [role="option"],
+#command-results .command-result {
+  min-height: 2.5rem;
+  padding: 8px 12px;
+  border-color: transparent;
+}
+#command-results [role="option"]:hover,
+#command-results [aria-selected="true"],
+#command-results .command-result:hover {
+  background: var(--panel-raised);
+  color: var(--text);
+}
+
+/* 2. Model Picker: calm hairline search, borderless selected row & quiet handles */
+.model-picker {
+  border-color: var(--line-subtle);
+  box-shadow: 0 22px 58px rgba(0, 0, 0, .52);
+}
+.model-picker-search {
+  border-color: var(--line-subtle);
+  background: var(--panel-soft);
+}
+.model-picker-search:focus-within {
+  border-color: var(--control-line);
+  box-shadow: none;
+}
+.model-picker-option[aria-selected="true"] {
+  border-color: transparent;
+  background: var(--panel-raised);
+}
+.model-picker-drag,
+.model-picker-pin {
+  opacity: .22;
+}
+.model-picker-row:hover .model-picker-drag,
+.model-picker-row:focus-within .model-picker-drag,
+.model-picker-row:hover .model-picker-pin,
+.model-picker-row:focus-within .model-picker-pin,
+.model-picker-pin.is-pinned {
+  opacity: .92;
+}
+
+/* 3. Settings Left Rail: full "Permissions & Privacy" label (no ellipsis) & borderless active pill */
+@media (min-width: 821px) {
+  .settings-modal[open] {
+    grid-template-columns: 16.5rem minmax(0, 1fr);
+  }
+}
+.settings-tabs {
+  border-right-color: var(--line-subtle);
+}
+.settings-tabs button[aria-selected="true"],
+.settings-tabs button.active {
+  border-color: transparent;
+  background: var(--panel-raised);
+}
+
+/* 4. Segmented controls: whisper-thin frame */
+.segmented {
+  border-color: var(--line-subtle);
+  background: var(--panel);
+}
