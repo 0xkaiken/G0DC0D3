@@ -77,11 +77,18 @@ html[data-theme-animated="true"] .message-assistant .message-body {
   color: var(--text-secondary);
 }
 html[data-theme-animated="true"] .welcome {
-  padding: 24px 28px;
-  border-radius: 16px;
+  position: relative;
+  padding: 12px 14px;
+  border-radius: 14px;
   background: var(--glass-welcome, rgba(10, 10, 14, 0.52));
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+}
+html[data-theme-animated="true"] .welcome:not(:has(.welcome-dash-grid:not(.hidden))):not(:has(#welcome-headline:not(.hidden))) {
+  padding: 4px 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 /* ── 1. Absinthe (Classic — dark charcoal, botanical sage-mint & twilight violet) ── */
