@@ -1012,7 +1012,10 @@ function renderRecoveryControl(task, loading = false) {
   setVisible('#composer-race', !task || task.workspaceKind === 'conversation');
   $('#composer-race').classList.toggle('race-enabled', ultraOn);
   const arenaN = racing?.models?.length || state.router?.arenaSize || ultraRouterData?.settings?.arenaSize || 3;
-  const activeUltraForm = racing ? 'manual_arena' : (routerMode === 'auto_route' || routerMode === 'auto_arena' ? routerMode : 'off');
+  const allowUltra = !task || task.workspaceKind === 'conversation';
+  const activeUltraForm = !allowUltra
+    ? 'off'
+    : (racing ? 'manual_arena' : (routerMode === 'auto_route' || routerMode === 'auto_arena' ? routerMode : 'off'));
   const raceLabel = activeUltraForm === 'auto_route'
     ? '✦ Auto-Route'
     : activeUltraForm === 'auto_arena'
@@ -1028,11 +1031,14 @@ function renderRecoveryControl(task, loading = false) {
     if (activeUltraForm === 'off') composerFormEl.removeAttribute('data-ultra-mode');
     else composerFormEl.setAttribute('data-ultra-mode', activeUltraForm);
   }
+  const raceDisabled = loading || Boolean(task?.draining) || ACTIVE.has(task?.status);
   const ultraStripEl = $('#ultra-mode-strip');
   if (ultraStripEl) {
+    ultraStripEl.disabled = raceDisabled;
     if (activeUltraForm === 'off') {
       ultraStripEl.classList.add('hidden');
       ultraStripEl.innerHTML = '';
+      delete ultraStripEl.dataset.lastHtml;
     } else {
       const metaMode = state.router?.metacognition || 'smart';
       const metaBadge = metaMode === 'auto_forge' ? '<span class="ultra-strip-pill">Auto-Forge</span>' : '';

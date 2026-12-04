@@ -7,7 +7,7 @@
  * zero Ollama, zero LM Studio server setup, zero ports to configure.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, promises as fs } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, promises as fs, statSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -96,6 +96,17 @@ export async function scanLocalGgufModels({ dataDir, homeDir = os.homedir(), min
   return results;
 }
 
+function isExecutableFile(p) {
+  if (!p) return false;
+  try {
+    if (!statSync(p).isFile()) return false;
+    accessSync(p, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function detectLlamaServerBinary({ dataDir, env = process.env } = {}) {
   const exe = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
   const candidates = [];
@@ -106,14 +117,14 @@ export function detectLlamaServerBinary({ dataDir, env = process.env } = {}) {
   for (const d of pathDirs) candidates.push(path.join(d, exe));
 
   for (const c of candidates) {
-    if (c && existsSync(c)) return c;
+    if (isExecutableFile(c)) return c;
   }
   return null;
 }
 
 function detectHomebrewBinary() {
   for (const c of ['/opt/homebrew/bin/brew', '/usr/local/bin/brew']) {
-    if (existsSync(c)) return c;
+    if (isExecutableFile(c)) return c;
   }
   return null;
 }
@@ -131,13 +142,17 @@ async function allocateLoopbackPort() {
   });
 }
 
-function isPathInsideRoots(targetPath, roots) {
-  const resolved = path.resolve(targetPath);
+async function resolveConfinedModelPath(targetPath, roots) {
+  const realTarget = await fs.realpath(targetPath).catch(() => null);
+  if (!realTarget) return null;
   for (const r of roots) {
-    const rootResolved = path.resolve(r.dir);
-    if (resolved === rootResolved || resolved.startsWith(rootResolved + path.sep)) return true;
+    const realRoot = await fs.realpath(r.dir).catch(() => null);
+    if (!realRoot) continue;
+    if (realTarget === realRoot || realTarget.startsWith(realRoot + path.sep)) {
+      return realTarget;
+    }
   }
-  return false;
+  return null;
 }
 
 export function createLocalEngineManager({
@@ -154,6 +169,7 @@ export function createLocalEngineManager({
   let lastError = null;
   let installPromise = null;
   let startPromise = null;
+  let startingModelPath = null;
 
   function isLocalOnly() {
     const p = getPrivacy?.();
@@ -201,6 +217,7 @@ export function createLocalEngineManager({
       try {
         await execFileAsync(brewPath, ['install', 'llama.cpp'], {
           timeout: 5 * 60 * 1000,
+          maxBuffer: 16 * 1024 * 1024,
           env: { ...env, HOMEBREW_NO_AUTO_UPDATE: '1' },
         });
         const installedBin = detectLlamaServerBinary({ dataDir, env });
@@ -222,11 +239,15 @@ export function createLocalEngineManager({
 
   async function stop() {
     const proc = child;
+    const prevProviderId = activeModel?.providerId || '';
     child = null;
     activePort = null;
     activeModel = null;
     if (state !== 'installing') state = 'stopped';
-    if (proc && !proc.killed) {
+    if (prevProviderId && localProviders?.remove) {
+      await localProviders.remove(prevProviderId).catch(() => {});
+    }
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
       try { proc.kill('SIGTERM'); } catch {}
       await new Promise((resolve) => {
         const timer = setTimeout(() => {
@@ -241,19 +262,29 @@ export function createLocalEngineManager({
   }
 
   async function start({ modelPath, ctxSize = 16384 } = {}) {
-    if (startPromise) return startPromise;
-    startPromise = (async () => {
-      const rawPath = String(modelPath || '').trim();
-      if (!rawPath) {
-        throw Object.assign(new Error('Select a local .gguf model file to load on your GPU.'), { status: 400, code: 'INVALID_MODEL_PATH' });
+    const rawPath = String(modelPath || '').trim();
+    if (!rawPath) {
+      throw Object.assign(new Error('Select a local .gguf model file to load on your GPU.'), { status: 400, code: 'INVALID_MODEL_PATH' });
+    }
+    if (startPromise) {
+      if (startingModelPath && path.resolve(rawPath) !== startingModelPath) {
+        throw Object.assign(new Error('Another local GPU model is currently loading. Please wait a moment.'), { status: 409, code: 'ENGINE_STARTING' });
       }
+      return startPromise;
+    }
+    startingModelPath = path.resolve(rawPath);
+    startPromise = (async () => {
       const roots = getModelRoots({ dataDir, homeDir });
-      if (!isPathInsideRoots(rawPath, roots) || !rawPath.toLowerCase().endsWith('.gguf')) {
+      if (!rawPath.toLowerCase().endsWith('.gguf')) {
         throw Object.assign(new Error('Model path must be a .gguf file inside ~/.lmstudio/models or G0DM0D3 models.'), { status: 403, code: 'MODEL_PATH_DENIED' });
       }
       const st = await fs.stat(rawPath).catch(() => null);
       if (!st || !st.isFile()) {
         throw Object.assign(new Error('Selected .gguf model file was not found on disk.'), { status: 404, code: 'MODEL_NOT_FOUND' });
+      }
+      const realModelPath = await resolveConfinedModelPath(rawPath, roots);
+      if (!realModelPath || !realModelPath.toLowerCase().endsWith('.gguf')) {
+        throw Object.assign(new Error('Model path must resolve inside ~/.lmstudio/models or G0DM0D3 models.'), { status: 403, code: 'MODEL_PATH_DENIED' });
       }
 
       let binPath = detectLlamaServerBinary({ dataDir, env });
@@ -266,7 +297,7 @@ export function createLocalEngineManager({
       }
 
       // If same model is already running, return immediately
-      if (state === 'running' && activeModel?.filePath === path.resolve(rawPath) && child && !child.killed) {
+      if (state === 'running' && activeModel?.filePath === realModelPath && child && child.exitCode === null) {
         return await getStatus();
       }
 
@@ -275,10 +306,10 @@ export function createLocalEngineManager({
       lastError = null;
 
       const port = await allocateLoopbackPort();
-      const alias = prettyModelName(rawPath);
+      const alias = prettyModelName(realModelPath);
       const safeCtx = Math.max(2048, Math.min(65536, Number(ctxSize) || 16384));
       const args = [
-        '--model', path.resolve(rawPath),
+        '--model', realModelPath,
         '--host', '127.0.0.1',
         '--port', String(port),
         '--ctx-size', String(safeCtx),
@@ -288,17 +319,32 @@ export function createLocalEngineManager({
       ];
 
       let stderrTail = '';
+      let spawnError = null;
       const proc = spawn(binPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
       child = proc;
       activePort = port;
+      proc.once('error', (err) => {
+        spawnError = err;
+        if (child === proc) {
+          child = null;
+          activePort = null;
+          activeModel = null;
+          state = 'error';
+          lastError = err?.message || 'Failed to start local GPU engine.';
+        }
+      });
       proc.stderr?.on('data', (chunk) => {
         stderrTail = (stderrTail + chunk.toString('utf8')).slice(-1200);
       });
       proc.once('exit', (code) => {
         if (child === proc) {
+          const deadProviderId = activeModel?.providerId || '';
           child = null;
           activePort = null;
           activeModel = null;
+          if (deadProviderId && localProviders?.remove) {
+            void localProviders.remove(deadProviderId).catch(() => {});
+          }
           if (state === 'running' || state === 'starting') {
             state = code === 0 || code === null ? 'stopped' : 'error';
             if (code && code !== 0) lastError = `Local GPU engine exited (code ${code}).`;
@@ -309,7 +355,7 @@ export function createLocalEngineManager({
       // Poll /health until model finishes loading into GPU/unified memory (up to 60s)
       let healthy = false;
       for (let i = 0; i < 120; i++) {
-        if (child !== proc || proc.exitCode !== null) break;
+        if (spawnError || child !== proc || proc.exitCode !== null) break;
         try {
           const r = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(600) });
           if (r.ok) {
@@ -320,9 +366,12 @@ export function createLocalEngineManager({
         await new Promise(r => setTimeout(r, 500));
       }
 
+      if (child !== proc) {
+        return await getStatus();
+      }
       if (!healthy) {
         await stop();
-        lastError = stderrTail.trim().split(/\r?\n/).slice(-2).join(' ') || 'Local GPU engine failed to load the model in time.';
+        lastError = spawnError?.message || stderrTail.trim().split(/\r?\n/).slice(-2).join(' ') || 'Local GPU engine failed to load the model in time.';
         state = 'error';
         throw Object.assign(new Error(lastError), { status: 502, code: 'ENGINE_START_FAILED' });
       }
@@ -340,9 +389,14 @@ export function createLocalEngineManager({
         providerId = reg?.registered?.[0] || reg?.provider?.id || '';
       }
 
+      if (child !== proc) {
+        if (providerId && localProviders?.remove) await localProviders.remove(providerId).catch(() => {});
+        return await getStatus();
+      }
+
       activeModel = {
         name: alias,
-        filePath: path.resolve(rawPath),
+        filePath: realModelPath,
         sizeGb: round1(st.size / (1024 ** 3)),
         baseUrl,
         providerId,
@@ -351,6 +405,7 @@ export function createLocalEngineManager({
       return await getStatus();
     })().finally(() => {
       startPromise = null;
+      startingModelPath = null;
     });
     return startPromise;
   }

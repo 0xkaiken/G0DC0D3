@@ -406,11 +406,16 @@ function formatCleanModelName(input) {
   if (!s) return '';
   if (/·\s*CLI default$/i.test(s)) return s.replace(/\s*·\s*CLI default$/i, ' (Default)');
   s = s.replace(CLEAN_MODEL_PROVIDER_SUFFIX, '').trim();
-  // Strip redundant provider prefix on raw IDs like "openrouter:google/gemini-4-neon"
-  if (/^[a-z0-9_-]+:/.test(s) && !/\s/.test(s)) {
-    s = s.replace(/^[a-z0-9_-]+:/, '');
+  // Strip redundant provider prefix on raw IDs like "openrouter:google/gemini-4-neon" (never strip Ollama tags like "qwen3:32b")
+  const knownIdPrefix = /^(?:openrouter|venice-catalog|venice|openai|anthropic|xai|gemini|meta|nous|ollama|local-engine|local|codex-cli|claude-code|antigravity-cli|antigravity|gemini-cli|copilot-cli|grok-cli):/i;
+  if (knownIdPrefix.test(s) && !/\s/.test(s)) {
+    s = s.replace(knownIdPrefix, '');
   }
   s = s.replace(CLEAN_MODEL_VENDOR_PREFIX, '').trim();
+  // Normalize Ollama-style colon tags ("qwen3:32b" -> "qwen3-32b") while stripping ":latest"
+  if (!/\s/.test(s) && s.includes(':')) {
+    s = s.replace(/:latest$/i, '').replace(/:/g, '-');
+  }
   // Already a clean human-formatted name (e.g. Venice "Gemini 4 Neon", "GPT-6.2 Astra Pro")
   if (/\s/.test(s) && /[A-Z]/.test(s) && !/^[a-z0-9._-]+\s+\(/.test(s)) {
     return s;

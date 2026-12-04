@@ -43,6 +43,21 @@ test('local-engine: enforces model root confinement, Local-Only install guard, a
     () => mgr.start({ modelPath: '/etc/passwd' }),
     err => err.code === 'MODEL_PATH_DENIED' && err.status === 403
   );
+  // Symlink inside dataDir/models pointing outside allowed roots must also be denied
+  const outsideFile = path.join(tmpdir(), `g0d-outside-${Date.now()}.gguf`);
+  const modelsDir = path.join(dir, 'models');
+  await fs.mkdir(modelsDir, { recursive: true });
+  await fs.writeFile(outsideFile, Buffer.alloc(64));
+  const evilLink = path.join(modelsDir, 'escape.gguf');
+  await fs.symlink(outsideFile, evilLink);
+  try {
+    await assert.rejects(
+      () => mgr.start({ modelPath: evilLink }),
+      err => err.code === 'MODEL_PATH_DENIED' && err.status === 403
+    );
+  } finally {
+    await fs.rm(outsideFile, { force: true }).catch(() => {});
+  }
   await assert.rejects(
     () => mgr.installEngine(),
     err => err.code === 'PRIVACY_LOCAL_ONLY' && err.status === 403

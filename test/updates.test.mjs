@@ -212,7 +212,11 @@ test('updates: UpdateManager downloads, SHA-256 verifies, rejects tampered paylo
     assert.equal(checkRes.updateAvailable, true);
     assert.equal(checkRes.checksumAsset?.name, 'SHA256SUMS.txt');
 
-    // 1. Reject tampered checksum
+    // 1. Reject missing/unparseable checksum entry (fail closed) AND verify retry isn't stuck on stale activeDownloadPromise
+    checksumToServe = 'not-a-valid-checksum-file\n';
+    await assert.rejects(() => mgr.download(), err => err.code === 'UPDATE_CHECKSUM_MISSING');
+
+    // 2. Reject tampered checksum
     checksumToServe = `${badHash}  G0DM0D3-0.3.7-macos-arm64.dmg\n`;
     await assert.rejects(() => mgr.download(), err => err.code === 'UPDATE_CHECKSUM_MISMATCH');
 

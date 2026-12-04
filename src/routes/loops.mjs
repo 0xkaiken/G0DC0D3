@@ -1,23 +1,40 @@
-import { promises as fs } from 'node:fs';
+import { promises as fs, constants as fsConstants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { isLoopbackUrl, isPrivateLanUrl } from '../privacy.mjs';
 import {
   DREAM_PRESETS,
   probeHardwareProfile,
   recommendLocalDreamModels,
 } from '../dream.mjs';
 
-async function pathExists(p) {
-  try { await fs.access(p); return true; } catch { return false; }
+async function pathExists(p, executable = false) {
+  try {
+    await fs.access(p, executable ? fsConstants.X_OK : fsConstants.F_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeSpawnDetached(cmd, args) {
+  try {
+    const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+    child.on('error', () => {});
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function detectInstalledLocalStacks() {
   const isMac = process.platform === 'darwin';
   const home = os.homedir();
   const ollamaCandidates = isMac
-    ? ['/Applications/Ollama.app', '/opt/homebrew/bin/ollama', '/usr/local/bin/ollama']
-    : ['/usr/local/bin/ollama', '/usr/bin/ollama'];
+    ? [['/Applications/Ollama.app', false], ['/opt/homebrew/bin/ollama', true], ['/usr/local/bin/ollama', true]]
+    : [['/usr/local/bin/ollama', true], ['/usr/bin/ollama', true]];
   const lmStudioCandidates = isMac ? ['/Applications/LM Studio.app'] : [];
   const lmsCliCandidates = [
     path.join(home, '.lmstudio', 'bin', 'lms'),
@@ -26,16 +43,16 @@ async function detectInstalledLocalStacks() {
     '/usr/local/bin/lms',
   ];
   let ollamaPath = null;
-  for (const p of ollamaCandidates) {
-    if (await pathExists(p)) { ollamaPath = p; break; }
+  for (const [p, isBin] of ollamaCandidates) {
+    if (await pathExists(p, isBin)) { ollamaPath = p; break; }
   }
   let lmStudioPath = null;
   for (const p of lmStudioCandidates) {
-    if (await pathExists(p)) { lmStudioPath = p; break; }
+    if (await pathExists(p, false)) { lmStudioPath = p; break; }
   }
   let lmsCliPath = null;
   for (const p of lmsCliCandidates) {
-    if (await pathExists(p)) { lmsCliPath = p; break; }
+    if (await pathExists(p, true)) { lmsCliPath = p; break; }
   }
   return {
     ollamaInstalled: Boolean(ollamaPath),
@@ -53,20 +70,23 @@ function collectDiscoveredModels(discovered, registeredProviders) {
   );
   const out = [];
   const seen = new Set();
+  const pushModel = (stackId, stackName, baseUrl, rawModel) => {
+    const m = String(typeof rawModel === 'string' ? rawModel : (rawModel?.model || rawModel?.id || '')).trim();
+    if (!m) return;
+    const key = `${stackId}:${m.toLowerCase()}`;
+    if (seen.has(key) || registeredKeys.has(m.toLowerCase())) return;
+    seen.add(key);
+    out.push({ stackId, stackName, baseUrl, model: m });
+  };
+  // localProviders.discover() puts models in top-level discovered.models
+  for (const item of (Array.isArray(discovered?.models) ? discovered.models : [])) {
+    if (item?.alreadyRegistered) continue;
+    pushModel(item?.stack || 'local', item?.stackName || 'Local', item?.baseUrl || '', item);
+  }
   for (const stack of (discovered?.stacks || [])) {
     if (!stack?.reachable) continue;
     for (const rawModel of (stack.models || [])) {
-      const m = String(typeof rawModel === 'string' ? rawModel : (rawModel?.model || rawModel?.id || '')).trim();
-      if (!m) continue;
-      const key = `${stack.id}:${m.toLowerCase()}`;
-      if (seen.has(key) || registeredKeys.has(m.toLowerCase())) continue;
-      seen.add(key);
-      out.push({
-        stackId: stack.id,
-        stackName: stack.name,
-        baseUrl: stack.baseUrl,
-        model: m,
-      });
+      pushModel(stack.id, stack.name, stack.baseUrl, rawModel);
     }
   }
   return out;
@@ -223,9 +243,9 @@ export async function handleLoopsRoutes({
         throw Object.assign(new Error('Ollama is not installed on this machine yet. Install Ollama from ollama.com/download or via Homebrew, then click Rescan.'), { status: 400, code: 'OLLAMA_NOT_INSTALLED' });
       }
       if (process.platform === 'darwin' && installed.ollamaPath === '/Applications/Ollama.app') {
-        spawn('open', ['-a', 'Ollama'], { detached: true, stdio: 'ignore' }).unref();
+        safeSpawnDetached('open', ['-a', 'Ollama']);
       } else {
-        spawn(installed.ollamaPath || 'ollama', ['serve'], { detached: true, stdio: 'ignore' }).unref();
+        safeSpawnDetached(installed.ollamaPath || 'ollama', ['serve']);
       }
       // Wait up to 5s for Ollama loopback API to respond
       let reachable = false;
@@ -260,9 +280,9 @@ export async function handleLoopsRoutes({
         throw Object.assign(new Error('LM Studio is not installed in /Applications.'), { status: 400, code: 'LMSTUDIO_NOT_INSTALLED' });
       }
       if (installed.lmsCliInstalled) {
-        spawn(installed.lmsCliPath, ['server', 'start'], { detached: true, stdio: 'ignore' }).unref();
+        safeSpawnDetached(installed.lmsCliPath, ['server', 'start']);
       } else {
-        spawn('open', ['-a', 'LM Studio'], { detached: true, stdio: 'ignore' }).unref();
+        safeSpawnDetached('open', ['-a', 'LM Studio']);
       }
       let reachable = false;
       for (let i = 0; i < 8; i++) {
@@ -309,6 +329,9 @@ export async function handleLoopsRoutes({
     }
     const cleanBase = baseUrl.replace(/\/+$/, '');
     const apiBase = cleanBase.endsWith('/v1') ? cleanBase : `${cleanBase}/v1`;
+    if (!isLoopbackUrl(apiBase) && !isPrivateLanUrl(apiBase)) {
+      throw Object.assign(new Error('Local Dream connection only allows loopback or private LAN server URLs.'), { status: 403, code: 'PRIVACY_LOCAL_ONLY' });
+    }
     const reg = await localProviders.register({
       baseUrl: apiBase,
       model,

@@ -412,8 +412,15 @@ export function recommendLocalDreamModels(hardwareProfile, discovered = null, re
   const runningStacks = stacks.filter(s => s.reachable);
   const ollamaRunning = runningStacks.some(s => s.id === 'ollama');
 
-  // Index installed models from running local stacks + registered loopback providers
+  // Index installed models from running local stacks (top-level discovered.models or per-stack models) + registered loopback providers
   const installedByKey = new Map();
+  for (const m of (Array.isArray(discovered?.models) ? discovered.models : [])) {
+    const modelName = typeof m === 'string' ? m : (m?.model || m?.id || '');
+    const key = normalizeModelKey(modelName);
+    if (key && !installedByKey.has(key)) {
+      installedByKey.set(key, { stackId: m?.stack || 'local', stackName: m?.stackName || 'Local', model: modelName, baseUrl: m?.baseUrl || '' });
+    }
+  }
   for (const stack of runningStacks) {
     for (const rawModel of (stack.models || [])) {
       const modelName = typeof rawModel === 'string' ? rawModel : (rawModel?.model || rawModel?.id || '');

@@ -1991,6 +1991,7 @@ async function updatePrivacySetting(key, value) {
     updateSettingsNavBadges();
     if (typeof renderComposer === 'function') renderComposer();
     if (typeof loadOverseer === 'function') void loadOverseer();
+    if (typeof window.pollUpdateStatus === 'function') void window.pollUpdateStatus();
     if (selectedData?.task) renderTaskMetaStrip(selectedData.task);
     const keyLabels = {
       zdrRouting: 'ZDR request routing',

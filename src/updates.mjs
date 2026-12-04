@@ -531,7 +531,15 @@ export function createUpdateManager({
         lastCheckedAt = res.checkedAt || new Date().toISOString();
         if (res.notModified && latest) {
           if (res.etag) lastEtag = res.etag;
-          if (state === 'checking') state = prevState === 'idle' ? (latest.updateAvailable ? 'available' : latest.status) : prevState;
+          if (state === 'checking') {
+            if (prevState === 'idle' || prevState === 'error') {
+              state = latest.updateAvailable
+                ? (stagedFile && stagedFile.version === latest.latestVersion ? 'ready' : 'available')
+                : (latest.status === 'ahead' ? 'ahead' : 'up_to_date');
+            } else {
+              state = prevState;
+            }
+          }
           return { ...latest, checkedAt: lastCheckedAt, manager: getStatus() };
         }
         if (res.etag) lastEtag = res.etag;
@@ -585,41 +593,44 @@ export function createUpdateManager({
       const partPath = `${finalPath}.part`;
 
       error = null;
-      await fs.mkdir(versionDir, { recursive: true });
-
-      // Fetch expected checksum if release provides one
-      let expectedSha256 = null;
-      if (latest.checksumAsset?.url) {
-        try {
-          const sumRes = await fetchAllowlistedDownload(latest.checksumAsset.url, { fetchImpl, timeoutMs: 15000 });
-          const sumText = await readBoundedText(sumRes, MAX_CHECKSUM_BYTES);
-          expectedSha256 = parseChecksumForAsset(sumText, asset.name);
-        } catch {
-          // If checksum asset failed to fetch while explicitly published, fail closed on integrity!
-          throw Object.assign(new Error('Could not fetch release SHA256 checksum to verify download integrity.'), { status: 502, code: 'UPDATE_CHECKSUM_FETCH_FAILED' });
-        }
-      }
-
-      // Reuse already-staged verified file if present
       try {
-        const st = await fs.stat(finalPath);
-        if (st.isFile() && st.size > 0) {
-          const existingHash = await hashFileSha256(finalPath);
-          if (!expectedSha256 || existingHash === expectedSha256) {
-            stagedFile = { path: finalPath, name: safeName, version: targetVersion, sha256: existingHash, verifiedSha256: Boolean(expectedSha256), size: st.size };
-            progress = { bytesDownloaded: st.size, totalBytes: st.size, percent: 100 };
-            state = 'ready';
-            return getStatus();
+        await fs.mkdir(versionDir, { recursive: true });
+
+        // Fetch expected checksum if release provides one (fail closed if missing or unparseable)
+        let expectedSha256 = null;
+        if (latest.checksumAsset?.url) {
+          let sumText;
+          try {
+            const sumRes = await fetchAllowlistedDownload(latest.checksumAsset.url, { fetchImpl, timeoutMs: 15000 });
+            sumText = await readBoundedText(sumRes, MAX_CHECKSUM_BYTES);
+          } catch {
+            throw Object.assign(new Error('Could not fetch release SHA256 checksum to verify download integrity.'), { status: 502, code: 'UPDATE_CHECKSUM_FETCH_FAILED' });
           }
-          await fs.rm(finalPath, { force: true });
+          expectedSha256 = parseChecksumForAsset(sumText, asset.name);
+          if (!expectedSha256) {
+            throw Object.assign(new Error(`Release checksum file does not contain a valid SHA-256 entry for ${asset.name}.`), { status: 502, code: 'UPDATE_CHECKSUM_MISSING' });
+          }
         }
-      } catch {}
 
-      state = 'downloading';
-      progress = { bytesDownloaded: 0, totalBytes: Number(asset.size) || 0, percent: 0 };
-      downloadAbort = new AbortController();
+        // Reuse already-staged verified file if present
+        try {
+          const st = await fs.stat(finalPath);
+          if (st.isFile() && st.size > 0) {
+            const existingHash = await hashFileSha256(finalPath);
+            if (!expectedSha256 || existingHash === expectedSha256) {
+              stagedFile = { path: finalPath, name: safeName, version: targetVersion, sha256: existingHash, verifiedSha256: Boolean(expectedSha256), size: st.size };
+              progress = { bytesDownloaded: st.size, totalBytes: st.size, percent: 100 };
+              state = 'ready';
+              return getStatus();
+            }
+            await fs.rm(finalPath, { force: true });
+          }
+        } catch {}
 
-      try {
+        state = 'downloading';
+        progress = { bytesDownloaded: 0, totalBytes: Number(asset.size) || 0, percent: 0 };
+        downloadAbort = new AbortController();
+
         const res = await fetchAllowlistedDownload(asset.url, { fetchImpl, timeoutMs: 180000, signal: downloadAbort.signal });
         const headerLen = Number(res.headers?.get?.('content-length')) || Number(asset.size) || 0;
         if (headerLen > MAX_DOWNLOAD_BYTES) {
@@ -630,12 +641,19 @@ export function createUpdateManager({
 
         const hash = createHash('sha256');
         const out = createWriteStream(partPath, { mode: 0o600 });
+        let streamError = null;
+        let pendingReject = null;
+        out.on('error', (err) => {
+          streamError = err;
+          if (pendingReject) { const fn = pendingReject; pendingReject = null; fn(err); }
+        });
         let received = 0;
 
         try {
           if (res.body && typeof res.body.getReader === 'function') {
             const reader = res.body.getReader();
             while (true) {
+              if (streamError) throw streamError;
               if (isLocalOnly()) {
                 await reader.cancel().catch(() => {});
                 throw Object.assign(new Error('Download cancelled because Local-Only mode was enabled.'), { status: 403, code: 'PRIVACY_LOCAL_ONLY' });
@@ -650,7 +668,11 @@ export function createUpdateManager({
               }
               hash.update(chunk);
               if (!out.write(chunk)) {
-                await new Promise((resolve, reject) => { out.once('drain', resolve); out.once('error', reject); });
+                await new Promise((resolve, reject) => {
+                  if (streamError) return reject(streamError);
+                  pendingReject = reject;
+                  out.once('drain', () => { pendingReject = null; resolve(); });
+                });
               }
               progress.bytesDownloaded = received;
               if (progress.totalBytes > 0) {
@@ -667,7 +689,11 @@ export function createUpdateManager({
             out.write(buf);
             progress.bytesDownloaded = received;
           }
-          await new Promise((resolve, reject) => { out.end(resolve); out.once('error', reject); });
+          await new Promise((resolve, reject) => {
+            if (streamError) return reject(streamError);
+            pendingReject = reject;
+            out.end(() => { pendingReject = null; resolve(); });
+          });
         } catch (err) {
           out.destroy();
           await fs.rm(partPath, { force: true }).catch(() => {});
@@ -748,6 +774,9 @@ export function createUpdateManager({
 
         // Copy bundle cleanly into sibling staging path on same volume (ensures atomic rename)
         await execFileAsync('ditto', [mountedApp, stagedApp], { timeout: 120000 });
+        // Detach mounted DMG immediately now that ditto has copied the bundle
+        await execFileAsync('hdiutil', ['detach', mountPoint, '-quiet']).catch(() => {});
+        mountPoint = null;
 
         const nativePid = Number(env?.G0D_NATIVE_PID) || 0;
         const nodePid = process.pid;
@@ -755,12 +784,17 @@ export function createUpdateManager({
         const swapScript = [
           '#!/bin/sh',
           'set -eu',
+          'exited=0',
           'i=0',
           'while [ "$i" -lt 150 ]; do',
-          nativePid > 0 ? `  if ! kill -0 ${nativePid} 2>/dev/null && ! kill -0 ${nodePid} 2>/dev/null; then break; fi` : `  if ! kill -0 ${nodePid} 2>/dev/null; then break; fi`,
+          nativePid > 0 ? `  if ! kill -0 ${nativePid} 2>/dev/null && ! kill -0 ${nodePid} 2>/dev/null; then exited=1; break; fi` : `  if ! kill -0 ${nodePid} 2>/dev/null; then exited=1; break; fi`,
           '  sleep 0.1',
           '  i=$((i + 1))',
           'done',
+          'if [ "$exited" -ne 1 ]; then',
+          '  rm -rf "$3" || true',
+          '  exit 1',
+          'fi',
           'mv "$1" "$2"',
           'if mv "$3" "$1"; then',
           '  rm -rf "$2" "$4" || true',
@@ -768,14 +802,14 @@ export function createUpdateManager({
           '  mv "$2" "$1" || true',
           '  exit 1',
           'fi',
-          'hdiutil detach "$5" -quiet 2>/dev/null || true',
           'open "$1" || true',
         ].join('\n');
 
-        const child = spawn('/bin/sh', ['-c', swapScript, 'g0d-updater', targetApp, backupApp, stagedApp, targetPath, mountPoint], {
+        const child = spawn('/bin/sh', ['-c', swapScript, 'g0d-updater', targetApp, backupApp, stagedApp, targetPath], {
           detached: true,
           stdio: 'ignore',
         });
+        child.on('error', () => {});
         child.unref();
         return { ok: true, mode: 'auto_relaunch', version: stagedFile.version, targetApp };
       } catch (err) {
@@ -790,13 +824,14 @@ export function createUpdateManager({
     }
 
     // Fallback: open the verified installer in OS default handler / file manager
-    if (platform === 'darwin') {
-      spawn('open', [targetPath], { detached: true, stdio: 'ignore' }).unref();
-    } else if (platform === 'win32') {
-      spawn('explorer.exe', ['/select,', targetPath], { detached: true, stdio: 'ignore' }).unref();
-    } else {
-      spawn('xdg-open', [path.dirname(targetPath)], { detached: true, stdio: 'ignore' }).unref();
-    }
+    const opener = platform === 'darwin'
+      ? ['open', [targetPath]]
+      : platform === 'win32'
+        ? ['explorer.exe', ['/select,', targetPath]]
+        : ['xdg-open', [path.dirname(targetPath)]];
+    const openChild = spawn(opener[0], opener[1], { detached: true, stdio: 'ignore' });
+    openChild.on('error', () => {});
+    openChild.unref();
     return { ok: true, mode: 'open_installer', version: stagedFile.version, stagedPath: targetPath };
   }
 

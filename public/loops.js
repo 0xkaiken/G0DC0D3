@@ -99,6 +99,18 @@
     }
   }
 
+  let lastHardwareSig = '';
+  let hardwareSeq = 0;
+
+  function isUserEditingLoops() {
+    const view = rootEl();
+    const active = document.activeElement;
+    if (!view || !active || !view.contains(active)) return false;
+    return active.tagName === 'TEXTAREA'
+      || active.tagName === 'SELECT'
+      || (active.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit'].includes(active.type));
+  }
+
   function syncHardwareAutoScan() {
     const needsAutoScan = isOpen && activeTab === 'dreams' && localOnly && !(hardwareInfo?.readyLocalProviders?.length > 0);
     if (needsAutoScan && !hwAutoScanTimer) {
@@ -118,25 +130,44 @@
   }
 
   async function loadHardware(force = false, customUrl = '', silent = false) {
-    if (hardwareLoading) return;
+    if (silent && hardwareLoading) return;
     if (hardwareInfo && !force) { syncHardwareAutoScan(); return; }
+    const seq = ++hardwareSeq;
     hardwareLoading = true;
     if (!silent) render();
     try {
-      const queryUrl = String(customUrl || customLocalUrlDraft || '').trim();
+      const urlInputFocused = document.activeElement?.id === 'loops-custom-local-url';
+      const queryUrl = silent && urlInputFocused
+        ? ''
+        : String(customUrl || customLocalUrlDraft || '').trim();
       const qs = queryUrl ? `?baseUrl=${encodeURIComponent(queryUrl)}` : '';
-      hardwareInfo = await req(`/api/dreams/hardware${qs}`);
-      if (!selectedLocalProviderId) {
+      const nextHw = await req(`/api/dreams/hardware${qs}`);
+      if (seq !== hardwareSeq) return;
+      hardwareInfo = nextHw;
+      const readyList = hardwareInfo?.readyLocalProviders || [];
+      if (!readyList.some(p => p.id === selectedLocalProviderId)) {
         const readyTop = hardwareInfo?.topPick?.providerId;
-        const firstReady = hardwareInfo?.readyLocalProviders?.[0]?.id;
+        const firstReady = readyList[0]?.id;
         selectedLocalProviderId = readyTop || firstReady || '';
       }
       syncHardwareAutoScan();
-    } catch (err) {
-      if (!silent) window.toast?.(err.message || 'Could not probe local hardware.');
-    } finally {
-      hardwareLoading = false;
+      const nextSig = JSON.stringify(hardwareInfo);
+      if (silent && (nextSig === lastHardwareSig || isUserEditingLoops())) {
+        return;
+      }
+      lastHardwareSig = nextSig;
       render();
+    } catch (err) {
+      if (seq !== hardwareSeq) return;
+      if (!silent) {
+        window.toast?.(err.message || 'Could not probe local hardware.');
+        render();
+      }
+    } finally {
+      if (seq === hardwareSeq) {
+        hardwareLoading = false;
+        if (!silent) render();
+      }
     }
   }
 
@@ -171,7 +202,6 @@
 
   function startPolling() {
     stopPolling();
-    if (hwAutoScanTimer) { clearInterval(hwAutoScanTimer); hwAutoScanTimer = null; }
     pollTimer = setInterval(() => {
       if (isOpen && !document.hidden) void refresh({ fromPoll: true });
     }, 5000);
@@ -818,6 +848,7 @@
       setupHighlight = false;
       render();
       if (localOnly) void loadHardware();
+      else syncHardwareAutoScan();
     } else if (event.target.id === 'loops-local-provider-select') {
       selectedLocalProviderId = event.target.value;
       dreamLaunchError = '';
@@ -847,6 +878,7 @@
     const tabBtn = event.target.closest('[data-loops-tab]');
     if (tabBtn) {
       activeTab = tabBtn.dataset.loopsTab;
+      syncHardwareAutoScan();
       render();
       return;
     }
@@ -928,9 +960,12 @@
         });
         if (res?.recommendation) {
           hardwareInfo = res.recommendation;
-          if (!selectedLocalProviderId && hardwareInfo?.readyLocalProviders?.length) {
-            selectedLocalProviderId = hardwareInfo.readyLocalProviders[0].id;
+          lastHardwareSig = JSON.stringify(hardwareInfo);
+          const readyList = hardwareInfo?.readyLocalProviders || [];
+          if (!readyList.some(p => p.id === selectedLocalProviderId)) {
+            selectedLocalProviderId = readyList[0]?.id || '';
           }
+          syncHardwareAutoScan();
         }
         if (stack === 'ollama') {
           window.toast?.(res?.reachable ? 'Ollama is running! Pick or connect a model below.' : 'Launched Ollama — click Rescan in a few seconds.');
@@ -1006,19 +1041,22 @@
     if (actionBtn) {
       const act = actionBtn.dataset.loopsAction;
       if (act === 'stop-local-engine') {
-        try {
-          await req('/api/local-engine/stop', { method: 'POST', body: '{}' });
-          window.toast?.('Unloaded local GPU engine.');
-          await loadHardware(true);
-        } catch (err) {
-          window.toast?.(err.message || 'Could not unload local GPU engine.');
-        }
+        await runLocked('stop-local-engine', async () => {
+          try {
+            await req('/api/local-engine/stop', { method: 'POST', body: '{}' });
+            window.toast?.('Unloaded local GPU engine.');
+            await loadHardware(true);
+          } catch (err) {
+            window.toast?.(err.message || 'Could not unload local GPU engine.');
+          }
+        });
         return;
       }
       if (act === 'switch-hybrid') {
         localOnly = false;
         dreamLaunchError = '';
         setupHighlight = false;
+        syncHardwareAutoScan();
         render();
         return;
       }

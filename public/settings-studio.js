@@ -1734,6 +1734,9 @@ $('#sched-list')?.addEventListener('click', async event => {
 let updateCheckBusy = false;
 let updateStatusCache = null;
 let updatePollTimer = null;
+let updatePollSeq = 0;
+let updateDownloadBusy = false;
+let updateInstallBusy = false;
 
 function formatUpdateBytes(bytes) {
   const n = Number(bytes) || 0;
@@ -1803,12 +1806,15 @@ function renderUpdateStatus(status, errorMessage = '') {
     if (summary) summary.textContent = errText;
     return;
   }
+  if (status?.localOnly) {
+    box.className = 'update-status-card hidden';
+    box.innerHTML = '';
+    if (summary) summary.textContent = 'Paused while Local-Only privacy mode is enabled.';
+    return;
+  }
   if (!status || status.state === 'idle') {
     box.className = 'update-status-card hidden';
     box.innerHTML = '';
-    if (summary && status?.localOnly) {
-      summary.textContent = 'Paused while Local-Only privacy mode is enabled.';
-    }
     return;
   }
   const result = status.latest;
@@ -1866,10 +1872,12 @@ function renderUpdateStatus(status, errorMessage = '') {
 }
 
 async function pollUpdateStatus() {
+  const seq = ++updatePollSeq;
   try {
     const status = await api('/api/updates/status');
+    if (seq !== updatePollSeq) return status;
     renderUpdateStatus(status);
-    if (status.state === 'downloading' || status.state === 'verifying' || status.state === 'checking') {
+    if (!document.hidden && (status.state === 'downloading' || status.state === 'verifying' || status.state === 'checking')) {
       clearTimeout(updatePollTimer);
       updatePollTimer = setTimeout(() => void pollUpdateStatus(), 1000);
     }
@@ -1878,26 +1886,41 @@ async function pollUpdateStatus() {
     return null;
   }
 }
+window.pollUpdateStatus = pollUpdateStatus;
 
 async function downloadAvailableUpdate() {
+  if (updateDownloadBusy) return;
+  updateDownloadBusy = true;
+  const dlBtn = $('#settings-download-update-btn');
+  if (dlBtn) { dlBtn.disabled = true; dlBtn.textContent = 'Starting download…'; }
   try {
     clearTimeout(updatePollTimer);
     updatePollTimer = setTimeout(() => void pollUpdateStatus(), 600);
     const status = await api('/api/updates/download', { method: 'POST', body: '{}' });
+    updatePollSeq += 1;
     clearTimeout(updatePollTimer);
     renderUpdateStatus(status);
     if (status.state === 'ready') {
       toast(`Update ${status.latest?.tagName || ''} verified and ready to install.`);
     }
   } catch (error) {
+    updatePollSeq += 1;
     clearTimeout(updatePollTimer);
     const msg = error?.message || 'Update download failed.';
     renderUpdateStatus(updateStatusCache, msg);
     toast(msg);
+  } finally {
+    updateDownloadBusy = false;
   }
 }
 
 async function installStagedUpdate() {
+  if (updateInstallBusy) return;
+  updateInstallBusy = true;
+  const instBtn = $('#settings-install-update-btn');
+  const pillBtn = $('#update-ready-pill');
+  if (instBtn) instBtn.disabled = true;
+  if (pillBtn) pillBtn.disabled = true;
   try {
     toast('Preparing verified update…');
     const res = await api('/api/updates/install', { method: 'POST', body: '{}' });
@@ -1915,6 +1938,10 @@ async function installStagedUpdate() {
     const msg = error?.message || 'Could not install update.';
     renderUpdateStatus(updateStatusCache, msg);
     toast(msg);
+  } finally {
+    updateInstallBusy = false;
+    if (instBtn) instBtn.disabled = false;
+    if (pillBtn) pillBtn.disabled = false;
   }
 }
 
@@ -1955,13 +1982,19 @@ $('#updates-auto-check')?.addEventListener('change', async (e) => {
   try {
     const status = await api('/api/updates/prefs', { method: 'PATCH', body: JSON.stringify({ autoCheck: Boolean(e.target.checked) }) });
     renderUpdateStatus(status);
-  } catch (err) { toast(err?.message || 'Could not save update preference.'); }
+  } catch (err) {
+    e.target.checked = !e.target.checked;
+    toast(err?.message || 'Could not save update preference.');
+  }
 });
 $('#updates-auto-download')?.addEventListener('change', async (e) => {
   try {
     const status = await api('/api/updates/prefs', { method: 'PATCH', body: JSON.stringify({ autoDownload: Boolean(e.target.checked) }) });
     renderUpdateStatus(status);
-  } catch (err) { toast(err?.message || 'Could not save update preference.'); }
+  } catch (err) {
+    e.target.checked = !e.target.checked;
+    toast(err?.message || 'Could not save update preference.');
+  }
 });
 $('#update-ready-pill')?.addEventListener('click', () => {
   if (updateStatusCache?.state === 'ready') {
