@@ -396,6 +396,7 @@ function syncWorkspaceContext(taskOverride = undefined) {
   if (!selectedId) {
     setText('#workspace-context', hasWorkspace && pendingProject?.name ? pendingProject.name : 'GODMODƎ');
     setText('#workspace-subcontext', hasWorkspace ? 'Project workspace' : 'New chat');
+    $('.header-context')?.classList.toggle('is-plain-chat', !hasWorkspace);
   }
   renderComposer();
 }

@@ -1349,8 +1349,10 @@ function renderSelected(data, force = false, opts = {}) {
   syncWorkspaceContext(task);
   const project = projectLabel(task);
   if (project) projectLabels.set(task.id, project);
+  const hasProjectContext = Boolean(task.codeWorkspace?.repository || project);
   setText('#workspace-context', task.codeWorkspace?.repository || project || (task.workspaceKind === 'conversation' ? 'Conversation' : 'Local workspace'));
   setText('#workspace-subcontext', task.title || 'Conversation');
+  $('.header-context')?.classList.toggle('is-plain-chat', !hasProjectContext);
   renderComposer();
   setVisible('#initial-loading', false);
   setVisible('#welcome', false);
@@ -2123,6 +2125,7 @@ function renderEmpty() {
   loadCheckpoints(null);
   setText('#workspace-context', pendingProject?.name || 'GODMODƎ');
   setText('#workspace-subcontext', pendingProject?.path ? 'Project workspace' : 'New chat');
+  $('.header-context')?.classList.toggle('is-plain-chat', !pendingProject?.path);
   syncWorkspaceContext(null);
   setText('#workspace-path', 'Select a task.');
   $('#workspace-path').removeAttribute('title');

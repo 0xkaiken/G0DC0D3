@@ -1982,32 +1982,64 @@ body[data-app-mode="godmode"] #composer-permissions {
 }
 
 /* ==========================================================================
-   !zen Pass IV — Single-Line Live Thinking, Quiet Running Composer & Work Rail
+   !zen Pass IV — Antigravity-Style Unified Single-Bar Live Thinking & Work Rail
    ========================================================================== */
 
-/* 1. Single-line live thinking: merge redundant "Thinking" header with live disclosure */
-.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) {
+/* 1. Always place live thinking first inside the unified rail & span 100% width */
+.live-work-rail {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 2px 12px;
+  flex-direction: column;
 }
-.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) > #live-rail-reasoning {
+.live-work-rail > #live-rail-reasoning {
   order: -1;
-  flex: 1 1 auto;
-  min-width: 0;
+  width: 100%;
 }
-.live-work-rail:has(.thinking-live.is-streaming[open]):not(:has(.live-rail-step)) > #live-rail-reasoning {
-  flex-basis: 100%;
+.live-work-rail > #live-rail-core {
+  width: 100%;
 }
-.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) > #live-rail-core {
-  flex: 0 0 auto;
+
+/* When live thinking is present and the rail is in Thinking or Responding phase
+   (NOT actively running a separate tool), merge into ONE single bar so two
+   "Thinking" rows never stack on top of each other. */
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core {
   padding: 0;
 }
-.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) > #live-rail-core .activity-label,
-.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) > #live-rail-core .activity-spinner {
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head {
+  height: 0;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  overflow: visible;
+}
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head > .spinner,
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head > .activity-label {
   display: none;
+}
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head > .live-rail-head-right {
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 2;
+}
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary {
+  padding-right: 176px;
+}
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]):not(:has(.live-rail-step)) #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary {
+  padding-right: 92px;
+}
+
+/* Keep the expand-height button tucked away until the thinking drawer is actually open */
+.thinking-block:not([open]) .thinking-expand-btn {
+  display: none;
+}
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary .thinking-meta {
+  margin-left: 2px;
 }
 
 /* 2. Quiet "While working" composer bar */
