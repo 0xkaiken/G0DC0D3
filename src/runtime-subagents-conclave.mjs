@@ -1048,11 +1048,14 @@ export class RuntimeSubagentsConclaveMixin {
     let autonomy = 'balanced';
     const marginNotes = [];
     const resolvedDecisionMap = new Map();
+    const emittedForks = new Map();
     for (const ev of events) {
       if (ev.type === 'conclave.autonomy' && ev.data?.level) autonomy = ev.data.level;
       else if (ev.type === 'conclave.margin_note' && ev.data?.id) marginNotes.push(ev.data);
       else if (ev.type === 'conclave.decision_resolved' && ev.data?.decisionId) {
         resolvedDecisionMap.set(ev.data.decisionId, ev.data);
+      } else if (ev.type === 'conclave.decision_fork' && ev.data?.id) {
+        emittedForks.set(ev.data.id, ev.data);
       }
     }
 
@@ -1108,6 +1111,18 @@ export class RuntimeSubagentsConclaveMixin {
           { id: 'deny', label: 'Deny', action: 'approval', value: 'deny', danger: true },
         ],
         resolved: false,
+      });
+    }
+    for (const fork of emittedForks.values()) {
+      const existingRes = resolvedDecisionMap.get(fork.id);
+      decisions.push({
+        id: fork.id,
+        kind: fork.kind || 'tension',
+        title: fork.title,
+        detail: fork.detail || '',
+        options: Array.isArray(fork.options) ? fork.options : [],
+        resolved: Boolean(existingRes),
+        resolvedChoice: existingRes?.choice || null,
       });
     }
     for (const fc of fileConflicts) {
