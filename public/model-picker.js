@@ -604,7 +604,7 @@ function renderModelPicker() {
   const maxVisible = 80;
   pickerModels = matched.slice(0, maxVisible);
   const lock = modelSelectionLock(task);
-  setText('#model-picker-scope', `${task ? 'This chat' : 'New chats'} · ${prioMode === 'godmode' ? '⚡ GODMODƎ' : '◈ Regular'}`);
+  setText('#model-picker-scope', `${task ? 'This chat' : 'New chats'} · ${prioMode === 'godmode' ? '✦ GODMODƎ' : '◈ Regular'}`);
   setText('#model-picker-count', pickerLoading ? 'Loading…' : `${totalMatches} ${totalMatches === 1 ? 'model' : 'models'}`);
   const race = task ? task.answerRace : RecoveryUI.preferences().answerRace;
   const activeNote = isTaskActive
@@ -612,7 +612,12 @@ function renderModelPicker() {
         ? `Queued for your next message: ${providerById(pendingNext)?.label || pendingNext}. Current turn finishes on ${providerById(task.providerId)?.label || task.providerId}.`
         : 'Response in progress — pick a model for your next message.')
     : null;
-  setText('#model-picker-note', lock || activeNote || (race ? 'Ultra-Plinian is on. This selects the model used when comparison is off.' : task ? 'Select a model for your next message.' : 'Select the default for new chats.'));
+  const noteText = lock || activeNote || (race ? 'Ultra-Plinian is on · fallback model when race is off.' : '');
+  const noteEl = $('#model-picker-note');
+  if (noteEl) {
+    noteEl.textContent = noteText;
+    noteEl.classList.toggle('hidden', !noteText);
+  }
   const rowsHtml = pickerModels.map((p,i) => {
     const name = formatCleanModelName(p) || p.label || p.model || p.id;
     const isOr = p.id?.startsWith('openrouter:') || p.catalogProvider === 'openrouter';
@@ -633,15 +638,16 @@ function renderModelPicker() {
     const meta = metaOf(p);
     const ineligibleReason = modelEligibilityReason(p, task);
     const airgapBlocked = ineligibleReason === 'Airgap blocked';
+    const cleanZdr = meta?.zdr?.label && !/custom endpoint/i.test(meta.zdr.label) ? meta.zdr.label : '';
     const rawDetail = [
       connection,
       airgapBlocked ? 'Airgap blocked' : '',
       !airgapBlocked ? ineligibleReason : '',
       p.customSlug ? 'Add custom OpenRouter model' : '',
-      meta?.tier ? `Est. ${meta.tier}·${meta.intelligence}` : '',
+      meta?.tier ? `${meta.tier}·${meta.intelligence}` : '',
       meta?.priceLabel || formatOpenRouterPrice(p.pricing) || '',
       meta?.contextLabel || formatOpenRouterContext(p.contextWindow) || '',
-      meta?.zdr?.label || '',
+      cleanZdr,
       isTaskActive && pendingNext && p.id === task.providerId ? 'Running now' : '',
       isTaskActive && pendingNext && p.id === pendingNext ? 'Queued next' : '',
       recentModels.includes(p.id) && p.id !== selected ? 'Recent' : ''

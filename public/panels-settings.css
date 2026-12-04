@@ -3136,33 +3136,143 @@ dialog.modal {
   color: var(--text);
 }
 
-/* 2. Model Picker: calm hairline search, borderless selected row & quiet handles */
+/* 2. Model Picker: !zen hairline search, single-row ghost filters, unified full-bleed rows */
 .model-picker {
   border-color: var(--line-subtle);
-  box-shadow: 0 22px 58px rgba(0, 0, 0, .52);
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .56);
+}
+.model-picker-head {
+  padding: 12px 14px 6px;
 }
 .model-picker-search {
-  border-color: var(--line-subtle);
-  background: var(--panel-soft);
+  min-height: 36px;
+  height: 36px;
+  padding: 0 11px;
+  margin: 4px 12px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--panel-soft) 80%, transparent);
+  box-shadow: none;
+}
+.model-picker-search input {
+  font-size: 13px;
+  padding: 0;
 }
 .model-picker-search:focus-within {
   border-color: var(--control-line);
+  background: var(--surface);
   box-shadow: none;
 }
-.model-picker-option[aria-selected="true"] {
+.model-picker-filters {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 4px;
+  padding: 0 12px 10px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+.model-picker-filters::-webkit-scrollbar {
+  display: none;
+}
+.model-filter-chip {
+  flex-shrink: 0;
   border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 9px;
+  font-size: 11.5px;
+  font-weight: 550;
+  border-radius: 8px;
+}
+.model-filter-chip:hover {
+  background: color-mix(in srgb, var(--panel-raised) 55%, transparent);
+  border-color: transparent;
+  color: var(--text);
+}
+.model-filter-chip.active {
   background: var(--panel-raised);
+  border-color: var(--line-subtle);
+  color: var(--text);
+  font-weight: 600;
+}
+.model-picker-note {
+  padding: 6px 14px 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.model-picker-note.hidden {
+  display: none;
+}
+.model-picker-results {
+  padding: 6px 8px;
+  gap: 2px;
+}
+.model-picker-row {
+  border-radius: 10px;
+  padding: 1px 4px;
+  gap: 2px;
+  transition: background 120ms ease;
+}
+.model-picker-row:hover {
+  background: color-mix(in srgb, var(--panel-raised) 62%, transparent);
+}
+.model-picker-row:has(.model-picker-option[aria-selected="true"]),
+.model-picker-row:has(.model-picker-option.highlighted) {
+  background: var(--panel-raised);
+}
+.model-picker-option,
+.model-picker-option:hover,
+.model-picker-option.highlighted,
+.model-picker-option[aria-selected="true"] {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 7px 6px;
+  gap: 10px;
+}
+.model-picker-brand {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+}
+.model-picker-name {
+  min-width: 0;
+  gap: 2px;
+}
+.model-picker-name strong {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.model-picker-name small {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .model-picker-drag,
 .model-picker-pin {
-  opacity: .22;
+  opacity: 0;
+  transition: opacity 120ms ease, color 120ms ease;
 }
 .model-picker-row:hover .model-picker-drag,
 .model-picker-row:focus-within .model-picker-drag,
 .model-picker-row:hover .model-picker-pin,
-.model-picker-row:focus-within .model-picker-pin,
+.model-picker-row:focus-within .model-picker-pin {
+  opacity: .75;
+}
 .model-picker-pin.is-pinned {
   opacity: .92;
+}
+.model-picker-foot {
+  border-top-color: var(--line-subtle);
+  padding: 9px 14px;
 }
 
 /* 3. Settings Left Rail: full "Permissions & Privacy" label (no ellipsis) & borderless active pill */
