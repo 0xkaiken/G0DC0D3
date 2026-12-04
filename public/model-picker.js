@@ -342,8 +342,8 @@ function positionModelPicker() {
   if (!dialog.open) return;
   const anchor = pickerReturnFocus?.getBoundingClientRect();
   const inSettings = $('#settings-dialog').open;
-  dialog.style.width = `${Math.min(400, window.innerWidth - 24)}px`;
-  dialog.style.maxHeight = `${Math.min(510, window.innerHeight - 32)}px`;
+  dialog.style.width = `${Math.min(480, window.innerWidth - 24)}px`;
+  dialog.style.maxHeight = `${Math.min(560, window.innerHeight - 32)}px`;
   const left = inSettings || !anchor ? (window.innerWidth - dialog.offsetWidth) / 2 : anchor.left;
   const top = inSettings || !anchor ? (window.innerHeight - dialog.offsetHeight) / 2 : anchor.top - dialog.offsetHeight - 8;
   dialog.style.left = `${Math.max(12, Math.min(left, window.innerWidth - dialog.offsetWidth - 12))}px`;

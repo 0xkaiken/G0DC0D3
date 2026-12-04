@@ -479,3 +479,106 @@ body.code-open .inspector { display: none; }
 .race-scorecard div { border-top: 1px solid var(--line); padding-block: .45rem; }
 .race-scorecard small { display: block; margin-top: .25rem; color: var(--muted); }
 .race-scorecard p { margin: .3rem 0; }
+
+/* ── !zen Model Picker Final Override (loads last — zero squishing, zero double-boxes) ── */
+.model-picker-head,
+.model-picker-search,
+.model-picker-filters,
+.model-picker-note,
+.model-picker-foot {
+  flex-shrink: 0;
+}
+.model-picker-search {
+  min-height: 38px;
+  height: 38px;
+  padding: 0 12px;
+  margin: 6px 14px 10px;
+}
+.model-picker-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 0 14px 12px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+.model-filter-chip {
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 550;
+  border-radius: 8px;
+}
+.model-filter-chip:hover {
+  background: color-mix(in srgb, var(--panel-raised) 60%, transparent);
+  border-color: transparent;
+  color: var(--text);
+}
+.model-filter-chip.active {
+  background: var(--panel-raised);
+  border-color: var(--line-subtle);
+  color: var(--text);
+  font-weight: 600;
+}
+.model-picker-results {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 8px 10px;
+  gap: 2px;
+}
+.model-picker-row {
+  border-radius: 10px;
+  padding: 1px 6px;
+  gap: 4px;
+  transition: background 120ms ease;
+}
+.model-picker-row:hover {
+  background: color-mix(in srgb, var(--panel-raised) 62%, transparent);
+}
+.model-picker-row:has(.model-picker-option[aria-selected="true"]),
+.model-picker-row:has(.model-picker-option.highlighted) {
+  background: var(--panel-raised);
+}
+.model-picker-option,
+.model-picker-option:hover,
+.model-picker-option.highlighted,
+.model-picker-option[aria-selected="true"],
+.model-picker-option:focus-visible {
+  min-height: 44px;
+  padding: 6px 6px;
+  gap: 10px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+.model-picker-brand,
+.model-picker-option:hover .model-picker-brand,
+.model-picker-option.highlighted .model-picker-brand,
+.model-picker-option[aria-selected="true"] .model-picker-brand {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.model-picker-brand svg.model-brand-icon {
+  width: 16px;
+  height: 16px;
+}
+.model-picker-drag,
+.model-picker-pin {
+  opacity: 0;
+  transition: opacity 120ms ease, color 120ms ease;
+}
+.model-picker-row:hover .model-picker-drag,
+.model-picker-row:focus-within .model-picker-drag,
+.model-picker-row:hover .model-picker-pin,
+.model-picker-row:focus-within .model-picker-pin {
+  opacity: .72;
+}
+.model-picker-pin.is-pinned {
+  opacity: .92;
+}
