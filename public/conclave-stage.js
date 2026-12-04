@@ -194,6 +194,8 @@
             modelLabel: 'Gemini 4 Neon',
             status: 'converged',
             round: 1,
+            highSignal: true,
+            signals: [{ id: 'dsig-1', kind: 'verified', text: 'Anchored to src/runtime.mjs:1169 & src/providers.mjs:442' }],
             content: 'Mapped the tool dispatch loop in `src/runtime.mjs:1169` and wire serializer in `src/providers.mjs:442`. Identified two independent read-only branches that can execute in parallel with zero lock contention.',
             marginNotes: [],
           },
@@ -206,6 +208,8 @@
             modelLabel: 'Claude Sonnet 5.5',
             status: 'tension',
             round: 2,
+            highSignal: true,
+            signals: [{ id: 'dsig-2', kind: 'stop', text: 'Stop signal: SSE disconnect race can leak retry timers' }],
             content: 'Both Explorer and Reviewer modified `src/runtime.mjs`. Reviewer recommends explicit `AbortController` teardown on client disconnect before queuing any retry, whereas Explorer favors a 3s grace window for reconnects.',
             marginNotes: [],
           },
@@ -218,6 +222,10 @@
             modelLabel: 'Hermes 4 405B',
             status: w3Status === 'completed' ? 'converged' : 'streaming',
             round: 2,
+            highSignal: w3Status !== 'completed',
+            signals: w3Status === 'completed'
+              ? [{ id: 'dsig-3', kind: 'verified', text: 'All fan-out & SSE cleanup assertions green' }]
+              : [{ id: 'dsig-3', kind: 'needs-proof', text: 'Awaiting abrupt socket-close verification' }],
             content: w3Status === 'completed'
               ? 'All parallel fan-out assertions, SSE worker telemetry streams, and headless Chromium stage hit-tests verified green (0 console errors).'
               : 'Running parallel fan-out assertions and verifying SSE cleanup on abrupt socket close…',

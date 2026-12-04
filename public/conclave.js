@@ -46,6 +46,7 @@
   let chamberDemoResolved = new Map();
   let chamberDemoLocked = new Set();
   let chamberDemoAutonomy = 'balanced';
+  let chamberPruneMode = false; // Physarum high-signal pruning toggle
   let chamberSocraticMode = 'parallel'; // 'parallel' (Diverge) | 'debate' (Challenge) | 'critique' (Converge)
   const raceStateKey = (taskId, raceId) => `${taskId || ''}:${raceId || ''}`;
   const SIGILS = ['◈', '{}', '◇', '⌖', 'λ', 'Ω', 'Δ', '◎'];
@@ -328,6 +329,11 @@
           void secEl.offsetWidth;
           secEl.classList.add('is-flash');
         }
+        return;
+      }
+      if (e.target.closest('#chamber-prune-toggle')) {
+        chamberPruneMode = !chamberPruneMode;
+        renderChamber();
         return;
       }
       if (e.target.closest('#chamber-reset-demo')) {
@@ -1542,9 +1548,11 @@
       const extraNotes = chamberDemoNotes.filter(n => n.sectionId === s.id);
       const resolvedOverlap = s.id === 'demo-sec-2' && chamberDemoResolved.has('demo-dec-overlap');
       const isLocked = chamberDemoLocked.has(s.id);
+      const sigs = (s.signals || []).filter(sig => !(resolvedOverlap && sig.kind === 'stop'));
       return {
         ...s,
         locked: isLocked,
+        signals: sigs,
         status: (isLocked || resolvedOverlap) ? 'converged' : s.status,
         marginNotes: [...(s.marginNotes || []), ...extraNotes],
       };
@@ -1555,15 +1563,17 @@
     });
     const convergedCount = sections.filter(s => s.status === 'converged').length;
     const pendingDecisions = decisions.filter(d => !d.resolved).length;
+    const stopSignalCount = sections.reduce((sum, s) => sum + (s.signals || []).filter(sig => sig.kind === 'stop').length, 0);
     const tensionCount = sections.filter(s => s.status === 'tension').length + decisions.filter(d => !d.resolved && d.kind === 'tension').length;
     const streamingCount = sections.filter(s => s.status === 'streaming').length;
     const convergencePct = sections.length ? Math.round((convergedCount / sections.length) * 100) : 0;
+    const quorumReached = sections.length > 0 && convergencePct >= 67 && pendingDecisions === 0 && stopSignalCount === 0;
     return {
       autonomy: chamberDemoAutonomy,
       livingArtifact: sections,
       marginNotes: [...(base.marginNotes || []), ...chamberDemoNotes],
       decisions,
-      epistemic: { convergedCount, tensionCount, streamingCount, pendingDecisions, convergencePct },
+      epistemic: { convergedCount, tensionCount, stopSignalCount, streamingCount, pendingDecisions, convergencePct, quorumReached },
     };
   }
 
@@ -1804,8 +1814,16 @@
         ? window.formatMessageBody(sec.content || '', true)
         : `<p>${esc(sec.content || '')}</p>`;
       const isLocked = Boolean(sec.locked || chamberDemoLocked.has(sec.id));
+      const isPruned = Boolean(chamberPruneMode && sec.highSignal === false && !isLocked);
+      const sigs = Array.isArray(sec.signals) ? sec.signals : [];
+      const signalsHtml = sigs.length
+        ? `<div class="chamber-signal-row">${sigs.map(sg => {
+            const lbl = sg.kind === 'stop' ? 'Stop signal' : (sg.kind === 'verified' ? 'Verified' : 'Needs proof');
+            return `<span class="chamber-sig-chip is-${esc(sg.kind)}" title="${esc(sg.text)}"><strong>${esc(lbl)}</strong> · ${esc(sg.text)}</span>`;
+          }).join('')}</div>`
+        : '';
       const statusLabel = isLocked ? 'Endorsed' : (sec.status === 'streaming' ? 'Writing live' : (sec.status === 'tension' ? 'Needs your call' : 'Aligned'));
-      return `<article class="chamber-section is-${esc(sec.status)}${isLocked ? ' is-locked' : ''}" data-chamber-section="${esc(sec.id)}">
+      return `<article class="chamber-section is-${esc(sec.status)}${isLocked ? ' is-locked' : ''}${isPruned ? ' is-pruned' : ''}" data-chamber-section="${esc(sec.id)}">
         <header class="chamber-sec-head">
           <div class="chamber-sec-meta">
             <div class="chamber-sec-title-row"><span class="chamber-sec-dot" aria-hidden="true"></span><h4 class="chamber-sec-title">${esc(sec.heading)}</h4></div>
@@ -1816,6 +1834,7 @@
             <button type="button" class="chamber-note-trigger" data-chamber-note-open="${esc(sec.id)}" aria-expanded="${noteOpen ? 'true' : 'false'}" title="Send a non-blocking steering note to ${esc(sec.author)}">+ Steer</button>
           </div>
         </header>
+        ${signalsHtml}
         <div class="chamber-sec-body">${bodyHtml}</div>
         ${notesHtml ? `<div class="chamber-sec-notes">${notesHtml}</div>` : ''}
         ${noteOpen ? `<form class="chamber-note-form" data-chamber-note-form="${esc(sec.id)}" data-chamber-note-worker="${esc(sec.workerId || 'orchestrator')}">
@@ -1843,12 +1862,13 @@
         }).join('')
       : '<div class="chamber-queue-clear"><p>All clear</p><span>Your council is running autonomously. Only high-leverage calls appear here.</span></div>';
 
-    const allAligned = ep.pendingDecisions === 0 && ep.convergencePct >= 100;
+    const allAligned = Boolean(ep.quorumReached || (ep.pendingDecisions === 0 && ep.convergencePct >= 100));
     const convBucket = Math.min(100, Math.max(0, Math.round(ep.convergencePct / 10) * 10));
+    const statusSummary = allAligned ? 'Quorum reached · Ready' : `${ep.convergencePct}% aligned`;
     pane.innerHTML = `<div class="chamber-shell${allAligned ? ' is-all-aligned' : ''}">
       <div class="chamber-topbar">
         <div class="chamber-epistemic">
-          <span class="chamber-conv-pct">${allAligned ? '100% aligned · Ready' : `${ep.convergencePct}% aligned`}</span>
+          <span class="chamber-conv-pct">${statusSummary}</span>
           <span class="chamber-ep-sep" aria-hidden="true">·</span>
           <span>${ep.pendingDecisions} ${ep.pendingDecisions === 1 ? 'open call' : 'open calls'}</span>
           ${presenceHtml ? `<span class="chamber-ep-sep" aria-hidden="true">·</span><div class="chamber-presence">${presenceHtml}</div>` : ''}
@@ -1859,14 +1879,19 @@
         </div>
         <div class="chamber-conv-track" aria-hidden="true"><div class="chamber-conv-fill pct-${convBucket}"></div></div>
       </div>
-      <div class="chamber-ribbon" aria-label="Active council members">${ribbonNodes}</div>
+      <div class="chamber-ribbon${allAligned ? ' is-quorum' : ''}" aria-label="Active council members">${ribbonNodes}</div>
       <div class="chamber-columns">
         <div class="chamber-artifact-col">
-          <div class="chamber-col-head"><span class="chamber-col-label">Living Document</span><span class="chamber-col-sub">Hover a section to Endorse or Steer</span></div>
+          <div class="chamber-col-head">
+            <span class="chamber-col-label">Living Document</span>
+            <div class="chamber-col-tools">
+              <button type="button" class="chamber-prune-toggle${chamberPruneMode ? ' is-active' : ''}" id="chamber-prune-toggle" aria-pressed="${chamberPruneMode ? 'true' : 'false'}" title="Focus only on high-signal evidence & unresolved tensions (Physarum pruning)">${chamberPruneMode ? 'High-signal only' : 'All sections'}</button>
+            </div>
+          </div>
           <div class="chamber-artifact-list">${artifactHtml}</div>
         </div>
         <aside class="chamber-queue-col" aria-label="Your Calls">
-          <div class="chamber-col-head"><span class="chamber-col-label">Your Calls${ep.pendingDecisions ? ` · ${ep.pendingDecisions}` : ''}</span><span class="chamber-col-sub">Interrupt-by-exception</span></div>
+          <div class="chamber-col-head"><span class="chamber-col-label">Your Calls${ep.pendingDecisions ? ` · ${ep.pendingDecisions}` : ''}</span><span class="chamber-col-sub">${autonomy === 'sovereign' ? 'Safe-to-try consent' : 'Interrupt-by-exception'}</span></div>
           <div class="chamber-queue-list">${queueHtml}</div>
         </aside>
       </div>

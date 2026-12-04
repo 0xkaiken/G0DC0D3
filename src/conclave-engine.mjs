@@ -107,6 +107,37 @@ export function detectDeliverableShape(mission = '') {
   };
 }
 
+export function extractConclaveSignals(rawText = '', spec = {}, round = 1) {
+  const src = String(rawText || '');
+  if (!src.includes('<signal')) return { cleanText: src, signals: [] };
+  const signals = [];
+  const sigRe = /<signal\b([^>]*)>([\s\S]*?)<\/signal>/gi;
+  const attr = (attrs, name) => {
+    const m = new RegExp(`${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(attrs || '');
+    return String(m?.[1] ?? m?.[2] ?? '').trim();
+  };
+  const cleanText = src.replace(sigRe, (_, attrs, inner) => {
+    if (signals.length >= 4) return '';
+    const rawKind = attr(attrs, 'kind').toLowerCase();
+    const kind = ['stop', 'needs-proof', 'verified'].includes(rawKind) ? rawKind : 'needs-proof';
+    const target = attr(attrs, 'target').toLowerCase().slice(0, 64);
+    const text = String(inner || '').trim().slice(0, 220);
+    if (text) {
+      signals.push({
+        id: `sig-r${round}-${spec.slug || 'agent'}-${signals.length + 1}`,
+        kind,
+        target: target || (spec.slug || 'council'),
+        from: spec.displayName || spec.slug || 'specialist',
+        role: spec.slug || 'agent',
+        round,
+        text,
+      });
+    }
+    return '';
+  }).replace(/\n{3,}/g, '\n\n').trim();
+  return { cleanText, signals };
+}
+
 export function extractDecisionForks(rawText = '', spec = {}, round = 1) {
   const src = String(rawText || '');
   if (!src.includes('<decision_fork')) return { cleanText: src, forks: [] };
@@ -276,7 +307,7 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
   return { text: buildFallbackDigest(mission, mode, blackboard), providerId: candidates[0]?.id || task.providerId || null, modelLabel: candidates[0]?.label || null, synthesized: false, attempts, failedProviders };
 }
 
-const DECISION_FORK_RULE = 'Keep your output tight, high-signal, and zero-fluff. ONLY if you encounter an irreversible human tradeoff or preference call that cannot be inferred from first principles, append at most ONE structured block at the very end:\n<decision_fork title="Short decision title" kind="tension" detail="1-line tradeoff"><option label="Option A">Concrete choice A</option><option label="Option B">Concrete choice B</option></decision_fork>';
+const DECISION_FORK_RULE = 'Keep your output tight, high-signal, and zero-fluff. You may emit compact stigmergic micro-cues at the end (never in prose): <signal kind="verified">exact file:line or test proof</signal>, <signal kind="needs-proof">unverified assumption</signal>, or <signal kind="stop" target="peer_role">concrete flaw blocking consensus</signal>. Do NOT nitpick claims already backed by concrete proof or human endorsement. ONLY if you hit an irreversible human tradeoff, append at most ONE:\n<decision_fork title="Short decision title" kind="tension" detail="1-line tradeoff"><option label="Option A">Concrete choice A</option><option label="Option B">Concrete choice B</option></decision_fork>';
 
 function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = '') {
   const name = spec.displayName || spec.name;
@@ -511,11 +542,16 @@ export async function runConclaveSession({
           },
         });
         const rawContent = String(res?.summary || res?.error?.message || '').trim();
-        const parsed = extractDecisionForks(rawContent, job.spec, round);
-        const content = parsed.cleanText;
-        for (const fork of parsed.forks) {
+        const parsedForks = extractDecisionForks(rawContent, job.spec, round);
+        const parsedSignals = extractConclaveSignals(parsedForks.cleanText, job.spec, round);
+        const content = parsedSignals.cleanText;
+        for (const fork of parsedForks.forks) {
           runtime.store.appendEvent(taskId, 'conclave.decision_fork', { ...fork, conclaveRunId });
           runtime._emitStream(taskId, { type: 'conclave.decision_fork', ...fork, conclaveRunId });
+        }
+        for (const sig of parsedSignals.signals) {
+          runtime.store.appendEvent(taskId, 'conclave.signal', { ...sig, conclaveRunId });
+          runtime._emitStream(taskId, { type: 'conclave.signal', ...sig, conclaveRunId });
         }
         const entry = {
           id: `${workerId}-bb`,

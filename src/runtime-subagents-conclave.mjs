@@ -1049,6 +1049,7 @@ export class RuntimeSubagentsConclaveMixin {
     const marginNotes = [];
     const resolvedDecisionMap = new Map();
     const emittedForks = new Map();
+    const emittedSignals = [];
     for (const ev of events) {
       if (ev.type === 'conclave.autonomy' && ev.data?.level) autonomy = ev.data.level;
       else if (ev.type === 'conclave.margin_note' && ev.data?.id) marginNotes.push(ev.data);
@@ -1056,8 +1057,25 @@ export class RuntimeSubagentsConclaveMixin {
         resolvedDecisionMap.set(ev.data.decisionId, ev.data);
       } else if (ev.type === 'conclave.decision_fork' && ev.data?.id) {
         emittedForks.set(ev.data.id, ev.data);
+      } else if (ev.type === 'conclave.signal' && ev.data?.id) {
+        emittedSignals.push(ev.data);
       }
     }
+
+    const attachSignalsAndWeight = (sec) => {
+      const roleKey = String(sec.role || '').toLowerCase();
+      const matched = emittedSignals.filter(s => s.role === roleKey || s.target === roleKey);
+      const hasStop = matched.some(s => s.kind === 'stop');
+      const hasVerified = matched.some(s => s.kind === 'verified');
+      const hasConcreteRef = /`[^`]+`|:\d+|\/[a-z0-9._-]+\.[a-z]{2,4}/i.test(sec.content || '');
+      const signalWeight = (hasVerified ? 3 : 0) + (hasConcreteRef ? 2 : 0) + (sec.content.length > 140 ? 1 : 0) - (hasStop ? 1 : 0);
+      return {
+        ...sec,
+        status: hasStop ? 'tension' : sec.status,
+        signals: matched.slice(-4),
+        highSignal: signalWeight >= 2 || sec.status === 'tension' || sec.status === 'streaming',
+      };
+    };
 
     const livingArtifact = [];
     const bbEntries = conclaveSession?.blackboard || [];
@@ -1065,7 +1083,7 @@ export class RuntimeSubagentsConclaveMixin {
       for (const entry of bbEntries) {
         const sid = `bb-${entry.id || `${entry.round}-${entry.role}`}`;
         const isTension = entry.kind === 'critique' || entry.kind === 'challenge' || entry.ok === false;
-        livingArtifact.push({
+        livingArtifact.push(attachSignalsAndWeight({
           id: sid,
           heading: `${entry.agentName || entry.role || 'Specialist'} · Round ${entry.round || 1}`,
           author: entry.agentName || entry.role || 'Specialist',
@@ -1076,14 +1094,14 @@ export class RuntimeSubagentsConclaveMixin {
           content: String(entry.excerpt || entry.content || '').trim(),
           round: entry.round || 1,
           marginNotes: marginNotes.filter(n => n.sectionId === sid),
-        });
+        }));
       }
     } else if (workers.length) {
       for (const w of workers) {
         const sid = `wk-${w.workerId}`;
         const isLive = ['thinking', 'streaming', 'tool', 'recovering'].includes(w.status);
         const hasConflict = fileConflicts.some(fc => fc.owners.some(o => o.workerId === w.workerId));
-        livingArtifact.push({
+        livingArtifact.push(attachSignalsAndWeight({
           id: sid,
           heading: `${String(w.role || 'specialist').replace(/^./, c => c.toUpperCase())}${w.files?.length ? ` · ${w.files[0].split('/').pop()}` : ''}`,
           author: w.role || 'specialist',
@@ -1094,7 +1112,7 @@ export class RuntimeSubagentsConclaveMixin {
           content: String(w.summary || w.streamTail || w.prompt || '').trim(),
           round: 1,
           marginNotes: marginNotes.filter(n => n.sectionId === sid),
-        });
+        }));
       }
     }
 
@@ -1182,12 +1200,14 @@ export class RuntimeSubagentsConclaveMixin {
     }
 
     const convergedCount = livingArtifact.filter(s => s.status === 'converged').length;
+    const stopSignalCount = emittedSignals.filter(s => s.kind === 'stop').length;
     const tensionCount = livingArtifact.filter(s => s.status === 'tension').length + decisions.filter(d => !d.resolved && d.kind === 'tension').length;
     const streamingCount = livingArtifact.filter(s => s.status === 'streaming').length;
     const pendingDecisions = decisions.filter(d => !d.resolved).length;
     const convergencePct = livingArtifact.length
       ? Math.round((convergedCount / livingArtifact.length) * 100)
       : (mode === 'standby' ? 0 : 100);
+    const quorumReached = livingArtifact.length > 0 && convergencePct >= 67 && pendingDecisions === 0 && stopSignalCount === 0;
 
     return {
       taskId: task.id,
@@ -1198,14 +1218,17 @@ export class RuntimeSubagentsConclaveMixin {
       chamber: {
         autonomy,
         livingArtifact,
+        signals: emittedSignals.slice(-24),
         marginNotes: marginNotes.slice(-40),
         decisions,
         epistemic: {
           convergedCount,
           tensionCount,
+          stopSignalCount,
           streamingCount,
           pendingDecisions,
           convergencePct,
+          quorumReached,
         },
       },
       orchestrator: {

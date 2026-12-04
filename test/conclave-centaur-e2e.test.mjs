@@ -7,6 +7,7 @@ import { createApp } from '../src/server.mjs';
 import { BrowserPool } from '../src/browser-env.mjs';
 import {
   detectDeliverableShape,
+  extractConclaveSignals,
   extractDecisionForks,
   runConclaveSession,
 } from '../src/conclave-engine.mjs';
@@ -33,6 +34,14 @@ test('detectDeliverableShape and extractDecisionForks classify missions and stri
   assert.equal(parsed.forks[0].options[0].label, 'Last-Write-Wins (Simpler)');
   assert.equal(parsed.cleanText.includes('<decision_fork'), false);
   assert.equal(parsed.cleanText.includes('SQLite WAL replication'), true);
+
+  const sigRaw = 'Verified WAL path.\n<signal kind="verified">src/store.mjs:27 WAL enabled</signal>\n<signal kind="stop" target="explore">Missing conflict archive</signal>';
+  const parsedSig = extractConclaveSignals(sigRaw, { slug: 'reviewer', displayName: 'Reviewer' }, 2);
+  assert.equal(parsedSig.signals.length, 2);
+  assert.equal(parsedSig.signals[0].kind, 'verified');
+  assert.equal(parsedSig.signals[1].kind, 'stop');
+  assert.equal(parsedSig.signals[1].target, 'explore');
+  assert.equal(parsedSig.cleanText.includes('<signal'), false);
 });
 
 test('Conclave Centaur E2E: parsed <decision_fork> surfaces in Your Calls, human directives inject into Round 2 & Synthesis, and Chamber renders live in Chromium', async () => {
