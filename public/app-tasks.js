@@ -1433,6 +1433,13 @@ function chooseTab(name, { rememberScroll = true } = {}) {
   currentTab = name;
   document.body.dataset.workspaceTab = name;
   $$('.workspace-tab').forEach((element) => { const active = element.dataset.tab === name; element.classList.toggle('active', active); element.setAttribute('aria-selected', String(active)); element.tabIndex = active ? 0 : -1; });
+  const viewsMenu = $('#task-views-menu');
+  const viewsLabel = $('#task-views-label');
+  if (viewsLabel) viewsLabel.textContent = name === 'timeline' ? 'Views' : humanize(name);
+  if (viewsMenu) {
+    viewsMenu.classList.toggle('is-alt-view', name !== 'timeline');
+    viewsMenu.open = false;
+  }
   ['timeline', 'changes', 'files', 'commands', 'activity'].forEach((tab) => setVisible(`#panel-${tab}`, tab === name));
   flushDirtyTab(name);
   scroller?.setAttribute('aria-label', `${name === 'timeline' ? 'Conversation' : humanize(name)} content`);

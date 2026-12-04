@@ -182,15 +182,24 @@
           <div class="task-title-line"><h1 id="selected-title" title="Double-click to rename"></h1><button type="button" class="icon-button title-rename-btn" id="rename-task-btn" aria-label="Rename conversation" title="Rename conversation (or double-click title)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 3.5a2.1 2.1 0 0 1 3 3L7 16l-4 1 1-4 9.5-9.5Z"/></svg></button><span id="selected-status"></span></div>
           <div class="task-meta-strip hidden" id="task-meta-strip" aria-label="Task status summary"></div>
         </div>
-        <div class="task-toolbar"><div class="task-controls" id="task-controls"></div></div>
+        <div class="task-toolbar">
+          <details class="task-views-menu" id="task-views-menu">
+            <summary class="task-views-trigger" aria-label="Switch task view (Conversation, Changes, Files, Commands, Activity)" title="Switch view (Conversation, Changes, Files, Commands, Activity)">
+              <svg class="task-views-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg>
+              <span id="task-views-label">Views</span>
+              <span class="task-views-caret" aria-hidden="true">▾</span>
+            </summary>
+            <nav class="workspace-tabs" role="tablist" aria-label="Task views">
+              <button class="workspace-tab active" type="button" role="tab" data-tab="timeline" aria-controls="panel-timeline" aria-selected="true">Conversation</button>
+              <button class="workspace-tab" type="button" role="tab" data-tab="changes" aria-controls="panel-changes" aria-selected="false" tabindex="-1">Changes <span id="diff-count">0</span></button>
+              <button class="workspace-tab" type="button" role="tab" data-tab="files" aria-controls="panel-files" aria-selected="false" tabindex="-1">Files <span id="file-count">0</span></button>
+              <button class="workspace-tab" type="button" role="tab" data-tab="commands" aria-controls="panel-commands" aria-selected="false" tabindex="-1">Commands <span id="command-count">0</span></button>
+              <button class="workspace-tab" type="button" role="tab" data-tab="activity" aria-controls="panel-activity" aria-selected="false" tabindex="-1">Activity <span id="event-count">0</span></button><span class="feed-label" id="feed-label"></span>
+            </nav>
+          </details>
+          <div class="task-controls" id="task-controls"></div>
+        </div>
         <section class="crew-panel hidden" id="crew-panel" aria-label="Coding crew"></section>
-        <nav class="workspace-tabs" role="tablist" aria-label="Task views">
-          <button class="workspace-tab active" type="button" role="tab" data-tab="timeline" aria-controls="panel-timeline" aria-selected="true">Conversation</button>
-          <button class="workspace-tab" type="button" role="tab" data-tab="changes" aria-controls="panel-changes" aria-selected="false" tabindex="-1">Changes <span id="diff-count">0</span></button>
-          <button class="workspace-tab" type="button" role="tab" data-tab="files" aria-controls="panel-files" aria-selected="false" tabindex="-1">Files <span id="file-count">0</span></button>
-          <button class="workspace-tab" type="button" role="tab" data-tab="commands" aria-controls="panel-commands" aria-selected="false" tabindex="-1">Commands <span id="command-count">0</span></button>
-          <button class="workspace-tab" type="button" role="tab" data-tab="activity" aria-controls="panel-activity" aria-selected="false" tabindex="-1">Activity <span id="event-count">0</span></button><span class="feed-label" id="feed-label"></span>
-        </nav>
         <div class="task-progress hidden" id="task-progress" role="progressbar" aria-label="Task progress"><div class="task-progress-bar"></div></div>
         <div class="task-content" id="task-content" tabindex="0" role="region" aria-label="Conversation content">
           <div class="tab-panel conversation-panel" role="tabpanel" aria-label="Conversation" id="panel-timeline"></div>
