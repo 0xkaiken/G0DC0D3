@@ -601,6 +601,10 @@ body:not(.is-home-view) .app-header #workspace-subcontext {
 body:not(.is-home-view) .app-header .header-context.is-plain-chat {
   display: none;
 }
+#header-services-label {
+  font-variant-numeric: tabular-nums;
+  font-weight: 520;
+}
 .task-heading {
   display: flex;
   flex-direction: row;
@@ -836,7 +840,7 @@ body.artifact-open .task-views-menu > .workspace-tabs {
   align-items: center;
   gap: 6px;
 }
-.task-controls .button {
+.task-controls > .button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -851,46 +855,46 @@ body.artifact-open .task-views-menu > .workspace-tabs {
   letter-spacing: -.005em;
   transition: background 140ms ease, border-color 140ms ease, color 140ms ease, opacity 150ms ease, transform 120ms ease;
 }
-.task-controls .button .task-ctrl-ico {
+.task-controls > .button .task-ctrl-ico {
   display: block;
   flex-shrink: 0;
   opacity: .92;
 }
-.task-controls .button-primary {
+.task-controls > .button-primary {
   background: var(--text);
   color: var(--bg);
   border: 1px solid transparent;
   box-shadow: 0 1px 2px rgba(0, 0, 0, .24);
 }
-.task-controls .button-primary:hover {
+.task-controls > .button-primary:hover {
   opacity: .9;
   transform: translateY(-0.5px);
 }
-.task-controls .button-primary:active {
+.task-controls > .button-primary:active {
   transform: translateY(0);
   opacity: .84;
 }
-.task-controls .button-secondary {
+.task-controls > .button-secondary {
   background: color-mix(in srgb, var(--panel-raised) 74%, transparent);
   border: 1px solid color-mix(in srgb, var(--line) 56%, transparent);
   color: var(--text);
 }
-.task-controls .button-secondary:hover {
+.task-controls > .button-secondary:hover {
   background: var(--panel-raised);
   border-color: var(--line);
 }
-.task-controls .button-quiet {
+.task-controls > .button-quiet {
   padding: 0 10px;
   background: transparent;
   border: 1px solid transparent;
   color: var(--muted);
   opacity: .56;
 }
-.task-toolbar:hover .task-controls .button-quiet,
-.task-controls .button-quiet:focus-visible {
+.task-toolbar:hover .task-controls > .button-quiet,
+.task-controls > .button-quiet:focus-visible {
   opacity: .9;
 }
-.task-controls .button-quiet:hover {
+.task-controls > .button-quiet:hover {
   opacity: 1;
   background: color-mix(in srgb, var(--panel-raised) 65%, transparent);
   color: var(--text);
@@ -925,6 +929,92 @@ body.artifact-open .task-views-menu > .workspace-tabs {
 .task-more[open] > summary {
   background: color-mix(in srgb, var(--panel-raised) 72%, transparent);
   color: var(--text);
+}
+.task-more-menu {
+  position: absolute;
+  top: calc(100% + 7px);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: 220px;
+  min-width: 220px;
+  max-width: min(260px, 84vw);
+  padding: 5px;
+  border: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, .42);
+  z-index: 30;
+}
+.task-more-menu .button,
+.task-more-menu a.button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  width: 100%;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: .8rem;
+  font-weight: 480;
+  line-height: 1;
+  text-align: left;
+  white-space: nowrap;
+  text-decoration: none;
+  opacity: 1;
+  transition: background 120ms ease, color 120ms ease;
+}
+.task-more-menu .task-menu-ico {
+  display: block;
+  flex-shrink: 0;
+  opacity: .72;
+  transition: opacity 120ms ease;
+}
+.task-more-menu .button:hover:not(:disabled),
+.task-more-menu a.button:hover {
+  background: color-mix(in srgb, var(--panel-raised) 78%, transparent);
+  color: var(--text);
+  opacity: 1;
+}
+.task-more-menu .button:hover:not(:disabled) .task-menu-ico,
+.task-more-menu a.button:hover .task-menu-ico {
+  opacity: 1;
+}
+.task-more-menu .button:disabled {
+  opacity: .36;
+  cursor: not-allowed;
+}
+.task-more-menu .button.is-accent {
+  color: var(--text);
+}
+.task-more-menu .button.is-accent .task-menu-ico {
+  color: var(--violet);
+  opacity: 1;
+}
+.task-more-menu .button.danger-menu-btn {
+  color: color-mix(in srgb, var(--red) 86%, var(--text));
+}
+.task-more-menu .button.danger-menu-btn .task-menu-ico {
+  color: var(--red);
+  opacity: .84;
+}
+.task-more-menu .button.danger-menu-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  color: var(--red);
+}
+.task-more-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: color-mix(in srgb, var(--line-subtle) 72%, transparent);
 }
 .workspace-tabs {
   height: 36px;

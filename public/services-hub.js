@@ -297,23 +297,28 @@ function serviceStatusClass(status) {
 }
 
 function updateHeaderServicesBadge() {
+  const btn = $('#header-services-btn');
   const dot = $('#header-services-dot');
   const label = $('#header-services-label');
   if (!dot || !label) return;
   const summary = servicesData?.summary;
   const liveCount = liveProviders().length;
   if (!summary) {
-    label.textContent = liveCount ? `AI · ${liveCount}` : 'Connect AI';
+    label.textContent = liveCount ? String(liveCount) : 'Connect';
     dot.className = `svc-dot ${liveCount ? 'svc-connected' : 'svc-signin'}`;
-    $('#header-services-btn')?.setAttribute('title', liveCount ? `${liveCount} active AI model${liveCount === 1 ? '' : 's'} connected` : 'Connect an AI API key, CLI login, or local model');
+    const tip = liveCount ? `${liveCount} AI provider${liveCount === 1 ? '' : 's'} online — click to manage` : 'Connect an AI API key, CLI login, or local model';
+    btn?.setAttribute('title', tip);
+    btn?.setAttribute('aria-label', tip);
     return;
   }
   const aiCount = Number(summary.connectedAiCount || 0);
-  const parts = [`${aiCount} AI provider${aiCount === 1 ? '' : 's'} active`];
+  const parts = [`${aiCount} AI provider${aiCount === 1 ? '' : 's'} online`];
   if (summary.connectedDevtools) parts.push(`${summary.connectedDevtools} dev tool${summary.connectedDevtools === 1 ? '' : 's'}`);
   if (summary.githubAuthenticated && summary.githubAccount) parts.push(`gh @${summary.githubAccount}`);
-  label.textContent = aiCount > 0 ? `AI · ${aiCount}` : 'Connect AI';
-  $('#header-services-btn')?.setAttribute('title', `Connected AI & dev services (${parts.join(' · ')})`);
+  label.textContent = aiCount > 0 ? String(aiCount) : 'Connect';
+  const tip = aiCount > 0 ? `${parts.join(' · ')} — click to manage` : 'Connect an AI API key, CLI login, or local model';
+  btn?.setAttribute('title', tip);
+  btn?.setAttribute('aria-label', tip);
   dot.className = `svc-dot ${aiCount > 0 ? 'svc-connected' : 'svc-signin'}`;
 }
 
@@ -2003,13 +2008,25 @@ function renderControls(task) {
 
   if (task.status === 'completed' && !['answered', 'imported'].includes(task.completionKind)) controls += `<button type="button" class="button button-quiet checks-shortcut" data-mobile-inspector>${task.completionKind === 'user_accepted' ? 'Owner accepted' : task.verification?.status === 'pass' ? '✓ Checks passed' : 'Closed · review checks'}</button>`;
 
-  let secondary = '';
+  const apIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.4 6.5a3.5 3.5 0 1 0 0 7c2.4 0 4.8-7 7.2-7a3.5 3.5 0 1 1 0 7c-2.4 0-4.8-7-7.2-7Z"/></svg>';
+  const stopIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2"/></svg>';
+  const checkIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg>';
+  const crewIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="7" r="2.5"/><path d="M3 16a4.5 4.5 0 0 1 9 0"/><circle cx="14" cy="8" r="2"/><path d="M13 16a3.5 3.5 0 0 1 4.5-3.2"/></svg>';
+  const renameIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 3.5a2.1 2.1 0 0 1 3 3L7 16l-4 1 1-4 9.5-9.5Z"/></svg>';
+  const detailsIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3.5" width="14" height="13" rx="2"/><path d="M12.5 3.5v13"/></svg>';
+  const copyIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="9.5" height="9.5" rx="2"/><path d="M13 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg>';
+  const exportIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5v9m0 0-3.2-3.2M10 12.5l3.2-3.2M4 15.5h12"/></svg>';
+  const trashIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6h11M8 6V4.2A1.2 1.2 0 0 1 9.2 3h1.6A1.2 1.2 0 0 1 12 4.2V6m-6 0 .7 9.6A1.5 1.5 0 0 0 8.2 17h3.6a1.5 1.5 0 0 0 1.5-1.4L14 6"/></svg>';
+
+  const runItems = [];
   const tidEnc = escapeHTML(task.id);
   const apActive = Boolean(task.autopilot?.active);
   const apRem = apActive ? formatAutopilotRemaining(task.autopilot.expiresAt) : '';
-  secondary += `<button type="button" class="button button-quiet" data-autopilot-task="${tidEnc}">${apActive ? `∞ Autopilot (${escapeHTML(apRem)} left)…` : '∞ Put on Autopilot…'}</button>`;
-  if (apActive) secondary += `<button type="button" class="button button-quiet danger-menu-btn" data-stop-autopilot-task="${tidEnc}">Stop Autopilot</button>`;
-  if (!TERMINAL.has(task.status) && !ACTIVE.has(task.status) && task.status !== 'queued' && !task.pendingMessages?.length) secondary += '<button type="button" class="button button-quiet" data-action="accept" title="Accept the current result; recorded check failures and gaps are preserved">Accept result</button>';
+  runItems.push(`<button type="button" class="button button-quiet${apActive ? ' is-accent' : ''}" data-autopilot-task="${tidEnc}">${apIcon}<span>${apActive ? `Autopilot · ${escapeHTML(apRem)}` : 'Autopilot…'}</span></button>`);
+  if (apActive) runItems.push(`<button type="button" class="button button-quiet danger-menu-btn" data-stop-autopilot-task="${tidEnc}">${stopIcon}<span>Stop Autopilot</span></button>`);
+  if (!TERMINAL.has(task.status) && !ACTIVE.has(task.status) && task.status !== 'queued' && !task.pendingMessages?.length) {
+    runItems.push(`<button type="button" class="button button-quiet" data-action="accept" title="Accept the current result; recorded check failures and gaps are preserved">${checkIcon}<span>Accept result</span></button>`);
+  }
   const ownerChecks = Boolean(task.checks?.length && task.checksContractVersion === task.contractVersion);
   const registeredChecks = Boolean(!task.followups?.length && (task.fixtureId || task.acceptance?.checkType));
   const crewBudgetLeft = Math.max(0, Number(task.policy?.maxCalls ?? 0) - Number(task.calls ?? 0));
@@ -2020,14 +2037,26 @@ function renderControls(task) {
       : crewBudgetLeft < 3
         ? 'A crew needs at least 3 remaining model calls.'
         : '';
-  if (!ACTIVE.has(task.status) && task.status !== 'cancelled' && !isCrewBusy(task)) secondary += `<button type="button" class="button button-quiet" data-crew-action="start" title="${escapeHTML(crewReason || 'Solver, challenger and verifier share this task’s remaining budget.')}">Use crew</button>`;
-  secondary += '<button type="button" class="button button-quiet" data-rename-current>Rename chat</button>';
-  secondary += '<button type="button" class="button button-quiet" data-mobile-inspector>Task details</button>';
-  secondary += '<button type="button" class="button button-quiet" data-copy-transcript>Copy Markdown transcript</button>';
-  secondary += `<a class="button button-quiet export-link" href="/api/tasks/${encodeURIComponent(task.id)}/export" download>Export conversation</a>`;
-  if (!ACTIVE.has(task.status) && !task.draining && !isCrewBusy(task)) secondary += '<button type="button" class="button button-quiet danger-menu-btn" data-purge-task title="Delete saved chat and managed workspace">Delete chat</button>';
+  if (!ACTIVE.has(task.status) && task.status !== 'cancelled' && !isCrewBusy(task)) {
+    runItems.push(`<button type="button" class="button button-quiet" data-crew-action="start" title="${escapeHTML(crewReason || 'Solver, challenger and verifier share this task’s remaining budget.')}">${crewIcon}<span>Use crew</span></button>`);
+  }
+
+  const chatItems = [
+    `<button type="button" class="button button-quiet" data-rename-current>${renameIcon}<span>Rename</span></button>`,
+    `<button type="button" class="button button-quiet" data-mobile-inspector>${detailsIcon}<span>Task details</span></button>`,
+    `<button type="button" class="button button-quiet" data-copy-transcript>${copyIcon}<span>Copy Markdown</span></button>`,
+    `<a class="button button-quiet export-link" href="/api/tasks/${encodeURIComponent(task.id)}/export" download>${exportIcon}<span>Export conversation</span></a>`,
+  ];
+
+  const dangerItems = [];
+  if (!ACTIVE.has(task.status) && !task.draining && !isCrewBusy(task)) {
+    dangerItems.push(`<button type="button" class="button button-quiet danger-menu-btn" data-purge-task title="Delete saved chat and managed workspace">${trashIcon}<span>Delete chat</span></button>`);
+  }
+
+  const menuSections = [runItems, chatItems, dangerItems].filter(s => s.length);
+  const secondary = menuSections.map(s => s.join('')).join('<div class="task-more-sep" role="separator"></div>');
   const moreSvg = '<svg class="task-more-ico" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>';
-  controls += `<details class="task-more" ${moreOpen ? 'open' : ''}><summary aria-label="More task actions" title="More task actions">${moreSvg}</summary><div class="task-more-menu">${secondary}</div></details>`;
+  controls += `<details class="task-more" ${moreOpen ? 'open' : ''}><summary aria-label="More task actions" title="More task actions">${moreSvg}</summary><div class="task-more-menu" role="menu">${secondary}</div></details>`;
   $('#task-controls').innerHTML = controls;
   $$('#task-controls button[data-action]').forEach((button) => { button.disabled = actionBusy || isCrewBusy(task) || ((task.sourceBusy || sourceActionBusy) && !['pause', 'cancel'].includes(button.dataset.action)) || (task.draining && button.dataset.action !== 'cancel') || (messageBusyTasks.has(task.id) && !['pause', 'cancel'].includes(button.dataset.action)); });
   const crewStart = $('#task-controls [data-crew-action="start"]');
