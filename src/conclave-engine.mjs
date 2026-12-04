@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { discoverSubagents, runSpecialistSubagent } from './subagents.mjs';
 import { checkProviderPrivacyAllowed, DEFAULT_PRIVACY_SETTINGS } from './privacy.mjs';
 import { detectRefusal } from './routing.mjs';
+import { loadBenchmarkMatrix, matchBenchmarkEntry } from './ultra-router.mjs';
 
 export const CONCLAVE_MODES = Object.freeze(['parallel', 'critique', 'debate']);
 
@@ -122,31 +123,117 @@ const DEFAULT_CAST_PACK = {
   ],
 };
 
+export function extractFirstJsonArray(rawText = '') {
+  const src = String(rawText || '');
+  for (let start = 0; start < src.length; start++) {
+    if (src[start] !== '[') continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < src.length; i++) {
+      const ch = src[i];
+      if (inString) {
+        if (escaped) { escaped = false; continue; }
+        if (ch === '\\') { escaped = true; continue; }
+        if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') { inString = true; continue; }
+      if (ch === '[') depth += 1;
+      else if (ch === ']') {
+        depth -= 1;
+        if (depth === 0) {
+          const slice = src.slice(start, i + 1);
+          try {
+            const parsed = JSON.parse(slice);
+            if (Array.isArray(parsed)) return parsed;
+          } catch {}
+          break;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+const ROLE_TO_DOMAIN = Object.freeze({
+  designer: 'frontend_ui',
+  reviewer: 'security_research',
+  analyst: 'math_reasoning',
+  explore: 'long_context',
+  strategist: 'creative_writing',
+  builder: 'swe_coding',
+  uncensored: 'creative_writing',
+});
+
 export function buildHeuristicCast(mission = '', mode = 'parallel', count = 3) {
   const cleanMission = String(mission || '').trim();
   const n = Math.max(2, Math.min(4, Number(count) || 3));
-  const pack = HEURISTIC_CAST_PACKS.find(p => p.match.test(cleanMission)) || DEFAULT_CAST_PACK;
-  const personas = pack.personas.slice(0, n).map((p, i) => ({
+  const matchedPacks = HEURISTIC_CAST_PACKS.filter(p => p.match.test(cleanMission));
+  const packs = matchedPacks.length ? matchedPacks : [DEFAULT_CAST_PACK];
+  const domain = packs.length > 1 ? packs.map(p => p.domain).slice(0, 2).join('+') : packs[0].domain;
+
+  // Interleave top distinct personas across all matched domains so mixed missions get blended specialists
+  const picked = [];
+  const seenSlugs = new Set();
+  for (let tier = 0; tier < 4 && picked.length < n; tier++) {
+    for (const pack of packs) {
+      if (picked.length >= n) break;
+      const cand = pack.personas[tier];
+      if (!cand || seenSlugs.has(cand.slug)) continue;
+      seenSlugs.add(cand.slug);
+      picked.push(cand);
+    }
+  }
+  // In Debate mode, guarantee at least one adversarial reviewer/skeptic in the cast
+  if (mode === 'debate' && !picked.some(p => p.baseRole === 'reviewer')) {
+    const skeptic = packs.flatMap(p => p.personas).find(p => p.baseRole === 'reviewer') || DEFAULT_CAST_PACK.personas[2];
+    if (skeptic && picked.length) picked[picked.length - 1] = skeptic;
+  }
+
+  const personas = picked.slice(0, n).map((p, i) => ({
     ...p,
     sigil: cleanCastSigil(p.sigil, i),
     autoCast: true,
   }));
-  return { domain: pack.domain, personas };
+  return { domain, personas };
 }
 
 function attachBestFitProviders(personas, runtime) {
   if (!runtime) return personas;
   const privacy = runtime.getPrivacy?.()?.settings || DEFAULT_PRIVACY_SETTINGS;
-  const available = [...(runtime.providers?.values?.() || [])]
+  const live = [...(runtime.providers?.values?.() || [])]
     .filter(p => p && p.available !== false && !p.closed && p.kind !== 'scripted' && checkProviderPrivacyAllowed(p, privacy).allowed);
-  if (!available.length) return personas;
-  return personas.map((p, idx) => {
-    if (p.providerId) return p;
-    const picked = available[idx % available.length];
+  if (!live.length) return personas;
+  let matrix = null;
+  try { matrix = loadBenchmarkMatrix(); } catch {}
+  const usedIds = new Set();
+  const usedFamilies = new Set();
+  const familyOf = (p) => String(p.id || '').split(':')[0].toLowerCase();
+
+  return personas.map((persona) => {
+    if (persona.providerId) return persona;
+    const dom = ROLE_TO_DOMAIN[persona.baseRole] || 'swe_coding';
+    let best = null;
+    let bestScore = -Infinity;
+    for (const prov of live) {
+      const entry = matrix ? matchBenchmarkEntry(prov, matrix) : null;
+      const domainScore = Number(entry?.domains?.[dom] ?? entry?.overall ?? 70);
+      const famBonus = usedFamilies.has(familyOf(prov)) ? 0 : 8;
+      const unusedBonus = usedIds.has(prov.id) ? 0 : 12;
+      const score = domainScore + famBonus + unusedBonus;
+      if (score > bestScore) {
+        bestScore = score;
+        best = prov;
+      }
+    }
+    if (!best) return persona;
+    usedIds.add(best.id);
+    usedFamilies.add(familyOf(best));
     return {
-      ...p,
-      providerId: picked.id,
-      modelLabel: picked.label || picked.model || picked.id,
+      ...persona,
+      providerId: best.id,
+      modelLabel: best.label || best.model || best.id,
     };
   });
 }
@@ -192,9 +279,8 @@ export async function castConclavePersonas({ runtime, mission, mode = 'parallel'
           outbound
         );
         const text = String(res?.text || '').trim();
-        const jsonMatch = text.match(/\[[\s\S]*\]/);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch[0]);
+        const parsed = extractFirstJsonArray(text);
+        if (parsed) {
           const normalized = normalizeCustomPersonas(parsed);
           if (normalized.length >= 2) {
             return {
@@ -528,17 +614,21 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
 
 const DECISION_FORK_RULE = 'Keep your output tight, high-signal, and zero-fluff. You may emit compact stigmergic micro-cues at the end (never in prose): <signal kind="verified">exact file:line or test proof</signal>, <signal kind="needs-proof">unverified assumption</signal>, or <signal kind="stop" target="peer_role">concrete flaw blocking consensus</signal>. Do NOT nitpick claims already backed by concrete proof or human endorsement. ONLY if you hit an irreversible human tradeoff, append at most ONE:\n<decision_fork title="Short decision title" kind="tension" detail="1-line tradeoff"><option label="Option A">Concrete choice A</option><option label="Option B">Concrete choice B</option></decision_fork>';
 
+function sanitizePersonaLine(raw, maxLen = 220) {
+  return String(raw || '').replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, maxLen);
+}
+
 function buildPersonaBlock(spec) {
   if (!spec?.stance && !spec?.veto && !spec?.lens) return '';
-  const parts = [`Bespoke Persona Cast: ${spec.displayName || spec.name}`];
-  if (spec.stance) parts.push(`Stance & Productive Bias: ${spec.stance}`);
-  if (spec.lens) parts.push(`Craft Lens: ${spec.lens}`);
-  if (spec.veto) parts.push(`Sworn Veto Trigger (emit <signal kind="stop"> if violated): ${spec.veto}`);
+  const parts = [`Bespoke Persona Cast: ${sanitizePersonaLine(spec.displayName || spec.name, 64)}`];
+  if (spec.stance) parts.push(`Stance & Productive Bias: ${sanitizePersonaLine(spec.stance, 220)}`);
+  if (spec.lens) parts.push(`Craft Lens: ${sanitizePersonaLine(spec.lens, 220)}`);
+  if (spec.veto) parts.push(`Sworn Veto Trigger (emit <signal kind="stop"> if violated): ${sanitizePersonaLine(spec.veto, 220)}`);
   return parts.join('\n');
 }
 
 function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = '') {
-  const name = spec.displayName || spec.name;
+  const name = sanitizePersonaLine(spec.displayName || spec.name, 64);
   const personaPart = buildPersonaBlock(spec) ? [buildPersonaBlock(spec)] : [];
   const dirPart = humanDirectives ? [humanDirectives] : [];
   if (mode === 'critique') {
@@ -589,7 +679,7 @@ function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = 
 }
 
 function buildRound2Prompt(mission, mode, spec, round1Entries, humanDirectives = '') {
-  const name = spec.displayName || spec.name;
+  const name = sanitizePersonaLine(spec.displayName || spec.name, 64);
   const personaPart = buildPersonaBlock(spec) ? [buildPersonaBlock(spec)] : [];
   const board = round1Entries.map(e => (
     `### ${e.agentName} (\`${e.role}\`)\n${String(e.content || '').slice(0, 4500)}`
@@ -798,7 +888,12 @@ export async function runConclaveSession({
       };
       activeMap.set(workerId, initialState);
       runtime.store.appendEvent(taskId, 'subagent.started', {
-        workerId, callId: workerId, role: job.spec.slug, round, roundLabel,
+        workerId, callId: workerId, role: job.spec.slug,
+        baseRole: job.spec.baseRole || job.spec.slug,
+        displayName: job.spec.displayName, sigil: job.spec.sigil,
+        stance: job.spec.stance || '', veto: job.spec.veto || '',
+        autoCast: Boolean(job.spec.autoCast),
+        round, roundLabel,
         prompt: job.prompt.slice(0, 400), startedAt: wStart, conclaveRunId,
       });
       runtime._emitStream(taskId, { type: 'subagent.started', worker: initialState });
@@ -854,13 +949,26 @@ export async function runConclaveSession({
           throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
         }
         blackboard.push(entry);
-        runtime.store.appendEvent(taskId, 'subagent.completed', {
-          workerId, callId: workerId, round, roundLabel, conclaveRunId, ...res,
-        });
+        const completedMeta = {
+          ...res,
+          workerId,
+          callId: workerId,
+          role: job.spec.slug,
+          baseRole: job.spec.baseRole || job.spec.slug,
+          displayName: job.spec.displayName,
+          sigil: job.spec.sigil,
+          stance: job.spec.stance || '',
+          veto: job.spec.veto || '',
+          autoCast: Boolean(job.spec.autoCast),
+          round,
+          roundLabel,
+          conclaveRunId,
+        };
+        runtime.store.appendEvent(taskId, 'subagent.completed', completedMeta);
         runtime.recordConclaveAgentRun(job.spec.slug, { ok: Boolean(res?.ok), durationMs: res?.durationMs || 0 });
         runtime._emitStream(taskId, {
           type: 'subagent.completed',
-          worker: { ...initialState, ...res, round, roundLabel, status: res?.ok ? 'completed' : 'failed' },
+          worker: { ...initialState, ...completedMeta, status: res?.ok ? 'completed' : 'failed' },
         });
         return entry;
       } finally {

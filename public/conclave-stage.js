@@ -438,21 +438,13 @@
 
     ctx.clearRect(0, 0, w, h);
 
-    // Subtle radial atmospheric glow
+    // Clean radial atmospheric glow (subtracted dot grid noise for crisp OLED legibility)
     const grad = ctx.createRadialGradient(w * 0.5, h * 0.48, 12, w * 0.5, h * 0.48, Math.max(w, h) * 0.62);
-    grad.addColorStop(0, pal.isLight ? 'rgba(109, 40, 217, 0.08)' : 'rgba(167, 139, 250, 0.12)');
-    grad.addColorStop(0.55, pal.isLight ? 'rgba(21, 128, 61, 0.03)' : 'rgba(74, 222, 128, 0.04)');
+    grad.addColorStop(0, pal.isLight ? 'rgba(109, 40, 217, 0.07)' : 'rgba(167, 139, 250, 0.10)');
+    grad.addColorStop(0.55, pal.isLight ? 'rgba(21, 128, 61, 0.025)' : 'rgba(74, 222, 128, 0.035)');
     grad.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
-
-    // Subtle dot grid
-    ctx.fillStyle = pal.isLight ? 'rgba(24,25,27,0.06)' : 'rgba(255,255,255,0.055)';
-    for (let gx = 20; gx < w; gx += 28) {
-      for (let gy = 20; gy < h; gy += 28) {
-        ctx.fillRect(gx, gy, 1.2, 1.2);
-      }
-    }
 
     const viewData = getEffectiveData();
     if (viewData?.mode === 'arena' && viewData?.arena) {
@@ -495,14 +487,14 @@
       ctx.ellipse(cx, cy, rx * (0.28 + wave * 0.92), ry * (0.28 + wave * 0.92), 0, 0, Math.PI * 2);
       ctx.stroke();
     }
-    // Subtle precision degree ticks on outer orbital track
-    ctx.strokeStyle = pal.isLight ? 'rgba(24,25,27,0.12)' : 'rgba(255,255,255,0.11)';
+    // Subtle precision compass ticks (every 45° — calm instrument restraint)
+    ctx.strokeStyle = pal.isLight ? 'rgba(24,25,27,0.09)' : 'rgba(255,255,255,0.08)';
     ctx.lineWidth = 1;
-    for (let deg = 0; deg < 360; deg += 30) {
+    for (let deg = 0; deg < 360; deg += 45) {
       const rad = (deg * Math.PI) / 180;
       ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(rad) * (rx - 4), cy + Math.sin(rad) * (ry - 4));
-      ctx.lineTo(cx + Math.cos(rad) * (rx + 4), cy + Math.sin(rad) * (ry + 4));
+      ctx.moveTo(cx + Math.cos(rad) * (rx - 3.5), cy + Math.sin(rad) * (ry - 3.5));
+      ctx.lineTo(cx + Math.cos(rad) * (rx + 3.5), cy + Math.sin(rad) * (ry + 3.5));
       ctx.stroke();
     }
     // Rotating radar sweep beam when council is actively deliberating
@@ -697,22 +689,45 @@
     const sigList = Array.isArray(chamberData?.signals) ? chamberData.signals.slice(-6) : [];
     if (sigList.length && !workers[0]?.ghost && !crowded) {
       ctx.save();
-      const findWorkerPos = (roleOrName) => {
+      // Match latest-round worker so Round 2 signals snap to Round 2 nodes, not stale Round 1 nodes
+      const findLatestWorkerPos = (roleOrName) => {
         const needle = String(roleOrName || '').toLowerCase();
         if (!needle) return null;
-        const wk = workers.find(x => String(x.role || '').toLowerCase() === needle || String(x.displayName || '').toLowerCase() === needle);
-        return wk ? coords.get(wk.workerId) : null;
+        let best = null;
+        for (const wk of workers) {
+          const matches = String(wk.role || '').toLowerCase() === needle
+            || String(wk.displayName || '').toLowerCase() === needle
+            || String(wk.baseRole || '').toLowerCase() === needle;
+          if (matches && (!best || (Number(wk.round || 1) >= Number(best.round || 1)))) {
+            best = wk;
+          }
+        }
+        return best ? coords.get(best.workerId) : null;
       };
+      const pairCounts = new Map();
       sigList.forEach((sig, sIdx) => {
-        const src = findWorkerPos(sig.role || sig.from) || { x: cx, y: cy };
-        const dst = findWorkerPos(sig.target) || { x: cx, y: cy };
-        if (src.x === dst.x && src.y === dst.y) return;
+        const src = findLatestWorkerPos(sig.role || sig.from) || { x: cx, y: cy };
+        let dst = findLatestWorkerPos(sig.target) || { x: cx, y: cy };
+        // Route untargeted / self-targeted signals cleanly to the central GODMODƎ nucleus
+        if (src.x === dst.x && src.y === dst.y) {
+          dst = { x: cx, y: cy };
+          if (src.x === dst.x && src.y === dst.y) return;
+        }
+        const pA = `${Math.round(src.x)},${Math.round(src.y)}`;
+        const pB = `${Math.round(dst.x)},${Math.round(dst.y)}`;
+        const pairKey = pA < pB ? `${pA}<->${pB}` : `${pB}<->${pA}`;
+        const fanIdx = pairCounts.get(pairKey) || 0;
+        pairCounts.set(pairKey, fanIdx + 1);
+        const fanSign = fanIdx % 2 === 0 ? 1 : -1;
+        const fanCurve = fanSign * (0.24 + Math.floor(fanIdx / 2) * 0.16);
+        const dx = dst.x - src.x;
+        const dy = dst.y - src.y;
+        const ctrlX = (src.x + dst.x) / 2 - dy * fanCurve;
+        const ctrlY = (src.y + dst.y) / 2 + dx * fanCurve;
         const sigColor = sig.kind === 'stop' ? pal.coral : sig.kind === 'verified' ? pal.sage : pal.amber;
-        const ctrlX = (src.x + dst.x) / 2 + (cy - (src.y + dst.y) / 2) * 0.22;
-        const ctrlY = (src.y + dst.y) / 2 - (cx - (src.x + dst.x) / 2) * 0.22;
         ctx.strokeStyle = sigColor;
         ctx.lineWidth = sig.kind === 'stop' ? 2.1 : 1.5;
-        ctx.globalAlpha = sig.kind === 'stop' ? (0.68 + 0.26 * Math.sin(animPhase * 6 + sIdx)) : 0.62;
+        ctx.globalAlpha = sig.kind === 'stop' ? (0.68 + 0.26 * Math.sin(animPhase * 6 + sIdx)) : 0.65;
         ctx.setLineDash(sig.kind === 'verified' ? [] : [5, 4]);
         ctx.lineDashOffset = -animPhase * 26;
         ctx.beginPath();
@@ -723,13 +738,13 @@
         const midX = 0.25 * src.x + 0.5 * ctrlX + 0.25 * dst.x;
         const midY = 0.25 * src.y + 0.5 * ctrlY + 0.25 * dst.y;
         const tag = sig.kind === 'stop' ? 'STOP' : sig.kind === 'verified' ? '✓ PROOF' : 'PROOF?';
-        ctx.font = '700 8.5px ui-monospace, SFMono-Regular, monospace';
-        const tw = ctx.measureText(tag).width + 10;
-        ctx.globalAlpha = 0.94;
+        ctx.font = '700 9px ui-monospace, SFMono-Regular, monospace';
+        const tw = ctx.measureText(tag).width + 11;
+        ctx.globalAlpha = 0.96;
         ctx.fillStyle = pal.panel;
         ctx.strokeStyle = sigColor;
         ctx.lineWidth = 1;
-        drawRoundedRect(ctx, midX - tw / 2, midY - 7.5, tw, 15, 7.5);
+        drawRoundedRect(ctx, midX - tw / 2, midY - 8, tw, 16, 8);
         ctx.fill();
         ctx.stroke();
         ctx.fillStyle = sigColor;
@@ -822,9 +837,9 @@
       const glyph = wk.ghost ? '◌' : st.tone === 'sage' ? '✓' : st.tone === 'coral' ? '!' : st.tone === 'gold' ? '✦' : st.tone === 'amber' ? '⌁' : (wk.sigil || '◈');
       ctx.fillText(glyph, pos.x, pos.y - 4);
 
-      const roleTxt = String(wk.displayName || wk.role || 'agent').toUpperCase().slice(0, 12);
       ctx.fillStyle = pal.text;
-      ctx.font = roleTxt.length >= 9 ? '600 7.5px ui-monospace, SFMono-Regular, monospace' : '600 9px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = '600 8.5px ui-monospace, SFMono-Regular, monospace';
+      const roleTxt = fitCanvasText(ctx, String(wk.displayName || wk.role || 'agent').toUpperCase(), r * 1.85);
       ctx.fillText(roleTxt, pos.x, pos.y + 10);
 
       // Caption pill beneath node

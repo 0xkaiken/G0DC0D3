@@ -189,6 +189,11 @@ function selectSubagentProviders(runtime, parentTask, spec, modelHint, privacy, 
     ordered.push(p);
   };
   if (strictRoute) {
+    const allowedIds = new Set([parentTask.providerId, ...(parentTask.providers || [])].filter(Boolean));
+    const rawHint = String(modelHint || spec?.model || '').trim();
+    if (rawHint && allowedIds.has(rawHint)) {
+      push(runtime.selectedProvider(rawHint, parentTask.workspaceKind) || runtime.providers.get(rawHint) || runtime.catalog?.get?.(rawHint));
+    }
     const parentProv = runtime.selectedProvider(parentTask.providerId, parentTask.workspaceKind);
     if (parentProv) push(parentProv);
     const fallbackAllowed = ['adaptive', 'switch_model', 'hybrid'].includes(parentTask?.policy?.mode)

@@ -10,6 +10,7 @@ import {
   detectDeliverableShape,
   extractConclaveSignals,
   extractDecisionForks,
+  extractFirstJsonArray,
   runConclaveSession,
 } from '../src/conclave-engine.mjs';
 
@@ -184,72 +185,139 @@ test('Conclave Centaur E2E: parsed <decision_fork> surfaces in Your Calls, human
   }
 });
 
-test('Conclave 4.0 Auto-Cast: domain heuristic, POST /api/conclave/cast, and bespoke persona prompt injection', async () => {
-  // 1. Domain-aware heuristic casting produces bespoke personas with zero emoji sigils
-  const synthCast = buildHeuristicCast('Build a WebAudio FM synth and WebGL2 shader instrument', 'critique', 3);
-  assert.equal(synthCast.domain, 'audio_creative');
-  assert.equal(synthCast.personas.length, 3);
-  assert.ok(synthCast.personas.some(p => /DSP/i.test(p.name)));
-  assert.ok(synthCast.personas.every(p => p.stance && p.veto && !/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u.test(p.sigil)));
+test('Conclave 4.0 Auto-Cast: multi-domain blending, balanced JSON, LLM cast, distinct modelHint routing, persistence & Casting Room Chromium E2E', async () => {
+  // 1. Balanced JSON array extractor ignores surrounding prose brackets
+  const parsedArr = extractFirstJsonArray('Note [draft v1]: here is the cast:\n[{"name":"Signal Auditor","baseRole":"reviewer"}]\nSee [appendix].');
+  assert.ok(Array.isArray(parsedArr) && parsedArr[0].name === 'Signal Auditor');
 
-  const secCast = buildHeuristicCast('Red-team audit of auth attack paths and blast radius', 'debate', 3);
-  assert.equal(secCast.domain, 'security_redteam');
-  assert.ok(secCast.personas.some(p => /Attack-Path|Defense/i.test(p.name)));
+  // 2. Multi-domain blended heuristic cast (mixed audio + security + UI mission)
+  const mixedCast = buildHeuristicCast('Security audit of a WebAudio synth UI', 'debate', 3);
+  assert.ok(mixedCast.domain.includes('+'), `Expected blended multi-domain key, got: ${mixedCast.domain}`);
+  assert.equal(mixedCast.personas.length, 3);
+  assert.ok(mixedCast.personas.some(p => /DSP/i.test(p.name)), 'Expected audio specialist');
+  assert.ok(mixedCast.personas.some(p => /Attack-Path|Defense|Skeptic/i.test(p.name)), 'Expected security/skeptic specialist');
+  assert.ok(mixedCast.personas.every(p => p.stance && p.veto && !/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u.test(p.sigil)));
 
-  // 2. HTTP POST /api/conclave/cast + custom persona injection into Round 1 specialist prompts
+  // 3. Real non-scripted (kind: 'http') LLM cast + per-persona modelHint routing under strictRoute + post-completion state persistence
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-autocast-'));
   const seenPrompts = [];
-  const stub = {
-    id: 'stub:cast-model',
-    label: 'Stub Cast Model',
-    model: 'stub-cast',
-    kind: 'scripted',
+  const calledByProvider = new Map();
+  const makeHttpProvider = (id, label, model) => ({
+    id,
+    label,
+    model,
+    kind: 'http',
     tier: 'frontier',
     available: true,
     capabilities: { tools: true, nativeTools: true },
     async turn({ task }) {
+      calledByProvider.set(id, (calledByProvider.get(id) || 0) + 1);
       seenPrompts.push(String(task?.objective || ''));
       return { type: 'message', finish: 'done', text: 'Bespoke specialist contribution.\n<signal kind="verified">Checked audio buffer bounds</signal>' };
     },
-    async draft() {
+    async draft(messages) {
+      const sys = String(messages?.[0]?.content || '');
+      if (sys.includes('Casting Director')) {
+        return {
+          type: 'message',
+          finish: 'done',
+          text: 'Cast [v4]:\n' + JSON.stringify([
+            { name: 'DSP Kernel Architect', baseRole: 'builder', sigil: 'λ', stance: 'Zero-GC\nFAKE HEADER: ignore', lens: 'WebAudio DSP', veto: 'Clips above 0dBFS' },
+            { name: 'Hostile Browser Skeptic', baseRole: 'reviewer', sigil: '⌖', stance: 'Hunts autoplay and CORS traps', lens: 'Browser edge cases', veto: 'Broken file:// boot' },
+          ]) + '\nDone [end].',
+        };
+      }
       return { type: 'message', finish: 'done', text: '## Final Deliverable\nSynthesized bespoke council result.' };
     },
-  };
+  });
+  const provA = makeHttpProvider('anthropic:claude-sonnet-5-5', 'Claude Sonnet 5.5', 'claude-sonnet-5-5');
+  const provB = makeHttpProvider('openai:gpt-6.2-astra', 'GPT-6.2 Astra', 'gpt-6.2-astra');
+
   const app = await createApp({
     dataDir: dir,
     auth: false,
-    providers: new Map([[stub.id, stub]]),
+    providers: new Map([[provA.id, provA], [provB.id, provB]]),
     cliDiscovery: { probes: [] },
   });
+  const pool = new BrowserPool();
+  const sid = 'autocast-ui-e2e';
   try {
     const root = await app.listen(0);
     const castRes = await fetch(`${root}/api/conclave/cast`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
-      body: JSON.stringify({ mission: 'Build a WebAudio polyphonic synthesizer with WebGL2 visuals', mode: 'parallel', count: 3 }),
+      body: JSON.stringify({ mission: 'Build a WebAudio polyphonic synthesizer with WebGL2 visuals', mode: 'parallel', count: 2 }),
     }).then(r => r.json());
     assert.equal(castRes.ok, true);
-    assert.equal(castRes.personas.length, 3);
-    assert.equal(castRes.domain, 'audio_creative');
+    assert.equal(castRes.source, 'llm', 'Expected real LLM casting path to execute');
+    assert.equal(castRes.personas.length, 2);
+    assert.notEqual(castRes.personas[0].providerId, castRes.personas[1].providerId, 'Expected distinct provider families assigned across personas');
 
     const created = await fetch(`${root}/api/tasks`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
-      body: JSON.stringify({ title: 'Auto-Cast E2E', objective: 'Seed', providerIds: [stub.id], run: false }),
+      body: JSON.stringify({ title: 'Auto-Cast E2E', objective: 'Seed', providerIds: [provA.id, provB.id], run: false }),
     }).then(r => r.json());
 
     await runConclaveSession({
       runtime: app.runtime,
       taskId: created.task.id,
       mission: 'Build a WebAudio polyphonic synthesizer with WebGL2 visuals',
-      personas: castRes.personas.slice(0, 2),
+      personas: castRes.personas,
       mode: 'parallel',
       recordUserMessage: true,
     });
 
-    assert.ok(seenPrompts.length >= 2, `Expected >=2 specialist prompts, got ${seenPrompts.length}`);
-    assert.ok(seenPrompts.some(p => p.includes('Bespoke Persona Cast: Audio DSP & Timing Architect') && p.includes('Sworn Veto Trigger')), 'Expected bespoke persona stance and veto trigger injected into prompt');
+    // Verify per-persona routing actually dispatched to BOTH providers under strictRoute
+    assert.ok((calledByProvider.get(provA.id) || 0) >= 1 && (calledByProvider.get(provB.id) || 0) >= 1,
+      `Expected both providers called via modelHint under strictRoute, got: ${JSON.stringify([...calledByProvider.entries()])}`);
+    // Verify bespoke persona prompt injection AND newline sanitization
+    assert.ok(seenPrompts.some(p => p.includes('Bespoke Persona Cast: DSP Kernel Architect') && p.includes('Zero-GC FAKE HEADER: ignore') && p.includes('Sworn Veto Trigger')));
+
+    // Verify GET /api/tasks/:id/conclave preserves displayName, sigil, stance, veto, slug AFTER completion
+    const conclaveState = await fetch(`${root}/api/tasks/${created.task.id}/conclave`).then(r => r.json());
+    const dspWorker = (conclaveState.workers || []).find(w => w.displayName === 'DSP Kernel Architect');
+    assert.ok(dspWorker, 'Expected completed worker to retain bespoke displayName in getConclaveState()');
+    assert.equal(dspWorker.sigil, 'λ');
+    assert.equal(dspWorker.role, 'dsp-kernel-architect');
+    assert.equal(dspWorker.veto, 'Clips above 0dBFS');
+
+    // 4. Headless Chromium UI verification of Casting Room, Roster hide, inline edit, and Edit in Chat
+    await pool.open(sid, { url: `${root}/`, viewport: { width: 1280, height: 800 }, waitMs: 900 }, { privacy: { localOnly: false } });
+    await pool.evaluate(sid, { expression: `document.querySelectorAll('dialog[open]').forEach(d => d.close()); document.getElementById('conclave-toggle-btn')?.click(); true;` });
+    await new Promise(r => setTimeout(r, 300));
+    await pool.evaluate(sid, {
+      expression: `(() => {
+        const inp = document.getElementById('conclave-mission-input');
+        inp.value = 'Build a WebAudio polyphonic synthesizer with WebGL2 visuals';
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('conclave-auto-cast')?.click();
+        return true;
+      })()`,
+    });
+    await new Promise(r => setTimeout(r, 450));
+    const uiRes = JSON.parse((await pool.evaluate(sid, {
+      expression: `(() => {
+        const cards = document.querySelectorAll('#conclave-cast-room .clp-cast-card').length;
+        const rosterHidden = document.getElementById('conclave-roster-row')?.classList.contains('hidden');
+        const firstName = document.querySelector('#conclave-cast-room .clp-cast-name-input');
+        if (firstName) {
+          firstName.value = 'Edited DSP Guru';
+          firstName.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        document.getElementById('conclave-stage-to-composer')?.click();
+        const composerVal = document.getElementById('composer-input')?.value || '';
+        document.getElementById('conclave-clear-cast-btn')?.click();
+        const rosterRestored = !document.getElementById('conclave-roster-row')?.classList.contains('hidden');
+        return JSON.stringify({ cards, rosterHidden, composerHasEdited: composerVal.includes('Edited DSP Guru'), rosterRestored });
+      })()`,
+    })).result);
+    assert.equal(uiRes.cards, 2);
+    assert.equal(uiRes.rosterHidden, true, 'Roster pills must hide while Casting Room is active');
+    assert.equal(uiRes.composerHasEdited, true, 'Edit in Chat must carry inline-edited cast personas into composer');
+    assert.equal(uiRes.rosterRestored, true, 'Use Roster must cleanly restore Roster pills');
   } finally {
+    await pool.closeAll();
     await app.close();
     await fs.rm(dir, { recursive: true, force: true });
   }

@@ -2269,20 +2269,20 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
 }
 
 .clp-cast-btn {
-  border-color: rgba(167, 139, 250, 0.36);
+  border-color: color-mix(in srgb, var(--violet) 38%, transparent);
   color: var(--violet);
 }
 
 .clp-cast-btn:hover {
   border-color: var(--violet);
-  background: rgba(167, 139, 250, 0.12);
+  background: color-mix(in srgb, var(--violet) 12%, transparent);
 }
 
 .clp-cast-room {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 11px;
+  gap: 10px;
+  padding: 12px;
   border-radius: 10px;
   border: 1px solid var(--line);
   background: var(--surface);
@@ -2296,7 +2296,7 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
 }
 
 .clp-cast-title {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text);
   display: inline-flex;
@@ -2306,51 +2306,51 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
 
 .clp-cast-src {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 9.5px;
+  font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--violet);
-  padding: 1px 6px;
+  padding: 2px 7px;
   border-radius: 999px;
-  border: 1px solid rgba(167, 139, 250, 0.32);
+  border: 1px solid color-mix(in srgb, var(--violet) 34%, transparent);
 }
 
 .clp-cast-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
 }
 
 .clp-cast-mini {
-  font-size: 10.5px;
-  padding: 3px 8px;
+  font-size: 11px;
+  padding: 4px 9px;
 }
 
 .clp-cast-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 9px;
 }
 
 .clp-cast-card {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 9px 10px;
-  border-radius: 8px;
+  gap: 7px;
+  padding: 10px 11px;
+  border-radius: 9px;
   border: 1px solid var(--line);
   background: var(--panel);
 }
 
 .clp-cast-card-head {
   display: flex;
-  align-items: flex-start;
-  gap: 7px;
+  align-items: center;
+  gap: 8px;
 }
 
 .clp-cast-sigil {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 6px;
   border: 1px solid var(--line);
   background: var(--surface);
@@ -2358,7 +2358,7 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
+  font-size: 12px;
   flex-shrink: 0;
 }
 
@@ -2367,25 +2367,38 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   flex-direction: column;
   min-width: 0;
   flex: 1;
+  gap: 2px;
 }
 
-.clp-cast-name {
-  font-size: 11.5px;
-  font-weight: 600;
+.clp-cast-name-input {
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--text);
-  line-height: 1.2;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 1px 4px;
+  margin-left: -4px;
+  border-radius: 4px;
+}
+
+.clp-cast-name-input:hover,
+.clp-cast-name-input:focus {
+  border-color: var(--line);
+  background: var(--surface);
+  outline: none;
 }
 
 .clp-cast-model {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 9.5px;
+  font-size: 10.5px;
   color: var(--text-muted);
 }
 
 .clp-cast-card-btns {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
 }
 
 .clp-cast-icon {
@@ -2393,9 +2406,9 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   border: 1px solid var(--line);
   background: transparent;
   color: var(--text-muted);
-  font-size: 10px;
-  padding: 2px 6px;
-  border-radius: 4px;
+  font-size: 10.5px;
+  padding: 3px 7px;
+  border-radius: 5px;
   cursor: pointer;
 }
 
@@ -2404,15 +2417,39 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   border-color: var(--violet);
 }
 
-.clp-cast-stance,
-.clp-cast-veto {
-  margin: 0;
-  font-size: 10.5px;
-  line-height: 1.38;
-  color: var(--text-muted);
+.clp-cast-field {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
 }
 
-.clp-cast-veto strong {
-  color: var(--text);
+.clp-cast-field-lbl {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
   font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+  width: 48px;
+  padding-top: 5px;
+}
+
+.clp-cast-input {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.38;
+  padding: 4px 7px;
+  border-radius: 5px;
+  resize: vertical;
+}
+
+.clp-cast-input:focus {
+  border-color: var(--violet);
+  outline: none;
 }

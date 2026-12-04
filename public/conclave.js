@@ -205,7 +205,7 @@
               </div>
               <div class="clp-head-actions">
                 <button type="button" class="button button-quiet clp-cast-btn" id="conclave-auto-cast" title="Generate bespoke specialist personas tailored to your mission">✦ Auto-Cast</button>
-                <button type="button" class="button button-quiet clp-auto-btn" id="conclave-auto-pick" title="Auto-select saved specialists for your mission">Auto-pick</button>
+                <button type="button" class="button button-quiet clp-auto-btn" id="conclave-auto-pick" title="Match saved Roster specialists to your mission">Match Roster</button>
               </div>
             </div>
             <textarea id="conclave-mission-input" class="clp-mission-input" rows="3" maxlength="4000" placeholder="What should your team tackle? (e.g. Audit our auth flow and write a refactor plan…)" aria-label="Conclave mission goal"></textarea>
@@ -213,7 +213,7 @@
             <div class="clp-templates" id="conclave-templates" aria-label="Long-form task starters">
               ${LONG_FORM_TEMPLATES.map(t => `<button type="button" class="clp-tpl-chip" data-conclave-template="${esc(t.id)}" aria-pressed="false" title="${esc(t.prompt)}">${esc(t.label)}</button>`).join('')}
             </div>
-            <div class="clp-row">
+            <div class="clp-row clp-roster-row" id="conclave-roster-row">
               <div class="clp-section-label"><span>Specialists</span><span class="clp-team-meta" id="conclave-team-meta">Auto-matched</span></div>
               <div class="clp-team-pills" id="conclave-team-pills" role="group" aria-label="Select specialists"></div>
               <div class="conclave-synergy-bar" id="conclave-synergy-bar" aria-live="polite"></div>
@@ -231,7 +231,6 @@
               <div class="clp-links">
                 <button type="button" class="button button-quiet" data-conclave-preset="roster">Roster</button>
                 <button type="button" class="button button-quiet" data-conclave-preset="forge">Forge</button>
-                <button type="button" class="button button-quiet" data-conclave-preset="arena">Blind Race</button>
               </div>
             </div>
             <div class="conclave-standby-formations hidden" id="conclave-standby-formations"></div>
@@ -274,6 +273,19 @@
         </form>
       </section>
     `;
+
+    dock.addEventListener('input', (e) => {
+      const castEdit = e.target.closest('[data-cast-edit]');
+      if (castEdit) {
+        const slug = castEdit.dataset.castSlug;
+        const field = castEdit.dataset.castEdit;
+        const p = castPersonas.find(item => item.slug === slug);
+        if (p && ['name', 'stance', 'veto'].includes(field)) {
+          p[field] = String(castEdit.value || '').slice(0, field === 'name' ? 64 : 220);
+        }
+        return;
+      }
+    });
 
     dock.addEventListener('click', (e) => {
       const lensBtn = e.target.closest('[data-conclave-lens]');
@@ -1197,22 +1209,38 @@
     if (!CONCLAVE_MODES.some(m => m.id === mode)) return;
     launchManualMode = true;
     launchMode = mode;
+    if (mode === 'race' && castPersonas.length) {
+      castPersonas = [];
+      castSource = '';
+      renderCastRoom();
+    }
     renderLaunchpadControls();
   }
 
-  function buildMissionPrompt(missionText, { slugs = null, mode = null, formationName = null } = {}) {
+  function buildMissionPrompt(missionText, { slugs = null, personas = null, mode = null, formationName = null } = {}) {
     const cleanMission = String(missionText || '').trim();
     const rec = recommendTeam(cleanMission);
     const chosenMode = mode || rec.mode || 'parallel';
+    const castList = Array.isArray(personas) && personas.length ? personas : [];
     const chosenSlugs = Array.isArray(slugs) && slugs.length ? slugs : rec.agents;
     const allAgents = rosterData?.agents?.length ? rosterData.agents : DEFAULT_STARTER_AGENTS;
-    const resolved = chosenSlugs.map(slug => {
-      const found = allAgents.find(a => a.slug === slug);
-      return found || { slug, name: slug, primarySpecialty: 'general', resolvedProviderId: null, engineLabel: 'Auto' };
+    const resolved = castList.length
+      ? castList.map(p => ({
+          slug: p.baseRole || p.slug,
+          name: p.name,
+          primarySpecialty: p.lens || p.baseRole || 'general',
+          resolvedProviderId: p.providerId || null,
+          stance: p.stance || '',
+          veto: p.veto || '',
+        }))
+      : chosenSlugs.map(slug => {
+          const found = allAgents.find(a => a.slug === slug);
+          return found || { slug, name: slug, primarySpecialty: 'general', resolvedProviderId: null, engineLabel: 'Auto' };
+        });
+    const rosterLines = resolved.map(a => {
+      const extras = [a.stance ? `Stance: ${a.stance}` : '', a.veto ? `STOP if: ${a.veto}` : ''].filter(Boolean).join(' | ');
+      return `- agent.spawn(role: "${a.slug}"${a.resolvedProviderId ? `, model: "${a.resolvedProviderId}"` : ''}) — ${a.name} (${String(a.primarySpecialty || 'general').replace(/_/g, ' ')})${extras ? ` [${extras}]` : ''}`;
     });
-    const rosterLines = resolved.map(a =>
-      `- agent.spawn(role: "${a.slug}"${a.resolvedProviderId ? `, model: "${a.resolvedProviderId}"` : ''}) — ${a.name} (${String(a.primarySpecialty || 'general').replace(/_/g, ' ')})`
-    );
     const modeProtocol = chosenMode === 'critique'
       ? 'Workflow (Draft & Critique): Spawn the lead specialist(s) to draft/build the core solution while the reviewer/analyst specialists independently stress-test edge cases, assumptions, and quality. Resolve every valid critique before delivering the final output.'
       : chosenMode === 'debate'
@@ -1313,7 +1341,8 @@
       if (typeof window.toast === 'function') window.toast(`✦ Conclave launched (${activeCast.length || slugs.length} specialists · ${chosenMode})!`);
       return;
     }
-    const prompt = buildMissionPrompt(mission, { slugs, mode: chosenMode });
+    const prompt = buildMissionPrompt(mission, { slugs, personas: castPersonas, mode: chosenMode });
+    const activeCount = castPersonas.length || slugs.length;
     if (autoSend && typeof window.submitConclaveMission === 'function') {
       const sent = window.submitConclaveMission(prompt);
       if (!sent) return;
@@ -1323,10 +1352,13 @@
       launchManualTeam = false;
       launchManualMode = false;
       launchReasonLabel = '';
+      castPersonas = [];
+      castSource = '';
+      renderCastRoom();
       if (input) input.value = '';
       launchMission = '';
       renderAll();
-      if (typeof window.toast === 'function') window.toast(`✦ Conclave launched (${slugs.length} specialists · ${chosenMode})!`);
+      if (typeof window.toast === 'function') window.toast(`✦ Conclave launched (${activeCount} specialists · ${chosenMode})!`);
       return;
     }
     const composer = document.getElementById('composer-input');
@@ -1340,7 +1372,7 @@
         const form = document.getElementById('composer-form');
         if (form?.requestSubmit) form.requestSubmit();
       } else if (typeof window.toast === 'function') {
-        window.toast(`✦ Loaded ${slugs.length}-specialist brief into chat — review and press Enter.`);
+        window.toast(`✦ Loaded ${activeCount}-specialist brief into chat — review and press Enter.`);
       }
     }
   }
@@ -1382,6 +1414,16 @@
     }
   }
 
+  const ROLE_SPECIALTY_MAP = {
+    designer: 'frontend_ui',
+    reviewer: 'security_research',
+    analyst: 'math_reasoning',
+    explore: 'long_context',
+    strategist: 'creative_writing',
+    builder: 'swe_coding',
+    uncensored: 'creative_writing',
+  };
+
   async function promoteCastPersonaToRoster(slug) {
     const persona = castPersonas.find(p => p.slug === slug);
     if (!persona) return;
@@ -1393,7 +1435,7 @@
           slug: persona.slug,
           name: persona.name,
           sigil: cleanSigil(persona.sigil, '◈'),
-          primarySpecialty: persona.baseRole === 'designer' ? 'frontend_ui' : persona.baseRole === 'reviewer' ? 'security_research' : persona.baseRole === 'analyst' ? 'math_reasoning' : 'swe_coding',
+          primarySpecialty: ROLE_SPECIALTY_MAP[persona.baseRole] || 'swe_coding',
           providerId: persona.providerId || 'auto',
           instructions: [persona.stance, persona.lens ? `Craft lens: ${persona.lens}.` : '', persona.veto ? `Veto trigger: ${persona.veto}.` : ''].filter(Boolean).join(' '),
         }),
@@ -1408,8 +1450,11 @@
 
   function renderCastRoom() {
     const wrap = document.getElementById('conclave-cast-room');
+    const rosterRow = document.getElementById('conclave-roster-row');
     if (!wrap) return;
-    if (!castBusy && !castPersonas.length) {
+    const active = castBusy || castPersonas.length > 0;
+    if (rosterRow) rosterRow.classList.toggle('hidden', active);
+    if (!active) {
       wrap.classList.add('hidden');
       wrap.innerHTML = '';
       return;
@@ -1433,7 +1478,7 @@
             <div class="clp-cast-card-head">
               <span class="clp-cast-sigil" aria-hidden="true">${esc(cleanSigil(p.sigil, '◈'))}</span>
               <div class="clp-cast-ident">
-                <strong class="clp-cast-name">${esc(p.name)}</strong>
+                <input type="text" class="clp-cast-name-input" value="${esc(p.name)}" maxlength="64" data-cast-slug="${esc(p.slug)}" data-cast-edit="name" aria-label="Persona title" />
                 <span class="clp-cast-model">${esc(p.modelLabel ? shortModel(p.modelLabel) : p.baseRole)}</span>
               </div>
               <div class="clp-cast-card-btns">
@@ -1441,8 +1486,14 @@
                 <button type="button" class="clp-cast-icon" data-cast-remove="${esc(p.slug)}" aria-label="Remove ${esc(p.name)}">×</button>
               </div>
             </div>
-            ${p.stance ? `<p class="clp-cast-stance">${esc(p.stance)}</p>` : ''}
-            ${p.veto ? `<p class="clp-cast-veto"><strong>STOP if:</strong> ${esc(p.veto)}</p>` : ''}
+            <label class="clp-cast-field">
+              <span class="clp-cast-field-lbl">Stance</span>
+              <textarea rows="2" class="clp-cast-input" maxlength="220" placeholder="Deliberate perspective or bias…" data-cast-slug="${esc(p.slug)}" data-cast-edit="stance">${esc(p.stance || '')}</textarea>
+            </label>
+            <label class="clp-cast-field">
+              <span class="clp-cast-field-lbl">STOP if</span>
+              <textarea rows="2" class="clp-cast-input" maxlength="220" placeholder="Failure mode that triggers veto…" data-cast-slug="${esc(p.slug)}" data-cast-edit="veto">${esc(p.veto || '')}</textarea>
+            </label>
           </article>
         `).join('')}
       </div>

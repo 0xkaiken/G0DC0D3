@@ -88,13 +88,14 @@ export class RuntimeSubagentsConclaveMixin {
     if (!list?.length) return false;
     return list.some(item => typeof item === 'string' || item?.state === 'queued');
   }
-  async castConclavePersonas(input = {}) {
+  async castConclavePersonas(input = {}, { signal } = {}) {
     return castConclavePersonas({
       runtime: this,
       mission: input?.mission,
       mode: input?.mode || 'parallel',
       count: input?.count || 3,
       useModel: input?.useModel !== false,
+      signal,
     });
   }
   startConclaveRun(taskId, input = {}, { recordUserMessage = true } = {}) {
@@ -770,7 +771,11 @@ export class RuntimeSubagentsConclaveMixin {
         const wId = d.workerId || d.callId || `sa-${ev.seq}`;
         workersById.set(wId, {
           workerId: wId, callId: d.callId || wId, kind: 'subagent',
-          role: d.role || 'explore', prompt: d.prompt || '',
+          role: d.role || 'explore', baseRole: d.baseRole || d.role || 'explore',
+          displayName: d.displayName || null, sigil: d.sigil || null,
+          stance: d.stance || '', veto: d.veto || '', autoCast: Boolean(d.autoCast),
+          round: d.round || 1, roundLabel: d.roundLabel || '',
+          prompt: d.prompt || '',
           status: 'thinking', providerId: null, modelLabel: null,
           tool: '', target: '', files: [], tools: [], streamTail: '',
           summary: '', calls: 0, startedAt: d.startedAt || ev.time, endedAt: null, durationMs: 0
@@ -781,6 +786,14 @@ export class RuntimeSubagentsConclaveMixin {
         workersById.set(wId, {
           ...prev,
           role: d.role || prev.role || 'explore',
+          baseRole: d.baseRole || prev.baseRole || d.role || prev.role || 'explore',
+          displayName: d.displayName || prev.displayName || null,
+          sigil: d.sigil || prev.sigil || null,
+          stance: d.stance || prev.stance || '',
+          veto: d.veto || prev.veto || '',
+          autoCast: Boolean(d.autoCast ?? prev.autoCast),
+          round: d.round || prev.round || 1,
+          roundLabel: d.roundLabel || prev.roundLabel || '',
           status: d.ok ? 'completed' : 'failed',
           providerId: d.providerId || prev.providerId,
           modelLabel: d.modelLabel || providerLabel(d.providerId) || prev.modelLabel,
