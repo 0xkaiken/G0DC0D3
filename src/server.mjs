@@ -1421,7 +1421,15 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           if(action==='run')run(id);
           else if(action==='resume'){
             const curBeforeResume = runtime.getTask(id);
-            if (curBeforeResume?.conclaveState && ['waiting_human', 'paused'].includes(curBeforeResume.conclaveState.status)) {
+            const cs = curBeforeResume?.conclaveState;
+            const canResumeConclave = Boolean(
+              cs && cs.nextPhase !== 'done'
+              && ['waiting_human', 'paused', 'paused_budget', 'running'].includes(cs.status)
+            );
+            if (canResumeConclave) {
+              if (body?.increaseBudget === true || Number.isInteger(body?.maxCalls) || curBeforeResume.status === 'paused_budget') {
+                await runtime.resume(id, { increaseBudget: body?.increaseBudget === true, ...(Number.isInteger(body?.maxCalls) ? { maxCalls: body.maxCalls } : {}) });
+              }
               runtime.resumeConclaveRun(id);
             } else {
               await runtime.resume(id,{increaseBudget:body?.increaseBudget===true,...(Number.isInteger(body?.maxCalls)?{maxCalls:body.maxCalls}:{})});

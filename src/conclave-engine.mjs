@@ -565,7 +565,8 @@ export function collectHumanDirectives(runtime, taskId, { runId = null, consumeS
     for (const st of (Array.isArray(cs.steers) ? cs.steers : [])) {
       if (!st?.message) continue;
       if (activeRunId && st.runId && st.runId !== activeRunId) continue;
-      if (st.state !== 'consumed' || !consumeSteers) nudges.push(st);
+      // Retain run-scoped council nudges through Round 2 AND Synthesis (delivery state is tracked separately)
+      nudges.push(st);
     }
     for (const sig of (Array.isArray(cs.signals) ? cs.signals : [])) {
       if (activeRunId && sig.conclaveRunId && sig.conclaveRunId !== activeRunId) continue;
@@ -798,10 +799,32 @@ function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = 
   ].join('\n\n');
 }
 
+function compactDirectivesBlock(rawBlock = '', maxChars = 2100) {
+  const text = String(rawBlock || '').trim();
+  if (!text || text.length <= maxChars) return text;
+  const lines = text.split('\n');
+  const header = lines[0] || '';
+  const bodyLines = lines.slice(1);
+  // Budget each directive line proportionally so EVERY active constraint (including the latest margin note/nudge/STOP) survives!
+  const remaining = Math.max(300, maxChars - header.length - 2);
+  const perLine = Math.max(72, Math.floor((remaining - bodyLines.length) / Math.max(1, bodyLines.length)));
+  const compacted = [header];
+  let used = header.length;
+  for (const line of bodyLines) {
+    const trimmed = line.length > perLine ? `${line.slice(0, perLine - 1)}…` : line;
+    if (used + trimmed.length + 1 > maxChars) break;
+    compacted.push(trimmed);
+    used += trimmed.length + 1;
+  }
+  return compacted.join('\n');
+}
+
 function buildRound2Prompt(mission, mode, spec, round1Entries, humanDirectives = '') {
   const name = sanitizePersonaLine(spec.displayName || spec.name, 64);
   const personaPart = buildPersonaBlock(spec) ? [buildPersonaBlock(spec)] : [];
-  const dirPart = humanDirectives ? [humanDirectives] : [];
+  const compactDirs = compactDirectivesBlock(humanDirectives, 2000);
+  const dirPart = compactDirs ? [compactDirs] : [];
+  const clippedMission = String(mission || '').slice(0, 950);
   const header = mode === 'critique'
     ? [
         `You are the PEER CRITIC (${name}) in Round 2 of a Draft & Critique Conclave.`,
@@ -809,7 +832,7 @@ function buildRound2Prompt(mission, mode, spec, round1Entries, humanDirectives =
         `Read the Round 1 Lead Draft and analysis on the Shared Blackboard below. Obey every Human Editor Directive above all else. Deliver a ruthless, constructive critique organized into:\n1. **Critical Gaps / Bugs / Wrong Assumptions**\n2. **Concrete Fixes & Stronger Alternatives**\n3. **What Already Works Well (Keep)**`,
         DECISION_FORK_RULE,
         ...dirPart,
-        `Mission:\n${String(mission || '').slice(0, 1400)}`,
+        `Mission:\n${clippedMission}`,
       ]
     : [
         `You are Council Member (${name}) in Round 2 (Peer Cross-Examination) of a Council Debate Conclave.`,
@@ -817,27 +840,27 @@ function buildRound2Prompt(mission, mode, spec, round1Entries, humanDirectives =
         `Read EVERY peer's Round 1 position on the Shared Blackboard below. Obey every Human Editor Directive above all else. Write a crisp cross-examination:\n1. **Where Peers Are Wrong / Missing Evidence** (name the specialist and rebut directly)\n2. **Where You Concede or Update Your Position**\n3. **Your Refined Final Recommendation & Decisive Tradeoff**`,
         DECISION_FORK_RULE,
         ...dirPart,
-        `Mission:\n${String(mission || '').slice(0, 1400)}`,
+        `Mission:\n${clippedMission}`,
       ];
 
-  // Fairly budget Round 1 peer contributions inside createSubagentSession's 8,000-char prompt limit
-  // so EVERY specialist (including peers 3 & 4 in a 4-member debate) is guaranteed to survive.
+  // Budget the ENTIRE prompt strictly within createSubagentSession's 8,000-char limit so
+  // mission, compacted human directives, AND every peer (1..4) are guaranteed to survive.
   const MAX_PROMPT_CHARS = 7700;
-  const prefixText = header.join('\n\n') + '\n\nShared Blackboard (Round 1 Positions):\n';
+  const boardHeading = mode === 'critique' ? 'Shared Blackboard (Round 1):' : 'Shared Blackboard (Round 1 Positions):';
+  const prefixText = header.join('\n\n') + `\n\n${boardHeading}\n`;
   const entries = Array.isArray(round1Entries) ? round1Entries : [];
-  const available = Math.max(800, MAX_PROMPT_CHARS - prefixText.length);
+  const available = Math.max(400, MAX_PROMPT_CHARS - prefixText.length);
   const sepLen = 9; // '\n\n---\n\n'
-  const perPeerTotal = Math.max(260, Math.floor((available - sepLen * Math.max(0, entries.length - 1)) / Math.max(1, entries.length)));
+  const perPeerTotal = Math.max(120, Math.floor((available - sepLen * Math.max(0, entries.length - 1)) / Math.max(1, entries.length)));
 
   const board = entries.map(e => {
     const title = `### ${sanitizePersonaLine(e.agentName || e.role, 64)} (\`${e.role}\`)\n`;
-    const bodyBudget = Math.max(180, perPeerTotal - title.length - 4);
+    const bodyBudget = Math.max(60, perPeerTotal - title.length - 2);
     const raw = String(e.content || '').trim();
     const clipped = raw.length > bodyBudget ? `${raw.slice(0, bodyBudget - 1)}…` : raw;
     return `${title}${clipped}`;
   }).join('\n\n---\n\n');
 
-  const boardHeading = mode === 'critique' ? 'Shared Blackboard (Round 1):' : 'Shared Blackboard (Round 1 Positions):';
   return [...header, `${boardHeading}\n${board}`].join('\n\n');
 }
 
@@ -859,7 +882,8 @@ export async function runConclaveSession({
   if (signal?.aborted || task.status === 'cancelled') {
     throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
   }
-  const existingState = resume && task.conclaveState && ['waiting_human', 'paused'].includes(task.conclaveState.status)
+  const existingState = resume && task.conclaveState && task.conclaveState.nextPhase !== 'done'
+    && ['waiting_human', 'paused', 'paused_budget', 'running'].includes(task.conclaveState.status)
     ? task.conclaveState
     : null;
   if (existingState) {
@@ -1073,13 +1097,26 @@ export async function runConclaveSession({
     runtime.activeSubagents.set(taskId, activeMap);
   }
 
+  const upsertBlackboardEntry = (entry) => {
+    const idx = blackboard.findIndex(e => Number(e.round || 1) === Number(entry.round || 1) && e.role === entry.role);
+    if (idx >= 0) blackboard[idx] = entry;
+    else blackboard.push(entry);
+    persistConclaveState({ blackboard: blackboard.slice() });
+  };
+
   const runRound = async (round, roundLabel, jobs) => {
     if (signal?.aborted) throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
     liveMeta.round = round;
     liveMeta.phase = `Round ${round}/${totalRounds} · ${roundLabel}`;
     runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round, totalRounds, phase: liveMeta.phase, mode });
 
-    const settled = await Promise.allSettled(jobs.map(async (job, idx) => {
+    // Skip specialists already checkpointed with ok:true for this round (partial-round Resume deduplication)
+    const pendingJobs = jobs.filter(job => !blackboard.some(e => Number(e.round || 1) === round && e.role === job.spec.slug && e.ok));
+    if (!pendingJobs.length) {
+      return blackboard.filter(e => Number(e.round || 1) === round);
+    }
+
+    const settled = await Promise.allSettled(pendingJobs.map(async (job, idx) => {
       const workerId = `${conclaveRunId}-r${round}-${job.spec.slug}-${idx + 1}`;
       const wStart = new Date().toISOString();
       const initialState = {
@@ -1174,7 +1211,7 @@ export async function runConclaveSession({
         if (signal?.aborted || resCode === 'SUBAGENT_CANCELLED' || resCode === 'HARNESS_CANCELLED') {
           throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
         }
-        blackboard.push(entry);
+        upsertBlackboardEntry(entry);
         const completedMeta = {
           ...res,
           workerId,
@@ -1204,7 +1241,7 @@ export async function runConclaveSession({
     }));
     const firstRejected = settled.find(r => r.status === 'rejected');
     if (firstRejected) throw firstRejected.reason;
-    const roundEntries = settled.map(r => r.value);
+    const roundEntries = blackboard.filter(e => Number(e.round || 1) === round);
 
     runtime.store.appendEvent(taskId, 'conclave.round', {
       conclaveRunId,
@@ -1278,8 +1315,8 @@ export async function runConclaveSession({
     const startPhase = existingState?.nextPhase || 'round1';
 
     // Round 1: Parallel independent work / drafting / opening positions
-    let r1Entries = blackboard.filter(e => Number(e.round || 1) === 1);
-    if (startPhase === 'round1' || !r1Entries.length) {
+    let r1Entries = blackboard.filter(e => Number(e.round || 1) === 1 && e.ok);
+    if (startPhase === 'round1' || r1Entries.length < specs.length) {
       const r1Directives = collectHumanDirectives(runtime, taskId, { runId: conclaveRunId, consumeSteers: true }).block;
       const r1Label = mode === 'debate'
         ? 'Independent Positions'
@@ -1418,6 +1455,17 @@ export async function runConclaveSession({
         current.status = 'failed';
         current.completionKind = null;
         current.blocker = { code: 'CONCLAVE_FAILED', message: failMsg };
+        if (current.conclaveState) {
+          current.conclaveState = {
+            ...current.conclaveState,
+            status: 'failed',
+            nextPhase: 'done',
+            phase: 'Failed',
+            pendingGate: null,
+            blackboard: blackboard.slice(),
+            updatedAt: new Date().toISOString(),
+          };
+        }
         return current;
       }, 'task.status', { status: 'failed', conclaveRunId, outcome: 'failed' });
       runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round: totalRounds, totalRounds, phase: 'Failed', mode, outcome: 'failed' });
@@ -1516,9 +1564,9 @@ export async function runConclaveSession({
       if (current.conclaveState) {
         current.conclaveState = {
           ...current.conclaveState,
-          status: aborted ? 'paused' : 'failed',
+          status: aborted ? 'paused' : budgetExhausted ? 'paused_budget' : 'failed',
           blackboard: blackboard.slice(),
-          phase: aborted ? 'Paused' : 'Failed',
+          phase: aborted ? 'Paused' : budgetExhausted ? 'Paused (Budget)' : 'Failed',
           updatedAt: new Date().toISOString(),
         };
       }

@@ -21,12 +21,12 @@ function makeStubProvider(id, label, { onTurn, onDraft, turn, draft } = {}) {
     tier: 'frontier',
     available: true,
     capabilities: { tools: true, nativeTools: true },
-    async turn(args) {
-      if (turnFn) return turnFn(args);
+    async turn(...args) {
+      if (turnFn) return turnFn(...args);
       return { type: 'message', finish: 'done', text: `Reply from ${id}` };
     },
-    async draft(messages) {
-      if (draftFn) return draftFn(messages);
+    async draft(...args) {
+      if (draftFn) return draftFn(...args);
       return { type: 'message', finish: 'done', text: `## Synthesized Verdict\nFinal answer from ${id}.` };
     },
   };
@@ -182,6 +182,7 @@ test('Audit #1, #2, #4, #5, #6, #7: Tight/STOP gates, live nudges, Resume contin
     assert.ok(r2Prompts.length >= 2, 'Resumed Conclave must execute Round 2 cross-examination');
     assert.ok(r2Prompts.every(p => p.includes('prioritize offline recovery')), 'Live nudge must reach Round 2 prompts');
     assert.ok(r2Prompts.every(p => p.includes('Missing WAL fsync invariant')), 'STOP signal evidence must carry into Round 2');
+    assert.ok(lastSynthPrompt.includes('prioritize offline recovery'), 'Live nudge must be retained through final Synthesis (Audit P2)');
     assert.ok(lastSynthPrompt.includes('Autonomy Mode: TIGHT') && lastSynthPrompt.includes('Missing WAL fsync invariant'), 'Tight autonomy and STOP evidence must reach synthesis');
 
     // Audit #6: Run a SECOND Conclave in the same chat — its fork must NOT be pre-resolved as "Old choice A"
@@ -295,6 +296,216 @@ test('Audit #3 & #8: Fair 4-peer Round 2 context budget & explicit per-card mode
       assert.ok(prompt.includes('PEER_3_MARKER'), 'Round 2 prompt must include Peer 3');
       assert.ok(prompt.includes('PEER_B_MARKER'), 'Round 2 prompt must include Peer 4');
     }
+  } finally {
+    await app.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Push-Audit E2: 10 long (~1070-char) margin notes still preserve mission, final note, and all 4 peers in Round 2', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-audit-e2-'));
+  const r2Prompts = [];
+  const prov = makeStubProvider('anthropic:claude-sonnet-5-5', 'Claude Sonnet 5.5', {
+    async turn({ task }) {
+      const obj = String(task?.objective || '');
+      if (obj.includes('Round 2 (Peer Cross-Examination)')) {
+        r2Prompts.push(obj);
+        return { type: 'message', finish: 'done', text: 'Rebuttal done.' };
+      }
+      const m = obj.match(/Council Member #(\d)/);
+      const num = m ? m[1] : 'X';
+      return { type: 'message', finish: 'done', text: `E2_PEER_${num}_MARKER ` + 'analysis '.repeat(300) };
+    },
+  });
+  const app = await createApp({ dataDir: dir, auth: false, providers: new Map([[prov.id, prov]]), cliDiscovery: { probes: [] } });
+  try {
+    const root = await app.listen(0);
+    const task = await app.runtime.createTask({
+      title: 'Long Directives Budget Test',
+      objective: 'Seed',
+      workspace: dir,
+      workspaceKind: 'conversation',
+      providers: [prov.id],
+    });
+    const taskId = task.id;
+    app.runtime.store.updateTask(taskId, c => { c.status = 'waiting_input'; return c; });
+    await fetch(`${root}/api/tasks/${taskId}/conclave/autonomy`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({ level: 'sovereign' }),
+    });
+    for (let i = 1; i <= 10; i++) {
+      const tag = i === 10 ? 'FINAL_NOTE_MARKER ' : `NOTE_${i} `;
+      await fetch(`${root}/api/tasks/${taskId}/conclave/margin-note`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+        body: JSON.stringify({ sectionId: `sec-${i}`, workerId: 'explore', text: tag + 'constraint '.repeat(96) }),
+      });
+    }
+    await runConclaveSession({
+      runtime: app.runtime,
+      taskId,
+      mission: 'MISSION_ANCHOR_E2 compare 4 distributed storage engines',
+      agents: ['explore', 'analyst', 'reviewer', 'strategist'],
+      mode: 'debate',
+      recordUserMessage: true,
+    });
+    assert.equal(r2Prompts.length, 4);
+    for (const p of r2Prompts) {
+      assert.ok(p.includes('MISSION_ANCHOR_E2'), 'Mission anchor must survive long directives');
+      assert.ok(p.includes('FINAL_NOTE_MARKER'), 'Final margin note must survive compaction');
+      assert.ok(p.includes('E2_PEER_1_MARKER'), 'Peer 1 must survive');
+      assert.ok(p.includes('E2_PEER_2_MARKER'), 'Peer 2 must survive');
+      assert.ok(p.includes('E2_PEER_3_MARKER'), 'Peer 3 must survive');
+      assert.ok(p.includes('E2_PEER_4_MARKER'), 'Peer 4 must survive');
+    }
+  } finally {
+    await app.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Push-Audit E1, E3, E4, E5: Crash/Budget Resume, partial-round dedup, and all-failed phantom council cleanup', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-audit-e1345-'));
+  let exploreCalls = 0;
+  let reviewerCalls = 0;
+  let synthCalls = 0;
+  let blockReviewer = true;
+  let failAll = false;
+
+  const prov = makeStubProvider('anthropic:claude-sonnet-5-5', 'Claude Sonnet 5.5', {
+    async turn({ task }, opts) {
+      if (failAll) return { type: 'error', finish: 'error', error: { message: 'provider down' } };
+      const obj = String(task?.objective || '');
+      if (obj.includes('Specialist #1') || obj.includes('(explore)')) {
+        exploreCalls += 1;
+        return { type: 'message', finish: 'done', text: 'Explore completed once.' };
+      }
+      reviewerCalls += 1;
+      if (blockReviewer) {
+        await new Promise((resolve, reject) => {
+          const onAbort = () => reject(Object.assign(new Error('aborted'), { code: 'cancelled' }));
+          if (opts?.signal?.aborted) return onAbort();
+          opts?.signal?.addEventListener?.('abort', onAbort, { once: true });
+        });
+      }
+      return { type: 'message', finish: 'done', text: 'Reviewer completed on resume.' };
+    },
+    async draft() {
+      if (failAll) return { type: 'error', finish: 'error', error: { message: 'synth down' } };
+      synthCalls += 1;
+      return { type: 'message', finish: 'done', text: '## Final Verdict\nSynthesized cleanly.' };
+    },
+  });
+
+  const app = await createApp({ dataDir: dir, auth: false, providers: new Map([[prov.id, prov]]), cliDiscovery: { probes: [] } });
+  try {
+    const root = await app.listen(0);
+    // E3: Partial-round Stop -> Resume must NOT re-run Explore or duplicate blackboard entries
+    const tE3 = await app.runtime.createTask({
+      title: 'Partial Round Resume',
+      objective: 'Seed',
+      workspace: dir,
+      workspaceKind: 'conversation',
+      providers: [prov.id],
+    });
+    app.runtime.store.updateTask(tE3.id, c => { c.status = 'waiting_input'; return c; });
+    const ac = new AbortController();
+    const pE3 = runConclaveSession({
+      runtime: app.runtime,
+      taskId: tE3.id,
+      mission: 'Parallel partial resume test',
+      agents: ['explore', 'reviewer'],
+      mode: 'parallel',
+      recordUserMessage: true,
+      signal: ac.signal,
+    }).catch(() => null);
+    for (let i = 0; i < 100 && (exploreCalls < 1 || reviewerCalls < 1); i++) await new Promise(r => setTimeout(r, 15));
+    await new Promise(r => setTimeout(r, 35)); // let Explore checkpoint its completion
+    ac.abort();
+    await pE3;
+    assert.equal(exploreCalls, 1);
+
+    // E1: Simulate server crash leaving durable conclaveState.status === 'running' while task is 'paused'
+    app.runtime.store.updateTask(tE3.id, c => {
+      c.status = 'paused';
+      c.conclaveState = { ...c.conclaveState, status: 'running' };
+      return c;
+    });
+    blockReviewer = false;
+    const resE3 = await fetch(`${root}/api/tasks/${tE3.id}/resume`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(resE3.status, 200);
+    for (let i = 0; i < 80; i++) {
+      if (app.runtime.getTask(tE3.id).status === 'completed') break;
+      await new Promise(r => setTimeout(r, 40));
+    }
+    assert.equal(app.runtime.getTask(tE3.id).status, 'completed');
+    assert.equal(exploreCalls, 1, 'Completed Explore must NOT run a second time on partial-round Resume (E3)');
+    assert.equal(synthCalls, 1, 'Crash-recovered Conclave must resume through synthesis (E1)');
+    const bbE3 = app.runtime.getTask(tE3.id).conclaveState.blackboard;
+    assert.equal(bbE3.length, 2, `Expected exactly 2 unique blackboard entries, got ${bbE3.length}`);
+
+    // E4: Budget exhaustion -> paused_budget -> Resume with increaseBudget continues Conclave synthesis
+    const tE4 = await app.runtime.createTask({
+      title: 'Budget Resume',
+      objective: 'Seed',
+      workspace: dir,
+      workspaceKind: 'conversation',
+      providers: [prov.id],
+      policy: { maxCalls: 2 },
+    });
+    app.runtime.store.updateTask(tE4.id, c => { c.status = 'waiting_input'; return c; });
+    await runConclaveSession({
+      runtime: app.runtime,
+      taskId: tE4.id,
+      mission: 'Budget exhaust test',
+      agents: ['explore', 'reviewer'],
+      mode: 'parallel',
+      recordUserMessage: true,
+    }).catch(() => null);
+    assert.equal(app.runtime.getTask(tE4.id).status, 'paused_budget');
+    assert.equal(app.runtime.getTask(tE4.id).conclaveState.status, 'paused_budget');
+
+    const prevSynth = synthCalls;
+    const resE4 = await fetch(`${root}/api/tasks/${tE4.id}/resume`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({ increaseBudget: true }),
+    });
+    assert.equal(resE4.status, 200);
+    for (let i = 0; i < 80; i++) {
+      if (app.runtime.getTask(tE4.id).status === 'completed') break;
+      await new Promise(r => setTimeout(r, 40));
+    }
+    assert.equal(app.runtime.getTask(tE4.id).status, 'completed');
+    assert.equal(synthCalls, prevSynth + 1, 'Budget-resumed Conclave must complete through synthesis (E4)');
+
+    // E5: All providers fail -> task.status === 'failed' AND conclaveState.status === 'failed' (no phantom running council)
+    failAll = true;
+    const tE5 = await app.runtime.createTask({
+      title: 'All Failed Test',
+      objective: 'Seed',
+      workspace: dir,
+      workspaceKind: 'conversation',
+      providers: [prov.id],
+    });
+    app.runtime.store.updateTask(tE5.id, c => { c.status = 'waiting_input'; return c; });
+    await runConclaveSession({
+      runtime: app.runtime,
+      taskId: tE5.id,
+      mission: 'Total failure test',
+      agents: ['explore'],
+      mode: 'parallel',
+      recordUserMessage: true,
+    });
+    assert.equal(app.runtime.getTask(tE5.id).status, 'failed');
+    assert.equal(app.runtime.getTask(tE5.id).conclaveState.status, 'failed', 'conclaveState must not stay running after total failure (E5)');
+    const steerDead = await app.runtime.queueWorkerSteer(tE5.id, 'orchestrator', 'hello?');
+    assert.equal(steerDead.target, 'note', 'Failed Conclave must not accept steers as an active conclave');
   } finally {
     await app.close();
     await fs.rm(dir, { recursive: true, force: true });

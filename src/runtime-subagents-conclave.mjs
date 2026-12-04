@@ -57,7 +57,9 @@ export class RuntimeSubagentsConclaveMixin {
       return { ok: true, target: deliveredToChild ? 'crew_worker' : 'note', workerId: cleanWorkerId, queued: 1 };
     }
     const activeConclave = this._conclaveRuns.has(taskId)
-      || ['running', 'waiting_human', 'paused'].includes(task.conclaveState?.status);
+      || (!['failed', 'cancelled', 'completed'].includes(task.status)
+        && task.conclaveState?.nextPhase !== 'done'
+        && ['waiting_human', 'paused', 'paused_budget'].includes(task.conclaveState?.status));
     if (activeConclave) {
       const steerItem = {
         id: randomUUID(),
@@ -206,7 +208,7 @@ export class RuntimeSubagentsConclaveMixin {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const task = this.getTask(taskId);
     const cs = task.conclaveState;
-    if (!cs || !['waiting_human', 'paused'].includes(cs.status)) {
+    if (!cs || cs.nextPhase === 'done' || !['waiting_human', 'paused', 'paused_budget', 'running'].includes(cs.status)) {
       throw fault('NO_CONCLAVE_TO_RESUME', 'No paused or gated Conclave run to resume.');
     }
     if (this.runs.has(taskId)) {
