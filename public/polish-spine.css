@@ -2,14 +2,14 @@
 /* G0DC0D3 Unified Calm Spine, GODMODƎ Switch, Responsive & Theme Polish */
 /* ── UX Polish Pass: Bigger Home Composer, Stop Button, Responsive & Contrast ─ */
 @media (min-width: 561px) and (min-height: 681px) {
-  .workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden):not(:has(#welcome-setup:not(.hidden))) {
-    padding-top: 24px;
-    padding-bottom: clamp(44px, 8vh, 96px);
+  .workspace:has(#welcome:not(.hidden)):not(:has(#welcome-setup:not(.hidden))) {
+    padding-top: 44px;
+    padding-bottom: 44px;
   }
-  .workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden):not(:has(#welcome-setup:not(.hidden))) #welcome {
+  .workspace:has(#welcome:not(.hidden)):not(:has(#welcome-setup:not(.hidden))) #welcome {
     margin-top: auto;
   }
-  .workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden):not(:has(#welcome-setup:not(.hidden))) .composer-shell {
+  .workspace:has(#welcome:not(.hidden)):not(:has(#welcome-setup:not(.hidden))) .composer-shell {
     margin-bottom: auto;
   }
 }
