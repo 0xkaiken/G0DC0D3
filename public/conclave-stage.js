@@ -537,24 +537,7 @@
       coords.set(wk.workerId, { x, y, angle });
     });
 
-    // Soft inter-agent latent attention web (links active peers gently)
-    if (!workers[0]?.ghost && workers.length >= 2 && !crowded) {
-      ctx.save();
-      ctx.strokeStyle = pal.isLight ? 'rgba(109, 40, 217, 0.09)' : 'rgba(167, 139, 250, 0.12)';
-      ctx.lineWidth = 1;
-      for (let i = 0; i < workers.length; i++) {
-        for (let j = i + 1; j < workers.length; j++) {
-          const pA = coords.get(workers[i].workerId);
-          const pB = coords.get(workers[j].workerId);
-          if (!pA || !pB) continue;
-          ctx.beginPath();
-          ctx.moveTo(pA.x, pA.y);
-          ctx.lineTo(pB.x, pB.y);
-          ctx.stroke();
-        }
-      }
-      ctx.restore();
-    }
+    // Removed static peer-to-peer mesh lines to keep active Stage telemetry crisp and legible.
 
     // Labeled shared-file overlap arcs between workers touching the same file
     for (const conflict of (data?.fileConflicts || [])) {
@@ -715,13 +698,14 @@
         }
         const pA = `${Math.round(src.x)},${Math.round(src.y)}`;
         const pB = `${Math.round(dst.x)},${Math.round(dst.y)}`;
-        const pairKey = pA < pB ? `${pA}<->${pB}` : `${pB}<->${pA}`;
+        const ordered = pA < pB;
+        const pairKey = ordered ? `${pA}<->${pB}` : `${pB}<->${pA}`;
         const fanIdx = pairCounts.get(pairKey) || 0;
         pairCounts.set(pairKey, fanIdx + 1);
         const fanSign = fanIdx % 2 === 0 ? 1 : -1;
         const fanCurve = fanSign * (0.24 + Math.floor(fanIdx / 2) * 0.16);
-        const dx = dst.x - src.x;
-        const dy = dst.y - src.y;
+        const dx = ordered ? (dst.x - src.x) : (src.x - dst.x);
+        const dy = ordered ? (dst.y - src.y) : (src.y - dst.y);
         const ctrlX = (src.x + dst.x) / 2 - dy * fanCurve;
         const ctrlY = (src.y + dst.y) / 2 + dx * fanCurve;
         const sigColor = sig.kind === 'stop' ? pal.coral : sig.kind === 'verified' ? pal.sage : pal.amber;

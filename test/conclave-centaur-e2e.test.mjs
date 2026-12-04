@@ -299,23 +299,65 @@ test('Conclave 4.0 Auto-Cast: multi-domain blending, balanced JSON, LLM cast, di
     const uiRes = JSON.parse((await pool.evaluate(sid, {
       expression: `(() => {
         const cards = document.querySelectorAll('#conclave-cast-room .clp-cast-card').length;
+        const modelSelects = document.querySelectorAll('#conclave-cast-room [data-cast-model]').length;
         const rosterHidden = document.getElementById('conclave-roster-row')?.classList.contains('hidden');
         const firstName = document.querySelector('#conclave-cast-room .clp-cast-name-input');
         if (firstName) {
           firstName.value = 'Edited DSP Guru';
           firstName.dispatchEvent(new Event('input', { bubbles: true }));
         }
+        const firstSel = document.querySelector('#conclave-cast-room [data-cast-model]');
+        if (firstSel && firstSel.options.length > 1) {
+          firstSel.selectedIndex = (firstSel.selectedIndex + 1) % firstSel.options.length;
+          firstSel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        document.querySelector('#conclave-cast-room [data-cast-save]')?.click();
         document.getElementById('conclave-stage-to-composer')?.click();
         const composerVal = document.getElementById('composer-input')?.value || '';
         document.getElementById('conclave-clear-cast-btn')?.click();
         const rosterRestored = !document.getElementById('conclave-roster-row')?.classList.contains('hidden');
-        return JSON.stringify({ cards, rosterHidden, composerHasEdited: composerVal.includes('Edited DSP Guru'), rosterRestored });
+        return JSON.stringify({ cards, modelSelects, rosterHidden, composerHasEdited: composerVal.includes('Edited DSP Guru'), rosterRestored });
       })()`,
     })).result);
     assert.equal(uiRes.cards, 2);
+    assert.equal(uiRes.modelSelects, 2, 'Expected per-card model switcher dropdowns when >=2 providers are connected');
     assert.equal(uiRes.rosterHidden, true, 'Roster pills must hide while Casting Room is active');
     assert.equal(uiRes.composerHasEdited, true, 'Edit in Chat must carry inline-edited cast personas into composer');
     assert.equal(uiRes.rosterRestored, true, 'Use Roster must cleanly restore Roster pills');
+
+    // Verify + Roster button persisted the promoted persona via POST /api/conclave/roster
+    await new Promise(r => setTimeout(r, 250));
+    const rosterJson = await fetch(`${root}/api/conclave/roster`).then(r => r.json());
+    const promoted = (rosterJson.agents || []).find(a => a.slug === 'dsp-kernel-architect');
+    assert.ok(promoted, 'Expected + Roster click to persist promoted cast persona to roster');
+    assert.equal(promoted.name, 'Edited DSP Guru');
+
+    // 5. Validation & malformed-JSON fallback checks
+    const badRes = await fetch(`${root}/api/conclave/cast`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({ mission: '   ' }),
+    });
+    assert.equal(badRes.status, 400, 'Empty mission must return HTTP 400');
+
+    // Temporarily return malformed JSON from draft() to verify clean heuristic fallback
+    const origDraftA = provA.draft;
+    const origDraftB = provB.draft;
+    provA.draft = async () => ({ type: 'message', finish: 'done', text: 'Not valid JSON at all [broken' });
+    provB.draft = async () => ({ type: 'message', finish: 'done', text: 'Not valid JSON at all [broken' });
+    try {
+      const fbRes = await fetch(`${root}/api/conclave/cast`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+        body: JSON.stringify({ mission: 'Audit auth security and blast radius', mode: 'debate', count: 3 }),
+      }).then(r => r.json());
+      assert.equal(fbRes.ok, true);
+      assert.equal(fbRes.source, 'heuristic', 'Malformed LLM JSON must gracefully fall back to heuristic cast');
+      assert.equal(fbRes.personas.length, 3);
+    } finally {
+      provA.draft = origDraftA;
+      provB.draft = origDraftB;
+    }
   } finally {
     await pool.closeAll();
     await app.close();

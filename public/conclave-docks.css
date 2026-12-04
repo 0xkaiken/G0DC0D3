@@ -2391,8 +2391,28 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
 
 .clp-cast-model {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-muted);
+}
+
+.clp-cast-model-select {
+  width: fit-content;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.clp-cast-model-select:hover,
+.clp-cast-model-select:focus {
+  color: var(--text);
+  border-color: var(--violet);
+  outline: none;
 }
 
 .clp-cast-card-btns {

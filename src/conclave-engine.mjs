@@ -3,6 +3,7 @@ import { discoverSubagents, runSpecialistSubagent } from './subagents.mjs';
 import { checkProviderPrivacyAllowed, DEFAULT_PRIVACY_SETTINGS } from './privacy.mjs';
 import { detectRefusal } from './routing.mjs';
 import { loadBenchmarkMatrix, matchBenchmarkEntry } from './ultra-router.mjs';
+import { providerDomainStats } from './learning.mjs';
 
 export const CONCLAVE_MODES = Object.freeze(['parallel', 'critique', 'debate']);
 
@@ -199,42 +200,68 @@ export function buildHeuristicCast(mission = '', mode = 'parallel', count = 3) {
   return { domain, personas };
 }
 
-function attachBestFitProviders(personas, runtime) {
-  if (!runtime) return personas;
+function listCastEligibleProviders(runtime) {
+  if (!runtime) return [];
   const privacy = runtime.getPrivacy?.()?.settings || DEFAULT_PRIVACY_SETTINGS;
-  const live = [...(runtime.providers?.values?.() || [])]
+  return [...(runtime.providers?.values?.() || [])]
     .filter(p => p && p.available !== false && !p.closed && p.kind !== 'scripted' && checkProviderPrivacyAllowed(p, privacy).allowed);
-  if (!live.length) return personas;
+}
+
+function attachBestFitProviders(personas, runtime) {
+  if (!runtime) {
+    return personas.map(p => ({ ...p, primarySpecialty: p.primarySpecialty || ROLE_TO_DOMAIN[p.baseRole] || 'swe_coding' }));
+  }
+  const live = listCastEligibleProviders(runtime);
+  const customBench = runtime.getRouterSettings?.()?.customBenchmarks || {};
   let matrix = null;
-  try { matrix = loadBenchmarkMatrix(); } catch {}
+  try { matrix = loadBenchmarkMatrix(customBench); } catch {}
+  let learning = null;
+  try { learning = runtime.store?.getLearning?.() || null; } catch {}
+
   const usedIds = new Set();
   const usedFamilies = new Set();
   const familyOf = (p) => String(p.id || '').split(':')[0].toLowerCase();
 
   return personas.map((persona) => {
-    if (persona.providerId) return persona;
-    const dom = ROLE_TO_DOMAIN[persona.baseRole] || 'swe_coding';
+    const dom = persona.primarySpecialty || ROLE_TO_DOMAIN[persona.baseRole] || 'swe_coding';
+    if (persona.providerId || !live.length) return { ...persona, primarySpecialty: dom };
     let best = null;
     let bestScore = -Infinity;
     for (const prov of live) {
       const entry = matrix ? matchBenchmarkEntry(prov, matrix) : null;
       const domainScore = Number(entry?.domains?.[dom] ?? entry?.overall ?? 70);
+      const localElo = Number(learning ? providerDomainStats(learning, dom, prov.id)?.elo : 1500) || 1500;
+      const eloBonus = Math.max(-10, Math.min(12, (localElo - 1500) / 25));
       const famBonus = usedFamilies.has(familyOf(prov)) ? 0 : 8;
       const unusedBonus = usedIds.has(prov.id) ? 0 : 12;
-      const score = domainScore + famBonus + unusedBonus;
+      const score = domainScore + eloBonus + famBonus + unusedBonus;
       if (score > bestScore) {
         bestScore = score;
         best = prov;
       }
     }
-    if (!best) return persona;
+    if (!best) return { ...persona, primarySpecialty: dom };
     usedIds.add(best.id);
     usedFamilies.add(familyOf(best));
     return {
       ...persona,
+      primarySpecialty: dom,
       providerId: best.id,
       modelLabel: best.label || best.model || best.id,
     };
+  });
+}
+
+function rankCastingCandidates(candidates, runtime) {
+  const customBench = runtime?.getRouterSettings?.()?.customBenchmarks || {};
+  let matrix = null;
+  try { matrix = loadBenchmarkMatrix(customBench); } catch {}
+  return [...candidates].sort((a, b) => {
+    const ea = matrix ? matchBenchmarkEntry(a, matrix) : null;
+    const eb = matrix ? matchBenchmarkEntry(b, matrix) : null;
+    const sa = Number(ea?.speed ?? 75) + Number(ea?.domains?.swe_coding ?? ea?.overall ?? 70) * 0.45;
+    const sb = Number(eb?.speed ?? 75) + Number(eb?.domains?.swe_coding ?? eb?.overall ?? 70) * 0.45;
+    return sb - sa;
   });
 }
 
@@ -246,11 +273,15 @@ export async function castConclavePersonas({ runtime, mission, mode = 'parallel'
   const n = Math.max(2, Math.min(4, Number(count) || 3));
   const cleanMode = CONCLAVE_MODES.includes(String(mode || '').toLowerCase()) ? String(mode).toLowerCase() : 'parallel';
   const heuristic = buildHeuristicCast(cleanMission, cleanMode, n);
+  const liveProviders = listCastEligibleProviders(runtime);
+  const availableProviders = liveProviders.map(p => ({ id: p.id, label: p.label || p.model || p.id }));
 
   if (useModel && runtime) {
     const privacy = runtime.getPrivacy?.()?.settings || DEFAULT_PRIVACY_SETTINGS;
-    const candidates = [...(runtime.providers?.values?.() || [])]
-      .filter(p => p && p.available !== false && !p.closed && p.kind !== 'scripted' && typeof p.draft === 'function' && checkProviderPrivacyAllowed(p, privacy).allowed);
+    const candidates = rankCastingCandidates(
+      liveProviders.filter(p => typeof p.draft === 'function'),
+      runtime
+    );
     const caster = candidates[0];
     if (caster) {
       const castController = new AbortController();
@@ -289,6 +320,7 @@ export async function castConclavePersonas({ runtime, mission, mode = 'parallel'
               domain: heuristic.domain,
               mode: cleanMode,
               personas: attachBestFitProviders(normalized.slice(0, n), runtime),
+              availableProviders,
             };
           }
         }
@@ -307,6 +339,7 @@ export async function castConclavePersonas({ runtime, mission, mode = 'parallel'
     domain: heuristic.domain,
     mode: cleanMode,
     personas: attachBestFitProviders(heuristic.personas, runtime),
+    availableProviders,
   };
 }
 
@@ -645,7 +678,7 @@ function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = 
     return [
       `You are an INDEPENDENT ANALYST & CRITIC (${name}) in Round 1 of a Draft & Critique Conclave.`,
       ...personaPart,
-      `Before seeing the lead draft, independently map the critical requirements, edge cases, failure modes, and acceptance criteria from your specialty (${spec.lens || spec.description || spec.name}) so your Round 2 critique is anchored in first principles.`,
+      `Before seeing the lead draft, independently map the critical requirements, edge cases, failure modes, and acceptance criteria from your specialty (${sanitizePersonaLine(spec.lens || spec.description || spec.name, 220)}) so your Round 2 critique is anchored in first principles.`,
       DECISION_FORK_RULE,
       ...dirPart,
       `Mission:\n${mission}`,
@@ -671,7 +704,7 @@ function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = 
   return [
     `You are Specialist #${index + 1} of ${total} (${name}) in a Parallel Squad Conclave.`,
     ...personaPart,
-    `Own your discipline's slice of the mission (${spec.lens || spec.description || spec.name}) and deliver concrete, ready-to-integrate work — cite exact file paths/line numbers if inspecting a workspace, or concrete numbers/plans/drafts for analytical & writing missions.`,
+    `Own your discipline's slice of the mission (${sanitizePersonaLine(spec.lens || spec.description || spec.name, 220)}) and deliver concrete, ready-to-integrate work — cite exact file paths/line numbers if inspecting a workspace, or concrete numbers/plans/drafts for analytical & writing missions.`,
     DECISION_FORK_RULE,
     ...dirPart,
     `Mission:\n${mission}`,

@@ -9,6 +9,7 @@
   let launchReasonLabel = '';
   let launchTeam = new Set(['explore', 'builder', 'reviewer']);
   let castPersonas = [];
+  let castProviders = [];
   let castSource = '';
   let castBusy = false;
   let activeTemplateId = null;
@@ -274,6 +275,21 @@
       </section>
     `;
 
+    dock.addEventListener('change', (e) => {
+      const modelSel = e.target.closest('[data-cast-model]');
+      if (modelSel) {
+        const slug = modelSel.dataset.castModel;
+        const p = castPersonas.find(item => item.slug === slug);
+        if (p) {
+          const nextId = String(modelSel.value || '').trim();
+          const picked = castProviders.find(pr => pr.id === nextId);
+          p.providerId = nextId || null;
+          p.modelLabel = picked?.label || nextId || p.baseRole;
+        }
+        return;
+      }
+    });
+
     dock.addEventListener('input', (e) => {
       const castEdit = e.target.closest('[data-cast-edit]');
       if (castEdit) {
@@ -502,6 +518,21 @@
       if (e.target.id === 'pb-secondary') { builderDraft.secondarySpecialty = e.target.value; refreshBuilderStats(); return; }
       if (e.target.id === 'pb-autonomy') { builderDraft.autonomy = e.target.value; return; }
       if (e.target.id === 'pb-effort') { builderDraft.effort = e.target.value; return; }
+    });
+
+    dock.addEventListener('change', (e) => {
+      const modelSel = e.target.closest('[data-cast-model]');
+      if (modelSel) {
+        const slug = modelSel.dataset.castModel;
+        const p = castPersonas.find(item => item.slug === slug);
+        if (p) {
+          const nextId = String(modelSel.value || '').trim();
+          const picked = castProviders.find(pr => pr.id === nextId);
+          p.providerId = nextId || null;
+          p.modelLabel = picked?.label || nextId || p.baseRole;
+        }
+        return;
+      }
     });
 
     dock.addEventListener('input', (e) => {
@@ -1401,6 +1432,7 @@
         throw new Error(json.error || 'Could not cast personas.');
       }
       castPersonas = json.personas;
+      castProviders = Array.isArray(json.availableProviders) ? json.availableProviders : [];
       castSource = json.source === 'llm' ? 'AI-Cast' : 'Domain-Cast';
       renderCastRoom();
       renderLaunchpadControls(castSource);
@@ -1414,16 +1446,6 @@
     }
   }
 
-  const ROLE_SPECIALTY_MAP = {
-    designer: 'frontend_ui',
-    reviewer: 'security_research',
-    analyst: 'math_reasoning',
-    explore: 'long_context',
-    strategist: 'creative_writing',
-    builder: 'swe_coding',
-    uncensored: 'creative_writing',
-  };
-
   async function promoteCastPersonaToRoster(slug) {
     const persona = castPersonas.find(p => p.slug === slug);
     if (!persona) return;
@@ -1435,7 +1457,7 @@
           slug: persona.slug,
           name: persona.name,
           sigil: cleanSigil(persona.sigil, '◈'),
-          primarySpecialty: ROLE_SPECIALTY_MAP[persona.baseRole] || 'swe_coding',
+          primarySpecialty: persona.primarySpecialty || 'swe_coding',
           providerId: persona.providerId || 'auto',
           instructions: [persona.stance, persona.lens ? `Craft lens: ${persona.lens}.` : '', persona.veto ? `Veto trigger: ${persona.veto}.` : ''].filter(Boolean).join(' '),
         }),
@@ -1479,7 +1501,9 @@
               <span class="clp-cast-sigil" aria-hidden="true">${esc(cleanSigil(p.sigil, '◈'))}</span>
               <div class="clp-cast-ident">
                 <input type="text" class="clp-cast-name-input" value="${esc(p.name)}" maxlength="64" data-cast-slug="${esc(p.slug)}" data-cast-edit="name" aria-label="Persona title" />
-                <span class="clp-cast-model">${esc(p.modelLabel ? shortModel(p.modelLabel) : p.baseRole)}</span>
+                ${castProviders.length > 1
+                  ? `<select class="clp-cast-model-select" data-cast-model="${esc(p.slug)}" aria-label="Model for ${esc(p.name)}">${castProviders.map(pr => `<option value="${esc(pr.id)}" ${pr.id === p.providerId ? 'selected' : ''}>${esc(shortModel(pr.label))}</option>`).join('')}</select>`
+                  : `<span class="clp-cast-model">${esc(p.modelLabel ? shortModel(p.modelLabel) : p.baseRole)}</span>`}
               </div>
               <div class="clp-cast-card-btns">
                 <button type="button" class="clp-cast-icon" data-cast-save="${esc(p.slug)}" title="Save to permanent Roster">+ Roster</button>
