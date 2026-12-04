@@ -309,6 +309,36 @@
         renderChamber();
         return;
       }
+      const starterBtn = e.target.closest('[data-chamber-starter]');
+      if (starterBtn) {
+        const inp = dock.querySelector('#chamber-socratic-input');
+        if (inp) {
+          inp.value = starterBtn.dataset.chamberStarter || '';
+          inp.focus();
+        }
+        return;
+      }
+      const ribNode = e.target.closest('[data-chamber-focus-sec]');
+      if (ribNode) {
+        const sid = ribNode.dataset.chamberFocusSec;
+        const secEl = dock.querySelector(`[data-chamber-section="${sid}"]`);
+        if (secEl) {
+          secEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          secEl.classList.remove('is-flash');
+          void secEl.offsetWidth;
+          secEl.classList.add('is-flash');
+        }
+        return;
+      }
+      if (e.target.closest('#chamber-reset-demo')) {
+        chamberDemoNotes = [];
+        chamberDemoResolved = new Map();
+        chamberDemoLocked = new Set();
+        chamberOpenNoteSec = null;
+        renderChamber();
+        updateChamberBadge();
+        return;
+      }
       if (e.target.closest('#conclave-new-mission-btn')) { forceShowLaunchpad = !forceShowLaunchpad; setLens('stage'); renderAll(); if (forceShowLaunchpad) document.getElementById('conclave-mission-input')?.focus(); return; }
       if (e.target.closest('#conclave-replay-toggle')) { toggleReplay(); return; }
       if (e.target.closest('[data-conclave-blind-toggle]')) {
@@ -488,6 +518,21 @@
     });
 
     dock.addEventListener('keydown', (e) => {
+      if (activeLens === 'chamber' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const tag = (e.target?.tagName || '').toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+          const num = Number(e.key);
+          if (num >= 1 && num <= 3) {
+            const firstPending = dock.querySelector('#conclave-view-chamber .chamber-dec-card:not(.is-resolved)');
+            const btns = firstPending ? [...firstPending.querySelectorAll('[data-chamber-decide]')] : [];
+            if (btns[num - 1]) {
+              e.preventDefault();
+              btns[num - 1].click();
+              return;
+            }
+          }
+        }
+      }
       if (e.key === 'Escape') {
         if (forceShowLaunchpad) {
           e.preventDefault();
@@ -1680,33 +1725,49 @@
     const autonomy = ch?.autonomy || 'balanced';
     const hasContent = sections.length > 0 || decisions.length > 0;
 
+    const autonomyMeta = {
+      tight: 'Checks in before major turns',
+      balanced: 'Pauses only for conflicts or risky actions',
+      sovereign: 'Runs end-to-end with reversible checkpoints',
+    };
     const dialHtml = `<div class="chamber-dial" role="group" aria-label="Council autonomy level">
-      ${['tight', 'balanced', 'sovereign'].map(lvl => `<button type="button" class="chamber-dial-btn${autonomy === lvl ? ' active' : ''}" data-chamber-autonomy="${lvl}" aria-pressed="${autonomy === lvl ? 'true' : 'false'}">${lvl[0].toUpperCase() + lvl.slice(1)}</button>`).join('')}
+      ${['tight', 'balanced', 'sovereign'].map(lvl => `<button type="button" class="chamber-dial-btn${autonomy === lvl ? ' active' : ''}" data-chamber-autonomy="${lvl}" aria-pressed="${autonomy === lvl ? 'true' : 'false'}" title="${esc(autonomyMeta[lvl])}">${lvl[0].toUpperCase() + lvl.slice(1)}</button>`).join('')}
     </div>`;
 
     if (!hasContent) {
       const socModes = [
-        { id: 'parallel', label: 'Diverge', hint: 'Explore distinct angles in parallel' },
-        { id: 'debate', label: 'Challenge', hint: 'Adversarial critique & red-team' },
-        { id: 'critique', label: 'Converge', hint: 'Build, audit, and synthesize' },
+        { id: 'parallel', label: 'Diverge', hint: 'Specialists explore independent angles simultaneously' },
+        { id: 'debate', label: 'Challenge', hint: 'Specialists critique and stress-test each other live' },
+        { id: 'critique', label: 'Converge', hint: 'Build, audit, and synthesize into one ready brief' },
+      ];
+      const starters = [
+        { label: 'Architecture stress-test', prompt: 'Design the optimal architecture for our current system and stress-test every failure mode.' },
+        { label: 'Deep research brief', prompt: 'Investigate tradeoffs, gather concrete evidence, and synthesize an executive recommendation on: ' },
+        { label: 'Security & edge-case audit', prompt: 'Audit our critical paths for subtle bugs, race conditions, and security edge cases.' },
       ];
       const activeHint = (socModes.find(m => m.id === chamberSocraticMode) || socModes[0]).hint;
       pane.innerHTML = `<div class="chamber-standby">
         <div class="chamber-standby-top">
           <div>
-            <h3 class="chamber-standby-title">The Chamber</h3>
-            <p class="chamber-standby-sub">One living artifact. Non-blocking margin steering. Interrupt only for executive calls.</p>
+            <h3 class="chamber-standby-title">Convene a Council</h3>
+            <p class="chamber-standby-sub">Multiple specialists co-author one living document — you steer in the margins and make only the key calls.</p>
           </div>
-          ${dialHtml}
+          <div class="chamber-dial-wrap">
+            ${dialHtml}
+            <span class="chamber-dial-caption">${esc(autonomyMeta[autonomy] || '')}</span>
+          </div>
         </div>
         <form class="chamber-socratic-form" id="chamber-socratic-form">
-          <textarea id="chamber-socratic-input" rows="3" maxlength="4000" placeholder="What should the council resolve? (e.g. Design our auth architecture and stress-test edge cases…)" aria-label="Council objective"></textarea>
+          <textarea id="chamber-socratic-input" rows="3" maxlength="4000" placeholder="What should your council resolve together?" aria-label="Council objective"></textarea>
+          <div class="chamber-starters" role="group" aria-label="Starter prompts">
+            ${starters.map(s => `<button type="button" class="chamber-starter-chip" data-chamber-starter="${esc(s.prompt)}">${esc(s.label)}</button>`).join('')}
+          </div>
           <div class="chamber-socratic-bar">
             <div class="chamber-socratic-modes" role="group" aria-label="Council shape">
               ${socModes.map(m => `<button type="button" class="chamber-soc-btn${chamberSocraticMode === m.id ? ' active' : ''}" data-chamber-socratic-mode="${m.id}" aria-pressed="${chamberSocraticMode === m.id ? 'true' : 'false'}">${m.label}</button>`).join('')}
             </div>
             <div class="chamber-socratic-actions">
-              <button type="button" class="button button-quiet" id="chamber-preview-btn">Preview Chamber</button>
+              <button type="button" class="button button-quiet" id="chamber-preview-btn">Preview Live Demo</button>
               <button type="submit" class="button button-primary clp-launch-btn">Convene</button>
             </div>
           </div>
@@ -1722,14 +1783,28 @@
       return `<span class="chamber-presence-pill${live ? ' is-live' : ''}"><span class="chamber-presence-dot" aria-hidden="true"></span>${esc(w.role || 'agent')}</span>`;
     }).join('');
 
+    // Full-screen Ambient Council Ribbon: visual specialist nodes + live epistemic connection arcs
+    const ribbonNodes = sections.slice(0, 4).map((sec, idx) => {
+      const isLocked = Boolean(sec.locked || chamberDemoLocked.has(sec.id));
+      const stateCls = isLocked ? 'is-locked' : `is-${sec.status}`;
+      const stateWord = isLocked ? 'Endorsed' : (sec.status === 'streaming' ? 'Writing…' : (sec.status === 'tension' ? 'Needs call' : 'Aligned'));
+      return `<button type="button" class="chamber-ribbon-node ${stateCls}" data-chamber-focus-sec="${esc(sec.id)}" title="Jump to ${esc(sec.heading)}">
+        <span class="chamber-ribbon-ring" aria-hidden="true"><span class="chamber-ribbon-core"></span></span>
+        <span class="chamber-ribbon-copy">
+          <strong>${esc(sec.author)}</strong>
+          <small>${esc(shortModel(sec.modelLabel))} · ${esc(stateWord)}</small>
+        </span>
+      </button>${idx < Math.min(sections.length, 4) - 1 ? `<span class="chamber-ribbon-arc${sec.status === 'tension' ? ' is-tension' : ''}" aria-hidden="true"></span>` : ''}`;
+    }).join('');
+
     const artifactHtml = sections.map(sec => {
       const noteOpen = chamberOpenNoteSec === sec.id;
-      const notesHtml = (sec.marginNotes || []).map(n => `<div class="chamber-margin-chip"><span class="chamber-margin-tag">Note</span><span>${esc(n.text)}</span></div>`).join('');
+      const notesHtml = (sec.marginNotes || []).map(n => `<div class="chamber-margin-chip"><span class="chamber-margin-tag">Steer</span><span>${esc(n.text)}</span></div>`).join('');
       const bodyHtml = typeof window.formatMessageBody === 'function'
         ? window.formatMessageBody(sec.content || '', true)
         : `<p>${esc(sec.content || '')}</p>`;
       const isLocked = Boolean(sec.locked || chamberDemoLocked.has(sec.id));
-      const statusLabel = isLocked ? 'Locked' : (sec.status === 'streaming' ? 'Editing live' : (sec.status === 'tension' ? 'Tension' : 'Converged'));
+      const statusLabel = isLocked ? 'Endorsed' : (sec.status === 'streaming' ? 'Writing live' : (sec.status === 'tension' ? 'Needs your call' : 'Aligned'));
       return `<article class="chamber-section is-${esc(sec.status)}${isLocked ? ' is-locked' : ''}" data-chamber-section="${esc(sec.id)}">
         <header class="chamber-sec-head">
           <div class="chamber-sec-meta">
@@ -1737,59 +1812,67 @@
             <div class="chamber-sec-sub-row"><span class="chamber-sec-author">${esc(shortModel(sec.modelLabel))}</span><span class="chamber-ep-sep" aria-hidden="true">·</span><span class="chamber-sec-state">${esc(statusLabel)}</span></div>
           </div>
           <div class="chamber-sec-actions">
-            <button type="button" class="chamber-lock-trigger${isLocked ? ' is-locked' : ''}" data-chamber-lock="${esc(sec.id)}" data-chamber-worker="${esc(sec.workerId || 'orchestrator')}" aria-pressed="${isLocked ? 'true' : 'false'}" title="${isLocked ? 'Unlock section' : 'Endorse & lock section as ground truth'}">${isLocked ? '✓ Locked' : '✓ Lock'}</button>
-            <button type="button" class="chamber-note-trigger" data-chamber-note-open="${esc(sec.id)}" aria-expanded="${noteOpen ? 'true' : 'false'}" title="Leave a non-blocking margin note to steer ${esc(sec.author)}">+ Note</button>
+            <button type="button" class="chamber-lock-trigger${isLocked ? ' is-locked' : ''}" data-chamber-lock="${esc(sec.id)}" data-chamber-worker="${esc(sec.workerId || 'orchestrator')}" aria-pressed="${isLocked ? 'true' : 'false'}" title="${isLocked ? 'Remove endorsement' : 'Endorse this section as ground truth'}">${isLocked ? '✓ Endorsed' : '✓ Endorse'}</button>
+            <button type="button" class="chamber-note-trigger" data-chamber-note-open="${esc(sec.id)}" aria-expanded="${noteOpen ? 'true' : 'false'}" title="Send a non-blocking steering note to ${esc(sec.author)}">+ Steer</button>
           </div>
         </header>
         <div class="chamber-sec-body">${bodyHtml}</div>
         ${notesHtml ? `<div class="chamber-sec-notes">${notesHtml}</div>` : ''}
         ${noteOpen ? `<form class="chamber-note-form" data-chamber-note-form="${esc(sec.id)}" data-chamber-note-worker="${esc(sec.workerId || 'orchestrator')}">
-          <input type="text" data-chamber-note-input="${esc(sec.id)}" maxlength="600" placeholder="Nudge ${esc(sec.author)} on this section… (Enter to steer)" aria-label="Margin note for ${esc(sec.heading)}">
-          <button type="submit" class="button button-primary chamber-note-send">Steer</button>
+          <input type="text" data-chamber-note-input="${esc(sec.id)}" maxlength="600" placeholder="Guide ${esc(sec.author)} on this section… (Enter to send)" aria-label="Steering note for ${esc(sec.heading)}">
+          <button type="submit" class="button button-primary chamber-note-send">Send</button>
         </form>` : ''}
       </article>`;
     }).join('');
 
+    let firstPendingSeen = false;
     const queueHtml = decisions.length
       ? decisions.map(d => {
-          const kindLabel = d.kind === 'approval' ? 'Risk Gate' : (d.kind === 'tension' ? 'Tension' : 'Taste Call');
+          const isFirstPending = !d.resolved && !firstPendingSeen;
+          if (isFirstPending) firstPendingSeen = true;
+          const kindLabel = d.kind === 'approval' ? 'Safety Check' : (d.kind === 'tension' ? 'Disagreement' : 'Direction Call');
           const optsHtml = d.resolved
-            ? `<div class="chamber-dec-resolved">Resolved · ${esc(d.resolvedChoice || 'Locked')}</div>`
-            : `<div class="chamber-dec-opts">${(d.options || []).map(o => `<button type="button" class="button ${o.danger ? 'button-danger' : (o.primary ? 'button-primary' : 'button-quiet')} chamber-dec-btn" data-chamber-decide="${esc(d.id)}" data-chamber-action="${esc(o.action || 'decide')}" data-chamber-choice="${esc(o.choice || o.label)}" data-chamber-worker="${esc(o.targetWorkerId || 'orchestrator')}" data-chamber-value="${esc(o.value || '')}" data-chamber-provider="${esc(o.providerId || '')}" data-chamber-race="${esc(o.raceId || '')}" data-chamber-wt="${esc(o.worktreeId || '')}" data-chamber-cand="${esc(o.candidateId || '')}">${esc(o.label)}</button>`).join('')}</div>`;
-          return `<article class="chamber-dec-card is-${esc(d.kind)}${d.resolved ? ' is-resolved' : ''}">
-            <div class="chamber-dec-top"><span class="chamber-dec-kind">${esc(kindLabel)}</span></div>
+            ? `<div class="chamber-dec-resolved">✓ Decided · ${esc(d.resolvedChoice || 'Locked')}</div>`
+            : `<div class="chamber-dec-opts">${(d.options || []).map((o, idx) => `<button type="button" class="button ${o.danger ? 'button-danger' : (o.primary ? 'button-primary' : 'button-quiet')} chamber-dec-btn" data-chamber-decide="${esc(d.id)}" data-chamber-action="${esc(o.action || 'decide')}" data-chamber-choice="${esc(o.choice || o.label)}" data-chamber-worker="${esc(o.targetWorkerId || 'orchestrator')}" data-chamber-value="${esc(o.value || '')}" data-chamber-provider="${esc(o.providerId || '')}" data-chamber-race="${esc(o.raceId || '')}" data-chamber-wt="${esc(o.worktreeId || '')}" data-chamber-cand="${esc(o.candidateId || '')}">${isFirstPending && idx < 3 ? `<kbd class="chamber-keycap">${idx + 1}</kbd>` : ''}<span>${esc(o.label)}</span></button>`).join('')}</div>`;
+          return `<article class="chamber-dec-card is-${esc(d.kind)}${d.resolved ? ' is-resolved' : ''}${isFirstPending ? ' is-next' : ''}">
+            <div class="chamber-dec-top"><span class="chamber-dec-kind">${esc(kindLabel)}</span>${isFirstPending ? '<span class="chamber-key-hint">Press 1 or 2</span>' : ''}</div>
             <h5 class="chamber-dec-title">${esc(d.title)}</h5>
             <p class="chamber-dec-detail">${esc(d.detail)}</p>
             ${optsHtml}
           </article>`;
         }).join('')
-      : '<div class="chamber-queue-clear"><p>All clear</p><span>Specialists are running autonomously. High-leverage forks will appear here.</span></div>';
+      : '<div class="chamber-queue-clear"><p>All clear</p><span>Your council is running autonomously. Only high-leverage calls appear here.</span></div>';
 
+    const allAligned = ep.pendingDecisions === 0 && ep.convergencePct >= 100;
     const convBucket = Math.min(100, Math.max(0, Math.round(ep.convergencePct / 10) * 10));
-    pane.innerHTML = `<div class="chamber-shell">
+    pane.innerHTML = `<div class="chamber-shell${allAligned ? ' is-all-aligned' : ''}">
       <div class="chamber-topbar">
         <div class="chamber-epistemic">
-          <span class="chamber-conv-pct">${ep.convergencePct}% converged</span>
+          <span class="chamber-conv-pct">${allAligned ? '100% aligned · Ready' : `${ep.convergencePct}% aligned`}</span>
           <span class="chamber-ep-sep" aria-hidden="true">·</span>
-          <span>${ep.tensionCount} ${ep.tensionCount === 1 ? 'tension' : 'tensions'}</span>
+          <span>${ep.pendingDecisions} ${ep.pendingDecisions === 1 ? 'open call' : 'open calls'}</span>
           ${presenceHtml ? `<span class="chamber-ep-sep" aria-hidden="true">·</span><div class="chamber-presence">${presenceHtml}</div>` : ''}
         </div>
-        ${dialHtml}
+        <div class="chamber-topbar-right">
+          ${demoMode && allAligned ? '<button type="button" class="button button-quiet chamber-reset-btn" id="chamber-reset-demo">Replay Demo</button>' : ''}
+          ${dialHtml}
+        </div>
         <div class="chamber-conv-track" aria-hidden="true"><div class="chamber-conv-fill pct-${convBucket}"></div></div>
       </div>
+      <div class="chamber-ribbon" aria-label="Active council members">${ribbonNodes}</div>
       <div class="chamber-columns">
         <div class="chamber-artifact-col">
-          <div class="chamber-col-label">Living Artifact</div>
+          <div class="chamber-col-head"><span class="chamber-col-label">Living Document</span><span class="chamber-col-sub">Hover a section to Endorse or Steer</span></div>
           <div class="chamber-artifact-list">${artifactHtml}</div>
         </div>
-        <aside class="chamber-queue-col" aria-label="Executive Decision Queue">
-          <div class="chamber-col-label">Decision Queue${ep.pendingDecisions ? ` · ${ep.pendingDecisions}` : ''}</div>
+        <aside class="chamber-queue-col" aria-label="Your Calls">
+          <div class="chamber-col-head"><span class="chamber-col-label">Your Calls${ep.pendingDecisions ? ` · ${ep.pendingDecisions}` : ''}</span><span class="chamber-col-sub">Interrupt-by-exception</span></div>
           <div class="chamber-queue-list">${queueHtml}</div>
         </aside>
       </div>
       <form class="chamber-nudge-bar" id="chamber-nudge-form" autocomplete="off">
-        <input type="text" id="chamber-nudge-input" maxlength="1000" placeholder="Nudge the entire council mid-flight without pausing…" aria-label="Nudge council mid-flight">
-        <button type="submit" class="button button-primary chamber-nudge-btn">Nudge</button>
+        <input type="text" id="chamber-nudge-input" maxlength="1000" placeholder="Nudge the whole council mid-flight without pausing anyone…" aria-label="Nudge council mid-flight">
+        <button type="submit" class="button button-primary chamber-nudge-btn">Nudge Council</button>
       </form>
     </div>`;
   }

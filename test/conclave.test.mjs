@@ -179,15 +179,21 @@ test('Conclave UI renders Stage, Cards, Timeline, Arena Race, Worker Inspector, 
         sections: document.querySelectorAll('#conclave-view-chamber .chamber-section').length,
         decisions: document.querySelectorAll('#conclave-view-chamber .chamber-dec-card').length,
         dialBtns: document.querySelectorAll('#conclave-view-chamber .chamber-dial-btn').length,
+        ribbonNodes: document.querySelectorAll('#conclave-view-chamber .chamber-ribbon-node').length,
+        keycaps: document.querySelectorAll('#conclave-view-chamber .chamber-keycap').length,
+        hasNudgeBar: Boolean(document.getElementById('chamber-nudge-input')),
         inlineStyles: document.querySelectorAll('#conclave-view-chamber [style]').length,
       }))()`,
     })).result);
     assert.equal(chamberCheck.sections, 3);
     assert.equal(chamberCheck.decisions, 2);
     assert.equal(chamberCheck.dialBtns, 3);
+    assert.equal(chamberCheck.ribbonNodes, 3);
+    assert.equal(chamberCheck.keycaps, 2);
+    assert.equal(chamberCheck.hasNudgeBar, true);
     assert.equal(chamberCheck.inlineStyles, 0);
 
-    // Open margin note on first section, submit a steer note, resolve first decision, toggle Autonomy Dial
+    // Open margin note on first section, submit a steer note, endorse a section, resolve first decision, nudge council, toggle Autonomy Dial
     await pool.act(sid, { action: 'click', selector: '[data-chamber-note-open]', waitMs: 150 }, { privacy: { localOnly: false } });
     const chamberInteract = JSON.parse((await pool.evaluate(sid, {
       expression: `(() => {
@@ -196,16 +202,24 @@ test('Conclave UI renders Stage, Cards, Timeline, Arena Race, Worker Inspector, 
           inp.value = 'Keep this concise and verify edge cases.';
           inp.closest('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
         }
+        document.querySelector('#conclave-view-chamber [data-chamber-lock]')?.click();
         document.querySelector('#conclave-view-chamber [data-chamber-decide]')?.click();
         document.querySelector('#conclave-view-chamber [data-chamber-autonomy="sovereign"]')?.click();
+        const nudge = document.getElementById('chamber-nudge-input');
+        if (nudge) {
+          nudge.value = 'Prioritize zero-dependency simplicity.';
+          nudge.closest('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        }
         return {
           noteChips: document.querySelectorAll('#conclave-view-chamber .chamber-margin-chip').length,
+          lockedSections: document.querySelectorAll('#conclave-view-chamber .chamber-section.is-locked').length,
           resolvedCards: document.querySelectorAll('#conclave-view-chamber .chamber-dec-card.is-resolved').length,
           sovereignActive: document.querySelector('#conclave-view-chamber [data-chamber-autonomy="sovereign"]')?.classList.contains('active'),
         };
       })()`,
     })).result);
-    assert.equal(chamberInteract.noteChips, 1);
+    assert.equal(chamberInteract.noteChips, 2);
+    assert.equal(chamberInteract.lockedSections, 1);
     assert.equal(chamberInteract.resolvedCards, 1);
     assert.equal(chamberInteract.sovereignActive, true);
 

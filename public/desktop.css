@@ -2362,6 +2362,195 @@ body.is-split-view .workspace {
   font-size: .74rem;
   color: var(--muted);
 }
+.chamber-dial-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.chamber-dial-caption {
+  font-size: .69rem;
+  color: var(--muted);
+}
+.chamber-starters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chamber-starter-chip {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--line-subtle) 85%, transparent);
+  background: transparent;
+  color: var(--muted);
+  font-size: .72rem;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+.chamber-starter-chip:hover {
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--panel-raised) 60%, transparent);
+  color: var(--text);
+}
+.chamber-topbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.chamber-reset-btn {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: .72rem;
+  color: var(--muted);
+}
+.chamber-col-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.chamber-col-head .chamber-col-label {
+  margin-bottom: 0;
+}
+.chamber-col-sub {
+  font-size: .7rem;
+  color: var(--muted);
+  opacity: .72;
+}
+/* Full-screen Ambient Council Ribbon — hidden in narrow dock, revealed in expanded full-screen Chamber */
+.chamber-ribbon {
+  display: none;
+}
+.conclave-dock.is-expanded .chamber-ribbon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  padding: 14px 24px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line-subtle) 55%, transparent);
+  background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--panel-raised) 55%, transparent) 0%, transparent 72%);
+  flex-shrink: 0;
+}
+.chamber-ribbon-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px 7px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--line-subtle) 85%, transparent);
+  background: color-mix(in srgb, var(--panel) 84%, var(--bg));
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, transform 140ms ease;
+}
+.chamber-ribbon-node:hover {
+  border-color: var(--line);
+  background: var(--panel-raised);
+  transform: translateY(-1px);
+}
+.chamber-ribbon-ring {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--line) 80%, transparent);
+  flex-shrink: 0;
+}
+.chamber-ribbon-core {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.chamber-ribbon-node.is-converged .chamber-ribbon-ring,
+.chamber-ribbon-node.is-locked .chamber-ribbon-ring {
+  border-color: color-mix(in srgb, var(--lime) 60%, transparent);
+}
+.chamber-ribbon-node.is-converged .chamber-ribbon-core,
+.chamber-ribbon-node.is-locked .chamber-ribbon-core {
+  background: var(--lime);
+}
+.chamber-ribbon-node.is-tension .chamber-ribbon-ring {
+  border-color: color-mix(in srgb, var(--amber) 70%, transparent);
+}
+.chamber-ribbon-node.is-tension .chamber-ribbon-core {
+  background: var(--amber);
+}
+.chamber-ribbon-node.is-streaming .chamber-ribbon-ring {
+  border-color: color-mix(in srgb, var(--violet) 75%, transparent);
+  animation: conclavePulse 1.6s ease-in-out infinite;
+}
+.chamber-ribbon-node.is-streaming .chamber-ribbon-core {
+  background: var(--violet);
+}
+.chamber-ribbon-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.2;
+}
+.chamber-ribbon-copy strong {
+  font-size: .78rem;
+  font-weight: 560;
+  color: var(--text);
+}
+.chamber-ribbon-copy small {
+  font-size: .68rem;
+  color: var(--muted);
+}
+.chamber-ribbon-arc {
+  width: 36px;
+  height: 1px;
+  background: color-mix(in srgb, var(--line) 65%, transparent);
+  flex-shrink: 0;
+}
+.chamber-ribbon-arc.is-tension {
+  height: 1.5px;
+  background: repeating-linear-gradient(90deg, var(--amber) 0 4px, transparent 4px 8px);
+}
+.chamber-section.is-flash {
+  animation: chamberFlash 750ms ease;
+}
+@keyframes chamberFlash {
+  0% { background: color-mix(in srgb, var(--panel-raised) 85%, transparent); border-radius: 8px; }
+  100% { background: transparent; }
+}
+.chamber-dec-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chamber-key-hint {
+  font-size: .67rem;
+  color: var(--muted);
+  opacity: .72;
+}
+.chamber-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-right: 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+  font: 600 .64rem/1 var(--mono);
+  opacity: .78;
+}
+.chamber-dec-card.is-next {
+  border-color: color-mix(in srgb, var(--line) 95%, transparent);
+}
+.chamber-shell.is-all-aligned .chamber-conv-pct {
+  color: var(--lime);
+}
 .clp-auto-btn {
   height: 26px;
   min-height: 26px;
