@@ -15,6 +15,11 @@ import {
   verifyDirectoryIdentity,
   classifyBoundaryError,
 } from './workspace-grants.mjs';
+import {
+  withEphemeralArtifactServer,
+  resolvePdfOptions,
+  countPdfPages,
+} from './artifact-render.mjs';
 export { TOOLS } from './tool-schema.mjs';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -33,7 +38,7 @@ const excluded = new Set([...protectedComponents, 'dist', 'build', 'target', 'co
 const error = (code, message) => Object.assign(new Error(message), { code });
 const activeStates = new Set(['running', 'recovering', 'verifying']);
 export const READ_ONLY_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'task.history', 'memory.search', 'web.fetch', 'web.search', 'browser.snapshot', 'browser.screenshot', 'process.logs', 'mcp.list']);
-export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'task.focus', 'task.schedule', 'task.schedule.cancel', 'ui.open', 'ui.ask', 'workflow.run', 'autopilot.stop', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
+export const PLAN_MODE_TOOLS = new Set([...READ_ONLY_TOOLS, 'task.todo', 'task.focus', 'task.schedule', 'task.schedule.cancel', 'ui.open', 'artifact.render', 'ui.ask', 'workflow.run', 'autopilot.stop', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.close']);
 const challengerTools = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'task.history']);
 const mutatingFileOps = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
 const execTools = new Set(['process.run', 'process.start', 'process.logs', 'process.stop']);
@@ -1289,6 +1294,119 @@ export class Broker {
                 line,
                 title,
                 note: target === 'viewer' ? 'Opened in live Artifact Viewer.' : 'Opened in Files viewer.',
+              };
+            }
+          }
+        }
+      } else if (call.name === 'artifact.render') {
+        this.assertCurrent(taskId, epoch, signal);
+        const rawPath = String(call.args.path || '').trim();
+        const format = ['png', 'pdf', 'both'].includes(call.args.format) ? call.args.format : 'png';
+        if (!rawPath) {
+          result = { ok: false, error: { code: 'INVALID_TOOL', message: 'artifact.render requires a path to an .html, .htm, .svg, or .md file.' } };
+        } else {
+          const srcScope = await resolveTaskTargetRoot(task, rawPath, { writing: false, dataDir: this.store?.dataDir });
+          const cleanedRel = srcScope.relPath.replace(/^(?:\.\/|\/)+/, '');
+          const srcExt = path.extname(cleanedRel).toLowerCase();
+          if (!['.html', '.htm', '.svg', '.md', '.markdown'].includes(srcExt)) {
+            result = { ok: false, error: { code: 'INVALID_RENDER_SOURCE', message: `artifact.render supports .html, .htm, .svg, and .md files (got "${srcExt || 'none'}").` } };
+          } else {
+            const inspected = await scopedPath(srcScope.root, cleanedRel, { withStat: true });
+            if (!inspected?.stat || !inspected.stat.isFile()) {
+              result = { ok: false, error: { code: 'ENOENT', message: `Source artifact not found: ${rawPath}` } };
+            } else {
+              const sourceLabel = srcScope.isArtifacts ? `@artifacts/${cleanedRel}` : (srcScope.isExtra ? `@extra/${srcScope.grant.alias}/${cleanedRel}` : cleanedRel);
+              const rawStem = path.basename(cleanedRel, srcExt).replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'artifact';
+              const customOut = typeof call.args.outputPath === 'string' && call.args.outputPath.trim() ? call.args.outputPath.trim() : '';
+              const wantPdf = format === 'pdf' || format === 'both';
+              const pdfRelRequested = wantPdf ? (customOut && /\.pdf$/i.test(customOut) ? customOut : `@artifacts/${rawStem}.pdf`) : null;
+              const pngRelRequested = format === 'png'
+                ? (customOut && /\.png$/i.test(customOut) ? customOut : `@artifacts/${rawStem}-preview.png`)
+                : `@artifacts/${rawStem}-preview.png`;
+
+              if (task.planMode === true) {
+                if ((pdfRelRequested && !parseArtifactsRef(pdfRelRequested)) || !parseArtifactsRef(pngRelRequested)) {
+                  throw error('PLAN_MODE_READ_ONLY', 'In Plan Mode, artifact.render outputs must be written under @artifacts/.');
+                }
+              }
+
+              const pdfTargetScope = pdfRelRequested ? await resolveTaskTargetRoot(task, pdfRelRequested, { writing: true, dataDir: this.store?.dataDir }) : null;
+              const pngTargetScope = await resolveTaskTargetRoot(task, pngRelRequested, { writing: true, dataDir: this.store?.dataDir });
+              const pdfTarget = pdfTargetScope ? await scopedPath(pdfTargetScope.root, pdfTargetScope.relPath, { writing: true }) : null;
+              const pngTarget = await scopedPath(pngTargetScope.root, pngTargetScope.relPath, { writing: true });
+
+              const pdfOptions = wantPdf ? resolvePdfOptions({
+                paper: call.args.paper || 'letter',
+                landscape: Boolean(call.args.landscape),
+                margins: call.args.margins || 'default',
+                scale: call.args.scale ?? 1,
+              }) : null;
+
+              const rendered = await withEphemeralArtifactServer(
+                { rootDir: srcScope.root, entryRelPath: cleanedRel },
+                async ({ url }) => this.browser.renderPreviewUrl(taskId, url, {
+                  wantPng: true,
+                  wantPdf,
+                  fullPage: call.args.fullPage !== false,
+                  viewport: call.args.viewport || { width: 1280, height: 800 },
+                  waitMs: call.args.waitMs ?? 350,
+                  pdfOptions,
+                  outboundOpts: outbound || {},
+                })
+              );
+
+              let pdfPath = null;
+              let pdfBytes = null;
+              let pdfPages = null;
+              if (wantPdf && rendered.pdfBuffer && pdfTarget) {
+                await fs.mkdir(path.dirname(pdfTarget), { recursive: true });
+                await fs.writeFile(pdfTarget, rendered.pdfBuffer);
+                const cleanPdfRel = pdfTargetScope.relPath.replace(/^(?:\.\/)+/, '');
+                pdfPath = pdfTargetScope.isArtifacts ? `@artifacts/${cleanPdfRel}` : (pdfTargetScope.isExtra ? `@extra/${pdfTargetScope.grant.alias}/${cleanPdfRel}` : cleanPdfRel);
+                pdfBytes = rendered.pdfBuffer.byteLength;
+                pdfPages = countPdfPages(rendered.pdfBuffer);
+              }
+
+              let previewPath = null;
+              let previewBytes = null;
+              let visualAttached = false;
+              if (rendered.pngBuffer && rendered.pngBuffer.byteLength > 0) {
+                await fs.mkdir(path.dirname(pngTarget), { recursive: true });
+                await fs.writeFile(pngTarget, rendered.pngBuffer);
+                const cleanPngRel = pngTargetScope.relPath.replace(/^(?:\.\/)+/, '');
+                previewPath = pngTargetScope.isArtifacts ? `@artifacts/${cleanPngRel}` : (pngTargetScope.isExtra ? `@extra/${pngTargetScope.grant.alias}/${cleanPngRel}` : cleanPngRel);
+                previewBytes = rendered.pngBuffer.byteLength;
+                if (previewBytes <= 2 * 1024 * 1024) {
+                  const list = this.readImageObs.get(taskId) || [];
+                  list.push({ dataUrl: `data:image/png;base64,${rendered.pngBuffer.toString('base64')}`, mediaType: 'image/png' });
+                  if (list.length > 2) list.shift();
+                  this.readImageObs.set(taskId, list);
+                  visualAttached = true;
+                }
+              }
+
+              const openedInViewer = Boolean(call.args.openInViewer);
+              const noteParts = [];
+              if (pdfPath) noteParts.push(`Exported ${pdfPages}-page PDF to ${pdfPath} (${pdfBytes} bytes).`);
+              if (previewPath) noteParts.push(`Saved rendered preview PNG to ${previewPath} (${previewBytes} bytes).`);
+              if (visualAttached) noteParts.push('Preview image attached to your next turn’s visual observations for layout inspection.');
+              if (rendered.layout.overflowPx > 4) noteParts.push(`Warning: horizontal overflow of +${rendered.layout.overflowPx}px detected.`);
+              if (rendered.layout.brokenImages.length) noteParts.push(`Warning: ${rendered.layout.brokenImages.length} broken image(s).`);
+              if (rendered.layout.consoleErrors.length) noteParts.push(`Warning: ${rendered.layout.consoleErrors.length} console error(s).`);
+
+              result = {
+                ok: true,
+                sourcePath: sourceLabel,
+                format,
+                pdfPath,
+                pdfBytes,
+                pdfPages,
+                previewPath,
+                previewBytes,
+                visualAttached,
+                openedInViewer,
+                layout: rendered.layout,
+                note: noteParts.join(' '),
               };
             }
           }

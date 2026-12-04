@@ -669,6 +669,11 @@ export class RuntimeTurnsMixin {
           turnObservations.push({ call, result, hash: hashToolObservation(call, result) });
           if (call.name === 'ui.open' && result?.ok) {
             this._emitStream(id, { type: 'ui.open', target: result.target, path: result.path || null, line: result.line || null, url: result.url || null, title: result.title || result.opened || '' });
+          } else if (call.name === 'artifact.render' && result?.ok && result.openedInViewer) {
+            const viewPath = result.pdfPath || result.previewPath || result.sourcePath;
+            if (viewPath) {
+              this._emitStream(id, { type: 'ui.open', target: 'viewer', path: viewPath, line: null, url: null, title: viewPath });
+            }
           }
           if (call.name === 'check.run' && result?.status === 'pass') turnCheckPassed = true;
           if (['repo.write', 'repo.patch', 'repo.delete', 'repo.move', 'process.run'].includes(call.name) && result?.ok) writes = true;

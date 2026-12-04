@@ -26,6 +26,7 @@ import { loadProviderReferences } from './provider-references.mjs';
 import { inspectPrompt, PERSONAS } from './prompts.mjs';
 import { createGitPatch } from './patch-export.mjs';
 import { MAX_TEXT_FILE_BYTES, TOOLS, readBoundedFile, scopedPath } from './broker.mjs';
+import { resolvePdfOptions } from './artifact-render.mjs';
 import { createSession } from './session.mjs';
 import { redactDiagnostics, environmentSecrets, classifyProviderZdr } from './privacy.mjs';
 import { classifyModel, MODEL_SORT_MODES } from './model-groups.mjs';
@@ -310,7 +311,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if (isPreviewGet) {
         const pm = url.pathname.match(/^\/preview\/([a-f0-9]{32})(?:\/(.*))?$/);
         if (!pm) return send(res, 404, { error: 'Unknown preview route.' });
-        return await previews.serve(pm[1], pm[2] || '', res, req.headers.host);
+        return await previews.serve(pm[1], pm[2] || '', res, req.headers.host, url.searchParams);
       }
       if (hasValidVizToken) {
         const vizId = decodeURIComponent(vizGetMatch[1]);
@@ -555,6 +556,46 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if(req.method==='POST' && url.pathname==='/api/preview/session') {
         const body=await readBody(req, 1200 * 1024);
         return send(res,201,await previews.createSession(body));
+      }
+      if(req.method==='POST' && url.pathname==='/api/preview/export') {
+        const body=await readBody(req, 64 * 1024);
+        const token = typeof body.token === 'string' && /^[a-f0-9]{32}$/i.test(body.token) ? body.token : '';
+        const format = body.format === 'png' ? 'png' : 'pdf';
+        if (!token) throw Object.assign(new Error('Valid preview session token required.'), { status: 400, code: 'INVALID_PREVIEW_TOKEN' });
+        const meta = previews.getSessionMeta(token);
+        if (!meta) throw Object.assign(new Error('Preview session expired or not found.'), { status: 404, code: 'PREVIEW_NOT_FOUND' });
+        if (meta.mediaKind === 'pdf') {
+          throw Object.assign(new Error('This preview is already a PDF — use Save to download it directly.'), { status: 400, code: 'ALREADY_PDF' });
+        }
+        const localUrl = `http://${expectedHost}${meta.url}`;
+        const rendered = await runtime.broker.browser.renderPreviewUrl(meta.taskId || 'preview', localUrl, {
+          wantPng: format === 'png',
+          wantPdf: format === 'pdf',
+          fullPage: body.fullPage !== false,
+          viewport: body.viewport || { width: 1280, height: 800 },
+          waitMs: body.waitMs ?? 350,
+          pdfOptions: format === 'pdf' ? resolvePdfOptions({
+            paper: body.paper || 'letter',
+            landscape: Boolean(body.landscape),
+            margins: body.margins || 'default',
+            scale: body.scale ?? 1,
+          }) : null,
+          outboundOpts: runtime.outboundOptions(),
+        });
+        const buf = format === 'pdf' ? rendered.pdfBuffer : rendered.pngBuffer;
+        if (!buf || !buf.byteLength) {
+          throw Object.assign(new Error(`Failed to render ${format.toUpperCase()} export.`), { status: 500, code: 'EXPORT_FAILED' });
+        }
+        const stem = path.basename(meta.entry || 'artifact', path.extname(meta.entry || '')).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'artifact';
+        const outName = `${stem}.${format}`;
+        res.writeHead(200, {
+          'content-type': format === 'pdf' ? 'application/pdf' : 'image/png',
+          'content-disposition': `attachment; filename="${outName}"`,
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(buf);
+        return;
       }
       if(req.method==='POST' && url.pathname==='/api/attachments/extract') {
         const body=await readBody(req, 8 * 1024 * 1024);

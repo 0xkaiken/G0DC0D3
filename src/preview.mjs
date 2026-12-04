@@ -3,6 +3,7 @@ import path from 'node:path';
 import { scopedPath, readBoundedFile } from './broker.mjs';
 import { resolveTaskTargetRoot } from './workspace-grants.mjs';
 import { injectIntoHtmlHead } from './html-utils.mjs';
+import { renderMarkdownToHtml, wrapSvgAsHtml, wrapImageAsHtml } from './artifact-render.mjs';
 
 const MAX_SESSIONS = 32;
 const SESSION_TTL_MS = 60 * 60 * 1000;
@@ -12,6 +13,9 @@ const MAX_SNIPPET_BYTES = 512 * 1024;
 const MIME_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
   '.htm': 'text/html; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.markdown': 'text/markdown; charset=utf-8',
+  '.pdf': 'application/pdf',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
   '.cjs': 'text/javascript; charset=utf-8',
@@ -33,6 +37,19 @@ const MIME_TYPES = Object.freeze({
   '.txt': 'text/plain; charset=utf-8',
   '.wasm': 'application/wasm'
 });
+
+const PREVIEW_ENTRY_RE = /\.(?:html?|svg|md|markdown|pdf|png|jpe?g|gif|webp)$/i;
+const IMAGE_ENTRY_RE = /\.(?:png|jpe?g|gif|webp)$/i;
+const MARKDOWN_ENTRY_RE = /\.(?:md|markdown)$/i;
+
+export function classifyPreviewMediaKind(entryName = '') {
+  const ext = path.extname(String(entryName || '')).toLowerCase();
+  if (ext === '.pdf') return 'pdf';
+  if (ext === '.md' || ext === '.markdown') return 'markdown';
+  if (ext === '.svg') return 'svg';
+  if (IMAGE_ENTRY_RE.test(ext)) return 'image';
+  return 'html';
+}
 
 export const PREVIEW_CSP = "sandbox allow-scripts allow-pointer-lock allow-modals; default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'none'; frame-ancestors 'self'";
 
@@ -71,11 +88,6 @@ function buildConsoleBridge(token) {
 
 export function injectPreviewBridge(html, token) {
   return injectIntoHtmlHead(html, buildConsoleBridge(token));
-}
-
-function wrapSvgAsHtml(svg, title = 'SVG Preview') {
-  const safeTitle = String(title).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${safeTitle}</title><style>html,body{margin:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#111315;color:#e5e7eb;overflow:auto;padding:12px;box-sizing:border-box}svg{display:block;max-width:100%;max-height:100%;height:auto}svg:not([width]){width:min(94vw,100%);height:auto}</style></head><body>${svg}</body></html>`;
 }
 
 export function createPreviewRegistry(runtime) {
@@ -117,16 +129,17 @@ export function createPreviewRegistry(runtime) {
       if (!chosen) throw Object.assign(new Error('No HTML or SVG file found in this workspace to preview.'), { status: 400, code: 'NO_PREVIEW_ENTRY' });
       const targetScope = await resolveTaskTargetRoot(task, chosen, { writing: false, dataDir: runtime.store?.dataDir });
       const cleanRel = targetScope.relPath.replace(/^(?:\.\/|\/)+/, '');
-      if (!cleanRel || !/\.(?:html?|svg)$/i.test(cleanRel) || cleanRel.split('/').some(seg => seg.startsWith('.'))) {
-        throw Object.assign(new Error('Workspace preview entry must be a non-hidden HTML or SVG file.'), { status: 400, code: 'INVALID_PREVIEW_ENTRY' });
+      if (!cleanRel || !PREVIEW_ENTRY_RE.test(cleanRel) || cleanRel.split('/').some(seg => seg.startsWith('.'))) {
+        throw Object.assign(new Error('Workspace preview entry must be a non-hidden HTML, SVG, Markdown, PDF, or image file.'), { status: 400, code: 'INVALID_PREVIEW_ENTRY' });
       }
       await scopedPath(targetScope.root, cleanRel);
       const extraAlias = targetScope.isExtra ? targetScope.grant.alias : null;
       const isArtifacts = Boolean(targetScope.isArtifacts);
-      remember(token, { kind: 'workspace', taskId: task.id, workspace: targetScope.root, extraAlias, isArtifacts, entry: cleanRel, createdAt: Date.now() });
+      const mediaKind = classifyPreviewMediaKind(cleanRel);
+      remember(token, { kind: 'workspace', mediaKind, taskId: task.id, workspace: targetScope.root, extraAlias, isArtifacts, entry: cleanRel, createdAt: Date.now() });
       const encodedPath = cleanRel.split('/').map(encodeURIComponent).join('/');
       const entryLabel = isArtifacts ? `@artifacts/${cleanRel}` : (extraAlias ? `@extra/${extraAlias}/${cleanRel}` : cleanRel);
-      return { token, url: `/preview/${token}/${encodedPath}`, entry: entryLabel, kind: 'workspace' };
+      return { token, url: `/preview/${token}/${encodedPath}`, entry: entryLabel, kind: 'workspace', mediaKind };
     }
     if (files && typeof files === 'object' && !Array.isArray(files)) {
       const map = new Map();
@@ -149,10 +162,11 @@ export function createPreviewRegistry(runtime) {
       const cleanEntry = typeof entry === 'string' ? entry.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '') : '';
       const chosen = (cleanEntry && map.has(cleanEntry))
         ? cleanEntry
-        : (keys.find(k => /^index\.html?$/i.test(k)) || keys.find(k => /\.(?:html?|svg)$/i.test(k)) || keys[0]);
-      remember(token, { kind: 'bundle', files: map, entry: chosen, createdAt: Date.now() });
+        : (keys.find(k => /^index\.html?$/i.test(k)) || keys.find(k => /\.(?:html?|svg|md|markdown)$/i.test(k)) || keys[0]);
+      const mediaKind = classifyPreviewMediaKind(chosen);
+      remember(token, { kind: 'bundle', mediaKind, files: map, entry: chosen, createdAt: Date.now() });
       const encodedPath = chosen.split('/').map(encodeURIComponent).join('/');
-      return { token, url: `/preview/${token}/${encodedPath}`, entry: chosen, files: keys, kind: 'bundle' };
+      return { token, url: `/preview/${token}/${encodedPath}`, entry: chosen, files: keys, kind: 'bundle', mediaKind };
     }
     if (typeof html !== 'string' || !html.trim()) {
       throw Object.assign(new Error('Provide html content, files bundle, or a taskId to preview.'), { status: 400, code: 'INVALID_PREVIEW' });
@@ -162,12 +176,32 @@ export function createPreviewRegistry(runtime) {
     }
     const cleanName = typeof name === 'string' && name.trim() ? name.trim().replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) : 'preview.html';
     const isSvg = /\.svg$/i.test(cleanName) || /^\s*(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(html);
-    const bodyHtml = isSvg ? wrapSvgAsHtml(html, cleanName) : html;
-    remember(token, { kind: 'snippet', html: bodyHtml, name: cleanName, createdAt: Date.now() });
-    return { token, url: `/preview/${token}/${encodeURIComponent(cleanName)}`, entry: cleanName, kind: 'snippet' };
+    const isMd = !isSvg && MARKDOWN_ENTRY_RE.test(cleanName);
+    const mediaKind = isSvg ? 'svg' : (isMd ? 'markdown' : 'html');
+    const bodyHtml = isSvg ? wrapSvgAsHtml(html, cleanName) : (isMd ? renderMarkdownToHtml(html, { title: cleanName }) : html);
+    remember(token, { kind: 'snippet', mediaKind, html: bodyHtml, name: cleanName, entry: cleanName, createdAt: Date.now() });
+    return { token, url: `/preview/${token}/${encodeURIComponent(cleanName)}`, entry: cleanName, kind: 'snippet', mediaKind };
   }
 
-  async function serve(token, rawRelPath, res, host = null) {
+  function getSessionMeta(token) {
+    const record = sessions.get(token);
+    if (!record || Date.now() - (record.lastAccessAt || record.createdAt || 0) > SESSION_TTL_MS) {
+      if (record) sessions.delete(token);
+      return null;
+    }
+    const entry = record.entry || record.name || 'preview.html';
+    const encodedPath = entry.split('/').map(encodeURIComponent).join('/');
+    return {
+      token,
+      kind: record.kind,
+      mediaKind: record.mediaKind || classifyPreviewMediaKind(entry),
+      taskId: record.taskId || null,
+      entry,
+      url: `/preview/${token}/${encodedPath}`,
+    };
+  }
+
+  async function serve(token, rawRelPath, res, host = null, searchParams = null) {
     const record = sessions.get(token);
     const now = Date.now();
     if (!record || now - (record.lastAccessAt || record.createdAt || 0) > SESSION_TTL_MS) {
@@ -221,6 +255,11 @@ export function createPreviewRegistry(runtime) {
       if (ext === '.svg' && relPath === record.entry) {
         res.writeHead(200, { ...commonHeaders, 'content-type': 'text/html; charset=utf-8' });
         res.end(injectPreviewBridge(wrapSvgAsHtml(content, relPath), token));
+        return;
+      }
+      if ((ext === '.md' || ext === '.markdown') && relPath === record.entry) {
+        res.writeHead(200, { ...commonHeaders, 'content-type': 'text/html; charset=utf-8' });
+        res.end(injectPreviewBridge(renderMarkdownToHtml(content, { title: path.basename(relPath) }), token));
         return;
       }
       const mime = MIME_TYPES[ext] || 'text/plain; charset=utf-8';
@@ -280,20 +319,53 @@ export function createPreviewRegistry(runtime) {
       const bytes = typeof runtime.broker?.serialize === 'function'
         ? await runtime.broker.serialize(record.taskId, readFileSafe)
         : await readFileSafe();
+      const wantRaw = searchParams?.get?.('raw') === '1';
+      const wantDownload = searchParams?.get?.('download') === '1';
+      const safeFileName = path.basename(relPath).replace(/[^A-Za-z0-9._-]+/g, '_') || 'artifact';
       if (ext === '.html' || ext === '.htm') {
         const injected = injectPreviewBridge(bytes.toString('utf8'), token);
         res.writeHead(200, { ...commonHeaders, 'content-type': 'text/html; charset=utf-8' });
         res.end(injected);
         return;
       }
-      if (ext === '.svg' && relPath === record.entry) {
+      if (ext === '.svg' && relPath === record.entry && !wantRaw && !wantDownload) {
         const injected = injectPreviewBridge(wrapSvgAsHtml(bytes.toString('utf8'), relPath), token);
         res.writeHead(200, { ...commonHeaders, 'content-type': 'text/html; charset=utf-8' });
         res.end(injected);
         return;
       }
+      if ((ext === '.md' || ext === '.markdown') && relPath === record.entry && !wantRaw && !wantDownload) {
+        const renderedMd = renderMarkdownToHtml(bytes.toString('utf8'), { title: path.basename(relPath) });
+        const injected = injectPreviewBridge(renderedMd, token);
+        res.writeHead(200, { ...commonHeaders, 'content-type': 'text/html; charset=utf-8' });
+        res.end(injected);
+        return;
+      }
+      if (IMAGE_ENTRY_RE.test(ext) && relPath === record.entry && !wantRaw && !wantDownload) {
+        const encodedEntry = relPath.split('/').map(encodeURIComponent).join('/');
+        const rawUrl = `/preview/${token}/${encodedEntry}?raw=1`;
+        const injected = injectPreviewBridge(wrapImageAsHtml(rawUrl, path.basename(relPath)), token);
+        res.writeHead(200, { ...commonHeaders, 'content-type': 'text/html; charset=utf-8' });
+        res.end(injected);
+        return;
+      }
+      if (ext === '.pdf') {
+        const pdfHeaders = {
+          'content-security-policy': "default-src 'none'; object-src 'self'; frame-ancestors 'self'",
+          'x-frame-options': 'SAMEORIGIN',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
+          'cache-control': 'no-store',
+          'content-type': 'application/pdf',
+          'content-disposition': `${wantDownload ? 'attachment' : 'inline'}; filename="${safeFileName}"`,
+        };
+        res.writeHead(200, pdfHeaders);
+        res.end(bytes);
+        return;
+      }
       const mime = MIME_TYPES[ext];
-      res.writeHead(200, { ...commonHeaders, 'content-type': mime });
+      const extraHeaders = wantDownload ? { 'content-disposition': `attachment; filename="${safeFileName}"` } : {};
+      res.writeHead(200, { ...commonHeaders, ...extraHeaders, 'content-type': mime });
       res.end(bytes);
     } catch (err) {
       const status = err?.code === 'ENOENT' ? 404 : err?.code === 'PATH_DENIED' ? 403 : 400;
@@ -306,5 +378,5 @@ export function createPreviewRegistry(runtime) {
     sessions.clear();
   }
 
-  return { createSession, serve, revokeTask, revokeAll };
+  return { createSession, getSessionMeta, serve, revokeTask, revokeAll };
 }

@@ -1673,6 +1673,136 @@ export class BrowserPool {
     });
   }
 
+  /**
+   * Render a local loopback preview/artifact URL in an isolated, ephemeral headless Chromium
+   * session to produce a PNG screenshot, a PDF via CDP Page.printToPDF, and layout telemetry.
+   * Never touches or interrupts any live interactive browser session for the task.
+   */
+  async renderPreviewUrl(taskId, localUrl, {
+    wantPng = true,
+    wantPdf = false,
+    fullPage = true,
+    viewport = { width: 1280, height: 800 },
+    waitMs = 350,
+    pdfOptions = null,
+    outboundOpts = {},
+  } = {}) {
+    let parsed;
+    try { parsed = new URL(String(localUrl || '')); }
+    catch { throw fault('INVALID_RENDER_URL', 'Artifact render requires a valid local http://127.0.0.1 URL.'); }
+    if (parsed.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(parsed.hostname)) {
+      throw fault('INVALID_RENDER_URL', 'Artifact render only allows local loopback URLs.');
+    }
+    assertBrowserUrlAllowed(parsed.toString(), outboundOpts);
+
+    const binaryPath = await findChromiumBinary();
+    if (!binaryPath) {
+      throw fault('BROWSER_UNAVAILABLE', 'No Chromium-compatible browser (Chrome, Brave, Chromium, Edge, Arc) was found. Set G0D_BROWSER_PATH to configure one.');
+    }
+
+    const vpW = Math.max(320, Math.min(2560, Math.round(Number(viewport?.width) || 1280)));
+    const vpH = Math.max(320, Math.min(2560, Math.round(Number(viewport?.height) || 800)));
+    const settleMs = Math.max(0, Math.min(5000, Math.round(Number(waitMs) || 350)));
+
+    const session = new CdpSession({
+      taskId: `${taskId || 'artifact'}:render:${Date.now()}`,
+      binaryPath,
+      viewport: { width: vpW, height: vpH },
+      headless: true,
+      getOutboundOptions: this.getOutboundOptions,
+    });
+
+    try {
+      await session.start();
+      session.consoleLogs = [];
+      await session.open({ url: parsed.toString(), waitMs: settleMs }, outboundOpts);
+      // Wait briefly for web/system fonts to finish loading so layout measurements are accurate
+      await session.send('Runtime.evaluate', {
+        expression: 'Promise.race([document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve(), new Promise(r => setTimeout(r, 1500))])',
+        awaitPromise: true,
+      }, 3000).catch(() => {});
+
+      const probeExpr = `(() => {
+        const textLen = (document.body?.innerText || '').trim().length;
+        const canvasCount = document.querySelectorAll('canvas,svg').length;
+        const brokenImages = [...document.querySelectorAll('img')]
+          .filter(i => i.complete && i.naturalWidth === 0)
+          .map(i => String(i.getAttribute('src') || 'img').slice(0, 120))
+          .slice(0, 8);
+        const scrollWidth = Math.round(document.documentElement.scrollWidth || 0);
+        const scrollHeight = Math.round(document.documentElement.scrollHeight || 0);
+        const overflowPx = Math.max(0, scrollWidth - window.innerWidth);
+        return {
+          title: String(document.title || '').slice(0, 160),
+          width: window.innerWidth,
+          height: window.innerHeight,
+          scrollWidth,
+          scrollHeight,
+          overflowPx,
+          textLen,
+          canvasCount,
+          brokenImages,
+        };
+      })()`;
+
+      const probeRes = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 5000).catch(() => null);
+      const probed = probeRes?.result?.value || {};
+      const consoleErrors = (session.consoleLogs || [])
+        .filter(l => l.level === 'error' || l.level === 'network')
+        .map(l => String(l.message || '').slice(0, 240))
+        .slice(0, 10);
+
+      let pngBuffer = null;
+      if (wantPng) {
+        const shotRes = await session.send('Page.captureScreenshot', {
+          format: 'png',
+          fromSurface: true,
+          ...(fullPage ? { captureBeyondViewport: true } : {}),
+        }, 20000);
+        pngBuffer = Buffer.from(shotRes?.data || '', 'base64');
+      }
+
+      let pdfBuffer = null;
+      if (wantPdf) {
+        const opts = pdfOptions && typeof pdfOptions === 'object' ? pdfOptions : {
+          landscape: false,
+          displayHeaderFooter: false,
+          printBackground: true,
+          preferCSSPageSize: true,
+          scale: 1,
+          paperWidth: 8.5,
+          paperHeight: 11,
+          marginTop: 0.55,
+          marginBottom: 0.55,
+          marginLeft: 0.55,
+          marginRight: 0.55,
+        };
+        const pdfRes = await session.send('Page.printToPDF', opts, 30000);
+        pdfBuffer = Buffer.from(pdfRes?.data || '', 'base64');
+      }
+
+      return {
+        ok: true,
+        pngBuffer,
+        pdfBuffer,
+        layout: {
+          title: String(probed.title || ''),
+          width: Number(probed.width) || vpW,
+          height: Number(probed.height) || vpH,
+          scrollWidth: Number(probed.scrollWidth) || vpW,
+          scrollHeight: Number(probed.scrollHeight) || vpH,
+          overflowPx: Number(probed.overflowPx) || 0,
+          textLen: Number(probed.textLen) || 0,
+          canvasCount: Number(probed.canvasCount) || 0,
+          brokenImages: Array.isArray(probed.brokenImages) ? probed.brokenImages : [],
+          consoleErrors,
+        },
+      };
+    } finally {
+      await session.close().catch(() => {});
+    }
+  }
+
   async setScreencastWatching(taskId, watching) {
     if (watching) this.screencastWatchers.add(taskId);
     else this.screencastWatchers.delete(taskId);

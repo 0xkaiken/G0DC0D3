@@ -218,7 +218,7 @@ function renderArtifactCodePane(dock) {
   if (!filesMap && artifactDockState.taskId && Array.isArray(selectedData?.files)) {
     filesMap = {};
     for (const f of selectedData.files) {
-      if (/\.(?:html?|svg|css|m?js|json)$/i.test(f.path) && typeof f.content === 'string') {
+      if (/\.(?:html?|svg|md|markdown|css|m?js|json)$/i.test(f.path) && typeof f.content === 'string') {
         filesMap[f.path] = f.content;
       }
     }
@@ -285,14 +285,24 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
     document.body.classList.add('artifact-open');
 
     const label = artifactDockState.title;
+    const mediaKind = session.mediaKind || 'html';
+    const isPdf = mediaKind === 'pdf';
+    const isImage = mediaKind === 'image';
+    const isDocument = !isPdf && !isImage;
     const bundleBadge = fileCount > 1 ? `<span class="meta-chip neutral">${fileCount} files</span>` : '';
+    const kindBadge = isPdf ? '<span class="meta-chip neutral">PDF</span>' : (mediaKind === 'markdown' ? '<span class="meta-chip neutral">MD</span>' : '');
+    const iframeTag = isPdf
+      ? `<iframe class="artifact-iframe artifact-pdf-frame" title="PDF preview of ${escapeHTML(label)}" src="${escapeHTML(session.url)}"></iframe>`
+      : `<iframe class="artifact-iframe" sandbox="allow-scripts allow-pointer-lock" title="Live preview of ${escapeHTML(label)}" src="${escapeHTML(session.url)}"></iframe>`;
     dock.innerHTML = `
       <header class="artifact-toolbar">
         <div class="artifact-title-group" title="${escapeHTML(session.entry)}">
           <span class="live-browser-dot" aria-hidden="true"></span>
           <code>${escapeHTML(label)}</code>
+          ${kindBadge}
           ${bundleBadge}
         </div>
+        ${isDocument ? `
         <div class="artifact-mode-switch" role="group" aria-label="View mode">
           <button type="button" class="artifact-mode-btn active" data-artifact-mode="preview" aria-pressed="true">Preview</button>
           <button type="button" class="artifact-mode-btn" data-artifact-mode="code" aria-pressed="false">Code</button>
@@ -301,19 +311,21 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
           <button type="button" class="live-vp-btn${artifactDockState.viewport === 'desktop' ? ' active' : ''}" data-preview-vp="desktop" aria-pressed="${artifactDockState.viewport === 'desktop'}" title="Desktop (100%)">Desktop</button>
           <button type="button" class="live-vp-btn${artifactDockState.viewport === 'tablet' ? ' active' : ''}" data-preview-vp="tablet" aria-pressed="${artifactDockState.viewport === 'tablet'}" title="Tablet (768px)">Tablet</button>
           <button type="button" class="live-vp-btn${artifactDockState.viewport === 'mobile' ? ' active' : ''}" data-preview-vp="mobile" aria-pressed="${artifactDockState.viewport === 'mobile'}" title="Mobile (390px)">Mobile</button>
-        </div>
+        </div>` : ''}
         <div class="live-browser-actions">
-          <button type="button" class="button button-quiet live-browser-btn" data-preview-qa title="Run automated Chromium QA check on Desktop &amp; Mobile viewports (console errors, overflow, broken images, a11y)">✦ Auto-QA</button>
-          <button type="button" class="button button-quiet live-browser-btn" data-preview-inspect aria-pressed="false" title="Click any element in the preview to reference it in chat">⌖ Inspect</button>
+          ${isDocument ? `<button type="button" class="button button-quiet live-browser-btn" data-preview-qa title="Run automated Chromium QA check on Desktop &amp; Mobile viewports (console errors, overflow, broken images, a11y)">✦ Auto-QA</button>` : ''}
+          ${isDocument ? `<button type="button" class="button button-quiet live-browser-btn" data-preview-inspect aria-pressed="false" title="Click any element in the preview to reference it in chat">⌖ Inspect</button>` : ''}
           <button type="button" class="button button-quiet live-browser-btn" data-preview-reload title="Reload preview">↻</button>
-          <button type="button" class="button button-quiet live-browser-btn" data-preview-download title="Download standalone file">↓ Save</button>
-          <button type="button" class="button button-quiet live-browser-btn" data-preview-console aria-expanded="false">Console · <span class="live-console-count">0</span></button>
+          ${isDocument ? `<button type="button" class="button button-quiet live-browser-btn" data-preview-export="pdf" title="Export rendered PDF via headless Chromium">↓ PDF</button>` : ''}
+          ${isDocument ? `<button type="button" class="button button-quiet live-browser-btn" data-preview-export="png" title="Export full-page PNG screenshot">↓ PNG</button>` : ''}
+          <button type="button" class="button button-quiet live-browser-btn" data-preview-download title="Download file">↓ Save</button>
+          ${isDocument ? `<button type="button" class="button button-quiet live-browser-btn" data-preview-console aria-expanded="false">Console · <span class="live-console-count">0</span></button>` : ''}
           <button type="button" class="button button-quiet live-browser-btn" data-preview-fullscreen aria-pressed="false" title="Toggle fullscreen (Esc exits)">⛶ Fullscreen</button>
           <button type="button" class="icon-button" data-preview-close aria-label="Close live preview">×</button>
         </div>
       </header>
-      <div class="artifact-stage vp-${escapeHTML(artifactDockState.viewport)}">
-        <iframe class="artifact-iframe" sandbox="allow-scripts allow-pointer-lock" title="Live preview of ${escapeHTML(label)}" src="${escapeHTML(session.url)}"></iframe>
+      <div class="artifact-stage vp-${isDocument ? escapeHTML(artifactDockState.viewport) : 'desktop'}">
+        ${iframeTag}
       </div>
       <div class="artifact-code-view hidden" role="region" aria-label="Artifact source code"></div>
       <div class="panel-splitter-h artifact-console-splitter hidden" role="separator" aria-orientation="horizontal" aria-label="Resize preview console" title="Drag to resize console · Double-click to reset" tabindex="0"></div>
@@ -527,6 +539,43 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
         iframe.addEventListener('load', () => { try { iframe.focus(); } catch {} }, { once: true });
         return;
       }
+      const exportBtn = event.target.closest('[data-preview-export]');
+      if (exportBtn) {
+        const format = exportBtn.dataset.previewExport === 'png' ? 'png' : 'pdf';
+        if (!session?.token) { toast('No active preview session to export.'); return; }
+        const origLabel = exportBtn.textContent;
+        exportBtn.disabled = true;
+        exportBtn.textContent = format === 'pdf' ? '↓ PDF…' : '↓ PNG…';
+        fetch('/api/preview/export', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+          body: JSON.stringify({ token: session.token, format, fullPage: true }),
+        }).then(async resp => {
+          if (!resp.ok) {
+            let msg = `Export failed (${resp.status})`;
+            try { const errJson = await resp.json(); if (errJson?.error) msg = typeof errJson.error === 'string' ? errJson.error : (errJson.error.message || msg); } catch {}
+            throw new Error(msg);
+          }
+          const blob = await resp.blob();
+          const safeStem = String(artifactDockState.title || 'artifact').replace(/\.[a-z0-9]+$/i, '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'artifact';
+          const outName = `${safeStem}.${format}`;
+          const dlUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = dlUrl;
+          a.download = outName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
+          toast(`Exported ${outName}`);
+        }).catch(err => {
+          toast(err?.message || `Failed to export ${format.toUpperCase()}.`);
+        }).finally(() => {
+          exportBtn.disabled = false;
+          exportBtn.textContent = origLabel;
+        });
+        return;
+      }
       if (event.target.closest('[data-preview-download]')) {
         downloadCurrentArtifact();
         return;
@@ -550,22 +599,39 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
 }
 
 function downloadCurrentArtifact() {
+  const session = artifactDockState.session;
+  const mediaKind = session?.mediaKind || 'html';
   const safeBase = String(artifactDockState.title || 'artifact').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'artifact';
+  if ((mediaKind === 'pdf' || mediaKind === 'image') && session?.url) {
+    const a = document.createElement('a');
+    a.href = mediaKind === 'image' ? `${session.url}?raw=1&download=1` : `${session.url}?download=1`;
+    a.download = safeBase;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast(`Saved ${safeBase}`);
+    return;
+  }
   let filesMap = artifactDockState.files;
   if (!filesMap && artifactDockState.taskId && Array.isArray(selectedData?.files)) {
     filesMap = {};
     for (const f of selectedData.files) {
-      if (/\.(?:html?|svg|css|m?js)$/i.test(f.path) && typeof f.content === 'string') filesMap[f.path] = f.content;
+      if (/\.(?:html?|svg|md|markdown|css|m?js)$/i.test(f.path) && typeof f.content === 'string') filesMap[f.path] = f.content;
     }
   }
   const entries = filesMap ? Object.entries(filesMap) : [];
+  const mdEntry = mediaKind === 'markdown' ? entries.find(([k]) => /\.(?:md|markdown)$/i.test(k)) : null;
   const svgEntry = entries.find(([k]) => /\.svg$/i.test(k));
   const htmlEntry = entries.find(([k]) => /\.html?$/i.test(k));
   let filename = `${safeBase}.html`;
   let mime = 'text/html;charset=utf-8';
   let output = '';
 
-  if (htmlEntry) {
+  if (mdEntry) {
+    output = mdEntry[1];
+    mime = 'text/markdown;charset=utf-8';
+    filename = /\.(?:md|markdown)$/i.test(safeBase) ? safeBase : `${safeBase}.md`;
+  } else if (htmlEntry) {
     output = htmlEntry[1];
     // Inline sibling CSS & classic JS files for a self-contained single-file download
     for (const [fname, content] of entries) {
@@ -1830,7 +1896,7 @@ function manageStream(task) {
             if (delta.target === 'file' && delta.path) {
               openInFilesTab();
             } else if (delta.target === 'viewer' && delta.path) {
-              if (/\.(?:html?|svg)$/i.test(delta.path)) {
+              if (/\.(?:html?|svg|md|markdown|pdf|png|jpe?g|gif|webp)$/i.test(delta.path)) {
                 openLivePreview({ taskId: task.id, entry: delta.path, title: delta.title || delta.path, artifactKey: `ui-open:${delta.path}` });
               } else {
                 openInFilesTab();

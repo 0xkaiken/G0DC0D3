@@ -265,7 +265,10 @@ export function buildCompactFastPlaybook(tools = []) {
     lines.push('- Host folders (~/Desktop, ~/Documents, etc.): call repo.read / repo.write directly with ~/ or absolute paths — the harness prompts the owner inline for one-click folder access.');
   }
   if (set.has('ui.open')) {
-    lines.push('- UI Viewer (ui.open): call ui.open({ target: "file"|"viewer"|"link", path|url }) whenever asked to open a file, live HTML/SVG preview, or link.');
+    lines.push('- UI Viewer (ui.open): call ui.open({ target: "file"|"viewer"|"link", path|url }) whenever asked to open a file, live HTML/SVG/Markdown/PDF/image preview, or link.');
+  }
+  if (set.has('artifact.render')) {
+    lines.push('- Visual Render & PDF Export (artifact.render): render any @artifacts/ or workspace HTML/SVG/Markdown file to a real PDF and/or full-page PNG screenshot in isolated offline Chromium (works even when shell commands are off) and inspect the attached PNG directly.');
   }
   if (set.has('task.history')) {
     lines.push('- History recall (task.history): if earlier turns were compacted, query task.history({ query }) for exact prior messages or tool outputs.');
@@ -290,7 +293,10 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, readOnly = 
     lines.push('- Conversation artifacts (@artifacts/...): write plans, reports, walkthroughs, HTML/SVG visualizations, and scratch scripts to @artifacts/<name> (always writable even in read-only live mode so the user’s repo stays clean; open via ui.open).');
   }
   if (set.has('ui.open')) {
-    lines.push('- UI Viewer (ui.open): call ui.open({ target: "file"|"viewer"|"link", path|url }) to open files, launch self-contained interactive HTML/SVG artifacts in the live viewer, or open http(s) links.');
+    lines.push('- UI Viewer (ui.open): call ui.open({ target: "file"|"viewer"|"link", path|url }) to open files, launch self-contained interactive HTML/SVG/Markdown/PDF/image artifacts in the live viewer, or open http(s) links.');
+  }
+  if (set.has('artifact.render')) {
+    lines.push('- Visual Render & PDF Export (artifact.render): write self-contained HTML, SVG, or Markdown to @artifacts/... and call artifact.render({ path, format: "png"|"pdf"|"both", openInViewer: true }) to export publication-grade PDFs (Page.printToPDF) and receive real rendered PNG screenshots directly in your visual observations — works even when shell commands are disabled and in Local-Only mode (never spawn a worktree builder just to bypass disabled commands).');
   }
   if (set.has('task.history')) {
     lines.push('- History recall (task.history): after compaction, query task.history({ query }) to retrieve exact earlier messages or tool outputs from SQLite.');
@@ -310,7 +316,7 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, readOnly = 
   if (set.has('agent.spawn')) {
     lines.push(
       set.has('agent.adopt')
-        ? '- Subagents (agent.spawn / agent.message / agent.wait / agent.adopt): spawn read_only specialists ("explore", "reviewer") or isolated writable mode="worktree" builders (background=true for parallel work; wait, steer/resume via agent.message, merge via agent.adopt).'
+        ? '- Subagents (agent.spawn / agent.message / agent.wait / agent.adopt): spawn read_only specialists ("explore", "reviewer") or isolated writable mode="worktree" builders (inherits parent shell command permissions; background=true for parallel work; wait, steer/resume via agent.message, merge via agent.adopt).'
         : '- Subagents (agent.spawn / agent.message / agent.wait): spawn read_only specialists ("explore", "reviewer") for parallel research and review (steer/resume via agent.message; write-capable worktree builders require Build Mode).'
     );
   }
