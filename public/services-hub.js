@@ -2026,7 +2026,8 @@ function renderControls(task) {
   secondary += '<button type="button" class="button button-quiet" data-copy-transcript>Copy Markdown transcript</button>';
   secondary += `<a class="button button-quiet export-link" href="/api/tasks/${encodeURIComponent(task.id)}/export" download>Export conversation</a>`;
   if (!ACTIVE.has(task.status) && !task.draining && !isCrewBusy(task)) secondary += '<button type="button" class="button button-quiet danger-menu-btn" data-purge-task title="Delete saved chat and managed workspace">Delete chat</button>';
-  controls += `<details class="task-more" ${moreOpen ? 'open' : ''}><summary aria-label="More task actions" title="More task actions">···</summary><div class="task-more-menu">${secondary}</div></details>`;
+  const moreSvg = '<svg class="task-more-ico" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>';
+  controls += `<details class="task-more" ${moreOpen ? 'open' : ''}><summary aria-label="More task actions" title="More task actions">${moreSvg}</summary><div class="task-more-menu">${secondary}</div></details>`;
   $('#task-controls').innerHTML = controls;
   $$('#task-controls button[data-action]').forEach((button) => { button.disabled = actionBusy || isCrewBusy(task) || ((task.sourceBusy || sourceActionBusy) && !['pause', 'cancel'].includes(button.dataset.action)) || (task.draining && button.dataset.action !== 'cancel') || (messageBusyTasks.has(task.id) && !['pause', 'cancel'].includes(button.dataset.action)); });
   const crewStart = $('#task-controls [data-crew-action="start"]');
