@@ -40,7 +40,7 @@
   margin-top: 17px;
 }
 .workspace:has(#welcome:not(.hidden)) .composer-toolbar {
-  padding: 6px 12px 12px;
+  padding: 9px 12px;
 }
 .composer-send.is-stop-mode {
   background: color-mix(in srgb, var(--red, #f87171) 22%, var(--panel-raised));
