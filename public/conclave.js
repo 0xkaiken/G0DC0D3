@@ -462,13 +462,14 @@
         if (typeof window.toast === 'function') window.toast(`Steered ${selectedWorkerId} (demo).`);
         return;
       }
+      const workerId = selectedWorkerId;
       const taskId = currentTaskId;
-      if (!taskId) return;
+      if (!taskId || !workerId) return;
       try {
         const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/conclave/steer`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
-          body: JSON.stringify({ workerId: selectedWorkerId, message: msg }),
+          body: JSON.stringify({ workerId, message: msg }),
         });
         const json = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(json.error || 'Failed to steer worker.');
@@ -478,8 +479,8 @@
         }
         if (typeof window.toast === 'function') {
           window.toast(json.target === 'note'
-            ? `Recorded note for ${selectedWorkerId} (worker is no longer active).`
-            : `Steer sent to ${selectedWorkerId}.`);
+            ? `Recorded note for ${workerId} (worker is no longer active).`
+            : `Steer sent to ${workerId}.`);
         }
       } catch (err) {
         if (typeof window.toast === 'function') window.toast(err.message || 'Steer failed.');
@@ -1435,7 +1436,7 @@
           <strong class="conclave-card-model">${!hideNames && window.G0DModelIcons ? window.G0DModelIcons.svg({ id: c.providerId, label: c.label }, { size: 14 }) : ''}<span>${esc(displayName)}</span></strong>
           <p class="conclave-card-meta">${fmtMs(c.durationMs)}${c.grade ? ` · Score ${c.grade.total}/15 (F${c.grade.fidelity} C${c.grade.completeness} L${c.grade.clarity})` : ''}</p>
           ${c.grade?.reason ? `<p class="conclave-card-tail">${esc(c.grade.reason)}</p>` : ''}
-          ${canCrown ? `<footer class="conclave-card-foot"><button type="button" class="button ${isCrowned ? 'button-primary' : 'button-secondary'} race-crown-btn" data-conclave-crown="${esc(c.providerId)}" data-conclave-race-id="${esc(raceId)}">${isCrowned ? '♛ Crowned (+Elo)' : '♛ Crown Winner'}</button></footer>` : ''}
+          ${canCrown ? `<footer class="conclave-card-foot"><button type="button" class="button ${isCrowned ? 'button-primary' : 'button-secondary'} race-crown-btn" data-conclave-crown="${esc(c.providerId)}" data-conclave-race-id="${esc(raceId)}"${isCrowned ? ' disabled' : ''}>${isCrowned ? '♛ Crowned (+Elo)' : '♛ Crown Winner'}</button></footer>` : ''}
         </article>`;
       }).join('')}${arena.judge ? `
         <article class="conclave-card">

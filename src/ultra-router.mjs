@@ -232,6 +232,9 @@ export function promptNeedsLiveTools(text = '') {
   if (/https?:\/\/\S+|localhost:\d+|127\.0\.0\.1:\d+/i.test(raw)) return true;
   if (/\b(?:go to|open|visit|browse|navigate to|load|check|pull up|take a screenshot of|screenshot|click on|inspect)\s+(?:the\s+)?(?:https?:\/\/\S+|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|ai|dev|app|co|gg|edu|gov|xyz|tv|me)\b|localhost\b|(?:web\s*)?(?:browser|page|site|website|webpage|url|app))/i.test(raw)) return true;
   if (/\b(?:use|open|launch|drive)\s+(?:the\s+|your\s+)?(?:contained\s+)?browser\b|\bsearch\s+the\s+web\b|\bweb\s+search\b|\blook\s+(?:it|this|that)\s+up\s+online\b/i.test(raw)) return true;
+  if (/@artifacts\/|\b(?:artifact\.render|ui\.open)\b/i.test(raw)) return true;
+  if (/\b(?:export|generate|create|build|make|render|convert|save|produce)\s+(?:a\s+|an\s+|the\s+|this\s+|me\s+a\s+)?(?:[\w-]+\s+){0,4}(?:pdf|png|svg|slide\s*deck|presentation\s+pdf|printable\s+report)\b/i.test(raw)) return true;
+  if (/\b(?:open|show|preview)\s+(?:it|this|that|the\s+file|the\s+pdf|the\s+report|the\s+artifact)\s+in\s+(?:the\s+)?(?:live\s+)?(?:artifact\s+)?viewer\b/i.test(raw)) return true;
   return false;
 }
 

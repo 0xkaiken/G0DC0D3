@@ -132,13 +132,14 @@ document.addEventListener('click', (event) => {
   }
   const restoreCp = event.target.closest('[data-restore-checkpoint]');
   if (restoreCp && selectedData?.task) {
+    const task = selectedData.task;
     const hash = restoreCp.dataset.restoreCheckpoint;
     confirmModal({
       title: 'Restore Git checkpoint?',
       message: `This runs git reset --hard and git clean -fd to ${hash.slice(0, 8)}, discarding later commits and uncommitted workspace edits.`,
       confirmLabel: 'Restore checkpoint',
       danger: true,
-    }).then(ok => { if (ok && selectedData?.task) restoreCheckpointAction(selectedData.task, hash); });
+    }).then(ok => { if (ok && selectedData?.task?.id === task.id) restoreCheckpointAction(task, hash); });
     return;
   }
   const commitToggle = event.target.closest('[data-commit-toggle]');
@@ -287,7 +288,7 @@ document.addEventListener('click', (event) => {
         message: 'This resets workspace files to the previous git checkpoint and discards uncommitted edits.',
         confirmLabel: 'Undo checkpoint',
         danger: true,
-      }).then(ok => { if (ok) rewindTaskAction(task, 1); });
+      }).then(ok => { if (ok && selectedData?.task?.id === task.id) rewindTaskAction(task, 1); });
     }
     else if (task && stripAction.dataset.stripAction === 'fork') forkTaskAction(task);
     else if (task && stripAction.dataset.stripAction === 'save-skill') saveTaskAsSkillAction(task);

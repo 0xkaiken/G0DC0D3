@@ -88,6 +88,7 @@ export function normalizeBrowserSettings(input = {}, current = DEFAULT_BROWSER_S
 
 export function buildChromiumLaunchArgs({
   headless = true,
+  isHeadlessShell = false,
   viewport = { width: 1280, height: 800 },
   profileDir,
   platform = process.platform,
@@ -95,7 +96,9 @@ export function buildChromiumLaunchArgs({
   const w = Math.max(320, Math.min(2560, Number(viewport?.width) || 1280));
   const h = Math.max(240, Math.min(2000, Number(viewport?.height) || 800));
   return [
-    ...(headless ? ['--headless=new', '--mute-audio', '--hide-scrollbars'] : ['--window-position=80,60']),
+    ...(headless
+      ? (isHeadlessShell ? ['--mute-audio', '--hide-scrollbars'] : ['--headless=new', '--mute-audio', '--hide-scrollbars'])
+      : ['--window-position=80,60']),
     '--no-first-run',
     '--no-default-browser-check',
     '--no-service-autorun',
@@ -124,9 +127,47 @@ export function buildChromiumLaunchArgs({
   ];
 }
 
-export async function findChromiumBinary(envPath = process.env.G0D_BROWSER_PATH) {
-  const list = envPath ? [envPath, ...CHROMIUM_CANDIDATES] : CHROMIUM_CANDIDATES;
-  for (const candidate of list) {
+export async function findHeadlessShellBinary() {
+  const home = os.homedir();
+  const roots = process.platform === 'darwin'
+    ? [path.join(home, 'Library', 'Caches', 'ms-playwright'), path.join(home, '.cache', 'ms-playwright')]
+    : [path.join(home, '.cache', 'ms-playwright')];
+  const subdirs = process.platform === 'darwin'
+    ? (process.arch === 'arm64'
+      ? ['chrome-headless-shell-mac-arm64/chrome-headless-shell', 'chrome-headless-shell-mac-x64/chrome-headless-shell']
+      : ['chrome-headless-shell-mac-x64/chrome-headless-shell', 'chrome-headless-shell-mac-arm64/chrome-headless-shell'])
+    : ['chrome-headless-shell-linux64/chrome-headless-shell', 'chrome-linux/headless_shell'];
+  for (const root of roots) {
+    let entries;
+    try { entries = await fs.readdir(root); } catch { continue; }
+    const shellDirs = entries
+      .filter(name => /^chromium_headless_shell-\d+$/i.test(name))
+      .sort((a, b) => Number(b.split('-').pop() || 0) - Number(a.split('-').pop() || 0));
+    for (const dir of shellDirs) {
+      for (const rel of subdirs) {
+        const candidate = path.join(root, dir, rel);
+        try {
+          await fs.access(candidate, fsConstants.X_OK);
+          return candidate;
+        } catch {}
+      }
+    }
+  }
+  return null;
+}
+
+export async function findChromiumBinary(envPath = process.env.G0D_BROWSER_PATH, { preferHeadlessShell = false } = {}) {
+  if (envPath) {
+    try {
+      await fs.access(envPath, fsConstants.X_OK);
+      return envPath;
+    } catch {}
+  }
+  if (preferHeadlessShell) {
+    const shellBin = await findHeadlessShellBinary();
+    if (shellBin) return shellBin;
+  }
+  for (const candidate of CHROMIUM_CANDIDATES) {
     if (!candidate) continue;
     try {
       await fs.access(candidate, fsConstants.X_OK);
@@ -528,8 +569,10 @@ class CdpSession {
       if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
       throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
     }
+    const isHeadlessShell = /headless[_-]?shell/i.test(path.basename(this.binaryPath || ''));
     const args = buildChromiumLaunchArgs({
       headless: this.headless,
+      isHeadlessShell,
       viewport: this.viewport,
       profileDir: this.profileDir,
     });
@@ -1443,11 +1486,11 @@ export class BrowserPool {
       }
       await this.closeSession(victimId).catch(() => {});
     }
-    const binaryPath = await findChromiumBinary();
+    const headless = typeof headlessOverride === 'boolean' ? headlessOverride : this._shouldRunHeadless(taskId);
+    const binaryPath = await findChromiumBinary(process.env.G0D_BROWSER_PATH, { preferHeadlessShell: headless });
     if (!binaryPath) {
       throw fault('BROWSER_UNAVAILABLE', 'No Chromium-compatible browser (Chrome, Brave, Chromium, Edge, Arc) was found. Set G0D_BROWSER_PATH to configure one.');
     }
-    const headless = typeof headlessOverride === 'boolean' ? headlessOverride : this._shouldRunHeadless(taskId);
     const next = new CdpSession({
       taskId,
       binaryPath,
@@ -1655,7 +1698,7 @@ export class BrowserPool {
   async runPreviewQa(taskId, previewUrl, outboundOpts = {}, { signal = null } = {}) {
     if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Auto-QA cancelled.');
     assertBrowserUrlAllowed(previewUrl, outboundOpts);
-    const binaryPath = await findChromiumBinary();
+    const binaryPath = await findChromiumBinary(process.env.G0D_BROWSER_PATH, { preferHeadlessShell: true });
     if (!binaryPath) {
       throw fault('BROWSER_UNAVAILABLE', 'No Chromium-compatible browser (Chrome, Brave, Chromium, Edge, Arc) was found. Set G0D_BROWSER_PATH to configure one.');
     }
@@ -1789,7 +1832,7 @@ export class BrowserPool {
     }
     assertBrowserUrlAllowed(parsed.toString(), outboundOpts);
 
-    const binaryPath = await findChromiumBinary();
+    const binaryPath = await findChromiumBinary(process.env.G0D_BROWSER_PATH, { preferHeadlessShell: true });
     if (!binaryPath) {
       throw fault('BROWSER_UNAVAILABLE', 'No Chromium-compatible browser (Chrome, Brave, Chromium, Edge, Arc) was found. Set G0D_BROWSER_PATH to configure one.');
     }

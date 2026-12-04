@@ -1088,6 +1088,7 @@
     }
 
     if (event.target.closest('#loops-start-dream-btn')) {
+      if (creatingDream) return;
       const presets = overview?.presets || [];
       const activePreset = presets.find(p => p.id === selectedPresetId) || presets[0];
       const goal = (document.getElementById('loops-dream-goal')?.value || goalDraft || activePreset?.defaultGoal || '').trim();
@@ -1095,24 +1096,23 @@
         window.toast?.('Enter a goal for your Dream loop.');
         return;
       }
-      if (localOnly) {
-        if (!hardwareInfo) await loadHardware(true);
-        const readyCount = hardwareInfo?.readyLocalProviders?.length || 0;
-        if (readyCount === 0) {
-          setupHighlight = true;
-          dreamLaunchError = 'Finish setting up a local model above to run a $0 Local-Only Dream — or switch to Hybrid Cloud.';
-          render();
-          document.getElementById('loops-local-setup')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          window.toast?.('Follow the quick Local-Only setup steps above to connect a local model.');
-          return;
-        }
-      }
-      const maxHours = Math.max(0.25, Math.min(24, Number(document.getElementById('loops-dream-hours')?.value || maxHoursDraft) || 6));
-      const maxBudgetUsd = localOnly ? 0 : Math.max(0.1, Math.min(50, Number(document.getElementById('loops-dream-budget')?.value || maxBudgetDraft) || 1.0));
       creatingDream = true;
       dreamLaunchError = '';
       render();
       try {
+        if (localOnly) {
+          if (!hardwareInfo) await loadHardware(true);
+          const readyCount = hardwareInfo?.readyLocalProviders?.length || 0;
+          if (readyCount === 0) {
+            setupHighlight = true;
+            dreamLaunchError = 'Finish setting up a local model above to run a $0 Local-Only Dream — or switch to Hybrid Cloud.';
+            document.getElementById('loops-local-setup')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            window.toast?.('Follow the quick Local-Only setup steps above to connect a local model.');
+            return;
+          }
+        }
+        const maxHours = Math.max(0.25, Math.min(24, Number(document.getElementById('loops-dream-hours')?.value || maxHoursDraft) || 6));
+        const maxBudgetUsd = localOnly ? 0 : Math.max(0.1, Math.min(50, Number(document.getElementById('loops-dream-budget')?.value || maxBudgetDraft) || 1.0));
         await req('/api/dreams', {
           method: 'POST',
           body: JSON.stringify({

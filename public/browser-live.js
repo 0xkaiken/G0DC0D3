@@ -6,6 +6,7 @@
   let currentTaskId = null;
   let statusData = null;
   let browserSettings = { visibleWindow: false, liveMirror: true, autoOpenMirror: true };
+  let settingsLoaded = false;
   let autoOpenedTaskIds = new Set();
   let recentActions = [];
   let consoleOpen = false;
@@ -247,6 +248,11 @@
       emptyModeBtn.textContent = browserSettings?.visibleWindow
         ? 'Visible Window Default: ON (Switch to Headless)'
         : 'Enable Visible Window by Default';
+    }
+    const returnHeadlessBtn = document.getElementById('bl-return-headless');
+    if (returnHeadlessBtn) {
+      returnHeadlessBtn.disabled = modeBusy;
+      returnHeadlessBtn.textContent = modeBusy ? 'Switching…' : 'Return to Headless';
     }
 
     const takeoverBtn = document.getElementById('bl-takeover-toggle');
@@ -516,7 +522,7 @@
         const sRes = await fetch('/api/browser/settings');
         if (sRes.ok) {
           const sJson = await sRes.json();
-          if (sJson?.settings) browserSettings = sJson.settings;
+          if (sJson?.settings) { browserSettings = sJson.settings; settingsLoaded = true; }
         }
       } catch {}
       if (currentTaskId !== null) return null;
@@ -530,7 +536,7 @@
       const st = await res.json();
       if (taskId !== currentTaskId) return null;
       statusData = st;
-      if (st.settings) browserSettings = st.settings;
+      if (st.settings) { browserSettings = st.settings; settingsLoaded = true; }
       if (st.lastAction) pushAction(st.lastAction);
       renderUI();
       if (isOpenState && st.active && st.hasFrame && (!st.frameSeq || st.frameSeq !== currentImgSeq || !currentImg)) {
@@ -550,6 +556,7 @@
   }
 
   async function toggleDefaultVisibleWindow() {
+    if (modeBusy) return;
     modeBusy = true;
     renderUI();
     try {
@@ -882,7 +889,7 @@
           || document.body.classList.contains('artifact-open')
           || document.body.classList.contains('inspector-open')
         );
-        if (browserSettings.liveMirror && browserSettings.autoOpenMirror && !isOpenState && !otherDockOpen && !autoOpenedTaskIds.has(currentTaskId)) {
+        if (settingsLoaded && browserSettings.liveMirror && browserSettings.autoOpenMirror && !isOpenState && !otherDockOpen && !autoOpenedTaskIds.has(currentTaskId)) {
           autoOpenedTaskIds.add(currentTaskId);
           open();
         }

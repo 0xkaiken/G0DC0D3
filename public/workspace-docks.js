@@ -633,7 +633,9 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
 function downloadCurrentArtifact() {
   const session = artifactDockState.session;
   const mediaKind = session?.mediaKind || 'html';
-  const safeBase = String(artifactDockState.title || 'artifact').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'artifact';
+  const rawBase = String(artifactDockState.title || 'artifact').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'artifact';
+  const entryExt = (String(session?.entry || '').match(/\.[a-z0-9]{1,10}$/i) || [''])[0];
+  const safeBase = entryExt && !rawBase.toLowerCase().endsWith(entryExt.toLowerCase()) ? `${rawBase}${entryExt}` : rawBase;
   if ((mediaKind === 'pdf' || mediaKind === 'image') && session?.url) {
     const a = document.createElement('a');
     a.href = mediaKind === 'image' ? `${session.url}?raw=1&download=1` : `${session.url}?download=1`;

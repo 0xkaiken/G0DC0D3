@@ -58,6 +58,22 @@ export function evictExitedDaemons(map, maxExited = MAX_RETAINED_EXITED) {
   }
 }
 
+const ACTIVE_DAEMON_PIDS = new Set();
+let daemonExitReaperRegistered = false;
+function registerDaemonExitReaper() {
+  if (daemonExitReaperRegistered) return;
+  daemonExitReaperRegistered = true;
+  process.once('exit', () => {
+    for (const pid of ACTIVE_DAEMON_PIDS) {
+      try {
+        if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL');
+        else process.kill(pid, 'SIGKILL');
+      } catch {}
+    }
+    ACTIVE_DAEMON_PIDS.clear();
+  });
+}
+
 export class ProcessDaemonPool {
   constructor() {
     /** @type {Map<string, Map<string, any>>} */
@@ -154,6 +170,7 @@ export class ProcessDaemonPool {
       throw setupErr;
     }
 
+    registerDaemonExitReaper();
     const processId = `proc_${randomUUID().slice(0, 8)}`;
     const child = spawn('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], {
       cwd: directory,
@@ -161,6 +178,10 @@ export class ProcessDaemonPool {
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });
+    if (child.pid) {
+      ACTIVE_DAEMON_PIDS.add(child.pid);
+      child.once('exit', () => { ACTIVE_DAEMON_PIDS.delete(child.pid); });
+    }
 
     const record = {
       processId,

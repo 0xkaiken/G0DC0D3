@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { sha256, stableJson } from './broker.mjs';
 const VALID_ACTIONS = new Set(['allow', 'ask', 'deny', 'auto']);
 const ALLOWED_KEYS = new Set(['tool', 'pattern', 'action', 'reason', 'argsHash']);
@@ -84,6 +85,8 @@ export const STRICT_DEFAULT_PRESET = Object.freeze([
   Object.freeze({ tool: 'repo.patch', action: 'ask', reason: 'Confirm file patches' }),
   Object.freeze({ tool: 'repo.move', action: 'ask', reason: 'Confirm file moves' }),
   Object.freeze({ tool: 'repo.delete', action: 'ask', reason: 'Confirm file deletions' }),
+  Object.freeze({ tool: 'artifact.render', action: 'ask', reason: 'Confirm artifact rendering to workspace files' }),
+  Object.freeze({ tool: 'artifact.render', pattern: '@artifacts/*', action: 'allow', reason: 'Allow isolated @artifacts/ rendering' }),
   Object.freeze({ tool: 'git.commit', action: 'ask', reason: 'Confirm git commits' }),
   Object.freeze({ tool: 'process.run', action: 'ask', reason: 'Confirm shell commands' }),
   Object.freeze({ tool: 'process.start', action: 'ask', reason: 'Confirm background dev servers' }),
@@ -97,6 +100,8 @@ export const DONT_ASK_PRESET = Object.freeze([
   Object.freeze({ tool: 'process.start', action: 'deny', reason: 'Headless mode: deny background processes automatically' }),
   Object.freeze({ tool: 'mcp.call', action: 'deny', reason: 'Headless mode: deny MCP calls automatically' }),
   Object.freeze({ tool: 'repo.delete', action: 'deny', reason: 'Headless mode: deny file deletions automatically' }),
+  Object.freeze({ tool: 'artifact.render', action: 'deny', reason: 'Headless mode: deny workspace artifact writes automatically' }),
+  Object.freeze({ tool: 'artifact.render', pattern: '@artifacts/*', action: 'allow', reason: 'Allow isolated @artifacts/ rendering' }),
   Object.freeze({ tool: 'git.commit', action: 'deny', reason: 'Headless mode: deny git commits automatically' }),
   Object.freeze({ tool: 'autopilot.configure', action: 'deny', reason: 'Headless mode: deny autonomous Conversation Autopilot activation' }),
 ]);
@@ -262,7 +267,7 @@ export function toolTarget(toolName, args = {}) {
   if (toolName === 'memory.save') return String(args.title || '');
   if (toolName === 'memory.delete') return String(args.id || '');
   if (toolName === 'memory.search' || toolName === 'task.history') return String(args.query || '');
-  if (toolName === 'artifact.render') return String(args.outputPath || args.path || '');
+  if (toolName === 'artifact.render') return args.outputPath ? String(args.outputPath) : '@artifacts/';
   if (toolName === 'ui.open') return String(args.path || args.url || '');
   return '';
 }
@@ -354,6 +359,9 @@ function unwrapShellSegmentTokens(rawTokens) {
 
 function normalizeRmTarget(target) {
   let t = String(target || '').trim().replace(/\/+/g, '/');
+  if (t.startsWith('/')) {
+    t = path.posix.normalize(t);
+  }
   while (t.length > 1 && (t.endsWith('/.') || t.endsWith('/'))) {
     t = t.endsWith('/.') ? (t.slice(0, -2) || '/') : t.slice(0, -1);
   }
@@ -406,9 +414,9 @@ function matchSemanticHardDeny(command, depth = 0) {
       }
     }
   }
-  // Detect piped or evaluated remote script execution (curl/wget -> sh/bash/zsh/dash/ksh/python/node/eval)
-  if (/\b(?:curl|wget)\b[^;\n]*\|\s*(?:\/[^\s]*\/)?(?:sh|bash|zsh|dash|ksh|python3?|node|perl|ruby|eval)\b/.test(norm)
-    || /\b(?:sh|bash|zsh|dash|ksh|eval|source|\.)\b[^;\n]*(?:<\(|\$\()[^)]*\b(?:curl|wget)\b/.test(norm)) {
+  // Detect piped or evaluated remote script execution (curl/wget -> [wrappers] sh/bash/zsh/dash/ksh/python/node/eval)
+  if (/\b(?:curl|wget)\b[^;\n]*\|\s*(?:(?:env|command|exec|nohup|time|nice)\s+)*(?:\/[^\s]*\/)?(?:sh|bash|zsh|dash|ksh|python3?|node|perl|ruby|eval)\b/.test(norm)
+    || /\b(?:sh|bash|zsh|dash|ksh|eval|source|\.)\b[^;\n]*(?:<\(|\$\(|`)[^)`]*\b(?:curl|wget)\b/.test(norm)) {
     return 'Block piped remote shell execution';
   }
   return null;

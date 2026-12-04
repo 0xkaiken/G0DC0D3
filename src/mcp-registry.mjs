@@ -172,6 +172,26 @@ export function isMcpServerLocalOnlySafe(server) {
   return true;
 }
 
+const ACTIVE_MCP_PIDS = new Set();
+let mcpExitReaperRegistered = false;
+function trackMcpChild(child) {
+  if (!child?.pid) return;
+  if (!mcpExitReaperRegistered) {
+    mcpExitReaperRegistered = true;
+    process.once('exit', () => {
+      for (const pid of ACTIVE_MCP_PIDS) {
+        try {
+          if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL');
+          else process.kill(pid, 'SIGKILL');
+        } catch {}
+      }
+      ACTIVE_MCP_PIDS.clear();
+    });
+  }
+  ACTIVE_MCP_PIDS.add(child.pid);
+  child.once('exit', () => { ACTIVE_MCP_PIDS.delete(child.pid); });
+}
+
 /** @param {any} child */
 function killChildGroup(child) {
   const pid = child?.pid;
@@ -179,6 +199,7 @@ function killChildGroup(child) {
     try { process.kill(-pid, 'SIGTERM'); } catch {}
     const t = setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch {} }, 400);
     /** @type {any} */ (t).unref?.();
+    child?.once?.('exit', () => clearTimeout(t));
     return;
   }
   try { child?.kill('SIGTERM'); } catch {}
@@ -499,6 +520,7 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
       env: buildMcpEnv(server.env),
       detached: process.platform !== 'win32',
     });
+    trackMcpChild(child);
     child.stderr?.resume();
     child.stdin?.on('error', () => {});
     const finish = (/** @type {{ ok: boolean, serverInfo: any, toolCount: number, tools: string[], toolSchemas: Array<{ name: string, description: string, inputSchema: any }>, error?: string }} */ result) => {
@@ -615,6 +637,7 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
       env: buildMcpEnv(server.env),
       detached: process.platform !== 'win32',
     });
+    trackMcpChild(child);
     child.stderr?.resume();
     child.stdin?.on('error', () => {});
     const onAbort = () => finish({ ok: false, error: { code: 'MCP_CANCELLED', message: 'MCP tool call cancelled.' } });
@@ -643,19 +666,25 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
       }
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() || '';
-      for (const line of lines) {
+      const processLine = (line) => {
         const trimmed = line.trim();
-        if (!trimmed.startsWith('{')) continue;
+        if (!trimmed.startsWith('{')) return;
         try {
           const msg = JSON.parse(trimmed);
-          if (msg.id === 1 && msg.result) {
-            child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
-            child.stdin?.write(JSON.stringify({
-              jsonrpc: '2.0',
-              id: 2,
-              method: 'tools/call',
-              params: { name: toolName, arguments: toolArgs && typeof toolArgs === 'object' ? toolArgs : {} },
-            }) + '\n');
+          if (msg.id === 1) {
+            if (msg.error) {
+              finish({ ok: false, error: { code: 'MCP_INIT_ERROR', message: String(msg.error.message || 'MCP server rejected initialize').slice(0, 1000) } });
+              return;
+            }
+            if (msg.result) {
+              child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
+              child.stdin?.write(JSON.stringify({
+                jsonrpc: '2.0',
+                id: 2,
+                method: 'tools/call',
+                params: { name: toolName, arguments: toolArgs && typeof toolArgs === 'object' ? toolArgs : {} },
+              }) + '\n');
+            }
           } else if (msg.id === 2) {
             if (msg.error) {
               finish({ ok: false, error: { code: 'MCP_TOOL_ERROR', message: String(msg.error.message || 'MCP tool returned an error').slice(0, 1000) } });
@@ -669,9 +698,25 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
             }
           }
         } catch {}
-      }
+      };
+      for (const line of lines) processLine(line);
     });
-    child.on('exit', (code) => {
+    child.on('close', (code) => {
+      if (!settled && buffer.trim().startsWith('{')) {
+        try {
+          const msg = JSON.parse(buffer.trim());
+          if (msg.id === 2) {
+            if (msg.error) finish({ ok: false, error: { code: 'MCP_TOOL_ERROR', message: String(msg.error.message || 'MCP tool returned an error').slice(0, 1000) } });
+            else {
+              const res = msg.result || {};
+              const parts = Array.isArray(res.content)
+                ? res.content.map((/** @type {any} */ c) => typeof c?.text === 'string' ? c.text : JSON.stringify(c)).join('\n')
+                : (typeof res === 'string' ? res : JSON.stringify(res));
+              finish({ ok: true, content: String(parts || '').slice(0, 24000), isError: Boolean(res.isError) });
+            }
+          }
+        } catch {}
+      }
       if (!settled) {
         finish({ ok: false, error: { code: 'MCP_EXITED', message: `MCP server exited with code ${code ?? 'unknown'} before returning a tool result.` } });
       }
