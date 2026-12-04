@@ -427,6 +427,28 @@
         void runAutoCastPersonas();
         return;
       }
+      if (e.target.closest('#conclave-add-cast-btn')) {
+        if (castPersonas.length < 4) {
+          const idx = castPersonas.length + 1;
+          const pr = castProviders.length ? castProviders[castPersonas.length % castProviders.length] : null;
+          const slug = `custom-seat-${Date.now().toString(36).slice(-4)}`;
+          castPersonas.push({
+            slug,
+            name: `Specialist ${idx}`,
+            sigil: '◇',
+            baseRole: 'reviewer',
+            providerId: pr?.id || '',
+            modelLabel: pr?.label || '',
+            stance: '',
+            veto: '',
+          });
+          renderCastRoom();
+          renderLaunchpadControls();
+          const newInput = document.querySelector(`.clp-cast-name-input[data-cast-slug="${CSS.escape(slug)}"]`);
+          if (newInput) { newInput.focus(); newInput.select(); }
+        }
+        return;
+      }
       if (e.target.closest('#conclave-clear-cast-btn')) {
         castPersonas = [];
         castSource = '';
@@ -1493,6 +1515,7 @@
       <div class="clp-cast-head">
         <span class="clp-cast-title">✦ Casting Room · ${esc(castPersonas.length)} bespoke specialists <span class="clp-cast-src">${esc(castSource || 'Cast')}</span></span>
         <div class="clp-cast-actions">
+          ${castPersonas.length < 4 ? `<button type="button" class="button button-quiet clp-cast-mini" id="conclave-add-cast-btn" ${castBusy ? 'disabled' : ''}>+ Add Seat</button>` : ''}
           <button type="button" class="button button-quiet clp-cast-mini" id="conclave-recast-btn" ${castBusy ? 'disabled' : ''}>Re-Cast</button>
           <button type="button" class="button button-quiet clp-cast-mini" id="conclave-clear-cast-btn">Use Roster</button>
         </div>
@@ -2257,7 +2280,7 @@
     }
     const workers = data?.workers || [];
     if (!workers.length) {
-      commitCards('<div class="conclave-empty-cards"><p>No active or completed workers yet. Switch to <strong>✦ Stage</strong> to launch a Parallel Research Squad or click <strong>Preview Swarm</strong>.</p></div>');
+      commitCards('<div class="conclave-empty-cards"><p>No active specialists yet. Convene a council from <strong>Chamber</strong> or <strong>Stage</strong>, or click <strong>Preview Demo</strong>.</p></div>');
       return;
     }
     const conflictFiles = new Set((data?.fileConflicts || []).map(c => c.file));
@@ -3093,7 +3116,7 @@
             <span class="elo-tier-badge tier-${esc(r.tier?.id || 'obsidian')}">${esc(cleanSigil(r.tier?.sigil, '◆'))} ${esc(r.tier?.label || 'Obsidian')}</span>
             <strong class="conclave-rank-elo">${esc(r.elo)}</strong>
           </div>
-        </li>`).join('')}</ol>` : '<div class="conclave-empty-cards"><p>Run a <strong>Blind Race</strong>, <strong>Conclave Squad</strong>, or <strong>North Star</strong> hill-climb to populate your local Elo leaderboard.</p></div>'}
+        </li>`).join('')}</ol>` : '<div class="conclave-empty-cards"><p>Run a <strong>Blind Race</strong> or <strong>Conclave</strong> session to build your local Elo leaderboard.</p></div>'}
     `;
     if (el.dataset.lastHtml !== html) {
       el.dataset.lastHtml = html;
@@ -3115,6 +3138,10 @@
     }
     if (selectedWorkerId) {
       selectWorker(null);
+      return true;
+    }
+    if (isExpanded) {
+      toggleExpand();
       return true;
     }
     return false;

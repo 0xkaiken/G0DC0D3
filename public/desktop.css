@@ -2451,10 +2451,12 @@ body.is-split-view .workspace {
 }
 .conclave-dock.is-expanded .chamber-ribbon {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 0;
-  padding: 14px 24px;
+  row-gap: 8px;
+  padding: 12px 24px;
   border-bottom: 1px solid color-mix(in srgb, var(--line-subtle) 55%, transparent);
   background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--panel-raised) 55%, transparent) 0%, transparent 72%);
   flex-shrink: 0;
@@ -2463,6 +2465,8 @@ body.is-split-view .workspace {
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  max-width: 240px;
+  min-width: 0;
   padding: 7px 14px 7px 10px;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--line-subtle) 85%, transparent);
@@ -2518,16 +2522,28 @@ body.is-split-view .workspace {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  min-width: 0;
   line-height: 1.2;
 }
 .chamber-ribbon-copy strong {
   font-size: .78rem;
   font-weight: 560;
   color: var(--text);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .chamber-ribbon-copy small {
   font-size: .68rem;
   color: var(--muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conclave-dock.is-expanded .chamber-sec-body {
+  max-width: 72ch;
 }
 .chamber-ribbon-arc {
   width: 36px;

@@ -117,7 +117,7 @@
   align-items: flex-start;
   justify-content: center;
   padding: 14px;
-  background: #0b0c10;
+  background: var(--bg);
 }
 .agent-browser-shot {
   max-width: 100%;
@@ -2250,8 +2250,8 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
 }
 
 .clp-cast-src {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10px;
+  font-family: var(--mono);
+  font-size: .64rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--violet);
@@ -2263,11 +2263,12 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
 .clp-cast-actions {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
 .clp-cast-mini {
-  font-size: 11px;
+  font-size: .7rem;
   padding: 4px 9px;
 }
 
@@ -2303,12 +2304,12 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   height: 24px;
   border-radius: 6px;
   border: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--panel-soft);
   color: var(--violet);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: .76rem;
   flex-shrink: 0;
 }
 
@@ -2317,7 +2318,7 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   flex-direction: column;
   min-width: 0;
   flex: 1;
-  gap: 2px;
+  gap: 3px;
 }
 
 .clp-cast-name-input {
@@ -2325,7 +2326,7 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   border: 1px solid transparent;
   background: transparent;
   color: var(--text);
-  font-size: 12.5px;
+  font-size: .8rem;
   font-weight: 600;
   padding: 1px 4px;
   margin-left: -4px;
@@ -2335,14 +2336,14 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
 .clp-cast-name-input:hover,
 .clp-cast-name-input:focus {
   border-color: var(--line);
-  background: var(--surface);
+  background: var(--panel-soft);
   outline: none;
 }
 
 .clp-cast-model {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: .68rem;
+  color: var(--muted);
 }
 
 .clp-cast-model-select {
@@ -2351,10 +2352,10 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   height: 22px;
   min-height: 22px;
   border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--text-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.5px;
+  background: var(--panel-soft);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: .66rem;
   padding: 0 8px;
   border-radius: 5px;
   cursor: pointer;
@@ -2377,8 +2378,8 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   appearance: none;
   border: 1px solid var(--line);
   background: transparent;
-  color: var(--text-muted);
-  font-size: 10.5px;
+  color: var(--muted);
+  font-size: .66rem;
   padding: 3px 7px;
   border-radius: 5px;
   cursor: pointer;
@@ -2396,10 +2397,10 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
 }
 
 .clp-cast-field-lbl {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10px;
+  font-family: var(--mono);
+  font-size: .63rem;
   font-weight: 600;
-  color: var(--text-muted);
+  color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   flex-shrink: 0;
@@ -2411,11 +2412,11 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   width: 100%;
   min-width: 0;
   border: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--panel-soft);
   color: var(--text);
   font-family: inherit;
-  font-size: 11px;
-  line-height: 1.38;
+  font-size: .72rem;
+  line-height: 1.4;
   padding: 5px 8px;
   border-radius: 6px;
   resize: none;
