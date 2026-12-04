@@ -72,15 +72,31 @@ export async function handleConclaveRoutes({ req, res, url, readBody, send, runt
       taskId = created.id;
       recordUserMessage = false;
     } else if (Array.isArray(body.personas) && body.personas.length) {
-      // Honor explicit per-card model choices on existing chats by validating & unioning them into the task's route
-      const allowedProviders = runtime._privacyFilteredProviders();
+      // Validate task eligibility & explicit per-card model choices BEFORE mutating task.providers
+      const existingTask = runtime.getTask(taskId);
+      if (existingTask.crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
+      if (existingTask.status === 'cancelled') throw Object.assign(new Error('Cancelled tasks cannot run a Conclave.'), { code: 'TASK_TERMINAL', status: 409 });
+      if (runtime.runs.has(taskId) || ['queued', 'running'].includes(existingTask.status)) {
+        throw Object.assign(new Error('This task is already running — wait for it to finish or pause it before launching a new Conclave.'), { code: 'TASK_BUSY', status: 409 });
+      }
       const explicitIds = [...new Set(
         body.personas
           .map(p => (typeof p?.providerId === 'string' ? p.providerId.trim() : ''))
-          .filter(pid => pid && allowedProviders.has(pid))
+          .filter(Boolean)
       )];
       if (explicitIds.length) {
         await loadSelected(explicitIds);
+        const allowedProviders = runtime._privacyFilteredProviders();
+        const disallowed = explicitIds.filter(pid => {
+          const p = allowedProviders.get(pid);
+          return !p || p.available === false || p.closed;
+        });
+        if (disallowed.length) {
+          throw Object.assign(
+            new Error(`Selected specialist model(s) unavailable or blocked by privacy settings: ${disallowed.join(', ')}`),
+            { code: 'PROVIDER_UNAVAILABLE', status: 400 }
+          );
+        }
         runtime.store.updateTask(taskId, current => {
           const merged = [...new Set([...(Array.isArray(current.providers) ? current.providers : []), ...explicitIds])];
           current.providers = merged;

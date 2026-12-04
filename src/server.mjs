@@ -1424,6 +1424,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             const cs = curBeforeResume?.conclaveState;
             const canResumeConclave = Boolean(
               cs && cs.nextPhase !== 'done'
+              && ['waiting_input', 'paused', 'paused_budget', 'running'].includes(curBeforeResume.status)
               && ['waiting_human', 'paused', 'paused_budget', 'running'].includes(cs.status)
             );
             if (canResumeConclave) {

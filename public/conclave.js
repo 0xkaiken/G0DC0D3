@@ -327,7 +327,14 @@
         const sid = noteToggle.dataset.chamberNoteOpen;
         chamberOpenNoteSec = chamberOpenNoteSec === sid ? null : sid;
         renderChamber();
-        if (chamberOpenNoteSec) dock.querySelector(`[data-chamber-note-input="${chamberOpenNoteSec}"]`)?.focus();
+        if (chamberOpenNoteSec) {
+          const safeSid = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(chamberOpenNoteSec) : chamberOpenNoteSec.replace(/["\\]/g, '\\$&');
+          dock.querySelector(`[data-chamber-note-input="${safeSid}"]`)?.focus();
+        }
+        return;
+      }
+      if (e.target.closest('#chamber-resume-btn')) {
+        void resumeGatedConclave();
         return;
       }
       const lockBtn = e.target.closest('[data-chamber-lock]');
@@ -358,7 +365,8 @@
       const ribNode = e.target.closest('[data-chamber-focus-sec]');
       if (ribNode) {
         const sid = ribNode.dataset.chamberFocusSec;
-        const secEl = dock.querySelector(`[data-chamber-section="${sid}"]`);
+        const safeSid = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(sid) : String(sid || '').replace(/["\\]/g, '\\$&');
+        const secEl = dock.querySelector(`[data-chamber-section="${safeSid}"]`);
         if (secEl) {
           secEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
           secEl.classList.remove('is-flash');
@@ -519,21 +527,6 @@
       if (e.target.id === 'pb-secondary') { builderDraft.secondarySpecialty = e.target.value; refreshBuilderStats(); return; }
       if (e.target.id === 'pb-autonomy') { builderDraft.autonomy = e.target.value; return; }
       if (e.target.id === 'pb-effort') { builderDraft.effort = e.target.value; return; }
-    });
-
-    dock.addEventListener('change', (e) => {
-      const modelSel = e.target.closest('[data-cast-model]');
-      if (modelSel) {
-        const slug = modelSel.dataset.castModel;
-        const p = castPersonas.find(item => item.slug === slug);
-        if (p) {
-          const nextId = String(modelSel.value || '').trim();
-          const picked = castProviders.find(pr => pr.id === nextId);
-          p.providerId = nextId || null;
-          p.modelLabel = picked?.label || nextId || p.baseRole;
-        }
-        return;
-      }
     });
 
     dock.addEventListener('input', (e) => {
@@ -1261,7 +1254,7 @@
     const resolved = castList.length
       ? castList.map(p => ({
           slug: p.baseRole || p.slug,
-          name: p.name,
+          name: String(p.name || '').trim() || p.baseRole || p.slug,
           primarySpecialty: p.lens || p.baseRole || 'general',
           resolvedProviderId: p.providerId || null,
           stance: p.stance || '',
@@ -1348,7 +1341,9 @@
       const btn = document.getElementById('conclave-launch-btn');
       if (btn) { btn.disabled = true; btn.textContent = '✦ Convening council…'; }
       let launched = false;
-      const activeCast = castPersonas.length ? castPersonas.slice() : [];
+      const activeCast = castPersonas.length
+        ? castPersonas.map(p => ({ ...p, name: String(p.name || '').trim() || p.baseRole || p.slug }))
+        : [];
       try {
         launched = await window.launchNativeConclave({
           mission,
@@ -1452,13 +1447,18 @@
   async function promoteCastPersonaToRoster(slug) {
     const persona = castPersonas.find(p => p.slug === slug);
     if (!persona) return;
+    const cleanName = String(persona.name || '').trim();
+    if (!cleanName) {
+      if (typeof window.toast === 'function') window.toast('Give this specialist a name before saving to Roster.');
+      return;
+    }
     try {
       const res = await fetch('/api/conclave/roster', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
         body: JSON.stringify({
           slug: persona.slug,
-          name: persona.name,
+          name: cleanName,
           sigil: cleanSigil(persona.sigil, '◈'),
           primarySpecialty: persona.primarySpecialty || 'swe_coding',
           providerId: persona.providerId || 'auto',
@@ -1815,23 +1815,50 @@
     badge.classList.toggle('hidden', n <= 0);
   }
 
+  async function resumeGatedConclave() {
+    if (demoMode || !currentTaskId) return;
+    const taskId = currentTaskId;
+    const btn = document.getElementById('chamber-resume-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Resuming…'; }
+    try {
+      const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/resume`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-g0d-request': '1' },
+        credentials: 'same-origin',
+        body: JSON.stringify({}),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not resume council.');
+      if (taskId === currentTaskId && !demoMode) {
+        await loadSnapshot(taskId);
+      }
+      if (typeof window.toast === 'function') window.toast('Council resumed.');
+    } catch (err) {
+      if (typeof window.toast === 'function') window.toast(err.message || 'Resume failed.');
+      if (btn) { btn.disabled = false; btn.textContent = 'Resume Council →'; }
+    }
+  }
+
   async function setChamberAutonomy(level) {
     if (!['tight', 'balanced', 'sovereign'].includes(level)) return;
-    chamberDemoAutonomy = level;
-    if (data?.chamber) data.chamber.autonomy = level;
-    renderChamber();
     if (demoMode || !currentTaskId) {
+      chamberDemoAutonomy = level;
+      renderChamber();
       if (typeof window.toast === 'function') window.toast(`Autonomy set to ${level}.`);
       return;
     }
+    const taskId = currentTaskId;
+    if (data?.chamber) data.chamber.autonomy = level;
+    renderChamber();
     try {
-      const res = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/conclave/autonomy`, {
+      const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/conclave/autonomy`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-g0d-request': '1' },
         credentials: 'same-origin',
         body: JSON.stringify({ level }),
       });
       const json = await res.json().catch(() => ({}));
+      if (taskId !== currentTaskId || demoMode) return;
       if (res.ok && json.conclave) {
         data = json.conclave;
         renderChamber();
@@ -1851,10 +1878,11 @@
       if (typeof window.toast === 'function') window.toast(locked ? 'Section endorsed as ground truth.' : 'Endorsement removed.');
       return;
     }
+    const taskId = currentTaskId;
     const existingSec = (data?.chamber?.livingArtifact || []).find(s => s.id === sectionId);
     const nextEndorsed = !Boolean(existingSec?.locked);
     try {
-      const res = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/conclave/endorse`, {
+      const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/conclave/endorse`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-g0d-request': '1' },
         credentials: 'same-origin',
@@ -1862,6 +1890,7 @@
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Failed to update endorsement.');
+      if (taskId !== currentTaskId || demoMode) return;
       if (json.conclave) data = json.conclave;
       renderChamber();
       updateChamberBadge();
@@ -2039,7 +2068,7 @@
     // Full-screen Ambient Council Ribbon: visual specialist nodes + live epistemic connection arcs
     const ribbonNodes = sections.slice(0, 4).map((sec, idx) => {
       const isLocked = Boolean(sec.locked || chamberDemoLocked.has(sec.id));
-      const stateCls = isLocked ? 'is-locked' : `is-${sec.status}`;
+      const stateCls = isLocked ? 'is-locked' : `is-${esc(sec.status)}`;
       const stateWord = isLocked ? 'Endorsed' : (sec.status === 'streaming' ? 'Writing…' : (sec.status === 'tension' ? 'Needs call' : 'Aligned'));
       return `<button type="button" class="chamber-ribbon-node ${stateCls}" data-chamber-focus-sec="${esc(sec.id)}" title="Jump to ${esc(sec.heading)}">
         <span class="chamber-ribbon-ring" aria-hidden="true"><span class="chamber-ribbon-core"></span></span>
@@ -2108,6 +2137,17 @@
     const allAligned = Boolean(ep.quorumReached || (ep.pendingDecisions === 0 && ep.convergencePct >= 100));
     const convBucket = Math.min(100, Math.max(0, Math.round(ep.convergencePct / 10) * 10));
     const statusSummary = allAligned ? 'Quorum reached · Ready' : `${ep.convergencePct}% aligned`;
+    const pendingGate = data?.conclaveSession?.pendingGate || null;
+    const isGated = !demoMode && (Boolean(pendingGate) || data?.conclaveSession?.status === 'waiting_human');
+    const gateBannerHtml = isGated
+      ? `<div class="chamber-gate-banner" role="status">
+          <div class="chamber-gate-copy">
+            <span class="chamber-gate-pill">Council Paused</span>
+            <span>${esc(pendingGate?.reason || 'Waiting for your review before advancing to the next round.')}</span>
+          </div>
+          <button type="button" class="button button-primary chamber-resume-btn" id="chamber-resume-btn">Resume Council →</button>
+        </div>`
+      : '';
     pane.innerHTML = `<div class="chamber-shell${allAligned ? ' is-all-aligned' : ''}">
       <div class="chamber-topbar">
         <div class="chamber-epistemic">
@@ -2122,6 +2162,7 @@
         </div>
         <div class="chamber-conv-track" aria-hidden="true"><div class="chamber-conv-fill pct-${convBucket}"></div></div>
       </div>
+      ${gateBannerHtml}
       <div class="chamber-ribbon${allAligned ? ' is-quorum' : ''}" aria-label="Active council members">${ribbonNodes}</div>
       <div class="chamber-columns">
         <div class="chamber-artifact-col">
@@ -2336,7 +2377,12 @@
       chamberDemoLocked.clear();
       chamberDemoNotes = [];
       chamberDemoResolved.clear();
+      chamberDemoAutonomy = 'balanced';
       chamberOpenNoteSec = null;
+      castPersonas = [];
+      castProviders = [];
+      castSource = '';
+      renderCastRoom();
       data = null;
       renderAll();
       updateHeaderBadge();

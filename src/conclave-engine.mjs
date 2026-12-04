@@ -748,10 +748,37 @@ function buildPersonaBlock(spec) {
   return parts.join('\n');
 }
 
+function compactDirectivesBlock(rawBlock = '', maxChars = 2000) {
+  const text = String(rawBlock || '').trim();
+  if (!text || text.length <= maxChars) return text;
+  const lines = text.split('\n');
+  const header = lines[0] || '';
+  const bodyLines = lines.slice(1);
+  if (!bodyLines.length) return header.slice(0, maxChars);
+  // Compute exact per-line budget with NO artificial high floor so tail lines (newest notes, nudges, STOP signals)
+  // are NEVER dropped. If too many lines exist, prioritize tail (most recent/blocking) lines cleanly.
+  const remaining = Math.max(200, maxChars - header.length - 1);
+  const perLine = Math.max(28, Math.floor((remaining - bodyLines.length) / bodyLines.length));
+  const kept = [];
+  let used = header.length;
+  // Walk from the tail (STOP signals, nudges, newest margin notes) backward so high-priority tail lines always survive
+  for (let i = bodyLines.length - 1; i >= 0; i--) {
+    const line = bodyLines[i];
+    const trimmed = line.length > perLine ? `${line.slice(0, perLine - 1)}…` : line;
+    if (used + trimmed.length + 1 > maxChars) continue;
+    kept.push(trimmed);
+    used += trimmed.length + 1;
+  }
+  kept.reverse();
+  return [header, ...kept].join('\n');
+}
+
 function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = '') {
   const name = sanitizePersonaLine(spec.displayName || spec.name, 64);
   const personaPart = buildPersonaBlock(spec) ? [buildPersonaBlock(spec)] : [];
-  const dirPart = humanDirectives ? [humanDirectives] : [];
+  const compactDirs = compactDirectivesBlock(humanDirectives, 2000);
+  const dirPart = compactDirs ? [compactDirs] : [];
+  const clippedMission = String(mission || '').slice(0, 3200);
   if (mode === 'critique') {
     if (index === 0) {
       return [
@@ -760,7 +787,7 @@ function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = 
         `Produce the complete, high-craft first draft / primary solution for the mission below. Be thorough, concrete, and structured — your peers will stress-test and critique this draft in Round 2.`,
         DECISION_FORK_RULE,
         ...dirPart,
-        `Mission:\n${mission}`,
+        `Mission:\n${clippedMission}`,
       ].join('\n\n');
     }
     return [
@@ -769,7 +796,7 @@ function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = 
       `Before seeing the lead draft, independently map the critical requirements, edge cases, failure modes, and acceptance criteria from your specialty (${sanitizePersonaLine(spec.lens || spec.description || spec.name, 220)}) so your Round 2 critique is anchored in first principles.`,
       DECISION_FORK_RULE,
       ...dirPart,
-      `Mission:\n${mission}`,
+      `Mission:\n${clippedMission}`,
     ].join('\n\n');
   }
   if (mode === 'debate') {
@@ -786,7 +813,7 @@ function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = 
       `Write a sharp, evidence-backed opening position paper from your discipline. Your peers will cross-examine your position in Round 2.`,
       DECISION_FORK_RULE,
       ...dirPart,
-      `Mission:\n${mission}`,
+      `Mission:\n${clippedMission}`,
     ].join('\n\n');
   }
   return [
@@ -795,28 +822,8 @@ function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = 
     `Own your discipline's slice of the mission (${sanitizePersonaLine(spec.lens || spec.description || spec.name, 220)}) and deliver concrete, ready-to-integrate work — cite exact file paths/line numbers if inspecting a workspace, or concrete numbers/plans/drafts for analytical & writing missions.`,
     DECISION_FORK_RULE,
     ...dirPart,
-    `Mission:\n${mission}`,
+    `Mission:\n${clippedMission}`,
   ].join('\n\n');
-}
-
-function compactDirectivesBlock(rawBlock = '', maxChars = 2100) {
-  const text = String(rawBlock || '').trim();
-  if (!text || text.length <= maxChars) return text;
-  const lines = text.split('\n');
-  const header = lines[0] || '';
-  const bodyLines = lines.slice(1);
-  // Budget each directive line proportionally so EVERY active constraint (including the latest margin note/nudge/STOP) survives!
-  const remaining = Math.max(300, maxChars - header.length - 2);
-  const perLine = Math.max(72, Math.floor((remaining - bodyLines.length) / Math.max(1, bodyLines.length)));
-  const compacted = [header];
-  let used = header.length;
-  for (const line of bodyLines) {
-    const trimmed = line.length > perLine ? `${line.slice(0, perLine - 1)}…` : line;
-    if (used + trimmed.length + 1 > maxChars) break;
-    compacted.push(trimmed);
-    used += trimmed.length + 1;
-  }
-  return compacted.join('\n');
 }
 
 function buildRound2Prompt(mission, mode, spec, round1Entries, humanDirectives = '') {
@@ -1211,6 +1218,9 @@ export async function runConclaveSession({
         if (signal?.aborted || resCode === 'SUBAGENT_CANCELLED' || resCode === 'HARNESS_CANCELLED') {
           throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
         }
+        if (resCode === 'CALL_BUDGET' || resCode === 'CREW_BUDGET') {
+          throw Object.assign(new Error(res?.error?.message || 'Call budget exhausted during Conclave round.'), { code: resCode });
+        }
         upsertBlackboardEntry(entry);
         const completedMeta = {
           ...res,
@@ -1315,8 +1325,8 @@ export async function runConclaveSession({
     const startPhase = existingState?.nextPhase || 'round1';
 
     // Round 1: Parallel independent work / drafting / opening positions
-    let r1Entries = blackboard.filter(e => Number(e.round || 1) === 1 && e.ok);
-    if (startPhase === 'round1' || r1Entries.length < specs.length) {
+    let r1Entries = blackboard.filter(e => Number(e.round || 1) === 1);
+    if (startPhase === 'round1') {
       const r1Directives = collectHumanDirectives(runtime, taskId, { runId: conclaveRunId, consumeSteers: true }).block;
       const r1Label = mode === 'debate'
         ? 'Independent Positions'
@@ -1562,11 +1572,13 @@ export async function runConclaveSession({
         current.blocker = aborted ? null : { code: err?.code || 'CONCLAVE_FAILED', message: err?.message || 'Conclave run failed.' };
       }
       if (current.conclaveState) {
+        const isCancelled = current.status === 'cancelled';
         current.conclaveState = {
           ...current.conclaveState,
-          status: aborted ? 'paused' : budgetExhausted ? 'paused_budget' : 'failed',
+          status: isCancelled ? 'cancelled' : (aborted ? 'paused' : budgetExhausted ? 'paused_budget' : 'failed'),
+          ...(isCancelled ? { nextPhase: 'done', pendingGate: null } : {}),
           blackboard: blackboard.slice(),
-          phase: aborted ? 'Paused' : budgetExhausted ? 'Paused (Budget)' : 'Failed',
+          phase: isCancelled ? 'Cancelled' : (aborted ? 'Paused' : budgetExhausted ? 'Paused (Budget)' : 'Failed'),
           updatedAt: new Date().toISOString(),
         };
       }

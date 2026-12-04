@@ -461,8 +461,8 @@
     const hasTicker = (viewData?.mode === 'swarm' || viewData?.mode === 'crew') && (viewData?.workers || []).length > 0;
     const cy = crowded ? 48 : h * 0.48;
     const chamberData = viewData?.chamber || null;
-    const quorum = Boolean(chamberData?.quorumReached);
-    const unresolvedForks = (chamberData?.forks || []).filter(f => !f.resolved).length;
+    const quorum = Boolean(chamberData?.epistemic?.quorumReached);
+    const unresolvedForks = (chamberData?.decisions || []).filter(d => !d.resolved).length;
     const doneRatio = (viewData?.workers || []).length
       ? (viewData.workers.filter(wk => wk.status === 'completed').length / viewData.workers.length)
       : 0;

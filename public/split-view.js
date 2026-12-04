@@ -69,7 +69,7 @@
   }
 
   function attachLaneStream(lane) {
-    if (!isOpen || !lane.taskId) {
+    if (!isOpen || !lane.taskId || !lanes.includes(lane)) {
       closeLaneStream(lane);
       return;
     }
@@ -128,9 +128,9 @@
     }
     try {
       const resp = await fetch(`/api/tasks/${encodeURIComponent(lane.taskId)}`, { credentials: 'same-origin' });
-      if (!resp.ok) return;
+      if (!resp.ok || !lanes.includes(lane)) return;
       const json = await resp.json();
-      if (lane.taskId !== (json.task?.id || lane.taskId)) return;
+      if (!lanes.includes(lane) || lane.taskId !== (json.task?.id || lane.taskId)) return;
       const prevStatus = lane.data?.task?.status;
       lane.data = json;
       if (json.task?.providerId) lane.providerId = json.task.providerId;
@@ -506,6 +506,7 @@
           closeLaneStream(lane);
           lane.taskId = sel.value || null;
           lane.data = null;
+          lane.sending = false;
           lane.streamText = '';
           lane.streamThinking = '';
           lane.lastHash = '';
@@ -573,6 +574,7 @@
       closeLaneStream(lane);
       lane.taskId = tid;
       lane.data = null;
+      lane.sending = false;
       lane.streamText = '';
       lane.streamThinking = '';
       lane.lastHash = '';

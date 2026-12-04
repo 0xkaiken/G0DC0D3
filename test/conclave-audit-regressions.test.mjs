@@ -511,3 +511,82 @@ test('Push-Audit E1, E3, E4, E5: Crash/Budget Resume, partial-round dedup, and a
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('Debug Pass: Round 1 directive compaction, unavailable persona.providerId 400 rejection, cancelled-task & __proto__ guards', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-debug-pass-'));
+  const r1Seen = [];
+  const prov = makeStubProvider('anthropic:claude-sonnet-5-5', 'Claude Sonnet 5.5', {
+    async turn({ task }) {
+      r1Seen.push(String(task?.objective || ''));
+      return { type: 'message', finish: 'done', text: 'Round 1 reply.' };
+    },
+  });
+  const app = await createApp({ dataDir: dir, auth: false, providers: new Map([[prov.id, prov]]), cliDiscovery: { probes: [] } });
+  try {
+    const root = await app.listen(0);
+    const task = await app.runtime.createTask({
+      title: 'Debug Pass Test',
+      objective: 'Seed',
+      workspace: dir,
+      workspaceKind: 'conversation',
+      providers: [prov.id],
+    });
+    app.runtime.store.updateTask(task.id, c => { c.status = 'waiting_input'; return c; });
+
+    // 1. Reject unavailable/unknown persona.providerId with HTTP 400 (no silent fallback)
+    const badProvRes = await fetch(`${root}/api/conclave/run`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({
+        taskId: task.id,
+        mission: 'Test unavailable model',
+        mode: 'parallel',
+        personas: [{ name: 'Ghost Spec', baseRole: 'explore', providerId: 'nonexistent:model-99' }],
+      }),
+    });
+    assert.equal(badProvRes.status, 400, 'Unavailable persona providerId must return HTTP 400 instead of silent fallback');
+
+    // 2. Reject __proto__ endorsement key
+    const protoRes = await fetch(`${root}/api/tasks/${task.id}/conclave/endorse`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({ sectionId: '__proto__', endorsed: true }),
+    });
+    assert.equal(protoRes.status, 400);
+
+    // 3. Round 1 with 8 x 1000-char pre-run margin notes must still preserve Mission anchor inside 8000 chars
+    for (let i = 1; i <= 8; i++) {
+      await fetch(`${root}/api/tasks/${task.id}/conclave/margin-note`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+        body: JSON.stringify({ sectionId: `s-${i}`, workerId: 'explore', text: `R1_NOTE_${i} ` + 'detail '.repeat(140) }),
+      });
+    }
+    await fetch(`${root}/api/tasks/${task.id}/conclave/autonomy`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({ level: 'sovereign' }),
+    });
+    await runConclaveSession({
+      runtime: app.runtime,
+      taskId: task.id,
+      mission: 'R1_MISSION_ANCHOR must survive long pre-run margin notes',
+      agents: ['explore'],
+      mode: 'parallel',
+      recordUserMessage: true,
+    });
+    assert.ok(r1Seen.length >= 1 && r1Seen[0].includes('R1_MISSION_ANCHOR'), 'Round 1 prompt must preserve Mission anchor even with 8KB+ pre-run directives');
+
+    // 4. Cancelled task rejects autonomy/endorse mutations
+    app.runtime.store.updateTask(task.id, c => { c.status = 'cancelled'; return c; });
+    const cancelledRes = await fetch(`${root}/api/tasks/${task.id}/conclave/autonomy`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({ level: 'tight' }),
+    });
+    assert.equal(cancelledRes.status, 400);
+  } finally {
+    await app.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
