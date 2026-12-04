@@ -126,24 +126,30 @@
     dock.innerHTML = `
       <header class="conclave-header">
         <div class="conclave-title-wrap">
-          <span class="conclave-sigil" aria-hidden="true">✦</span>
+          <span class="conclave-sigil" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="4.5" r="2.2"/><circle cx="4.8" cy="14.5" r="2.2"/><circle cx="15.2" cy="14.5" r="2.2"/><path d="M8.8 6.4 6 12.6M11.2 6.4 14 12.6M7 14.5h6"/></svg></span>
           <div class="conclave-title-copy">
-            <h2 class="conclave-title">THE CONCLAVE</h2>
-            <p class="conclave-subtitle" id="conclave-subtitle">Multi-Agent Conclave Stage</p>
+            <h2 class="conclave-title">Conclave</h2>
+            <p class="conclave-subtitle" id="conclave-subtitle"></p>
           </div>
         </div>
         <div class="conclave-header-controls">
-          <div class="conclave-lenses" role="tablist" aria-label="Conclave views">
-            <button type="button" class="conclave-lens active" role="tab" aria-selected="true" id="conclave-tab-stage" aria-controls="conclave-view-stage" tabindex="0" data-conclave-lens="stage">Stage</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-cards" aria-controls="conclave-view-cards" tabindex="-1" data-conclave-lens="cards">Cards</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-timeline" aria-controls="conclave-view-timeline" tabindex="-1" data-conclave-lens="timeline">Timeline</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-roster" aria-controls="conclave-view-roster" tabindex="-1" data-conclave-lens="roster">Roster</button>
-            <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-ranks" aria-controls="conclave-view-ranks" tabindex="-1" data-conclave-lens="ranks">Ranks</button>
-          </div>
-          <button type="button" class="icon-button conclave-expand-btn" id="conclave-expand" title="Expand or restore Conclave stage" aria-label="Expand Conclave stage" aria-pressed="false">⤢</button>
-          <button type="button" class="icon-button" id="conclave-close" title="Close Conclave" aria-label="Close Conclave">×</button>
+          <button type="button" class="icon-button conclave-expand-btn" id="conclave-expand" title="Expand or restore Conclave" aria-label="Expand Conclave" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 4h3.5v3.5M7.5 16H4v-3.5M16 4l-4.5 4.5M4 16l4.5-4.5"/></svg></button>
+          <button type="button" class="icon-button" id="conclave-close" title="Close Conclave" aria-label="Close Conclave"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button>
         </div>
       </header>
+      <div class="conclave-nav-bar">
+        <div class="conclave-lenses" role="tablist" aria-label="Conclave views">
+          <button type="button" class="conclave-lens active" role="tab" aria-selected="true" id="conclave-tab-stage" aria-controls="conclave-view-stage" tabindex="0" data-conclave-lens="stage">Stage</button>
+          <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-cards" aria-controls="conclave-view-cards" tabindex="-1" data-conclave-lens="cards">Cards</button>
+          <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-timeline" aria-controls="conclave-view-timeline" tabindex="-1" data-conclave-lens="timeline">Timeline</button>
+          <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-roster" aria-controls="conclave-view-roster" tabindex="-1" data-conclave-lens="roster">Roster</button>
+          <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-ranks" aria-controls="conclave-view-ranks" tabindex="-1" data-conclave-lens="ranks">Ranks</button>
+        </div>
+        <div class="conclave-telemetry-actions">
+          <button type="button" class="button button-quiet hidden" id="conclave-new-mission-btn" title="Configure and launch another Conclave mission">+ New</button>
+          <button type="button" class="button button-quiet conclave-demo-toggle" id="conclave-demo-btn" title="Preview an interactive multi-agent constellation">Preview</button>
+        </div>
+      </div>
       <div class="conclave-telemetry-bar" id="conclave-telemetry-bar">
         <span class="conclave-mode-pill" id="conclave-mode-pill">Standby</span>
         <div class="conclave-stat"><span class="conclave-stat-label">Active</span><strong id="conclave-stat-active">0</strong></div>
@@ -151,10 +157,6 @@
         <div class="conclave-stat"><span class="conclave-stat-label">Calls</span><strong id="conclave-stat-calls">0</strong></div>
         <div class="conclave-stat"><span class="conclave-stat-label">Overlaps</span><strong id="conclave-stat-conflicts">0</strong></div>
         <div class="conclave-stat hidden" id="conclave-stat-cost-wrap"><span class="conclave-stat-label">Cost</span><strong id="conclave-stat-cost">$0.000</strong></div>
-        <div class="conclave-telemetry-actions">
-          <button type="button" class="button button-quiet hidden" id="conclave-new-mission-btn" title="Configure and launch another Conclave mission">+ New Mission</button>
-          <button type="button" class="button button-quiet conclave-demo-toggle" id="conclave-demo-btn" title="Preview an interactive multi-agent constellation">Preview Swarm</button>
-        </div>
       </div>
       <div class="conclave-replay-bar hidden" id="conclave-replay-bar" aria-label="Conclave Time-Travel Replay">
         <button type="button" class="button button-quiet conclave-replay-btn" id="conclave-replay-toggle">▶ Replay 4×</button>
@@ -178,33 +180,33 @@
           <div class="conclave-standby-bar hidden" id="conclave-standby-bar">
             <div class="clp-head">
               <div>
-                <h3 class="clp-title">Start a Conclave</h3>
-                <p class="conclave-standby-copy">Describe any long-form goal — Conclave auto-picks the right specialists and runs them together live.</p>
+                <h3 class="clp-title">New Conclave</h3>
+                <p class="conclave-standby-copy">Describe a goal and Conclave pairs the right specialists to collaborate live.</p>
               </div>
-              <button type="button" class="button button-quiet clp-auto-btn" id="conclave-auto-pick" title="Auto-select best specialists for your mission">✦ Auto-Pick</button>
+              <button type="button" class="button button-quiet clp-auto-btn" id="conclave-auto-pick" title="Auto-select best specialists for your mission">Auto-pick</button>
             </div>
+            <textarea id="conclave-mission-input" class="clp-mission-input" rows="3" maxlength="4000" placeholder="What should your team tackle? (e.g. Audit our auth flow and write a refactor plan…)" aria-label="Conclave mission goal"></textarea>
             <div class="clp-templates" id="conclave-templates" aria-label="Long-form task starters">
               ${LONG_FORM_TEMPLATES.map(t => `<button type="button" class="clp-tpl-chip" data-conclave-template="${esc(t.id)}" aria-pressed="false" title="${esc(t.prompt)}"><span>${esc(t.icon)}</span>${esc(t.label)}</button>`).join('')}
             </div>
-            <textarea id="conclave-mission-input" class="clp-mission-input" rows="3" maxlength="4000" placeholder="What long-form mission should your team tackle? (e.g. Audit our auth flow and write a refactor plan, or draft a Q3 GTM launch brief…)" aria-label="Conclave mission goal"></textarea>
             <div class="clp-row">
-              <div class="clp-section-label"><span>Team</span><span class="clp-team-meta" id="conclave-team-meta">Auto-matched</span></div>
+              <div class="clp-section-label"><span>Specialists</span><span class="clp-team-meta" id="conclave-team-meta">Auto-matched</span></div>
               <div class="clp-team-pills" id="conclave-team-pills" role="group" aria-label="Select specialists"></div>
               <div class="conclave-synergy-bar" id="conclave-synergy-bar" aria-live="polite"></div>
             </div>
             <div class="clp-row">
-              <div class="clp-section-label"><span>How they work</span></div>
+              <div class="clp-section-label"><span>Workflow</span></div>
               <div class="clp-mode-tabs" role="group" aria-label="Conclave workflow mode">
                 ${CONCLAVE_MODES.map(m => `<button type="button" class="clp-mode-btn ${m.id === launchMode ? 'active' : ''}" data-conclave-mode="${esc(m.id)}" aria-pressed="${m.id === launchMode ? 'true' : 'false'}">${esc(m.label)}</button>`).join('')}
               </div>
               <p class="clp-mode-hint" id="conclave-mode-hint"></p>
             </div>
             <div class="clp-actions">
-              <button type="button" class="button button-primary clp-launch-btn" id="conclave-launch-btn">✦ Launch Conclave →</button>
-              <button type="button" class="button button-secondary" id="conclave-stage-to-composer" title="Load orchestrated brief into chat composer to review first">Edit in Chat</button>
+              <button type="button" class="button button-primary clp-launch-btn" id="conclave-launch-btn">Launch Conclave</button>
+              <button type="button" class="button button-quiet clp-stage-btn" id="conclave-stage-to-composer" title="Load orchestrated brief into chat composer to review first">Edit in Chat</button>
               <div class="clp-links">
-                <button type="button" class="button button-quiet" data-conclave-preset="roster">⛨ Roster</button>
-                <button type="button" class="button button-quiet" data-conclave-preset="forge">⚒ Forge</button>
+                <button type="button" class="button button-quiet" data-conclave-preset="roster">Roster</button>
+                <button type="button" class="button button-quiet" data-conclave-preset="forge">Forge</button>
                 <button type="button" class="button button-quiet" data-conclave-preset="arena">Blind Race</button>
               </div>
             </div>
@@ -1322,9 +1324,9 @@
     }
     const sub = document.getElementById('conclave-subtitle');
     if (sub) {
-      sub.textContent = data?.title
-        ? `${data.title} · ${data.orchestrator?.modelLabel ? shortModel(data.orchestrator.modelLabel) : 'Orchestrator'}`
-        : 'Multi-Agent Conclave Stage';
+      sub.textContent = (mode !== 'standby' && data?.title)
+        ? `${data.title}${data.orchestrator?.modelLabel ? ` · ${shortModel(data.orchestrator.modelLabel)}` : ''}`
+        : '';
     }
     const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
     setT('conclave-stat-active', data?.stats?.activeWorkers ?? 0);
