@@ -593,41 +593,53 @@ body.code-open .inspector { display: none; }
   text-shadow: none;
 }
 
-/* ── !zen Pass · Task Header, Action Controls & Workspace Tab Strip ── */
+/* ── !zen Pass · Single-Line Task Header, Action Controls & Frosted Views Popover ── */
 .task-heading {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding: 12px 0 11px 28px;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+  padding: 9px 0 9px 28px;
   border-bottom: 1px solid color-mix(in srgb, var(--line-subtle) 50%, transparent);
 }
 .task-heading h1 {
   margin: 0;
-  font-size: .98rem;
+  min-width: 0;
+  max-width: min(36ch, 42vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: .95rem;
   font-weight: 600;
   letter-spacing: -.02em;
   line-height: 1.3;
 }
 .task-title-line {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px 9px;
+  flex-wrap: nowrap;
+  gap: 7px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 .task-title-line .title-rename-btn {
-  opacity: 0;
+  display: none;
   width: 22px;
   height: 22px;
   min-width: 22px;
   min-height: 22px;
-  transition: opacity 150ms ease, background 140ms ease;
 }
 .task-heading:hover .title-rename-btn,
 .task-heading:focus-within .title-rename-btn {
+  display: inline-flex;
   opacity: .72;
 }
 .task-title-line .status-badge {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   height: 21px;
   padding: 0 9px 0 7px;
   border-radius: 999px;
@@ -638,7 +650,7 @@ body.code-open .inspector { display: none; }
   font-weight: 500;
   line-height: 1;
   letter-spacing: .01em;
-  opacity: .68;
+  opacity: .62;
   transition: opacity 150ms ease, background 150ms ease;
 }
 .task-heading:hover .status-badge,
@@ -657,17 +669,24 @@ body.code-open .inspector { display: none; }
   color: var(--text-secondary);
 }
 .task-meta-strip {
-  margin-top: 3px;
-  gap: 4px 7px;
+  margin-top: 0;
+  gap: 4px 8px;
+  min-width: 0;
   font-size: .72rem;
-  line-height: 1.35;
+  line-height: 1.25;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 .task-meta-strip .strip-meta-group {
-  opacity: .34;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  opacity: .3;
   transition: opacity 160ms ease;
 }
+.task-meta-strip .strip-calls,
+.task-meta-strip .strip-sep-calls,
+.task-meta-strip .strip-ctx,
 .task-meta-strip .strip-actions {
   opacity: 0;
   transition: opacity 160ms ease;
@@ -675,6 +694,9 @@ body.code-open .inspector { display: none; }
 .task-workspace:has(.task-heading:hover, .task-toolbar:hover, .task-heading:focus-within) .task-meta-strip .strip-meta-group {
   opacity: .88;
 }
+.task-workspace:has(.task-heading:hover, .task-toolbar:hover, .task-heading:focus-within) .task-meta-strip .strip-calls,
+.task-workspace:has(.task-heading:hover, .task-toolbar:hover, .task-heading:focus-within) .task-meta-strip .strip-sep-calls,
+.task-workspace:has(.task-heading:hover, .task-toolbar:hover, .task-heading:focus-within) .task-meta-strip .strip-ctx,
 .task-workspace:has(.task-heading:hover, .task-toolbar:hover, .task-heading:focus-within) .task-meta-strip .strip-actions {
   opacity: 1;
 }
@@ -683,7 +705,7 @@ body.code-open .inspector { display: none; }
   align-items: center;
   align-self: stretch;
   gap: 8px;
-  padding: 12px 24px 11px 12px;
+  padding: 9px 24px 9px 12px;
   border-bottom: 1px solid color-mix(in srgb, var(--line-subtle) 50%, transparent);
 }
 .task-views-menu {
