@@ -289,8 +289,12 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, readOnly = 
       : '- Code & Files: prefer repo.symbols for outlines/defs/references and repo.patch({ edits }) for surgical edits over full-file rewrites; repo.read also inspects workspace images (.png/.jpg/.webp/.gif) visually.');
   }
   if (set.has('repo.write') || set.has('repo.read')) {
-    lines.push('- Host folders (~/Desktop, ~/Documents, etc.): when asked to read or save outside this workspace, call repo.read / repo.write directly with ~/ or absolute paths — the harness prompts the owner inline for one-click folder permission (system/credential dirs remain blocked).');
-    lines.push('- Conversation artifacts (@artifacts/...): write plans, reports, walkthroughs, HTML/SVG visualizations, and scratch scripts to @artifacts/<name> (always writable even in read-only live mode so the user’s repo stays clean; open via ui.open).');
+    lines.push(set.has('repo.write')
+      ? '- Host folders (~/Desktop, ~/Documents, etc.): when asked to read or save outside this workspace, call repo.read / repo.write directly with ~/ or absolute paths — the harness prompts the owner inline for one-click folder permission (system/credential dirs remain blocked).'
+      : '- Host folders (~/Desktop, ~/Documents, etc.): when asked to read outside this workspace, call repo.read directly with ~/ or absolute paths — the harness prompts the owner inline for one-click folder permission (system/credential dirs remain blocked).');
+    if (set.has('repo.write')) {
+      lines.push('- Conversation artifacts (@artifacts/...): write plans, reports, walkthroughs, HTML/SVG visualizations, and scratch scripts to @artifacts/<name> (always writable even in read-only live mode so the user’s repo stays clean; open via ui.open).');
+    }
   }
   if (set.has('ui.open')) {
     lines.push('- UI Viewer (ui.open): call ui.open({ target: "file"|"viewer"|"link", path|url }) to open files, launch self-contained interactive HTML/SVG/Markdown/PDF/image artifacts in the live viewer, or open http(s) links.');

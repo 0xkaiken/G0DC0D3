@@ -214,16 +214,42 @@ window.closeArtifactDock = closeArtifactDock;
 function renderArtifactCodePane(dock) {
   const codePane = dock.querySelector('.artifact-code-view');
   if (!codePane) return;
+  const session = artifactDockState.session;
   let filesMap = artifactDockState.files;
   if (!filesMap && artifactDockState.taskId && Array.isArray(selectedData?.files)) {
-    filesMap = {};
+    const map = {};
     for (const f of selectedData.files) {
       if (/\.(?:html?|svg|md|markdown|css|m?js|json)$/i.test(f.path) && typeof f.content === 'string') {
-        filesMap[f.path] = f.content;
+        map[f.path] = f.content;
       }
     }
+    const entryName = session?.entry;
+    if (!entryName || Object.hasOwn(map, entryName)) filesMap = map;
   }
   const entries = filesMap ? Object.entries(filesMap) : [];
+  if (!entries.length && session?.kind === 'workspace' && session?.url) {
+    const activeToken = session.token;
+    codePane.innerHTML = '<p class="field-help">Loading source…</p>';
+    fetch(`${session.url}?raw=1`).then(r => {
+      if (!r.ok) throw new Error('Source unavailable');
+      return r.text();
+    }).then(text => {
+      if (!artifactDockState.open || artifactDockState.session?.token !== activeToken) return;
+      const fname = session.entry || artifactDockState.title || 'artifact';
+      codePane.innerHTML = `
+        <div class="artifact-code-file">
+          <div class="artifact-code-file-head">
+            <span class="artifact-code-file-label">${escapeHTML(fname)}</span>
+            <button type="button" class="button button-quiet" data-copy-text="${escapeHTML(text)}">Copy</button>
+          </div>
+          <pre><code>${escapeHTML(text)}</code></pre>
+        </div>`;
+    }).catch(() => {
+      if (!artifactDockState.open || artifactDockState.session?.token !== activeToken) return;
+      codePane.innerHTML = '<p class="field-help">Source code is available in the Files tab.</p>';
+    });
+    return;
+  }
   if (!entries.length) {
     codePane.innerHTML = '<p class="field-help">Source code is available in the Files tab.</p>';
     return;
@@ -397,6 +423,11 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
         renderConsole();
         return;
       }
+      if (data.type === 'g0d-preview-escape') {
+        if (artifactDockState.inspectMode) setInspectMode(false, true);
+        else if (artifactDockState.fullscreen) setFullscreen(false);
+        return;
+      }
       if (data.type === 'g0d-preview-inspect-cancel') {
         setInspectMode(false, false);
         return;
@@ -543,6 +574,7 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
       if (exportBtn) {
         const format = exportBtn.dataset.previewExport === 'png' ? 'png' : 'pdf';
         if (!session?.token) { toast('No active preview session to export.'); return; }
+        const exportTitle = label;
         const origLabel = exportBtn.textContent;
         exportBtn.disabled = true;
         exportBtn.textContent = format === 'pdf' ? '↓ PDF…' : '↓ PNG…';
@@ -557,7 +589,7 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
             throw new Error(msg);
           }
           const blob = await resp.blob();
-          const safeStem = String(artifactDockState.title || 'artifact').replace(/\.[a-z0-9]+$/i, '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'artifact';
+          const safeStem = String(exportTitle || 'artifact').replace(/\.[a-z0-9]+$/i, '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'artifact';
           const outName = `${safeStem}.${format}`;
           const dlUrl = URL.createObjectURL(blob);
           const a = document.createElement('a');
@@ -619,10 +651,22 @@ function downloadCurrentArtifact() {
       if (/\.(?:html?|svg|md|markdown|css|m?js)$/i.test(f.path) && typeof f.content === 'string') filesMap[f.path] = f.content;
     }
   }
+  const entryName = session?.entry;
+  if (session?.kind === 'workspace' && session?.url && (!filesMap || (entryName && !Object.hasOwn(filesMap, entryName)))) {
+    const a = document.createElement('a');
+    a.href = `${session.url}?raw=1&download=1`;
+    a.download = safeBase;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast(`Saved ${safeBase}`);
+    return;
+  }
   const entries = filesMap ? Object.entries(filesMap) : [];
-  const mdEntry = mediaKind === 'markdown' ? entries.find(([k]) => /\.(?:md|markdown)$/i.test(k)) : null;
-  const svgEntry = entries.find(([k]) => /\.svg$/i.test(k));
-  const htmlEntry = entries.find(([k]) => /\.html?$/i.test(k));
+  const exactEntry = entryName ? entries.find(([k]) => k === entryName) : null;
+  const mdEntry = mediaKind === 'markdown' ? (exactEntry || entries.find(([k]) => /\.(?:md|markdown)$/i.test(k))) : null;
+  const svgEntry = exactEntry && /\.svg$/i.test(exactEntry[0]) ? exactEntry : entries.find(([k]) => /\.svg$/i.test(k));
+  const htmlEntry = exactEntry && /\.html?$/i.test(exactEntry[0]) ? exactEntry : entries.find(([k]) => /\.html?$/i.test(k));
   let filename = `${safeBase}.html`;
   let mime = 'text/html;charset=utf-8';
   let output = '';
@@ -853,6 +897,7 @@ function syncArtifactDockForTask(data, taskChanged) {
   }
   if (ACTIVE.has(task.status) || task.draining) return;
   if (artifactDockState.open && artifactDockState.key === artifact.artifactKey) return;
+  if (artifactDockState.open && artifactDockState.taskId === task.id && String(artifactDockState.key || '').startsWith('ui-open:')) return;
   if (artifactDockState.open && artifactDockState.manualOverrideForKey === artifact.artifactKey) return;
   if (artifactDismissedKeys.has(artifact.artifactKey)) return;
   if (!qolPrefs.autoOpenPreview) return;
@@ -1894,7 +1939,11 @@ function manageStream(task) {
               }
             };
             if (delta.target === 'file' && delta.path) {
-              openInFilesTab();
+              if (/^(?:@artifacts\/|@extra\/)/.test(delta.path) && /\.(?:html?|svg|md|markdown|pdf|png|jpe?g|gif|webp)$/i.test(delta.path)) {
+                openLivePreview({ taskId: task.id, entry: delta.path, title: delta.title || delta.path, artifactKey: `ui-open:${delta.path}` });
+              } else {
+                openInFilesTab();
+              }
             } else if (delta.target === 'viewer' && delta.path) {
               if (/\.(?:html?|svg|md|markdown|pdf|png|jpe?g|gif|webp)$/i.test(delta.path)) {
                 openLivePreview({ taskId: task.id, entry: delta.path, title: delta.title || delta.path, artifactKey: `ui-open:${delta.path}` });

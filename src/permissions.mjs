@@ -262,6 +262,8 @@ export function toolTarget(toolName, args = {}) {
   if (toolName === 'memory.save') return String(args.title || '');
   if (toolName === 'memory.delete') return String(args.id || '');
   if (toolName === 'memory.search' || toolName === 'task.history') return String(args.query || '');
+  if (toolName === 'artifact.render') return String(args.outputPath || args.path || '');
+  if (toolName === 'ui.open') return String(args.path || args.url || '');
   return '';
 }
 

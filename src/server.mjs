@@ -567,21 +567,33 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         if (meta.mediaKind === 'pdf') {
           throw Object.assign(new Error('This preview is already a PDF — use Save to download it directly.'), { status: 400, code: 'ALREADY_PDF' });
         }
-        const localUrl = `http://${expectedHost}${meta.url}`;
-        const rendered = await runtime.broker.browser.renderPreviewUrl(meta.taskId || 'preview', localUrl, {
-          wantPng: format === 'png',
-          wantPdf: format === 'pdf',
-          fullPage: body.fullPage !== false,
-          viewport: body.viewport || { width: 1280, height: 800 },
-          waitMs: body.waitMs ?? 350,
-          pdfOptions: format === 'pdf' ? resolvePdfOptions({
-            paper: body.paper || 'letter',
-            landscape: Boolean(body.landscape),
-            margins: body.margins || 'default',
-            scale: body.scale ?? 1,
-          }) : null,
-          outboundOpts: runtime.outboundOptions(),
-        });
+        if (meta.mediaKind === 'image' && format === 'png') {
+          throw Object.assign(new Error('This preview is already an image — use Save to download it directly.'), { status: 400, code: 'ALREADY_IMAGE' });
+        }
+        const localUrl = meta.mediaKind === 'image' ? `http://${expectedHost}${meta.url}?raw=1` : `http://${expectedHost}${meta.url}`;
+        const ac = new AbortController();
+        const onReqClose = () => { if (!res.writableEnded) ac.abort(); };
+        req.once('close', onReqClose);
+        let rendered;
+        try {
+          rendered = await runtime.broker.browser.renderPreviewUrl(meta.taskId || 'preview', localUrl, {
+            wantPng: format === 'png',
+            wantPdf: format === 'pdf',
+            fullPage: body.fullPage !== false,
+            viewport: body.viewport || { width: 1280, height: 800 },
+            waitMs: body.waitMs ?? 350,
+            pdfOptions: format === 'pdf' ? resolvePdfOptions({
+              paper: body.paper || 'letter',
+              landscape: Boolean(body.landscape),
+              margins: body.margins || 'default',
+              scale: body.scale ?? 1,
+            }) : null,
+            outboundOpts: runtime.outboundOptions(),
+            signal: ac.signal,
+          });
+        } finally {
+          req.off('close', onReqClose);
+        }
         const buf = format === 'pdf' ? rendered.pdfBuffer : rendered.pngBuffer;
         if (!buf || !buf.byteLength) {
           throw Object.assign(new Error(`Failed to render ${format.toUpperCase()} export.`), { status: 500, code: 'EXPORT_FAILED' });

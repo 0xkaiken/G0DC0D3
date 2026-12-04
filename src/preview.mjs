@@ -322,7 +322,7 @@ export function createPreviewRegistry(runtime) {
       const wantRaw = searchParams?.get?.('raw') === '1';
       const wantDownload = searchParams?.get?.('download') === '1';
       const safeFileName = path.basename(relPath).replace(/[^A-Za-z0-9._-]+/g, '_') || 'artifact';
-      if (ext === '.html' || ext === '.htm') {
+      if ((ext === '.html' || ext === '.htm') && !wantRaw && !wantDownload) {
         const injected = injectPreviewBridge(bytes.toString('utf8'), token);
         res.writeHead(200, { ...commonHeaders, 'content-type': 'text/html; charset=utf-8' });
         res.end(injected);

@@ -354,8 +354,13 @@
     img.onerror = () => {
       if (gen !== frameLoadGen) return;
       frameInFlight = false;
+      const nextUrl = pendingFrameUrl;
+      const nextSeq = pendingFrameSeq;
       pendingFrameUrl = null;
       pendingFrameSeq = 0;
+      if (nextUrl && nextUrl !== url && targetTaskId === currentTaskId && isOpenState) {
+        fetchFrame(nextUrl, nextSeq, targetTaskId);
+      }
     };
     img.src = url;
   }
@@ -570,6 +575,7 @@
   }
 
   async function setWindowMode(visibleWindow, { persist = false } = {}) {
+    if (modeBusy) return;
     const taskId = currentTaskId;
     if (!taskId) {
       modeBusy = true;

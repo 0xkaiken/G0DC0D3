@@ -732,6 +732,7 @@ class CdpSession {
           try { committedLoopback = isLoopbackHost(new URL(f.url).hostname); } catch {}
         }
         this.topLevelIsLoopback = committedLoopback;
+        if (!committedLoopback) this.explicitLoopbackNavPending = false;
         this._emit({ type: 'browser.status', active: true, screencastActive: this.screencastActive, url: this.lastUrl, title: this.lastTitle });
       }
     } else if (msg.method === 'Page.screencastFrame') {
@@ -898,6 +899,13 @@ class CdpSession {
       ...(fullPage ? { captureBeyondViewport: true } : {}),
     }, 15000);
     const buf = Buffer.from(res.data || '', 'base64');
+    if (buf.byteLength === 0) {
+      return {
+        bytes: 0,
+        seq: this.screenshotSeq,
+        screenshotUrl: `/api/tasks/${encodeURIComponent(this.taskId)}/browser/screenshot?v=${this.screenshotSeq}`,
+      };
+    }
     this.latestScreenshot = buf;
     this.screenshotSeq += 1;
     const fSeq = ++this.frameSeq;
@@ -1050,6 +1058,7 @@ class CdpSession {
       this.topLevelIsLoopback = false;
       this.explicitLoopbackNavPending = false;
     }
+    this.explicitLoopbackNavPending = false;
     const shot = await this.captureScreenshot();
     this.lastAction = { action: 'navigate', label: snap.title || snap.url, x: null, y: null, url: snap.url, title: snap.title, time: Date.now() };
     this._emit({ type: 'browser.activity', active: true, ...this.lastAction });
@@ -1248,6 +1257,7 @@ class CdpSession {
       this.topLevelIsLoopback = false;
       this.explicitLoopbackNavPending = false;
     }
+    this.explicitLoopbackNavPending = false;
     const shot = await this.captureScreenshot();
     this.lastAction = { action, label: actLabel, x: actPt?.x ?? null, y: actPt?.y ?? null, url: snap.url, title: snap.title, time: Date.now() };
     this._emit({ type: 'browser.activity', active: true, ...this.lastAction });
@@ -1350,6 +1360,7 @@ export class BrowserPool {
     this.sessionVisibleOverrides = new Map();
     this.screencastWatchers = new Set();
     this.takeoverGates = new Map();
+    this.ephemeralSessions = new Set();
     this.getSettings = typeof getSettings === 'function' ? getSettings : (() => DEFAULT_BROWSER_SETTINGS);
     this.getOutboundOptions = typeof getOutboundOptions === 'function' ? getOutboundOptions : null;
     this.onEvent = typeof onEvent === 'function' ? onEvent : null;
@@ -1398,6 +1409,12 @@ export class BrowserPool {
   _handleUnexpectedExit(taskId, deadSession) {
     if (this.sessions.get(taskId) !== deadSession) return;
     this.sessions.delete(taskId);
+    const gate = this.takeoverGates.get(taskId);
+    if (gate) {
+      gate.active = false;
+      this.takeoverGates.delete(taskId);
+      try { (gate.reject || gate.resolve)?.(fault('BROWSER_CLOSED', 'Contained browser exited during Human Takeover.')); } catch {}
+    }
     deadSession.close().catch(() => {});
   }
 
@@ -1635,7 +1652,8 @@ export class BrowserPool {
     }
   }
 
-  async runPreviewQa(taskId, previewUrl, outboundOpts = {}) {
+  async runPreviewQa(taskId, previewUrl, outboundOpts = {}, { signal = null } = {}) {
+    if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Auto-QA cancelled.');
     assertBrowserUrlAllowed(previewUrl, outboundOpts);
     const binaryPath = await findChromiumBinary();
     if (!binaryPath) {
@@ -1651,7 +1669,11 @@ export class BrowserPool {
       headless: true,
       getOutboundOptions: this.getOutboundOptions,
     });
+    this.ephemeralSessions.add(session);
+    const onAbort = () => { session.close().catch(() => {}); };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
     try {
+      if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Auto-QA cancelled.');
       await session.start();
       session.consoleLogs = [];
       await session.open({ url: previewUrl, waitMs: 500 }, outboundOpts);
@@ -1737,6 +1759,8 @@ export class BrowserPool {
         summary: `Auto-QA ${passCount}/${checks.length} checks passed (${score}%).`,
       };
     } finally {
+      signal?.removeEventListener?.('abort', onAbort);
+      this.ephemeralSessions.delete(session);
       await session.close().catch(() => {});
     }
   }
@@ -1754,7 +1778,9 @@ export class BrowserPool {
     waitMs = 350,
     pdfOptions = null,
     outboundOpts = {},
+    signal = null,
   } = {}) {
+    if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Artifact render cancelled.');
     let parsed;
     try { parsed = new URL(String(localUrl || '')); }
     catch { throw fault('INVALID_RENDER_URL', 'Artifact render requires a valid local http://127.0.0.1 URL.'); }
@@ -1779,8 +1805,12 @@ export class BrowserPool {
       headless: true,
       getOutboundOptions: this.getOutboundOptions,
     });
+    this.ephemeralSessions.add(session);
+    const onAbort = () => { session.close().catch(() => {}); };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
 
     try {
+      if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Artifact render cancelled.');
       await session.start();
       session.consoleLogs = [];
       await session.open({ url: parsed.toString(), waitMs: settleMs }, outboundOpts);
@@ -1867,6 +1897,8 @@ export class BrowserPool {
         },
       };
     } finally {
+      signal?.removeEventListener?.('abort', onAbort);
+      this.ephemeralSessions.delete(session);
       await session.close().catch(() => {});
     }
   }
@@ -1879,10 +1911,11 @@ export class BrowserPool {
     if (!this._isLive(session)) {
       return this.getStatus(taskId);
     }
+    const isWatching = this.screencastWatchers.has(taskId);
     const settings = normalizeBrowserSettings(this.getSettings?.());
-    if (watching && settings.liveMirror) {
+    if (isWatching && settings.liveMirror) {
       await session.startScreencast().catch(() => {});
-    } else if (!watching) {
+    } else if (!isWatching) {
       await session.stopScreencast().catch(() => {});
     }
     return this.getStatus(taskId);
@@ -1987,24 +2020,47 @@ export class BrowserPool {
       if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
       session.touch();
       const vp = args?.viewport;
+      const prevViewport = { ...session.viewport };
+      let vpChanged = false;
       if (vp && Number.isInteger(vp.width) && Number.isInteger(vp.height)) {
-        session.viewport = {
+        const nextVp = {
           width: Math.max(320, Math.min(2560, vp.width)),
           height: Math.max(240, Math.min(2000, vp.height)),
         };
+        session.viewport = nextVp;
+        vpChanged = true;
         await session.send('Emulation.setDeviceMetricsOverride', {
-          width: session.viewport.width,
-          height: session.viewport.height,
+          width: nextVp.width,
+          height: nextVp.height,
           deviceScaleFactor: 1,
-          mobile: session.viewport.width <= 540,
+          mobile: nextVp.width <= 540,
         }).catch(() => {});
       }
-      const shot = await session.captureScreenshot(args);
+      let shot;
+      let captureVp;
+      try {
+        shot = await session.captureScreenshot(args);
+        captureVp = { ...session.viewport };
+      } finally {
+        if (vpChanged) {
+          session.viewport = prevViewport;
+          if (session.headless) {
+            await session.send('Emulation.setDeviceMetricsOverride', {
+              width: prevViewport.width,
+              height: prevViewport.height,
+              deviceScaleFactor: 1,
+              mobile: false,
+            }).catch(() => {});
+          } else {
+            await session.send('Emulation.clearDeviceMetricsOverride', {}).catch(() => {});
+          }
+        }
+      }
       return {
         ok: true,
         url: session.lastUrl,
         title: session.lastTitle,
-        viewport: session.viewport,
+        viewport: captureVp,
         screenshotUrl: shot.screenshotUrl,
         bytes: shot.bytes,
       };
@@ -2053,7 +2109,12 @@ export class BrowserPool {
 
   async closeAllSessions() {
     const all = [...new Set([...this.sessions.keys(), ...this.transitions.keys(), ...this.takeoverGates.keys()])];
-    await Promise.all(all.map(id => this.closeSession(id, { resetPreferences: true }).catch(() => {})));
+    const ephemerals = [...this.ephemeralSessions];
+    this.ephemeralSessions.clear();
+    await Promise.all([
+      ...all.map(id => this.closeSession(id, { resetPreferences: true }).catch(() => {})),
+      ...ephemerals.map(s => s.close().catch(() => {})),
+    ]);
     this.sessionVisibleOverrides?.clear?.();
     this.screencastWatchers?.clear?.();
   }

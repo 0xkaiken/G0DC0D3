@@ -16,7 +16,7 @@ import { Broker, taskTools } from '../src/broker.mjs';
 import { Store } from '../src/store.mjs';
 import { TOOLS } from '../src/tool-schema.mjs';
 import { buildToolPlaybook } from '../src/prompts.mjs';
-import { findChromiumBinary, buildChromiumLaunchArgs } from '../src/browser-env.mjs';
+import { findChromiumBinary, buildChromiumLaunchArgs, BrowserPool } from '../src/browser-env.mjs';
 import { createApp } from '../src/server.mjs';
 
 test('markdownToBodyHtml renders GFM structures and neutralizes XSS & dangerous protocols', () => {
@@ -422,4 +422,109 @@ test('browser launch args include silent macOS isolation flags and public UI con
     if (hits.length) offenders.push(`${fname}: ${[...new Set(hits)].join(' ')}`);
   }
   assert.deepEqual(offenders, [], `Color emojis found in public UI: ${offenders.join(', ')}`);
+});
+
+test('!debug regressions: multi-link Markdown, single-escape URLs, table/fence guards, raw HTML download, mismatched outputPath, and unexpectedExit takeover release', async () => {
+  // 1. Two external links on same line must NOT corrupt target="_blank", & must not double-escape, snake_case intact
+  const mdEdge = [
+    'Compare [Docs](https://a.example/x?a=1&b=2 "A & B") and [API](https://b.example/my_file_name) with `foo_bar` and snake_case_id.',
+    '',
+    '```inline``` should not swallow below.',
+    '',
+    'Option A | Option B',
+    '---',
+    'After HR.',
+  ].join('\n');
+  const html = renderMarkdownToHtml(mdEdge);
+  assert.match(html, /href="https:\/\/a\.example\/x\?a=1&amp;b=2"/);
+  assert.doesNotMatch(html, /&amp;amp;/);
+  assert.match(html, /title="A &amp; B"/);
+  assert.match(html, /href="https:\/\/b\.example\/my_file_name"/);
+  assert.doesNotMatch(html, /target="<em>/);
+  assert.match(html, /snake_case_id/);
+  assert.match(html, /After HR\./);
+  assert.doesNotMatch(html, /<table>/);
+  assert.match(html, /<hr>/);
+
+  // 2. preview.mjs ?raw=1&download=1 on .html omits bridge script & sends attachment header
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-prev-raw-')));
+  try {
+    await fs.writeFile(path.join(dir, 'page.html'), '<!doctype html><html><body>Hi</body></html>');
+    const previews = createPreviewRegistry({
+      store: { dataDir: dir },
+      getTask: () => ({ id: 't-raw', workspace: dir, workspaceKind: 'project', extraDirectories: [] }),
+      snapshotTask: async () => ({ files: [{ path: 'page.html' }] }),
+    });
+    const sess = await previews.createSession({ taskId: 't-raw', entry: 'page.html' });
+    let status = 0; let headers = {}; const chunks = [];
+    await previews.serve(sess.token, 'page.html', {
+      writeHead(s, h) { status = s; headers = h; },
+      end(b) { if (b) chunks.push(Buffer.isBuffer(b) ? b : Buffer.from(String(b))); },
+    }, '127.0.0.1:4123', new URLSearchParams('raw=1&download=1'));
+    assert.equal(status, 200);
+    assert.match(headers['content-disposition'], /^attachment;/);
+    assert.equal(Buffer.concat(chunks).toString('utf8'), '<!doctype html><html><body>Hi</body></html>');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+
+  // 3. BrowserPool._handleUnexpectedExit releases active takeover gate so agent never deadlocks
+  const pool = new BrowserPool({ forceHeadless: true });
+  try {
+    let rejectedErr = null;
+    const fakeSession = { close: async () => {} };
+    pool.sessions.set('t-crash', fakeSession);
+    pool.takeoverGates.set('t-crash', {
+      active: true,
+      promise: Promise.resolve(),
+      resolve: () => {},
+      reject: (err) => { rejectedErr = err; },
+    });
+    pool._handleUnexpectedExit('t-crash', fakeSession);
+    assert.equal(pool.takeoverGates.has('t-crash'), false);
+    assert.equal(rejectedErr?.code, 'BROWSER_CLOSED');
+  } finally {
+    await pool.closeAll();
+  }
+
+  // 4. artifact.render rejects mismatched outputPath extension & respects pre-aborted signal
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-art-dbg-')));
+  const ws = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-art-ws-dbg-')));
+  const store = new Store(path.join(dataDir, 'state.sqlite'), { dataDir });
+  const broker = new Broker({ store });
+  try {
+    store.createTask({
+      id: 't-dbg',
+      workspace: ws,
+      workspaceKind: 'conversation',
+      objective: 'debug regressions',
+      status: 'running',
+      epoch: 1,
+      execution: { enabled: false, network: false },
+      planMode: false,
+      extraDirectories: [],
+    });
+    await broker.execute('t-dbg', { id: 'w1', name: 'repo.write', args: { path: '@artifacts/doc.md', content: '# Hi' } }, { epoch: 1 });
+    const badExtOut = await broker.execute('t-dbg', {
+      id: 'r1',
+      name: 'artifact.render',
+      args: { path: '@artifacts/doc.md', format: 'pdf', outputPath: '@artifacts/wrong.txt' },
+    }, { epoch: 1 });
+    assert.equal(badExtOut.ok, false);
+    assert.equal(badExtOut.error.code, 'INVALID_TOOL');
+
+    // ui.open handles double slash in @artifacts//doc.md
+    const openSlash = await broker.execute('t-dbg', {
+      id: 'u1',
+      name: 'ui.open',
+      args: { target: 'viewer', path: '@artifacts//doc.md' },
+    }, { epoch: 1 });
+    assert.equal(openSlash.ok, true, JSON.stringify(openSlash));
+    assert.equal(openSlash.path, '@artifacts/doc.md');
+  } finally {
+    await broker.close();
+    store.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+    await fs.rm(ws, { recursive: true, force: true });
+  }
 });

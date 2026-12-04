@@ -72,34 +72,41 @@ function sanitizeHref(raw, { allowImageData = false } = {}) {
 }
 
 function renderInlineMarkdown(raw) {
-  const codeSpans = [];
-  let text = String(raw || '').replace(/`([^`\n]+)`/g, (_, code) => {
-    const idx = codeSpans.length;
-    codeSpans.push(`<code>${escapeHtml(code)}</code>`);
-    return `\x00CODE${idx}\x00`;
-  });
-  text = escapeHtml(text);
-  // Images ![alt](url)
-  text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (_, alt, url, title) => {
+  const tokens = [];
+  const stash = html => {
+    const idx = tokens.length;
+    tokens.push(html);
+    return `\x00TOK${idx}\x00`;
+  };
+  // 1. Stash inline code spans first so their contents are never parsed as links/emphasis
+  let text = String(raw || '').replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
+  // 2. Stash images ![alt](url "title") before escaping/emphasis so underscores in URLs or target="_blank" never break
+  text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (_, alt, url, title) => {
     const safeSrc = escapeHtml(sanitizeHref(url, { allowImageData: true }));
     const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
-    return `<img src="${safeSrc}" alt="${alt}"${titleAttr}>`;
+    return stash(`<img src="${safeSrc}" alt="${escapeHtml(alt)}"${titleAttr}>`);
   });
-  // Links [label](url)
-  text = text.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (_, label, url, title) => {
-    const safeHref = escapeHtml(sanitizeHref(url));
+  // 3. Stash links [label](url "title") before escaping/emphasis
+  text = text.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (_, label, url, title) => {
+    const cleanUrl = sanitizeHref(url);
+    const safeHref = escapeHtml(cleanUrl);
     const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
-    const external = /^https?:\/\//i.test(safeHref) ? ' target="_blank" rel="noopener noreferrer"' : '';
-    return `<a href="${safeHref}"${titleAttr}${external}>${label}</a>`;
+    const external = /^https?:\/\//i.test(cleanUrl) ? ' target="_blank" rel="noopener noreferrer"' : '';
+    const safeLabel = escapeHtml(label).replace(/\x00TOK(\d+)\x00/g, (m) => m);
+    return stash(`<a href="${safeHref}"${titleAttr}${external}>${safeLabel}</a>`);
   });
-  // Bold + italic
+  // 4. Escape remaining raw HTML once
+  text = escapeHtml(text);
+  // 5. Emphasis (require non-word boundary around _ / __ so snake_case identifiers stay intact)
   text = text.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
   text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  text = text.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+  text = text.replace(/(^|[^\w])__([^_\n]+)__(?=[^\w]|$)/g, '$1<strong>$2</strong>');
   text = text.replace(/(^|[^\*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
-  text = text.replace(/(^|[^_])_([^_\n]+)_/g, '$1<em>$2</em>');
+  text = text.replace(/(^|[^\w])_([^_\n]+)_(?=[^\w]|$)/g, '$1<em>$2</em>');
   text = text.replace(/~~([^~]+)~~/g, '<del>$1</del>');
-  return text.replace(/\x00CODE(\d+)\x00/g, (_, idx) => codeSpans[Number(idx)] || '');
+  // 6. Restore stashed tokens (twice in case a link label contained a code span)
+  const restore = s => s.replace(/\x00TOK(\d+)\x00/g, (_, idx) => tokens[Number(idx)] || '');
+  return restore(restore(text));
 }
 
 function parseTableRow(line) {
@@ -137,11 +144,11 @@ export function markdownToBodyHtml(markdown) {
       continue;
     }
 
-    // Fenced code block (``` or ~~~)
-    const fenceMatch = line.match(/^ {0,3}(`{3,}|~{3,})\s*([^\s`~]*)/);
+    // Fenced code block (``` without backticks in info string, or ~~~)
+    const fenceMatch = line.match(/^ {0,3}(`{3,})([^`]*)$/) || line.match(/^ {0,3}(~{3,})(.*)$/);
     if (fenceMatch) {
       const fence = fenceMatch[1];
-      const lang = fenceMatch[2] || '';
+      const lang = (fenceMatch[2] || '').trim().split(/\s+/)[0] || '';
       const codeLines = [];
       i += 1;
       while (i < lines.length && !new RegExp(`^ {0,3}${fence[0]}{${fence.length},}\\s*$`).test(lines[i])) {
@@ -183,10 +190,13 @@ export function markdownToBodyHtml(markdown) {
       continue;
     }
 
-    // GFM Table
-    if (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
-      const headers = parseTableRow(line);
-      const sepCells = parseTableRow(lines[i + 1]);
+    // GFM Table (require matching column count so "A | B\n---" stays a paragraph + HR)
+    const nextTableSep = line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]);
+    const headerCells = nextTableSep ? parseTableRow(line) : null;
+    const sepRowCells = nextTableSep ? parseTableRow(lines[i + 1]) : null;
+    if (nextTableSep && headerCells.length > 0 && sepRowCells.length === headerCells.length && (headerCells.length === 1 || lines[i + 1].includes('|'))) {
+      const headers = headerCells;
+      const sepCells = sepRowCells;
       const aligns = sepCells.map(c => {
         if (c.startsWith(':') && c.endsWith(':')) return 'center';
         if (c.endsWith(':')) return 'right';
@@ -462,7 +472,10 @@ export function wrapImageAsHtml(imgUrl, title = 'Image Preview') {
       img.addEventListener('load', update);
       img.addEventListener('error', function(){ meta.textContent = 'Failed to load image.'; });
       img.addEventListener('click', function(){ document.body.classList.toggle('zoom-actual'); update(); });
-      if (img.complete) update();
+      if (img.complete) {
+        if (img.naturalWidth > 0) update();
+        else meta.textContent = 'Failed to load image.';
+      }
     })();
   </script>
 </body>
@@ -561,15 +574,23 @@ export async function withEphemeralArtifactServer({ rootDir, entryRelPath }, fn)
       res.writeHead(200, { ...headers, 'content-type': RENDER_MIME_TYPES[ext] });
       res.end(bytes);
     } catch (err) {
-      const status = err?.code === 'ENOENT' ? 404 : err?.code === 'PATH_DENIED' ? 403 : 400;
-      res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end(status === 404 ? 'Not found' : 'Access denied');
+      if (!res.headersSent) {
+        const status = err?.code === 'ENOENT' ? 404 : err?.code === 'PATH_DENIED' ? 403 : 400;
+        res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end(status === 404 ? 'Not found' : 'Access denied');
+      } else {
+        try { res.end(); } catch {}
+      }
     }
   });
 
   await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+    const onErr = err => reject(err);
+    server.once('error', onErr);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', onErr);
+      resolve();
+    });
   });
 
   const addr = server.address();

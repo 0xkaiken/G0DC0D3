@@ -1278,8 +1278,8 @@ export class Broker {
             result = { ok: false, error: { code: 'INVALID_TOOL', message: `ui.open target="${target}" requires a file path.` } };
           } else {
             const targetScope = await resolveTaskTargetRoot(task, rawPath, { writing: false, dataDir: this.store?.dataDir });
-            const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
-            const cleanedRel = targetScope.relPath.replace(/^(?:\.\/)+/, '');
+            const cleanedRel = targetScope.relPath.replace(/^(?:\.\/|\/)+/, '');
+            const inspected = await scopedPath(targetScope.root, cleanedRel, { withStat: true });
             const relative = targetScope.isArtifacts ? `@artifacts/${cleanedRel}` : (targetScope.isExtra ? `@extra/${targetScope.grant.alias}/${cleanedRel}` : cleanedRel);
             if (!inspected?.stat || !inspected.stat.isFile()) {
               result = { ok: false, error: { code: 'ENOENT', message: `File not found: ${relative}` } };
@@ -1319,9 +1319,15 @@ export class Broker {
               const rawStem = path.basename(cleanedRel, srcExt).replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'artifact';
               const customOut = typeof call.args.outputPath === 'string' && call.args.outputPath.trim() ? call.args.outputPath.trim() : '';
               const wantPdf = format === 'pdf' || format === 'both';
-              const pdfRelRequested = wantPdf ? (customOut && /\.pdf$/i.test(customOut) ? customOut : `@artifacts/${rawStem}.pdf`) : null;
+              if (customOut) {
+                const expectedExt = wantPdf ? '.pdf' : '.png';
+                if (path.extname(customOut).toLowerCase() !== expectedExt) {
+                  throw error('INVALID_TOOL', `artifact.render outputPath must end with "${expectedExt}" for format="${format}".`);
+                }
+              }
+              const pdfRelRequested = wantPdf ? (customOut || `@artifacts/${rawStem}.pdf`) : null;
               const pngRelRequested = format === 'png'
-                ? (customOut && /\.png$/i.test(customOut) ? customOut : `@artifacts/${rawStem}-preview.png`)
+                ? (customOut || `@artifacts/${rawStem}-preview.png`)
                 : `@artifacts/${rawStem}-preview.png`;
 
               if (task.planMode === true) {
@@ -1330,10 +1336,13 @@ export class Broker {
                 }
               }
 
-              const pdfTargetScope = pdfRelRequested ? await resolveTaskTargetRoot(task, pdfRelRequested, { writing: true, dataDir: this.store?.dataDir }) : null;
-              const pngTargetScope = await resolveTaskTargetRoot(task, pngRelRequested, { writing: true, dataDir: this.store?.dataDir });
-              const pdfTarget = pdfTargetScope ? await scopedPath(pdfTargetScope.root, pdfTargetScope.relPath, { writing: true }) : null;
-              const pngTarget = await scopedPath(pngTargetScope.root, pngTargetScope.relPath, { writing: true });
+              // Pre-validate output paths before spinning up Chromium
+              if (pdfRelRequested) {
+                const prePdfScope = await resolveTaskTargetRoot(task, pdfRelRequested, { writing: true, dataDir: this.store?.dataDir });
+                await scopedPath(prePdfScope.root, prePdfScope.relPath, { writing: true });
+              }
+              const prePngScope = await resolveTaskTargetRoot(task, pngRelRequested, { writing: true, dataDir: this.store?.dataDir });
+              await scopedPath(prePngScope.root, prePngScope.relPath, { writing: true });
 
               const pdfOptions = wantPdf ? resolvePdfOptions({
                 paper: call.args.paper || 'letter',
@@ -1352,17 +1361,42 @@ export class Broker {
                   waitMs: call.args.waitMs ?? 350,
                   pdfOptions,
                   outboundOpts: outbound || {},
+                  signal,
                 })
               );
 
+              // Re-check run ownership & re-validate paths right before writing (closes cancel + TOCTOU symlink races)
+              const freshTask = this.assertCurrent(taskId, epoch, signal);
+              if (wantPdf && (!rendered.pdfBuffer || rendered.pdfBuffer.byteLength === 0)) {
+                throw error('RENDER_EMPTY', 'Chromium returned an empty PDF buffer.');
+              }
+              if (format === 'png' && (!rendered.pngBuffer || rendered.pngBuffer.byteLength === 0)) {
+                throw error('RENDER_EMPTY', 'Chromium returned an empty PNG screenshot.');
+              }
+
+              const writeAtomicBuffer = async (targetFile, buf) => {
+                await fs.mkdir(path.dirname(targetFile), { recursive: true });
+                const tmpFile = path.join(path.dirname(targetFile), `.g0d-write-${randomUUID()}`);
+                try {
+                  await fs.writeFile(tmpFile, buf, { flag: 'wx' });
+                  await fs.rename(tmpFile, targetFile);
+                } catch (err) {
+                  await fs.unlink(tmpFile).catch(() => {});
+                  throw err;
+                }
+              };
+
+              let wroteWorkspace = false;
               let pdfPath = null;
               let pdfBytes = null;
               let pdfPages = null;
-              if (wantPdf && rendered.pdfBuffer && pdfTarget) {
-                await fs.mkdir(path.dirname(pdfTarget), { recursive: true });
-                await fs.writeFile(pdfTarget, rendered.pdfBuffer);
+              if (wantPdf && rendered.pdfBuffer && rendered.pdfBuffer.byteLength > 0 && pdfRelRequested) {
+                const pdfTargetScope = await resolveTaskTargetRoot(freshTask, pdfRelRequested, { writing: true, dataDir: this.store?.dataDir });
+                const pdfTarget = await scopedPath(pdfTargetScope.root, pdfTargetScope.relPath, { writing: true });
+                await writeAtomicBuffer(pdfTarget, rendered.pdfBuffer);
                 const cleanPdfRel = pdfTargetScope.relPath.replace(/^(?:\.\/)+/, '');
                 pdfPath = pdfTargetScope.isArtifacts ? `@artifacts/${cleanPdfRel}` : (pdfTargetScope.isExtra ? `@extra/${pdfTargetScope.grant.alias}/${cleanPdfRel}` : cleanPdfRel);
+                if (!pdfTargetScope.isArtifacts && !pdfTargetScope.isExtra) wroteWorkspace = true;
                 pdfBytes = rendered.pdfBuffer.byteLength;
                 pdfPages = countPdfPages(rendered.pdfBuffer);
               }
@@ -1371,18 +1405,24 @@ export class Broker {
               let previewBytes = null;
               let visualAttached = false;
               if (rendered.pngBuffer && rendered.pngBuffer.byteLength > 0) {
-                await fs.mkdir(path.dirname(pngTarget), { recursive: true });
-                await fs.writeFile(pngTarget, rendered.pngBuffer);
+                const pngTargetScope = await resolveTaskTargetRoot(freshTask, pngRelRequested, { writing: true, dataDir: this.store?.dataDir });
+                const pngTarget = await scopedPath(pngTargetScope.root, pngTargetScope.relPath, { writing: true });
+                await writeAtomicBuffer(pngTarget, rendered.pngBuffer);
                 const cleanPngRel = pngTargetScope.relPath.replace(/^(?:\.\/)+/, '');
                 previewPath = pngTargetScope.isArtifacts ? `@artifacts/${cleanPngRel}` : (pngTargetScope.isExtra ? `@extra/${pngTargetScope.grant.alias}/${cleanPngRel}` : cleanPngRel);
+                if (!pngTargetScope.isArtifacts && !pngTargetScope.isExtra) wroteWorkspace = true;
                 previewBytes = rendered.pngBuffer.byteLength;
-                if (previewBytes <= 2 * 1024 * 1024) {
+                const supportsVision = typeof this.providerSupportsVision === 'function' ? this.providerSupportsVision(freshTask.providerId) : true;
+                if (supportsVision && previewBytes <= 2 * 1024 * 1024) {
                   const list = this.readImageObs.get(taskId) || [];
                   list.push({ dataUrl: `data:image/png;base64,${rendered.pngBuffer.toString('base64')}`, mediaType: 'image/png' });
                   if (list.length > 2) list.shift();
                   this.readImageObs.set(taskId, list);
                   visualAttached = true;
                 }
+              }
+              if (wroteWorkspace && freshTask.verification) {
+                this.store.updateTask(taskId, cur => { cur.verification = null; return cur; });
               }
 
               const openedInViewer = Boolean(call.args.openInViewer);
