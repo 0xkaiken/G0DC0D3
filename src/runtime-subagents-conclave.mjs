@@ -56,6 +56,37 @@ export class RuntimeSubagentsConclaveMixin {
       this._emitStream(taskId, { type: 'conclave.steered', workerId: cleanWorkerId, role: crewRole, message: text, target: deliveredToChild ? 'crew_worker' : 'note' });
       return { ok: true, target: deliveredToChild ? 'crew_worker' : 'note', workerId: cleanWorkerId, queued: 1 };
     }
+    const activeConclave = this._conclaveRuns.has(taskId)
+      || ['running', 'waiting_human', 'paused'].includes(task.conclaveState?.status);
+    if (activeConclave) {
+      const steerItem = {
+        id: randomUUID(),
+        runId: task.conclaveState?.runId || this._conclaveRuns.get(taskId)?.runId || null,
+        workerId: cleanWorkerId,
+        message: text,
+        state: 'queued',
+        queuedAt: new Date().toISOString(),
+        consumedAt: null,
+      };
+      this.store.updateTask(taskId, current => {
+        const cs = current.conclaveState || {};
+        current.conclaveState = {
+          ...cs,
+          steers: [...(Array.isArray(cs.steers) ? cs.steers : []), steerItem].slice(-24),
+          updatedAt: steerItem.queuedAt,
+        };
+        return current;
+      });
+      this.store.appendEvent(taskId, 'conclave.steered', {
+        workerId: cleanWorkerId, steerId: steerItem.id, runId: steerItem.runId,
+        message: text, state: 'queued', target: 'conclave',
+      });
+      this._emitStream(taskId, {
+        type: 'conclave.steered', workerId: cleanWorkerId, steerId: steerItem.id,
+        runId: steerItem.runId, message: text, state: 'queued', target: 'conclave',
+      });
+      return { ok: true, target: 'conclave', workerId: cleanWorkerId, steerId: steerItem.id, state: 'queued', queued: 1 };
+    }
     if (active.has(task.status)) {
       const res = await this.submitMessage(task.id, `[Conclave steer → ${cleanWorkerId}] ${text}`, undefined, 'steer');
       this._emitStream(taskId, { type: 'conclave.steered', workerId: cleanWorkerId, message: text, target: 'orchestrator' });
@@ -170,6 +201,38 @@ export class RuntimeSubagentsConclaveMixin {
       } catch {}
     });
     return { task: this.getTask(taskId), promise: entry.promise, ...normalized };
+  }
+  resumeConclaveRun(taskId) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const task = this.getTask(taskId);
+    const cs = task.conclaveState;
+    if (!cs || !['waiting_human', 'paused'].includes(cs.status)) {
+      throw fault('NO_CONCLAVE_TO_RESUME', 'No paused or gated Conclave run to resume.');
+    }
+    if (this.runs.has(taskId)) {
+      throw Object.assign(new Error('This Conclave is already running.'), { code: 'TASK_BUSY', status: 409 });
+    }
+    if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot resume.');
+    const controller = new AbortController();
+    const entry = { controller, promise: null };
+    this.runs.set(taskId, entry);
+    entry.promise = runConclaveSession({
+      runtime: this,
+      taskId,
+      mission: cs.mission,
+      agents: (cs.specialists || []).map(s => s.slug),
+      mode: cs.mode || 'parallel',
+      formationName: cs.formationName || null,
+      recordUserMessage: false,
+      resume: true,
+      signal: controller.signal,
+    }).catch(err => {
+      if (err?.code !== 'cancelled') process.stderr.write(`Conclave resume ${taskId}: ${err?.message || err}\n`);
+      return null;
+    }).finally(() => {
+      if (this.runs.get(taskId) === entry) this.runs.delete(taskId);
+    });
+    return { task: this.getTask(taskId), promise: entry.promise, resumed: true, runId: cs.runId };
   }
   _abortTaskSubagents(taskId) {
     for (const spawn of this._subagentSpawns?.values() || []) {
@@ -695,10 +758,41 @@ export class RuntimeSubagentsConclaveMixin {
       ? String(level).toLowerCase()
       : null;
     if (!clean) throw fault('INVALID_AUTONOMY', 'Autonomy level must be tight, balanced, or sovereign.');
-    this.getTask(taskId);
-    this.store.appendEvent(taskId, 'conclave.autonomy', { level: clean, updatedAt: new Date().toISOString() });
+    const nowIso = new Date().toISOString();
+    this.store.updateTask(taskId, current => {
+      current.conclaveState = {
+        ...(current.conclaveState || {}),
+        autonomy: clean,
+        updatedAt: nowIso,
+      };
+      return current;
+    });
+    this.store.appendEvent(taskId, 'conclave.autonomy', { level: clean, updatedAt: nowIso });
     this._emitStream(taskId, { type: 'conclave.autonomy', level: clean });
     return { ok: true, autonomy: clean };
+  }
+  setConclaveEndorsement(taskId, input = {}) {
+    const sectionId = String(input.sectionId || '').trim().slice(0, 128);
+    const workerId = String(input.workerId || 'orchestrator').trim().slice(0, 128);
+    const endorsed = input.endorsed !== false;
+    if (!sectionId) throw fault('INVALID_ENDORSEMENT', 'sectionId is required.');
+    const task = this.getTask(taskId);
+    const runId = task.conclaveState?.runId || null;
+    const nowIso = new Date().toISOString();
+    this.store.updateTask(taskId, current => {
+      const cs = current.conclaveState || {};
+      const nextEnd = { ...(cs.endorsements && typeof cs.endorsements === 'object' ? cs.endorsements : {}) };
+      if (endorsed) {
+        nextEnd[sectionId] = { sectionId, workerId, endorsed: true, runId, updatedAt: nowIso };
+      } else {
+        delete nextEnd[sectionId];
+      }
+      current.conclaveState = { ...cs, endorsements: nextEnd, updatedAt: nowIso };
+      return current;
+    });
+    this.store.appendEvent(taskId, 'conclave.endorsement', { sectionId, workerId, endorsed, runId, updatedAt: nowIso });
+    this._emitStream(taskId, { type: 'conclave.endorsement', sectionId, workerId, endorsed, runId });
+    return { ok: true, sectionId, endorsed };
   }
   async addConclaveMarginNote(taskId, input = {}) {
     const sectionId = String(input.sectionId || '').trim().slice(0, 128);
@@ -707,9 +801,11 @@ export class RuntimeSubagentsConclaveMixin {
     const workerId = String(input.workerId || 'orchestrator').trim().slice(0, 128);
     if (!sectionId) throw fault('INVALID_NOTE', 'sectionId is required.');
     if (!text) throw fault('INVALID_NOTE', 'Margin note text cannot be empty.');
-    this.getTask(taskId);
+    const task = this.getTask(taskId);
+    const runId = task.conclaveState?.runId || null;
     const note = {
       id: randomUUID(),
+      runId,
       sectionId,
       workerId,
       quote,
@@ -717,16 +813,18 @@ export class RuntimeSubagentsConclaveMixin {
       createdAt: new Date().toISOString(),
       resolved: false,
     };
+    this.store.updateTask(taskId, current => {
+      const cs = current.conclaveState || {};
+      current.conclaveState = {
+        ...cs,
+        marginNotes: [...(Array.isArray(cs.marginNotes) ? cs.marginNotes : []), note].slice(-40),
+        updatedAt: note.createdAt,
+      };
+      return current;
+    });
     this.store.appendEvent(taskId, 'conclave.margin_note', note);
     this._emitStream(taskId, { type: 'conclave.margin_note', note });
-    const steerText = quote
-      ? `[Margin note on "${quote}"]: ${text}`
-      : `[Margin note on section ${sectionId}]: ${text}`;
-    let steerResult = null;
-    try {
-      steerResult = await this.queueWorkerSteer(taskId, workerId, steerText);
-    } catch {}
-    return { ok: true, note, steer: steerResult };
+    return { ok: true, note, steer: null };
   }
   async resolveConclaveDecision(taskId, input = {}) {
     const decisionId = String(input.decisionId || '').trim().slice(0, 128);
@@ -734,24 +832,25 @@ export class RuntimeSubagentsConclaveMixin {
     const targetWorkerId = String(input.targetWorkerId || 'orchestrator').trim().slice(0, 128);
     const rationale = String(input.rationale || '').trim().slice(0, 600);
     if (!decisionId || !choice) throw fault('INVALID_DECISION', 'decisionId and choice are required.');
-    this.getTask(taskId);
+    const task = this.getTask(taskId);
+    const runId = task.conclaveState?.runId || null;
     const record = {
       decisionId,
+      runId,
       choice,
       targetWorkerId,
       rationale,
       resolvedAt: new Date().toISOString(),
     };
+    this.store.updateTask(taskId, current => {
+      const cs = current.conclaveState || {};
+      const nextDecs = { ...(cs.decisions && typeof cs.decisions === 'object' ? cs.decisions : {}), [decisionId]: record };
+      current.conclaveState = { ...cs, decisions: nextDecs, updatedAt: record.resolvedAt };
+      return current;
+    });
     this.store.appendEvent(taskId, 'conclave.decision_resolved', record);
     this._emitStream(taskId, { type: 'conclave.decision_resolved', ...record });
-    let steerResult = null;
-    try {
-      const msg = rationale
-        ? `[Executive decision (${decisionId})]: Choose "${choice}". ${rationale}`
-        : `[Executive decision (${decisionId})]: Choose "${choice}".`;
-      steerResult = await this.queueWorkerSteer(taskId, targetWorkerId, msg);
-    } catch {}
-    return { ok: true, decision: record, steer: steerResult };
+    return { ok: true, decision: record, steer: null };
   }
   getConclaveState(taskId) {
     const task = this.getTask(taskId);
@@ -1029,8 +1128,9 @@ export class RuntimeSubagentsConclaveMixin {
       }
     }
 
-    // Surface Conclave 2.0 multi-round session & Shared Blackboard (live or most recent persisted)
+    // Surface Conclave multi-round session & Shared Blackboard (live, durable conclaveState, or persisted event)
     let conclaveSession = null;
+    const durableCs = task.conclaveState || null;
     const liveConclave = this._conclaveRuns.get(taskId);
     if (liveConclave) {
       conclaveSession = {
@@ -1042,11 +1142,31 @@ export class RuntimeSubagentsConclaveMixin {
         totalRounds: liveConclave.totalRounds,
         phase: liveConclave.phase,
         active: true,
+        pendingGate: durableCs?.pendingGate || null,
         specialists: liveConclave.specialists,
         blackboard: liveConclave.blackboard.map(e => ({
           id: e.id, round: e.round, roundLabel: e.roundLabel, role: e.role,
           agentName: e.agentName, sigil: e.sigil, modelLabel: e.modelLabel,
           kind: e.kind, ok: e.ok, excerpt: String(e.content || '').slice(0, 1200), durationMs: e.durationMs,
+        })),
+      };
+    } else if (durableCs?.runId) {
+      conclaveSession = {
+        runId: durableCs.runId,
+        mode: durableCs.mode || 'parallel',
+        modeLabel: durableCs.modeLabel || 'Conclave',
+        formationName: durableCs.formationName || null,
+        round: durableCs.round || 1,
+        totalRounds: durableCs.totalRounds || 2,
+        phase: durableCs.phase || durableCs.status || 'Completed',
+        active: false,
+        status: durableCs.status || 'completed',
+        pendingGate: durableCs.pendingGate || null,
+        specialists: Array.isArray(durableCs.specialists) ? durableCs.specialists : [],
+        blackboard: (Array.isArray(durableCs.blackboard) ? durableCs.blackboard : []).map(e => ({
+          id: e.id, round: e.round, roundLabel: e.roundLabel, role: e.role,
+          agentName: e.agentName, sigil: e.sigil, modelLabel: e.modelLabel,
+          kind: e.kind, ok: e.ok, excerpt: String(e.excerpt || e.content || '').slice(0, 1200), durationMs: e.durationMs,
         })),
       };
     } else {
@@ -1068,21 +1188,49 @@ export class RuntimeSubagentsConclaveMixin {
       }
     }
 
-    // Build Chamber 3.0 HITL state: Autonomy Dial, Living Artifact sections, Margin Notes, Decision Queue, Epistemic Meter
-    let autonomy = 'balanced';
+    // Build Chamber HITL state from durable task.conclaveState (run-scoped & survives >300 activity events)
+    const activeRunId = conclaveSession?.runId || durableCs?.runId || null;
+    let autonomy = durableCs?.autonomy || 'balanced';
     const marginNotes = [];
     const resolvedDecisionMap = new Map();
     const emittedForks = new Map();
     const emittedSignals = [];
-    for (const ev of events) {
-      if (ev.type === 'conclave.autonomy' && ev.data?.level) autonomy = ev.data.level;
-      else if (ev.type === 'conclave.margin_note' && ev.data?.id) marginNotes.push(ev.data);
-      else if (ev.type === 'conclave.decision_resolved' && ev.data?.decisionId) {
-        resolvedDecisionMap.set(ev.data.decisionId, ev.data);
-      } else if (ev.type === 'conclave.decision_fork' && ev.data?.id) {
-        emittedForks.set(ev.data.id, ev.data);
-      } else if (ev.type === 'conclave.signal' && ev.data?.id) {
-        emittedSignals.push(ev.data);
+    const endorsementMap = durableCs?.endorsements && typeof durableCs.endorsements === 'object'
+      ? durableCs.endorsements
+      : {};
+
+    if (durableCs) {
+      for (const n of (Array.isArray(durableCs.marginNotes) ? durableCs.marginNotes : [])) {
+        if (!n?.id) continue;
+        if (activeRunId && n.runId && n.runId !== activeRunId) continue;
+        marginNotes.push(n);
+      }
+      const decObj = durableCs.decisions && typeof durableCs.decisions === 'object' ? durableCs.decisions : {};
+      for (const [did, rec] of Object.entries(decObj)) {
+        if (activeRunId && rec?.runId && rec.runId !== activeRunId) continue;
+        resolvedDecisionMap.set(did, rec);
+      }
+      for (const f of (Array.isArray(durableCs.forks) ? durableCs.forks : [])) {
+        if (!f?.id) continue;
+        if (activeRunId && f.conclaveRunId && f.conclaveRunId !== activeRunId) continue;
+        emittedForks.set(f.id, f);
+      }
+      for (const s of (Array.isArray(durableCs.signals) ? durableCs.signals : [])) {
+        if (!s?.id) continue;
+        if (activeRunId && s.conclaveRunId && s.conclaveRunId !== activeRunId) continue;
+        emittedSignals.push(s);
+      }
+    } else {
+      for (const ev of events) {
+        if (ev.type === 'conclave.autonomy' && ev.data?.level) autonomy = ev.data.level;
+        else if (ev.type === 'conclave.margin_note' && ev.data?.id) marginNotes.push(ev.data);
+        else if (ev.type === 'conclave.decision_resolved' && ev.data?.decisionId) {
+          resolvedDecisionMap.set(ev.data.decisionId, ev.data);
+        } else if (ev.type === 'conclave.decision_fork' && ev.data?.id) {
+          emittedForks.set(ev.data.id, ev.data);
+        } else if (ev.type === 'conclave.signal' && ev.data?.id) {
+          emittedSignals.push(ev.data);
+        }
       }
     }
 
@@ -1092,12 +1240,14 @@ export class RuntimeSubagentsConclaveMixin {
       const hasStop = matched.some(s => s.kind === 'stop');
       const hasVerified = matched.some(s => s.kind === 'verified');
       const hasConcreteRef = /`[^`]+`|:\d+|\/[a-z0-9._-]+\.[a-z]{2,4}/i.test(sec.content || '');
+      const isEndorsed = Boolean(endorsementMap[sec.id]?.endorsed);
       const signalWeight = (hasVerified ? 3 : 0) + (hasConcreteRef ? 2 : 0) + (sec.content.length > 140 ? 1 : 0) - (hasStop ? 1 : 0);
       return {
         ...sec,
-        status: hasStop ? 'tension' : sec.status,
+        locked: isEndorsed,
+        status: isEndorsed ? 'converged' : (hasStop ? 'tension' : sec.status),
         signals: matched.slice(-4),
-        highSignal: signalWeight >= 2 || sec.status === 'tension' || sec.status === 'streaming',
+        highSignal: signalWeight >= 2 || isEndorsed || sec.status === 'tension' || sec.status === 'streaming',
       };
     };
 

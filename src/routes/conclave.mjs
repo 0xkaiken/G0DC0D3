@@ -71,6 +71,22 @@ export async function handleConclaveRoutes({ req, res, url, readBody, send, runt
       });
       taskId = created.id;
       recordUserMessage = false;
+    } else if (Array.isArray(body.personas) && body.personas.length) {
+      // Honor explicit per-card model choices on existing chats by validating & unioning them into the task's route
+      const allowedProviders = runtime._privacyFilteredProviders();
+      const explicitIds = [...new Set(
+        body.personas
+          .map(p => (typeof p?.providerId === 'string' ? p.providerId.trim() : ''))
+          .filter(pid => pid && allowedProviders.has(pid))
+      )];
+      if (explicitIds.length) {
+        await loadSelected(explicitIds);
+        runtime.store.updateTask(taskId, current => {
+          const merged = [...new Set([...(Array.isArray(current.providers) ? current.providers : []), ...explicitIds])];
+          current.providers = merged;
+          return current;
+        });
+      }
     }
     const started = runtime.startConclaveRun(taskId, body, { recordUserMessage });
     send(res, 202, { ok: true, task: publicTask(started.task, runtime), mode: started.mode, agents: started.agents, conclave: runtime.getConclaveState(taskId) });

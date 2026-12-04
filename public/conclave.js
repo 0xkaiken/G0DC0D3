@@ -1842,22 +1842,33 @@
 
   async function toggleChamberLock(sectionId, workerId) {
     if (!sectionId) return;
-    if (chamberDemoLocked.has(sectionId)) chamberDemoLocked.delete(sectionId);
-    else chamberDemoLocked.add(sectionId);
-    const locked = chamberDemoLocked.has(sectionId);
-    if (!demoMode && currentTaskId && locked) {
-      try {
-        await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/conclave/margin-note`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-g0d-request': '1' },
-          credentials: 'same-origin',
-          body: JSON.stringify({ sectionId, workerId, text: 'Human endorsed & locked this section — preserve as ground truth.' }),
-        });
-      } catch {}
+    if (demoMode || !currentTaskId) {
+      if (chamberDemoLocked.has(sectionId)) chamberDemoLocked.delete(sectionId);
+      else chamberDemoLocked.add(sectionId);
+      const locked = chamberDemoLocked.has(sectionId);
+      renderChamber();
+      updateChamberBadge();
+      if (typeof window.toast === 'function') window.toast(locked ? 'Section endorsed as ground truth.' : 'Endorsement removed.');
+      return;
     }
-    renderChamber();
-    updateChamberBadge();
-    if (typeof window.toast === 'function') window.toast(locked ? 'Section locked as ground truth.' : 'Section unlocked.');
+    const existingSec = (data?.chamber?.livingArtifact || []).find(s => s.id === sectionId);
+    const nextEndorsed = !Boolean(existingSec?.locked);
+    try {
+      const res = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/conclave/endorse`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-g0d-request': '1' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ sectionId, workerId, endorsed: nextEndorsed }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Failed to update endorsement.');
+      if (json.conclave) data = json.conclave;
+      renderChamber();
+      updateChamberBadge();
+      if (typeof window.toast === 'function') window.toast(nextEndorsed ? 'Section endorsed as ground truth.' : 'Endorsement removed.');
+    } catch (err) {
+      if (typeof window.toast === 'function') window.toast(err.message || 'Endorsement update failed.');
+    }
   }
 
   async function submitChamberNudge(form) {
@@ -2322,6 +2333,10 @@
       replayPlaying = false;
       replayProgress = 100;
       if (demoMode) stopDemo();
+      chamberDemoLocked.clear();
+      chamberDemoNotes = [];
+      chamberDemoResolved.clear();
+      chamberOpenNoteSec = null;
       data = null;
       renderAll();
       updateHeaderBadge();

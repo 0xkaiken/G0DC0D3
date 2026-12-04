@@ -893,7 +893,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         if (cleaned || req.destroyed || res.destroyed || res.writableEnded) cleanup();
         return;
       }
-      const conclaveMatch = url.pathname.match(/^\/api\/tasks\/([^/]+)\/conclave(?:\/(steer|run|margin-note|decide|autonomy))?$/);
+      const conclaveMatch = url.pathname.match(/^\/api\/tasks\/([^/]+)\/conclave(?:\/(steer|run|margin-note|decide|autonomy|endorse))?$/);
       if (conclaveMatch) {
         const id = decodeURIComponent(conclaveMatch[1]);
         const subAction = conclaveMatch[2] || '';
@@ -922,6 +922,12 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
           const body = await readBody(req, 64 * 1024);
           const result = runtime.setConclaveAutonomy(id, body.level);
+          return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
+        }
+        if (req.method === 'POST' && subAction === 'endorse') {
+          if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
+          const body = await readBody(req, 64 * 1024);
+          const result = runtime.setConclaveEndorsement(id, body);
           return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
         }
         if (req.method === 'POST' && subAction === 'run') {
@@ -1413,7 +1419,15 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           if(['run','resume','accept'].includes(action))runtime.crew.assertIdle(id);
           if(['run','resume','accept'].includes(action)&&runtime.sourceChanges.busy(id))return send(res,409,{error:'Source changes are still settling.',code:'SOURCE_BUSY'});
           if(action==='run')run(id);
-          else if(action==='resume'){await runtime.resume(id,{increaseBudget:body?.increaseBudget===true,...(Number.isInteger(body?.maxCalls)?{maxCalls:body.maxCalls}:{})});run(id);}
+          else if(action==='resume'){
+            const curBeforeResume = runtime.getTask(id);
+            if (curBeforeResume?.conclaveState && ['waiting_human', 'paused'].includes(curBeforeResume.conclaveState.status)) {
+              runtime.resumeConclaveRun(id);
+            } else {
+              await runtime.resume(id,{increaseBudget:body?.increaseBudget===true,...(Number.isInteger(body?.maxCalls)?{maxCalls:body.maxCalls}:{})});
+              run(id);
+            }
+          }
           else await runtime[action](id);
           return send(res,200,{task:publicTask(runtime.getTask(id),runtime)});
         }

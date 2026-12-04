@@ -40,8 +40,12 @@ export function normalizeCustomPersonas(rawPersonas = []) {
     if (!item || typeof item !== 'object') continue;
     const name = String(item.name || item.title || '').trim().slice(0, 64);
     if (!name) continue;
-    let slug = slugifyPersona(item.slug || name, i);
-    if (seen.has(slug)) slug = `${slug}-${i + 1}`;
+    const baseSlug = slugifyPersona(item.slug || name, i);
+    let slug = baseSlug;
+    let suffix = 2;
+    while (seen.has(slug)) {
+      slug = `${baseSlug.slice(0, 24)}-${suffix++}`;
+    }
     seen.add(slug);
     const rawBase = String(item.baseRole || item.role || 'analyst').trim().toLowerCase();
     const baseRole = VALID_BASE_ROLES.has(rawBase) ? rawBase : 'analyst';
@@ -445,7 +449,7 @@ export function detectDeliverableShape(mission = '') {
   };
 }
 
-export function extractConclaveSignals(rawText = '', spec = {}, round = 1) {
+export function extractConclaveSignals(rawText = '', spec = {}, round = 1, runId = '') {
   const src = String(rawText || '');
   if (!src.includes('<signal')) return { cleanText: src, signals: [] };
   const signals = [];
@@ -454,6 +458,7 @@ export function extractConclaveSignals(rawText = '', spec = {}, round = 1) {
     const m = new RegExp(`${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(attrs || '');
     return String(m?.[1] ?? m?.[2] ?? '').trim();
   };
+  const runPrefix = runId ? `${runId}-` : '';
   const cleanText = src.replace(sigRe, (_, attrs, inner) => {
     if (signals.length >= 4) return '';
     const rawKind = attr(attrs, 'kind').toLowerCase();
@@ -462,7 +467,8 @@ export function extractConclaveSignals(rawText = '', spec = {}, round = 1) {
     const text = String(inner || '').trim().slice(0, 220);
     if (text) {
       signals.push({
-        id: `sig-r${round}-${spec.slug || 'agent'}-${signals.length + 1}`,
+        id: `sig-${runPrefix}r${round}-${spec.slug || 'agent'}-${signals.length + 1}`,
+        conclaveRunId: runId || null,
         kind,
         target: target || (spec.slug || 'council'),
         from: spec.displayName || spec.slug || 'specialist',
@@ -476,7 +482,7 @@ export function extractConclaveSignals(rawText = '', spec = {}, round = 1) {
   return { cleanText, signals };
 }
 
-export function extractDecisionForks(rawText = '', spec = {}, round = 1) {
+export function extractDecisionForks(rawText = '', spec = {}, round = 1, runId = '') {
   const src = String(rawText || '');
   if (!src.includes('<decision_fork')) return { cleanText: src, forks: [] };
   const forks = [];
@@ -485,6 +491,7 @@ export function extractDecisionForks(rawText = '', spec = {}, round = 1) {
     const m = new RegExp(`${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(attrs || '');
     return String(m?.[1] ?? m?.[2] ?? '').trim();
   };
+  const runPrefix = runId ? `${runId}-` : '';
   const cleanText = src.replace(forkRe, (_, attrs, inner) => {
     if (forks.length >= 2) return '';
     const title = attr(attrs, 'title').slice(0, 140);
@@ -510,7 +517,8 @@ export function extractDecisionForks(rawText = '', spec = {}, round = 1) {
     }
     if (title && options.length >= 2) {
       forks.push({
-        id: `fork-r${round}-${spec.slug || 'agent'}-${forks.length + 1}`,
+        id: `fork-${runPrefix}r${round}-${spec.slug || 'agent'}-${forks.length + 1}`,
+        conclaveRunId: runId || null,
         kind,
         title,
         detail: detail || `Raised by ${spec.displayName || spec.slug || 'specialist'} in Round ${round}.`,
@@ -524,38 +532,117 @@ export function extractDecisionForks(rawText = '', spec = {}, round = 1) {
   return { cleanText, forks };
 }
 
-export function collectHumanDirectives(runtime, taskId) {
-  const events = runtime?.store?.getRecentEvents?.(taskId, 300) || [];
-  let autonomy = 'balanced';
+export function collectHumanDirectives(runtime, taskId, { runId = null, consumeSteers = false } = {}) {
+  const task = runtime?.getTask?.(taskId) || null;
+  const cs = task?.conclaveState || null;
+  const activeRunId = runId || cs?.runId || null;
+
+  let autonomy = cs?.autonomy || 'balanced';
   const marginNotes = [];
   const decisions = [];
+  const endorsements = [];
   const nudges = [];
-  for (const ev of events) {
-    const d = ev.data || {};
-    if (ev.type === 'conclave.autonomy' && d.level) autonomy = d.level;
-    else if (ev.type === 'conclave.margin_note' && d.text) marginNotes.push(d);
-    else if (ev.type === 'conclave.decision_resolved' && d.choice) decisions.push(d);
-    else if (ev.type === 'conclave.steered' && d.message && !String(d.message).startsWith('[Margin note') && !String(d.message).startsWith('[Executive decision')) {
-      nudges.push(d);
+  const signals = [];
+
+  if (cs) {
+    const decMap = cs.decisions && typeof cs.decisions === 'object' ? cs.decisions : {};
+    for (const dec of Object.values(decMap)) {
+      if (!dec?.choice) continue;
+      if (activeRunId && dec.runId && dec.runId !== activeRunId) continue;
+      decisions.push(dec);
+    }
+    for (const n of (Array.isArray(cs.marginNotes) ? cs.marginNotes : [])) {
+      if (!n?.text) continue;
+      if (activeRunId && n.runId && n.runId !== activeRunId) continue;
+      marginNotes.push(n);
+    }
+    const endMap = cs.endorsements && typeof cs.endorsements === 'object' ? cs.endorsements : {};
+    for (const end of Object.values(endMap)) {
+      if (!end?.endorsed) continue;
+      if (activeRunId && end.runId && end.runId !== activeRunId) continue;
+      endorsements.push(end);
+    }
+    for (const st of (Array.isArray(cs.steers) ? cs.steers : [])) {
+      if (!st?.message) continue;
+      if (activeRunId && st.runId && st.runId !== activeRunId) continue;
+      if (st.state !== 'consumed' || !consumeSteers) nudges.push(st);
+    }
+    for (const sig of (Array.isArray(cs.signals) ? cs.signals : [])) {
+      if (activeRunId && sig.conclaveRunId && sig.conclaveRunId !== activeRunId) continue;
+      signals.push(sig);
+    }
+  } else {
+    // Fallback for legacy tasks with no durable conclaveState yet
+    const events = runtime?.store?.getRecentEvents?.(taskId, 300) || [];
+    for (const ev of events) {
+      const d = ev.data || {};
+      if (ev.type === 'conclave.autonomy' && d.level) autonomy = d.level;
+      else if (ev.type === 'conclave.margin_note' && d.text) marginNotes.push(d);
+      else if (ev.type === 'conclave.decision_resolved' && d.choice) decisions.push(d);
+      else if (ev.type === 'conclave.steered' && d.message && !String(d.message).startsWith('[Margin note') && !String(d.message).startsWith('[Executive decision')) {
+        nudges.push(d);
+      }
     }
   }
+
+  if (consumeSteers && cs && Array.isArray(cs.steers) && cs.steers.some(s => s.state === 'queued' && (!activeRunId || !s.runId || s.runId === activeRunId))) {
+    const nowIso = new Date().toISOString();
+    try {
+      runtime.store.updateTask(taskId, current => {
+        if (!current.conclaveState?.steers) return current;
+        current.conclaveState = {
+          ...current.conclaveState,
+          steers: current.conclaveState.steers.map(s => (
+            s.state === 'queued' && (!activeRunId || !s.runId || s.runId === activeRunId)
+              ? { ...s, state: 'consumed', consumedAt: nowIso }
+              : s
+          )),
+        };
+        return current;
+      });
+    } catch {}
+  }
+
   const lines = [];
+  if (autonomy !== 'balanced') {
+    lines.push(`Autonomy Mode: ${autonomy.toUpperCase()} (${autonomy === 'tight' ? 'surface tradeoffs explicitly and verify before major turns' : 'proceed decisively end-to-end with reversible checkpoints'}).`);
+  }
   if (decisions.length) {
     lines.push('Binding Executive Decisions (MUST obey):');
     for (const dec of decisions.slice(-8)) {
       lines.push(`- [${dec.decisionId}] Choose: ${dec.choice}${dec.rationale ? ` (${dec.rationale})` : ''}`);
     }
   }
+  if (endorsements.length) {
+    lines.push('Human-Endorsed Ground Truth Sections (preserve & build on):');
+    for (const end of endorsements.slice(-8)) {
+      lines.push(`- (${end.sectionId} → ${end.workerId || 'council'}): Endorsed as ground truth.`);
+    }
+  }
   if (marginNotes.length) {
-    lines.push('Human Margin Steers & Endorsements (incorporate directly):');
+    lines.push('Human Margin Steers (incorporate directly):');
     for (const n of marginNotes.slice(-10)) {
       lines.push(`- (${n.sectionId} → ${n.workerId || 'council'}): ${n.text}`);
     }
   }
   if (nudges.length) {
-    lines.push('Council Nudges:');
+    lines.push('Live Council Nudges (apply immediately):');
     for (const nu of nudges.slice(-6)) {
       lines.push(`- (${nu.workerId || 'council'}): ${nu.message}`);
+    }
+  }
+  const stopSignals = signals.filter(s => s.kind === 'stop');
+  if (stopSignals.length) {
+    lines.push('Active STOP / Blocking Signals Raised by Specialists (MUST address explicitly):');
+    for (const sig of stopSignals.slice(-6)) {
+      lines.push(`- [STOP from ${sig.from || sig.role} → ${sig.target}]: ${sig.text}`);
+    }
+  }
+  const proofSignals = signals.filter(s => s.kind === 'needs-proof');
+  if (proofSignals.length) {
+    lines.push('Unverified Claims Flagged (needs-proof):');
+    for (const sig of proofSignals.slice(-6)) {
+      lines.push(`- [NEEDS-PROOF from ${sig.from || sig.role}]: ${sig.text}`);
     }
   }
   return {
@@ -714,31 +801,44 @@ function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = 
 function buildRound2Prompt(mission, mode, spec, round1Entries, humanDirectives = '') {
   const name = sanitizePersonaLine(spec.displayName || spec.name, 64);
   const personaPart = buildPersonaBlock(spec) ? [buildPersonaBlock(spec)] : [];
-  const board = round1Entries.map(e => (
-    `### ${e.agentName} (\`${e.role}\`)\n${String(e.content || '').slice(0, 4500)}`
-  )).join('\n\n---\n\n');
   const dirPart = humanDirectives ? [humanDirectives] : [];
+  const header = mode === 'critique'
+    ? [
+        `You are the PEER CRITIC (${name}) in Round 2 of a Draft & Critique Conclave.`,
+        ...personaPart,
+        `Read the Round 1 Lead Draft and analysis on the Shared Blackboard below. Obey every Human Editor Directive above all else. Deliver a ruthless, constructive critique organized into:\n1. **Critical Gaps / Bugs / Wrong Assumptions**\n2. **Concrete Fixes & Stronger Alternatives**\n3. **What Already Works Well (Keep)**`,
+        DECISION_FORK_RULE,
+        ...dirPart,
+        `Mission:\n${String(mission || '').slice(0, 1400)}`,
+      ]
+    : [
+        `You are Council Member (${name}) in Round 2 (Peer Cross-Examination) of a Council Debate Conclave.`,
+        ...personaPart,
+        `Read EVERY peer's Round 1 position on the Shared Blackboard below. Obey every Human Editor Directive above all else. Write a crisp cross-examination:\n1. **Where Peers Are Wrong / Missing Evidence** (name the specialist and rebut directly)\n2. **Where You Concede or Update Your Position**\n3. **Your Refined Final Recommendation & Decisive Tradeoff**`,
+        DECISION_FORK_RULE,
+        ...dirPart,
+        `Mission:\n${String(mission || '').slice(0, 1400)}`,
+      ];
 
-  if (mode === 'critique') {
-    return [
-      `You are the PEER CRITIC (${name}) in Round 2 of a Draft & Critique Conclave.`,
-      ...personaPart,
-      `Read the Round 1 Lead Draft and analysis on the Shared Blackboard below. Obey every Human Editor Directive above all else. Deliver a ruthless, constructive critique organized into:\n1. **Critical Gaps / Bugs / Wrong Assumptions**\n2. **Concrete Fixes & Stronger Alternatives**\n3. **What Already Works Well (Keep)**`,
-      DECISION_FORK_RULE,
-      ...dirPart,
-      `Mission:\n${mission}`,
-      `Shared Blackboard (Round 1):\n${board}`,
-    ].join('\n\n');
-  }
-  return [
-    `You are Council Member (${name}) in Round 2 (Peer Cross-Examination) of a Council Debate Conclave.`,
-    ...personaPart,
-    `Read EVERY peer's Round 1 position on the Shared Blackboard below. Obey every Human Editor Directive above all else. Write a crisp cross-examination:\n1. **Where Peers Are Wrong / Missing Evidence** (name the specialist and rebut directly)\n2. **Where You Concede or Update Your Position**\n3. **Your Refined Final Recommendation & Decisive Tradeoff**`,
-    DECISION_FORK_RULE,
-    ...dirPart,
-    `Mission:\n${mission}`,
-    `Shared Blackboard (Round 1 Positions):\n${board}`,
-  ].join('\n\n');
+  // Fairly budget Round 1 peer contributions inside createSubagentSession's 8,000-char prompt limit
+  // so EVERY specialist (including peers 3 & 4 in a 4-member debate) is guaranteed to survive.
+  const MAX_PROMPT_CHARS = 7700;
+  const prefixText = header.join('\n\n') + '\n\nShared Blackboard (Round 1 Positions):\n';
+  const entries = Array.isArray(round1Entries) ? round1Entries : [];
+  const available = Math.max(800, MAX_PROMPT_CHARS - prefixText.length);
+  const sepLen = 9; // '\n\n---\n\n'
+  const perPeerTotal = Math.max(260, Math.floor((available - sepLen * Math.max(0, entries.length - 1)) / Math.max(1, entries.length)));
+
+  const board = entries.map(e => {
+    const title = `### ${sanitizePersonaLine(e.agentName || e.role, 64)} (\`${e.role}\`)\n`;
+    const bodyBudget = Math.max(180, perPeerTotal - title.length - 4);
+    const raw = String(e.content || '').trim();
+    const clipped = raw.length > bodyBudget ? `${raw.slice(0, bodyBudget - 1)}…` : raw;
+    return `${title}${clipped}`;
+  }).join('\n\n---\n\n');
+
+  const boardHeading = mode === 'critique' ? 'Shared Blackboard (Round 1):' : 'Shared Blackboard (Round 1 Positions):';
+  return [...header, `${boardHeading}\n${board}`].join('\n\n');
 }
 
 export async function runConclaveSession({
@@ -751,15 +851,25 @@ export async function runConclaveSession({
   mode = 'parallel',
   formationName = null,
   recordUserMessage = true,
+  resume = false,
   signal,
 }) {
   const startedMs = Date.now();
-  const conclaveRunId = `conclave_${randomUUID().slice(0, 10)}`;
   const task = runtime.getTask(taskId);
-  const startEpoch = task.epoch;
   if (signal?.aborted || task.status === 'cancelled') {
     throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
   }
+  const existingState = resume && task.conclaveState && ['waiting_human', 'paused'].includes(task.conclaveState.status)
+    ? task.conclaveState
+    : null;
+  if (existingState) {
+    mission = existingState.mission || mission;
+    mode = existingState.mode || mode;
+    formationName = existingState.formationName ?? formationName;
+    recordUserMessage = false;
+  }
+  const conclaveRunId = existingState?.runId || `conclave_${randomUUID().slice(0, 10)}`;
+
   const discovered = await discoverSubagents(task, runtime);
   const roster = await runtime.getConclaveRoster().catch(() => ({ agents: [] }));
   if (signal?.aborted) {
@@ -768,12 +878,26 @@ export async function runConclaveSession({
   const rosterBySlug = new Map((roster.agents || []).map(a => [a.slug.toLowerCase(), a]));
 
   let resolvedPersonas = normalizeCustomPersonas(personas);
-  if (!resolvedPersonas.length && autoCast) {
+  if (!existingState && !resolvedPersonas.length && autoCast) {
     const castResult = await castConclavePersonas({ runtime, mission, mode, count: Math.max(2, Math.min(4, agents.length || 3)), useModel: true, signal }).catch(() => null);
     if (castResult?.personas?.length) resolvedPersonas = castResult.personas;
   }
 
-  const specs = resolvedPersonas.length
+  const specs = existingState?.specialists?.length
+    ? existingState.specialists.map(s => ({
+        slug: s.slug,
+        name: s.slug,
+        baseRole: s.baseRole || s.slug,
+        displayName: s.displayName || s.name || s.slug,
+        sigil: s.sigil || '✦',
+        description: s.lens || s.description || `Specialist (${s.name || s.slug})`,
+        stance: s.stance || '',
+        lens: s.lens || '',
+        veto: s.veto || '',
+        autoCast: Boolean(s.autoCast),
+        modelHint: s.modelHint || null,
+      }))
+    : resolvedPersonas.length
     ? resolvedPersonas.map(p => {
         const sub = discovered.get(p.baseRole);
         const rost = rosterBySlug.get(p.baseRole);
@@ -812,7 +936,75 @@ export async function runConclaveSession({
 
   const totalRounds = mode === 'parallel' ? 2 : 3;
   const modeLabel = MODE_LABELS[mode] || 'Parallel Squad';
-  const blackboard = [];
+  const blackboard = existingState?.blackboard ? existingState.blackboard.map(e => ({ ...e })) : [];
+  const ackedGates = new Set(Array.isArray(existingState?.ackedGates) ? existingState.ackedGates : []);
+  if (existingState?.pendingGate?.phase) {
+    ackedGates.add(existingState.pendingGate.phase);
+  }
+  const initialAutonomy = task.conclaveState?.autonomy || 'balanced';
+  const specSnapshots = specs.map(s => ({
+    slug: s.slug,
+    name: s.displayName,
+    displayName: s.displayName,
+    sigil: s.sigil,
+    baseRole: s.baseRole || s.slug,
+    stance: s.stance || '',
+    lens: s.lens || '',
+    veto: s.veto || '',
+    autoCast: Boolean(s.autoCast),
+    modelHint: s.modelHint || null,
+  }));
+
+  const persistConclaveState = (patch) => {
+    runtime.store.updateTask(taskId, current => {
+      const prev = current.conclaveState || {};
+      const nextPatch = typeof patch === 'function' ? patch(prev) : patch;
+      current.conclaveState = {
+        ...prev,
+        ...nextPatch,
+        updatedAt: new Date().toISOString(),
+      };
+      return current;
+    });
+  };
+
+  // Initialize or resume durable run-scoped conclaveState on the task record
+  const freshOrResumedState = existingState
+    ? {
+        ...existingState,
+        status: 'running',
+        pendingGate: null,
+        ackedGates: [...ackedGates],
+        updatedAt: new Date().toISOString(),
+      }
+    : {
+        runId: conclaveRunId,
+        status: 'running',
+        mode,
+        modeLabel,
+        formationName,
+        mission: mission.slice(0, 12000),
+        autonomy: initialAutonomy,
+        specialists: specSnapshots,
+        round: 1,
+        totalRounds,
+        nextPhase: 'round1',
+        phase: 'Starting Conclave…',
+        pendingGate: null,
+        ackedGates: [],
+        blackboard: [],
+        forks: [],
+        signals: [],
+        decisions: task.conclaveState?.runId
+          ? {}
+          : Object.fromEntries(Object.entries(task.conclaveState?.decisions || {}).map(([k, v]) => [k, { ...v, runId: conclaveRunId }])),
+        // Preserve pre-run margin notes/steers added before launch (runId == null), drop stale notes from earlier completed runs
+        marginNotes: (task.conclaveState?.runId ? [] : (task.conclaveState?.marginNotes || [])).map(n => ({ ...n, runId: conclaveRunId })),
+        endorsements: {},
+        steers: (task.conclaveState?.runId ? [] : (task.conclaveState?.steers || [])).map(s => ({ ...s, runId: conclaveRunId })),
+        startedAt: new Date(startedMs).toISOString(),
+        updatedAt: new Date(startedMs).toISOString(),
+      };
 
   // Record user's mission & mark task running
   if (recordUserMessage) {
@@ -827,6 +1019,7 @@ export async function runConclaveSession({
       current.blocker = null;
       current.completionKind = null;
       delete current.completedAt;
+      current.conclaveState = freshOrResumedState;
       current.contractVersion = (current.contractVersion || 1) + 1;
       current.followups = [...(current.followups || []), {
         id: followupId,
@@ -847,6 +1040,7 @@ export async function runConclaveSession({
       current.blocker = null;
       current.completionKind = null;
       delete current.completedAt;
+      current.conclaveState = freshOrResumedState;
       return current;
     }, 'task.status', { status: 'running', conclaveRunId });
   }
@@ -857,28 +1051,21 @@ export async function runConclaveSession({
     modeLabel,
     formationName,
     mission: mission.slice(0, 600),
-    round: 1,
+    round: existingState?.round || 1,
     totalRounds,
-    phase: 'Starting Conclave…',
-    specialists: specs.map(s => ({
-      slug: s.slug,
-      name: s.displayName,
-      sigil: s.sigil,
-      baseRole: s.baseRole || s.slug,
-      stance: s.stance || '',
-      lens: s.lens || '',
-      veto: s.veto || '',
-      autoCast: Boolean(s.autoCast),
-    })),
+    phase: existingState ? 'Resuming Conclave…' : 'Starting Conclave…',
+    specialists: specSnapshots,
     blackboard,
-    startedAt: new Date(startedMs).toISOString(),
+    startedAt: freshOrResumedState.startedAt,
   };
   runtime._conclaveRuns.set(taskId, liveMeta);
-  runtime.store.appendEvent(taskId, 'conclave.started', {
-    conclaveRunId, mode, modeLabel, formationName, mission: mission.slice(0, 600),
-    totalRounds, specialists: liveMeta.specialists,
-  });
-  runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round: 1, totalRounds, phase: liveMeta.phase, mode });
+  if (!existingState) {
+    runtime.store.appendEvent(taskId, 'conclave.started', {
+      conclaveRunId, mode, modeLabel, formationName, mission: mission.slice(0, 600),
+      totalRounds, specialists: liveMeta.specialists,
+    });
+  }
+  runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round: liveMeta.round, totalRounds, phase: liveMeta.phase, mode });
 
   let activeMap = runtime.activeSubagents.get(taskId);
   if (!activeMap) {
@@ -893,7 +1080,7 @@ export async function runConclaveSession({
     runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round, totalRounds, phase: liveMeta.phase, mode });
 
     const settled = await Promise.allSettled(jobs.map(async (job, idx) => {
-      const workerId = `c2-r${round}-${job.spec.slug}-${idx + 1}`;
+      const workerId = `${conclaveRunId}-r${round}-${job.spec.slug}-${idx + 1}`;
       const wStart = new Date().toISOString();
       const initialState = {
         workerId,
@@ -950,8 +1137,8 @@ export async function runConclaveSession({
           },
         });
         const rawContent = String(res?.summary || res?.error?.message || '').trim();
-        const parsedForks = extractDecisionForks(rawContent, job.spec, round);
-        const parsedSignals = extractConclaveSignals(parsedForks.cleanText, job.spec, round);
+        const parsedForks = extractDecisionForks(rawContent, job.spec, round, conclaveRunId);
+        const parsedSignals = extractConclaveSignals(parsedForks.cleanText, job.spec, round, conclaveRunId);
         const content = parsedSignals.cleanText;
         for (const fork of parsedForks.forks) {
           runtime.store.appendEvent(taskId, 'conclave.decision_fork', { ...fork, conclaveRunId });
@@ -960,6 +1147,12 @@ export async function runConclaveSession({
         for (const sig of parsedSignals.signals) {
           runtime.store.appendEvent(taskId, 'conclave.signal', { ...sig, conclaveRunId });
           runtime._emitStream(taskId, { type: 'conclave.signal', ...sig, conclaveRunId });
+        }
+        if (parsedForks.forks.length || parsedSignals.signals.length) {
+          persistConclaveState(prev => ({
+            forks: [...(prev.forks || []), ...parsedForks.forks],
+            signals: [...(prev.signals || []), ...parsedSignals.signals],
+          }));
         }
         const entry = {
           id: `${workerId}-bb`,
@@ -1038,35 +1231,91 @@ export async function runConclaveSession({
     return roundEntries;
   };
 
+  const checkHumanGate = (gatePhase, nextPhase, minRound = 1) => {
+    if (ackedGates.has(gatePhase)) return null;
+    const cur = runtime.getTask(taskId)?.conclaveState || {};
+    const autonomy = cur.autonomy || 'balanced';
+    if (autonomy === 'sovereign') return null;
+    const decMap = cur.decisions && typeof cur.decisions === 'object' ? cur.decisions : {};
+    const pendingForks = (cur.forks || []).filter(f => Number(f.round || 1) >= minRound && !decMap[f.id]);
+    const stopSigs = (cur.signals || []).filter(s => Number(s.round || 1) >= minRound && s.kind === 'stop');
+    const shouldPauseTight = autonomy === 'tight' && gatePhase === 'after_r1';
+    const shouldPauseBlockers = pendingForks.length > 0 || stopSigs.length > 0;
+    if (!shouldPauseTight && !shouldPauseBlockers) return null;
+
+    const reasons = [];
+    if (pendingForks.length) reasons.push(`${pendingForks.length} pending human decision${pendingForks.length === 1 ? '' : 's'}`);
+    if (stopSigs.length) reasons.push(`${stopSigs.length} specialist STOP signal${stopSigs.length === 1 ? '' : 's'}`);
+    if (shouldPauseTight && !reasons.length) reasons.push('Tight autonomy check-in before next round');
+    const reason = `Conclave paused (${reasons.join(' · ')}) — resolve or resume to continue.`;
+    const gate = {
+      phase: gatePhase,
+      nextPhase,
+      reason,
+      pendingDecisions: pendingForks.length,
+      stopSignals: stopSigs.length,
+      pausedAt: new Date().toISOString(),
+    };
+    const pausedTask = runtime.store.updateTask(taskId, current => {
+      current.status = 'waiting_input';
+      current.blocker = { code: 'CONCLAVE_GATE', message: reason };
+      current.conclaveState = {
+        ...(current.conclaveState || {}),
+        status: 'waiting_human',
+        nextPhase,
+        phase: `Waiting for Human · ${reason}`,
+        pendingGate: gate,
+        blackboard: blackboard.slice(),
+        updatedAt: gate.pausedAt,
+      };
+      return current;
+    }, 'conclave.gate', { conclaveRunId, ...gate });
+    runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round: liveMeta.round, totalRounds, phase: `Waiting for Human`, mode, pendingGate: gate });
+    return { ok: true, outcome: 'waiting_human', task: pausedTask, conclaveRunId, blackboard, pendingGate: gate, text: '' };
+  };
+
   try {
+    const startPhase = existingState?.nextPhase || 'round1';
+
     // Round 1: Parallel independent work / drafting / opening positions
-    const r1Directives = collectHumanDirectives(runtime, taskId).block;
-    const r1Label = mode === 'debate'
-      ? 'Independent Positions'
-      : mode === 'critique'
-        ? 'Lead Draft & Independent Analysis'
-        : 'Parallel Specialist Execution';
-    const r1Entries = await runRound(1, r1Label, specs.map((spec, idx) => ({
-      spec,
-      kind: mode === 'critique' ? (idx === 0 ? 'draft' : 'analysis') : mode === 'debate' ? 'position' : 'finding',
-      prompt: buildRound1Prompt(mission, mode, spec, idx, specs.length, r1Directives),
-    })));
+    let r1Entries = blackboard.filter(e => Number(e.round || 1) === 1);
+    if (startPhase === 'round1' || !r1Entries.length) {
+      const r1Directives = collectHumanDirectives(runtime, taskId, { runId: conclaveRunId, consumeSteers: true }).block;
+      const r1Label = mode === 'debate'
+        ? 'Independent Positions'
+        : mode === 'critique'
+          ? 'Lead Draft & Independent Analysis'
+          : 'Parallel Specialist Execution';
+      r1Entries = await runRound(1, r1Label, specs.map((spec, idx) => ({
+        spec,
+        kind: mode === 'critique' ? (idx === 0 ? 'draft' : 'analysis') : mode === 'debate' ? 'position' : 'finding',
+        prompt: buildRound1Prompt(mission, mode, spec, idx, specs.length, r1Directives),
+      })));
+      persistConclaveState({ round: 1, nextPhase: mode === 'parallel' ? 'synthesis' : 'round2', blackboard: blackboard.slice() });
+      const gateAfterR1 = checkHumanGate('after_r1', mode === 'parallel' ? 'synthesis' : 'round2');
+      if (gateAfterR1) return gateAfterR1;
+    }
 
     // Round 2: Real Peer Critique or Peer Cross-Examination (reads Round 1 Blackboard + any live Human Directives!)
-    const r2Directives = collectHumanDirectives(runtime, taskId).block;
-    if (mode === 'critique') {
-      const critics = specs.length > 1 ? specs.slice(1) : specs;
-      await runRound(2, 'Peer Critique Pass', critics.map(spec => ({
-        spec,
-        kind: 'critique',
-        prompt: buildRound2Prompt(mission, 'critique', spec, r1Entries, r2Directives),
-      })));
-    } else if (mode === 'debate') {
-      await runRound(2, 'Peer Cross-Examination', specs.map(spec => ({
-        spec,
-        kind: 'rebuttal',
-        prompt: buildRound2Prompt(mission, 'debate', spec, r1Entries, r2Directives),
-      })));
+    if (mode !== 'parallel' && startPhase !== 'synthesis') {
+      const r2Directives = collectHumanDirectives(runtime, taskId, { runId: conclaveRunId, consumeSteers: true }).block;
+      if (mode === 'critique') {
+        const critics = specs.length > 1 ? specs.slice(1) : specs;
+        await runRound(2, 'Peer Critique Pass', critics.map(spec => ({
+          spec,
+          kind: 'critique',
+          prompt: buildRound2Prompt(mission, 'critique', spec, r1Entries, r2Directives),
+        })));
+      } else if (mode === 'debate') {
+        await runRound(2, 'Peer Cross-Examination', specs.map(spec => ({
+          spec,
+          kind: 'rebuttal',
+          prompt: buildRound2Prompt(mission, 'debate', spec, r1Entries, r2Directives),
+        })));
+      }
+      persistConclaveState({ round: 2, nextPhase: 'synthesis', blackboard: blackboard.slice() });
+      const gateAfterR2 = checkHumanGate('after_r2', 'synthesis', 2);
+      if (gateAfterR2) return gateAfterR2;
     }
 
     // Final Round: Synthesized Verdict / Resolved Deliverable
@@ -1095,7 +1344,7 @@ export async function runConclaveSession({
     runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round: synthRound, totalRounds, phase: liveMeta.phase, mode });
     runtime._emitStream(taskId, { type: 'turn_start' });
 
-    const synthDirectives = collectHumanDirectives(runtime, taskId).block;
+    const synthDirectives = collectHumanDirectives(runtime, taskId, { runId: conclaveRunId, consumeSteers: true }).block;
     const synth = await synthesizeVerdict({
       runtime,
       task: runtime.getTask(taskId),
@@ -1212,6 +1461,18 @@ export async function runConclaveSession({
       current.completionKind = conclaveOutcome === 'partial' ? 'partial' : 'answered';
       current.completedAt = new Date().toISOString();
       current.blocker = null;
+      if (current.conclaveState) {
+        current.conclaveState = {
+          ...current.conclaveState,
+          status: 'completed',
+          round: totalRounds,
+          nextPhase: 'done',
+          phase: conclaveOutcome === 'partial' ? 'Partial' : 'Completed',
+          pendingGate: null,
+          blackboard: blackboard.slice(),
+          updatedAt: current.completedAt,
+        };
+      }
       return current;
     }, 'task.status', { status: 'completed', conclaveRunId, outcome: conclaveOutcome });
 
@@ -1251,6 +1512,15 @@ export async function runConclaveSession({
       if (current.status !== 'cancelled') {
         current.status = nextStatus;
         current.blocker = aborted ? null : { code: err?.code || 'CONCLAVE_FAILED', message: err?.message || 'Conclave run failed.' };
+      }
+      if (current.conclaveState) {
+        current.conclaveState = {
+          ...current.conclaveState,
+          status: aborted ? 'paused' : 'failed',
+          blackboard: blackboard.slice(),
+          phase: aborted ? 'Paused' : 'Failed',
+          updatedAt: new Date().toISOString(),
+        };
       }
       return current;
     }, 'task.status', { status: nextStatus, conclaveRunId, ...(aborted ? {} : { error: err?.message }) });
