@@ -282,10 +282,35 @@ test('Conclave 4.0 Auto-Cast: multi-domain blending, balanced JSON, LLM cast, di
     assert.equal(dspWorker.role, 'dsp-kernel-architect');
     assert.equal(dspWorker.veto, 'Clips above 0dBFS');
 
-    // 4. Headless Chromium UI verification of Casting Room, Roster hide, inline edit, and Edit in Chat
+    // 4. Headless Chromium UI verification of Chamber Standby controls + Casting Room
     await pool.open(sid, { url: `${root}/`, viewport: { width: 1280, height: 800 }, waitMs: 900 }, { privacy: { localOnly: false } });
-    await pool.evaluate(sid, { expression: `document.querySelectorAll('dialog[open]').forEach(d => d.close()); document.getElementById('conclave-toggle-btn')?.click(); true;` });
-    await new Promise(r => setTimeout(r, 300));
+    await pool.evaluate(sid, { expression: `document.querySelectorAll('dialog[open]').forEach(d => d.close()); window.G0DConclave?.syncTask?.(null); document.getElementById('conclave-toggle-btn')?.click(); true;` });
+    await new Promise(r => setTimeout(r, 350));
+
+    // Verify Chamber Standby controls: Tight / Sovereign / Challenge switches AND preserves typed prompt draft
+    const standbyCheck = JSON.parse((await pool.evaluate(sid, {
+      expression: `(() => {
+        document.getElementById('conclave-tab-chamber')?.click();
+        const inp = document.getElementById('chamber-socratic-input');
+        if (inp) inp.value = 'Stress-test our sync engine';
+        document.querySelector('#conclave-view-chamber [data-chamber-autonomy="tight"]')?.click();
+        const tightActive = document.querySelector('#conclave-view-chamber [data-chamber-autonomy="tight"]')?.classList.contains('active');
+        const draftAfterTight = document.getElementById('chamber-socratic-input')?.value || '';
+        document.querySelector('#conclave-view-chamber [data-chamber-autonomy="sovereign"]')?.click();
+        const sovActive = document.querySelector('#conclave-view-chamber [data-chamber-autonomy="sovereign"]')?.classList.contains('active');
+        document.querySelector('#conclave-view-chamber [data-chamber-socratic-mode="debate"]')?.click();
+        const challengeActive = document.querySelector('#conclave-view-chamber [data-chamber-socratic-mode="debate"]')?.classList.contains('active');
+        const draftAfterMode = document.getElementById('chamber-socratic-input')?.value || '';
+        document.getElementById('conclave-tab-stage')?.click();
+        return JSON.stringify({ tightActive, sovActive, challengeActive, draftAfterTight, draftAfterMode });
+      })()`,
+    })).result);
+    assert.equal(standbyCheck.tightActive, true, 'Tight button must activate on click in Chamber Standby');
+    assert.equal(standbyCheck.sovActive, true, 'Sovereign button must activate on click in Chamber Standby');
+    assert.equal(standbyCheck.challengeActive, true, 'Challenge mode must activate on click in Chamber Standby');
+    assert.equal(standbyCheck.draftAfterTight, 'Stress-test our sync engine', 'Switching autonomy must not wipe typed prompt');
+    assert.equal(standbyCheck.draftAfterMode, 'Stress-test our sync engine', 'Switching council shape must not wipe typed prompt');
+
     await pool.evaluate(sid, {
       expression: `(() => {
         const inp = document.getElementById('conclave-mission-input');

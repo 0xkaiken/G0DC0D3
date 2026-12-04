@@ -52,6 +52,7 @@
   let chamberDemoAutonomy = 'balanced';
   let chamberPruneMode = false; // Physarum high-signal pruning toggle
   let chamberSocraticMode = 'parallel'; // 'parallel' (Diverge) | 'debate' (Challenge) | 'critique' (Converge)
+  let chamberSocraticDraft = '';
   const raceStateKey = (taskId, raceId) => `${taskId || ''}:${raceId || ''}`;
   const SIGILS = ['◈', '{}', '◇', '⌖', 'λ', 'Ω', 'Δ', '◎'];
   const EMOJI_SIGIL_MAP = { '⚡': 'Δ', '⛨': '⌖', '⚔': '◈', '⚒': '⌘', '☀': '◎', '⚖': '◇', '⚠': '!' };
@@ -591,10 +592,12 @@
         if (!mission) { inp?.focus(); return; }
         launchMission = mission;
         launchMode = chamberSocraticMode;
+        launchManualMode = true;
         const mInp = document.getElementById('conclave-mission-input');
         if (mInp) mInp.value = mission;
         applyAutoRecommendation(mission);
         void launchConclaveFromPad({ autoSend: true });
+        chamberSocraticDraft = '';
         if (inp) inp.value = '';
         return;
       }
@@ -1814,9 +1817,10 @@
 
   async function setChamberAutonomy(level) {
     if (!['tight', 'balanced', 'sovereign'].includes(level)) return;
+    chamberDemoAutonomy = level;
+    if (data?.chamber) data.chamber.autonomy = level;
+    renderChamber();
     if (demoMode || !currentTaskId) {
-      chamberDemoAutonomy = level;
-      renderChamber();
       if (typeof window.toast === 'function') window.toast(`Autonomy set to ${level}.`);
       return;
     }
@@ -1954,11 +1958,13 @@
   function renderChamber() {
     const pane = document.getElementById('conclave-view-chamber');
     if (!pane) return;
+    const prevSocInput = pane.querySelector('#chamber-socratic-input');
+    if (prevSocInput) chamberSocraticDraft = prevSocInput.value;
     const ch = effectiveChamber();
     const sections = ch?.livingArtifact || [];
     const decisions = ch?.decisions || [];
     const ep = ch?.epistemic || { convergedCount: 0, tensionCount: 0, streamingCount: 0, pendingDecisions: 0, convergencePct: 0 };
-    const autonomy = ch?.autonomy || 'balanced';
+    const autonomy = (demoMode || !currentTaskId || !ch?.autonomy) ? chamberDemoAutonomy : ch.autonomy;
     const hasContent = sections.length > 0 || decisions.length > 0;
 
     const autonomyMeta = {
@@ -1994,7 +2000,7 @@
           </div>
         </div>
         <form class="chamber-socratic-form" id="chamber-socratic-form">
-          <textarea id="chamber-socratic-input" rows="3" maxlength="4000" placeholder="What should your council resolve together?" aria-label="Council objective"></textarea>
+          <textarea id="chamber-socratic-input" rows="3" maxlength="4000" placeholder="What should your council resolve together?" aria-label="Council objective">${esc(chamberSocraticDraft)}</textarea>
           <div class="chamber-starters" role="group" aria-label="Starter prompts">
             ${starters.map(s => `<button type="button" class="chamber-starter-chip" data-chamber-starter="${esc(s.prompt)}">${esc(s.label)}</button>`).join('')}
           </div>
