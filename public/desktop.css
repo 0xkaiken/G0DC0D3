@@ -579,6 +579,16 @@ body.code-open .inspector { display: none; }
 .model-picker-row:focus-within .model-picker-pin {
   opacity: .72;
 }
+.model-picker-pin:hover {
+  opacity: 1;
+  color: #e2be6e;
+}
 .model-picker-pin.is-pinned {
-  opacity: .92;
+  opacity: .95;
+  color: #d4a94e;
+  text-shadow: 0 0 8px rgba(212, 169, 78, .32);
+}
+:root[data-theme="light"] .model-picker-pin.is-pinned {
+  color: #b68422;
+  text-shadow: none;
 }
