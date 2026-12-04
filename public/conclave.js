@@ -44,6 +44,7 @@
   let chamberOpenNoteSec = null;
   let chamberDemoNotes = [];
   let chamberDemoResolved = new Map();
+  let chamberDemoLocked = new Set();
   let chamberDemoAutonomy = 'balanced';
   let chamberSocraticMode = 'parallel'; // 'parallel' (Diverge) | 'debate' (Challenge) | 'critique' (Converge)
   const raceStateKey = (taskId, raceId) => `${taskId || ''}:${raceId || ''}`;
@@ -292,6 +293,11 @@
         if (chamberOpenNoteSec) dock.querySelector(`[data-chamber-note-input="${chamberOpenNoteSec}"]`)?.focus();
         return;
       }
+      const lockBtn = e.target.closest('[data-chamber-lock]');
+      if (lockBtn) {
+        void toggleChamberLock(lockBtn.dataset.chamberLock, lockBtn.dataset.chamberWorker || 'orchestrator');
+        return;
+      }
       const decBtn = e.target.closest('[data-chamber-decide]');
       if (decBtn) {
         void handleChamberDecision(decBtn);
@@ -458,6 +464,11 @@
       if (noteForm) {
         e.preventDefault();
         void submitChamberMarginNote(noteForm);
+        return;
+      }
+      if (e.target.id === 'chamber-nudge-form') {
+        e.preventDefault();
+        void submitChamberNudge(e.target);
         return;
       }
       if (e.target.id === 'chamber-socratic-form') {
@@ -1485,9 +1496,11 @@
     const sections = (base.livingArtifact || []).map(s => {
       const extraNotes = chamberDemoNotes.filter(n => n.sectionId === s.id);
       const resolvedOverlap = s.id === 'demo-sec-2' && chamberDemoResolved.has('demo-dec-overlap');
+      const isLocked = chamberDemoLocked.has(s.id);
       return {
         ...s,
-        status: resolvedOverlap ? 'converged' : s.status,
+        locked: isLocked,
+        status: (isLocked || resolvedOverlap) ? 'converged' : s.status,
         marginNotes: [...(s.marginNotes || []), ...extraNotes],
       };
     });
@@ -1539,6 +1552,52 @@
         renderChamber();
       }
       if (typeof window.toast === 'function') window.toast(`Conclave autonomy: ${level}.`);
+    } catch {}
+  }
+
+  async function toggleChamberLock(sectionId, workerId) {
+    if (!sectionId) return;
+    if (chamberDemoLocked.has(sectionId)) chamberDemoLocked.delete(sectionId);
+    else chamberDemoLocked.add(sectionId);
+    const locked = chamberDemoLocked.has(sectionId);
+    if (!demoMode && currentTaskId && locked) {
+      try {
+        await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/conclave/margin-note`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-g0d-request': '1' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ sectionId, workerId, text: 'Human endorsed & locked this section — preserve as ground truth.' }),
+        });
+      } catch {}
+    }
+    renderChamber();
+    updateChamberBadge();
+    if (typeof window.toast === 'function') window.toast(locked ? 'Section locked as ground truth.' : 'Section unlocked.');
+  }
+
+  async function submitChamberNudge(form) {
+    const inp = form.querySelector('#chamber-nudge-input');
+    const text = String(inp?.value || '').trim();
+    if (!text) return;
+    inp.value = '';
+    if (demoMode || !currentTaskId) {
+      const firstSec = effectiveChamber()?.livingArtifact?.[0]?.id || 'demo-sec-1';
+      chamberDemoNotes.push({ id: `dn-${Date.now()}`, sectionId: firstSec, workerId: 'orchestrator', text: `Council nudge: ${text}`, createdAt: new Date().toISOString() });
+      renderChamber();
+      if (typeof window.toast === 'function') window.toast('Broadcast nudge to all specialists.');
+      return;
+    }
+    try {
+      const res = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/conclave/steer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-g0d-request': '1' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ workerId: 'orchestrator', message: text }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.conclave) data = json.conclave;
+      renderChamber();
+      if (typeof window.toast === 'function') window.toast('Council nudge dispatched.');
     } catch {}
   }
 
@@ -1669,16 +1728,18 @@
       const bodyHtml = typeof window.formatMessageBody === 'function'
         ? window.formatMessageBody(sec.content || '', true)
         : `<p>${esc(sec.content || '')}</p>`;
-      const statusLabel = sec.status === 'streaming' ? 'Editing live' : (sec.status === 'tension' ? 'Tension' : 'Converged');
-      return `<article class="chamber-section is-${esc(sec.status)}" data-chamber-section="${esc(sec.id)}">
+      const isLocked = Boolean(sec.locked || chamberDemoLocked.has(sec.id));
+      const statusLabel = isLocked ? 'Locked' : (sec.status === 'streaming' ? 'Editing live' : (sec.status === 'tension' ? 'Tension' : 'Converged'));
+      return `<article class="chamber-section is-${esc(sec.status)}${isLocked ? ' is-locked' : ''}" data-chamber-section="${esc(sec.id)}">
         <header class="chamber-sec-head">
           <div class="chamber-sec-meta">
-            <span class="chamber-sec-dot" aria-hidden="true"></span>
-            <h4 class="chamber-sec-title">${esc(sec.heading)}</h4>
-            <span class="chamber-sec-author">${esc(shortModel(sec.modelLabel))}</span>
-            <span class="chamber-sec-state">${esc(statusLabel)}</span>
+            <div class="chamber-sec-title-row"><span class="chamber-sec-dot" aria-hidden="true"></span><h4 class="chamber-sec-title">${esc(sec.heading)}</h4></div>
+            <div class="chamber-sec-sub-row"><span class="chamber-sec-author">${esc(shortModel(sec.modelLabel))}</span><span class="chamber-ep-sep" aria-hidden="true">·</span><span class="chamber-sec-state">${esc(statusLabel)}</span></div>
           </div>
-          <button type="button" class="chamber-note-trigger" data-chamber-note-open="${esc(sec.id)}" aria-expanded="${noteOpen ? 'true' : 'false'}" title="Leave a non-blocking margin note to steer ${esc(sec.author)}">+ Note</button>
+          <div class="chamber-sec-actions">
+            <button type="button" class="chamber-lock-trigger${isLocked ? ' is-locked' : ''}" data-chamber-lock="${esc(sec.id)}" data-chamber-worker="${esc(sec.workerId || 'orchestrator')}" aria-pressed="${isLocked ? 'true' : 'false'}" title="${isLocked ? 'Unlock section' : 'Endorse & lock section as ground truth'}">${isLocked ? '✓ Locked' : '✓ Lock'}</button>
+            <button type="button" class="chamber-note-trigger" data-chamber-note-open="${esc(sec.id)}" aria-expanded="${noteOpen ? 'true' : 'false'}" title="Leave a non-blocking margin note to steer ${esc(sec.author)}">+ Note</button>
+          </div>
         </header>
         <div class="chamber-sec-body">${bodyHtml}</div>
         ${notesHtml ? `<div class="chamber-sec-notes">${notesHtml}</div>` : ''}
@@ -1704,6 +1765,7 @@
         }).join('')
       : '<div class="chamber-queue-clear"><p>All clear</p><span>Specialists are running autonomously. High-leverage forks will appear here.</span></div>';
 
+    const convBucket = Math.min(100, Math.max(0, Math.round(ep.convergencePct / 10) * 10));
     pane.innerHTML = `<div class="chamber-shell">
       <div class="chamber-topbar">
         <div class="chamber-epistemic">
@@ -1713,6 +1775,7 @@
           ${presenceHtml ? `<span class="chamber-ep-sep" aria-hidden="true">·</span><div class="chamber-presence">${presenceHtml}</div>` : ''}
         </div>
         ${dialHtml}
+        <div class="chamber-conv-track" aria-hidden="true"><div class="chamber-conv-fill pct-${convBucket}"></div></div>
       </div>
       <div class="chamber-columns">
         <div class="chamber-artifact-col">
@@ -1724,6 +1787,10 @@
           <div class="chamber-queue-list">${queueHtml}</div>
         </aside>
       </div>
+      <form class="chamber-nudge-bar" id="chamber-nudge-form" autocomplete="off">
+        <input type="text" id="chamber-nudge-input" maxlength="1000" placeholder="Nudge the entire council mid-flight without pausing…" aria-label="Nudge council mid-flight">
+        <button type="submit" class="button button-primary chamber-nudge-btn">Nudge</button>
+      </form>
     </div>`;
   }
 
