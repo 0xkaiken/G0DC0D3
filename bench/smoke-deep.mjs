@@ -991,17 +991,33 @@ try {
         const concOpened = concBtn?.getAttribute('aria-pressed') === 'true';
         concBtn?.click();
 
+        const splitBtn = document.getElementById('split-toggle-btn');
+        splitBtn?.click();
+        const splitOpened = splitBtn?.getAttribute('aria-pressed') === 'true' && !document.getElementById('split-view')?.classList.contains('hidden');
+        const splitLanes2 = document.querySelectorAll('#split-lanes-grid .split-lane').length;
+        document.getElementById('split-add-lane')?.click();
+        const splitLanes3 = document.querySelectorAll('#split-lanes-grid .split-lane').length;
+        document.querySelector('[data-split-target="all"]')?.click();
+        const splitAllActive = document.querySelector('[data-split-target="all"]')?.getAttribute('aria-pressed') === 'true';
+        splitBtn?.click();
+        const splitClosed = splitBtn?.getAttribute('aria-pressed') === 'false' && document.getElementById('split-view')?.classList.contains('hidden');
+
         // On New Chat (no selected task), Visualize should guide the user with a toast rather than failing silently
         const vizBtn = document.getElementById('visualizer-toggle-btn');
         vizBtn?.click();
         const vizIdleStayedClosed = vizBtn?.getAttribute('aria-pressed') === 'false';
         const toastText = document.getElementById('toast')?.textContent?.trim() || '';
 
-        return { beforeW, collapsedExp, restoredExp, inspOpened, concOpened, vizIdleStayedClosed, toastText };
+        return { beforeW, collapsedExp, restoredExp, inspOpened, concOpened, splitOpened, splitLanes2, splitLanes3, splitAllActive, splitClosed, vizIdleStayedClosed, toastText };
       })()`);
       assert.ok(toggles.beforeW > 120 && toggles.collapsedExp === 'false' && toggles.restoredExp === 'true', `Sidebar toggle broken: ${JSON.stringify(toggles)}`);
       assert.equal(toggles.inspOpened, true, 'Details / Inspector toggle must open inspector');
       assert.equal(toggles.concOpened, true, 'Conclave toggle must activate Conclave dock');
+      assert.equal(toggles.splitOpened, true, 'Split toggle must open Split View');
+      assert.equal(toggles.splitLanes2, 2, `Split View should open with 2 lanes, got ${toggles.splitLanes2}`);
+      assert.equal(toggles.splitLanes3, 3, `Clicking + Lane must expand Split View to 3 lanes, got ${toggles.splitLanes3}`);
+      assert.equal(toggles.splitAllActive, true, 'Clicking All target pill must activate broadcast mode');
+      assert.equal(toggles.splitClosed, true, 'Split toggle must close Split View cleanly');
       assert.equal(toggles.vizIdleStayedClosed, true, 'Visualize on empty New Chat should stay closed');
       assert.match(toggles.toastText, /select a task|visualize/i, `Visualize on empty New Chat should toast guidance, got "${toggles.toastText}"`);
 
