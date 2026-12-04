@@ -16,7 +16,7 @@ import { Broker, taskTools } from '../src/broker.mjs';
 import { Store } from '../src/store.mjs';
 import { TOOLS } from '../src/tool-schema.mjs';
 import { buildToolPlaybook } from '../src/prompts.mjs';
-import { findChromiumBinary } from '../src/browser-env.mjs';
+import { findChromiumBinary, buildChromiumLaunchArgs } from '../src/browser-env.mjs';
 import { createApp } from '../src/server.mjs';
 
 test('markdownToBodyHtml renders GFM structures and neutralizes XSS & dangerous protocols', () => {
@@ -399,4 +399,27 @@ test('artifact.render end-to-end real Chromium smoke tests (commands OFF, multi-
     await fs.rm(dataDir, { recursive: true, force: true });
     await fs.rm(workspace, { recursive: true, force: true });
   }
+});
+
+test('browser launch args include silent macOS isolation flags and public UI contains zero color emojis', async () => {
+  const args = buildChromiumLaunchArgs({ headless: true, profileDir: '/tmp/g0d-test-profile', platform: 'darwin' });
+  assert.ok(args.includes('--headless=new'));
+  assert.ok(args.includes('--use-mock-keychain'));
+  assert.ok(args.includes('--password-store=basic'));
+  assert.ok(args.includes('--disable-notifications'));
+  assert.ok(args.includes('--no-service-autorun'));
+  assert.ok(args.some(a => a.startsWith('--disable-features=') && a.includes('MediaRouter')));
+
+  // Zero-emoji UI invariant across public/*.{js,html,css}
+  const pubDir = new URL('../public/', import.meta.url);
+  const colorEmojiRe = /(\p{Emoji_Presentation}|[\u23F0-\u23FA\u26C5\u270B\u{1F300}-\u{1FAFF}])/gu;
+  const allowedMonochrome = new Set(['⚡', '⚠', '⚙', '⚖', '⚔', '⚒', '☀', '⌨', '▶', '↗', '↙', '↔', '⏹']);
+  const offenders = [];
+  for (const fname of await fs.readdir(pubDir)) {
+    if (!/\.(?:js|html|css)$/.test(fname)) continue;
+    const text = await fs.readFile(new URL(fname, pubDir), 'utf8');
+    const hits = [...text.matchAll(colorEmojiRe)].map(m => m[0]).filter(ch => !allowedMonochrome.has(ch));
+    if (hits.length) offenders.push(`${fname}: ${[...new Set(hits)].join(' ')}`);
+  }
+  assert.deepEqual(offenders, [], `Color emojis found in public UI: ${offenders.join(', ')}`);
 });

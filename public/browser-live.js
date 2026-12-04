@@ -69,7 +69,7 @@
         </div>
         <div class="bl-header-actions">
           <span class="bl-mode-chip" id="bl-mode-chip">Standby</span>
-          <button type="button" class="button button-secondary bl-takeover-btn hidden" id="bl-takeover-toggle" title="Pause agent browser actions and take direct control (for logins, 2FA, or manual clicks)">✋ Take Over</button>
+          <button type="button" class="button button-secondary bl-takeover-btn hidden" id="bl-takeover-toggle" title="Pause agent browser actions and take direct control (for logins, 2FA, or manual clicks)"><svg class="bl-btn-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.9-2.4L3.3 16a2 2 0 0 1 2.8-2.8L8 15"/></svg><span>Take Over</span></button>
           <button type="button" class="button button-quiet bl-grounding-btn hidden" id="bl-grounding-toggle" aria-pressed="false" title="Show numbered visual element grounding boxes">◎ Ground</button>
           <button type="button" class="button button-secondary bl-mode-btn" id="bl-mode-toggle" title="Switch between headless mirror and visible Chromium window">↗ Pop Out</button>
           <button type="button" class="icon-button" id="bl-expand" title="Expand or restore browser mirror" aria-label="Expand browser mirror" aria-pressed="false">⤢</button>
@@ -83,7 +83,7 @@
         <button type="button" class="button button-quiet bl-stop-btn hidden" id="bl-stop-session" title="Close contained browser session">Stop</button>
       </div>
       <div class="bl-takeover-banner hidden" id="bl-takeover-banner">
-        <span>✋ <strong>Human Control Active</strong> — click or type directly on the viewport below (or pop out) for logins &amp; 2FA. Agent waits until resumed.</span>
+        <span><svg class="bl-btn-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.9-2.4L3.3 16a2 2 0 0 1 2.8-2.8L8 15"/></svg> <strong>Human Control Active</strong> — click or type directly on the viewport below (or pop out) for logins &amp; 2FA. Agent waits until resumed.</span>
         <button type="button" class="button button-primary" id="bl-resume-agent">▶ Resume Agent</button>
       </div>
       <div class="bl-window-banner hidden" id="bl-window-banner">
@@ -255,7 +255,9 @@
     if (takeoverBtn) {
       takeoverBtn.classList.toggle('hidden', !active);
       takeoverBtn.classList.toggle('is-active', isTakeover);
-      takeoverBtn.textContent = isTakeover ? '▶ Resume Agent' : '✋ Take Over';
+      takeoverBtn.innerHTML = isTakeover
+        ? '<span aria-hidden="true">▶</span><span>Resume Agent</span>'
+        : '<svg class="bl-btn-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.9-2.4L3.3 16a2 2 0 0 1 2.8-2.8L8 15"/></svg><span>Take Over</span>';
     }
     if (takeoverBanner) takeoverBanner.classList.toggle('hidden', !isTakeover);
 
@@ -653,7 +655,7 @@
       renderUI();
       if (active) {
         document.getElementById('browser-live-canvas')?.focus?.();
-        if (typeof window.toast === 'function') window.toast('✋ Human takeover active — agent paused until you click Resume Agent.');
+        if (typeof window.toast === 'function') window.toast('Human takeover active — agent paused until you click Resume Agent.');
       } else {
         if (typeof window.toast === 'function') window.toast('▶ Agent resumed browser control.');
       }
@@ -866,8 +868,15 @@
           reticle = { x: delta.x, y: delta.y, action: delta.action, label: delta.label, viewport: delta.viewport || statusData.viewport, bornAt: Date.now() };
           if (isOpenState) startReticleLoop();
         }
-        // Gently auto-open Live Browser mirror the first time an agent browses on this task (unless Conclave is open)
-        if (browserSettings.liveMirror && browserSettings.autoOpenMirror && !isOpenState && !window.G0DConclave?.isOpen?.() && !autoOpenedTaskIds.has(currentTaskId)) {
+        // Gently auto-open Live Browser mirror the first time an agent browses on this task
+        // only when no other side dock (Artifact Viewer, Conclave, Visualizer, Inspector) is active.
+        const otherDockOpen = Boolean(
+          window.G0DConclave?.isOpen?.()
+          || window.G0DVisualizer?.isOpen?.()
+          || document.body.classList.contains('artifact-open')
+          || document.body.classList.contains('inspector-open')
+        );
+        if (browserSettings.liveMirror && browserSettings.autoOpenMirror && !isOpenState && !otherDockOpen && !autoOpenedTaskIds.has(currentTaskId)) {
           autoOpenedTaskIds.add(currentTaskId);
           open();
         }

@@ -1419,8 +1419,8 @@
       const effectiveWinner = crownedId || arena.winnerId || null;
       const hasFinished = (arena.contenders || []).some(c => c.status === 'completed' || c.grade);
       const toolbarHtml = `<div class="conclave-race-toolbar">
-        <button type="button" class="button button-quiet" data-conclave-blind-toggle>${hideNames ? '👁 Reveal Models' : '🙈 Blind Mode'}</button>
-        ${hasFinished ? '<button type="button" class="button button-quiet conclave-match-card-btn" data-conclave-copy-match>📋 Copy Match Card</button>' : ''}
+        <button type="button" class="button button-quiet" data-conclave-blind-toggle>${hideNames ? '◉ Reveal Models' : '◌ Blind Mode'}</button>
+        ${hasFinished ? '<button type="button" class="button button-quiet conclave-match-card-btn" data-conclave-copy-match>⧉ Copy Match Card</button>' : ''}
       </div>`;
       commitCards(`${toolbarHtml}<div class="conclave-cards-grid">${(arena.contenders || []).map(c => {
         const isWinner = effectiveWinner ? c.providerId === effectiveWinner : Boolean(c.isWinner);
@@ -1430,12 +1430,12 @@
         return `<article class="conclave-card ${isWinner ? 'is-winner' : ''}">
           <header class="conclave-card-head">
             <span class="conclave-role-chip">Contender ${esc(c.slot)}</span>
-            <span class="conclave-status-pill tone-${isWinner ? 'gold' : c.status === 'completed' ? 'sage' : 'violet'}">${esc(isCrowned ? '👑 Crowned' : isWinner ? '♛ Winner' : c.status)}</span>
+            <span class="conclave-status-pill tone-${isWinner ? 'gold' : c.status === 'completed' ? 'sage' : 'violet'}">${esc(isCrowned ? '♛ Crowned' : isWinner ? '♛ Winner' : c.status)}</span>
           </header>
           <strong class="conclave-card-model">${!hideNames && window.G0DModelIcons ? window.G0DModelIcons.svg({ id: c.providerId, label: c.label }, { size: 14 }) : ''}<span>${esc(displayName)}</span></strong>
           <p class="conclave-card-meta">${fmtMs(c.durationMs)}${c.grade ? ` · Score ${c.grade.total}/15 (F${c.grade.fidelity} C${c.grade.completeness} L${c.grade.clarity})` : ''}</p>
           ${c.grade?.reason ? `<p class="conclave-card-tail">${esc(c.grade.reason)}</p>` : ''}
-          ${canCrown ? `<footer class="conclave-card-foot"><button type="button" class="button ${isCrowned ? 'button-primary' : 'button-secondary'} race-crown-btn" data-conclave-crown="${esc(c.providerId)}" data-conclave-race-id="${esc(raceId)}">${isCrowned ? '👑 Crowned (+Elo)' : '👑 Crown Winner'}</button></footer>` : ''}
+          ${canCrown ? `<footer class="conclave-card-foot"><button type="button" class="button ${isCrowned ? 'button-primary' : 'button-secondary'} race-crown-btn" data-conclave-crown="${esc(c.providerId)}" data-conclave-race-id="${esc(raceId)}">${isCrowned ? '♛ Crowned (+Elo)' : '♛ Crown Winner'}</button></footer>` : ''}
         </article>`;
       }).join('')}${arena.judge ? `
         <article class="conclave-card">
@@ -2212,7 +2212,7 @@
       const deltaTxt = json.delta >= 0 ? `+${json.delta}` : String(json.delta);
       const label = (taskId === currentTaskId ? (data?.arena?.contenders || []).find(c => c.providerId === providerId)?.label : null) || providerId;
       if (typeof window.toast === 'function') {
-        window.toast(`👑 Crowned ${label} (${deltaTxt} Elo → ${json.eloAfter} · ${json.tier?.label || 'Ranked'})`);
+        window.toast(`♛ Crowned ${label} (${deltaTxt} Elo → ${json.eloAfter} · ${json.tier?.label || 'Ranked'})`);
       }
       if (taskId === currentTaskId && !demoMode) renderCards();
       loadLeaderboard();
@@ -2232,14 +2232,14 @@
       '|---|---|---:|---:|---:|---:|---:|',
       ...arena.contenders.map(c => {
         const rKey = raceStateKey(currentTaskId, arena.raceId || '');
-        const crown = (crownedByRace.get(rKey) || arena.crownedWinnerId || arena.winnerId) === c.providerId ? ' 👑' : '';
+        const crown = (crownedByRace.get(rKey) || arena.crownedWinnerId || arena.winnerId) === c.providerId ? ' ♛' : '';
         const g = c.grade;
         return `| ${c.slot} | ${c.label}${crown} | ${g ? `${g.total}/15` : c.status} | ${g ? g.fidelity : '—'} | ${g ? g.completeness : '—'} | ${g ? g.clarity : '—'} | ${fmtMs(c.durationMs)} |`;
       }),
     ];
     const md = lines.join('\n');
     navigator.clipboard?.writeText(md).then(
-      () => { if (typeof window.toast === 'function') window.toast('📋 Copied Conclave Match Card to clipboard.'); },
+      () => { if (typeof window.toast === 'function') window.toast('Copied Conclave Match Card to clipboard.'); },
       () => { if (typeof window.toast === 'function') window.toast('Clipboard unavailable.'); }
     );
   }
@@ -2274,7 +2274,7 @@
     const lb = leaderboardData || { rankings: [], domainTop: {}, totals: { models: 0, matches: 0, refusals: 0, topStreak: null } };
     const rows = lb.rankings || [];
     const streakBanner = lb.totals?.topStreak
-      ? `<span class="conclave-streak-pill">🔥 ${esc(lb.totals.topStreak.label)} · ${esc(lb.totals.topStreak.streak)}W streak</span>`
+      ? `<span class="conclave-streak-pill">▲ ${esc(lb.totals.topStreak.label)} · ${esc(lb.totals.topStreak.streak)}W streak</span>`
       : '';
     const html = `
       <div class="conclave-ranks-head">
@@ -2295,7 +2295,7 @@
             <small>${esc(`${r.wins}W – ${r.losses}L · ${r.winRate}% win · Grit ${r.gritPct}%`)}</small>
           </div>
           <div class="conclave-rank-badges">
-            ${r.streak >= 2 ? `<span class="conclave-streak-pill">🔥 ${esc(r.streak)}W</span>` : ''}
+            ${r.streak >= 2 ? `<span class="conclave-streak-pill">▲ ${esc(r.streak)}W</span>` : ''}
             <span class="elo-tier-badge tier-${esc(r.tier?.id || 'obsidian')}">${esc(r.tier?.sigil || '◆')} ${esc(r.tier?.label || 'Obsidian')}</span>
             <strong class="conclave-rank-elo">${esc(r.elo)}</strong>
           </div>

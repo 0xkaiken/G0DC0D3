@@ -525,7 +525,7 @@
       <section class="loops-list-section">
         <div class="loops-section-head">
           <h4>Dreams (${dreams.length})</h4>
-          ${overview?.dreamSummary?.caffeinateActive ? '<span class="loops-pill is-ok">☕ Anti-sleep active</span>' : ''}
+          ${overview?.dreamSummary?.caffeinateActive ? '<span class="loops-pill is-ok">◉ Anti-sleep active</span>' : ''}
         </div>
         ${dreams.length === 0 ? `
           <div class="loops-empty">No Dreams yet. Pick a preset above and click <strong>☾ Start Dreaming</strong> before bed.</div>

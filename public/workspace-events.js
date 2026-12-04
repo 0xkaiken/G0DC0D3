@@ -455,8 +455,8 @@ document.addEventListener('click', (event) => {
     }).then(res => {
       const lbl = providerById(winnerId)?.label || winnerId;
       const d = res.delta >= 0 ? `+${res.delta}` : String(res.delta);
-      toast(`👑 Crowned ${lbl} (${d} Elo → ${res.eloAfter} · ${res.tier?.label || 'Ranked'})`);
-      inlineCrown.textContent = `👑 Crowned (${d})`;
+      toast(`♛ Crowned ${lbl} (${d} Elo → ${res.eloAfter} · ${res.tier?.label || 'Ranked'})`);
+      inlineCrown.textContent = `♛ Crowned (${d})`;
       window.G0DConclave?.loadLeaderboard?.();
       window.G0DConclave?.loadSnapshot?.(inlineTaskId);
       if (res.task && selectedData?.task?.id === inlineTaskId) selectedData.task = res.task;
@@ -929,7 +929,7 @@ function renderComposerAttachments() {
     `<span class="attachment-chip" role="listitem"><img class="attachment-thumb" src="${escapeHTML(att.dataUrl)}" alt="${escapeHTML(att.name)}"><span class="attachment-name">${escapeHTML(att.name)}</span><button type="button" class="icon-button attachment-remove" data-remove-attachment="${idx}" aria-label="Remove ${escapeHTML(att.name)}">×</button></span>`
   );
   const fileChips = composerFileAttachments.map((f, idx) =>
-    `<span class="attachment-chip attachment-file-chip" role="listitem"><span class="attachment-file-icon" aria-hidden="true">📄</span><span class="attachment-name" title="${escapeHTML(f.name)}">${escapeHTML(f.name)}</span><span class="attachment-file-size">${escapeHTML(f.meta || '')}</span><button type="button" class="icon-button attachment-remove" data-remove-file-attachment="${idx}" aria-label="Remove ${escapeHTML(f.name)}">×</button></span>`
+    `<span class="attachment-chip attachment-file-chip" role="listitem"><span class="attachment-file-icon" aria-hidden="true">▤</span><span class="attachment-name" title="${escapeHTML(f.name)}">${escapeHTML(f.name)}</span><span class="attachment-file-size">${escapeHTML(f.meta || '')}</span><button type="button" class="icon-button attachment-remove" data-remove-file-attachment="${idx}" aria-label="Remove ${escapeHTML(f.name)}">×</button></span>`
   );
   tray.innerHTML = [...imgChips, ...fileChips].join('');
   renderComposer();

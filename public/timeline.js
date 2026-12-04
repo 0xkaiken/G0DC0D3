@@ -102,7 +102,7 @@ function conversationMessage({ role, text, time, provider, providerObj, key, raw
         window.__lazyFileBodies.set(fKey, f.content);
         if (window.__lazyFileBodies.size > 200) window.__lazyFileBodies.delete(window.__lazyFileBodies.keys().next().value);
         const isOpen = openDetails.has(fKey);
-        return `<details class="message-long message-file-attachment" data-disclosure="${escapeHTML(fKey)}" data-lazy-file-disclosure="${escapeHTML(fKey)}" ${isOpen ? 'open' : ''}><summary><span class="message-preview">📄 ${escapeHTML(f.name)}</span><span class="message-expand-label">${escapeHTML(f.info)}</span></summary><pre class="message-full message-file-body" tabindex="0" role="region" aria-label="${escapeHTML(f.name)}">${isOpen ? escapeHTML(f.content) : ''}</pre></details>`;
+        return `<details class="message-long message-file-attachment" data-disclosure="${escapeHTML(fKey)}" data-lazy-file-disclosure="${escapeHTML(fKey)}" ${isOpen ? 'open' : ''}><summary><span class="message-preview">▤ ${escapeHTML(f.name)}</span><span class="message-expand-label">${escapeHTML(f.info)}</span></summary><pre class="message-full message-file-body" tabindex="0" role="region" aria-label="${escapeHTML(f.name)}">${isOpen ? escapeHTML(f.content) : ''}</pre></details>`;
       }).join('')}</div>`
     : '';
   if (long) {
@@ -121,7 +121,7 @@ function conversationMessage({ role, text, time, provider, providerObj, key, raw
     : '';
   const crownedByRace = selectedData?.task?.crownedRaces || {};
   const crownedForThisRace = score?.raceId ? (crownedByRace[score.raceId]?.winnerId || score.crownedWinnerId || null) : (score?.crownedWinnerId || null);
-  const scorecard = score ? `<details class="race-scorecard" data-disclosure="${escapeHTML(scoreKey)}" ${openDetails.has(scoreKey)?'open':''}><summary>${scoreTitle}</summary>${score.note ? `<p>${escapeHTML(score.note)}</p>` : `<p>Tastemaker Judge · ${escapeHTML(providerById(score.judgeId)?.label || score.judgeId)}</p>`}${(score.grades || []).map(g=>{ const isCrowned = crownedForThisRace === g.providerId; return `<div class="scorecard-contender-row"><div class="scorecard-contender-top"><strong>${modelBrandSvg(g.providerId, 12)}<span>${escapeHTML(providerById(g.providerId)?.label || g.providerId)} · ${escapeHTML(g.total)}/15${g.providerId===score.winnerId?' · ♛ winner':''}</span></strong><button type="button" class="button button-quiet race-crown-inline" data-inline-crown="${escapeHTML(g.providerId)}" data-inline-race-id="${escapeHTML(score.raceId || '')}"${isCrowned ? ' disabled' : ''} title="Crown this answer as your pick (+local Elo)">${isCrowned ? '👑 Crowned' : '👑 Crown'}</button></div><small>Fidelity ${escapeHTML(g.fidelity)} · Completeness ${escapeHTML(g.completeness)} · Clarity ${escapeHTML(g.clarity)}</small><p>${escapeHTML(g.reason)}</p></div>`; }).join('')}${scoreOutcomes}</details>` : '';
+  const scorecard = score ? `<details class="race-scorecard" data-disclosure="${escapeHTML(scoreKey)}" ${openDetails.has(scoreKey)?'open':''}><summary>${scoreTitle}</summary>${score.note ? `<p>${escapeHTML(score.note)}</p>` : `<p>Tastemaker Judge · ${escapeHTML(providerById(score.judgeId)?.label || score.judgeId)}</p>`}${(score.grades || []).map(g=>{ const isCrowned = crownedForThisRace === g.providerId; return `<div class="scorecard-contender-row"><div class="scorecard-contender-top"><strong>${modelBrandSvg(g.providerId, 12)}<span>${escapeHTML(providerById(g.providerId)?.label || g.providerId)} · ${escapeHTML(g.total)}/15${g.providerId===score.winnerId?' · ♛ winner':''}</span></strong><button type="button" class="button button-quiet race-crown-inline" data-inline-crown="${escapeHTML(g.providerId)}" data-inline-race-id="${escapeHTML(score.raceId || '')}"${isCrowned ? ' disabled' : ''} title="Crown this answer as your pick (+local Elo)">${isCrowned ? '♛ Crowned' : '♛ Crown'}</button></div><small>Fidelity ${escapeHTML(g.fidelity)} · Completeness ${escapeHTML(g.completeness)} · Clarity ${escapeHTML(g.clarity)}</small><p>${escapeHTML(g.reason)}</p></div>`; }).join('')}${scoreOutcomes}</details>` : '';
   let copyAttr = '';
   if (text) {
     if (String(text).length <= 4000) {
@@ -1412,7 +1412,7 @@ function formatPrSummaryMarkdown(task, diff, statsByPath) {
   if (task?.verification?.checks?.length) {
     lines.push('', '### Verification');
     for (const c of task.verification.checks) {
-      lines.push(`- ${c.status === 'pass' ? '✅' : c.status === 'fail' ? '❌' : '⚪'} ${c.name}${c.detail ? ` — ${String(c.detail).slice(0, 160)}` : ''}`);
+      lines.push(`- ${c.status === 'pass' ? '✓' : c.status === 'fail' ? '✗' : '○'} ${c.name}${c.detail ? ` — ${String(c.detail).slice(0, 160)}` : ''}`);
     }
   }
   return lines.join('\n');

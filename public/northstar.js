@@ -242,7 +242,7 @@
             <h4>★ ${esc(activeRun.name)}</h4>
             <p class="field-help">${esc(activeRun.direction)} · <code>${esc(activeRun.evalCommand)}</code> · ${esc(activeRun.repoPath)}</p>
           </div>
-          <span class="meta-chip">${activeRun.sandboxEval !== false ? '🔒 SANDBOXED' : '⚠ HOST EVAL'} · ${esc(activeRun.status.toUpperCase())}</span>
+          <span class="meta-chip">${activeRun.sandboxEval !== false ? '◈ SANDBOXED' : '⚠ HOST EVAL'} · ${esc(activeRun.status.toUpperCase())}</span>
         </div>
         <div class="ns-mc-metrics">
           <div class="ns-metric-box"><span>Baseline</span><strong>${esc(activeRun.baselineScore ?? '—')}</strong></div>

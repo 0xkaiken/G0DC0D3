@@ -1438,7 +1438,7 @@ function renderTimersBanner(task) {
     const rem = formatTimerCountdown(t.nextFireAt);
     const iter = t.mode === 'interval' ? ` (${t.iteration || 0}/${t.maxIterations || 20})` : '';
     return `<span class="timer-pill" data-timer-id="${escapeHTML(t.timerId)}" data-next-fire="${escapeHTML(t.nextFireAt)}" title="${escapeHTML(t.prompt || '')}">`
-      + `<span class="timer-pill-label">⏱ ${escapeHTML(t.label || 'Timer')}${escapeHTML(iter)}</span>`
+      + `<span class="timer-pill-label">◷ ${escapeHTML(t.label || 'Timer')}${escapeHTML(iter)}</span>`
       + `<span class="timer-pill-countdown">${escapeHTML(rem)}</span>`
       + `<button type="button" class="timer-pill-cancel" data-cancel-timer="${escapeHTML(t.timerId)}" aria-label="Cancel timer">×</button>`
       + `</span>`;
@@ -1598,11 +1598,11 @@ function renderTodoStrip(task) {
 
 const HOME_DASH_KEY = 'g0dc0d3.homeWidgets.v1';
 const HOME_DASH_PRESETS = [
-  { id: 'weather', title: 'Weather', icon: '⛅' },
+  { id: 'weather', title: 'Weather', icon: '☀' },
   { id: 'clock', title: 'Clock', icon: '◷' },
   { id: 'calendar', title: 'Calendar', icon: '▦' },
   { id: 'checklist', title: 'Tasks', icon: '✓' },
-  { id: 'focus', title: 'Focus Sprint', icon: '⏱' },
+  { id: 'focus', title: 'Focus Sprint', icon: '◴' },
   { id: 'markets', title: 'Markets', icon: '↗' },
   { id: 'scratchpad', title: 'Scratchpad', icon: '✎' },
   { id: 'fleet', title: 'Active Fleet', icon: '◈' },
@@ -2006,7 +2006,7 @@ function renderRichInteractiveCard(cw, isPreset = false) {
     const secs = String(Math.floor((totalMs % 60000) / 1000)).padStart(2, '0');
     const tenths = String(Math.floor((totalMs % 1000) / 100));
     return `<div class="welcome-dash-card is-rich" data-dash-card="${escapeHTML(id)}" data-dash-kind="stopwatch">`
-      + `<div class="wd-rich-head"><span class="wd-rich-title"><span aria-hidden="true">⏲</span><span>${escapeHTML(cw.title)}</span></span><span class="wd-rich-actions"><button type="button" class="wd-mini-btn${st.running ? ' is-active' : ''}" data-wd-sw="${escapeHTML(id)}" data-wd-sw-act="toggle">${st.running ? 'Pause' : 'Start'}</button><button type="button" class="wd-mini-btn" data-wd-sw="${escapeHTML(id)}" data-wd-sw-act="reset">↺</button></span></div>`
+      + `<div class="wd-rich-head"><span class="wd-rich-title"><span aria-hidden="true">◷</span><span>${escapeHTML(cw.title)}</span></span><span class="wd-rich-actions"><button type="button" class="wd-mini-btn${st.running ? ' is-active' : ''}" data-wd-sw="${escapeHTML(id)}" data-wd-sw-act="toggle">${st.running ? 'Pause' : 'Start'}</button><button type="button" class="wd-mini-btn" data-wd-sw="${escapeHTML(id)}" data-wd-sw-act="reset">↺</button></span></div>`
       + `<span class="welcome-dash-card-val">${mins}:${secs}.${tenths}</span>`
       + `<span class="wd-sub-muted">${escapeHTML(st.lap || (st.running ? 'Running…' : 'Ready'))}</span>${rmBtn}</div>`;
   }
@@ -2072,7 +2072,7 @@ function renderHomeDashCardData(id) {
     const st = getHomeDashTimer('preset-focus');
     const mm = String(Math.floor(st.remaining / 60)).padStart(2, '0');
     const ss = String(st.remaining % 60).padStart(2, '0');
-    return { id, title: 'Focus Sprint', icon: '⏱', value: `${mm}:${ss}`, sub: st.running ? 'Running · click to pause' : 'Click to start · dbl-click reset' };
+    return { id, title: 'Focus Sprint', icon: '◴', value: `${mm}:${ss}`, sub: st.running ? 'Running · click to pause' : 'Click to start · dbl-click reset' };
   }
   if (id === 'smoke') {
     return { id, title: 'Quick !SMOKE', icon: '⚡', value: 'Run Gauntlet', sub: '5-layer verification sweep' };
@@ -2159,7 +2159,7 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
   for (const pid of homeDashState.presets) {
     const key = `preset:${pid}`;
     if (pid === 'weather') {
-      renderedByKey.set(key, renderRichLiveCard('weather', 'Weather', '⛅', 'weather', homeDashState.presetWeather || { city: 'San Francisco', unit: 'F' }, true));
+      renderedByKey.set(key, renderRichLiveCard('weather', 'Weather', '☀', 'weather', homeDashState.presetWeather || { city: 'San Francisco', unit: 'F' }, true));
       continue;
     }
     if (pid === 'markets') {

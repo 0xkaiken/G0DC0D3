@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import dns from 'node:dns/promises';
 import { promises as fs, constants as fsConstants } from 'node:fs';
 import os from 'node:os';
@@ -22,10 +22,53 @@ const CHROMIUM_CANDIDATES = [
   '/usr/local/bin/chromium',
 ];
 
-const IDLE_TTL_MS = 10 * 60 * 1000;
+const IDLE_TTL_MS = 3 * 60 * 1000;
 const MAX_CONSOLE_LOG = 40;
 const MAX_EVAL_CHARS = 16000;
 const FRAME_EMIT_INTERVAL_MS = 95;
+
+// Track every Chromium child PID spawned by this Node process so an unexpected exit
+// never leaves orphaned Chrome instances burning CPU/RAM in the background.
+const ACTIVE_BROWSER_PIDS = new Set();
+let exitReaperRegistered = false;
+function registerBrowserExitReaper() {
+  if (exitReaperRegistered) return;
+  exitReaperRegistered = true;
+  process.once('exit', () => {
+    for (const pid of ACTIVE_BROWSER_PIDS) {
+      try {
+        if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL');
+        else process.kill(pid, 'SIGKILL');
+      } catch {}
+    }
+    ACTIVE_BROWSER_PIDS.clear();
+  });
+}
+
+/**
+ * Best-effort startup sweep for orphaned G0DM0D3 Chrome processes (ppid === 1)
+ * left behind by a previously killed or crashed server. Never touches the user's
+ * normal Chrome or any browser still owned by a live parent process.
+ */
+export function reapOrphanedBrowserProcesses() {
+  if (process.platform === 'win32' || process.env.NODE_ENV === 'test') return;
+  execFile('ps', ['-eo', 'pid=,ppid=,command='], { maxBuffer: 4 * 1024 * 1024, timeout: 4000 }, (err, stdout) => {
+    if (err || !stdout) return;
+    for (const line of String(stdout).split('\n')) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      const ppid = Number(m[2]);
+      const cmd = m[3];
+      if (ppid !== 1 || !Number.isInteger(pid) || pid <= 1) continue;
+      if (!cmd.includes('g0dc0d3-browser-')) continue;
+      if (ACTIVE_BROWSER_PIDS.has(pid)) continue;
+      try { process.kill(-pid, 'SIGKILL'); } catch {
+        try { process.kill(pid, 'SIGKILL'); } catch {}
+      }
+    }
+  });
+}
 
 export const DEFAULT_BROWSER_SETTINGS = Object.freeze({
   visibleWindow: false,
@@ -55,14 +98,22 @@ export function buildChromiumLaunchArgs({
     ...(headless ? ['--headless=new', '--mute-audio', '--hide-scrollbars'] : ['--window-position=80,60']),
     '--no-first-run',
     '--no-default-browser-check',
+    '--no-service-autorun',
+    '--use-mock-keychain',
+    '--password-store=basic',
     '--disable-extensions',
     '--disable-sync',
+    '--disable-notifications',
     '--disable-background-networking',
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
     '--disable-component-update',
     '--disable-default-apps',
     '--disable-breakpad',
     '--disable-crash-reporter',
     '--disable-domain-reliability',
+    '--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider',
     '--metrics-recording-only',
     ...(platform === 'linux' && headless ? ['--disable-gpu', '--disable-dev-shm-usage'] : []),
     `--window-size=${w},${h}`,
@@ -482,8 +533,13 @@ class CdpSession {
       viewport: this.viewport,
       profileDir: this.profileDir,
     });
+    registerBrowserExitReaper();
     const proc = spawn(this.binaryPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
     this.proc = proc;
+    if (proc.pid) {
+      ACTIVE_BROWSER_PIDS.add(proc.pid);
+      proc.once('exit', () => { ACTIVE_BROWSER_PIDS.delete(proc.pid); });
+    }
     if (this.closed) {
       await this.close().catch(() => {});
       throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
@@ -1300,6 +1356,7 @@ export class BrowserPool {
     this.forceHeadless = Boolean(forceHeadless);
     this.reapTimer = setInterval(() => this._reapIdle(), 60 * 1000);
     this.reapTimer.unref?.();
+    reapOrphanedBrowserProcesses();
   }
 
   _serialize(taskId, fn) {
@@ -1580,8 +1637,22 @@ export class BrowserPool {
 
   async runPreviewQa(taskId, previewUrl, outboundOpts = {}) {
     assertBrowserUrlAllowed(previewUrl, outboundOpts);
-    return this._serialize(taskId, async () => {
-      const session = await this._launchSession(taskId, { width: 1280, height: 800 });
+    const binaryPath = await findChromiumBinary();
+    if (!binaryPath) {
+      throw fault('BROWSER_UNAVAILABLE', 'No Chromium-compatible browser (Chrome, Brave, Chromium, Edge, Arc) was found. Set G0D_BROWSER_PATH to configure one.');
+    }
+    // Use an isolated, ephemeral headless session so Auto-QA never clobbers an active
+    // browser.open session, never pops a visible window, never triggers the Live Browser dock,
+    // and never leaves Chrome running after finishing.
+    const session = new CdpSession({
+      taskId: `${taskId || 'preview'}:qa:${Date.now()}`,
+      binaryPath,
+      viewport: { width: 1280, height: 800 },
+      headless: true,
+      getOutboundOptions: this.getOutboundOptions,
+    });
+    try {
+      await session.start();
       session.consoleLogs = [];
       await session.open({ url: previewUrl, waitMs: 500 }, outboundOpts);
       const probeExpr = `(() => {
@@ -1605,20 +1676,15 @@ export class BrowserPool {
 
       const desktopEval = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 5000);
       const desktop = desktopEval?.result?.value || {};
-      const shot = await session.captureScreenshot().catch(() => null);
 
-      // Responsive check at mobile 390x844 (always restore viewport in finally)
+      // Responsive check at mobile 390x844
       let mobile = {};
       try {
         await session.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }).catch(() => {});
         await new Promise(r => setTimeout(r, 150));
         const mobileEval = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 4000);
         mobile = mobileEval?.result?.value || {};
-      } finally {
-        const vpW = session.viewport?.width || 1280;
-        const vpH = session.viewport?.height || 800;
-        await session.send('Emulation.setDeviceMetricsOverride', { width: vpW, height: vpH, deviceScaleFactor: 1, mobile: false }).catch(() => {});
-      }
+      } catch {}
 
       const consoleErrors = (session.consoleLogs || []).filter(l => l.level === 'error' || l.level === 'network');
       const checks = [
@@ -1667,10 +1733,12 @@ export class BrowserPool {
         score,
         checks,
         consoleErrors: consoleErrors.slice(0, 10),
-        screenshotUrl: shot?.screenshotUrl || null,
+        screenshotUrl: null,
         summary: `Auto-QA ${passCount}/${checks.length} checks passed (${score}%).`,
       };
-    });
+    } finally {
+      await session.close().catch(() => {});
+    }
   }
 
   /**

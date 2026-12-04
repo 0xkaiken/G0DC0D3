@@ -2113,7 +2113,7 @@ function renderImportSessions() {
     const checked = importSelectedIds.has(s.id);
     const metaParts = [
       `${s.messageCount} msg${s.messageCount === 1 ? '' : 's'}`,
-      s.projectLabel ? `📁 ${s.projectLabel}` : '',
+      s.projectLabel ? `◰ ${s.projectLabel}` : '',
       s.originalModel ? s.originalModel : '',
       formatImportDate(s.updatedAt),
     ].filter(Boolean);
