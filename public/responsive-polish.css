@@ -720,21 +720,62 @@ body[data-workspace-tab="files"] .todo-strip-wrap {
   padding-top: 8px;
 }
 /* ── GODMODƎ Flush Precision Hardware Switch (Right-Side Actuator, Zero Shift) ── */
+.composer-toolbar {
+  padding: 8px 10px;
+  gap: 8px;
+  align-items: center;
+}
+.composer-toolbar .composer-attach-btn,
+.composer-toolbar .dictation {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.composer-toolbar .composer-attach-btn svg,
+.composer-toolbar .dictation svg {
+  width: 17px;
+  height: 17px;
+}
+.composer-toolbar .composer-send {
+  width: 40px;
+  height: 34px;
+  min-width: 40px;
+  min-height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.composer-toolbar .composer-send svg {
+  width: 17px;
+  height: 17px;
+}
+.composer-options {
+  align-items: center;
+  padding: 1px 0;
+}
 .composer-options .ultra-switch {
-  margin: 0 3px;
-  height: 30px;
-  min-height: 30px;
-  padding: 0 8px 0 11px;
+  margin: 0;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 9px 0 13px;
   border-radius: 999px;
-  font-size: .74rem;
+  font-size: .79rem;
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   background: color-mix(in srgb, var(--panel-soft) 72%, transparent);
   border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
   color: var(--text-secondary);
-  opacity: .9;
+  opacity: .92;
   transform: none;
   box-shadow: none;
   transition: background .16s ease, border-color .16s ease, color .16s ease, box-shadow .18s ease, opacity .16s ease;
@@ -750,8 +791,8 @@ body[data-workspace-tab="files"] .todo-strip-wrap {
   color: var(--text);
 }
 .composer-options .ultra-switch-track {
-  width: 24px;
-  height: 14px;
+  width: 28px;
+  height: 16px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--bg) 78%, #000);
   border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
@@ -764,8 +805,8 @@ body[data-workspace-tab="files"] .todo-strip-wrap {
   position: absolute;
   top: 50%;
   left: 2px;
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
   border-radius: 999px;
   background: var(--muted);
   transform: translate(0, -50%);
@@ -787,7 +828,7 @@ body[data-workspace-tab="files"] .todo-strip-wrap {
 }
 .composer-options .ultra-switch.enabled .ultra-switch-thumb,
 .composer-options .ultra-switch[aria-checked="true"] .ultra-switch-thumb {
-  transform: translate(10px, -50%);
+  transform: translate(12px, -50%);
   background: var(--signal);
   box-shadow: 0 0 7px color-mix(in srgb, var(--signal) 80%, transparent);
 }
@@ -835,9 +876,12 @@ body[data-workspace-tab="files"] .todo-strip-wrap {
   }
   .composer-shell:not(.composer-compact) .composer-options #composer-ultra {
     margin-left: auto;
+    margin-right: 4px;
   }
   .composer-shell:not(.composer-compact) .composer-options #composer-race {
-    margin-right: 10px;
+    height: 34px;
+    min-height: 34px;
+    margin-right: 18px;
   }
   .composer-shell:not(.composer-compact) .composer-options #composer-model {
     flex-shrink: 1;
