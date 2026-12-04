@@ -103,7 +103,13 @@ test('Live Browser 2.0 HTTP API: Auto-QA against Live Preview & Grounding in rea
   assert.equal(qa.passed, true, `Expected clean page to pass Auto-QA, got: ${JSON.stringify(qa.checks)}`);
   assert.equal(qa.score, 100);
 
-  // 3. Visual Element Grounding returns the visible <button id="go"> with coordinates
+  // 2b. Auto-QA runs in an isolated ephemeral headless Chromium and must NOT leave a lingering session
+  const postQaStatus = await fetch(`${root}/api/tasks/${task.id}/browser/status`).then(r => r.json());
+  assert.equal(postQaStatus.active, false, 'Auto-QA must close its ephemeral Chromium session cleanly');
+
+  // 3. Open the preview in the task's live browser session and verify Visual Element Grounding
+  const openRes = await app.runtime.broker.browser.open(task.id, { url: `${root}${prev.url}` }, app.runtime.outboundOptions());
+  assert.equal(openRes.ok, true);
   const groundRes = await fetch(`${root}/api/tasks/${task.id}/browser/grounding`);
   assert.equal(groundRes.status, 200);
   const ground = await groundRes.json();

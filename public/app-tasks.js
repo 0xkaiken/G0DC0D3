@@ -607,8 +607,6 @@ function renderTaskMetaStrip(task) {
   const idle = !ACTIVE.has(task.status) && !task.draining && task.status !== 'cancelled' && !isCrewBusy(task) && !task.sourceBusy && !sourceActionBusy;
   const compactSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M10 3v4.5m0 0L7.8 5.3M10 7.5l2.2-2.2M10 17v-4.5m0 0-2.2 2.2M10 12.5l2.2 2.2"/></svg>';
   const undoSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4"/><path d="M4 10h8a4 4 0 1 1 0 8H9"/></svg>';
-  const forkSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="14" cy="5" r="2"/><circle cx="10" cy="15" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h2a3 3 0 0 0 3-3V7M10 12v1"/></svg>';
-  const saveSkillSvg = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3.5h10v14l-5-3.2-5 3.2z"/><path d="M10 7v4M8 9h4"/></svg>';
   const canUndo = checkpointsData.length > 1;
   const undoTitle = canUndo ? 'Undo last git checkpoint (/undo)' : 'No earlier git checkpoint to undo yet.';
   const hasArtifact = Boolean(lastDetectedArtifact && lastDetectedArtifact.taskId === task.id);
@@ -664,11 +662,6 @@ function renderTaskMetaStrip(task) {
   if (idle) {
     if (showCompactBtn) actionParts.push(`<button type="button" class="strip-action-btn" data-strip-action="compact" title="Compact context into fresh-eyes summary (/compact)" aria-label="Compact context" ${stripActionBusy ? 'disabled' : ''}>${compactSvg}<span>Compact</span></button>`);
     if (task.workspaceKind !== 'conversation') actionParts.push(`<button type="button" class="strip-action-btn" data-strip-action="undo" title="${undoTitle}" aria-label="Undo checkpoint" ${stripActionBusy || !canUndo ? 'disabled' : ''}>${undoSvg}<span>Undo</span></button>`);
-    actionParts.push(`<button type="button" id="fork-task-btn" class="strip-action-btn" data-strip-action="fork" title="Fork into a new task branch (/fork)" aria-label="Fork task" ${stripActionBusy ? 'disabled' : ''}>${forkSvg}<span>Fork</span></button>`);
-    actionParts.push(`<button type="button" class="strip-action-btn" data-autopilot-task="${escapeHTML(task.id)}" title="${task.autopilot?.active ? 'Configure active Conversation Autopilot' : 'Put this conversation on Autopilot (1h–12h · /autopilot)'}" aria-label="Conversation Autopilot"><span aria-hidden="true">∞</span><span>${task.autopilot?.active ? 'Autopilot On' : 'Autopilot'}</span></button>`);
-    if (task.status === 'completed' || (task.calls || 0) > 0) {
-      actionParts.push(`<button type="button" id="save-skill-btn" class="strip-action-btn" data-strip-action="save-skill" title="Distill this run into a reusable /slash skill (/save-skill)" aria-label="Save run as reusable skill" ${stripActionBusy ? 'disabled' : ''}>${saveSkillSvg}<span>Save Skill</span></button>`);
-    }
   }
   const metaHtml = metaParts.map((part, i) => {
     if (i === 0) return part;
@@ -1173,7 +1166,7 @@ function closeAllRightDocks({ except = null } = {}) {
   }
 }
 window.closeAllRightDocks = closeAllRightDocks;
-window.launchNativeConclave = async function launchNativeConclave({ mission, agents, mode = 'parallel', formationName = null } = {}) {
+window.launchNativeConclave = async function launchNativeConclave({ mission, agents, personas = [], autoCast = false, mode = 'parallel', formationName = null } = {}) {
   const cleanMission = String(mission || '').trim();
   if (!cleanMission) return false;
   if ($('#connection') && !$('#connection').classList.contains('online')) {
@@ -1197,6 +1190,8 @@ window.launchNativeConclave = async function launchNativeConclave({ mission, age
         ...(selectedId ? { taskId: selectedId } : { providerIds: avail }),
         mission: cleanMission,
         agents: Array.isArray(agents) && agents.length ? agents : ['explore', 'analyst', 'strategist'],
+        ...(Array.isArray(personas) && personas.length ? { personas } : {}),
+        ...(autoCast ? { autoCast: true } : {}),
         mode,
         ...(formationName ? { formationName } : {}),
       }),
@@ -1433,6 +1428,13 @@ function chooseTab(name, { rememberScroll = true } = {}) {
   currentTab = name;
   document.body.dataset.workspaceTab = name;
   $$('.workspace-tab').forEach((element) => { const active = element.dataset.tab === name; element.classList.toggle('active', active); element.setAttribute('aria-selected', String(active)); element.tabIndex = active ? 0 : -1; });
+  const viewsMenu = $('#task-views-menu');
+  const viewsLabel = $('#task-views-label');
+  if (viewsLabel) viewsLabel.textContent = name === 'timeline' ? 'Views' : humanize(name);
+  if (viewsMenu) {
+    viewsMenu.classList.toggle('is-alt-view', name !== 'timeline');
+    viewsMenu.open = false;
+  }
   ['timeline', 'changes', 'files', 'commands', 'activity'].forEach((tab) => setVisible(`#panel-${tab}`, tab === name));
   flushDirtyTab(name);
   scroller?.setAttribute('aria-label', `${name === 'timeline' ? 'Conversation' : humanize(name)} content`);

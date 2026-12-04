@@ -199,7 +199,7 @@ export class RuntimeRecoveryMixin {
         }
         return this._status(id, epoch, 'blocked', { ...incident, code: 'MODEL_ENTITLEMENT', retryable: false, diagnosis: 'capability' });
       }
-      if (incident.code === 'VENICE_SERVICE_OUTAGE' && task.workspaceKind === 'conversation'
+      if (incident.code === 'VENICE_SERVICE_OUTAGE'
         && switchEnabled && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls
         && !task.pendingMessages?.length) {
         const outageKey = `${task.contractVersion || 1}`;
@@ -220,7 +220,7 @@ export class RuntimeRecoveryMixin {
           }, 'model.switched', { from, to: nextHop, reason: 'VENICE_SERVICE_OUTAGE' });
         }
       }
-      if (['PROVIDER_TIMEOUT', 'PROVIDER_FAILURE', 'PROVIDER_ERROR', 'provider_incomplete'].includes(incident.code)
+      if (['PROVIDER_TIMEOUT', 'STREAM_IDLE_TIMEOUT', 'PROVIDER_FAILURE', 'PROVIDER_ERROR', 'provider_incomplete'].includes(incident.code)
         && incident.httpStatus !== 401 && incident.httpStatus !== 403 && incident.retryable !== false
         && godmodeOn && task.policy.autoContinue !== false
         && task.recoveries < task.policy.maxAttempts && task.calls < task.policy.maxCalls

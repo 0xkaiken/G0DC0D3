@@ -50,7 +50,7 @@
     { id: 'gtm',         icon: 'Δ',  label: 'Launch & GTM Plan',  mode: 'parallel', agents: ['strategist', 'explore', 'designer'],  prompt: 'Develop a full go-to-market strategy covering positioning, audience segments, launch assets, and rollout milestones for: ' },
     { id: 'incident',    icon: '⌖',  label: 'Root-Cause Triage',  mode: 'parallel', agents: ['explore', 'reviewer', 'analyst'],     prompt: 'Investigate the root cause across code paths and logs, verify reproduction steps, and propose a hardened permanent fix for: ' },
     { id: 'migration',   icon: '⇄',  label: 'Migration Roadmap',  mode: 'debate',   agents: ['explore', 'builder', 'analyst'],      prompt: 'Design a zero-downtime multi-phase migration plan with rollback gates, data validation checks, and risk mitigation for: ' },
-    { id: 'decision',    icon: '⚖',  label: 'Decision Council',   mode: 'debate',   agents: ['explore', 'analyst', 'strategist'],   prompt: 'Run a devil’s-advocate debate weighing competing options, hidden risks, and second-order effects to reach a clear verdict on: ' },
+    { id: 'decision',    icon: '◇',  label: 'Decision Council',   mode: 'debate',   agents: ['explore', 'analyst', 'strategist'],   prompt: 'Run a devil’s-advocate debate weighing competing options, hidden risks, and second-order effects to reach a clear verdict on: ' },
   ];
 
   const DEFAULT_STARTER_AGENTS = [
@@ -182,6 +182,89 @@
       failovers: cycle >= 2 ? [{ type: 'model.switched', at: new Date(base + 4000).toISOString(), from: 'primary', to: 'fallback', reason: 'GODMODƎ recovery' }] : [],
       fileConflicts: [{ file: 'src/runtime.mjs', owners: [{ workerId: 'demo-explore', role: 'explore' }, { workerId: 'demo-reviewer', role: 'reviewer' }] }],
       pendingApproval: null,
+      chamber: {
+        autonomy: 'balanced',
+        livingArtifact: [
+          {
+            id: 'demo-sec-1',
+            heading: 'Architecture · Tool Dispatch & Batching',
+            author: 'Explorer',
+            role: 'explore',
+            workerId: 'demo-explore',
+            modelLabel: 'Gemini 4 Neon',
+            status: 'converged',
+            round: 1,
+            highSignal: true,
+            signals: [{ id: 'dsig-1', kind: 'verified', text: 'Anchored to src/runtime.mjs:1169 & src/providers.mjs:442' }],
+            content: 'Mapped the tool dispatch loop in `src/runtime.mjs:1169` and wire serializer in `src/providers.mjs:442`. Identified two independent read-only branches that can execute in parallel with zero lock contention.',
+            marginNotes: [],
+          },
+          {
+            id: 'demo-sec-2',
+            heading: 'Security & SSE Lifecycle Audit',
+            author: 'Reviewer',
+            role: 'reviewer',
+            workerId: 'demo-reviewer',
+            modelLabel: 'Claude Sonnet 5.5',
+            status: 'tension',
+            round: 2,
+            highSignal: true,
+            signals: [{ id: 'dsig-2', kind: 'stop', text: 'Stop signal: SSE disconnect race can leak retry timers' }],
+            content: 'Both Explorer and Reviewer modified `src/runtime.mjs`. Reviewer recommends explicit `AbortController` teardown on client disconnect before queuing any retry, whereas Explorer favors a 3s grace window for reconnects.',
+            marginNotes: [],
+          },
+          {
+            id: 'demo-sec-3',
+            heading: 'Verification & Regression Matrix',
+            author: 'Verifier',
+            role: 'verifier',
+            workerId: 'demo-verifier',
+            modelLabel: 'Hermes 4 405B',
+            status: w3Status === 'completed' ? 'converged' : 'streaming',
+            round: 2,
+            highSignal: w3Status !== 'completed',
+            signals: w3Status === 'completed'
+              ? [{ id: 'dsig-3', kind: 'verified', text: 'All fan-out & SSE cleanup assertions green' }]
+              : [{ id: 'dsig-3', kind: 'needs-proof', text: 'Awaiting abrupt socket-close verification' }],
+            content: w3Status === 'completed'
+              ? 'All parallel fan-out assertions, SSE worker telemetry streams, and headless Chromium stage hit-tests verified green (0 console errors).'
+              : 'Running parallel fan-out assertions and verifying SSE cleanup on abrupt socket close…',
+            marginNotes: [],
+          },
+        ],
+        marginNotes: [],
+        decisions: [
+          {
+            id: 'demo-dec-overlap',
+            kind: 'tension',
+            title: 'Resolve disconnect strategy in runtime.mjs',
+            detail: 'Explorer (3s reconnect grace) and Reviewer (immediate abort) disagree on SSE disconnect behavior.',
+            options: [
+              { id: 'immediate', label: 'Immediate abort (Reviewer)', action: 'decide', targetWorkerId: 'demo-explore', choice: 'Use immediate AbortController teardown on SSE disconnect', primary: true },
+              { id: 'grace', label: '3s grace window (Explorer)', action: 'decide', targetWorkerId: 'demo-reviewer', choice: 'Keep 3s reconnect grace window before aborting' },
+            ],
+            resolved: false,
+          },
+          {
+            id: 'demo-dec-taste',
+            kind: 'taste',
+            title: 'Parallel fan-out concurrency cap',
+            detail: 'Choose default max concurrent workers for autonomous Conclave runs.',
+            options: [
+              { id: 'cap3', label: '3 specialists (Balanced)', action: 'decide', targetWorkerId: 'orchestrator', choice: 'Cap default concurrency at 3 specialists', primary: true },
+              { id: 'cap5', label: '5 specialists (Max throughput)', action: 'decide', targetWorkerId: 'orchestrator', choice: 'Allow up to 5 concurrent specialists' },
+            ],
+            resolved: false,
+          },
+        ],
+        epistemic: {
+          convergedCount: w3Status === 'completed' ? 2 : 1,
+          tensionCount: 2,
+          streamingCount: w3Status === 'completed' ? 0 : 1,
+          pendingDecisions: 2,
+          convergencePct: w3Status === 'completed' ? 67 : 33,
+        },
+      },
       stats: {
         totalWorkers: 3,
         activeWorkers: [w1Status, w2Status, w3Status].filter(s => s !== 'completed').length,
@@ -355,21 +438,13 @@
 
     ctx.clearRect(0, 0, w, h);
 
-    // Subtle radial atmospheric glow
+    // Clean radial atmospheric glow (subtracted dot grid noise for crisp OLED legibility)
     const grad = ctx.createRadialGradient(w * 0.5, h * 0.48, 12, w * 0.5, h * 0.48, Math.max(w, h) * 0.62);
-    grad.addColorStop(0, pal.isLight ? 'rgba(109, 40, 217, 0.08)' : 'rgba(167, 139, 250, 0.12)');
-    grad.addColorStop(0.55, pal.isLight ? 'rgba(21, 128, 61, 0.03)' : 'rgba(74, 222, 128, 0.04)');
+    grad.addColorStop(0, pal.isLight ? 'rgba(109, 40, 217, 0.07)' : 'rgba(167, 139, 250, 0.10)');
+    grad.addColorStop(0.55, pal.isLight ? 'rgba(21, 128, 61, 0.025)' : 'rgba(74, 222, 128, 0.035)');
     grad.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
-
-    // Subtle dot grid
-    ctx.fillStyle = pal.isLight ? 'rgba(24,25,27,0.06)' : 'rgba(255,255,255,0.055)';
-    for (let gx = 20; gx < w; gx += 28) {
-      for (let gy = 20; gy < h; gy += 28) {
-        ctx.fillRect(gx, gy, 1.2, 1.2);
-      }
-    }
 
     const viewData = getEffectiveData();
     if (viewData?.mode === 'arena' && viewData?.arena) {
@@ -385,18 +460,51 @@
     const cx = w * 0.5;
     const hasTicker = (viewData?.mode === 'swarm' || viewData?.mode === 'crew') && (viewData?.workers || []).length > 0;
     const cy = crowded ? 48 : h * 0.48;
-    const rx = Math.min(w * 0.33, 215);
-    const ry = Math.max(24, Math.min(cy - 58, h - cy - 80, 132));
+    const chamberData = viewData?.chamber || null;
+    const quorum = Boolean(chamberData?.quorumReached);
+    const unresolvedForks = (chamberData?.forks || []).filter(f => !f.resolved).length;
+    const doneRatio = (viewData?.workers || []).length
+      ? (viewData.workers.filter(wk => wk.status === 'completed').length / viewData.workers.length)
+      : 0;
+    // Convergence gravity: orbits tighten smoothly toward the nucleus as consensus forms,
+    // and widen subtly when unresolved human decision forks create creative tension.
+    const gravityScale = quorum ? 0.84 : (1.0 - doneRatio * 0.12 + (unresolvedForks > 0 ? 0.06 : 0));
+    const rx = Math.min(w * 0.34, 224) * gravityScale;
+    const ry = Math.max(24, Math.min(cy - 58, h - cy - 80, 138)) * gravityScale;
 
-    // Latent-space harmonic resonance ripples & soft ambient stardust
+    // Obsidian OLED Stage reticle, concentric harmonic resonance ripples & radar sweep
     ctx.save();
     for (let ring = 0; ring < 3; ring++) {
       const wave = ((animPhase * 0.28 + ring / 3) % 1);
-      const alpha = (1 - wave) * (pal.isLight ? 0.08 : 0.11);
-      ctx.strokeStyle = pal.isLight ? `rgba(109, 40, 217, ${alpha.toFixed(3)})` : `rgba(167, 139, 250, ${alpha.toFixed(3)})`;
+      const alpha = (1 - wave) * (pal.isLight ? 0.08 : 0.12);
+      ctx.strokeStyle = quorum
+        ? (pal.isLight ? `rgba(21, 128, 61, ${alpha.toFixed(3)})` : `rgba(74, 222, 128, ${alpha.toFixed(3)})`)
+        : unresolvedForks > 0
+          ? (pal.isLight ? `rgba(180, 83, 9, ${alpha.toFixed(3)})` : `rgba(245, 158, 11, ${alpha.toFixed(3)})`)
+          : (pal.isLight ? `rgba(109, 40, 217, ${alpha.toFixed(3)})` : `rgba(167, 139, 250, ${alpha.toFixed(3)})`);
       ctx.lineWidth = 1.1;
       ctx.beginPath();
       ctx.ellipse(cx, cy, rx * (0.28 + wave * 0.92), ry * (0.28 + wave * 0.92), 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    // Subtle precision compass ticks (every 45° — calm instrument restraint)
+    ctx.strokeStyle = pal.isLight ? 'rgba(24,25,27,0.09)' : 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 1;
+    for (let deg = 0; deg < 360; deg += 45) {
+      const rad = (deg * Math.PI) / 180;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(rad) * (rx - 3.5), cy + Math.sin(rad) * (ry - 3.5));
+      ctx.lineTo(cx + Math.cos(rad) * (rx + 3.5), cy + Math.sin(rad) * (ry + 3.5));
+      ctx.stroke();
+    }
+    // Rotating radar sweep beam when council is actively deliberating
+    if (!crowded && hasActiveStageMotion(viewData)) {
+      const sweep = animPhase * 0.9;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(sweep) * rx * 1.06, cy + Math.sin(sweep) * ry * 1.06);
+      ctx.strokeStyle = pal.isLight ? 'rgba(109, 40, 217, 0.14)' : 'rgba(102, 199, 180, 0.18)';
+      ctx.lineWidth = 1.5;
       ctx.stroke();
     }
     // Subtle orbital guides
@@ -429,24 +537,7 @@
       coords.set(wk.workerId, { x, y, angle });
     });
 
-    // Soft inter-agent latent attention web (links active peers gently)
-    if (!workers[0]?.ghost && workers.length >= 2 && !crowded) {
-      ctx.save();
-      ctx.strokeStyle = pal.isLight ? 'rgba(109, 40, 217, 0.09)' : 'rgba(167, 139, 250, 0.12)';
-      ctx.lineWidth = 1;
-      for (let i = 0; i < workers.length; i++) {
-        for (let j = i + 1; j < workers.length; j++) {
-          const pA = coords.get(workers[i].workerId);
-          const pB = coords.get(workers[j].workerId);
-          if (!pA || !pB) continue;
-          ctx.beginPath();
-          ctx.moveTo(pA.x, pA.y);
-          ctx.lineTo(pB.x, pB.y);
-          ctx.stroke();
-        }
-      }
-      ctx.restore();
-    }
+    // Removed static peer-to-peer mesh lines to keep active Stage telemetry crisp and legible.
 
     // Labeled shared-file overlap arcs between workers touching the same file
     for (const conflict of (data?.fileConflicts || [])) {
@@ -467,7 +558,7 @@
         // Labeled overlap pill right on arc midpoint
         const midX = 0.25 * a.x + 0.5 * ctrlX + 0.25 * b.x;
         const midY = 0.25 * a.y + 0.5 * ctrlY + 0.25 * b.y;
-        const fname = `⚠ ${String(conflict.file || '').split('/').pop()}`.slice(0, 18);
+        const fname = `! ${String(conflict.file || '').split('/').pop()}`.slice(0, 18);
         ctx.font = '600 9px ui-monospace, SFMono-Regular, monospace';
         const fw = ctx.measureText(fname).width + 12;
         ctx.fillStyle = pal.isLight ? 'rgba(255, 251, 235, 0.96)' : 'rgba(34, 24, 12, 0.92)';
@@ -577,6 +668,77 @@
       ctx.restore();
     }
 
+    // Draw Live Stigmergic Signal Arcs (STOP = crimson, NEEDS-PROOF = amber, VERIFIED = sage)
+    const sigList = Array.isArray(chamberData?.signals) ? chamberData.signals.slice(-6) : [];
+    if (sigList.length && !workers[0]?.ghost && !crowded) {
+      ctx.save();
+      // Match latest-round worker so Round 2 signals snap to Round 2 nodes, not stale Round 1 nodes
+      const findLatestWorkerPos = (roleOrName) => {
+        const needle = String(roleOrName || '').toLowerCase();
+        if (!needle) return null;
+        let best = null;
+        for (const wk of workers) {
+          const matches = String(wk.role || '').toLowerCase() === needle
+            || String(wk.displayName || '').toLowerCase() === needle
+            || String(wk.baseRole || '').toLowerCase() === needle;
+          if (matches && (!best || (Number(wk.round || 1) >= Number(best.round || 1)))) {
+            best = wk;
+          }
+        }
+        return best ? coords.get(best.workerId) : null;
+      };
+      const pairCounts = new Map();
+      sigList.forEach((sig, sIdx) => {
+        const src = findLatestWorkerPos(sig.role || sig.from) || { x: cx, y: cy };
+        let dst = findLatestWorkerPos(sig.target) || { x: cx, y: cy };
+        // Route untargeted / self-targeted signals cleanly to the central GODMODƎ nucleus
+        if (src.x === dst.x && src.y === dst.y) {
+          dst = { x: cx, y: cy };
+          if (src.x === dst.x && src.y === dst.y) return;
+        }
+        const pA = `${Math.round(src.x)},${Math.round(src.y)}`;
+        const pB = `${Math.round(dst.x)},${Math.round(dst.y)}`;
+        const ordered = pA < pB;
+        const pairKey = ordered ? `${pA}<->${pB}` : `${pB}<->${pA}`;
+        const fanIdx = pairCounts.get(pairKey) || 0;
+        pairCounts.set(pairKey, fanIdx + 1);
+        const fanSign = fanIdx % 2 === 0 ? 1 : -1;
+        const fanCurve = fanSign * (0.24 + Math.floor(fanIdx / 2) * 0.16);
+        const dx = ordered ? (dst.x - src.x) : (src.x - dst.x);
+        const dy = ordered ? (dst.y - src.y) : (src.y - dst.y);
+        const ctrlX = (src.x + dst.x) / 2 - dy * fanCurve;
+        const ctrlY = (src.y + dst.y) / 2 + dx * fanCurve;
+        const sigColor = sig.kind === 'stop' ? pal.coral : sig.kind === 'verified' ? pal.sage : pal.amber;
+        ctx.strokeStyle = sigColor;
+        ctx.lineWidth = sig.kind === 'stop' ? 2.1 : 1.5;
+        ctx.globalAlpha = sig.kind === 'stop' ? (0.68 + 0.26 * Math.sin(animPhase * 6 + sIdx)) : 0.65;
+        ctx.setLineDash(sig.kind === 'verified' ? [] : [5, 4]);
+        ctx.lineDashOffset = -animPhase * 26;
+        ctx.beginPath();
+        ctx.moveTo(src.x, src.y);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, dst.x, dst.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const midX = 0.25 * src.x + 0.5 * ctrlX + 0.25 * dst.x;
+        const midY = 0.25 * src.y + 0.5 * ctrlY + 0.25 * dst.y;
+        const tag = sig.kind === 'stop' ? 'STOP' : sig.kind === 'verified' ? '✓ PROOF' : 'PROOF?';
+        ctx.font = '700 9px ui-monospace, SFMono-Regular, monospace';
+        const tw = ctx.measureText(tag).width + 11;
+        ctx.globalAlpha = 0.96;
+        ctx.fillStyle = pal.panel;
+        ctx.strokeStyle = sigColor;
+        ctx.lineWidth = 1;
+        drawRoundedRect(ctx, midX - tw / 2, midY - 8, tw, 16, 8);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = sigColor;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, midX, midY + 0.5);
+      });
+      ctx.restore();
+    }
+
     // Draw Central Orchestrator Nucleus
     const coreR = 40;
     const pulse = 1 + Math.sin(animPhase * 2.4) * 0.08;
@@ -651,17 +813,17 @@
       ctx.fill();
       ctx.stroke();
 
-      // Node glyph
+      // Node glyph (honors bespoke cast persona sigil!)
       ctx.fillStyle = color;
       ctx.font = '700 12px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const glyph = wk.ghost ? '◌' : st.tone === 'sage' ? '✓' : st.tone === 'coral' ? '!' : st.tone === 'gold' ? '⚡' : st.tone === 'amber' ? '⌁' : '✦';
+      const glyph = wk.ghost ? '◌' : st.tone === 'sage' ? '✓' : st.tone === 'coral' ? '!' : st.tone === 'gold' ? '✦' : st.tone === 'amber' ? '⌁' : (wk.sigil || '◈');
       ctx.fillText(glyph, pos.x, pos.y - 4);
 
-      const roleTxt = String(wk.role || 'agent').toUpperCase().slice(0, 11);
       ctx.fillStyle = pal.text;
-      ctx.font = roleTxt.length >= 9 ? '600 8px ui-monospace, SFMono-Regular, monospace' : '600 9px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = '600 8.5px ui-monospace, SFMono-Regular, monospace';
+      const roleTxt = fitCanvasText(ctx, String(wk.displayName || wk.role || 'agent').toUpperCase(), r * 1.85);
       ctx.fillText(roleTxt, pos.x, pos.y + 10);
 
       // Caption pill beneath node
@@ -787,7 +949,7 @@
       ctx.fillStyle = pal.text;
       ctx.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.textAlign = 'left';
-      const badge = isApplied ? ' · ♛ ADOPTED' : isTightest ? ' · ✦ SURGICAL' : isFastest ? ' · ⚡ FASTEST' : '';
+      const badge = isApplied ? ' · ADOPTED' : isTightest ? ' · SURGICAL' : isFastest ? ' · FASTEST' : '';
       ctx.fillText(`${c.slot} · ${shortModel(c.label)}${badge}`, leftX, ly - 14);
 
       ctx.fillStyle = isApplied ? pal.gold : done ? pal.sage : pal.muted;
@@ -984,7 +1146,7 @@
     ctx.fillStyle = arena.winnerId ? pal.gold : pal.amber;
     ctx.font = '700 13px ui-monospace, SFMono-Regular, monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(arena.winnerId ? '♛' : '⚖', judgeX, jy - 3);
+    ctx.fillText(arena.winnerId ? '✦' : '◇', judgeX, jy - 3);
     ctx.fillStyle = pal.text;
     ctx.font = '600 9px ui-monospace, SFMono-Regular, monospace';
     ctx.fillText('JUDGE', judgeX, jy + 12);

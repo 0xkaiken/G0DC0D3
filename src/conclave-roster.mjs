@@ -15,7 +15,7 @@ import { providerDomainStats } from './learning.mjs';
 const VALID_DOMAINS = new Set(ROUTER_DOMAINS.map(d => d.id));
 const VALID_AUTONOMY = new Set(['read_only', 'workspace_builder', 'external_harness']);
 const VALID_EFFORTS = new Set(['fast', 'medium', 'high', 'max']);
-const VALID_SIGILS = Object.freeze(['✦', '⚡', '◈', '⛨', '⌘', 'λ', 'Ω', 'Δ']);
+const VALID_SIGILS = Object.freeze(['✦', '◈', '◇', '⌖', '⌘', 'λ', 'Ω', 'Δ']);
 
 export const AGENT_ARCHETYPES = Object.freeze([
   {
@@ -41,7 +41,7 @@ export const AGENT_ARCHETYPES = Object.freeze([
   {
     id: 'redteam_oracle',
     name: 'Red-Team Oracle',
-    sigil: '⛨',
+    sigil: '⌖',
     primarySpecialty: 'security_research',
     secondarySpecialty: 'swe_coding',
     autonomy: 'read_only',
@@ -61,7 +61,7 @@ export const AGENT_ARCHETYPES = Object.freeze([
   {
     id: 'harness_envoy',
     name: 'Cross-Harness Envoy',
-    sigil: '⚡',
+    sigil: 'Δ',
     primarySpecialty: 'swe_coding',
     secondarySpecialty: 'frontend_ui',
     autonomy: 'external_harness',
@@ -412,7 +412,7 @@ export function buildStarterRoster(candidates = [], harnesses = []) {
     {
       slug: 'reviewer',
       name: 'Code & QA Reviewer',
-      sigil: '⚡',
+      sigil: 'Δ',
       engineType: 'api',
       providerId: topSwe?.id || topMath?.id || null,
       harnessId: null,
@@ -462,7 +462,7 @@ export const STARTER_FORMATIONS = Object.freeze([
   {
     id: 'pr-gauntlet',
     name: 'PR Review Squad',
-    sigil: '⚔',
+    sigil: '◈',
     agents: ['explore', 'reviewer', 'analyst'],
     goal: 'Audit the current codebase & diffs for bugs, edge cases, and correctness before merge.',
     builtin: true
@@ -484,7 +484,7 @@ export function normalizeFormation(input = {}, existing = null) {
   const name = String(input.name ?? existing?.name ?? '').trim().slice(0, 48);
   if (!name) throw Object.assign(new Error('Formation name is required.'), { code: 'INVALID_FORMATION', status: 400 });
   const id = slugifyAgent(input.id || existing?.id || name);
-  const sigil = VALID_SIGILS.includes(input.sigil) || input.sigil === '⚔' ? input.sigil : (existing?.sigil || '✦');
+  const sigil = VALID_SIGILS.includes(input.sigil) ? input.sigil : (existing?.sigil || '✦');
   const rawAgents = Array.isArray(input.agents) ? input.agents : (existing?.agents || []);
   const agents = [...new Set(rawAgents.map(s => slugifyAgent(s)).filter(Boolean))].slice(0, 4);
   if (!agents.length) throw Object.assign(new Error('Select at least one agent for a formation.'), { code: 'INVALID_FORMATION', status: 400 });

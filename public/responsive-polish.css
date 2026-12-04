@@ -719,106 +719,325 @@ body[data-workspace-tab="files"] .todo-strip-wrap {
 #settings-pane-schedules {
   padding-top: 8px;
 }
-/* ── Unmistakable GODMODƎ ON / OFF Hardware Switch (Obsidian Violet, Zero Yellow) ── */
-.composer-options .ultra-switch {
-  margin: 0 3px;
-  height: 30px;
-  min-height: 30px;
-  padding: 0 9px;
+/* ── GODMODƎ Flush Precision Hardware Switch (Right-Side Actuator, Zero Shift) ── */
+.composer-toolbar {
+  padding: 8px 10px;
+  gap: 8px;
+  align-items: center;
+}
+.composer-toolbar .composer-attach-btn,
+.composer-toolbar .dictation {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
   border-radius: 9px;
-  font-size: .74rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.composer-toolbar .composer-attach-btn svg,
+.composer-toolbar .dictation svg {
+  width: 17px;
+  height: 17px;
+}
+.composer-toolbar .composer-send {
+  width: 40px;
+  height: 34px;
+  min-width: 40px;
+  min-height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.composer-toolbar .composer-send svg {
+  width: 17px;
+  height: 17px;
+}
+.composer-options {
+  align-items: center;
+  padding: 1px 0;
+}
+.composer-options .ultra-switch {
+  margin: 0;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 9px 0 13px;
+  border-radius: 999px;
+  font-size: .79rem;
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  background: transparent;
-  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-  color: var(--muted);
-  opacity: .76;
+  gap: 9px;
+  background: color-mix(in srgb, var(--panel-soft) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+  color: var(--text-secondary);
+  opacity: .92;
+  transform: none;
   box-shadow: none;
   transition: background .16s ease, border-color .16s ease, color .16s ease, box-shadow .18s ease, opacity .16s ease;
 }
 .composer-options .ultra-switch::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  flex-shrink: 0;
-  background: transparent;
-  border: 1.5px solid currentColor;
-  opacity: .68;
-  transition: background .16s ease, border-color .16s ease, box-shadow .18s ease, opacity .16s ease;
+  display: none;
+  content: none;
 }
 .composer-options .ultra-switch:hover {
-  opacity: .96;
-  background: color-mix(in srgb, var(--panel-soft) 65%, transparent);
+  opacity: 1;
+  background: var(--panel-raised);
   border-color: var(--control-line);
-  color: var(--text-secondary);
+  color: var(--text);
 }
-.composer-options .ultra-switch #composer-ultra-state {
-  color: inherit;
-  opacity: .8;
-  border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent);
-  padding-left: 6px;
+.composer-options .ultra-switch-track {
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg) 78%, #000);
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .45);
+  position: relative;
+  flex-shrink: 0;
+  transition: background .18s ease, border-color .18s ease;
+}
+.composer-options .ultra-switch-thumb {
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--muted);
+  transform: translate(0, -50%);
+  transition: transform .18s cubic-bezier(.2,.9,.3,1.1), background .18s ease, box-shadow .18s ease;
 }
 .composer-options .ultra-switch.enabled,
 .composer-options .ultra-switch[aria-checked="true"] {
   opacity: 1;
   color: var(--text);
-  background: var(--signal-surface, color-mix(in srgb, var(--signal) 14%, transparent));
+  transform: none;
+  background: color-mix(in srgb, var(--signal) 10%, var(--panel-raised));
   border-color: var(--signal-line, color-mix(in srgb, var(--signal) 48%, var(--line)));
-  box-shadow: none;
+  box-shadow: 0 0 12px -5px color-mix(in srgb, var(--signal) 40%, transparent);
 }
-.composer-options .ultra-switch.enabled::before,
-.composer-options .ultra-switch[aria-checked="true"]::before {
+.composer-options .ultra-switch.enabled .ultra-switch-track,
+.composer-options .ultra-switch[aria-checked="true"] .ultra-switch-track {
+  background: color-mix(in srgb, var(--signal) 24%, var(--bg));
+  border-color: color-mix(in srgb, var(--signal) 58%, var(--line));
+}
+.composer-options .ultra-switch.enabled .ultra-switch-thumb,
+.composer-options .ultra-switch[aria-checked="true"] .ultra-switch-thumb {
+  transform: translate(12px, -50%);
   background: var(--signal);
-  border-color: var(--signal);
-  opacity: 1;
-  box-shadow: 0 0 6px color-mix(in srgb, var(--signal) 45%, transparent);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--signal) 80%, transparent);
 }
 .composer-options .ultra-switch.enabled:hover,
 .composer-options .ultra-switch[aria-checked="true"]:hover {
-  background: color-mix(in srgb, var(--signal) 18%, var(--panel-raised));
-  border-color: color-mix(in srgb, var(--signal) 64%, var(--line));
+  background: color-mix(in srgb, var(--signal) 14%, var(--panel-raised));
+  border-color: color-mix(in srgb, var(--signal) 68%, var(--line));
   color: var(--text);
-}
-.composer-options .ultra-switch.enabled #composer-ultra-state,
-.composer-options .ultra-switch[aria-checked="true"] #composer-ultra-state {
-  color: var(--signal);
-  opacity: 1;
-  border-left-color: color-mix(in srgb, var(--signal) 34%, transparent);
 }
 :root[data-theme="light"] .composer-options .ultra-switch {
-  background: transparent;
+  background: var(--panel-soft);
   border-color: var(--line);
   color: var(--muted);
-  opacity: .84;
   box-shadow: none;
 }
-:root[data-theme="light"] .composer-options .ultra-switch:hover {
-  opacity: 1;
-  background: var(--panel-soft);
-  border-color: var(--control-line, var(--line));
-  color: var(--text);
+:root[data-theme="light"] .composer-options .ultra-switch-track {
+  background: color-mix(in srgb, var(--line) 42%, var(--panel-soft));
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .14);
 }
 :root[data-theme="light"] .composer-options .ultra-switch.enabled,
 :root[data-theme="light"] .composer-options .ultra-switch[aria-checked="true"] {
-  opacity: 1;
-  background: var(--signal-surface, color-mix(in srgb, var(--signal) 12%, var(--panel)));
+  background: color-mix(in srgb, var(--signal) 10%, var(--panel));
   border-color: var(--signal-line, var(--control-line));
   color: var(--text);
   box-shadow: none;
 }
-:root[data-theme="light"] .composer-options .ultra-switch.enabled::before,
-:root[data-theme="light"] .composer-options .ultra-switch[aria-checked="true"]::before {
-  background: var(--signal);
-  border-color: var(--signal);
-  box-shadow: none;
+:root[data-theme="light"] .composer-options .ultra-switch.enabled .ultra-switch-track,
+:root[data-theme="light"] .composer-options .ultra-switch[aria-checked="true"] .ultra-switch-track {
+  background: color-mix(in srgb, var(--signal) 22%, #ffffff);
+  border-color: color-mix(in srgb, var(--signal) 50%, var(--line));
 }
-:root[data-theme="light"] .composer-options .ultra-switch.enabled #composer-ultra-state,
-:root[data-theme="light"] .composer-options .ultra-switch[aria-checked="true"] #composer-ultra-state {
-  color: #552ea8;
-  border-left-color: rgba(109, 63, 209, .30);
+:root[data-theme="light"] .composer-options .ultra-switch.enabled .ultra-switch-thumb,
+:root[data-theme="light"] .composer-options .ultra-switch[aria-checked="true"] .ultra-switch-thumb {
+  background: var(--signal);
+  box-shadow: 0 0 4px color-mix(in srgb, var(--signal) 40%, transparent);
+}
+/* ── Stable Full-Width Composer Toolbar Anchoring (Model+Effort Left, Modes Right) ── */
+@media (min-width: 960px) {
+  .composer-shell:not(.composer-compact) .composer-options {
+    flex: 1 1 auto;
+    gap: 8px;
+  }
+  .composer-shell:not(.composer-compact) .composer-options > button {
+    flex-shrink: 0;
+  }
+  .composer-shell:not(.composer-compact) .composer-options #composer-ultra {
+    margin-left: auto;
+    margin-right: 4px;
+  }
+  .composer-shell:not(.composer-compact) .composer-options #composer-race {
+    height: 34px;
+    min-height: 34px;
+    margin-right: 18px;
+  }
+  .composer-shell:not(.composer-compact) .composer-options #composer-model {
+    flex-shrink: 1;
+    min-width: 120px;
+    max-width: 280px;
+  }
+}
+
+/* ── Ultra-Plinian Main-Chat Ambient Presence & Live Mode Strip ── */
+@keyframes ultraPrismFlow {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+@keyframes ultraPipPulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.92); }
+  50% { opacity: 1; transform: scale(1.12); }
+}
+.composer-form[data-ultra-mode] {
+  position: relative;
+}
+.composer-form[data-ultra-mode="auto_route"] {
+  border-color: color-mix(in srgb, var(--signal) 36%, var(--line));
+  box-shadow: 0 -1px 0 0 color-mix(in srgb, var(--signal) 45%, transparent), 0 8px 28px -12px color-mix(in srgb, var(--signal) 26%, transparent);
+}
+.composer-form[data-ultra-mode="auto_arena"] {
+  border-color: color-mix(in srgb, var(--violet) 48%, var(--line));
+  box-shadow: 0 -1px 0 0 color-mix(in srgb, var(--violet) 60%, transparent), 0 10px 32px -12px color-mix(in srgb, var(--violet) 34%, transparent);
+}
+.composer-form[data-ultra-mode="manual_arena"] {
+  border-color: color-mix(in srgb, var(--violet) 42%, var(--signal));
+  box-shadow: 0 -1px 0 0 color-mix(in srgb, var(--violet) 55%, transparent), 0 10px 30px -12px color-mix(in srgb, var(--violet) 30%, transparent);
+}
+.ultra-mode-strip {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--line-subtle);
+  border-radius: 15px 15px 0 0;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--signal) 8%, transparent) 0%, color-mix(in srgb, var(--violet) 10%, transparent) 50%, color-mix(in srgb, var(--signal) 8%, transparent) 100%);
+  background-size: 200% 100%;
+  animation: ultraPrismFlow 8s ease infinite;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.ultra-mode-strip.hidden {
+  display: none;
+}
+.ultra-mode-strip:hover:not(:disabled) {
+  color: var(--text);
+}
+.ultra-mode-strip:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+.ultra-strip-left,
+.ultra-strip-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.ultra-strip-sigil {
+  color: var(--signal);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.composer-form[data-ultra-mode="auto_arena"] .ultra-strip-sigil,
+.composer-form[data-ultra-mode="manual_arena"] .ultra-strip-sigil {
+  color: var(--violet);
+}
+.ultra-strip-title {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text);
+  flex-shrink: 0;
+}
+.ultra-strip-sep {
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+.ultra-strip-mode {
+  font-weight: 600;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ultra-strip-detail {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-shell.composer-compact .ultra-strip-detail,
+.composer-shell.composer-compact .ultra-strip-title,
+.composer-shell.composer-compact .ultra-strip-sep {
+  display: none;
+}
+@media (max-width: 560px) {
+  .ultra-strip-detail,
+  .ultra-strip-title,
+  .ultra-strip-sep {
+    display: none;
+  }
+}
+.ultra-strip-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--panel-raised) 70%, transparent);
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+.ultra-strip-pips {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ultra-pip {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--violet);
+  animation: ultraPipPulse 2.2s ease-in-out infinite;
+}
+.ultra-pip:nth-child(2) { animation-delay: 0.35s; }
+.ultra-pip:nth-child(3) { animation-delay: 0.7s; }
+.ultra-pip:nth-child(4) { animation-delay: 1.05s; }
+.ultra-writer-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.9;
+}
+.ultra-strip-arrow {
+  font-size: 10px;
+  color: var(--muted);
+  margin: 0 1px;
+}
+.ultra-strip-judge {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 /* ── Inline Mermaid Diagram Canvas & Diagram|Source Toggle ── */
 .mermaid-tab-group {

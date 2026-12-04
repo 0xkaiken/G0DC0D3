@@ -980,7 +980,7 @@ test('v0.3.6 Wave 5 Regressions: BUG-1 droppedCallIds + tool.reconciled replay, 
     { id: 6, seq: 6, type: 'model.response', data: { providerId: provider.id, response: { type: 'tool', calls: [{ id: 'c3', name: 'repo.read', args: { path: 'c.js' } }], text: chunkPad } } },
     { id: 7, seq: 7, type: 'tool.completed', data: { operationId: `${taskId}:c3`, name: 'repo.read', result: { ok: true, content: chunkPad } } },
   ];
-  const ctx = buildContext({ task, provider, history, totalHistoryCount: history.length, files: [], byteLimit: 36000 });
+  const ctx = buildContext({ task, provider, history, totalHistoryCount: history.length, files: [], byteLimit: 37500 });
   assert.equal(ctx.history.some(e => e.data?.response?.calls?.some?.(c => c.id === 'c1')), false, 'BUG-1 setup: c1 model.response should be trimmed by budget');
   assert.equal(ctx.history.some(e => e.data?.operationId === `${taskId}:c1`), false, 'BUG-1: orphaned tool.reconciled with taskId:callId must be stripped');
   const replay = buildNativeReplay({

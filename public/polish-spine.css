@@ -2,15 +2,43 @@
 /* G0DC0D3 Unified Calm Spine, GODMODƎ Switch, Responsive & Theme Polish */
 /* ── UX Polish Pass: Bigger Home Composer, Stop Button, Responsive & Contrast ─ */
 @media (min-width: 561px) and (min-height: 681px) {
-  .workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden):not(:has(#welcome-setup:not(.hidden))) {
+  /* Compensate for the 54px top header so the visible home stack sits at true optical window center for 0, 1, or 2+ widget rows */
+  .workspace:has(#welcome:not(.hidden)):not(:has(#welcome-setup:not(.hidden))) {
     padding-top: 24px;
-    padding-bottom: clamp(44px, 8vh, 96px);
+    padding-bottom: 72px;
   }
-  .workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden):not(:has(#welcome-setup:not(.hidden))) #welcome {
+  .workspace:has(#welcome:not(.hidden)):not(:has(#welcome-setup:not(.hidden))) #welcome {
     margin-top: auto;
   }
-  .workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden):not(:has(#welcome-setup:not(.hidden))) .composer-shell {
+  .workspace:has(#welcome:not(.hidden)):not(:has(#welcome-setup:not(.hidden))) .composer-shell {
     margin-bottom: auto;
+  }
+  /* Eliminate phantom #welcome height when 0 widgets & no headline are shown; float ✦ Customize pill cleanly above composer */
+  .workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden):not(:has(#welcome-headline:not(.hidden))):not(:has(#welcome-setup:not(.hidden))) #welcome {
+    padding: 0;
+    margin-bottom: 0;
+    min-height: 0;
+  }
+  .workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden):not(:has(#welcome-headline:not(.hidden))):not(:has(#welcome-setup:not(.hidden))) .welcome-dash-zone {
+    min-height: 0;
+    height: 0;
+    margin: 0 auto;
+    gap: 0;
+  }
+  .workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden):not(:has(#welcome-headline:not(.hidden))):not(:has(#welcome-setup:not(.hidden))) .welcome-dash-bar {
+    position: absolute;
+    top: -38px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: auto;
+    min-height: 0;
+    padding-bottom: 14px;
+    z-index: 6;
+  }
+  .workspace:has(#welcome:not(.hidden)):has(#welcome-dash-grid.hidden):not(:has(#welcome-headline:not(.hidden))):not(:has(#welcome-setup:not(.hidden))) .welcome-dash-popover:not(.hidden) {
+    position: relative;
+    margin-top: 10px;
+    z-index: 10;
   }
 }
 .workspace:has(#welcome:not(.hidden)) .welcome,
@@ -40,7 +68,7 @@
   margin-top: 17px;
 }
 .workspace:has(#welcome:not(.hidden)) .composer-toolbar {
-  padding: 6px 12px 12px;
+  padding: 9px 12px;
 }
 .composer-send.is-stop-mode {
   background: color-mix(in srgb, var(--red, #f87171) 22%, var(--panel-raised));
@@ -1618,6 +1646,48 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
 :root[data-theme="light"] .update-status-badge.is-available { background: #ede9fe; color: #5b21b6; }
 :root[data-theme="light"] .update-status-badge.is-current { background: #dcfce7; color: #166534; }
 :root[data-theme="light"] .update-status-badge.is-error { background: #fee2e2; color: #b91c1c; }
+
+/* Auto-updater sidebar pill & native progress bar */
+.update-ready-pill {
+  background: var(--signal-surface);
+  border: 1px solid var(--signal-line);
+  color: var(--signal);
+  font-weight: 550;
+  margin-bottom: 4px;
+}
+.update-ready-pill:hover {
+  background: color-mix(in srgb, var(--signal) 18%, var(--panel));
+  color: var(--text);
+}
+.update-ready-pill.is-downloading {
+  background: var(--panel-soft);
+  border-color: var(--line-subtle);
+  color: var(--text-secondary);
+}
+.update-ready-ver {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  opacity: 0.85;
+}
+.update-progress-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  appearance: none;
+  border: none;
+  background: var(--panel-raised);
+  accent-color: var(--signal);
+}
+.update-progress-bar::-webkit-progress-bar {
+  background: var(--panel-raised);
+  border-radius: 999px;
+}
+.update-progress-bar::-webkit-progress-value {
+  background: var(--signal);
+  border-radius: 999px;
+}
 :root[data-theme="light"] .update-notes-preview { background: rgba(15, 23, 42, 0.04); }
 /* ── v0.3.1 UI & Settings Declutter ────────────────────────────────────── */
 .sidebar-utility-strip {
@@ -1912,32 +1982,64 @@ body[data-app-mode="godmode"] #composer-permissions {
 }
 
 /* ==========================================================================
-   !zen Pass IV — Single-Line Live Thinking, Quiet Running Composer & Work Rail
+   !zen Pass IV — Antigravity-Style Unified Single-Bar Live Thinking & Work Rail
    ========================================================================== */
 
-/* 1. Single-line live thinking: merge redundant "Thinking" header with live disclosure */
-.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) {
+/* 1. Always place live thinking first inside the unified rail & span 100% width */
+.live-work-rail {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 2px 12px;
+  flex-direction: column;
 }
-.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) > #live-rail-reasoning {
+.live-work-rail > #live-rail-reasoning {
   order: -1;
-  flex: 1 1 auto;
-  min-width: 0;
+  width: 100%;
 }
-.live-work-rail:has(.thinking-live.is-streaming[open]):not(:has(.live-rail-step)) > #live-rail-reasoning {
-  flex-basis: 100%;
+.live-work-rail > #live-rail-core {
+  width: 100%;
 }
-.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) > #live-rail-core {
-  flex: 0 0 auto;
+
+/* When live thinking is present and the rail is in Thinking or Responding phase
+   (NOT actively running a separate tool), merge into ONE single bar so two
+   "Thinking" rows never stack on top of each other. */
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core {
   padding: 0;
 }
-.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) > #live-rail-core .activity-label,
-.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) > #live-rail-core .activity-spinner {
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head {
+  height: 0;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  overflow: visible;
+}
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head > .spinner,
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head > .activity-label {
   display: none;
+}
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head > .live-rail-head-right {
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 2;
+}
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary {
+  padding-right: 176px;
+}
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]):not(:has(.live-rail-step)) #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary {
+  padding-right: 92px;
+}
+
+/* Keep the expand-height button tucked away until the thinking drawer is actually open */
+.thinking-block:not([open]) .thinking-expand-btn {
+  display: none;
+}
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary .thinking-meta {
+  margin-left: 2px;
 }
 
 /* 2. Quiet "While working" composer bar */

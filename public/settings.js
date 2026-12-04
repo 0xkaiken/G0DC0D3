@@ -119,14 +119,22 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
       <div class="settings-card" id="settings-updates-card">
         <div class="settings-card-head">
           <h4>Software Updates</h4>
-          <p>Manual, zero-telemetry release checks against official GitHub Releases. Nothing phones home automatically.</p>
+          <p>Automatic, SHA-256 verified updates from official GitHub Releases — zero telemetry, paused automatically in Local-Only mode.</p>
         </div>
         <div class="setting-row">
           <div>
-            <h3>Installed version <span class="meta-chip" id="settings-app-version">v0.3.2</span></h3>
-            <p id="settings-update-summary">Checks only when you click the button. Blocked automatically in Local-Only mode.</p>
+            <h3>Installed version <span class="meta-chip" id="settings-app-version">v0.3.6</span></h3>
+            <p id="settings-update-summary">Checks GitHub Releases automatically on launch and every 6 hours.</p>
           </div>
           <button type="button" class="button button-secondary" id="settings-check-updates">Check for updates</button>
+        </div>
+        <div class="setting-row">
+          <label for="updates-auto-check">Automatically check for updates<small>Periodically check official GitHub Releases using ETag caching (zero telemetry; disabled in Local-Only mode).</small></label>
+          <input type="checkbox" role="switch" class="toggle" id="updates-auto-check" checked>
+        </div>
+        <div class="setting-row">
+          <label for="updates-auto-download">Download updates automatically<small>Stage and SHA-256 verify new releases in the background so you can update with one click on restart.</small></label>
+          <input type="checkbox" role="switch" class="toggle" id="updates-auto-download" checked>
         </div>
         <div id="settings-update-result" class="update-status-card hidden" role="status" aria-live="polite"></div>
       </div>
@@ -1983,6 +1991,7 @@ async function updatePrivacySetting(key, value) {
     updateSettingsNavBadges();
     if (typeof renderComposer === 'function') renderComposer();
     if (typeof loadOverseer === 'function') void loadOverseer();
+    if (typeof window.pollUpdateStatus === 'function') void window.pollUpdateStatus();
     if (selectedData?.task) renderTaskMetaStrip(selectedData.task);
     const keyLabels = {
       zdrRouting: 'ZDR request routing',

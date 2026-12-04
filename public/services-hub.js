@@ -297,23 +297,28 @@ function serviceStatusClass(status) {
 }
 
 function updateHeaderServicesBadge() {
+  const btn = $('#header-services-btn');
   const dot = $('#header-services-dot');
   const label = $('#header-services-label');
   if (!dot || !label) return;
   const summary = servicesData?.summary;
   const liveCount = liveProviders().length;
   if (!summary) {
-    label.textContent = liveCount ? `AI · ${liveCount}` : 'Connect AI';
+    label.textContent = liveCount ? String(liveCount) : 'Connect';
     dot.className = `svc-dot ${liveCount ? 'svc-connected' : 'svc-signin'}`;
-    $('#header-services-btn')?.setAttribute('title', liveCount ? `${liveCount} active AI model${liveCount === 1 ? '' : 's'} connected` : 'Connect an AI API key, CLI login, or local model');
+    const tip = liveCount ? `${liveCount} AI provider${liveCount === 1 ? '' : 's'} online — click to manage` : 'Connect an AI API key, CLI login, or local model';
+    btn?.setAttribute('title', tip);
+    btn?.setAttribute('aria-label', tip);
     return;
   }
   const aiCount = Number(summary.connectedAiCount || 0);
-  const parts = [`${aiCount} AI provider${aiCount === 1 ? '' : 's'} active`];
+  const parts = [`${aiCount} AI provider${aiCount === 1 ? '' : 's'} online`];
   if (summary.connectedDevtools) parts.push(`${summary.connectedDevtools} dev tool${summary.connectedDevtools === 1 ? '' : 's'}`);
   if (summary.githubAuthenticated && summary.githubAccount) parts.push(`gh @${summary.githubAccount}`);
-  label.textContent = aiCount > 0 ? `AI · ${aiCount}` : 'Connect AI';
-  $('#header-services-btn')?.setAttribute('title', `Connected AI & dev services (${parts.join(' · ')})`);
+  label.textContent = aiCount > 0 ? String(aiCount) : 'Connect';
+  const tip = aiCount > 0 ? `${parts.join(' · ')} — click to manage` : 'Connect an AI API key, CLI login, or local model';
+  btn?.setAttribute('title', tip);
+  btn?.setAttribute('aria-label', tip);
   dot.className = `svc-dot ${aiCount > 0 ? 'svc-connected' : 'svc-signin'}`;
 }
 
@@ -1959,9 +1964,9 @@ function renderTasks(force = false) {
     const tLabel = escapeHTML(task.title || 'Untitled task');
     const apSectionHtml = apActive
       ? `<div class="task-row-menu-section-label is-live" role="presentation">∞ Autopilot · ${escapeHTML(apRem)} left</div><button type="button" class="task-row-menu-item is-autopilot-primary" role="menuitem" data-autopilot-task="${tid}">${autopilotSvg}<span>Configure Autopilot…</span></button><button type="button" class="task-row-menu-item is-danger" role="menuitem" data-stop-autopilot-task="${tid}">${autopilotSvg}<span>Stop Autopilot</span></button><div class="task-row-menu-sep" role="separator"></div>`
-      : `<div class="task-row-menu-section-label" role="presentation">Autopilot · Self-prompt</div><button type="button" class="task-row-menu-item is-autopilot-primary" role="menuitem" data-autopilot-task="${tid}">${autopilotSvg}<span>Put on Autopilot…</span><span class="task-row-menu-hint">Custom</span></button><div class="task-row-ap-quick" role="group" aria-label="Quick start Autopilot for ${tLabel}"><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="60" title="Start Autopilot immediately for 1 hour">1h</button><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="120" title="Start Autopilot immediately for 2 hours">2h</button><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="360" title="Start Autopilot immediately for 6 hours">6h</button><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="720" title="Start Autopilot immediately for 12 hours">12h</button></div><div class="task-row-menu-sep" role="separator"></div>`;
+      : `<div class="task-row-menu-section-label" role="presentation">Autopilot · Self-prompt</div><button type="button" class="task-row-menu-item is-autopilot-primary" role="menuitem" data-autopilot-task="${tid}">${autopilotSvg}<span>Put on Autopilot…</span><span class="task-row-menu-hint">Custom</span></button><div class="task-row-ap-quick" role="group" aria-label="Quick start Autopilot for ${tLabel}"><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="5" title="Start Autopilot immediately for 5 minutes">5m</button><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="15" title="Start Autopilot immediately for 15 minutes">15m</button><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="30" title="Start Autopilot immediately for 30 minutes">30m</button><button type="button" class="task-row-ap-chip" role="menuitem" data-autopilot-quick="${tid}" data-ap-minutes="60" title="Start Autopilot immediately for 1 hour">1h</button></div><div class="task-row-menu-sep" role="separator"></div>`;
     const menuHtml = `<div class="task-row-menu hidden" role="menu" aria-label="Actions for ${tLabel}" data-task-menu-panel="${tid}">${apSectionHtml}<button type="button" class="task-row-menu-item" role="menuitem" data-pin-task="${tid}">${pinSvg}<span>${isPinned ? 'Unpin' : 'Pin'}</span></button><button type="button" class="task-row-menu-item" role="menuitem" data-rename-task="${tid}">${renameSvg}<span>Rename</span></button>${!busy ? `<button type="button" class="task-row-menu-item is-danger" role="menuitem" data-delete-task="${tid}">${deleteSvg}<span>Delete</span></button>` : ''}</div>`;
-    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}${isPinned ? ' is-pinned' : ''}${apActive ? ' is-autopilot' : ''}${task.pendingApproval ? ' is-approval-waiting' : ''}" data-task-row="${tid}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${tid}" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${tLabel} — ${escapeHTML(apActive ? `Autopilot active (${apRem} left)` : task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · Right-click for Autopilot, Pin, Rename, Delete"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${tLabel}</span>${apActive ? `<span class="task-autopilot-badge" title="${escapeHTML(`Autopilot active · ${apRem} left${task.autopilot.useTwin ? ' · Overseer Twin' : ''}`)}">∞ ${escapeHTML(apRem)}</span>` : ''}${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pill" title="Approval required — click to review">APPROVAL</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.lastMessageAt ?? task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action task-row-more" data-task-menu-trigger="${tid}" aria-haspopup="menu" aria-expanded="false" title="Autopilot, pin, rename, or delete (or right-click)" aria-label="Actions for ${tLabel}">${moreSvg}</button></span>${menuHtml}</div>`;
+    return `<div class="task-item-row ${task.id === selectedId ? 'selected' : ''}${isPinned ? ' is-pinned' : ''}${apActive ? ' is-autopilot' : ''}${task.pendingApproval ? ' is-approval-waiting' : ''}" data-task-row="${tid}"><button type="button" class="task-item ${task.id === selectedId ? 'selected' : ''}" data-select-task="${tid}" draggable="true" aria-current="${task.id === selectedId ? 'true' : 'false'}" aria-label="${tLabel} — ${escapeHTML(apActive ? `Autopilot active (${apRem} left)` : task.pendingApproval ? 'Approval required' : taskStatusLabel(task))}" title="${escapeHTML(task.title)} · Right-click for Autopilot, Pin, Rename, Delete"><span class="task-item-top"><span class="status-dot ${escapeHTML(task.pendingApproval ? 'waiting_input' : task.status)}" aria-hidden="true"></span><span class="task-item-name">${tLabel}</span>${apActive ? `<span class="task-autopilot-badge" title="${escapeHTML(`Autopilot active · ${apRem} left${task.autopilot.useTwin ? ' · Overseer Twin' : ''}`)}">∞ ${escapeHTML(apRem)}</span>` : ''}${task.importedFrom?.shortLabel ? `<span class="task-import-badge" title="Imported from ${escapeHTML(task.importedFrom.harnessLabel || task.importedFrom.shortLabel)}">${escapeHTML(task.importedFrom.shortLabel)}</span>` : ''}${task.pendingApproval ? '<span class="task-approval-pill" title="Approval required — click to review">APPROVAL</span>' : ''}</span><time class="task-item-date">${escapeHTML(shortDate(task.lastMessageAt ?? task.updatedAt ?? task.createdAt))}</time></button><span class="task-item-actions"><button type="button" class="icon-button task-row-action task-row-more" data-task-menu-trigger="${tid}" aria-haspopup="menu" aria-expanded="false" title="Autopilot, pin, rename, or delete (or right-click)" aria-label="Actions for ${tLabel}">${moreSvg}</button></span>${menuHtml}</div>`;
   }).join('')}</section>`).join('') : `<p class="sidebar-empty">${query ? 'No matching conversations.' : 'Your conversations will appear here.'}</p>`;
   window.G0DAutopilot?.ensureCountdownTicker?.();
   if (typeof renderGlobalApprovalBar === 'function') renderGlobalApprovalBar();
@@ -1987,27 +1992,41 @@ function renderControls(task) {
   const moreOpen = Boolean($('#task-controls .task-more')?.open);
   const focused = $('#task-controls').contains(document.activeElement) ? document.activeElement : null;
   const focusKey = focused?.matches('summary') ? 'summary' : focused?.dataset.action ? `[data-action="${focused.dataset.action}"]` : focused?.dataset.crewAction ? '[data-crew-action]' : focused?.hasAttribute('data-mobile-inspector') ? '[data-mobile-inspector]' : focused?.matches('a') ? 'a' : null;
-  if (task.status === 'queued') controls += '<button type="button" class="button button-primary" data-action="run"><span aria-hidden="true">▶</span> Run task</button>';
+  const playSvg = '<svg class="task-ctrl-ico" width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.2 2.8a1 1 0 0 1 1.5-.86l7.8 4.6a1 1 0 0 1 0 1.72l-7.8 4.6a1 1 0 0 1-1.5-.86V2.8Z"/></svg>';
+  const pauseSvg = '<svg class="task-ctrl-ico" width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="1"/><rect x="9.5" y="2.5" width="3" height="11" rx="1"/></svg>';
+  if (task.status === 'queued') controls += `<button type="button" class="button button-primary" data-action="run">${playSvg}<span>Run task</span></button>`;
   if (RESUMABLE.has(task.status)) {
     const budgetExhausted = task.status === 'paused_budget' || (Number(task.policy?.maxCalls || 0) > 0 && Number(task.calls || 0) >= Number(task.policy.maxCalls));
     if (budgetExhausted && Number(task.policy?.maxCalls || 0) < 10000) {
-      controls += '<button type="button" class="button button-primary" data-action="resume-budget" title="Add 300 calls to this chat’s call budget and resume"><span aria-hidden="true">▶</span> Continue (+300 calls)</button>';
+      controls += `<button type="button" class="button button-primary" data-action="resume-budget" title="Add 300 calls to this chat’s call budget and resume">${playSvg}<span>Continue (+300 calls)</span></button>`;
     } else {
-      controls += '<button type="button" class="button button-primary" data-action="resume"><span aria-hidden="true">▶</span> Resume</button>';
+      controls += `<button type="button" class="button button-primary" data-action="resume">${playSvg}<span>Resume</span></button>`;
     }
   }
-  if (ACTIVE.has(task.status)) controls += '<button type="button" class="button button-secondary" data-action="pause"><span aria-hidden="true">Ⅱ</span> Pause</button>';
+  if (ACTIVE.has(task.status)) controls += `<button type="button" class="button button-secondary" data-action="pause">${pauseSvg}<span>Pause</span></button>`;
   if (!TERMINAL.has(task.status)) controls += '<button type="button" class="button button-quiet" data-action="cancel">Cancel</button>';
 
   if (task.status === 'completed' && !['answered', 'imported'].includes(task.completionKind)) controls += `<button type="button" class="button button-quiet checks-shortcut" data-mobile-inspector>${task.completionKind === 'user_accepted' ? 'Owner accepted' : task.verification?.status === 'pass' ? '✓ Checks passed' : 'Closed · review checks'}</button>`;
 
-  let secondary = '';
+  const apIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.4 6.5a3.5 3.5 0 1 0 0 7c2.4 0 4.8-7 7.2-7a3.5 3.5 0 1 1 0 7c-2.4 0-4.8-7-7.2-7Z"/></svg>';
+  const stopIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2"/></svg>';
+  const checkIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg>';
+  const crewIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="7" r="2.5"/><path d="M3 16a4.5 4.5 0 0 1 9 0"/><circle cx="14" cy="8" r="2"/><path d="M13 16a3.5 3.5 0 0 1 4.5-3.2"/></svg>';
+  const renameIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 3.5a2.1 2.1 0 0 1 3 3L7 16l-4 1 1-4 9.5-9.5Z"/></svg>';
+  const detailsIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3.5" width="14" height="13" rx="2"/><path d="M12.5 3.5v13"/></svg>';
+  const copyIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="9.5" height="9.5" rx="2"/><path d="M13 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg>';
+  const exportIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5v9m0 0-3.2-3.2M10 12.5l3.2-3.2M4 15.5h12"/></svg>';
+  const trashIcon = '<svg class="task-menu-ico" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6h11M8 6V4.2A1.2 1.2 0 0 1 9.2 3h1.6A1.2 1.2 0 0 1 12 4.2V6m-6 0 .7 9.6A1.5 1.5 0 0 0 8.2 17h3.6a1.5 1.5 0 0 0 1.5-1.4L14 6"/></svg>';
+
+  const runItems = [];
   const tidEnc = escapeHTML(task.id);
   const apActive = Boolean(task.autopilot?.active);
   const apRem = apActive ? formatAutopilotRemaining(task.autopilot.expiresAt) : '';
-  secondary += `<button type="button" class="button button-quiet" data-autopilot-task="${tidEnc}">${apActive ? `∞ Autopilot (${escapeHTML(apRem)} left)…` : '∞ Put on Autopilot…'}</button>`;
-  if (apActive) secondary += `<button type="button" class="button button-quiet danger-menu-btn" data-stop-autopilot-task="${tidEnc}">Stop Autopilot</button>`;
-  if (!TERMINAL.has(task.status) && !ACTIVE.has(task.status) && task.status !== 'queued' && !task.pendingMessages?.length) secondary += '<button type="button" class="button button-quiet" data-action="accept" title="Accept the current result; recorded check failures and gaps are preserved">Accept result</button>';
+  runItems.push(`<button type="button" class="button button-quiet${apActive ? ' is-accent' : ''}" data-autopilot-task="${tidEnc}">${apIcon}<span>${apActive ? `Autopilot · ${escapeHTML(apRem)}` : 'Autopilot…'}</span></button>`);
+  if (apActive) runItems.push(`<button type="button" class="button button-quiet danger-menu-btn" data-stop-autopilot-task="${tidEnc}">${stopIcon}<span>Stop Autopilot</span></button>`);
+  if (!TERMINAL.has(task.status) && !ACTIVE.has(task.status) && task.status !== 'queued' && !task.pendingMessages?.length) {
+    runItems.push(`<button type="button" class="button button-quiet" data-action="accept" title="Accept the current result; recorded check failures and gaps are preserved">${checkIcon}<span>Accept result</span></button>`);
+  }
   const ownerChecks = Boolean(task.checks?.length && task.checksContractVersion === task.contractVersion);
   const registeredChecks = Boolean(!task.followups?.length && (task.fixtureId || task.acceptance?.checkType));
   const crewBudgetLeft = Math.max(0, Number(task.policy?.maxCalls ?? 0) - Number(task.calls ?? 0));
@@ -2018,13 +2037,26 @@ function renderControls(task) {
       : crewBudgetLeft < 3
         ? 'A crew needs at least 3 remaining model calls.'
         : '';
-  if (!ACTIVE.has(task.status) && task.status !== 'cancelled' && !isCrewBusy(task)) secondary += `<button type="button" class="button button-quiet" data-crew-action="start" title="${escapeHTML(crewReason || 'Solver, challenger and verifier share this task’s remaining budget.')}">Use crew</button>`;
-  secondary += '<button type="button" class="button button-quiet" data-rename-current>Rename chat</button>';
-  secondary += '<button type="button" class="button button-quiet" data-mobile-inspector>Task details</button>';
-  secondary += '<button type="button" class="button button-quiet" data-copy-transcript>Copy Markdown transcript</button>';
-  secondary += `<a class="button button-quiet export-link" href="/api/tasks/${encodeURIComponent(task.id)}/export" download>Export conversation</a>`;
-  if (!ACTIVE.has(task.status) && !task.draining && !isCrewBusy(task)) secondary += '<button type="button" class="button button-quiet danger-menu-btn" data-purge-task title="Delete saved chat and managed workspace">Delete chat</button>';
-  controls += `<details class="task-more" ${moreOpen ? 'open' : ''}><summary aria-label="More task actions" title="More task actions">···</summary><div class="task-more-menu">${secondary}</div></details>`;
+  if (!ACTIVE.has(task.status) && task.status !== 'cancelled' && !isCrewBusy(task)) {
+    runItems.push(`<button type="button" class="button button-quiet" data-crew-action="start" title="${escapeHTML(crewReason || 'Solver, challenger and verifier share this task’s remaining budget.')}">${crewIcon}<span>Use crew</span></button>`);
+  }
+
+  const chatItems = [
+    `<button type="button" class="button button-quiet" data-rename-current>${renameIcon}<span>Rename</span></button>`,
+    `<button type="button" class="button button-quiet" data-mobile-inspector>${detailsIcon}<span>Task details</span></button>`,
+    `<button type="button" class="button button-quiet" data-copy-transcript>${copyIcon}<span>Copy Markdown</span></button>`,
+    `<a class="button button-quiet export-link" href="/api/tasks/${encodeURIComponent(task.id)}/export" download>${exportIcon}<span>Export conversation</span></a>`,
+  ];
+
+  const dangerItems = [];
+  if (!ACTIVE.has(task.status) && !task.draining && !isCrewBusy(task)) {
+    dangerItems.push(`<button type="button" class="button button-quiet danger-menu-btn" data-purge-task title="Delete saved chat and managed workspace">${trashIcon}<span>Delete chat</span></button>`);
+  }
+
+  const menuSections = [runItems, chatItems, dangerItems].filter(s => s.length);
+  const secondary = menuSections.map(s => s.join('')).join('<div class="task-more-sep" role="separator"></div>');
+  const moreSvg = '<svg class="task-more-ico" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>';
+  controls += `<details class="task-more" ${moreOpen ? 'open' : ''}><summary aria-label="More task actions" title="More task actions">${moreSvg}</summary><div class="task-more-menu" role="menu">${secondary}</div></details>`;
   $('#task-controls').innerHTML = controls;
   $$('#task-controls button[data-action]').forEach((button) => { button.disabled = actionBusy || isCrewBusy(task) || ((task.sourceBusy || sourceActionBusy) && !['pause', 'cancel'].includes(button.dataset.action)) || (task.draining && button.dataset.action !== 'cancel') || (messageBusyTasks.has(task.id) && !['pause', 'cancel'].includes(button.dataset.action)); });
   const crewStart = $('#task-controls [data-crew-action="start"]');

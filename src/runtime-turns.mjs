@@ -425,7 +425,6 @@ export class RuntimeTurnsMixin {
         try {
           response = await this._turn(provider, context, controller.signal, remainingMs, profile, onDelta, id);
           this._turnPreempted.delete(id);
-          this.broker?.clearReadImages?.(id);
           break;
         } catch (cause) {
           const wasPreempted = this._turnPreempted.delete(id);
@@ -485,7 +484,7 @@ export class RuntimeTurnsMixin {
         break;
       }
       if (turnError && provider.directChat) {
-        const timeout = turnError.name === 'TimeoutError' || turnError.code === 'PROVIDER_TIMEOUT';
+        const timeout = turnError.name === 'TimeoutError' || turnError.code === 'PROVIDER_TIMEOUT' || turnError.code === 'STREAM_IDLE_TIMEOUT';
         response = {
           type: 'error',
           ...normalizeProviderErrorIncident(turnError, { durationMs: turnDurationMs }),
@@ -611,6 +610,9 @@ export class RuntimeTurnsMixin {
         await this._recover(id, epoch, normalizeProviderErrorIncident(response, { durationMs: turnDurationMs, retryAt }));
         continue;
       }
+      // Clear pending visual observations only once a real tool/message response is accepted
+      // (preserves artifact.render / repo.read PNGs across retries, failovers, and steer supersessions).
+      this.broker?.clearReadImages?.(id);
       if (response.type === 'message' && response.finish === 'length') return this._status(id, epoch, 'waiting_input', {
         code: provider.directChat ? 'VENICE_OUTPUT_LIMIT' : 'OUTPUT_LIMIT',
         message: provider.directChat
@@ -669,9 +671,18 @@ export class RuntimeTurnsMixin {
           turnObservations.push({ call, result, hash: hashToolObservation(call, result) });
           if (call.name === 'ui.open' && result?.ok) {
             this._emitStream(id, { type: 'ui.open', target: result.target, path: result.path || null, line: result.line || null, url: result.url || null, title: result.title || result.opened || '' });
+          } else if (call.name === 'artifact.render' && result?.ok && result.openedInViewer) {
+            const viewPath = result.pdfPath || result.previewPath || result.sourcePath;
+            if (viewPath) {
+              this._emitStream(id, { type: 'ui.open', target: 'viewer', path: viewPath, line: null, url: null, title: viewPath });
+            }
           }
           if (call.name === 'check.run' && result?.status === 'pass') turnCheckPassed = true;
           if (['repo.write', 'repo.patch', 'repo.delete', 'repo.move', 'process.run'].includes(call.name) && result?.ok) writes = true;
+          if (call.name === 'artifact.render' && result?.ok) {
+            const wrotePrimary = [result.pdfPath, result.previewPath].some(p => typeof p === 'string' && p && !p.startsWith('@artifacts/') && !p.startsWith('@extra/'));
+            if (wrotePrimary) writes = true;
+          }
           if (!result?.ok) return;
           if (call.name === 'repo.delete' && typeof result.path === 'string') observedHashes.delete(result.path);
           else if (call.name === 'repo.move' && typeof result.from === 'string' && typeof result.to === 'string' && typeof result.sha256 === 'string') {
@@ -830,6 +841,12 @@ export class RuntimeTurnsMixin {
             }
             if (call.name === 'ui.open' && call.args?.target !== 'link' && typeof call.args?.path === 'string') {
               return [{ path: call.args.path, writing: false }];
+            }
+            if (call.name === 'artifact.render') {
+              const list = [];
+              if (typeof call.args?.path === 'string') list.push({ path: call.args.path, writing: false });
+              if (typeof call.args?.outputPath === 'string') list.push({ path: call.args.outputPath, writing: true });
+              return list;
             }
             return [];
           })() : [];
@@ -1109,7 +1126,11 @@ export class RuntimeTurnsMixin {
                 ? (stream, text) => this._emitStream(id, { type: 'command.chunk', callId: call.id, command: String(call.args?.command || '').slice(0, 200), stream, text })
                 : undefined;
               const normWritePath = call.name === 'repo.write' && typeof call.args?.path === 'string' ? call.args.path.replace(/^(?:\.\/)+/, '') : call.args?.path;
-              result = await this.broker.execute(id, call, { epoch, signal: controller.signal, expectedHash: call.name === 'repo.write' ? (observedHashes.get(normWritePath) ?? null) : undefined, onOutput, outbound: this.outboundOptions() });
+              const isExternalOrArtifactWrite = typeof normWritePath === 'string' && /^(?:@artifacts\/|@extra\/|~\/|\/)/.test(normWritePath);
+              const writeExpectedHash = call.name === 'repo.write'
+                ? (observedHashes.has(normWritePath) ? observedHashes.get(normWritePath) : (isExternalOrArtifactWrite ? undefined : null))
+                : undefined;
+              result = await this.broker.execute(id, call, { epoch, signal: controller.signal, expectedHash: writeExpectedHash, onOutput, outbound: this.outboundOptions() });
             }
             this._emitStream(id, { type: 'tool.completed', name: call.name, callId: call.id, ok: result?.ok ?? false, path: result?.path });
             startedToolStream = false;
@@ -1179,7 +1200,9 @@ export class RuntimeTurnsMixin {
         const softToolRecovery = Boolean(failure) && ([
           'BROWSER_EVAL_ERROR', 'BROWSER_ELEMENT_NOT_FOUND', 'BROWSER_ELEMENT_DISABLED',
           'BROWSER_NAV_FAILED', 'BROWSER_TIMEOUT', 'BROWSER_NOT_OPEN', 'BROWSER_TARGET_REQUIRED',
-          'BROWSER_URL_DENIED', 'WEB_FETCH_ERROR', 'WEB_SEARCH_ERROR',
+          'BROWSER_URL_DENIED', 'BROWSER_UNAVAILABLE',
+          'INVALID_RENDER_SOURCE', 'RENDER_EMPTY',
+          'WEB_FETCH_ERROR', 'WEB_SEARCH_ERROR',
           'PATCH_NOT_FOUND', 'PATCH_AMBIGUOUS', 'PATCH_TARGET_INVALID', 'PATCH_OVERLAP',
           'PREIMAGE_MISMATCH', 'ENOENT', 'INVALID_TOOL',
           'PROCESS_NOT_FOUND', 'DAEMON_LIMIT', 'ISOLATION_UNAVAILABLE',
@@ -1813,7 +1836,11 @@ export class RuntimeTurnsMixin {
         if (this.getTask(id).pendingMessages?.length) continue;
         const readOnly = this.getOperations(id).every(operation => {
           if (!['succeeded', 'failed'].includes(operation.status)) return false;
-          if (READ_ONLY_TOOLS.has(operation.name) || ['task.todo', 'task.focus', 'task.schedule', 'task.schedule.cancel', 'ui.ask', 'workflow.run', 'memory.save', 'memory.delete', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.act', 'browser.eval', 'browser.close'].includes(operation.name)) return true;
+          if (READ_ONLY_TOOLS.has(operation.name) || ['task.todo', 'task.focus', 'task.schedule', 'task.schedule.cancel', 'ui.open', 'ui.ask', 'workflow.run', 'memory.save', 'memory.delete', 'agent.spawn', 'agent.message', 'agent.wait', 'browser.open', 'browser.act', 'browser.eval', 'browser.close'].includes(operation.name)) return true;
+          if (operation.name === 'artifact.render') {
+            const outs = [operation.result?.pdfPath, operation.result?.previewPath].filter(p => typeof p === 'string' && p);
+            if (outs.every(p => p.startsWith('@artifacts/') || p.startsWith('@extra/'))) return true;
+          }
           if (operation.name === 'agent.adopt' && !(operation.result?.appliedPaths?.length) && !(operation.result?.deletedPaths?.length)) return true;
           // Includes legacy no-check observations. Unknown check metadata is
           // not verification credit and cannot excuse command or write effects.

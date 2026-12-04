@@ -1,4 +1,11 @@
+import { createHash } from 'node:crypto';
+import { createWriteStream, promises as fs } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import path from 'node:path';
 import { APP_VERSION } from './version.mjs';
+
+const execFileAsync = promisify(execFile);
 
 export const UPDATES_REPO = 'elder-plinius/G0DC0D3';
 export const RELEASES_API_URL = `https://api.github.com/repos/${UPDATES_REPO}/releases/latest`;
@@ -6,7 +13,16 @@ export const RELEASES_WEB_URL = `https://github.com/${UPDATES_REPO}/releases`;
 export const SITE_URL = 'https://godcode.gg';
 
 const MAX_RELEASE_BYTES = 256 * 1024;
+const MAX_CHECKSUM_BYTES = 64 * 1024;
+const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
+const MAX_REDIRECTS = 5;
 const ALLOWED_GITHUB_PREFIX = `/${UPDATES_REPO}/releases`;
+const ALLOWED_DOWNLOAD_HOSTS = new Set([
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+]);
 
 export function parseSemver(raw) {
   if (typeof raw !== 'string') return null;
@@ -167,6 +183,7 @@ export async function checkForUpdates({
   timeoutMs = 8000,
   platform = process.platform,
   arch = process.arch,
+  etag = null,
 } = {}) {
   if (privacy?.localOnly || privacy?.settings?.localOnly) {
     throw Object.assign(
@@ -175,17 +192,21 @@ export async function checkForUpdates({
     );
   }
   const normalizedCurrent = String(currentVersion || APP_VERSION).trim().replace(/^v/i, '');
+  const reqHeaders = {
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'User-Agent': 'G0DC0D3-UpdateCheck',
+  };
+  if (typeof etag === 'string' && etag.trim()) {
+    reqHeaders['If-None-Match'] = etag.trim();
+  }
   let response;
   try {
     response = await fetchImpl(RELEASES_API_URL, {
       method: 'GET',
       redirect: 'error',
       signal: AbortSignal.timeout(Math.max(1000, Math.min(20000, Number(timeoutMs) || 8000))),
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        'User-Agent': 'G0DC0D3-UpdateCheck',
-      },
+      headers: reqHeaders,
     });
   } catch (error) {
     const isTimeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
@@ -194,6 +215,10 @@ export async function checkForUpdates({
       { status: 502, code: isTimeout ? 'UPDATE_CHECK_TIMEOUT' : 'UPDATE_CHECK_FAILED' }
     );
   }
+  if (response.status === 304) {
+    await response.body?.cancel?.().catch(() => {});
+    return { notModified: true, checkedAt: new Date().toISOString(), etag: response.headers?.get?.('etag') || etag || null };
+  }
   if (!response.ok) {
     await response.body?.cancel?.().catch(() => {});
     const detail = response.status === 403 || response.status === 429
@@ -201,6 +226,7 @@ export async function checkForUpdates({
       : `GitHub Releases returned HTTP ${response.status}.`;
     throw Object.assign(new Error(detail), { status: 502, code: 'UPDATE_CHECK_HTTP_ERROR' });
   }
+  const responseEtag = response.headers?.get?.('etag') || null;
   let rawText;
   try {
     rawText = await readBoundedText(response, MAX_RELEASE_BYTES);
@@ -231,7 +257,9 @@ export async function checkForUpdates({
       releaseUrl: RELEASES_WEB_URL,
       siteUrl: SITE_URL,
       downloadAsset: null,
+      checksumAsset: null,
       notesPreview: '',
+      etag: responseEtag,
     };
   }
   const tagName = String(release.tag_name || '').trim();
@@ -243,6 +271,8 @@ export async function checkForUpdates({
   const cmp = compareSemver(latestVersion, normalizedCurrent);
   const updateAvailable = cmp > 0;
   const status = cmp > 0 ? 'update_available' : cmp < 0 ? 'ahead' : 'up_to_date';
+  const downloadAsset = pickPlatformAsset(release.assets, { platform, arch });
+  const checksumAsset = downloadAsset ? pickChecksumAsset(release.assets, downloadAsset.name) : null;
   return {
     checkedAt: new Date().toISOString(),
     currentVersion: normalizedCurrent,
@@ -254,7 +284,592 @@ export async function checkForUpdates({
     publishedAt: typeof release.published_at === 'string' ? release.published_at : null,
     releaseUrl: sanitizeReleaseUrl(release.html_url, RELEASES_WEB_URL),
     siteUrl: SITE_URL,
-    downloadAsset: pickPlatformAsset(release.assets, { platform, arch }),
+    downloadAsset,
+    checksumAsset,
     notesPreview: summarizeReleaseNotes(release.body),
+    etag: responseEtag,
+  };
+}
+
+export function sanitizeDownloadUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return '';
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'github.com') {
+      return parsed.pathname.startsWith(`${ALLOWED_GITHUB_PREFIX}/`) ? parsed.href : '';
+    }
+    if (ALLOWED_DOWNLOAD_HOSTS.has(host)) return parsed.href;
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+export function pickChecksumAsset(assets, assetName = '') {
+  if (!Array.isArray(assets) || !assets.length) return null;
+  const targetLower = String(assetName || '').toLowerCase();
+  let fallbackSums = null;
+  for (const a of assets) {
+    if (!a || typeof a.name !== 'string' || typeof a.browser_download_url !== 'string') continue;
+    const url = sanitizeReleaseUrl(a.browser_download_url, '');
+    if (!url) continue;
+    const name = a.name.trim();
+    const lower = name.toLowerCase();
+    if (targetLower && lower === `${targetLower}.sha256`) {
+      return { name, url };
+    }
+    if (!fallbackSums && (lower === 'sha256sums.txt' || lower === 'sha256sums' || lower === 'checksums.txt')) {
+      fallbackSums = { name, url };
+    }
+  }
+  return fallbackSums;
+}
+
+export function parseChecksumForAsset(text, assetName) {
+  const target = path.basename(String(assetName || '')).toLowerCase();
+  if (!target || typeof text !== 'string') return null;
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length === 1 && /^[a-f0-9]{64}$/i.test(lines[0])) {
+    return lines[0].toLowerCase();
+  }
+  for (const line of lines) {
+    const m = /^([a-f0-9]{64})\s+\*?(.+)$/i.exec(line);
+    if (!m) continue;
+    const file = path.basename(m[2].trim()).toLowerCase();
+    if (file === target) return m[1].toLowerCase();
+  }
+  return null;
+}
+
+export async function detectAppBundlePath({ env = process.env, execPath = process.execPath, platform = process.platform } = {}) {
+  if (platform !== 'darwin') return { bundlePath: null, canAutoInstall: false, reason: 'non_macos' };
+  let candidate = typeof env?.G0D_APP_BUNDLE === 'string' && env.G0D_APP_BUNDLE.trim() ? env.G0D_APP_BUNDLE.trim() : null;
+  if (!candidate && typeof execPath === 'string') {
+    const idx = execPath.indexOf('.app/');
+    if (idx > 0) candidate = execPath.slice(0, idx + 4);
+  }
+  if (!candidate || !candidate.endsWith('.app')) {
+    return { bundlePath: null, canAutoInstall: false, reason: 'source_checkout' };
+  }
+  const resolved = path.resolve(candidate);
+  if (resolved.startsWith('/Volumes/')) {
+    return { bundlePath: resolved, canAutoInstall: false, reason: 'readonly_volume' };
+  }
+  try {
+    await fs.access(resolved, fs.constants.W_OK);
+    await fs.access(path.dirname(resolved), fs.constants.W_OK);
+    return { bundlePath: resolved, canAutoInstall: true, reason: 'writable_bundle' };
+  } catch {
+    return { bundlePath: resolved, canAutoInstall: false, reason: 'not_writable' };
+  }
+}
+
+async function fetchAllowlistedDownload(startUrl, { fetchImpl = fetch, timeoutMs = 120000, signal = null } = {}) {
+  let current = sanitizeDownloadUrl(startUrl);
+  if (!current) {
+    throw Object.assign(new Error('Update download URL is not on an allowlisted GitHub Releases host.'), { status: 400, code: 'UPDATE_URL_DENIED' });
+  }
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const combinedSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs);
+    const res = await fetchImpl(current, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: combinedSignal,
+      headers: { 'User-Agent': 'G0DC0D3-AutoUpdater' },
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers?.get?.('location') || '';
+      await res.body?.cancel?.().catch(() => {});
+      const nextUrl = sanitizeDownloadUrl(loc ? new URL(loc, current).href : '');
+      if (!nextUrl) {
+        throw Object.assign(new Error('Update download redirected to a non-allowlisted host.'), { status: 502, code: 'UPDATE_REDIRECT_DENIED' });
+      }
+      current = nextUrl;
+      continue;
+    }
+    if (!res.ok) {
+      await res.body?.cancel?.().catch(() => {});
+      throw Object.assign(new Error(`Update download failed with HTTP ${res.status}.`), { status: 502, code: 'UPDATE_DOWNLOAD_HTTP_ERROR' });
+    }
+    return res;
+  }
+  throw Object.assign(new Error('Update download exceeded maximum redirects.'), { status: 502, code: 'UPDATE_TOO_MANY_REDIRECTS' });
+}
+
+async function hashFileSha256(filePath) {
+  const hash = createHash('sha256');
+  const fh = await fs.open(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(256 * 1024);
+    while (true) {
+      const { bytesRead } = await fh.read(buf, 0, buf.length, null);
+      if (!bytesRead) break;
+      hash.update(buf.subarray(0, bytesRead));
+    }
+  } finally {
+    await fh.close();
+  }
+  return hash.digest('hex');
+}
+
+function parseHdiutilMountPoint(plistXml) {
+  const matches = [...String(plistXml || '').matchAll(/<key>mount-point<\/key>\s*<string>([^<]+)<\/string>/g)];
+  return matches.length ? matches[matches.length - 1][1].trim() : null;
+}
+
+export function createUpdateManager({
+  dataDir,
+  currentVersion = APP_VERSION,
+  getPrivacy = () => ({ localOnly: false }),
+  platform = process.platform,
+  arch = process.arch,
+  env = process.env,
+  fetchImpl = fetch,
+  checkIntervalMs = 6 * 60 * 60 * 1000,
+  initialDelayMs = 12 * 1000,
+} = {}) {
+  const prefsPath = dataDir ? path.join(dataDir, 'update-prefs.json') : null;
+  const updatesDir = dataDir ? path.join(dataDir, 'updates') : null;
+  const normalizedCurrent = String(currentVersion || APP_VERSION).trim().replace(/^v/i, '');
+
+  let prefs = { autoCheck: true, autoDownload: true, skippedVersion: null };
+  let state = 'idle'; // idle | checking | up_to_date | ahead | available | downloading | verifying | ready | installing | error
+  let latest = null;
+  let lastCheckedAt = null;
+  let lastEtag = null;
+  let error = null;
+  let progress = { bytesDownloaded: 0, totalBytes: 0, percent: 0 };
+  let stagedFile = null; // { path, name, version, sha256, verifiedSha256, size }
+  let bundleInfo = { bundlePath: null, canAutoInstall: false, reason: 'unknown' };
+  let activeCheckPromise = null;
+  let activeDownloadPromise = null;
+  let downloadAbort = null;
+  let initialTimer = null;
+  let intervalTimer = null;
+  let closed = false;
+
+  async function loadPrefs() {
+    if (!prefsPath) return;
+    try {
+      const raw = JSON.parse(await fs.readFile(prefsPath, 'utf8'));
+      if (raw && typeof raw === 'object') {
+        if (typeof raw.autoCheck === 'boolean') prefs.autoCheck = raw.autoCheck;
+        if (typeof raw.autoDownload === 'boolean') prefs.autoDownload = raw.autoDownload;
+        if (typeof raw.skippedVersion === 'string' || raw.skippedVersion === null) prefs.skippedVersion = raw.skippedVersion;
+      }
+    } catch {}
+  }
+
+  async function savePrefs() {
+    if (!prefsPath) return;
+    await fs.mkdir(path.dirname(prefsPath), { recursive: true });
+    const tmp = `${prefsPath}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(prefs, null, 2) + '\n', { mode: 0o600 });
+    await fs.rename(tmp, prefsPath);
+  }
+
+  function isLocalOnly() {
+    const p = getPrivacy?.();
+    return Boolean(p?.localOnly || p?.settings?.localOnly);
+  }
+
+  function getStatus() {
+    return {
+      state,
+      currentVersion: normalizedCurrent,
+      prefs: { ...prefs },
+      localOnly: isLocalOnly(),
+      lastCheckedAt,
+      latest,
+      progress: { ...progress },
+      stagedFile: stagedFile ? { ...stagedFile } : null,
+      canAutoInstall: Boolean(bundleInfo.canAutoInstall),
+      installMode: bundleInfo.canAutoInstall ? 'auto_relaunch' : 'open_installer',
+      error,
+    };
+  }
+
+  async function updatePrefs(patch = {}) {
+    if (typeof patch.autoCheck === 'boolean') prefs.autoCheck = patch.autoCheck;
+    if (typeof patch.autoDownload === 'boolean') prefs.autoDownload = patch.autoDownload;
+    if (patch.skippedVersion === null || typeof patch.skippedVersion === 'string') {
+      prefs.skippedVersion = patch.skippedVersion ? String(patch.skippedVersion).trim().replace(/^v/i, '').slice(0, 40) : null;
+    }
+    await savePrefs();
+    return getStatus();
+  }
+
+  async function check({ manual = false } = {}) {
+    if (isLocalOnly()) {
+      const err = Object.assign(
+        new Error('Update checks are disabled while Local-Only privacy mode is enabled.'),
+        { status: 403, code: 'PRIVACY_LOCAL_ONLY' }
+      );
+      if (manual) throw err;
+      return getStatus();
+    }
+    if (activeCheckPromise) return activeCheckPromise;
+    activeCheckPromise = (async () => {
+      const prevState = state;
+      if (state !== 'downloading' && state !== 'verifying' && state !== 'installing') {
+        state = 'checking';
+      }
+      error = null;
+      try {
+        const res = await checkForUpdates({
+          currentVersion: normalizedCurrent,
+          privacy: getPrivacy?.(),
+          fetchImpl,
+          platform,
+          arch,
+          etag: manual ? null : lastEtag,
+        });
+        lastCheckedAt = res.checkedAt || new Date().toISOString();
+        if (res.notModified && latest) {
+          if (res.etag) lastEtag = res.etag;
+          if (state === 'checking') {
+            if (prevState === 'idle' || prevState === 'error') {
+              state = latest.updateAvailable
+                ? (stagedFile && stagedFile.version === latest.latestVersion ? 'ready' : 'available')
+                : (latest.status === 'ahead' ? 'ahead' : 'up_to_date');
+            } else {
+              state = prevState;
+            }
+          }
+          return { ...latest, checkedAt: lastCheckedAt, manager: getStatus() };
+        }
+        if (res.etag) lastEtag = res.etag;
+        latest = res;
+        if (res.updateAvailable) {
+          if (stagedFile && stagedFile.version === res.latestVersion) {
+            state = 'ready';
+          } else if (state !== 'downloading' && state !== 'verifying' && state !== 'installing') {
+            state = 'available';
+          }
+          // Auto-download in background if enabled and not skipped
+          if (!manual && prefs.autoDownload && prefs.skippedVersion !== res.latestVersion && res.downloadAsset && state === 'available' && updatesDir) {
+            void download().catch(() => {});
+          }
+        } else {
+          state = res.status === 'ahead' ? 'ahead' : 'up_to_date';
+        }
+        return { ...res, manager: getStatus() };
+      } catch (err) {
+        error = err?.message || 'Update check failed.';
+        if (state === 'checking') state = 'error';
+        if (manual) throw err;
+        return getStatus();
+      } finally {
+        activeCheckPromise = null;
+      }
+    })();
+    return activeCheckPromise;
+  }
+
+  async function download() {
+    if (isLocalOnly()) {
+      throw Object.assign(
+        new Error('Update downloads are disabled while Local-Only privacy mode is enabled.'),
+        { status: 403, code: 'PRIVACY_LOCAL_ONLY' }
+      );
+    }
+    if (!latest?.updateAvailable || !latest?.downloadAsset?.url) {
+      throw Object.assign(new Error('No downloadable update is currently available.'), { status: 400, code: 'NO_UPDATE_AVAILABLE' });
+    }
+    if (!updatesDir) {
+      throw Object.assign(new Error('Update staging directory is unavailable.'), { status: 500, code: 'UPDATES_DIR_UNAVAILABLE' });
+    }
+    if (activeDownloadPromise) return activeDownloadPromise;
+    activeDownloadPromise = (async () => {
+      const targetVersion = latest.latestVersion;
+      const asset = latest.downloadAsset;
+      const safeName = path.basename(asset.name).replace(/[^A-Za-z0-9._-]/g, '_');
+      const versionDir = path.join(updatesDir, targetVersion);
+      const finalPath = path.join(versionDir, safeName);
+      const partPath = `${finalPath}.part`;
+
+      error = null;
+      try {
+        await fs.mkdir(versionDir, { recursive: true });
+
+        // Fetch expected checksum if release provides one (fail closed if missing or unparseable)
+        let expectedSha256 = null;
+        if (latest.checksumAsset?.url) {
+          let sumText;
+          try {
+            const sumRes = await fetchAllowlistedDownload(latest.checksumAsset.url, { fetchImpl, timeoutMs: 15000 });
+            sumText = await readBoundedText(sumRes, MAX_CHECKSUM_BYTES);
+          } catch {
+            throw Object.assign(new Error('Could not fetch release SHA256 checksum to verify download integrity.'), { status: 502, code: 'UPDATE_CHECKSUM_FETCH_FAILED' });
+          }
+          expectedSha256 = parseChecksumForAsset(sumText, asset.name);
+          if (!expectedSha256) {
+            throw Object.assign(new Error(`Release checksum file does not contain a valid SHA-256 entry for ${asset.name}.`), { status: 502, code: 'UPDATE_CHECKSUM_MISSING' });
+          }
+        }
+
+        // Reuse already-staged verified file if present
+        try {
+          const st = await fs.stat(finalPath);
+          if (st.isFile() && st.size > 0) {
+            const existingHash = await hashFileSha256(finalPath);
+            if (!expectedSha256 || existingHash === expectedSha256) {
+              stagedFile = { path: finalPath, name: safeName, version: targetVersion, sha256: existingHash, verifiedSha256: Boolean(expectedSha256), size: st.size };
+              progress = { bytesDownloaded: st.size, totalBytes: st.size, percent: 100 };
+              state = 'ready';
+              return getStatus();
+            }
+            await fs.rm(finalPath, { force: true });
+          }
+        } catch {}
+
+        state = 'downloading';
+        progress = { bytesDownloaded: 0, totalBytes: Number(asset.size) || 0, percent: 0 };
+        downloadAbort = new AbortController();
+
+        const res = await fetchAllowlistedDownload(asset.url, { fetchImpl, timeoutMs: 180000, signal: downloadAbort.signal });
+        const headerLen = Number(res.headers?.get?.('content-length')) || Number(asset.size) || 0;
+        if (headerLen > MAX_DOWNLOAD_BYTES) {
+          await res.body?.cancel?.().catch(() => {});
+          throw Object.assign(new Error('Update installer exceeds maximum allowed size.'), { status: 502, code: 'UPDATE_TOO_LARGE' });
+        }
+        progress.totalBytes = headerLen;
+
+        const hash = createHash('sha256');
+        const out = createWriteStream(partPath, { mode: 0o600 });
+        let streamError = null;
+        let pendingReject = null;
+        out.on('error', (err) => {
+          streamError = err;
+          if (pendingReject) { const fn = pendingReject; pendingReject = null; fn(err); }
+        });
+        let received = 0;
+
+        try {
+          if (res.body && typeof res.body.getReader === 'function') {
+            const reader = res.body.getReader();
+            while (true) {
+              if (streamError) throw streamError;
+              if (isLocalOnly()) {
+                await reader.cancel().catch(() => {});
+                throw Object.assign(new Error('Download cancelled because Local-Only mode was enabled.'), { status: 403, code: 'PRIVACY_LOCAL_ONLY' });
+              }
+              const { done, value } = await reader.read();
+              if (done) break;
+              const chunk = Buffer.from(value);
+              received += chunk.byteLength;
+              if (received > MAX_DOWNLOAD_BYTES) {
+                await reader.cancel().catch(() => {});
+                throw Object.assign(new Error('Update installer exceeded maximum allowed size.'), { status: 502, code: 'UPDATE_TOO_LARGE' });
+              }
+              hash.update(chunk);
+              if (!out.write(chunk)) {
+                await new Promise((resolve, reject) => {
+                  if (streamError) return reject(streamError);
+                  pendingReject = reject;
+                  out.once('drain', () => { pendingReject = null; resolve(); });
+                });
+              }
+              progress.bytesDownloaded = received;
+              if (progress.totalBytes > 0) {
+                progress.percent = Math.min(99, Math.round((received / progress.totalBytes) * 100));
+              }
+            }
+          } else {
+            const buf = Buffer.from(await res.arrayBuffer());
+            if (buf.byteLength > MAX_DOWNLOAD_BYTES) {
+              throw Object.assign(new Error('Update installer exceeded maximum allowed size.'), { status: 502, code: 'UPDATE_TOO_LARGE' });
+            }
+            received = buf.byteLength;
+            hash.update(buf);
+            out.write(buf);
+            progress.bytesDownloaded = received;
+          }
+          await new Promise((resolve, reject) => {
+            if (streamError) return reject(streamError);
+            pendingReject = reject;
+            out.end(() => { pendingReject = null; resolve(); });
+          });
+        } catch (err) {
+          out.destroy();
+          await fs.rm(partPath, { force: true }).catch(() => {});
+          throw err;
+        }
+
+        state = 'verifying';
+        const actualSha256 = hash.digest('hex');
+        if (expectedSha256 && actualSha256 !== expectedSha256) {
+          await fs.rm(partPath, { force: true }).catch(() => {});
+          throw Object.assign(
+            new Error(`SHA-256 verification failed for ${safeName}. Download discarded for your safety.`),
+            { status: 502, code: 'UPDATE_CHECKSUM_MISMATCH' }
+          );
+        }
+
+        await fs.rename(partPath, finalPath);
+        // Clean up older version staging folders
+        try {
+          const entries = await fs.readdir(updatesDir);
+          for (const entry of entries) {
+            if (entry !== targetVersion) {
+              await fs.rm(path.join(updatesDir, entry), { recursive: true, force: true }).catch(() => {});
+            }
+          }
+        } catch {}
+
+        stagedFile = {
+          path: finalPath,
+          name: safeName,
+          version: targetVersion,
+          sha256: actualSha256,
+          verifiedSha256: Boolean(expectedSha256),
+          size: received,
+        };
+        progress = { bytesDownloaded: received, totalBytes: received, percent: 100 };
+        state = 'ready';
+        return getStatus();
+      } catch (err) {
+        error = err?.message || 'Update download failed.';
+        state = 'error';
+        throw err;
+      } finally {
+        downloadAbort = null;
+        activeDownloadPromise = null;
+      }
+    })();
+    return activeDownloadPromise;
+  }
+
+  async function install() {
+    if (state !== 'ready' || !stagedFile?.path) {
+      throw Object.assign(new Error('No verified update is staged and ready to install.'), { status: 400, code: 'UPDATE_NOT_READY' });
+    }
+    const targetPath = stagedFile.path;
+    await fs.access(targetPath, fs.constants.R_OK);
+
+    // Refresh bundle writability right before installing
+    bundleInfo = await detectAppBundlePath({ env, platform });
+
+    if (platform === 'darwin' && bundleInfo.canAutoInstall && targetPath.toLowerCase().endsWith('.dmg')) {
+      state = 'installing';
+      error = null;
+      let mountPoint = null;
+      const stamp = Date.now();
+      const targetApp = bundleInfo.bundlePath;
+      const stagedApp = path.join(path.dirname(targetApp), `.G0DM0D3.app.update-${stamp}`);
+      try {
+        const { stdout: plistXml } = await execFileAsync('hdiutil', ['attach', '-nobrowse', '-readonly', '-plist', targetPath], { timeout: 60000 });
+        mountPoint = parseHdiutilMountPoint(plistXml);
+        if (!mountPoint) throw new Error('Could not locate mounted DMG volume.');
+
+        const mountedApp = path.join(mountPoint, 'G0DM0D3.app');
+        await fs.access(mountedApp, fs.constants.R_OK);
+
+        // Verify signature of the mounted bundle before staging
+        await execFileAsync('codesign', ['--verify', '--deep', '--strict', mountedApp], { timeout: 30000 });
+
+        // Copy bundle cleanly into sibling staging path on same volume (ensures atomic rename)
+        await execFileAsync('ditto', [mountedApp, stagedApp], { timeout: 120000 });
+        // Detach mounted DMG immediately now that ditto has copied the bundle
+        await execFileAsync('hdiutil', ['detach', mountPoint, '-quiet']).catch(() => {});
+        mountPoint = null;
+
+        const nativePid = Number(env?.G0D_NATIVE_PID) || 0;
+        const nodePid = process.pid;
+        const backupApp = `${targetApp}.prev-${stamp}`;
+        const swapScript = [
+          '#!/bin/sh',
+          'set -eu',
+          'exited=0',
+          'i=0',
+          'while [ "$i" -lt 150 ]; do',
+          nativePid > 0 ? `  if ! kill -0 ${nativePid} 2>/dev/null && ! kill -0 ${nodePid} 2>/dev/null; then exited=1; break; fi` : `  if ! kill -0 ${nodePid} 2>/dev/null; then exited=1; break; fi`,
+          '  sleep 0.1',
+          '  i=$((i + 1))',
+          'done',
+          'if [ "$exited" -ne 1 ]; then',
+          '  rm -rf "$3" || true',
+          '  exit 1',
+          'fi',
+          'mv "$1" "$2"',
+          'if mv "$3" "$1"; then',
+          '  rm -rf "$2" "$4" || true',
+          'else',
+          '  mv "$2" "$1" || true',
+          '  exit 1',
+          'fi',
+          'open "$1" || true',
+        ].join('\n');
+
+        const child = spawn('/bin/sh', ['-c', swapScript, 'g0d-updater', targetApp, backupApp, stagedApp, targetPath], {
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.on('error', () => {});
+        child.unref();
+        return { ok: true, mode: 'auto_relaunch', version: stagedFile.version, targetApp };
+      } catch (err) {
+        if (mountPoint) {
+          await execFileAsync('hdiutil', ['detach', mountPoint, '-quiet']).catch(() => {});
+        }
+        await fs.rm(stagedApp, { recursive: true, force: true }).catch(() => {});
+        state = 'ready';
+        error = err?.message || 'Automatic install failed. You can still open the downloaded installer manually.';
+        throw Object.assign(new Error(error), { status: 500, code: 'UPDATE_INSTALL_FAILED' });
+      }
+    }
+
+    // Fallback: open the verified installer in OS default handler / file manager
+    const opener = platform === 'darwin'
+      ? ['open', [targetPath]]
+      : platform === 'win32'
+        ? ['explorer.exe', ['/select,', targetPath]]
+        : ['xdg-open', [path.dirname(targetPath)]];
+    const openChild = spawn(opener[0], opener[1], { detached: true, stdio: 'ignore' });
+    openChild.on('error', () => {});
+    openChild.unref();
+    return { ok: true, mode: 'open_installer', version: stagedFile.version, stagedPath: targetPath };
+  }
+
+  async function start() {
+    await loadPrefs();
+    bundleInfo = await detectAppBundlePath({ env, platform });
+    if (closed || initialDelayMs <= 0) return;
+    initialTimer = setTimeout(() => {
+      initialTimer = null;
+      if (!closed && prefs.autoCheck && !isLocalOnly()) {
+        void check({ manual: false }).catch(() => {});
+      }
+    }, initialDelayMs);
+    initialTimer.unref?.();
+    if (checkIntervalMs > 0) {
+      intervalTimer = setInterval(() => {
+        if (!closed && prefs.autoCheck && !isLocalOnly()) {
+          void check({ manual: false }).catch(() => {});
+        }
+      }, checkIntervalMs);
+      intervalTimer.unref?.();
+    }
+  }
+
+  function close() {
+    closed = true;
+    if (initialTimer) { clearTimeout(initialTimer); initialTimer = null; }
+    if (intervalTimer) { clearInterval(intervalTimer); intervalTimer = null; }
+    if (downloadAbort) { try { downloadAbort.abort(); } catch {} downloadAbort = null; }
+  }
+
+  return {
+    start,
+    close,
+    getStatus,
+    updatePrefs,
+    check,
+    download,
+    install,
   };
 }

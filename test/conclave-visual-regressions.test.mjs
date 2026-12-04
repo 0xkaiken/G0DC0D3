@@ -165,7 +165,7 @@ test('Roster text preserves zero, marks missing scores N/A and suppresses contra
       { ...base, slug: 'zero', stats: { overall: 0, tier: 'A', radar: { swe: 0, ui: 0, math: 0, sec: 0, prose: 0, agency: 0 } } },
       { ...base, slug: 'rated', stats: { overall: 88, tier: 'S', radar: {} } },
     ] }, builderDraft: null, builderStats: null, builderOpen: false, formationFormOpen: false,
-    selectedSquad: new Set(), esc: value => String(value ?? ''), drawRadarChart() {} };
+    selectedSquad: new Set(), esc: value => String(value ?? ''), cleanSigil: (s, f = '◈') => s || f, drawRadarChart() {} };
   vm.runInNewContext(helpers + render + '\nrenderRosterView();', sandbox);
   assert.match(pane.innerHTML, /id="conclave-score-provenance">Estimated model-fit scores from configured priors; not a measured harness comparison\. Local results may adjust agent scores\./);
   assert.match(pane.innerHTML, /data-roster-harness="fixture-harness" aria-describedby="conclave-score-provenance"/);

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import dns from 'node:dns/promises';
 import { promises as fs, constants as fsConstants } from 'node:fs';
 import os from 'node:os';
@@ -22,10 +22,53 @@ const CHROMIUM_CANDIDATES = [
   '/usr/local/bin/chromium',
 ];
 
-const IDLE_TTL_MS = 10 * 60 * 1000;
+const IDLE_TTL_MS = 3 * 60 * 1000;
 const MAX_CONSOLE_LOG = 40;
 const MAX_EVAL_CHARS = 16000;
 const FRAME_EMIT_INTERVAL_MS = 95;
+
+// Track every Chromium child PID spawned by this Node process so an unexpected exit
+// never leaves orphaned Chrome instances burning CPU/RAM in the background.
+const ACTIVE_BROWSER_PIDS = new Set();
+let exitReaperRegistered = false;
+function registerBrowserExitReaper() {
+  if (exitReaperRegistered) return;
+  exitReaperRegistered = true;
+  process.once('exit', () => {
+    for (const pid of ACTIVE_BROWSER_PIDS) {
+      try {
+        if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL');
+        else process.kill(pid, 'SIGKILL');
+      } catch {}
+    }
+    ACTIVE_BROWSER_PIDS.clear();
+  });
+}
+
+/**
+ * Best-effort startup sweep for orphaned G0DM0D3 Chrome processes (ppid === 1)
+ * left behind by a previously killed or crashed server. Never touches the user's
+ * normal Chrome or any browser still owned by a live parent process.
+ */
+export function reapOrphanedBrowserProcesses() {
+  if (process.platform === 'win32' || process.env.NODE_ENV === 'test') return;
+  execFile('ps', ['-eo', 'pid=,ppid=,command='], { maxBuffer: 4 * 1024 * 1024, timeout: 4000 }, (err, stdout) => {
+    if (err || !stdout) return;
+    for (const line of String(stdout).split('\n')) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      const ppid = Number(m[2]);
+      const cmd = m[3];
+      if (ppid !== 1 || !Number.isInteger(pid) || pid <= 1) continue;
+      if (!cmd.includes('g0dc0d3-browser-')) continue;
+      if (ACTIVE_BROWSER_PIDS.has(pid)) continue;
+      try { process.kill(-pid, 'SIGKILL'); } catch {
+        try { process.kill(pid, 'SIGKILL'); } catch {}
+      }
+    }
+  });
+}
 
 export const DEFAULT_BROWSER_SETTINGS = Object.freeze({
   visibleWindow: false,
@@ -45,6 +88,7 @@ export function normalizeBrowserSettings(input = {}, current = DEFAULT_BROWSER_S
 
 export function buildChromiumLaunchArgs({
   headless = true,
+  isHeadlessShell = false,
   viewport = { width: 1280, height: 800 },
   profileDir,
   platform = process.platform,
@@ -52,17 +96,27 @@ export function buildChromiumLaunchArgs({
   const w = Math.max(320, Math.min(2560, Number(viewport?.width) || 1280));
   const h = Math.max(240, Math.min(2000, Number(viewport?.height) || 800));
   return [
-    ...(headless ? ['--headless=new', '--mute-audio', '--hide-scrollbars'] : ['--window-position=80,60']),
+    ...(headless
+      ? (isHeadlessShell ? ['--mute-audio', '--hide-scrollbars'] : ['--headless=new', '--mute-audio', '--hide-scrollbars'])
+      : ['--window-position=80,60']),
     '--no-first-run',
     '--no-default-browser-check',
+    '--no-service-autorun',
+    '--use-mock-keychain',
+    '--password-store=basic',
     '--disable-extensions',
     '--disable-sync',
+    '--disable-notifications',
     '--disable-background-networking',
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
     '--disable-component-update',
     '--disable-default-apps',
     '--disable-breakpad',
     '--disable-crash-reporter',
     '--disable-domain-reliability',
+    '--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider',
     '--metrics-recording-only',
     ...(platform === 'linux' && headless ? ['--disable-gpu', '--disable-dev-shm-usage'] : []),
     `--window-size=${w},${h}`,
@@ -73,9 +127,47 @@ export function buildChromiumLaunchArgs({
   ];
 }
 
-export async function findChromiumBinary(envPath = process.env.G0D_BROWSER_PATH) {
-  const list = envPath ? [envPath, ...CHROMIUM_CANDIDATES] : CHROMIUM_CANDIDATES;
-  for (const candidate of list) {
+export async function findHeadlessShellBinary() {
+  const home = os.homedir();
+  const roots = process.platform === 'darwin'
+    ? [path.join(home, 'Library', 'Caches', 'ms-playwright'), path.join(home, '.cache', 'ms-playwright')]
+    : [path.join(home, '.cache', 'ms-playwright')];
+  const subdirs = process.platform === 'darwin'
+    ? (process.arch === 'arm64'
+      ? ['chrome-headless-shell-mac-arm64/chrome-headless-shell', 'chrome-headless-shell-mac-x64/chrome-headless-shell']
+      : ['chrome-headless-shell-mac-x64/chrome-headless-shell', 'chrome-headless-shell-mac-arm64/chrome-headless-shell'])
+    : ['chrome-headless-shell-linux64/chrome-headless-shell', 'chrome-linux/headless_shell'];
+  for (const root of roots) {
+    let entries;
+    try { entries = await fs.readdir(root); } catch { continue; }
+    const shellDirs = entries
+      .filter(name => /^chromium_headless_shell-\d+$/i.test(name))
+      .sort((a, b) => Number(b.split('-').pop() || 0) - Number(a.split('-').pop() || 0));
+    for (const dir of shellDirs) {
+      for (const rel of subdirs) {
+        const candidate = path.join(root, dir, rel);
+        try {
+          await fs.access(candidate, fsConstants.X_OK);
+          return candidate;
+        } catch {}
+      }
+    }
+  }
+  return null;
+}
+
+export async function findChromiumBinary(envPath = process.env.G0D_BROWSER_PATH, { preferHeadlessShell = false } = {}) {
+  if (envPath) {
+    try {
+      await fs.access(envPath, fsConstants.X_OK);
+      return envPath;
+    } catch {}
+  }
+  if (preferHeadlessShell) {
+    const shellBin = await findHeadlessShellBinary();
+    if (shellBin) return shellBin;
+  }
+  for (const candidate of CHROMIUM_CANDIDATES) {
     if (!candidate) continue;
     try {
       await fs.access(candidate, fsConstants.X_OK);
@@ -477,13 +569,20 @@ class CdpSession {
       if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
       throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
     }
+    const isHeadlessShell = /headless[_-]?shell/i.test(path.basename(this.binaryPath || ''));
     const args = buildChromiumLaunchArgs({
       headless: this.headless,
+      isHeadlessShell,
       viewport: this.viewport,
       profileDir: this.profileDir,
     });
+    registerBrowserExitReaper();
     const proc = spawn(this.binaryPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
     this.proc = proc;
+    if (proc.pid) {
+      ACTIVE_BROWSER_PIDS.add(proc.pid);
+      proc.once('exit', () => { ACTIVE_BROWSER_PIDS.delete(proc.pid); });
+    }
     if (this.closed) {
       await this.close().catch(() => {});
       throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
@@ -676,6 +775,7 @@ class CdpSession {
           try { committedLoopback = isLoopbackHost(new URL(f.url).hostname); } catch {}
         }
         this.topLevelIsLoopback = committedLoopback;
+        if (!committedLoopback) this.explicitLoopbackNavPending = false;
         this._emit({ type: 'browser.status', active: true, screencastActive: this.screencastActive, url: this.lastUrl, title: this.lastTitle });
       }
     } else if (msg.method === 'Page.screencastFrame') {
@@ -842,6 +942,13 @@ class CdpSession {
       ...(fullPage ? { captureBeyondViewport: true } : {}),
     }, 15000);
     const buf = Buffer.from(res.data || '', 'base64');
+    if (buf.byteLength === 0) {
+      return {
+        bytes: 0,
+        seq: this.screenshotSeq,
+        screenshotUrl: `/api/tasks/${encodeURIComponent(this.taskId)}/browser/screenshot?v=${this.screenshotSeq}`,
+      };
+    }
     this.latestScreenshot = buf;
     this.screenshotSeq += 1;
     const fSeq = ++this.frameSeq;
@@ -994,6 +1101,7 @@ class CdpSession {
       this.topLevelIsLoopback = false;
       this.explicitLoopbackNavPending = false;
     }
+    this.explicitLoopbackNavPending = false;
     const shot = await this.captureScreenshot();
     this.lastAction = { action: 'navigate', label: snap.title || snap.url, x: null, y: null, url: snap.url, title: snap.title, time: Date.now() };
     this._emit({ type: 'browser.activity', active: true, ...this.lastAction });
@@ -1192,6 +1300,7 @@ class CdpSession {
       this.topLevelIsLoopback = false;
       this.explicitLoopbackNavPending = false;
     }
+    this.explicitLoopbackNavPending = false;
     const shot = await this.captureScreenshot();
     this.lastAction = { action, label: actLabel, x: actPt?.x ?? null, y: actPt?.y ?? null, url: snap.url, title: snap.title, time: Date.now() };
     this._emit({ type: 'browser.activity', active: true, ...this.lastAction });
@@ -1294,12 +1403,14 @@ export class BrowserPool {
     this.sessionVisibleOverrides = new Map();
     this.screencastWatchers = new Set();
     this.takeoverGates = new Map();
+    this.ephemeralSessions = new Set();
     this.getSettings = typeof getSettings === 'function' ? getSettings : (() => DEFAULT_BROWSER_SETTINGS);
     this.getOutboundOptions = typeof getOutboundOptions === 'function' ? getOutboundOptions : null;
     this.onEvent = typeof onEvent === 'function' ? onEvent : null;
     this.forceHeadless = Boolean(forceHeadless);
     this.reapTimer = setInterval(() => this._reapIdle(), 60 * 1000);
     this.reapTimer.unref?.();
+    reapOrphanedBrowserProcesses();
   }
 
   _serialize(taskId, fn) {
@@ -1341,6 +1452,12 @@ export class BrowserPool {
   _handleUnexpectedExit(taskId, deadSession) {
     if (this.sessions.get(taskId) !== deadSession) return;
     this.sessions.delete(taskId);
+    const gate = this.takeoverGates.get(taskId);
+    if (gate) {
+      gate.active = false;
+      this.takeoverGates.delete(taskId);
+      try { (gate.reject || gate.resolve)?.(fault('BROWSER_CLOSED', 'Contained browser exited during Human Takeover.')); } catch {}
+    }
     deadSession.close().catch(() => {});
   }
 
@@ -1369,11 +1486,11 @@ export class BrowserPool {
       }
       await this.closeSession(victimId).catch(() => {});
     }
-    const binaryPath = await findChromiumBinary();
+    const headless = typeof headlessOverride === 'boolean' ? headlessOverride : this._shouldRunHeadless(taskId);
+    const binaryPath = await findChromiumBinary(process.env.G0D_BROWSER_PATH, { preferHeadlessShell: headless });
     if (!binaryPath) {
       throw fault('BROWSER_UNAVAILABLE', 'No Chromium-compatible browser (Chrome, Brave, Chromium, Edge, Arc) was found. Set G0D_BROWSER_PATH to configure one.');
     }
-    const headless = typeof headlessOverride === 'boolean' ? headlessOverride : this._shouldRunHeadless(taskId);
     const next = new CdpSession({
       taskId,
       binaryPath,
@@ -1578,10 +1695,29 @@ export class BrowserPool {
     }
   }
 
-  async runPreviewQa(taskId, previewUrl, outboundOpts = {}) {
+  async runPreviewQa(taskId, previewUrl, outboundOpts = {}, { signal = null } = {}) {
+    if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Auto-QA cancelled.');
     assertBrowserUrlAllowed(previewUrl, outboundOpts);
-    return this._serialize(taskId, async () => {
-      const session = await this._launchSession(taskId, { width: 1280, height: 800 });
+    const binaryPath = await findChromiumBinary(process.env.G0D_BROWSER_PATH, { preferHeadlessShell: true });
+    if (!binaryPath) {
+      throw fault('BROWSER_UNAVAILABLE', 'No Chromium-compatible browser (Chrome, Brave, Chromium, Edge, Arc) was found. Set G0D_BROWSER_PATH to configure one.');
+    }
+    // Use an isolated, ephemeral headless session so Auto-QA never clobbers an active
+    // browser.open session, never pops a visible window, never triggers the Live Browser dock,
+    // and never leaves Chrome running after finishing.
+    const session = new CdpSession({
+      taskId: `${taskId || 'preview'}:qa:${Date.now()}`,
+      binaryPath,
+      viewport: { width: 1280, height: 800 },
+      headless: true,
+      getOutboundOptions: this.getOutboundOptions,
+    });
+    this.ephemeralSessions.add(session);
+    const onAbort = () => { session.close().catch(() => {}); };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    try {
+      if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Auto-QA cancelled.');
+      await session.start();
       session.consoleLogs = [];
       await session.open({ url: previewUrl, waitMs: 500 }, outboundOpts);
       const probeExpr = `(() => {
@@ -1605,20 +1741,15 @@ export class BrowserPool {
 
       const desktopEval = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 5000);
       const desktop = desktopEval?.result?.value || {};
-      const shot = await session.captureScreenshot().catch(() => null);
 
-      // Responsive check at mobile 390x844 (always restore viewport in finally)
+      // Responsive check at mobile 390x844
       let mobile = {};
       try {
         await session.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }).catch(() => {});
         await new Promise(r => setTimeout(r, 150));
         const mobileEval = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 4000);
         mobile = mobileEval?.result?.value || {};
-      } finally {
-        const vpW = session.viewport?.width || 1280;
-        const vpH = session.viewport?.height || 800;
-        await session.send('Emulation.setDeviceMetricsOverride', { width: vpW, height: vpH, deviceScaleFactor: 1, mobile: false }).catch(() => {});
-      }
+      } catch {}
 
       const consoleErrors = (session.consoleLogs || []).filter(l => l.level === 'error' || l.level === 'network');
       const checks = [
@@ -1667,10 +1798,152 @@ export class BrowserPool {
         score,
         checks,
         consoleErrors: consoleErrors.slice(0, 10),
-        screenshotUrl: shot?.screenshotUrl || null,
+        screenshotUrl: null,
         summary: `Auto-QA ${passCount}/${checks.length} checks passed (${score}%).`,
       };
+    } finally {
+      signal?.removeEventListener?.('abort', onAbort);
+      this.ephemeralSessions.delete(session);
+      await session.close().catch(() => {});
+    }
+  }
+
+  /**
+   * Render a local loopback preview/artifact URL in an isolated, ephemeral headless Chromium
+   * session to produce a PNG screenshot, a PDF via CDP Page.printToPDF, and layout telemetry.
+   * Never touches or interrupts any live interactive browser session for the task.
+   */
+  async renderPreviewUrl(taskId, localUrl, {
+    wantPng = true,
+    wantPdf = false,
+    fullPage = true,
+    viewport = { width: 1280, height: 800 },
+    waitMs = 350,
+    pdfOptions = null,
+    outboundOpts = {},
+    signal = null,
+  } = {}) {
+    if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Artifact render cancelled.');
+    let parsed;
+    try { parsed = new URL(String(localUrl || '')); }
+    catch { throw fault('INVALID_RENDER_URL', 'Artifact render requires a valid local http://127.0.0.1 URL.'); }
+    if (parsed.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(parsed.hostname)) {
+      throw fault('INVALID_RENDER_URL', 'Artifact render only allows local loopback URLs.');
+    }
+    assertBrowserUrlAllowed(parsed.toString(), outboundOpts);
+
+    const binaryPath = await findChromiumBinary(process.env.G0D_BROWSER_PATH, { preferHeadlessShell: true });
+    if (!binaryPath) {
+      throw fault('BROWSER_UNAVAILABLE', 'No Chromium-compatible browser (Chrome, Brave, Chromium, Edge, Arc) was found. Set G0D_BROWSER_PATH to configure one.');
+    }
+
+    const vpW = Math.max(320, Math.min(2560, Math.round(Number(viewport?.width) || 1280)));
+    const vpH = Math.max(320, Math.min(2560, Math.round(Number(viewport?.height) || 800)));
+    const settleMs = Math.max(0, Math.min(5000, Math.round(Number(waitMs) || 350)));
+
+    const session = new CdpSession({
+      taskId: `${taskId || 'artifact'}:render:${Date.now()}`,
+      binaryPath,
+      viewport: { width: vpW, height: vpH },
+      headless: true,
+      getOutboundOptions: this.getOutboundOptions,
     });
+    this.ephemeralSessions.add(session);
+    const onAbort = () => { session.close().catch(() => {}); };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+
+    try {
+      if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Artifact render cancelled.');
+      await session.start();
+      session.consoleLogs = [];
+      await session.open({ url: parsed.toString(), waitMs: settleMs }, outboundOpts);
+      // Wait briefly for web/system fonts to finish loading so layout measurements are accurate
+      await session.send('Runtime.evaluate', {
+        expression: 'Promise.race([document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve(), new Promise(r => setTimeout(r, 1500))])',
+        awaitPromise: true,
+      }, 3000).catch(() => {});
+
+      const probeExpr = `(() => {
+        const textLen = (document.body?.innerText || '').trim().length;
+        const canvasCount = document.querySelectorAll('canvas,svg').length;
+        const brokenImages = [...document.querySelectorAll('img')]
+          .filter(i => i.complete && i.naturalWidth === 0)
+          .map(i => String(i.getAttribute('src') || 'img').slice(0, 120))
+          .slice(0, 8);
+        const scrollWidth = Math.round(document.documentElement.scrollWidth || 0);
+        const scrollHeight = Math.round(document.documentElement.scrollHeight || 0);
+        const overflowPx = Math.max(0, scrollWidth - window.innerWidth);
+        return {
+          title: String(document.title || '').slice(0, 160),
+          width: window.innerWidth,
+          height: window.innerHeight,
+          scrollWidth,
+          scrollHeight,
+          overflowPx,
+          textLen,
+          canvasCount,
+          brokenImages,
+        };
+      })()`;
+
+      const probeRes = await session.send('Runtime.evaluate', { expression: probeExpr, returnByValue: true }, 5000).catch(() => null);
+      const probed = probeRes?.result?.value || {};
+      const consoleErrors = (session.consoleLogs || [])
+        .filter(l => l.level === 'error' || l.level === 'network')
+        .map(l => String(l.message || '').slice(0, 240))
+        .slice(0, 10);
+
+      let pngBuffer = null;
+      if (wantPng) {
+        const shotRes = await session.send('Page.captureScreenshot', {
+          format: 'png',
+          fromSurface: true,
+          ...(fullPage ? { captureBeyondViewport: true } : {}),
+        }, 20000);
+        pngBuffer = Buffer.from(shotRes?.data || '', 'base64');
+      }
+
+      let pdfBuffer = null;
+      if (wantPdf) {
+        const opts = pdfOptions && typeof pdfOptions === 'object' ? pdfOptions : {
+          landscape: false,
+          displayHeaderFooter: false,
+          printBackground: true,
+          preferCSSPageSize: true,
+          scale: 1,
+          paperWidth: 8.5,
+          paperHeight: 11,
+          marginTop: 0.55,
+          marginBottom: 0.55,
+          marginLeft: 0.55,
+          marginRight: 0.55,
+        };
+        const pdfRes = await session.send('Page.printToPDF', opts, 30000);
+        pdfBuffer = Buffer.from(pdfRes?.data || '', 'base64');
+      }
+
+      return {
+        ok: true,
+        pngBuffer,
+        pdfBuffer,
+        layout: {
+          title: String(probed.title || ''),
+          width: Number(probed.width) || vpW,
+          height: Number(probed.height) || vpH,
+          scrollWidth: Number(probed.scrollWidth) || vpW,
+          scrollHeight: Number(probed.scrollHeight) || vpH,
+          overflowPx: Number(probed.overflowPx) || 0,
+          textLen: Number(probed.textLen) || 0,
+          canvasCount: Number(probed.canvasCount) || 0,
+          brokenImages: Array.isArray(probed.brokenImages) ? probed.brokenImages : [],
+          consoleErrors,
+        },
+      };
+    } finally {
+      signal?.removeEventListener?.('abort', onAbort);
+      this.ephemeralSessions.delete(session);
+      await session.close().catch(() => {});
+    }
   }
 
   async setScreencastWatching(taskId, watching) {
@@ -1681,10 +1954,11 @@ export class BrowserPool {
     if (!this._isLive(session)) {
       return this.getStatus(taskId);
     }
+    const isWatching = this.screencastWatchers.has(taskId);
     const settings = normalizeBrowserSettings(this.getSettings?.());
-    if (watching && settings.liveMirror) {
+    if (isWatching && settings.liveMirror) {
       await session.startScreencast().catch(() => {});
-    } else if (!watching) {
+    } else if (!isWatching) {
       await session.stopScreencast().catch(() => {});
     }
     return this.getStatus(taskId);
@@ -1789,24 +2063,47 @@ export class BrowserPool {
       if (!this._isLive(session)) throw fault('BROWSER_NOT_OPEN', 'No contained browser session is open for this task. Call browser.open first.');
       session.touch();
       const vp = args?.viewport;
+      const prevViewport = { ...session.viewport };
+      let vpChanged = false;
       if (vp && Number.isInteger(vp.width) && Number.isInteger(vp.height)) {
-        session.viewport = {
+        const nextVp = {
           width: Math.max(320, Math.min(2560, vp.width)),
           height: Math.max(240, Math.min(2000, vp.height)),
         };
+        session.viewport = nextVp;
+        vpChanged = true;
         await session.send('Emulation.setDeviceMetricsOverride', {
-          width: session.viewport.width,
-          height: session.viewport.height,
+          width: nextVp.width,
+          height: nextVp.height,
           deviceScaleFactor: 1,
-          mobile: session.viewport.width <= 540,
+          mobile: nextVp.width <= 540,
         }).catch(() => {});
       }
-      const shot = await session.captureScreenshot(args);
+      let shot;
+      let captureVp;
+      try {
+        shot = await session.captureScreenshot(args);
+        captureVp = { ...session.viewport };
+      } finally {
+        if (vpChanged) {
+          session.viewport = prevViewport;
+          if (session.headless) {
+            await session.send('Emulation.setDeviceMetricsOverride', {
+              width: prevViewport.width,
+              height: prevViewport.height,
+              deviceScaleFactor: 1,
+              mobile: false,
+            }).catch(() => {});
+          } else {
+            await session.send('Emulation.clearDeviceMetricsOverride', {}).catch(() => {});
+          }
+        }
+      }
       return {
         ok: true,
         url: session.lastUrl,
         title: session.lastTitle,
-        viewport: session.viewport,
+        viewport: captureVp,
         screenshotUrl: shot.screenshotUrl,
         bytes: shot.bytes,
       };
@@ -1855,7 +2152,12 @@ export class BrowserPool {
 
   async closeAllSessions() {
     const all = [...new Set([...this.sessions.keys(), ...this.transitions.keys(), ...this.takeoverGates.keys()])];
-    await Promise.all(all.map(id => this.closeSession(id, { resetPreferences: true }).catch(() => {})));
+    const ephemerals = [...this.ephemeralSessions];
+    this.ephemeralSessions.clear();
+    await Promise.all([
+      ...all.map(id => this.closeSession(id, { resetPreferences: true }).catch(() => {})),
+      ...ephemerals.map(s => s.close().catch(() => {})),
+    ]);
     this.sessionVisibleOverrides?.clear?.();
     this.screencastWatchers?.clear?.();
   }

@@ -9,7 +9,7 @@ import { discoverAcpHarnesses } from '../acp-client.mjs';
 
 export async function handleProviderRoutes({
   req, res, url, readBody, readOptionalBody = readBody, send,
-  runtime, providers, providerSettings, localProviders,
+  runtime, updateManager, providers, providerSettings, localProviders,
   cliConnections, modelCatalog, catalog, serviceStatus, setup, cliDiscovery,
 }) {
   if (req.method === 'GET' && url.pathname === '/api/models/groups') {
@@ -148,9 +148,30 @@ export async function handleProviderRoutes({
     send(res, 200, { models, fields: intersectParameterLimits(models), fetchedAt: discovered.fetchedAt, stale: discovered.stale, warning: discovered.warning });
     return true;
   }
+  if (req.method === 'GET' && url.pathname === '/api/updates/status') {
+    send(res, 200, updateManager.getStatus());
+    return true;
+  }
+  if (req.method === 'PATCH' && url.pathname === '/api/updates/prefs') {
+    const body = await readBody(req);
+    send(res, 200, await updateManager.updatePrefs(body || {}));
+    return true;
+  }
   if (req.method === 'POST' && url.pathname === '/api/updates/check') {
     await readOptionalBody(req);
-    const result = await checkForUpdates({ currentVersion: APP_VERSION, privacy: runtime.getPrivacy().settings });
+    const result = await updateManager.check({ manual: true });
+    send(res, 200, result);
+    return true;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/updates/download') {
+    await readOptionalBody(req);
+    const status = await updateManager.download();
+    send(res, 200, status);
+    return true;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/updates/install') {
+    await readOptionalBody(req);
+    const result = await updateManager.install();
     send(res, 200, result);
     return true;
   }

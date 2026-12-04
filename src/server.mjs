@@ -26,6 +26,7 @@ import { loadProviderReferences } from './provider-references.mjs';
 import { inspectPrompt, PERSONAS } from './prompts.mjs';
 import { createGitPatch } from './patch-export.mjs';
 import { MAX_TEXT_FILE_BYTES, TOOLS, readBoundedFile, scopedPath } from './broker.mjs';
+import { resolvePdfOptions } from './artifact-render.mjs';
 import { createSession } from './session.mjs';
 import { redactDiagnostics, environmentSecrets, classifyProviderZdr } from './privacy.mjs';
 import { classifyModel, MODEL_SORT_MODES } from './model-groups.mjs';
@@ -54,6 +55,8 @@ import { ConversationAutopilotManager, summarizeAutopilot } from './autopilot.mj
 import { handlePrivacyOpsRoutes } from './routes/privacy-ops.mjs';
 import { handleProviderRoutes } from './routes/providers.mjs';
 import { handleImportRoutes } from './routes/import.mjs';
+import { createUpdateManager } from './updates.mjs';
+import { createLocalEngineManager } from './local-engine.mjs';
 
 const projectDir = fileURLToPath(new URL('../',import.meta.url));
 const publicDir = path.join(projectDir,'public');
@@ -94,6 +97,7 @@ const STATIC_FILES = Object.freeze({
   '/mermaid-lite.js': ['mermaid-lite.js', 'text/javascript'],
   '/conclave-stage.js': ['conclave-stage.js', 'text/javascript'],
   '/conclave.js': ['conclave.js', 'text/javascript'],
+  '/split-view.js': ['split-view.js', 'text/javascript'],
   '/northstar.js': ['northstar.js', 'text/javascript'],
   '/loops.js': ['loops.js', 'text/javascript'],
   '/browser-live.js': ['browser-live.js', 'text/javascript'],
@@ -251,6 +255,18 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   autopilot.init();
   runtime.autopilot = autopilot;
   runtime.broker.autopilot = autopilot;
+  const updateManager = createUpdateManager({
+    dataDir,
+    currentVersion: APP_VERSION,
+    getPrivacy: () => runtime.getPrivacy().settings,
+    initialDelayMs: startScheduler ? 12000 : 0,
+  });
+  await updateManager.start();
+  const localEngine = createLocalEngineManager({
+    dataDir,
+    localProviders,
+    getPrivacy: () => runtime.getPrivacy().settings,
+  });
   const previews = createPreviewRegistry(runtime);
   async function loadSelected(ids) {
     if (Array.isArray(ids) && ids.some(id => isCatalogModel(id) || providers.get(id)?.baseUrl === veniceEndpoint)) await catalog.list();
@@ -296,7 +312,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if (isPreviewGet) {
         const pm = url.pathname.match(/^\/preview\/([a-f0-9]{32})(?:\/(.*))?$/);
         if (!pm) return send(res, 404, { error: 'Unknown preview route.' });
-        return await previews.serve(pm[1], pm[2] || '', res, req.headers.host);
+        return await previews.serve(pm[1], pm[2] || '', res, req.headers.host, url.searchParams);
       }
       if (hasValidVizToken) {
         const vizId = decodeURIComponent(vizGetMatch[1]);
@@ -526,7 +542,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       const routeCtx = {
         req, res, url, readBody, readOptionalBody, send,
-        runtime, northStar, dreams, twin, autopilot, providers, providerSettings, localProviders,
+        runtime, northStar, dreams, twin, autopilot, updateManager, localEngine, providers, providerSettings, localProviders,
         cliConnections, modelCatalog, catalog, serviceStatus, setup, cliDiscovery,
         dataDir, importHomeDir, loadSelected, publicTask, previews, sseClients,
       };
@@ -541,6 +557,58 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if(req.method==='POST' && url.pathname==='/api/preview/session') {
         const body=await readBody(req, 1200 * 1024);
         return send(res,201,await previews.createSession(body));
+      }
+      if(req.method==='POST' && url.pathname==='/api/preview/export') {
+        const body=await readBody(req, 64 * 1024);
+        const token = typeof body.token === 'string' && /^[a-f0-9]{32}$/i.test(body.token) ? body.token : '';
+        const format = body.format === 'png' ? 'png' : 'pdf';
+        if (!token) throw Object.assign(new Error('Valid preview session token required.'), { status: 400, code: 'INVALID_PREVIEW_TOKEN' });
+        const meta = previews.getSessionMeta(token);
+        if (!meta) throw Object.assign(new Error('Preview session expired or not found.'), { status: 404, code: 'PREVIEW_NOT_FOUND' });
+        if (meta.mediaKind === 'pdf') {
+          throw Object.assign(new Error('This preview is already a PDF — use Save to download it directly.'), { status: 400, code: 'ALREADY_PDF' });
+        }
+        if (meta.mediaKind === 'image' && format === 'png') {
+          throw Object.assign(new Error('This preview is already an image — use Save to download it directly.'), { status: 400, code: 'ALREADY_IMAGE' });
+        }
+        const localUrl = meta.mediaKind === 'image' ? `http://${expectedHost}${meta.url}?raw=1` : `http://${expectedHost}${meta.url}`;
+        const ac = new AbortController();
+        const onReqClose = () => { if (!res.writableEnded) ac.abort(); };
+        req.once('close', onReqClose);
+        let rendered;
+        try {
+          rendered = await runtime.broker.browser.renderPreviewUrl(meta.taskId || 'preview', localUrl, {
+            wantPng: format === 'png',
+            wantPdf: format === 'pdf',
+            fullPage: body.fullPage !== false,
+            viewport: body.viewport || { width: 1280, height: 800 },
+            waitMs: body.waitMs ?? 350,
+            pdfOptions: format === 'pdf' ? resolvePdfOptions({
+              paper: body.paper || 'letter',
+              landscape: Boolean(body.landscape),
+              margins: body.margins || 'default',
+              scale: body.scale ?? 1,
+            }) : null,
+            outboundOpts: runtime.outboundOptions(),
+            signal: ac.signal,
+          });
+        } finally {
+          req.off('close', onReqClose);
+        }
+        const buf = format === 'pdf' ? rendered.pdfBuffer : rendered.pngBuffer;
+        if (!buf || !buf.byteLength) {
+          throw Object.assign(new Error(`Failed to render ${format.toUpperCase()} export.`), { status: 500, code: 'EXPORT_FAILED' });
+        }
+        const stem = path.basename(meta.entry || 'artifact', path.extname(meta.entry || '')).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'artifact';
+        const outName = `${stem}.${format}`;
+        res.writeHead(200, {
+          'content-type': format === 'pdf' ? 'application/pdf' : 'image/png',
+          'content-disposition': `attachment; filename="${outName}"`,
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(buf);
+        return;
       }
       if(req.method==='POST' && url.pathname==='/api/attachments/extract') {
         const body=await readBody(req, 8 * 1024 * 1024);
@@ -825,7 +893,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         if (cleaned || req.destroyed || res.destroyed || res.writableEnded) cleanup();
         return;
       }
-      const conclaveMatch = url.pathname.match(/^\/api\/tasks\/([^/]+)\/conclave(?:\/(steer|run))?$/);
+      const conclaveMatch = url.pathname.match(/^\/api\/tasks\/([^/]+)\/conclave(?:\/(steer|run|margin-note|decide|autonomy|endorse))?$/);
       if (conclaveMatch) {
         const id = decodeURIComponent(conclaveMatch[1]);
         const subAction = conclaveMatch[2] || '';
@@ -836,6 +904,30 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
           const body = await readBody(req, 4 * 1024 * 1024);
           const result = await runtime.queueWorkerSteer(id, body.workerId || 'orchestrator', body.message || '');
+          return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
+        }
+        if (req.method === 'POST' && subAction === 'margin-note') {
+          if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
+          const body = await readBody(req, 256 * 1024);
+          const result = await runtime.addConclaveMarginNote(id, body);
+          return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
+        }
+        if (req.method === 'POST' && subAction === 'decide') {
+          if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
+          const body = await readBody(req, 256 * 1024);
+          const result = await runtime.resolveConclaveDecision(id, body);
+          return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
+        }
+        if (req.method === 'POST' && subAction === 'autonomy') {
+          if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
+          const body = await readBody(req, 64 * 1024);
+          const result = runtime.setConclaveAutonomy(id, body.level);
+          return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
+        }
+        if (req.method === 'POST' && subAction === 'endorse') {
+          if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
+          const body = await readBody(req, 64 * 1024);
+          const result = runtime.setConclaveEndorsement(id, body);
           return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
         }
         if (req.method === 'POST' && subAction === 'run') {
@@ -1327,7 +1419,15 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           if(['run','resume','accept'].includes(action))runtime.crew.assertIdle(id);
           if(['run','resume','accept'].includes(action)&&runtime.sourceChanges.busy(id))return send(res,409,{error:'Source changes are still settling.',code:'SOURCE_BUSY'});
           if(action==='run')run(id);
-          else if(action==='resume'){await runtime.resume(id,{increaseBudget:body?.increaseBudget===true,...(Number.isInteger(body?.maxCalls)?{maxCalls:body.maxCalls}:{})});run(id);}
+          else if(action==='resume'){
+            const curBeforeResume = runtime.getTask(id);
+            if (curBeforeResume?.conclaveState && ['waiting_human', 'paused'].includes(curBeforeResume.conclaveState.status)) {
+              runtime.resumeConclaveRun(id);
+            } else {
+              await runtime.resume(id,{increaseBudget:body?.increaseBudget===true,...(Number.isInteger(body?.maxCalls)?{maxCalls:body.maxCalls}:{})});
+              run(id);
+            }
+          }
           else await runtime[action](id);
           return send(res,200,{task:publicTask(runtime.getTask(id),runtime)});
         }
@@ -1410,8 +1510,10 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       server.closeAllConnections?.();
       closePromise=(async()=>{
         try { autopilot.close(); } catch {}
+        try { updateManager.close(); } catch {}
         try { localWhisper.close(); } catch {}
         await Promise.allSettled([
+          Promise.resolve().then(() => localEngine.close()),
           Promise.resolve().then(() => dreams.shutdown()),
           Promise.resolve().then(() => northStar.close()),
           Promise.resolve().then(() => worktrees.close()),

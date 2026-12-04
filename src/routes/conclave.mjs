@@ -13,6 +13,18 @@ export async function handleConclaveRoutes({ req, res, url, readBody, send, runt
     send(res, 200, await runtime.previewConclaveStats(await readBody(req)));
     return true;
   }
+  if (req.method === 'POST' && url.pathname === '/api/conclave/cast') {
+    const body = await readBody(req);
+    const ac = new AbortController();
+    const onClose = () => { if (!res.writableEnded) ac.abort(); };
+    res.on?.('close', onClose);
+    try {
+      send(res, 200, await runtime.castConclavePersonas(body, { signal: ac.signal }));
+    } finally {
+      res.off?.('close', onClose);
+    }
+    return true;
+  }
   const rosterDelMatch = req.method === 'DELETE' && url.pathname.match(/^\/api\/conclave\/roster\/([^/]+)$/);
   if (rosterDelMatch) {
     send(res, 200, await runtime.deleteConclaveAgent(decodeURIComponent(rosterDelMatch[1])));
@@ -42,9 +54,13 @@ export async function handleConclaveRoutes({ req, res, url, readBody, send, runt
     if (!taskId) {
       const cleanMission = String(body.mission || '').trim();
       if (!cleanMission) throw Object.assign(new Error('Conclave mission prompt is required.'), { code: 'INVALID_CONCLAVE', status: 400 });
-      const requestedIds = Array.isArray(body.providerIds) && body.providerIds.length
+      const personaProvIds = Array.isArray(body.personas)
+        ? body.personas.map(p => p?.providerId).filter(id => typeof id === 'string' && id.trim())
+        : [];
+      const baseIds = Array.isArray(body.providerIds) && body.providerIds.length
         ? body.providerIds
         : [...runtime._privacyFilteredProviders().values()].filter(p => p.available !== false && !p.closed && p.kind !== 'scripted').map(p => p.id);
+      const requestedIds = [...new Set([...personaProvIds, ...baseIds])];
       if (!requestedIds.length) throw Object.assign(new Error('Connect at least one AI provider in Settings → Models before launching a Conclave.'), { code: 'NO_PROVIDER', status: 400 });
       await loadSelected(requestedIds);
       const title = ((body.formationName ? `${body.formationName}: ` : '✦ Conclave: ') + (cleanMission.slice(0, 56) || 'Multi-Agent Mission')).slice(0, 200);
@@ -55,6 +71,22 @@ export async function handleConclaveRoutes({ req, res, url, readBody, send, runt
       });
       taskId = created.id;
       recordUserMessage = false;
+    } else if (Array.isArray(body.personas) && body.personas.length) {
+      // Honor explicit per-card model choices on existing chats by validating & unioning them into the task's route
+      const allowedProviders = runtime._privacyFilteredProviders();
+      const explicitIds = [...new Set(
+        body.personas
+          .map(p => (typeof p?.providerId === 'string' ? p.providerId.trim() : ''))
+          .filter(pid => pid && allowedProviders.has(pid))
+      )];
+      if (explicitIds.length) {
+        await loadSelected(explicitIds);
+        runtime.store.updateTask(taskId, current => {
+          const merged = [...new Set([...(Array.isArray(current.providers) ? current.providers : []), ...explicitIds])];
+          current.providers = merged;
+          return current;
+        });
+      }
     }
     const started = runtime.startConclaveRun(taskId, body, { recordUserMessage });
     send(res, 202, { ok: true, task: publicTask(started.task, runtime), mode: started.mode, agents: started.agents, conclave: runtime.getConclaveState(taskId) });

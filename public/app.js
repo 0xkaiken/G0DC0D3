@@ -396,6 +396,7 @@ function syncWorkspaceContext(taskOverride = undefined) {
   if (!selectedId) {
     setText('#workspace-context', hasWorkspace && pendingProject?.name ? pendingProject.name : 'GODMODƎ');
     setText('#workspace-subcontext', hasWorkspace ? 'Project workspace' : 'New chat');
+    $('.header-context')?.classList.toggle('is-plain-chat', !hasWorkspace);
   }
   renderComposer();
 }
@@ -903,8 +904,15 @@ function renderComposer() {
   const preferred = providerById(newConversationProviders()[0]);
   const race = task ? task.answerRace : RecoveryUI.preferences().answerRace;
   const pendingNextId = task && Array.isArray(task.pendingProviders) && task.pendingProviders.length ? task.pendingProviders[0] : null;
-  const currentModelLabel = task ? providerById(task.providerId)?.label || task.providerId || preferred?.label || 'Auto' : preferred?.label || 'Connect model';
-  const pendingNextLabel = pendingNextId ? (providerById(pendingNextId)?.label || pendingNextId) : '';
+  const cleanModel = (p, fallback) => {
+    const raw = p ? (p.label || p.model || p.id) : fallback;
+    if (!raw || raw === 'Auto' || raw === 'Connect model') return raw;
+    return typeof window.formatCleanModelName === 'function' ? window.formatCleanModelName(p || raw) : raw;
+  };
+  const currentModelLabel = task
+    ? cleanModel(providerById(task.providerId), task.providerId || cleanModel(preferred, 'Auto'))
+    : cleanModel(preferred, 'Connect model');
+  const pendingNextLabel = pendingNextId ? cleanModel(providerById(pendingNextId), pendingNextId) : '';
   const activeModelObj = race
     ? 'conclave'
     : pendingNextId
@@ -1005,16 +1013,62 @@ function renderRecoveryControl(task, loading = false) {
   setVisible('#composer-race', !task || task.workspaceKind === 'conversation');
   $('#composer-race').classList.toggle('race-enabled', ultraOn);
   const arenaN = racing?.models?.length || state.router?.arenaSize || ultraRouterData?.settings?.arenaSize || 3;
-  const raceLabel = routerMode === 'auto_route' && !racing
-    ? 'Ultra-Plinian · Auto'
-    : routerMode === 'auto_arena' && !racing
-      ? `Ultra-Plinian · Conclave ${arenaN}×`
-      : racing
-        ? `Ultra-Plinian · Custom ${arenaN}×`
+  const allowUltra = !task || task.workspaceKind === 'conversation';
+  const activeUltraForm = !allowUltra
+    ? 'off'
+    : (racing ? 'manual_arena' : (routerMode === 'auto_route' || routerMode === 'auto_arena' ? routerMode : 'off'));
+  const raceLabel = activeUltraForm === 'auto_route'
+    ? '✦ Auto-Route'
+    : activeUltraForm === 'auto_arena'
+      ? `⚡ Conclave ${arenaN}×`
+      : activeUltraForm === 'manual_arena'
+        ? `◈ Custom ${arenaN}×`
         : 'Ultra-Plinian';
   const raceLabelEl = $('#composer-race-label');
   if (raceLabelEl) raceLabelEl.textContent = raceLabel;
   else $('#composer-race').textContent = `${raceLabel} ⌄`;
+  const composerFormEl = $('#composer-form');
+  if (composerFormEl) {
+    if (activeUltraForm === 'off') composerFormEl.removeAttribute('data-ultra-mode');
+    else composerFormEl.setAttribute('data-ultra-mode', activeUltraForm);
+  }
+  const raceDisabled = loading || Boolean(task?.draining) || ACTIVE.has(task?.status);
+  const ultraStripEl = $('#ultra-mode-strip');
+  if (ultraStripEl) {
+    ultraStripEl.disabled = raceDisabled;
+    if (activeUltraForm === 'off') {
+      ultraStripEl.classList.add('hidden');
+      ultraStripEl.innerHTML = '';
+      delete ultraStripEl.dataset.lastHtml;
+    } else {
+      const metaMode = state.router?.metacognition || 'smart';
+      const metaBadge = metaMode === 'auto_forge' ? '<span class="ultra-strip-pill">Auto-Forge</span>' : '';
+      let leftHtml = '';
+      let rightHtml = '';
+      if (activeUltraForm === 'auto_route') {
+        leftHtml = '<span class="ultra-strip-sigil" aria-hidden="true">✦</span><span class="ultra-strip-title">ULTRA-PLINIAN</span><span class="ultra-strip-sep" aria-hidden="true">·</span><span class="ultra-strip-mode">Auto-Route</span>';
+        rightHtml = `${metaBadge}<span class="ultra-strip-detail">Live Elo routing</span>`;
+      } else if (activeUltraForm === 'auto_arena') {
+        const pips = Array.from({ length: arenaN }, () => '<span class="ultra-pip" aria-hidden="true"></span>').join('');
+        leftHtml = `<span class="ultra-strip-sigil" aria-hidden="true">⚡</span><span class="ultra-strip-title">ULTRA-PLINIAN</span><span class="ultra-strip-sep" aria-hidden="true">·</span><span class="ultra-strip-mode">${arenaN}× Conclave Race</span>`;
+        rightHtml = `${metaBadge}<span class="ultra-strip-pips" aria-hidden="true">${pips}<span class="ultra-strip-arrow">→</span><span class="ultra-strip-judge">◈ Judge</span></span>`;
+      } else {
+        const writerIds = Array.isArray(racing?.models) ? racing.models : [];
+        const icons = writerIds.slice(0, 4).map(id => {
+          const p = providerById(id) || id;
+          return window.G0DModelIcons ? `<span class="ultra-writer-ico">${window.G0DModelIcons.svg(p, { size: 12 })}</span>` : '<span class="ultra-pip"></span>';
+        }).join('');
+        leftHtml = `<span class="ultra-strip-sigil" aria-hidden="true">◈</span><span class="ultra-strip-title">ULTRA-PLINIAN</span><span class="ultra-strip-sep" aria-hidden="true">·</span><span class="ultra-strip-mode">Custom ${writerIds.length || arenaN}×</span>`;
+        rightHtml = `${metaBadge}<span class="ultra-strip-pips">${icons}<span class="ultra-strip-arrow" aria-hidden="true">→</span><span class="ultra-strip-judge">◈ Judge</span></span>`;
+      }
+      const nextHtml = `<span class="ultra-strip-left">${leftHtml}</span><span class="ultra-strip-right">${rightHtml}</span>`;
+      if (ultraStripEl.dataset.lastHtml !== nextHtml) {
+        ultraStripEl.dataset.lastHtml = nextHtml;
+        ultraStripEl.innerHTML = nextHtml;
+      }
+      ultraStripEl.classList.remove('hidden');
+    }
+  }
   $('#composer-race').title = routerMode === 'auto_route' && !racing
     ? 'Ultra-Plinian Auto-Route · Click to switch mode'
     : ultraOn
@@ -1385,7 +1439,7 @@ function renderTimersBanner(task) {
     const rem = formatTimerCountdown(t.nextFireAt);
     const iter = t.mode === 'interval' ? ` (${t.iteration || 0}/${t.maxIterations || 20})` : '';
     return `<span class="timer-pill" data-timer-id="${escapeHTML(t.timerId)}" data-next-fire="${escapeHTML(t.nextFireAt)}" title="${escapeHTML(t.prompt || '')}">`
-      + `<span class="timer-pill-label">⏱ ${escapeHTML(t.label || 'Timer')}${escapeHTML(iter)}</span>`
+      + `<span class="timer-pill-label">◷ ${escapeHTML(t.label || 'Timer')}${escapeHTML(iter)}</span>`
       + `<span class="timer-pill-countdown">${escapeHTML(rem)}</span>`
       + `<button type="button" class="timer-pill-cancel" data-cancel-timer="${escapeHTML(t.timerId)}" aria-label="Cancel timer">×</button>`
       + `</span>`;
@@ -1545,11 +1599,11 @@ function renderTodoStrip(task) {
 
 const HOME_DASH_KEY = 'g0dc0d3.homeWidgets.v1';
 const HOME_DASH_PRESETS = [
-  { id: 'weather', title: 'Weather', icon: '⛅' },
+  { id: 'weather', title: 'Weather', icon: '☀' },
   { id: 'clock', title: 'Clock', icon: '◷' },
   { id: 'calendar', title: 'Calendar', icon: '▦' },
   { id: 'checklist', title: 'Tasks', icon: '✓' },
-  { id: 'focus', title: 'Focus Sprint', icon: '⏱' },
+  { id: 'focus', title: 'Focus Sprint', icon: '◴' },
   { id: 'markets', title: 'Markets', icon: '↗' },
   { id: 'scratchpad', title: 'Scratchpad', icon: '✎' },
   { id: 'fleet', title: 'Active Fleet', icon: '◈' },
@@ -1953,7 +2007,7 @@ function renderRichInteractiveCard(cw, isPreset = false) {
     const secs = String(Math.floor((totalMs % 60000) / 1000)).padStart(2, '0');
     const tenths = String(Math.floor((totalMs % 1000) / 100));
     return `<div class="welcome-dash-card is-rich" data-dash-card="${escapeHTML(id)}" data-dash-kind="stopwatch">`
-      + `<div class="wd-rich-head"><span class="wd-rich-title"><span aria-hidden="true">⏲</span><span>${escapeHTML(cw.title)}</span></span><span class="wd-rich-actions"><button type="button" class="wd-mini-btn${st.running ? ' is-active' : ''}" data-wd-sw="${escapeHTML(id)}" data-wd-sw-act="toggle">${st.running ? 'Pause' : 'Start'}</button><button type="button" class="wd-mini-btn" data-wd-sw="${escapeHTML(id)}" data-wd-sw-act="reset">↺</button></span></div>`
+      + `<div class="wd-rich-head"><span class="wd-rich-title"><span aria-hidden="true">◷</span><span>${escapeHTML(cw.title)}</span></span><span class="wd-rich-actions"><button type="button" class="wd-mini-btn${st.running ? ' is-active' : ''}" data-wd-sw="${escapeHTML(id)}" data-wd-sw-act="toggle">${st.running ? 'Pause' : 'Start'}</button><button type="button" class="wd-mini-btn" data-wd-sw="${escapeHTML(id)}" data-wd-sw-act="reset">↺</button></span></div>`
       + `<span class="welcome-dash-card-val">${mins}:${secs}.${tenths}</span>`
       + `<span class="wd-sub-muted">${escapeHTML(st.lap || (st.running ? 'Running…' : 'Ready'))}</span>${rmBtn}</div>`;
   }
@@ -2019,7 +2073,7 @@ function renderHomeDashCardData(id) {
     const st = getHomeDashTimer('preset-focus');
     const mm = String(Math.floor(st.remaining / 60)).padStart(2, '0');
     const ss = String(st.remaining % 60).padStart(2, '0');
-    return { id, title: 'Focus Sprint', icon: '⏱', value: `${mm}:${ss}`, sub: st.running ? 'Running · click to pause' : 'Click to start · dbl-click reset' };
+    return { id, title: 'Focus Sprint', icon: '◴', value: `${mm}:${ss}`, sub: st.running ? 'Running · click to pause' : 'Click to start · dbl-click reset' };
   }
   if (id === 'smoke') {
     return { id, title: 'Quick !SMOKE', icon: '⚡', value: 'Run Gauntlet', sub: '5-layer verification sweep' };
@@ -2106,7 +2160,7 @@ function renderHomeDashboard({ tickOnly = false } = {}) {
   for (const pid of homeDashState.presets) {
     const key = `preset:${pid}`;
     if (pid === 'weather') {
-      renderedByKey.set(key, renderRichLiveCard('weather', 'Weather', '⛅', 'weather', homeDashState.presetWeather || { city: 'San Francisco', unit: 'F' }, true));
+      renderedByKey.set(key, renderRichLiveCard('weather', 'Weather', '☀', 'weather', homeDashState.presetWeather || { city: 'San Francisco', unit: 'F' }, true));
       continue;
     }
     if (pid === 'markets') {

@@ -102,7 +102,7 @@ function conversationMessage({ role, text, time, provider, providerObj, key, raw
         window.__lazyFileBodies.set(fKey, f.content);
         if (window.__lazyFileBodies.size > 200) window.__lazyFileBodies.delete(window.__lazyFileBodies.keys().next().value);
         const isOpen = openDetails.has(fKey);
-        return `<details class="message-long message-file-attachment" data-disclosure="${escapeHTML(fKey)}" data-lazy-file-disclosure="${escapeHTML(fKey)}" ${isOpen ? 'open' : ''}><summary><span class="message-preview">📄 ${escapeHTML(f.name)}</span><span class="message-expand-label">${escapeHTML(f.info)}</span></summary><pre class="message-full message-file-body" tabindex="0" role="region" aria-label="${escapeHTML(f.name)}">${isOpen ? escapeHTML(f.content) : ''}</pre></details>`;
+        return `<details class="message-long message-file-attachment" data-disclosure="${escapeHTML(fKey)}" data-lazy-file-disclosure="${escapeHTML(fKey)}" ${isOpen ? 'open' : ''}><summary><span class="message-preview">▤ ${escapeHTML(f.name)}</span><span class="message-expand-label">${escapeHTML(f.info)}</span></summary><pre class="message-full message-file-body" tabindex="0" role="region" aria-label="${escapeHTML(f.name)}">${isOpen ? escapeHTML(f.content) : ''}</pre></details>`;
       }).join('')}</div>`
     : '';
   if (long) {
@@ -121,7 +121,7 @@ function conversationMessage({ role, text, time, provider, providerObj, key, raw
     : '';
   const crownedByRace = selectedData?.task?.crownedRaces || {};
   const crownedForThisRace = score?.raceId ? (crownedByRace[score.raceId]?.winnerId || score.crownedWinnerId || null) : (score?.crownedWinnerId || null);
-  const scorecard = score ? `<details class="race-scorecard" data-disclosure="${escapeHTML(scoreKey)}" ${openDetails.has(scoreKey)?'open':''}><summary>${scoreTitle}</summary>${score.note ? `<p>${escapeHTML(score.note)}</p>` : `<p>Tastemaker Judge · ${escapeHTML(providerById(score.judgeId)?.label || score.judgeId)}</p>`}${(score.grades || []).map(g=>{ const isCrowned = crownedForThisRace === g.providerId; return `<div class="scorecard-contender-row"><div class="scorecard-contender-top"><strong>${modelBrandSvg(g.providerId, 12)}<span>${escapeHTML(providerById(g.providerId)?.label || g.providerId)} · ${escapeHTML(g.total)}/15${g.providerId===score.winnerId?' · ♛ winner':''}</span></strong><button type="button" class="button button-quiet race-crown-inline" data-inline-crown="${escapeHTML(g.providerId)}" data-inline-race-id="${escapeHTML(score.raceId || '')}"${isCrowned ? ' disabled' : ''} title="Crown this answer as your pick (+local Elo)">${isCrowned ? '👑 Crowned' : '👑 Crown'}</button></div><small>Fidelity ${escapeHTML(g.fidelity)} · Completeness ${escapeHTML(g.completeness)} · Clarity ${escapeHTML(g.clarity)}</small><p>${escapeHTML(g.reason)}</p></div>`; }).join('')}${scoreOutcomes}</details>` : '';
+  const scorecard = score ? `<details class="race-scorecard" data-disclosure="${escapeHTML(scoreKey)}" ${openDetails.has(scoreKey)?'open':''}><summary>${scoreTitle}</summary>${score.note ? `<p>${escapeHTML(score.note)}</p>` : `<p>Tastemaker Judge · ${escapeHTML(providerById(score.judgeId)?.label || score.judgeId)}</p>`}${(score.grades || []).map(g=>{ const isCrowned = crownedForThisRace === g.providerId; return `<div class="scorecard-contender-row"><div class="scorecard-contender-top"><strong>${modelBrandSvg(g.providerId, 12)}<span>${escapeHTML(providerById(g.providerId)?.label || g.providerId)} · ${escapeHTML(g.total)}/15${g.providerId===score.winnerId?' · ♛ winner':''}</span></strong><button type="button" class="button button-quiet race-crown-inline" data-inline-crown="${escapeHTML(g.providerId)}" data-inline-race-id="${escapeHTML(score.raceId || '')}"${isCrowned ? ' disabled' : ''} title="Crown this answer as your pick (+local Elo)">${isCrowned ? '♛ Crowned' : '♛ Crown'}</button></div><small>Fidelity ${escapeHTML(g.fidelity)} · Completeness ${escapeHTML(g.completeness)} · Clarity ${escapeHTML(g.clarity)}</small><p>${escapeHTML(g.reason)}</p></div>`; }).join('')}${scoreOutcomes}</details>` : '';
   let copyAttr = '';
   if (text) {
     if (String(text).length <= 4000) {
@@ -883,7 +883,8 @@ function renderTimeline(events, total, task) {
     const turnAnchorTime = liveTurnAnchor(task, fullTurnEvents, existingElapsedEl);
     const elapsedSec = Math.max(0, Math.floor((Date.now() - turnAnchorTime) / 1000));
     const elapsedLabel = elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s` : `${elapsedSec}s`;
-    const liveCoreHtml = `<div class="live-work-head"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span>${latestStepInline}</span><div class="live-rail-head-right">${recoveryChipHtml}${stepCountChip}<span class="live-work-elapsed" data-conversation-turn="${escapeHTML(`${task.id}:${task.contractVersion || 1}`)}" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" aria-label="Visualize live activity" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}`;
+    const phaseKind = phase === 'Thinking' ? 'thinking' : (phase === 'Responding' ? 'responding' : 'tool');
+    const liveCoreHtml = `<div class="live-work-head" data-phase="${phaseKind}"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span>${latestStepInline}</span><div class="live-rail-head-right">${recoveryChipHtml}${stepCountChip}<span class="live-work-elapsed" data-conversation-turn="${escapeHTML(`${task.id}:${task.contractVersion || 1}`)}" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" aria-label="Visualize live activity" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}`;
     messages.__liveCoreHtml = liveCoreHtml;
     messages.__liveActive = true;
   } else if (task.draining) {
@@ -1412,7 +1413,7 @@ function formatPrSummaryMarkdown(task, diff, statsByPath) {
   if (task?.verification?.checks?.length) {
     lines.push('', '### Verification');
     for (const c of task.verification.checks) {
-      lines.push(`- ${c.status === 'pass' ? '✅' : c.status === 'fail' ? '❌' : '⚪'} ${c.name}${c.detail ? ` — ${String(c.detail).slice(0, 160)}` : ''}`);
+      lines.push(`- ${c.status === 'pass' ? '✓' : c.status === 'fail' ? '✗' : '○'} ${c.name}${c.detail ? ` — ${String(c.detail).slice(0, 160)}` : ''}`);
     }
   }
   return lines.join('\n');

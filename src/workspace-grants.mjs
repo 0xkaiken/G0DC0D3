@@ -288,19 +288,30 @@ export function parseArtifactsRef(rawPath) {
 
 export async function resolveTaskArtifactsDir(task, dataDir = null, { create = false } = {}) {
   const safeId = String(task?.id || '').replace(/[^a-zA-Z0-9._-]/g, '');
-  const baseDir = task?.artifactsDir || (dataDir && safeId ? path.join(dataDir, 'artifacts', safeId) : null);
+  if (!task?.artifactsDir && (!safeId || safeId === '.' || safeId === '..')) return null;
+  const baseDir = task?.artifactsDir || (dataDir ? path.join(dataDir, 'artifacts', safeId) : null);
   if (!baseDir) return null;
   if (create) {
-    await fs.mkdir(baseDir, { recursive: true, mode: 0o700 });
-  } else {
     try {
-      const st = await fs.lstat(baseDir);
-      if (!st.isDirectory() || st.isSymbolicLink()) return null;
-    } catch {
-      return null;
+      const existing = await fs.lstat(baseDir);
+      if (existing.isSymbolicLink() || !existing.isDirectory()) return null;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') return null;
+      await fs.mkdir(baseDir, { recursive: true, mode: 0o700 });
     }
   }
-  return fs.realpath(baseDir);
+  try {
+    const st = await fs.lstat(baseDir);
+    if (!st.isDirectory() || st.isSymbolicLink()) return null;
+  } catch {
+    return null;
+  }
+  const realBase = await fs.realpath(baseDir);
+  if (!task?.artifactsDir && dataDir) {
+    const realDataDir = await fs.realpath(dataDir).catch(() => path.resolve(dataDir));
+    if (!realBase.startsWith(realDataDir + path.sep)) return null;
+  }
+  return realBase;
 }
 
 export function expandHomePath(rawPath) {

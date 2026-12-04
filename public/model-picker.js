@@ -342,8 +342,8 @@ function positionModelPicker() {
   if (!dialog.open) return;
   const anchor = pickerReturnFocus?.getBoundingClientRect();
   const inSettings = $('#settings-dialog').open;
-  dialog.style.width = `${Math.min(400, window.innerWidth - 24)}px`;
-  dialog.style.maxHeight = `${Math.min(510, window.innerHeight - 32)}px`;
+  dialog.style.width = `${Math.min(480, window.innerWidth - 24)}px`;
+  dialog.style.maxHeight = `${Math.min(560, window.innerHeight - 32)}px`;
   const left = inSettings || !anchor ? (window.innerWidth - dialog.offsetWidth) / 2 : anchor.left;
   const top = inSettings || !anchor ? (window.innerHeight - dialog.offsetHeight) / 2 : anchor.top - dialog.offsetHeight - 8;
   dialog.style.left = `${Math.max(12, Math.min(left, window.innerWidth - dialog.offsetWidth - 12))}px`;
@@ -359,6 +359,101 @@ function highlightPickerModel(index, scroll = false) {
   else $('#model-picker-search').removeAttribute('aria-activedescendant');
   if (scroll) row?.scrollIntoView({block:'nearest'});
 }
+
+const CLEAN_MODEL_VENDOR_PREFIX = /^(?:google|openai|anthropic|x-ai|xai|meta-llama|meta|deepseek|qwen|mistralai|mistral|nousresearch|moonshotai|z-ai|minimax|cohere|perplexity|nvidia|allenai|microsoft|alibaba|bytedance|stepfun|xiaomi|baidu)\//i;
+const CLEAN_MODEL_PROVIDER_SUFFIX = /\s*·\s*(?:(?:Google|OpenAI|Anthropic|Meta|GitHub)\s+)?(?:Antigravity|OpenRouter|Venice|Codex|Claude Code|Claude|Gemini API|Gemini|OpenAI API|OpenAI|Anthropic API|Anthropic|xAI|Grok|Meta AI|Nous|Copilot|Ollama|LM Studio|Local|llama\.cpp|MLX|vLLM).*$/i;
+const CLEAN_MODEL_EFFORT_SUFFIX = /-(xhigh|high|medium|low|minimal)$/i;
+const CLEAN_MODEL_TOKEN_MAP = Object.freeze({
+  gpt: 'GPT',
+  o1: 'o1',
+  o3: 'o3',
+  o4: 'o4',
+  r1: 'R1',
+  v2: 'V2',
+  v3: 'V3',
+  v4: 'V4',
+  glm: 'GLM',
+  deepseek: 'DeepSeek',
+  minimax: 'MiniMax',
+  codestral: 'Codestral',
+  devstral: 'Devstral',
+  qwen: 'Qwen',
+  qwen2: 'Qwen 2',
+  qwen3: 'Qwen 3',
+  llama: 'Llama',
+  gemini: 'Gemini',
+  claude: 'Claude',
+  grok: 'Grok',
+  hermes: 'Hermes',
+  kimi: 'Kimi',
+  mistral: 'Mistral',
+  moe: 'MoE',
+  it: 'IT',
+  fp8: 'FP8',
+  gguf: 'GGUF',
+  xhigh: 'xHigh',
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
+  minimal: 'Minimal',
+});
+
+function formatCleanModelName(input) {
+  const rawLabel = typeof input === 'string'
+    ? input
+    : (input?.label || input?.model || input?.id || '');
+  let s = String(rawLabel || '').trim();
+  if (!s) return '';
+  if (/·\s*CLI default$/i.test(s)) return s.replace(/\s*·\s*CLI default$/i, ' (Default)');
+  s = s.replace(CLEAN_MODEL_PROVIDER_SUFFIX, '').trim();
+  // Strip redundant provider prefix on raw IDs like "openrouter:google/gemini-4-neon" (never strip Ollama tags like "qwen3:32b")
+  const knownIdPrefix = /^(?:openrouter|venice-catalog|venice|openai|anthropic|xai|gemini|meta|nous|ollama|local-engine|local|codex-cli|claude-code|antigravity-cli|antigravity|gemini-cli|copilot-cli|grok-cli):/i;
+  if (knownIdPrefix.test(s) && !/\s/.test(s)) {
+    s = s.replace(knownIdPrefix, '');
+  }
+  s = s.replace(CLEAN_MODEL_VENDOR_PREFIX, '').trim();
+  // Normalize Ollama-style colon tags ("qwen3:32b" -> "qwen3-32b") while stripping ":latest"
+  if (!/\s/.test(s) && s.includes(':')) {
+    s = s.replace(/:latest$/i, '').replace(/:/g, '-');
+  }
+  // Already a clean human-formatted name (e.g. Venice "Gemini 4 Neon", "GPT-6.2 Astra Pro")
+  if (/\s/.test(s) && /[A-Z]/.test(s) && !/^[a-z0-9._-]+\s+\(/.test(s)) {
+    return s;
+  }
+  // Extract optional trailing effort suffix (-high, -xhigh, -medium, -low)
+  let effortLabel = '';
+  const effMatch = CLEAN_MODEL_EFFORT_SUFFIX.exec(s);
+  if (effMatch) {
+    effortLabel = CLEAN_MODEL_TOKEN_MAP[effMatch[1].toLowerCase()] || effMatch[1];
+    s = s.slice(0, effMatch.index);
+  }
+  // Normalize hyphenated minor versions like "opus-5-5" or "gemini-2-5-pro" -> "5.5", "2.5"
+  s = s.replace(/(?<=[a-z]-)(\d)-(\d)(?=$|-)/gi, '$1.$2');
+  const tokens = s.split(/[-_]+/).filter(Boolean);
+  if (!tokens.length) return rawLabel;
+  const formatted = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    const lower = t.toLowerCase();
+    if (CLEAN_MODEL_TOKEN_MAP[lower]) {
+      formatted.push(CLEAN_MODEL_TOKEN_MAP[lower]);
+    } else if (/^qwen(\d+(?:\.\d+)?)$/i.test(t)) {
+      formatted.push(`Qwen ${t.slice(4)}`);
+    } else if (/^(\d+(?:\.\d+)?)(b|k|m)$/i.test(t)) {
+      formatted.push(t.toUpperCase());
+    } else if (/^a\d+b$/i.test(t)) {
+      formatted.push(t.toUpperCase());
+    } else if (/^\d/.test(t)) {
+      formatted.push(t);
+    } else {
+      formatted.push(t.charAt(0).toUpperCase() + t.slice(1));
+    }
+  }
+  let out = formatted.join(' ').replace(/\bGPT (\d)/g, 'GPT-$1');
+  if (effortLabel) out = `${out} (${effortLabel})`;
+  return out;
+}
+window.formatCleanModelName = formatCleanModelName;
 
 function modelMetaById(id) {
   if (!id || !Array.isArray(state.modelGroups)) return null;
@@ -509,7 +604,7 @@ function renderModelPicker() {
   const maxVisible = 80;
   pickerModels = matched.slice(0, maxVisible);
   const lock = modelSelectionLock(task);
-  setText('#model-picker-scope', `${task ? 'This chat' : 'New chats'} · ${prioMode === 'godmode' ? '⚡ GODMODƎ' : '◈ Regular'}`);
+  setText('#model-picker-scope', `${task ? 'This chat' : 'New chats'} · ${prioMode === 'godmode' ? '✦ GODMODƎ' : '◈ Regular'}`);
   setText('#model-picker-count', pickerLoading ? 'Loading…' : `${totalMatches} ${totalMatches === 1 ? 'model' : 'models'}`);
   const race = task ? task.answerRace : RecoveryUI.preferences().answerRace;
   const activeNote = isTaskActive
@@ -517,9 +612,14 @@ function renderModelPicker() {
         ? `Queued for your next message: ${providerById(pendingNext)?.label || pendingNext}. Current turn finishes on ${providerById(task.providerId)?.label || task.providerId}.`
         : 'Response in progress — pick a model for your next message.')
     : null;
-  setText('#model-picker-note', lock || activeNote || (race ? 'Ultra-Plinian is on. This selects the model used when comparison is off.' : task ? 'Select a model for your next message.' : 'Select the default for new chats.'));
+  const noteText = lock || activeNote || (race ? 'Ultra-Plinian is on · fallback model when race is off.' : '');
+  const noteEl = $('#model-picker-note');
+  if (noteEl) {
+    noteEl.textContent = noteText;
+    noteEl.classList.toggle('hidden', !noteText);
+  }
   const rowsHtml = pickerModels.map((p,i) => {
-    const name = p.label || p.model || p.id;
+    const name = formatCleanModelName(p) || p.label || p.model || p.id;
     const isOr = p.id?.startsWith('openrouter:') || p.catalogProvider === 'openrouter';
     const isOpenAi = p.id?.startsWith('openai:') || p.catalogProvider === 'openai';
     const isAnthropic = p.id?.startsWith('anthropic:') || p.catalogProvider === 'anthropic';
@@ -538,15 +638,16 @@ function renderModelPicker() {
     const meta = metaOf(p);
     const ineligibleReason = modelEligibilityReason(p, task);
     const airgapBlocked = ineligibleReason === 'Airgap blocked';
+    const cleanZdr = meta?.zdr?.label && !/custom endpoint/i.test(meta.zdr.label) ? meta.zdr.label : '';
     const rawDetail = [
       connection,
       airgapBlocked ? 'Airgap blocked' : '',
       !airgapBlocked ? ineligibleReason : '',
       p.customSlug ? 'Add custom OpenRouter model' : '',
-      meta?.tier ? `Est. ${meta.tier}·${meta.intelligence}` : '',
+      meta?.tier ? `${meta.tier}·${meta.intelligence}` : '',
       meta?.priceLabel || formatOpenRouterPrice(p.pricing) || '',
       meta?.contextLabel || formatOpenRouterContext(p.contextWindow) || '',
-      meta?.zdr?.label || '',
+      cleanZdr,
       isTaskActive && pendingNext && p.id === task.providerId ? 'Running now' : '',
       isTaskActive && pendingNext && p.id === pendingNext ? 'Queued next' : '',
       recentModels.includes(p.id) && p.id !== selected ? 'Recent' : ''

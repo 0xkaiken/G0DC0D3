@@ -132,13 +132,14 @@ document.addEventListener('click', (event) => {
   }
   const restoreCp = event.target.closest('[data-restore-checkpoint]');
   if (restoreCp && selectedData?.task) {
+    const task = selectedData.task;
     const hash = restoreCp.dataset.restoreCheckpoint;
     confirmModal({
       title: 'Restore Git checkpoint?',
       message: `This runs git reset --hard and git clean -fd to ${hash.slice(0, 8)}, discarding later commits and uncommitted workspace edits.`,
       confirmLabel: 'Restore checkpoint',
       danger: true,
-    }).then(ok => { if (ok && selectedData?.task) restoreCheckpointAction(selectedData.task, hash); });
+    }).then(ok => { if (ok && selectedData?.task?.id === task.id) restoreCheckpointAction(task, hash); });
     return;
   }
   const commitToggle = event.target.closest('[data-commit-toggle]');
@@ -287,7 +288,7 @@ document.addEventListener('click', (event) => {
         message: 'This resets workspace files to the previous git checkpoint and discards uncommitted edits.',
         confirmLabel: 'Undo checkpoint',
         danger: true,
-      }).then(ok => { if (ok) rewindTaskAction(task, 1); });
+      }).then(ok => { if (ok && selectedData?.task?.id === task.id) rewindTaskAction(task, 1); });
     }
     else if (task && stripAction.dataset.stripAction === 'fork') forkTaskAction(task);
     else if (task && stripAction.dataset.stripAction === 'save-skill') saveTaskAsSkillAction(task);
@@ -455,8 +456,8 @@ document.addEventListener('click', (event) => {
     }).then(res => {
       const lbl = providerById(winnerId)?.label || winnerId;
       const d = res.delta >= 0 ? `+${res.delta}` : String(res.delta);
-      toast(`👑 Crowned ${lbl} (${d} Elo → ${res.eloAfter} · ${res.tier?.label || 'Ranked'})`);
-      inlineCrown.textContent = `👑 Crowned (${d})`;
+      toast(`♛ Crowned ${lbl} (${d} Elo → ${res.eloAfter} · ${res.tier?.label || 'Ranked'})`);
+      inlineCrown.textContent = `♛ Crowned (${d})`;
       window.G0DConclave?.loadLeaderboard?.();
       window.G0DConclave?.loadSnapshot?.(inlineTaskId);
       if (res.task && selectedData?.task?.id === inlineTaskId) selectedData.task = res.task;
@@ -929,7 +930,7 @@ function renderComposerAttachments() {
     `<span class="attachment-chip" role="listitem"><img class="attachment-thumb" src="${escapeHTML(att.dataUrl)}" alt="${escapeHTML(att.name)}"><span class="attachment-name">${escapeHTML(att.name)}</span><button type="button" class="icon-button attachment-remove" data-remove-attachment="${idx}" aria-label="Remove ${escapeHTML(att.name)}">×</button></span>`
   );
   const fileChips = composerFileAttachments.map((f, idx) =>
-    `<span class="attachment-chip attachment-file-chip" role="listitem"><span class="attachment-file-icon" aria-hidden="true">📄</span><span class="attachment-name" title="${escapeHTML(f.name)}">${escapeHTML(f.name)}</span><span class="attachment-file-size">${escapeHTML(f.meta || '')}</span><button type="button" class="icon-button attachment-remove" data-remove-file-attachment="${idx}" aria-label="Remove ${escapeHTML(f.name)}">×</button></span>`
+    `<span class="attachment-chip attachment-file-chip" role="listitem"><span class="attachment-file-icon" aria-hidden="true">▤</span><span class="attachment-name" title="${escapeHTML(f.name)}">${escapeHTML(f.name)}</span><span class="attachment-file-size">${escapeHTML(f.meta || '')}</span><button type="button" class="icon-button attachment-remove" data-remove-file-attachment="${idx}" aria-label="Remove ${escapeHTML(f.name)}">×</button></span>`
   );
   tray.innerHTML = [...imgChips, ...fileChips].join('');
   renderComposer();
@@ -1403,6 +1404,10 @@ async function toggleUltraPopover(force) {
 }
 
 $('#composer-race').addEventListener('click', event => {
+  event.stopPropagation();
+  toggleUltraPopover();
+});
+$('#ultra-mode-strip')?.addEventListener('click', event => {
   event.stopPropagation();
   toggleUltraPopover();
 });

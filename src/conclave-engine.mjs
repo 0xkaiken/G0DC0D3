@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { discoverSubagents, runSpecialistSubagent } from './subagents.mjs';
 import { checkProviderPrivacyAllowed, DEFAULT_PRIVACY_SETTINGS } from './privacy.mjs';
 import { detectRefusal } from './routing.mjs';
+import { loadBenchmarkMatrix, matchBenchmarkEntry } from './ultra-router.mjs';
+import { providerDomainStats } from './learning.mjs';
 
 export const CONCLAVE_MODES = Object.freeze(['parallel', 'critique', 'debate']);
 
@@ -11,6 +13,340 @@ const MODE_LABELS = Object.freeze({
   debate: 'Council Debate',
 });
 
+const CAST_SIGILS = Object.freeze(['◈', '◇', '⌖', 'λ', 'Δ', '◎', '⌘', '✦']);
+const VALID_BASE_ROLES = new Set(['explore', 'builder', 'designer', 'reviewer', 'analyst', 'strategist', 'uncensored']);
+
+function cleanCastSigil(raw, idx = 0) {
+  const s = String(raw || '').trim();
+  if (s && !/[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F]/u.test(s) && s.length <= 2) return s;
+  return CAST_SIGILS[idx % CAST_SIGILS.length];
+}
+
+function slugifyPersona(name, idx = 0) {
+  const base = String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 28);
+  return base || `specialist-${idx + 1}`;
+}
+
+export function normalizeCustomPersonas(rawPersonas = []) {
+  if (!Array.isArray(rawPersonas)) return [];
+  const seen = new Set();
+  const out = [];
+  for (let i = 0; i < rawPersonas.length && out.length < 4; i++) {
+    const item = rawPersonas[i];
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || item.title || '').trim().slice(0, 64);
+    if (!name) continue;
+    const baseSlug = slugifyPersona(item.slug || name, i);
+    let slug = baseSlug;
+    let suffix = 2;
+    while (seen.has(slug)) {
+      slug = `${baseSlug.slice(0, 24)}-${suffix++}`;
+    }
+    seen.add(slug);
+    const rawBase = String(item.baseRole || item.role || 'analyst').trim().toLowerCase();
+    const baseRole = VALID_BASE_ROLES.has(rawBase) ? rawBase : 'analyst';
+    out.push({
+      slug,
+      name,
+      sigil: cleanCastSigil(item.sigil, i),
+      baseRole,
+      stance: String(item.stance || item.bias || '').trim().slice(0, 220),
+      lens: String(item.lens || item.description || '').trim().slice(0, 220),
+      veto: String(item.veto || item.stopTrigger || '').trim().slice(0, 220),
+      providerId: typeof item.providerId === 'string' && item.providerId.trim() ? item.providerId.trim().slice(0, 128) : null,
+      modelLabel: typeof item.modelLabel === 'string' && item.modelLabel.trim() ? item.modelLabel.trim().slice(0, 96) : null,
+      autoCast: item.autoCast !== false,
+    });
+  }
+  return out;
+}
+
+const HEURISTIC_CAST_PACKS = [
+  {
+    domain: 'audio_creative',
+    match: /\b(synth|synthesizer|audio|webaudio|dsp|shader|webgl|music|daw|sequencer|midi|sound|generative art)\b/i,
+    personas: [
+      { slug: 'dsp-architect', name: 'Audio DSP & Timing Architect', sigil: 'λ', baseRole: 'builder', stance: 'Obsesses over sample-accurate lookahead timing, click-free envelopes, and zero-GC voice pools.', lens: 'WebAudio DSP topology, oversampled waveshaping, numerical stability', veto: 'Clips above 0dBFS, DC-offset feedback runaway, or audible voice-stealing pops' },
+      { slug: 'industrial-shader-designer', name: 'Industrial & Shader Designer', sigil: '◇', baseRole: 'designer', stance: 'Demands Dieter-Rams hardware restraint paired with tactile, 60fps audio-reactive visual craft.', lens: 'Obsidian hardware ergonomics, GLSL ES 3.00 shaders, OLED telemetry clarity', veto: 'Visual clutter, viewport overflow, or uncompiled/laggy shader frames' },
+      { slug: 'adversarial-skeptic', name: 'Adversarial Runtime Skeptic', sigil: '⌖', baseRole: 'reviewer', stance: 'Assumes browsers will betray you: autoplay blocks, key-repeat floods, tab-sleep bursts, and CORS traps.', lens: 'Edge-case hardening, file:// portability, memory & lifecycle hygiene', veto: 'Stuck notes on blur, broken file:// boot, or unguarded NaN AudioParam writes' },
+      { slug: 'musical-tastemaker', name: 'Sound Designer & Tastemaker', sigil: '◎', baseRole: 'strategist', stance: 'Refuses sterile tech demos — every preset must sound like a record within 2 seconds of pressing Play.', lens: 'Harmonic voicing, scale locks, rhythmic groove, musical preset curation', veto: 'Harsh, unmusical default patches or sterile, unplayable controls' },
+    ],
+  },
+  {
+    domain: 'security_redteam',
+    match: /\b(security|threat|attack|exploit|vulnerab|audit|red-?team|pentest|sandbox|auth|csrf|xss|ssrf|zero-?day|blast radius)\b/i,
+    personas: [
+      { slug: 'offensive-pathfinder', name: 'Offensive Attack-Path Hunter', sigil: '⌖', baseRole: 'reviewer', stance: 'Thinks like a patient adversary chaining small misconfigurations into full lateral compromise.', lens: 'Trust boundaries, privilege escalation chains, bypass preconditions', veto: 'Mitigations that leave an unguarded lateral-movement or input-validation bypass' },
+      { slug: 'defense-architect', name: 'Zero-Trust Defense Architect', sigil: '◈', baseRole: 'builder', stance: 'Designs minimal, enforceable choke points that collapse blast radius without breaking developer velocity.', lens: 'Defense-in-depth invariants, least privilege, deterministic guards', veto: 'Security theater, brittle regex blocklists, or unverified policy assumptions' },
+      { slug: 'forensic-verifier', name: 'Evidence & Proof Verifier', sigil: 'λ', baseRole: 'explore', stance: 'Demands exact file:line proof, reproducible PoCs, and concrete test regressions for every claim.', lens: 'Codebase call-graph tracing, threat modeling rigor, automated regression tests', veto: 'Speculative vulnerabilities without concrete reachability evidence' },
+      { slug: 'risk-strategist', name: 'Executive Risk Strategist', sigil: 'Δ', baseRole: 'strategist', stance: 'Prioritizes fixes by real exploitability, blast radius, and engineering ROI.', lens: 'Severity ranking, rollout sequencing, residual risk communication', veto: 'Flat laundry lists that bury P0 criticals next to cosmetic nits' },
+    ],
+  },
+  {
+    domain: 'frontend_design',
+    match: /\b(ui|ux|design system|frontend|css|layout|dashboard|visualizer|animation|canvas|component|interface|aesthetic|zen)\b/i,
+    personas: [
+      { slug: 'visual-director', name: 'Editorial & Spatial Art Director', sigil: '◇', baseRole: 'designer', stance: 'Treats every pixel like Swiss print typography: hierarchy, negative space, and calm optical rhythm.', lens: 'Visual hierarchy, color restraint, dark/light contrast, micro-interactions', veto: 'Cramped chrome, competing focal points, or low-contrast muddy palettes' },
+      { slug: 'interaction-engineer', name: 'Interaction & Motion Engineer', sigil: '⌘', baseRole: 'builder', stance: 'Makes interfaces feel physically alive at 60fps with keyboard-first shortcuts and zero layout jank.', lens: 'DOM performance, pointer capture, responsive geometry, accessible states', veto: 'Layout thrash, broken keyboard focus, or clipped controls on compact viewports' },
+      { slug: 'first-time-user-critic', name: 'First-Time Human Skeptic', sigil: '⌖', baseRole: 'reviewer', stance: 'Walks in cold with zero context and ruthlessly flags jargon, hidden controls, and dead ends.', lens: 'Cognitive load, affordance clarity, zero-jargon copy, empty-state polish', veto: 'Cryptic labels, unexplained modes, or mystery-meat icon buttons' },
+      { slug: 'systems-architect', name: 'Frontend Systems Architect', sigil: '◈', baseRole: 'explore', stance: 'Keeps state flow, CSS tokens, and zero-dependency hygiene spotless under the hood.', lens: 'State ownership, token discipline, clean module boundaries', veto: 'Inline style hacks, duplicated state, or brittle DOM coupling' },
+    ],
+  },
+  {
+    domain: 'systems_architecture',
+    match: /\b(architect|distributed|sync|database|sqlite|crdt|protocol|rfc|migration|scale|perf|latency|concurrency|queue|engine|runtime)\b/i,
+    personas: [
+      { slug: 'distributed-formalist', name: 'Distributed Systems Formalist', sigil: '◈', baseRole: 'explore', stance: 'Reasons from state machines, invariants, and failure modes under partial partitions and crashes.', lens: 'Consistency models, idempotency, crash recovery, concurrency bounds', veto: 'Unbounded queues, non-atomic state transitions, or hidden race conditions' },
+      { slug: 'pragmatic-builder', name: 'Pragmatic Systems Builder', sigil: '⌘', baseRole: 'builder', stance: 'Ships the simplest architecture that survives 10× load today with clean rollback paths.', lens: 'Implementation simplicity, operational debuggability, incremental rollout', veto: 'Over-engineered abstractions or big-bang migrations without rollback gates' },
+      { slug: 'chaos-redteamer', name: 'Chaos & Latency Skeptic', sigil: '⌖', baseRole: 'reviewer', stance: 'Injects slow networks, corrupt payloads, OOM spikes, and out-of-order events into every proposal.', lens: 'Tail latency, backpressure, memory leaks, adversarial input stress', veto: 'Happy-path-only designs that silently corrupt state under retries or timeouts' },
+      { slug: 'tradeoff-synthesizer', name: 'RFC & Tradeoff Strategist', sigil: 'Δ', baseRole: 'strategist', stance: 'Forces every disagreement into an explicit, falsifiable tradeoff matrix with concrete milestones.', lens: 'Decision memos, cost/latency budgets, second-order organizational impact', veto: 'Hand-wavy "it depends" conclusions without a decisive recommendation' },
+    ],
+  },
+  {
+    domain: 'quant_research',
+    match: /\b(quant|monte carlo|finance|portfolio|math|model|simulation|forecast|research|benchmark|paper|statistics|eval|ml|ai)\b/i,
+    personas: [
+      { slug: 'quantitative-modeler', name: 'Quantitative & Math Modeler', sigil: 'λ', baseRole: 'analyst', stance: 'Demands explicit distributional assumptions, fat-tail awareness, and reproducible equations.', lens: 'Stochastic modeling, sensitivity analysis, statistical rigor', veto: 'Naive Gaussian assumptions, uncalibrated parameters, or silent data leakage' },
+      { slug: 'empirical-skeptic', name: 'Empirical Falsification Skeptic', sigil: '⌖', baseRole: 'reviewer', stance: 'Hunts survivorship bias, cherry-picked baselines, and confounding variables relentlessly.', lens: 'Experimental design, out-of-sample validation, counterexamples', veto: 'Unverified claims lacking primary numbers, error bars, or failure regimes' },
+      { slug: 'domain-investigator', name: 'Primary-Source Investigator', sigil: '◈', baseRole: 'explore', stance: 'Grounds every claim in concrete evidence, mechanisms, and cross-disciplinary analogues.', lens: 'Literature synthesis, comparative benchmarks, structural mechanisms', veto: 'Generic textbook summaries that miss real-world edge cases' },
+      { slug: 'decision-editor', name: 'Tufte-Grade Brief Editor', sigil: 'Δ', baseRole: 'strategist', stance: 'Distills dense math into crystal-clear tables, actionable thresholds, and executive clarity.', lens: 'Information density, visual clarity, concrete decision triggers', veto: 'Walls of jargon that obscure the actual actionable takeaway' },
+    ],
+  },
+];
+
+const DEFAULT_CAST_PACK = {
+  domain: 'engineering_general',
+  personas: [
+    { slug: 'systems-architect', name: 'First-Principles Architect', sigil: '◈', baseRole: 'explore', stance: 'Maps the whole problem space cleanly and anchors every design choice to verifiable constraints.', lens: 'System boundaries, structural clarity, root-cause diagnosis', veto: 'Band-aid patches that ignore upstream architectural invariants' },
+    { slug: 'craft-builder', name: 'High-Taste Craft Builder', sigil: '⌘', baseRole: 'builder', stance: 'Turns high-level ideas into concrete, clean, zero-fluff implementations and exact diffs.', lens: 'Execution quality, ergonomics, maintainability, testability', veto: 'Abstract hand-waving without concrete, runnable implementation details' },
+    { slug: 'adversarial-skeptic', name: 'Adversarial Edge-Case Skeptic', sigil: '⌖', baseRole: 'reviewer', stance: 'Stress-tests every assumption to find the subtle failure mode everyone else missed.', lens: 'Failure modes, regressions, boundary conditions, verification rigor', veto: 'Unverified happy-path assumptions or silent error swallowing' },
+    { slug: 'product-strategist', name: 'Sharp Product Strategist', sigil: 'Δ', baseRole: 'strategist', stance: 'Keeps the council laser-focused on human value, taste, and decisive tradeoffs.', lens: 'User intuition, prioritization, clarity of final deliverable', veto: 'Bloated scope or deliverables that bury the lead' },
+  ],
+};
+
+export function extractFirstJsonArray(rawText = '') {
+  const src = String(rawText || '');
+  for (let start = 0; start < src.length; start++) {
+    if (src[start] !== '[') continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < src.length; i++) {
+      const ch = src[i];
+      if (inString) {
+        if (escaped) { escaped = false; continue; }
+        if (ch === '\\') { escaped = true; continue; }
+        if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') { inString = true; continue; }
+      if (ch === '[') depth += 1;
+      else if (ch === ']') {
+        depth -= 1;
+        if (depth === 0) {
+          const slice = src.slice(start, i + 1);
+          try {
+            const parsed = JSON.parse(slice);
+            if (Array.isArray(parsed)) return parsed;
+          } catch {}
+          break;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+const ROLE_TO_DOMAIN = Object.freeze({
+  designer: 'frontend_ui',
+  reviewer: 'security_research',
+  analyst: 'math_reasoning',
+  explore: 'long_context',
+  strategist: 'creative_writing',
+  builder: 'swe_coding',
+  uncensored: 'creative_writing',
+});
+
+export function buildHeuristicCast(mission = '', mode = 'parallel', count = 3) {
+  const cleanMission = String(mission || '').trim();
+  const n = Math.max(2, Math.min(4, Number(count) || 3));
+  const matchedPacks = HEURISTIC_CAST_PACKS.filter(p => p.match.test(cleanMission));
+  const packs = matchedPacks.length ? matchedPacks : [DEFAULT_CAST_PACK];
+  const domain = packs.length > 1 ? packs.map(p => p.domain).slice(0, 2).join('+') : packs[0].domain;
+
+  // Interleave top distinct personas across all matched domains so mixed missions get blended specialists
+  const picked = [];
+  const seenSlugs = new Set();
+  for (let tier = 0; tier < 4 && picked.length < n; tier++) {
+    for (const pack of packs) {
+      if (picked.length >= n) break;
+      const cand = pack.personas[tier];
+      if (!cand || seenSlugs.has(cand.slug)) continue;
+      seenSlugs.add(cand.slug);
+      picked.push(cand);
+    }
+  }
+  // In Debate mode, guarantee at least one adversarial reviewer/skeptic in the cast
+  if (mode === 'debate' && !picked.some(p => p.baseRole === 'reviewer')) {
+    const skeptic = packs.flatMap(p => p.personas).find(p => p.baseRole === 'reviewer') || DEFAULT_CAST_PACK.personas[2];
+    if (skeptic && picked.length) picked[picked.length - 1] = skeptic;
+  }
+
+  const personas = picked.slice(0, n).map((p, i) => ({
+    ...p,
+    sigil: cleanCastSigil(p.sigil, i),
+    autoCast: true,
+  }));
+  return { domain, personas };
+}
+
+function listCastEligibleProviders(runtime) {
+  if (!runtime) return [];
+  const privacy = runtime.getPrivacy?.()?.settings || DEFAULT_PRIVACY_SETTINGS;
+  return [...(runtime.providers?.values?.() || [])]
+    .filter(p => p && p.available !== false && !p.closed && p.kind !== 'scripted' && checkProviderPrivacyAllowed(p, privacy).allowed);
+}
+
+function attachBestFitProviders(personas, runtime) {
+  if (!runtime) {
+    return personas.map(p => ({ ...p, primarySpecialty: p.primarySpecialty || ROLE_TO_DOMAIN[p.baseRole] || 'swe_coding' }));
+  }
+  const live = listCastEligibleProviders(runtime);
+  const customBench = runtime.getRouterSettings?.()?.customBenchmarks || {};
+  let matrix = null;
+  try { matrix = loadBenchmarkMatrix(customBench); } catch {}
+  let learning = null;
+  try { learning = runtime.store?.getLearning?.() || null; } catch {}
+
+  const usedIds = new Set();
+  const usedFamilies = new Set();
+  const familyOf = (p) => String(p.id || '').split(':')[0].toLowerCase();
+
+  return personas.map((persona) => {
+    const dom = persona.primarySpecialty || ROLE_TO_DOMAIN[persona.baseRole] || 'swe_coding';
+    if (persona.providerId || !live.length) return { ...persona, primarySpecialty: dom };
+    let best = null;
+    let bestScore = -Infinity;
+    for (const prov of live) {
+      const entry = matrix ? matchBenchmarkEntry(prov, matrix) : null;
+      const domainScore = Number(entry?.domains?.[dom] ?? entry?.overall ?? 70);
+      const localElo = Number(learning ? providerDomainStats(learning, dom, prov.id)?.elo : 1500) || 1500;
+      const eloBonus = Math.max(-10, Math.min(12, (localElo - 1500) / 25));
+      const famBonus = usedFamilies.has(familyOf(prov)) ? 0 : 8;
+      const unusedBonus = usedIds.has(prov.id) ? 0 : 12;
+      const score = domainScore + eloBonus + famBonus + unusedBonus;
+      if (score > bestScore) {
+        bestScore = score;
+        best = prov;
+      }
+    }
+    if (!best) return { ...persona, primarySpecialty: dom };
+    usedIds.add(best.id);
+    usedFamilies.add(familyOf(best));
+    return {
+      ...persona,
+      primarySpecialty: dom,
+      providerId: best.id,
+      modelLabel: best.label || best.model || best.id,
+    };
+  });
+}
+
+function rankCastingCandidates(candidates, runtime) {
+  const customBench = runtime?.getRouterSettings?.()?.customBenchmarks || {};
+  let matrix = null;
+  try { matrix = loadBenchmarkMatrix(customBench); } catch {}
+  return [...candidates].sort((a, b) => {
+    const ea = matrix ? matchBenchmarkEntry(a, matrix) : null;
+    const eb = matrix ? matchBenchmarkEntry(b, matrix) : null;
+    const sa = Number(ea?.speed ?? 75) + Number(ea?.domains?.swe_coding ?? ea?.overall ?? 70) * 0.45;
+    const sb = Number(eb?.speed ?? 75) + Number(eb?.domains?.swe_coding ?? eb?.overall ?? 70) * 0.45;
+    return sb - sa;
+  });
+}
+
+export async function castConclavePersonas({ runtime, mission, mode = 'parallel', count = 3, useModel = true, signal } = {}) {
+  const cleanMission = String(mission || '').trim().slice(0, 4000);
+  if (!cleanMission) {
+    throw Object.assign(new Error('Provide a mission description to auto-cast specialists.'), { code: 'INVALID_CONCLAVE', status: 400 });
+  }
+  const n = Math.max(2, Math.min(4, Number(count) || 3));
+  const cleanMode = CONCLAVE_MODES.includes(String(mode || '').toLowerCase()) ? String(mode).toLowerCase() : 'parallel';
+  const heuristic = buildHeuristicCast(cleanMission, cleanMode, n);
+  const liveProviders = listCastEligibleProviders(runtime);
+  const availableProviders = liveProviders.map(p => ({ id: p.id, label: p.label || p.model || p.id }));
+
+  if (useModel && runtime) {
+    const privacy = runtime.getPrivacy?.()?.settings || DEFAULT_PRIVACY_SETTINGS;
+    const candidates = rankCastingCandidates(
+      liveProviders.filter(p => typeof p.draft === 'function'),
+      runtime
+    );
+    const caster = candidates[0];
+    if (caster) {
+      const castController = new AbortController();
+      const timeout = setTimeout(() => castController.abort(), 6500);
+      const onParentAbort = () => castController.abort();
+      signal?.addEventListener?.('abort', onParentAbort, { once: true });
+      try {
+        const systemPrompt = [
+          'You are the Casting Director for G0DM0D3 Conclave.',
+          `Cast exactly ${n} bespoke, high-conviction specialist personas for the user's mission so they bring genuinely distinct domain expertise AND productive creative tension (not polite agreement).`,
+          'Return ONLY a raw JSON array (no markdown fences, no commentary) of objects with keys:',
+          '- "name": bespoke 2-4 word specialist title (e.g. "Audio DSP Architect", "Hostile Red-Team Auditor")',
+          '- "baseRole": one of "explore", "builder", "designer", "reviewer", "analyst", "strategist"',
+          '- "sigil": one of "◈", "◇", "⌖", "λ", "Δ", "◎", "⌘", "✦" (never emoji)',
+          '- "stance": 1 crisp sentence describing their deliberate bias / creative friction axis',
+          '- "lens": 4-8 words of concrete craft/technical domain focus',
+          '- "veto": 1 concrete failure mode that makes them fire a [STOP] veto signal',
+        ].join('\n');
+        const userPrompt = `Workflow Mode: ${MODE_LABELS[cleanMode] || cleanMode}\nMission:\n${cleanMission}`;
+        const outbound = typeof runtime.outboundOptions === 'function' ? runtime.outboundOptions() : { privacy };
+        const res = await caster.draft(
+          [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }],
+          castController.signal,
+          900,
+          {},
+          outbound
+        );
+        const text = String(res?.text || '').trim();
+        const parsed = extractFirstJsonArray(text);
+        if (parsed) {
+          const normalized = normalizeCustomPersonas(parsed);
+          if (normalized.length >= 2) {
+            return {
+              ok: true,
+              source: 'llm',
+              domain: heuristic.domain,
+              mode: cleanMode,
+              personas: attachBestFitProviders(normalized.slice(0, n), runtime),
+              availableProviders,
+            };
+          }
+        }
+      } catch {
+        // Fall through cleanly to deterministic domain-aware heuristic cast.
+      } finally {
+        clearTimeout(timeout);
+        signal?.removeEventListener?.('abort', onParentAbort);
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    source: 'heuristic',
+    domain: heuristic.domain,
+    mode: cleanMode,
+    personas: attachBestFitProviders(heuristic.personas, runtime),
+    availableProviders,
+  };
+}
+
 export function normalizeConclaveRunInput(input = {}) {
   const mission = String(input.mission || '').trim().slice(0, 12000);
   if (!mission) {
@@ -18,8 +354,12 @@ export function normalizeConclaveRunInput(input = {}) {
   }
   const rawMode = String(input.mode || 'parallel').trim().toLowerCase();
   const mode = CONCLAVE_MODES.includes(rawMode) ? rawMode : 'parallel';
+  const personas = normalizeCustomPersonas(input.personas);
+  const autoCast = Boolean(input.autoCast);
   const rawAgents = Array.isArray(input.agents) ? input.agents : [];
-  const agents = [...new Set(rawAgents.map(s => String(s || '').trim().toLowerCase()).filter(Boolean))].slice(0, 4);
+  const agents = personas.length
+    ? personas.map(p => p.slug)
+    : [...new Set(rawAgents.map(s => String(s || '').trim().toLowerCase()).filter(Boolean))].slice(0, 4);
   const formationName = typeof input.formationName === 'string' && input.formationName.trim()
     ? input.formationName.trim().slice(0, 64)
     : null;
@@ -27,6 +367,8 @@ export function normalizeConclaveRunInput(input = {}) {
     mission,
     mode,
     agents: agents.length ? agents : ['explore', 'analyst', 'strategist'],
+    personas,
+    autoCast,
     formationName,
   };
 }
@@ -79,9 +421,238 @@ function buildFallbackDigest(mission, mode, blackboard) {
   return `## ✦ ${modeLabel} Findings\n\n**Mission:** ${mission}\n\n${sections.join('\n\n')}`;
 }
 
-export const DEFAULT_CONCLAVE_SYNTHESIZER_PROMPT = 'Synthesize all specialist contributions from the Conclave Blackboard into one decisive, high-signal Markdown deliverable. Extract the sharpest non-overlapping insights, steelman competing arguments before resolving contradictions explicitly, eliminate echo and filler, preserve exact file paths/code/numbers/steps, and lead directly with the ready-to-use result without mentioning internal prompt plumbing.';
+export const DEFAULT_CONCLAVE_SYNTHESIZER_PROMPT = 'Synthesize all specialist contributions from the Conclave Blackboard into one decisive, high-signal Markdown deliverable. Honor every binding Human Editor Directive (endorsed sections, margin steers, and resolved executive calls), extract the sharpest non-overlapping insights, steelman competing arguments before resolving contradictions explicitly, eliminate echo and filler, preserve exact file paths/code/numbers/steps, and lead directly with the ready-to-use result without mentioning internal prompt plumbing.';
 
-async function synthesizeVerdict({ runtime, task, mission, mode, formationName, blackboard, signal, onDelta }) {
+export function detectDeliverableShape(mission = '') {
+  const m = String(mission || '').toLowerCase();
+  if (/\b(audit|security|vulnerab|race condition|bug|refactor|patch|codebase|file:line|migration)\b/.test(m)) {
+    return {
+      kind: 'code_audit',
+      directive: 'Format as a Ranked Engineering Ledger: Lead with the concrete fix/patch summary, then a ranked table/list of findings (Severity · Exact file:line · Root Cause · Concrete Fix), followed by verification steps.',
+    };
+  }
+  if (/\b(architect|tradeoff|trade-off|rfc|design|vs\.?|compare|decision|sync engine|storage|protocol|strategy)\b/.test(m)) {
+    return {
+      kind: 'architecture_decision',
+      directive: 'Format as a 1-page Executive Decision Memo: Lead with the decisive Recommendation, followed by a crisp Tradeoff Matrix, Dissenting Views Addressed, and concrete Implementation Milestones.',
+    };
+  }
+  if (/\b(research|dossier|due diligence|benchmark|market|paper|citation|evidence|analyze|investigate)\b/.test(m)) {
+    return {
+      kind: 'research_dossier',
+      directive: 'Format as an Evidence-Backed Dossier: Executive Summary → Primary Findings with concrete evidence/numbers → Confidence & Open Unknowns → Actionable Takeaway.',
+    };
+  }
+  return {
+    kind: 'ready_deliverable',
+    directive: 'Lead directly with the complete, ready-to-use deliverable (zero meta-commentary about what the agents discussed), followed by a brief "Key Tradeoffs Resolved" note if relevant.',
+  };
+}
+
+export function extractConclaveSignals(rawText = '', spec = {}, round = 1, runId = '') {
+  const src = String(rawText || '');
+  if (!src.includes('<signal')) return { cleanText: src, signals: [] };
+  const signals = [];
+  const sigRe = /<signal\b([^>]*)>([\s\S]*?)<\/signal>/gi;
+  const attr = (attrs, name) => {
+    const m = new RegExp(`${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(attrs || '');
+    return String(m?.[1] ?? m?.[2] ?? '').trim();
+  };
+  const runPrefix = runId ? `${runId}-` : '';
+  const cleanText = src.replace(sigRe, (_, attrs, inner) => {
+    if (signals.length >= 4) return '';
+    const rawKind = attr(attrs, 'kind').toLowerCase();
+    const kind = ['stop', 'needs-proof', 'verified'].includes(rawKind) ? rawKind : 'needs-proof';
+    const target = attr(attrs, 'target').toLowerCase().slice(0, 64);
+    const text = String(inner || '').trim().slice(0, 220);
+    if (text) {
+      signals.push({
+        id: `sig-${runPrefix}r${round}-${spec.slug || 'agent'}-${signals.length + 1}`,
+        conclaveRunId: runId || null,
+        kind,
+        target: target || (spec.slug || 'council'),
+        from: spec.displayName || spec.slug || 'specialist',
+        role: spec.slug || 'agent',
+        round,
+        text,
+      });
+    }
+    return '';
+  }).replace(/\n{3,}/g, '\n\n').trim();
+  return { cleanText, signals };
+}
+
+export function extractDecisionForks(rawText = '', spec = {}, round = 1, runId = '') {
+  const src = String(rawText || '');
+  if (!src.includes('<decision_fork')) return { cleanText: src, forks: [] };
+  const forks = [];
+  const forkRe = /<decision_fork\b([^>]*)>([\s\S]*?)<\/decision_fork>/gi;
+  const attr = (attrs, name) => {
+    const m = new RegExp(`${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(attrs || '');
+    return String(m?.[1] ?? m?.[2] ?? '').trim();
+  };
+  const runPrefix = runId ? `${runId}-` : '';
+  const cleanText = src.replace(forkRe, (_, attrs, inner) => {
+    if (forks.length >= 2) return '';
+    const title = attr(attrs, 'title').slice(0, 140);
+    const rawKind = attr(attrs, 'kind').toLowerCase();
+    const kind = ['tension', 'taste', 'approval'].includes(rawKind) ? rawKind : 'tension';
+    const detail = attr(attrs, 'detail').slice(0, 320);
+    const options = [];
+    const optRe = /<option\b([^>]*)>([\s\S]*?)<\/option>/gi;
+    let om;
+    while ((om = optRe.exec(inner || '')) !== null && options.length < 3) {
+      const label = (attr(om[1], 'label') || String(om[2] || '').trim()).slice(0, 80);
+      const choice = String(om[2] || label).trim().slice(0, 220);
+      if (label) {
+        options.push({
+          id: `opt-${options.length + 1}`,
+          label,
+          choice,
+          action: 'decide',
+          targetWorkerId: spec.slug || 'orchestrator',
+          primary: options.length === 0,
+        });
+      }
+    }
+    if (title && options.length >= 2) {
+      forks.push({
+        id: `fork-${runPrefix}r${round}-${spec.slug || 'agent'}-${forks.length + 1}`,
+        conclaveRunId: runId || null,
+        kind,
+        title,
+        detail: detail || `Raised by ${spec.displayName || spec.slug || 'specialist'} in Round ${round}.`,
+        raisedBy: spec.displayName || spec.slug || 'specialist',
+        round,
+        options,
+      });
+    }
+    return '';
+  }).replace(/\n{3,}/g, '\n\n').trim();
+  return { cleanText, forks };
+}
+
+export function collectHumanDirectives(runtime, taskId, { runId = null, consumeSteers = false } = {}) {
+  const task = runtime?.getTask?.(taskId) || null;
+  const cs = task?.conclaveState || null;
+  const activeRunId = runId || cs?.runId || null;
+
+  let autonomy = cs?.autonomy || 'balanced';
+  const marginNotes = [];
+  const decisions = [];
+  const endorsements = [];
+  const nudges = [];
+  const signals = [];
+
+  if (cs) {
+    const decMap = cs.decisions && typeof cs.decisions === 'object' ? cs.decisions : {};
+    for (const dec of Object.values(decMap)) {
+      if (!dec?.choice) continue;
+      if (activeRunId && dec.runId && dec.runId !== activeRunId) continue;
+      decisions.push(dec);
+    }
+    for (const n of (Array.isArray(cs.marginNotes) ? cs.marginNotes : [])) {
+      if (!n?.text) continue;
+      if (activeRunId && n.runId && n.runId !== activeRunId) continue;
+      marginNotes.push(n);
+    }
+    const endMap = cs.endorsements && typeof cs.endorsements === 'object' ? cs.endorsements : {};
+    for (const end of Object.values(endMap)) {
+      if (!end?.endorsed) continue;
+      if (activeRunId && end.runId && end.runId !== activeRunId) continue;
+      endorsements.push(end);
+    }
+    for (const st of (Array.isArray(cs.steers) ? cs.steers : [])) {
+      if (!st?.message) continue;
+      if (activeRunId && st.runId && st.runId !== activeRunId) continue;
+      if (st.state !== 'consumed' || !consumeSteers) nudges.push(st);
+    }
+    for (const sig of (Array.isArray(cs.signals) ? cs.signals : [])) {
+      if (activeRunId && sig.conclaveRunId && sig.conclaveRunId !== activeRunId) continue;
+      signals.push(sig);
+    }
+  } else {
+    // Fallback for legacy tasks with no durable conclaveState yet
+    const events = runtime?.store?.getRecentEvents?.(taskId, 300) || [];
+    for (const ev of events) {
+      const d = ev.data || {};
+      if (ev.type === 'conclave.autonomy' && d.level) autonomy = d.level;
+      else if (ev.type === 'conclave.margin_note' && d.text) marginNotes.push(d);
+      else if (ev.type === 'conclave.decision_resolved' && d.choice) decisions.push(d);
+      else if (ev.type === 'conclave.steered' && d.message && !String(d.message).startsWith('[Margin note') && !String(d.message).startsWith('[Executive decision')) {
+        nudges.push(d);
+      }
+    }
+  }
+
+  if (consumeSteers && cs && Array.isArray(cs.steers) && cs.steers.some(s => s.state === 'queued' && (!activeRunId || !s.runId || s.runId === activeRunId))) {
+    const nowIso = new Date().toISOString();
+    try {
+      runtime.store.updateTask(taskId, current => {
+        if (!current.conclaveState?.steers) return current;
+        current.conclaveState = {
+          ...current.conclaveState,
+          steers: current.conclaveState.steers.map(s => (
+            s.state === 'queued' && (!activeRunId || !s.runId || s.runId === activeRunId)
+              ? { ...s, state: 'consumed', consumedAt: nowIso }
+              : s
+          )),
+        };
+        return current;
+      });
+    } catch {}
+  }
+
+  const lines = [];
+  if (autonomy !== 'balanced') {
+    lines.push(`Autonomy Mode: ${autonomy.toUpperCase()} (${autonomy === 'tight' ? 'surface tradeoffs explicitly and verify before major turns' : 'proceed decisively end-to-end with reversible checkpoints'}).`);
+  }
+  if (decisions.length) {
+    lines.push('Binding Executive Decisions (MUST obey):');
+    for (const dec of decisions.slice(-8)) {
+      lines.push(`- [${dec.decisionId}] Choose: ${dec.choice}${dec.rationale ? ` (${dec.rationale})` : ''}`);
+    }
+  }
+  if (endorsements.length) {
+    lines.push('Human-Endorsed Ground Truth Sections (preserve & build on):');
+    for (const end of endorsements.slice(-8)) {
+      lines.push(`- (${end.sectionId} → ${end.workerId || 'council'}): Endorsed as ground truth.`);
+    }
+  }
+  if (marginNotes.length) {
+    lines.push('Human Margin Steers (incorporate directly):');
+    for (const n of marginNotes.slice(-10)) {
+      lines.push(`- (${n.sectionId} → ${n.workerId || 'council'}): ${n.text}`);
+    }
+  }
+  if (nudges.length) {
+    lines.push('Live Council Nudges (apply immediately):');
+    for (const nu of nudges.slice(-6)) {
+      lines.push(`- (${nu.workerId || 'council'}): ${nu.message}`);
+    }
+  }
+  const stopSignals = signals.filter(s => s.kind === 'stop');
+  if (stopSignals.length) {
+    lines.push('Active STOP / Blocking Signals Raised by Specialists (MUST address explicitly):');
+    for (const sig of stopSignals.slice(-6)) {
+      lines.push(`- [STOP from ${sig.from || sig.role} → ${sig.target}]: ${sig.text}`);
+    }
+  }
+  const proofSignals = signals.filter(s => s.kind === 'needs-proof');
+  if (proofSignals.length) {
+    lines.push('Unverified Claims Flagged (needs-proof):');
+    for (const sig of proofSignals.slice(-6)) {
+      lines.push(`- [NEEDS-PROOF from ${sig.from || sig.role}]: ${sig.text}`);
+    }
+  }
+  return {
+    autonomy,
+    hasDirectives: lines.length > 0,
+    block: lines.length ? `HUMAN EDITOR DIRECTIVES (Autonomy: ${autonomy}):\n${lines.join('\n')}` : '',
+  };
+}
+
+async function synthesizeVerdict({ runtime, task, mission, mode, formationName, blackboard, humanDirectives = '', signal, onDelta }) {
   const privacy = runtime.getPrivacy?.()?.settings || DEFAULT_PRIVACY_SETTINGS;
   const candidates = selectSynthesisProviders(runtime, task, privacy);
   if (!candidates.length) {
@@ -93,11 +664,12 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
     `[Round ${e.round} · ${e.roundLabel} | ${e.agentName} (${e.role}) · ${e.kind.toUpperCase()}]\n${String(e.content || '').slice(0, 6000)}`
   )).join('\n\n---\n\n');
 
+  const shape = detectDeliverableShape(mission);
   const synthDirective = mode === 'debate'
-    ? 'Synthesize a decisive Council Verdict. Steelman the strongest Round 1 arguments and the sharpest Round 2 rebuttals, surface exact points of consensus vs. unresolved tradeoffs, and deliver a crisp, evidence-backed recommendation with concrete next steps.'
+    ? `Synthesize a decisive Council Verdict. Steelman the strongest Round 1 arguments and the sharpest Round 2 rebuttals, surface exact points of consensus vs. unresolved tradeoffs, and deliver a crisp, evidence-backed recommendation. ${shape.directive}`
     : mode === 'critique'
-      ? 'Produce the final resolved deliverable by integrating every valid Round 2 peer critique into the Round 1 draft. Lead directly with the complete, polished output, followed by a tight "Critiques Addressed" ledger.'
-      : 'Synthesize all specialist deliverables from the Parallel Squad into one unified, high-signal final deliverable. Eliminate echo and redundancy, resolve contradictions explicitly, and preserve every concrete file path, symbol, metric, and step.';
+      ? `Produce the final resolved deliverable by integrating every valid Round 2 peer critique into the Round 1 draft. ${shape.directive} Close with a tight "Critiques Addressed" ledger.`
+      : `Synthesize all specialist deliverables from the Parallel Squad into one unified, high-signal final deliverable. Eliminate echo and redundancy, resolve contradictions explicitly, and preserve every concrete file path, symbol, metric, and step. ${shape.directive}`;
 
   const transparency = typeof runtime.getTransparencyConfig === 'function' ? runtime.getTransparencyConfig() : null;
   const customSynth = transparency?.prompts && Object.hasOwn(transparency.prompts, 'conclaveSynthesizer') && typeof transparency.prompts.conclaveSynthesizer === 'string' && transparency.prompts.conclaveSynthesizer.trim()
@@ -108,10 +680,14 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
     : [
       `You are the Lead Synthesizer for a G0DM0D3 Conclave (${modeLabel}${formationName ? ` · "${formationName}"` : ''}).`,
       synthDirective,
-      'Write clearly in structured Markdown. Do not mention internal prompt plumbing or JSON schemas. Deliver the complete, ready-to-use result directly.'
+      'Honor every Human Editor Directive as binding ground truth. Write clearly in structured Markdown. Never mention internal prompt plumbing, blackboard mechanics, or XML tags. Deliver the complete, ready-to-use result directly.'
     ].join('\n\n');
 
-  const userPrompt = `Mission:\n${mission}\n\nShared Conclave Blackboard (${blackboard.length} specialist contributions):\n\n${transcript}`;
+  const userPrompt = [
+    `Mission:\n${mission}`,
+    humanDirectives ? humanDirectives : '',
+    `Shared Conclave Blackboard (${blackboard.length} specialist contributions):\n\n${transcript}`,
+  ].filter(Boolean).join('\n\n');
 
   const messages = [
     { role: 'system', content: systemPrompt },
@@ -156,19 +732,42 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
   return { text: buildFallbackDigest(mission, mode, blackboard), providerId: candidates[0]?.id || task.providerId || null, modelLabel: candidates[0]?.label || null, synthesized: false, attempts, failedProviders };
 }
 
-function buildRound1Prompt(mission, mode, spec, index, total) {
-  const name = spec.displayName || spec.name;
+const DECISION_FORK_RULE = 'Keep your output tight, high-signal, and zero-fluff. You may emit compact stigmergic micro-cues at the end (never in prose): <signal kind="verified">exact file:line or test proof</signal>, <signal kind="needs-proof">unverified assumption</signal>, or <signal kind="stop" target="peer_role">concrete flaw blocking consensus</signal>. Do NOT nitpick claims already backed by concrete proof or human endorsement. ONLY if you hit an irreversible human tradeoff, append at most ONE:\n<decision_fork title="Short decision title" kind="tension" detail="1-line tradeoff"><option label="Option A">Concrete choice A</option><option label="Option B">Concrete choice B</option></decision_fork>';
+
+function sanitizePersonaLine(raw, maxLen = 220) {
+  return String(raw || '').replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, maxLen);
+}
+
+function buildPersonaBlock(spec) {
+  if (!spec?.stance && !spec?.veto && !spec?.lens) return '';
+  const parts = [`Bespoke Persona Cast: ${sanitizePersonaLine(spec.displayName || spec.name, 64)}`];
+  if (spec.stance) parts.push(`Stance & Productive Bias: ${sanitizePersonaLine(spec.stance, 220)}`);
+  if (spec.lens) parts.push(`Craft Lens: ${sanitizePersonaLine(spec.lens, 220)}`);
+  if (spec.veto) parts.push(`Sworn Veto Trigger (emit <signal kind="stop"> if violated): ${sanitizePersonaLine(spec.veto, 220)}`);
+  return parts.join('\n');
+}
+
+function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = '') {
+  const name = sanitizePersonaLine(spec.displayName || spec.name, 64);
+  const personaPart = buildPersonaBlock(spec) ? [buildPersonaBlock(spec)] : [];
+  const dirPart = humanDirectives ? [humanDirectives] : [];
   if (mode === 'critique') {
     if (index === 0) {
       return [
         `You are the LEAD DRAFTER (${name}) in Round 1 of a Draft & Critique Conclave.`,
+        ...personaPart,
         `Produce the complete, high-craft first draft / primary solution for the mission below. Be thorough, concrete, and structured — your peers will stress-test and critique this draft in Round 2.`,
+        DECISION_FORK_RULE,
+        ...dirPart,
         `Mission:\n${mission}`,
       ].join('\n\n');
     }
     return [
       `You are an INDEPENDENT ANALYST & CRITIC (${name}) in Round 1 of a Draft & Critique Conclave.`,
-      `Before seeing the lead draft, independently map the critical requirements, edge cases, failure modes, and acceptance criteria from your specialty (${spec.description || spec.name}) so your Round 2 critique is anchored in first principles.`,
+      ...personaPart,
+      `Before seeing the lead draft, independently map the critical requirements, edge cases, failure modes, and acceptance criteria from your specialty (${sanitizePersonaLine(spec.lens || spec.description || spec.name, 220)}) so your Round 2 critique is anchored in first principles.`,
+      DECISION_FORK_RULE,
+      ...dirPart,
       `Mission:\n${mission}`,
     ].join('\n\n');
   }
@@ -181,38 +780,65 @@ function buildRound1Prompt(mission, mode, spec, index, total) {
     ];
     return [
       `You are Council Member #${index + 1} of ${total} (${name}) in Round 1 of a Council Debate Conclave.`,
-      `Lens: ${lenses[index % lenses.length]}`,
+      ...personaPart,
+      `Lens: ${spec.stance || lenses[index % lenses.length]}`,
       `Write a sharp, evidence-backed opening position paper from your discipline. Your peers will cross-examine your position in Round 2.`,
+      DECISION_FORK_RULE,
+      ...dirPart,
       `Mission:\n${mission}`,
     ].join('\n\n');
   }
   return [
     `You are Specialist #${index + 1} of ${total} (${name}) in a Parallel Squad Conclave.`,
-    `Own your discipline's slice of the mission (${spec.description || spec.name}) and deliver concrete, ready-to-integrate work — cite exact file paths/line numbers if inspecting a workspace, or concrete numbers/plans/drafts for analytical & writing missions.`,
+    ...personaPart,
+    `Own your discipline's slice of the mission (${sanitizePersonaLine(spec.lens || spec.description || spec.name, 220)}) and deliver concrete, ready-to-integrate work — cite exact file paths/line numbers if inspecting a workspace, or concrete numbers/plans/drafts for analytical & writing missions.`,
+    DECISION_FORK_RULE,
+    ...dirPart,
     `Mission:\n${mission}`,
   ].join('\n\n');
 }
 
-function buildRound2Prompt(mission, mode, spec, round1Entries) {
-  const name = spec.displayName || spec.name;
-  const board = round1Entries.map(e => (
-    `### ${e.agentName} (\`${e.role}\`)\n${String(e.content || '').slice(0, 4500)}`
-  )).join('\n\n---\n\n');
+function buildRound2Prompt(mission, mode, spec, round1Entries, humanDirectives = '') {
+  const name = sanitizePersonaLine(spec.displayName || spec.name, 64);
+  const personaPart = buildPersonaBlock(spec) ? [buildPersonaBlock(spec)] : [];
+  const dirPart = humanDirectives ? [humanDirectives] : [];
+  const header = mode === 'critique'
+    ? [
+        `You are the PEER CRITIC (${name}) in Round 2 of a Draft & Critique Conclave.`,
+        ...personaPart,
+        `Read the Round 1 Lead Draft and analysis on the Shared Blackboard below. Obey every Human Editor Directive above all else. Deliver a ruthless, constructive critique organized into:\n1. **Critical Gaps / Bugs / Wrong Assumptions**\n2. **Concrete Fixes & Stronger Alternatives**\n3. **What Already Works Well (Keep)**`,
+        DECISION_FORK_RULE,
+        ...dirPart,
+        `Mission:\n${String(mission || '').slice(0, 1400)}`,
+      ]
+    : [
+        `You are Council Member (${name}) in Round 2 (Peer Cross-Examination) of a Council Debate Conclave.`,
+        ...personaPart,
+        `Read EVERY peer's Round 1 position on the Shared Blackboard below. Obey every Human Editor Directive above all else. Write a crisp cross-examination:\n1. **Where Peers Are Wrong / Missing Evidence** (name the specialist and rebut directly)\n2. **Where You Concede or Update Your Position**\n3. **Your Refined Final Recommendation & Decisive Tradeoff**`,
+        DECISION_FORK_RULE,
+        ...dirPart,
+        `Mission:\n${String(mission || '').slice(0, 1400)}`,
+      ];
 
-  if (mode === 'critique') {
-    return [
-      `You are the PEER CRITIC (${name}) in Round 2 of a Draft & Critique Conclave.`,
-      `Read the Round 1 Lead Draft and analysis on the Shared Blackboard below. Deliver a ruthless, constructive critique organized into:\n1. **Critical Gaps / Bugs / Wrong Assumptions**\n2. **Concrete Fixes & Stronger Alternatives**\n3. **What Already Works Well (Keep)**`,
-      `Mission:\n${mission}`,
-      `Shared Blackboard (Round 1):\n${board}`,
-    ].join('\n\n');
-  }
-  return [
-    `You are Council Member (${name}) in Round 2 (Peer Cross-Examination) of a Council Debate Conclave.`,
-    `Read EVERY peer's Round 1 position on the Shared Blackboard below. Write a crisp cross-examination:\n1. **Where Peers Are Wrong / Missing Evidence** (name the specialist and rebut directly)\n2. **Where You Concede or Update Your Position**\n3. **Your Refined Final Recommendation & Decisive Tradeoff**`,
-    `Mission:\n${mission}`,
-    `Shared Blackboard (Round 1 Positions):\n${board}`,
-  ].join('\n\n');
+  // Fairly budget Round 1 peer contributions inside createSubagentSession's 8,000-char prompt limit
+  // so EVERY specialist (including peers 3 & 4 in a 4-member debate) is guaranteed to survive.
+  const MAX_PROMPT_CHARS = 7700;
+  const prefixText = header.join('\n\n') + '\n\nShared Blackboard (Round 1 Positions):\n';
+  const entries = Array.isArray(round1Entries) ? round1Entries : [];
+  const available = Math.max(800, MAX_PROMPT_CHARS - prefixText.length);
+  const sepLen = 9; // '\n\n---\n\n'
+  const perPeerTotal = Math.max(260, Math.floor((available - sepLen * Math.max(0, entries.length - 1)) / Math.max(1, entries.length)));
+
+  const board = entries.map(e => {
+    const title = `### ${sanitizePersonaLine(e.agentName || e.role, 64)} (\`${e.role}\`)\n`;
+    const bodyBudget = Math.max(180, perPeerTotal - title.length - 4);
+    const raw = String(e.content || '').trim();
+    const clipped = raw.length > bodyBudget ? `${raw.slice(0, bodyBudget - 1)}…` : raw;
+    return `${title}${clipped}`;
+  }).join('\n\n---\n\n');
+
+  const boardHeading = mode === 'critique' ? 'Shared Blackboard (Round 1):' : 'Shared Blackboard (Round 1 Positions):';
+  return [...header, `${boardHeading}\n${board}`].join('\n\n');
 }
 
 export async function runConclaveSession({
@@ -220,18 +846,30 @@ export async function runConclaveSession({
   taskId,
   mission,
   agents = ['explore', 'analyst', 'strategist'],
+  personas = [],
+  autoCast = false,
   mode = 'parallel',
   formationName = null,
   recordUserMessage = true,
+  resume = false,
   signal,
 }) {
   const startedMs = Date.now();
-  const conclaveRunId = `conclave_${randomUUID().slice(0, 10)}`;
   const task = runtime.getTask(taskId);
-  const startEpoch = task.epoch;
   if (signal?.aborted || task.status === 'cancelled') {
     throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
   }
+  const existingState = resume && task.conclaveState && ['waiting_human', 'paused'].includes(task.conclaveState.status)
+    ? task.conclaveState
+    : null;
+  if (existingState) {
+    mission = existingState.mission || mission;
+    mode = existingState.mode || mode;
+    formationName = existingState.formationName ?? formationName;
+    recordUserMessage = false;
+  }
+  const conclaveRunId = existingState?.runId || `conclave_${randomUUID().slice(0, 10)}`;
+
   const discovered = await discoverSubagents(task, runtime);
   const roster = await runtime.getConclaveRoster().catch(() => ({ agents: [] }));
   if (signal?.aborted) {
@@ -239,23 +877,134 @@ export async function runConclaveSession({
   }
   const rosterBySlug = new Map((roster.agents || []).map(a => [a.slug.toLowerCase(), a]));
 
-  const specs = agents.map(slug => {
-    const key = String(slug || '').toLowerCase();
-    const sub = discovered.get(key);
-    const rost = rosterBySlug.get(key);
-    return {
-      slug: key,
-      name: key,
-      displayName: rost?.name || sub?.displayName || key,
-      sigil: rost?.sigil || '✦',
-      description: sub?.description || rost?.description || `Specialist (${key})`,
-      modelHint: rost?.resolvedProviderId || rost?.providerId || sub?.model || null,
-    };
-  });
+  let resolvedPersonas = normalizeCustomPersonas(personas);
+  if (!existingState && !resolvedPersonas.length && autoCast) {
+    const castResult = await castConclavePersonas({ runtime, mission, mode, count: Math.max(2, Math.min(4, agents.length || 3)), useModel: true, signal }).catch(() => null);
+    if (castResult?.personas?.length) resolvedPersonas = castResult.personas;
+  }
+
+  const specs = existingState?.specialists?.length
+    ? existingState.specialists.map(s => ({
+        slug: s.slug,
+        name: s.slug,
+        baseRole: s.baseRole || s.slug,
+        displayName: s.displayName || s.name || s.slug,
+        sigil: s.sigil || '✦',
+        description: s.lens || s.description || `Specialist (${s.name || s.slug})`,
+        stance: s.stance || '',
+        lens: s.lens || '',
+        veto: s.veto || '',
+        autoCast: Boolean(s.autoCast),
+        modelHint: s.modelHint || null,
+      }))
+    : resolvedPersonas.length
+    ? resolvedPersonas.map(p => {
+        const sub = discovered.get(p.baseRole);
+        const rost = rosterBySlug.get(p.baseRole);
+        return {
+          slug: p.slug,
+          name: p.slug,
+          baseRole: p.baseRole,
+          displayName: p.name,
+          sigil: p.sigil,
+          description: p.lens || sub?.description || rost?.description || `Specialist (${p.name})`,
+          stance: p.stance,
+          lens: p.lens,
+          veto: p.veto,
+          autoCast: true,
+          modelHint: p.providerId || rost?.resolvedProviderId || rost?.providerId || sub?.model || null,
+        };
+      })
+    : agents.map(slug => {
+        const key = String(slug || '').toLowerCase();
+        const sub = discovered.get(key);
+        const rost = rosterBySlug.get(key);
+        return {
+          slug: key,
+          name: key,
+          baseRole: key,
+          displayName: rost?.name || sub?.displayName || key,
+          sigil: rost?.sigil || '✦',
+          description: sub?.description || rost?.description || `Specialist (${key})`,
+          stance: '',
+          lens: '',
+          veto: '',
+          autoCast: false,
+          modelHint: rost?.resolvedProviderId || rost?.providerId || sub?.model || null,
+        };
+      });
 
   const totalRounds = mode === 'parallel' ? 2 : 3;
   const modeLabel = MODE_LABELS[mode] || 'Parallel Squad';
-  const blackboard = [];
+  const blackboard = existingState?.blackboard ? existingState.blackboard.map(e => ({ ...e })) : [];
+  const ackedGates = new Set(Array.isArray(existingState?.ackedGates) ? existingState.ackedGates : []);
+  if (existingState?.pendingGate?.phase) {
+    ackedGates.add(existingState.pendingGate.phase);
+  }
+  const initialAutonomy = task.conclaveState?.autonomy || 'balanced';
+  const specSnapshots = specs.map(s => ({
+    slug: s.slug,
+    name: s.displayName,
+    displayName: s.displayName,
+    sigil: s.sigil,
+    baseRole: s.baseRole || s.slug,
+    stance: s.stance || '',
+    lens: s.lens || '',
+    veto: s.veto || '',
+    autoCast: Boolean(s.autoCast),
+    modelHint: s.modelHint || null,
+  }));
+
+  const persistConclaveState = (patch) => {
+    runtime.store.updateTask(taskId, current => {
+      const prev = current.conclaveState || {};
+      const nextPatch = typeof patch === 'function' ? patch(prev) : patch;
+      current.conclaveState = {
+        ...prev,
+        ...nextPatch,
+        updatedAt: new Date().toISOString(),
+      };
+      return current;
+    });
+  };
+
+  // Initialize or resume durable run-scoped conclaveState on the task record
+  const freshOrResumedState = existingState
+    ? {
+        ...existingState,
+        status: 'running',
+        pendingGate: null,
+        ackedGates: [...ackedGates],
+        updatedAt: new Date().toISOString(),
+      }
+    : {
+        runId: conclaveRunId,
+        status: 'running',
+        mode,
+        modeLabel,
+        formationName,
+        mission: mission.slice(0, 12000),
+        autonomy: initialAutonomy,
+        specialists: specSnapshots,
+        round: 1,
+        totalRounds,
+        nextPhase: 'round1',
+        phase: 'Starting Conclave…',
+        pendingGate: null,
+        ackedGates: [],
+        blackboard: [],
+        forks: [],
+        signals: [],
+        decisions: task.conclaveState?.runId
+          ? {}
+          : Object.fromEntries(Object.entries(task.conclaveState?.decisions || {}).map(([k, v]) => [k, { ...v, runId: conclaveRunId }])),
+        // Preserve pre-run margin notes/steers added before launch (runId == null), drop stale notes from earlier completed runs
+        marginNotes: (task.conclaveState?.runId ? [] : (task.conclaveState?.marginNotes || [])).map(n => ({ ...n, runId: conclaveRunId })),
+        endorsements: {},
+        steers: (task.conclaveState?.runId ? [] : (task.conclaveState?.steers || [])).map(s => ({ ...s, runId: conclaveRunId })),
+        startedAt: new Date(startedMs).toISOString(),
+        updatedAt: new Date(startedMs).toISOString(),
+      };
 
   // Record user's mission & mark task running
   if (recordUserMessage) {
@@ -270,6 +1019,7 @@ export async function runConclaveSession({
       current.blocker = null;
       current.completionKind = null;
       delete current.completedAt;
+      current.conclaveState = freshOrResumedState;
       current.contractVersion = (current.contractVersion || 1) + 1;
       current.followups = [...(current.followups || []), {
         id: followupId,
@@ -290,6 +1040,7 @@ export async function runConclaveSession({
       current.blocker = null;
       current.completionKind = null;
       delete current.completedAt;
+      current.conclaveState = freshOrResumedState;
       return current;
     }, 'task.status', { status: 'running', conclaveRunId });
   }
@@ -300,19 +1051,21 @@ export async function runConclaveSession({
     modeLabel,
     formationName,
     mission: mission.slice(0, 600),
-    round: 1,
+    round: existingState?.round || 1,
     totalRounds,
-    phase: 'Starting Conclave…',
-    specialists: specs.map(s => ({ slug: s.slug, name: s.displayName, sigil: s.sigil })),
+    phase: existingState ? 'Resuming Conclave…' : 'Starting Conclave…',
+    specialists: specSnapshots,
     blackboard,
-    startedAt: new Date(startedMs).toISOString(),
+    startedAt: freshOrResumedState.startedAt,
   };
   runtime._conclaveRuns.set(taskId, liveMeta);
-  runtime.store.appendEvent(taskId, 'conclave.started', {
-    conclaveRunId, mode, modeLabel, formationName, mission: mission.slice(0, 600),
-    totalRounds, specialists: liveMeta.specialists,
-  });
-  runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round: 1, totalRounds, phase: liveMeta.phase, mode });
+  if (!existingState) {
+    runtime.store.appendEvent(taskId, 'conclave.started', {
+      conclaveRunId, mode, modeLabel, formationName, mission: mission.slice(0, 600),
+      totalRounds, specialists: liveMeta.specialists,
+    });
+  }
+  runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round: liveMeta.round, totalRounds, phase: liveMeta.phase, mode });
 
   let activeMap = runtime.activeSubagents.get(taskId);
   if (!activeMap) {
@@ -327,13 +1080,17 @@ export async function runConclaveSession({
     runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round, totalRounds, phase: liveMeta.phase, mode });
 
     const settled = await Promise.allSettled(jobs.map(async (job, idx) => {
-      const workerId = `c2-r${round}-${job.spec.slug}-${idx + 1}`;
+      const workerId = `${conclaveRunId}-r${round}-${job.spec.slug}-${idx + 1}`;
       const wStart = new Date().toISOString();
       const initialState = {
         workerId,
         callId: workerId,
         kind: 'subagent',
         role: job.spec.slug,
+        displayName: job.spec.displayName,
+        sigil: job.spec.sigil,
+        stance: job.spec.stance || '',
+        veto: job.spec.veto || '',
         round,
         roundLabel,
         prompt: job.prompt.slice(0, 400),
@@ -351,7 +1108,12 @@ export async function runConclaveSession({
       };
       activeMap.set(workerId, initialState);
       runtime.store.appendEvent(taskId, 'subagent.started', {
-        workerId, callId: workerId, role: job.spec.slug, round, roundLabel,
+        workerId, callId: workerId, role: job.spec.slug,
+        baseRole: job.spec.baseRole || job.spec.slug,
+        displayName: job.spec.displayName, sigil: job.spec.sigil,
+        stance: job.spec.stance || '', veto: job.spec.veto || '',
+        autoCast: Boolean(job.spec.autoCast),
+        round, roundLabel,
         prompt: job.prompt.slice(0, 400), startedAt: wStart, conclaveRunId,
       });
       runtime._emitStream(taskId, { type: 'subagent.started', worker: initialState });
@@ -361,7 +1123,7 @@ export async function runConclaveSession({
         const res = await runSpecialistSubagent({
           runtime,
           parentTask: runtime.getTask(taskId),
-          role: job.spec.slug,
+          role: job.spec.baseRole || job.spec.slug,
           prompt: job.prompt,
           modelHint: job.spec.modelHint,
           strictRoute: Array.isArray(task.providers) && task.providers.length > 0,
@@ -374,7 +1136,24 @@ export async function runConclaveSession({
             runtime._emitStream(taskId, { type: 'subagent.progress', worker: merged });
           },
         });
-        const content = String(res?.summary || res?.error?.message || '').trim();
+        const rawContent = String(res?.summary || res?.error?.message || '').trim();
+        const parsedForks = extractDecisionForks(rawContent, job.spec, round, conclaveRunId);
+        const parsedSignals = extractConclaveSignals(parsedForks.cleanText, job.spec, round, conclaveRunId);
+        const content = parsedSignals.cleanText;
+        for (const fork of parsedForks.forks) {
+          runtime.store.appendEvent(taskId, 'conclave.decision_fork', { ...fork, conclaveRunId });
+          runtime._emitStream(taskId, { type: 'conclave.decision_fork', ...fork, conclaveRunId });
+        }
+        for (const sig of parsedSignals.signals) {
+          runtime.store.appendEvent(taskId, 'conclave.signal', { ...sig, conclaveRunId });
+          runtime._emitStream(taskId, { type: 'conclave.signal', ...sig, conclaveRunId });
+        }
+        if (parsedForks.forks.length || parsedSignals.signals.length) {
+          persistConclaveState(prev => ({
+            forks: [...(prev.forks || []), ...parsedForks.forks],
+            signals: [...(prev.signals || []), ...parsedSignals.signals],
+          }));
+        }
         const entry = {
           id: `${workerId}-bb`,
           round,
@@ -396,13 +1175,26 @@ export async function runConclaveSession({
           throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
         }
         blackboard.push(entry);
-        runtime.store.appendEvent(taskId, 'subagent.completed', {
-          workerId, callId: workerId, round, roundLabel, conclaveRunId, ...res,
-        });
+        const completedMeta = {
+          ...res,
+          workerId,
+          callId: workerId,
+          role: job.spec.slug,
+          baseRole: job.spec.baseRole || job.spec.slug,
+          displayName: job.spec.displayName,
+          sigil: job.spec.sigil,
+          stance: job.spec.stance || '',
+          veto: job.spec.veto || '',
+          autoCast: Boolean(job.spec.autoCast),
+          round,
+          roundLabel,
+          conclaveRunId,
+        };
+        runtime.store.appendEvent(taskId, 'subagent.completed', completedMeta);
         runtime.recordConclaveAgentRun(job.spec.slug, { ok: Boolean(res?.ok), durationMs: res?.durationMs || 0 });
         runtime._emitStream(taskId, {
           type: 'subagent.completed',
-          worker: { ...initialState, ...res, round, roundLabel, status: res?.ok ? 'completed' : 'failed' },
+          worker: { ...initialState, ...completedMeta, status: res?.ok ? 'completed' : 'failed' },
         });
         return entry;
       } finally {
@@ -439,33 +1231,91 @@ export async function runConclaveSession({
     return roundEntries;
   };
 
-  try {
-    // Round 1: Parallel independent work / drafting / opening positions
-    const r1Label = mode === 'debate'
-      ? 'Independent Positions'
-      : mode === 'critique'
-        ? 'Lead Draft & Independent Analysis'
-        : 'Parallel Specialist Execution';
-    const r1Entries = await runRound(1, r1Label, specs.map((spec, idx) => ({
-      spec,
-      kind: mode === 'critique' ? (idx === 0 ? 'draft' : 'analysis') : mode === 'debate' ? 'position' : 'finding',
-      prompt: buildRound1Prompt(mission, mode, spec, idx, specs.length),
-    })));
+  const checkHumanGate = (gatePhase, nextPhase, minRound = 1) => {
+    if (ackedGates.has(gatePhase)) return null;
+    const cur = runtime.getTask(taskId)?.conclaveState || {};
+    const autonomy = cur.autonomy || 'balanced';
+    if (autonomy === 'sovereign') return null;
+    const decMap = cur.decisions && typeof cur.decisions === 'object' ? cur.decisions : {};
+    const pendingForks = (cur.forks || []).filter(f => Number(f.round || 1) >= minRound && !decMap[f.id]);
+    const stopSigs = (cur.signals || []).filter(s => Number(s.round || 1) >= minRound && s.kind === 'stop');
+    const shouldPauseTight = autonomy === 'tight' && gatePhase === 'after_r1';
+    const shouldPauseBlockers = pendingForks.length > 0 || stopSigs.length > 0;
+    if (!shouldPauseTight && !shouldPauseBlockers) return null;
 
-    // Round 2: Real Peer Critique or Peer Cross-Examination (reads actual Round 1 Blackboard!)
-    if (mode === 'critique') {
-      const critics = specs.length > 1 ? specs.slice(1) : specs;
-      await runRound(2, 'Peer Critique Pass', critics.map(spec => ({
+    const reasons = [];
+    if (pendingForks.length) reasons.push(`${pendingForks.length} pending human decision${pendingForks.length === 1 ? '' : 's'}`);
+    if (stopSigs.length) reasons.push(`${stopSigs.length} specialist STOP signal${stopSigs.length === 1 ? '' : 's'}`);
+    if (shouldPauseTight && !reasons.length) reasons.push('Tight autonomy check-in before next round');
+    const reason = `Conclave paused (${reasons.join(' · ')}) — resolve or resume to continue.`;
+    const gate = {
+      phase: gatePhase,
+      nextPhase,
+      reason,
+      pendingDecisions: pendingForks.length,
+      stopSignals: stopSigs.length,
+      pausedAt: new Date().toISOString(),
+    };
+    const pausedTask = runtime.store.updateTask(taskId, current => {
+      current.status = 'waiting_input';
+      current.blocker = { code: 'CONCLAVE_GATE', message: reason };
+      current.conclaveState = {
+        ...(current.conclaveState || {}),
+        status: 'waiting_human',
+        nextPhase,
+        phase: `Waiting for Human · ${reason}`,
+        pendingGate: gate,
+        blackboard: blackboard.slice(),
+        updatedAt: gate.pausedAt,
+      };
+      return current;
+    }, 'conclave.gate', { conclaveRunId, ...gate });
+    runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round: liveMeta.round, totalRounds, phase: `Waiting for Human`, mode, pendingGate: gate });
+    return { ok: true, outcome: 'waiting_human', task: pausedTask, conclaveRunId, blackboard, pendingGate: gate, text: '' };
+  };
+
+  try {
+    const startPhase = existingState?.nextPhase || 'round1';
+
+    // Round 1: Parallel independent work / drafting / opening positions
+    let r1Entries = blackboard.filter(e => Number(e.round || 1) === 1);
+    if (startPhase === 'round1' || !r1Entries.length) {
+      const r1Directives = collectHumanDirectives(runtime, taskId, { runId: conclaveRunId, consumeSteers: true }).block;
+      const r1Label = mode === 'debate'
+        ? 'Independent Positions'
+        : mode === 'critique'
+          ? 'Lead Draft & Independent Analysis'
+          : 'Parallel Specialist Execution';
+      r1Entries = await runRound(1, r1Label, specs.map((spec, idx) => ({
         spec,
-        kind: 'critique',
-        prompt: buildRound2Prompt(mission, 'critique', spec, r1Entries),
+        kind: mode === 'critique' ? (idx === 0 ? 'draft' : 'analysis') : mode === 'debate' ? 'position' : 'finding',
+        prompt: buildRound1Prompt(mission, mode, spec, idx, specs.length, r1Directives),
       })));
-    } else if (mode === 'debate') {
-      await runRound(2, 'Peer Cross-Examination', specs.map(spec => ({
-        spec,
-        kind: 'rebuttal',
-        prompt: buildRound2Prompt(mission, 'debate', spec, r1Entries),
-      })));
+      persistConclaveState({ round: 1, nextPhase: mode === 'parallel' ? 'synthesis' : 'round2', blackboard: blackboard.slice() });
+      const gateAfterR1 = checkHumanGate('after_r1', mode === 'parallel' ? 'synthesis' : 'round2');
+      if (gateAfterR1) return gateAfterR1;
+    }
+
+    // Round 2: Real Peer Critique or Peer Cross-Examination (reads Round 1 Blackboard + any live Human Directives!)
+    if (mode !== 'parallel' && startPhase !== 'synthesis') {
+      const r2Directives = collectHumanDirectives(runtime, taskId, { runId: conclaveRunId, consumeSteers: true }).block;
+      if (mode === 'critique') {
+        const critics = specs.length > 1 ? specs.slice(1) : specs;
+        await runRound(2, 'Peer Critique Pass', critics.map(spec => ({
+          spec,
+          kind: 'critique',
+          prompt: buildRound2Prompt(mission, 'critique', spec, r1Entries, r2Directives),
+        })));
+      } else if (mode === 'debate') {
+        await runRound(2, 'Peer Cross-Examination', specs.map(spec => ({
+          spec,
+          kind: 'rebuttal',
+          prompt: buildRound2Prompt(mission, 'debate', spec, r1Entries, r2Directives),
+        })));
+      }
+      persistConclaveState({ round: 2, nextPhase: 'synthesis', blackboard: blackboard.slice() });
+      const gateAfterR2 = checkHumanGate('after_r2', 'synthesis', 2);
+      if (gateAfterR2) return gateAfterR2;
     }
 
     // Final Round: Synthesized Verdict / Resolved Deliverable
@@ -494,6 +1344,7 @@ export async function runConclaveSession({
     runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round: synthRound, totalRounds, phase: liveMeta.phase, mode });
     runtime._emitStream(taskId, { type: 'turn_start' });
 
+    const synthDirectives = collectHumanDirectives(runtime, taskId, { runId: conclaveRunId, consumeSteers: true }).block;
     const synth = await synthesizeVerdict({
       runtime,
       task: runtime.getTask(taskId),
@@ -501,6 +1352,7 @@ export async function runConclaveSession({
       mode,
       formationName,
       blackboard,
+      humanDirectives: synthDirectives,
       signal,
       onDelta: (delta) => {
         if (delta && typeof delta === 'object') runtime._emitStream(taskId, delta);
@@ -609,6 +1461,18 @@ export async function runConclaveSession({
       current.completionKind = conclaveOutcome === 'partial' ? 'partial' : 'answered';
       current.completedAt = new Date().toISOString();
       current.blocker = null;
+      if (current.conclaveState) {
+        current.conclaveState = {
+          ...current.conclaveState,
+          status: 'completed',
+          round: totalRounds,
+          nextPhase: 'done',
+          phase: conclaveOutcome === 'partial' ? 'Partial' : 'Completed',
+          pendingGate: null,
+          blackboard: blackboard.slice(),
+          updatedAt: current.completedAt,
+        };
+      }
       return current;
     }, 'task.status', { status: 'completed', conclaveRunId, outcome: conclaveOutcome });
 
@@ -648,6 +1512,15 @@ export async function runConclaveSession({
       if (current.status !== 'cancelled') {
         current.status = nextStatus;
         current.blocker = aborted ? null : { code: err?.code || 'CONCLAVE_FAILED', message: err?.message || 'Conclave run failed.' };
+      }
+      if (current.conclaveState) {
+        current.conclaveState = {
+          ...current.conclaveState,
+          status: aborted ? 'paused' : 'failed',
+          blackboard: blackboard.slice(),
+          phase: aborted ? 'Paused' : 'Failed',
+          updatedAt: new Date().toISOString(),
+        };
       }
       return current;
     }, 'task.status', { status: nextStatus, conclaveRunId, ...(aborted ? {} : { error: err?.message }) });

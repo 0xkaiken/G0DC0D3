@@ -1627,7 +1627,16 @@ narrowLayout.addEventListener('change', (event) => {
   if (!event.matches) document.body.classList.remove('sidebar-open');
   syncPanels();
 });
+document.addEventListener('click', (event) => {
+  const menu = $('#task-views-menu');
+  if (menu?.open && !menu.contains(event.target)) menu.open = false;
+});
 $('.workspace-tabs').addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    const menu = $('#task-views-menu');
+    if (menu?.open) { menu.open = false; menu.querySelector('summary')?.focus(); }
+    return;
+  }
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   const tabs = $$('.workspace-tab:not(.hidden)');
   const index = tabs.indexOf(document.activeElement);

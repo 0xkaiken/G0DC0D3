@@ -31,10 +31,10 @@ test('Conclave Agent Stats Engine computes real benchmark radar stats & OVR acro
   assert.ok(EXTERNAL_HARNESSES.some(h => h.id === 'hermes'));
   assert.ok(EXTERNAL_HARNESSES.some(h => h.id === 'grok'));
 
-  const norm = normalizeRosterAgent({ name: 'Grok Red Teamer', harnessId: 'grok', primarySpecialty: 'security_research', sigil: '⛨' });
+  const norm = normalizeRosterAgent({ name: 'Grok Red Teamer', harnessId: 'grok', primarySpecialty: 'security_research', sigil: '⌖' });
   assert.equal(norm.slug, 'grok-red-teamer');
   assert.equal(norm.harnessId, 'grok');
-  assert.equal(norm.sigil, '⛨');
+  assert.equal(norm.sigil, '⌖');
 });
 
 test('Conclave Roster API CRUD, live stats preview, custom agent.spawn hydration, and headless Chromium Builder UI', async () => {

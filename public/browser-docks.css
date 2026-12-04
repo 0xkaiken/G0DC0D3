@@ -2162,3 +2162,5 @@ body.browser-open.sidebar-collapsed .browser-dock { grid-column: 2; }
 @media (prefers-reduced-motion: reduce) {
   .conclave-dock .plt-dot.is-pulsing { animation: none; }
 }
+.bl-takeover-btn { display: inline-flex; align-items: center; gap: 6px; }
+.bl-btn-ico { display: inline-block; flex-shrink: 0; vertical-align: -2px; opacity: 0.92; }

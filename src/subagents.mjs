@@ -189,6 +189,11 @@ function selectSubagentProviders(runtime, parentTask, spec, modelHint, privacy, 
     ordered.push(p);
   };
   if (strictRoute) {
+    const allowedIds = new Set([parentTask.providerId, ...(parentTask.providers || [])].filter(Boolean));
+    const rawHint = String(modelHint || spec?.model || '').trim();
+    if (rawHint && allowedIds.has(rawHint)) {
+      push(runtime.selectedProvider(rawHint, parentTask.workspaceKind) || runtime.providers.get(rawHint) || runtime.catalog?.get?.(rawHint));
+    }
     const parentProv = runtime.selectedProvider(parentTask.providerId, parentTask.workspaceKind);
     if (parentProv) push(parentProv);
     const fallbackAllowed = ['adaptive', 'switch_model', 'hybrid'].includes(parentTask?.policy?.mode)
@@ -309,7 +314,13 @@ async function createSubagentWorktree(runtime, parentTask, workerId) {
 }
 
 async function executeWorktreeTool(worktreeDir, parentTask, call, { signal, privacy = null }) {
+  const rejectSpecialRef = p => {
+    if (typeof p === 'string' && /^(?:@artifacts(?:\/|$)|@extra(?:\/|$))/.test(p.trim())) {
+      throw Object.assign(new Error('Worktree subagents may only write relative paths inside their isolated worktree (not @artifacts/ or @extra/).'), { code: 'PATH_DENIED' });
+    }
+  };
   if (call.name === 'repo.write') {
+    rejectSpecialRef(call.args.path);
     const existingTarget = await scopedPath(worktreeDir, call.args.path, { writing: true });
     let curContent = null;
     try {
@@ -318,7 +329,9 @@ async function executeWorktreeTool(worktreeDir, parentTask, call, { signal, priv
         const bytes = await readBoundedFile(existingTarget, MAX_SUBAGENT_WRITE_BYTES, 'READ_LIMIT', { expectedIdentity: st });
         curContent = bytes.toString('utf8');
       }
-    } catch {}
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
     if (call.args.expectedHash !== undefined) {
       const actualHash = curContent === null ? null : sha256(curContent);
       if (actualHash !== call.args.expectedHash) {
@@ -1251,7 +1264,7 @@ export async function driveSubagentSession(session, {
             ? { ...baseParent, workspace: effectiveWorkspace, workspaceMode: 'copy', workspaceIdentity: null }
             : { ...baseParent, workspace: effectiveWorkspace };
           const toolRes = SUBAGENT_READ_TOOLS.has(tc.name)
-            ? await runtime.broker._runReadOnly(liveSubTaskProxy, parentTask.id, tc, { signal: activeSignal, outbound })
+            ? await runtime.broker._runReadOnly(liveSubTaskProxy, `${parentTask.id}:subagent:${session.id || 'worker'}`, tc, { signal: activeSignal, outbound })
             : await executeWorktreeTool(effectiveWorkspace, baseParent, tc, { signal: activeSignal, privacy: outbound?.privacy || null });
           await runLifecycleHooks('PostToolUse', liveParent || parentTask, tc.name, tc.args || {}, { signal: activeSignal }).catch(() => {});
           if (Array.isArray(toolRes?.files)) {

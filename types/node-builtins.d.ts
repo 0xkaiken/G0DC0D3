@@ -11,6 +11,7 @@ declare const process: {
   stdout: any;
   stderr: any;
   on(event: string, listener: (...args: any[]) => void): any;
+  once(event: string, listener: (...args: any[]) => void): any;
   off(event: string, listener: (...args: any[]) => void): any;
 };
 

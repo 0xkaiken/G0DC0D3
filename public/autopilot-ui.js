@@ -164,7 +164,7 @@
       targetEl.textContent = `Auto-prompt "${title}" for a set time window or until your stop condition is met.`;
     }
     const apSettings = state?.autopilotSettings || {};
-    const durationMinutes = Number(overrides.durationMinutes ?? ap?.durationMinutes ?? apSettings.defaultDurationMinutes ?? 120);
+    const durationMinutes = Math.min(60, Math.max(1, Number(overrides.durationMinutes ?? ap?.durationMinutes ?? apSettings.defaultDurationMinutes ?? 30)));
     const minutesInput = $('#autopilot-minutes');
     if (minutesInput) minutesInput.value = String(durationMinutes);
     syncPresetChips(durationMinutes);
@@ -198,10 +198,10 @@
 
   const inFlightTasks = new Set();
 
-  async function quickStart(taskId, durationMinutes = 120) {
+  async function quickStart(taskId, durationMinutes = 30) {
     if (!taskId || inFlightTasks.has(taskId)) return;
     inFlightTasks.add(taskId);
-    const mins = Math.max(1, Math.min(1440, Math.round(Number(durationMinutes) || 120)));
+    const mins = Math.max(1, Math.min(60, Math.round(Number(durationMinutes) || 30)));
     try {
       const state = window.G0DApp?.getState?.();
       const apSettings = state?.autopilotSettings || {};
@@ -304,7 +304,7 @@
     if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
     if (submitBtn) submitBtn.disabled = true;
     try {
-      const durationMinutes = Math.max(1, Math.min(1440, Math.round(Number($('#autopilot-minutes')?.value) || 120)));
+      const durationMinutes = Math.max(1, Math.min(60, Math.round(Number($('#autopilot-minutes')?.value) || 30)));
       const rawCdStr = String($('#autopilot-cooldown')?.value ?? '').trim();
       const rawCd = rawCdStr === '' ? 4 : Number(rawCdStr);
       const payload = {
