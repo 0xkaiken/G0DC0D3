@@ -41,6 +41,11 @@
   let blindRevealedRaces = new Set();
   let leaderboardData = null;
   let crownedByRace = new Map();
+  let chamberOpenNoteSec = null;
+  let chamberDemoNotes = [];
+  let chamberDemoResolved = new Map();
+  let chamberDemoAutonomy = 'balanced';
+  let chamberSocraticMode = 'parallel'; // 'parallel' (Diverge) | 'debate' (Challenge) | 'critique' (Converge)
   const raceStateKey = (taskId, raceId) => `${taskId || ''}:${raceId || ''}`;
   const SIGILS = ['◈', '{}', '◇', '⌖', 'λ', 'Ω', 'Δ', '◎'];
   const EMOJI_SIGIL_MAP = { '⚡': 'Δ', '⛨': '⌖', '⚔': '◈', '⚒': '⌘', '☀': '◎', '⚖': '◇', '⚠': '!' };
@@ -147,6 +152,7 @@
       </header>
       <div class="conclave-nav-bar">
         <div class="conclave-lenses" role="tablist" aria-label="Conclave views">
+          <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-chamber" aria-controls="conclave-view-chamber" tabindex="-1" data-conclave-lens="chamber">Chamber<span class="chamber-dec-badge hidden" id="conclave-chamber-badge"></span></button>
           <button type="button" class="conclave-lens active" role="tab" aria-selected="true" id="conclave-tab-stage" aria-controls="conclave-view-stage" tabindex="0" data-conclave-lens="stage">Stage</button>
           <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-cards" aria-controls="conclave-view-cards" tabindex="-1" data-conclave-lens="cards">Cards</button>
           <button type="button" class="conclave-lens" role="tab" aria-selected="false" id="conclave-tab-timeline" aria-controls="conclave-view-timeline" tabindex="-1" data-conclave-lens="timeline">Timeline</button>
@@ -183,6 +189,7 @@
         </div>
       </div>
       <div class="conclave-stage-body">
+        <section class="conclave-view conclave-chamber-view hidden" id="conclave-view-chamber" role="tabpanel" aria-labelledby="conclave-tab-chamber"></section>
         <section class="conclave-view conclave-stage-view" id="conclave-view-stage" role="tabpanel" aria-labelledby="conclave-tab-stage">
           <canvas id="conclave-canvas" class="conclave-canvas" role="img" aria-label="Worker constellation. Select workers using the buttons below."></canvas>
           <div class="conclave-standby-bar hidden" id="conclave-standby-bar">
@@ -266,6 +273,36 @@
       if (e.target.closest('#conclave-expand')) { toggleExpand(); return; }
       if (e.target.closest('#pi-close')) { selectWorker(null); return; }
       if (e.target.closest('#conclave-demo-btn')) { forceShowLaunchpad = false; toggleDemo(); return; }
+      if (e.target.closest('#chamber-preview-btn')) {
+        forceShowLaunchpad = false;
+        if (!demoMode) toggleDemo();
+        setLens('chamber');
+        return;
+      }
+      const autoBtn = e.target.closest('[data-chamber-autonomy]');
+      if (autoBtn) {
+        void setChamberAutonomy(autoBtn.dataset.chamberAutonomy);
+        return;
+      }
+      const noteToggle = e.target.closest('[data-chamber-note-open]');
+      if (noteToggle) {
+        const sid = noteToggle.dataset.chamberNoteOpen;
+        chamberOpenNoteSec = chamberOpenNoteSec === sid ? null : sid;
+        renderChamber();
+        if (chamberOpenNoteSec) dock.querySelector(`[data-chamber-note-input="${chamberOpenNoteSec}"]`)?.focus();
+        return;
+      }
+      const decBtn = e.target.closest('[data-chamber-decide]');
+      if (decBtn) {
+        void handleChamberDecision(decBtn);
+        return;
+      }
+      const socModeBtn = e.target.closest('[data-chamber-socratic-mode]');
+      if (socModeBtn) {
+        chamberSocraticMode = socModeBtn.dataset.chamberSocraticMode || 'parallel';
+        renderChamber();
+        return;
+      }
       if (e.target.closest('#conclave-new-mission-btn')) { forceShowLaunchpad = !forceShowLaunchpad; setLens('stage'); renderAll(); if (forceShowLaunchpad) document.getElementById('conclave-mission-input')?.focus(); return; }
       if (e.target.closest('#conclave-replay-toggle')) { toggleReplay(); return; }
       if (e.target.closest('[data-conclave-blind-toggle]')) {
@@ -413,6 +450,29 @@
         renderLiveTicker();
         if (activeLens === 'stage') drawStage();
         if (activeLens === 'timeline') drawTimeline();
+      }
+    });
+
+    dock.addEventListener('submit', (e) => {
+      const noteForm = e.target.closest('[data-chamber-note-form]');
+      if (noteForm) {
+        e.preventDefault();
+        void submitChamberMarginNote(noteForm);
+        return;
+      }
+      if (e.target.id === 'chamber-socratic-form') {
+        e.preventDefault();
+        const inp = dock.querySelector('#chamber-socratic-input');
+        const mission = String(inp?.value || '').trim();
+        if (!mission) { inp?.focus(); return; }
+        launchMission = mission;
+        launchMode = chamberSocraticMode;
+        const mInp = document.getElementById('conclave-mission-input');
+        if (mInp) mInp.value = mission;
+        applyAutoRecommendation(mission);
+        void launchConclaveFromPad({ autoSend: true });
+        if (inp) inp.value = '';
+        return;
       }
     });
 
@@ -691,7 +751,7 @@
   }
 
   function setLens(lens) {
-    activeLens = ['stage', 'cards', 'timeline', 'roster', 'ranks'].includes(lens) ? lens : 'stage';
+    activeLens = ['chamber', 'stage', 'cards', 'timeline', 'roster', 'ranks'].includes(lens) ? lens : 'stage';
     const dock = dockEl();
     if (!dock) return;
     dock.querySelectorAll('[data-conclave-lens]').forEach(btn => {
@@ -700,11 +760,13 @@
       btn.setAttribute('aria-selected', String(on));
       btn.tabIndex = on ? 0 : -1;
     });
+    dock.querySelector('#conclave-view-chamber')?.classList.toggle('hidden', activeLens !== 'chamber');
     dock.querySelector('#conclave-view-stage')?.classList.toggle('hidden', activeLens !== 'stage');
     dock.querySelector('#conclave-view-cards')?.classList.toggle('hidden', activeLens !== 'cards');
     dock.querySelector('#conclave-view-timeline')?.classList.toggle('hidden', activeLens !== 'timeline');
     dock.querySelector('#conclave-view-roster')?.classList.toggle('hidden', activeLens !== 'roster');
     dock.querySelector('#conclave-view-ranks')?.classList.toggle('hidden', activeLens !== 'ranks');
+    if (activeLens === 'chamber') renderChamber();
     if (activeLens === 'stage') { drawStage(); startLoop(); }
     if (activeLens === 'cards') renderCards();
     if (activeLens === 'timeline') drawTimeline();
@@ -1407,11 +1469,262 @@
     renderDiffActionsBar();
     renderLiveTicker();
     updateHeaderBadge();
+    if (activeLens === 'chamber') renderChamber();
     if (activeLens === 'stage') drawStage();
     if (activeLens === 'cards') renderCards();
     if (activeLens === 'timeline') drawTimeline();
+    updateChamberBadge();
     renderInspector();
     if (shouldAnimate()) startLoop(); else stopLoop();
+  }
+
+  function effectiveChamber() {
+    const base = data?.chamber || null;
+    if (!base) return null;
+    if (!demoMode) return base;
+    const sections = (base.livingArtifact || []).map(s => {
+      const extraNotes = chamberDemoNotes.filter(n => n.sectionId === s.id);
+      const resolvedOverlap = s.id === 'demo-sec-2' && chamberDemoResolved.has('demo-dec-overlap');
+      return {
+        ...s,
+        status: resolvedOverlap ? 'converged' : s.status,
+        marginNotes: [...(s.marginNotes || []), ...extraNotes],
+      };
+    });
+    const decisions = (base.decisions || []).map(d => {
+      const res = chamberDemoResolved.get(d.id);
+      return res ? { ...d, resolved: true, resolvedChoice: res } : d;
+    });
+    const convergedCount = sections.filter(s => s.status === 'converged').length;
+    const pendingDecisions = decisions.filter(d => !d.resolved).length;
+    const tensionCount = sections.filter(s => s.status === 'tension').length + decisions.filter(d => !d.resolved && d.kind === 'tension').length;
+    const streamingCount = sections.filter(s => s.status === 'streaming').length;
+    const convergencePct = sections.length ? Math.round((convergedCount / sections.length) * 100) : 0;
+    return {
+      autonomy: chamberDemoAutonomy,
+      livingArtifact: sections,
+      marginNotes: [...(base.marginNotes || []), ...chamberDemoNotes],
+      decisions,
+      epistemic: { convergedCount, tensionCount, streamingCount, pendingDecisions, convergencePct },
+    };
+  }
+
+  function updateChamberBadge() {
+    const badge = document.getElementById('conclave-chamber-badge');
+    if (!badge) return;
+    const ch = effectiveChamber();
+    const n = ch?.epistemic?.pendingDecisions || 0;
+    badge.textContent = n > 0 ? String(n) : '';
+    badge.classList.toggle('hidden', n <= 0);
+  }
+
+  async function setChamberAutonomy(level) {
+    if (!['tight', 'balanced', 'sovereign'].includes(level)) return;
+    if (demoMode || !currentTaskId) {
+      chamberDemoAutonomy = level;
+      renderChamber();
+      if (typeof window.toast === 'function') window.toast(`Autonomy set to ${level}.`);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/conclave/autonomy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-g0d-request': '1' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ level }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.conclave) {
+        data = json.conclave;
+        renderChamber();
+      }
+      if (typeof window.toast === 'function') window.toast(`Conclave autonomy: ${level}.`);
+    } catch {}
+  }
+
+  async function submitChamberMarginNote(form) {
+    const sectionId = form.dataset.chamberNoteForm || '';
+    const workerId = form.dataset.chamberNoteWorker || 'orchestrator';
+    const inp = form.querySelector('input');
+    const text = String(inp?.value || '').trim();
+    if (!text) return;
+    if (demoMode || !currentTaskId) {
+      chamberDemoNotes.push({ id: `dn-${Date.now()}`, sectionId, workerId, text, createdAt: new Date().toISOString() });
+      chamberOpenNoteSec = null;
+      renderChamber();
+      if (typeof window.toast === 'function') window.toast(`Margin note sent to ${workerId.replace(/^demo-/, '')}.`);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/conclave/margin-note`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-g0d-request': '1' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ sectionId, workerId, text }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.conclave) data = json.conclave;
+      chamberOpenNoteSec = null;
+      renderChamber();
+      if (typeof window.toast === 'function') window.toast('Margin note steered specialist mid-flight.');
+    } catch {}
+  }
+
+  async function handleChamberDecision(btn) {
+    const action = btn.dataset.chamberAction || 'decide';
+    const decisionId = btn.dataset.chamberDecide || '';
+    const choice = btn.dataset.chamberChoice || btn.textContent.trim();
+    const targetWorkerId = btn.dataset.chamberWorker || 'orchestrator';
+    if (action === 'approval') {
+      await resolveApprovalFromConclave(btn.dataset.chamberValue || 'once');
+      return;
+    }
+    if (action === 'crown') {
+      await crownContender(btn.dataset.chamberProvider || '', btn.dataset.chamberRace || null);
+      renderChamber();
+      return;
+    }
+    if (action === 'adopt') {
+      await adoptDiffCandidate(btn.dataset.chamberWt || '', btn.dataset.chamberCand || '');
+      renderChamber();
+      return;
+    }
+    if (demoMode || !currentTaskId) {
+      chamberDemoResolved.set(decisionId, choice);
+      renderChamber();
+      updateChamberBadge();
+      if (typeof window.toast === 'function') window.toast(`Decision locked: ${choice}`);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/tasks/${encodeURIComponent(currentTaskId)}/conclave/decide`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-g0d-request': '1' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ decisionId, choice, targetWorkerId }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.conclave) data = json.conclave;
+      renderChamber();
+      updateChamberBadge();
+      if (typeof window.toast === 'function') window.toast('Decision dispatched to council.');
+    } catch {}
+  }
+
+  function renderChamber() {
+    const pane = document.getElementById('conclave-view-chamber');
+    if (!pane) return;
+    const ch = effectiveChamber();
+    const sections = ch?.livingArtifact || [];
+    const decisions = ch?.decisions || [];
+    const ep = ch?.epistemic || { convergedCount: 0, tensionCount: 0, streamingCount: 0, pendingDecisions: 0, convergencePct: 0 };
+    const autonomy = ch?.autonomy || 'balanced';
+    const hasContent = sections.length > 0 || decisions.length > 0;
+
+    const dialHtml = `<div class="chamber-dial" role="group" aria-label="Council autonomy level">
+      ${['tight', 'balanced', 'sovereign'].map(lvl => `<button type="button" class="chamber-dial-btn${autonomy === lvl ? ' active' : ''}" data-chamber-autonomy="${lvl}" aria-pressed="${autonomy === lvl ? 'true' : 'false'}">${lvl[0].toUpperCase() + lvl.slice(1)}</button>`).join('')}
+    </div>`;
+
+    if (!hasContent) {
+      const socModes = [
+        { id: 'parallel', label: 'Diverge', hint: 'Explore distinct angles in parallel' },
+        { id: 'debate', label: 'Challenge', hint: 'Adversarial critique & red-team' },
+        { id: 'critique', label: 'Converge', hint: 'Build, audit, and synthesize' },
+      ];
+      const activeHint = (socModes.find(m => m.id === chamberSocraticMode) || socModes[0]).hint;
+      pane.innerHTML = `<div class="chamber-standby">
+        <div class="chamber-standby-top">
+          <div>
+            <h3 class="chamber-standby-title">The Chamber</h3>
+            <p class="chamber-standby-sub">One living artifact. Non-blocking margin steering. Interrupt only for executive calls.</p>
+          </div>
+          ${dialHtml}
+        </div>
+        <form class="chamber-socratic-form" id="chamber-socratic-form">
+          <textarea id="chamber-socratic-input" rows="3" maxlength="4000" placeholder="What should the council resolve? (e.g. Design our auth architecture and stress-test edge cases…)" aria-label="Council objective"></textarea>
+          <div class="chamber-socratic-bar">
+            <div class="chamber-socratic-modes" role="group" aria-label="Council shape">
+              ${socModes.map(m => `<button type="button" class="chamber-soc-btn${chamberSocraticMode === m.id ? ' active' : ''}" data-chamber-socratic-mode="${m.id}" aria-pressed="${chamberSocraticMode === m.id ? 'true' : 'false'}">${m.label}</button>`).join('')}
+            </div>
+            <div class="chamber-socratic-actions">
+              <button type="button" class="button button-quiet" id="chamber-preview-btn">Preview Chamber</button>
+              <button type="submit" class="button button-primary clp-launch-btn">Convene</button>
+            </div>
+          </div>
+          <p class="chamber-socratic-hint">${esc(activeHint)}</p>
+        </form>
+      </div>`;
+      return;
+    }
+
+    const workers = data?.workers || [];
+    const presenceHtml = workers.slice(0, 5).map(w => {
+      const live = ['thinking', 'streaming', 'tool', 'recovering'].includes(w.status);
+      return `<span class="chamber-presence-pill${live ? ' is-live' : ''}"><span class="chamber-presence-dot" aria-hidden="true"></span>${esc(w.role || 'agent')}</span>`;
+    }).join('');
+
+    const artifactHtml = sections.map(sec => {
+      const noteOpen = chamberOpenNoteSec === sec.id;
+      const notesHtml = (sec.marginNotes || []).map(n => `<div class="chamber-margin-chip"><span class="chamber-margin-tag">Note</span><span>${esc(n.text)}</span></div>`).join('');
+      const bodyHtml = typeof window.formatMessageBody === 'function'
+        ? window.formatMessageBody(sec.content || '', true)
+        : `<p>${esc(sec.content || '')}</p>`;
+      const statusLabel = sec.status === 'streaming' ? 'Editing live' : (sec.status === 'tension' ? 'Tension' : 'Converged');
+      return `<article class="chamber-section is-${esc(sec.status)}" data-chamber-section="${esc(sec.id)}">
+        <header class="chamber-sec-head">
+          <div class="chamber-sec-meta">
+            <span class="chamber-sec-dot" aria-hidden="true"></span>
+            <h4 class="chamber-sec-title">${esc(sec.heading)}</h4>
+            <span class="chamber-sec-author">${esc(shortModel(sec.modelLabel))}</span>
+            <span class="chamber-sec-state">${esc(statusLabel)}</span>
+          </div>
+          <button type="button" class="chamber-note-trigger" data-chamber-note-open="${esc(sec.id)}" aria-expanded="${noteOpen ? 'true' : 'false'}" title="Leave a non-blocking margin note to steer ${esc(sec.author)}">+ Note</button>
+        </header>
+        <div class="chamber-sec-body">${bodyHtml}</div>
+        ${notesHtml ? `<div class="chamber-sec-notes">${notesHtml}</div>` : ''}
+        ${noteOpen ? `<form class="chamber-note-form" data-chamber-note-form="${esc(sec.id)}" data-chamber-note-worker="${esc(sec.workerId || 'orchestrator')}">
+          <input type="text" data-chamber-note-input="${esc(sec.id)}" maxlength="600" placeholder="Nudge ${esc(sec.author)} on this section… (Enter to steer)" aria-label="Margin note for ${esc(sec.heading)}">
+          <button type="submit" class="button button-primary chamber-note-send">Steer</button>
+        </form>` : ''}
+      </article>`;
+    }).join('');
+
+    const queueHtml = decisions.length
+      ? decisions.map(d => {
+          const kindLabel = d.kind === 'approval' ? 'Risk Gate' : (d.kind === 'tension' ? 'Tension' : 'Taste Call');
+          const optsHtml = d.resolved
+            ? `<div class="chamber-dec-resolved">Resolved · ${esc(d.resolvedChoice || 'Locked')}</div>`
+            : `<div class="chamber-dec-opts">${(d.options || []).map(o => `<button type="button" class="button ${o.danger ? 'button-danger' : (o.primary ? 'button-primary' : 'button-quiet')} chamber-dec-btn" data-chamber-decide="${esc(d.id)}" data-chamber-action="${esc(o.action || 'decide')}" data-chamber-choice="${esc(o.choice || o.label)}" data-chamber-worker="${esc(o.targetWorkerId || 'orchestrator')}" data-chamber-value="${esc(o.value || '')}" data-chamber-provider="${esc(o.providerId || '')}" data-chamber-race="${esc(o.raceId || '')}" data-chamber-wt="${esc(o.worktreeId || '')}" data-chamber-cand="${esc(o.candidateId || '')}">${esc(o.label)}</button>`).join('')}</div>`;
+          return `<article class="chamber-dec-card is-${esc(d.kind)}${d.resolved ? ' is-resolved' : ''}">
+            <div class="chamber-dec-top"><span class="chamber-dec-kind">${esc(kindLabel)}</span></div>
+            <h5 class="chamber-dec-title">${esc(d.title)}</h5>
+            <p class="chamber-dec-detail">${esc(d.detail)}</p>
+            ${optsHtml}
+          </article>`;
+        }).join('')
+      : '<div class="chamber-queue-clear"><p>All clear</p><span>Specialists are running autonomously. High-leverage forks will appear here.</span></div>';
+
+    pane.innerHTML = `<div class="chamber-shell">
+      <div class="chamber-topbar">
+        <div class="chamber-epistemic">
+          <span class="chamber-conv-pct">${ep.convergencePct}% converged</span>
+          <span class="chamber-ep-sep" aria-hidden="true">·</span>
+          <span>${ep.tensionCount} ${ep.tensionCount === 1 ? 'tension' : 'tensions'}</span>
+          ${presenceHtml ? `<span class="chamber-ep-sep" aria-hidden="true">·</span><div class="chamber-presence">${presenceHtml}</div>` : ''}
+        </div>
+        ${dialHtml}
+      </div>
+      <div class="chamber-columns">
+        <div class="chamber-artifact-col">
+          <div class="chamber-col-label">Living Artifact</div>
+          <div class="chamber-artifact-list">${artifactHtml}</div>
+        </div>
+        <aside class="chamber-queue-col" aria-label="Executive Decision Queue">
+          <div class="chamber-col-label">Decision Queue${ep.pendingDecisions ? ` · ${ep.pendingDecisions}` : ''}</div>
+          <div class="chamber-queue-list">${queueHtml}</div>
+        </aside>
+      </div>
+    </div>`;
   }
 
   function renderCards() {

@@ -678,6 +678,69 @@ export class RuntimeSubagentsConclaveMixin {
       status: result?.ok ? 'succeeded' : 'failed', result, createdAt: nowIso, updatedAt: nowIso
     }, 'tool.completed', { operationId: opId, name: call.name, status: result?.ok ? 'succeeded' : 'failed', result });
   }
+  setConclaveAutonomy(taskId, level) {
+    const clean = ['tight', 'balanced', 'sovereign'].includes(String(level || '').toLowerCase())
+      ? String(level).toLowerCase()
+      : null;
+    if (!clean) throw fault('INVALID_AUTONOMY', 'Autonomy level must be tight, balanced, or sovereign.');
+    this.getTask(taskId);
+    this.store.appendEvent(taskId, 'conclave.autonomy', { level: clean, updatedAt: new Date().toISOString() });
+    this._emitStream(taskId, { type: 'conclave.autonomy', level: clean });
+    return { ok: true, autonomy: clean };
+  }
+  async addConclaveMarginNote(taskId, input = {}) {
+    const sectionId = String(input.sectionId || '').trim().slice(0, 128);
+    const text = String(input.text || '').trim().slice(0, 1200);
+    const quote = String(input.quote || '').trim().slice(0, 240);
+    const workerId = String(input.workerId || 'orchestrator').trim().slice(0, 128);
+    if (!sectionId) throw fault('INVALID_NOTE', 'sectionId is required.');
+    if (!text) throw fault('INVALID_NOTE', 'Margin note text cannot be empty.');
+    this.getTask(taskId);
+    const note = {
+      id: randomUUID(),
+      sectionId,
+      workerId,
+      quote,
+      text,
+      createdAt: new Date().toISOString(),
+      resolved: false,
+    };
+    this.store.appendEvent(taskId, 'conclave.margin_note', note);
+    this._emitStream(taskId, { type: 'conclave.margin_note', note });
+    const steerText = quote
+      ? `[Margin note on "${quote}"]: ${text}`
+      : `[Margin note on section ${sectionId}]: ${text}`;
+    let steerResult = null;
+    try {
+      steerResult = await this.queueWorkerSteer(taskId, workerId, steerText);
+    } catch {}
+    return { ok: true, note, steer: steerResult };
+  }
+  async resolveConclaveDecision(taskId, input = {}) {
+    const decisionId = String(input.decisionId || '').trim().slice(0, 128);
+    const choice = String(input.choice || '').trim().slice(0, 240);
+    const targetWorkerId = String(input.targetWorkerId || 'orchestrator').trim().slice(0, 128);
+    const rationale = String(input.rationale || '').trim().slice(0, 600);
+    if (!decisionId || !choice) throw fault('INVALID_DECISION', 'decisionId and choice are required.');
+    this.getTask(taskId);
+    const record = {
+      decisionId,
+      choice,
+      targetWorkerId,
+      rationale,
+      resolvedAt: new Date().toISOString(),
+    };
+    this.store.appendEvent(taskId, 'conclave.decision_resolved', record);
+    this._emitStream(taskId, { type: 'conclave.decision_resolved', ...record });
+    let steerResult = null;
+    try {
+      const msg = rationale
+        ? `[Executive decision (${decisionId})]: Choose "${choice}". ${rationale}`
+        : `[Executive decision (${decisionId})]: Choose "${choice}".`;
+      steerResult = await this.queueWorkerSteer(taskId, targetWorkerId, msg);
+    } catch {}
+    return { ok: true, decision: record, steer: steerResult };
+  }
   getConclaveState(taskId) {
     const task = this.getTask(taskId);
     const events = this.store.getRecentEvents(taskId, 300);
@@ -981,12 +1044,155 @@ export class RuntimeSubagentsConclaveMixin {
       }
     }
 
+    // Build Chamber 3.0 HITL state: Autonomy Dial, Living Artifact sections, Margin Notes, Decision Queue, Epistemic Meter
+    let autonomy = 'balanced';
+    const marginNotes = [];
+    const resolvedDecisionMap = new Map();
+    for (const ev of events) {
+      if (ev.type === 'conclave.autonomy' && ev.data?.level) autonomy = ev.data.level;
+      else if (ev.type === 'conclave.margin_note' && ev.data?.id) marginNotes.push(ev.data);
+      else if (ev.type === 'conclave.decision_resolved' && ev.data?.decisionId) {
+        resolvedDecisionMap.set(ev.data.decisionId, ev.data);
+      }
+    }
+
+    const livingArtifact = [];
+    const bbEntries = conclaveSession?.blackboard || [];
+    if (bbEntries.length) {
+      for (const entry of bbEntries) {
+        const sid = `bb-${entry.id || `${entry.round}-${entry.role}`}`;
+        const isTension = entry.kind === 'critique' || entry.kind === 'challenge' || entry.ok === false;
+        livingArtifact.push({
+          id: sid,
+          heading: `${entry.agentName || entry.role || 'Specialist'} · Round ${entry.round || 1}`,
+          author: entry.agentName || entry.role || 'Specialist',
+          role: entry.role || 'explore',
+          workerId: entry.role || 'orchestrator',
+          modelLabel: entry.modelLabel || 'Auto',
+          status: isTension ? 'tension' : 'converged',
+          content: String(entry.excerpt || entry.content || '').trim(),
+          round: entry.round || 1,
+          marginNotes: marginNotes.filter(n => n.sectionId === sid),
+        });
+      }
+    } else if (workers.length) {
+      for (const w of workers) {
+        const sid = `wk-${w.workerId}`;
+        const isLive = ['thinking', 'streaming', 'tool', 'recovering'].includes(w.status);
+        const hasConflict = fileConflicts.some(fc => fc.owners.some(o => o.workerId === w.workerId));
+        livingArtifact.push({
+          id: sid,
+          heading: `${String(w.role || 'specialist').replace(/^./, c => c.toUpperCase())}${w.files?.length ? ` · ${w.files[0].split('/').pop()}` : ''}`,
+          author: w.role || 'specialist',
+          role: w.role || 'explore',
+          workerId: w.workerId,
+          modelLabel: w.modelLabel || 'Auto',
+          status: isLive ? 'streaming' : (hasConflict || w.status === 'failed' ? 'tension' : 'converged'),
+          content: String(w.summary || w.streamTail || w.prompt || '').trim(),
+          round: 1,
+          marginNotes: marginNotes.filter(n => n.sectionId === sid),
+        });
+      }
+    }
+
+    const decisions = [];
+    if (task.pendingApproval) {
+      const appr = task.pendingApproval;
+      decisions.push({
+        id: `appr-${appr.id || 'pending'}`,
+        kind: 'approval',
+        title: `Approve ${appr.tool || 'tool action'}`,
+        detail: appr.target || appr.reason || 'Awaiting human confirmation before proceeding.',
+        options: [
+          { id: 'once', label: 'Allow once', action: 'approval', value: 'once', primary: true },
+          { id: 'deny', label: 'Deny', action: 'approval', value: 'deny', danger: true },
+        ],
+        resolved: false,
+      });
+    }
+    for (const fc of fileConflicts) {
+      const dId = `conflict-${fc.file}`;
+      const existingRes = resolvedDecisionMap.get(dId);
+      const ownerA = fc.owners[0];
+      const ownerB = fc.owners[1];
+      decisions.push({
+        id: dId,
+        kind: 'tension',
+        title: `File overlap on ${fc.file.split('/').pop()}`,
+        detail: `${ownerA?.role || 'Agent A'} and ${ownerB?.role || 'Agent B'} both touched ${fc.file}. Pick who owns the merge.`,
+        options: [
+          { id: ownerA?.workerId || 'a', label: `Favor ${ownerA?.role || 'Agent A'}`, action: 'decide', targetWorkerId: ownerB?.workerId || 'orchestrator', choice: `Defer edits on ${fc.file} to ${ownerA?.role || 'Agent A'}`, primary: true },
+          { id: ownerB?.workerId || 'b', label: `Favor ${ownerB?.role || 'Agent B'}`, action: 'decide', targetWorkerId: ownerA?.workerId || 'orchestrator', choice: `Defer edits on ${fc.file} to ${ownerB?.role || 'Agent B'}` },
+        ],
+        resolved: Boolean(existingRes),
+        resolvedChoice: existingRes?.choice || null,
+      });
+    }
+    if (arena?.contenders?.length >= 2 && arena.status === 'completed' && !arena.crownedWinnerId) {
+      decisions.push({
+        id: `arena-${arena.raceId || 'latest'}`,
+        kind: 'taste',
+        title: 'Crown preferred model draft',
+        detail: `${arena.contenders.length} contenders finished — pick your preferred direction to train local routing.`,
+        options: arena.contenders.slice(0, 3).map((c, idx) => ({
+          id: c.providerId,
+          label: `Choose ${c.slot} · ${String(c.label || c.providerId).slice(0, 18)}`,
+          action: 'crown',
+          providerId: c.providerId,
+          raceId: arena.raceId || '',
+          primary: idx === 0,
+        })),
+        resolved: false,
+      });
+    }
+    if (worktreeRace?.candidates?.length >= 2 && !worktreeRace.appliedCandidateId) {
+      const readyCands = worktreeRace.candidates.filter(c => c.status === 'ready');
+      if (readyCands.length) {
+        decisions.push({
+          id: `diff-${worktreeRace.worktreeId}`,
+          kind: 'taste',
+          title: `Adopt patch for ${worktreeRace.repository}`,
+          detail: `${readyCands.length} candidate patches ready to apply.`,
+          options: readyCands.slice(0, 3).map((c, idx) => ({
+            id: c.id,
+            label: `Adopt ${c.slot} (+${c.additions}/−${c.deletions})`,
+            action: 'adopt',
+            worktreeId: worktreeRace.worktreeId,
+            candidateId: c.id,
+            primary: idx === 0,
+          })),
+          resolved: false,
+        });
+      }
+    }
+
+    const convergedCount = livingArtifact.filter(s => s.status === 'converged').length;
+    const tensionCount = livingArtifact.filter(s => s.status === 'tension').length + decisions.filter(d => !d.resolved && d.kind === 'tension').length;
+    const streamingCount = livingArtifact.filter(s => s.status === 'streaming').length;
+    const pendingDecisions = decisions.filter(d => !d.resolved).length;
+    const convergencePct = livingArtifact.length
+      ? Math.round((convergedCount / livingArtifact.length) * 100)
+      : (mode === 'standby' ? 0 : 100);
+
     return {
       taskId: task.id,
       title: task.title,
       status: task.status,
       mode,
       conclaveSession,
+      chamber: {
+        autonomy,
+        livingArtifact,
+        marginNotes: marginNotes.slice(-40),
+        decisions,
+        epistemic: {
+          convergedCount,
+          tensionCount,
+          streamingCount,
+          pendingDecisions,
+          convergencePct,
+        },
+      },
       orchestrator: {
         providerId: task.providerId,
         modelLabel: providerLabel(task.providerId) || 'Orchestrator',

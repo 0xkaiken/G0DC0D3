@@ -11,6 +11,7 @@
   let lanes = [];
   let nextLaneSeq = 1;
   let pollTimer = null;
+  let draggingTaskId = null;
 
   const esc = (s) => String(s ?? '')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -278,6 +279,7 @@
       const st = lane.data?.task?.status || '';
       const statusCls = ACTIVE_SET.has(st) || lane.sending ? ' is-running' : (st === 'waiting_input' ? ' is-waiting' : '');
       return `<article class="split-lane split-accent-${n}${isFocused ? ' is-targeted' : ''}" data-split-lane="${esc(lane.key)}" data-lane-index="${i}">
+        <div class="split-drop-hint" aria-hidden="true"><span>Drop into Lane ${n}</span></div>
         <header class="split-lane-head">
           <button type="button" class="split-lane-num" data-split-focus="${i}" title="Target Lane ${n} (⌘${n})" aria-label="Target Lane ${n}"><span class="split-dot" aria-hidden="true"></span><span>${n}</span></button>
           <select class="split-task-select" data-split-select="${esc(lane.key)}" aria-label="Select chat for Lane ${n}">${opts}</select>
@@ -373,7 +375,7 @@
         };
         const resp = await fetch('/api/tasks', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'x-g0d-request': '1' },
           credentials: 'same-origin',
           body: JSON.stringify(body),
         });
@@ -389,7 +391,7 @@
       } else {
         const resp = await fetch(`/api/tasks/${encodeURIComponent(lane.taskId)}/message`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'x-g0d-request': '1' },
           credentials: 'same-origin',
           body: JSON.stringify({ message: text, delivery: 'steer' }),
         });
@@ -536,6 +538,50 @@
       }
     });
 
+    // Drag-and-drop chats from the left sidebar directly onto any Split lane
+    root.addEventListener('dragover', (e) => {
+      const laneEl = e.target.closest('.split-lane');
+      if (!laneEl) return;
+      const tid = draggingTaskId || e.dataTransfer?.getData('text/x-g0d-task-id') || e.dataTransfer?.getData('text/plain');
+      if (!tid) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      root.querySelectorAll('.split-lane.is-drop-hover').forEach(el => {
+        if (el !== laneEl) el.classList.remove('is-drop-hover');
+      });
+      laneEl.classList.add('is-drop-hover');
+    });
+
+    root.addEventListener('dragleave', (e) => {
+      const laneEl = e.target.closest('.split-lane');
+      if (!laneEl) return;
+      if (e.relatedTarget && laneEl.contains(e.relatedTarget)) return;
+      laneEl.classList.remove('is-drop-hover');
+    });
+
+    root.addEventListener('drop', (e) => {
+      const laneEl = e.target.closest('.split-lane');
+      root.querySelectorAll('.split-lane.is-drop-hover').forEach(el => el.classList.remove('is-drop-hover'));
+      root.querySelector('#split-lanes-grid')?.classList.remove('is-drop-ready');
+      if (!laneEl) return;
+      const tid = draggingTaskId || e.dataTransfer?.getData('text/x-g0d-task-id') || e.dataTransfer?.getData('text/plain');
+      if (!tid) return;
+      e.preventDefault();
+      const idx = Number(laneEl.dataset.laneIndex);
+      const lane = lanes[idx];
+      if (!lane) return;
+      closeLaneStream(lane);
+      lane.taskId = tid;
+      lane.data = null;
+      lane.streamText = '';
+      lane.streamThinking = '';
+      lane.lastHash = '';
+      activeTarget = idx;
+      renderGrid();
+      void refreshLane(lane, true);
+      draggingTaskId = null;
+    });
+
     return root;
   }
 
@@ -606,6 +652,29 @@
     document.getElementById('loops-sidebar-btn')?.addEventListener('click', () => { if (isOpen) close(); });
     document.getElementById('task-list')?.addEventListener('click', (e) => {
       if (isOpen && e.target.closest('[data-select-task]')) close();
+    });
+    const taskList = document.getElementById('task-list');
+    taskList?.addEventListener('dragstart', (e) => {
+      const item = e.target.closest('[data-select-task]');
+      if (!item) return;
+      const tid = item.dataset.selectTask;
+      if (!tid) return;
+      draggingTaskId = tid;
+      item.closest('.task-item-row')?.classList.add('is-dragging-chat');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'copy';
+        e.dataTransfer.setData('text/x-g0d-task-id', tid);
+        e.dataTransfer.setData('text/plain', tid);
+      }
+      if (isOpen) {
+        viewEl()?.querySelector('#split-lanes-grid')?.classList.add('is-drop-ready');
+      }
+    });
+    taskList?.addEventListener('dragend', () => {
+      draggingTaskId = null;
+      document.querySelectorAll('.task-item-row.is-dragging-chat').forEach(el => el.classList.remove('is-dragging-chat'));
+      viewEl()?.querySelector('#split-lanes-grid')?.classList.remove('is-drop-ready');
+      viewEl()?.querySelectorAll('.split-lane.is-drop-hover').forEach(el => el.classList.remove('is-drop-hover'));
     });
   });
 

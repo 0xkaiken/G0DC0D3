@@ -893,7 +893,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         if (cleaned || req.destroyed || res.destroyed || res.writableEnded) cleanup();
         return;
       }
-      const conclaveMatch = url.pathname.match(/^\/api\/tasks\/([^/]+)\/conclave(?:\/(steer|run))?$/);
+      const conclaveMatch = url.pathname.match(/^\/api\/tasks\/([^/]+)\/conclave(?:\/(steer|run|margin-note|decide|autonomy))?$/);
       if (conclaveMatch) {
         const id = decodeURIComponent(conclaveMatch[1]);
         const subAction = conclaveMatch[2] || '';
@@ -904,6 +904,24 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
           const body = await readBody(req, 4 * 1024 * 1024);
           const result = await runtime.queueWorkerSteer(id, body.workerId || 'orchestrator', body.message || '');
+          return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
+        }
+        if (req.method === 'POST' && subAction === 'margin-note') {
+          if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
+          const body = await readBody(req, 256 * 1024);
+          const result = await runtime.addConclaveMarginNote(id, body);
+          return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
+        }
+        if (req.method === 'POST' && subAction === 'decide') {
+          if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
+          const body = await readBody(req, 256 * 1024);
+          const result = await runtime.resolveConclaveDecision(id, body);
+          return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
+        }
+        if (req.method === 'POST' && subAction === 'autonomy') {
+          if (runtime.getTask(id).crewMember) throw Object.assign(new Error('Control crew workers through their parent conversation.'), { code: 'CREW_MEMBER', status: 400 });
+          const body = await readBody(req, 64 * 1024);
+          const result = runtime.setConclaveAutonomy(id, body.level);
           return send(res, 200, { ...result, conclave: runtime.getConclaveState(id) });
         }
         if (req.method === 'POST' && subAction === 'run') {

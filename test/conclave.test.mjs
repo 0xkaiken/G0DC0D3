@@ -171,7 +171,76 @@ test('Conclave UI renders Stage, Cards, Timeline, Arena Race, Worker Inspector, 
     assert.equal(inspectorVisible, true);
 
     await pool.act(sid, { action: 'click', selector: '[data-conclave-lens="timeline"]', waitMs: 250 }, { privacy: { localOnly: false } });
+
+    // Switch to Conclave 3.0 Chamber: verify Living Artifact, Inline Margin Note, Decision Queue & Autonomy Dial
+    await pool.act(sid, { action: 'click', selector: '[data-conclave-lens="chamber"]', waitMs: 250 }, { privacy: { localOnly: false } });
+    const chamberCheck = JSON.parse((await pool.evaluate(sid, {
+      expression: `(() => ({
+        sections: document.querySelectorAll('#conclave-view-chamber .chamber-section').length,
+        decisions: document.querySelectorAll('#conclave-view-chamber .chamber-dec-card').length,
+        dialBtns: document.querySelectorAll('#conclave-view-chamber .chamber-dial-btn').length,
+        inlineStyles: document.querySelectorAll('#conclave-view-chamber [style]').length,
+      }))()`,
+    })).result);
+    assert.equal(chamberCheck.sections, 3);
+    assert.equal(chamberCheck.decisions, 2);
+    assert.equal(chamberCheck.dialBtns, 3);
+    assert.equal(chamberCheck.inlineStyles, 0);
+
+    // Open margin note on first section, submit a steer note, resolve first decision, toggle Autonomy Dial
+    await pool.act(sid, { action: 'click', selector: '[data-chamber-note-open]', waitMs: 150 }, { privacy: { localOnly: false } });
+    const chamberInteract = JSON.parse((await pool.evaluate(sid, {
+      expression: `(() => {
+        const inp = document.querySelector('#conclave-view-chamber [data-chamber-note-input]');
+        if (inp) {
+          inp.value = 'Keep this concise and verify edge cases.';
+          inp.closest('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        }
+        document.querySelector('#conclave-view-chamber [data-chamber-decide]')?.click();
+        document.querySelector('#conclave-view-chamber [data-chamber-autonomy="sovereign"]')?.click();
+        return {
+          noteChips: document.querySelectorAll('#conclave-view-chamber .chamber-margin-chip').length,
+          resolvedCards: document.querySelectorAll('#conclave-view-chamber .chamber-dec-card.is-resolved').length,
+          sovereignActive: document.querySelector('#conclave-view-chamber [data-chamber-autonomy="sovereign"]')?.classList.contains('active'),
+        };
+      })()`,
+    })).result);
+    assert.equal(chamberInteract.noteChips, 1);
+    assert.equal(chamberInteract.resolvedCards, 1);
+    assert.equal(chamberInteract.sovereignActive, true);
+
     await pool.act(sid, { action: 'click', selector: '[data-conclave-lens="stage"]', waitMs: 250 }, { privacy: { localOnly: false } });
+
+    // Verify backend Chamber HITL endpoints (autonomy, margin-note, decide)
+    const cTask = await app.runtime.createTask({
+      title: 'Chamber Backend Test',
+      objective: 'Chamber backend HITL test',
+      workspace: dir,
+      workspaceKind: 'conversation',
+      providers: [stub.id],
+    });
+    const cTid = cTask.id;
+    const postHdr = { 'content-type': 'application/json', 'x-g0d-request': '1' };
+    const autoRes = await fetch(`${root}/api/tasks/${cTid}/conclave/autonomy`, {
+      method: 'POST',
+      headers: postHdr,
+      body: JSON.stringify({ level: 'sovereign' }),
+    }).then(r => r.json());
+    assert.equal(autoRes.ok, true);
+    assert.equal(autoRes.conclave.chamber.autonomy, 'sovereign');
+    const noteRes = await fetch(`${root}/api/tasks/${cTid}/conclave/margin-note`, {
+      method: 'POST',
+      headers: postHdr,
+      body: JSON.stringify({ sectionId: 'sec-1', workerId: 'orchestrator', text: 'Simplify this module.' }),
+    }).then(r => r.json());
+    assert.equal(noteRes.ok, true);
+    assert.equal(noteRes.conclave.chamber.marginNotes.length, 1);
+    const decRes = await fetch(`${root}/api/tasks/${cTid}/conclave/decide`, {
+      method: 'POST',
+      headers: postHdr,
+      body: JSON.stringify({ decisionId: 'dec-1', choice: 'Option A', targetWorkerId: 'orchestrator' }),
+    }).then(r => r.json());
+    assert.equal(decRes.ok, true);
 
     // Verify Arena Race mode renders cleanly too
     await pool.evaluate(sid, { expression: `window.G0DConclave.startDemo(5); true;` });
