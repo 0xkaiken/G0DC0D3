@@ -43,11 +43,19 @@
   let crownedByRace = new Map();
   const raceStateKey = (taskId, raceId) => `${taskId || ''}:${raceId || ''}`;
   const SIGILS = ['◈', '{}', '◇', '⌖', 'λ', 'Ω', 'Δ', '◎'];
+  const EMOJI_SIGIL_MAP = { '⚡': 'Δ', '⛨': '⌖', '⚔': '◈', '⚒': '⌘', '☀': '◎', '⚖': '◇', '⚠': '!' };
+  const cleanSigil = (s, fallback = '◈') => {
+    const raw = String(s || '').trim();
+    if (!raw) return fallback;
+    if (EMOJI_SIGIL_MAP[raw]) return EMOJI_SIGIL_MAP[raw];
+    if (/[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F]/u.test(raw)) return fallback;
+    return raw;
+  };
 
   function rankTierForElo(elo = 1500) {
     const v = Number(elo) || 1500;
     if (v >= 1660) return { id: 'plinian', label: 'Plinian', sigil: '✦' };
-    if (v >= 1580) return { id: 'solar', label: 'Solar', sigil: '☀' };
+    if (v >= 1580) return { id: 'solar', label: 'Solar', sigil: '◎' };
     if (v >= 1520) return { id: 'aether', label: 'Aether', sigil: '◈' };
     if (v >= 1450) return { id: 'obsidian', label: 'Obsidian', sigil: '◆' };
     return { id: 'iron', label: 'Iron', sigil: '◇' };
@@ -187,7 +195,7 @@
             </div>
             <textarea id="conclave-mission-input" class="clp-mission-input" rows="3" maxlength="4000" placeholder="What should your team tackle? (e.g. Audit our auth flow and write a refactor plan…)" aria-label="Conclave mission goal"></textarea>
             <div class="clp-templates" id="conclave-templates" aria-label="Long-form task starters">
-              ${LONG_FORM_TEMPLATES.map(t => `<button type="button" class="clp-tpl-chip" data-conclave-template="${esc(t.id)}" aria-pressed="false" title="${esc(t.prompt)}"><span>${esc(t.icon)}</span>${esc(t.label)}</button>`).join('')}
+              ${LONG_FORM_TEMPLATES.map(t => `<button type="button" class="clp-tpl-chip" data-conclave-template="${esc(t.id)}" aria-pressed="false" title="${esc(t.prompt)}">${esc(t.label)}</button>`).join('')}
             </div>
             <div class="clp-row">
               <div class="clp-section-label"><span>Specialists</span><span class="clp-team-meta" id="conclave-team-meta">Auto-matched</span></div>
@@ -1073,7 +1081,7 @@
     if (chosenMode === 'race') {
       if (autoSend && typeof window.launchBlindRace === 'function') {
         const btn = document.getElementById('conclave-launch-btn');
-        if (btn) { btn.disabled = true; btn.textContent = '⚔ Launching race…'; }
+        if (btn) { btn.disabled = true; btn.textContent = 'Launching race…'; }
         let launched = false;
         try {
           launched = await window.launchBlindRace(mission);
@@ -1087,7 +1095,7 @@
         if (input) input.value = '';
         launchMission = '';
         renderAll();
-        if (typeof window.toast === 'function') window.toast('⚔ Blind Conclave Race launched!');
+        if (typeof window.toast === 'function') window.toast('Blind Conclave Race launched.');
         return;
       }
       try {
@@ -1112,7 +1120,7 @@
         }
         if (input) input.value = '';
         launchMission = '';
-        if (typeof window.toast === 'function') window.toast('⚔ Blind Race loaded into chat — press Enter to launch.');
+        if (typeof window.toast === 'function') window.toast('Blind Race loaded into chat — press Enter to launch.');
         return;
       }
     }
@@ -1179,7 +1187,7 @@
     if (pillsWrap) {
       const pillsHtml = agents.map(a => {
         const active = launchTeam.has(a.slug);
-        return `<button type="button" class="clp-agent-pill ${active ? 'active' : ''}" data-launch-agent="${esc(a.slug)}" aria-pressed="${active ? 'true' : 'false'}" title="${esc(`${a.name}${a.engineLabel ? ` · ${a.engineLabel}` : ''}`)}"><span>${esc(a.sigil || '✦')}</span>${esc(a.name)}</button>`;
+        return `<button type="button" class="clp-agent-pill ${active ? 'active' : ''}" data-launch-agent="${esc(a.slug)}" aria-pressed="${active ? 'true' : 'false'}" title="${esc(`${a.name}${a.engineLabel ? ` · ${a.engineLabel}` : ''}`)}"><span class="clp-agent-dot" aria-hidden="true"></span>${esc(a.name)}</button>`;
       }).join('');
       if (pillsWrap.dataset.lastHtml !== pillsHtml) {
         pillsWrap.dataset.lastHtml = pillsHtml;
@@ -1193,11 +1201,12 @@
     const synergyEl = document.getElementById('conclave-synergy-bar');
     if (synergyEl) {
       if (launchMode === 'race') {
-        const raceHtml = `<span class="elo-tier-badge tier-aether">⚔ Blind Race</span><span class="conclave-synergy-pill">Auto-selects 2–4 distinct model families</span><span class="conclave-synergy-pill">Tastemaker Judge + Local Elo</span>`;
+        const raceHtml = `<span class="conclave-synergy-line">Blind Race · 2–4 distinct model families · Tastemaker Judge</span>`;
         if (synergyEl.dataset.lastHtml !== raceHtml) { synergyEl.dataset.lastHtml = raceHtml; synergyEl.innerHTML = raceHtml; }
       } else {
         const syn = computeSquadSynergy(launchTeam);
-        const synHtml = `<span class="elo-tier-badge tier-${esc(syn.tier.id)}">${esc(syn.tier.sigil)} ${esc(syn.tier.label)} · OVR ${esc(syn.ovr)}</span><span class="conclave-synergy-pill">${esc(syn.diversityBonus)}</span>${syn.specs.slice(0, 3).map(s => `<span class="conclave-synergy-pill">✓ ${esc(s)}</span>`).join('')}`;
+        const parts = [syn.tier.label, syn.ovr !== 'N/A' ? `OVR ${syn.ovr}` : null, syn.diversityBonus].filter(Boolean);
+        const synHtml = `<span class="conclave-synergy-line">${esc(parts.join(' · '))}</span>`;
         if (synergyEl.dataset.lastHtml !== synHtml) { synergyEl.dataset.lastHtml = synHtml; synergyEl.innerHTML = synHtml; }
       }
     }
@@ -1226,7 +1235,7 @@
       wrap.dataset.lastHtml = '';
       return;
     }
-    const html = `<span class="conclave-sf-label">Saved Presets</span>${formations.slice(0, 4).map(f => `<button type="button" class="conclave-formation-chip" data-formation-launch="${esc(f.id)}" title="${esc(`${f.name}: ${f.agents.join(', ')}`)}">${esc(f.sigil || '✦')} ${esc(f.name)} <small>${esc(f.agents.length)}</small></button>`).join('')}`;
+    const html = `<span class="conclave-sf-label">Saved Presets</span>${formations.slice(0, 4).map(f => `<button type="button" class="conclave-formation-chip" data-formation-launch="${esc(f.id)}" title="${esc(`${f.name}: ${f.agents.join(', ')}`)}">${esc(cleanSigil(f.sigil, '◈'))} ${esc(f.name)} <small>${esc(f.agents.length)}</small></button>`).join('')}`;
     if (wrap.dataset.lastHtml !== html) {
       wrap.dataset.lastHtml = html;
       wrap.innerHTML = html;
@@ -1252,7 +1261,7 @@
       const st = statusInfo(wk.status);
       const isSel = wk.workerId === selectedWorkerId;
       const actionBadge = wk.status === 'recovering'
-        ? '⚡ GODMODƎ surge'
+        ? 'GODMODƎ surge'
         : wk.tool && st.active
           ? `⌁ ${wk.tool}${wk.target ? ` ${wk.target.split('/').pop()}` : ''}`
           : wk.isMvp
@@ -1485,7 +1494,7 @@
         <div class="conclave-bb-title"><strong>✦ Shared Blackboard</strong><span>${esc(data.conclaveSession.modeLabel || 'Conclave')} · ${bbEntries.length} ${bbEntries.length === 1 ? 'note' : 'notes'}</span></div>
         <div class="conclave-bb-list">${bbEntries.map(e => `
           <details class="conclave-bb-entry">
-            <summary class="conclave-bb-head"><strong>R${esc(e.round)} · ${esc(e.sigil || '✦')} ${esc(e.agentName || e.role)}</strong><span class="conclave-bb-kind">${esc(e.kind || 'finding')} · ${esc(shortModel(e.modelLabel || 'Auto'))}</span></summary>
+            <summary class="conclave-bb-head"><strong>R${esc(e.round)} · ${esc(cleanSigil(e.sigil, '✦'))} ${esc(e.agentName || e.role)}</strong><span class="conclave-bb-kind">${esc(e.kind || 'finding')} · ${esc(shortModel(e.modelLabel || 'Auto'))}</span></summary>
             <p class="conclave-bb-excerpt">${esc(String(e.excerpt || '').slice(0, 900))}</p>
           </details>`).join('')}</div>
       </section>` : '';
@@ -1708,7 +1717,7 @@
     builderDraft = {
       slug: `${h.id.replace(/[^a-z0-9]+/gi, '-')}-agent`,
       name: `${h.shortName} Specialist`,
-      sigil: '⚡',
+      sigil: 'Δ',
       engineType: 'harness',
       providerId: h.providerId || null,
       harnessId: h.id,
@@ -1903,7 +1912,7 @@
       const res = await fetch('/api/conclave/formations', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
-        body: JSON.stringify({ name, sigil: '⚔', agents: slugs, goal: (goalEl?.value || '').trim() }),
+        body: JSON.stringify({ name, sigil: '◈', agents: slugs, goal: (goalEl?.value || '').trim() }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Could not save formation.');
@@ -1911,7 +1920,7 @@
       formationFormOpen = false;
       renderRosterView();
       renderStandbyFormations();
-      if (typeof window.toast === 'function') window.toast(`⚔ Saved formation "${json.formation.name}" (${slugs.length} agents).`);
+      if (typeof window.toast === 'function') window.toast(`Saved formation "${json.formation.name}" (${slugs.length} agents).`);
     } catch (err) {
       if (typeof window.toast === 'function') window.toast(err.message || 'Save formation failed.');
     }
@@ -2029,13 +2038,13 @@
       <section class="pb-panel" id="conclave-builder" aria-label="Agent Stats Builder">
         <header class="pb-head">
           <div>
-            <h3>⚒ Forge Conclave Agent</h3>
+            <h3>Forge Conclave Agent</h3>
             <p>Estimated model-fit scores use configured priors. Local results may adjust agent scores.</p>
           </div>
           <button type="button" class="button button-quiet" id="pb-best-fit" title="Auto-select highest OVR engine for these specialties">✦ Best Fit</button>
         </header>
         <div class="pb-archetypes">
-          ${archetypes.map(a => `<button type="button" class="pb-arch-pill" data-pb-archetype="${esc(a.id)}">${esc(a.sigil)} ${esc(a.name)}</button>`).join('')}
+          ${archetypes.map(a => `<button type="button" class="pb-arch-pill" data-pb-archetype="${esc(a.id)}">${esc(cleanSigil(a.sigil, '◈'))} ${esc(a.name)}</button>`).join('')}
         </div>
         <div class="pb-hero">
           <canvas id="pb-radar-canvas" class="pb-radar-canvas" width="196" height="176" aria-label="Live 6-axis agent stat radar"></canvas>
@@ -2129,7 +2138,7 @@
       <div class="roster-formations" aria-label="Saved 1-click formations">
         <span class="roster-strip-label">Formations</span>
         <div class="roster-harness-pills">
-          ${formations.map(f => `<span class="conclave-formation-wrap"><button type="button" class="conclave-formation-chip" data-formation-launch="${esc(f.id)}" title="${esc(`${f.name}: ${f.agents.join(', ')}`)}">${esc(f.sigil || '✦')} ${esc(f.name)} <small>${esc(f.agents.length)}</small></button>${f.custom && !f.builtin ? `<button type="button" class="conclave-formation-del" data-formation-delete="${esc(f.id)}" aria-label="Delete formation ${esc(f.name)}">×</button>` : ''}</span>`).join('')}
+          ${formations.map(f => `<span class="conclave-formation-wrap"><button type="button" class="conclave-formation-chip" data-formation-launch="${esc(f.id)}" title="${esc(`${f.name}: ${f.agents.join(', ')}`)}">${esc(cleanSigil(f.sigil, '◈'))} ${esc(f.name)} <small>${esc(f.agents.length)}</small></button>${f.custom && !f.builtin ? `<button type="button" class="conclave-formation-del" data-formation-delete="${esc(f.id)}" aria-label="Delete formation ${esc(f.name)}">×</button>` : ''}</span>`).join('')}
         </div>
       </div>
       <div class="roster-harnesses" aria-label="External harnesses and bridges">
@@ -2148,7 +2157,7 @@
           return `<article class="roster-card ${inSquad ? 'is-in-squad' : ''}">
             <header class="roster-card-head">
               <div class="roster-card-id">
-                <span class="roster-sigil">${esc(ag.sigil || '✦')}</span>
+                <span class="roster-sigil">${esc(cleanSigil(ag.sigil, '✦'))}</span>
                 <div>
                   <strong>${esc(ag.name)}</strong>
                   <small>${esc(ag.engineLabel)}</small>
@@ -2299,10 +2308,10 @@
           </div>
           <div class="conclave-rank-badges">
             ${r.streak >= 2 ? `<span class="conclave-streak-pill">▲ ${esc(r.streak)}W</span>` : ''}
-            <span class="elo-tier-badge tier-${esc(r.tier?.id || 'obsidian')}">${esc(r.tier?.sigil || '◆')} ${esc(r.tier?.label || 'Obsidian')}</span>
+            <span class="elo-tier-badge tier-${esc(r.tier?.id || 'obsidian')}">${esc(cleanSigil(r.tier?.sigil, '◆'))} ${esc(r.tier?.label || 'Obsidian')}</span>
             <strong class="conclave-rank-elo">${esc(r.elo)}</strong>
           </div>
-        </li>`).join('')}</ol>` : '<div class="conclave-empty-cards"><p>Run a <strong>⚔ Blind Race</strong>, <strong>Conclave Squad</strong>, or <strong>North Star</strong> hill-climb to populate your personal local Elo leaderboard.</p></div>'}
+        </li>`).join('')}</ol>` : '<div class="conclave-empty-cards"><p>Run a <strong>Blind Race</strong>, <strong>Conclave Squad</strong>, or <strong>North Star</strong> hill-climb to populate your local Elo leaderboard.</p></div>'}
     `;
     if (el.dataset.lastHtml !== html) {
       el.dataset.lastHtml = html;

@@ -1320,10 +1320,47 @@ body.artifact-open .task-views-menu > .workspace-tabs {
   color: var(--text);
 }
 .conclave-standby-copy {
-  margin: 0;
-  font-size: .8rem;
-  line-height: 1.48;
+  display: none;
+}
+.clp-agent-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  flex: 0 0 5px;
+  transition: background 140ms ease;
+}
+.clp-agent-pill.active .clp-agent-dot {
+  background: var(--text);
+}
+.conclave-synergy-bar {
+  margin-top: 2px;
+  font-size: .72rem;
   color: var(--muted);
+  opacity: .68;
+}
+.conclave-synergy-line {
+  font-variant-numeric: tabular-nums;
+}
+.clp-links {
+  opacity: .56;
+  transition: opacity 150ms ease;
+}
+.clp-links:hover,
+.clp-links:focus-within {
+  opacity: 1;
+}
+.conclave-cards-view,
+.conclave-roster-view,
+.conclave-ranks-view {
+  background: var(--bg);
+}
+.conclave-card,
+.roster-agent-card,
+.ranks-row {
+  border-color: color-mix(in srgb, var(--line-subtle) 80%, transparent);
+  background: color-mix(in srgb, var(--panel) 72%, var(--bg));
+  border-radius: 12px;
 }
 .clp-auto-btn {
   height: 26px;

@@ -50,7 +50,7 @@
     { id: 'gtm',         icon: 'Δ',  label: 'Launch & GTM Plan',  mode: 'parallel', agents: ['strategist', 'explore', 'designer'],  prompt: 'Develop a full go-to-market strategy covering positioning, audience segments, launch assets, and rollout milestones for: ' },
     { id: 'incident',    icon: '⌖',  label: 'Root-Cause Triage',  mode: 'parallel', agents: ['explore', 'reviewer', 'analyst'],     prompt: 'Investigate the root cause across code paths and logs, verify reproduction steps, and propose a hardened permanent fix for: ' },
     { id: 'migration',   icon: '⇄',  label: 'Migration Roadmap',  mode: 'debate',   agents: ['explore', 'builder', 'analyst'],      prompt: 'Design a zero-downtime multi-phase migration plan with rollback gates, data validation checks, and risk mitigation for: ' },
-    { id: 'decision',    icon: '⚖',  label: 'Decision Council',   mode: 'debate',   agents: ['explore', 'analyst', 'strategist'],   prompt: 'Run a devil’s-advocate debate weighing competing options, hidden risks, and second-order effects to reach a clear verdict on: ' },
+    { id: 'decision',    icon: '◇',  label: 'Decision Council',   mode: 'debate',   agents: ['explore', 'analyst', 'strategist'],   prompt: 'Run a devil’s-advocate debate weighing competing options, hidden risks, and second-order effects to reach a clear verdict on: ' },
   ];
 
   const DEFAULT_STARTER_AGENTS = [
@@ -467,7 +467,7 @@
         // Labeled overlap pill right on arc midpoint
         const midX = 0.25 * a.x + 0.5 * ctrlX + 0.25 * b.x;
         const midY = 0.25 * a.y + 0.5 * ctrlY + 0.25 * b.y;
-        const fname = `⚠ ${String(conflict.file || '').split('/').pop()}`.slice(0, 18);
+        const fname = `! ${String(conflict.file || '').split('/').pop()}`.slice(0, 18);
         ctx.font = '600 9px ui-monospace, SFMono-Regular, monospace';
         const fw = ctx.measureText(fname).width + 12;
         ctx.fillStyle = pal.isLight ? 'rgba(255, 251, 235, 0.96)' : 'rgba(34, 24, 12, 0.92)';
@@ -656,7 +656,7 @@
       ctx.font = '700 12px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const glyph = wk.ghost ? '◌' : st.tone === 'sage' ? '✓' : st.tone === 'coral' ? '!' : st.tone === 'gold' ? '⚡' : st.tone === 'amber' ? '⌁' : '✦';
+      const glyph = wk.ghost ? '◌' : st.tone === 'sage' ? '✓' : st.tone === 'coral' ? '!' : st.tone === 'gold' ? '✦' : st.tone === 'amber' ? '⌁' : '◈';
       ctx.fillText(glyph, pos.x, pos.y - 4);
 
       const roleTxt = String(wk.role || 'agent').toUpperCase().slice(0, 11);
@@ -787,7 +787,7 @@
       ctx.fillStyle = pal.text;
       ctx.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.textAlign = 'left';
-      const badge = isApplied ? ' · ♛ ADOPTED' : isTightest ? ' · ✦ SURGICAL' : isFastest ? ' · ⚡ FASTEST' : '';
+      const badge = isApplied ? ' · ADOPTED' : isTightest ? ' · SURGICAL' : isFastest ? ' · FASTEST' : '';
       ctx.fillText(`${c.slot} · ${shortModel(c.label)}${badge}`, leftX, ly - 14);
 
       ctx.fillStyle = isApplied ? pal.gold : done ? pal.sage : pal.muted;
@@ -984,7 +984,7 @@
     ctx.fillStyle = arena.winnerId ? pal.gold : pal.amber;
     ctx.font = '700 13px ui-monospace, SFMono-Regular, monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(arena.winnerId ? '♛' : '⚖', judgeX, jy - 3);
+    ctx.fillText(arena.winnerId ? '✦' : '◇', judgeX, jy - 3);
     ctx.fillStyle = pal.text;
     ctx.font = '600 9px ui-monospace, SFMono-Regular, monospace';
     ctx.fillText('JUDGE', judgeX, jy + 12);
