@@ -2091,7 +2091,8 @@
       const signalsHtml = sigs.length
         ? `<div class="chamber-signal-row">${sigs.map(sg => {
             const lbl = sg.kind === 'stop' ? 'Stop signal' : (sg.kind === 'verified' ? 'Verified' : 'Needs proof');
-            return `<span class="chamber-sig-chip is-${esc(sg.kind)}" title="${esc(sg.text)}"><strong>${esc(lbl)}</strong> · ${esc(sg.text)}</span>`;
+            const cleanBody = String(sg.text || '').replace(/^(?:stop\s+signal|verified|needs\s+proof)\s*[:·-]\s*/i, '');
+            return `<span class="chamber-sig-chip is-${esc(sg.kind)}" title="${esc(cleanBody)}"><strong>${esc(lbl)}</strong><span>${esc(cleanBody)}</span></span>`;
           }).join('')}</div>`
         : '';
       const statusLabel = isLocked ? 'Endorsed' : (sec.status === 'streaming' ? 'Writing live' : (sec.status === 'tension' ? 'Needs your call' : 'Aligned'));

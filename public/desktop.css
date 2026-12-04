@@ -2052,9 +2052,14 @@ body.is-split-view .workspace {
 }
 .chamber-sec-sub-row {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
   padding-left: 13px;
+}
+.chamber-sec-author,
+.chamber-sec-state {
+  white-space: nowrap;
 }
 .chamber-sec-dot {
   width: 6px;
@@ -2424,18 +2429,21 @@ body.is-split-view .workspace {
 }
 .chamber-col-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
   margin-bottom: 12px;
 }
 .chamber-col-head .chamber-col-label {
   margin-bottom: 0;
+  white-space: nowrap;
 }
 .chamber-col-sub {
   font-size: .7rem;
   color: var(--muted);
   opacity: .72;
+  white-space: nowrap;
 }
 /* Full-screen Ambient Council Ribbon — hidden in narrow dock, revealed in expanded full-screen Chamber */
 .chamber-ribbon {
@@ -2608,18 +2616,20 @@ body.is-split-view .workspace {
 }
 .chamber-sig-chip {
   display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 9px;
   border-radius: 6px;
-  font-size: .69rem;
-  line-height: 1.35;
+  font-size: .7rem;
+  line-height: 1.4;
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--panel-raised) 62%, transparent);
   border: 1px solid color-mix(in srgb, var(--line-subtle) 80%, transparent);
 }
 .chamber-sig-chip strong {
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .chamber-sig-chip.is-stop {
   border-color: color-mix(in srgb, var(--amber) 45%, transparent);
