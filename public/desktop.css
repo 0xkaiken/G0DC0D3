@@ -1207,30 +1207,43 @@ body.artifact-open .task-views-menu > .workspace-tabs {
 .conclave-lenses {
   display: inline-flex;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
   padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
   height: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.conclave-lenses::-webkit-scrollbar {
+  display: none;
 }
 .conclave-lens {
   position: relative;
   height: 100%;
   padding: 0;
+  border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--muted);
   font-size: .78rem;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   box-shadow: none;
 }
 .conclave-lens:hover {
+  background: transparent;
   color: var(--text);
 }
 .conclave-lens.active {
   background: transparent;
+  border: 0;
   color: var(--text);
+  font-weight: 600;
   box-shadow: none;
 }
 .conclave-lens.active::after {
@@ -1238,7 +1251,7 @@ body.artifact-open .task-views-menu > .workspace-tabs {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: -1px;
+  bottom: 0;
   height: 1.5px;
   border-radius: 2px;
   background: var(--text);
@@ -1248,6 +1261,7 @@ body.artifact-open .task-views-menu > .workspace-tabs {
   align-items: center;
   gap: 4px;
   margin-left: auto;
+  flex-shrink: 0;
 }
 .conclave-nav-bar .conclave-telemetry-actions .button-quiet {
   height: 26px;
@@ -1257,6 +1271,8 @@ body.artifact-open .task-views-menu > .workspace-tabs {
   border: 1px solid transparent;
   font-size: .74rem;
   color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .conclave-nav-bar .conclave-telemetry-actions .button-quiet:hover {
   background: color-mix(in srgb, var(--panel-raised) 70%, transparent);

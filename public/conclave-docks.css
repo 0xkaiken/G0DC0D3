@@ -1816,34 +1816,7 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   gap: 6px;
   flex-shrink: 0;
 }
-.conclave-lenses {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--panel-soft);
-  gap: 2px;
-}
-.conclave-lens {
-  border: 0;
-  background: transparent;
-  color: var(--text-muted);
-  padding: 4px 8px;
-  border-radius: 6px;
-  font-size: .74rem;
-  font-weight: 550;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background .15s ease, color .15s ease;
-}
-.conclave-lens:hover {
-  color: var(--text);
-}
-.conclave-lens.active {
-  background: var(--panel);
-  color: var(--text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .18);
-}
+/* Conclave lens tabs are styled as clean underline tabs in desktop.css (.conclave-nav-bar / .conclave-lenses). */
 .conclave-stat-label {
   font-size: .7rem;
   color: var(--text-muted);
@@ -2146,34 +2119,6 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
 .conclave-header {
   border-bottom-color: var(--line-subtle);
   padding: 12px 14px;
-}
-.conclave-lenses {
-  background: color-mix(in srgb, var(--panel-soft) 65%, transparent);
-  border: 1px solid var(--line-subtle);
-  border-radius: 10px;
-  padding: 2px;
-  gap: 2px;
-}
-.conclave-lenses button,
-.conclave-lens-btn {
-  border-color: transparent;
-  background: transparent;
-  color: var(--muted);
-  border-radius: 8px;
-}
-.conclave-lenses button:hover,
-.conclave-lens-btn:hover {
-  color: var(--text);
-  background: color-mix(in srgb, var(--panel-raised) 50%, transparent);
-}
-.conclave-lenses button.active,
-.conclave-lenses button.is-active,
-.conclave-lens-btn.active,
-.conclave-lens-btn.is-active {
-  background: var(--panel-raised);
-  border-color: var(--line-subtle);
-  color: var(--text);
-  font-weight: 600;
 }
 .conclave-demo-toggle {
   border-color: var(--line-subtle);
