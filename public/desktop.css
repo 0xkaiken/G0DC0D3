@@ -592,3 +592,157 @@ body.code-open .inspector { display: none; }
   color: #b68422;
   text-shadow: none;
 }
+
+/* ── !zen Pass · Task Header, Action Controls & Workspace Tab Strip ── */
+.task-heading {
+  padding: 12px 0 8px 28px;
+}
+.task-heading h1 {
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: -.02em;
+  line-height: 1.35;
+}
+.task-title-line {
+  gap: 6px 10px;
+}
+.task-title-line .status-badge {
+  padding: 2px 9px 2px 7px;
+  border-radius: 999px;
+  border-color: transparent;
+  background: color-mix(in srgb, var(--panel-raised) 78%, transparent);
+  color: var(--text-secondary);
+  font-size: .6875rem;
+  font-weight: 500;
+  letter-spacing: .01em;
+}
+.task-title-line .status-badge.running,
+.task-title-line .status-badge.recovering,
+.task-title-line .status-badge.verifying {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--violet) 12%, transparent);
+  color: var(--text-secondary);
+}
+.task-meta-strip {
+  margin-top: 3px;
+  gap: 4px 7px;
+  font-size: .74rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.task-toolbar {
+  padding: 12px 24px 8px 12px;
+}
+.task-controls {
+  gap: 6px;
+}
+.task-controls .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 13px;
+  border-radius: 999px;
+  font-size: .78rem;
+  font-weight: 550;
+  letter-spacing: -.005em;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, transform 120ms ease;
+}
+.task-controls .button .task-ctrl-ico {
+  flex-shrink: 0;
+  opacity: .92;
+}
+.task-controls .button-primary {
+  background: var(--text);
+  color: var(--bg);
+  border: 1px solid transparent;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .24);
+}
+.task-controls .button-primary:hover {
+  opacity: .9;
+  transform: translateY(-0.5px);
+}
+.task-controls .button-primary:active {
+  transform: translateY(0);
+  opacity: .84;
+}
+.task-controls .button-secondary {
+  background: color-mix(in srgb, var(--panel-raised) 76%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 62%, transparent);
+  color: var(--text);
+}
+.task-controls .button-secondary:hover {
+  background: var(--panel-raised);
+  border-color: var(--line);
+}
+.task-controls .button-quiet {
+  padding: 0 10px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+}
+.task-controls .button-quiet:hover {
+  background: color-mix(in srgb, var(--panel-raised) 65%, transparent);
+  color: var(--text);
+}
+.task-more > summary {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: 999px;
+  color: var(--muted);
+  transition: background 140ms ease, color 140ms ease;
+}
+.task-more > summary:hover,
+.task-more[open] > summary {
+  background: color-mix(in srgb, var(--panel-raised) 72%, transparent);
+  color: var(--text);
+}
+.workspace-tabs {
+  height: 38px;
+  min-height: 38px;
+  gap: 22px;
+  padding: 0 28px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line-subtle) 72%, transparent);
+}
+.workspace-tab {
+  height: 38px;
+  gap: 6px;
+  font-size: .8rem;
+  font-weight: 500;
+  letter-spacing: -.005em;
+  color: var(--muted);
+  transition: color 140ms ease;
+}
+.workspace-tab::after {
+  height: 1.5px;
+  border-radius: 999px;
+  bottom: 0;
+}
+.workspace-tab > span {
+  min-width: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font-size: .72rem;
+  line-height: 1;
+  opacity: .52;
+  transition: opacity 140ms ease;
+}
+.workspace-tab:hover > span,
+.workspace-tab.active > span {
+  opacity: .84;
+}
+.task-progress {
+  height: 1.5px;
+  background: transparent;
+}
+.task-progress-bar {
+  border-radius: 0 999px 999px 0;
+  opacity: .85;
+}

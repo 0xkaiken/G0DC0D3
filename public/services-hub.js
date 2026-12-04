@@ -1987,16 +1987,18 @@ function renderControls(task) {
   const moreOpen = Boolean($('#task-controls .task-more')?.open);
   const focused = $('#task-controls').contains(document.activeElement) ? document.activeElement : null;
   const focusKey = focused?.matches('summary') ? 'summary' : focused?.dataset.action ? `[data-action="${focused.dataset.action}"]` : focused?.dataset.crewAction ? '[data-crew-action]' : focused?.hasAttribute('data-mobile-inspector') ? '[data-mobile-inspector]' : focused?.matches('a') ? 'a' : null;
-  if (task.status === 'queued') controls += '<button type="button" class="button button-primary" data-action="run"><span aria-hidden="true">▶</span> Run task</button>';
+  const playSvg = '<svg class="task-ctrl-ico" width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.2 2.8a1 1 0 0 1 1.5-.86l7.8 4.6a1 1 0 0 1 0 1.72l-7.8 4.6a1 1 0 0 1-1.5-.86V2.8Z"/></svg>';
+  const pauseSvg = '<svg class="task-ctrl-ico" width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="1"/><rect x="9.5" y="2.5" width="3" height="11" rx="1"/></svg>';
+  if (task.status === 'queued') controls += `<button type="button" class="button button-primary" data-action="run">${playSvg}<span>Run task</span></button>`;
   if (RESUMABLE.has(task.status)) {
     const budgetExhausted = task.status === 'paused_budget' || (Number(task.policy?.maxCalls || 0) > 0 && Number(task.calls || 0) >= Number(task.policy.maxCalls));
     if (budgetExhausted && Number(task.policy?.maxCalls || 0) < 10000) {
-      controls += '<button type="button" class="button button-primary" data-action="resume-budget" title="Add 300 calls to this chat’s call budget and resume"><span aria-hidden="true">▶</span> Continue (+300 calls)</button>';
+      controls += `<button type="button" class="button button-primary" data-action="resume-budget" title="Add 300 calls to this chat’s call budget and resume">${playSvg}<span>Continue (+300 calls)</span></button>`;
     } else {
-      controls += '<button type="button" class="button button-primary" data-action="resume"><span aria-hidden="true">▶</span> Resume</button>';
+      controls += `<button type="button" class="button button-primary" data-action="resume">${playSvg}<span>Resume</span></button>`;
     }
   }
-  if (ACTIVE.has(task.status)) controls += '<button type="button" class="button button-secondary" data-action="pause"><span aria-hidden="true">Ⅱ</span> Pause</button>';
+  if (ACTIVE.has(task.status)) controls += `<button type="button" class="button button-secondary" data-action="pause">${pauseSvg}<span>Pause</span></button>`;
   if (!TERMINAL.has(task.status)) controls += '<button type="button" class="button button-quiet" data-action="cancel">Cancel</button>';
 
   if (task.status === 'completed' && !['answered', 'imported'].includes(task.completionKind)) controls += `<button type="button" class="button button-quiet checks-shortcut" data-mobile-inspector>${task.completionKind === 'user_accepted' ? 'Owner accepted' : task.verification?.status === 'pass' ? '✓ Checks passed' : 'Closed · review checks'}</button>`;
