@@ -7,7 +7,7 @@ import { validateTool } from './tool-schema.mjs';
 import { createSubagentSession, driveSubagentSession, adoptSubagentWorktree, cleanupSubagentWorktree } from './subagents.mjs';
 import { loadBenchmarkMatrix, matchBenchmarkEntry } from './ultra-router.mjs';
 import { estimateWorkerTelemetry } from './conclave-roster.mjs';
-import { normalizeConclaveRunInput, runConclaveSession } from './conclave-engine.mjs';
+import { castConclavePersonas, normalizeConclaveRunInput, runConclaveSession } from './conclave-engine.mjs';
 import { active, fault, withFollowups } from './runtime-helpers.mjs';
 
 export class RuntimeSubagentsConclaveMixin {
@@ -88,6 +88,15 @@ export class RuntimeSubagentsConclaveMixin {
     if (!list?.length) return false;
     return list.some(item => typeof item === 'string' || item?.state === 'queued');
   }
+  async castConclavePersonas(input = {}) {
+    return castConclavePersonas({
+      runtime: this,
+      mission: input?.mission,
+      mode: input?.mode || 'parallel',
+      count: input?.count || 3,
+      useModel: input?.useModel !== false,
+    });
+  }
   startConclaveRun(taskId, input = {}, { recordUserMessage = true } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const task = this.getTask(taskId);
@@ -108,6 +117,8 @@ export class RuntimeSubagentsConclaveMixin {
       taskId,
       mission: normalized.mission,
       agents: normalized.agents,
+      personas: normalized.personas,
+      autoCast: normalized.autoCast,
       mode: normalized.mode,
       formationName: normalized.formationName,
       recordUserMessage,

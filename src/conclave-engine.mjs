@@ -11,6 +11,219 @@ const MODE_LABELS = Object.freeze({
   debate: 'Council Debate',
 });
 
+const CAST_SIGILS = Object.freeze(['◈', '◇', '⌖', 'λ', 'Δ', '◎', '⌘', '✦']);
+const VALID_BASE_ROLES = new Set(['explore', 'builder', 'designer', 'reviewer', 'analyst', 'strategist', 'uncensored']);
+
+function cleanCastSigil(raw, idx = 0) {
+  const s = String(raw || '').trim();
+  if (s && !/[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F]/u.test(s) && s.length <= 2) return s;
+  return CAST_SIGILS[idx % CAST_SIGILS.length];
+}
+
+function slugifyPersona(name, idx = 0) {
+  const base = String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 28);
+  return base || `specialist-${idx + 1}`;
+}
+
+export function normalizeCustomPersonas(rawPersonas = []) {
+  if (!Array.isArray(rawPersonas)) return [];
+  const seen = new Set();
+  const out = [];
+  for (let i = 0; i < rawPersonas.length && out.length < 4; i++) {
+    const item = rawPersonas[i];
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || item.title || '').trim().slice(0, 64);
+    if (!name) continue;
+    let slug = slugifyPersona(item.slug || name, i);
+    if (seen.has(slug)) slug = `${slug}-${i + 1}`;
+    seen.add(slug);
+    const rawBase = String(item.baseRole || item.role || 'analyst').trim().toLowerCase();
+    const baseRole = VALID_BASE_ROLES.has(rawBase) ? rawBase : 'analyst';
+    out.push({
+      slug,
+      name,
+      sigil: cleanCastSigil(item.sigil, i),
+      baseRole,
+      stance: String(item.stance || item.bias || '').trim().slice(0, 220),
+      lens: String(item.lens || item.description || '').trim().slice(0, 220),
+      veto: String(item.veto || item.stopTrigger || '').trim().slice(0, 220),
+      providerId: typeof item.providerId === 'string' && item.providerId.trim() ? item.providerId.trim().slice(0, 128) : null,
+      modelLabel: typeof item.modelLabel === 'string' && item.modelLabel.trim() ? item.modelLabel.trim().slice(0, 96) : null,
+      autoCast: item.autoCast !== false,
+    });
+  }
+  return out;
+}
+
+const HEURISTIC_CAST_PACKS = [
+  {
+    domain: 'audio_creative',
+    match: /\b(synth|synthesizer|audio|webaudio|dsp|shader|webgl|music|daw|sequencer|midi|sound|generative art)\b/i,
+    personas: [
+      { slug: 'dsp-architect', name: 'Audio DSP & Timing Architect', sigil: 'λ', baseRole: 'builder', stance: 'Obsesses over sample-accurate lookahead timing, click-free envelopes, and zero-GC voice pools.', lens: 'WebAudio DSP topology, oversampled waveshaping, numerical stability', veto: 'Clips above 0dBFS, DC-offset feedback runaway, or audible voice-stealing pops' },
+      { slug: 'industrial-shader-designer', name: 'Industrial & Shader Designer', sigil: '◇', baseRole: 'designer', stance: 'Demands Dieter-Rams hardware restraint paired with tactile, 60fps audio-reactive visual craft.', lens: 'Obsidian hardware ergonomics, GLSL ES 3.00 shaders, OLED telemetry clarity', veto: 'Visual clutter, viewport overflow, or uncompiled/laggy shader frames' },
+      { slug: 'adversarial-skeptic', name: 'Adversarial Runtime Skeptic', sigil: '⌖', baseRole: 'reviewer', stance: 'Assumes browsers will betray you: autoplay blocks, key-repeat floods, tab-sleep bursts, and CORS traps.', lens: 'Edge-case hardening, file:// portability, memory & lifecycle hygiene', veto: 'Stuck notes on blur, broken file:// boot, or unguarded NaN AudioParam writes' },
+      { slug: 'musical-tastemaker', name: 'Sound Designer & Tastemaker', sigil: '◎', baseRole: 'strategist', stance: 'Refuses sterile tech demos — every preset must sound like a record within 2 seconds of pressing Play.', lens: 'Harmonic voicing, scale locks, rhythmic groove, musical preset curation', veto: 'Harsh, unmusical default patches or sterile, unplayable controls' },
+    ],
+  },
+  {
+    domain: 'security_redteam',
+    match: /\b(security|threat|attack|exploit|vulnerab|audit|red-?team|pentest|sandbox|auth|csrf|xss|ssrf|zero-?day|blast radius)\b/i,
+    personas: [
+      { slug: 'offensive-pathfinder', name: 'Offensive Attack-Path Hunter', sigil: '⌖', baseRole: 'reviewer', stance: 'Thinks like a patient adversary chaining small misconfigurations into full lateral compromise.', lens: 'Trust boundaries, privilege escalation chains, bypass preconditions', veto: 'Mitigations that leave an unguarded lateral-movement or input-validation bypass' },
+      { slug: 'defense-architect', name: 'Zero-Trust Defense Architect', sigil: '◈', baseRole: 'builder', stance: 'Designs minimal, enforceable choke points that collapse blast radius without breaking developer velocity.', lens: 'Defense-in-depth invariants, least privilege, deterministic guards', veto: 'Security theater, brittle regex blocklists, or unverified policy assumptions' },
+      { slug: 'forensic-verifier', name: 'Evidence & Proof Verifier', sigil: 'λ', baseRole: 'explore', stance: 'Demands exact file:line proof, reproducible PoCs, and concrete test regressions for every claim.', lens: 'Codebase call-graph tracing, threat modeling rigor, automated regression tests', veto: 'Speculative vulnerabilities without concrete reachability evidence' },
+      { slug: 'risk-strategist', name: 'Executive Risk Strategist', sigil: 'Δ', baseRole: 'strategist', stance: 'Prioritizes fixes by real exploitability, blast radius, and engineering ROI.', lens: 'Severity ranking, rollout sequencing, residual risk communication', veto: 'Flat laundry lists that bury P0 criticals next to cosmetic nits' },
+    ],
+  },
+  {
+    domain: 'frontend_design',
+    match: /\b(ui|ux|design system|frontend|css|layout|dashboard|visualizer|animation|canvas|component|interface|aesthetic|zen)\b/i,
+    personas: [
+      { slug: 'visual-director', name: 'Editorial & Spatial Art Director', sigil: '◇', baseRole: 'designer', stance: 'Treats every pixel like Swiss print typography: hierarchy, negative space, and calm optical rhythm.', lens: 'Visual hierarchy, color restraint, dark/light contrast, micro-interactions', veto: 'Cramped chrome, competing focal points, or low-contrast muddy palettes' },
+      { slug: 'interaction-engineer', name: 'Interaction & Motion Engineer', sigil: '⌘', baseRole: 'builder', stance: 'Makes interfaces feel physically alive at 60fps with keyboard-first shortcuts and zero layout jank.', lens: 'DOM performance, pointer capture, responsive geometry, accessible states', veto: 'Layout thrash, broken keyboard focus, or clipped controls on compact viewports' },
+      { slug: 'first-time-user-critic', name: 'First-Time Human Skeptic', sigil: '⌖', baseRole: 'reviewer', stance: 'Walks in cold with zero context and ruthlessly flags jargon, hidden controls, and dead ends.', lens: 'Cognitive load, affordance clarity, zero-jargon copy, empty-state polish', veto: 'Cryptic labels, unexplained modes, or mystery-meat icon buttons' },
+      { slug: 'systems-architect', name: 'Frontend Systems Architect', sigil: '◈', baseRole: 'explore', stance: 'Keeps state flow, CSS tokens, and zero-dependency hygiene spotless under the hood.', lens: 'State ownership, token discipline, clean module boundaries', veto: 'Inline style hacks, duplicated state, or brittle DOM coupling' },
+    ],
+  },
+  {
+    domain: 'systems_architecture',
+    match: /\b(architect|distributed|sync|database|sqlite|crdt|protocol|rfc|migration|scale|perf|latency|concurrency|queue|engine|runtime)\b/i,
+    personas: [
+      { slug: 'distributed-formalist', name: 'Distributed Systems Formalist', sigil: '◈', baseRole: 'explore', stance: 'Reasons from state machines, invariants, and failure modes under partial partitions and crashes.', lens: 'Consistency models, idempotency, crash recovery, concurrency bounds', veto: 'Unbounded queues, non-atomic state transitions, or hidden race conditions' },
+      { slug: 'pragmatic-builder', name: 'Pragmatic Systems Builder', sigil: '⌘', baseRole: 'builder', stance: 'Ships the simplest architecture that survives 10× load today with clean rollback paths.', lens: 'Implementation simplicity, operational debuggability, incremental rollout', veto: 'Over-engineered abstractions or big-bang migrations without rollback gates' },
+      { slug: 'chaos-redteamer', name: 'Chaos & Latency Skeptic', sigil: '⌖', baseRole: 'reviewer', stance: 'Injects slow networks, corrupt payloads, OOM spikes, and out-of-order events into every proposal.', lens: 'Tail latency, backpressure, memory leaks, adversarial input stress', veto: 'Happy-path-only designs that silently corrupt state under retries or timeouts' },
+      { slug: 'tradeoff-synthesizer', name: 'RFC & Tradeoff Strategist', sigil: 'Δ', baseRole: 'strategist', stance: 'Forces every disagreement into an explicit, falsifiable tradeoff matrix with concrete milestones.', lens: 'Decision memos, cost/latency budgets, second-order organizational impact', veto: 'Hand-wavy "it depends" conclusions without a decisive recommendation' },
+    ],
+  },
+  {
+    domain: 'quant_research',
+    match: /\b(quant|monte carlo|finance|portfolio|math|model|simulation|forecast|research|benchmark|paper|statistics|eval|ml|ai)\b/i,
+    personas: [
+      { slug: 'quantitative-modeler', name: 'Quantitative & Math Modeler', sigil: 'λ', baseRole: 'analyst', stance: 'Demands explicit distributional assumptions, fat-tail awareness, and reproducible equations.', lens: 'Stochastic modeling, sensitivity analysis, statistical rigor', veto: 'Naive Gaussian assumptions, uncalibrated parameters, or silent data leakage' },
+      { slug: 'empirical-skeptic', name: 'Empirical Falsification Skeptic', sigil: '⌖', baseRole: 'reviewer', stance: 'Hunts survivorship bias, cherry-picked baselines, and confounding variables relentlessly.', lens: 'Experimental design, out-of-sample validation, counterexamples', veto: 'Unverified claims lacking primary numbers, error bars, or failure regimes' },
+      { slug: 'domain-investigator', name: 'Primary-Source Investigator', sigil: '◈', baseRole: 'explore', stance: 'Grounds every claim in concrete evidence, mechanisms, and cross-disciplinary analogues.', lens: 'Literature synthesis, comparative benchmarks, structural mechanisms', veto: 'Generic textbook summaries that miss real-world edge cases' },
+      { slug: 'decision-editor', name: 'Tufte-Grade Brief Editor', sigil: 'Δ', baseRole: 'strategist', stance: 'Distills dense math into crystal-clear tables, actionable thresholds, and executive clarity.', lens: 'Information density, visual clarity, concrete decision triggers', veto: 'Walls of jargon that obscure the actual actionable takeaway' },
+    ],
+  },
+];
+
+const DEFAULT_CAST_PACK = {
+  domain: 'engineering_general',
+  personas: [
+    { slug: 'systems-architect', name: 'First-Principles Architect', sigil: '◈', baseRole: 'explore', stance: 'Maps the whole problem space cleanly and anchors every design choice to verifiable constraints.', lens: 'System boundaries, structural clarity, root-cause diagnosis', veto: 'Band-aid patches that ignore upstream architectural invariants' },
+    { slug: 'craft-builder', name: 'High-Taste Craft Builder', sigil: '⌘', baseRole: 'builder', stance: 'Turns high-level ideas into concrete, clean, zero-fluff implementations and exact diffs.', lens: 'Execution quality, ergonomics, maintainability, testability', veto: 'Abstract hand-waving without concrete, runnable implementation details' },
+    { slug: 'adversarial-skeptic', name: 'Adversarial Edge-Case Skeptic', sigil: '⌖', baseRole: 'reviewer', stance: 'Stress-tests every assumption to find the subtle failure mode everyone else missed.', lens: 'Failure modes, regressions, boundary conditions, verification rigor', veto: 'Unverified happy-path assumptions or silent error swallowing' },
+    { slug: 'product-strategist', name: 'Sharp Product Strategist', sigil: 'Δ', baseRole: 'strategist', stance: 'Keeps the council laser-focused on human value, taste, and decisive tradeoffs.', lens: 'User intuition, prioritization, clarity of final deliverable', veto: 'Bloated scope or deliverables that bury the lead' },
+  ],
+};
+
+export function buildHeuristicCast(mission = '', mode = 'parallel', count = 3) {
+  const cleanMission = String(mission || '').trim();
+  const n = Math.max(2, Math.min(4, Number(count) || 3));
+  const pack = HEURISTIC_CAST_PACKS.find(p => p.match.test(cleanMission)) || DEFAULT_CAST_PACK;
+  const personas = pack.personas.slice(0, n).map((p, i) => ({
+    ...p,
+    sigil: cleanCastSigil(p.sigil, i),
+    autoCast: true,
+  }));
+  return { domain: pack.domain, personas };
+}
+
+function attachBestFitProviders(personas, runtime) {
+  if (!runtime) return personas;
+  const privacy = runtime.getPrivacy?.()?.settings || DEFAULT_PRIVACY_SETTINGS;
+  const available = [...(runtime.providers?.values?.() || [])]
+    .filter(p => p && p.available !== false && !p.closed && p.kind !== 'scripted' && checkProviderPrivacyAllowed(p, privacy).allowed);
+  if (!available.length) return personas;
+  return personas.map((p, idx) => {
+    if (p.providerId) return p;
+    const picked = available[idx % available.length];
+    return {
+      ...p,
+      providerId: picked.id,
+      modelLabel: picked.label || picked.model || picked.id,
+    };
+  });
+}
+
+export async function castConclavePersonas({ runtime, mission, mode = 'parallel', count = 3, useModel = true, signal } = {}) {
+  const cleanMission = String(mission || '').trim().slice(0, 4000);
+  if (!cleanMission) {
+    throw Object.assign(new Error('Provide a mission description to auto-cast specialists.'), { code: 'INVALID_CONCLAVE', status: 400 });
+  }
+  const n = Math.max(2, Math.min(4, Number(count) || 3));
+  const cleanMode = CONCLAVE_MODES.includes(String(mode || '').toLowerCase()) ? String(mode).toLowerCase() : 'parallel';
+  const heuristic = buildHeuristicCast(cleanMission, cleanMode, n);
+
+  if (useModel && runtime) {
+    const privacy = runtime.getPrivacy?.()?.settings || DEFAULT_PRIVACY_SETTINGS;
+    const candidates = [...(runtime.providers?.values?.() || [])]
+      .filter(p => p && p.available !== false && !p.closed && p.kind !== 'scripted' && typeof p.draft === 'function' && checkProviderPrivacyAllowed(p, privacy).allowed);
+    const caster = candidates[0];
+    if (caster) {
+      const castController = new AbortController();
+      const timeout = setTimeout(() => castController.abort(), 6500);
+      const onParentAbort = () => castController.abort();
+      signal?.addEventListener?.('abort', onParentAbort, { once: true });
+      try {
+        const systemPrompt = [
+          'You are the Casting Director for G0DM0D3 Conclave.',
+          `Cast exactly ${n} bespoke, high-conviction specialist personas for the user's mission so they bring genuinely distinct domain expertise AND productive creative tension (not polite agreement).`,
+          'Return ONLY a raw JSON array (no markdown fences, no commentary) of objects with keys:',
+          '- "name": bespoke 2-4 word specialist title (e.g. "Audio DSP Architect", "Hostile Red-Team Auditor")',
+          '- "baseRole": one of "explore", "builder", "designer", "reviewer", "analyst", "strategist"',
+          '- "sigil": one of "◈", "◇", "⌖", "λ", "Δ", "◎", "⌘", "✦" (never emoji)',
+          '- "stance": 1 crisp sentence describing their deliberate bias / creative friction axis',
+          '- "lens": 4-8 words of concrete craft/technical domain focus',
+          '- "veto": 1 concrete failure mode that makes them fire a [STOP] veto signal',
+        ].join('\n');
+        const userPrompt = `Workflow Mode: ${MODE_LABELS[cleanMode] || cleanMode}\nMission:\n${cleanMission}`;
+        const outbound = typeof runtime.outboundOptions === 'function' ? runtime.outboundOptions() : { privacy };
+        const res = await caster.draft(
+          [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }],
+          castController.signal,
+          900,
+          {},
+          outbound
+        );
+        const text = String(res?.text || '').trim();
+        const jsonMatch = text.match(/\[[\s\S]*\]/);
+        if (jsonMatch) {
+          const parsed = JSON.parse(jsonMatch[0]);
+          const normalized = normalizeCustomPersonas(parsed);
+          if (normalized.length >= 2) {
+            return {
+              ok: true,
+              source: 'llm',
+              domain: heuristic.domain,
+              mode: cleanMode,
+              personas: attachBestFitProviders(normalized.slice(0, n), runtime),
+            };
+          }
+        }
+      } catch {
+        // Fall through cleanly to deterministic domain-aware heuristic cast.
+      } finally {
+        clearTimeout(timeout);
+        signal?.removeEventListener?.('abort', onParentAbort);
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    source: 'heuristic',
+    domain: heuristic.domain,
+    mode: cleanMode,
+    personas: attachBestFitProviders(heuristic.personas, runtime),
+  };
+}
+
 export function normalizeConclaveRunInput(input = {}) {
   const mission = String(input.mission || '').trim().slice(0, 12000);
   if (!mission) {
@@ -18,8 +231,12 @@ export function normalizeConclaveRunInput(input = {}) {
   }
   const rawMode = String(input.mode || 'parallel').trim().toLowerCase();
   const mode = CONCLAVE_MODES.includes(rawMode) ? rawMode : 'parallel';
+  const personas = normalizeCustomPersonas(input.personas);
+  const autoCast = Boolean(input.autoCast);
   const rawAgents = Array.isArray(input.agents) ? input.agents : [];
-  const agents = [...new Set(rawAgents.map(s => String(s || '').trim().toLowerCase()).filter(Boolean))].slice(0, 4);
+  const agents = personas.length
+    ? personas.map(p => p.slug)
+    : [...new Set(rawAgents.map(s => String(s || '').trim().toLowerCase()).filter(Boolean))].slice(0, 4);
   const formationName = typeof input.formationName === 'string' && input.formationName.trim()
     ? input.formationName.trim().slice(0, 64)
     : null;
@@ -27,6 +244,8 @@ export function normalizeConclaveRunInput(input = {}) {
     mission,
     mode,
     agents: agents.length ? agents : ['explore', 'analyst', 'strategist'],
+    personas,
+    autoCast,
     formationName,
   };
 }
@@ -309,13 +528,24 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
 
 const DECISION_FORK_RULE = 'Keep your output tight, high-signal, and zero-fluff. You may emit compact stigmergic micro-cues at the end (never in prose): <signal kind="verified">exact file:line or test proof</signal>, <signal kind="needs-proof">unverified assumption</signal>, or <signal kind="stop" target="peer_role">concrete flaw blocking consensus</signal>. Do NOT nitpick claims already backed by concrete proof or human endorsement. ONLY if you hit an irreversible human tradeoff, append at most ONE:\n<decision_fork title="Short decision title" kind="tension" detail="1-line tradeoff"><option label="Option A">Concrete choice A</option><option label="Option B">Concrete choice B</option></decision_fork>';
 
+function buildPersonaBlock(spec) {
+  if (!spec?.stance && !spec?.veto && !spec?.lens) return '';
+  const parts = [`Bespoke Persona Cast: ${spec.displayName || spec.name}`];
+  if (spec.stance) parts.push(`Stance & Productive Bias: ${spec.stance}`);
+  if (spec.lens) parts.push(`Craft Lens: ${spec.lens}`);
+  if (spec.veto) parts.push(`Sworn Veto Trigger (emit <signal kind="stop"> if violated): ${spec.veto}`);
+  return parts.join('\n');
+}
+
 function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = '') {
   const name = spec.displayName || spec.name;
+  const personaPart = buildPersonaBlock(spec) ? [buildPersonaBlock(spec)] : [];
   const dirPart = humanDirectives ? [humanDirectives] : [];
   if (mode === 'critique') {
     if (index === 0) {
       return [
         `You are the LEAD DRAFTER (${name}) in Round 1 of a Draft & Critique Conclave.`,
+        ...personaPart,
         `Produce the complete, high-craft first draft / primary solution for the mission below. Be thorough, concrete, and structured — your peers will stress-test and critique this draft in Round 2.`,
         DECISION_FORK_RULE,
         ...dirPart,
@@ -324,7 +554,8 @@ function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = 
     }
     return [
       `You are an INDEPENDENT ANALYST & CRITIC (${name}) in Round 1 of a Draft & Critique Conclave.`,
-      `Before seeing the lead draft, independently map the critical requirements, edge cases, failure modes, and acceptance criteria from your specialty (${spec.description || spec.name}) so your Round 2 critique is anchored in first principles.`,
+      ...personaPart,
+      `Before seeing the lead draft, independently map the critical requirements, edge cases, failure modes, and acceptance criteria from your specialty (${spec.lens || spec.description || spec.name}) so your Round 2 critique is anchored in first principles.`,
       DECISION_FORK_RULE,
       ...dirPart,
       `Mission:\n${mission}`,
@@ -339,7 +570,8 @@ function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = 
     ];
     return [
       `You are Council Member #${index + 1} of ${total} (${name}) in Round 1 of a Council Debate Conclave.`,
-      `Lens: ${lenses[index % lenses.length]}`,
+      ...personaPart,
+      `Lens: ${spec.stance || lenses[index % lenses.length]}`,
       `Write a sharp, evidence-backed opening position paper from your discipline. Your peers will cross-examine your position in Round 2.`,
       DECISION_FORK_RULE,
       ...dirPart,
@@ -348,7 +580,8 @@ function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = 
   }
   return [
     `You are Specialist #${index + 1} of ${total} (${name}) in a Parallel Squad Conclave.`,
-    `Own your discipline's slice of the mission (${spec.description || spec.name}) and deliver concrete, ready-to-integrate work — cite exact file paths/line numbers if inspecting a workspace, or concrete numbers/plans/drafts for analytical & writing missions.`,
+    ...personaPart,
+    `Own your discipline's slice of the mission (${spec.lens || spec.description || spec.name}) and deliver concrete, ready-to-integrate work — cite exact file paths/line numbers if inspecting a workspace, or concrete numbers/plans/drafts for analytical & writing missions.`,
     DECISION_FORK_RULE,
     ...dirPart,
     `Mission:\n${mission}`,
@@ -357,6 +590,7 @@ function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = 
 
 function buildRound2Prompt(mission, mode, spec, round1Entries, humanDirectives = '') {
   const name = spec.displayName || spec.name;
+  const personaPart = buildPersonaBlock(spec) ? [buildPersonaBlock(spec)] : [];
   const board = round1Entries.map(e => (
     `### ${e.agentName} (\`${e.role}\`)\n${String(e.content || '').slice(0, 4500)}`
   )).join('\n\n---\n\n');
@@ -365,6 +599,7 @@ function buildRound2Prompt(mission, mode, spec, round1Entries, humanDirectives =
   if (mode === 'critique') {
     return [
       `You are the PEER CRITIC (${name}) in Round 2 of a Draft & Critique Conclave.`,
+      ...personaPart,
       `Read the Round 1 Lead Draft and analysis on the Shared Blackboard below. Obey every Human Editor Directive above all else. Deliver a ruthless, constructive critique organized into:\n1. **Critical Gaps / Bugs / Wrong Assumptions**\n2. **Concrete Fixes & Stronger Alternatives**\n3. **What Already Works Well (Keep)**`,
       DECISION_FORK_RULE,
       ...dirPart,
@@ -374,6 +609,7 @@ function buildRound2Prompt(mission, mode, spec, round1Entries, humanDirectives =
   }
   return [
     `You are Council Member (${name}) in Round 2 (Peer Cross-Examination) of a Council Debate Conclave.`,
+    ...personaPart,
     `Read EVERY peer's Round 1 position on the Shared Blackboard below. Obey every Human Editor Directive above all else. Write a crisp cross-examination:\n1. **Where Peers Are Wrong / Missing Evidence** (name the specialist and rebut directly)\n2. **Where You Concede or Update Your Position**\n3. **Your Refined Final Recommendation & Decisive Tradeoff**`,
     DECISION_FORK_RULE,
     ...dirPart,
@@ -387,6 +623,8 @@ export async function runConclaveSession({
   taskId,
   mission,
   agents = ['explore', 'analyst', 'strategist'],
+  personas = [],
+  autoCast = false,
   mode = 'parallel',
   formationName = null,
   recordUserMessage = true,
@@ -406,19 +644,48 @@ export async function runConclaveSession({
   }
   const rosterBySlug = new Map((roster.agents || []).map(a => [a.slug.toLowerCase(), a]));
 
-  const specs = agents.map(slug => {
-    const key = String(slug || '').toLowerCase();
-    const sub = discovered.get(key);
-    const rost = rosterBySlug.get(key);
-    return {
-      slug: key,
-      name: key,
-      displayName: rost?.name || sub?.displayName || key,
-      sigil: rost?.sigil || '✦',
-      description: sub?.description || rost?.description || `Specialist (${key})`,
-      modelHint: rost?.resolvedProviderId || rost?.providerId || sub?.model || null,
-    };
-  });
+  let resolvedPersonas = normalizeCustomPersonas(personas);
+  if (!resolvedPersonas.length && autoCast) {
+    const castResult = await castConclavePersonas({ runtime, mission, mode, count: Math.max(2, Math.min(4, agents.length || 3)), useModel: true, signal }).catch(() => null);
+    if (castResult?.personas?.length) resolvedPersonas = castResult.personas;
+  }
+
+  const specs = resolvedPersonas.length
+    ? resolvedPersonas.map(p => {
+        const sub = discovered.get(p.baseRole);
+        const rost = rosterBySlug.get(p.baseRole);
+        return {
+          slug: p.slug,
+          name: p.slug,
+          baseRole: p.baseRole,
+          displayName: p.name,
+          sigil: p.sigil,
+          description: p.lens || sub?.description || rost?.description || `Specialist (${p.name})`,
+          stance: p.stance,
+          lens: p.lens,
+          veto: p.veto,
+          autoCast: true,
+          modelHint: p.providerId || rost?.resolvedProviderId || rost?.providerId || sub?.model || null,
+        };
+      })
+    : agents.map(slug => {
+        const key = String(slug || '').toLowerCase();
+        const sub = discovered.get(key);
+        const rost = rosterBySlug.get(key);
+        return {
+          slug: key,
+          name: key,
+          baseRole: key,
+          displayName: rost?.name || sub?.displayName || key,
+          sigil: rost?.sigil || '✦',
+          description: sub?.description || rost?.description || `Specialist (${key})`,
+          stance: '',
+          lens: '',
+          veto: '',
+          autoCast: false,
+          modelHint: rost?.resolvedProviderId || rost?.providerId || sub?.model || null,
+        };
+      });
 
   const totalRounds = mode === 'parallel' ? 2 : 3;
   const modeLabel = MODE_LABELS[mode] || 'Parallel Squad';
@@ -470,7 +737,16 @@ export async function runConclaveSession({
     round: 1,
     totalRounds,
     phase: 'Starting Conclave…',
-    specialists: specs.map(s => ({ slug: s.slug, name: s.displayName, sigil: s.sigil })),
+    specialists: specs.map(s => ({
+      slug: s.slug,
+      name: s.displayName,
+      sigil: s.sigil,
+      baseRole: s.baseRole || s.slug,
+      stance: s.stance || '',
+      lens: s.lens || '',
+      veto: s.veto || '',
+      autoCast: Boolean(s.autoCast),
+    })),
     blackboard,
     startedAt: new Date(startedMs).toISOString(),
   };
@@ -501,6 +777,10 @@ export async function runConclaveSession({
         callId: workerId,
         kind: 'subagent',
         role: job.spec.slug,
+        displayName: job.spec.displayName,
+        sigil: job.spec.sigil,
+        stance: job.spec.stance || '',
+        veto: job.spec.veto || '',
         round,
         roundLabel,
         prompt: job.prompt.slice(0, 400),
@@ -528,7 +808,7 @@ export async function runConclaveSession({
         const res = await runSpecialistSubagent({
           runtime,
           parentTask: runtime.getTask(taskId),
-          role: job.spec.slug,
+          role: job.spec.baseRole || job.spec.slug,
           prompt: job.prompt,
           modelHint: job.spec.modelHint,
           strictRoute: Array.isArray(task.providers) && task.providers.length > 0,

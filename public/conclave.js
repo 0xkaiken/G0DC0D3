@@ -8,6 +8,9 @@
   let launchManualMode = false;
   let launchReasonLabel = '';
   let launchTeam = new Set(['explore', 'builder', 'reviewer']);
+  let castPersonas = [];
+  let castSource = '';
+  let castBusy = false;
   let activeTemplateId = null;
   let forceShowLaunchpad = false;
 
@@ -200,9 +203,13 @@
                 <h3 class="clp-title">New Conclave</h3>
                 <p class="conclave-standby-copy">Describe a goal and Conclave pairs the right specialists to collaborate live.</p>
               </div>
-              <button type="button" class="button button-quiet clp-auto-btn" id="conclave-auto-pick" title="Auto-select best specialists for your mission">Auto-pick</button>
+              <div class="clp-head-actions">
+                <button type="button" class="button button-quiet clp-cast-btn" id="conclave-auto-cast" title="Generate bespoke specialist personas tailored to your mission">✦ Auto-Cast</button>
+                <button type="button" class="button button-quiet clp-auto-btn" id="conclave-auto-pick" title="Auto-select saved specialists for your mission">Auto-pick</button>
+              </div>
             </div>
             <textarea id="conclave-mission-input" class="clp-mission-input" rows="3" maxlength="4000" placeholder="What should your team tackle? (e.g. Audit our auth flow and write a refactor plan…)" aria-label="Conclave mission goal"></textarea>
+            <div class="clp-cast-room hidden" id="conclave-cast-room" aria-live="polite"></div>
             <div class="clp-templates" id="conclave-templates" aria-label="Long-form task starters">
               ${LONG_FORM_TEMPLATES.map(t => `<button type="button" class="clp-tpl-chip" data-conclave-template="${esc(t.id)}" aria-pressed="false" title="${esc(t.prompt)}">${esc(t.label)}</button>`).join('')}
             </div>
@@ -379,10 +386,37 @@
       if (teamChip) { toggleLaunchAgent(teamChip.dataset.launchAgent); return; }
       const modeBtn = e.target.closest('[data-conclave-mode]');
       if (modeBtn) { setLaunchMode(modeBtn.dataset.conclaveMode); return; }
+      if (e.target.closest('#conclave-auto-cast') || e.target.closest('#conclave-recast-btn')) {
+        void runAutoCastPersonas();
+        return;
+      }
+      if (e.target.closest('#conclave-clear-cast-btn')) {
+        castPersonas = [];
+        castSource = '';
+        renderCastRoom();
+        renderLaunchpadControls();
+        return;
+      }
+      const removeCastBtn = e.target.closest('[data-cast-remove]');
+      if (removeCastBtn) {
+        const slug = removeCastBtn.dataset.castRemove;
+        castPersonas = castPersonas.filter(p => p.slug !== slug);
+        renderCastRoom();
+        renderLaunchpadControls();
+        return;
+      }
+      const saveCastBtn = e.target.closest('[data-cast-save]');
+      if (saveCastBtn) {
+        void promoteCastPersonaToRoster(saveCastBtn.dataset.castSave);
+        return;
+      }
       if (e.target.closest('#conclave-auto-pick')) {
         activeTemplateId = null;
         launchManualTeam = false;
         launchManualMode = false;
+        castPersonas = [];
+        castSource = '';
+        renderCastRoom();
         applyAutoRecommendation(launchMission || document.getElementById('conclave-mission-input')?.value || '');
         if (typeof window.toast === 'function') window.toast('✦ Auto-matched specialists to your mission.');
         return;
@@ -1252,8 +1286,14 @@
       const btn = document.getElementById('conclave-launch-btn');
       if (btn) { btn.disabled = true; btn.textContent = '✦ Convening council…'; }
       let launched = false;
+      const activeCast = castPersonas.length ? castPersonas.slice() : [];
       try {
-        launched = await window.launchNativeConclave({ mission, agents: slugs, mode: chosenMode });
+        launched = await window.launchNativeConclave({
+          mission,
+          agents: activeCast.length ? activeCast.map(p => p.slug) : slugs,
+          personas: activeCast,
+          mode: chosenMode,
+        });
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = '✦ Launch Conclave →'; }
       }
@@ -1264,10 +1304,13 @@
       launchManualTeam = false;
       launchManualMode = false;
       launchReasonLabel = '';
+      castPersonas = [];
+      castSource = '';
+      renderCastRoom();
       if (input) input.value = '';
       launchMission = '';
       renderAll();
-      if (typeof window.toast === 'function') window.toast(`✦ Conclave launched (${slugs.length} specialists · ${chosenMode})!`);
+      if (typeof window.toast === 'function') window.toast(`✦ Conclave launched (${activeCast.length || slugs.length} specialists · ${chosenMode})!`);
       return;
     }
     const prompt = buildMissionPrompt(mission, { slugs, mode: chosenMode });
@@ -1302,6 +1345,110 @@
     }
   }
 
+  async function runAutoCastPersonas() {
+    const input = document.getElementById('conclave-mission-input');
+    const mission = (input?.value ?? launchMission ?? '').trim();
+    if (!mission) {
+      if (typeof window.toast === 'function') window.toast('Describe your mission first so Conclave can cast bespoke specialists.');
+      input?.focus();
+      return;
+    }
+    if (castBusy) return;
+    castBusy = true;
+    const castBtn = document.getElementById('conclave-auto-cast');
+    if (castBtn) { castBtn.disabled = true; castBtn.textContent = 'Casting…'; }
+    renderCastRoom();
+    try {
+      const res = await fetch('/api/conclave/cast', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+        body: JSON.stringify({ mission, mode: launchMode, count: Math.max(3, Math.min(4, launchTeam.size || 3)) }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !Array.isArray(json.personas) || !json.personas.length) {
+        throw new Error(json.error || 'Could not cast personas.');
+      }
+      castPersonas = json.personas;
+      castSource = json.source === 'llm' ? 'AI-Cast' : 'Domain-Cast';
+      renderCastRoom();
+      renderLaunchpadControls(castSource);
+      if (typeof window.toast === 'function') window.toast(`✦ Cast ${castPersonas.length} bespoke specialists (${castSource}).`);
+    } catch (err) {
+      if (typeof window.toast === 'function') window.toast(err.message || 'Auto-Cast failed.');
+    } finally {
+      castBusy = false;
+      if (castBtn) { castBtn.disabled = false; castBtn.textContent = '✦ Auto-Cast'; }
+      renderCastRoom();
+    }
+  }
+
+  async function promoteCastPersonaToRoster(slug) {
+    const persona = castPersonas.find(p => p.slug === slug);
+    if (!persona) return;
+    try {
+      const res = await fetch('/api/conclave/roster', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+        body: JSON.stringify({
+          slug: persona.slug,
+          name: persona.name,
+          sigil: cleanSigil(persona.sigil, '◈'),
+          primarySpecialty: persona.baseRole === 'designer' ? 'frontend_ui' : persona.baseRole === 'reviewer' ? 'security_research' : persona.baseRole === 'analyst' ? 'math_reasoning' : 'swe_coding',
+          providerId: persona.providerId || 'auto',
+          instructions: [persona.stance, persona.lens ? `Craft lens: ${persona.lens}.` : '', persona.veto ? `Veto trigger: ${persona.veto}.` : ''].filter(Boolean).join(' '),
+        }),
+      });
+      if (!res.ok) throw new Error('Failed to save specialist to Roster.');
+      if (typeof window.toast === 'function') window.toast(`Saved "${persona.name}" to your Conclave Roster.`);
+      void loadRoster();
+    } catch (err) {
+      if (typeof window.toast === 'function') window.toast(err.message || 'Save failed.');
+    }
+  }
+
+  function renderCastRoom() {
+    const wrap = document.getElementById('conclave-cast-room');
+    if (!wrap) return;
+    if (!castBusy && !castPersonas.length) {
+      wrap.classList.add('hidden');
+      wrap.innerHTML = '';
+      return;
+    }
+    wrap.classList.remove('hidden');
+    if (castBusy && !castPersonas.length) {
+      wrap.innerHTML = `<div class="clp-cast-head"><span class="clp-cast-title">✦ Casting bespoke council…</span></div>`;
+      return;
+    }
+    wrap.innerHTML = `
+      <div class="clp-cast-head">
+        <span class="clp-cast-title">✦ Casting Room · ${esc(castPersonas.length)} bespoke specialists <span class="clp-cast-src">${esc(castSource || 'Cast')}</span></span>
+        <div class="clp-cast-actions">
+          <button type="button" class="button button-quiet clp-cast-mini" id="conclave-recast-btn" ${castBusy ? 'disabled' : ''}>Re-Cast</button>
+          <button type="button" class="button button-quiet clp-cast-mini" id="conclave-clear-cast-btn">Use Roster</button>
+        </div>
+      </div>
+      <div class="clp-cast-grid">
+        ${castPersonas.map(p => `
+          <article class="clp-cast-card">
+            <div class="clp-cast-card-head">
+              <span class="clp-cast-sigil" aria-hidden="true">${esc(cleanSigil(p.sigil, '◈'))}</span>
+              <div class="clp-cast-ident">
+                <strong class="clp-cast-name">${esc(p.name)}</strong>
+                <span class="clp-cast-model">${esc(p.modelLabel ? shortModel(p.modelLabel) : p.baseRole)}</span>
+              </div>
+              <div class="clp-cast-card-btns">
+                <button type="button" class="clp-cast-icon" data-cast-save="${esc(p.slug)}" title="Save to permanent Roster">+ Roster</button>
+                <button type="button" class="clp-cast-icon" data-cast-remove="${esc(p.slug)}" aria-label="Remove ${esc(p.name)}">×</button>
+              </div>
+            </div>
+            ${p.stance ? `<p class="clp-cast-stance">${esc(p.stance)}</p>` : ''}
+            ${p.veto ? `<p class="clp-cast-veto"><strong>STOP if:</strong> ${esc(p.veto)}</p>` : ''}
+          </article>
+        `).join('')}
+      </div>
+    `;
+  }
+
   function renderLaunchpadControls(reasonLabel = null) {
     if (reasonLabel !== null) launchReasonLabel = reasonLabel;
     const pillsWrap = document.getElementById('conclave-team-pills');
@@ -1319,8 +1466,12 @@
       }
     }
     if (metaEl) {
-      const tag = launchReasonLabel || (launchManualTeam ? 'Custom' : 'Auto-matched');
-      metaEl.textContent = `${launchTeam.size} selected · ${tag}`;
+      if (castPersonas.length) {
+        metaEl.textContent = `${castPersonas.length} bespoke cast · ${castSource || 'Auto-Cast'}`;
+      } else {
+        const tag = launchReasonLabel || (launchManualTeam ? 'Custom' : 'Auto-matched');
+        metaEl.textContent = `${launchTeam.size} selected · ${tag}`;
+      }
     }
     const synergyEl = document.getElementById('conclave-synergy-bar');
     if (synergyEl) {

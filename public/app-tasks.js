@@ -1166,7 +1166,7 @@ function closeAllRightDocks({ except = null } = {}) {
   }
 }
 window.closeAllRightDocks = closeAllRightDocks;
-window.launchNativeConclave = async function launchNativeConclave({ mission, agents, mode = 'parallel', formationName = null } = {}) {
+window.launchNativeConclave = async function launchNativeConclave({ mission, agents, personas = [], autoCast = false, mode = 'parallel', formationName = null } = {}) {
   const cleanMission = String(mission || '').trim();
   if (!cleanMission) return false;
   if ($('#connection') && !$('#connection').classList.contains('online')) {
@@ -1190,6 +1190,8 @@ window.launchNativeConclave = async function launchNativeConclave({ mission, age
         ...(selectedId ? { taskId: selectedId } : { providerIds: avail }),
         mission: cleanMission,
         agents: Array.isArray(agents) && agents.length ? agents : ['explore', 'analyst', 'strategist'],
+        ...(Array.isArray(personas) && personas.length ? { personas } : {}),
+        ...(autoCast ? { autoCast: true } : {}),
         mode,
         ...(formationName ? { formationName } : {}),
       }),

@@ -468,18 +468,51 @@
     const cx = w * 0.5;
     const hasTicker = (viewData?.mode === 'swarm' || viewData?.mode === 'crew') && (viewData?.workers || []).length > 0;
     const cy = crowded ? 48 : h * 0.48;
-    const rx = Math.min(w * 0.33, 215);
-    const ry = Math.max(24, Math.min(cy - 58, h - cy - 80, 132));
+    const chamberData = viewData?.chamber || null;
+    const quorum = Boolean(chamberData?.quorumReached);
+    const unresolvedForks = (chamberData?.forks || []).filter(f => !f.resolved).length;
+    const doneRatio = (viewData?.workers || []).length
+      ? (viewData.workers.filter(wk => wk.status === 'completed').length / viewData.workers.length)
+      : 0;
+    // Convergence gravity: orbits tighten smoothly toward the nucleus as consensus forms,
+    // and widen subtly when unresolved human decision forks create creative tension.
+    const gravityScale = quorum ? 0.84 : (1.0 - doneRatio * 0.12 + (unresolvedForks > 0 ? 0.06 : 0));
+    const rx = Math.min(w * 0.34, 224) * gravityScale;
+    const ry = Math.max(24, Math.min(cy - 58, h - cy - 80, 138)) * gravityScale;
 
-    // Latent-space harmonic resonance ripples & soft ambient stardust
+    // Obsidian OLED Stage reticle, concentric harmonic resonance ripples & radar sweep
     ctx.save();
     for (let ring = 0; ring < 3; ring++) {
       const wave = ((animPhase * 0.28 + ring / 3) % 1);
-      const alpha = (1 - wave) * (pal.isLight ? 0.08 : 0.11);
-      ctx.strokeStyle = pal.isLight ? `rgba(109, 40, 217, ${alpha.toFixed(3)})` : `rgba(167, 139, 250, ${alpha.toFixed(3)})`;
+      const alpha = (1 - wave) * (pal.isLight ? 0.08 : 0.12);
+      ctx.strokeStyle = quorum
+        ? (pal.isLight ? `rgba(21, 128, 61, ${alpha.toFixed(3)})` : `rgba(74, 222, 128, ${alpha.toFixed(3)})`)
+        : unresolvedForks > 0
+          ? (pal.isLight ? `rgba(180, 83, 9, ${alpha.toFixed(3)})` : `rgba(245, 158, 11, ${alpha.toFixed(3)})`)
+          : (pal.isLight ? `rgba(109, 40, 217, ${alpha.toFixed(3)})` : `rgba(167, 139, 250, ${alpha.toFixed(3)})`);
       ctx.lineWidth = 1.1;
       ctx.beginPath();
       ctx.ellipse(cx, cy, rx * (0.28 + wave * 0.92), ry * (0.28 + wave * 0.92), 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    // Subtle precision degree ticks on outer orbital track
+    ctx.strokeStyle = pal.isLight ? 'rgba(24,25,27,0.12)' : 'rgba(255,255,255,0.11)';
+    ctx.lineWidth = 1;
+    for (let deg = 0; deg < 360; deg += 30) {
+      const rad = (deg * Math.PI) / 180;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(rad) * (rx - 4), cy + Math.sin(rad) * (ry - 4));
+      ctx.lineTo(cx + Math.cos(rad) * (rx + 4), cy + Math.sin(rad) * (ry + 4));
+      ctx.stroke();
+    }
+    // Rotating radar sweep beam when council is actively deliberating
+    if (!crowded && hasActiveStageMotion(viewData)) {
+      const sweep = animPhase * 0.9;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(sweep) * rx * 1.06, cy + Math.sin(sweep) * ry * 1.06);
+      ctx.strokeStyle = pal.isLight ? 'rgba(109, 40, 217, 0.14)' : 'rgba(102, 199, 180, 0.18)';
+      ctx.lineWidth = 1.5;
       ctx.stroke();
     }
     // Subtle orbital guides
@@ -660,6 +693,53 @@
       ctx.restore();
     }
 
+    // Draw Live Stigmergic Signal Arcs (STOP = crimson, NEEDS-PROOF = amber, VERIFIED = sage)
+    const sigList = Array.isArray(chamberData?.signals) ? chamberData.signals.slice(-6) : [];
+    if (sigList.length && !workers[0]?.ghost && !crowded) {
+      ctx.save();
+      const findWorkerPos = (roleOrName) => {
+        const needle = String(roleOrName || '').toLowerCase();
+        if (!needle) return null;
+        const wk = workers.find(x => String(x.role || '').toLowerCase() === needle || String(x.displayName || '').toLowerCase() === needle);
+        return wk ? coords.get(wk.workerId) : null;
+      };
+      sigList.forEach((sig, sIdx) => {
+        const src = findWorkerPos(sig.role || sig.from) || { x: cx, y: cy };
+        const dst = findWorkerPos(sig.target) || { x: cx, y: cy };
+        if (src.x === dst.x && src.y === dst.y) return;
+        const sigColor = sig.kind === 'stop' ? pal.coral : sig.kind === 'verified' ? pal.sage : pal.amber;
+        const ctrlX = (src.x + dst.x) / 2 + (cy - (src.y + dst.y) / 2) * 0.22;
+        const ctrlY = (src.y + dst.y) / 2 - (cx - (src.x + dst.x) / 2) * 0.22;
+        ctx.strokeStyle = sigColor;
+        ctx.lineWidth = sig.kind === 'stop' ? 2.1 : 1.5;
+        ctx.globalAlpha = sig.kind === 'stop' ? (0.68 + 0.26 * Math.sin(animPhase * 6 + sIdx)) : 0.62;
+        ctx.setLineDash(sig.kind === 'verified' ? [] : [5, 4]);
+        ctx.lineDashOffset = -animPhase * 26;
+        ctx.beginPath();
+        ctx.moveTo(src.x, src.y);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, dst.x, dst.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const midX = 0.25 * src.x + 0.5 * ctrlX + 0.25 * dst.x;
+        const midY = 0.25 * src.y + 0.5 * ctrlY + 0.25 * dst.y;
+        const tag = sig.kind === 'stop' ? 'STOP' : sig.kind === 'verified' ? '✓ PROOF' : 'PROOF?';
+        ctx.font = '700 8.5px ui-monospace, SFMono-Regular, monospace';
+        const tw = ctx.measureText(tag).width + 10;
+        ctx.globalAlpha = 0.94;
+        ctx.fillStyle = pal.panel;
+        ctx.strokeStyle = sigColor;
+        ctx.lineWidth = 1;
+        drawRoundedRect(ctx, midX - tw / 2, midY - 7.5, tw, 15, 7.5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = sigColor;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, midX, midY + 0.5);
+      });
+      ctx.restore();
+    }
+
     // Draw Central Orchestrator Nucleus
     const coreR = 40;
     const pulse = 1 + Math.sin(animPhase * 2.4) * 0.08;
@@ -734,17 +814,17 @@
       ctx.fill();
       ctx.stroke();
 
-      // Node glyph
+      // Node glyph (honors bespoke cast persona sigil!)
       ctx.fillStyle = color;
       ctx.font = '700 12px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const glyph = wk.ghost ? '◌' : st.tone === 'sage' ? '✓' : st.tone === 'coral' ? '!' : st.tone === 'gold' ? '✦' : st.tone === 'amber' ? '⌁' : '◈';
+      const glyph = wk.ghost ? '◌' : st.tone === 'sage' ? '✓' : st.tone === 'coral' ? '!' : st.tone === 'gold' ? '✦' : st.tone === 'amber' ? '⌁' : (wk.sigil || '◈');
       ctx.fillText(glyph, pos.x, pos.y - 4);
 
-      const roleTxt = String(wk.role || 'agent').toUpperCase().slice(0, 11);
+      const roleTxt = String(wk.displayName || wk.role || 'agent').toUpperCase().slice(0, 12);
       ctx.fillStyle = pal.text;
-      ctx.font = roleTxt.length >= 9 ? '600 8px ui-monospace, SFMono-Regular, monospace' : '600 9px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = roleTxt.length >= 9 ? '600 7.5px ui-monospace, SFMono-Regular, monospace' : '600 9px ui-monospace, SFMono-Regular, monospace';
       ctx.fillText(roleTxt, pos.x, pos.y + 10);
 
       // Caption pill beneath node

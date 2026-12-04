@@ -13,6 +13,10 @@ export async function handleConclaveRoutes({ req, res, url, readBody, send, runt
     send(res, 200, await runtime.previewConclaveStats(await readBody(req)));
     return true;
   }
+  if (req.method === 'POST' && url.pathname === '/api/conclave/cast') {
+    send(res, 200, await runtime.castConclavePersonas(await readBody(req)));
+    return true;
+  }
   const rosterDelMatch = req.method === 'DELETE' && url.pathname.match(/^\/api\/conclave\/roster\/([^/]+)$/);
   if (rosterDelMatch) {
     send(res, 200, await runtime.deleteConclaveAgent(decodeURIComponent(rosterDelMatch[1])));

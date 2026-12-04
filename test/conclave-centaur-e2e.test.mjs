@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import { createApp } from '../src/server.mjs';
 import { BrowserPool } from '../src/browser-env.mjs';
 import {
+  buildHeuristicCast,
   detectDeliverableShape,
   extractConclaveSignals,
   extractDecisionForks,
@@ -178,6 +179,77 @@ test('Conclave Centaur E2E: parsed <decision_fork> surfaces in Your Calls, human
     assert.equal(uiCheck.sovereignActive, true, 'Persisted sovereign autonomy must reflect in UI');
   } finally {
     await pool.closeAll();
+    await app.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Conclave 4.0 Auto-Cast: domain heuristic, POST /api/conclave/cast, and bespoke persona prompt injection', async () => {
+  // 1. Domain-aware heuristic casting produces bespoke personas with zero emoji sigils
+  const synthCast = buildHeuristicCast('Build a WebAudio FM synth and WebGL2 shader instrument', 'critique', 3);
+  assert.equal(synthCast.domain, 'audio_creative');
+  assert.equal(synthCast.personas.length, 3);
+  assert.ok(synthCast.personas.some(p => /DSP/i.test(p.name)));
+  assert.ok(synthCast.personas.every(p => p.stance && p.veto && !/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u.test(p.sigil)));
+
+  const secCast = buildHeuristicCast('Red-team audit of auth attack paths and blast radius', 'debate', 3);
+  assert.equal(secCast.domain, 'security_redteam');
+  assert.ok(secCast.personas.some(p => /Attack-Path|Defense/i.test(p.name)));
+
+  // 2. HTTP POST /api/conclave/cast + custom persona injection into Round 1 specialist prompts
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-autocast-'));
+  const seenPrompts = [];
+  const stub = {
+    id: 'stub:cast-model',
+    label: 'Stub Cast Model',
+    model: 'stub-cast',
+    kind: 'scripted',
+    tier: 'frontier',
+    available: true,
+    capabilities: { tools: true, nativeTools: true },
+    async turn({ task }) {
+      seenPrompts.push(String(task?.objective || ''));
+      return { type: 'message', finish: 'done', text: 'Bespoke specialist contribution.\n<signal kind="verified">Checked audio buffer bounds</signal>' };
+    },
+    async draft() {
+      return { type: 'message', finish: 'done', text: '## Final Deliverable\nSynthesized bespoke council result.' };
+    },
+  };
+  const app = await createApp({
+    dataDir: dir,
+    auth: false,
+    providers: new Map([[stub.id, stub]]),
+    cliDiscovery: { probes: [] },
+  });
+  try {
+    const root = await app.listen(0);
+    const castRes = await fetch(`${root}/api/conclave/cast`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({ mission: 'Build a WebAudio polyphonic synthesizer with WebGL2 visuals', mode: 'parallel', count: 3 }),
+    }).then(r => r.json());
+    assert.equal(castRes.ok, true);
+    assert.equal(castRes.personas.length, 3);
+    assert.equal(castRes.domain, 'audio_creative');
+
+    const created = await fetch(`${root}/api/tasks`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
+      body: JSON.stringify({ title: 'Auto-Cast E2E', objective: 'Seed', providerIds: [stub.id], run: false }),
+    }).then(r => r.json());
+
+    await runConclaveSession({
+      runtime: app.runtime,
+      taskId: created.task.id,
+      mission: 'Build a WebAudio polyphonic synthesizer with WebGL2 visuals',
+      personas: castRes.personas.slice(0, 2),
+      mode: 'parallel',
+      recordUserMessage: true,
+    });
+
+    assert.ok(seenPrompts.length >= 2, `Expected >=2 specialist prompts, got ${seenPrompts.length}`);
+    assert.ok(seenPrompts.some(p => p.includes('Bespoke Persona Cast: Audio DSP & Timing Architect') && p.includes('Sworn Veto Trigger')), 'Expected bespoke persona stance and veto trigger injected into prompt');
+  } finally {
     await app.close();
     await fs.rm(dir, { recursive: true, force: true });
   }
