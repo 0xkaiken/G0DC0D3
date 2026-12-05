@@ -165,6 +165,7 @@ test('updates: UpdateManager downloads, SHA-256 verifies, rejects tampered paylo
     let checksumToServe = checksumText;
     let omitChecksumManifest = false;
     let redirectToEvil = false;
+    let openedPath;
     const mockFetch = async (url, opts = {}) => {
       const s = String(url);
       if (s.includes('/releases/latest')) {
@@ -207,6 +208,13 @@ test('updates: UpdateManager downloads, SHA-256 verifies, rejects tampered paylo
       arch: 'arm64',
       fetchImpl: mockFetch,
       initialDelayMs: 0,
+      env: {},
+      spawnImpl: (program, args) => {
+        assert.equal(program, 'open');
+        assert.equal(args.length, 1);
+        openedPath = args[0];
+        return { on() {}, unref() {} };
+      },
     });
     await mgr.start();
     const checkRes = await mgr.check({ manual: true });
@@ -250,6 +258,22 @@ test('updates: UpdateManager downloads, SHA-256 verifies, rejects tampered paylo
     assert.equal(restaged.stagedFile?.sha256, goodHash);
     await fs.writeFile(restaged.stagedFile.path, Buffer.from('tampered-before-install'));
     await assert.rejects(() => mgr.install(), err => err.code === 'UPDATE_CHECKSUM_MISMATCH');
+    assert.equal(mgr.getStatus().state, 'error');
+    assert.equal(mgr.getStatus().stagedFile, null);
+    await assert.rejects(() => mgr.install(), err => err.code === 'UPDATE_NOT_READY');
+    assert.equal(openedPath, undefined);
+
+    const repaired = await mgr.download();
+    const installed = await mgr.install();
+    assert.equal(installed.mode, 'open_installer');
+    try {
+      assert.equal(openedPath, installed.stagedPath);
+      assert.notEqual(openedPath, repaired.stagedFile.path);
+      await fs.writeFile(repaired.stagedFile.path, 'replacement');
+      assert.deepEqual(await fs.readFile(openedPath), payload);
+    } finally {
+      await fs.rm(path.dirname(installed.stagedPath), { recursive: true, force: true });
+    }
 
     // 4. ETag 304 background check succeeds without refetching body
     const bg = await mgr.check({ manual: false });

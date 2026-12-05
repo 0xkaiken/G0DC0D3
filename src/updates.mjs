@@ -3,6 +3,7 @@ import { createWriteStream, promises as fs } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { APP_VERSION } from './version.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -400,7 +401,7 @@ async function fetchAllowlistedDownload(startUrl, { fetchImpl = fetch, timeoutMs
   throw Object.assign(new Error('Update download exceeded maximum redirects.'), { status: 502, code: 'UPDATE_TOO_MANY_REDIRECTS' });
 }
 
-async function hashFileSha256(filePath) {
+async function hashFileSha256(filePath, copyTo = null) {
   const hash = createHash('sha256');
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
   const fh = await fs.open(filePath, O_RDONLY | (O_NOFOLLOW || 0) | (O_NONBLOCK || 0));
@@ -414,6 +415,14 @@ async function hashFileSha256(filePath) {
       if (!bytesRead) return null;
       remaining -= bytesRead;
       hash.update(buf.subarray(0, bytesRead));
+      if (copyTo) {
+        let offset = 0;
+        while (offset < bytesRead) {
+          const { bytesWritten } = await copyTo.write(buf, offset, bytesRead - offset);
+          if (!bytesWritten) throw new Error('Could not write the verified installer copy.');
+          offset += bytesWritten;
+        }
+      }
     }
     const after = await fh.stat();
     if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs) return null;
@@ -464,6 +473,7 @@ export function createUpdateManager({
   arch = process.arch,
   env = process.env,
   fetchImpl = fetch,
+  spawnImpl = spawn,
   checkIntervalMs = 6 * 60 * 60 * 1000,
   initialDelayMs = 12 * 1000,
 } = {}) {
@@ -482,6 +492,7 @@ export function createUpdateManager({
   let bundleInfo = { bundlePath: null, canAutoInstall: false, reason: 'unknown' };
   let activeCheckPromise = null;
   let activeDownloadPromise = null;
+  let installing = false;
   let downloadAbort = null;
   let initialTimer = null;
   let intervalTimer = null;
@@ -618,6 +629,7 @@ export function createUpdateManager({
     if (!updatesDir) {
       throw Object.assign(new Error('Update staging directory is unavailable.'), { status: 500, code: 'UPDATES_DIR_UNAVAILABLE' });
     }
+    if (installing) throw Object.assign(new Error('An update installation is in progress.'), { status: 409, code: 'UPDATE_INSTALLING' });
     if (activeDownloadPromise) return activeDownloadPromise;
     activeDownloadPromise = (async () => {
       const { latestVersion: targetVersion, downloadAsset: asset, checksumAsset } = latest;
@@ -780,22 +792,52 @@ export function createUpdateManager({
   }
 
   async function install() {
-    if (state !== 'ready' || !stagedFile?.path) {
+    if (installing || activeDownloadPromise || state !== 'ready' || !stagedFile?.path) {
       throw Object.assign(new Error('No verified update is staged and ready to install.'), { status: 400, code: 'UPDATE_NOT_READY' });
     }
-    const targetPath = stagedFile.path;
-    if (stagedFile.verifiedSha256 !== true || !/^[a-f0-9]{64}$/i.test(stagedFile.sha256 || '')) {
-      throw Object.assign(new Error('Staged update has no verified SHA-256 digest. Download it again before installing.'), { status: 400, code: 'UPDATE_INTEGRITY_REQUIRED' });
+    const receipt = stagedFile;
+    function rejectReceipt(message, code, status) {
+      stagedFile = null;
+      progress = { bytesDownloaded: 0, totalBytes: 0, percent: 0 };
+      state = 'error';
+      error = message;
+      return Object.assign(new Error(message), { status, code });
     }
-    // Verify content again at the final effect boundary. A successful download
-    // must not become authority for a file modified later in the staging area.
-    const expectedSha256 = stagedFile.sha256;
-    const actualSha256 = await hashFileSha256(targetPath).catch(() => null);
-    if (actualSha256 !== expectedSha256) {
-      throw Object.assign(new Error('Staged update changed after verification. Download and verify it again before installing.'), { status: 409, code: 'UPDATE_CHECKSUM_MISMATCH' });
+    if (receipt.verifiedSha256 !== true || !/^[a-f0-9]{64}$/i.test(receipt.sha256 || '')) {
+      throw rejectReceipt('Staged update has no verified SHA-256 digest. Download it again before installing.', 'UPDATE_INTEGRITY_REQUIRED', 400);
     }
-    await fs.access(targetPath, fs.constants.R_OK);
+    // Hash the exact bytes copied into fresh, private staging. Do not give
+    // hdiutil or the opener the original, replaceable download pathname.
+    installing = true;
+    state = 'installing';
+    error = null;
+    let installDir;
+    let keepSnapshot = false;
+    try {
+      installDir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-verified-update-'));
+      const targetPath = path.join(installDir, path.basename(receipt.path));
+      const copy = await fs.open(targetPath, 'wx', 0o600);
+      let actualSha256;
+      try {
+        actualSha256 = await hashFileSha256(receipt.path, copy).catch(() => null);
+        await copy.chmod(0o400);
+      } finally {
+        await copy.close();
+      }
+      if (actualSha256 !== receipt.sha256) {
+        throw rejectReceipt('Staged update changed after verification. Download and verify it again before installing.', 'UPDATE_CHECKSUM_MISMATCH', 409);
+      }
+      const result = await installVerifiedCopy(targetPath, receipt.version);
+      keepSnapshot = result.mode === 'open_installer';
+      return result;
+    } finally {
+      if (!keepSnapshot && installDir) await fs.rm(installDir, { recursive: true, force: true }).catch(() => {});
+      installing = false;
+      if (stagedFile === receipt && state === 'installing') state = 'ready';
+    }
+  }
 
+  async function installVerifiedCopy(targetPath, version) {
     // Refresh bundle writability right before installing
     bundleInfo = await detectAppBundlePath({ env, platform });
 
@@ -850,7 +892,7 @@ export function createUpdateManager({
           'fi',
           'mv "$1" "$2"',
           'if mv "$3" "$1"; then',
-          '  rm -rf "$2" "$4" || true',
+          '  rm -rf "$2" || true',
           'else',
           '  mv "$2" "$1" || true',
           '  exit 1',
@@ -858,13 +900,13 @@ export function createUpdateManager({
           'open "$1" || true',
         ].join('\n');
 
-        const child = spawn('/bin/sh', ['-c', swapScript, 'g0d-updater', targetApp, backupApp, stagedApp, targetPath], {
+        const child = spawnImpl('/bin/sh', ['-c', swapScript, 'g0d-updater', targetApp, backupApp, stagedApp], {
           detached: true,
           stdio: 'ignore',
         });
         child.on('error', () => {});
         child.unref();
-        return { ok: true, mode: 'auto_relaunch', version: stagedFile.version, targetApp };
+        return { ok: true, mode: 'auto_relaunch', version, targetApp };
       } catch (err) {
         if (mountPoint) {
           await execFileAsync('hdiutil', ['detach', mountPoint, '-quiet']).catch(() => {});
@@ -882,10 +924,10 @@ export function createUpdateManager({
       : platform === 'win32'
         ? ['explorer.exe', ['/select,', targetPath]]
         : ['xdg-open', [path.dirname(targetPath)]];
-    const openChild = spawn(opener[0], opener[1], { detached: true, stdio: 'ignore' });
+    const openChild = spawnImpl(opener[0], opener[1], { detached: true, stdio: 'ignore' });
     openChild.on('error', () => {});
     openChild.unref();
-    return { ok: true, mode: 'open_installer', version: stagedFile.version, stagedPath: targetPath };
+    return { ok: true, mode: 'open_installer', version, stagedPath: targetPath };
   }
 
   async function start() {

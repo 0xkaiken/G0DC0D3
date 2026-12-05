@@ -6,7 +6,7 @@
  * and auto-registers the loaded model directly into G0DM0D3's local providers —
  * zero Ollama, zero LM Studio server setup, zero ports to configure.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { accessSync, constants as fsConstants, existsSync, promises as fs, statSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -14,6 +14,7 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { normalizeHuggingFaceRef } from './local-providers.mjs';
+import receiptSchema from './local-engine-receipt.schema.json' with { type: 'json' };
 
 const execFileAsync = promisify(execFile);
 const MIN_GGUF_BYTES = 50 * 1024 * 1024; // 50 MB (skips tiny test/vocab files)
@@ -195,7 +196,36 @@ export function createLocalEngineManager({
     ? requestedMaxModelBytes
     : Math.floor(os.totalmem() * 0.55);
   const discoveryCache = { models: null, scannedAt: 0, inFlight: null };
+  const receiptPath = dataDir ? path.join(dataDir, 'local-engine-install-receipt.json') : null;
   let verifiedBinary = null;
+
+  function binaryVerificationError(message, cause) {
+    return Object.assign(new Error(message, { cause }), { status: 409, code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+  }
+
+  async function readInstallReceipt() {
+    if (!receiptPath) return verifiedBinary;
+    let fd;
+    try {
+      fd = await fs.open(receiptPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0) | (fsConstants.O_NONBLOCK || 0));
+      const stat = await fd.stat();
+      if (!stat.isFile() || !stat.size || stat.size > 32768) throw new Error('Invalid receipt size or type');
+      const buf = Buffer.alloc(stat.size);
+      if ((await fd.read(buf, 0, buf.length, 0)).bytesRead !== buf.length) throw new Error('Incomplete receipt');
+      const receipt = JSON.parse(buf.toString('utf8'));
+      if (!receipt || Object.keys(receipt).length !== receiptSchema.required.length ||
+          typeof receipt.path !== 'string' || !path.isAbsolute(receipt.path) || receipt.path.length > receiptSchema.properties.path.maxLength ||
+          typeof receipt.sha256 !== 'string' || !new RegExp(receiptSchema.properties.sha256.pattern).test(receipt.sha256)) {
+        throw new Error('Invalid receipt format');
+      }
+      return receipt;
+    } catch (err) {
+      if (err.code === 'ENOENT' && !fd) return verifiedBinary;
+      throw binaryVerificationError('Could not verify the managed llama-server installation receipt.', err);
+    } finally {
+      await fd?.close();
+    }
+  }
 
   function resourceLimits() {
     return {
@@ -250,7 +280,18 @@ export function createLocalEngineManager({
       throw Object.assign(new Error('Installed llama-server executable changed during verification.'), { status: 502, code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
     }
     const sha256 = createHash('sha256').update(bytes).digest('hex');
-    verifiedBinary = { path: binaryPath, sha256 };
+    const receipt = { path: path.resolve(binaryPath), sha256 };
+    if (receiptPath) {
+      const temp = `${receiptPath}.${randomUUID()}.tmp`;
+      try {
+        await fs.mkdir(dataDir, { recursive: true, mode: 0o700 });
+        await fs.writeFile(temp, JSON.stringify(receipt), { mode: 0o600, flag: 'wx' });
+        await fs.rename(temp, receiptPath);
+      } finally {
+        await fs.rm(temp, { force: true }).catch(() => {});
+      }
+    }
+    verifiedBinary = receipt;
   }
   let state = 'stopped'; // stopped | installing | starting | running | error
   let child = null;
@@ -287,20 +328,23 @@ export function createLocalEngineManager({
     const binPath = detectEngineBinary({ dataDir, env });
     const brewPath = detectHomebrew();
     const ggufModels = await discoverModels({ refresh });
+    let receipt = null;
+    let receiptError = null;
+    try { receipt = await readInstallReceipt(); } catch (err) { receiptError = err.message; }
     if (getEnabled() === false) return disabledStatus();
     return {
       enabled: true,
       state,
       binaryInstalled: Boolean(binPath),
       binaryPath: binPath,
-      binarySha256: binPath === verifiedBinary?.path ? verifiedBinary.sha256 : null,
+      binarySha256: binPath && path.resolve(binPath) === receipt?.path ? receipt.sha256 : null,
       canAutoInstallEngine: Boolean(brewPath) && !isLocalOnly(),
       running: state === 'running' && Boolean(child && !child.killed),
       port: activePort,
       activeModel: activeModel ? { ...activeModel } : null,
       ggufModels: ggufModels.map(model => ({ ...model, withinResourceBudget: model.sizeBytes <= maxModelBytes })),
       limits: resourceLimits(),
-      error: lastError,
+      error: lastError || receiptError,
     };
   }
 
@@ -563,13 +607,17 @@ export function createLocalEngineManager({
   }
 
   async function verifyInstalledBinary(binPath) {
-    if (verifiedBinary?.path === binPath) {
+    const receipt = await readInstallReceipt();
+    if (receipt) {
+      if (path.resolve(binPath) !== receipt.path) {
+        throw binaryVerificationError('The selected llama-server path does not match the managed installation receipt.');
+      }
       const before = await fs.stat(binPath).catch(() => null);
       if (!before?.isFile() || before.size > MAX_EXECUTABLE_BYTES) {
         throw Object.assign(new Error('Installed llama-server executable is unavailable for verification.'), { status: 502, code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
       }
       const currentHash = createHash('sha256').update(await fs.readFile(binPath)).digest('hex');
-      if (currentHash !== verifiedBinary.sha256) {
+      if (currentHash !== receipt.sha256) {
         throw Object.assign(new Error('llama-server executable changed after installation. Reinstall or verify it before loading a model.'), { status: 409, code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
       }
     }

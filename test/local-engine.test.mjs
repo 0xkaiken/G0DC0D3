@@ -4,6 +4,8 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { createServer } from 'node:http';
 import { createLocalEngineManager, scanLocalGgufModels } from '../src/local-engine.mjs';
 import { getLocalInferenceSettings } from '../src/local-inference-policy.mjs';
 import { createApp } from '../src/server.mjs';
@@ -108,6 +110,17 @@ test('local-engine: a newly installed executable is fingerprinted and checked be
     await fs.writeFile(binaryPath, Buffer.from('tampered-binary-after-install'));
     await assert.rejects(() => mgr.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
     await assert.rejects(() => mgr.startHuggingFace({ ref: 'example/test-GGUF' }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    let selected = binaryPath;
+    const restarted = createLocalEngineManager({
+      dataDir: dir, homeDir: dir, detectEngineBinary: () => selected,
+      spawnImpl: () => assert.fail('Unverified executable must not spawn'),
+    });
+    assert.equal((await restarted.getStatus()).binarySha256, status.binarySha256);
+    await assert.rejects(() => restarted.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    await fs.writeFile(binaryPath, installed);
+    selected = path.join(dir, 'alternate-server');
+    await fs.writeFile(selected, installed, { mode: 0o755 });
+    await assert.rejects(() => restarted.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
   } finally {
     await mgr.stop();
     await fs.rm(dir, { recursive: true, force: true });
@@ -155,6 +168,64 @@ test('local-engine: stopping cancels installation and startup even after re-enab
     assert.equal(spawned, 0);
   } finally {
     release();
+    await mgr.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('local-engine: launches only on loopback and unloads a running model when disabled', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-unload-'));
+  const modelPath = path.join(dir, 'models', 'model.gguf');
+  const binaryPath = path.join(dir, 'llama-server');
+  let enabled = true;
+  let boot;
+  let kills = 0;
+  const registrations = new Set();
+  const mgr = createLocalEngineManager({
+    dataDir: dir, homeDir: dir, getEnabled: () => enabled, detectEngineBinary: () => binaryPath,
+    spawnImpl(binary, args) {
+      assert.equal(binary, binaryPath);
+      const port = Number(args[args.indexOf('--port') + 1]);
+      assert.ok(port > 0);
+      assert.deepEqual(args, ['--model', modelPath, '--host', '127.0.0.1', '--port', String(port), '--ctx-size', '2048', '--gpu-layers', '99', '--jinja', '--alias', 'model']);
+      boot = createServer((_req, res) => res.end('{"status":"ok"}'));
+      boot.listen(port, '127.0.0.1');
+      const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, killed: false });
+      child.kill = signal => {
+        kills++;
+        child.killed = true;
+        boot.closeAllConnections?.();
+        boot.close(() => {
+          child.signalCode = signal;
+          child.emit('exit', null, signal);
+        });
+        return true;
+      };
+      return child;
+    },
+    localProviders: {
+      async register({ baseUrl }) {
+        assert.equal(new URL(baseUrl).hostname, '127.0.0.1');
+        registrations.add('local-engine');
+        return { registered: ['local-engine'] };
+      },
+      async remove(id) { registrations.delete(id); },
+    },
+  });
+  try {
+    await fs.mkdir(path.dirname(modelPath), { recursive: true });
+    await fs.writeFile(modelPath, 'model fixture');
+    assert.equal((await mgr.start({ modelPath, ctxSize: 2048 })).running, true);
+    assert.equal(registrations.size, 1);
+    enabled = false;
+    const stopped = await mgr.stop();
+    assert.equal(stopped.enabled, false);
+    assert.equal(stopped.running, false);
+    assert.equal(kills, 1);
+    assert.equal(boot.listening, false);
+    assert.equal(registrations.size, 0);
+    await assert.rejects(() => mgr.start({ modelPath }), err => err.code === 'LOCAL_INFERENCE_DISABLED');
+  } finally {
     await mgr.stop();
     await fs.rm(dir, { recursive: true, force: true });
   }
