@@ -402,43 +402,46 @@
         <div class="local-model-head">
           <div>
             <h5>Local &amp; HuggingFace stacks (Ollama · LM Studio · llama.cpp · vLLM · MLX · TGI)</h5>
-            <p class="field-help">Saved across restarts on this device — zero cloud egress on loopback, or connect a LAN GPU server with an optional bearer token.</p>
+            <p class="field-help">Paste any running local/LAN server URL (e.g. <code>localhost:1234</code>) or a HuggingFace link — models auto-detect and persist across restarts.</p>
           </div>
           <button type="button" class="button button-secondary" id="local-scan-btn">Scan local servers</button>
         </div>
         <div class="local-preset-bar" id="local-stack-presets" role="group" aria-label="Local stack presets">
-          <button type="button" class="local-preset-chip is-active" data-local-preset="ollama" data-url="http://127.0.0.1:11434/v1" data-placeholder="qwen2.5-coder:32b or hf.co/org/repo:Q4_K_M">Ollama</button>
-          <button type="button" class="local-preset-chip" data-local-preset="lmstudio" data-url="http://127.0.0.1:1234/v1" data-placeholder="qwen2.5-coder-32b-instruct">LM Studio</button>
-          <button type="button" class="local-preset-chip" data-local-preset="llamacpp" data-url="http://127.0.0.1:8080/v1" data-placeholder="hf.co/unsloth/Qwen3-Coder-30B-A3B-GGUF">llama.cpp</button>
-          <button type="button" class="local-preset-chip" data-local-preset="vllm" data-url="http://127.0.0.1:8000/v1" data-placeholder="Qwen/Qwen3-Coder-30B-A3B-Instruct">vLLM</button>
-          <button type="button" class="local-preset-chip" data-local-preset="mlx" data-url="http://127.0.0.1:8081/v1" data-placeholder="mlx-community/Qwen3-Coder-30B-A3B-4bit">MLX</button>
-          <button type="button" class="local-preset-chip" data-local-preset="tgi" data-url="http://127.0.0.1:8082/v1" data-placeholder="meta-llama/Llama-4-Scout-17B-16E-Instruct">HF TGI</button>
-          <button type="button" class="local-preset-chip" data-local-preset="sglang" data-url="http://127.0.0.1:30000/v1" data-placeholder="deepseek-ai/DeepSeek-R1-Distill-Qwen-32B">SGLang</button>
-          <button type="button" class="local-preset-chip" data-local-preset="jan" data-url="http://127.0.0.1:1337/v1" data-placeholder="qwen2.5-coder-14b">Jan</button>
+          <button type="button" class="local-preset-chip is-active" data-local-preset="ollama" data-url="http://127.0.0.1:11434/v1" data-placeholder="Auto-detected if blank (e.g. qwen2.5-coder:32b)">Ollama</button>
+          <button type="button" class="local-preset-chip" data-local-preset="lmstudio" data-url="http://127.0.0.1:1234/v1" data-placeholder="Auto-detected if blank (e.g. qwen2.5-coder-32b-instruct)">LM Studio</button>
+          <button type="button" class="local-preset-chip" data-local-preset="llamacpp" data-url="http://127.0.0.1:8080/v1" data-placeholder="Auto-detected if blank (or model alias)">llama.cpp</button>
+          <button type="button" class="local-preset-chip" data-local-preset="vllm" data-url="http://127.0.0.1:8000/v1" data-placeholder="Auto-detected if blank (e.g. Qwen/Qwen3-Coder-30B-A3B-Instruct)">vLLM</button>
+          <button type="button" class="local-preset-chip" data-local-preset="mlx" data-url="http://127.0.0.1:8081/v1" data-placeholder="Auto-detected if blank (e.g. mlx-community/Qwen3-Coder-30B-A3B-4bit)">MLX</button>
+          <button type="button" class="local-preset-chip" data-local-preset="tgi" data-url="http://127.0.0.1:8082/v1" data-placeholder="Auto-detected if blank">HF TGI</button>
+          <button type="button" class="local-preset-chip" data-local-preset="sglang" data-url="http://127.0.0.1:30000/v1" data-placeholder="Auto-detected if blank">SGLang</button>
+          <button type="button" class="local-preset-chip" data-local-preset="jan" data-url="http://127.0.0.1:1337/v1" data-placeholder="Auto-detected if blank">Jan</button>
         </div>
         <div id="local-scan-results" class="local-scan-results hidden" role="region" aria-label="Discovered local models"></div>
         <form id="local-model-form" autocomplete="off">
           <div class="local-model-grid local-model-grid-v2">
-            <input id="local-model-url" type="url" value="http://127.0.0.1:11434/v1" placeholder="http://127.0.0.1:11434/v1" aria-label="Local model base URL" spellcheck="false" maxlength="512" required>
-            <input id="local-model-name" type="text" placeholder="qwen2.5-coder:32b or hf.co/org/repo:Q4_K_M" aria-label="Local model identifier" spellcheck="false" maxlength="200" required>
+            <input id="local-model-url" type="text" value="http://127.0.0.1:11434/v1" placeholder="localhost:1234, http://127.0.0.1:8080/v1, or HF link" aria-label="Local model server URL or HuggingFace link" spellcheck="false" maxlength="512" required>
+            <input id="local-model-name" type="text" placeholder="Model name (auto-detected if blank)" aria-label="Local model identifier" spellcheck="false" maxlength="200">
             <input id="local-model-label" type="text" placeholder="Display label (optional)" aria-label="Optional display label" maxlength="120">
             <input id="local-model-apikey" type="password" placeholder="Local API key (optional, e.g. vLLM / TGI)" aria-label="Optional local bearer API key" autocomplete="off" spellcheck="false" maxlength="512">
           </div>
           <div class="local-model-actions">
-            <button type="submit" class="button button-secondary" id="local-model-submit">Add local model</button>
+            <button type="submit" class="button button-primary" id="local-model-submit">Detect &amp; connect</button>
+            <button type="button" class="button button-secondary" id="local-probe-url-btn">Probe URL</button>
             <p class="form-feedback" id="local-model-feedback" role="status"></p>
           </div>
         </form>
         <div id="local-models-list" class="local-models-list" aria-label="Saved local models"></div>
-        <details class="local-hf-drawer">
-          <summary>HuggingFace Hub / GGUF quick-pull &amp; launch commands</summary>
-          <p class="field-help">Paste any HuggingFace repo (<code>org/repo</code>, <code>hf.co/org/repo:Q4_K_M</code>, or full HuggingFace URL) to pull GGUFs straight into local Ollama or copy serve commands for llama.cpp, vLLM, MLX, and TGI.</p>
+        <details class="local-hf-drawer" id="local-hf-drawer" open>
+          <summary>HuggingFace Hub links · inspect GGUFs, run locally, or pull</summary>
+          <p class="field-help">Paste any HuggingFace link (<code>https://huggingface.co/org/repo</code>, a <code>.gguf</code> file URL, or <code>org/repo:Q4_K_M</code>) to inspect available GGUFs, launch directly on your GPU via <code>llama-server</code>, pull into Ollama, or copy serve commands.</p>
           <div class="api-key-row">
-            <input id="local-hf-repo" type="text" placeholder="e.g. unsloth/Qwen3-Coder-30B-A3B-GGUF:Q4_K_M" aria-label="HuggingFace repository" autocomplete="off" spellcheck="false" maxlength="220">
-            <button type="button" class="button button-secondary" id="local-hf-recipes-btn">Commands</button>
-            <button type="button" class="button button-primary" id="local-hf-pull-btn">Pull into Ollama</button>
+            <input id="local-hf-repo" type="text" placeholder="https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-GGUF" aria-label="HuggingFace repository or link" autocomplete="off" spellcheck="false" maxlength="320">
+            <button type="button" class="button button-secondary" id="local-hf-recipes-btn">Inspect</button>
+            <button type="button" class="button button-primary" id="local-hf-run-btn">Run on GPU</button>
+            <button type="button" class="button button-secondary" id="local-hf-pull-btn">Pull into Ollama</button>
           </div>
           <p class="form-feedback" id="local-hf-feedback" role="status"></p>
+          <div id="local-hf-quants" class="local-hf-quants hidden" role="group" aria-label="Available HuggingFace GGUF quantizations"></div>
           <div id="local-hf-recipes" class="local-hf-recipes hidden"></div>
         </details>
       </div>

@@ -502,6 +502,7 @@ $('#project-popover')?.addEventListener('submit', async event => {
   };
   const task = selectedData?.task;
   if (task && task.workspaceKind !== 'conversation') {
+    const reqTaskId = selectedId;
     if (submitBtn) submitBtn.disabled = true;
     try {
       await api('/api/workspaces/preview', { method: 'POST', body: JSON.stringify({ sourcePath: val }) });
@@ -511,6 +512,7 @@ $('#project-popover')?.addEventListener('submit', async event => {
       return;
     }
     if (submitBtn) submitBtn.disabled = false;
+    if ($('#project-popover')?.classList.contains('hidden') || selectedId !== reqTaskId) return;
     closeProjectPopover();
     openCreate(undefined, { source: 'project', sourcePath: val, objective: $('#composer-input').value, composerOrigin: selectedId || 'welcome' });
     return;
@@ -538,22 +540,32 @@ document.addEventListener('click', event => {
 });
 window.addEventListener('resize', () => { positionUltraPopover(); positionEffortPopover(); positionProjectPopover(); });
 document.addEventListener('keydown', event => {
+  if (event.isComposing) return;
   if (event.key === 'Escape' && $('#project-popover') && !$('#project-popover').classList.contains('hidden')) {
+    lastDialogCloseAt = Date.now();
     event.preventDefault();
+    event.stopPropagation();
     event.stopImmediatePropagation();
     closeProjectPopover();
+    $('#composer-project')?.focus();
     return;
   }
   if (event.key === 'Escape' && $('#effort-popover') && !$('#effort-popover').classList.contains('hidden')) {
+    lastDialogCloseAt = Date.now();
     event.preventDefault();
+    event.stopPropagation();
     event.stopImmediatePropagation();
     closeEffortPopover();
+    $('#composer-effort')?.focus();
     return;
   }
   if (event.key === 'Escape' && $('#ultra-popover') && !$('#ultra-popover').classList.contains('hidden')) {
+    lastDialogCloseAt = Date.now();
     event.preventDefault();
+    event.stopPropagation();
     event.stopImmediatePropagation();
     closeUltraPopover();
+    $('#composer-race')?.focus();
   }
 });
 $('#composer-connect').addEventListener('click', async () => {
@@ -992,10 +1004,15 @@ $('#model-connections').addEventListener('keydown', event => {
   $(`[data-sub-custom-add="${CSS.escape(id)}"]`)?.click();
 });
 
+let apiKeySubmitBusy = false;
 async function submitApiKey(inputOrKey, feedbackEl, provider = '') {
+  if (apiKeySubmitBusy) return;
   const inputEl = typeof inputOrKey === 'string' ? null : inputOrKey;
   const key = inputEl ? inputEl.value : inputOrKey;
   if (!key.trim()) { setText(feedbackEl, 'Paste an API key.'); return; }
+  apiKeySubmitBusy = true;
+  const submitBtn = inputEl?.closest?.('form')?.querySelector('button[type="submit"]');
+  if (submitBtn) submitBtn.disabled = true;
   $(feedbackEl)?.classList.remove('error');
   setText(feedbackEl, 'Connecting…');
   try {
@@ -1029,6 +1046,9 @@ async function submitApiKey(inputOrKey, feedbackEl, provider = '') {
   } catch (error) {
     $(feedbackEl)?.classList.add('error');
     setText(feedbackEl, error.message);
+  } finally {
+    apiKeySubmitBusy = false;
+    if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
   }
 }
 $('#api-key-form').addEventListener('submit', event => { event.preventDefault(); submitApiKey($('#api-key-input'), '#api-key-feedback', $('#api-key-provider')?.value || ''); });
@@ -1092,19 +1112,54 @@ $('#welcome-example')?.addEventListener('click', openFinishedChange);
 $('#welcome-key-form').addEventListener('submit', event => { event.preventDefault(); submitApiKey($('#welcome-key-input'), '#welcome-key-feedback'); });
 let selectedLocalStack = 'ollama';
 let lastDiscoveredLocalModels = [];
+let lastDiscoveredLocalStacks = [];
 let lastScanCustomUrl = '';
+let lastScanCredential = null; // { baseUrl, apiKey, seq }
 let localImportBusy = false;
+let localAutoScanned = false;
+let localScanSeq = 0;
+let hfInspectSeq = 0;
+let lastHfInspect = null;
+$('#settings-dialog')?.addEventListener('close', () => { localAutoScanned = false; });
+
+function invalidateLocalScanState() {
+  localScanSeq += 1;
+  lastDiscoveredLocalModels = [];
+  lastDiscoveredLocalStacks = [];
+  lastScanCustomUrl = '';
+  lastScanCredential = null;
+  renderLocalScanResults();
+}
 
 function clampLocalLabel(text, max = 120) {
   const s = String(text || '').trim();
   return s.length <= max ? s : `${s.slice(0, max - 1)}…`;
 }
 
+function looksLikeHuggingFaceInput(value) {
+  const s = String(value || '').trim();
+  return /^https?:\/\/(?:www\.)?(?:huggingface\.co|hf\.co)\//i.test(s) || /^hf\.co\//i.test(s);
+}
+
+function redirectToHuggingFacePanel(rawRef) {
+  const ref = String(rawRef || '').trim();
+  if (!ref) return false;
+  const drawer = $('#local-hf-drawer');
+  if (drawer) drawer.open = true;
+  const hfInput = $('#local-hf-repo');
+  if (hfInput) hfInput.value = ref;
+  setText('#local-model-feedback', 'Recognized HuggingFace link — inspecting repo below.');
+  $('#local-model-feedback')?.classList.remove('error');
+  void inspectHuggingFaceLink(ref);
+  return true;
+}
+
 function renderLocalScanResults() {
   const box = $('#local-scan-results');
   if (!box) return;
   const models = lastDiscoveredLocalModels;
-  if (!models.length) {
+  const reachableStacks = lastDiscoveredLocalStacks.filter(s => s.reachable);
+  if (!models.length && !reachableStacks.length) {
     box.classList.add('hidden');
     box.innerHTML = '';
     return;
@@ -1112,20 +1167,38 @@ function renderLocalScanResults() {
   const savedIds = new Set((state.localProviders?.registered || []).map(r => r.id));
   for (const m of models) m.alreadyRegistered = savedIds.has(m.candidateId);
   const unadded = models.filter(m => !m.alreadyRegistered);
+  const stackStatusHtml = reachableStacks.length
+    ? `<div class="local-stack-status-bar">${reachableStacks.map(s => {
+        const cls = s.authRequired ? 'is-warn' : s.modelCount > 0 ? 'is-ok' : 'is-idle';
+        const note = s.authRequired ? 'auth needed' : s.modelCount > 0 ? `${s.modelCount} ready` : 'no model loaded';
+        return `<span class="local-stack-pill ${cls}" title="${escapeHTML(s.baseUrl)}"><strong>${escapeHTML(s.name)}</strong> · ${escapeHTML(note)}</span>`;
+      }).join('')}</div>`
+    : '';
   box.classList.remove('hidden');
-  box.innerHTML = `<div class="local-scan-head"><strong>Discovered local models (${models.length})</strong>${unadded.length > 1 ? `<button type="button" class="button button-secondary local-import-all" id="local-import-all-btn" ${localImportBusy ? 'disabled' : ''}>Import all (${unadded.length})</button>` : ''}</div>`
-    + models.map((m, idx) => {
-      const detail = [m.stackName, m.parameterSize, m.quantization].filter(Boolean).join(' · ');
-      return `<div class="local-scan-row">
-        <div class="local-saved-meta">
-          <strong>${modelBrandSvg({ id: `ollama:${m.model}`, model: m.model, label: m.model }, 13)}<span>${escapeHTML(m.model)}</span></strong>
-          <small>${escapeHTML(detail || m.baseUrl)}</small>
-        </div>
-        ${m.alreadyRegistered
-          ? '<span class="meta-chip">Saved</span>'
-          : `<button type="button" class="button button-secondary local-add-discovered" data-add-discovered-idx="${idx}" ${localImportBusy ? 'disabled' : ''}>+ Add</button>`}
-      </div>`;
-    }).join('');
+  box.innerHTML = stackStatusHtml
+    + (models.length
+      ? `<div class="local-scan-head"><strong>Discovered local models (${models.length})</strong>${unadded.length > 1 ? `<button type="button" class="button button-secondary local-import-all" id="local-import-all-btn" ${localImportBusy ? 'disabled' : ''}>Import all (${unadded.length})</button>` : ''}</div>`
+        + models.map((m, idx) => {
+          const detail = [m.stackName, m.parameterSize, m.quantization].filter(Boolean).join(' · ');
+          return `<div class="local-scan-row">
+            <div class="local-saved-meta">
+              <strong>${modelBrandSvg({ id: `ollama:${m.model}`, model: m.model, label: m.model }, 13)}<span>${escapeHTML(m.model)}</span></strong>
+              <small>${escapeHTML(detail || m.baseUrl)} · <code>${escapeHTML(m.baseUrl)}</code></small>
+            </div>
+            ${m.alreadyRegistered
+              ? '<span class="meta-chip">Saved</span>'
+              : `<button type="button" class="button button-secondary local-add-discovered" data-add-discovered-idx="${idx}" ${localImportBusy ? 'disabled' : ''}>+ Add</button>`}
+          </div>`;
+        }).join('')
+      : `<div class="local-scan-empty">Server responded, but no model is currently loaded. Load a model in your local server (or pick a HuggingFace GGUF below) and click Scan again.</div>`);
+}
+
+function formatRecommendedParamsBadge(params) {
+  if (!params || typeof params !== 'object') return '';
+  const entries = Object.entries(params).filter(([, v]) => typeof v === 'number' && Number.isFinite(v));
+  if (!entries.length) return '';
+  const short = { temperature: 'temp', top_p: 'top_p', top_k: 'top_k', min_p: 'min_p', presence_penalty: 'pres', frequency_penalty: 'freq', repetition_penalty: 'rep' };
+  return entries.map(([k, v]) => `${short[k] || k} ${v}`).join(' · ');
 }
 
 function renderLocalModelsList() {
@@ -1134,29 +1207,107 @@ function renderLocalModelsList() {
   const saved = Array.isArray(state.localProviders?.registered) ? state.localProviders.registered : [];
   if (!saved.length) {
     listEl.innerHTML = '';
-    return;
+  } else {
+    listEl.innerHTML = `<div class="local-saved-head"><span>Saved local models (${saved.length})</span><small>Auto-restored on app launch</small></div>` + saved.map(item => {
+      const netLabel = item.networkClass === 'loopback' ? 'LOCAL ONLY' : item.networkClass === 'lan' ? 'LOCAL LAN' : 'CUSTOM';
+      const paramSummary = formatRecommendedParamsBadge(item.recommendedParameters);
+      return `<div class="local-saved-row">
+        <div class="local-saved-meta">
+          <strong>${modelBrandSvg({ id: item.id, model: item.model, label: item.label || item.model }, 13)}<span>${escapeHTML(item.label || item.model)}</span></strong>
+          <small><code>${escapeHTML(item.model)}</code> · ${escapeHTML(item.baseUrl)} · <span class="meta-chip">${escapeHTML(netLabel)}</span>${item.hasApiKey ? ' · <span class="meta-chip">Bearer key</span>' : ''}${paramSummary ? ` · <span class="meta-chip" title="HuggingFace recommended defaults auto-loaded on first use">Auto: ${escapeHTML(paramSummary)}</span>` : ''}</small>
+        </div>
+        <button type="button" class="button button-quiet local-remove-btn" data-remove-local-model="${escapeHTML(item.id)}">Remove</button>
+      </div>`;
+    }).join('');
   }
-  listEl.innerHTML = `<div class="local-saved-head"><span>Saved local models (${saved.length})</span><small>Auto-restored on app launch</small></div>` + saved.map(item => {
-    const netLabel = item.networkClass === 'loopback' ? 'LOCAL ONLY' : item.networkClass === 'lan' ? 'LOCAL LAN' : 'CUSTOM';
-    return `<div class="local-saved-row">
-      <div class="local-saved-meta">
-        <strong>${modelBrandSvg({ id: item.id, model: item.model, label: item.label || item.model }, 13)}<span>${escapeHTML(item.label || item.model)}</span></strong>
-        <small><code>${escapeHTML(item.model)}</code> · ${escapeHTML(item.baseUrl)} · <span class="meta-chip">${escapeHTML(netLabel)}</span>${item.hasApiKey ? ' · <span class="meta-chip">Bearer key</span>' : ''}</small>
-      </div>
-      <button type="button" class="button button-quiet local-remove-btn" data-remove-local-model="${escapeHTML(item.id)}">Remove</button>
-    </div>`;
-  }).join('');
+  if (!localAutoScanned && $('#settings-dialog')?.open) {
+    localAutoScanned = true;
+    void scanLocalServers({ quiet: true });
+  }
 }
 
 async function submitLocalModel(override = null) {
   const feedbackEl = '#local-model-feedback';
-  const baseUrl = override ? override.baseUrl : (($('#local-model-url')?.value || '').trim() || 'http://127.0.0.1:11434/v1');
-  const model = override ? override.model : ($('#local-model-name')?.value || '').trim();
+  const rawUrlInput = override ? override.baseUrl : ($('#local-model-url')?.value || '').trim();
+  const rawModelInput = override ? override.model : ($('#local-model-name')?.value || '').trim();
+  // Smart redirect if user pasted a HuggingFace link into either field
+  if (!override && looksLikeHuggingFaceInput(rawUrlInput)) {
+    return redirectToHuggingFacePanel(rawUrlInput);
+  }
+  if (!override && looksLikeHuggingFaceInput(rawModelInput)) {
+    return redirectToHuggingFacePanel(rawModelInput);
+  }
+  const baseUrl = rawUrlInput || 'http://127.0.0.1:11434/v1';
+  let model = rawModelInput;
   const label = override ? (override.label ? clampLocalLabel(override.label, 120) : '') : ($('#local-model-label')?.value || '').trim();
   const apiKey = override ? (override.apiKey || '') : ($('#local-model-apikey')?.value || '').trim();
   const stack = override?.stack || selectedLocalStack;
   const submitBtn = $('#local-model-submit');
-  if (!model) { setText(feedbackEl, 'Enter a local model name (e.g. qwen2.5-coder:32b or hf.co/org/repo).'); $('#local-model-feedback')?.classList.add('error'); return false; }
+
+  // If user spoonfed a server URL without typing a model name, auto-detect from that exact server!
+  if (!override && !model) {
+    const seq = ++localScanSeq;
+    $('#local-model-feedback')?.classList.remove('error');
+    setText(feedbackEl, `Probing ${baseUrl} to auto-detect loaded models…`);
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await api('/api/providers/local/discover', {
+        method: 'POST',
+        body: JSON.stringify({ baseUrl, apiKey, onlyCustom: true })
+      });
+      if (seq !== localScanSeq) return false;
+      if (res.localProviders) state.localProviders = res.localProviders;
+      const foundModels = Array.isArray(res.models) ? res.models : [];
+      const foundStacks = Array.isArray(res.stacks) ? res.stacks : [];
+      lastDiscoveredLocalStacks = foundStacks;
+      lastDiscoveredLocalModels = foundModels;
+      if (foundStacks[0]?.baseUrl && $('#local-model-url')) {
+        $('#local-model-url').value = foundStacks[0].baseUrl;
+        lastScanCustomUrl = foundStacks[0].baseUrl;
+      }
+      lastScanCredential = apiKey && lastScanCustomUrl ? { baseUrl: lastScanCustomUrl.replace(/\/$/, ''), apiKey, seq } : null;
+      renderLocalScanResults();
+      if (foundModels.length === 1) {
+        const only = foundModels[0];
+        if (submitBtn) submitBtn.disabled = false;
+        const ok = await submitLocalModel({
+          baseUrl: only.baseUrl,
+          model: only.model,
+          stack: only.stack,
+          label: label || clampLocalLabel(`${only.model} · ${only.stackName}`, 120),
+          apiKey,
+        });
+        if (ok) {
+          if ($('#local-model-name')) $('#local-model-name').value = '';
+          if ($('#local-model-label')) $('#local-model-label').value = '';
+          if ($('#local-model-apikey')) $('#local-model-apikey').value = '';
+        }
+        return ok;
+      }
+      if (foundModels.length > 1) {
+        if ($('#local-model-name')) $('#local-model-name').value = foundModels[0].model;
+        setText(feedbackEl, `Detected ${foundModels.length} models on ${foundStacks[0]?.baseUrl || baseUrl} — click "+ Add" or "Import all" above.`);
+        return true;
+      }
+      const st = foundStacks[0];
+      $('#local-model-feedback')?.classList.add('error');
+      if (st?.authRequired) {
+        setText(feedbackEl, `Server at ${st.baseUrl} requires authentication — enter your Bearer API key and retry.`);
+      } else if (st?.reachable) {
+        setText(feedbackEl, `Connected to ${st.baseUrl}, but no model is loaded yet. Load a model in your server first, or type its ID.`);
+      } else {
+        setText(feedbackEl, `Could not reach ${baseUrl}. Check that the server is running and the port is right (e.g. 11434 Ollama, 1234 LM Studio, 8080 llama.cpp).`);
+      }
+      return false;
+    } catch (error) {
+      $('#local-model-feedback')?.classList.add('error');
+      setText(feedbackEl, error.message);
+      return false;
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  }
+
   $('#local-model-feedback')?.classList.remove('error');
   setText(feedbackEl, `Registering ${model}…`);
   if (submitBtn) submitBtn.disabled = true;
@@ -1204,68 +1355,256 @@ async function removeLocalModel(id) {
   }
 }
 
-async function scanLocalServers() {
+async function scanLocalServers({ quiet = false, onlyCustom = false } = {}) {
   if (localImportBusy) return;
+  const seq = ++localScanSeq;
   const btn = $('#local-scan-btn');
+  const probeBtn = $('#local-probe-url-btn');
   const feedbackEl = '#local-model-feedback';
-  if (btn) { btn.disabled = true; btn.textContent = 'Scanning…'; }
-  $('#local-model-feedback')?.classList.remove('error');
-  setText(feedbackEl, 'Probing local Ollama, LM Studio, llama.cpp, vLLM, MLX, TGI, SGLang, and Jan…');
+  const rawUrl = ($('#local-model-url')?.value || '').trim();
+  const effectiveOnlyCustom = Boolean(onlyCustom && rawUrl);
+  if (!quiet && looksLikeHuggingFaceInput(rawUrl)) {
+    redirectToHuggingFacePanel(rawUrl);
+    return;
+  }
+  if (btn && !quiet) { btn.disabled = true; btn.textContent = 'Scanning…'; }
+  if (probeBtn && effectiveOnlyCustom) { probeBtn.disabled = true; probeBtn.textContent = 'Probing…'; }
+  if (!quiet) {
+    $('#local-model-feedback')?.classList.remove('error');
+    setText(feedbackEl, effectiveOnlyCustom
+      ? `Probing ${rawUrl}…`
+      : 'Probing local Ollama, LM Studio, llama.cpp, vLLM, MLX, TGI, SGLang, and Jan…');
+  }
   try {
-    const customBaseUrl = ($('#local-model-url')?.value || '').trim().replace(/\/$/, '');
-    const customApiKey = ($('#local-model-apikey')?.value || '').trim();
-    lastScanCustomUrl = customBaseUrl ? (customBaseUrl.endsWith('/v1') ? customBaseUrl : `${customBaseUrl}/v1`) : '';
+    const customBaseUrl = quiet ? '' : rawUrl.replace(/\/$/, '');
+    const customApiKey = quiet ? '' : ($('#local-model-apikey')?.value || '').trim();
     const res = await api('/api/providers/local/discover', {
       method: 'POST',
-      body: JSON.stringify({ baseUrl: customBaseUrl, apiKey: customApiKey })
+      body: JSON.stringify({ baseUrl: customBaseUrl, apiKey: customApiKey, onlyCustom: effectiveOnlyCustom })
     });
+    if (seq !== localScanSeq) return;
     if (res.localProviders) state.localProviders = res.localProviders;
-    const reachable = (res.stacks || []).filter(s => s.reachable);
+    const stacks = Array.isArray(res.stacks) ? res.stacks : [];
+    const reachable = stacks.filter(s => s.reachable);
     const models = Array.isArray(res.models) ? res.models : [];
+    lastDiscoveredLocalStacks = stacks;
     lastDiscoveredLocalModels = models;
-    setText(feedbackEl, reachable.length
-      ? `Found ${models.length} model${models.length === 1 ? '' : 's'} across ${reachable.map(s => s.name).join(', ')}.`
-      : 'No local inference servers responded on default ports. Start Ollama, LM Studio, llama-server, vLLM, or MLX and retry.');
+    const customStack = stacks.find(s => s.isCustom);
+    lastScanCustomUrl = customStack?.baseUrl || (customBaseUrl ? (customBaseUrl.endsWith('/v1') ? customBaseUrl : `${customBaseUrl}/v1`) : '');
+    lastScanCredential = customApiKey && lastScanCustomUrl ? { baseUrl: lastScanCustomUrl.replace(/\/$/, ''), apiKey: customApiKey, seq } : null;
+    if (effectiveOnlyCustom && customStack?.baseUrl && $('#local-model-url')) {
+      $('#local-model-url').value = customStack.baseUrl;
+    }
+    if (!quiet || reachable.length > 0) {
+      if (models.length) {
+        setText(feedbackEl, `Found ${models.length} model${models.length === 1 ? '' : 's'} across ${reachable.map(s => s.name).join(', ')}.`);
+      } else if (reachable.some(s => s.authRequired)) {
+        setText(feedbackEl, `${reachable.find(s => s.authRequired).name} responded (auth required) — enter its Bearer API key and retry.`);
+      } else if (reachable.length) {
+        setText(feedbackEl, `${reachable.map(s => s.name).join(', ')} is running, but no model is loaded yet.`);
+      } else if (!quiet) {
+        setText(feedbackEl, effectiveOnlyCustom
+          ? `No server responded at ${rawUrl}. Check the port or click "Scan local servers".`
+          : 'No local inference servers responded on default ports. Start Ollama, LM Studio, llama-server, vLLM, or MLX, or paste a HuggingFace link below.');
+      }
+    }
     renderLocalScanResults();
     renderLocalModelsList();
   } catch (error) {
-    $('#local-model-feedback')?.classList.add('error');
-    setText(feedbackEl, error.message);
+    if (seq !== localScanSeq) return;
+    if (!quiet) {
+      $('#local-model-feedback')?.classList.add('error');
+      setText(feedbackEl, error.message);
+    }
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Scan local servers'; }
+    if (seq === localScanSeq) {
+      if (btn && !quiet) { btn.disabled = false; btn.textContent = 'Scan local servers'; }
+      if (probeBtn && effectiveOnlyCustom) { probeBtn.disabled = false; probeBtn.textContent = 'Probe URL'; }
+    }
   }
 }
 
 function scopedApiKeyForDiscovered(item) {
-  const key = ($('#local-model-apikey')?.value || '').trim();
-  if (!key || !lastScanCustomUrl) return '';
+  if (!lastScanCredential || !lastScanCredential.apiKey || !lastScanCredential.baseUrl) return '';
   const itemUrl = String(item?.baseUrl || '').trim().replace(/\/$/, '');
-  return itemUrl === lastScanCustomUrl ? key : '';
+  return itemUrl === lastScanCredential.baseUrl ? lastScanCredential.apiKey : '';
 }
 
-async function loadHuggingFaceRecipes() {
+function getHfActionCompatibility(ref, inspect) {
+  const cleanRef = String(ref || '').trim();
+  const hasInspect = Boolean(inspect && !inspect.offline && inspect.repo && cleanRef.includes(inspect.repo));
+  if (!hasInspect) {
+    return { gpuAllowed: true, ollamaAllowed: true, gpuReason: '', ollamaReason: '' };
+  }
+  if (inspect.format === 'mlx' || inspect.format === 'safetensors') {
+    const msg = `${inspect.repo} is ${inspect.format.toUpperCase()} (no .gguf files). Copy the ${inspect.format === 'mlx' ? 'MLX' : 'vLLM / TGI'} command below, or paste a GGUF repo.`;
+    return { gpuAllowed: false, ollamaAllowed: false, gpuReason: msg, ollamaReason: msg };
+  }
+  if (inspect.revision && inspect.revision !== 'main') {
+    const msg = `Revision "${inspect.revision}" is non-default and not supported for automatic GPU launch or Ollama hf.co pulls.`;
+    return { gpuAllowed: false, ollamaAllowed: false, gpuReason: msg, ollamaReason: msg };
+  }
+  if (inspect.filePath && inspect.sameQuantConflict) {
+    return {
+      gpuAllowed: true,
+      ollamaAllowed: false,
+      gpuReason: '',
+      ollamaReason: `Multiple GGUF files share quant "${inspect.quant || ''}" — Ollama cannot guarantee exact file "${inspect.filePath}". Use "Run on GPU" (uses --hf-file) instead.`,
+    };
+  }
+  return { gpuAllowed: true, ollamaAllowed: true, gpuReason: '', ollamaReason: '' };
+}
+
+function updateHfActionButtons() {
+  const ref = ($('#local-hf-repo')?.value || '').trim();
+  const compat = getHfActionCompatibility(ref, lastHfInspect);
+  const runBtn = $('#local-hf-run-btn');
+  const pullBtn = $('#local-hf-pull-btn');
+  if (runBtn && runBtn.textContent === 'Run on GPU') {
+    runBtn.disabled = !compat.gpuAllowed;
+    runBtn.title = compat.gpuReason || '';
+  }
+  if (pullBtn && pullBtn.textContent === 'Pull into Ollama') {
+    pullBtn.disabled = !compat.ollamaAllowed;
+    pullBtn.title = compat.ollamaReason || '';
+  }
+}
+
+function invalidateHfInspectState() {
+  hfInspectSeq += 1;
+  lastHfInspect = null;
+  const quantsBox = $('#local-hf-quants');
+  if (quantsBox) { quantsBox.classList.add('hidden'); quantsBox.innerHTML = ''; }
+  const recipesBox = $('#local-hf-recipes');
+  if (recipesBox) { recipesBox.classList.add('hidden'); recipesBox.innerHTML = ''; }
+  const btn = $('#local-hf-recipes-btn');
+  if (btn) { btn.disabled = false; btn.textContent = 'Inspect'; }
+  updateHfActionButtons();
+}
+
+function renderHuggingFaceInspect(res) {
+  const quantsBox = $('#local-hf-quants');
+  const box = $('#local-hf-recipes');
+  if (quantsBox) {
+    const files = Array.isArray(res?.ggufFiles) ? res.ggufFiles : [];
+    if (files.length) {
+      quantsBox.classList.remove('hidden');
+      const activePath = String(res.filePath || '');
+      const activeQuant = String(res.quant || res.recommendedQuant || '').toUpperCase();
+      quantsBox.innerHTML = `<span class="local-hf-quants-label">GGUF files:</span>`
+        + files.map(f => {
+          const quantVal = f.quant || '';
+          const filePathVal = f.filePath || f.fileName || '';
+          const isSel = activePath
+            ? filePathVal === activePath
+            : (quantVal && quantVal.toUpperCase() === activeQuant);
+          const sz = f.sizeGb ? ` · ${f.sizeGb} GB` : '';
+          return `<button type="button" class="local-preset-chip${isSel ? ' is-active' : ''}" data-hf-quant="${escapeHTML(quantVal)}" data-hf-file-path="${escapeHTML(filePathVal)}" title="${escapeHTML(filePathVal)}">${escapeHTML(f.label || quantVal || f.fileName)}${escapeHTML(sz)}</button>`;
+        }).join('');
+    } else {
+      quantsBox.classList.add('hidden');
+      quantsBox.innerHTML = '';
+    }
+  }
+  if (box && res?.recipes) {
+    box.classList.remove('hidden');
+    const items = [
+      ['llama.cpp', res.recipes.llamacpp],
+      ['Ollama', res.recipes.ollama],
+      ['vLLM', res.recipes.vllm],
+      ['MLX (Apple Silicon)', res.recipes.mlx],
+      ['HuggingFace TGI', res.recipes.tgi],
+    ];
+    box.innerHTML = items.map(([name, cmd]) => `<div class="local-hf-recipe-row"><span>${escapeHTML(name)}</span><code>${escapeHTML(cmd)}</code><button type="button" class="button button-quiet" data-copy-hf-cmd="${escapeHTML(cmd)}">Copy</button></div>`).join('');
+  }
+  updateHfActionButtons();
+}
+
+async function inspectHuggingFaceLink(overrideRef = null) {
+  const ref = (overrideRef !== null ? String(overrideRef) : ($('#local-hf-repo')?.value || '')).trim();
+  const fb = '#local-hf-feedback';
+  const btn = $('#local-hf-recipes-btn');
+  if (!ref) { setText(fb, 'Paste a HuggingFace link or repo (e.g. https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-GGUF).'); $(fb)?.classList.add('error'); return; }
+  const seq = ++hfInspectSeq;
+  const sourceInput = ref;
+  $(fb)?.classList.remove('error');
+  setText(fb, `Inspecting ${ref} on HuggingFace Hub…`);
+  if (btn) { btn.disabled = true; btn.textContent = 'Inspecting…'; }
+  try {
+    const res = await api('/api/providers/local/hf-inspect', { method: 'POST', body: JSON.stringify({ ref }) });
+    const liveInput = ($('#local-hf-repo')?.value || '').trim();
+    if (seq !== hfInspectSeq || (liveInput && liveInput !== sourceInput)) return;
+    lastHfInspect = res;
+    if (res.repo && res.quant && !res.filePath && !res.revision && $('#local-hf-repo') && liveInput === sourceInput) {
+      $('#local-hf-repo').value = `${res.repo}:${res.quant}`;
+    }
+    const quantCount = Array.isArray(res.ggufFiles) ? res.ggufFiles.length : 0;
+    if (res.hubError) {
+      setText(fb, `${res.hubError} Launch commands still ready below.`);
+    } else if (quantCount > 0) {
+      const selNote = res.filePath ? res.filePath : (res.quant || res.recommendedQuant);
+      const revNote = res.revision ? ` @ ${res.revision}` : '';
+      const paramSummary = formatRecommendedParamsBadge(res.recommendedParameters);
+      setText(fb, `${res.repo}${revNote} · ${quantCount} GGUF file${quantCount === 1 ? '' : 's'} found (selected ${selNote})${paramSummary ? ` · Auto-params: ${paramSummary}` : ''}.`);
+    } else if (res.format === 'mlx') {
+      setText(fb, `${res.repo} (MLX Apple Silicon format) — copy the MLX command below or connect your MLX server above.`);
+    } else if (res.format === 'safetensors') {
+      setText(fb, `${res.repo} (Safetensors format) — use vLLM, TGI, or SGLang below, or search for a GGUF quant repo.`);
+    } else {
+      setText(fb, `Launch commands ready for ${res.repo}${res.quant ? `:${res.quant}` : ''}.`);
+    }
+    renderHuggingFaceInspect(res);
+  } catch (error) {
+    if (seq !== hfInspectSeq) return;
+    $(fb)?.classList.add('error');
+    setText(fb, error.message);
+  } finally {
+    if (seq === hfInspectSeq && btn) { btn.disabled = false; btn.textContent = 'Inspect'; }
+  }
+}
+
+async function runHuggingFaceOnLocalGpu() {
   const ref = ($('#local-hf-repo')?.value || '').trim();
   const fb = '#local-hf-feedback';
-  const box = $('#local-hf-recipes');
-  if (!ref) { setText(fb, 'Paste a HuggingFace repo (e.g. unsloth/Qwen3-Coder-30B-A3B-GGUF:Q4_K_M).'); $(fb)?.classList.add('error'); return; }
+  const btn = $('#local-hf-run-btn');
+  if (!ref) { setText(fb, 'Paste a HuggingFace GGUF link or repo first.'); $(fb)?.classList.add('error'); return; }
+  const compat = getHfActionCompatibility(ref, lastHfInspect);
+  if (!compat.gpuAllowed) {
+    $(fb)?.classList.add('error');
+    setText(fb, compat.gpuReason);
+    return;
+  }
+  const matchingInspect = lastHfInspect && lastHfInspect.repo && ref.includes(lastHfInspect.repo) ? lastHfInspect : null;
   $(fb)?.classList.remove('error');
+  setText(fb, `Launching ${matchingInspect?.filePath || ref} on local GPU via llama-server (downloading GGUF if not cached)…`);
+  if (btn) { btn.disabled = true; btn.textContent = 'Loading GPU…'; }
   try {
-    const res = await api('/api/providers/local/hf-recipes', { method: 'POST', body: JSON.stringify({ ref }) });
-    setText(fb, `Launch commands ready for ${res.repo}${res.quant ? `:${res.quant}` : ''}.`);
-    if (box) {
-      box.classList.remove('hidden');
-      const items = [
-        ['Ollama', res.recipes.ollama],
-        ['llama.cpp', res.recipes.llamacpp],
-        ['vLLM', res.recipes.vllm],
-        ['MLX (Apple Silicon)', res.recipes.mlx],
-        ['HuggingFace TGI', res.recipes.tgi],
-      ];
-      box.innerHTML = items.map(([name, cmd]) => `<div class="local-hf-recipe-row"><span>${escapeHTML(name)}</span><code>${escapeHTML(cmd)}</code><button type="button" class="button button-quiet" data-copy-hf-cmd="${escapeHTML(cmd)}">Copy</button></div>`).join('');
+    const res = await api('/api/providers/local/hf-run', {
+      method: 'POST',
+      body: JSON.stringify({
+        ref,
+        ...(matchingInspect?.filePath ? { filePath: matchingInspect.filePath } : {}),
+        ...(matchingInspect?.revision ? { revision: matchingInspect.revision } : {}),
+        ...(matchingInspect?.recommendedParameters ? { recommendedParameters: matchingInspect.recommendedParameters } : {}),
+      }),
+    });
+    if (!res?.ok || !res?.engine?.running || !res?.id) {
+      throw new Error(res?.engine?.error || 'Local GPU engine failed to start or register the model.');
     }
+    if (res.localProviders) state.localProviders = res.localProviders;
+    if (res.id && !preferredProvider) { preferredProvider = res.id; try { localStorage.setItem('g0dc0d3.preferredProvider', preferredProvider); } catch {} }
+    setText(fb, `Running ${res.engine.activeModel?.name || ref} locally on GPU and registered in G0DM0D3!`);
+    await refresh();
+    renderComposer();
+    renderLocalModelsList();
+    if ($('#settings-dialog').open) { await Promise.all([loadServices(), loadModelGroups(selectedModelSort)]); renderModelSettings(); }
+    toast(`Running ${res.engine.activeModel?.name || ref} locally on GPU.`);
   } catch (error) {
     $(fb)?.classList.add('error');
     setText(fb, error.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Run on GPU'; }
+    updateHfActionButtons();
   }
 }
 
@@ -1274,11 +1613,26 @@ async function pullHuggingFaceIntoOllama() {
   const fb = '#local-hf-feedback';
   const btn = $('#local-hf-pull-btn');
   if (!ref) { setText(fb, 'Paste a HuggingFace GGUF repo (e.g. unsloth/Qwen3-Coder-30B-A3B-GGUF:Q4_K_M).'); $(fb)?.classList.add('error'); return; }
+  const compat = getHfActionCompatibility(ref, lastHfInspect);
+  if (!compat.ollamaAllowed) {
+    $(fb)?.classList.add('error');
+    setText(fb, compat.ollamaReason);
+    return;
+  }
+  const matchingInspect = lastHfInspect && lastHfInspect.repo && ref.includes(lastHfInspect.repo) ? lastHfInspect : null;
   $(fb)?.classList.remove('error');
   setText(fb, `Pulling ${ref} into local Ollama (this may take a few minutes for large GGUFs)…`);
   if (btn) { btn.disabled = true; btn.textContent = 'Pulling…'; }
   try {
-    const res = await api('/api/providers/local/ollama-pull', { method: 'POST', body: JSON.stringify({ model: ref }) });
+    const res = await api('/api/providers/local/ollama-pull', {
+      method: 'POST',
+      body: JSON.stringify({
+        model: ref,
+        ...(matchingInspect?.filePath && matchingInspect?.sameQuantConflict ? { filePath: matchingInspect.filePath } : {}),
+        ...(matchingInspect?.revision ? { revision: matchingInspect.revision } : {}),
+        ...(matchingInspect?.recommendedParameters ? { recommendedParameters: matchingInspect.recommendedParameters } : {}),
+      }),
+    });
     if (res.localProviders) state.localProviders = res.localProviders;
     setText(fb, `Pulled & registered ${res.pulled} in Ollama!`);
     await refresh();
@@ -1291,13 +1645,58 @@ async function pullHuggingFaceIntoOllama() {
     setText(fb, error.message);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Pull into Ollama'; }
+    updateHfActionButtons();
   }
 }
 
 $('#local-model-form')?.addEventListener('submit', event => { event.preventDefault(); submitLocalModel(); });
 $('#local-scan-btn')?.addEventListener('click', () => { void scanLocalServers(); });
-$('#local-hf-recipes-btn')?.addEventListener('click', () => { void loadHuggingFaceRecipes(); });
+$('#local-probe-url-btn')?.addEventListener('click', () => { void scanLocalServers({ onlyCustom: true }); });
+$('#local-model-url')?.addEventListener('input', () => { invalidateLocalScanState(); });
+$('#local-model-apikey')?.addEventListener('input', () => { invalidateLocalScanState(); });
+$('#local-hf-repo')?.addEventListener('input', () => { invalidateHfInspectState(); });
+$('#local-hf-recipes-btn')?.addEventListener('click', () => { void inspectHuggingFaceLink(); });
+$('#local-hf-run-btn')?.addEventListener('click', () => { void runHuggingFaceOnLocalGpu(); });
 $('#local-hf-pull-btn')?.addEventListener('click', () => { void pullHuggingFaceIntoOllama(); });
+$('#local-hf-repo')?.addEventListener('paste', () => {
+  setTimeout(() => {
+    const v = ($('#local-hf-repo')?.value || '').trim();
+    if (v) void inspectHuggingFaceLink(v);
+  }, 20);
+});
+$('#local-model-url')?.addEventListener('paste', () => {
+  setTimeout(() => {
+    const v = ($('#local-model-url')?.value || '').trim();
+    if (looksLikeHuggingFaceInput(v)) {
+      $('#local-model-url').value = 'http://127.0.0.1:11434/v1';
+      invalidateLocalScanState();
+      redirectToHuggingFacePanel(v);
+    }
+  }, 20);
+});
+$('#local-hf-quants')?.addEventListener('click', event => {
+  const chip = event.target.closest('[data-hf-quant]');
+  if (!chip || !lastHfInspect?.repo) return;
+  const quant = chip.dataset.hfQuant || '';
+  const filePath = chip.dataset.hfFilePath || null;
+  const revision = lastHfInspect.revision || null;
+  const nextRef = quant ? `${lastHfInspect.repo}:${quant}` : lastHfInspect.repo;
+  if ($('#local-hf-repo')) $('#local-hf-repo').value = nextRef;
+  $$('#local-hf-quants .local-preset-chip').forEach(b => b.classList.toggle('is-active', b === chip));
+  const seq = ++hfInspectSeq;
+  void api('/api/providers/local/hf-recipes', {
+    method: 'POST',
+    body: JSON.stringify({ ref: nextRef, ...(filePath ? { filePath } : {}), ...(revision ? { revision } : {}) }),
+  })
+    .then(rec => {
+      if (seq !== hfInspectSeq) return;
+      const quantMatches = (lastHfInspect.ggufFiles || []).filter(f => f.quant && quant && f.quant.toUpperCase() === quant.toUpperCase()).length;
+      lastHfInspect = { ...lastHfInspect, ...rec, quant, filePath, revision, sameQuantConflict: quantMatches > 1 };
+      renderHuggingFaceInspect(lastHfInspect);
+      setText('#local-hf-feedback', `Selected ${filePath || nextRef}.`);
+    })
+    .catch(() => {});
+});
 $('#local-stack-presets')?.addEventListener('click', event => {
   const chip = event.target.closest('[data-local-preset]');
   if (!chip) return;
@@ -1307,7 +1706,7 @@ $('#local-stack-presets')?.addEventListener('click', event => {
   const nameInput = $('#local-model-name');
   if (urlInput && chip.dataset.url) urlInput.value = chip.dataset.url;
   if (nameInput && chip.dataset.placeholder) nameInput.placeholder = chip.dataset.placeholder;
-  nameInput?.focus();
+  void scanLocalServers({ onlyCustom: true });
 });
 $('#local-models-list')?.addEventListener('click', event => {
   const rm = event.target.closest('[data-remove-local-model]');
@@ -1441,19 +1840,20 @@ document.addEventListener('keydown', (event) => {
     if (openModalDialog.dispatchEvent(cancelEvent)) openModalDialog.close();
     return;
   }
-  if ($('#command-palette-dialog')?.open && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); $('#command-palette-dialog').close(); return; }
+  if ($('#command-palette-dialog')?.open && !event.repeat && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); $('#command-palette-dialog').close(); return; }
   if ($('dialog[open]:not(#code-dock dialog)')) return;
-  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k') {
+  if (!event.repeat && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k') {
     event.preventDefault(); openCommands(); return;
   }
-  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === ',') {
+  if (!event.repeat && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === ',') {
     event.preventDefault(); openSettings('general'); return;
   }
-  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n') {
+  if (!event.repeat && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n') {
     event.preventDefault(); newConversation(); $('#composer-input')?.focus(); return;
   }
 }, true);
 document.addEventListener('keydown', (event) => {
+  if (event.isComposing) return;
   if ($('dialog[open]:not(#code-dock dialog)')) return;
   if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'g') {
     event.preventDefault();
@@ -1507,7 +1907,7 @@ document.addEventListener('keydown', (event) => {
     }
     return;
   }
-  if (!editing && currentTab === 'changes' && (event.key === 'j' || event.key === 'k')) {
+  if (!editing && !event.metaKey && !event.ctrlKey && !event.altKey && currentTab === 'changes' && (event.key === 'j' || event.key === 'k')) {
     const items = $$('.diff-file-item');
     if (items.length > 1) {
       const currentIdx = items.findIndex(el => el.classList.contains('selected'));
@@ -1603,9 +2003,10 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (window.G0DBrowserLive?.isOpen?.()) { window.G0DBrowserLive.close(); consumeEsc(); return; }
+  if (window.G0DLoops?.isOpen?.()) { window.G0DLoops.close(); consumeEsc(); return; }
   if (document.body.classList.contains('code-open')) { window.closeChatCode?.(); consumeEsc(); return; }
   const activeTaskNow = selectedData?.task?.id === selectedId ? selectedData.task : null;
-  if (activeTaskNow && ACTIVE.has(activeTaskNow.status) && !$('#composer-input')?.value?.trim()) {
+  if (!editing && activeTaskNow && ACTIVE.has(activeTaskNow.status) && !$('#composer-input')?.value?.trim()) {
     event.preventDefault();
     taskAction('pause');
     return;
@@ -1720,6 +2121,8 @@ $('#create-providers').addEventListener('change', () => {
 });
 $('#create-objective').addEventListener('input', () => { if (createSource === 'project') createProjectObjective = $('#create-objective').value; updateCreateAvailability(); });
 $('#create-dialog').addEventListener('close', () => {
+  clearTimeout(autoPreviewTimer);
+  autoPreviewTimer = null;
   if (createComposerOrigin) {
     composerProviderDrafts.set(createComposerOrigin, new Map(createProviderSelections));
     const draft = createSource === 'project' ? $('#create-objective').value : createProjectObjective;
@@ -1748,7 +2151,7 @@ $('#create-source-path').addEventListener('input', () => {
   const val = $('#create-source-path').value.trim();
   if (createSource === 'project' && /^(\/|~\/|[A-Za-z]:[\\/])/.test(val) && val.length >= 2) {
     autoPreviewTimer = setTimeout(() => {
-      if (createSource === 'project' && $('#create-source-path').value.trim() === val) {
+      if ($('#create-dialog')?.open && createSource === 'project' && $('#create-source-path').value.trim() === val) {
         void previewImport({ silentError: true });
       }
     }, 350);
@@ -1937,7 +2340,6 @@ $('#copy-id').addEventListener('click', async () => {
   catch { toast('Clipboard is unavailable. The full task ID is in the activity ledger.'); }
 });
 
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 window.addEventListener('online', refresh);
 try {
   syncPanels();

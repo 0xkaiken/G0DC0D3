@@ -57,7 +57,9 @@ export class RuntimeSubagentsConclaveMixin {
       return { ok: true, target: deliveredToChild ? 'crew_worker' : 'note', workerId: cleanWorkerId, queued: 1 };
     }
     const activeConclave = this._conclaveRuns.has(taskId)
-      || ['running', 'waiting_human', 'paused'].includes(task.conclaveState?.status);
+      || (!['failed', 'cancelled', 'completed'].includes(task.status)
+        && task.conclaveState?.nextPhase !== 'done'
+        && ['waiting_human', 'paused', 'paused_budget'].includes(task.conclaveState?.status));
     if (activeConclave) {
       const steerItem = {
         id: randomUUID(),
@@ -161,52 +163,68 @@ export class RuntimeSubagentsConclaveMixin {
     }).finally(() => {
       if (this.runs.get(taskId) === entry) this.runs.delete(taskId);
       if (this.closed || controller.signal.aborted) return;
-      try {
-        const finished = this.getTask(taskId);
-        const hasQueued = Boolean(finished.pendingMessages?.length || finished.deferredMessages?.length);
-        if (hasQueued && !active.has(finished.status) && finished.status !== 'cancelled' && !this.runs.has(taskId)) {
-          const nextQueue = [...(finished.pendingMessages || []), ...(finished.deferredMessages || [])];
-          const [nextMsg, ...rest] = nextQueue;
-          if (nextMsg) {
-            const { attachments: nextAttachments, ...nextRest } = nextMsg;
-            const followup = { ...nextRest, appliedAt: new Date().toISOString(), contractVersion: (finished.contractVersion || 1) + 1 };
-            const pendingRoute = this._resolvePendingProviders(finished);
-            const baseForNext = pendingRoute
-              ? {
-                  ...finished,
-                  providers: pendingRoute,
-                  providerId: pendingRoute[0],
-                  providerIndex: 0,
-                  routing: { primaryId: pendingRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
-                  pendingProviders: null,
-                }
-              : finished;
-            const proposed = {
-              ...withFollowups(baseForNext, [...(finished.followups || []), followup]),
-              pendingMessages: [],
-              deferredMessages: rest,
-              pendingProviders: null,
-              status: 'queued',
-              ...(Array.isArray(nextAttachments) && nextAttachments.length ? { attachments: nextAttachments } : {}),
-            };
-            this.store.updateTask(taskId, () => proposed, 'user.messages.applied', {
-              ids: [nextMsg.id],
-              contractVersion: proposed.contractVersion,
-              source: 'owner',
-              ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}),
-            });
-            this.run(taskId).catch(() => {});
-          }
-        }
-      } catch {}
+      this._drainPostConclaveQueue(taskId);
     });
     return { task: this.getTask(taskId), promise: entry.promise, ...normalized };
+  }
+  _drainPostConclaveQueue(taskId) {
+    try {
+      const finished = this.getTask(taskId);
+      const cs = finished.conclaveState || null;
+      const conclaveTerminal = !cs || (cs.nextPhase === 'done' && ['completed', 'failed', 'cancelled'].includes(cs.status));
+      const hasQueued = Boolean(finished.pendingMessages?.length || finished.deferredMessages?.length);
+      if (
+        hasQueued &&
+        conclaveTerminal &&
+        !active.has(finished.status) &&
+        finished.status !== 'paused' &&
+        finished.status !== 'cancelled' &&
+        !this.runs.has(taskId)
+      ) {
+        const nextQueue = [...(finished.pendingMessages || []), ...(finished.deferredMessages || [])];
+        const [nextMsg, ...rest] = nextQueue;
+        if (nextMsg) {
+          const { attachments: nextAttachments, ...nextRest } = nextMsg;
+          const followup = { ...nextRest, appliedAt: new Date().toISOString(), contractVersion: (finished.contractVersion || 1) + 1 };
+          const pendingRoute = this._resolvePendingProviders(finished);
+          const baseForNext = pendingRoute
+            ? {
+                ...finished,
+                providers: pendingRoute,
+                providerId: pendingRoute[0],
+                providerIndex: 0,
+                routing: { primaryId: pendingRoute[0], cooldowns: {}, primaryReturnUsed: false, contributions: {} },
+                pendingProviders: null,
+              }
+            : finished;
+          const proposed = {
+            ...withFollowups(baseForNext, [...(finished.followups || []), followup]),
+            pendingMessages: [],
+            deferredMessages: rest,
+            pendingProviders: null,
+            status: 'queued',
+            ...(Array.isArray(nextAttachments) && nextAttachments.length ? { attachments: nextAttachments } : {}),
+          };
+          this.store.updateTask(taskId, () => proposed, 'user.messages.applied', {
+            ids: [nextMsg.id],
+            contractVersion: proposed.contractVersion,
+            source: 'owner',
+            ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}),
+          });
+          this.run(taskId).catch(() => {});
+        }
+      }
+    } catch {}
   }
   resumeConclaveRun(taskId) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const task = this.getTask(taskId);
+    if (task.crewMember) throw fault('CREW_MEMBER', 'Control crew workers through their parent conversation.');
+    this.crew.assertIdle(taskId);
+    if (this.sourceChanges.busy(taskId)) throw fault('SOURCE_BUSY', 'Source changes are still settling.');
+    if (this.broker.locks.has(taskId)) throw fault('RUN_DRAINING', 'Workspace work is still settling.');
     const cs = task.conclaveState;
-    if (!cs || !['waiting_human', 'paused'].includes(cs.status)) {
+    if (!cs || cs.nextPhase === 'done' || !['waiting_human', 'paused', 'paused_budget', 'running'].includes(cs.status)) {
       throw fault('NO_CONCLAVE_TO_RESUME', 'No paused or gated Conclave run to resume.');
     }
     if (this.runs.has(taskId)) {
@@ -231,6 +249,8 @@ export class RuntimeSubagentsConclaveMixin {
       return null;
     }).finally(() => {
       if (this.runs.get(taskId) === entry) this.runs.delete(taskId);
+      if (this.closed || controller.signal.aborted) return;
+      this._drainPostConclaveQueue(taskId);
     });
     return { task: this.getTask(taskId), promise: entry.promise, resumed: true, runId: cs.runId };
   }
@@ -253,6 +273,10 @@ export class RuntimeSubagentsConclaveMixin {
       await Promise.allSettled([...sessions.values()].map(s => cleanupSubagentWorktree(s)));
       for (const wid of sessions.keys()) this._workerSteers.delete(`${taskId}:${wid}`);
       this._subagentSessions.delete(taskId);
+    }
+    const steerPrefix = `${taskId}:`;
+    for (const k of [...this._workerSteers.keys()]) {
+      if (k.startsWith(steerPrefix)) this._workerSteers.delete(k);
     }
     const cleanId = String(taskId || '').replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 64);
     if (cleanId) {
@@ -569,7 +593,10 @@ export class RuntimeSubagentsConclaveMixin {
       ? call.args.workerIds
       : (taskSessions ? [...taskSessions.keys()] : []);
     const timeoutMs = Number.isInteger(call.args?.timeoutMs) ? call.args.timeoutMs : 60000;
-    const targets = requestedIds.map(wid => ({ wid, session: taskSessions?.get(wid) || null }));
+    const targets = requestedIds.map(wid => {
+      const resolved = this._resolveSubagentSession(id, wid);
+      return { wid: resolved?.workerId || wid, session: resolved?.session || null };
+    });
     const pendingPromises = targets
       .map(t => t.session)
       .filter(s => s && s.status === 'running' && s.promise)
@@ -758,6 +785,8 @@ export class RuntimeSubagentsConclaveMixin {
       ? String(level).toLowerCase()
       : null;
     if (!clean) throw fault('INVALID_AUTONOMY', 'Autonomy level must be tight, balanced, or sovereign.');
+    const task = this.getTask(taskId);
+    if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot be modified.');
     const nowIso = new Date().toISOString();
     this.store.updateTask(taskId, current => {
       current.conclaveState = {
@@ -775,19 +804,22 @@ export class RuntimeSubagentsConclaveMixin {
     const sectionId = String(input.sectionId || '').trim().slice(0, 128);
     const workerId = String(input.workerId || 'orchestrator').trim().slice(0, 128);
     const endorsed = input.endorsed !== false;
-    if (!sectionId) throw fault('INVALID_ENDORSEMENT', 'sectionId is required.');
+    if (!sectionId || ['__proto__', 'constructor', 'prototype'].includes(sectionId)) {
+      throw fault('INVALID_ENDORSEMENT', 'Valid sectionId is required.');
+    }
     const task = this.getTask(taskId);
+    if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot be modified.');
     const runId = task.conclaveState?.runId || null;
     const nowIso = new Date().toISOString();
     this.store.updateTask(taskId, current => {
       const cs = current.conclaveState || {};
-      const nextEnd = { ...(cs.endorsements && typeof cs.endorsements === 'object' ? cs.endorsements : {}) };
+      const nextEnd = Object.assign(Object.create(null), cs.endorsements && typeof cs.endorsements === 'object' ? cs.endorsements : {});
       if (endorsed) {
         nextEnd[sectionId] = { sectionId, workerId, endorsed: true, runId, updatedAt: nowIso };
       } else {
         delete nextEnd[sectionId];
       }
-      current.conclaveState = { ...cs, endorsements: nextEnd, updatedAt: nowIso };
+      current.conclaveState = { ...cs, endorsements: { ...nextEnd }, updatedAt: nowIso };
       return current;
     });
     this.store.appendEvent(taskId, 'conclave.endorsement', { sectionId, workerId, endorsed, runId, updatedAt: nowIso });
@@ -802,6 +834,7 @@ export class RuntimeSubagentsConclaveMixin {
     if (!sectionId) throw fault('INVALID_NOTE', 'sectionId is required.');
     if (!text) throw fault('INVALID_NOTE', 'Margin note text cannot be empty.');
     const task = this.getTask(taskId);
+    if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot be modified.');
     const runId = task.conclaveState?.runId || null;
     const note = {
       id: randomUUID(),
@@ -831,8 +864,11 @@ export class RuntimeSubagentsConclaveMixin {
     const choice = String(input.choice || '').trim().slice(0, 240);
     const targetWorkerId = String(input.targetWorkerId || 'orchestrator').trim().slice(0, 128);
     const rationale = String(input.rationale || '').trim().slice(0, 600);
-    if (!decisionId || !choice) throw fault('INVALID_DECISION', 'decisionId and choice are required.');
+    if (!decisionId || !choice || ['__proto__', 'constructor', 'prototype'].includes(decisionId)) {
+      throw fault('INVALID_DECISION', 'Valid decisionId and choice are required.');
+    }
     const task = this.getTask(taskId);
+    if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot be modified.');
     const runId = task.conclaveState?.runId || null;
     const record = {
       decisionId,
@@ -844,8 +880,31 @@ export class RuntimeSubagentsConclaveMixin {
     };
     this.store.updateTask(taskId, current => {
       const cs = current.conclaveState || {};
-      const nextDecs = { ...(cs.decisions && typeof cs.decisions === 'object' ? cs.decisions : {}), [decisionId]: record };
-      current.conclaveState = { ...cs, decisions: nextDecs, updatedAt: record.resolvedAt };
+      const nextDecs = Object.assign(Object.create(null), cs.decisions && typeof cs.decisions === 'object' ? cs.decisions : {});
+      nextDecs[decisionId] = record;
+      const plainDecs = { ...nextDecs };
+      let nextPendingGate = cs.pendingGate || null;
+      let nextPhaseLabel = cs.phase;
+      if (cs.status === 'waiting_human' && nextPendingGate) {
+        const remainingForks = (cs.forks || []).filter(f => !plainDecs[f.id]).length;
+        nextPendingGate = {
+          ...nextPendingGate,
+          pendingDecisions: remainingForks,
+          reason: remainingForks === 0 && !nextPendingGate.stopSignals
+            ? 'All pending decisions resolved — ready to resume council.'
+            : nextPendingGate.reason,
+        };
+        nextPhaseLabel = remainingForks === 0 && !nextPendingGate.stopSignals
+          ? 'Ready to Resume'
+          : `Waiting for Human · ${remainingForks} decision${remainingForks === 1 ? '' : 's'} remaining`;
+      }
+      current.conclaveState = {
+        ...cs,
+        decisions: plainDecs,
+        pendingGate: nextPendingGate,
+        phase: nextPhaseLabel,
+        updatedAt: record.resolvedAt,
+      };
       return current;
     });
     this.store.appendEvent(taskId, 'conclave.decision_resolved', record);

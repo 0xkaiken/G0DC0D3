@@ -288,7 +288,7 @@ export class CodexProvider {
   }
   close() {
     if(this.closePromise)return this.closePromise;
-    this.closed=true;cliEnvironments.delete(this);
+    this.closed=true;this.available=false;cliEnvironments.delete(this);
     const records=[...this.children];
     for(const record of records)record.terminate();
     this.closePromise=Promise.all(records.map(record=>record.exited)).then(()=>undefined);
@@ -1351,6 +1351,8 @@ export class AcpHarnessProvider {
 
   async close() {
     this.closed = true;
+    this.available = false;
+    cliEnvironments.delete(this);
     this.inFlightSessions.clear();
     await this.acpPool.closeAll().catch(() => {});
   }
@@ -1502,7 +1504,7 @@ export class AcpHarnessProvider {
 
     try {
       const workspace = task.workspace || null;
-      const planMode = Boolean(task.planMode);
+      const planMode = Boolean(task.planMode || task.workspaceMode === 'live_ro');
       const execution = task.execution || { enabled: false, network: false, timeoutMs: 30000 };
       const effectiveRules = Array.isArray(task.permissionRules) && task.permissionRules.length > 0
         ? task.permissionRules
@@ -1513,12 +1515,13 @@ export class AcpHarnessProvider {
         .digest('hex');
       const securityDigest = createHash('sha256').update(JSON.stringify({
         workspace,
+        workspaceMode: task.workspaceMode || 'copy',
         planMode,
         recoveries: task.recoveries || 0,
         conversationRevision: Number(task.conversationRevision || 0),
         execution,
         effectiveRules,
-        privacy: { localOnly: Boolean(privacy?.localOnly), redactOutboundSecrets: privacy?.redactOutboundSecrets !== false, scopeAllow: privacy?.scopeAllow || [], scopeDeny: privacy?.scopeDeny || [] },
+        privacy: { localOnly: Boolean(activePrivacy?.localOnly), redactOutboundSecrets: activePrivacy?.redactOutboundSecrets !== false, scopeAllow: activePrivacy?.scopeAllow || [], scopeDeny: activePrivacy?.scopeDeny || [] },
         model: this.model || null,
         effort: task.effort || this.cliSettings?.reasoningEffort || null,
         objective: task.objective || '',
@@ -1545,7 +1548,7 @@ export class AcpHarnessProvider {
           planMode,
           permissionRules: effectiveRules,
           getPermissionRules: typeof getPermissionRules === 'function' ? getPermissionRules : null,
-          privacy,
+          privacy: activePrivacy,
           extraSecrets,
         });
         try {
@@ -2060,7 +2063,7 @@ export function environmentProviders() {
   const ollamaUrl=(process.env.G0D_OLLAMA_URL||'http://127.0.0.1:11434/v1').trim();
   for(const model of (process.env.G0D_OLLAMA_MODELS||'').split(',').map(s=>s.trim()).filter(Boolean)) {
     const id=`ollama:${model.replace(/[/:]/g,'-')}`;
-    try { result.set(id,new HttpProvider({id,label:`${model} · Ollama (Local)`,protocol:'openai-chat',baseUrl:ollamaUrl,model,apiKeyEnv:undefined,tier:'local',allowPrivateHttp:true,timeoutMs:180000,maxOutputTokens:8192,maxOutputTokensCeiling:32768})); }
+    try { result.set(id,new HttpProvider({id,label:`${model} · Ollama (Local)`,protocol:'openai-chat',baseUrl:ollamaUrl,model,apiKeyEnv:undefined,tier:'local',allowPrivateHttp:true,timeoutMs:900000,maxOutputTokens:8192,maxOutputTokensCeiling:32768})); }
     catch(error) { if(error.code==='provider_configuration') throw error; }
   }
   if(process.env.G0D_ENABLE_CODEX==='1')result.set('codex-cli',new CodexProvider({binary:process.env.G0D_CODEX_BINARY||'codex',model:process.env.G0D_CODEX_MODEL}));

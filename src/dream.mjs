@@ -4,7 +4,17 @@ import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { isLoopbackUrl } from './privacy.mjs';
+import { isLoopbackUrl, isPrivateLanUrl } from './privacy.mjs';
+
+function isTrueLocalDreamProvider(p) {
+  if (!p || p.available === false || p.closed) return false;
+  if (p.baseUrl) {
+    if (isLoopbackUrl(p.baseUrl)) return true;
+    if (String(p.id || '').startsWith('local:') && isPrivateLanUrl(p.baseUrl)) return true;
+    return false;
+  }
+  return Boolean(p.local === true || p.kind === 'local' || String(p.id || '').startsWith('ollama:'));
+}
 import { previewWorkspace } from './workspaces.mjs';
 import { resolveCatalogEntry } from './model-catalog.mjs';
 import { gitInit, gitCommit } from './git.mjs';
@@ -664,12 +674,12 @@ export class DreamManager {
     if (!map) return '';
     if (preferredId) {
       const p = map.get(preferredId);
-      if (p && (String(p.id || '').startsWith('local:') || (p.baseUrl && isLoopbackUrl(p.baseUrl)))) {
+      if (isTrueLocalDreamProvider(p)) {
         return p.id;
       }
     }
     for (const p of map.values()) {
-      if (p && (String(p.id || '').startsWith('local:') || (p.baseUrl && isLoopbackUrl(p.baseUrl)))) {
+      if (isTrueLocalDreamProvider(p)) {
         return p.id;
       }
     }
@@ -882,6 +892,12 @@ export class DreamManager {
       while (!controller.abort) {
         const dream = this.dreams.get(id);
         if (!dream || dream.status !== 'running') break;
+        if (this.runtime?.getPrivacy?.()?.settings?.ephemeralSession === true) {
+          dream.status = 'paused';
+          dream.pauseReason = 'Paused automatically: Ephemeral / Burn Bag mode active.';
+          dream.updatedAt = new Date().toISOString();
+          break;
+        }
 
         const nowMs = Date.now();
         const totalElapsedMs = (Number(dream.elapsedMs) || 0) + Math.max(0, nowMs - runSegmentStartMs);

@@ -574,7 +574,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         const localUrl = meta.mediaKind === 'image' ? `http://${expectedHost}${meta.url}?raw=1` : `http://${expectedHost}${meta.url}`;
         const ac = new AbortController();
         const onReqClose = () => { if (!res.writableEnded) ac.abort(); };
-        req.once('close', onReqClose);
+        res.once('close', onReqClose);
         let rendered;
         try {
           rendered = await runtime.broker.browser.renderPreviewUrl(meta.taskId || 'preview', localUrl, {
@@ -593,7 +593,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             signal: ac.signal,
           });
         } finally {
-          req.off('close', onReqClose);
+          res.off('close', onReqClose);
         }
         const buf = format === 'pdf' ? rendered.pdfBuffer : rendered.pngBuffer;
         if (!buf || !buf.byteLength) {
@@ -716,7 +716,15 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           body.providerIds = rankInitialProviders(body.providerIds, providers, learning);
         }
         if(body.ultraplinian) body.ultraplinian = true;
-        const task=body.sourcePath?await createImportedTask(runtime,dataDir,body):await createFixtureTask(runtime,dataDir,body);
+        let task;
+        if (body.sourcePath) {
+          task = await createImportedTask(runtime, dataDir, body);
+        } else if (body.workspaceKind === 'conversation' && Array.isArray(body.providerIds) && body.providerIds.length) {
+          const { workspaceKind: _wk, start: _st, autoRun: _ar, ...convBody } = body;
+          task = await createConversationTask(runtime, dataDir, convBody);
+        } else {
+          task = await createFixtureTask(runtime, dataDir, body);
+        }
         if(workflowName)runtime.store.updateTask(task.id,current=>{current.workflow=workflowName;return current;},'workflow.applied',{workflow:workflowName});
         if(body.autoRun !== false) run(task.id);
         return send(res,201,{task:publicTask(task,runtime)});
@@ -1421,7 +1429,16 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           if(action==='run')run(id);
           else if(action==='resume'){
             const curBeforeResume = runtime.getTask(id);
-            if (curBeforeResume?.conclaveState && ['waiting_human', 'paused'].includes(curBeforeResume.conclaveState.status)) {
+            const cs = curBeforeResume?.conclaveState;
+            const canResumeConclave = Boolean(
+              cs && cs.nextPhase !== 'done'
+              && ['waiting_input', 'paused', 'paused_budget', 'running'].includes(curBeforeResume.status)
+              && ['waiting_human', 'paused', 'paused_budget', 'running'].includes(cs.status)
+            );
+            if (canResumeConclave) {
+              if (body?.increaseBudget === true || Number.isInteger(body?.maxCalls) || curBeforeResume.status === 'paused_budget') {
+                await runtime.resume(id, { increaseBudget: body?.increaseBudget === true, ...(Number.isInteger(body?.maxCalls) ? { maxCalls: body.maxCalls } : {}) });
+              }
               runtime.resumeConclaveRun(id);
             } else {
               await runtime.resume(id,{increaseBudget:body?.increaseBudget===true,...(Number.isInteger(body?.maxCalls)?{maxCalls:body.maxCalls}:{})});
@@ -1454,13 +1471,22 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         await readBody(req);
         if(benchmark.status==='running')return send(res,409,{error:'Benchmark already running'});
+        const burnEpoch = runtime._burnEpoch;
+        const benchRunDir = path.join(dataDir,'benchmarks',new Date().toISOString().replaceAll(':','-'));
         benchmark={status:'running',report:null,progress:null,startedAt:new Date().toISOString()};
         benchmarkPromise=(async()=>{
           const {runBenchmark}=await import('../bench/run.mjs');
-          const report=await runBenchmark({dataDir:path.join(dataDir,'benchmarks',new Date().toISOString().replaceAll(':','-')),onProgress:progress=>{benchmark.progress=progress;}});
+          const report=await runBenchmark({dataDir:benchRunDir,onProgress:progress=>{if (runtime._burnEpoch === burnEpoch) benchmark.progress=progress;}});
+          if (runtime._burnEpoch !== burnEpoch) {
+            await fs.rm(benchRunDir, { recursive: true, force: true }).catch(() => {});
+            return;
+          }
           benchmark={status:'completed',report};
           await fs.writeFile(benchmarkFile,JSON.stringify(report,null,2)+'\n',{mode:0o600});
-        })().catch(error=>{benchmark={status:'failed',error:error.message,report:null};});
+        })().catch(error=>{
+          if (runtime._burnEpoch !== burnEpoch) return;
+          benchmark={status:'failed',error:error.message,report:null};
+        });
         return send(res,202,{started:true});
       }
       if(req.method==='GET'&&STATIC_FILES[url.pathname]) {
@@ -1483,7 +1509,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           : 400);
       if(!res.headersSent)send(res,status,{
         error:redact(String(error?.message||'Request failed')),
-        code:error.code||'REQUEST_ERROR',
+        code: error.code || (error instanceof URIError ? 'INVALID_PATH_ENCODING' : 'REQUEST_ERROR'),
         ...(boundaryCategory ? { boundaryCategory } : {}),
         ...(error.effectivePath ? { effectivePath: error.effectivePath } : {}),
         ...(error.hasGit !== undefined ? { hasGit: Boolean(error.hasGit) } : {}),

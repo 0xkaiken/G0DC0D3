@@ -208,9 +208,13 @@ function extractAcpPaths(toolCall = {}) {
       if (/^file:/i.test(trimmed)) {
         try {
           const parsed = new URL(trimmed);
-          if (parsed.hostname && parsed.hostname !== 'localhost') return;
+          if (parsed.hostname && parsed.hostname !== 'localhost') {
+            found.push('\0invalid-file-uri');
+            return;
+          }
           cleaned = fileURLToPath(parsed);
         } catch {
+          found.push('\0invalid-file-uri');
           return;
         }
       }
@@ -445,6 +449,11 @@ export function createAcpPermissionHandler({
     const args = toolCall.rawInput || toolCall.args || {};
     let verdict;
     if (mappedTool === 'process.run') {
+      if (privacy?.localOnly) {
+        const outcome = selectPermissionOption(options, false);
+        onPermissionDecision?.({ allowed: false, reason: 'local_only_exec_denied', tool: mappedTool, toolCall });
+        return { outcome };
+      }
       const baseCmd = String(args.command || args.CommandLine || toolCall.title || '').trim();
       const extraArgs = Array.isArray(args.args) ? args.args : Array.isArray(args.argv) ? args.argv : [];
       const combined = extraArgs.length ? `${baseCmd} ${extraArgs.map(a => String(a)).join(' ')}` : baseCmd;

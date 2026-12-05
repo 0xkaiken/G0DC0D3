@@ -25,7 +25,7 @@ export async function createConversationTask(runtime, dataDir, input = {}) {
   const providerIds = input.providerIds;
   if (!Array.isArray(providerIds) || !providerIds.length || providerIds.length > 10 || providerIds.some(id => {
     const provider = typeof id === 'string' && runtime.selectedProvider(id, 'conversation');
-    return !provider || !provider.kind || provider.kind === 'scripted' || provider.available === false;
+    return !provider || !provider.kind || provider.kind === 'scripted' || provider.available === false || provider.closed;
   })) throw Object.assign(new Error('Choose a configured live model to start a conversation.'), { code: 'LIVE_PROVIDER_REQUIRED' });
   const workspace = path.join(path.resolve(dataDir), 'workspaces', randomUUID());
   await fs.mkdir(workspace, { recursive: true, mode: 0o700 });

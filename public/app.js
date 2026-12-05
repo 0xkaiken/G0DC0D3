@@ -752,7 +752,7 @@ function syncAdaptiveCompactUI() {
   if (shell) {
     const w = Math.round(shell.getBoundingClientRect().width);
     const wasCompact = shell.classList.contains('composer-compact');
-    const enterThreshold = appMode === 'godcode' ? 720 : (selectedId ? 635 : 535);
+    const enterThreshold = appMode === 'godcode' ? 740 : 650;
     const exitThreshold = enterThreshold + 24;
     const manuallySquished = manualComposerHeight !== null && manualComposerHeight <= 72;
     const isCompact = manuallySquished || (w > 0 && (wasCompact ? w < exitThreshold : w < enterThreshold));
@@ -1424,6 +1424,7 @@ function formatTimerCountdown(nextFireAt) {
   return mins > 0 ? `${mins}m ${String(secs).padStart(2, '0')}s` : `${secs}s`;
 }
 
+const cancellingTimerIds = new Set();
 function renderTimersBanner(task) {
   const banner = $('#timers-banner');
   if (!banner) return;
@@ -1431,34 +1432,43 @@ function renderTimersBanner(task) {
   if (!timers.length) {
     setVisible('#timers-banner', false);
     banner.textContent = '';
+    delete banner.dataset.timerSig;
     if (timerCountdownInterval) { clearInterval(timerCountdownInterval); timerCountdownInterval = null; }
     return;
   }
   setVisible('#timers-banner', true);
-  banner.innerHTML = timers.map(t => {
-    const rem = formatTimerCountdown(t.nextFireAt);
-    const iter = t.mode === 'interval' ? ` (${t.iteration || 0}/${t.maxIterations || 20})` : '';
-    return `<span class="timer-pill" data-timer-id="${escapeHTML(t.timerId)}" data-next-fire="${escapeHTML(t.nextFireAt)}" title="${escapeHTML(t.prompt || '')}">`
-      + `<span class="timer-pill-label">◷ ${escapeHTML(t.label || 'Timer')}${escapeHTML(iter)}</span>`
-      + `<span class="timer-pill-countdown">${escapeHTML(rem)}</span>`
-      + `<button type="button" class="timer-pill-cancel" data-cancel-timer="${escapeHTML(t.timerId)}" aria-label="Cancel timer">×</button>`
-      + `</span>`;
-  }).join('');
-  banner.querySelectorAll('[data-cancel-timer]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const tid = btn.getAttribute('data-cancel-timer');
-      if (!task?.id || !tid || btn.disabled) return;
-      btn.disabled = true;
-      try {
-        await api(`/api/tasks/${task.id}/timers-cancel`, { method: 'POST', body: JSON.stringify({ timerId: tid }) });
-        toast('Timer cancelled.');
-        await refresh();
-      } catch (err) {
-        btn.disabled = false;
-        toast(err?.message || 'Failed to cancel timer.');
-      }
+  const sig = `${task.id}:${timers.map(t => `${t.timerId}:${t.nextFireAt}:${t.iteration || 0}:${cancellingTimerIds.has(t.timerId) ? 1 : 0}`).join('|')}`;
+  if (banner.dataset.timerSig !== sig) {
+    banner.dataset.timerSig = sig;
+    banner.innerHTML = timers.map(t => {
+      const rem = formatTimerCountdown(t.nextFireAt);
+      const iter = t.mode === 'interval' ? ` (${t.iteration || 0}/${t.maxIterations || 20})` : '';
+      const busy = cancellingTimerIds.has(t.timerId);
+      return `<span class="timer-pill" data-timer-id="${escapeHTML(t.timerId)}" data-next-fire="${escapeHTML(t.nextFireAt)}" title="${escapeHTML(t.prompt || '')}">`
+        + `<span class="timer-pill-label">◷ ${escapeHTML(t.label || 'Timer')}${escapeHTML(iter)}</span>`
+        + `<span class="timer-pill-countdown">${escapeHTML(rem)}</span>`
+        + `<button type="button" class="timer-pill-cancel" data-cancel-timer="${escapeHTML(t.timerId)}" aria-label="Cancel timer"${busy ? ' disabled' : ''}>×</button>`
+        + `</span>`;
+    }).join('');
+    banner.querySelectorAll('[data-cancel-timer]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const tid = btn.getAttribute('data-cancel-timer');
+        if (!task?.id || !tid || btn.disabled || cancellingTimerIds.has(tid)) return;
+        cancellingTimerIds.add(tid);
+        btn.disabled = true;
+        try {
+          await api(`/api/tasks/${encodeURIComponent(task.id)}/timers-cancel`, { method: 'POST', body: JSON.stringify({ timerId: tid }) });
+          toast('Timer cancelled.');
+          await refresh();
+        } catch (err) {
+          btn.disabled = false;
+          toast(err?.message || 'Failed to cancel timer.');
+        } finally {
+          cancellingTimerIds.delete(tid);
+        }
+      });
     });
-  });
+  }
   if (!timerCountdownInterval) {
     timerCountdownInterval = setInterval(() => {
       const pills = document.querySelectorAll('#timers-banner .timer-pill[data-next-fire]');
@@ -1927,9 +1937,22 @@ function renderRichLiveCard(id, title, icon, kind, config, isPreset) {
         : `<div class="wd-sub-muted">Fetching ${escapeHTML(config?.repo || '')}…</div>`;
     bodyHtml = `<div class="wd-rich-head"><span class="wd-rich-title"><span aria-hidden="true">${escapeHTML(icon)}</span><span>${escapeHTML(title)}</span></span><span class="wd-rich-actions">${refreshBtn}</span></div>${content}`;
   } else if (kind === 'feed') {
+    const safeFeedHref = (raw) => {
+      try {
+        const u = new URL(String(raw || ''));
+        return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : '';
+      } catch {
+        return '';
+      }
+    };
     const items = live?.status === 'ready' && Array.isArray(live.data?.items) ? live.data.items : [];
     const listHtml = items.length
-      ? items.map(it => `<a class="wd-feed-item" href="${escapeHTML(it.url)}" target="_blank" rel="noopener noreferrer"><span class="wd-feed-title">${escapeHTML(it.title)}</span><span class="wd-feed-pts">▲${escapeHTML(String(it.points || 0))}</span></a>`).join('')
+      ? items.map(it => {
+          const href = safeFeedHref(it.url);
+          return href
+            ? `<a class="wd-feed-item" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer"><span class="wd-feed-title">${escapeHTML(it.title)}</span><span class="wd-feed-pts">▲${escapeHTML(String(it.points || 0))}</span></a>`
+            : `<span class="wd-feed-item"><span class="wd-feed-title">${escapeHTML(it.title)}</span><span class="wd-feed-pts">▲${escapeHTML(String(it.points || 0))}</span></span>`;
+        }).join('')
       : live?.status === 'error'
         ? `<div class="wd-sub-muted">${escapeHTML(live.error)}</div>`
         : `<div class="wd-sub-muted">${live?.status === 'ready' ? 'No matching stories found.' : 'Fetching stories…'}</div>`;
@@ -2455,6 +2478,7 @@ function wireHomeDashboard() {
   });
   genForm?.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (genBtn?.disabled) return;
     const prompt = String(genInput?.value || '').trim();
     if (!prompt) return;
     if (genBtn) genBtn.disabled = true;

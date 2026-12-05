@@ -406,7 +406,7 @@ export class RuntimeTurnsMixin {
           this._emitStream(id, { ...delta, providerId: task.providerId, call: task.calls });
         }
       };
-      const turnTimeoutMs = effectiveTurnTimeoutMs(task);
+      const turnTimeoutMs = effectiveTurnTimeoutMs(task, provider);
       const turnDeadline = Date.now() + turnTimeoutMs;
       const turnStartedAt = performance.now();
       let turnError;

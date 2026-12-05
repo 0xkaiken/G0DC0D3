@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createCliConnections } from '../src/provider-connections.mjs';
 import { AntigravityCliProvider, antigravitySubscriptionEnvironment, catalogMessages } from '../src/providers.mjs';
-import { createLocalProviderManager, normalizeHuggingFaceRef } from '../src/local-providers.mjs';
+import { createLocalProviderManager, normalizeHuggingFaceRef, extractRecommendedParameters } from '../src/local-providers.mjs';
+import { createThinkTagSplitter, splitInlineThinkTags, sanitizeDefaultParameters } from '../src/providers-http.mjs';
+import { resolveModelBrand } from '../src/model-catalog.mjs';
 import { createApp } from '../src/server.mjs';
 import { Runtime } from '../src/runtime.mjs';
 import { createScriptedProviders } from '../bench/scripted.mjs';
@@ -239,6 +241,300 @@ test('Local & HuggingFace provider manager persists models, redacts bearer keys,
     } finally {
       await app.close();
     }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Local discovery handles spoonfed bare/endpoint URLs, IPv6 loopback fallback, /props fallback, auth diagnostics, and HF Hub inspection', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-local-discover-'));
+  try {
+    // 1. Direct .gguf file URL extracts quant automatically
+    const hfFile = normalizeHuggingFaceRef('https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-GGUF/blob/main/Qwen3-Coder-30B-A3B-Q4_K_M.gguf?download=true');
+    assert.equal(hfFile.repo, 'unsloth/Qwen3-Coder-30B-A3B-GGUF');
+    assert.equal(hfFile.quant, 'Q4_K_M');
+    assert.equal(hfFile.fileName, 'Qwen3-Coder-30B-A3B-Q4_K_M.gguf');
+    assert.equal(hfFile.ollamaTag, 'hf.co/unsloth/Qwen3-Coder-30B-A3B-GGUF:Q4_K_M');
+
+    const fakeFetch = async (url, init = {}) => {
+      const u = String(url);
+      // IPv6-only server on port 1234 (127.0.0.1 refuses, [::1] answers)
+      if (u === 'http://[::1]:1234/v1/models') {
+        return { ok: true, status: 200, json: async () => ({ data: [{ id: 'qwen3-coder-30b' }] }) };
+      }
+      // llama.cpp server on 8080 where /v1/models returns 404 but /props returns model_alias
+      if (u === 'http://127.0.0.1:8080/v1/models') {
+        return { ok: false, status: 404, json: async () => ({}) };
+      }
+      if (u === 'http://127.0.0.1:8080/props') {
+        return { ok: true, status: 200, json: async () => ({ model_alias: 'llama-cpp-local-gguf' }) };
+      }
+      // Auth-protected custom server on 9090
+      if (u === 'http://127.0.0.1:9090/v1/models') {
+        if (init.headers?.authorization === 'Bearer secret-key') {
+          return { ok: true, status: 200, json: async () => ({ data: [{ id: 'private-vllm-model' }] }) };
+        }
+        return { ok: false, status: 401, json: async () => ({ error: 'unauthorized' }) };
+      }
+      // HuggingFace Hub metadata API
+      if (u === 'https://huggingface.co/api/models/unsloth/Qwen3-Coder-30B-A3B-GGUF?blobs=true') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            likes: 420,
+            downloads: 12000,
+            pipeline_tag: 'text-generation',
+            siblings: [
+              { rfilename: 'Qwen3-Coder-30B-A3B-IQ4_XS.gguf', size: 16 * 1024 ** 3 },
+              { rfilename: 'Qwen3-Coder-30B-A3B-Q4_K_M.gguf', size: 18.5 * 1024 ** 3 },
+              { rfilename: 'Qwen3-Coder-30B-A3B-Q8_0.gguf', size: 32 * 1024 ** 3 },
+              { rfilename: 'mmproj-F16.gguf', size: 800 * 1024 ** 2 },
+            ],
+          }),
+        };
+      }
+      throw new Error('ECONNREFUSED');
+    };
+
+    const providers = new Map();
+    const mgr = await createLocalProviderManager({ dataDir: dir, providers, fetchImpl: fakeFetch });
+
+    // Spoonfed bare host:port without http:// finds IPv6-only LM Studio (also via localhost and 0.0.0.0)
+    const bare = await mgr.discover({ customBaseUrl: '127.0.0.1:1234', onlyCustom: true });
+    assert.equal(bare.models.length, 1);
+    assert.equal(bare.models[0].model, 'qwen3-coder-30b');
+    assert.equal(bare.models[0].baseUrl, 'http://[::1]:1234/v1');
+
+    const viaLocalhost = await mgr.discover({ customBaseUrl: 'localhost:1234', onlyCustom: true });
+    assert.equal(viaLocalhost.models.length, 1);
+    assert.equal(viaLocalhost.models[0].baseUrl, 'http://[::1]:1234/v1');
+
+    const viaBindAll = await mgr.discover({ customBaseUrl: 'http://0.0.0.0:1234', onlyCustom: true });
+    assert.equal(viaBindAll.models.length, 1);
+    assert.equal(viaBindAll.models[0].baseUrl, 'http://[::1]:1234/v1');
+
+    // Registering a root origin on a known OpenAI-/v1 stack auto-appends /v1 so /chat/completions works
+    const regNoV1 = await mgr.register({ baseUrl: 'http://127.0.0.1:11434', model: 'qwen3:8b' });
+    assert.equal(regNoV1.entry.baseUrl, 'http://127.0.0.1:11434/v1');
+
+    // Unsloth Dynamic quant tag preserved from direct file URL
+    const udHf = normalizeHuggingFaceRef('https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-GGUF/resolve/main/Qwen3-Coder-30B-A3B-UD-Q4_K_XL.gguf');
+    assert.equal(udHf.quant, 'UD-Q4_K_XL');
+
+    // Spoonfed full chat completions URL strips suffix and falls back to llama.cpp /props
+    const propsRes = await mgr.discover({ customBaseUrl: 'http://127.0.0.1:8080/v1/chat/completions', onlyCustom: true });
+    assert.equal(propsRes.models.length, 1);
+    assert.equal(propsRes.models[0].model, 'llama-cpp-local-gguf');
+    assert.equal(propsRes.models[0].baseUrl, 'http://127.0.0.1:8080/v1');
+
+    // Auth-protected server surfaces authRequired without key, discovers with key
+    const unauth = await mgr.discover({ customBaseUrl: 'localhost:9090', onlyCustom: true });
+    assert.equal(unauth.stacks[0].reachable, true);
+    assert.equal(unauth.stacks[0].authRequired, true);
+    const authed = await mgr.discover({ customBaseUrl: 'localhost:9090', customApiKey: 'secret-key', onlyCustom: true });
+    assert.equal(authed.models.length, 1);
+    assert.equal(authed.models[0].model, 'private-vllm-model');
+
+    // HuggingFace Hub inspect lists GGUF quants (skipping mmproj) and picks Q4_K_M
+    const inspected = await mgr.inspectHuggingFaceRepo('https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-GGUF');
+    assert.equal(inspected.format, 'gguf');
+    assert.equal(inspected.recommendedQuant, 'Q4_K_M');
+    assert.equal(inspected.quant, 'Q4_K_M');
+    assert.equal(inspected.ggufFiles.length, 3);
+    assert.equal(inspected.ggufFiles.some(f => f.fileName.includes('mmproj')), false);
+
+    // Local-Only airgap mode skips Hub network call cleanly
+    const airgapInspect = await mgr.inspectHuggingFaceRepo('https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-GGUF', { privacy: { localOnly: true } });
+    assert.equal(airgapInspect.offline, true);
+    assert.equal(airgapInspect.ggufFiles.length, 0);
+
+    // Full HTTP route /api/providers/local/hf-inspect
+    const app = await createApp({ dataDir: path.join(dir, 'srv'), providers: createScriptedProviders(), auth: false, startScheduler: false, fetchLocal: fakeFetch });
+    try {
+      const hfRes = await dispatch(app, { method: 'POST', url: '/api/providers/local/hf-inspect', body: { ref: 'https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-GGUF' } });
+      assert.equal(hfRes.status, 200);
+      assert.equal(hfRes.json.format, 'gguf');
+      assert.equal(hfRes.json.ggufFiles.length, 3);
+    } finally {
+      await app.close();
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Local model audit regressions: exact HF file/revision preservation, HTML fallback preserves 401, and GPU startup exit fails cleanly', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-local-audit-'));
+  try {
+    // Finding 2 (P1): exact filePath and non-default revision preserved; two same-quant files NOT collapsed
+    const mainFile = normalizeHuggingFaceRef('https://huggingface.co/org/model-GGUF/blob/main/model-Q4_K_M.gguf');
+    const revFile = normalizeHuggingFaceRef('https://huggingface.co/org/model-GGUF/blob/release-v2/subfolder/model-imatrix-Q4_K_M.gguf');
+    assert.equal(mainFile.revision, null);
+    assert.equal(mainFile.filePath, 'model-Q4_K_M.gguf');
+    assert.equal(revFile.revision, 'release-v2');
+    assert.equal(revFile.filePath, 'subfolder/model-imatrix-Q4_K_M.gguf');
+    assert.match(revFile.recipes.llamacpp, /--hf-file subfolder\/model-imatrix-Q4_K_M\.gguf/);
+
+    const hubUrls = [];
+    const auditFetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://huggingface.co/api/models/')) {
+        hubUrls.push(u);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            siblings: [
+              { rfilename: 'model-Q4_K_M.gguf', size: 10 * 1024 ** 3 },
+              { rfilename: 'subfolder/model-imatrix-Q4_K_M.gguf', size: 10.5 * 1024 ** 3 },
+            ],
+          }),
+        };
+      }
+      // Finding 5 (P2): /v1/models returns 401 while fallback paths return 200 HTML
+      if (u === 'http://127.0.0.1:19950/v1/models') {
+        return { ok: false, status: 401, json: async () => ({ error: 'unauthorized' }) };
+      }
+      if (u.startsWith('http://127.0.0.1:19950/')) {
+        return { ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); } };
+      }
+      throw new Error('ECONNREFUSED');
+    };
+
+    const providers = new Map();
+    const mgr = await createLocalProviderManager({ dataDir: dir, providers, fetchImpl: auditFetch });
+
+    // Inspecting non-default revision queries /revision/release-v2 and preserves BOTH same-quant files
+    const inspectedRev = await mgr.inspectHuggingFaceRepo('https://huggingface.co/org/model-GGUF/blob/release-v2/subfolder/model-imatrix-Q4_K_M.gguf');
+    assert.ok(hubUrls.some(u => u.includes('/revision/release-v2?blobs=true')));
+    assert.equal(inspectedRev.ggufFiles.length, 2);
+    assert.equal(inspectedRev.sameQuantConflict, true);
+    assert.equal(inspectedRev.filePath, 'subfolder/model-imatrix-Q4_K_M.gguf');
+    assert.equal(inspectedRev.revision, 'release-v2');
+
+    // Ollama pull rejects non-default revision AND exact-file URLs instead of silently downloading default quant
+    await assert.rejects(
+      () => mgr.pullOllamaModel({ model: 'https://huggingface.co/org/model-GGUF/blob/release-v2/subfolder/model-imatrix-Q4_K_M.gguf' }),
+      /default branch \(main\)/i
+    );
+    await assert.rejects(
+      () => mgr.pullOllamaModel({ model: 'https://huggingface.co/org/model-GGUF/blob/main/subfolder/model-imatrix-Q4_K_M.gguf' }),
+      /exact file/i
+    );
+
+    // Finding 5 (P2): 200 HTML fallback does NOT erase 401 authRequired
+    const authDisc = await mgr.discover({ customBaseUrl: 'http://127.0.0.1:19950', onlyCustom: true });
+    assert.equal(authDisc.stacks[0].reachable, true);
+    assert.equal(authDisc.stacks[0].authRequired, true);
+    assert.equal(authDisc.models.length, 0);
+
+    // Finding 3 (P1): fake llama-server exiting code 7 before /health rejects with 502 instead of returning ok:true
+    const fakeLlama = path.join(dir, 'fake-llama-server');
+    await fs.writeFile(fakeLlama, '#!/bin/sh\necho "fatal: failed to load gguf" >&2\nexit 7\n', { mode: 0o755 });
+    const { createLocalEngineManager } = await import('../src/local-engine.mjs');
+    const engine = createLocalEngineManager({
+      dataDir: dir,
+      localProviders: mgr,
+      env: { ...process.env, G0D_LLAMA_SERVER: fakeLlama },
+    });
+    await assert.rejects(
+      () => engine.startHuggingFace({ ref: 'org/model-GGUF:Q4_K_M' }),
+      (err) => err && err.status === 502 && err.code === 'ENGINE_START_FAILED' && /failed to load gguf|code 7/i.test(err.message)
+    );
+    // Non-default revision also rejected cleanly before spawning
+    await assert.rejects(
+      () => engine.startHuggingFace({ ref: 'https://huggingface.co/org/model-GGUF/blob/release-v2/model-Q4_K_M.gguf' }),
+      (err) => err && err.status === 400 && err.code === 'UNSUPPORTED_HF_REVISION'
+    );
+
+    // Findings 1, 4, 6 (UI static guards): credential bound to lastScanCredential, input invalidation, and Ollama format guard
+    const uiSrc = await fs.readFile(path.join(process.cwd(), 'public', 'workspace-actions.js'), 'utf8');
+    const scopedFn = uiSrc.match(/function scopedApiKeyForDiscovered\([^)]*\)\s*\{[^}]*\}/)?.[0] || '';
+    assert.match(scopedFn, /lastScanCredential\.apiKey/);
+    assert.doesNotMatch(scopedFn, /#local-model-apikey/);
+    assert.match(uiSrc, /#local-model-url'\)\?\.addEventListener\('input',\s*\(\)\s*=>\s*\{\s*invalidateLocalScanState\(\)/);
+    assert.match(uiSrc, /#local-hf-repo'\)\?\.addEventListener\('input',\s*\(\)\s*=>\s*\{\s*invalidateHfInspectState\(\)/);
+    assert.match(uiSrc, /function pullHuggingFaceIntoOllama[\s\S]*?compat\.ollamaAllowed/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Local model inline <think> streaming splitter, HF recommended parameter autoload, and hover-only reasoning hint', async () => {
+  // 1. Streaming <think>...</think> split across arbitrary SSE chunk boundaries
+  let streamedThink = '';
+  let streamedText = '';
+  const splitter = createThinkTagSplitter({
+    onThinking: t => { streamedThink += t; },
+    onText: t => { streamedText += t; },
+  });
+  for (const chunk of ['<thi', 'nk>step 1: check ', 'edge cases</thi', 'nk>\n\nFinal answer!']) {
+    splitter.push(chunk);
+  }
+  splitter.flush();
+  assert.equal(streamedThink, 'step 1: check edge cases');
+  assert.equal(streamedText, 'Final answer!');
+
+  // Pre-opened chat template (no opening <think>, closes with </think>)
+  const preOpened = splitInlineThinkTags('internal chain of thought\n</think>\nVisible reply');
+  assert.equal(preOpened.thinking, 'internal chain of thought');
+  assert.equal(preOpened.text, 'Visible reply');
+
+  // 2. Extract recommended parameters from generation_config.json and README.md fallback
+  const fromGenCfg = extractRecommendedParameters({
+    generationConfig: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 1.5, bogus: 'ignore' },
+  });
+  assert.deepEqual(fromGenCfg, { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 1.5 });
+
+  const fromReadme = extractRecommendedParameters({
+    readme: 'Recommended sampling settings:\n- temperature = 0.7\n- top_p = 0.8\n- top_k = 20\n- min_p = 0.0\n',
+  });
+  assert.deepEqual(fromReadme, { temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0 });
+  assert.deepEqual(sanitizeDefaultParameters({ temperature: 9, top_k: 20.4 }), { temperature: 2, top_k: 20 });
+
+  // 3. inspectHuggingFaceRepo fetches generation_config.json and persists recommendedParameters onto HttpProvider.defaultParameters
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-hf-params-'));
+  try {
+    const fakeFetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://huggingface.co/api/models/Qwen/Qwen3-32B-GGUF')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            siblings: [
+              { rfilename: 'Qwen3-32B-Q4_K_M.gguf', size: 19 * 1024 ** 3 },
+              { rfilename: 'generation_config.json', size: 240 },
+            ],
+          }),
+        };
+      }
+      if (u === 'https://huggingface.co/Qwen/Qwen3-32B-GGUF/resolve/main/generation_config.json') {
+        return { ok: true, status: 200, json: async () => ({ temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 }) };
+      }
+      throw new Error('ECONNREFUSED');
+    };
+    const providers = new Map();
+    const mgr = await createLocalProviderManager({ dataDir: dir, providers, fetchImpl: fakeFetch });
+    const inspected = await mgr.inspectHuggingFaceRepo('https://huggingface.co/Qwen/Qwen3-32B-GGUF');
+    assert.deepEqual(inspected.recommendedParameters, { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 });
+
+    const reg = await mgr.register({
+      baseUrl: 'http://127.0.0.1:8080/v1',
+      model: 'Qwen3-32B-Q4_K_M',
+      recommendedParameters: inspected.recommendedParameters,
+    });
+    assert.deepEqual(reg.entry.recommendedParameters, { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 });
+    assert.deepEqual(providers.get(reg.id)?.defaultParameters, { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 });
+
+    // 4. Hover-only reasoning hint in chat + LYSIOS brand mark for Obliteratus / llama.cpp strip
+    const docksSrc = await fs.readFile(path.join(process.cwd(), 'public', 'workspace-docks.js'), 'utf8');
+    const metaFn = docksSrc.match(/function formatLiveThinkingMeta\([^)]*\)\s*\{[^}]*\}/)?.[0] || '';
+    assert.match(docksSrc, /thinking-hover-hint/);
+    assert.doesNotMatch(metaFn, /click to view/);
+    assert.equal(resolveModelBrand({ id: 'local:obliteratus-llama-3-8b', model: 'elder-plinius/OBLITERATUS-Llama-3-8B', label: 'OBLITERATUS-Llama-3-8B · llama.cpp' }), 'lysios');
+    assert.equal(resolveModelBrand({ id: 'local:qwen3-coder-30b', model: 'Qwen3-Coder-30B-Q4_K_M', label: 'Qwen3-Coder-30B-Q4_K_M · llama.cpp' }), 'qwen');
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

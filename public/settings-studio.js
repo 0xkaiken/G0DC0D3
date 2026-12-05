@@ -1347,7 +1347,7 @@ $('#lab-reset-btn')?.addEventListener('click', () => resetTransparencyAction({ s
 $('#trans-reset-prompts')?.addEventListener('click', () => resetTransparencyAction({ scope: 'prompts' }, 'All system prompts reset to defaults.'));
 $('#trans-reset-tools')?.addEventListener('click', () => resetTransparencyAction({ scope: 'tools' }, 'All tool schemas reset to defaults.'));
 $('#transparency-reset-all')?.addEventListener('click', async () => {
-  const toolCount = Array.isArray(transparencyData?.tools) ? transparencyData.tools.length : (Array.isArray(state?.tools) ? state.tools.length : 30);
+  const toolCount = Array.isArray(transparencyState?.tools) ? transparencyState.tools.length : (Array.isArray(state?.tools) ? state.tools.length : 30);
   const ok = await confirmModal({
     title: 'Reset all System Lab overrides?',
     message: `Restores all system prompts, ${toolCount} tool schemas, and Prefills & Message Shaping back to factory defaults.`,
@@ -1577,8 +1577,13 @@ $('#sched-refresh-btn')?.addEventListener('click', () => {
   void loadSchedulesSettings().catch(error => settingsFeedback(error.message, true));
 });
 
+let schedFormBusy = false;
 $('#sched-form')?.addEventListener('submit', async event => {
   event.preventDefault();
+  if (schedFormBusy) return;
+  const saveBtn = $('#sched-save-btn') || event.target.querySelector('button[type="submit"]');
+  schedFormBusy = true;
+  if (saveBtn) saveBtn.disabled = true;
   const editId = $('#sched-edit-id')?.value?.trim() || '';
   const kind = $('#sched-kind')?.value || 'cron';
   const mode = $('#sched-mode')?.value || 'godmode';
@@ -1609,6 +1614,9 @@ $('#sched-form')?.addEventListener('submit', async event => {
     await loadSchedulesSettings();
   } catch (error) {
     settingsFeedback(error.message, true);
+  } finally {
+    schedFormBusy = false;
+    if (saveBtn && saveBtn.isConnected) saveBtn.disabled = false;
   }
 });
 
@@ -1632,7 +1640,7 @@ $('#sched-list')?.addEventListener('click', async event => {
       await loadSchedulesSettings();
       if (typeof refresh === 'function') setTimeout(() => void refresh(), 500);
       [1400, 3200, 6000].forEach(ms => setTimeout(() => {
-        if ($('#settings-dialog')?.open && currentSettingsPane === 'schedules') void loadSchedulesSettings();
+        if ($('#settings-dialog')?.open && settingsPane === 'schedules') void loadSchedulesSettings();
       }, ms));
     } catch (error) {
       settingsFeedback(error.message, true);
@@ -1642,14 +1650,17 @@ $('#sched-list')?.addEventListener('click', async event => {
   }
   const toggleBtn = event.target.closest('[data-sched-toggle]');
   if (toggleBtn) {
+    if (toggleBtn.disabled) return;
     const id = toggleBtn.dataset.schedToggle;
     const job = (schedulesData.jobs || []).find(j => j.id === id);
     if (!job) return;
+    toggleBtn.disabled = true;
     try {
       await api(`/api/schedules/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ enabled: !job.enabled }) });
       settingsFeedback(`${job.name} ${job.enabled ? 'paused' : 'resumed'}.`);
       await loadSchedulesSettings();
     } catch (error) { settingsFeedback(error.message, true); }
+    finally { if (toggleBtn.isConnected) toggleBtn.disabled = false; }
     return;
   }
   const editBtn = event.target.closest('[data-sched-edit]');

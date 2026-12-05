@@ -72,7 +72,6 @@
   .message-avatar { border-color: #c4b8d6; background: #ede6f7; }
   .message-user .message-body { border-color: #ddd9e3; background: #f4f3f6; }
   .message-code-block { border-color: #ddd9e3; background: #fafafa; }
-  .message-code-header { background: #f0eef3; }
   .code-copy:hover { background: #e8e3f0; }
   .message-code { background: #fafafa; }
   .message-markdown :not(pre) > code { border-color: #d4cfe0; background: #ede6f7; color: #5a3e8a; }
@@ -110,8 +109,6 @@
   .task-content::-webkit-scrollbar-thumb:hover { background: #c4b8d6; }
   .task-list::-webkit-scrollbar-thumb { background: #d4cfe0; }
   .message-user .message-body { background: linear-gradient(135deg, #f4f3f6 0%, #f0edf5 100%); border-color: #ddd9e3; }
-  .message-code-header { background: #f0eef3; border-bottom-color: rgba(124, 92, 191, .08); }
-  .message-code-header > span { background: rgba(124, 92, 191, .08); color: #7a7582; }
   .terminal-block { background: rgba(0, 0, 0, .03); }
   .terminal-block:hover { background: rgba(0, 0, 0, .06); border-left-color: #c4b8d6; }
   .terminal-block.terminal-error { background: rgba(192, 51, 77, .04); }
@@ -200,7 +197,6 @@
   .message-avatar { border-color: #c4b8d6; background: #ede6f7; }
   .message-user .message-body { border-color: #ddd9e3; background: #f4f3f6; }
   .message-code-block { border-color: #ddd9e3; background: #fafafa; }
-  .message-code-header { background: #f0eef3; }
   .code-copy:hover { background: #e8e3f0; }
   .message-code { background: #fafafa; }
   .message-markdown :not(pre) > code { border-color: #d4cfe0; background: #ede6f7; color: #5a3e8a; }
@@ -237,8 +233,6 @@
   .autocomplete-popup { background: #fff; box-shadow: 0 -6px 20px rgba(0,0,0,.1); }
   .autocomplete-item:hover, .autocomplete-item[aria-selected="true"] { background: #ede6f7; }
   .message-user .message-body { background: linear-gradient(135deg, #f4f3f6 0%, #f0edf5 100%); border-color: #ddd9e3; }
-  .message-code-header { background: #f0eef3; border-bottom-color: rgba(124, 92, 191, .08); }
-  .message-code-header > span { background: rgba(124, 92, 191, .08); color: #7a7582; }
   .terminal-block { background: rgba(0, 0, 0, .03); }
   .terminal-block:hover { background: rgba(0, 0, 0, .06); border-left-color: #c4b8d6; }
   .terminal-block.terminal-error { background: rgba(192, 51, 77, .04); }
@@ -2187,7 +2181,7 @@ body.artifact-open.sidebar-collapsed .artifact-dock { grid-column: 3; }
   display: flex;
   align-items: stretch;
   justify-content: center;
-  background: #0b0c10;
+  background: var(--bg);
   overflow: auto;
   position: relative;
 }
@@ -2196,7 +2190,7 @@ body.artifact-open.sidebar-collapsed .artifact-dock { grid-column: 3; }
 .artifact-stage.vp-mobile .artifact-iframe { width: 390px; max-width: 100%; height: 100%; box-shadow: 0 0 0 1px var(--line); }
 .artifact-iframe {
   border: 0;
-  background: #0d1017;
+  background: var(--panel);
   display: block;
 }
 .artifact-code-view {

@@ -27,9 +27,11 @@ export const defaultPolicy = {
   maxContinuations: 6
 };
 
-export function effectiveTurnTimeoutMs(task) {
+export function effectiveTurnTimeoutMs(task, provider = null) {
   const base = Number.isInteger(task?.policy?.requestTimeoutMs) ? task.policy.requestTimeoutMs : defaultPolicy.requestTimeoutMs;
   if (base < 30000) return base;
+  const isLocal = Boolean(provider && (provider.tier === 'local' || provider.kind === 'local' || /^(?:local|ollama):/.test(String(provider.id || ''))));
+  if (isLocal) return Math.min(1800000, Math.max(base, 900000));
   const effort = normalizeEffort(task?.effort);
   if (effort === 'max') return Math.min(900000, Math.max(base, 600000));
   if (effort === 'high') return Math.min(900000, Math.max(base, 360000));

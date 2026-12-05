@@ -481,11 +481,11 @@ body.code-open .inspector { display: none; }
 .race-scorecard p { margin: .3rem 0; }
 
 /* ── !zen Model Picker Final Override (loads last — zero squishing, zero double-boxes) ── */
-.model-picker-head,
+.model-picker-heading,
 .model-picker-search,
 .model-picker-filters,
 .model-picker-note,
-.model-picker-foot {
+.model-picker-footer {
   flex-shrink: 0;
 }
 .model-picker-search {
@@ -522,7 +522,7 @@ body.code-open .inspector { display: none; }
   color: var(--text);
   font-weight: 600;
 }
-.model-picker-results {
+#model-picker-results {
   flex: 1 1 auto;
   min-height: 0;
   padding: 8px 10px;
@@ -540,6 +540,19 @@ body.code-open .inspector { display: none; }
 .model-picker-row:has(.model-picker-option[aria-selected="true"]),
 .model-picker-row:has(.model-picker-option.highlighted) {
   background: var(--panel-raised);
+}
+.model-picker-row:has(.model-picker-option:focus-visible) {
+  background: var(--panel-raised);
+  box-shadow: inset 0 0 0 1.5px var(--signal);
+}
+.app-header .header-actions > .button-quiet {
+  height: 30px;
+  min-height: 30px;
+}
+.header-palette-btn kbd {
+  border: 0;
+  background: transparent;
+  padding: 0;
 }
 .model-picker-option,
 .model-picker-option:hover,
@@ -1207,38 +1220,69 @@ body.artifact-open .task-views-menu > .workspace-tabs {
 .conclave-lenses {
   display: inline-flex;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
   padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
   height: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.conclave-lenses::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 .conclave-lens {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 100%;
-  padding: 0;
+  padding: 0 2px;
+  margin: 0;
+  border: 0;
   border-radius: 0;
   background: transparent;
+  background-color: transparent;
+  appearance: none;
+  -webkit-appearance: none;
   color: var(--muted);
   font-size: .78rem;
   font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
   box-shadow: none;
 }
 .conclave-lens:hover {
-  color: var(--text);
-}
-.conclave-lens.active {
   background: transparent;
   color: var(--text);
+}
+.conclave-lens.active,
+.conclave-lens:active {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  color: var(--text);
+  font-weight: 600;
   box-shadow: none;
+}
+.conclave-lens:focus-visible {
+  outline: 2px solid var(--violet);
+  outline-offset: -3px;
+  border-radius: 4px;
 }
 .conclave-lens.active::after {
   content: "";
   position: absolute;
   left: 0;
   right: 0;
-  bottom: -1px;
+  bottom: 0;
   height: 1.5px;
   border-radius: 2px;
   background: var(--text);
@@ -1248,6 +1292,7 @@ body.artifact-open .task-views-menu > .workspace-tabs {
   align-items: center;
   gap: 4px;
   margin-left: auto;
+  flex-shrink: 0;
 }
 .conclave-nav-bar .conclave-telemetry-actions .button-quiet {
   height: 26px;
@@ -1257,6 +1302,8 @@ body.artifact-open .task-views-menu > .workspace-tabs {
   border: 1px solid transparent;
   font-size: .74rem;
   color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .conclave-nav-bar .conclave-telemetry-actions .button-quiet:hover {
   background: color-mix(in srgb, var(--panel-raised) 70%, transparent);
@@ -1354,13 +1401,14 @@ body.artifact-open .task-views-menu > .workspace-tabs {
   opacity: 1;
 }
 .conclave-cards-view,
+.conclave-timeline-view,
 .conclave-roster-view,
 .conclave-ranks-view {
   background: var(--bg);
 }
 .conclave-card,
-.roster-agent-card,
-.ranks-row {
+.roster-card,
+.conclave-rank-row {
   border-color: color-mix(in srgb, var(--line-subtle) 80%, transparent);
   background: color-mix(in srgb, var(--panel) 72%, var(--bg));
   border-radius: 12px;
@@ -1961,15 +2009,45 @@ body.is-split-view .workspace {
 }
 .chamber-columns {
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(210px, 1fr);
+  grid-template-columns: minmax(0, 1.55fr) minmax(240px, 1fr);
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
 }
-@media (max-width: 1120px) {
+.conclave-dock:not(.is-expanded) .chamber-columns {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+.conclave-dock:not(.is-expanded) .chamber-artifact-col {
+  flex: 0 0 auto;
+  border-right: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--line-subtle) 55%, transparent);
+  overflow: visible;
+}
+.conclave-dock:not(.is-expanded) .chamber-queue-col {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+.conclave-dock.is-expanded .chamber-presence,
+.conclave-dock.is-expanded .chamber-epistemic .chamber-ep-sep:nth-of-type(2) {
+  display: none;
+}
+@media (max-width: 960px) {
   .chamber-columns {
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
+  }
+  .chamber-artifact-col {
+    flex: 0 0 auto;
+    border-right: none;
+    border-bottom: 1px solid color-mix(in srgb, var(--line-subtle) 55%, transparent);
+    overflow: visible;
+  }
+  .chamber-queue-col {
+    flex: 0 0 auto;
+    overflow: visible;
   }
 }
 .chamber-artifact-col {
@@ -2036,9 +2114,14 @@ body.is-split-view .workspace {
 }
 .chamber-sec-sub-row {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
   padding-left: 13px;
+}
+.chamber-sec-author,
+.chamber-sec-state {
+  white-space: nowrap;
 }
 .chamber-sec-dot {
   width: 6px;
@@ -2408,18 +2491,21 @@ body.is-split-view .workspace {
 }
 .chamber-col-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
   margin-bottom: 12px;
 }
 .chamber-col-head .chamber-col-label {
   margin-bottom: 0;
+  white-space: nowrap;
 }
 .chamber-col-sub {
   font-size: .7rem;
   color: var(--muted);
   opacity: .72;
+  white-space: nowrap;
 }
 /* Full-screen Ambient Council Ribbon — hidden in narrow dock, revealed in expanded full-screen Chamber */
 .chamber-ribbon {
@@ -2427,10 +2513,12 @@ body.is-split-view .workspace {
 }
 .conclave-dock.is-expanded .chamber-ribbon {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 0;
-  padding: 14px 24px;
+  row-gap: 8px;
+  padding: 12px 24px;
   border-bottom: 1px solid color-mix(in srgb, var(--line-subtle) 55%, transparent);
   background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--panel-raised) 55%, transparent) 0%, transparent 72%);
   flex-shrink: 0;
@@ -2439,6 +2527,8 @@ body.is-split-view .workspace {
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  max-width: 240px;
+  min-width: 0;
   padding: 7px 14px 7px 10px;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--line-subtle) 85%, transparent);
@@ -2494,16 +2584,28 @@ body.is-split-view .workspace {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  min-width: 0;
   line-height: 1.2;
 }
 .chamber-ribbon-copy strong {
   font-size: .78rem;
   font-weight: 560;
   color: var(--text);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .chamber-ribbon-copy small {
   font-size: .68rem;
   color: var(--muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conclave-dock.is-expanded .chamber-sec-body {
+  max-width: 72ch;
 }
 .chamber-ribbon-arc {
   width: 36px;
@@ -2592,18 +2694,20 @@ body.is-split-view .workspace {
 }
 .chamber-sig-chip {
   display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 9px;
   border-radius: 6px;
-  font-size: .69rem;
-  line-height: 1.35;
+  font-size: .7rem;
+  line-height: 1.4;
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--panel-raised) 62%, transparent);
   border: 1px solid color-mix(in srgb, var(--line-subtle) 80%, transparent);
 }
 .chamber-sig-chip strong {
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .chamber-sig-chip.is-stop {
   border-color: color-mix(in srgb, var(--amber) 45%, transparent);

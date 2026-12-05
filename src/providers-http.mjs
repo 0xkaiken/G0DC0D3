@@ -182,6 +182,154 @@ const MAX_THINKING_CHARS = 24000;
 const appendThinking = (cur, chunk) => cur.length >= MAX_THINKING_CHARS ? cur : (cur + chunk).slice(0, MAX_THINKING_CHARS);
 const formatThinking = value => typeof value === 'string' && value.trim() ? { thinking: value.slice(0, MAX_THINKING_CHARS) } : {};
 
+const THINK_OPEN_TAGS = ['<think>', '<thought>', '<|thought|>'];
+const THINK_CLOSE_TAGS = ['</think>', '</thought>', '<|/thought|>'];
+const MAX_THINK_TAG_LEN = 12;
+
+/**
+ * Streaming splitter for inline reasoning tags (<think>...</think>, <thought>...</thought>)
+ * emitted inside delta.content by local servers (llama.cpp, Ollama, LM Studio, MLX, vLLM).
+ * Safely buffers partial tag prefixes across arbitrary SSE chunk boundaries.
+ */
+export function createThinkTagSplitter({ onThinking = () => {}, onText = () => {} } = {}) {
+  let inThink = false;
+  let closeTag = '</think>';
+  let buf = '';
+  let stripLeadingAfterClose = false;
+
+  const findEarliestOpen = (str) => {
+    const lower = str.toLowerCase();
+    let bestIdx = -1;
+    let bestTagIdx = -1;
+    for (let i = 0; i < THINK_OPEN_TAGS.length; i++) {
+      const idx = lower.indexOf(THINK_OPEN_TAGS[i]);
+      if (idx !== -1 && (bestIdx === -1 || idx < bestIdx)) {
+        bestIdx = idx;
+        bestTagIdx = i;
+      }
+    }
+    return bestIdx === -1 ? null : { idx: bestIdx, openLen: THINK_OPEN_TAGS[bestTagIdx].length, close: THINK_CLOSE_TAGS[bestTagIdx] };
+  };
+
+  const trailingPartialLen = (str, tags) => {
+    const lower = str.toLowerCase();
+    const maxCheck = Math.min(str.length, MAX_THINK_TAG_LEN - 1);
+    for (let len = maxCheck; len >= 1; len--) {
+      const tail = lower.slice(-len);
+      if (tags.some(t => t.startsWith(tail))) return len;
+    }
+    return 0;
+  };
+
+  const emitText = (chunk) => {
+    if (!chunk) return;
+    let out = chunk;
+    if (stripLeadingAfterClose) {
+      out = out.replace(/^[\r\n]+/, '');
+      if (out.length > 0) stripLeadingAfterClose = false;
+    }
+    if (out) onText(out);
+  };
+
+  const push = (chunk) => {
+    if (!chunk) return;
+    buf += chunk;
+    while (buf.length > 0) {
+      if (!inThink) {
+        const hit = findEarliestOpen(buf);
+        if (hit) {
+          if (hit.idx > 0) emitText(buf.slice(0, hit.idx));
+          buf = buf.slice(hit.idx + hit.openLen);
+          inThink = true;
+          closeTag = hit.close;
+          continue;
+        }
+        const hold = trailingPartialLen(buf, THINK_OPEN_TAGS);
+        const safe = buf.slice(0, buf.length - hold);
+        if (safe) emitText(safe);
+        buf = hold ? buf.slice(buf.length - hold) : '';
+        break;
+      } else {
+        const lower = buf.toLowerCase();
+        const closeIdx = lower.indexOf(closeTag);
+        if (closeIdx !== -1) {
+          const thought = buf.slice(0, closeIdx);
+          if (thought) onThinking(thought);
+          buf = buf.slice(closeIdx + closeTag.length);
+          inThink = false;
+          stripLeadingAfterClose = true;
+          continue;
+        }
+        const hold = trailingPartialLen(buf, [closeTag]);
+        const safe = buf.slice(0, buf.length - hold);
+        if (safe) onThinking(safe);
+        buf = hold ? buf.slice(buf.length - hold) : '';
+        break;
+      }
+    }
+  };
+
+  const flush = () => {
+    if (!buf) return;
+    if (inThink) onThinking(buf);
+    else emitText(buf);
+    buf = '';
+  };
+
+  return { push, flush };
+}
+
+export function splitInlineThinkTags(rawText) {
+  const src = String(rawText || '');
+  if (!src) return { text: '', thinking: '' };
+  // Handle models whose chat template pre-opened <think> so the response starts with reasoning and closes with </think>
+  const lower = src.toLowerCase();
+  const hasOpen = THINK_OPEN_TAGS.some(t => lower.includes(t));
+  if (!hasOpen) {
+    for (const ct of THINK_CLOSE_TAGS) {
+      const idx = lower.indexOf(ct);
+      if (idx > 0) {
+        const thought = src.slice(0, idx).trim();
+        const rest = src.slice(idx + ct.length).replace(/^[\r\n]+/, '');
+        if (thought && rest) return { text: rest, thinking: thought };
+      }
+    }
+    return { text: src, thinking: '' };
+  }
+  let text = '';
+  let thinking = '';
+  const splitter = createThinkTagSplitter({
+    onThinking: t => { thinking = appendThinking(thinking, t); },
+    onText: t => { text += t; },
+  });
+  splitter.push(src);
+  splitter.flush();
+  return { text, thinking };
+}
+
+const DEFAULT_PARAM_BOUNDS = Object.freeze({
+  temperature: [0, 2],
+  top_p: [0, 1],
+  top_k: [0, 1000],
+  min_p: [0, 1],
+  frequency_penalty: [-2, 2],
+  presence_penalty: [-2, 2],
+  repetition_penalty: [0.5, 2],
+});
+
+export function sanitizeDefaultParameters(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  for (const [key, [min, max]] of Object.entries(DEFAULT_PARAM_BOUNDS)) {
+    if (!Object.hasOwn(raw, key)) continue;
+    const n = Number(raw[key]);
+    if (!Number.isFinite(n)) continue;
+    const clamped = Math.max(min, Math.min(max, key === 'top_k' ? Math.round(n) : Math.round(n * 1000) / 1000));
+    out[key] = clamped;
+  }
+  return Object.keys(out).length ? Object.freeze(out) : null;
+}
+
 function retryAfterMilliseconds(value) {
   if (typeof value !== 'string' || !value.trim()) return undefined;
   const header = value.trim();
@@ -621,7 +769,7 @@ export function stitchContinuation(prev, next) {
 }
 
 export class HttpProvider {
-  constructor({id,label,protocol='openai-chat',baseUrl,model,apiKeyEnv,credential,headers={},timeoutMs=60000,maxOutputTokens=5000,maxOutputTokensCeiling=maxOutputTokens,tier,allowPrivateHttp=false}) {
+  constructor({id,label,protocol='openai-chat',baseUrl,model,apiKeyEnv,credential,headers={},timeoutMs=60000,maxOutputTokens=5000,maxOutputTokensCeiling=maxOutputTokens,tier,allowPrivateHttp=false,defaultParameters=null}) {
     if(!['openai-chat','openai-responses','anthropic'].includes(protocol))throw new Error('Unsupported provider protocol');
     const endpoint = URL.canParse(baseUrl) ? new URL(baseUrl) : null;
     if (!endpoint || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
@@ -639,7 +787,7 @@ export class HttpProvider {
     const normalizedHeaders = Object.fromEntries(
       Object.entries(headers || {}).map(([k, v]) => [String(k).toLowerCase(), v])
     );
-    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers:normalizedHeaders,timeoutMs,tier:resolvedTier,allowPrivateHttp:Boolean(allowPrivateHttp)});
+    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers:normalizedHeaders,timeoutMs,tier:resolvedTier,allowPrivateHttp:Boolean(allowPrivateHttp),defaultParameters:sanitizeDefaultParameters(defaultParameters)});
     const catalogSpec = resolveCatalogEntry({ id, model, baseUrl: endpoint.href });
     const effectiveCeiling = Math.min(200000, Math.max(maxOutputTokensCeiling, Number(catalogSpec?.maxOutput || 0)));
     this.modelMetadata = {
@@ -832,11 +980,11 @@ export class HttpProvider {
       supportsFunctionCalling: Boolean(supportsFunctionCalling),
       protocol: this.protocol, baseUrl: this.baseUrl, available: this.available, kind: 'catalog', directChat: true, modelMetadata,
       capabilities: { tools: Boolean(supportsFunctionCalling), outputTokens: Object.freeze({ initial: initialTokens, max: limit }), reasoning: Boolean(supportsReasoning) } };
-    choice.draft = (messages, signal, draftLimit, parameters = {}, opts = {}) => {
+    choice.draft = (messages, signal, draftLimit = 4096, parameters = {}, opts = {}) => {
       const bound = Math.min(choice.maxOutputTokensCeiling || draftLimit, draftLimit);
       return this.plainChat({ ...choice, maxOutputTokens: bound }, messages, signal, { ...parameters, max_tokens: Math.min(parameters.max_tokens ?? bound, bound) }, opts);
     };
-    choice.continueDraft = (messages, partialText, signal, draftLimit, parameters = {}, opts = {}) => {
+    choice.continueDraft = (messages, partialText, signal, draftLimit = 8192, parameters = {}, opts = {}) => {
       const boosted = Math.min(choice.maxOutputTokensCeiling || 32768, Math.max(draftLimit, 24576));
       const contMessages = [...messages, { role: 'assistant', content: partialText }, { role: 'user', content: AUTO_CONTINUE_PROMPT }];
       return this.plainChat({ ...choice, maxOutputTokens: boosted }, contMessages, signal, { ...parameters, max_tokens: Math.min(parameters.max_tokens ?? boosted, boosted) }, opts);
@@ -1110,6 +1258,19 @@ export class HttpProvider {
       const decoder = new TextDecoder();
       const MAX_STREAM_THINKING = 24000;
       const scrubKey = s => (key && typeof s === 'string' ? s.split(key).join('[redacted credential]') : s);
+      const emitThink = (chunk) => {
+        const cleanR = scrubKey(chunk);
+        if (!cleanR) return;
+        if (sThinking.length < MAX_STREAM_THINKING) sThinking = (sThinking + cleanR).slice(0, MAX_STREAM_THINKING);
+        try { opts.onDelta?.({ type: 'thinking', text: cleanR }); } catch {}
+      };
+      const emitVisible = (chunk) => {
+        const cleanC = scrubKey(chunk);
+        if (!cleanC) return;
+        sText += cleanC;
+        try { opts.onDelta?.({ type: 'text', text: cleanC }); } catch {}
+      };
+      const thinkSplitter = createThinkTagSplitter({ onThinking: emitThink, onText: emitVisible });
       const processLine = rawLine => {
         const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
         if (!line.startsWith('data:')) return;
@@ -1123,16 +1284,12 @@ export class HttpProvider {
         const delta = ch?.delta;
         if (!delta) return;
         const rDelta = typeof delta.reasoning_content === 'string' ? delta.reasoning_content
-          : typeof delta.reasoning === 'string' ? delta.reasoning : '';
-        if (rDelta) {
-          const cleanR = scrubKey(rDelta);
-          if (sThinking.length < MAX_STREAM_THINKING) sThinking = (sThinking + cleanR).slice(0, MAX_STREAM_THINKING);
-          try { opts.onDelta?.({ type: 'thinking', text: cleanR }); } catch {}
-        }
+          : typeof delta.reasoning === 'string' ? delta.reasoning
+          : typeof delta.thinking === 'string' ? delta.thinking
+          : typeof delta.thought === 'string' ? delta.thought : '';
+        if (rDelta) emitThink(rDelta);
         if (typeof delta.content === 'string' && delta.content) {
-          const cleanC = scrubKey(delta.content);
-          sText += cleanC;
-          try { opts.onDelta?.({ type: 'text', text: cleanC }); } catch {}
+          thinkSplitter.push(delta.content);
         }
         if (typeof delta.refusal === 'string' && delta.refusal) sRefusal += delta.refusal;
         if (Array.isArray(delta.tool_calls)) {
@@ -1181,6 +1338,11 @@ export class HttpProvider {
       }
       lineBuf += decoder.decode();
       if (lineBuf.trim()) for (const line of lineBuf.split('\n')) processLine(line);
+      thinkSplitter.flush();
+      if (!sThinking && sText) {
+        const splitPost = splitInlineThinkTags(sText);
+        if (splitPost.thinking) { sThinking = splitPost.thinking.slice(0, MAX_STREAM_THINKING); sText = splitPost.text; }
+      }
       if (sError) {
         const errMsg = scrubKey(String(sError.message || 'Streaming error from provider.')).slice(0, 1000);
         const rawCode = String(sError.code || 'PROVIDER_FAILURE');
@@ -1431,13 +1593,16 @@ export class HttpProvider {
       prefillMeta = injectedC.rawPrefill ? injectedC : null;
       body={model:this.model,messages:redactInjected(injectedC.messages),max_tokens:maxOutputTokens,...(tools.length?{tools:tools.map(t=>({type:'function',function:{name:aliases.forward.get(t.name),description:t.description,parameters:toolParamsForWire(t.parameters)}}))}:{})};
     }
+    if (this.defaultParameters && this.protocol === 'openai-chat') {
+      Object.assign(body, this.defaultParameters);
+    }
     Object.assign(body,generation);
     if (this.protocol === 'openai-responses' && Object.hasOwn(generation, 'max_tokens')) {
       body.max_output_tokens = generation.max_tokens;
       delete body.max_tokens;
     }
     const taskEffort = String(context.task?.effort || 'medium').toLowerCase();
-    const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|gemini[-_.]?(?:2\.5|3|4)|glm[-_.]?5|qwen[-_.]?3|kimi[-_.]?k2|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
+    const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|gemini[-_.]?(?:2\.5|3|4)|glm[-_.]?5|qwen[-_.]?[34]|kimi[-_.]?k2|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
     const supportsXhigh = /(?:gpt-5\.[234]|gpt-6)/i.test(String(this.model || ''));
     if (this.protocol === 'openai-responses' && context.task?.id && !privacy?.ephemeralSession && !privacy?.strictZdr) {
       body.prompt_cache_key = `g0d:${String(context.task.id).slice(0, 48)}`;
@@ -1705,6 +1870,17 @@ export class HttpProvider {
       } else {
         let finishReason=null,lastTcIdx=0;
         const toolCallAccum=new Map();
+        const emitThinkDelta = (chunk) => {
+          if (!chunk) return;
+          thinking = appendThinking(thinking, chunk);
+          try { onDelta({ type: 'thinking', text: chunk }); } catch {}
+        };
+        const emitTextDelta = (chunk) => {
+          if (!chunk) return;
+          text += chunk;
+          try { onDelta({ type: 'text', text: chunk }); } catch {}
+        };
+        const thinkSplitter = createThinkTagSplitter({ onThinking: emitThinkDelta, onText: emitTextDelta });
         const processLine=(rawLine)=>{
           const line=rawLine.endsWith('\r')?rawLine.slice(0,-1):rawLine;
           if(!line.startsWith('data:'))return;
@@ -1722,9 +1898,11 @@ export class HttpProvider {
             : '';
           const reasonDelta = typeof delta.reasoning_content === 'string' ? delta.reasoning_content
             : typeof delta.reasoning === 'string' ? delta.reasoning
+            : typeof delta.thinking === 'string' ? delta.thinking
+            : typeof delta.thought === 'string' ? delta.thought
             : extractReasoningDetails(delta.reasoning_details);
-          if(reasonDelta){thinking=appendThinking(thinking,reasonDelta);try{onDelta({type:'thinking',text:reasonDelta});}catch{}}
-          if(delta.content){text+=delta.content;try{onDelta({type:'text',text:delta.content});}catch{}}
+          if(reasonDelta)emitThinkDelta(reasonDelta);
+          if(typeof delta.content==='string'&&delta.content)thinkSplitter.push(delta.content);
           if(delta.refusal){refusal=true;text+=delta.refusal;}
           if(delta.tool_calls)for(const tc of delta.tool_calls){
             let tcIdx;
@@ -1762,6 +1940,11 @@ export class HttpProvider {
         }
         lineBuf+=decoder.decode();
         if(lineBuf.trim())for(const line of lineBuf.split('\n'))processLine(line);
+        thinkSplitter.flush();
+        if(!thinking && text) {
+          const splitPost = splitInlineThinkTags(text);
+          if (splitPost.thinking) { thinking = appendThinking(thinking, splitPost.thinking); text = splitPost.text; }
+        }
         if(streamError) {
           let errMsg=String(streamError.message||streamError.code||'Provider stream error');
           if(key)errMsg=errMsg.split(key).join('[redacted credential]');
@@ -1833,8 +2016,14 @@ export class HttpProvider {
       text=typeof m.content==='string'?m.content:Array.isArray(m.content)?m.content.filter(part=>part.type==='text').map(part=>part.text||'').join(''):'';
       const rawThinking = typeof m.reasoning_content === 'string' ? m.reasoning_content
         : typeof m.reasoning === 'string' ? m.reasoning
+        : typeof m.thinking === 'string' ? m.thinking
+        : typeof m.thought === 'string' ? m.thought
         : Array.isArray(m.reasoning_details) ? m.reasoning_details.map(d => (d?.type === 'reasoning.text' ? d.text : d?.type === 'reasoning.summary' ? d.summary : '') || '').join('') : '';
       if(rawThinking)thinking=appendThinking(thinking,rawThinking);
+      if(!thinking && text) {
+        const inlineSplit = splitInlineThinkTags(text);
+        if (inlineSplit.thinking) { thinking = appendThinking(thinking, inlineSplit.thinking); text = inlineSplit.text; }
+      }
       refusal=Boolean(m.refusal)||isRefusalFinishReason(choice.finish_reason);if(m.refusal)text+=m.refusal;
       incomplete=outputLimited=choice.finish_reason==='length';
       if (m.tool_calls != null && !Array.isArray(m.tool_calls)) assertToolCallBatch(m.tool_calls);

@@ -82,6 +82,8 @@ test('Zero-Telemetry Structural Audit: zero analytics SDKs, zero phone-home URLs
   ]);
   // Manual opt-in update check hosts, strictly scoped to src/updates.mjs (gated by privacy.localOnly, zero telemetry)
   const UPDATES_ONLY_HOSTS = new Set(['api.github.com', 'github.com', 'godcode.gg']);
+  // User-triggered HuggingFace Hub metadata inspection, strictly scoped to src/local-providers.mjs (gated by privacy.localOnly, zero telemetry)
+  const LOCAL_HF_ONLY_HOSTS = new Set(['huggingface.co']);
   // User-triggered live dashboard widget hosts, strictly scoped to src/widget-engine.mjs (gated by privacy.localOnly, zero telemetry)
   const WIDGET_ONLY_HOSTS = new Set([
     'geocoding-api.open-meteo.com',
@@ -108,6 +110,7 @@ test('Zero-Telemetry Structural Audit: zero analytics SDKs, zero phone-home URLs
       const host = match[1].toLowerCase();
       const permitted = ALLOWED_HOSTS.has(host)
         || (name === 'updates.mjs' && UPDATES_ONLY_HOSTS.has(host))
+        || (name === 'local-providers.mjs' && LOCAL_HF_ONLY_HOSTS.has(host))
         || (name === 'widget-engine.mjs' && WIDGET_ONLY_HOSTS.has(host));
       assert.equal(permitted, true, `Unexpected outbound host "${host}" in src/${name}`);
     }

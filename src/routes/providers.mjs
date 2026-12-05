@@ -9,7 +9,7 @@ import { discoverAcpHarnesses } from '../acp-client.mjs';
 
 export async function handleProviderRoutes({
   req, res, url, readBody, readOptionalBody = readBody, send,
-  runtime, updateManager, providers, providerSettings, localProviders,
+  runtime, updateManager, localEngine, providers, providerSettings, localProviders,
   cliConnections, modelCatalog, catalog, serviceStatus, setup, cliDiscovery,
 }) {
   if (req.method === 'GET' && url.pathname === '/api/models/groups') {
@@ -251,16 +251,22 @@ export async function handleProviderRoutes({
     const result = await localProviders.discover({
       customBaseUrl: body.baseUrl || '',
       customApiKey: body.apiKey || '',
+      onlyCustom: Boolean(body.onlyCustom),
       privacy: runtime.getPrivacy().settings,
     });
     send(res, 200, { ...result, localProviders: localProviders.list() });
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/providers/local/ollama-pull') {
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
     const body = await readBody(req);
     const result = await localProviders.pullOllamaModel({
       model: body.model || '',
       baseUrl: body.baseUrl || 'http://127.0.0.1:11434',
+      filePath: body.filePath || null,
+      revision: body.revision || null,
+      recommendedParameters: body.recommendedParameters || null,
       privacy: runtime.getPrivacy().settings,
     });
     send(res, 200, { ...result, localProviders: localProviders.list(), providers: [...providers.values()].map(({ id: pid, label: plabel, kind, available = true, accounting, tier: ptier = 'standard' }) => ({ id: pid, label: plabel, kind, available, accounting, tier: ptier })) });
@@ -268,7 +274,53 @@ export async function handleProviderRoutes({
   }
   if (req.method === 'POST' && url.pathname === '/api/providers/local/hf-recipes') {
     const body = await readBody(req);
-    send(res, 200, localProviders.huggingfaceRecipes(body.ref || body.model || ''));
+    send(res, 200, localProviders.huggingfaceRecipes(body.ref || body.model || '', {
+      filePath: body.filePath || null,
+      revision: body.revision || null,
+    }));
+    return true;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/providers/local/hf-inspect') {
+    const body = await readBody(req);
+    const result = await localProviders.inspectHuggingFaceRepo(body.ref || body.model || '', {
+      filePath: body.filePath || null,
+      revision: body.revision || null,
+      privacy: runtime.getPrivacy().settings,
+    });
+    const engineStatus = localEngine ? await localEngine.getStatus().catch(() => null) : null;
+    send(res, 200, {
+      ...result,
+      localEngine: engineStatus ? {
+        binaryInstalled: engineStatus.binaryInstalled,
+        canAutoInstallEngine: engineStatus.canAutoInstallEngine,
+        running: engineStatus.running,
+        activeModel: engineStatus.activeModel,
+      } : null,
+    });
+    return true;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/providers/local/hf-run') {
+    if (!localEngine?.startHuggingFace) throw Object.assign(new Error('Local GPU engine is unavailable.'), { status: 503, code: 'ENGINE_UNAVAILABLE' });
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
+    const body = await readBody(req);
+    const engine = await localEngine.startHuggingFace({
+      ref: body.ref || body.model || '',
+      filePath: body.filePath || null,
+      revision: body.revision || null,
+      ctxSize: body.ctxSize,
+      recommendedParameters: body.recommendedParameters || null,
+    });
+    if (!engine?.running || !engine?.activeModel?.providerId) {
+      throw Object.assign(new Error(engine?.error || 'Local GPU engine did not reach a running state.'), { status: 502, code: 'ENGINE_START_FAILED' });
+    }
+    send(res, 200, {
+      ok: true,
+      engine,
+      id: engine.activeModel.providerId,
+      localProviders: localProviders.list(),
+      providers: [...providers.values()].map(({ id: pid, label: plabel, kind, available = true, accounting, tier: ptier = 'standard' }) => ({ id: pid, label: plabel, kind, available, accounting, tier: ptier })),
+    });
     return true;
   }
   return false;

@@ -1,5 +1,13 @@
 import { CRON_PRESETS } from '../cron.mjs';
 
+function decodeScheduleId(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw Object.assign(new Error('Invalid URL-encoded schedule identifier.'), { code: 'INVALID_SCHEDULE_ID', status: 400 });
+  }
+}
+
 export async function handleScheduleRoutes({ req, res, url, readBody, readOptionalBody = readBody, send, runtime }) {
   if (req.method === 'GET' && url.pathname === '/api/schedules') {
     send(res, 200, { jobs: runtime.listScheduledJobs(), summary: runtime.getSchedulesSummary(), presets: CRON_PRESETS, serverTime: new Date().toISOString() });
@@ -10,6 +18,10 @@ export async function handleScheduleRoutes({ req, res, url, readBody, readOption
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/schedules') {
+    if (runtime.getPrivacy().settings.ephemeralSession === true) {
+      send(res, 403, { error: 'Ephemeral / Burn Bag mode is active — schedule creation is paused.', code: 'EPHEMERAL_SESSION' });
+      return true;
+    }
     const job = runtime.createScheduledJob(await readBody(req));
     send(res, 201, { job, summary: runtime.getSchedulesSummary() });
     return true;
@@ -18,13 +30,13 @@ export async function handleScheduleRoutes({ req, res, url, readBody, readOption
   if (schedRunMatch) {
     const body = await readOptionalBody(req);
     if (body?.wait) { req.setTimeout?.(0); res.setTimeout?.(0); }
-    const result = await runtime.runScheduledJobNow(decodeURIComponent(schedRunMatch[1]), { wait: Boolean(body?.wait) });
+    const result = await runtime.runScheduledJobNow(decodeScheduleId(schedRunMatch[1]), { wait: Boolean(body?.wait) });
     send(res, 202, { ...result, summary: runtime.getSchedulesSummary() });
     return true;
   }
   const schedMatch = url.pathname.match(/^\/api\/schedules\/([^/]+)$/);
   if (schedMatch) {
-    const schedId = decodeURIComponent(schedMatch[1]);
+    const schedId = decodeScheduleId(schedMatch[1]);
     if (req.method === 'GET') {
       send(res, 200, { job: runtime.getScheduledJob(schedId), runs: runtime.getScheduledRuns(schedId, 25), launchdPlist: runtime.getScheduledJobPlist(schedId) });
       return true;

@@ -913,6 +913,7 @@
 
     const pullBtn = event.target.closest('[data-loops-approve-pull]');
     if (pullBtn) {
+      if (pullingModel) return;
       const model = pullBtn.dataset.loopsApprovePull;
       pullingModel = model;
       render();
@@ -949,6 +950,7 @@
 
     const startStackBtn = event.target.closest('[data-loops-start-stack]');
     if (startStackBtn) {
+      if (startingStack) return;
       const stack = startStackBtn.dataset.loopsStartStack;
       startingStack = stack;
       dreamLaunchError = '';
@@ -984,6 +986,7 @@
 
     const connectBtn = event.target.closest('[data-loops-connect-model]');
     if (connectBtn) {
+      if (connectingModel) return;
       const model = connectBtn.dataset.loopsConnectModel;
       const baseUrl = connectBtn.dataset.loopsConnectUrl;
       const stackId = connectBtn.dataset.loopsConnectStack;
@@ -1013,6 +1016,7 @@
 
     const loadGgufBtn = event.target.closest('[data-loops-load-gguf]');
     if (loadGgufBtn) {
+      if (loadingGgufPath) return;
       const modelPath = loadGgufBtn.dataset.loopsLoadGguf;
       loadingGgufPath = modelPath;
       dreamLaunchError = '';

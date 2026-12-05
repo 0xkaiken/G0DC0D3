@@ -879,9 +879,7 @@ body[data-workspace-tab="files"] .todo-strip-wrap {
     margin-right: 4px;
   }
   .composer-shell:not(.composer-compact) .composer-options #composer-race {
-    height: 34px;
-    min-height: 34px;
-    margin-right: 18px;
+    margin-right: 4px;
   }
   .composer-shell:not(.composer-compact) .composer-options #composer-model {
     flex-shrink: 1;

@@ -459,6 +459,66 @@
   gap: 6px;
   margin-top: 8px;
 }
+.local-stack-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.local-stack-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: .72rem;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-secondary);
+}
+.local-stack-pill.is-ok {
+  border-color: color-mix(in srgb, var(--lime, #4ade80) 45%, var(--line));
+  color: var(--text);
+}
+.local-stack-pill.is-warn {
+  border-color: color-mix(in srgb, var(--amber, #f59e0b) 50%, var(--line));
+  color: var(--amber, #f59e0b);
+}
+.local-scan-empty {
+  font-size: .78rem;
+  color: var(--muted);
+  padding: 4px 2px;
+}
+.local-hf-quants {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.local-hf-quants-label {
+  font-size: .73rem;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.thinking-hover-hint {
+  opacity: 0;
+  max-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: .72rem;
+  margin-left: 2px;
+  transition: opacity 140ms ease, max-width 160ms ease;
+}
+.thinking-summary:hover .thinking-hover-hint,
+.thinking-summary:focus-visible .thinking-hover-hint {
+  opacity: .85;
+  max-width: 120px;
+}
+details[open] > .thinking-summary .thinking-hover-hint {
+  display: none;
+}
 .local-hf-recipe-row {
   display: grid;
   grid-template-columns: 128px 1fr auto;
@@ -924,7 +984,7 @@
   transition: background .12s;
 }
 .live-rail-step[open] {
-  background: rgba(255, 255, 255, .025);
+  background: var(--surface-subtle);
 }
 .live-rail-row {
   display: flex;
@@ -940,7 +1000,7 @@
 }
 .live-rail-row::-webkit-details-marker { display: none; }
 .live-rail-row:hover {
-  background: rgba(255, 255, 255, .045);
+  background: var(--surface-alt);
 }
 .live-rail-dot {
   flex: none;
@@ -1133,7 +1193,6 @@ body.visualizer-open .app-header {
   grid-column: 2;
   padding-inline: 10px;
   gap: 6px;
-  overflow: hidden;
 }
 body.visualizer-open .header-actions { gap: 6px; min-width: 0; }
 body.visualizer-open .header-context { display: none; }
@@ -1767,7 +1826,7 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   line-height: 15px;
   text-align: center;
   background: var(--violet);
-  color: #14111a;
+  color: var(--on-accent);
   border: 1.5px solid var(--sidebar, var(--panel));
   pointer-events: none;
 }
@@ -1822,16 +1881,7 @@ body[data-app-mode="godmode"] #composer-permissions {
 .catalog-provider-filtered {
   display: none !important;
 }
-:root[data-theme="light"] .sidebar-utility-btn {
-  background: #f5f3f9;
-  border-color: #dfdbe8;
-  color: #3a3448;
-}
-:root[data-theme="light"] .sidebar-utility-btn:hover {
-  background: #ebe6f4;
-  border-color: #c5bcd8;
-  color: #181520;
-}
+/* Light mode inherits borderless ghost .sidebar-utility-btn from workspace.css */
 /* ── v0.3.1 Unified Gamified Conclave ─────────────────────────────────── */
 .conclave-synergy-bar {
   display: flex;

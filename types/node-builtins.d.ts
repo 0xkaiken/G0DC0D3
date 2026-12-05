@@ -2,6 +2,7 @@ declare const process: {
   argv: string[];
   env: Record<string, string | undefined>;
   pid: number;
+  execPath: string;
   platform: string;
   exitCode?: number;
   cwd(): string;

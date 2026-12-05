@@ -773,9 +773,10 @@ $('#command-palette-dialog')?.addEventListener('keydown', event => {
   if (event.isComposing || event.target === $('#palette-input')) return;
   if (event.key === 'Enter' && commandItems.length) {
     const opt = event.target?.closest?.('[data-command-index]');
+    if (!opt) return;
     event.preventDefault();
     event.stopPropagation();
-    runCommand(opt ? Number(opt.dataset.commandIndex) : (commandIndex >= 0 ? commandIndex : 0));
+    runCommand(Number(opt.dataset.commandIndex));
   }
 });
 $('#panel-changes').addEventListener('submit', event => {

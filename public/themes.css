@@ -1079,36 +1079,36 @@ html[data-theme-animated="true"] .welcome:not(:has(.welcome-dash-grid:not(.hidde
   --caret-color: #f0c975;
 }
 
-:root[data-theme-skin],
-:root[data-theme-skin] *,
-:root[data-theme-skin] *::before,
-:root[data-theme-skin] *::after {
+:where(:root[data-theme-skin]),
+:where(:root[data-theme-skin]) *,
+:where(:root[data-theme-skin]) *::before,
+:where(:root[data-theme-skin]) *::after {
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
-:root[data-theme-skin] ::-webkit-scrollbar {
+:where(:root[data-theme-skin]) ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
-:root[data-theme-skin] ::-webkit-scrollbar-track {
+:where(:root[data-theme-skin]) ::-webkit-scrollbar-track {
   background: var(--scrollbar-track);
 }
-:root[data-theme-skin] ::-webkit-scrollbar-thumb,
-:root[data-theme-skin] .task-content::-webkit-scrollbar-thumb,
-:root[data-theme-skin] .task-list::-webkit-scrollbar-thumb {
+:where(:root[data-theme-skin]) ::-webkit-scrollbar-thumb,
+:where(:root[data-theme-skin]) .task-content::-webkit-scrollbar-thumb,
+:where(:root[data-theme-skin]) .task-list::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
   border-radius: 999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
-:root[data-theme-skin] ::-webkit-scrollbar-thumb:hover,
-:root[data-theme-skin] .task-content::-webkit-scrollbar-thumb:hover,
-:root[data-theme-skin] .task-list::-webkit-scrollbar-thumb:hover {
+:where(:root[data-theme-skin]) ::-webkit-scrollbar-thumb:hover,
+:where(:root[data-theme-skin]) .task-content::-webkit-scrollbar-thumb:hover,
+:where(:root[data-theme-skin]) .task-list::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
   border-radius: 999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
-:root[data-theme-skin] ::-webkit-scrollbar-corner {
+:where(:root[data-theme-skin]) ::-webkit-scrollbar-corner {
   background: transparent;
 }
 ::selection {
