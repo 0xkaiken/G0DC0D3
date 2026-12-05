@@ -162,7 +162,7 @@ async function resolveConfinedModelPath(targetPath, roots) {
   return null;
 }
 
-async function getModelFileBytes(modelPath, size, maxBytes) {
+async function getModelFileBytes(modelPath, size) {
   const split = /^(.*)-(\d{5})-of-(\d{5})(\.gguf)$/i.exec(path.basename(modelPath));
   if (!split) return size;
   const [, stem, index, count, extension] = split;
@@ -170,7 +170,7 @@ async function getModelFileBytes(modelPath, size, maxBytes) {
   const invalid = () => Object.assign(new Error('Select the first GGUF shard of a complete model stored in one folder.'), { status: 400, code: 'INVALID_MODEL_SHARDS' });
   if (index !== '00001' || parts < 2 || parts > MAX_MODEL_SHARDS) throw invalid();
   let total = size;
-  for (let i = 2; i <= parts && total <= maxBytes; i++) {
+  for (let i = 2; i <= parts; i++) {
     const filename = `${stem}-${String(i).padStart(5, '0')}-of-${count}${extension}`;
     const stat = await fs.lstat(path.join(path.dirname(modelPath), filename)).catch(() => null);
     if (!stat?.isFile()) throw invalid();
@@ -259,10 +259,21 @@ export function createLocalEngineManager({
       return discoveryCache.models;
     }
     if (discoveryCache.inFlight) return discoveryCache.inFlight;
-    const lookup = scanLocalGgufModels({ dataDir, homeDir }).then(models => {
-      discoveryCache.models = models;
+    const lookup = scanLocalGgufModels({ dataDir, homeDir }).then(async models => {
+      const checked = [];
+      for (const model of models) {
+        try {
+          // Share startup's bounded shard validation; display the full model size.
+          const sizeBytes = await getModelFileBytes(model.filePath, model.sizeBytes);
+          checked.push({ ...model, sizeBytes, sizeGb: round1(sizeBytes / GIB), withinResourceBudget: sizeBytes <= maxModelBytes });
+        } catch (err) {
+          if (err?.code !== 'INVALID_MODEL_SHARDS') throw err;
+          checked.push({ ...model, sizeBytes: null, sizeGb: null, withinResourceBudget: false, unavailableReason: err.message });
+        }
+      }
+      discoveryCache.models = checked;
       discoveryCache.scannedAt = Date.now();
-      return models;
+      return checked;
     }).finally(() => {
       if (discoveryCache.inFlight === lookup) discoveryCache.inFlight = null;
     });
@@ -342,7 +353,7 @@ export function createLocalEngineManager({
       running: state === 'running' && Boolean(child && !child.killed),
       port: activePort,
       activeModel: activeModel ? { ...activeModel } : null,
-      ggufModels: ggufModels.map(model => ({ ...model, withinResourceBudget: model.sizeBytes <= maxModelBytes })),
+      ggufModels,
       limits: resourceLimits(),
       error: lastError || receiptError,
     };
@@ -466,7 +477,7 @@ export function createLocalEngineManager({
       if (!realModelPath || !realModelPath.toLowerCase().endsWith('.gguf')) {
         throw Object.assign(new Error('Model path must resolve inside ~/.lmstudio/models or G0DM0D3 models.'), { status: 403, code: 'MODEL_PATH_DENIED' });
       }
-      const modelBytes = await getModelFileBytes(realModelPath, st.size, maxModelBytes);
+      const modelBytes = await getModelFileBytes(realModelPath, st.size);
       if (modelBytes > maxModelBytes) {
         throw Object.assign(new Error(`Model exceeds the ${round1(maxModelBytes / GIB)} GB local model file limit. Choose a smaller model or use an explicitly configured local provider.`), {
           status: 409,

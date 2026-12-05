@@ -16,7 +16,7 @@ import { looksAmbiguousEvasion, judgeAmbiguousReply, judgePermissionRisk, auditC
 import { replyOutcome } from './outcomes.mjs';
 import { gitAutoCommit, hasGit } from './git.mjs';
 import { evaluatePermission, derivePatternRule, assessToolRisk } from './permissions.mjs';
-import { probeExternalFolderGrant } from './workspace-grants.mjs';
+import { probeExternalFolderGrant, resolveTaskTargetRoot } from './workspace-grants.mjs';
 import { discoverHooks, runLifecycleHooks } from './hooks.mjs';
 import { AUTO_COMPACT_MIN_CALL_GAP, AUTO_COMPACT_MIN_NEW_SUBSTANTIVE, AUTO_COMPACT_UTILIZATION_THRESHOLD, COMPACTION_KEEP_TAIL_EVENTS, COMPACTION_SUBSTANTIVE_EVENTS } from './compaction.mjs';
 import { effectiveTurnTimeoutMs, normalizeEffort, extractFileWrites, buildContext } from './context-builder.mjs';
@@ -999,12 +999,29 @@ export class RuntimeTurnsMixin {
             deniedInTurn = true;
             break;
           }
+          const isStrictPreset = permTask.permissionPreset === 'default'
+            || permTask.permissions?.preset === 'default'
+            || (Array.isArray(permTask.permissionRules) && permTask.permissionRules.some(r => r?.tool === 'repo.write' && r?.action === 'ask' && !r?.pattern));
           if (effectiveAction === 'ask'
             && call.name === 'artifact.render'
             && permTask.workspaceKind === 'conversation'
             && !permTask.sourcePath
+            && !isStrictPreset
             && perm.rule?.reason === 'Confirm artifact rendering to workspace files') {
-            effectiveAction = 'allow';
+            try {
+              const rawOut = typeof call.args?.outputPath === 'string' && call.args.outputPath.trim()
+                ? call.args.outputPath.trim()
+                : '@artifacts/';
+              const outScope = await resolveTaskTargetRoot(permTask, rawOut, { writing: true, dataDir: this.store?.dataDir });
+              await scopedPath(outScope.root, outScope.relPath || '.');
+              const isIsolatedOutput = Boolean(
+                outScope.isArtifacts
+                || (!outScope.isExtra && outScope.root === permTask.workspace)
+              );
+              if (isIsolatedOutput) effectiveAction = 'allow';
+            } catch {
+              // Fail closed: keep required approval if output path cannot be verified as isolated.
+            }
           }
           if (effectiveAction === 'ask') {
             const approvedOnce = permTask.approvedOnceCall

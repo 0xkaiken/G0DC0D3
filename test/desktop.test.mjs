@@ -5,6 +5,33 @@ import test from 'node:test';
 
 const load = (name) => readFile(new URL('../public/' + name, import.meta.url), 'utf8');
 
+test('local server scan preserves the entered URL and refresh flag without URLSearchParams.size', async () => {
+  for (const missingSize of [false, true]) {
+    class BrowserSearchParams extends URLSearchParams {}
+    if (missingSize) Object.defineProperty(BrowserSearchParams.prototype, 'size', { value: undefined });
+    const requests = [];
+    const listeners = new Map();
+    const view = { contains: () => true };
+    const serverUrl = 'http://127.0.0.1:8080/v1?key=a&mode=b';
+    const document = {
+      activeElement: null,
+      getElementById: id => id === 'loops-view' ? view : id === 'loops-custom-local-url' ? { value: serverUrl } : null,
+      addEventListener: (type, listener) => listeners.set(type, listener),
+    };
+    vm.runInNewContext(await load('loops.js'), {
+      document, URLSearchParams: BrowserSearchParams,
+      window: { api: async url => { requests.push(url); return { discoveredModels: [] }; } },
+    });
+    const button = { dataset: { loopsAction: 'scan-custom-url' } };
+    await listeners.get('click')({ target: { closest: selector => selector === '[data-loops-action]' ? button : null } });
+    assert.equal(requests.length, 1);
+    const request = new URL(requests[0], 'http://localhost');
+    assert.equal(request.pathname, '/api/dreams/hardware');
+    assert.equal(request.searchParams.get('baseUrl'), serverUrl);
+    assert.equal(request.searchParams.get('refresh'), '1');
+  }
+});
+
 test('Mac dictation replaces the selection, updates interim text and leaves the result in the draft', async () => {
   const calls = [];
   const window = new EventTarget();

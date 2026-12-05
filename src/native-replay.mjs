@@ -253,10 +253,15 @@ export function buildNativeReplay({
         turns.push({
           kind: 'tool',
           text: typeof resp.text === 'string' && resp.text.trim() ? resp.text : '',
+          thinkingBlocks: Array.isArray(resp.thinkingBlocks) ? resp.thinkingBlocks : [],
           calls: pairedCalls
         });
       } else if (resp.type === 'message' && typeof resp.text === 'string' && resp.text.trim()) {
-        turns.push({ kind: 'assistant_text', text: resp.text });
+        turns.push({
+          kind: 'assistant_text',
+          text: resp.text,
+          thinkingBlocks: Array.isArray(resp.thinkingBlocks) ? resp.thinkingBlocks : []
+        });
       }
     } else if (event.type === 'user.message') {
       const msg = typeof event.data?.message === 'string' ? event.data.message.trim() : '';
@@ -290,9 +295,29 @@ export function buildNativeReplay({
     pushMessage('user', Array.isArray(initialContent) ? initialContent : [{ type: 'text', text: initialContent }]);
 
     let lastToolResultBlock = null;
+    let allToolTurnsHaveSignedThinking = true;
+    const sanitizeAnthropicThinkingBlocks = (rawBlocks) => {
+      if (!Array.isArray(rawBlocks) || !rawBlocks.length) return [];
+      const out = [];
+      for (const b of rawBlocks) {
+        if (!b || typeof b !== 'object') continue;
+        if (b.type === 'thinking' && typeof b.thinking === 'string' && typeof b.signature === 'string' && b.signature.length > 0) {
+          out.push({ type: 'thinking', thinking: b.thinking, signature: b.signature });
+        } else if (b.type === 'redacted_thinking' && typeof b.data === 'string' && b.data.length > 0) {
+          out.push({ type: 'redacted_thinking', data: b.data });
+        }
+      }
+      return out;
+    };
     for (const turn of turns) {
       if (turn.kind === 'tool') {
         const assistantBlocks = [];
+        const validThinking = sanitizeAnthropicThinkingBlocks(turn.thinkingBlocks);
+        if (validThinking.length > 0) {
+          assistantBlocks.push(...validThinking);
+        } else {
+          allToolTurnsHaveSignedThinking = false;
+        }
         if (turn.text) assistantBlocks.push({ type: 'text', text: turn.text });
         for (const c of turn.calls) {
           assistantBlocks.push({ type: 'tool_use', id: c.wireId, name: c.wireName, input: c.args });
@@ -311,7 +336,8 @@ export function buildNativeReplay({
         });
         pushMessage('user', resultBlocks);
       } else if (turn.kind === 'assistant_text') {
-        pushMessage('assistant', [{ type: 'text', text: turn.text }]);
+        const validThinking = sanitizeAnthropicThinkingBlocks(turn.thinkingBlocks);
+        pushMessage('assistant', [...validThinking, { type: 'text', text: turn.text }]);
       } else if (turn.kind === 'user_text') {
         pushMessage('user', [{ type: 'text', text: turn.text }]);
       }
@@ -331,6 +357,7 @@ export function buildNativeReplay({
       protocol,
       toolTurnCount,
       messages,
+      allToolTurnsHaveSignedThinking,
       historyCacheBreakpoints: lastToolResultBlock ? 1 : 0
     };
   }

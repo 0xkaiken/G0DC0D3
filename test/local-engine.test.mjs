@@ -83,6 +83,49 @@ test('local-engine: discovery is bounded, file budgets and disabled state are en
   }
 });
 
+test('local-engine: discovery budgets complete shard sets and isolates incomplete models', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-shard-budgets-'));
+  const mib = 1024 ** 2;
+  const modelsDir = path.join(dir, 'models');
+  const mgr = createLocalEngineManager({ dataDir: dir, homeDir: dir, maxModelBytes: 125 * mib,
+    detectEngineBinary: () => null, detectHomebrew: () => null });
+  const writeModel = async (name, size) => {
+    const filePath = path.join(modelsDir, name);
+    await fs.writeFile(filePath, 'GGUF');
+    await fs.truncate(filePath, size);
+    return filePath;
+  };
+  try {
+    await fs.mkdir(modelsDir);
+    const first = {};
+    for (const [name, count, present] of [['complete', 2, 2], ['oversized', 4, 4], ['incomplete', 2, 1]]) {
+      for (let i = 1; i <= present; i++) {
+        const filePath = await writeModel(`${name}-${String(i).padStart(5, '0')}-of-${String(count).padStart(5, '0')}.gguf`, 50 * mib);
+        if (i === 1) first[name] = filePath;
+      }
+    }
+    const single = await writeModel('single.gguf', 125 * mib);
+    const status = await mgr.getStatus();
+    assert.equal(status.ggufModels.length, 4);
+    const byPath = new Map(status.ggufModels.map(model => [model.filePath, model]));
+    assert.equal(byPath.get(first.complete).sizeBytes, 100 * mib);
+    assert.equal(byPath.get(first.complete).withinResourceBudget, true);
+    assert.equal(byPath.get(first.oversized).sizeBytes, 200 * mib);
+    assert.equal(byPath.get(first.oversized).sizeGb, 0.2);
+    assert.equal(byPath.get(first.oversized).withinResourceBudget, false);
+    assert.equal(byPath.get(single).withinResourceBudget, true);
+    assert.equal(byPath.get(first.incomplete).sizeBytes, null);
+    assert.equal(byPath.get(first.incomplete).withinResourceBudget, false);
+    assert.match(byPath.get(first.incomplete).unavailableReason, /complete model/);
+    await assert.rejects(() => mgr.start({ modelPath: first.oversized }), err => err.code === 'MODEL_RESOURCE_LIMIT');
+    await assert.rejects(() => mgr.start({ modelPath: first.incomplete }), err => err.code === 'INVALID_MODEL_SHARDS');
+    // A forced rescan updates a previously valid set when a later shard disappears.
+    await fs.rm(first.complete.replace('00001', '00002'));
+    const refreshed = await mgr.getStatus({ refresh: true });
+    assert.equal(refreshed.ggufModels.find(model => model.filePath === first.complete).withinResourceBudget, false);
+  } finally { await mgr.close(); await fs.rm(dir, { recursive: true, force: true }); }
+});
+
 test('local-engine: a newly installed executable is fingerprinted and checked before loading', async () => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-fingerprint-'));
   const binaryPath = path.join(dir, 'llama-server');
