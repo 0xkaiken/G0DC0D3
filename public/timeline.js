@@ -1002,23 +1002,43 @@ function renderTimeline(events, total, task) {
       });
     }
     if (knownFiles.size) {
+      const knownList = [...knownFiles];
+      const resolveKnownFile = (candidate) => {
+        if (!candidate) return null;
+        const clean = String(candidate).replace(/^\.\//, '');
+        if (knownFiles.has(clean)) return clean;
+        const noAt = clean.replace(/^@/, '');
+        if (knownFiles.has(noAt)) return noAt;
+        if (knownFiles.has(`@${noAt}`)) return `@${noAt}`;
+        if (knownFiles.has(`@artifacts/${noAt}`)) return `@artifacts/${noAt}`;
+        if (knownFiles.has(`artifacts/${noAt}`)) return `artifacts/${noAt}`;
+        const base = noAt.split('/').pop();
+        if (base && base.includes('.')) {
+          const tailMatches = knownList.filter(p => p === base || p.endsWith(`/${base}`));
+          if (tailMatches.length === 1) return tailMatches[0];
+        }
+        return null;
+      };
+      const isPreviewableExt = (p) => /\.(?:html?|svg|pdf|png|jpe?g|webp|gif|md|markdown)$/i.test(String(p || ''));
       const makeFileLinkBtn = (label, basePath, lineNum) => {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'inline-file-link';
         btn.dataset.openWorkspaceFile = basePath;
         if (Number.isInteger(lineNum) && lineNum > 0) btn.dataset.openWorkspaceLine = String(lineNum);
-        btn.title = lineNum ? `Open ${basePath} at line ${lineNum} in Files` : `Open ${basePath} in Files`;
+        btn.title = lineNum ? `Open ${basePath} at line ${lineNum} in Files` : (isPreviewableExt(basePath) ? `Open ${basePath} in Live Preview` : `Open ${basePath} in Files`);
         btn.textContent = label;
         return btn;
       };
       node.querySelectorAll('.message-assistant .message-body :not(pre) > code').forEach(codeEl => {
+        if (codeEl.closest('button, a')) return;
         const raw = codeEl.textContent.trim();
         const cleaned = raw.replace(/^\.\//, '');
         const lineMatch = /:L?(\d+)(?:[-–]L?\d+)?$/.exec(cleaned);
         const basePath = cleaned.replace(/:L?\d+(?:[-–]L?\d+)?$/, '');
-        if (knownFiles.has(basePath)) {
-          codeEl.replaceWith(makeFileLinkBtn(raw, basePath, lineMatch ? Number(lineMatch[1]) : null));
+        const resolved = resolveKnownFile(basePath);
+        if (resolved) {
+          codeEl.replaceWith(makeFileLinkBtn(raw, resolved, lineMatch ? Number(lineMatch[1]) : null));
         }
       });
       const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, {
@@ -1038,11 +1058,12 @@ function renderTimeline(events, total, task) {
         const frag = document.createDocumentFragment();
         while ((m = mentionRe.exec(text)) !== null) {
           const prefix = m[1];
-          const basePath = m[2].replace(/^\.\//, '');
-          if (!knownFiles.has(basePath)) continue;
+          const resolved = resolveKnownFile(`@${m[2]}`) || resolveKnownFile(m[2]);
+          if (!resolved) continue;
           changed = true;
           const start = m.index + prefix.length;
           if (start > last) frag.append(text.slice(last, start));
+          const basePath = resolved;
           const tokenLabel = m[0].slice(prefix.length);
           frag.append(makeFileLinkBtn(tokenLabel, basePath, m[3] ? Number(m[3]) : null));
           last = m.index + m[0].length;

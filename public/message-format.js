@@ -158,8 +158,33 @@ function messageLinkAt(source, start) {
     }
   }
   const suffix = /^\s*(?:(?:"([^"\n]*)"|'([^'\n]*)')\s*)?\)/.exec(tail.slice(end));
-  if (!suffix || !/^(?:https?:\/\/|mailto:)/i.test(destination) || /[\s<>\u0000-\u001f\u007f]/.test(destination)) return null;
-  return { label, image, url: destination, title: suffix[1] ?? suffix[2], end: pos + 1 + end + suffix[0].length };
+  if (!suffix || /[\s<>\u0000-\u001f\u007f]/.test(destination)) return null;
+  const linkEnd = pos + 1 + end + suffix[0].length;
+  if (/^(?:https?:\/\/|mailto:)/i.test(destination)) {
+    return { label, image, url: destination, title: suffix[1] ?? suffix[2], end: linkEnd };
+  }
+  // Support safe workspace/artifact file links emitted by models, e.g.
+  // [deck.html](@artifacts/deck.html), [app.py](./app.py#L12), [report.pdf](file:///.../report.pdf)
+  let rawFile = destination;
+  if (/^file:\/\//i.test(rawFile)) {
+    try { rawFile = decodeURIComponent(rawFile.replace(/^file:\/\//i, '')); } catch { rawFile = rawFile.replace(/^file:\/\//i, ''); }
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawFile)) return null;
+  let lineNum = null;
+  const hashLine = /#L?(\d+)(?:[-–]L?\d+)?$/.exec(rawFile);
+  if (hashLine) {
+    lineNum = Number(hashLine[1]);
+    rawFile = rawFile.slice(0, hashLine.index);
+  }
+  const colonLine = /:L?(\d+)(?:[-–]L?\d+)?$/.exec(rawFile);
+  if (!lineNum && colonLine) {
+    lineNum = Number(colonLine[1]);
+    rawFile = rawFile.slice(0, colonLine.index);
+  }
+  rawFile = rawFile.replace(/^\.\//, '');
+  if (!rawFile || rawFile.includes('..') || !/^(?:@|\/)?[A-Za-z0-9._/@-]+$/.test(rawFile)) return null;
+  if (!rawFile.includes('/') && !rawFile.includes('.')) return null;
+  return { label, image, isFileLink: true, filePath: rawFile, line: lineNum, title: suffix[1] ?? suffix[2], end: linkEnd };
 }
 
 function messageInline(text, depth = 0, inLink = false) {
@@ -195,9 +220,16 @@ function messageInline(text, depth = 0, inLink = false) {
     if (linkStart !== undefined || autoLink !== undefined) {
       const link = autoLink ? { url: autoLink.slice(1, -1), label: autoLink.slice(1, -1), end: spans.lastIndex } : messageLinkAt(source, match.index);
       if (!link || inLink) continue;
-      html += unesc(source.slice(end, match.index)) + '<a href="' + messageEscape(link.url) + '" target="_blank" rel="noopener noreferrer"' +
-        (link.title === undefined ? '' : ' title="' + messageEscape(link.title) + '"') + '>' +
-        (link.image ? 'Image: ' : '') + (autoLink ? messageEscape(link.label) : messageInline(link.label, depth + 1, true)) + '</a>';
+      if (link.isFileLink) {
+        const lineAttr = Number.isInteger(link.line) && link.line > 0 ? ` data-open-workspace-line="${link.line}"` : '';
+        const titleAttr = ` title="Open ${messageEscape(link.filePath)}"`;
+        html += unesc(source.slice(end, match.index)) + `<button type="button" class="inline-file-link" data-open-workspace-file="${messageEscape(link.filePath)}"${lineAttr}${titleAttr}>` +
+          messageInline(link.label, depth + 1, true) + '</button>';
+      } else {
+        html += unesc(source.slice(end, match.index)) + '<a href="' + messageEscape(link.url) + '" target="_blank" rel="noopener noreferrer"' +
+          (link.title === undefined ? '' : ' title="' + messageEscape(link.title) + '"') + '>' +
+          (link.image ? 'Image: ' : '') + (autoLink ? messageEscape(link.label) : messageInline(link.label, depth + 1, true)) + '</a>';
+      }
       end = spans.lastIndex = link.end;
       continue;
     }
