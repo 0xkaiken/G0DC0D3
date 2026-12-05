@@ -143,7 +143,8 @@
       const params = new URLSearchParams();
       if (queryUrl) params.set('baseUrl', queryUrl);
       if (force && !silent) params.set('refresh', '1');
-      const qs = params.size ? `?${params}` : '';
+      const query = params.toString();
+      const qs = query ? `?${query}` : '';
       const nextHw = await req(`/api/dreams/hardware${qs}`);
       if (seq !== hardwareSeq) return;
       hardwareInfo = nextHw;
@@ -301,13 +302,15 @@
               <div class="loops-gguf-row ${isLoaded ? 'is-loaded' : ''}">
                 <div class="loops-gguf-meta">
                   <strong>${esc(m.name)}</strong>
-                  <span class="loops-hw-sub">${esc(m.sizeGb)} GB · ${m.source === 'lmstudio' ? 'LM Studio folder' : 'G0DM0D3 folder'}</span>
+                  <span class="loops-hw-sub">${m.sizeGb == null ? 'Size unavailable' : `${esc(m.sizeGb)} GB`} · ${m.source === 'lmstudio' ? 'LM Studio folder' : 'G0DM0D3 folder'}</span>
                 </div>
                 ${isLoaded
                   ? '<span class="loops-pill is-ok">✓ Loaded on GPU</span>'
-                  : m.withinResourceBudget === false
-                    ? `<span class="loops-pill">Exceeds ${esc(directEngineLimitGb ?? 'local')} GB file limit</span>`
-                    : `<button type="button" class="button button-primary loops-mini-btn" data-loops-load-gguf="${esc(m.filePath)}" ${loadingGgufPath ? 'disabled' : ''}>${isLoading ? 'Loading on GPU…' : '▶ Load on GPU'}</button>`}
+                  : m.unavailableReason
+                    ? `<span class="loops-pill" title="${esc(m.unavailableReason)}">Incomplete or invalid GGUF shards</span>`
+                    : m.withinResourceBudget === false
+                      ? `<span class="loops-pill">Exceeds ${esc(directEngineLimitGb ?? 'local')} GB file limit</span>`
+                      : `<button type="button" class="button button-primary loops-mini-btn" data-loops-load-gguf="${esc(m.filePath)}" ${loadingGgufPath ? 'disabled' : ''}>${isLoading ? 'Loading on GPU…' : '▶ Load on GPU'}</button>`}
               </div>
             `;
           }).join('')}
