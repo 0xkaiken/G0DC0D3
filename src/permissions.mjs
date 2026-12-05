@@ -335,7 +335,13 @@ export function toolTarget(toolName, args = {}) {
   if (toolName === 'memory.save') return String(args.title || '');
   if (toolName === 'memory.delete') return String(args.id || '');
   if (toolName === 'memory.search' || toolName === 'task.history') return String(args.query || '');
-  if (toolName === 'artifact.render') return args.outputPath ? String(args.outputPath) : '@artifacts/';
+  if (toolName === 'artifact.render') {
+    if (!args.outputPath) return '@artifacts/';
+    const norm = String(args.outputPath).trim().replace(/\\/g, '/');
+    const segs = norm.split('/');
+    if (!norm || norm.includes('\0') || segs.includes('..')) return norm.replace(/^@artifacts\/?/, '');
+    return norm;
+  }
   if (toolName === 'ui.open') return String(args.path || args.url || '');
   return '';
 }

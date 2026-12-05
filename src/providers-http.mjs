@@ -67,14 +67,49 @@ export function decisionSchema(tools = canonicalTools) {
   };
 }
 
-function parseToolArgsJson(raw) {
+function stripTrailingCommasOutsideStrings(src) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < src.length && (src[j] === ' ' || src[j] === '\t' || src[j] === '\r' || src[j] === '\n')) j++;
+      if (j < src.length && (src[j] === '}' || src[j] === ']')) {
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+export function parseToolArgsJson(raw) {
   if (typeof raw !== 'string') return raw ?? {};
   const trimmed = raw.trim();
   if (!trimmed) return {};
   try { return JSON.parse(trimmed); } catch {}
-  // Salvage harmless local-model quirks: surrounding code fences or trailing commas before } / ].
+  // Salvage harmless local-model quirks: surrounding code fences or trailing commas OUTSIDE quoted strings.
   const unfenced = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
-  const noTrailingComma = unfenced.replace(/,\s*([}\]])/g, '$1');
+  try { return JSON.parse(unfenced); } catch {}
+  const noTrailingComma = stripTrailingCommasOutsideStrings(unfenced);
   return JSON.parse(noTrailingComma);
 }
 
@@ -1719,7 +1754,7 @@ export class HttpProvider {
       const apiEffort = profile.reasoningCap === 'low' ? 'low' : profile.reasoningCap === 'medium' ? 'medium' : baseApiEffort;
       if (this.protocol === 'openai-responses' && !body.reasoning) {
         body.reasoning = { effort: apiEffort, summary: 'auto' };
-      } else if (this.protocol === 'anthropic' && !body.thinking && (taskEffort === 'high' || taskEffort === 'max') && !prefillMeta?.rawPrefill && maxOutputTokens >= 4096) {
+      } else if (this.protocol === 'anthropic' && !body.thinking && (taskEffort === 'high' || taskEffort === 'max') && !prefillMeta?.rawPrefill && maxOutputTokens >= 4096 && (!nativeReplay || nativeReplay.allToolTurnsHaveSignedThinking !== false)) {
         const budget = taskEffort === 'max'
           ? Math.min(24576, Math.floor(maxOutputTokens * 0.6))
           : Math.min(8192, Math.floor(maxOutputTokens * 0.4));
@@ -1828,7 +1863,7 @@ export class HttpProvider {
     }
     if(body.stream&&response.ok&&response.body&&!(response.headers?.get('content-type')||'').toLowerCase().includes('application/json')) {
       let text='',thinking='',refusal=false,incomplete=false,outputLimited=false,usage=null,modelId=this.model,lineBuf='',bytes=0,currentEvent='',streamError=null;
-      let calls=[];
+      let calls=[],thinkingBlocks=[];
       const decoder=new TextDecoder();
       let lastDraftEmitAt=0;
       const extractDraftTarget=(raw)=>{
@@ -1897,13 +1932,25 @@ export class HttpProvider {
               blocks.set(idx,{type:'text'});
               if(typeof cb.text==='string'&&cb.text){text+=cb.text;try{onDelta({type:'text',text:cb.text});}catch{}}
             } else if(cb.type==='thinking') {
-              blocks.set(idx,{type:'thinking'});
-              if(typeof cb.thinking==='string'&&cb.thinking){thinking=appendThinking(thinking,cb.thinking);try{onDelta({type:'thinking',text:cb.thinking});}catch{}}
+              const initThink = typeof cb.thinking==='string'?cb.thinking:'';
+              const initSig = typeof cb.signature==='string'?cb.signature:'';
+              blocks.set(idx,{type:'thinking',thinking:initThink,signature:initSig});
+              if(initThink){thinking=appendThinking(thinking,initThink);try{onDelta({type:'thinking',text:initThink});}catch{}}
+            } else if(cb.type==='redacted_thinking') {
+              blocks.set(idx,{type:'redacted_thinking',data:typeof cb.data==='string'?cb.data:''});
             }
           } else if(type==='content_block_delta') {
             const idx=parsed.index,d=parsed.delta||{};
             if(d.type==='text_delta'&&typeof d.text==='string'&&d.text){text+=d.text;try{onDelta({type:'text',text:d.text});}catch{}}
-            else if(d.type==='thinking_delta'&&typeof d.thinking==='string'&&d.thinking){thinking=appendThinking(thinking,d.thinking);try{onDelta({type:'thinking',text:d.thinking});}catch{}}
+            else if(d.type==='thinking_delta'&&typeof d.thinking==='string'&&d.thinking){
+              if(!blocks.has(idx))blocks.set(idx,{type:'thinking',thinking:'',signature:''});
+              blocks.get(idx).thinking+=d.thinking;
+              thinking=appendThinking(thinking,d.thinking);try{onDelta({type:'thinking',text:d.thinking});}catch{}
+            }
+            else if(d.type==='signature_delta'&&typeof d.signature==='string'&&d.signature){
+              if(!blocks.has(idx))blocks.set(idx,{type:'thinking',thinking:'',signature:''});
+              blocks.get(idx).signature+=d.signature;
+            }
             else if(d.type==='input_json_delta'&&typeof d.partial_json==='string') {
               if(!blocks.has(idx))blocks.set(idx,{type:'tool_use',id:'',name:'',inputJson:'',inputObj:null});
               const blk=blocks.get(idx);
@@ -1945,7 +1992,13 @@ export class HttpProvider {
         if(!messageStopped||!stopReason) {
           return {type:'error',code:'provider_incomplete',message:'Anthropic stream ended before message_stop and a stop reason; no tool calls were executed.',retryable:true,usage:usage||null,model:modelId,...formatThinking(thinking)};
         }
-        calls=[...blocks.entries()].sort((a,b)=>a[0]-b[0]).filter(([,b])=>b.type==='tool_use').map(([,b])=>({id:b.id,name:b.name,arguments:b.inputJson.trim()?b.inputJson:(b.inputObj||{})}));
+        const sortedBlocks=[...blocks.entries()].sort((a,b)=>a[0]-b[0]).map(([,b])=>b);
+        calls=sortedBlocks.filter(b=>b.type==='tool_use').map(b=>({id:b.id,name:b.name,arguments:b.inputJson.trim()?b.inputJson:(b.inputObj||{})}));
+        thinkingBlocks=sortedBlocks
+          .filter(b=>b.type==='thinking'||b.type==='redacted_thinking')
+          .map(b=>b.type==='redacted_thinking'
+            ? {type:'redacted_thinking',data:b.data||''}
+            : {type:'thinking',thinking:b.thinking||'',...(b.signature?{signature:b.signature}:{})});
         refusal=stopReason==='refusal';
         incomplete=outputLimited=stopReason==='max_tokens';
       } else if(this.protocol==='openai-responses') {
@@ -2161,7 +2214,7 @@ export class HttpProvider {
         refusal||=isRefusalFinishReason(finishReason);
         incomplete=outputLimited=finishReason==='length';
       }
-      const meta={usage:usage||null,model:modelId,...formatThinking(thinking)};
+      const meta={usage:usage||null,model:modelId,...formatThinking(thinking),...(thinkingBlocks.length?{thinkingBlocks}:{})};
       if(refusal)return {type:'message',text:text||'The provider declined to continue.',finish:'refusal',...meta};
       // Preserve long-form visible text on output truncation so Runtime can seamlessly auto-continue instead of discarding work.
       if(incomplete&&outputLimited&&!calls.length&&text.trim()) {
@@ -2170,10 +2223,7 @@ export class HttpProvider {
       }
       if(incomplete)return {type:'error',code:outputLimited?'output_limit':'provider_incomplete',message:outputLimited&&thinking&&!calls.length?'Provider spent its output token limit on internal reasoning before returning visible text.':'Provider output was incomplete; no tool calls from this response were executed.',retryable:true,...(outputLimited&&thinking&&!calls.length?{exhaustedReasoning:true}:{}),...meta};
       if(!calls.length&&!text.trim()) {
-        if (thinking && tools.length && this.tier === 'local') {
-          const salvagedFromThink = extractTextToolCalls(thinking, aliases, tools);
-          if (salvagedFromThink.length) return { type: 'tool', calls: salvagedFromThink, ...meta };
-        }
+        // Never extract or execute tool calls from internal reasoning; recover by requesting a valid tool response.
         if (thinking && thinking.trim()) {
           return { type: 'error', code: 'output_limit', exhaustedReasoning: true, retryable: true, message: 'Provider stopped after internal reasoning without returning visible text or tool calls.', ...meta };
         }
@@ -2202,10 +2252,19 @@ export class HttpProvider {
       return {type:'error',code:errCode,...(isSafety403?{kind:'refusal'}:{}),httpStatus:response.status,message:message.slice(0,1000),retryable,...(retryAfterMs===undefined?{}:{retryAfterMs})};
     }
     if(!data||typeof data!=='object'||Array.isArray(data))throw Object.assign(new Error('Provider returned a malformed response object'),{code:'tool_protocol'});
-    let calls=[],text='',thinking='',refusal=false,incomplete=false,outputLimited=false;
+    let calls=[],text='',thinking='',thinkingBlocks=[],refusal=false,incomplete=false,outputLimited=false;
     if(this.protocol==='anthropic') {
       if(!Array.isArray(data.content))throw Object.assign(new Error('Anthropic response omitted content blocks'),{code:'tool_protocol'});
-      for(const b of data.content||[]) {if(b.type==='tool_use')calls.push({id:b.id,name:b.name,arguments:b.input});else if(b.type==='text')text+=b.text;else if(b.type==='thinking'&&typeof b.thinking==='string')thinking=appendThinking(thinking,b.thinking);}
+      for(const b of data.content||[]) {
+        if(b.type==='tool_use')calls.push({id:b.id,name:b.name,arguments:b.input});
+        else if(b.type==='text')text+=b.text;
+        else if(b.type==='thinking'&&typeof b.thinking==='string'){
+          thinking=appendThinking(thinking,b.thinking);
+          thinkingBlocks.push({type:'thinking',thinking:b.thinking,...(typeof b.signature==='string'&&b.signature?{signature:b.signature}:{})});
+        } else if(b.type==='redacted_thinking'&&typeof b.data==='string'){
+          thinkingBlocks.push({type:'redacted_thinking',data:b.data});
+        }
+      }
       refusal=data.stop_reason==='refusal';
       incomplete=outputLimited=data.stop_reason==='max_tokens';
     } else if(this.protocol==='openai-responses') {
@@ -2243,7 +2302,7 @@ export class HttpProvider {
         ...(c.thought_signature?{thought_signature:c.thought_signature}:{}),
       }));
     }
-    const meta={usage:data.usage||null,model:data.model||this.model,...formatThinking(thinking)};
+    const meta={usage:data.usage||null,model:data.model||this.model,...formatThinking(thinking),...(thinkingBlocks.length?{thinkingBlocks}:{})};
     // A refusal or truncated tool batch must never accidentally execute partial tool calls.
     if(refusal)return {type:'message',text:text||'The provider declined to continue.',finish:'refusal',...meta};
     if(incomplete&&outputLimited&&!calls.length&&text.trim()) {
