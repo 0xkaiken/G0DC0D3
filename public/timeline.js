@@ -744,7 +744,9 @@ function renderTimeline(events, total, task) {
         ? 'Verifying changes & tests'
         : streamToolName
           ? toolPhaseLabel(streamToolName).replace(/…$/, '')
-          : streamTaskId === task.id && streamText
+          : streamTaskId === task.id && typeof streamDraftTool === 'object' && streamDraftTool?.name
+            ? (typeof formatDraftToolPhase === 'function' ? formatDraftToolPhase(streamDraftTool) : `Preparing ${streamDraftTool.name}`)
+            : streamTaskId === task.id && streamText
             ? 'Responding'
             : streamTaskId === task.id && streamThinkingActive
               ? 'Thinking'

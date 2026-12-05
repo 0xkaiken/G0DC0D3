@@ -1997,8 +1997,13 @@ export class HttpProvider {
         incomplete=respStatus==='incomplete';
         outputLimited=incomplete&&incompleteDetails?.reason==='max_output_tokens';
       } else {
-        let finishReason=null,lastTcIdx=0;
+        let finishReason=null,lastTcIdx=0,lastDraftEmitAt=0;
         const toolCallAccum=new Map();
+        const extractDraftTarget=(raw)=>{
+          if(typeof raw!=='string'||raw.length<6)return '';
+          const m=raw.slice(0,500).match(/"(?:path|command|query|url)"\s*:\s*"([^"\\]{1,120})/);
+          return m?m[1]:'';
+        };
         const emitThinkDelta = (chunk) => {
           if (!chunk) return;
           thinking = appendThinking(thinking, chunk);
@@ -2058,6 +2063,12 @@ export class HttpProvider {
             }
             if(tc.function?.name)a.name+=tc.function.name;
             if(tc.function?.arguments!=null)a.arguments+=typeof tc.function.arguments==='string'?tc.function.arguments:JSON.stringify(tc.function.arguments);
+            const nowDraft=Date.now();
+            if(a.name && (lastDraftEmitAt===0 || nowDraft-lastDraftEmitAt>=280)){
+              lastDraftEmitAt=nowDraft;
+              const canonName=aliases.reverse.get(a.name)||a.name;
+              try { onDelta({type:'tool.drafting',name:canonName,chars:a.arguments.length,target:extractDraftTarget(a.arguments)}); } catch {}
+            }
           }
         };
         for await(const chunk of iterateWithIdleTimeout(response.body)) {

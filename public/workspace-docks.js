@@ -1632,6 +1632,25 @@ let streamThinkingPinned = true;
 let streamThinkingStartedAt = 0;
 let streamThinkingEndedAt = 0;
 let streamThinkingAutoCollapsed = false;
+let streamDraftTool = null;
+
+function formatDraftToolPhase(draft) {
+  if (!draft?.name) return '';
+  const verbMap = {
+    'repo.write': 'Writing',
+    'repo.patch': 'Editing',
+    'repo.read': 'Reading',
+    'process.run': 'Preparing command',
+    'web.search': 'Preparing search',
+    'web.fetch': 'Fetching URL',
+    'artifact.render': 'Preparing render',
+  };
+  const verb = verbMap[draft.name] || `Preparing ${draft.name}`;
+  const tgt = draft.target ? ` ${draft.target.split('/').slice(-2).join('/')}` : '';
+  const chars = Number(draft.chars || 0);
+  const size = chars >= 1000 ? ` · ${(chars / 1000).toFixed(1)}k chars` : (chars >= 80 ? ` · ${chars} chars` : '');
+  return `${verb}${tgt}${size}`;
+}
 
 function formatLiveThinkingLabel(isActivelyThinking) {
   if (isActivelyThinking) return 'Thinking';
@@ -1963,6 +1982,7 @@ function manageStream(task) {
             streamText = '';
             streamThinkingActive = false;
             streamToolName = '';
+            streamDraftTool = null;
             streamTextStartedAt = 0;
             updateLiveStreamSlot();
             syncEnginePresence(selectedData?.task || task);
@@ -1979,6 +1999,7 @@ function manageStream(task) {
             }
             streamThinking += delta.text;
             streamToolName = '';
+            streamDraftTool = null;
             const liveHead = $('#live-rail-core > .live-work-head');
             if (liveHead && liveHead.dataset.phase !== 'thinking') liveHead.dataset.phase = 'thinking';
             scheduleStreamFlush();
@@ -2040,12 +2061,24 @@ function manageStream(task) {
             streamThinkingActive = false;
             streamText += delta.text;
             streamToolName = '';
+            streamDraftTool = null;
             const liveHead = $('#live-rail-core > .live-work-head');
             if (liveHead && liveHead.dataset.phase !== 'responding') liveHead.dataset.phase = 'responding';
             scheduleStreamFlush();
             syncEnginePresence(selectedData?.task || task);
+          } else if (delta.type === 'tool.drafting' && delta.name) {
+            if (streamThinkingStartedAt && !streamThinkingEndedAt) streamThinkingEndedAt = Date.now();
+            streamThinkingActive = false;
+            streamDraftTool = { name: delta.name, chars: Number(delta.chars || 0), target: String(delta.target || '') };
+            scheduleStreamFlush();
+            const liveHead = $('#live-rail-core > .live-work-head');
+            if (liveHead && liveHead.dataset.phase !== 'tool') liveHead.dataset.phase = 'tool';
+            const phaseEl = $('.activity-phase-text') || $('.activity-label');
+            const label = formatDraftToolPhase(streamDraftTool);
+            if (phaseEl && label && phaseEl.textContent !== label) phaseEl.textContent = label;
           } else if (delta.type === 'tool.start') {
             streamToolName = delta.name || '';
+            streamDraftTool = null;
             streamText = '';
             streamThinkingActive = false;
             streamTextStartedAt = 0;
