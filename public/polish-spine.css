@@ -2106,7 +2106,26 @@ body[data-app-mode="godmode"] #composer-permissions {
   margin-left: 0;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-dots {
-  transform: none;
+  transform: translateY(-1px);
+}
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta {
+  transform: translateY(0.5px);
+}
+.thinking-live-headline {
+  display: inline-block;
+  max-width: min(360px, 42vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: .76rem;
+  font-weight: 450;
+  opacity: .86;
+  line-height: 1;
+}
+.thinking-live-headline.hidden,
+details[open] > .thinking-summary .thinking-live-headline {
+  display: none;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-body {
   border-top: 0;

@@ -106,6 +106,18 @@ plutil -lint native/G0DM0D3.entitlements
 plutil -lint native/node.entitlements
 
 sign_identity="${G0D_CODESIGN_IDENTITY:--}"
+require_signed="${G0D_REQUIRE_SIGNED_RELEASE:-0}"
+if [ "$require_signed" = "1" ]; then
+  if [ -z "$sign_identity" ] || [ "$sign_identity" = "-" ]; then
+    echo "ERROR: G0D_REQUIRE_SIGNED_RELEASE=1 requires a Developer ID Application signing identity (refusing ad-hoc fallback)." >&2
+    exit 1
+  fi
+  has_notary_profile="${G0D_NOTARY_KEYCHAIN_PROFILE:-}"
+  if [ -z "$has_notary_profile" ] && { [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ] || [ -z "${APPLE_APP_PASSWORD:-}" ]; }; then
+    echo "ERROR: G0D_REQUIRE_SIGNED_RELEASE=1 requires Apple notarization credentials (G0D_NOTARY_KEYCHAIN_PROFILE or APPLE_ID + APPLE_TEAM_ID + APPLE_APP_PASSWORD)." >&2
+    exit 1
+  fi
+fi
 timestamp_flag=""
 if [ "$sign_identity" != "-" ]; then
   timestamp_flag="--timestamp"
@@ -117,6 +129,15 @@ codesign --force --options runtime $timestamp_flag --entitlements native/node.en
 # shellcheck disable=SC2086
 codesign --force --options runtime $timestamp_flag --entitlements native/G0DM0D3.entitlements --sign "$sign_identity" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
+if [ "$sign_identity" != "-" ]; then
+  sig_info="$(codesign -dvv "$app" 2>&1)"
+  echo "$sig_info" | grep -q "Authority=Developer ID Application:" || { echo "ERROR: $app is not signed with a Developer ID Application certificate." >&2; echo "$sig_info" >&2; exit 1; }
+  echo "$sig_info" | grep -Eq "^TeamIdentifier=[A-Z0-9]{10}$" || { echo "ERROR: $app is missing a valid TeamIdentifier." >&2; echo "$sig_info" >&2; exit 1; }
+  if echo "$sig_info" | grep -q "Signature=adhoc"; then
+    echo "ERROR: $app has an ad-hoc signature." >&2
+    exit 1
+  fi
+fi
 touch "$app"
 
 # Create compressed drag-to-Applications DMG
@@ -129,20 +150,25 @@ hdiutil create -volname "G0DM0D3" -srcfolder "$dmg_root" -ov -format UDZO "$dmg"
 
 if [ "$sign_identity" != "-" ]; then
   codesign --force --timestamp --sign "$sign_identity" "$dmg"
+  codesign --verify --verbose=2 "$dmg"
 fi
 
-# Optional Apple notarization & stapling when Developer ID credentials are present
+# Apple notarization & stapling (mandatory when G0D_REQUIRE_SIGNED_RELEASE=1)
 if [ "$sign_identity" != "-" ]; then
   if [ -n "${G0D_NOTARY_KEYCHAIN_PROFILE:-}" ]; then
     echo "Submitting $dmg for Apple notarization (profile: $G0D_NOTARY_KEYCHAIN_PROFILE)..."
     xcrun notarytool submit "$dmg" --keychain-profile "$G0D_NOTARY_KEYCHAIN_PROFILE" --wait
     xcrun stapler staple "$dmg"
     xcrun stapler validate "$dmg"
+    spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg"
+    spctl --assess --type execute --verbose=4 "$app"
   elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
     echo "Submitting $dmg for Apple notarization..."
     xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
     xcrun stapler staple "$dmg"
     xcrun stapler validate "$dmg"
+    spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg"
+    spctl --assess --type execute --verbose=4 "$app"
   fi
 fi
 

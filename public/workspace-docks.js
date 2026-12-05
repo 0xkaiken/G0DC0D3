@@ -1520,6 +1520,54 @@ function renderStreamTextMarkup(text) {
   return `<div class="message-body"><div class="stream-md-body">${formatMessageBody(text, true, { cache: false })}<span class="stream-cursor" aria-hidden="true"></span></div></div>`;
 }
 
+let lastThinkingHeadline = '';
+let lastThinkingHeadlineAt = 0;
+
+function extractLiveThinkingHeadline(rawThinking) {
+  const s = String(rawThinking || '').trim();
+  if (s.length < 24) return '';
+  const tail = s.slice(-1800);
+  // 1. Prefer the latest bold heading (**Analyzing X** / **Step 2: ...**)
+  const bolds = [...tail.matchAll(/\*\*([^*\n]{6,72})\*\*/g)];
+  if (bolds.length) {
+    const clean = bolds[bolds.length - 1][1].replace(/[:.;,\s]+$/, '').trim();
+    if (clean.length >= 5) return clean.length > 56 ? clean.slice(0, 55).trimEnd() + '…' : clean;
+  }
+  // 2. Next prefer the latest markdown heading or numbered step line
+  const lines = tail.split('\n').map(l => l.trim()).filter(l => l.length >= 6 && !l.startsWith('```') && !l.startsWith('{') && !l.startsWith('<'));
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 14); i--) {
+    const m = lines[i].match(/^(?:#{1,4}\s+|(?:Step\s+\d+[:.-]\s*|\d+[.)]\s+))(.{6,72})$/i);
+    if (m) {
+      const clean = m[1].replace(/[*`]+/g, '').replace(/[:.;,\s]+$/, '').trim();
+      if (clean.length >= 6) return clean.length > 56 ? clean.slice(0, 55).trimEnd() + '…' : clean;
+    }
+  }
+  // 3. Fallback: latest complete prose clause (strip filler openers)
+  const sentences = tail.replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').split(/(?<=[.!?])\s+/).filter(Boolean);
+  for (let i = sentences.length - 1; i >= Math.max(0, sentences.length - 5); i--) {
+    const cleaned = sentences[i]
+      .replace(/^(?:Okay|Alright|Wait|Hmm|Now|So|Actually|Let'?s see|Let me|I should|I need to|First|Next|Then)[,:\s]+/i, '')
+      .replace(/[*`]+/g, '')
+      .trim();
+    if (cleaned.length >= 12) {
+      return cleaned.length > 56 ? cleaned.slice(0, 55).trimEnd() + '…' : cleaned;
+    }
+  }
+  return '';
+}
+
+function liveThinkingHeadlineThrottled(rawThinking, isActivelyThinking) {
+  if (!isActivelyThinking) { lastThinkingHeadline = ''; return ''; }
+  const now = Date.now();
+  if (lastThinkingHeadline && now - lastThinkingHeadlineAt < 1400) return lastThinkingHeadline;
+  const next = extractLiveThinkingHeadline(rawThinking);
+  if (next) {
+    lastThinkingHeadline = next;
+    lastThinkingHeadlineAt = now;
+  }
+  return lastThinkingHeadline;
+}
+
 function formatLiveThinkingMeta(thinkingText, isActivelyThinking, isOpen) {
   const len = String(thinkingText || '').length;
   const size = len >= 1000 ? `${(len / 1000).toFixed(1)}k chars` : `${len} chars`;
@@ -1609,7 +1657,8 @@ function buildLiveReasoningHtml(openDetails = null) {
   const label = isActivelyThinking
     ? 'Thinking'
     : (thinkSecs >= 60 ? `Thought for ${Math.floor(thinkSecs / 60)}m ${thinkSecs % 60}s` : (thinkSecs >= 1 ? `Thought for ${thinkSecs}s` : 'Thought'));
-  return `<details class="thinking-block thinking-live thinking-embedded${isActivelyThinking ? ' is-streaming' : ''}${tallCls}" data-disclosure="${escapeHTML(liveKey)}" ${isOpen ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span class="thinking-label">${escapeHTML(label)}</span>${isActivelyThinking ? '<span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>' : ''}<span class="thinking-meta">${escapeHTML(formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen) + segSuffix)}</span>${isActivelyThinking && !isOpen ? '<span class="thinking-hover-hint">· click to view</span>' : ''}<button type="button" class="thinking-follow-btn${followCls}" data-thinking-follow title="Scroll back to live thinking tokens">↓ Live</button><button type="button" class="thinking-expand-btn" data-expand-thinking aria-pressed="${streamThinkingTall ? 'true' : 'false'}" title="${streamThinkingTall ? 'Restore thinking box height' : 'Expand thinking box height'}" aria-label="${streamThinkingTall ? 'Restore thinking box height' : 'Expand thinking box height'}">${streamThinkingTall ? '⤡' : '⤢'}</button></summary><pre class="thinking-body stream-thinking-body" tabindex="0" role="region" aria-label="Live model reasoning">${escapeHTML(streamThinking)}</pre></details>`;
+  const liveHeadline = isActivelyThinking && !isOpen ? liveThinkingHeadlineThrottled(streamThinking, isActivelyThinking) : '';
+  return `<details class="thinking-block thinking-live thinking-embedded${isActivelyThinking ? ' is-streaming' : ''}${tallCls}" data-disclosure="${escapeHTML(liveKey)}" ${isOpen ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span class="thinking-label">${escapeHTML(label)}</span>${isActivelyThinking ? '<span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>' : ''}<span class="thinking-live-headline${liveHeadline ? '' : ' hidden'}">${escapeHTML(liveHeadline)}</span><span class="thinking-meta">${escapeHTML(formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen) + segSuffix)}</span>${isActivelyThinking && !isOpen ? '<span class="thinking-hover-hint">· click to view</span>' : ''}<button type="button" class="thinking-follow-btn${followCls}" data-thinking-follow title="Scroll back to live thinking tokens">↓ Live</button><button type="button" class="thinking-expand-btn" data-expand-thinking aria-pressed="${streamThinkingTall ? 'true' : 'false'}" title="${streamThinkingTall ? 'Restore thinking box height' : 'Expand thinking box height'}" aria-label="${streamThinkingTall ? 'Restore thinking box height' : 'Expand thinking box height'}">${streamThinkingTall ? '⤡' : '⤢'}</button></summary><pre class="thinking-body stream-thinking-body" tabindex="0" role="region" aria-label="Live model reasoning">${escapeHTML(streamThinking)}</pre></details>`;
 }
 
 function buildStreamPreviewHtml(openDetails = null, { includeThinking = false } = {}) {
@@ -1696,6 +1745,12 @@ function updateLiveStreamSlot() {
           } else if (!isActivelyThinking && dotsEl) {
             dotsEl.remove();
           }
+          const headlineEl = $('.thinking-live-headline', liveDetails);
+          if (headlineEl) {
+            const hl = isActivelyThinking && !isOpen ? liveThinkingHeadlineThrottled(streamThinking, isActivelyThinking) : '';
+            headlineEl.textContent = hl;
+            headlineEl.classList.toggle('hidden', !hl);
+          }
           const metaEl = $('.thinking-meta', liveDetails);
           if (metaEl) metaEl.textContent = formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen) + segSuffix;
           const followBtn = $('[data-thinking-follow]', liveDetails);
@@ -1757,6 +1812,12 @@ function updateLiveStreamSlot() {
           }
           if (liveDetails) {
             liveDetails.classList.toggle('is-streaming', isActivelyThinking);
+            const headlineEl = $('.thinking-live-headline', liveDetails);
+            if (headlineEl) {
+              const hl = isActivelyThinking && !isOpen ? liveThinkingHeadlineThrottled(streamThinking, isActivelyThinking) : '';
+              headlineEl.textContent = hl;
+              headlineEl.classList.toggle('hidden', !hl);
+            }
             const metaEl = $('.thinking-meta', liveDetails);
             if (metaEl) metaEl.textContent = formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen);
             const followBtn = $('[data-thinking-follow]', liveDetails);
