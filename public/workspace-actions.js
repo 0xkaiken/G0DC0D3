@@ -2383,7 +2383,10 @@ document.addEventListener('toggle', event => {
     if (metaEl) metaEl.textContent = formatLiveThinkingMeta(streamThinking, isActivelyThinking, el.open) + segSuffix;
     if (el.open) {
       const body = $('.stream-thinking-body', el);
-      if (body) body.scrollTop = body.scrollHeight;
+      if (body) {
+        if (body.textContent !== streamThinking) body.textContent = streamThinking;
+        body.scrollTop = body.scrollHeight;
+      }
     }
   }
 }, true);

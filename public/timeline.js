@@ -740,19 +740,21 @@ function renderTimeline(events, total, task) {
     const activeProvLabel = providerById(task.providerId)?.label || task.providerId || '';
     const phase = task.answerRace
       ? (events.findLast(e => e.type === 'race.dispatched')?.data.stage === 'grade' ? 'Grading parallel drafts' : `Drafting with ${task.answerRace.models?.length || 2} Conclave writers`)
-      : recent?.type === 'routing.auto_continued'
-        ? 'Continuing output'
-        : task.status === 'verifying'
-          ? 'Verifying changes & tests'
-          : streamToolName
-            ? toolPhaseLabel(streamToolName).replace(/…$/, '')
-            : recent?.type === 'tool.started'
-              ? toolPhaseLabel(recent.data?.name || 'tool').replace(/…$/, '')
-              : streamTaskId === task.id && streamText
-                ? 'Responding'
-              : task.status === 'recovering'
-                ? `Recovering${activeProvLabel ? ` · ${activeProvLabel}` : ''}`
-                : 'Thinking';
+      : task.status === 'verifying'
+        ? 'Verifying changes & tests'
+        : streamToolName
+          ? toolPhaseLabel(streamToolName).replace(/…$/, '')
+          : streamTaskId === task.id && streamText
+            ? 'Responding'
+            : streamTaskId === task.id && streamThinkingActive
+              ? 'Thinking'
+              : recent?.type === 'routing.auto_continued'
+                ? 'Continuing output'
+                : recent?.type === 'tool.started'
+                  ? toolPhaseLabel(recent.data?.name || 'tool').replace(/…$/, '')
+                  : task.status === 'recovering'
+                    ? `Recovering${activeProvLabel ? ` · ${activeProvLabel}` : ''}`
+                    : 'Thinking';
 
     // Note: pinned #todo-strip right above the composer already displays Plan progress; keep Live Rail focused on steps.
     const planHtml = '';
@@ -883,7 +885,7 @@ function renderTimeline(events, total, task) {
     const turnAnchorTime = liveTurnAnchor(task, fullTurnEvents, existingElapsedEl);
     const elapsedSec = Math.max(0, Math.floor((Date.now() - turnAnchorTime) / 1000));
     const elapsedLabel = elapsedSec >= 60 ? `${Math.floor(elapsedSec / 60)}m ${elapsedSec % 60}s` : `${elapsedSec}s`;
-    const phaseKind = phase === 'Thinking' ? 'thinking' : (phase === 'Responding' ? 'responding' : 'tool');
+    const phaseKind = (phase === 'Thinking' || phase === 'Continuing output') ? 'thinking' : (phase === 'Responding' ? 'responding' : 'tool');
     const liveCoreHtml = `<div class="live-work-head" data-phase="${phaseKind}"><span class="spinner" aria-hidden="true"></span><span class="activity-label"><span class="activity-phase-text is-shimmer">${escapeHTML(phase)}</span>${latestStepInline}</span><div class="live-rail-head-right">${recoveryChipHtml}${stepCountChip}<span class="live-work-elapsed" data-conversation-turn="${escapeHTML(`${task.id}:${task.contractVersion || 1}`)}" data-turn-started="${escapeHTML(String(turnAnchorTime))}">${escapeHTML(elapsedLabel)}</span><button type="button" class="button button-quiet live-viz-btn" data-open-visualizer="1" aria-label="Visualize live activity" title="Generate a live visual dashboard for what the agent is doing (/visualize)"><span aria-hidden="true">◈</span></button></div></div>${thoughtTickerHtml}${workersHtml}${planHtml}${trailHtml}`;
     messages.__liveCoreHtml = liveCoreHtml;
     messages.__liveActive = true;
