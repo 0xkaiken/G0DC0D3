@@ -990,9 +990,9 @@ export class Runtime {
       return current;
     });
     const routing = task.routing, primary = routing.primaryId || task.providers[0];
-    // Sticky refusal/stall/timeout failover: once we switched away from a declining, stalled, or timed-out model and the new model is making progress, stick with it!
+    // Sticky refusal/stall/fast-timeout failover: once we switched away from a declining, stalled, or fast-mode timed-out model and the new model is making progress, stick with it!
     const refusalExcursion = ['content_restriction', 'refusal', 'stalled'].includes(routing.excursion?.category)
-      || routing.excursion?.reason === 'PROVIDER_TIMEOUT'
+      || (routing.excursion?.reason === 'PROVIDER_TIMEOUT' && String(task.effort || '').toLowerCase() === 'fast')
       || (Array.isArray(routing.declinedProviders) && routing.declinedProviders.includes(primary));
     if (task.policy.stickyOnRefusal !== false && refusalExcursion) return;
     if (task.policy.mode !== 'adaptive' || task.policy.returnToPrimary === false || routing.primaryReturnUsed || providerId === primary || routing.excursion?.providerId !== providerId) return;

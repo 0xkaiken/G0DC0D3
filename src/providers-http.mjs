@@ -1745,7 +1745,7 @@ export class HttpProvider {
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
     // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body/chat_template_kwargs/enable_thinking/reasoning_budget was rejected.
-    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.cache_prompt !== undefined || body.reasoning_effort === 'none')) {
+    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.reasoning_effort === 'none')) {
       await response.body?.cancel?.().catch(() => {});
       const softBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete softBody.chat_template_kwargs;
