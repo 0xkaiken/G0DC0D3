@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { createLocalEngineManager, scanLocalGgufModels } from '../src/local-engine.mjs';
+import { getLocalInferenceSettings } from '../src/local-inference-policy.mjs';
 import { createApp } from '../src/server.mjs';
 
 test('local-engine: scanLocalGgufModels finds LM Studio & G0DM0D3 GGUFs and skips mmproj & secondary shards', async () => {
@@ -29,6 +31,171 @@ test('local-engine: scanLocalGgufModels finds LM Studio & G0DM0D3 GGUFs and skip
     assert.equal(found.find(m => m.fileName === 'DeepSeek-R1-8B.gguf')?.source, 'g0dm0d3');
   } finally {
     await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('local-engine: discovery is bounded, file budgets and disabled state are enforced', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-boundaries-'));
+  let enabled = true;
+  const modelPath = path.join(dir, 'models', 'oversized.gguf');
+  const mgr = createLocalEngineManager({
+    dataDir: dir,
+    homeDir: dir,
+    maxModelBytes: 64,
+    getEnabled: () => enabled,
+  });
+  try {
+    const empty = await mgr.getStatus();
+    assert.equal(empty.enabled, true);
+    assert.equal(empty.limits.maxModelBytes, 64);
+    assert.equal(empty.limits.maxLoadedModels, 1);
+
+    await fs.mkdir(path.dirname(modelPath), { recursive: true });
+    await fs.writeFile(modelPath, Buffer.alloc(64));
+    await fs.truncate(modelPath, 50 * 1024 * 1024);
+    // A forced rescan discovers the file once; ordinary status uses that cache.
+    assert.equal((await mgr.getStatus()).ggufModels.length, 0);
+    const available = await mgr.getStatus({ refresh: true });
+    assert.equal(available.ggufModels.length, 1);
+    assert.equal(available.ggufModels[0].withinResourceBudget, false);
+    assert.equal((await mgr.getStatus()).ggufModels.length, 1);
+    await assert.rejects(() => mgr.start({ modelPath }), err => err.code === 'MODEL_RESOURCE_LIMIT');
+
+    const firstShard = path.join(path.dirname(modelPath), 'split-00001-of-00002.gguf');
+    await fs.writeFile(firstShard, Buffer.alloc(40));
+    await assert.rejects(() => mgr.start({ modelPath: firstShard }), err => err.code === 'INVALID_MODEL_SHARDS');
+    await fs.writeFile(firstShard.replace('00001', '00002'), Buffer.alloc(40));
+    await assert.rejects(() => mgr.start({ modelPath: firstShard }), err => err.code === 'MODEL_RESOURCE_LIMIT');
+
+    enabled = false;
+    const disabled = await mgr.getStatus({ refresh: true });
+    assert.equal(disabled.enabled, false);
+    assert.equal(disabled.ggufModels.length, 0);
+    assert.equal(disabled.limits.maxModelBytes, 64);
+    await assert.rejects(() => mgr.start({ modelPath }), err => err.code === 'LOCAL_INFERENCE_DISABLED');
+    await assert.rejects(() => mgr.startHuggingFace({ ref: 'example/test-GGUF' }), err => err.code === 'LOCAL_INFERENCE_DISABLED');
+    await assert.rejects(() => mgr.installEngine(), err => err.code === 'LOCAL_INFERENCE_DISABLED');
+  } finally {
+    await mgr.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('local-engine: a newly installed executable is fingerprinted and checked before loading', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-fingerprint-'));
+  const binaryPath = path.join(dir, 'llama-server');
+  const modelPath = path.join(dir, 'models', 'small.gguf');
+  const installed = Buffer.from('installed-direct-inference-binary');
+  let binaryAvailable = false;
+  const mgr = createLocalEngineManager({
+    dataDir: dir,
+    homeDir: dir,
+    maxModelBytes: 512,
+    env: { G0D_LLAMA_SERVER: binaryPath },
+    detectEngineBinary: () => binaryAvailable ? binaryPath : null,
+    detectHomebrew: () => '/test/brew',
+    execFileImpl: async (_brew, args) => {
+      assert.deepEqual(args, ['install', 'llama.cpp']);
+      await fs.writeFile(binaryPath, installed, { mode: 0o755 });
+      binaryAvailable = true;
+    },
+  });
+  try {
+    const status = await mgr.installEngine();
+    assert.equal(status.binarySha256, createHash('sha256').update(installed).digest('hex'));
+    await fs.mkdir(path.dirname(modelPath), { recursive: true });
+    await fs.writeFile(modelPath, Buffer.from('small-model'));
+    await fs.writeFile(binaryPath, Buffer.from('tampered-binary-after-install'));
+    await assert.rejects(() => mgr.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    await assert.rejects(() => mgr.startHuggingFace({ ref: 'example/test-GGUF' }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+  } finally {
+    await mgr.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('local-engine: stopping cancels installation and startup even after re-enable', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-stop-'));
+  let enabled = true;
+  let available = false;
+  let spawned = 0;
+  let signal;
+  let release;
+  let markInstalling;
+  const installing = new Promise(resolve => { markInstalling = resolve; });
+  const hold = new Promise(resolve => { release = resolve; });
+  const binaryPath = path.join(dir, 'llama-server');
+  const modelPath = path.join(dir, 'models', 'model.gguf');
+  const mgr = createLocalEngineManager({
+    dataDir: dir, homeDir: dir,
+    getEnabled: () => enabled,
+    detectHomebrew: () => '/test/brew',
+    detectEngineBinary: () => available ? binaryPath : null,
+    execFileImpl: async (_binary, _args, options) => {
+      signal = options.signal;
+      markInstalling();
+      await hold;
+      available = true;
+    },
+    spawnImpl: () => { spawned += 1; throw new Error('Unexpected process launch'); },
+  });
+  try {
+    await fs.mkdir(path.dirname(modelPath), { recursive: true });
+    await fs.writeFile(modelPath, 'model fixture');
+    const starting = mgr.start({ modelPath });
+    const rejected = assert.rejects(starting, err => err.code === 'ENGINE_INSTALL_CANCELLED');
+    await installing;
+    enabled = false;
+    const stopping = mgr.stop();
+    assert.equal(signal.aborted, true);
+    enabled = true;
+    release();
+    await rejected;
+    assert.equal((await stopping).running, false);
+    assert.equal(spawned, 0);
+  } finally {
+    release();
+    await mgr.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('local-engine settings: CSRF, persisted disablement, fresh equivalent app, and validation', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-preferences-'));
+  const headers = { 'x-g0d-request': '1', 'content-type': 'application/json' };
+  let app;
+  let baseUrl;
+  try {
+    app = await createApp({ dataDir: dir, auth: false });
+    baseUrl = await app.listen(0);
+    const csrf = await fetch(`${baseUrl}/api/local-engine/settings`, { method: 'PATCH', body: JSON.stringify({ enabled: false }) });
+    assert.equal(csrf.status, 403);
+    assert.equal(getLocalInferenceSettings(app.runtime.store).enabled, true);
+
+    const denied = await fetch(`${baseUrl}/api/local-engine/settings`, { method: 'PATCH', headers, body: JSON.stringify({ enabled: false }) });
+    assert.equal(denied.status, 200);
+    const deniedJson = await denied.json();
+    assert.equal(deniedJson.enabled, false);
+    assert.equal(deniedJson.engine.enabled, false);
+    assert.equal(getLocalInferenceSettings(app.runtime.store).enabled, false);
+    const startDenied = await fetch(`${baseUrl}/api/local-engine/start`, { method: 'POST', headers, body: JSON.stringify({ modelPath: '/etc/passwd.gguf' }) });
+    assert.equal(startDenied.status, 403);
+    assert.equal((await startDenied.json()).code, 'LOCAL_INFERENCE_DISABLED');
+
+    await app.close();
+    app = await createApp({ dataDir: dir, auth: false });
+    baseUrl = await app.listen(0);
+    const persisted = await (await fetch(`${baseUrl}/api/local-engine/status`)).json();
+    assert.equal(persisted.enabled, false);
+    const enabled = await fetch(`${baseUrl}/api/local-engine/settings`, { method: 'PATCH', headers, body: JSON.stringify({ enabled: true }) });
+    assert.equal(enabled.status, 200);
+    assert.equal(getLocalInferenceSettings(app.runtime.store).enabled, true);
+    const invalid = await fetch(`${baseUrl}/api/local-engine/settings`, { method: 'PATCH', headers, body: JSON.stringify({ enabled: 'yes' }) });
+    assert.equal(invalid.status, 400);
+    assert.equal(getLocalInferenceSettings(app.runtime.store).enabled, true);
+  } finally {
+    await app?.close();
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -60,6 +227,10 @@ test('local-engine: enforces model root confinement, Local-Only install guard, a
   }
   await assert.rejects(
     () => mgr.installEngine(),
+    err => err.code === 'PRIVACY_LOCAL_ONLY' && err.status === 403
+  );
+  await assert.rejects(
+    () => mgr.startHuggingFace({ ref: 'example/test-GGUF' }),
     err => err.code === 'PRIVACY_LOCAL_ONLY' && err.status === 403
   );
 

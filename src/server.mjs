@@ -57,6 +57,7 @@ import { handleProviderRoutes } from './routes/providers.mjs';
 import { handleImportRoutes } from './routes/import.mjs';
 import { createUpdateManager } from './updates.mjs';
 import { createLocalEngineManager } from './local-engine.mjs';
+import { getLocalInferenceSettings } from './local-inference-policy.mjs';
 
 const projectDir = fileURLToPath(new URL('../',import.meta.url));
 const publicDir = path.join(projectDir,'public');
@@ -266,6 +267,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
     dataDir,
     localProviders,
     getPrivacy: () => runtime.getPrivacy().settings,
+    getEnabled: () => getLocalInferenceSettings(runtime.store).enabled,
   });
   const previews = createPreviewRegistry(runtime);
   async function loadSelected(ids) {
@@ -277,8 +279,9 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   let benchmark = {status:'idle',report:null}, benchmarkPromise = null;
   const benchmarkFile=path.join(dataDir,'latest-benchmark.json');
   try {benchmark={status:'completed',report:JSON.parse(await fs.readFile(benchmarkFile,'utf8'))};}catch{}
-  runtime._onBurnSession = ({ includeTasks } = {}) => {
+  runtime._onBurnSession = async ({ includeTasks } = {}) => {
     if (includeTasks) benchmark = { status: 'idle', report: null };
+    await localEngine.clearSession();
   };
   let closing=false, closePromise, sessionReady = !auth;
   const sseClients = new Set();

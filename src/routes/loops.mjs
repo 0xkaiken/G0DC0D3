@@ -8,6 +8,7 @@ import {
   probeHardwareProfile,
   recommendLocalDreamModels,
 } from '../dream.mjs';
+import { updateLocalInferenceSettings } from '../local-inference-policy.mjs';
 
 async function pathExists(p, executable = false) {
   try {
@@ -186,7 +187,7 @@ export async function handleLoopsRoutes({
     const [hardware, installedStacks, engineStatus] = await Promise.all([
       probeHardwareProfile({ dataDir }),
       detectInstalledLocalStacks(),
-      localEngine ? localEngine.getStatus().catch(() => null) : null,
+      localEngine ? localEngine.getStatus({ refresh: url.searchParams.get('refresh') === '1' }).catch(() => null) : null,
     ]);
     const discovered = localProviders
       ? await localProviders.discover({ customBaseUrl, privacy: runtime.getPrivacy().settings }).catch(() => null)
@@ -204,7 +205,17 @@ export async function handleLoopsRoutes({
 
   if (req.method === 'GET' && url.pathname === '/api/local-engine/status') {
     if (!localEngine) throw Object.assign(new Error('Local GPU engine is unavailable.'), { status: 503, code: 'ENGINE_UNAVAILABLE' });
-    send(res, 200, await localEngine.getStatus());
+    send(res, 200, await localEngine.getStatus({ refresh: url.searchParams.get('refresh') === '1' }));
+    return true;
+  }
+
+  if (req.method === 'PATCH' && url.pathname === '/api/local-engine/settings') {
+    if (!localEngine) throw Object.assign(new Error('Local GPU engine is unavailable.'), { status: 503, code: 'ENGINE_UNAVAILABLE' });
+    const body = await readBody(req);
+    const next = updateLocalInferenceSettings(runtime.store, body);
+    // Persist the gate before stopping so a closing model cannot restart.
+    const engine = next.enabled ? await localEngine.getStatus({ refresh: true }) : await localEngine.stop();
+    send(res, 200, { enabled: engine.enabled, engine });
     return true;
   }
 
