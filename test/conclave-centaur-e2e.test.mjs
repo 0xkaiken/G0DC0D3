@@ -316,6 +316,7 @@ test('Conclave 4.0 Auto-Cast: multi-domain blending, balanced JSON, LLM cast, di
         const inp = document.getElementById('conclave-mission-input');
         inp.value = 'Build a WebAudio polyphonic synthesizer with WebGL2 visuals';
         inp.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('[data-workflow-mode="custom"]')?.click();
         document.getElementById('conclave-auto-cast')?.click();
         return true;
       })()`,

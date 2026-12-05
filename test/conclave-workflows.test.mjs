@@ -1,0 +1,148 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createApp } from '../src/server.mjs';
+import { normalizeConclaveRunInput } from '../src/conclave-engine.mjs';
+
+test('guided topology cannot be rewritten by client modes, personas or coordinates', () => {
+  const result = normalizeConclaveRunInput({ mission: 'Review a design', workflowId: 'draft-review',
+    mode: 'parallel', autoCast: true, agents: ['explore'], personas: [{ name: 'Override', baseRole: 'explore' }],
+    positions: { drafter: 8 }, workflowAssignments: { reviewer: 'local:review' } });
+  assert.equal(result.mode, 'critique');
+  assert.equal(result.autoCast, false);
+  assert.deepEqual(result.agents, ['drafter', 'reviewer', 'test-planner']);
+  assert.equal(result.personas[1].providerId, 'local:review');
+  assert.throws(() => normalizeConclaveRunInput({ mission: 'x', workflowId: 'unknown' }), /Unknown/);
+  assert.throws(() => normalizeConclaveRunInput({ mission: 'x', workflowId: 'draft-review', workflowAssignments: { hacker: 'x' } }), /Invalid/);
+});
+
+test('guided workflow API, staged execution, pinned routing and durable resume', async t => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-workflow-'));
+  const emptyRouteDir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-workflow-empty-route-'));
+  const calls = [];
+  let failDraft = false;
+  let failReview = false;
+  const makeProvider = (role) => ({
+    id: `local:${role}`, label: role, kind: 'http', model: role, tier: 'frontier', available: true,
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    capabilities: { tools: true, nativeTools: true, portableContext: true, nativeToolReplay: false, toolNames: [], instructionRole: 'system' },
+    async turn(ctx) {
+      const prompt = ctx.task.objective;
+      calls.push({ role, prompt, kind: 'turn' });
+      if (prompt.includes('LEAD DRAFTER')) {
+        assert.equal(role, 'drafter');
+        if (failDraft) throw new Error('Draft model offline');
+        return { type: 'message', text: 'DRAFT_ARTIFACT: A concrete implementation proposal.', finish: 'done' };
+      }
+      assert.match(prompt, /DRAFT_ARTIFACT/);
+      assert.ok(['reviewer', 'test-planner'].includes(role));
+      if (role === 'reviewer' && failReview) throw new Error('Review model offline');
+      if (role === 'test-planner') assert.match(prompt, /NOT RUN/);
+      return { type: 'message', text: `${role}_FINDINGS: checks NOT RUN; proposed fixes.`, finish: 'done' };
+    },
+    async draft(messages) {
+      const prompt = messages.map(m => m.content).join('\n');
+      calls.push({ role, prompt, kind: 'synthesis' });
+      assert.equal(role, 'finalizer');
+      assert.match(prompt, /DRAFT_ARTIFACT/);
+      assert.match(prompt, /test-planner_FINDINGS/);
+      assert.match(prompt, /NOT RUN/);
+      return { type: 'message', text: 'Final brief. Outstanding checks: NOT RUN.', finish: 'done' };
+    },
+    close() {},
+  });
+  const roles = ['drafter', 'reviewer', 'test-planner', 'finalizer'];
+  const providers = new Map(roles.map(role => { const p = makeProvider(role); return [p.id, p]; }));
+  const app = await createApp({ dataDir: dir, auth: false, providers, cliDiscovery: { probes: [] }, startScheduler: false });
+  const root = await app.listen(0);
+  const request = async (url, body) => {
+    const res = await fetch(root + url, body ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-g0d-request': '1' }, body: JSON.stringify(body) } : {});
+    return { status: res.status, json: await res.json() };
+  };
+  const payload = { mission: 'Design a small rate limiter', workflowId: 'draft-review',
+    providerIds: [...providers.keys()], workflowAssignments: Object.fromEntries(roles.map(r => [r, `local:${r}`])) };
+  const run = async (extra = {}) => {
+    const res = await request('/api/conclave/run', { ...payload, ...extra });
+    assert.equal(res.status, 202, JSON.stringify(res.json));
+    const id = res.json.task.id;
+    await app.runtime.runs.get(id)?.promise;
+    return app.runtime.getTask(id);
+  };
+  try {
+    await t.test('catalog exposes actual eligible models and rejects invalid requests before task creation', async () => {
+      const meta = await request('/api/conclave/workflows');
+      assert.equal(meta.json.workflows[0].slots.length, 4);
+      assert.equal(meta.json.providers.length, 4);
+      const before = app.runtime.store.listTaskSummaries().length;
+      assert.equal((await request('/api/conclave/run', { ...payload, workflowId: 'unknown' })).status, 400);
+      assert.equal((await request('/api/conclave/run', { ...payload, workflowAssignments: { finalizer: 'missing' } })).status, 400);
+      assert.equal(app.runtime.store.listTaskSummaries().length, before);
+    });
+    await t.test('one draft precedes both independent checks; finalizer receives their evidence', async () => {
+      calls.length = 0;
+      const task = await run({ mode: 'parallel', autoCast: true });
+      assert.equal(task.status, 'completed');
+      assert.equal(task.conclaveState.workflowId, 'draft-review');
+      assert.deepEqual(calls.map(c => c.role), roles);
+      assert.equal(task.conclaveState.blackboard.length, 3);
+      assert.deepEqual(task.conclaveState.blackboard.map(e => e.round), [1, 2, 2]);
+      assert.match(calls.at(-1).prompt, /reviewer_FINDINGS/);
+    });
+    await t.test('human gate resumes at review without repeating draft or changing models', async () => {
+      const seed = await app.runtime.createTask({ title: 'Resume workflow', objective: 'Seed', workspace: dir, workspaceKind: 'conversation', providers: [...providers.keys()] });
+      app.runtime.store.updateTask(seed.id, current => { current.status = 'waiting_input'; current.conclaveState = { autonomy: 'tight' }; return current; });
+      calls.length = 0;
+      const paused = await run({ taskId: seed.id });
+      assert.equal(paused.conclaveState.status, 'waiting_human');
+      assert.deepEqual(calls.map(c => c.role), ['drafter']);
+      await app.runtime.resumeConclaveRun(seed.id).promise;
+      assert.equal(app.runtime.getTask(seed.id).status, 'completed');
+      assert.deepEqual(calls.map(c => c.role), roles);
+    });
+    await t.test('failed explicit draft never falls back or starts dependent reviewers', async () => {
+      calls.length = 0;
+      failDraft = true;
+      const task = await run();
+      failDraft = false;
+      assert.equal(task.status, 'failed');
+      assert.equal(task.blocker.code, 'CONCLAVE_DEPENDENCY_FAILED');
+      assert.ok(calls.length > 0 && calls.every(c => c.role === 'drafter'));
+    });
+    await t.test('failed reviewer is retained as incomplete evidence, not a successful check', async () => {
+      calls.length = 0;
+      failReview = true;
+      const task = await run();
+      failReview = false;
+      assert.equal(task.conclaveState.phase, 'Partial');
+      assert.equal(task.conclaveState.blackboard.find(e => e.role === 'reviewer').ok, false);
+      assert.equal(calls.filter(c => c.role === 'drafter').length, 1);
+    });
+    await t.test('explicit role stays pinned even when the existing chat has no provider route', async () => {
+      const seed = await app.runtime.createTask({ title: 'Empty route', objective: 'Seed', workspace: emptyRouteDir, workspaceKind: 'conversation', providers: [...providers.keys()] });
+      app.runtime.store.updateTask(seed.id, current => { current.status = 'waiting_input'; current.providers = []; current.providerId = null; return current; });
+      calls.length = 0;
+      failDraft = true;
+      await app.runtime.startConclaveRun(seed.id, payload).promise;
+      failDraft = false;
+      assert.ok(calls.length > 0 && calls.every(c => c.role === 'drafter'));
+    });
+    await t.test('Airgap filters the catalog and blocks explicit remote assignments before creating a task', async () => {
+      const remote = { ...makeProvider('remote'), id: 'http:remote', baseUrl: 'https://example.com/v1' };
+      app.runtime.providers.set(remote.id, remote);
+      app.runtime.updatePrivacy({ localOnly: true });
+      const meta = await request('/api/conclave/workflows');
+      assert.ok(!meta.json.providers.some(p => p.id === remote.id));
+      const before = app.runtime.store.listTaskSummaries().length;
+      const res = await request('/api/conclave/run', { ...payload, workflowAssignments: { reviewer: remote.id } });
+      assert.equal(res.status, 400);
+      assert.equal(app.runtime.store.listTaskSummaries().length, before);
+      app.runtime.updatePrivacy({ localOnly: false });
+    });
+  } finally {
+    await app.close();
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(emptyRouteDir, { recursive: true, force: true });
+  }
+});

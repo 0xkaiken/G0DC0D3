@@ -159,6 +159,8 @@ test('Conclave UX Launchpad: 6 generalized starter agents, 10 diverse long-form 
 
     // Open Conclave directly via header button -> Standby Launchpad appears immediately!
     await pool.act(sid, { action: 'click', selector: '#conclave-toggle-btn', waitMs: 450 }, { privacy: { localOnly: false } });
+    // Legacy roster/template flows remain available under Custom team.
+    await pool.act(sid, { action: 'click', selector: '[data-workflow-mode="custom"]', waitMs: 50 });
 
     const padCheck = JSON.parse((await pool.evaluate(sid, {
       expression: `(() => ({
