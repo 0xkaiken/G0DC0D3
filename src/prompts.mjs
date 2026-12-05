@@ -280,7 +280,7 @@ export function buildCompactFastPlaybook(tools = []) {
   return `\n${lines.join('\n')}`;
 }
 
-export function buildToolPlaybook(tools = [], { execEnabled = false, readOnly = false, transparency = null } = {}) {
+export function buildToolPlaybook(tools = [], { execEnabled = false, networkEnabled = false, readOnly = false, transparency = null } = {}) {
   const custom = transparency?.prompts;
   if (custom && typeof custom === 'object' && Object.hasOwn(custom, 'toolPlaybook') && typeof custom.toolPlaybook === 'string') {
     return (custom.toolPlaybook.trim() ? `\n\n${custom.toolPlaybook.trim()}` : '') + (tools.length ? `\n${TOOL_BATCH_INSTRUCTIONS}` : '');
@@ -318,7 +318,7 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, readOnly = 
   if (set.has('web.search') || set.has('web.fetch')) {
     const names = ['web.search', 'web.fetch'].filter(n => set.has(n)).join(' / ');
     lines.push(
-      `- Web (${names}): search first, then batch parallel web.fetch calls on the best URLs${set.has('browser.open') ? ' (or browser.open for JS-rendered/interactive pages)' : ''}; synthesize as soon as evidence is sufficient.`
+      `- Web (${names}): live internet access is available (independent of shell execution.network, unless Local-Only Airgap is enabled). Search first, then batch parallel web.fetch calls on the best URLs${set.has('browser.open') ? ' (or browser.open for JS-rendered/interactive pages)' : ''}; synthesize as soon as evidence is sufficient.`
     );
   }
   if (set.has('agent.spawn')) {
@@ -354,10 +354,11 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, readOnly = 
     );
   }
   if (execEnabled && set.has('process.run')) {
+    const netNote = networkEnabled ? 'shell network IS enabled' : 'shell network is off (use web.search/web.fetch/browser.* for internet access)';
     lines.push(
       set.has('process.start')
-        ? '- Shell (process.run / process.start / process.logs / process.stop): bounded, non-interactive commands with repo-relative cwd (shell commands & deletes may prompt the owner inline); use process.start for dev servers (inspect via process.logs or browser.open, stop via process.stop).'
-        : '- Shell (process.run): bounded, non-interactive commands with repo-relative cwd (shell commands & deletes may prompt the owner inline); inspect exitCode, stdout, and stderr directly.'
+        ? `- Shell (process.run / process.start / process.logs / process.stop): bounded, non-interactive commands with repo-relative cwd (${netNote}; shell commands & deletes may prompt the owner inline); use process.start for dev servers (inspect via process.logs or browser.open, stop via process.stop).`
+        : `- Shell (process.run): bounded, non-interactive commands with repo-relative cwd (${netNote}; shell commands & deletes may prompt the owner inline); inspect exitCode, stdout, and stderr directly.`
     );
   }
   if (set.has('mcp.list') && set.has('mcp.call')) {
@@ -405,7 +406,7 @@ function buildRealWorldInstructions(context = {}) {
     ...(tools.length ? [`- Advertised tools: ${tools.join(', ')}`] : [])
   ];
   const transparency = context.transparency || null;
-  const toolPlaybook = buildToolPlaybook(tools, { execEnabled, readOnly: task.workspaceMode === 'live_ro', transparency });
+  const toolPlaybook = buildToolPlaybook(tools, { execEnabled, networkEnabled: Boolean(task.execution?.network), readOnly: task.workspaceMode === 'live_ro', transparency });
   const effortBlock = effortInstructions(task.effort, transparency);
   const contractBody = promptBlockValue(transparency, 'agentContract', DEFAULT_AGENT_CONTRACT).trim();
   // Prefix-cache-first ordering: 100% static instructions + voice come FIRST so file additions/deletions,
@@ -513,6 +514,10 @@ export function taskContextData(context) {
     permissions: {
       scope: 'task-copy',
       execution: { enabled: task.execution?.enabled === true, network: task.execution?.enabled === true && task.execution?.network === true, timeoutMs: task.execution?.timeoutMs ?? null },
+      webAccess: {
+        enabled: (context.tools || []).some(t => t.name === 'web.search' || t.name === 'web.fetch' || t.name === 'browser.open'),
+        note: 'web.search, web.fetch, and browser.* are independent of shell execution.network (blocked only if Local-Only Airgap is active).',
+      },
       tools: (context.tools || []).map(tool => tool.name)
     },
     ownerChecks: (task.checks || []).map(({ name, command }) => ({ name, command })),

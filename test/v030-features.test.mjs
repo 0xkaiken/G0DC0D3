@@ -82,7 +82,8 @@ test('v0.3.0 version centralization, CLI --version, and packaged bench manifest 
 
 test('HyperTuner: Empirical Bayes priors, provider capability clamping, manual-override immunity, learning & decay', () => {
   let state = defaultHyperTunerState();
-  assert.equal(state.mode, 'passive');
+  assert.equal(state.mode, 'off');
+  state.mode = 'passive';
 
   const openaiProv = { id: 'openai-gpt4o', model: 'gpt-4o', kind: 'openai', protocol: 'openai-chat' };
 
@@ -348,7 +349,7 @@ test('Instant Steer preemption & Parallel sidecar interjection + HTTP v0.3.0 end
 
     // 2. /api/hypertuner + /api/hypertuner alias GET / PATCH / DELETE
     const at0 = (await dispatch(app, { url: '/api/hypertuner' })).json;
-    assert.equal(at0.mode, 'passive');
+    assert.equal(at0.mode, 'off');
     const at1 = (await dispatch(app, { method: 'PATCH', url: '/api/hypertuner', headers: hdrs, body: { mode: 'active' } })).json;
     assert.equal(at1.mode, 'active');
     const at2 = (await dispatch(app, { method: 'DELETE', url: '/api/hypertuner', headers: hdrs, body: {} })).json;

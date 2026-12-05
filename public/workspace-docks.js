@@ -1470,6 +1470,7 @@ function renderSelected(data, force = false, opts = {}) {
   setText('#workspace-path', shortWorkspace);
   $('#workspace-path').title = task.workspace ?? '';
   if (typeof renderBoundarySummary === 'function') renderBoundarySummary(task);
+  if (typeof syncSecurityPostureChrome === 'function') syncSecurityPostureChrome();
   setVisible('#workspace-expired', Boolean(data.workspaceExpired));
   renderTasks();
   const recentUpward = (Date.now() - lastUpwardScrollAt) < 450;
@@ -2131,6 +2132,7 @@ function renderEmpty() {
   setText('#workspace-path', 'Select a task.');
   $('#workspace-path').removeAttribute('title');
   if (typeof renderBoundarySummary === 'function') renderBoundarySummary(null);
+  if (typeof syncSecurityPostureChrome === 'function') syncSecurityPostureChrome();
   syncEnginePresence(null);
 }
 

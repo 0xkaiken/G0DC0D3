@@ -86,7 +86,7 @@ const MAX_CELLS = 250;
 export function defaultHyperTunerState() {
   return {
     version: 1,
-    mode: 'passive',
+    mode: 'off',
     cells: {},       // key: `${modelKey}::${domain}::${effort}` -> { arms: { [profileId]: { a, b, n } }, updatedAt }
     familyCells: {}, // key: `${family}::${domain}::${effort}` -> { arms: { [profileId]: { a, b, n } }, updatedAt }
     pins: {},        // key: `${modelKey}::${domain}` -> profileId
@@ -241,7 +241,7 @@ function isSamplingLockedModel(provider, effort = 'medium') {
  * Clamps a curated profile's sampling params strictly to what the target provider supports,
  * never overwriting any parameter explicitly set by the user in `manualGeneration`.
  */
-export function clampProfileToProvider(profile, provider, manualGeneration = {}, effort = 'medium') {
+export function clampProfileToProvider(profile, provider, manualGeneration = {}, effort = 'medium', isPinned = false) {
   const limits = parameterLimits(provider || {});
   const fields = limits?.fields || {};
   const rawManual = manualGeneration && typeof manualGeneration === 'object' ? manualGeneration : {};
@@ -251,10 +251,16 @@ export function clampProfileToProvider(profile, provider, manualGeneration = {},
   const samplingLocked = isSamplingLockedModel(provider, effort);
   const modelIdLower = String(provider?.model || provider?.id || '').toLowerCase();
   const isAnthropic = String(provider?.protocol || '').toLowerCase() === 'anthropic' || /(?:^|\/|:)claude(?:$|-|_|\.)/.test(modelIdLower);
+  const isLocalThinking = Boolean(provider?.tier === 'local' && /(?:qwen[-_.]?[34]|deepseek[-_.]?r1|qwq|thinking|reasoning|obliterat)/i.test(modelIdLower));
+  const providerDefaults = provider?.defaultParameters && typeof provider.defaultParameters === 'object' ? provider.defaultParameters : null;
 
   for (const [key, rawVal] of Object.entries(profile?.params || {})) {
     if (manual[key] !== undefined) {
       skipped.push(`${key}:manual`);
+      continue;
+    }
+    if (providerDefaults && providerDefaults[key] !== undefined && !isPinned) {
+      skipped.push(`${key}:provider_default`);
       continue;
     }
     if (samplingLocked && ['temperature', 'top_p', 'top_k', 'min_p', 'frequency_penalty', 'presence_penalty'].includes(key)) {
@@ -274,9 +280,19 @@ export function clampProfileToProvider(profile, provider, manualGeneration = {},
       skipped.push(`${key}:unsupported`);
       continue;
     }
-    const clamped = Math.min(spec.max, Math.max(spec.min, Number(rawVal)));
+    let val = Number(rawVal);
+    if (isLocalThinking && key === 'temperature') val = Math.min(val, 0.7);
+    if (isLocalThinking && key === 'presence_penalty') val = Math.max(val, 1.0);
+    const clamped = Math.min(spec.max, Math.max(spec.min, val));
     const rounded = Math.round(clamped * 1000) / 1000;
     applied[key] = Math.min(spec.max, Math.max(spec.min, rounded));
+  }
+  // Ensure local Qwen3/4 & thinking models keep a safe presence_penalty floor when HyperTuner is active
+  if (isLocalThinking && !samplingLocked && manual.presence_penalty === undefined && !providerDefaults?.presence_penalty && fields.presence_penalty?.supported !== false) {
+    const ppSpec = fields.presence_penalty;
+    if (ppSpec && (applied.presence_penalty === undefined || applied.presence_penalty < 1.0)) {
+      applied.presence_penalty = Math.min(ppSpec.max, Math.max(ppSpec.min, 1.0));
+    }
   }
 
   return {
@@ -378,7 +394,7 @@ export function selectHyperTunerParams(stateInput, {
   }
 
   const profile = PROFILE_BY_ID.get(chosen.profileId) || HYPERTUNER_PROFILES[1];
-  const clamped = clampProfileToProvider(profile, provider, manualGeneration, effortKey);
+  const clamped = clampProfileToProvider(profile, provider, manualGeneration, effortKey, selectionMode === 'pinned');
 
   // If the target model supports none of the profile params (e.g. locked reasoning model or CLI/ACP bridge),
   // report active: false cleanly BEFORE cold-start observation so locked models never pollute posteriors.
