@@ -179,6 +179,7 @@ test('local-engine: launches only on loopback and unloads a running model when d
   const binaryPath = path.join(dir, 'llama-server');
   let enabled = true;
   let boot;
+  let realModelPath;
   let kills = 0;
   const registrations = new Set();
   const mgr = createLocalEngineManager({
@@ -187,7 +188,7 @@ test('local-engine: launches only on loopback and unloads a running model when d
       assert.equal(binary, binaryPath);
       const port = Number(args[args.indexOf('--port') + 1]);
       assert.ok(port > 0);
-      assert.deepEqual(args, ['--model', modelPath, '--host', '127.0.0.1', '--port', String(port), '--ctx-size', '2048', '--gpu-layers', '99', '--jinja', '--alias', 'model']);
+      assert.deepEqual(args, ['--model', realModelPath, '--host', '127.0.0.1', '--port', String(port), '--ctx-size', '2048', '--gpu-layers', '99', '--jinja', '--alias', 'model']);
       boot = createServer((_req, res) => res.end('{"status":"ok"}'));
       boot.listen(port, '127.0.0.1');
       const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, killed: false });
@@ -215,6 +216,8 @@ test('local-engine: launches only on loopback and unloads a running model when d
   try {
     await fs.mkdir(path.dirname(modelPath), { recursive: true });
     await fs.writeFile(modelPath, 'model fixture');
+    // Temp roots can be aliases, e.g. /var → /private/var on macOS.
+    realModelPath = await fs.realpath(modelPath);
     assert.equal((await mgr.start({ modelPath, ctxSize: 2048 })).running, true);
     assert.equal(registrations.size, 1);
     enabled = false;
