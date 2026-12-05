@@ -2100,7 +2100,8 @@ body[data-app-mode="godmode"] #composer-permissions {
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-icon,
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-label,
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-dots,
-#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta {
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta,
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-hover-hint {
   display: inline-flex;
   align-items: center;
   height: 100%;
@@ -2108,9 +2109,11 @@ body[data-app-mode="godmode"] #composer-permissions {
   margin-left: 0;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-dots {
-  transform: translateY(3px);
+  transform: translateY(2.5px);
 }
-#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta {
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta,
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-hover-hint {
+  font-size: .74rem;
   transform: translateY(0.5px);
   font-variant-numeric: tabular-nums;
   flex: 0 0 auto;
@@ -2120,14 +2123,15 @@ body[data-app-mode="godmode"] #composer-permissions {
   flex: 0 1 auto;
   min-width: 0;
   max-width: min(360px, 42vw);
+  height: 36px;
+  line-height: 36px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-secondary);
-  font-size: .76rem;
+  font-size: .74rem;
   font-weight: 450;
   opacity: .84;
-  line-height: 1;
   transform: translateY(0.5px);
 }
 .thinking-live-headline::before {
@@ -2220,7 +2224,7 @@ details[open] > .thinking-summary .thinking-live-headline {
   display: none;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary .thinking-meta {
-  margin-left: 2px;
+  margin-left: 0;
 }
 
 /* 2. Quiet "While working" composer bar */
