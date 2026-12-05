@@ -1957,13 +1957,14 @@ async function installStagedUpdate() {
   }
 }
 
-async function checkForUpdates({ openSettings: shouldOpenSettings = false } = {}) {
+async function checkForUpdates({ openSettings: shouldOpenSettings = false, announce = false, openOnUpdate = false } = {}) {
   if (shouldOpenSettings) {
     await openSettings('general');
     $('#settings-updates-card')?.scrollIntoView({ block: 'nearest' });
   }
   if (updateCheckBusy) return;
   updateCheckBusy = true;
+  if (announce && !shouldOpenSettings) toast('Checking for updates…');
   const btn = $('#settings-check-updates');
   if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
   const summary = $('#settings-update-summary');
@@ -1973,9 +1974,23 @@ async function checkForUpdates({ openSettings: shouldOpenSettings = false } = {}
     const status = result?.manager || await pollUpdateStatus();
     if (status) renderUpdateStatus(status);
     if (result.updateAvailable) {
-      toast(`Update available: ${result.tagName || ('v' + result.latestVersion)} (current v${result.currentVersion})`);
-    } else if (shouldOpenSettings) {
-      toast(`G0DM0D3 v${result.currentVersion} is up to date.`);
+      const tag = result.tagName || ('v' + result.latestVersion);
+      if (status?.state === 'ready') {
+        toast(`Update ${tag} is ready — click Update in the header to install & relaunch.`);
+      } else if (status?.state === 'downloading' || status?.state === 'verifying') {
+        toast(`Update ${tag} found — downloading in background…`);
+      } else {
+        if (openOnUpdate && !shouldOpenSettings) {
+          await openSettings('general');
+          $('#settings-updates-card')?.scrollIntoView({ block: 'nearest' });
+        }
+        toast(`Update available: ${tag} (current v${result.currentVersion})`);
+      }
+    } else if (shouldOpenSettings || announce) {
+      const isAhead = status?.state === 'ahead' || result.status === 'ahead';
+      toast(isAhead
+        ? `G0DM0D3 v${result.currentVersion} is ahead of latest release v${result.latestVersion}.`
+        : `G0DM0D3 v${result.currentVersion} is up to date.`);
     }
     return result;
   } catch (error) {
