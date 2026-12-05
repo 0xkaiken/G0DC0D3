@@ -481,11 +481,11 @@ body.code-open .inspector { display: none; }
 .race-scorecard p { margin: .3rem 0; }
 
 /* ── !zen Model Picker Final Override (loads last — zero squishing, zero double-boxes) ── */
-.model-picker-head,
+.model-picker-heading,
 .model-picker-search,
 .model-picker-filters,
 .model-picker-note,
-.model-picker-foot {
+.model-picker-footer {
   flex-shrink: 0;
 }
 .model-picker-search {
@@ -522,7 +522,7 @@ body.code-open .inspector { display: none; }
   color: var(--text);
   font-weight: 600;
 }
-.model-picker-results {
+#model-picker-results {
   flex: 1 1 auto;
   min-height: 0;
   padding: 8px 10px;
@@ -540,6 +540,19 @@ body.code-open .inspector { display: none; }
 .model-picker-row:has(.model-picker-option[aria-selected="true"]),
 .model-picker-row:has(.model-picker-option.highlighted) {
   background: var(--panel-raised);
+}
+.model-picker-row:has(.model-picker-option:focus-visible) {
+  background: var(--panel-raised);
+  box-shadow: inset 0 0 0 1.5px var(--signal);
+}
+.app-header .header-actions > .button-quiet {
+  height: 30px;
+  min-height: 30px;
+}
+.header-palette-btn kbd {
+  border: 0;
+  background: transparent;
+  padding: 0;
 }
 .model-picker-option,
 .model-picker-option:hover,

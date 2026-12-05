@@ -924,7 +924,7 @@
   transition: background .12s;
 }
 .live-rail-step[open] {
-  background: rgba(255, 255, 255, .025);
+  background: var(--surface-subtle);
 }
 .live-rail-row {
   display: flex;
@@ -940,7 +940,7 @@
 }
 .live-rail-row::-webkit-details-marker { display: none; }
 .live-rail-row:hover {
-  background: rgba(255, 255, 255, .045);
+  background: var(--surface-alt);
 }
 .live-rail-dot {
   flex: none;
@@ -1133,7 +1133,6 @@ body.visualizer-open .app-header {
   grid-column: 2;
   padding-inline: 10px;
   gap: 6px;
-  overflow: hidden;
 }
 body.visualizer-open .header-actions { gap: 6px; min-width: 0; }
 body.visualizer-open .header-context { display: none; }
@@ -1767,7 +1766,7 @@ body.visualizer-open.sidebar-collapsed .visualizer-dock { grid-column: 2; }
   line-height: 15px;
   text-align: center;
   background: var(--violet);
-  color: #14111a;
+  color: var(--on-accent);
   border: 1.5px solid var(--sidebar, var(--panel));
   pointer-events: none;
 }
@@ -1822,16 +1821,7 @@ body[data-app-mode="godmode"] #composer-permissions {
 .catalog-provider-filtered {
   display: none !important;
 }
-:root[data-theme="light"] .sidebar-utility-btn {
-  background: #f5f3f9;
-  border-color: #dfdbe8;
-  color: #3a3448;
-}
-:root[data-theme="light"] .sidebar-utility-btn:hover {
-  background: #ebe6f4;
-  border-color: #c5bcd8;
-  color: #181520;
-}
+/* Light mode inherits borderless ghost .sidebar-utility-btn from workspace.css */
 /* ── v0.3.1 Unified Gamified Conclave ─────────────────────────────────── */
 .conclave-synergy-bar {
   display: flex;

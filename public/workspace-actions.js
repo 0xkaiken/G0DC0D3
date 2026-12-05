@@ -502,6 +502,7 @@ $('#project-popover')?.addEventListener('submit', async event => {
   };
   const task = selectedData?.task;
   if (task && task.workspaceKind !== 'conversation') {
+    const reqTaskId = selectedId;
     if (submitBtn) submitBtn.disabled = true;
     try {
       await api('/api/workspaces/preview', { method: 'POST', body: JSON.stringify({ sourcePath: val }) });
@@ -511,6 +512,7 @@ $('#project-popover')?.addEventListener('submit', async event => {
       return;
     }
     if (submitBtn) submitBtn.disabled = false;
+    if ($('#project-popover')?.classList.contains('hidden') || selectedId !== reqTaskId) return;
     closeProjectPopover();
     openCreate(undefined, { source: 'project', sourcePath: val, objective: $('#composer-input').value, composerOrigin: selectedId || 'welcome' });
     return;
@@ -538,22 +540,32 @@ document.addEventListener('click', event => {
 });
 window.addEventListener('resize', () => { positionUltraPopover(); positionEffortPopover(); positionProjectPopover(); });
 document.addEventListener('keydown', event => {
+  if (event.isComposing) return;
   if (event.key === 'Escape' && $('#project-popover') && !$('#project-popover').classList.contains('hidden')) {
+    lastDialogCloseAt = Date.now();
     event.preventDefault();
+    event.stopPropagation();
     event.stopImmediatePropagation();
     closeProjectPopover();
+    $('#composer-project')?.focus();
     return;
   }
   if (event.key === 'Escape' && $('#effort-popover') && !$('#effort-popover').classList.contains('hidden')) {
+    lastDialogCloseAt = Date.now();
     event.preventDefault();
+    event.stopPropagation();
     event.stopImmediatePropagation();
     closeEffortPopover();
+    $('#composer-effort')?.focus();
     return;
   }
   if (event.key === 'Escape' && $('#ultra-popover') && !$('#ultra-popover').classList.contains('hidden')) {
+    lastDialogCloseAt = Date.now();
     event.preventDefault();
+    event.stopPropagation();
     event.stopImmediatePropagation();
     closeUltraPopover();
+    $('#composer-race')?.focus();
   }
 });
 $('#composer-connect').addEventListener('click', async () => {
@@ -992,10 +1004,15 @@ $('#model-connections').addEventListener('keydown', event => {
   $(`[data-sub-custom-add="${CSS.escape(id)}"]`)?.click();
 });
 
+let apiKeySubmitBusy = false;
 async function submitApiKey(inputOrKey, feedbackEl, provider = '') {
+  if (apiKeySubmitBusy) return;
   const inputEl = typeof inputOrKey === 'string' ? null : inputOrKey;
   const key = inputEl ? inputEl.value : inputOrKey;
   if (!key.trim()) { setText(feedbackEl, 'Paste an API key.'); return; }
+  apiKeySubmitBusy = true;
+  const submitBtn = inputEl?.closest?.('form')?.querySelector('button[type="submit"]');
+  if (submitBtn) submitBtn.disabled = true;
   $(feedbackEl)?.classList.remove('error');
   setText(feedbackEl, 'Connecting…');
   try {
@@ -1029,6 +1046,9 @@ async function submitApiKey(inputOrKey, feedbackEl, provider = '') {
   } catch (error) {
     $(feedbackEl)?.classList.add('error');
     setText(feedbackEl, error.message);
+  } finally {
+    apiKeySubmitBusy = false;
+    if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
   }
 }
 $('#api-key-form').addEventListener('submit', event => { event.preventDefault(); submitApiKey($('#api-key-input'), '#api-key-feedback', $('#api-key-provider')?.value || ''); });
@@ -1441,19 +1461,20 @@ document.addEventListener('keydown', (event) => {
     if (openModalDialog.dispatchEvent(cancelEvent)) openModalDialog.close();
     return;
   }
-  if ($('#command-palette-dialog')?.open && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); $('#command-palette-dialog').close(); return; }
+  if ($('#command-palette-dialog')?.open && !event.repeat && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); $('#command-palette-dialog').close(); return; }
   if ($('dialog[open]:not(#code-dock dialog)')) return;
-  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k') {
+  if (!event.repeat && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k') {
     event.preventDefault(); openCommands(); return;
   }
-  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === ',') {
+  if (!event.repeat && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === ',') {
     event.preventDefault(); openSettings('general'); return;
   }
-  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n') {
+  if (!event.repeat && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n') {
     event.preventDefault(); newConversation(); $('#composer-input')?.focus(); return;
   }
 }, true);
 document.addEventListener('keydown', (event) => {
+  if (event.isComposing) return;
   if ($('dialog[open]:not(#code-dock dialog)')) return;
   if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'g') {
     event.preventDefault();
@@ -1507,7 +1528,7 @@ document.addEventListener('keydown', (event) => {
     }
     return;
   }
-  if (!editing && currentTab === 'changes' && (event.key === 'j' || event.key === 'k')) {
+  if (!editing && !event.metaKey && !event.ctrlKey && !event.altKey && currentTab === 'changes' && (event.key === 'j' || event.key === 'k')) {
     const items = $$('.diff-file-item');
     if (items.length > 1) {
       const currentIdx = items.findIndex(el => el.classList.contains('selected'));
@@ -1603,9 +1624,10 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (window.G0DBrowserLive?.isOpen?.()) { window.G0DBrowserLive.close(); consumeEsc(); return; }
+  if (window.G0DLoops?.isOpen?.()) { window.G0DLoops.close(); consumeEsc(); return; }
   if (document.body.classList.contains('code-open')) { window.closeChatCode?.(); consumeEsc(); return; }
   const activeTaskNow = selectedData?.task?.id === selectedId ? selectedData.task : null;
-  if (activeTaskNow && ACTIVE.has(activeTaskNow.status) && !$('#composer-input')?.value?.trim()) {
+  if (!editing && activeTaskNow && ACTIVE.has(activeTaskNow.status) && !$('#composer-input')?.value?.trim()) {
     event.preventDefault();
     taskAction('pause');
     return;
@@ -1720,6 +1742,8 @@ $('#create-providers').addEventListener('change', () => {
 });
 $('#create-objective').addEventListener('input', () => { if (createSource === 'project') createProjectObjective = $('#create-objective').value; updateCreateAvailability(); });
 $('#create-dialog').addEventListener('close', () => {
+  clearTimeout(autoPreviewTimer);
+  autoPreviewTimer = null;
   if (createComposerOrigin) {
     composerProviderDrafts.set(createComposerOrigin, new Map(createProviderSelections));
     const draft = createSource === 'project' ? $('#create-objective').value : createProjectObjective;
@@ -1748,7 +1772,7 @@ $('#create-source-path').addEventListener('input', () => {
   const val = $('#create-source-path').value.trim();
   if (createSource === 'project' && /^(\/|~\/|[A-Za-z]:[\\/])/.test(val) && val.length >= 2) {
     autoPreviewTimer = setTimeout(() => {
-      if (createSource === 'project' && $('#create-source-path').value.trim() === val) {
+      if ($('#create-dialog')?.open && createSource === 'project' && $('#create-source-path').value.trim() === val) {
         void previewImport({ silentError: true });
       }
     }, 350);
@@ -1937,7 +1961,6 @@ $('#copy-id').addEventListener('click', async () => {
   catch { toast('Clipboard is unavailable. The full task ID is in the activity ledger.'); }
 });
 
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 window.addEventListener('online', refresh);
 try {
   syncPanels();

@@ -102,6 +102,7 @@
     es.addEventListener('thinking', (ev) => handleDelta(ev, true));
     es.addEventListener('reasoning', (ev) => handleDelta(ev, true));
     es.addEventListener('done', () => {
+      if (!isOpen || lane.es !== es || lane.taskId !== tid) return;
       lane.streamText = '';
       lane.streamThinking = '';
       lane.sending = false;
@@ -109,10 +110,11 @@
       void refreshLane(lane, true);
     });
     es.addEventListener('task', () => {
+      if (!isOpen || lane.es !== es || lane.taskId !== tid) return;
       void refreshLane(lane, false);
     });
     es.onerror = () => {
-      if (es.readyState === EventSource.CLOSED) {
+      if (es.readyState === EventSource.CLOSED && lane.es === es) {
         lane.es = null;
         lane.esTaskId = null;
       }
@@ -126,11 +128,14 @@
       renderComposerBar();
       return;
     }
+    const tid = lane.taskId;
+    const seq = (lane.refreshSeq = (lane.refreshSeq || 0) + 1);
     try {
-      const resp = await fetch(`/api/tasks/${encodeURIComponent(lane.taskId)}`, { credentials: 'same-origin' });
-      if (!resp.ok || !lanes.includes(lane)) return;
+      const resp = await fetch(`/api/tasks/${encodeURIComponent(tid)}`, { credentials: 'same-origin' });
+      if (!resp.ok || !isOpen || !lanes.includes(lane) || lane.taskId !== tid || seq !== lane.refreshSeq) return;
       const json = await resp.json();
-      if (!lanes.includes(lane) || lane.taskId !== (json.task?.id || lane.taskId)) return;
+      if (!isOpen || !lanes.includes(lane) || lane.taskId !== tid || seq !== lane.refreshSeq) return;
+      if (json.task?.id && json.task.id !== tid) return;
       const prevStatus = lane.data?.task?.status;
       lane.data = json;
       if (json.task?.providerId) lane.providerId = json.task.providerId;
@@ -359,13 +364,15 @@
   }
 
   async function sendToLane(lane, text) {
+    const reqTaskId = lane.taskId;
+    if (!reqTaskId && lane.sending) return;
     lane.sending = true;
     lane.streamText = '';
     lane.streamThinking = '';
     renderLaneHeaderMeta(lane);
     renderLaneBody(lane, true);
     try {
-      if (!lane.taskId) {
+      if (!reqTaskId) {
         const provId = lane.providerId || getProviders()[0]?.id || undefined;
         const body = {
           objective: text,
@@ -381,15 +388,18 @@
         });
         const json = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+        if (!lanes.includes(lane) || lane.taskId !== reqTaskId) return;
         const created = json.task || json;
         lane.taskId = created.id;
         lane.data = { task: created, events: [] };
-        renderGrid();
-        attachLaneStream(lane);
-        void refreshLane(lane, true);
+        if (isOpen) {
+          renderGrid();
+          attachLaneStream(lane);
+          void refreshLane(lane, true);
+        }
         if (typeof window.refreshState === 'function') void window.refreshState();
       } else {
-        const resp = await fetch(`/api/tasks/${encodeURIComponent(lane.taskId)}/message`, {
+        const resp = await fetch(`/api/tasks/${encodeURIComponent(reqTaskId)}/message`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-g0d-request': '1' },
           credentials: 'same-origin',
@@ -397,12 +407,15 @@
         });
         const json = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(json.error || `HTTP ${resp.status}`);
+        if (!isOpen || !lanes.includes(lane) || lane.taskId !== reqTaskId) return;
         attachLaneStream(lane);
         void refreshLane(lane, true);
       }
     } catch (err) {
-      lane.sending = false;
-      renderLaneHeaderMeta(lane);
+      if (lanes.includes(lane) && lane.taskId === reqTaskId) {
+        lane.sending = false;
+        if (isOpen) renderLaneHeaderMeta(lane);
+      }
       if (typeof window.toast === 'function') window.toast(`Lane error: ${err.message || 'Failed to send'}`);
     }
   }
@@ -681,8 +694,9 @@
   });
 
   document.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
     if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 's') {
-      if (!document.querySelector('dialog[open]')) {
+      if (!e.repeat && !document.querySelector('dialog[open]')) {
         e.preventDefault();
         toggle();
       }
@@ -704,7 +718,7 @@
         return;
       }
     }
-    if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
+    if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('dialog[open]')) {
       const ta = viewEl()?.querySelector('#split-composer-input');
       if (document.activeElement !== ta || !ta.value.trim()) {
         e.preventDefault();

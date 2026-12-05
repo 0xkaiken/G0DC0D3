@@ -1968,20 +1968,26 @@ function renderPrivacySettings(data) {
   }
 }
 
+let privacyReqSeq = 0;
 async function loadPrivacySettings() {
+  const seq = ++privacyReqSeq;
   try {
     const data = await api('/api/privacy');
+    if (seq !== privacyReqSeq) return;
     renderPrivacySettings(data);
   } catch (error) {
+    if (seq !== privacyReqSeq) return;
     settingsFeedback(error.message, true);
   }
 }
 
 async function updatePrivacySetting(key, value) {
+  const seq = ++privacyReqSeq;
   settingsFeedback('Saving privacy setting…');
   try {
     const payload = typeof key === 'object' ? key : { [key]: value };
     const data = await api('/api/privacy', { method: 'PATCH', body: JSON.stringify(payload) });
+    if (seq !== privacyReqSeq) return;
     if (data.permissions) {
       globalPermissionsState = data.permissions;
       state.permissions = data.permissions;

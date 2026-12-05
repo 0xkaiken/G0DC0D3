@@ -516,7 +516,11 @@
     } catch {}
   }
 
+  let statusSeq = 0;
+  let takeoverBusy = false;
+  let stopBusy = false;
   async function loadStatus(taskId = currentTaskId) {
+    const seq = ++statusSeq;
     if (!taskId) {
       try {
         const sRes = await fetch('/api/browser/settings');
@@ -525,7 +529,7 @@
           if (sJson?.settings) { browserSettings = sJson.settings; settingsLoaded = true; }
         }
       } catch {}
-      if (currentTaskId !== null) return null;
+      if (seq !== statusSeq || currentTaskId !== null) return null;
       statusData = null;
       renderUI();
       return null;
@@ -534,7 +538,7 @@
       const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/browser/status`);
       if (!res.ok) return null;
       const st = await res.json();
-      if (taskId !== currentTaskId) return null;
+      if (seq !== statusSeq || taskId !== currentTaskId) return null;
       statusData = st;
       if (st.settings) { browserSettings = st.settings; settingsLoaded = true; }
       if (st.lastAction) pushAction(st.lastAction);
@@ -654,15 +658,18 @@
 
   async function setTakeover(active) {
     const taskId = currentTaskId;
-    if (!taskId) return;
+    if (!taskId || takeoverBusy) return;
+    takeoverBusy = true;
+    const btn = document.getElementById('bl-takeover-toggle');
+    if (btn) btn.disabled = true;
     try {
       const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/browser/takeover`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-g0d-request': '1' },
         body: JSON.stringify({ active: Boolean(active) }),
       });
-      if (!res.ok) return;
-      const nextStatus = await res.json();
+      const nextStatus = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(nextStatus.error || 'Could not toggle browser takeover.');
       if (taskId !== currentTaskId) return;
       statusData = nextStatus;
       renderUI();
@@ -672,7 +679,12 @@
       } else {
         if (typeof window.toast === 'function') window.toast('▶ Agent resumed browser control.');
       }
-    } catch {}
+    } catch (err) {
+      if (typeof window.toast === 'function') window.toast(err?.message || 'Could not toggle browser takeover.');
+    } finally {
+      takeoverBusy = false;
+      if (btn && btn.isConnected) btn.disabled = false;
+    }
   }
 
   async function sendInteraction(payload) {
@@ -717,7 +729,10 @@
 
   async function stopSession() {
     const taskId = currentTaskId;
-    if (!taskId) return;
+    if (!taskId || stopBusy) return;
+    stopBusy = true;
+    const btn = document.getElementById('bl-stop-btn');
+    if (btn) btn.disabled = true;
     try {
       const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/browser/close`, {
         method: 'POST',
@@ -744,6 +759,9 @@
       if (typeof window.toast === 'function') window.toast('Contained browser session closed.');
     } catch (err) {
       if (typeof window.toast === 'function') window.toast(err?.message || 'Could not close browser session.');
+    } finally {
+      stopBusy = false;
+      if (btn && btn.isConnected) btn.disabled = false;
     }
   }
 
