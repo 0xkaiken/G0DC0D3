@@ -8,7 +8,7 @@ import { TOOLS } from './broker.mjs';
 import { STRICT_DEFAULT_PRESET } from './permissions.mjs';
 import { resolveCatalogEntry } from './model-catalog.mjs';
 import { classifyProviderFailure } from './outcomes.mjs';
-import { compilePrompt, compileInstructions, compileInstructionBlocks, compileTaskContext, buildToolPlaybook, effortInstructions, PROMPT_VERSION, PERSONAS, resolvePersona } from './prompts.mjs';
+import { compilePrompt, compileInstructions, compileInstructionBlocks, compileTaskContext, formatCompactTurnContext, buildToolPlaybook, effortInstructions, PROMPT_VERSION, PERSONAS, resolvePersona } from './prompts.mjs';
 import { buildNativeReplay } from './native-replay.mjs';
 import { retainFollowupsForContext } from './context-builder.mjs';
 import { applyMessageInjections, buildCatalogSystemPrompt, stitchPrefillIntoText } from './prompt-transparency.mjs';
@@ -214,6 +214,46 @@ const LOCAL_PLAIN_CHAT_TOOLS = new Set([
   'browser.open', 'browser.act', 'browser.snapshot', 'browser.screenshot', 'browser.close',
   'process.run',
 ]);
+const CORE_PROJECT_TOOLS = new Set([
+  'repo.list', 'repo.glob', 'repo.search', 'repo.symbols', 'repo.read', 'repo.patch', 'repo.write', 'repo.delete', 'repo.move',
+  'git.diff', 'git.log', 'process.run', 'check.run', 'task.todo', 'ui.open', 'artifact.render', 'memory.search', 'memory.save',
+  'web.search', 'web.fetch', 'mcp.list', 'mcp.call',
+]);
+const BROWSER_GROUP_RE = /\b(?:https?:\/\/|localhost|127\.0\.0\.1|browser|website|web\s*app|webpage|screenshot|frontend|html|css|dom|click|login|sign\s*in|render|preview|ui)\b/i;
+const DAEMON_GROUP_RE = /\b(?:dev\s*server|server|localhost|port\s*\d+|watch|daemon|background|start\s+app|vite|next\s+dev)\b/i;
+const ORCHESTRATION_GROUP_RE = /\b(?:subagent|parallel|conclave|swarm|autopilot|overnight|schedule|timer|cron|workflow|fan[- ]?out|clarif|ask\s+me)\b/i;
+
+export function selectProgressiveTools(rawTools, context, { tier = 'standard' } = {}) {
+  if (!Array.isArray(rawTools) || rawTools.length <= 14) return rawTools;
+  const task = context?.task;
+  if (!task || task.fixtureId) return rawTools;
+  const isPlainLocalChat = tier === 'local'
+    && task.workspaceKind === 'conversation'
+    && !task.sourcePath
+    && (!Array.isArray(context.files) || context.files.length === 0);
+  if (isPlainLocalChat) return rawTools.filter(t => LOCAL_PLAIN_CHAT_TOOLS.has(t.name));
+
+  const intentText = [task.objective || '', ...(Array.isArray(task.followups) ? task.followups.map(f => f?.message || '') : [])].join('\n');
+  const usedTools = new Set(
+    (Array.isArray(context.history) ? context.history : [])
+      .map(e => e?.data?.name || e?.data?.tool)
+      .filter(Boolean),
+  );
+  const needBrowser = BROWSER_GROUP_RE.test(intentText) || [...usedTools].some(n => String(n).startsWith('browser.'));
+  const needDaemon = DAEMON_GROUP_RE.test(intentText) || usedTools.has('process.start');
+  const needOrch = ORCHESTRATION_GROUP_RE.test(intentText) || [...usedTools].some(n => /^(?:agent\.|workflow\.|autopilot\.|task\.schedule|ui\.ask)/.test(String(n)));
+  const needHistory = Number(task.compactedBeforeSeq || 0) > 0 || usedTools.has('task.history');
+
+  return rawTools.filter(t => {
+    const n = t.name;
+    if (CORE_PROJECT_TOOLS.has(n)) return true;
+    if (n.startsWith('browser.')) return needBrowser;
+    if (n === 'process.start' || n === 'process.logs' || n === 'process.stop') return needDaemon;
+    if (n === 'task.history') return needHistory;
+    if (/^(?:agent\.|workflow\.|autopilot\.|task\.schedule|task\.focus|ui\.ask)/.test(n)) return needOrch;
+    return true;
+  });
+}
 const MAX_THINKING_CHARS = 65536;
 const appendThinking = (cur, chunk) => cur.length >= MAX_THINKING_CHARS ? cur : (cur + chunk).slice(0, MAX_THINKING_CHARS);
 const formatThinking = value => typeof value === 'string' && value.trim() ? { thinking: value.slice(0, MAX_THINKING_CHARS) } : {};
@@ -1555,13 +1595,8 @@ export class HttpProvider {
     const maxOutputTokens=Math.min(targetOutputTokens,parameterLimits(this).fields.max_tokens.max);
     if(!this.available) return {type:'error',code:'authentication',message:`Set ${this.apiKeyEnv} in the server environment.`,retryable:false};
     const rawTools = context.tools ?? canonicalTools;
-    const isPlainLocalChat = this.tier === 'local'
-      && context.task?.workspaceKind === 'conversation'
-      && !context.task?.fixtureId
-      && !context.task?.sourcePath
-      && (!Array.isArray(context.files) || context.files.length === 0);
-    const tools = isPlainLocalChat ? rawTools.filter(t => LOCAL_PLAIN_CHAT_TOOLS.has(t.name)) : rawTools;
-    const effectiveContext = isPlainLocalChat ? { ...context, tools } : context;
+    const tools = selectProgressiveTools(rawTools, context, { tier: this.tier });
+    const effectiveContext = tools !== rawTools ? { ...context, tools } : context;
     const aliases = toolAliases(tools);
     let { staticPrefix: staticInstructions, dynamicTail: dynamicInstructions } = compileInstructionBlocks(effectiveContext);
     let instructions = `${staticInstructions}${dynamicInstructions}`;
@@ -1594,7 +1629,8 @@ export class HttpProvider {
       userAttachments,
       visualObservations: visualObs
     });
-    let prompt = nativeReplay ? '' : compileTaskContext({ ...context, tools });
+    const useCompactLocalTurn1 = this.tier === 'local' && !isFixtureTask && (!Array.isArray(context.history) || context.history.length === 0);
+    let prompt = nativeReplay ? '' : (useCompactLocalTurn1 ? formatCompactTurnContext(effectiveContext) : compileTaskContext(effectiveContext));
     if (shouldRedactTurn) {
       const cleaned = redactOutboundValue([staticInstructions, dynamicInstructions], turnSecrets);
       [staticInstructions, dynamicInstructions] = cleaned.value;

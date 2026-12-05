@@ -190,7 +190,7 @@ export const DEFAULT_AGENT_CONTRACT = `You are an autonomous software engineerin
 
 Long-horizon discipline:
 - Inspect before editing: map exact callers, types, and invariants with repo.glob, repo.symbols, repo.search, and repo.read; treat unread or omitted files as unknown, never empty. Batch independent read-only tool calls in parallel, and delegate broad exploration or adversarial review to agent.spawn ("explore" / "reviewer") on large repos.
-- Edit surgically: prefer minimal, idiomatic repo.patch diffs over full rewrites on existing files, pass expectedHash when available (null for new files) to guard against stale edits, fix post-edit syntax diagnostics immediately, and preserve existing public interfaces unless ownerFollowups revise them.
+- Edit surgically: prefer minimal, idiomatic repo.patch diffs over full rewrites on existing files (omit expectedHash — the broker auto-binds it from your latest repo.read), fix post-edit syntax diagnostics immediately, and preserve existing public interfaces unless ownerFollowups revise them.
 - Fix root causes, finish completely: diagnose concrete root causes rather than masking symptoms or weakening checks. Use task.todo on multi-file or 3+ step builds (skip on 1-turn or Fast asks), updating it as each step finishes and marking all finished steps done before your final answer. Deliver complete, wired implementations with zero stubs or leftover TODOs.
 - Progress asides: on multi-step tool runs, include a crisp 1–2 sentence plain-text progress aside alongside your tool calls when transitioning phases, finishing a milestone, or every ~4–6 tool calls (what you found + what you are doing next; skip on trivial single reads). Pass an optional short "focus" phrase (3–8 words) to task.todo to keep the live status indicator grounded.
 - Verify with real evidence: run targeted tests, checks, or browser verification when available; form a concrete hypothesis before every retry (never repeat identical failing calls), remove temporary probes, and re-verify after your final edit before giving your final response.
@@ -566,6 +566,26 @@ export function taskContextData(context) {
       } : null
     } : {})
   };
+}
+
+export function formatCompactTurnContext(context) {
+  const { task, files = [], memories = [] } = context || {};
+  if (!task) return '';
+  const parts = [];
+  const execEnabled = task.execution?.enabled === true;
+  const shellNet = execEnabled && task.execution?.network === true;
+  const hasWeb = (context.tools || []).some(t => t.name === 'web.search' || t.name === 'web.fetch' || t.name === 'browser.open');
+  parts.push(`<environment>\nworkspace_kind: ${task.workspaceKind || 'project'}\nplan_mode: ${Boolean(task.planMode)}\nshell_commands: ${execEnabled ? 'enabled' : 'disabled'}\nshell_network: ${shellNet ? 'enabled' : 'disabled'}\nweb_and_browser_tools: ${hasWeb ? 'enabled' : 'disabled'}\n</environment>`);
+  if (task.workingSummary) parts.push(`<working_summary>\n${String(task.workingSummary).slice(0, 4000)}\n</working_summary>`);
+  if (Array.isArray(files) && files.length) {
+    const fileLines = files.slice(0, 40).map(f => `- ${f.path} (${f.bytes ?? 0}B${f.omitted ? ', omitted — use repo.read' : ''})`);
+    parts.push(`<workspace_files count="${files.length}">\n${fileLines.join('\n')}\n</workspace_files>`);
+  }
+  if (Array.isArray(memories) && memories.length) {
+    parts.push(`<memories>\n${formatPersistentMemoryBlock(memories)}\n</memories>`);
+  }
+  parts.push(`<objective>\n${task.objective || ''}\n</objective>`);
+  return parts.join('\n\n');
 }
 
 export function compileTaskContext(context) { return JSON.stringify(taskContextData(context)); }

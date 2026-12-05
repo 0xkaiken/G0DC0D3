@@ -1120,7 +1120,8 @@ export class Broker {
         const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
         const previous = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
         const preHash = sha256(previous);
-        if (call.args.expectedHash !== undefined && call.args.expectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed since the expected snapshot; read it again.');
+        const effectiveExpectedHash = Object.hasOwn(call.args, 'expectedHash') ? call.args.expectedHash : expectedHash;
+        if (effectiveExpectedHash !== undefined && effectiveExpectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed since the expected snapshot; read it again.');
         operation.preHash = preHash;
         operation.postHash = null;
         this.store.putOperation(operation);
@@ -1158,7 +1159,8 @@ export class Broker {
         if (dst.stat && !isCaseOnlyRename) throw error('PATH_EXISTS', 'Destination file already exists.');
         const previous = await readBoundedFile(src.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: src.stat });
         const preHash = sha256(previous);
-        if (call.args.expectedHash !== undefined && call.args.expectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'Source file changed since the expected snapshot; read it again.');
+        const effectiveExpectedHash = Object.hasOwn(call.args, 'expectedHash') ? call.args.expectedHash : expectedHash;
+        if (effectiveExpectedHash !== undefined && effectiveExpectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'Source file changed since the expected snapshot; read it again.');
         operation.preHash = preHash;
         operation.postHash = preHash;
         operation.bytes = previous.length;
