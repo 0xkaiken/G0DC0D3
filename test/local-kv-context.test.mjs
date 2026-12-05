@@ -153,3 +153,57 @@ test('CONTEXT_OVERFLOW auto-heals via compaction + maxOutputTokens clamp + same-
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('local Qwen4 Fast effort sends chat_template_kwargs.enable_thinking=false and plain local chat trims tool schemas', async () => {
+  const seenBodies = [];
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', c => { raw += c; });
+    req.on('end', () => {
+      const body = JSON.parse(raw);
+      seenBodies.push(body);
+      // Verify graceful HTTP 400 fallback strips chat_template_kwargs if server rejects it
+      if (seenBodies.length === 1 && body.chat_template_kwargs) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unknown field chat_template_kwargs' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        id: 'cmpl-fast',
+        model: 'OBLITERATUS/Qwen4-35B-A3B-OBLITERATED',
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'fast reply' } }],
+      }));
+    });
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+
+  try {
+    const prov = new HttpProvider({
+      id: 'local:obliteratus-qwen4',
+      label: 'OBLITERATUS Qwen4',
+      protocol: 'openai-chat',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      model: 'OBLITERATUS/Qwen4-35B-A3B-OBLITERATED',
+      tier: 'local',
+      allowPrivateHttp: true,
+      contextWindow: 32768,
+      maxOutputTokens: 24576,
+      maxOutputTokensCeiling: 65536,
+    });
+    const res = await prov.turn({
+      task: { workspaceKind: 'conversation', effort: 'fast', objective: 'Hi' },
+      files: [],
+    }, {});
+    assert.equal(res.type, 'message');
+    assert.equal(seenBodies.length, 2, 'Expected retry after HTTP 400 on chat_template_kwargs');
+    assert.deepEqual(seenBodies[0].chat_template_kwargs, { enable_thinking: false });
+    assert.equal(seenBodies[1].chat_template_kwargs, undefined, 'Stage-1 HTTP 400 fallback must strip chat_template_kwargs');
+    const toolNames = (seenBodies[0].tools || []).map(t => t.function?.name);
+    assert.ok(toolNames.length <= 13, `Expected slim local chat toolset (<=13 tools), got ${toolNames.length}`);
+    assert.ok(!toolNames.some(n => n.includes('autopilot') || n.includes('workflow') || n.includes('git_')), 'Heavy orchestration/git schemas should be omitted in plain local chat');
+  } finally {
+    await new Promise(r => srv.close(r));
+  }
+});

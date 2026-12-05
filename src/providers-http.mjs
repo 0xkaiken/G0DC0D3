@@ -207,6 +207,13 @@ const clampMaxTokensToContextWindow = (body, contextWindow, protocol) => {
   const remaining = Math.max(512, ctxWin - estPromptTokens - 256);
   if (curMax > remaining) body[field] = remaining;
 };
+const LOCAL_PLAIN_CHAT_TOOLS = new Set([
+  'repo.read', 'repo.write', 'repo.list',
+  'ui.open', 'artifact.render',
+  'web.search', 'web.fetch',
+  'browser.open', 'browser.act', 'browser.snapshot', 'browser.screenshot', 'browser.close',
+  'process.run',
+]);
 const MAX_THINKING_CHARS = 65536;
 const appendThinking = (cur, chunk) => cur.length >= MAX_THINKING_CHARS ? cur : (cur + chunk).slice(0, MAX_THINKING_CHARS);
 const formatThinking = value => typeof value === 'string' && value.trim() ? { thinking: value.slice(0, MAX_THINKING_CHARS) } : {};
@@ -1547,8 +1554,16 @@ export class HttpProvider {
     const targetOutputTokens = Math.max(profile.maxOutputTokens, effortTokenFloor);
     const maxOutputTokens=Math.min(targetOutputTokens,parameterLimits(this).fields.max_tokens.max);
     if(!this.available) return {type:'error',code:'authentication',message:`Set ${this.apiKeyEnv} in the server environment.`,retryable:false};
-    const tools=context.tools??canonicalTools, aliases=toolAliases(tools);
-    let { staticPrefix: staticInstructions, dynamicTail: dynamicInstructions } = compileInstructionBlocks(context);
+    const rawTools = context.tools ?? canonicalTools;
+    const isPlainLocalChat = this.tier === 'local'
+      && context.task?.workspaceKind === 'conversation'
+      && !context.task?.fixtureId
+      && !context.task?.sourcePath
+      && (!Array.isArray(context.files) || context.files.length === 0);
+    const tools = isPlainLocalChat ? rawTools.filter(t => LOCAL_PLAIN_CHAT_TOOLS.has(t.name)) : rawTools;
+    const effectiveContext = isPlainLocalChat ? { ...context, tools } : context;
+    const aliases = toolAliases(tools);
+    let { staticPrefix: staticInstructions, dynamicTail: dynamicInstructions } = compileInstructionBlocks(effectiveContext);
     let instructions = `${staticInstructions}${dynamicInstructions}`;
     let secretsRedacted = 0;
     const shouldRedactTurn = !gate.posture.skipSecretRedaction && privacy?.redactOutboundSecrets !== false;
@@ -1653,6 +1668,9 @@ export class HttpProvider {
         if (isDirectGemini34) {
           const gLevel = apiEffort === 'low' ? 'low' : apiEffort === 'medium' ? 'medium' : 'high';
           body.extra_body = { ...(body.extra_body || {}), google: { ...(body.extra_body?.google || {}), thinking_config: { include_thoughts: true, thinking_level: gLevel } } };
+        } else if (this.tier === 'local' && taskEffort === 'fast') {
+          body.chat_template_kwargs = { ...(body.chat_template_kwargs || {}), enable_thinking: false };
+          if (!body.reasoning_effort) body.reasoning_effort = 'low';
         } else if (apiEffort !== 'medium' && !body.reasoning_effort) {
           body.reasoning_effort = apiEffort === 'xhigh' ? 'high' : apiEffort;
         }
@@ -1678,10 +1696,11 @@ export class HttpProvider {
     const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
-    // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body was rejected.
-    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body)) {
+    // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body/chat_template_kwargs was rejected.
+    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body || body.chat_template_kwargs)) {
       await response.body?.cancel?.().catch(() => {});
       const softBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
+      delete softBody.chat_template_kwargs;
       if (softBody.reasoning) {
         softBody.reasoning = { effort: softBody.reasoning.effort === 'xhigh' ? 'high' : softBody.reasoning.effort };
       }
@@ -1694,12 +1713,13 @@ export class HttpProvider {
     }
     // Stage-2 defensive HTTP 400 fallback: strip all injected reasoning/cache/stream/prefill/sampling params
     // and fall back from native multi-turn replay to portable JSON handoff if an upstream proxy rejected it.
-    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
+    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.chat_template_kwargs || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
       let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.reasoning_effort;
       delete retryBody.reasoning;
       delete retryBody.extra_body;
+      delete retryBody.chat_template_kwargs;
       delete retryBody.prompt_cache_key;
       delete retryBody.stream_options;
       if (buildPortablePayload) {
