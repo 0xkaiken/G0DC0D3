@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-let resolved = '0.3.6';
+let resolved = '0.3.7';
 let resolvedCommit = '';
 try {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));

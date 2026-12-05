@@ -84,15 +84,15 @@ export const SYSTEM_PROMPT_CATALOG = Object.freeze([
   {
     id: 'personaPlinian',
     group: 'Personas',
-    title: 'Persona · Plinian',
-    description: 'Voice instructions for the default Plinian personality.',
+    title: 'Persona · Sovereign',
+    description: 'Voice instructions for the default Sovereign personality.',
     defaultValue: () => PERSONAS.plinian.instructions,
   },
   {
     id: 'personaFocused',
     group: 'Personas',
-    title: 'Persona · Focused',
-    description: 'Voice instructions for the Focused personality.',
+    title: 'Persona · Surgical',
+    description: 'Voice instructions for the Surgical personality.',
     defaultValue: () => PERSONAS.focused.instructions,
   },
   {

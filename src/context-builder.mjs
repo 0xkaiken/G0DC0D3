@@ -24,7 +24,7 @@ export const defaultPolicy = {
   learning: true,
   escalation: 'auto',
   autoContinue: true,
-  maxContinuations: 6
+  maxContinuations: 10
 };
 
 export function effectiveTurnTimeoutMs(task, provider = null) {
@@ -76,7 +76,9 @@ export function normalizeChecks(checks = []) {
 }
 
 export function normalizePersona(persona = 'plinian') {
-  if (!['plinian', 'focused'].includes(persona)) throw fault('INVALID_PERSONA', 'Persona must be plinian or focused.');
+  if (persona === 'sovereign') return 'plinian';
+  if (persona === 'surgical') return 'focused';
+  if (!['plinian', 'focused'].includes(persona)) throw fault('INVALID_PERSONA', 'Persona must be sovereign (plinian) or surgical (focused).');
   return persona;
 }
 

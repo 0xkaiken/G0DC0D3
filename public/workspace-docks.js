@@ -1175,7 +1175,7 @@ function renderCommands() {
     { kind: 'action', title: 'Open Permission Gate', detail: 'Ask Shell, Auto-Edit, Autonomous, shell commands, and checks', keywords: 'permissions approval ask shell auto-edit autonomous guardrails tools', run: () => openSettings('tools') },
     { kind: 'action', title: 'Keyboard Shortcuts', detail: 'View all keyboard hotkeys and slash commands (?)', keywords: 'shortcuts hotkeys keys help ?', run: () => { dismissDrawers(); if (!$('#shortcuts-dialog')?.open) $('#shortcuts-dialog')?.showModal(); } },
     { kind: 'action', title: 'Replay Quick Tour', detail: 'Walk through GODMODƎ highlights', keywords: 'tour onboarding walkthrough guide', run: () => { window.SetupUI?.openTour?.(); } },
-    { kind: 'action', title: 'Check for Updates', detail: 'Check GitHub Releases for a newer G0DM0D3 version (zero telemetry)', keywords: 'update upgrade version release latest check', run: () => { window.checkForUpdates?.({ openSettings: true }); } },
+    { kind: 'action', title: 'Check for Updates', detail: 'Check GitHub Releases for a newer G0DM0D3 version (zero telemetry)', keywords: 'update upgrade version release latest check', run: () => { window.checkForUpdates?.({ openSettings: false, announce: true, openOnUpdate: true }); } },
     { kind: 'action', title: 'Settings (⌘,)', detail: 'General preferences and adaptive recovery', keywords: 'preferences theme font recovery settings', run: () => openSettings('general') },
   ];
   const themeActions = window.G0DThemes ? window.G0DThemes.list().map(t => ({
@@ -1469,6 +1469,7 @@ function renderSelected(data, force = false, opts = {}) {
   const shortWorkspace = task.workspace ? task.workspace.split(/[\\/]/).pop() || task.workspace : '';
   setText('#workspace-path', shortWorkspace);
   $('#workspace-path').title = task.workspace ?? '';
+  if (typeof renderBoundarySummary === 'function') renderBoundarySummary(task);
   setVisible('#workspace-expired', Boolean(data.workspaceExpired));
   renderTasks();
   const recentUpward = (Date.now() - lastUpwardScrollAt) < 450;
@@ -2129,6 +2130,7 @@ function renderEmpty() {
   syncWorkspaceContext(null);
   setText('#workspace-path', 'Select a task.');
   $('#workspace-path').removeAttribute('title');
+  if (typeof renderBoundarySummary === 'function') renderBoundarySummary(null);
   syncEnginePresence(null);
 }
 
@@ -2220,6 +2222,7 @@ async function refresh() {
     }
     if (!stateNotModified && data) {
       Object.assign(state, data);
+      if (typeof renderBoundarySummary === 'function') renderBoundarySummary(selectedData?.task?.id === selectedId ? selectedData.task : null);
       if (data.modelBrands && typeof data.modelBrands === 'object') {
         window.__G0D_MODEL_BRANDS = data.modelBrands;
       }
@@ -2304,9 +2307,10 @@ async function refresh() {
         const detail = type.includes('json') ? await resp.json() : { error: await resp.text() };
         if (!resp.ok) throw Object.assign(new Error(typeof detail.error === 'string' ? detail.error : detail.error?.message ?? detail.message ?? `Request failed (${resp.status}).`), { status: resp.status });
         if (id === selectedId && version === selectionVersion) renderSelected(detail);
-      } else if (id === selectedId && selectedData?.task && ACTIVE.has(selectedData.task.status) && !streamSource) {
+      } else if (id === selectedId && version === selectionVersion && selectedData?.task?.id === id) {
+        if (typeof renderBoundarySummary === 'function') renderBoundarySummary(selectedData.task);
         // Re-attach SSE stream even on 304 Not Modified while a long LLM turn is actively streaming.
-        manageStream(selectedData.task);
+        if (ACTIVE.has(selectedData.task.status) && !streamSource) manageStream(selectedData.task);
       }
     } else renderEmpty();
     if ($('#benchmark-dialog').open) renderBenchmark(state.benchmark);

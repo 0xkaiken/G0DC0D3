@@ -230,15 +230,79 @@ function positionProjectPopover() {
   pop.style.bottom = `${Math.round(bottom)}px`;
 }
 
-function renderProjectBoundaryDialog(task) {
-  if (!task) return;
+function describeEffectiveBoundary(task, { localOnly, globalRules } = {}) {
+  if (!task) {
+    return {
+      mode: null,
+      modeLabel: 'No session selected',
+      root: '',
+      extras: [],
+      workspaceLine: 'No session selected',
+      approvalsLine: 'Unavailable',
+      networkLine: 'No session selected',
+      compactLine: 'Select a session to inspect workspace boundaries.',
+    };
+  }
   const b = task.boundary || {};
   const ws = b.workspaceScope || {};
   const appr = b.actionApprovals || {};
   const net = b.networkGrant || {};
-  const mode = ws.mode || task.workspaceMode || 'copy';
-  const modeLabel = mode === 'live_ro' ? 'Live folder (read-only)' : mode === 'live_rw' ? 'Live folder (editable)' : mode === 'conversation' ? 'Isolated chat' : 'Isolated copy';
-  const extras = Array.isArray(ws.extraDirectories) ? ws.extraDirectories : (Array.isArray(task.extraDirectories) ? task.extraDirectories : []);
+  const mode = ws.mode || task.workspaceMode || (task.workspaceKind === 'conversation' ? 'conversation' : 'copy');
+  const modes = {
+    copy: 'Isolated copy',
+    live_ro: 'Live folder (read-only)',
+    live_rw: 'Live folder (editable)',
+    conversation: 'Isolated chat',
+  };
+  const modeLabel = Object.hasOwn(modes, mode) ? modes[mode] : 'Unrecognized workspace mode';
+  const root = ws.path || task.workspace || 'Path unavailable';
+  const extras = Array.isArray(ws.extraDirectories)
+    ? ws.extraDirectories
+    : (Array.isArray(task.extraDirectories) ? task.extraDirectories : []);
+  const extraParts = extras.map(g => `${g.alias ? `@extra/${g.alias}: ` : ''}${g.path || 'Path unavailable'} (${g.access === 'rw' ? 'read/write' : g.access === 'ro' ? 'read-only' : 'access unavailable'})`);
+  const workspaceLine = `${modeLabel} — ${root}${extraParts.length ? `; extra directories: ${extraParts.join('; ')}` : '; no extra directory grants'}`;
+
+  const inherited = appr.source ? appr.source === 'inherited' : !Array.isArray(task.permissionRules);
+  const effectiveRules = inherited ? (Array.isArray(globalRules) ? globalRules : state?.permissions?.rules) : task.permissionRules;
+  const hasClassifier = typeof detectPermissionPreset === 'function';
+  const presetLabels = typeof PERMISSION_PRESET_LABELS === 'object' && PERMISSION_PRESET_LABELS !== null ? PERMISSION_PRESET_LABELS : null;
+  const preset = Array.isArray(effectiveRules) && hasClassifier ? detectPermissionPreset(effectiveRules) : (appr.preset ?? null);
+  const ruleCount = Array.isArray(effectiveRules) ? effectiveRules.length : appr.ruleCount;
+  const presetText = preset === null ? null : (presetLabels?.[preset] || (Number.isInteger(ruleCount) ? `Custom (${ruleCount})` : 'Custom'));
+  const approvalsLine = task.fixtureId
+    ? 'No approval rules (test fixture)'
+    : (presetText ? `${presetText} (${inherited ? 'inherited default' : 'session override'})` : 'Unavailable');
+
+  const requested = net.requested ?? task.execution?.network;
+  const cmdEnabled = net.commandExecution ?? task.execution?.enabled;
+  const airgap = localOnly ?? state?.privacy?.settings?.localOnly ?? net.localOnly;
+  const inPlanMode = Boolean(appr.planMode ?? task.planMode);
+  let networkLine = 'Not granted for commands';
+  if (requested === true) {
+    if (cmdEnabled !== true) networkLine = 'Granted, but command execution is disabled';
+    else if (airgap === true) networkLine = 'Granted, but blocked by Local-Only airgap';
+    else if (inPlanMode) networkLine = 'Granted, but command execution is blocked in Plan Mode';
+    else if (ws.sandboxEnforced === false) networkLine = 'Granted, but the command sandbox is unavailable';
+    else if (airgap === false) networkLine = 'Granted for commands';
+    else networkLine = 'Granted; airgap status unavailable';
+  }
+  const extraChip = extras.length ? ` · +${extras.length} extra ${extras.length === 1 ? 'dir' : 'dirs'}` : '';
+  const compactLine = `${modeLabel}${extraChip} · ${approvalsLine} · ${networkLine}`;
+  return { mode, modeLabel, root, extras, workspaceLine, approvalsLine, networkLine, compactLine, preset, ruleCount, inherited, cmdEnabled, ws, appr, net };
+}
+
+function renderBoundarySummary(task = (typeof selectedData !== 'undefined' ? selectedData?.task : null)) {
+  const el = $('#workspace-boundary-summary');
+  const desc = describeEffectiveBoundary(task);
+  if (el && el.textContent !== desc.compactLine) el.textContent = desc.compactLine;
+  if (task && $('#project-dialog')?.open) renderProjectBoundaryDialog(task);
+  return desc;
+}
+
+function renderProjectBoundaryDialog(task) {
+  if (!task) return;
+  const desc = describeEffectiveBoundary(task);
+  const { mode, modeLabel, extras, ws, appr, net } = desc;
   const savedDirs = Array.isArray(state?.savedDirectories) ? state.savedDirectories : [];
   const extrasHtml = extras.length
     ? `<ul class="boundary-grants-list">${extras.map(g => `<li><code>@extra/${escapeHTML(g.alias)}</code> <span>${escapeHTML(g.path)}</span> <span class="meta-chip neutral">${escapeHTML(g.access === 'rw' ? 'read/write' : 'read-only')}</span> <button type="button" class="button button-quiet" data-revoke-grant="${escapeHTML(g.id)}">Revoke</button></li>`).join('')}</ul>`
@@ -266,12 +330,12 @@ function renderProjectBoundaryDialog(task) {
     </section>
     <section class="project-location">
       <h3>2. Action Approvals</h3>
-      <p>Preset: <strong>${escapeHTML(appr.preset || 'safe')}</strong> (${escapeHTML(appr.source || 'inherited')}) · ${escapeHTML(String(appr.ruleCount ?? 0))} rules</p>
+      <p>${escapeHTML(desc.approvalsLine)}${Number.isInteger(desc.ruleCount) ? ` · ${escapeHTML(String(desc.ruleCount))} rules` : ''}</p>
       <p class="field-help">Changing the approval preset never widens filesystem scope or enables network access.</p>
     </section>
     <section class="project-location">
       <h3>3. Network Grant</h3>
-      <p>Commands: <strong>${net.commandExecution ? 'Enabled' : 'Disabled'}</strong> · Network: <strong>${net.effective ? 'Allowed' : 'Denied'}</strong>${net.blockedByLocalOnly ? ' (blocked by Local-Only airgap)' : ''}</p>
+      <p>Commands: <strong>${desc.cmdEnabled ? 'Enabled' : 'Disabled'}</strong> · Network: <strong>${escapeHTML(desc.networkLine)}</strong></p>
       <p class="field-help">Network access is controlled independently from workspace scope and approval presets.</p>
     </section>`;
 

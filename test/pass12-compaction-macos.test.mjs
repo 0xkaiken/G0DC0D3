@@ -182,7 +182,8 @@ test('Native macOS app bundle config has LSApplicationCategoryType, window frame
   const plist = await fs.readFile(path.join(repoRoot, 'native', 'Info.plist'), 'utf8');
   const swift = await fs.readFile(path.join(repoRoot, 'native', 'main.swift'), 'utf8');
   assert.match(plist, /<key>LSApplicationCategoryType<\/key><string>public\.app-category\.developer-tools<\/string>/);
-  assert.match(plist, /<key>CFBundleVersion<\/key><string>10<\/string>/);
+  const bundleVer = plist.match(/<key>CFBundleVersion<\/key><string>(\d+)<\/string>/);
+  assert.ok(bundleVer && Number(bundleVer[1]) >= 10, 'CFBundleVersion must be an integer >= 10');
   assert.match(swift, /window\.setFrameAutosaveName\("G0DM0D3MainWindow"\)/);
   assert.match(swift, /window\.setFrameUsingName\("G0DM0D3MainWindow"\)/);
 });

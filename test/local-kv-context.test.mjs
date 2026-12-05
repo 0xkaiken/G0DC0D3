@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createLocalProviderManager } from '../src/local-providers.mjs';
+import { resolveContextByteLimit } from '../src/compaction.mjs';
+import { HttpProvider } from '../src/providers-http.mjs';
+import { Runtime } from '../src/runtime.mjs';
+
+test('local provider discovery & registration auto-detect n_ctx / max_model_len and wire contextWindow into compaction', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'g0d-local-ctx-'));
+  const providers = new Map();
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith('/v1/models')) {
+      return new Response(JSON.stringify({
+        object: 'list',
+        data: [
+          { id: 'vllm-qwen4', owned_by: 'vllm', max_model_len: 32768 },
+          { id: 'lmstudio-llama', owned_by: 'lmstudio', loaded_context_length: 16384 },
+        ],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (u.endsWith('/props')) {
+      return new Response(JSON.stringify({
+        model_alias: 'gguf-local',
+        default_generation_settings: { n_ctx: 16384 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  try {
+    const mgr = await createLocalProviderManager({ dataDir: dir, providers, fetchImpl: mockFetch });
+    const scan = await mgr.discover({ customBaseUrl: 'http://127.0.0.1:8000/v1', onlyCustom: true });
+    assert.equal(scan.models.length, 2);
+    assert.equal(scan.models[0].contextWindow, 32768);
+    assert.equal(scan.models[1].contextWindow, 16384);
+
+    // Registration without explicit contextWindow auto-probes /v1/models and populates contextWindow
+    const reg = await mgr.register({ baseUrl: 'http://127.0.0.1:8000/v1', model: 'vllm-qwen4', stack: 'vllm' });
+    assert.equal(reg.entry.contextWindow, 32768);
+    const prov = providers.get(reg.id);
+    assert.equal(prov.contextWindow, 32768);
+    assert.equal(prov.modelMetadata.contextWindow, 32768);
+    assert.equal(resolveContextByteLimit(prov), 48 * 1024, '32K local model must use 48 KiB compaction budget');
+
+    // Registration with explicit 16K contextWindow uses 28 KiB compaction budget
+    const reg16 = await mgr.register({ baseUrl: 'http://127.0.0.1:8000/v1', model: 'lmstudio-llama', contextWindow: 16384 });
+    const prov16 = providers.get(reg16.id);
+    assert.equal(resolveContextByteLimit(prov16), 28 * 1024, '16K local model must use 28 KiB compaction budget');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('HttpProvider clamps max_tokens dynamically to remaining KV headroom on local models', async () => {
+  const seenBodies = [];
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', c => { raw += c; });
+    req.on('end', () => {
+      seenBodies.push(JSON.parse(raw));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        id: 'cmpl-1',
+        model: 'local-16k',
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }],
+        usage: { prompt_tokens: 9000, completion_tokens: 100, total_tokens: 9100 },
+      }));
+    });
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+
+  try {
+    const prov = new HttpProvider({
+      id: 'local:test-16k',
+      label: 'Local 16K',
+      protocol: 'openai-chat',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      model: 'local-16k',
+      tier: 'local',
+      allowPrivateHttp: true,
+      contextWindow: 16384,
+      maxOutputTokens: 24576,
+      maxOutputTokensCeiling: 65536,
+    });
+    const bigObjective = 'A'.repeat(28000); // ~8,750 tokens
+    const res = await prov.turn({ task: { workspaceKind: 'conversation', objective: bigObjective }, files: [], tools: [] }, {});
+    assert.equal(res.type, 'message');
+    assert.equal(seenBodies.length, 1);
+    assert.ok(seenBodies[0].max_tokens < 16384, `Expected max_tokens clamped below 16384, got ${seenBodies[0].max_tokens}`);
+    assert.ok(seenBodies[0].max_tokens >= 512, `Expected max_tokens >= 512, got ${seenBodies[0].max_tokens}`);
+  } finally {
+    await new Promise(r => srv.close(r));
+  }
+});
+
+test('CONTEXT_OVERFLOW auto-heals via compaction + maxOutputTokens clamp + same-model retry and records lastKvTelemetry', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'g0d-ctx-heal-'));
+  const ws = join(dir, 'ws');
+  mkdirSync(ws, { recursive: true });
+  const seenMax = [];
+
+  const localProv = {
+    id: 'local:ctx-test',
+    label: 'Local CTX Test',
+    tier: 'local',
+    kind: 'local',
+    available: true,
+    contextWindow: 16384,
+    capabilities: { outputTokens: { initial: 16384, max: 65536 } },
+    async turn(_ctx, opts) {
+      const cap = opts?.requestProfile?.maxOutputTokens || 16384;
+      seenMax.push(cap);
+      if (seenMax.length === 1) {
+        return { type: 'error', code: 'CONTEXT_OVERFLOW', message: 'exceed_context_size_error: prompt + max_tokens exceeds n_ctx', retryable: true };
+      }
+      return {
+        type: 'message',
+        text: 'Recovered cleanly after context overflow compaction.',
+        finish: 'done',
+        usage: { prompt_tokens: 8200, completion_tokens: 1800, total_tokens: 10000 },
+      };
+    },
+  };
+
+  const runtime = new Runtime({ dataDir: dir, providers: new Map([[localProv.id, localProv]]), startScheduler: false });
+  try {
+    const task = await runtime.createTask({
+      workspace: ws,
+      workspaceKind: 'conversation',
+      objective: 'Test context overflow auto-heal',
+      providerIds: [localProv.id],
+      policy: { mode: 'ask' },
+    });
+    const final = await runtime.run(task.id);
+    assert.equal(final.status, 'completed', `Expected completed, got ${final.status} (blocker=${JSON.stringify(final.blocker)})`);
+    assert.deepEqual(seenMax, [16384, 8192], 'Expected CONTEXT_OVERFLOW auto-heal to halve/clamp maxOutputTokens to 8192 and retry on same model');
+    assert.deepEqual(final.routing?.lastKvTelemetry, {
+      usedTokens: 10000,
+      promptTokens: 8200,
+      completionTokens: 1800,
+      contextWindow: 16384,
+      utilizationPct: 61,
+      isLocal: true,
+    });
+  } finally {
+    await runtime.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -171,6 +171,39 @@ export function inferStackFromUrl(baseUrl) {
   return 'custom';
 }
 
+function sanitizeContextWindow(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 2048 && n <= 2000000 ? Math.round(n) : null;
+}
+
+function extractContextWindow(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  const direct = [
+    obj.loaded_context_length,
+    obj.n_ctx,
+    obj.max_model_len,
+    obj.context_length,
+    obj.max_context_length,
+    obj.context_window,
+    obj.default_generation_settings?.n_ctx,
+    obj.meta?.n_ctx_train,
+    obj.details?.context_length,
+  ];
+  for (const cand of direct) {
+    const valid = sanitizeContextWindow(cand);
+    if (valid) return valid;
+  }
+  if (obj.model_info && typeof obj.model_info === 'object') {
+    for (const [k, v] of Object.entries(obj.model_info)) {
+      if (k.endsWith('.context_length') || k === 'context_length') {
+        const valid = sanitizeContextWindow(v);
+        if (valid) return valid;
+      }
+    }
+  }
+  return null;
+}
+
 const GGUF_QUANT_RE = /(?:^|[-_.])((?:UD-)?(?:I?Q[1-8]_[0-9A-Z_]{1,6}|BF16|F16|F32|FP16|FP8|MXFP4|TQ[12]_[0-9]))(?=(?:[-_.]|\.gguf$|$))/i;
 
 export function extractQuantFromFilename(fileName) {
@@ -341,6 +374,7 @@ function normalizeLocalInput(body = {}) {
   }
   const rawMaxOut = Number(body.maxOutputTokens);
   const maxOutputTokens = Number.isFinite(rawMaxOut) && rawMaxOut >= 512 && rawMaxOut <= 65536 ? Math.round(rawMaxOut) : 8192;
+  const contextWindow = sanitizeContextWindow(body.contextWindow ?? body.context_length ?? body.n_ctx ?? body.max_model_len);
   const recommendedParameters = sanitizeDefaultParameters(body.recommendedParameters || body.defaultParameters);
   const slug = model.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'model';
   const id = `local:${slug}`;
@@ -352,6 +386,7 @@ function normalizeLocalInput(body = {}) {
     tier,
     stack,
     maxOutputTokens,
+    ...(contextWindow ? { contextWindow } : {}),
     ...(recommendedParameters ? { recommendedParameters } : {}),
     apiKey,
     createdAt: new Date().toISOString()
@@ -367,6 +402,7 @@ function publicEntry(entry) {
     tier: entry.tier,
     stack: entry.stack || inferStackFromUrl(entry.baseUrl),
     maxOutputTokens: entry.maxOutputTokens || 8192,
+    ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
     ...(entry.recommendedParameters ? { recommendedParameters: entry.recommendedParameters } : {}),
     hasApiKey: Boolean(entry.apiKey),
     networkClass: isLoopbackUrl(entry.baseUrl) ? 'loopback' : isPrivateLanUrl(entry.baseUrl) ? 'lan' : 'remote',
@@ -446,9 +482,11 @@ function parseModelsFromJson(json, { id, name, baseUrl, probeKind }) {
       });
     }
   } else if (Array.isArray(json.data)) {
+    const rootCtx = extractContextWindow(json);
     for (const m of json.data) {
       const modelName = String(m?.id || m?.name || m?.model || '').trim();
       if (!modelName) continue;
+      const ctxWin = extractContextWindow(m) || rootCtx;
       models.push({
         stack: id,
         stackName: name,
@@ -458,12 +496,15 @@ function parseModelsFromJson(json, { id, name, baseUrl, probeKind }) {
         family: m.owned_by || null,
         parameterSize: null,
         quantization: null,
+        ...(ctxWin ? { contextWindow: ctxWin } : {}),
       });
     }
   } else if (Array.isArray(json.models)) {
+    const rootCtx = extractContextWindow(json);
     for (const m of json.models) {
       const modelName = String(typeof m === 'string' ? m : (m?.id || m?.name || m?.model || '')).trim();
       if (!modelName) continue;
+      const ctxWin = (typeof m === 'object' ? extractContextWindow(m) : null) || rootCtx;
       models.push({
         stack: id,
         stackName: name,
@@ -473,15 +514,18 @@ function parseModelsFromJson(json, { id, name, baseUrl, probeKind }) {
         family: m?.details?.family || m?.owned_by || null,
         parameterSize: m?.details?.parameter_size || null,
         quantization: m?.details?.quantization_level || null,
+        ...(ctxWin ? { contextWindow: ctxWin } : {}),
       });
     }
   } else if (typeof json.model_alias === 'string' && json.model_alias.trim()) {
     // llama.cpp /props fallback
-    models.push({ stack: id, stackName: name, baseUrl, model: json.model_alias.trim(), sizeBytes: null, family: 'llamacpp', parameterSize: null, quantization: null });
+    const ctxWin = extractContextWindow(json);
+    models.push({ stack: id, stackName: name, baseUrl, model: json.model_alias.trim(), sizeBytes: null, family: 'llamacpp', parameterSize: null, quantization: null, ...(ctxWin ? { contextWindow: ctxWin } : {}) });
   } else if (typeof json.default_generation_settings?.model === 'string' && json.default_generation_settings.model.trim()) {
     const rawPath = json.default_generation_settings.model.trim();
     const alias = rawPath.split(/[\\/]/).pop() || rawPath;
-    models.push({ stack: id, stackName: name, baseUrl, model: alias, sizeBytes: null, family: 'llamacpp', parameterSize: null, quantization: null });
+    const ctxWin = extractContextWindow(json);
+    models.push({ stack: id, stackName: name, baseUrl, model: alias, sizeBytes: null, family: 'llamacpp', parameterSize: null, quantization: null, ...(ctxWin ? { contextWindow: ctxWin } : {}) });
   }
   return models;
 }
@@ -622,8 +666,8 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
 
   const isLocalReasoningModel = (m) => /(?:qwen[-_.]?[34]|deepseek[-_.]?r1|qwq|thinking|reasoning|glm[-_.]?5|kimi[-_.]?k2|obliterat)/i.test(String(m || ''));
   const buildProvider = (entry) => {
-    const baseMaxOut = entry.maxOutputTokens || 8192;
-    const effectiveMaxOut = isLocalReasoningModel(entry.model) ? Math.max(16384, baseMaxOut) : baseMaxOut;
+    const baseMaxOut = Math.max(16384, entry.maxOutputTokens || 16384);
+    const effectiveMaxOut = isLocalReasoningModel(entry.model) ? Math.max(24576, baseMaxOut) : baseMaxOut;
     return new HttpProvider({
       id: entry.id,
       label: entry.label,
@@ -635,7 +679,8 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
       allowPrivateHttp: true,
       timeoutMs: 900000,
       maxOutputTokens: effectiveMaxOut,
-      maxOutputTokensCeiling: Math.max(32768, effectiveMaxOut),
+      maxOutputTokensCeiling: Math.max(65536, effectiveMaxOut),
+      ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
       ...(entry.recommendedParameters ? { defaultParameters: entry.recommendedParameters } : {}),
     });
   };
@@ -693,6 +738,39 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
       const existing = entries.get(entry.id);
       if (!entry.apiKey && input.keepExistingApiKey !== false && existing?.apiKey && existing.baseUrl === entry.baseUrl && input.apiKey === undefined) {
         entry.apiKey = existing.apiKey;
+      }
+      if (!entry.contextWindow && existing?.contextWindow && existing.baseUrl === entry.baseUrl) {
+        entry.contextWindow = existing.contextWindow;
+      }
+      // Best-effort auto-detect loaded n_ctx / max_model_len / num_ctx for loopback/LAN servers when not explicitly provided
+      if (!entry.contextWindow && (isLoopbackUrl(entry.baseUrl) || isPrivateLanUrl(entry.baseUrl))) {
+        const cleanBase = entry.baseUrl.replace(/\/+$/, '');
+        const origin = cleanBase.replace(/\/v1$/i, '');
+        const hdrs = { accept: 'application/json', ...(entry.apiKey ? { authorization: `Bearer ${entry.apiKey}` } : {}) };
+        const probeUrls = [
+          { url: `${cleanBase}/models`, method: 'GET' },
+          { url: `${origin}/props`, method: 'GET' },
+          ...(entry.stack === 'ollama' ? [{ url: `${origin}/api/show`, method: 'POST', body: JSON.stringify({ name: entry.model }) }] : []),
+        ];
+        for (const p of probeUrls) {
+          const ac = new AbortController();
+          const t = setTimeout(() => ac.abort(), 1200);
+          try {
+            const r = await fetchSameOriginOnce(p.url, {
+              method: p.method,
+              headers: p.body ? { ...hdrs, 'content-type': 'application/json' } : hdrs,
+              ...(p.body ? { body: p.body } : {}),
+              signal: ac.signal,
+            }, fetchImpl);
+            if (!r?.ok) continue;
+            const j = await readCappedJson(r, MAX_PROBE_RESPONSE_BYTES);
+            if (!j) continue;
+            const list = Array.isArray(j.data) ? j.data : (Array.isArray(j.models) ? j.models : []);
+            const matched = list.find(m => String(m?.id || m?.name || m?.model || '').trim() === entry.model);
+            const detected = extractContextWindow(matched) || extractContextWindow(j);
+            if (detected) { entry.contextWindow = detected; break; }
+          } catch {} finally { clearTimeout(t); }
+        }
       }
       if (!entries.has(entry.id) && entries.size >= MAX_LOCAL_MODELS) {
         throw fault(`At most ${MAX_LOCAL_MODELS} local models can be saved.`);
@@ -833,7 +911,7 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
         const apiUrl = `https://huggingface.co/api/models/${normalized.repo}${revSeg}?blobs=true`;
         const response = await fetchImpl(apiUrl, {
           method: 'GET',
-          headers: { accept: 'application/json', 'user-agent': 'G0DM0D3/0.3.6' },
+          headers: { accept: 'application/json', 'user-agent': 'G0DM0D3/0.3.7' },
           redirect: 'follow',
           signal: controller.signal,
         });
@@ -924,7 +1002,7 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
           try {
             const r = await fetchImpl(`https://huggingface.co/${normalized.repo}/resolve/${revForResolve}/${relName}`, {
               method: 'GET',
-              headers: { accept: asJson ? 'application/json' : 'text/plain', 'user-agent': 'G0DM0D3/0.3.6' },
+              headers: { accept: asJson ? 'application/json' : 'text/plain', 'user-agent': 'G0DM0D3/0.3.7' },
               redirect: 'follow',
               signal: fc.signal,
             });

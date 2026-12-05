@@ -512,7 +512,60 @@ export class RuntimeRecoveryMixin {
     // reset the task-wide diagnosis history. Route outcomes are tracked separately.
     const fingerprint = sha256(stableJson([diagnosis.category, task.lastSnapshotHash || task.initialSnapshot.snapshotHash, task.contractVersion || 1]));
     const routeFingerprint = sha256(stableJson([fingerprint, task.providerId, task.strategy, profile || null]));
-    if (task.policy.mode === 'ask') return this._status(id, epoch, 'waiting_input', { ...incident, message: incident.message + ' Choose a recovery policy or resume.' });
+    // Auto-heal context / KV cache overflow once per contract by running emergency compaction + clamping maxOutputTokens on the SAME model (works in both adaptive & ask modes).
+    const ctxHealKey = `${task.contractVersion || 1}:${task.providerId}:ctx-overflow`;
+    if (diagnosis.category === 'context_overflow' && !task.routing?.outputAdjustments?.[ctxHealKey]) {
+      const curProvider = this.providers.get(task.providerId);
+      const curOut = profile?.maxOutputTokens || curProvider?.capabilities?.outputTokens?.initial || 8192;
+      const nextOut = Math.max(2048, Math.min(8192, Math.floor(curOut / 2)));
+      try {
+        if (typeof this.compactTask === 'function') {
+          await this.compactTask(id, { reason: 'context_overflow_auto_heal' });
+        }
+      } catch {}
+      return this.store.updateTask(id, current => {
+        if (current.epoch !== epoch || current.status === 'cancelled') return current;
+        current.routing ||= {};
+        current.routing.requestProfiles ||= {};
+        current.routing.requestProfiles[providerKey] = { ...(profile || {}), maxOutputTokens: nextOut };
+        current.routing.outputAdjustments ||= {};
+        current.routing.outputAdjustments[ctxHealKey] = true;
+        current.lastIncident = incident;
+        current.recoveries += 1;
+        current.status = 'recovering';
+        return current;
+      }, 'routing.profile_changed', {
+        providerId: task.providerId,
+        diagnosis: 'context_overflow',
+        before: profile,
+        requestProfile: { ...(profile || {}), maxOutputTokens: nextOut },
+        reason: `Context/KV limit reached; compacted history and clamped max_tokens to ${nextOut} for same-model retry.`,
+      });
+    }
+    if (task.policy.mode === 'ask') {
+      // Even in ask mode, automatically bump output token ceiling once on the SAME local model when headroom remains (never switches models).
+      const currentProvider = this.providers.get(task.providerId);
+      const isLocalSameModel = Boolean(currentProvider && (currentProvider.tier === 'local' || currentProvider.kind === 'local' || /^(?:local|ollama):/.test(String(currentProvider.id || ''))));
+      const maxOutLimit = currentProvider?.capabilities?.outputTokens?.max || 0;
+      const curOut = profile?.maxOutputTokens || currentProvider?.capabilities?.outputTokens?.initial || 0;
+      const askBoostKey = `${task.contractVersion || 1}:${task.providerId}:ask-output`;
+      if (isLocalSameModel && diagnosis.category === 'output_limit' && maxOutLimit > curOut && curOut > 0 && !task.routing?.outputAdjustments?.[askBoostKey]) {
+        const nextProfile = { maxOutputTokens: Math.min(maxOutLimit, Math.max(curOut * 2, 32768)) };
+        return this.store.updateTask(id, current => {
+          if (current.epoch !== epoch || current.status === 'cancelled') return current;
+          current.routing ||= {};
+          current.routing.requestProfiles ||= {};
+          current.routing.requestProfiles[providerKey] = nextProfile;
+          current.routing.outputAdjustments ||= {};
+          current.routing.outputAdjustments[askBoostKey] = true;
+          current.lastIncident = incident;
+          current.recoveries += 1;
+          current.status = 'recovering';
+          return current;
+        }, 'routing.profile_changed', { providerId: task.providerId, diagnosis: 'output_limit', before: profile, requestProfile: nextProfile, reason: `Local model reached ${curOut} output tokens; automatically raising same-model ceiling to ${nextProfile.maxOutputTokens}.` });
+      }
+      return this._status(id, epoch, 'waiting_input', { ...incident, message: incident.message + ' Choose a recovery policy or resume.' });
+    }
     const transportRecoveries = task.routing?.transportRecoveries || 0;
     const effectiveRecoveries = task.recoveries - transportRecoveries;
     if (effectiveRecoveries >= task.policy.maxAttempts) return this._status(id, epoch, 'blocked', { code: 'RECOVERY_LIMIT', message: 'Recovery attempt limit reached.', lastIncident: incident });

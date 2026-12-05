@@ -595,6 +595,21 @@ export class RuntimeTurnsMixin {
       task = this.store.updateTask(id, current => {
         current.step += 1;
         current.routing ||= {}; current.routing.lastTurnDurationMs = turnDurationMs;
+        const kvCtx = Number(provider?.contextWindow || provider?.modelMetadata?.contextWindow || 0);
+        const u = response?.usage || null;
+        const pTok = Number(u?.prompt_tokens ?? u?.input_tokens ?? 0);
+        const cTok = Number(u?.completion_tokens ?? u?.output_tokens ?? 0);
+        const totTok = Number(u?.total_tokens ?? (pTok + cTok)) || 0;
+        if (totTok > 0 || (provider?.tier === 'local' && kvCtx > 0)) {
+          current.routing.lastKvTelemetry = {
+            usedTokens: totTok,
+            promptTokens: pTok,
+            completionTokens: cTok,
+            contextWindow: kvCtx,
+            utilizationPct: kvCtx > 0 && totTok > 0 ? Math.min(100, Math.round((totTok / kvCtx) * 100)) : Number(context?.manifest?.utilizationPct || 0),
+            isLocal: provider?.tier === 'local',
+          };
+        }
         if (retryAt !== undefined) {
           current.providerNotBefore ||= {};
           current.providerNotBefore[catalogWaitKey] = retryAt;

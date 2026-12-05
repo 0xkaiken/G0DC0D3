@@ -981,7 +981,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             alert.beginSheetModal(for: window)
             return
         }
-        webView.evaluateJavaScript("typeof checkForUpdates==='function'&&checkForUpdates({openSettings:true})", completionHandler: nil)
+        webView.evaluateJavaScript("typeof checkForUpdates==='function'&&checkForUpdates({openSettings:false,announce:true,openOnUpdate:true})", completionHandler: nil)
     }
     @objc private func newChatMenu() { showWindow(); guard webViewReady else { return }; webView.evaluateJavaScript("typeof newConversation==='function'&&newConversation()", completionHandler: nil) }
     private static let pageZoomDefaultsKey = "G0DM0D3PageZoom"
