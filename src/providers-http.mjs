@@ -1830,6 +1830,53 @@ export class HttpProvider {
       let text='',thinking='',refusal=false,incomplete=false,outputLimited=false,usage=null,modelId=this.model,lineBuf='',bytes=0,currentEvent='',streamError=null;
       let calls=[];
       const decoder=new TextDecoder();
+      let lastDraftEmitAt=0;
+      const extractDraftTarget=(raw)=>{
+        if(typeof raw!=='string'||raw.length<6)return '';
+        const m=raw.slice(0,500).match(/"(?:path|command|query|url)"\s*:\s*"([^"\\]{1,120})/);
+        return m?m[1]:'';
+      };
+      const extractDraftPreview=(raw)=>{
+        if(typeof raw!=='string'||!raw)return '';
+        const m=raw.match(/"(?:content|new_text|patch|code|html|command)"\s*:\s*"/);
+        if(!m)return raw.slice(-24000);
+        let out='';
+        let i=m.index+m[0].length;
+        const n=raw.length;
+        while(i<n){
+          const ch=raw[i];
+          if(ch==='"')break;
+          if(ch==='\\'){
+            if(i+1>=n)break;
+            const nx=raw[i+1];
+            if(nx==='n'){out+='\n';i+=2;}
+            else if(nx==='r'){out+='\r';i+=2;}
+            else if(nx==='t'){out+='\t';i+=2;}
+            else if(nx==='"'||nx==='\\'||nx==='/'){out+=nx;i+=2;}
+            else if(nx==='u'&&i+5<n){
+              const hex=raw.slice(i+2,i+6);
+              const code=parseInt(hex,16);
+              out+=Number.isNaN(code)?raw.slice(i,i+6):String.fromCharCode(code);
+              i+=6;
+            } else {
+              if(nx==='u')break;
+              out+=nx;i+=2;
+            }
+          } else {
+            out+=ch;i++;
+          }
+        }
+        return out.length>24000?out.slice(-24000):out;
+      };
+      const emitDraftProgress=(rawName,rawArgs)=>{
+        if(!rawName||typeof onDelta!=='function')return;
+        const now=Date.now();
+        if(lastDraftEmitAt!==0&&now-lastDraftEmitAt<280)return;
+        lastDraftEmitAt=now;
+        const canonName=aliases.reverse.get(rawName)||rawName;
+        const str=typeof rawArgs==='string'?rawArgs:'';
+        try { onDelta({type:'tool.drafting',name:canonName,chars:str.length,target:extractDraftTarget(str),preview:extractDraftPreview(str)}); } catch {}
+      };
       if(this.protocol==='anthropic') {
         let stopReason=null,messageStopped=false;
         const blocks=new Map();
@@ -1859,7 +1906,9 @@ export class HttpProvider {
             else if(d.type==='thinking_delta'&&typeof d.thinking==='string'&&d.thinking){thinking=appendThinking(thinking,d.thinking);try{onDelta({type:'thinking',text:d.thinking});}catch{}}
             else if(d.type==='input_json_delta'&&typeof d.partial_json==='string') {
               if(!blocks.has(idx))blocks.set(idx,{type:'tool_use',id:'',name:'',inputJson:'',inputObj:null});
-              blocks.get(idx).inputJson+=d.partial_json;
+              const blk=blocks.get(idx);
+              blk.inputJson+=d.partial_json;
+              emitDraftProgress(blk.name,blk.inputJson);
             }
           } else if(type==='message_stop') {
             messageStopped=true;
@@ -1934,6 +1983,7 @@ export class HttpProvider {
           } else if(type==='response.function_call_arguments.delta') {
             const entry=getFnCall(parsed.item_id,parsed.output_index);
             if(typeof parsed.delta==='string')entry.arguments+=parsed.delta;
+            emitDraftProgress(entry.name,entry.arguments);
           } else if(type==='response.function_call_arguments.done') {
             const entry=getFnCall(parsed.item_id,parsed.output_index);
             if(typeof parsed.arguments==='string')entry.arguments=parsed.arguments;
@@ -2014,45 +2064,8 @@ export class HttpProvider {
         incomplete=respStatus==='incomplete';
         outputLimited=incomplete&&incompleteDetails?.reason==='max_output_tokens';
       } else {
-        let finishReason=null,lastTcIdx=0,lastDraftEmitAt=0;
+        let finishReason=null,lastTcIdx=0;
         const toolCallAccum=new Map();
-        const extractDraftTarget=(raw)=>{
-          if(typeof raw!=='string'||raw.length<6)return '';
-          const m=raw.slice(0,500).match(/"(?:path|command|query|url)"\s*:\s*"([^"\\]{1,120})/);
-          return m?m[1]:'';
-        };
-        const extractDraftPreview=(raw)=>{
-          if(typeof raw!=='string'||!raw)return '';
-          const m=raw.match(/"(?:content|new_text|patch|code|html|command)"\s*:\s*"/);
-          if(!m)return raw.slice(-24000);
-          let out='';
-          let i=m.index+m[0].length;
-          const n=raw.length;
-          while(i<n){
-            const ch=raw[i];
-            if(ch==='"')break;
-            if(ch==='\\'){
-              if(i+1>=n)break;
-              const nx=raw[i+1];
-              if(nx==='n'){out+='\n';i+=2;}
-              else if(nx==='r'){out+='\r';i+=2;}
-              else if(nx==='t'){out+='\t';i+=2;}
-              else if(nx==='"'||nx==='\\'||nx==='/'){out+=nx;i+=2;}
-              else if(nx==='u'&&i+5<n){
-                const hex=raw.slice(i+2,i+6);
-                const code=parseInt(hex,16);
-                out+=Number.isNaN(code)?raw.slice(i,i+6):String.fromCharCode(code);
-                i+=6;
-              } else {
-                if(nx==='u')break;
-                out+=nx;i+=2;
-              }
-            } else {
-              out+=ch;i++;
-            }
-          }
-          return out.length>24000?out.slice(-24000):out;
-        };
         const emitThinkDelta = (chunk) => {
           if (!chunk) return;
           thinking = appendThinking(thinking, chunk);
@@ -2112,12 +2125,7 @@ export class HttpProvider {
             }
             if(tc.function?.name)a.name+=tc.function.name;
             if(tc.function?.arguments!=null)a.arguments+=typeof tc.function.arguments==='string'?tc.function.arguments:JSON.stringify(tc.function.arguments);
-            const nowDraft=Date.now();
-            if(a.name && (lastDraftEmitAt===0 || nowDraft-lastDraftEmitAt>=280)){
-              lastDraftEmitAt=nowDraft;
-              const canonName=aliases.reverse.get(a.name)||a.name;
-              try { onDelta({type:'tool.drafting',name:canonName,chars:a.arguments.length,target:extractDraftTarget(a.arguments),preview:extractDraftPreview(a.arguments)}); } catch {}
-            }
+            emitDraftProgress(a.name,a.arguments);
           }
         };
         for await(const chunk of iterateWithIdleTimeout(response.body)) {

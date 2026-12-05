@@ -1727,13 +1727,16 @@ function updateLiveDraftDock(draft, statusText = 'Writing') {
   if (!artifactDockState.open || !artifactDockState.liveDraft) return;
   const dock = $('#artifact-dock');
   if (!dock) return;
-  const d = draft || streamDraftTool;
+  const d = draft || streamDraftTool || artifactDockState.lastDraft;
+  if (d) artifactDockState.lastDraft = d;
   const titleEl = dock.querySelector('.artifact-draft-title');
   const metaEl = dock.querySelector('.artifact-draft-meta');
+  const dotEl = dock.querySelector('.live-browser-dot');
   const pre = dock.querySelector('.artifact-draft-pre');
   const code = dock.querySelector('.artifact-draft-code');
   if (d?.target && titleEl && titleEl.textContent !== d.target) titleEl.textContent = d.target;
   if (metaEl && d) metaEl.textContent = formatDraftSizeMeta(d, statusText);
+  if (dotEl) dotEl.classList.toggle('is-idle', statusText === 'Saved' || statusText === 'Failed');
   if (code && d && typeof d.preview === 'string' && d.preview.length) {
     if (code.textContent !== d.preview) {
       code.textContent = d.preview;
@@ -2252,6 +2255,9 @@ function manageStream(task) {
           } else if (delta.type === 'visualizer.ready') {
             window.G0DVisualizer?.onReadyEvent(task.id, delta);
           } else if (delta.type === 'tool.completed') {
+            if (artifactDockState.open && artifactDockState.liveDraft) {
+              updateLiveDraftDock(artifactDockState.lastDraft, delta.ok === false ? 'Failed' : 'Saved');
+            }
             streamToolName = '';
             $('#panel-commands')?.querySelectorAll('.terminal-live-block').forEach(el => el.remove());
             syncEnginePresence(selectedData?.task || task);
