@@ -514,13 +514,15 @@ export class RuntimeRecoveryMixin {
     const routeFingerprint = sha256(stableJson([fingerprint, task.providerId, task.strategy, profile || null]));
     if (task.policy.mode === 'ask') {
       // Even in ask mode, automatically bump output token ceiling once on the SAME local model when headroom remains (never switches models).
-      const isLocalSameModel = Boolean(provider && (provider.tier === 'local' || provider.kind === 'local' || /^(?:local|ollama):/.test(String(provider.id || ''))));
-      const maxOutLimit = provider?.capabilities?.outputTokens?.max || 0;
-      const curOut = profile?.maxOutputTokens || provider?.capabilities?.outputTokens?.initial || 0;
+      const currentProvider = this.providers.get(task.providerId);
+      const isLocalSameModel = Boolean(currentProvider && (currentProvider.tier === 'local' || currentProvider.kind === 'local' || /^(?:local|ollama):/.test(String(currentProvider.id || ''))));
+      const maxOutLimit = currentProvider?.capabilities?.outputTokens?.max || 0;
+      const curOut = profile?.maxOutputTokens || currentProvider?.capabilities?.outputTokens?.initial || 0;
       const askBoostKey = `${task.contractVersion || 1}:${task.providerId}:ask-output`;
       if (isLocalSameModel && diagnosis.category === 'output_limit' && maxOutLimit > curOut && curOut > 0 && !task.routing?.outputAdjustments?.[askBoostKey]) {
         const nextProfile = { maxOutputTokens: Math.min(maxOutLimit, Math.max(curOut * 2, 32768)) };
         return this.store.updateTask(id, current => {
+          if (current.epoch !== epoch || current.status === 'cancelled') return current;
           current.routing ||= {};
           current.routing.requestProfiles ||= {};
           current.routing.requestProfiles[providerKey] = nextProfile;

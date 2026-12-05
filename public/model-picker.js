@@ -1104,6 +1104,7 @@ window.G0DVisualizer = (function initG0DVisualizer() {
     if (refBtn) refBtn.disabled = busy;
     const refInput = $('#viz-refine-input');
     if (refInput) refInput.disabled = busy;
+    $$('#viz-presets .viz-preset-chip').forEach(ch => { ch.disabled = busy; });
     const emptyBtn = $('#viz-empty-start');
     if (emptyBtn) {
       emptyBtn.disabled = busy;
@@ -1231,6 +1232,7 @@ window.G0DVisualizer = (function initG0DVisualizer() {
         if (refBtn) refBtn.disabled = false;
         const refInput = $('#viz-refine-input');
         if (refInput) refInput.disabled = false;
+        $$('#viz-presets .viz-preset-chip').forEach(ch => { ch.disabled = false; });
         const emptyBtn = $('#viz-empty-start');
         if (emptyBtn) { emptyBtn.disabled = false; emptyBtn.textContent = '◈ Generate Visualizer'; }
       }

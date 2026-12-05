@@ -171,3 +171,47 @@ test('workspace-docks 304/SSE guard prevents stale 304 responses from reattachin
     { boundary: 1, stream: 't1' },
   );
 });
+
+test('ask-mode recovery auto-bumps same-model maxOutputTokens once on local output_limit without ReferenceError', async () => {
+  const { mkdtempSync, mkdirSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { Runtime } = await import('../src/runtime.mjs');
+
+  const dir = mkdtempSync(join(tmpdir(), 'g0d-ask-boost-'));
+  const ws = join(dir, 'ws');
+  mkdirSync(ws, { recursive: true });
+  let seenMax = [];
+  const localProv = {
+    id: 'local:test-reasoner',
+    label: 'Local Test Reasoner',
+    tier: 'local',
+    kind: 'local',
+    available: true,
+    capabilities: { outputTokens: { initial: 16384, max: 65536 } },
+    async turn(_ctx, opts) {
+      const cap = opts?.requestProfile?.maxOutputTokens || 16384;
+      seenMax.push(cap);
+      if (seenMax.length === 1) {
+        return { type: 'error', code: 'OUTPUT_LIMIT', message: 'Spent output tokens on reasoning.', retryable: true };
+      }
+      return { type: 'message', text: 'Completed after automatic local ceiling bump.', finish: 'done' };
+    },
+  };
+  const runtime = new Runtime({ dataDir: dir, providers: new Map([[localProv.id, localProv]]), startScheduler: false });
+  try {
+    const task = await runtime.createTask({
+      workspace: ws,
+      workspaceKind: 'conversation',
+      objective: 'Test ask-mode local output_limit recovery',
+      providerIds: [localProv.id],
+      policy: { mode: 'ask' },
+    });
+    const final = await runtime.run(task.id);
+    assert.equal(final.status, 'completed', `Expected completed, got ${final.status} (blocker=${JSON.stringify(final.blocker)}, seenMax=${JSON.stringify(seenMax)})`);
+    assert.deepEqual(seenMax, [16384, 32768], 'Expected automatic single-step bump from 16384 to 32768');
+  } finally {
+    await runtime.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
