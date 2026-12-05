@@ -3,6 +3,7 @@ import { createWriteStream, promises as fs } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { APP_VERSION } from './version.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -400,16 +401,31 @@ async function fetchAllowlistedDownload(startUrl, { fetchImpl = fetch, timeoutMs
   throw Object.assign(new Error('Update download exceeded maximum redirects.'), { status: 502, code: 'UPDATE_TOO_MANY_REDIRECTS' });
 }
 
-async function hashFileSha256(filePath) {
+async function hashFileSha256(filePath, copyTo = null) {
   const hash = createHash('sha256');
-  const fh = await fs.open(filePath, 'r');
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const fh = await fs.open(filePath, O_RDONLY | (O_NOFOLLOW || 0) | (O_NONBLOCK || 0));
   try {
+    const stat = await fh.stat();
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_DOWNLOAD_BYTES) return null;
     const buf = Buffer.allocUnsafe(256 * 1024);
-    while (true) {
-      const { bytesRead } = await fh.read(buf, 0, buf.length, null);
-      if (!bytesRead) break;
+    let remaining = stat.size;
+    while (remaining > 0) {
+      const { bytesRead } = await fh.read(buf, 0, Math.min(buf.length, remaining), null);
+      if (!bytesRead) return null;
+      remaining -= bytesRead;
       hash.update(buf.subarray(0, bytesRead));
+      if (copyTo) {
+        let offset = 0;
+        while (offset < bytesRead) {
+          const { bytesWritten } = await copyTo.write(buf, offset, bytesRead - offset);
+          if (!bytesWritten) throw new Error('Could not write the verified installer copy.');
+          offset += bytesWritten;
+        }
+      }
     }
+    const after = await fh.stat();
+    if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs) return null;
   } finally {
     await fh.close();
   }
@@ -457,6 +473,7 @@ export function createUpdateManager({
   arch = process.arch,
   env = process.env,
   fetchImpl = fetch,
+  spawnImpl = spawn,
   checkIntervalMs = 6 * 60 * 60 * 1000,
   initialDelayMs = 12 * 1000,
 } = {}) {
@@ -475,6 +492,7 @@ export function createUpdateManager({
   let bundleInfo = { bundlePath: null, canAutoInstall: false, reason: 'unknown' };
   let activeCheckPromise = null;
   let activeDownloadPromise = null;
+  let installing = false;
   let downloadAbort = null;
   let initialTimer = null;
   let intervalTimer = null;
@@ -579,7 +597,7 @@ export function createUpdateManager({
             state = 'available';
           }
           // Auto-download in background if enabled and not skipped
-          if (!manual && prefs.autoDownload && prefs.skippedVersion !== res.latestVersion && res.downloadAsset && state === 'available' && updatesDir) {
+          if (!manual && prefs.autoDownload && prefs.skippedVersion !== res.latestVersion && res.downloadAsset && res.checksumAsset && state === 'available' && updatesDir) {
             void download().catch(() => {});
           }
         } else {
@@ -611,10 +629,10 @@ export function createUpdateManager({
     if (!updatesDir) {
       throw Object.assign(new Error('Update staging directory is unavailable.'), { status: 500, code: 'UPDATES_DIR_UNAVAILABLE' });
     }
+    if (installing) throw Object.assign(new Error('An update installation is in progress.'), { status: 409, code: 'UPDATE_INSTALLING' });
     if (activeDownloadPromise) return activeDownloadPromise;
     activeDownloadPromise = (async () => {
-      const targetVersion = latest.latestVersion;
-      const asset = latest.downloadAsset;
+      const { latestVersion: targetVersion, downloadAsset: asset, checksumAsset } = latest;
       const safeName = path.basename(asset.name).replace(/[^A-Za-z0-9._-]/g, '_');
       const versionDir = path.join(updatesDir, targetVersion);
       const finalPath = path.join(versionDir, safeName);
@@ -624,29 +642,30 @@ export function createUpdateManager({
       try {
         await fs.mkdir(versionDir, { recursive: true });
 
-        // Fetch expected checksum if release provides one (fail closed if missing or unparseable)
-        let expectedSha256 = null;
-        if (latest.checksumAsset?.url) {
-          let sumText;
-          try {
-            const sumRes = await fetchAllowlistedDownload(latest.checksumAsset.url, { fetchImpl, timeoutMs: 15000 });
-            sumText = await readBoundedText(sumRes, MAX_CHECKSUM_BYTES);
-          } catch {
-            throw Object.assign(new Error('Could not fetch release SHA256 checksum to verify download integrity.'), { status: 502, code: 'UPDATE_CHECKSUM_FETCH_FAILED' });
-          }
-          expectedSha256 = parseChecksumForAsset(sumText, asset.name);
-          if (!expectedSha256) {
-            throw Object.assign(new Error(`Release checksum file does not contain a valid SHA-256 entry for ${asset.name}.`), { status: 502, code: 'UPDATE_CHECKSUM_MISSING' });
-          }
+        // A digest from the same publisher as the binary defends against stale
+        // staging and damaged/corrupted assets. No checksum means no download.
+        if (!checksumAsset?.url) {
+          throw Object.assign(new Error(`Release ${targetVersion} has no SHA-256 checksum file. Refusing to stage an unverified update.`), { status: 502, code: 'UPDATE_CHECKSUM_REQUIRED' });
+        }
+        let sumText;
+        try {
+          const sumRes = await fetchAllowlistedDownload(checksumAsset.url, { fetchImpl, timeoutMs: 15000 });
+          sumText = await readBoundedText(sumRes, MAX_CHECKSUM_BYTES);
+        } catch {
+          throw Object.assign(new Error('Could not fetch release SHA256 checksum to verify download integrity.'), { status: 502, code: 'UPDATE_CHECKSUM_FETCH_FAILED' });
+        }
+        const expectedSha256 = parseChecksumForAsset(sumText, asset.name);
+        if (!expectedSha256) {
+          throw Object.assign(new Error(`Release checksum file does not contain a valid SHA-256 entry for ${asset.name}.`), { status: 502, code: 'UPDATE_CHECKSUM_MISSING' });
         }
 
         // Reuse already-staged verified file if present
         try {
-          const st = await fs.stat(finalPath);
-          if (st.isFile() && st.size > 0) {
+          const st = await fs.lstat(finalPath);
+          if (st.isFile() && st.size > 0 && st.size <= MAX_DOWNLOAD_BYTES) {
             const existingHash = await hashFileSha256(finalPath);
-            if (!expectedSha256 || existingHash === expectedSha256) {
-              stagedFile = { path: finalPath, name: safeName, version: targetVersion, sha256: existingHash, verifiedSha256: Boolean(expectedSha256), size: st.size };
+            if (existingHash === expectedSha256) {
+              stagedFile = { path: finalPath, name: safeName, version: targetVersion, sha256: existingHash, verifiedSha256: true, size: st.size };
               progress = { bytesDownloaded: st.size, totalBytes: st.size, percent: 100 };
               state = 'ready';
               return getStatus();
@@ -730,7 +749,7 @@ export function createUpdateManager({
 
         state = 'verifying';
         const actualSha256 = hash.digest('hex');
-        if (expectedSha256 && actualSha256 !== expectedSha256) {
+        if (actualSha256 !== expectedSha256) {
           await fs.rm(partPath, { force: true }).catch(() => {});
           throw Object.assign(
             new Error(`SHA-256 verification failed for ${safeName}. Download discarded for your safety.`),
@@ -754,7 +773,7 @@ export function createUpdateManager({
           name: safeName,
           version: targetVersion,
           sha256: actualSha256,
-          verifiedSha256: Boolean(expectedSha256),
+          verifiedSha256: true,
           size: received,
         };
         progress = { bytesDownloaded: received, totalBytes: received, percent: 100 };
@@ -773,12 +792,52 @@ export function createUpdateManager({
   }
 
   async function install() {
-    if (state !== 'ready' || !stagedFile?.path) {
+    if (installing || activeDownloadPromise || state !== 'ready' || !stagedFile?.path) {
       throw Object.assign(new Error('No verified update is staged and ready to install.'), { status: 400, code: 'UPDATE_NOT_READY' });
     }
-    const targetPath = stagedFile.path;
-    await fs.access(targetPath, fs.constants.R_OK);
+    const receipt = stagedFile;
+    function rejectReceipt(message, code, status) {
+      stagedFile = null;
+      progress = { bytesDownloaded: 0, totalBytes: 0, percent: 0 };
+      state = 'error';
+      error = message;
+      return Object.assign(new Error(message), { status, code });
+    }
+    if (receipt.verifiedSha256 !== true || !/^[a-f0-9]{64}$/i.test(receipt.sha256 || '')) {
+      throw rejectReceipt('Staged update has no verified SHA-256 digest. Download it again before installing.', 'UPDATE_INTEGRITY_REQUIRED', 400);
+    }
+    // Hash the exact bytes copied into fresh, private staging. Do not give
+    // hdiutil or the opener the original, replaceable download pathname.
+    installing = true;
+    state = 'installing';
+    error = null;
+    let installDir;
+    let keepSnapshot = false;
+    try {
+      installDir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-verified-update-'));
+      const targetPath = path.join(installDir, path.basename(receipt.path));
+      const copy = await fs.open(targetPath, 'wx', 0o600);
+      let actualSha256;
+      try {
+        actualSha256 = await hashFileSha256(receipt.path, copy).catch(() => null);
+        await copy.chmod(0o400);
+      } finally {
+        await copy.close();
+      }
+      if (actualSha256 !== receipt.sha256) {
+        throw rejectReceipt('Staged update changed after verification. Download and verify it again before installing.', 'UPDATE_CHECKSUM_MISMATCH', 409);
+      }
+      const result = await installVerifiedCopy(targetPath, receipt.version);
+      keepSnapshot = result.mode === 'open_installer';
+      return result;
+    } finally {
+      if (!keepSnapshot && installDir) await fs.rm(installDir, { recursive: true, force: true }).catch(() => {});
+      installing = false;
+      if (stagedFile === receipt && state === 'installing') state = 'ready';
+    }
+  }
 
+  async function installVerifiedCopy(targetPath, version) {
     // Refresh bundle writability right before installing
     bundleInfo = await detectAppBundlePath({ env, platform });
 
@@ -833,7 +892,7 @@ export function createUpdateManager({
           'fi',
           'mv "$1" "$2"',
           'if mv "$3" "$1"; then',
-          '  rm -rf "$2" "$4" || true',
+          '  rm -rf "$2" || true',
           'else',
           '  mv "$2" "$1" || true',
           '  exit 1',
@@ -841,13 +900,13 @@ export function createUpdateManager({
           'open "$1" || true',
         ].join('\n');
 
-        const child = spawn('/bin/sh', ['-c', swapScript, 'g0d-updater', targetApp, backupApp, stagedApp, targetPath], {
+        const child = spawnImpl('/bin/sh', ['-c', swapScript, 'g0d-updater', targetApp, backupApp, stagedApp], {
           detached: true,
           stdio: 'ignore',
         });
         child.on('error', () => {});
         child.unref();
-        return { ok: true, mode: 'auto_relaunch', version: stagedFile.version, targetApp };
+        return { ok: true, mode: 'auto_relaunch', version, targetApp };
       } catch (err) {
         if (mountPoint) {
           await execFileAsync('hdiutil', ['detach', mountPoint, '-quiet']).catch(() => {});
@@ -865,10 +924,10 @@ export function createUpdateManager({
       : platform === 'win32'
         ? ['explorer.exe', ['/select,', targetPath]]
         : ['xdg-open', [path.dirname(targetPath)]];
-    const openChild = spawn(opener[0], opener[1], { detached: true, stdio: 'ignore' });
+    const openChild = spawnImpl(opener[0], opener[1], { detached: true, stdio: 'ignore' });
     openChild.on('error', () => {});
     openChild.unref();
-    return { ok: true, mode: 'open_installer', version: stagedFile.version, stagedPath: targetPath };
+    return { ok: true, mode: 'open_installer', version, stagedPath: targetPath };
   }
 
   async function start() {

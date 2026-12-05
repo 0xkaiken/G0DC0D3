@@ -1264,7 +1264,7 @@ export class RuntimeOverseerOpsMixin {
       clearSnapshotFileCache();
     }
     clearWidgetDataCache();
-    try { this._onBurnSession?.({ includeTasks }); } catch {}
+    try { await this._onBurnSession?.({ includeTasks }); } catch {}
     return {
       burned: true,
       cleared: { audit: true, learning: true, browsers: true, tasksPurged, tasksSkipped },

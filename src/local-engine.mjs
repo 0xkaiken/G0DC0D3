@@ -6,7 +6,7 @@
  * and auto-registers the loaded model directly into G0DM0D3's local providers —
  * zero Ollama, zero LM Studio server setup, zero ports to configure.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { accessSync, constants as fsConstants, existsSync, promises as fs, statSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -14,11 +14,17 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { normalizeHuggingFaceRef } from './local-providers.mjs';
+import receiptSchema from './local-engine-receipt.schema.json' with { type: 'json' };
 
 const execFileAsync = promisify(execFile);
 const MIN_GGUF_BYTES = 50 * 1024 * 1024; // 50 MB (skips tiny test/vocab files)
 const MAX_SCAN_ENTRIES = 600;
 const MAX_SCAN_DEPTH = 4;
+const MAX_CONTEXT_TOKENS = 65536;
+const MODEL_DISCOVERY_CACHE_MS = 5000;
+const MAX_EXECUTABLE_BYTES = 256 * 1024 * 1024;
+const MAX_MODEL_SHARDS = 128;
+const GIB = 1024 ** 3;
 
 function round1(n) {
   return Math.round(Number(n || 0) * 10) / 10;
@@ -156,91 +162,251 @@ async function resolveConfinedModelPath(targetPath, roots) {
   return null;
 }
 
+async function getModelFileBytes(modelPath, size, maxBytes) {
+  const split = /^(.*)-(\d{5})-of-(\d{5})(\.gguf)$/i.exec(path.basename(modelPath));
+  if (!split) return size;
+  const [, stem, index, count, extension] = split;
+  const parts = Number(count);
+  const invalid = () => Object.assign(new Error('Select the first GGUF shard of a complete model stored in one folder.'), { status: 400, code: 'INVALID_MODEL_SHARDS' });
+  if (index !== '00001' || parts < 2 || parts > MAX_MODEL_SHARDS) throw invalid();
+  let total = size;
+  for (let i = 2; i <= parts && total <= maxBytes; i++) {
+    const filename = `${stem}-${String(i).padStart(5, '0')}-of-${count}${extension}`;
+    const stat = await fs.lstat(path.join(path.dirname(modelPath), filename)).catch(() => null);
+    if (!stat?.isFile()) throw invalid();
+    total += stat.size;
+  }
+  return total;
+}
+
 export function createLocalEngineManager({
   dataDir,
   localProviders,
   getPrivacy = () => ({ localOnly: false }),
+  getEnabled = () => true,
   homeDir = os.homedir(),
   env = process.env,
+  maxModelBytes: requestedMaxModelBytes = Math.floor(os.totalmem() * 0.55),
+  detectHomebrew = detectHomebrewBinary,
+  detectEngineBinary = detectLlamaServerBinary,
+  execFileImpl = execFileAsync,
+  spawnImpl = spawn,
 } = {}) {
+  const maxModelBytes = Number.isSafeInteger(requestedMaxModelBytes) && requestedMaxModelBytes > 0
+    ? requestedMaxModelBytes
+    : Math.floor(os.totalmem() * 0.55);
+  const discoveryCache = { models: null, scannedAt: 0, inFlight: null };
+  const receiptPath = dataDir ? path.join(dataDir, 'local-engine-install-receipt.json') : null;
+  let verifiedBinary = null;
+
+  function binaryVerificationError(message, cause) {
+    return Object.assign(new Error(message, { cause }), { status: 409, code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+  }
+
+  async function readInstallReceipt() {
+    if (!receiptPath) return verifiedBinary;
+    let fd;
+    try {
+      fd = await fs.open(receiptPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0) | (fsConstants.O_NONBLOCK || 0));
+      const stat = await fd.stat();
+      if (!stat.isFile() || !stat.size || stat.size > 32768) throw new Error('Invalid receipt size or type');
+      const buf = Buffer.alloc(stat.size);
+      if ((await fd.read(buf, 0, buf.length, 0)).bytesRead !== buf.length) throw new Error('Incomplete receipt');
+      const receipt = JSON.parse(buf.toString('utf8'));
+      if (!receipt || Object.keys(receipt).length !== receiptSchema.required.length ||
+          typeof receipt.path !== 'string' || !path.isAbsolute(receipt.path) || receipt.path.length > receiptSchema.properties.path.maxLength ||
+          typeof receipt.sha256 !== 'string' || !new RegExp(receiptSchema.properties.sha256.pattern).test(receipt.sha256)) {
+        throw new Error('Invalid receipt format');
+      }
+      return receipt;
+    } catch (err) {
+      if (err.code === 'ENOENT' && !fd) return verifiedBinary;
+      throw binaryVerificationError('Could not verify the managed llama-server installation receipt.', err);
+    } finally {
+      await fd?.close();
+    }
+  }
+
+  function resourceLimits() {
+    return {
+      maxModelBytes,
+      maxModelSizeGb: round1(maxModelBytes / GIB),
+      maxContextTokens: MAX_CONTEXT_TOKENS,
+      maxLoadedModels: 1,
+      discoveryCacheMs: MODEL_DISCOVERY_CACHE_MS,
+    };
+  }
+
+  function disabledStatus() {
+    return {
+      enabled: false,
+      state: 'stopped',
+      binaryInstalled: false,
+      binaryPath: null,
+      binarySha256: null,
+      canAutoInstallEngine: false,
+      running: false,
+      port: null,
+      activeModel: null,
+      ggufModels: [],
+      limits: resourceLimits(),
+      error: null,
+    };
+  }
+
+  async function discoverModels({ refresh = false } = {}) {
+    if (!refresh && discoveryCache.models && Date.now() - discoveryCache.scannedAt < MODEL_DISCOVERY_CACHE_MS) {
+      return discoveryCache.models;
+    }
+    if (discoveryCache.inFlight) return discoveryCache.inFlight;
+    const lookup = scanLocalGgufModels({ dataDir, homeDir }).then(models => {
+      discoveryCache.models = models;
+      discoveryCache.scannedAt = Date.now();
+      return models;
+    }).finally(() => {
+      if (discoveryCache.inFlight === lookup) discoveryCache.inFlight = null;
+    });
+    discoveryCache.inFlight = lookup;
+    return lookup;
+  }
+
+  async function fingerprintInstalledBinary(binaryPath) {
+    const stat = await fs.stat(binaryPath);
+    if (!stat.isFile() || stat.size > MAX_EXECUTABLE_BYTES) {
+      throw Object.assign(new Error('Installed llama-server executable has an unexpected size or type.'), { status: 502, code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+    }
+    const bytes = await fs.readFile(binaryPath);
+    if (bytes.byteLength !== stat.size) {
+      throw Object.assign(new Error('Installed llama-server executable changed during verification.'), { status: 502, code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+    }
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const receipt = { path: path.resolve(binaryPath), sha256 };
+    if (receiptPath) {
+      const temp = `${receiptPath}.${randomUUID()}.tmp`;
+      try {
+        await fs.mkdir(dataDir, { recursive: true, mode: 0o700 });
+        await fs.writeFile(temp, JSON.stringify(receipt), { mode: 0o600, flag: 'wx' });
+        await fs.rename(temp, receiptPath);
+      } finally {
+        await fs.rm(temp, { force: true }).catch(() => {});
+      }
+    }
+    verifiedBinary = receipt;
+  }
   let state = 'stopped'; // stopped | installing | starting | running | error
   let child = null;
   let activePort = null;
   let activeModel = null; // { name, filePath, providerId, baseUrl, sizeGb }
   let lastError = null;
   let installPromise = null;
+  let installAbort = null;
   let startPromise = null;
   let startingModelPath = null;
-  let stopEpoch = 0;
+  let stopPromise = null;
+  let generation = 0;
+
+  function assertEnabled() {
+    if (getEnabled() === false) {
+      throw Object.assign(new Error('Direct local model loading is disabled.'), { status: 403, code: 'LOCAL_INFERENCE_DISABLED' });
+    }
+  }
+
+  function assertCurrent(attempt) {
+    assertEnabled();
+    if (attempt !== generation) {
+      throw Object.assign(new Error('Local engine startup was cancelled.'), { status: 409, code: 'ENGINE_START_CANCELLED' });
+    }
+  }
 
   function isLocalOnly() {
     const p = getPrivacy?.();
     return Boolean(p?.localOnly || p?.settings?.localOnly);
   }
 
-  async function getStatus() {
-    const binPath = detectLlamaServerBinary({ dataDir, env });
-    const brewPath = detectHomebrewBinary();
-    const ggufModels = await scanLocalGgufModels({ dataDir, homeDir });
+  async function getStatus({ refresh = false } = {}) {
+    if (getEnabled() === false) return disabledStatus();
+    const binPath = detectEngineBinary({ dataDir, env });
+    const brewPath = detectHomebrew();
+    const ggufModels = await discoverModels({ refresh });
+    let receipt = null;
+    let receiptError = null;
+    try { receipt = await readInstallReceipt(); } catch (err) { receiptError = err.message; }
+    if (getEnabled() === false) return disabledStatus();
     return {
+      enabled: true,
       state,
       binaryInstalled: Boolean(binPath),
       binaryPath: binPath,
+      binarySha256: binPath && path.resolve(binPath) === receipt?.path ? receipt.sha256 : null,
       canAutoInstallEngine: Boolean(brewPath) && !isLocalOnly(),
       running: state === 'running' && Boolean(child && !child.killed),
       port: activePort,
       activeModel: activeModel ? { ...activeModel } : null,
-      ggufModels,
-      error: lastError,
+      ggufModels: ggufModels.map(model => ({ ...model, withinResourceBudget: model.sizeBytes <= maxModelBytes })),
+      limits: resourceLimits(),
+      error: lastError || receiptError,
     };
   }
 
   async function installEngine() {
+    assertEnabled();
+    if (stopPromise) throw Object.assign(new Error('The local engine is stopping.'), { status: 409, code: 'ENGINE_STOPPING' });
     if (isLocalOnly()) {
       throw Object.assign(
         new Error('Installing the local GPU engine requires network access and is paused in Local-Only privacy mode.'),
         { status: 403, code: 'PRIVACY_LOCAL_ONLY' }
       );
     }
-    const existing = detectLlamaServerBinary({ dataDir, env });
+    const existing = detectEngineBinary({ dataDir, env });
     if (existing) return await getStatus();
     if (installPromise) return installPromise;
 
-    installPromise = (async () => {
-      const brewPath = detectHomebrewBinary();
-      if (!brewPath) {
-        throw Object.assign(
-          new Error('Homebrew was not found. Install llama.cpp via `brew install llama.cpp` or install Ollama from ollama.com.'),
-          { status: 400, code: 'HOMEBREW_NOT_FOUND' }
-        );
-      }
+    const brewPath = detectHomebrew();
+    if (!brewPath) {
+      throw Object.assign(
+        new Error('Homebrew was not found. Install llama.cpp via `brew install llama.cpp` or install Ollama from ollama.com.'),
+        { status: 400, code: 'HOMEBREW_NOT_FOUND' }
+      );
+    }
+    const controller = new AbortController();
+    installAbort = controller;
+    installPromise = Promise.resolve().then(async () => {
       state = 'installing';
       lastError = null;
       try {
-        await execFileAsync(brewPath, ['install', 'llama.cpp'], {
+        controller.signal.throwIfAborted();
+        await execFileImpl(brewPath, ['install', 'llama.cpp'], {
           timeout: 5 * 60 * 1000,
           maxBuffer: 16 * 1024 * 1024,
           env: { ...env, HOMEBREW_NO_AUTO_UPDATE: '1' },
+          signal: controller.signal,
         });
-        const installedBin = detectLlamaServerBinary({ dataDir, env });
+        controller.signal.throwIfAborted();
+        const installedBin = detectEngineBinary({ dataDir, env });
         if (!installedBin) {
           throw new Error('llama.cpp installed, but llama-server binary was not found on PATH.');
         }
+        await fingerprintInstalledBinary(installedBin);
+        controller.signal.throwIfAborted();
         state = 'stopped';
         return await getStatus();
       } catch (err) {
+        if (controller.signal.aborted) {
+          state = 'stopped';
+          throw Object.assign(new Error('Local engine installation cancelled.'), { status: 409, code: 'ENGINE_INSTALL_CANCELLED' });
+        }
         lastError = err?.message || 'Failed to install llama.cpp GPU engine.';
         state = 'error';
-        throw Object.assign(new Error(lastError), { status: 502, code: 'ENGINE_INSTALL_FAILED' });
+        throw Object.assign(new Error(lastError, { cause: err }), { status: 502, code: 'ENGINE_INSTALL_FAILED' });
       } finally {
+        installAbort = null;
         installPromise = null;
       }
-    })();
+    });
     return installPromise;
   }
 
-  async function stop() {
-    stopEpoch += 1;
+  async function stopChild() {
     const proc = child;
     const prevProviderId = activeModel?.providerId || '';
     child = null;
@@ -261,10 +427,20 @@ export function createLocalEngineManager({
         proc.once('exit', () => { clearTimeout(timer); resolve(); });
       });
     }
-    return await getStatus();
+  }
+
+  async function stop() {
+    if (stopPromise) return stopPromise;
+    generation += 1;
+    installAbort?.abort();
+    stopPromise = Promise.allSettled([stopChild(), installPromise, startPromise])
+      .then(() => getStatus()).finally(() => { stopPromise = null; });
+    return stopPromise;
   }
 
   async function start({ modelPath, ctxSize = 16384 } = {}) {
+    assertEnabled();
+    if (stopPromise) throw Object.assign(new Error('The local engine is stopping.'), { status: 409, code: 'ENGINE_STOPPING' });
     const rawPath = String(modelPath || '').trim();
     if (!rawPath) {
       throw Object.assign(new Error('Select a local .gguf model file to load on your GPU.'), { status: 400, code: 'INVALID_MODEL_PATH' });
@@ -275,6 +451,7 @@ export function createLocalEngineManager({
       }
       return startPromise;
     }
+    const attempt = generation;
     startingModelPath = path.resolve(rawPath);
     startPromise = (async () => {
       const roots = getModelRoots({ dataDir, homeDir });
@@ -289,42 +466,56 @@ export function createLocalEngineManager({
       if (!realModelPath || !realModelPath.toLowerCase().endsWith('.gguf')) {
         throw Object.assign(new Error('Model path must resolve inside ~/.lmstudio/models or G0DM0D3 models.'), { status: 403, code: 'MODEL_PATH_DENIED' });
       }
+      const modelBytes = await getModelFileBytes(realModelPath, st.size, maxModelBytes);
+      if (modelBytes > maxModelBytes) {
+        throw Object.assign(new Error(`Model exceeds the ${round1(maxModelBytes / GIB)} GB local model file limit. Choose a smaller model or use an explicitly configured local provider.`), {
+          status: 409,
+          code: 'MODEL_RESOURCE_LIMIT',
+          maxModelBytes,
+        });
+      }
 
-      let binPath = detectLlamaServerBinary({ dataDir, env });
+      assertCurrent(attempt);
+      let binPath = detectEngineBinary({ dataDir, env });
       if (!binPath) {
         await installEngine();
-        binPath = detectLlamaServerBinary({ dataDir, env });
+        binPath = detectEngineBinary({ dataDir, env });
       }
       if (!binPath) {
         throw Object.assign(new Error('llama-server GPU engine is not installed.'), { status: 400, code: 'ENGINE_NOT_INSTALLED' });
       }
+      await verifyInstalledBinary(binPath);
+      assertCurrent(attempt);
 
       // If same model is already running, return immediately
       if (state === 'running' && activeModel?.filePath === realModelPath && child && child.exitCode === null) {
         return await getStatus();
       }
 
-      await stop();
-      const myStopEpoch = stopEpoch;
-      state = 'starting';
-      lastError = null;
-
+      assertCurrent(attempt);
+      await stopChild();
+      assertCurrent(attempt);
       const port = await allocateLoopbackPort();
       const alias = prettyModelName(realModelPath);
-      const safeCtx = Math.max(2048, Math.min(65536, Number(ctxSize) || 16384));
+      const safeCtx = Math.max(2048, Math.min(MAX_CONTEXT_TOKENS, Number(ctxSize) || 16384));
+      // Ownership can change while model/binary paths and a loopback port are
+      // being resolved. Recheck immediately before spawning the sole process.
+      assertCurrent(attempt);
+      state = 'starting';
+      lastError = null;
       const args = [
         '--model', realModelPath,
         '--host', '127.0.0.1',
         '--port', String(port),
         '--ctx-size', String(safeCtx),
-        '--ngl', '99',
+        '--gpu-layers', '99',
         '--jinja',
         '--alias', alias,
       ];
 
       let stderrTail = '';
       let spawnError = null;
-      const proc = spawn(binPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      const proc = spawnImpl(binPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
       child = proc;
       activePort = port;
       proc.once('error', (err) => {
@@ -370,12 +561,11 @@ export function createLocalEngineManager({
         await new Promise(r => setTimeout(r, 500));
       }
 
-      if (stopEpoch !== myStopEpoch) {
-        throw Object.assign(new Error('Local GPU model startup was cancelled.'), { status: 409, code: 'ENGINE_START_CANCELLED' });
-      }
-      if (!healthy || child !== proc || proc.exitCode !== null) {
-        await stop();
-        lastError = spawnError?.message || stderrTail.trim().split(/\r?\n/).slice(-2).join(' ') || (proc.exitCode !== null ? `Local GPU engine exited before becoming ready (code ${proc.exitCode}).` : 'Local GPU engine failed to load the model in time.');
+      assertCurrent(attempt);
+      if (child !== proc || proc.exitCode !== null || !healthy) {
+        await stopChild();
+        assertCurrent(attempt);
+        lastError = spawnError?.message || stderrTail.trim().split(/\r?\n/).slice(-2).join(' ') || 'Local GPU engine failed to load the model in time.';
         state = 'error';
         throw Object.assign(new Error(lastError), { status: 502, code: 'ENGINE_START_FAILED' });
       }
@@ -395,13 +585,15 @@ export function createLocalEngineManager({
 
       if (child !== proc) {
         if (providerId && localProviders?.remove) await localProviders.remove(providerId).catch(() => {});
-        return await getStatus();
+        assertCurrent(attempt);
+        throw Object.assign(new Error('Local engine exited during startup.'), { status: 502, code: 'ENGINE_START_FAILED' });
       }
+      assertCurrent(attempt);
 
       activeModel = {
         name: alias,
         filePath: realModelPath,
-        sizeGb: round1(st.size / (1024 ** 3)),
+        sizeGb: round1(modelBytes / GIB),
         baseUrl,
         providerId,
       };
@@ -414,13 +606,33 @@ export function createLocalEngineManager({
     return startPromise;
   }
 
-  async function startHuggingFace({ ref, filePath = null, revision = null, ctxSize = 16384, recommendedParameters = null } = {}) {
-    if (isLocalOnly()) {
-      throw Object.assign(
-        new Error('Downloading HuggingFace models requires network access and is paused in Local-Only Airgap Mode.'),
-        { status: 403, code: 'PRIVACY_LOCAL_ONLY' }
-      );
+  async function verifyInstalledBinary(binPath) {
+    const receipt = await readInstallReceipt();
+    if (receipt) {
+      if (path.resolve(binPath) !== receipt.path) {
+        throw binaryVerificationError('The selected llama-server path does not match the managed installation receipt.');
+      }
+      const before = await fs.stat(binPath).catch(() => null);
+      if (!before?.isFile() || before.size > MAX_EXECUTABLE_BYTES) {
+        throw Object.assign(new Error('Installed llama-server executable is unavailable for verification.'), { status: 502, code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+      }
+      const currentHash = createHash('sha256').update(await fs.readFile(binPath)).digest('hex');
+      if (currentHash !== receipt.sha256) {
+        throw Object.assign(new Error('llama-server executable changed after installation. Reinstall or verify it before loading a model.'), { status: 409, code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+      }
     }
+  }
+
+  function assertHuggingFaceNetwork() {
+    if (isLocalOnly()) {
+      throw Object.assign(new Error('Downloading HuggingFace models requires network access and is paused in Local-Only Airgap Mode.'), { status: 403, code: 'PRIVACY_LOCAL_ONLY' });
+    }
+  }
+
+  async function startHuggingFace({ ref, filePath = null, revision = null, ctxSize = 16384, recommendedParameters = null } = {}) {
+    assertEnabled();
+    if (stopPromise) throw Object.assign(new Error('The local engine is stopping.'), { status: 409, code: 'ENGINE_STOPPING' });
+    assertHuggingFaceNetwork();
     const parsed = normalizeHuggingFaceRef(ref, { filePath, revision });
     if (parsed.revision && parsed.revision !== 'main') {
       throw Object.assign(
@@ -438,31 +650,37 @@ export function createLocalEngineManager({
       }
       return startPromise;
     }
+    const attempt = generation;
     startingModelPath = hfKey;
     startPromise = (async () => {
-      let binPath = detectLlamaServerBinary({ dataDir, env });
+      let binPath = detectEngineBinary({ dataDir, env });
       if (!binPath) {
         await installEngine();
-        binPath = detectLlamaServerBinary({ dataDir, env });
+        binPath = detectEngineBinary({ dataDir, env });
       }
       if (!binPath) {
         throw Object.assign(new Error('llama-server GPU engine is not installed. Install via `brew install llama.cpp`.'), { status: 400, code: 'ENGINE_NOT_INSTALLED' });
       }
 
+      await verifyInstalledBinary(binPath);
+      assertCurrent(attempt);
+      assertHuggingFaceNetwork();
       if (state === 'running' && activeModel?.hfSpec === hfSpec && child && child.exitCode === null) {
         return await getStatus();
       }
 
-      await stop();
-      const myStopEpoch = stopEpoch;
+      await stopChild();
+      assertCurrent(attempt);
+      const port = await allocateLoopbackPort();
+      assertCurrent(attempt);
+      assertHuggingFaceNetwork();
       state = 'starting';
       lastError = null;
 
-      const port = await allocateLoopbackPort();
       const alias = parsed.fileName
         ? parsed.fileName.replace(/\.gguf$/i, '').slice(0, 96)
         : (parsed.quant ? `${parsed.repo.split('/').pop()}:${parsed.quant}`.slice(0, 96) : (parsed.repo.split('/').pop() || parsed.repo).slice(0, 96));
-      const safeCtx = Math.max(2048, Math.min(65536, Number(ctxSize) || 16384));
+      const safeCtx = Math.max(2048, Math.min(MAX_CONTEXT_TOKENS, Number(ctxSize) || 16384));
       const args = parsed.filePath
         ? [
             '-hf', parsed.repo,
@@ -470,7 +688,7 @@ export function createLocalEngineManager({
             '--host', '127.0.0.1',
             '--port', String(port),
             '--ctx-size', String(safeCtx),
-            '--ngl', '99',
+            '--gpu-layers', '99',
             '--jinja',
             '--alias', alias,
           ]
@@ -479,14 +697,14 @@ export function createLocalEngineManager({
             '--host', '127.0.0.1',
             '--port', String(port),
             '--ctx-size', String(safeCtx),
-            '--ngl', '99',
+            '--gpu-layers', '99',
             '--jinja',
             '--alias', alias,
           ];
 
       let stderrTail = '';
       let spawnError = null;
-      const proc = spawn(binPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      const proc = spawnImpl(binPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
       child = proc;
       activePort = port;
       proc.once('error', (err) => {
@@ -521,7 +739,7 @@ export function createLocalEngineManager({
       // Poll /health until HF GGUF download + GPU load completes (up to 10 min)
       let healthy = false;
       for (let i = 0; i < 600; i++) {
-        if (spawnError || stopEpoch !== myStopEpoch || child !== proc || proc.exitCode !== null) break;
+        if (spawnError || attempt !== generation || getEnabled() === false || isLocalOnly() || child !== proc || proc.exitCode !== null) break;
         try {
           const r = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(800) });
           if (r.ok) {
@@ -532,11 +750,12 @@ export function createLocalEngineManager({
         await new Promise(r => setTimeout(r, 1000));
       }
 
-      if (stopEpoch !== myStopEpoch) {
-        throw Object.assign(new Error('HuggingFace GPU launch was cancelled.'), { status: 409, code: 'ENGINE_START_CANCELLED' });
-      }
+      if (attempt === generation && (getEnabled() === false || isLocalOnly())) await stopChild();
+      assertCurrent(attempt);
+      assertHuggingFaceNetwork();
       if (!healthy || child !== proc || proc.exitCode !== null) {
-        await stop();
+        await stopChild();
+        assertCurrent(attempt);
         lastError = spawnError?.message || stderrTail.trim().split(/\r?\n/).slice(-2).join(' ') || (proc.exitCode !== null ? `llama-server exited before becoming ready (code ${proc.exitCode}).` : 'llama-server failed to download or load this HuggingFace GGUF model.');
         state = 'error';
         throw Object.assign(new Error(lastError), { status: 502, code: 'ENGINE_START_FAILED' });
@@ -556,11 +775,11 @@ export function createLocalEngineManager({
         providerId = reg?.registered?.[0] || reg?.provider?.id || '';
       }
 
-      if (stopEpoch !== myStopEpoch || child !== proc || proc.exitCode !== null) {
+      if (attempt !== generation || getEnabled() === false || isLocalOnly() || child !== proc || proc.exitCode !== null) {
         if (providerId && localProviders?.remove) await localProviders.remove(providerId).catch(() => {});
-        if (stopEpoch !== myStopEpoch) {
-          throw Object.assign(new Error('HuggingFace GPU launch was cancelled.'), { status: 409, code: 'ENGINE_START_CANCELLED' });
-        }
+        if (attempt === generation && child === proc) await stopChild();
+        assertCurrent(attempt);
+        assertHuggingFaceNetwork();
         throw Object.assign(new Error(lastError || 'llama-server exited during provider registration.'), { status: 502, code: 'ENGINE_START_FAILED' });
       }
 
@@ -581,12 +800,21 @@ export function createLocalEngineManager({
     return startPromise;
   }
 
+  async function clearSession() {
+    await stop();
+    await discoveryCache.inFlight?.catch(() => {});
+    discoveryCache.models = null;
+    discoveryCache.scannedAt = 0;
+    lastError = null;
+  }
+
   return {
     getStatus,
     installEngine,
     start,
     startHuggingFace,
     stop,
-    close: stop,
+    clearSession,
+    close: clearSession,
   };
 }

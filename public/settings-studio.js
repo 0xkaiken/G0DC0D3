@@ -1866,12 +1866,15 @@ function renderUpdateStatus(status, errorMessage = '') {
   if (status.state === 'available' && result?.updateAvailable) {
     box.className = 'update-status-card is-available';
     const hasAsset = Boolean(result.downloadAsset?.url);
-    const primaryBtn = hasAsset
+    const hasChecksum = Boolean(result.checksumAsset?.url);
+    const primaryBtn = hasAsset && hasChecksum
       ? `<button type="button" class="button button-primary" id="settings-download-update-btn">Download &amp; Verify ${escapeHTML(tag)}</button>`
       : '';
     box.innerHTML = `<div class="update-status-head"><span class="update-status-badge is-available">Update available</span><strong>v${escapeHTML(curVer)} → ${escapeHTML(tag)}</strong>${pubDate ? `<span class="update-status-date">Released ${escapeHTML(pubDate)}</span>` : ''}</div>${notesBlock}<div class="update-links">${primaryBtn}<a class="button button-secondary" href="${escapeHTML(safeReleaseUrl)}" target="_blank" rel="noopener noreferrer">Release notes</a><a class="button button-quiet" href="${escapeHTML(safeSiteUrl)}" target="_blank" rel="noopener noreferrer">godcode.gg</a></div>`;
     $('#settings-download-update-btn')?.addEventListener('click', () => void downloadAvailableUpdate());
-    if (summary) summary.textContent = `Version ${result.latestVersion} is available (you are on v${curVer}).`;
+    if (summary) summary.textContent = hasAsset && !hasChecksum
+      ? `Version ${result.latestVersion} is available, but no SHA-256 checksum was published. In-app download is disabled.`
+      : `Version ${result.latestVersion} is available (you are on v${curVer}).`;
     return;
   }
 

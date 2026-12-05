@@ -140,7 +140,10 @@
       const queryUrl = silent && urlInputFocused
         ? ''
         : String(customUrl || customLocalUrlDraft || '').trim();
-      const qs = queryUrl ? `?baseUrl=${encodeURIComponent(queryUrl)}` : '';
+      const params = new URLSearchParams();
+      if (queryUrl) params.set('baseUrl', queryUrl);
+      if (force && !silent) params.set('refresh', '1');
+      const qs = params.size ? `?${params}` : '';
       const nextHw = await req(`/api/dreams/hardware${qs}`);
       if (seq !== hardwareSeq) return;
       hardwareInfo = nextHw;
@@ -279,14 +282,16 @@
     const ollamaRunning = stacks.some(s => s.id === 'ollama');
     const engine = hardwareInfo?.localEngine || null;
     const ggufModels = engine?.ggufModels || [];
-    const directGpuHtml = ggufModels.length > 0 ? `
+    const directEngineLimitGb = engine?.limits?.maxModelSizeGb;
+    const directGpuHtml = ggufModels.length > 0 || engine?.running ? `
       <div class="loops-direct-gpu">
         <div class="loops-setup-head">
           <div>
             <strong>⚡ Direct Local GPU · Zero Config</strong>
-            <p class="loops-hw-sub">Found ${ggufModels.length} local GGUF model${ggufModels.length === 1 ? '' : 's'} on disk — load straight onto your GPU without running LM Studio or Ollama.</p>
+            <p class="loops-hw-sub">Found ${ggufModels.length} local GGUF model${ggufModels.length === 1 ? '' : 's'}. One model at a time · ${esc(directEngineLimitGb ?? 'bounded')} GB file limit · no LM Studio or Ollama needed.</p>
           </div>
           ${engine?.running ? '<button type="button" class="button button-quiet loops-mini-btn" data-loops-action="stop-local-engine">Unload GPU</button>' : ''}
+          <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="toggle-local-engine">Disable direct loading</button>
         </div>
         <div class="loops-gguf-list">
           ${ggufModels.slice(0, 6).map(m => {
@@ -300,10 +305,34 @@
                 </div>
                 ${isLoaded
                   ? '<span class="loops-pill is-ok">✓ Loaded on GPU</span>'
-                  : `<button type="button" class="button button-primary loops-mini-btn" data-loops-load-gguf="${esc(m.filePath)}" ${loadingGgufPath ? 'disabled' : ''}>${isLoading ? 'Loading on GPU…' : '▶ Load on GPU'}</button>`}
+                  : m.withinResourceBudget === false
+                    ? `<span class="loops-pill">Exceeds ${esc(directEngineLimitGb ?? 'local')} GB file limit</span>`
+                    : `<button type="button" class="button button-primary loops-mini-btn" data-loops-load-gguf="${esc(m.filePath)}" ${loadingGgufPath ? 'disabled' : ''}>${isLoading ? 'Loading on GPU…' : '▶ Load on GPU'}</button>`}
               </div>
             `;
           }).join('')}
+        </div>
+      </div>
+    ` : '';
+
+    const directEnginePolicyHtml = engine?.enabled === false ? `
+      <div class="loops-direct-gpu">
+        <div class="loops-setup-head">
+          <div>
+            <strong>Direct local model loading is off</strong>
+            <p class="loops-hw-sub">GGUF discovery, engine install, and model loading are disabled. Your separately configured local model providers are unaffected.</p>
+          </div>
+          <button type="button" class="button button-secondary loops-mini-btn" data-loops-action="toggle-local-engine">Allow direct loading</button>
+        </div>
+      </div>
+    ` : !directGpuHtml ? `
+      <div class="loops-direct-gpu">
+        <div class="loops-setup-head">
+          <div>
+            <strong>Direct local model loading</strong>
+            <p class="loops-hw-sub">Add a GGUF model to an approved local model folder to use the built-in loader.</p>
+          </div>
+          <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="toggle-local-engine">Disable direct loading</button>
         </div>
       </div>
     ` : '';
@@ -412,6 +441,7 @@
           </div>
         </div>
 
+        ${directEnginePolicyHtml}
         ${directGpuHtml}
 
         ${readyProviders.length > 0 ? `
@@ -1298,6 +1328,17 @@
       });
     } else if (action === 'refresh-hw') {
       await loadHardware(true);
+    } else if (action === 'toggle-local-engine') {
+      await runLocked('toggle-local-engine', async () => {
+        try {
+          const enabled = hardwareInfo?.localEngine?.enabled === false;
+          await req('/api/local-engine/settings', { method: 'PATCH', body: JSON.stringify({ enabled }) });
+          window.toast?.(enabled ? 'Direct local model loading enabled.' : 'Direct local model loading disabled and model unloaded.');
+          await loadHardware(true);
+        } catch (err) {
+          window.toast?.(err.message || 'Could not change direct local model loading.');
+        }
+      });
     } else if (action === 'open-schedules-settings') {
       window.openSettingsFromLoops?.('schedules');
     } else if (action === 'open-northstar-settings') {
