@@ -1,4 +1,5 @@
 import { createConversationTask } from '../workspaces.mjs';
+import { CONCLAVE_WORKFLOWS, resolveConclaveWorkflow } from '../conclave-workflows.mjs';
 
 const VALID_CONCLAVE_MODES = new Set(['parallel', 'critique', 'debate', 'race']);
 const MAX_CONCLAVE_MISSION_CHARS = 16000;
@@ -12,6 +13,13 @@ function decodeSlugParam(raw) {
 }
 
 export async function handleConclaveRoutes({ req, res, url, readBody, send, runtime, dataDir, loadSelected, publicTask }) {
+  if (req.method === 'GET' && url.pathname === '/api/conclave/workflows') {
+    const providers = [...runtime._privacyFilteredProviders().values()]
+      .filter(p => p.available !== false && !p.closed && p.kind !== 'scripted')
+      .map(p => ({ id: p.id, label: p.label || p.model || p.id }));
+    send(res, 200, { workflows: CONCLAVE_WORKFLOWS, providers });
+    return true;
+  }
   if (req.method === 'GET' && url.pathname === '/api/conclave/roster') {
     send(res, 200, await runtime.getConclaveRoster());
     return true;
@@ -59,7 +67,7 @@ export async function handleConclaveRoutes({ req, res, url, readBody, send, runt
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/conclave/run') {
-    const body = await readBody(req, 4 * 1024 * 1024);
+    const body = resolveConclaveWorkflow(await readBody(req, 4 * 1024 * 1024));
     const rawMission = typeof body.mission === 'string' ? body.mission.trim() : '';
     const cleanMission = rawMission.slice(0, MAX_CONCLAVE_MISSION_CHARS);
     const safeMode = typeof body.mode === 'string' && VALID_CONCLAVE_MODES.has(body.mode.trim()) ? body.mode.trim() : 'parallel';
@@ -68,9 +76,9 @@ export async function handleConclaveRoutes({ req, res, url, readBody, send, runt
     let recordUserMessage = true;
     if (!taskId) {
       if (!cleanMission) throw Object.assign(new Error('Conclave mission prompt is required.'), { code: 'INVALID_CONCLAVE', status: 400 });
-      const personaProvIds = Array.isArray(body.personas)
+      const personaProvIds = (Array.isArray(body.personas)
         ? body.personas.map(p => (typeof p?.providerId === 'string' ? p.providerId.trim() : '')).filter(Boolean)
-        : [];
+        : []).concat(body.synthesisProviderId || []);
       const explicitProviderIds = Array.isArray(body.providerIds)
         ? body.providerIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
         : [];
@@ -111,7 +119,7 @@ export async function handleConclaveRoutes({ req, res, url, readBody, send, runt
       const explicitIds = [...new Set(
         body.personas
           .map(p => (typeof p?.providerId === 'string' ? p.providerId.trim() : ''))
-          .filter(Boolean)
+          .filter(Boolean).concat(body.synthesisProviderId || [])
       )];
       if (explicitIds.length) {
         await loadSelected(explicitIds);

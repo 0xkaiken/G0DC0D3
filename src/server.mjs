@@ -97,6 +97,8 @@ const STATIC_FILES = Object.freeze({
   '/mermaid-lite.js': ['mermaid-lite.js', 'text/javascript'],
   '/conclave-stage.js': ['conclave-stage.js', 'text/javascript'],
   '/conclave.js': ['conclave.js', 'text/javascript'],
+  '/conclave-workflows.js': ['conclave-workflows.js', 'text/javascript'],
+  '/conclave-workflows.css': ['conclave-workflows.css', 'text/css'],
   '/split-view.js': ['split-view.js', 'text/javascript'],
   '/northstar.js': ['northstar.js', 'text/javascript'],
   '/loops.js': ['loops.js', 'text/javascript'],

@@ -153,7 +153,9 @@ try {
   const sid = 'smoke-deep-ui';
   try {
     await pool.open(sid, { url: `${baseUrl}/`, viewport: { width: 1280, height: 800 }, waitMs: 900 }, { privacy: { localOnly: false } });
-    const ev = async (expr) => JSON.parse((await pool.evaluate(sid, { expression: `JSON.stringify((${expr}))` })).result);
+    // Await browser-side work before serializing: JSON.stringify(Promise) loses
+    // the pending request and makes subsequent UI checks race its completion.
+    const ev = async (expr) => JSON.parse((await pool.evaluate(sid, { expression: `(async () => JSON.stringify((await (${expr})) ?? null))()` })).result);
     await ev(`(() => {
       window.__smokeTelemetry = { errors: [], rejections: [], csp: [] };
       window.addEventListener('error', (e) => window.__smokeTelemetry.errors.push(e.message || String(e.error || 'error')));
@@ -1488,13 +1490,13 @@ try {
       assert.ok(liveState.stripW >= 10, `Task meta strip brand SVG collapsed: ${liveState.stripW}px`);
       await new Promise((r) => setTimeout(r, 400));
 
-      const cardCheck = await ev(`(() => {
+      const cardCheck = await ev(`(async () => {
         const loopsCard = document.querySelector('#loops-view .loops-autopilot-list .loops-item');
         const cardStyle = loopsCard ? getComputedStyle(loopsCard) : null;
         const styled = Boolean(cardStyle && parseFloat(cardStyle.paddingTop) > 0 && parseFloat(cardStyle.borderRadius) > 0);
         const noLegacyTwinMode = !document.querySelector('#loops-view [data-twin-mode]');
         window.G0DLoops?.close?.({ silent: true });
-        window.G0DAutopilot.stop(${JSON.stringify(apTid)});
+        await window.G0DAutopilot.stop(${JSON.stringify(apTid)});
         return { styled, noLegacyTwinMode };
       })()`);
       assert.equal(cardCheck.styled, true, 'Loops Autopilot card must use real styled .loops-item CSS');
