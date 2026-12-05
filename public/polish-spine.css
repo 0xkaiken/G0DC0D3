@@ -2084,8 +2084,26 @@ body[data-app-mode="godmode"] #composer-permissions {
   margin-top: 0;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary {
-  padding: 6px 8px 6px 0;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  column-gap: 7px;
+  padding: 6px 10px 6px 2px;
   min-height: 36px;
+  line-height: 1;
+  cursor: pointer;
+}
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-icon,
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-label,
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-dots,
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+  margin-left: 0;
+}
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-dots {
+  transform: translateY(0.5px);
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-body {
   border-top: 0;
@@ -2137,12 +2155,17 @@ body[data-app-mode="godmode"] #composer-permissions {
 .live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head > .live-rail-head-right {
   position: absolute;
   top: 0;
-  right: 0;
+  right: 2px;
   height: 36px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  line-height: 1;
+  pointer-events: none;
   z-index: 2;
+}
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head > .live-rail-head-right button {
+  pointer-events: auto;
 }
 .live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary {
   padding-right: 176px;
