@@ -1707,6 +1707,7 @@ export class HttpProvider {
         } else if (this.tier === 'local' && taskEffort === 'fast') {
           body.chat_template_kwargs = { ...(body.chat_template_kwargs || {}), enable_thinking: false };
           body.enable_thinking = false;
+          body.reasoning_budget = 0;
           if (!body.reasoning_effort) body.reasoning_effort = 'none';
         } else if (apiEffort !== 'medium' && !body.reasoning_effort) {
           body.reasoning_effort = apiEffort === 'xhigh' ? 'high' : apiEffort;
@@ -1730,15 +1731,17 @@ export class HttpProvider {
       extraSecrets: turnSecrets,
     });
     onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false, taskId: context?.task?.id || null, requestSnapshot });
-    const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
+    const baseTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
+    const effectiveTimeoutMs = (this.tier === 'local' && taskEffort === 'fast') ? Math.min(baseTimeoutMs, 180_000) : baseTimeoutMs;
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
-    // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body/chat_template_kwargs/enable_thinking/none was rejected.
-    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_effort === 'none')) {
+    // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body/chat_template_kwargs/enable_thinking/reasoning_budget was rejected.
+    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.reasoning_effort === 'none')) {
       await response.body?.cancel?.().catch(() => {});
       const softBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete softBody.chat_template_kwargs;
       delete softBody.enable_thinking;
+      delete softBody.reasoning_budget;
       if (softBody.reasoning_effort === 'none') softBody.reasoning_effort = 'low';
       if (softBody.reasoning) {
         softBody.reasoning = { effort: softBody.reasoning.effort === 'xhigh' ? 'high' : softBody.reasoning.effort };
@@ -1752,7 +1755,7 @@ export class HttpProvider {
     }
     // Stage-2 defensive HTTP 400 fallback: strip all injected reasoning/cache/stream/prefill/sampling params
     // and fall back from native multi-turn replay to portable JSON handoff if an upstream proxy rejected it.
-    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
+    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
       let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.reasoning_effort;
@@ -1760,6 +1763,7 @@ export class HttpProvider {
       delete retryBody.extra_body;
       delete retryBody.chat_template_kwargs;
       delete retryBody.enable_thinking;
+      delete retryBody.reasoning_budget;
       delete retryBody.prompt_cache_key;
       delete retryBody.stream_options;
       if (buildPortablePayload) {

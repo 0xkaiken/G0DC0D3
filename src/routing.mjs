@@ -118,7 +118,9 @@ export function requestProfile(task, provider, id = task.providerId) {
   const savedEntry = task.routing?.requestProfiles?.[providerIdentity(id, provider)];
   const saved = savedEntry?.maxOutputTokens;
   const reasoningCap = ['medium', 'low'].includes(savedEntry?.reasoningCap) ? savedEntry.reasoningCap : undefined;
-  return { maxOutputTokens: Number.isInteger(saved) && saved >= 512 && saved <= limits.max ? saved : limits.initial, ...(reasoningCap ? { reasoningCap } : {}) };
+  const isFastEffort = String(task?.effort || '').toLowerCase() === 'fast';
+  const defaultInitial = isFastEffort ? Math.min(limits.initial, 8192) : limits.initial;
+  return { maxOutputTokens: Number.isInteger(saved) && saved >= 512 && saved <= limits.max ? saved : defaultInitial, ...(reasoningCap ? { reasoningCap } : {}) };
 }
 
 export function candidateEligibility(provider, requiredTools = []) {

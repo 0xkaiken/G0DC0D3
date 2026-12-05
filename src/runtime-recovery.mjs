@@ -978,7 +978,7 @@ export class RuntimeRecoveryMixin {
         }
         current.providerId = next.id; current.providerIndex = current.providers.indexOf(next.id);
         if (next.nextStrategy) current.strategy = next.nextStrategy;
-        current.routing.excursion = { providerId: next.id, from: task.providerId, category: diagnosis.category, startedCall: current.calls, snapshotHash: current.lastSnapshotHash, ...(escalated ? { escalated: true, fromTier, toTier } : {}) };
+        current.routing.excursion = { providerId: next.id, from: task.providerId, category: diagnosis.category, reason: incident?.code || null, startedCall: current.calls, snapshotHash: current.lastSnapshotHash, ...(escalated ? { escalated: true, fromTier, toTier } : {}) };
         current.stallSignature = null; current.stallTurns = 0; current.progressState = null;
         return current;
       }, 'model.switched', {
