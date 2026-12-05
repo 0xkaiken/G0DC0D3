@@ -207,13 +207,16 @@ const clampMaxTokensToContextWindow = (body, contextWindow, protocol) => {
   const remaining = Math.max(512, ctxWin - estPromptTokens - 256);
   if (curMax > remaining) body[field] = remaining;
 };
-const LOCAL_PLAIN_CHAT_TOOLS = new Set([
+const LOCAL_PLAIN_CHAT_CORE_TOOLS = new Set([
   'repo.read', 'repo.write', 'repo.list',
   'ui.open', 'artifact.render',
   'web.search', 'web.fetch',
-  'browser.open', 'browser.act', 'browser.snapshot', 'browser.screenshot', 'browser.close',
   'process.run',
 ]);
+const LOCAL_PLAIN_CHAT_BROWSER_TOOLS = new Set([
+  'browser.open', 'browser.act', 'browser.snapshot', 'browser.screenshot', 'browser.close',
+]);
+const LOCAL_BROWSER_GROUP_RE = /\b(?:https?:\/\/|localhost|127\.0\.0\.1|browser|website|webpage|web\s*app|browse|click|login|sign\s*in|navigate|scrape|dom)\b/i;
 const CORE_PROJECT_TOOLS = new Set([
   'repo.list', 'repo.glob', 'repo.search', 'repo.symbols', 'repo.read', 'repo.patch', 'repo.write', 'repo.delete', 'repo.move',
   'git.diff', 'git.log', 'process.run', 'check.run', 'task.todo', 'ui.open', 'artifact.render', 'memory.search', 'memory.save',
@@ -231,14 +234,16 @@ export function selectProgressiveTools(rawTools, context, { tier = 'standard' } 
     && task.workspaceKind === 'conversation'
     && !task.sourcePath
     && (!Array.isArray(context.files) || context.files.length === 0);
-  if (isPlainLocalChat) return rawTools.filter(t => LOCAL_PLAIN_CHAT_TOOLS.has(t.name));
-
   const intentText = [task.objective || '', ...(Array.isArray(task.followups) ? task.followups.map(f => f?.message || '') : [])].join('\n');
   const usedTools = new Set(
     (Array.isArray(context.history) ? context.history : [])
       .map(e => e?.data?.name || e?.data?.tool)
       .filter(Boolean),
   );
+  if (isPlainLocalChat) {
+    const needLocalBrowser = LOCAL_BROWSER_GROUP_RE.test(intentText) || [...usedTools].some(n => String(n).startsWith('browser.'));
+    return rawTools.filter(t => LOCAL_PLAIN_CHAT_CORE_TOOLS.has(t.name) || (needLocalBrowser && LOCAL_PLAIN_CHAT_BROWSER_TOOLS.has(t.name)));
+  }
   const needBrowser = BROWSER_GROUP_RE.test(intentText) || [...usedTools].some(n => String(n).startsWith('browser.'));
   const needDaemon = DAEMON_GROUP_RE.test(intentText) || usedTools.has('process.start');
   const needOrch = ORCHESTRATION_GROUP_RE.test(intentText) || [...usedTools].some(n => /^(?:agent\.|workflow\.|autopilot\.|task\.schedule|ui\.ask)/.test(String(n)));
@@ -1694,6 +1699,9 @@ export class HttpProvider {
     if (this.protocol === 'openai-responses' && context.task?.id && !privacy?.ephemeralSession && !privacy?.strictZdr) {
       body.prompt_cache_key = `g0d:${String(context.task.id).slice(0, 48)}`;
     }
+    if (this.tier === 'local' && this.protocol === 'openai-chat' && !privacy?.ephemeralSession && !privacy?.strictZdr) {
+      body.cache_prompt = true;
+    }
     if (isReasoningModel) {
       const baseApiEffort = taskEffort === 'fast' ? 'low' : taskEffort === 'max' ? (supportsXhigh ? 'xhigh' : 'high') : taskEffort === 'high' ? 'high' : 'medium';
       const apiEffort = profile.reasoningCap === 'low' ? 'low' : profile.reasoningCap === 'medium' ? 'medium' : baseApiEffort;
@@ -1736,12 +1744,13 @@ export class HttpProvider {
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
     // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body/chat_template_kwargs/enable_thinking/reasoning_budget was rejected.
-    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.reasoning_effort === 'none')) {
+    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.cache_prompt !== undefined || body.reasoning_effort === 'none')) {
       await response.body?.cancel?.().catch(() => {});
       const softBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete softBody.chat_template_kwargs;
       delete softBody.enable_thinking;
       delete softBody.reasoning_budget;
+      delete softBody.cache_prompt;
       if (softBody.reasoning_effort === 'none') softBody.reasoning_effort = 'low';
       if (softBody.reasoning) {
         softBody.reasoning = { effort: softBody.reasoning.effort === 'xhigh' ? 'high' : softBody.reasoning.effort };
@@ -1755,7 +1764,7 @@ export class HttpProvider {
     }
     // Stage-2 defensive HTTP 400 fallback: strip all injected reasoning/cache/stream/prefill/sampling params
     // and fall back from native multi-turn replay to portable JSON handoff if an upstream proxy rejected it.
-    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
+    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.cache_prompt !== undefined || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
       let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.reasoning_effort;
@@ -1764,6 +1773,7 @@ export class HttpProvider {
       delete retryBody.chat_template_kwargs;
       delete retryBody.enable_thinking;
       delete retryBody.reasoning_budget;
+      delete retryBody.cache_prompt;
       delete retryBody.prompt_cache_key;
       delete retryBody.stream_options;
       if (buildPortablePayload) {
