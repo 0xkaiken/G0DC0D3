@@ -1390,7 +1390,7 @@ function renderTaskSettings(task) {
 
 function rulesSignature(rules) {
   if (!Array.isArray(rules)) return '[]';
-  return JSON.stringify(rules.map(r => ({ tool: r.tool, pattern: r.pattern || '', action: r.action })));
+  return JSON.stringify(rules.map(r => ({ tool: r.tool, pattern: r.pattern || '', action: r.action, argsHash: r.argsHash || '' })));
 }
 
 const PERMISSION_PRESET_LABELS = Object.freeze({
@@ -1427,6 +1427,7 @@ function activePermissionRulesForScope() {
 function renderPermissionsSection() {
   const { task, hasTaskOverride, rules: activeRules } = activePermissionRulesForScope();
   const preset = detectPermissionPreset(activeRules);
+  if (typeof renderBoundarySummary === 'function') renderBoundarySummary();
 
   setText('#permission-gate-scope-note', task
     ? (hasTaskOverride ? 'Custom rules override global defaults for this chat.' : 'Inheriting global defaults. Select a preset or add a rule to override for this chat.')
@@ -1918,6 +1919,7 @@ function renderPrivacySettings(data) {
   const privacy = data || state.privacy;
   if (!privacy) return;
   state.privacy = privacy;
+  if (typeof renderBoundarySummary === 'function') renderBoundarySummary();
   const s = privacy.settings || {};
   const setChecked = (sel, val) => { const el = $(sel); if (el) el.checked = Boolean(val); };
   setChecked('#privacy-zdr-routing', s.zdrRouting !== false);

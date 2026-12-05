@@ -1013,11 +1013,17 @@ window.G0DVisualizer = (function initG0DVisualizer() {
         </div>
         <div class="viz-actions">
           <span class="viz-status-chip" id="viz-status-chip">Ready</span>
-          <button type="button" class="button button-secondary viz-regen-btn" id="viz-regen-btn" title="Regenerate bespoke visualizer for the current task">↻ Refresh</button>
+          <button type="button" class="button button-secondary viz-regen-btn" id="viz-regen-btn" title="Adapt and regenerate bespoke visualizer for the current task phase">↻ Adapt</button>
           <button type="button" class="icon-button" id="viz-expand-btn" title="Expand or restore visualizer" aria-label="Expand visualizer" aria-pressed="false">⤢</button>
           <button type="button" class="icon-button" id="viz-close-btn" title="Close visualizer" aria-label="Close visualizer">×</button>
         </div>
       </header>
+      <div class="viz-live-strip" id="viz-live-strip" aria-live="polite">
+        <span class="viz-metric-pill"><span class="viz-metric-label">State</span><strong id="viz-m-state">—</strong></span>
+        <span class="viz-metric-pill"><span class="viz-metric-label">Ops</span><strong id="viz-m-ops">0</strong></span>
+        <span class="viz-metric-pill"><span class="viz-metric-label">Files</span><strong id="viz-m-files">0</strong></span>
+        <span class="viz-metric-pill viz-metric-last"><span class="viz-metric-label">Latest</span><strong id="viz-m-last">Idle</strong></span>
+      </div>
       <div class="viz-stage" id="viz-stage">
         <div class="viz-empty" id="viz-empty">
           <p class="viz-empty-title">Live Agent Visualizer</p>
@@ -1025,6 +1031,12 @@ window.G0DVisualizer = (function initG0DVisualizer() {
           <button type="button" class="button button-primary" id="viz-empty-start">◈ Generate Visualizer</button>
         </div>
         <iframe id="viz-iframe" class="viz-iframe hidden" title="Live agent visualizer" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+      </div>
+      <div class="viz-presets" id="viz-presets" role="group" aria-label="Quick visualizer layouts">
+        <button type="button" class="viz-preset-chip" data-viz-preset="Show a clean vertical execution timeline with live status indicators and tool durations">Timeline</button>
+        <button type="button" class="viz-preset-chip" data-viz-preset="Show touched files, edit frequency, and a dependency/module map">Files &amp; Map</button>
+        <button type="button" class="viz-preset-chip" data-viz-preset="Show tool call latency breakdown, pass/fail bars, and throughput telemetry">Latency</button>
+        <button type="button" class="viz-preset-chip" data-viz-preset="Show an interactive system architecture diagram reflecting the current task">Architecture</button>
       </div>
       <form class="viz-refine-bar" id="viz-refine-form">
         <input type="text" class="input viz-refine-input" id="viz-refine-input" placeholder="Refine visual (e.g. “show dependency graph + pass/fail bars”)" aria-label="Refine live visualizer">
@@ -1060,6 +1072,13 @@ window.G0DVisualizer = (function initG0DVisualizer() {
       const tid = activeTaskId || selectedId;
       if (!tid) { toast('Select a task first.'); return; }
       generate(tid, instr, input);
+    });
+    $('#viz-presets')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-viz-preset]');
+      if (!chip || generating) return;
+      const tid = activeTaskId || selectedId;
+      if (!tid) { toast('Select a task first.'); return; }
+      generate(tid, chip.dataset.vizPreset || '');
     });
     $('#viz-iframe')?.addEventListener('load', () => {
       const iframe = $('#viz-iframe');
@@ -1130,24 +1149,36 @@ window.G0DVisualizer = (function initG0DVisualizer() {
     empty?.classList.add('hidden');
   }
 
+  function renderTelemetryStrip(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const ops = Object.values(payload.toolCounts || {}).reduce((a, b) => a + Number(b || 0), 0);
+    const filesCount = Array.isArray(payload.touchedFiles) ? payload.touchedFiles.length : (Array.isArray(payload.files) ? payload.files.length : 0);
+    const recent = Array.isArray(payload.recentEvents) ? payload.recentEvents : [];
+    const lastTool = [...recent].reverse().find(ev => ev?.tool);
+    const stateText = payload.task?.status || 'active';
+    const setEl = (sel, text) => { const el = $(sel); if (el && el.textContent !== text) el.textContent = text; };
+    setEl('#viz-m-state', stateText);
+    setEl('#viz-m-ops', String(ops));
+    setEl('#viz-m-files', String(filesCount));
+    setEl('#viz-m-last', lastTool ? `${lastTool.tool}${lastTool.durationMs != null ? ` (${lastTool.durationMs}ms)` : ''}` : (recent.at(-1)?.type || 'Idle'));
+    const sub = $('#viz-subtitle');
+    if (sub && payload?.task) {
+      sub.textContent = `${stateText} · ${ops} ops${payload.metrics ? ' · live metrics' : ''}`;
+    }
+  }
+
   async function pushTelemetryNow() {
-    if (!isOpen || !activeTaskId || mountedTaskId !== activeTaskId) return;
+    if (!isOpen || !activeTaskId) return;
     const tid = activeTaskId;
-    const iframe = $('#viz-iframe');
-    if (!iframe || iframe.classList.contains('hidden') || !iframe.contentWindow) return;
     try {
       const payload = await api(`/api/tasks/${encodeURIComponent(tid)}/visualizer-telemetry`);
-      if (!isOpen || activeTaskId !== tid || mountedTaskId !== tid) return;
+      if (!isOpen || activeTaskId !== tid) return;
+      renderTelemetryStrip(payload);
       const iframeNow = $('#viz-iframe');
-      if (payload && typeof payload === 'object' && iframeNow?.contentWindow) {
+      if (mountedTaskId === tid && payload && typeof payload === 'object' && iframeNow && !iframeNow.classList.contains('hidden') && iframeNow.contentWindow) {
         const { visualizerUrl: _omitTokenUrl, ...safePayload } = payload;
         const activeTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
         iframeNow.contentWindow.postMessage({ ...safePayload, theme: activeTheme, type: 'g0d:viz' }, '*');
-        const sub = $('#viz-subtitle');
-        if (sub && payload?.task) {
-          const ops = Object.values(payload.toolCounts || {}).reduce((a, b) => a + Number(b || 0), 0);
-          sub.textContent = `${payload.task.status || 'active'} · ${ops} ops${payload.metrics ? ' · live metrics' : ''}`;
-        }
       }
     } catch {}
   }
@@ -1246,6 +1277,7 @@ window.G0DVisualizer = (function initG0DVisualizer() {
     try {
       const tel = await api(`/api/tasks/${encodeURIComponent(tid)}/visualizer-telemetry`);
       if (!isOpen || activeTaskId !== tid) return;
+      renderTelemetryStrip(tel);
       if (tel?.visualizerUrl) {
         mountIframe(tid, tel.visualizerUrl);
         setStatus('Live', false, false);
