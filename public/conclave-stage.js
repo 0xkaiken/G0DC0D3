@@ -24,7 +24,8 @@
 
   function roleColorForTheme(role, light = document.documentElement.dataset.theme === 'light') {
     const colors = light ? ROLE_COLORS_LIGHT : ROLE_COLORS;
-    return colors[String(role || '').toLowerCase()] || colors.default;
+    const key = String(role || '').toLowerCase();
+    return Object.hasOwn(colors, key) ? colors[key] : colors.default;
   }
 
   function hasActiveStageMotion(data) {

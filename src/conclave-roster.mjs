@@ -221,13 +221,16 @@ export async function detectExternalHarnesses({ providers = new Map(), catalog =
   return out;
 }
 
+const RESERVED_AGENT_SLUGS = new Set(['__proto__', 'constructor', 'prototype', 'tostring', 'valueof']);
+
 export function slugifyAgent(raw) {
-  return String(raw || '')
+  const slug = String(raw || '')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 40) || 'agent';
+  return RESERVED_AGENT_SLUGS.has(slug) ? `agent-${slug.replace(/^_+/, '') || 'custom'}` : slug;
 }
 
 export function computeAgentStats({

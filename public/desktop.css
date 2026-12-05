@@ -1370,13 +1370,14 @@ body.artifact-open .task-views-menu > .workspace-tabs {
   opacity: 1;
 }
 .conclave-cards-view,
+.conclave-timeline-view,
 .conclave-roster-view,
 .conclave-ranks-view {
   background: var(--bg);
 }
 .conclave-card,
-.roster-agent-card,
-.ranks-row {
+.roster-card,
+.conclave-rank-row {
   border-color: color-mix(in srgb, var(--line-subtle) 80%, transparent);
   background: color-mix(in srgb, var(--panel) 72%, var(--bg));
   border-radius: 12px;
@@ -1977,15 +1978,45 @@ body.is-split-view .workspace {
 }
 .chamber-columns {
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(210px, 1fr);
+  grid-template-columns: minmax(0, 1.55fr) minmax(240px, 1fr);
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
 }
-@media (max-width: 1120px) {
+.conclave-dock:not(.is-expanded) .chamber-columns {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+.conclave-dock:not(.is-expanded) .chamber-artifact-col {
+  flex: 0 0 auto;
+  border-right: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--line-subtle) 55%, transparent);
+  overflow: visible;
+}
+.conclave-dock:not(.is-expanded) .chamber-queue-col {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+.conclave-dock.is-expanded .chamber-presence,
+.conclave-dock.is-expanded .chamber-epistemic .chamber-ep-sep:nth-of-type(2) {
+  display: none;
+}
+@media (max-width: 960px) {
   .chamber-columns {
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
+  }
+  .chamber-artifact-col {
+    flex: 0 0 auto;
+    border-right: none;
+    border-bottom: 1px solid color-mix(in srgb, var(--line-subtle) 55%, transparent);
+    overflow: visible;
+  }
+  .chamber-queue-col {
+    flex: 0 0 auto;
+    overflow: visible;
   }
 }
 .chamber-artifact-col {
