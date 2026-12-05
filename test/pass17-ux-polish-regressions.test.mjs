@@ -37,8 +37,10 @@ test('pass17: P0 fixes — draining/deferred in 304 crewSig, chooseTab before fi
 
   // 2) .inline-file-link flushes chooseTab('files') BEFORE renderFileTree/renderFilePreview
   const fileLinkIdx = appJs.indexOf("event.target.closest('[data-open-workspace-file]')");
-  const fileLinkSlice = appJs.slice(fileLinkIdx, fileLinkIdx + 700);
-  assert.ok(fileLinkSlice.indexOf("chooseTab('files')") < fileLinkSlice.indexOf('renderFilePreview()'), 'chooseTab(files) must run before renderFilePreview()');
+  const fileLinkSlice = appJs.slice(fileLinkIdx, fileLinkIdx + 3200);
+  const chooseIdx = fileLinkSlice.indexOf("chooseTab('files')");
+  const previewIdx = fileLinkSlice.indexOf('renderFilePreview()');
+  assert.ok(chooseIdx >= 0 && previewIdx > chooseIdx, 'chooseTab(files) must run before renderFilePreview()');
 
   // 3) 3-column artifact-open grid & :not(.is-expanded) guard
   assert.ok(wsCss.includes('grid-template-columns: minmax(0, 1fr) 6px minmax(320px, 44vw);'), 'artifact-open responsive grid must reserve 6px column for #artifact-splitter');
