@@ -838,8 +838,9 @@ try {
           // Select first task and open Visualizer dock to compress the chat column (~380-420px)
           const firstRow = document.querySelector('[data-select-task]');
           if (firstRow) firstRow.click();
-          const vizBtn = document.getElementById('visualizer-toggle-btn');
-          if (vizBtn && vizBtn.getAttribute('aria-pressed') !== 'true') vizBtn.click();
+          if (document.getElementById('visualizer-dock')?.classList.contains('hidden')) {
+            window.G0DVisualizer?.open?.(firstRow?.dataset?.selectTask || undefined, { autoGenerate: false });
+          }
           const main = document.getElementById('main-content');
           const tw = document.getElementById('task-workspace');
           if (tw) {
@@ -1002,10 +1003,9 @@ try {
         splitBtn?.click();
         const splitClosed = splitBtn?.getAttribute('aria-pressed') === 'false' && document.getElementById('split-view')?.classList.contains('hidden');
 
-        // On New Chat (no selected task), Visualize should guide the user with a toast rather than failing silently
-        const vizBtn = document.getElementById('visualizer-toggle-btn');
-        vizBtn?.click();
-        const vizIdleStayedClosed = vizBtn?.getAttribute('aria-pressed') === 'false';
+        // On New Chat (no selected task), Visualize (/visualize / ⌘K) should guide the user with a toast rather than failing silently
+        window.G0DVisualizer?.toggle?.();
+        const vizIdleStayedClosed = Boolean(document.getElementById('visualizer-dock')?.classList.contains('hidden'));
         const toastText = document.getElementById('toast')?.textContent?.trim() || '';
 
         return { beforeW, collapsedExp, restoredExp, inspOpened, concOpened, splitOpened, splitLanes2, splitLanes3, splitAllActive, splitClosed, vizIdleStayedClosed, toastText };
@@ -1312,12 +1312,11 @@ try {
           }
         }
 
-        // Active-task Visualize dock MUST open and set aria-pressed="true"
-        const vizBtn = document.getElementById('visualizer-toggle-btn');
-        vizBtn?.click();
-        const vizActiveOpened = vizBtn?.getAttribute('aria-pressed') === 'true' && !document.getElementById('visualizer-dock')?.classList.contains('hidden');
-        vizBtn?.click();
-        const vizClosedClean = vizBtn?.getAttribute('aria-pressed') === 'false';
+        // Active-task Visualize dock MUST open and close cleanly via /visualize / ⌘K API
+        window.G0DVisualizer?.toggle?.();
+        const vizActiveOpened = !document.getElementById('visualizer-dock')?.classList.contains('hidden') && document.body.classList.contains('visualizer-open');
+        window.G0DVisualizer?.close?.();
+        const vizClosedClean = Boolean(document.getElementById('visualizer-dock')?.classList.contains('hidden')) && !document.body.classList.contains('visualizer-open');
 
         return { subctx, hasCopy: Boolean(copyBtn), hasEdit: Boolean(editBtn), editDlgOpened, editTextLen: editText.length, editDlgFits, hasSaveSkill: Boolean(saveSkillBtn), saveSkillOpened, saveSkillFits, vizActiveOpened, vizClosedClean };
       })()`);
