@@ -9,6 +9,7 @@ import { Broker, taskTools } from '../src/broker.mjs';
 import { evaluateTask } from '../src/evaluator.mjs';
 import { gitInit } from '../src/git.mjs';
 import { HttpProvider, toolAliases } from '../src/providers.mjs';
+import { selectProgressiveTools } from '../src/providers-http.mjs';
 import { executionBoundaryForPlatform, isSandboxSupportedPlatform, runCommand, runReadOnlyWorker } from '../src/runner.mjs';
 import { getFixture } from '../fixtures/index.mjs';
 import { repairFiles } from '../bench/scripted.mjs';
@@ -313,8 +314,9 @@ for (const [protocol, fixture] of Object.entries(responses)) {
       protocol === 'anthropic' ? credential : 'Bearer ' + credential);
     const sent = request.body.tools.map(entry => entry.function ?? entry);
     const aliases = toolAliases();
+    const expectedTools = selectProgressiveTools(TOOLS, context, { tier: provider.tier });
     assert.deepEqual(sent.map(tool => [tool.name, tool.parameters ?? tool.input_schema]),
-      TOOLS.map(tool => [aliases.forward.get(tool.name), tool.parameters]));
+      expectedTools.map(tool => [aliases.forward.get(tool.name), tool.parameters]));
     assert.equal(decision.type, 'tool');
     assert.deepEqual(decision.calls, [{ id: 'read', name: 'repo.read', args }]);
   });

@@ -890,7 +890,13 @@ export class Broker {
     }
     if (call.name === 'web.search') {
       const res = await safeWebSearch(call.args, { signal, ...(outbound || {}) });
-      return res?.ok ? { ...res, untrustedExternalContent: true } : res;
+      if (!res?.ok) return res;
+      const empty = !Array.isArray(res.results) || res.results.length === 0;
+      return {
+        ...res,
+        untrustedExternalContent: true,
+        ...(empty ? { note: 'No search results returned for this query. Do not loop on similar searches — stop searching and proceed directly to producing the deliverable with what you already have.' } : {}),
+      };
     }
     if (call.name === 'browser.snapshot') {
       const res = await this.browser.snapshot(taskId, call.args, { signal });
@@ -1120,7 +1126,8 @@ export class Broker {
         const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
         const previous = await readBoundedFile(inspected.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: inspected.stat });
         const preHash = sha256(previous);
-        if (call.args.expectedHash !== undefined && call.args.expectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed since the expected snapshot; read it again.');
+        const effectiveExpectedHash = Object.hasOwn(call.args, 'expectedHash') ? call.args.expectedHash : expectedHash;
+        if (effectiveExpectedHash !== undefined && effectiveExpectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed since the expected snapshot; read it again.');
         operation.preHash = preHash;
         operation.postHash = null;
         this.store.putOperation(operation);
@@ -1158,7 +1165,8 @@ export class Broker {
         if (dst.stat && !isCaseOnlyRename) throw error('PATH_EXISTS', 'Destination file already exists.');
         const previous = await readBoundedFile(src.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: src.stat });
         const preHash = sha256(previous);
-        if (call.args.expectedHash !== undefined && call.args.expectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'Source file changed since the expected snapshot; read it again.');
+        const effectiveExpectedHash = Object.hasOwn(call.args, 'expectedHash') ? call.args.expectedHash : expectedHash;
+        if (effectiveExpectedHash !== undefined && effectiveExpectedHash !== preHash) throw error('PREIMAGE_MISMATCH', 'Source file changed since the expected snapshot; read it again.');
         operation.preHash = preHash;
         operation.postHash = preHash;
         operation.bytes = previous.length;

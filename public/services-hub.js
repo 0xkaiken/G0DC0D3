@@ -760,9 +760,32 @@ function syncSecurityPostureChrome(privacyData = null) {
   const allowLen = Array.isArray(s.scopeAllow) ? s.scopeAllow.length : 0;
   const denyLen = Array.isArray(s.scopeDeny) ? s.scopeDeny.length : 0;
   const hasScope = allowLen > 0 || denyLen > 0;
+  const activeTask = selectedData?.task || null;
+  const shellNetOn = Boolean(!isAirgap && activeTask?.execution?.enabled && activeTask?.execution?.network);
   if (headerAirgap) {
-    headerAirgap.classList.toggle('hidden', !isAirgap);
+    headerAirgap.classList.remove('hidden');
+    headerAirgap.classList.toggle('is-airgap', isAirgap);
+    headerAirgap.classList.toggle('is-net-full', shellNetOn);
+    setText('#header-network-label', isAirgap ? 'Airgap' : shellNetOn ? 'Net ON' : 'Web');
+    headerAirgap.title = isAirgap
+      ? 'Local-Only Airgap active — cloud, web, and browser egress blocked. Click to manage.'
+      : shellNetOn
+        ? 'Web, Browser, and Shell command network enabled for this chat. Click to manage.'
+        : 'Web search & Browser enabled (shell command network off). Click to manage.';
   }
+  const webToggle = $('#net-pop-web');
+  if (webToggle) webToggle.checked = !isAirgap;
+  const shellToggle = $('#net-pop-shell');
+  if (shellToggle) {
+    shellToggle.checked = shellNetOn;
+    shellToggle.disabled = isAirgap || !activeTask || !state.executionAvailable;
+  }
+  setText('#net-pop-badge', isAirgap ? 'Airgap' : shellNetOn ? 'Full Net' : 'Web ON');
+  setText('#net-pop-shell-note', isAirgap
+    ? 'Blocked while Local-Only Airgap is active.'
+    : !activeTask
+      ? 'Open or start a chat to enable shell command network.'
+      : 'Allows curl, npm, and pip inside process.run for this chat.');
   if (!pill) return;
   const show = prof !== 'standard' || hasScope || Boolean(s.strictZdr);
   pill.classList.toggle('hidden', !show);

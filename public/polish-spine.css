@@ -891,13 +891,12 @@ details[open] > .thinking-summary .thinking-hover-hint {
   border-color: var(--signal-line, var(--control-line));
 }
 .live-rail-thought {
-  margin-top: 8px;
-  padding: 5px 10px;
-  border-left: 2px solid var(--signal-line, var(--line));
+  margin-top: 6px;
+  padding: 2px 0;
+  border-left: 0;
   font-size: .8rem;
   line-height: 1.5;
   color: var(--muted);
-  font-style: italic;
   overflow: hidden;
   text-overflow: ellipsis;
   display: -webkit-box;
@@ -2084,18 +2083,70 @@ body[data-app-mode="godmode"] #composer-permissions {
   margin-top: 0;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary {
-  padding: 6px 8px 6px 0;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 36px;
   min-height: 36px;
+  column-gap: 7px;
+  padding: 0 10px 0 2px;
+  line-height: 1;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > span {
+  pointer-events: none;
+}
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-icon,
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-label,
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-dots,
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  line-height: 1;
+  margin-left: 0;
+}
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-dots {
+  transform: translateY(-1px);
+}
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta {
+  transform: translateY(0.5px);
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+}
+.thinking-live-headline {
+  display: inline-block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(360px, 42vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: .76rem;
+  font-weight: 450;
+  opacity: .84;
+  line-height: 1;
+  transform: translateY(0.5px);
+}
+.thinking-live-headline::before {
+  content: '· ';
+  opacity: .6;
+}
+.thinking-live-headline.hidden,
+details[open] > .thinking-summary .thinking-live-headline {
+  display: none;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-body {
   border-top: 0;
-  border-left: 2px solid var(--line);
-  border-radius: 0 8px 8px 0;
-  margin: 4px 0 6px 6px;
-  padding: 10px 14px 12px 15px;
-  background: color-mix(in srgb, var(--panel-soft) 58%, transparent);
-  font: .835rem/1.64 var(--font);
-  color: var(--text-secondary);
+  border-left: 1px solid var(--line-subtle, var(--line));
+  border-radius: 0;
+  margin: 2px 0 8px 6px;
+  padding: 4px 2px 6px 14px;
+  background: transparent;
+  font: .825rem/1.64 var(--font);
+  color: var(--muted);
 }
 
 /* ==========================================================================
@@ -2116,12 +2167,14 @@ body[data-app-mode="godmode"] #composer-permissions {
   width: 100%;
 }
 
-/* When live thinking is present and the rail is in Thinking or Responding phase
-   (NOT actively running a separate tool), merge into ONE single bar so two
+/* When live thinking is present and actively streaming (or in Thinking / Responding
+   phase, NOT actively running a separate tool), merge into ONE single bar so two
    "Thinking" rows never stack on top of each other. */
+.live-work-rail:has(.thinking-live.is-streaming) > #live-rail-core,
 .live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core {
   padding: 0;
 }
+.live-work-rail:has(.thinking-live.is-streaming) > #live-rail-core > .live-work-head,
 .live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head {
   height: 0;
   min-height: 0;
@@ -2130,23 +2183,34 @@ body[data-app-mode="godmode"] #composer-permissions {
   border: 0;
   overflow: visible;
 }
+.live-work-rail:has(.thinking-live.is-streaming) > #live-rail-core > .live-work-head > .spinner,
+.live-work-rail:has(.thinking-live.is-streaming) > #live-rail-core > .live-work-head > .activity-label,
 .live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head > .spinner,
 .live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head > .activity-label {
   display: none;
 }
+.live-work-rail:has(.thinking-live.is-streaming) > #live-rail-core > .live-work-head > .live-rail-head-right,
 .live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head > .live-rail-head-right {
   position: absolute;
   top: 0;
-  right: 0;
+  right: 2px;
   height: 36px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  line-height: 1;
+  pointer-events: none;
   z-index: 2;
 }
+.live-work-rail:has(.thinking-live.is-streaming) > #live-rail-core > .live-work-head > .live-rail-head-right button,
+.live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) > #live-rail-core > .live-work-head > .live-rail-head-right button {
+  pointer-events: auto;
+}
+.live-work-rail:has(.thinking-live.is-streaming) #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary,
 .live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]) #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary {
   padding-right: 176px;
 }
+.live-work-rail:has(.thinking-live.is-streaming):not(:has(.live-rail-step)) #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary,
 .live-work-rail:has(.thinking-live):has(.live-work-head[data-phase="thinking"], .live-work-head[data-phase="responding"]):not(:has(.live-rail-step)) #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary {
   padding-right: 92px;
 }

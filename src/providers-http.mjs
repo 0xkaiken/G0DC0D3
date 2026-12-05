@@ -8,7 +8,7 @@ import { TOOLS } from './broker.mjs';
 import { STRICT_DEFAULT_PRESET } from './permissions.mjs';
 import { resolveCatalogEntry } from './model-catalog.mjs';
 import { classifyProviderFailure } from './outcomes.mjs';
-import { compilePrompt, compileInstructions, compileInstructionBlocks, compileTaskContext, buildToolPlaybook, effortInstructions, PROMPT_VERSION, PERSONAS, resolvePersona } from './prompts.mjs';
+import { compilePrompt, compileInstructions, compileInstructionBlocks, compileTaskContext, formatCompactTurnContext, buildToolPlaybook, effortInstructions, PROMPT_VERSION, PERSONAS, resolvePersona } from './prompts.mjs';
 import { buildNativeReplay } from './native-replay.mjs';
 import { retainFollowupsForContext } from './context-builder.mjs';
 import { applyMessageInjections, buildCatalogSystemPrompt, stitchPrefillIntoText } from './prompt-transparency.mjs';
@@ -207,6 +207,53 @@ const clampMaxTokensToContextWindow = (body, contextWindow, protocol) => {
   const remaining = Math.max(512, ctxWin - estPromptTokens - 256);
   if (curMax > remaining) body[field] = remaining;
 };
+const LOCAL_PLAIN_CHAT_TOOLS = new Set([
+  'repo.read', 'repo.write', 'repo.list',
+  'ui.open', 'artifact.render',
+  'web.search', 'web.fetch',
+  'browser.open', 'browser.act', 'browser.snapshot', 'browser.screenshot', 'browser.close',
+  'process.run',
+]);
+const CORE_PROJECT_TOOLS = new Set([
+  'repo.list', 'repo.glob', 'repo.search', 'repo.symbols', 'repo.read', 'repo.patch', 'repo.write', 'repo.delete', 'repo.move',
+  'git.diff', 'git.log', 'process.run', 'check.run', 'task.todo', 'ui.open', 'artifact.render', 'memory.search', 'memory.save',
+  'web.search', 'web.fetch', 'mcp.list', 'mcp.call',
+]);
+const BROWSER_GROUP_RE = /\b(?:https?:\/\/|localhost|127\.0\.0\.1|browser|website|web\s*app|webpage|screenshot|frontend|html|css|dom|click|login|sign\s*in|render|preview|ui)\b/i;
+const DAEMON_GROUP_RE = /\b(?:dev\s*server|server|localhost|port\s*\d+|watch|daemon|background|start\s+app|vite|next\s+dev)\b/i;
+const ORCHESTRATION_GROUP_RE = /\b(?:subagent|parallel|conclave|swarm|autopilot|overnight|schedule|timer|cron|workflow|fan[- ]?out|clarif|ask\s+me)\b/i;
+
+export function selectProgressiveTools(rawTools, context, { tier = 'standard' } = {}) {
+  if (!Array.isArray(rawTools) || rawTools.length <= 14) return rawTools;
+  const task = context?.task;
+  if (!task || task.fixtureId) return rawTools;
+  const isPlainLocalChat = tier === 'local'
+    && task.workspaceKind === 'conversation'
+    && !task.sourcePath
+    && (!Array.isArray(context.files) || context.files.length === 0);
+  if (isPlainLocalChat) return rawTools.filter(t => LOCAL_PLAIN_CHAT_TOOLS.has(t.name));
+
+  const intentText = [task.objective || '', ...(Array.isArray(task.followups) ? task.followups.map(f => f?.message || '') : [])].join('\n');
+  const usedTools = new Set(
+    (Array.isArray(context.history) ? context.history : [])
+      .map(e => e?.data?.name || e?.data?.tool)
+      .filter(Boolean),
+  );
+  const needBrowser = BROWSER_GROUP_RE.test(intentText) || [...usedTools].some(n => String(n).startsWith('browser.'));
+  const needDaemon = DAEMON_GROUP_RE.test(intentText) || usedTools.has('process.start');
+  const needOrch = ORCHESTRATION_GROUP_RE.test(intentText) || [...usedTools].some(n => /^(?:agent\.|workflow\.|autopilot\.|task\.schedule|ui\.ask)/.test(String(n)));
+  const needHistory = Number(task.compactedBeforeSeq || 0) > 0 || usedTools.has('task.history');
+
+  return rawTools.filter(t => {
+    const n = t.name;
+    if (CORE_PROJECT_TOOLS.has(n)) return true;
+    if (n.startsWith('browser.')) return needBrowser;
+    if (n === 'process.start' || n === 'process.logs' || n === 'process.stop') return needDaemon;
+    if (n === 'task.history') return needHistory;
+    if (/^(?:agent\.|workflow\.|autopilot\.|task\.schedule|task\.focus|ui\.ask)/.test(n)) return needOrch;
+    return true;
+  });
+}
 const MAX_THINKING_CHARS = 65536;
 const appendThinking = (cur, chunk) => cur.length >= MAX_THINKING_CHARS ? cur : (cur + chunk).slice(0, MAX_THINKING_CHARS);
 const formatThinking = value => typeof value === 'string' && value.trim() ? { thinking: value.slice(0, MAX_THINKING_CHARS) } : {};
@@ -1547,8 +1594,11 @@ export class HttpProvider {
     const targetOutputTokens = Math.max(profile.maxOutputTokens, effortTokenFloor);
     const maxOutputTokens=Math.min(targetOutputTokens,parameterLimits(this).fields.max_tokens.max);
     if(!this.available) return {type:'error',code:'authentication',message:`Set ${this.apiKeyEnv} in the server environment.`,retryable:false};
-    const tools=context.tools??canonicalTools, aliases=toolAliases(tools);
-    let { staticPrefix: staticInstructions, dynamicTail: dynamicInstructions } = compileInstructionBlocks(context);
+    const rawTools = context.tools ?? canonicalTools;
+    const tools = selectProgressiveTools(rawTools, context, { tier: this.tier });
+    const effectiveContext = tools !== rawTools ? { ...context, tools } : context;
+    const aliases = toolAliases(tools);
+    let { staticPrefix: staticInstructions, dynamicTail: dynamicInstructions } = compileInstructionBlocks(effectiveContext);
     let instructions = `${staticInstructions}${dynamicInstructions}`;
     let secretsRedacted = 0;
     const shouldRedactTurn = !gate.posture.skipSecretRedaction && privacy?.redactOutboundSecrets !== false;
@@ -1579,7 +1629,8 @@ export class HttpProvider {
       userAttachments,
       visualObservations: visualObs
     });
-    let prompt = nativeReplay ? '' : compileTaskContext({ ...context, tools });
+    const useCompactLocalTurn1 = this.tier === 'local' && !isFixtureTask && (!Array.isArray(context.history) || context.history.length === 0);
+    let prompt = nativeReplay ? '' : (useCompactLocalTurn1 ? formatCompactTurnContext(effectiveContext) : compileTaskContext(effectiveContext));
     if (shouldRedactTurn) {
       const cleaned = redactOutboundValue([staticInstructions, dynamicInstructions], turnSecrets);
       [staticInstructions, dynamicInstructions] = cleaned.value;
@@ -1653,6 +1704,10 @@ export class HttpProvider {
         if (isDirectGemini34) {
           const gLevel = apiEffort === 'low' ? 'low' : apiEffort === 'medium' ? 'medium' : 'high';
           body.extra_body = { ...(body.extra_body || {}), google: { ...(body.extra_body?.google || {}), thinking_config: { include_thoughts: true, thinking_level: gLevel } } };
+        } else if (this.tier === 'local' && taskEffort === 'fast') {
+          body.chat_template_kwargs = { ...(body.chat_template_kwargs || {}), enable_thinking: false };
+          body.enable_thinking = false;
+          if (!body.reasoning_effort) body.reasoning_effort = 'none';
         } else if (apiEffort !== 'medium' && !body.reasoning_effort) {
           body.reasoning_effort = apiEffort === 'xhigh' ? 'high' : apiEffort;
         }
@@ -1678,10 +1733,13 @@ export class HttpProvider {
     const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
-    // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body was rejected.
-    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body)) {
+    // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body/chat_template_kwargs/enable_thinking/none was rejected.
+    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_effort === 'none')) {
       await response.body?.cancel?.().catch(() => {});
       const softBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
+      delete softBody.chat_template_kwargs;
+      delete softBody.enable_thinking;
+      if (softBody.reasoning_effort === 'none') softBody.reasoning_effort = 'low';
       if (softBody.reasoning) {
         softBody.reasoning = { effort: softBody.reasoning.effort === 'xhigh' ? 'high' : softBody.reasoning.effort };
       }
@@ -1690,16 +1748,18 @@ export class HttpProvider {
         delete softBody.extra_body;
         if (gLevel && !softBody.reasoning_effort) softBody.reasoning_effort = gLevel;
       }
-      response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(softBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(softBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect:'error' });
     }
     // Stage-2 defensive HTTP 400 fallback: strip all injected reasoning/cache/stream/prefill/sampling params
     // and fall back from native multi-turn replay to portable JSON handoff if an upstream proxy rejected it.
-    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
+    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
       let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.reasoning_effort;
       delete retryBody.reasoning;
       delete retryBody.extra_body;
+      delete retryBody.chat_template_kwargs;
+      delete retryBody.enable_thinking;
       delete retryBody.prompt_cache_key;
       delete retryBody.stream_options;
       if (buildPortablePayload) {

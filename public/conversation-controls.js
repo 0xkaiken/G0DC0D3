@@ -36,8 +36,10 @@ window.ModelParameterControls = function(container) {
       const value=hasValue ? Number(number.value) : limit.default ?? initial;
       const invalid=hasValue && (!limit.supported || value<limit.min || value>limit.max);
       number.setCustomValidity(invalid ? !limit.supported ? 'Clear this override: it is not supported by the selected models.' : `Enter a value from ${limit.min} to ${limit.max}, or use Default.` : '');
+      const defaultVal = limit.default !== undefined ? limit.default : (name === 'seed' ? null : initial);
+      const defaultDisplay = defaultVal !== null ? `(Default) ${name === 'max_tokens' ? Number(defaultVal).toLocaleString() : defaultVal}` : 'Default';
       card.classList.toggle('parameter-overridden',hasValue); card.classList.toggle('parameter-invalid',invalid);
-      reset.disabled=!hasValue; reset.textContent=hasValue?'Reset':'Default';
+      reset.disabled=!hasValue; reset.textContent=hasValue?'Reset':defaultDisplay;
       number.readOnly=!limit.supported;
       if (random) random.disabled=!limit.supported;
       if (slider) {
@@ -49,9 +51,9 @@ window.ModelParameterControls = function(container) {
         } else {
           slider.min=limit.min;slider.max=limit.max;slider.step=control.integer?1:.01;slider.value=Math.max(limit.min,Math.min(limit.max,value));
         }
-        slider.setAttribute('aria-valuetext',hasValue?number.value:limit.default!==undefined?`Default: ${limit.default}`:'Model default; move slider to set an override');
+        slider.setAttribute('aria-valuetext',hasValue?number.value:defaultDisplay);
       }
-      number.placeholder=limit.default!==undefined?String(limit.default):'Default';
+      number.placeholder=defaultDisplay;
       const origins={model:'Model',api:'API',app:'App',connection:'Connection',workflow:'Workflow',verified:'Verified'};
       const source=limit.minSource===limit.maxSource?`${origins[limit.maxSource]} range`:`${limit.minSource==='verified'?'Verified min · ':''}${origins[limit.maxSource]} max`;
       control.range.textContent=!limit.supported?'Not supported by this selection':`${limit.min.toLocaleString()}–${limit.max.toLocaleString()} · ${source}${limit.default!==undefined?` · ${limit.defaultSource==='model'?'Model':'App'} default ${limit.default}`:''}${invalid?' · Value outside range':''}`;

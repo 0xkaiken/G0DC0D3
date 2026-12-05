@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createLocalProviderManager } from '../src/local-providers.mjs';
 import { resolveContextByteLimit } from '../src/compaction.mjs';
-import { HttpProvider } from '../src/providers-http.mjs';
+import { HttpProvider, selectProgressiveTools } from '../src/providers-http.mjs';
+import { formatCompactTurnContext } from '../src/prompts.mjs';
+import { TOOLS } from '../src/tool-schema.mjs';
 import { Runtime } from '../src/runtime.mjs';
 
 test('local provider discovery & registration auto-detect n_ctx / max_model_len and wire contextWindow into compaction', async () => {
@@ -152,4 +154,90 @@ test('CONTEXT_OVERFLOW auto-heals via compaction + maxOutputTokens clamp + same-
     await runtime.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('local Qwen4 Fast effort sends chat_template_kwargs.enable_thinking=false and plain local chat trims tool schemas', async () => {
+  const seenBodies = [];
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', c => { raw += c; });
+    req.on('end', () => {
+      const body = JSON.parse(raw);
+      seenBodies.push(body);
+      // Verify graceful HTTP 400 fallback strips chat_template_kwargs if server rejects it
+      if (seenBodies.length === 1 && body.chat_template_kwargs) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unknown field chat_template_kwargs' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        id: 'cmpl-fast',
+        model: 'OBLITERATUS/Qwen4-35B-A3B-OBLITERATED',
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'fast reply' } }],
+      }));
+    });
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+
+  try {
+    const prov = new HttpProvider({
+      id: 'local:obliteratus-qwen4',
+      label: 'OBLITERATUS Qwen4',
+      protocol: 'openai-chat',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      model: 'OBLITERATUS/Qwen4-35B-A3B-OBLITERATED',
+      tier: 'local',
+      allowPrivateHttp: true,
+      contextWindow: 32768,
+      maxOutputTokens: 24576,
+      maxOutputTokensCeiling: 65536,
+    });
+    const res = await prov.turn({
+      task: { workspaceKind: 'conversation', effort: 'fast', objective: 'Hi' },
+      files: [],
+    }, {});
+    assert.equal(res.type, 'message');
+    assert.equal(seenBodies.length, 2, 'Expected retry after HTTP 400 on chat_template_kwargs');
+    assert.deepEqual(seenBodies[0].chat_template_kwargs, { enable_thinking: false });
+    assert.equal(seenBodies[1].chat_template_kwargs, undefined, 'Stage-1 HTTP 400 fallback must strip chat_template_kwargs');
+    const toolNames = (seenBodies[0].tools || []).map(t => t.function?.name);
+    assert.ok(toolNames.length <= 13, `Expected slim local chat toolset (<=13 tools), got ${toolNames.length}`);
+    assert.ok(!toolNames.some(n => n.includes('autopilot') || n.includes('workflow') || n.includes('git_')), 'Heavy orchestration/git schemas should be omitted in plain local chat');
+  } finally {
+    await new Promise(r => srv.close(r));
+  }
+});
+
+test('progressive tool disclosure trims project schemas by default and unlocks specialist groups by intent/history', () => {
+  const plainCoding = selectProgressiveTools(TOOLS, {
+    task: { workspaceKind: 'project', objective: 'Refactor auth token parser and fix unit tests' },
+    files: [{ path: 'src/auth.mjs' }],
+    history: [],
+  }, { tier: 'frontier' });
+  const plainNames = new Set(plainCoding.map(t => t.name));
+  assert.ok(plainNames.has('repo.patch') && plainNames.has('process.run') && plainNames.has('git.diff'));
+  assert.equal(plainNames.has('browser.open'), false, 'Browser tools should stay hidden on pure backend coding task');
+  assert.equal(plainNames.has('autopilot.configure'), false, 'Autopilot tools should stay hidden unless requested');
+  assert.equal(plainNames.has('task.history'), false, 'task.history should stay hidden before compaction');
+
+  const webUiTask = selectProgressiveTools(TOOLS, {
+    task: { workspaceKind: 'project', objective: 'Start the dev server on localhost:3000 and screenshot the login page', compactedBeforeSeq: 12 },
+    files: [{ path: 'index.html' }],
+    history: [],
+  }, { tier: 'local' });
+  const uiNames = new Set(webUiTask.map(t => t.name));
+  assert.equal(uiNames.has('browser.open'), true, 'Browser tools must unlock when prompt mentions localhost/screenshot');
+  assert.equal(uiNames.has('process.start'), true, 'Background server tools must unlock when prompt mentions dev server');
+  assert.equal(uiNames.has('task.history'), true, 'task.history must unlock once compactedBeforeSeq > 0');
+
+  const compact = formatCompactTurnContext({
+    task: { workspaceKind: 'project', objective: 'Fix parser', execution: { enabled: true, network: false } },
+    files: [{ path: 'src/auth.mjs', bytes: 512 }],
+    tools: plainCoding,
+  });
+  assert.match(compact, /<environment>[\s\S]*web_and_browser_tools: enabled[\s\S]*<\/environment>/);
+  assert.match(compact, /<workspace_files count="1">[\s\S]*src\/auth\.mjs/);
+  assert.match(compact, /<objective>\nFix parser\n<\/objective>/);
 });

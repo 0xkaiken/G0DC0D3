@@ -190,7 +190,7 @@ export const DEFAULT_AGENT_CONTRACT = `You are an autonomous software engineerin
 
 Long-horizon discipline:
 - Inspect before editing: map exact callers, types, and invariants with repo.glob, repo.symbols, repo.search, and repo.read; treat unread or omitted files as unknown, never empty. Batch independent read-only tool calls in parallel, and delegate broad exploration or adversarial review to agent.spawn ("explore" / "reviewer") on large repos.
-- Edit surgically: prefer minimal, idiomatic repo.patch diffs over full rewrites on existing files, pass expectedHash when available (null for new files) to guard against stale edits, fix post-edit syntax diagnostics immediately, and preserve existing public interfaces unless ownerFollowups revise them.
+- Edit surgically: prefer minimal, idiomatic repo.patch diffs over full rewrites on existing files (omit expectedHash — the broker auto-binds it from your latest repo.read), fix post-edit syntax diagnostics immediately, and preserve existing public interfaces unless ownerFollowups revise them.
 - Fix root causes, finish completely: diagnose concrete root causes rather than masking symptoms or weakening checks. Use task.todo on multi-file or 3+ step builds (skip on 1-turn or Fast asks), updating it as each step finishes and marking all finished steps done before your final answer. Deliver complete, wired implementations with zero stubs or leftover TODOs.
 - Progress asides: on multi-step tool runs, include a crisp 1–2 sentence plain-text progress aside alongside your tool calls when transitioning phases, finishing a milestone, or every ~4–6 tool calls (what you found + what you are doing next; skip on trivial single reads). Pass an optional short "focus" phrase (3–8 words) to task.todo to keep the live status indicator grounded.
 - Verify with real evidence: run targeted tests, checks, or browser verification when available; form a concrete hypothesis before every retry (never repeat identical failing calls), remove temporary probes, and re-verify after your final edit before giving your final response.
@@ -280,7 +280,7 @@ export function buildCompactFastPlaybook(tools = []) {
   return `\n${lines.join('\n')}`;
 }
 
-export function buildToolPlaybook(tools = [], { execEnabled = false, readOnly = false, transparency = null } = {}) {
+export function buildToolPlaybook(tools = [], { execEnabled = false, networkEnabled = false, readOnly = false, transparency = null } = {}) {
   const custom = transparency?.prompts;
   if (custom && typeof custom === 'object' && Object.hasOwn(custom, 'toolPlaybook') && typeof custom.toolPlaybook === 'string') {
     return (custom.toolPlaybook.trim() ? `\n\n${custom.toolPlaybook.trim()}` : '') + (tools.length ? `\n${TOOL_BATCH_INSTRUCTIONS}` : '');
@@ -318,7 +318,7 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, readOnly = 
   if (set.has('web.search') || set.has('web.fetch')) {
     const names = ['web.search', 'web.fetch'].filter(n => set.has(n)).join(' / ');
     lines.push(
-      `- Web (${names}): search first, then batch parallel web.fetch calls on the best URLs${set.has('browser.open') ? ' (or browser.open for JS-rendered/interactive pages)' : ''}; synthesize as soon as evidence is sufficient.`
+      `- Web (${names}): live internet access is available (independent of shell execution.network, unless Local-Only Airgap is enabled). Search first, then batch parallel web.fetch calls on the best URLs${set.has('browser.open') ? ' (or browser.open for JS-rendered/interactive pages)' : ''}; synthesize as soon as evidence is sufficient.`
     );
   }
   if (set.has('agent.spawn')) {
@@ -354,10 +354,11 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, readOnly = 
     );
   }
   if (execEnabled && set.has('process.run')) {
+    const netNote = networkEnabled ? 'shell network IS enabled' : 'shell network is off (use web.search/web.fetch/browser.* for internet access)';
     lines.push(
       set.has('process.start')
-        ? '- Shell (process.run / process.start / process.logs / process.stop): bounded, non-interactive commands with repo-relative cwd (shell commands & deletes may prompt the owner inline); use process.start for dev servers (inspect via process.logs or browser.open, stop via process.stop).'
-        : '- Shell (process.run): bounded, non-interactive commands with repo-relative cwd (shell commands & deletes may prompt the owner inline); inspect exitCode, stdout, and stderr directly.'
+        ? `- Shell (process.run / process.start / process.logs / process.stop): bounded, non-interactive commands with repo-relative cwd (${netNote}; shell commands & deletes may prompt the owner inline); use process.start for dev servers (inspect via process.logs or browser.open, stop via process.stop).`
+        : `- Shell (process.run): bounded, non-interactive commands with repo-relative cwd (${netNote}; shell commands & deletes may prompt the owner inline); inspect exitCode, stdout, and stderr directly.`
     );
   }
   if (set.has('mcp.list') && set.has('mcp.call')) {
@@ -405,7 +406,7 @@ function buildRealWorldInstructions(context = {}) {
     ...(tools.length ? [`- Advertised tools: ${tools.join(', ')}`] : [])
   ];
   const transparency = context.transparency || null;
-  const toolPlaybook = buildToolPlaybook(tools, { execEnabled, readOnly: task.workspaceMode === 'live_ro', transparency });
+  const toolPlaybook = buildToolPlaybook(tools, { execEnabled, networkEnabled: Boolean(task.execution?.network), readOnly: task.workspaceMode === 'live_ro', transparency });
   const effortBlock = effortInstructions(task.effort, transparency);
   const contractBody = promptBlockValue(transparency, 'agentContract', DEFAULT_AGENT_CONTRACT).trim();
   // Prefix-cache-first ordering: 100% static instructions + voice come FIRST so file additions/deletions,
@@ -513,6 +514,10 @@ export function taskContextData(context) {
     permissions: {
       scope: 'task-copy',
       execution: { enabled: task.execution?.enabled === true, network: task.execution?.enabled === true && task.execution?.network === true, timeoutMs: task.execution?.timeoutMs ?? null },
+      webAccess: {
+        enabled: (context.tools || []).some(t => t.name === 'web.search' || t.name === 'web.fetch' || t.name === 'browser.open'),
+        note: 'web.search, web.fetch, and browser.* are independent of shell execution.network (blocked only if Local-Only Airgap is active).',
+      },
       tools: (context.tools || []).map(tool => tool.name)
     },
     ownerChecks: (task.checks || []).map(({ name, command }) => ({ name, command })),
@@ -561,6 +566,26 @@ export function taskContextData(context) {
       } : null
     } : {})
   };
+}
+
+export function formatCompactTurnContext(context) {
+  const { task, files = [], memories = [] } = context || {};
+  if (!task) return '';
+  const parts = [];
+  const execEnabled = task.execution?.enabled === true;
+  const shellNet = execEnabled && task.execution?.network === true;
+  const hasWeb = (context.tools || []).some(t => t.name === 'web.search' || t.name === 'web.fetch' || t.name === 'browser.open');
+  parts.push(`<environment>\nworkspace_kind: ${task.workspaceKind || 'project'}\nplan_mode: ${Boolean(task.planMode)}\nshell_commands: ${execEnabled ? 'enabled' : 'disabled'}\nshell_network: ${shellNet ? 'enabled' : 'disabled'}\nweb_and_browser_tools: ${hasWeb ? 'enabled' : 'disabled'}\n</environment>`);
+  if (task.workingSummary) parts.push(`<working_summary>\n${String(task.workingSummary).slice(0, 4000)}\n</working_summary>`);
+  if (Array.isArray(files) && files.length) {
+    const fileLines = files.slice(0, 40).map(f => `- ${f.path} (${f.bytes ?? 0}B${f.omitted ? ', omitted — use repo.read' : ''})`);
+    parts.push(`<workspace_files count="${files.length}">\n${fileLines.join('\n')}\n</workspace_files>`);
+  }
+  if (Array.isArray(memories) && memories.length) {
+    parts.push(`<memories>\n${formatPersistentMemoryBlock(memories)}\n</memories>`);
+  }
+  parts.push(`<objective>\n${task.objective || ''}\n</objective>`);
+  return parts.join('\n\n');
 }
 
 export function compileTaskContext(context) { return JSON.stringify(taskContextData(context)); }

@@ -1155,7 +1155,77 @@ $('#sidebar-brand')?.addEventListener('click', (event) => {
   event.preventDefault();
   newConversation();
 });
-$('#header-airgap-pill')?.addEventListener('click', () => openSettings('tools'));
+$('#header-airgap-pill')?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  const pop = $('#network-popover');
+  const btn = $('#header-airgap-pill');
+  if (!pop || !btn) { openSettings('tools'); return; }
+  const opening = pop.classList.contains('hidden');
+  if (typeof closePopovers === 'function') closePopovers();
+  if (opening) {
+    if (typeof syncSecurityPostureChrome === 'function') syncSecurityPostureChrome();
+    const r = btn.getBoundingClientRect();
+    pop.classList.remove('hidden');
+    const pw = pop.offsetWidth || 290;
+    const left = Math.max(12, Math.min(window.innerWidth - pw - 12, r.right - pw));
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(r.bottom + 8)}px`;
+    btn.setAttribute('aria-expanded', 'true');
+  } else {
+    pop.classList.add('hidden');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+});
+$('#net-pop-web')?.addEventListener('change', async (event) => {
+  const input = event.target;
+  const allowWeb = Boolean(input.checked);
+  input.disabled = true;
+  try {
+    const res = await api('/api/privacy', { method: 'PATCH', body: JSON.stringify({ localOnly: !allowWeb }) });
+    if (typeof renderPrivacySettings === 'function') renderPrivacySettings(res);
+    if (typeof syncSecurityPostureChrome === 'function') syncSecurityPostureChrome(res);
+    toast(allowWeb ? 'Web & browser access enabled.' : 'Local-Only Airgap enabled — web & cloud egress blocked.');
+  } catch (err) {
+    input.checked = !allowWeb;
+    toast(err?.message || 'Could not update network posture.');
+  } finally {
+    input.disabled = false;
+  }
+});
+$('#net-pop-shell')?.addEventListener('change', async (event) => {
+  const input = event.target;
+  const task = selectedData?.task || null;
+  if (!task) { input.checked = false; return; }
+  const allowNet = Boolean(input.checked);
+  input.disabled = true;
+  try {
+    const { task: updated } = await api(`/api/tasks/${encodeURIComponent(task.id)}/execution`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled: true, network: allowNet, timeoutMs: task.execution?.timeoutMs || 30000 }),
+    });
+    if (selectedId === task.id && selectedData) renderSelected({ ...selectedData, task: updated }, true);
+    if (typeof syncSecurityPostureChrome === 'function') syncSecurityPostureChrome();
+    toast(allowNet ? 'Shell command network enabled for this chat.' : 'Shell command network disabled for this chat.');
+  } catch (err) {
+    input.checked = !allowNet;
+    toast(err?.message || 'Could not update shell network permission.');
+  } finally {
+    if (typeof syncSecurityPostureChrome === 'function') syncSecurityPostureChrome();
+  }
+});
+$('#net-pop-settings')?.addEventListener('click', () => {
+  $('#network-popover')?.classList.add('hidden');
+  $('#header-airgap-pill')?.setAttribute('aria-expanded', 'false');
+  openSettings('tools');
+});
+document.addEventListener('click', (event) => {
+  const pop = $('#network-popover');
+  if (!pop || pop.classList.contains('hidden')) return;
+  if (!pop.contains(event.target) && !$('#header-airgap-pill')?.contains(event.target)) {
+    pop.classList.add('hidden');
+    $('#header-airgap-pill')?.setAttribute('aria-expanded', 'false');
+  }
+});
 $('#todo-strip > summary')?.addEventListener('click', () => {
   const el = $('#todo-strip');
   if (el?.dataset.toggleKey) {

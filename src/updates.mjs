@@ -416,6 +416,34 @@ async function hashFileSha256(filePath) {
   return hash.digest('hex');
 }
 
+export function parseMacCodesignDetails(rawOutput = '') {
+  const text = String(rawOutput || '');
+  const adhoc = /(?:^|\n)Signature=adhoc(?:\r?\n|$)/i.test(text);
+  const teamMatch = text.match(/(?:^|\n)TeamIdentifier=([^\r\n]+)/);
+  const rawTeam = teamMatch ? teamMatch[1].trim() : '';
+  const teamId = rawTeam && rawTeam.toLowerCase() !== 'not set' ? rawTeam : null;
+  const authorities = [...text.matchAll(/(?:^|\n)Authority=([^\r\n]+)/g)].map(m => m[1].trim());
+  const hasDeveloperId = authorities.some(a => a.startsWith('Developer ID Application:'));
+  return { adhoc, teamId, authorities, hasDeveloperId };
+}
+
+export function verifyMacAppSignature(rawOutput, { requireDeveloperId = true, expectedTeamId = null } = {}) {
+  const details = parseMacCodesignDetails(rawOutput);
+  if (details.adhoc) {
+    throw new Error('Update rejected: macOS bundle has an ad-hoc signature (Developer ID signing is required).');
+  }
+  if (!details.teamId) {
+    throw new Error('Update rejected: macOS bundle is missing a valid Apple TeamIdentifier.');
+  }
+  if (requireDeveloperId && !details.hasDeveloperId) {
+    throw new Error('Update rejected: macOS bundle is not signed with a Developer ID Application certificate.');
+  }
+  if (expectedTeamId && details.teamId !== expectedTeamId) {
+    throw new Error(`Update rejected: macOS bundle TeamIdentifier (${details.teamId}) does not match installed app (${expectedTeamId}).`);
+  }
+  return details;
+}
+
 function parseHdiutilMountPoint(plistXml) {
   const matches = [...String(plistXml || '').matchAll(/<key>mount-point<\/key>\s*<string>([^<]+)<\/string>/g)];
   return matches.length ? matches[matches.length - 1][1].trim() : null;
@@ -769,8 +797,16 @@ export function createUpdateManager({
         const mountedApp = path.join(mountPoint, 'G0DM0D3.app');
         await fs.access(mountedApp, fs.constants.R_OK);
 
-        // Verify signature of the mounted bundle before staging
+        // Verify signature of the mounted bundle before staging (reject ad-hoc / missing Team ID / mismatched team)
         await execFileAsync('codesign', ['--verify', '--deep', '--strict', mountedApp], { timeout: 30000 });
+        const mountedSigRes = await execFileAsync('codesign', ['-dvv', mountedApp], { timeout: 30000 });
+        const mountedSigOut = `${mountedSigRes.stdout || ''}\n${mountedSigRes.stderr || ''}`;
+        let installedTeamId = null;
+        try {
+          const curSigRes = await execFileAsync('codesign', ['-dvv', targetApp], { timeout: 15000 });
+          installedTeamId = parseMacCodesignDetails(`${curSigRes.stdout || ''}\n${curSigRes.stderr || ''}`).teamId;
+        } catch {}
+        verifyMacAppSignature(mountedSigOut, { requireDeveloperId: true, expectedTeamId: installedTeamId });
 
         // Copy bundle cleanly into sibling staging path on same volume (ensures atomic rename)
         await execFileAsync('ditto', [mountedApp, stagedApp], { timeout: 120000 });

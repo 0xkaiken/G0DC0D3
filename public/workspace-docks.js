@@ -1470,6 +1470,7 @@ function renderSelected(data, force = false, opts = {}) {
   setText('#workspace-path', shortWorkspace);
   $('#workspace-path').title = task.workspace ?? '';
   if (typeof renderBoundarySummary === 'function') renderBoundarySummary(task);
+  if (typeof syncSecurityPostureChrome === 'function') syncSecurityPostureChrome();
   setVisible('#workspace-expired', Boolean(data.workspaceExpired));
   renderTasks();
   const recentUpward = (Date.now() - lastUpwardScrollAt) < 450;
@@ -1517,6 +1518,54 @@ function renderStreamTextMarkup(text) {
     return `<div class="message-body">${before ? `<div class="stream-md-prose">${formatMessageBody(before, true, { cache: false })}</div>` : ''}<div class="stream-code-card"><div class="stream-code-head"><span>${escapeHTML(lang)}</span><span class="stream-code-meta">streaming · ${escapeHTML(codeBody.length.toLocaleString())} chars</span></div><pre class="stream-code-body">${escapeHTML(tail)}<span class="stream-cursor" aria-hidden="true"></span></pre></div></div>`;
   }
   return `<div class="message-body"><div class="stream-md-body">${formatMessageBody(text, true, { cache: false })}<span class="stream-cursor" aria-hidden="true"></span></div></div>`;
+}
+
+let lastThinkingHeadline = '';
+let lastThinkingHeadlineAt = 0;
+
+function extractLiveThinkingHeadline(rawThinking) {
+  const s = String(rawThinking || '').trim();
+  if (s.length < 80) return '';
+  const tail = s.slice(-1800);
+  // 1. Prefer the latest bold heading (**Analyzing X** / **Step 2: ...**)
+  const bolds = [...tail.matchAll(/\*\*([^*\n]{6,72})\*\*/g)];
+  if (bolds.length) {
+    const clean = bolds[bolds.length - 1][1].replace(/[:.;,\s]+$/, '').trim();
+    if (clean.length >= 5) return clean.length > 56 ? clean.slice(0, 55).trimEnd() + '…' : clean;
+  }
+  // 2. Next prefer the latest markdown heading or numbered step line
+  const lines = tail.split('\n').map(l => l.trim()).filter(l => l.length >= 6 && !l.startsWith('```') && !l.startsWith('{') && !l.startsWith('<'));
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 14); i--) {
+    const m = lines[i].match(/^(?:#{1,4}\s+|(?:Step\s+\d+[:.-]\s*|\d+[.)]\s+))(.{6,72})$/i);
+    if (m) {
+      const clean = m[1].replace(/[*`]+/g, '').replace(/[:.;,\s]+$/, '').trim();
+      if (clean.length >= 6) return clean.length > 56 ? clean.slice(0, 55).trimEnd() + '…' : clean;
+    }
+  }
+  // 3. Fallback: latest complete prose clause (strip filler openers)
+  const sentences = tail.replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').split(/(?<=[.!?])\s+/).filter(Boolean);
+  for (let i = sentences.length - 1; i >= Math.max(0, sentences.length - 5); i--) {
+    const cleaned = sentences[i]
+      .replace(/^(?:Okay|Alright|Wait|Hmm|Now|So|Actually|Let'?s see|Let me|I should|I need to|First|Next|Then)[,:\s]+/i, '')
+      .replace(/[*`]+/g, '')
+      .trim();
+    if (cleaned.length >= 12) {
+      return cleaned.length > 56 ? cleaned.slice(0, 55).trimEnd() + '…' : cleaned;
+    }
+  }
+  return '';
+}
+
+function liveThinkingHeadlineThrottled(rawThinking, isActivelyThinking) {
+  if (!isActivelyThinking) { lastThinkingHeadline = ''; return ''; }
+  const now = Date.now();
+  if (lastThinkingHeadline && now - lastThinkingHeadlineAt < 2800) return lastThinkingHeadline;
+  const next = extractLiveThinkingHeadline(rawThinking);
+  if (next && next !== lastThinkingHeadline) {
+    lastThinkingHeadline = next;
+    lastThinkingHeadlineAt = now;
+  }
+  return lastThinkingHeadline;
 }
 
 function formatLiveThinkingMeta(thinkingText, isActivelyThinking, isOpen) {
@@ -1608,7 +1657,8 @@ function buildLiveReasoningHtml(openDetails = null) {
   const label = isActivelyThinking
     ? 'Thinking'
     : (thinkSecs >= 60 ? `Thought for ${Math.floor(thinkSecs / 60)}m ${thinkSecs % 60}s` : (thinkSecs >= 1 ? `Thought for ${thinkSecs}s` : 'Thought'));
-  return `<details class="thinking-block thinking-live thinking-embedded${isActivelyThinking ? ' is-streaming' : ''}${tallCls}" data-disclosure="${escapeHTML(liveKey)}" ${isOpen ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span class="thinking-label">${escapeHTML(label)}</span>${isActivelyThinking ? '<span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>' : ''}<span class="thinking-meta">${escapeHTML(formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen) + segSuffix)}</span>${isActivelyThinking && !isOpen ? '<span class="thinking-hover-hint">· click to view</span>' : ''}<button type="button" class="thinking-follow-btn${followCls}" data-thinking-follow title="Scroll back to live thinking tokens">↓ Live</button><button type="button" class="thinking-expand-btn" data-expand-thinking aria-pressed="${streamThinkingTall ? 'true' : 'false'}" title="${streamThinkingTall ? 'Restore thinking box height' : 'Expand thinking box height'}" aria-label="${streamThinkingTall ? 'Restore thinking box height' : 'Expand thinking box height'}">${streamThinkingTall ? '⤡' : '⤢'}</button></summary><pre class="thinking-body stream-thinking-body" tabindex="0" role="region" aria-label="Live model reasoning">${escapeHTML(streamThinking)}</pre></details>`;
+  const liveHeadline = isActivelyThinking && !isOpen ? liveThinkingHeadlineThrottled(streamThinking, isActivelyThinking) : '';
+  return `<details class="thinking-block thinking-live thinking-embedded${isActivelyThinking ? ' is-streaming' : ''}${tallCls}" data-disclosure="${escapeHTML(liveKey)}" ${isOpen ? 'open' : ''}><summary class="thinking-summary"><span class="thinking-icon" aria-hidden="true">◇</span><span class="thinking-label">${escapeHTML(label)}</span>${isActivelyThinking ? '<span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>' : ''}<span class="thinking-meta">${escapeHTML(formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen) + segSuffix)}</span><span class="thinking-live-headline${liveHeadline ? '' : ' hidden'}">${escapeHTML(liveHeadline)}</span>${isActivelyThinking && !isOpen ? '<span class="thinking-hover-hint">· click to view</span>' : ''}<button type="button" class="thinking-follow-btn${followCls}" data-thinking-follow title="Scroll back to live thinking tokens">↓ Live</button><button type="button" class="thinking-expand-btn" data-expand-thinking aria-pressed="${streamThinkingTall ? 'true' : 'false'}" title="${streamThinkingTall ? 'Restore thinking box height' : 'Expand thinking box height'}" aria-label="${streamThinkingTall ? 'Restore thinking box height' : 'Expand thinking box height'}">${streamThinkingTall ? '⤡' : '⤢'}</button></summary><pre class="thinking-body stream-thinking-body" tabindex="0" role="region" aria-label="Live model reasoning">${escapeHTML(streamThinking)}</pre></details>`;
 }
 
 function buildStreamPreviewHtml(openDetails = null, { includeThinking = false } = {}) {
@@ -1650,7 +1700,8 @@ function updateLiveStreamSlot() {
   const reasonHost = $('#live-rail-reasoning');
   if (!slot && !reasonHost) return;
   const scroller = $('#task-content');
-  const distBefore = scroller ? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) : 0;
+  const prevScrollHeight = scroller ? scroller.scrollHeight : 0;
+  const distBefore = scroller ? (prevScrollHeight - scroller.scrollTop - scroller.clientHeight) : 0;
   const shouldFollow = Boolean(scroller && autoFollowPinned && distBefore < 95 && (Date.now() - lastUpwardScrollAt) >= 450);
   const embedReasoning = Boolean(reasonHost);
 
@@ -1676,15 +1727,16 @@ function updateLiveStreamSlot() {
         const savedScrollTop = existingPre.scrollTop;
         const distBeforeThink = existingPre.scrollHeight - savedScrollTop - existingPre.clientHeight;
         const nearInnerThink = !isOpen || (streamThinkingPinned && distBeforeThink < 48);
-        if (existingPre.textContent !== streamThinking) existingPre.textContent = streamThinking;
         if (isOpen) {
+          if (existingPre.textContent !== streamThinking) existingPre.textContent = streamThinking;
           if (nearInnerThink) existingPre.scrollTop = existingPre.scrollHeight;
           else existingPre.scrollTop = savedScrollTop;
         }
         if (liveDetails) {
           liveDetails.classList.toggle('is-streaming', isActivelyThinking);
           const lblEl = $('.thinking-label', liveDetails);
-          if (lblEl) lblEl.textContent = formatLiveThinkingLabel(isActivelyThinking);
+          const nextLbl = formatLiveThinkingLabel(isActivelyThinking);
+          if (lblEl && lblEl.textContent !== nextLbl) lblEl.textContent = nextLbl;
           const dotsEl = $('.thinking-dots', liveDetails);
           if (isActivelyThinking && !dotsEl && lblEl) {
             const dots = document.createElement('span');
@@ -1696,7 +1748,14 @@ function updateLiveStreamSlot() {
             dotsEl.remove();
           }
           const metaEl = $('.thinking-meta', liveDetails);
-          if (metaEl) metaEl.textContent = formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen) + segSuffix;
+          const nextMeta = formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen) + segSuffix;
+          if (metaEl && metaEl.textContent !== nextMeta) metaEl.textContent = nextMeta;
+          const headlineEl = $('.thinking-live-headline', liveDetails);
+          if (headlineEl) {
+            const hl = isActivelyThinking && !isOpen ? liveThinkingHeadlineThrottled(streamThinking, isActivelyThinking) : '';
+            if (headlineEl.textContent !== hl) headlineEl.textContent = hl;
+            headlineEl.classList.toggle('hidden', !hl);
+          }
           const followBtn = $('[data-thinking-follow]', liveDetails);
           if (followBtn) followBtn.classList.toggle('hidden', !isActivelyThinking || !isOpen || streamThinkingPinned);
         }
@@ -1749,15 +1808,22 @@ function updateLiveStreamSlot() {
           const savedScrollTop = existingThinking.scrollTop;
           const distBeforeThink = existingThinking.scrollHeight - savedScrollTop - existingThinking.clientHeight;
           const nearInnerThink = !isOpen || (streamThinkingPinned && distBeforeThink < 48);
-          existingThinking.textContent = streamThinking;
           if (isOpen) {
+            if (existingThinking.textContent !== streamThinking) existingThinking.textContent = streamThinking;
             if (nearInnerThink) existingThinking.scrollTop = existingThinking.scrollHeight;
             else existingThinking.scrollTop = savedScrollTop;
           }
           if (liveDetails) {
             liveDetails.classList.toggle('is-streaming', isActivelyThinking);
             const metaEl = $('.thinking-meta', liveDetails);
-            if (metaEl) metaEl.textContent = formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen);
+            const nextMeta = formatLiveThinkingMeta(streamThinking, isActivelyThinking, isOpen);
+            if (metaEl && metaEl.textContent !== nextMeta) metaEl.textContent = nextMeta;
+            const headlineEl = $('.thinking-live-headline', liveDetails);
+            if (headlineEl) {
+              const hl = isActivelyThinking && !isOpen ? liveThinkingHeadlineThrottled(streamThinking, isActivelyThinking) : '';
+              if (headlineEl.textContent !== hl) headlineEl.textContent = hl;
+              headlineEl.classList.toggle('hidden', !hl);
+            }
             const followBtn = $('[data-thinking-follow]', liveDetails);
             if (followBtn) followBtn.classList.toggle('hidden', !isActivelyThinking || !isOpen || streamThinkingPinned);
           }
@@ -1792,7 +1858,7 @@ function updateLiveStreamSlot() {
     }
   }
   if (!streamText && !streamThinking) { updateLatestButton(); return; }
-  if (scroller && shouldFollow) {
+  if (scroller && shouldFollow && scroller.scrollHeight > prevScrollHeight) {
     scroller.scrollTop = scroller.scrollHeight;
   }
   updateLatestButton();
@@ -1913,6 +1979,8 @@ function manageStream(task) {
             }
             streamThinking += delta.text;
             streamToolName = '';
+            const liveHead = $('#live-rail-core > .live-work-head');
+            if (liveHead && liveHead.dataset.phase !== 'thinking') liveHead.dataset.phase = 'thinking';
             scheduleStreamFlush();
             syncEnginePresence(selectedData?.task || task);
           } else if (delta.type === 'ui.open') {
@@ -1972,6 +2040,8 @@ function manageStream(task) {
             streamThinkingActive = false;
             streamText += delta.text;
             streamToolName = '';
+            const liveHead = $('#live-rail-core > .live-work-head');
+            if (liveHead && liveHead.dataset.phase !== 'responding') liveHead.dataset.phase = 'responding';
             scheduleStreamFlush();
             syncEnginePresence(selectedData?.task || task);
           } else if (delta.type === 'tool.start') {
@@ -1982,6 +2052,8 @@ function manageStream(task) {
             $('#panel-commands')?.querySelectorAll('.terminal-live-block').forEach(el => el.remove());
             updateLiveStreamSlot();
             syncEnginePresence(selectedData?.task || task);
+            const liveHead = $('#live-rail-core > .live-work-head');
+            if (liveHead) liveHead.dataset.phase = 'tool';
             const phaseEl = $('.activity-phase-text') || $('.activity-label');
             if (phaseEl) phaseEl.textContent = toolPhaseLabel(delta.name, delta.args).replace(/…$/, '');
           } else if (delta.type === 'command.chunk' && delta.text) {
@@ -2131,6 +2203,7 @@ function renderEmpty() {
   setText('#workspace-path', 'Select a task.');
   $('#workspace-path').removeAttribute('title');
   if (typeof renderBoundarySummary === 'function') renderBoundarySummary(null);
+  if (typeof syncSecurityPostureChrome === 'function') syncSecurityPostureChrome();
   syncEnginePresence(null);
 }
 
