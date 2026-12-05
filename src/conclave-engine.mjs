@@ -1615,7 +1615,7 @@ export async function runConclaveSession({
         current.conclaveState = {
           ...current.conclaveState,
           status: isCancelled ? 'cancelled' : (aborted ? 'paused' : budgetExhausted ? 'paused_budget' : 'failed'),
-          ...(isCancelled ? { nextPhase: 'done', pendingGate: null } : {}),
+          ...((isCancelled || (!aborted && !budgetExhausted)) ? { nextPhase: 'done', pendingGate: null } : {}),
           blackboard: blackboard.slice(),
           phase: isCancelled ? 'Cancelled' : (aborted ? 'Paused' : budgetExhausted ? 'Paused (Budget)' : 'Failed'),
           updatedAt: new Date().toISOString(),

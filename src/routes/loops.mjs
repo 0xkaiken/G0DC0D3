@@ -423,11 +423,19 @@ export async function handleLoopsRoutes({
     return true;
   }
   if (req.method === 'PATCH' && url.pathname === '/api/twin') {
+    if (runtime.getPrivacy?.()?.settings?.ephemeralSession === true) {
+      send(res, 403, { error: 'Ephemeral / Burn Bag mode is active — Overseer Twin writes are paused.', code: 'EPHEMERAL_SESSION' });
+      return true;
+    }
     const body = await readBody(req);
     send(res, 200, { twin: await twin.updateSettings(body) });
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/twin/synthesize') {
+    if (runtime.getPrivacy?.()?.settings?.ephemeralSession === true) {
+      send(res, 403, { error: 'Ephemeral / Burn Bag mode is active — Overseer Twin synthesis is paused.', code: 'EPHEMERAL_SESSION' });
+      return true;
+    }
     await readBody(req);
     send(res, 200, { twin: await twin.synthesize() });
     return true;
@@ -438,6 +446,10 @@ export async function handleLoopsRoutes({
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/twin/step') {
+    if (runtime.getPrivacy?.()?.settings?.ephemeralSession === true) {
+      send(res, 403, { error: 'Ephemeral / Burn Bag mode is active — Overseer Twin autopilot is paused.', code: 'EPHEMERAL_SESSION' });
+      return true;
+    }
     const body = await readBody(req);
     send(res, 200, await twin.runAutopilotStep(body.taskId || '', { customPrompt: body.prompt || '' }));
     return true;

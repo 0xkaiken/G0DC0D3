@@ -574,7 +574,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         const localUrl = meta.mediaKind === 'image' ? `http://${expectedHost}${meta.url}?raw=1` : `http://${expectedHost}${meta.url}`;
         const ac = new AbortController();
         const onReqClose = () => { if (!res.writableEnded) ac.abort(); };
-        req.once('close', onReqClose);
+        res.once('close', onReqClose);
         let rendered;
         try {
           rendered = await runtime.broker.browser.renderPreviewUrl(meta.taskId || 'preview', localUrl, {
@@ -593,7 +593,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
             signal: ac.signal,
           });
         } finally {
-          req.off('close', onReqClose);
+          res.off('close', onReqClose);
         }
         const buf = format === 'pdf' ? rendered.pdfBuffer : rendered.pngBuffer;
         if (!buf || !buf.byteLength) {
@@ -1471,13 +1471,22 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         await readBody(req);
         if(benchmark.status==='running')return send(res,409,{error:'Benchmark already running'});
+        const burnEpoch = runtime._burnEpoch;
+        const benchRunDir = path.join(dataDir,'benchmarks',new Date().toISOString().replaceAll(':','-'));
         benchmark={status:'running',report:null,progress:null,startedAt:new Date().toISOString()};
         benchmarkPromise=(async()=>{
           const {runBenchmark}=await import('../bench/run.mjs');
-          const report=await runBenchmark({dataDir:path.join(dataDir,'benchmarks',new Date().toISOString().replaceAll(':','-')),onProgress:progress=>{benchmark.progress=progress;}});
+          const report=await runBenchmark({dataDir:benchRunDir,onProgress:progress=>{if (runtime._burnEpoch === burnEpoch) benchmark.progress=progress;}});
+          if (runtime._burnEpoch !== burnEpoch) {
+            await fs.rm(benchRunDir, { recursive: true, force: true }).catch(() => {});
+            return;
+          }
           benchmark={status:'completed',report};
           await fs.writeFile(benchmarkFile,JSON.stringify(report,null,2)+'\n',{mode:0o600});
-        })().catch(error=>{benchmark={status:'failed',error:error.message,report:null};});
+        })().catch(error=>{
+          if (runtime._burnEpoch !== burnEpoch) return;
+          benchmark={status:'failed',error:error.message,report:null};
+        });
         return send(res,202,{started:true});
       }
       if(req.method==='GET'&&STATIC_FILES[url.pathname]) {

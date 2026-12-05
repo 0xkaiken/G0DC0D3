@@ -767,7 +767,7 @@ export class Runtime {
       if (this.closed) return null;
       let current;
       try { current = this.getTask(id); } catch { return null; }
-      if (active.has(current.status) || (current.status === 'completed' && current.deferredMessages?.length)) {
+      if (active.has(current.status) || (turnFinished(current) && (current.pendingMessages?.length || current.deferredMessages?.length))) {
         const failed = this.store.updateTask(id, value => { value.status = 'failed'; value.blocker = { code: cause.code || 'RUNTIME_ERROR', message: cause.message }; return value; }, 'task.status', { status: 'failed', error: cause.message });
         return this._promotePendingProviders(id) || failed;
       }

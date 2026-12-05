@@ -101,7 +101,14 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
   if (req.method === 'DELETE' && url.pathname === '/api/learning') { await readBody(req); send(res, 200, runtime.resetLearning()); return true; }
 
   if (req.method === 'GET' && url.pathname === '/api/privacy') { send(res, 200, runtime.getPrivacy()); return true; }
-  if (req.method === 'PATCH' && url.pathname === '/api/privacy') { send(res, 200, runtime.updatePrivacy(await readBody(req))); return true; }
+  if (req.method === 'PATCH' && url.pathname === '/api/privacy') {
+    const updated = runtime.updatePrivacy(await readBody(req));
+    if (updated?.settings?.ephemeralSession === true) {
+      await runtime.dreams?.pauseAll?.('Paused automatically: Ephemeral / Burn Bag mode active.').catch?.(() => {});
+    }
+    send(res, 200, updated);
+    return true;
+  }
   if (req.method === 'DELETE' && url.pathname === '/api/privacy/audit') { await readBody(req); send(res, 200, runtime.clearOutboundAudit()); return true; }
   if (req.method === 'POST' && url.pathname === '/api/privacy/burn') {
     const body = await readBody(req);

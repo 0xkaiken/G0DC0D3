@@ -832,11 +832,11 @@ export class HttpProvider {
       supportsFunctionCalling: Boolean(supportsFunctionCalling),
       protocol: this.protocol, baseUrl: this.baseUrl, available: this.available, kind: 'catalog', directChat: true, modelMetadata,
       capabilities: { tools: Boolean(supportsFunctionCalling), outputTokens: Object.freeze({ initial: initialTokens, max: limit }), reasoning: Boolean(supportsReasoning) } };
-    choice.draft = (messages, signal, draftLimit, parameters = {}, opts = {}) => {
+    choice.draft = (messages, signal, draftLimit = 4096, parameters = {}, opts = {}) => {
       const bound = Math.min(choice.maxOutputTokensCeiling || draftLimit, draftLimit);
       return this.plainChat({ ...choice, maxOutputTokens: bound }, messages, signal, { ...parameters, max_tokens: Math.min(parameters.max_tokens ?? bound, bound) }, opts);
     };
-    choice.continueDraft = (messages, partialText, signal, draftLimit, parameters = {}, opts = {}) => {
+    choice.continueDraft = (messages, partialText, signal, draftLimit = 8192, parameters = {}, opts = {}) => {
       const boosted = Math.min(choice.maxOutputTokensCeiling || 32768, Math.max(draftLimit, 24576));
       const contMessages = [...messages, { role: 'assistant', content: partialText }, { role: 'user', content: AUTO_CONTINUE_PROMPT }];
       return this.plainChat({ ...choice, maxOutputTokens: boosted }, contMessages, signal, { ...parameters, max_tokens: Math.min(parameters.max_tokens ?? boosted, boosted) }, opts);

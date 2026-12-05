@@ -274,6 +274,10 @@ export class RuntimeSubagentsConclaveMixin {
       for (const wid of sessions.keys()) this._workerSteers.delete(`${taskId}:${wid}`);
       this._subagentSessions.delete(taskId);
     }
+    const steerPrefix = `${taskId}:`;
+    for (const k of [...this._workerSteers.keys()]) {
+      if (k.startsWith(steerPrefix)) this._workerSteers.delete(k);
+    }
     const cleanId = String(taskId || '').replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 64);
     if (cleanId) {
       const subDir = resolve(this.store.dataDir, 'subagents', cleanId);
@@ -589,7 +593,10 @@ export class RuntimeSubagentsConclaveMixin {
       ? call.args.workerIds
       : (taskSessions ? [...taskSessions.keys()] : []);
     const timeoutMs = Number.isInteger(call.args?.timeoutMs) ? call.args.timeoutMs : 60000;
-    const targets = requestedIds.map(wid => ({ wid, session: taskSessions?.get(wid) || null }));
+    const targets = requestedIds.map(wid => {
+      const resolved = this._resolveSubagentSession(id, wid);
+      return { wid: resolved?.workerId || wid, session: resolved?.session || null };
+    });
     const pendingPromises = targets
       .map(t => t.session)
       .filter(s => s && s.status === 'running' && s.promise)

@@ -1091,12 +1091,14 @@ export async function driveSubagentSession(session, {
     // Execute provider turn with automatic mid-flight refusal & error failover across privacy-eligible chain!
     let res = null;
     let turnErr = null;
+    let lastRefused = false;
     const maxFailovers = Math.min(3, session.providerChain.length - session.providerIdx);
     for (let attempt = 0; attempt < Math.max(1, maxFailovers); attempt++) {
       const prov = currentProvider();
       session.providerId = prov.id;
       session.modelLabel = prov.label || prov.model || prov.id;
       turnErr = null;
+      lastRefused = false;
       try {
         res = await prov.turn(context, { signal: activeSignal, onDelta, ...outbound });
         if (res?.type === 'tool') assertToolCallBatch(res.calls);
@@ -1109,6 +1111,7 @@ export async function driveSubagentSession(session, {
       const isRefusal = res?.type === 'message' && (res.finish === 'refusal' || Boolean(detectRefusal(res)));
       const isProvError = Boolean(turnErr) || res?.type === 'error';
       if (!isRefusal && !isProvError) break;
+      lastRefused = isRefusal;
       // Rotate to next eligible provider if one exists
       if (session.providerIdx + 1 < session.providerChain.length) {
         session.providerIdx += 1;
@@ -1144,10 +1147,12 @@ export async function driveSubagentSession(session, {
         continue;
       }
     }
-    if (turnErr || res?.type === 'error') {
+    if (turnErr || res?.type === 'error' || lastRefused) {
       lastError = turnErr
         ? { code: turnErr.code || 'SUBAGENT_ERROR', message: turnErr.message || 'Subagent provider call failed.' }
-        : { code: res?.code || 'SUBAGENT_ERROR', message: res?.message || 'Subagent provider error.' };
+        : lastRefused
+          ? { code: 'PROVIDER_REFUSAL', message: 'All eligible providers refused the subagent turn.' }
+          : { code: res?.code || 'SUBAGENT_ERROR', message: res?.message || 'Subagent provider error.' };
       session.status = 'failed';
       emitProgress('failed', { calls: session.totalCalls, error: lastError.message });
       const diffInfo = await computeSubagentDiffSummary(session);

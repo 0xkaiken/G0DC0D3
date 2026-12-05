@@ -18,6 +18,10 @@ export async function handleScheduleRoutes({ req, res, url, readBody, readOption
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/schedules') {
+    if (runtime.getPrivacy().settings.ephemeralSession === true) {
+      send(res, 403, { error: 'Ephemeral / Burn Bag mode is active — schedule creation is paused.', code: 'EPHEMERAL_SESSION' });
+      return true;
+    }
     const job = runtime.createScheduledJob(await readBody(req));
     send(res, 201, { job, summary: runtime.getSchedulesSummary() });
     return true;
