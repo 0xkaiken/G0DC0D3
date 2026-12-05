@@ -170,8 +170,17 @@ export class RuntimeSubagentsConclaveMixin {
   _drainPostConclaveQueue(taskId) {
     try {
       const finished = this.getTask(taskId);
+      const cs = finished.conclaveState || null;
+      const conclaveTerminal = !cs || (cs.nextPhase === 'done' && ['completed', 'failed', 'cancelled'].includes(cs.status));
       const hasQueued = Boolean(finished.pendingMessages?.length || finished.deferredMessages?.length);
-      if (hasQueued && !active.has(finished.status) && finished.status !== 'cancelled' && !this.runs.has(taskId)) {
+      if (
+        hasQueued &&
+        conclaveTerminal &&
+        !active.has(finished.status) &&
+        finished.status !== 'paused' &&
+        finished.status !== 'cancelled' &&
+        !this.runs.has(taskId)
+      ) {
         const nextQueue = [...(finished.pendingMessages || []), ...(finished.deferredMessages || [])];
         const [nextMsg, ...rest] = nextQueue;
         if (nextMsg) {

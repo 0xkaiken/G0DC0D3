@@ -1671,10 +1671,10 @@ body[data-app-mode="godcode"] .composer-options #composer-race {
   50% { opacity: .68; transform: scale(1.06); }
 }
 body.conclave-open .app-shell {
-  grid-template-columns: var(--sidebar-split-width, 184px) minmax(280px, 1fr) clamp(340px, var(--conclave-width, 44vw), 78vw);
+  grid-template-columns: var(--sidebar-split-width, 184px) minmax(280px, 1fr) clamp(340px, var(--conclave-width, 44vw), max(340px, calc(100vw - var(--sidebar-split-width, 184px) - 280px)));
 }
 body.conclave-open.sidebar-collapsed .app-shell {
-  grid-template-columns: minmax(280px, 1fr) clamp(340px, var(--conclave-width, 48vw), 80vw);
+  grid-template-columns: minmax(280px, 1fr) clamp(340px, var(--conclave-width, 48vw), max(340px, calc(100vw - 280px)));
 }
 body.conclave-open.sidebar-collapsed :is(.app-header, .workspace) { grid-column: 1; }
 body.conclave-open .inspector { display: none; }

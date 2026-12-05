@@ -17,8 +17,11 @@
   let launchInFlight = false;
   let rosterSeq = 0;
   const pendingActions = new Set();
-  let chamberNudgeDraft = '';
+  const chamberNudgeDrafts = new Map();
   const chamberNoteDrafts = new Map();
+  const chamberSocraticDrafts = new Map();
+  const chamberDraftScope = () => (demoMode ? 'demo' : (currentTaskId || 'standby'));
+  const chamberNoteDraftKey = (sectionId, scope = chamberDraftScope()) => `${scope}::${sectionId}`;
   let activeTemplateId = null;
   let forceShowLaunchpad = false;
 
@@ -59,7 +62,6 @@
   let chamberDemoAutonomy = 'balanced';
   let chamberPruneMode = false; // Physarum high-signal pruning toggle
   let chamberSocraticMode = 'parallel'; // 'parallel' (Diverge) | 'debate' (Challenge) | 'critique' (Converge)
-  let chamberSocraticDraft = '';
   const raceStateKey = (taskId, raceId) => `${taskId || ''}:${raceId || ''}`;
   const SIGILS = ['◈', '{}', '◇', '⌖', 'λ', 'Ω', 'Δ', '◎'];
   const EMOJI_SIGIL_MAP = { '⚡': 'Δ', '⛨': '⌖', '⚔': '◈', '⚒': '⌘', '☀': '◎', '⚖': '◇', '⚠': '!' };
@@ -307,7 +309,7 @@
         const sidebarW = (document.body.classList.contains('sidebar-collapsed') || rect.width <= 900)
           ? 0
           : (sidebarEl ? Math.round(sidebarEl.getBoundingClientRect().width) : 184);
-        const maxW = Math.max(360, Math.round(rect.width - sidebarW - 280));
+        const maxW = Math.max(340, Math.round(rect.width - sidebarW - 280));
         const clamped = Math.max(340, Math.min(maxW, Math.round(px)));
         document.documentElement.style.setProperty('--conclave-width', `${clamped}px`);
         if (persist) {
@@ -321,12 +323,21 @@
         try { localStorage.removeItem(STORAGE_KEY); } catch {}
         scheduleRedraw();
       };
-      try {
-        const saved = parseFloat(localStorage.getItem(STORAGE_KEY) || '');
-        if (Number.isFinite(saved) && saved >= 340) {
-          document.documentElement.style.setProperty('--conclave-width', `${Math.round(saved)}px`);
-        }
-      } catch {}
+      const syncSavedWidthToViewport = () => {
+        if (isExpanded) return;
+        try {
+          const saved = parseFloat(localStorage.getItem(STORAGE_KEY) || '');
+          if (Number.isFinite(saved) && saved >= 340) {
+            applyWidth(saved, false);
+          }
+        } catch {}
+      };
+      syncSavedWidthToViewport();
+      window.addEventListener('resize', syncSavedWidthToViewport);
+      if (typeof MutationObserver === 'function') {
+        const bodyObs = new MutationObserver(syncSavedWidthToViewport);
+        bodyObs.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+      }
       let dragging = false;
       let pointerId = null;
       const updateFromClientX = (clientX) => {
@@ -392,6 +403,24 @@
         if (p && ['name', 'stance', 'veto'].includes(field)) {
           p[field] = String(castEdit.value || '').slice(0, field === 'name' ? 64 : 220);
         }
+        return;
+      }
+      if (e.target.id === 'chamber-nudge-input') {
+        const scope = chamberDraftScope();
+        if (e.target.value) chamberNudgeDrafts.set(scope, e.target.value);
+        else chamberNudgeDrafts.delete(scope);
+        return;
+      }
+      if (e.target.id === 'chamber-socratic-input') {
+        const scope = chamberDraftScope();
+        if (e.target.value) chamberSocraticDrafts.set(scope, e.target.value);
+        else chamberSocraticDrafts.delete(scope);
+        return;
+      }
+      if (e.target.dataset?.chamberNoteInput) {
+        const key = chamberNoteDraftKey(e.target.dataset.chamberNoteInput);
+        if (e.target.value) chamberNoteDrafts.set(key, e.target.value);
+        else chamberNoteDrafts.delete(key);
         return;
       }
     });
@@ -706,7 +735,7 @@
         if (mInp) mInp.value = mission;
         applyAutoRecommendation(mission);
         void launchConclaveFromPad({ autoSend: true });
-        chamberSocraticDraft = '';
+        chamberSocraticDrafts.delete(chamberDraftScope());
         if (inp) inp.value = '';
         return;
       }
@@ -2092,7 +2121,7 @@
     if (!text) return;
     if (demoMode || !currentTaskId) {
       inp.value = '';
-      chamberNudgeDraft = '';
+      chamberNudgeDrafts.delete(chamberDraftScope());
       const firstSec = effectiveChamber()?.livingArtifact?.[0]?.id || 'demo-sec-1';
       chamberDemoNotes.push({ id: `dn-${Date.now()}`, sectionId: firstSec, workerId: 'orchestrator', text: `Council nudge: ${text}`, createdAt: new Date().toISOString() });
       renderChamber();
@@ -2113,9 +2142,9 @@
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Could not dispatch council nudge.');
+      chamberNudgeDrafts.delete(taskId);
       if (taskId !== currentTaskId || demoMode) return;
       if (inp && inp.isConnected) inp.value = '';
-      chamberNudgeDraft = '';
       if (json.conclave) data = json.conclave;
       renderChamber();
       if (typeof window.toast === 'function') window.toast('Council nudge dispatched.');
@@ -2135,7 +2164,8 @@
     if (!text) return;
     if (demoMode || !currentTaskId) {
       chamberDemoNotes.push({ id: `dn-${Date.now()}`, sectionId, workerId, text, createdAt: new Date().toISOString() });
-      chamberNoteDrafts.delete(sectionId);
+      chamberNoteDrafts.delete(chamberNoteDraftKey(sectionId));
+      if (inp) inp.value = '';
       chamberOpenNoteSec = null;
       renderChamber();
       if (typeof window.toast === 'function') window.toast(`Margin note sent to ${workerId.replace(/^demo-/, '')}.`);
@@ -2156,8 +2186,9 @@
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Could not send margin note.');
+      chamberNoteDrafts.delete(chamberNoteDraftKey(sectionId, taskId));
       if (taskId !== currentTaskId || demoMode) return;
-      chamberNoteDrafts.delete(sectionId);
+      if (inp && inp.isConnected) inp.value = '';
       if (json.conclave) data = json.conclave;
       chamberOpenNoteSec = null;
       renderChamber();
@@ -2226,22 +2257,37 @@
   function renderChamber() {
     const pane = document.getElementById('conclave-view-chamber');
     if (!pane) return;
+    const scope = chamberDraftScope();
+    const sameScope = pane.dataset.chamberScope === scope;
+    if (sameScope) {
+      const prevSoc = pane.querySelector('#chamber-socratic-input');
+      if (prevSoc) {
+        if (prevSoc.value) chamberSocraticDrafts.set(scope, prevSoc.value);
+        else chamberSocraticDrafts.delete(scope);
+      }
+      const prevNudge = pane.querySelector('#chamber-nudge-input');
+      if (prevNudge) {
+        if (prevNudge.value) chamberNudgeDrafts.set(scope, prevNudge.value);
+        else chamberNudgeDrafts.delete(scope);
+      }
+      pane.querySelectorAll('[data-chamber-note-input]').forEach(el => {
+        const secId = el.dataset.chamberNoteInput;
+        if (!secId) return;
+        const k = chamberNoteDraftKey(secId, scope);
+        if (el.value) chamberNoteDrafts.set(k, el.value);
+        else chamberNoteDrafts.delete(k);
+      });
+    }
     const activeEl = document.activeElement;
     let restoreFocus = null;
-    if (activeEl && pane.contains(activeEl)) {
+    if (sameScope && activeEl && pane.contains(activeEl)) {
       const selStart = typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
       const selEnd = typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
       if (activeEl.id === 'chamber-socratic-input') restoreFocus = { sel: '#chamber-socratic-input', selStart, selEnd };
       else if (activeEl.id === 'chamber-nudge-input') restoreFocus = { sel: '#chamber-nudge-input', selStart, selEnd };
       else if (activeEl.dataset?.chamberNoteInput) restoreFocus = { sel: `[data-chamber-note-input="${CSS.escape(activeEl.dataset.chamberNoteInput)}"]`, selStart, selEnd };
     }
-    const prevSocInput = pane.querySelector('#chamber-socratic-input');
-    if (prevSocInput) chamberSocraticDraft = prevSocInput.value;
-    const prevNudgeInput = pane.querySelector('#chamber-nudge-input');
-    if (prevNudgeInput) chamberNudgeDraft = prevNudgeInput.value;
-    pane.querySelectorAll('[data-chamber-note-input]').forEach(el => {
-      if (el.dataset.chamberNoteInput) chamberNoteDrafts.set(el.dataset.chamberNoteInput, el.value);
-    });
+    pane.dataset.chamberScope = scope;
     const applyRestoreFocus = () => {
       if (!restoreFocus) return;
       const target = pane.querySelector(restoreFocus.sel);
@@ -2292,7 +2338,7 @@
           </div>
         </div>
         <form class="chamber-socratic-form" id="chamber-socratic-form">
-          <textarea id="chamber-socratic-input" rows="3" maxlength="4000" placeholder="What should your council resolve together?" aria-label="Council objective">${esc(chamberSocraticDraft)}</textarea>
+          <textarea id="chamber-socratic-input" rows="3" maxlength="4000" placeholder="What should your council resolve together?" aria-label="Council objective">${esc(chamberSocraticDrafts.get(scope) || '')}</textarea>
           <div class="chamber-starters" role="group" aria-label="Starter prompts">
             ${starters.map(s => `<button type="button" class="chamber-starter-chip" data-chamber-starter="${esc(s.prompt)}">${esc(s.label)}</button>`).join('')}
           </div>
@@ -2364,7 +2410,7 @@
         <div class="chamber-sec-body">${bodyHtml}</div>
         ${notesHtml ? `<div class="chamber-sec-notes">${notesHtml}</div>` : ''}
         ${noteOpen ? `<form class="chamber-note-form" data-chamber-note-form="${esc(sec.id)}" data-chamber-note-worker="${esc(sec.workerId || 'orchestrator')}">
-          <input type="text" data-chamber-note-input="${esc(sec.id)}" value="${esc(chamberNoteDrafts.get(sec.id) || '')}" maxlength="600" placeholder="Guide ${esc(sec.author)} on this section… (Enter to send)" aria-label="Steering note for ${esc(sec.heading)}">
+          <input type="text" data-chamber-note-input="${esc(sec.id)}" value="${esc(chamberNoteDrafts.get(chamberNoteDraftKey(sec.id, scope)) || '')}" maxlength="600" placeholder="Guide ${esc(sec.author)} on this section… (Enter to send)" aria-label="Steering note for ${esc(sec.heading)}">
           <button type="submit" class="button button-primary chamber-note-send">Send</button>
         </form>` : ''}
       </article>`;
@@ -2436,7 +2482,7 @@
         </aside>
       </div>
       <form class="chamber-nudge-bar" id="chamber-nudge-form" autocomplete="off">
-        <input type="text" id="chamber-nudge-input" value="${esc(chamberNudgeDraft)}" maxlength="1000" placeholder="Nudge the whole council mid-flight without pausing anyone…" aria-label="Nudge council mid-flight">
+        <input type="text" id="chamber-nudge-input" value="${esc(chamberNudgeDrafts.get(scope) || '')}" maxlength="1000" placeholder="Nudge the whole council mid-flight without pausing anyone…" aria-label="Nudge council mid-flight">
         <button type="submit" class="button button-primary chamber-nudge-btn">Nudge Council</button>
       </form>
     </div>`;
@@ -2636,8 +2682,6 @@
       chamberDemoResolved.clear();
       chamberDemoAutonomy = 'balanced';
       chamberOpenNoteSec = null;
-      chamberNudgeDraft = '';
-      chamberNoteDrafts.clear();
       cancelInFlightCast();
       castPersonas = [];
       castProviders = [];

@@ -748,23 +748,50 @@ function buildPersonaBlock(spec) {
   return parts.join('\n');
 }
 
-function compactDirectivesBlock(rawBlock = '', maxChars = 2000) {
+function compactLineHeadTail(line = '', maxLen = 160) {
+  const s = String(line || '');
+  if (s.length <= maxLen) return s;
+  if (maxLen < 24) return `${s.slice(0, Math.max(1, maxLen - 1))}…`;
+  const sep = ' … ';
+  const avail = maxLen - sep.length;
+  // Preserve leading label + opening tag AND trailing operative/binding clause.
+  const colonIdx = s.indexOf(':');
+  const headMin = colonIdx > 0 && colonIdx <= Math.floor(avail * 0.35)
+    ? Math.min(Math.floor(avail * 0.5), colonIdx + 28)
+    : Math.max(12, Math.floor(avail * 0.42));
+  const headTarget = Math.min(Math.floor(avail * 0.5), headMin);
+  const tailTarget = Math.max(12, avail - headTarget);
+  return `${s.slice(0, headTarget).trimEnd()}${sep}${s.slice(-tailTarget).trimStart()}`;
+}
+
+function compactMissionHeadTail(mission = '', maxLen = 3200) {
+  const s = String(mission || '').trim();
+  if (s.length <= maxLen) return s;
+  const sep = '\n…[middle compacted]…\n';
+  if (maxLen <= sep.length + 40) return s.slice(0, Math.max(1, maxLen - 1)) + '…';
+  const avail = maxLen - sep.length;
+  const headLen = Math.floor(avail * 0.52);
+  const tailLen = avail - headLen;
+  return `${s.slice(0, headLen).trimEnd()}${sep}${s.slice(-tailLen).trimStart()}`;
+}
+
+function compactDirectivesBlock(rawBlock = '', maxChars = 2200) {
   const text = String(rawBlock || '').trim();
   if (!text || text.length <= maxChars) return text;
   const lines = text.split('\n');
   const header = lines[0] || '';
   const bodyLines = lines.slice(1);
-  if (!bodyLines.length) return header.slice(0, maxChars);
-  // Compute exact per-line budget with NO artificial high floor so tail lines (newest notes, nudges, STOP signals)
-  // are NEVER dropped. If too many lines exist, prioritize tail (most recent/blocking) lines cleanly.
+  if (!bodyLines.length) return compactLineHeadTail(header, maxChars);
+  // Compute exact per-line budget with head+tail preservation so BOTH note labels AND
+  // trailing mandatory/binding clauses survive compaction.
   const remaining = Math.max(200, maxChars - header.length - 1);
-  const perLine = Math.max(28, Math.floor((remaining - bodyLines.length) / bodyLines.length));
+  const perLine = Math.max(40, Math.floor((remaining - bodyLines.length) / bodyLines.length));
   const kept = [];
   let used = header.length;
   // Walk from the tail (STOP signals, nudges, newest margin notes) backward so high-priority tail lines always survive
   for (let i = bodyLines.length - 1; i >= 0; i--) {
     const line = bodyLines[i];
-    const trimmed = line.length > perLine ? `${line.slice(0, perLine - 1)}…` : line;
+    const trimmed = line.length > perLine ? compactLineHeadTail(line, perLine) : line;
     if (used + trimmed.length + 1 > maxChars) continue;
     kept.push(trimmed);
     used += trimmed.length + 1;
@@ -774,72 +801,81 @@ function compactDirectivesBlock(rawBlock = '', maxChars = 2000) {
 }
 
 function buildRound1Prompt(mission, mode, spec, index, total, humanDirectives = '') {
+  const MAX_PROMPT_CHARS = 7700;
   const name = sanitizePersonaLine(spec.displayName || spec.name, 64);
   const personaPart = buildPersonaBlock(spec) ? [buildPersonaBlock(spec)] : [];
-  const compactDirs = compactDirectivesBlock(humanDirectives, 2000);
+  const compactDirs = compactDirectivesBlock(humanDirectives, 2400);
   const dirPart = compactDirs ? [compactDirs] : [];
-  const clippedMission = String(mission || '').slice(0, 3200);
-  if (mode === 'critique') {
-    if (index === 0) {
+  const rawMission = String(mission || '').trim();
+  const buildParts = (missionText) => {
+    if (mode === 'critique') {
+      if (index === 0) {
+        return [
+          `You are the LEAD DRAFTER (${name}) in Round 1 of a Draft & Critique Conclave.`,
+          ...personaPart,
+          `Produce the complete, high-craft first draft / primary solution for the mission below. Be thorough, concrete, and structured — your peers will stress-test and critique this draft in Round 2.`,
+          DECISION_FORK_RULE,
+          ...dirPart,
+          `Mission:\n${missionText}`,
+        ];
+      }
       return [
-        `You are the LEAD DRAFTER (${name}) in Round 1 of a Draft & Critique Conclave.`,
+        `You are an INDEPENDENT ANALYST & CRITIC (${name}) in Round 1 of a Draft & Critique Conclave.`,
         ...personaPart,
-        `Produce the complete, high-craft first draft / primary solution for the mission below. Be thorough, concrete, and structured — your peers will stress-test and critique this draft in Round 2.`,
+        `Before seeing the lead draft, independently map the critical requirements, edge cases, failure modes, and acceptance criteria from your specialty (${sanitizePersonaLine(spec.lens || spec.description || spec.name, 220)}) so your Round 2 critique is anchored in first principles.`,
         DECISION_FORK_RULE,
         ...dirPart,
-        `Mission:\n${clippedMission}`,
-      ].join('\n\n');
+        `Mission:\n${missionText}`,
+      ];
+    }
+    if (mode === 'debate') {
+      const lenses = [
+        'Advocate the highest-leverage / boldest strategy, detailing concrete upside and execution path.',
+        'Act as the rigorous skeptic & red-team devil’s advocate: expose hidden risks, failure modes, and stronger alternatives.',
+        'Champion the most pragmatic, low-risk, high-reliability path with concrete milestones and fallback options.',
+        'Evaluate long-term second-order effects, edge cases, and non-obvious constraints others overlook.',
+      ];
+      return [
+        `You are Council Member #${index + 1} of ${total} (${name}) in Round 1 of a Council Debate Conclave.`,
+        ...personaPart,
+        `Lens: ${spec.stance || lenses[index % lenses.length]}`,
+        `Write a sharp, evidence-backed opening position paper from your discipline. Your peers will cross-examine your position in Round 2.`,
+        DECISION_FORK_RULE,
+        ...dirPart,
+        `Mission:\n${missionText}`,
+      ];
     }
     return [
-      `You are an INDEPENDENT ANALYST & CRITIC (${name}) in Round 1 of a Draft & Critique Conclave.`,
+      `You are Specialist #${index + 1} of ${total} (${name}) in a Parallel Squad Conclave.`,
       ...personaPart,
-      `Before seeing the lead draft, independently map the critical requirements, edge cases, failure modes, and acceptance criteria from your specialty (${sanitizePersonaLine(spec.lens || spec.description || spec.name, 220)}) so your Round 2 critique is anchored in first principles.`,
+      `Own your discipline's slice of the mission (${sanitizePersonaLine(spec.lens || spec.description || spec.name, 220)}) and deliver concrete, ready-to-integrate work — cite exact file paths/line numbers if inspecting a workspace, or concrete numbers/plans/drafts for analytical & writing missions.`,
       DECISION_FORK_RULE,
       ...dirPart,
-      `Mission:\n${clippedMission}`,
-    ].join('\n\n');
-  }
-  if (mode === 'debate') {
-    const lenses = [
-      'Advocate the highest-leverage / boldest strategy, detailing concrete upside and execution path.',
-      'Act as the rigorous skeptic & red-team devil’s advocate: expose hidden risks, failure modes, and stronger alternatives.',
-      'Champion the most pragmatic, low-risk, high-reliability path with concrete milestones and fallback options.',
-      'Evaluate long-term second-order effects, edge cases, and non-obvious constraints others overlook.',
+      `Mission:\n${missionText}`,
     ];
-    return [
-      `You are Council Member #${index + 1} of ${total} (${name}) in Round 1 of a Council Debate Conclave.`,
-      ...personaPart,
-      `Lens: ${spec.stance || lenses[index % lenses.length]}`,
-      `Write a sharp, evidence-backed opening position paper from your discipline. Your peers will cross-examine your position in Round 2.`,
-      DECISION_FORK_RULE,
-      ...dirPart,
-      `Mission:\n${clippedMission}`,
-    ].join('\n\n');
-  }
-  return [
-    `You are Specialist #${index + 1} of ${total} (${name}) in a Parallel Squad Conclave.`,
-    ...personaPart,
-    `Own your discipline's slice of the mission (${sanitizePersonaLine(spec.lens || spec.description || spec.name, 220)}) and deliver concrete, ready-to-integrate work — cite exact file paths/line numbers if inspecting a workspace, or concrete numbers/plans/drafts for analytical & writing missions.`,
-    DECISION_FORK_RULE,
-    ...dirPart,
-    `Mission:\n${clippedMission}`,
-  ].join('\n\n');
+  };
+  const shellLen = buildParts('').join('\n\n').length;
+  const missionBudget = Math.max(600, MAX_PROMPT_CHARS - shellLen);
+  const finalMission = compactMissionHeadTail(rawMission, missionBudget);
+  return buildParts(finalMission).join('\n\n');
 }
 
 function buildRound2Prompt(mission, mode, spec, round1Entries, humanDirectives = '') {
+  const MAX_PROMPT_CHARS = 7700;
   const name = sanitizePersonaLine(spec.displayName || spec.name, 64);
   const personaPart = buildPersonaBlock(spec) ? [buildPersonaBlock(spec)] : [];
-  const compactDirs = compactDirectivesBlock(humanDirectives, 2000);
+  const compactDirs = compactDirectivesBlock(humanDirectives, 2200);
   const dirPart = compactDirs ? [compactDirs] : [];
-  const clippedMission = String(mission || '').slice(0, 950);
-  const header = mode === 'critique'
+  const entries = Array.isArray(round1Entries) ? round1Entries : [];
+  const boardHeading = mode === 'critique' ? 'Shared Blackboard (Round 1):' : 'Shared Blackboard (Round 1 Positions):';
+  const buildHeader = (missionText) => (mode === 'critique'
     ? [
         `You are the PEER CRITIC (${name}) in Round 2 of a Draft & Critique Conclave.`,
         ...personaPart,
         `Read the Round 1 Lead Draft and analysis on the Shared Blackboard below. Obey every Human Editor Directive above all else. Deliver a ruthless, constructive critique organized into:\n1. **Critical Gaps / Bugs / Wrong Assumptions**\n2. **Concrete Fixes & Stronger Alternatives**\n3. **What Already Works Well (Keep)**`,
         DECISION_FORK_RULE,
         ...dirPart,
-        `Mission:\n${clippedMission}`,
+        `Mission:\n${missionText}`,
       ]
     : [
         `You are Council Member (${name}) in Round 2 (Peer Cross-Examination) of a Council Debate Conclave.`,
@@ -847,15 +883,18 @@ function buildRound2Prompt(mission, mode, spec, round1Entries, humanDirectives =
         `Read EVERY peer's Round 1 position on the Shared Blackboard below. Obey every Human Editor Directive above all else. Write a crisp cross-examination:\n1. **Where Peers Are Wrong / Missing Evidence** (name the specialist and rebut directly)\n2. **Where You Concede or Update Your Position**\n3. **Your Refined Final Recommendation & Decisive Tradeoff**`,
         DECISION_FORK_RULE,
         ...dirPart,
-        `Mission:\n${clippedMission}`,
-      ];
+        `Mission:\n${missionText}`,
+      ]);
 
-  // Budget the ENTIRE prompt strictly within createSubagentSession's 8,000-char limit so
-  // mission, compacted human directives, AND every peer (1..4) are guaranteed to survive.
-  const MAX_PROMPT_CHARS = 7700;
-  const boardHeading = mode === 'critique' ? 'Shared Blackboard (Round 1):' : 'Shared Blackboard (Round 1 Positions):';
+  // Budget the ENTIRE prompt strictly within createSubagentSession's 8,000-char limit:
+  // reserve guaranteed space for every peer, retain the full mission when it fits,
+  // and preserve head+tail (opening + final acceptance clauses) if mission must compact.
+  const emptyPrefixLen = buildHeader('').join('\n\n').length + `\n\n${boardHeading}\n`.length;
+  const reservedForPeers = entries.length ? Math.min(2400, Math.max(700, entries.length * 420)) : 0;
+  const missionBudget = Math.max(800, MAX_PROMPT_CHARS - emptyPrefixLen - reservedForPeers);
+  const clippedMission = compactMissionHeadTail(String(mission || '').trim(), missionBudget);
+  const header = buildHeader(clippedMission);
   const prefixText = header.join('\n\n') + `\n\n${boardHeading}\n`;
-  const entries = Array.isArray(round1Entries) ? round1Entries : [];
   const available = Math.max(400, MAX_PROMPT_CHARS - prefixText.length);
   const sepLen = 9; // '\n\n---\n\n'
   const perPeerTotal = Math.max(120, Math.floor((available - sepLen * Math.max(0, entries.length - 1)) / Math.max(1, entries.length)));
