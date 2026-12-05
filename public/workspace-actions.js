@@ -1193,6 +1193,14 @@ function renderLocalScanResults() {
       : `<div class="local-scan-empty">Server responded, but no model is currently loaded. Load a model in your local server (or pick a HuggingFace GGUF below) and click Scan again.</div>`);
 }
 
+function formatRecommendedParamsBadge(params) {
+  if (!params || typeof params !== 'object') return '';
+  const entries = Object.entries(params).filter(([, v]) => typeof v === 'number' && Number.isFinite(v));
+  if (!entries.length) return '';
+  const short = { temperature: 'temp', top_p: 'top_p', top_k: 'top_k', min_p: 'min_p', presence_penalty: 'pres', frequency_penalty: 'freq', repetition_penalty: 'rep' };
+  return entries.map(([k, v]) => `${short[k] || k} ${v}`).join(' · ');
+}
+
 function renderLocalModelsList() {
   const listEl = $('#local-models-list');
   if (!listEl) return;
@@ -1202,10 +1210,11 @@ function renderLocalModelsList() {
   } else {
     listEl.innerHTML = `<div class="local-saved-head"><span>Saved local models (${saved.length})</span><small>Auto-restored on app launch</small></div>` + saved.map(item => {
       const netLabel = item.networkClass === 'loopback' ? 'LOCAL ONLY' : item.networkClass === 'lan' ? 'LOCAL LAN' : 'CUSTOM';
+      const paramSummary = formatRecommendedParamsBadge(item.recommendedParameters);
       return `<div class="local-saved-row">
         <div class="local-saved-meta">
           <strong>${modelBrandSvg({ id: item.id, model: item.model, label: item.label || item.model }, 13)}<span>${escapeHTML(item.label || item.model)}</span></strong>
-          <small><code>${escapeHTML(item.model)}</code> · ${escapeHTML(item.baseUrl)} · <span class="meta-chip">${escapeHTML(netLabel)}</span>${item.hasApiKey ? ' · <span class="meta-chip">Bearer key</span>' : ''}</small>
+          <small><code>${escapeHTML(item.model)}</code> · ${escapeHTML(item.baseUrl)} · <span class="meta-chip">${escapeHTML(netLabel)}</span>${item.hasApiKey ? ' · <span class="meta-chip">Bearer key</span>' : ''}${paramSummary ? ` · <span class="meta-chip" title="HuggingFace recommended defaults auto-loaded on first use">Auto: ${escapeHTML(paramSummary)}</span>` : ''}</small>
         </div>
         <button type="button" class="button button-quiet local-remove-btn" data-remove-local-model="${escapeHTML(item.id)}">Remove</button>
       </div>`;
@@ -1535,7 +1544,8 @@ async function inspectHuggingFaceLink(overrideRef = null) {
     } else if (quantCount > 0) {
       const selNote = res.filePath ? res.filePath : (res.quant || res.recommendedQuant);
       const revNote = res.revision ? ` @ ${res.revision}` : '';
-      setText(fb, `${res.repo}${revNote} · ${quantCount} GGUF file${quantCount === 1 ? '' : 's'} found (selected ${selNote}).`);
+      const paramSummary = formatRecommendedParamsBadge(res.recommendedParameters);
+      setText(fb, `${res.repo}${revNote} · ${quantCount} GGUF file${quantCount === 1 ? '' : 's'} found (selected ${selNote})${paramSummary ? ` · Auto-params: ${paramSummary}` : ''}.`);
     } else if (res.format === 'mlx') {
       setText(fb, `${res.repo} (MLX Apple Silicon format) — copy the MLX command below or connect your MLX server above.`);
     } else if (res.format === 'safetensors') {
@@ -1575,6 +1585,7 @@ async function runHuggingFaceOnLocalGpu() {
         ref,
         ...(matchingInspect?.filePath ? { filePath: matchingInspect.filePath } : {}),
         ...(matchingInspect?.revision ? { revision: matchingInspect.revision } : {}),
+        ...(matchingInspect?.recommendedParameters ? { recommendedParameters: matchingInspect.recommendedParameters } : {}),
       }),
     });
     if (!res?.ok || !res?.engine?.running || !res?.id) {
@@ -1619,6 +1630,7 @@ async function pullHuggingFaceIntoOllama() {
         model: ref,
         ...(matchingInspect?.filePath && matchingInspect?.sameQuantConflict ? { filePath: matchingInspect.filePath } : {}),
         ...(matchingInspect?.revision ? { revision: matchingInspect.revision } : {}),
+        ...(matchingInspect?.recommendedParameters ? { recommendedParameters: matchingInspect.recommendedParameters } : {}),
       }),
     });
     if (res.localProviders) state.localProviders = res.localProviders;

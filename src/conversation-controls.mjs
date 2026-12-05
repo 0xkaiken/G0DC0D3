@@ -16,7 +16,8 @@ export function parameterLimits(provider) {
     const appRange = ['max_tokens','seed','top_k'].includes(key);
     const effectiveMax = key === 'temperature' && protocol === 'anthropic' ? Math.min(maximum, 1) : maximum;
     const field = { min:minimum, max:effectiveMax, minSource:appRange ? 'app' : 'api', maxSource:appRange ? 'app' : 'api', supported:Boolean(protoAllowed?.has(key)) };
-    if (['top_k','min_p'].includes(key) && provider?.baseUrl !== 'https://api.venice.ai/api/v1') field.supported = false;
+    const supportsExtendedSampling = provider?.baseUrl === 'https://api.venice.ai/api/v1' || provider?.tier === 'local' || /^(?:local|ollama):/.test(String(provider?.id || ''));
+    if (['top_k','min_p'].includes(key) && !supportsExtendedSampling) field.supported = false;
     const constraint = metadata?.constraints?.[key];
     if (constraint && (!Number.isFinite(constraint.min) || !Number.isFinite(constraint.max) || constraint.min <= constraint.max)) {
       if (Number.isFinite(constraint.min) && constraint.min >= minimum && constraint.min <= effectiveMax) { field.min = constraint.min; field.minSource = 'model'; }
@@ -74,7 +75,8 @@ export function parametersFor(provider, input) {
   if (!Object.hasOwn(PROTOCOL_SUPPORTED_PARAMS, protocol)) {
     throw fault('UNSUPPORTED_PARAMETERS', 'These sampling controls require an API model (OpenAI, Anthropic, OpenRouter, Venice, Gemini, or local). CLI subscriptions use the Effort control and subscription settings instead.');
   }
-  if (('top_k' in parameters || 'min_p' in parameters) && provider.baseUrl !== 'https://api.venice.ai/api/v1')
+  const supportsExtendedSampling = provider.baseUrl === 'https://api.venice.ai/api/v1' || provider.tier === 'local' || /^(?:local|ollama):/.test(String(provider.id || ''));
+  if (('top_k' in parameters || 'min_p' in parameters) && !supportsExtendedSampling)
     throw fault('UNSUPPORTED_PARAMETERS', 'Top k and min p require a Venice connection.');
   const limits = parameterLimits(provider).fields;
   for (const [key, value] of Object.entries(parameters)) {

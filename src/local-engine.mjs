@@ -414,7 +414,7 @@ export function createLocalEngineManager({
     return startPromise;
   }
 
-  async function startHuggingFace({ ref, filePath = null, revision = null, ctxSize = 16384 } = {}) {
+  async function startHuggingFace({ ref, filePath = null, revision = null, ctxSize = 16384, recommendedParameters = null } = {}) {
     if (isLocalOnly()) {
       throw Object.assign(
         new Error('Downloading HuggingFace models requires network access and is paused in Local-Only Airgap Mode.'),
@@ -551,6 +551,7 @@ export function createLocalEngineManager({
           label: `${alias} · HF Local GPU`.slice(0, 120),
           stack: 'llamacpp',
           tier: 'local',
+          ...(recommendedParameters ? { recommendedParameters } : {}),
         });
         providerId = reg?.registered?.[0] || reg?.provider?.id || '';
       }

@@ -266,6 +266,7 @@ export async function handleProviderRoutes({
       baseUrl: body.baseUrl || 'http://127.0.0.1:11434',
       filePath: body.filePath || null,
       revision: body.revision || null,
+      recommendedParameters: body.recommendedParameters || null,
       privacy: runtime.getPrivacy().settings,
     });
     send(res, 200, { ...result, localProviders: localProviders.list(), providers: [...providers.values()].map(({ id: pid, label: plabel, kind, available = true, accounting, tier: ptier = 'standard' }) => ({ id: pid, label: plabel, kind, available, accounting, tier: ptier })) });
@@ -308,6 +309,7 @@ export async function handleProviderRoutes({
       filePath: body.filePath || null,
       revision: body.revision || null,
       ctxSize: body.ctxSize,
+      recommendedParameters: body.recommendedParameters || null,
     });
     if (!engine?.running || !engine?.activeModel?.providerId) {
       throw Object.assign(new Error(engine?.error || 'Local GPU engine did not reach a running state.'), { status: 502, code: 'ENGINE_START_FAILED' });

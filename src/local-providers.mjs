@@ -2,11 +2,13 @@ import { promises as fs, constants as fsConstants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { HttpProvider } from './providers.mjs';
+import { sanitizeDefaultParameters } from './providers-http.mjs';
 import { isLoopbackUrl, isPrivateLanUrl } from './privacy.mjs';
 
 const MAX_LOCAL_MODELS = 64;
 const MAX_SAVED_FILE_BYTES = 1024 * 1024;
 const MAX_PROBE_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_HF_CONFIG_BYTES = 64 * 1024;
 const DEFAULT_DISCOVER_TIMEOUT_MS = 3500;
 const DEFAULT_HF_INSPECT_TIMEOUT_MS = 7000;
 const DEFAULT_PULL_TIMEOUT_MS = 15 * 60 * 1000;
@@ -257,6 +259,47 @@ export function normalizeHuggingFaceRef(raw, opts = {}) {
   };
 }
 
+export function extractRecommendedParameters({ generationConfig = null, readme = '' } = {}) {
+  const raw = {};
+  if (generationConfig && typeof generationConfig === 'object' && !Array.isArray(generationConfig)) {
+    const mapKeys = [
+      ['temperature', 'temperature'],
+      ['top_p', 'top_p'],
+      ['top_k', 'top_k'],
+      ['min_p', 'min_p'],
+      ['presence_penalty', 'presence_penalty'],
+      ['frequency_penalty', 'frequency_penalty'],
+      ['repetition_penalty', 'repetition_penalty'],
+    ];
+    for (const [srcKey, dstKey] of mapKeys) {
+      if (typeof generationConfig[srcKey] === 'number' && Number.isFinite(generationConfig[srcKey])) {
+        raw[dstKey] = generationConfig[srcKey];
+      }
+    }
+  }
+  // Fallback: parse explicit recommended sampling values from HuggingFace README model cards (e.g. Qwen3 / Unsloth)
+  if (typeof readme === 'string' && readme.trim() && Object.keys(raw).length === 0) {
+    const text = readme.slice(0, MAX_HF_CONFIG_BYTES);
+    const patterns = [
+      ['temperature', /(?:^|[\s|`*,-])(?:temperature|temp)\s*(?:=|:)\s*([0-2](?:\.\d+)?)\b/im],
+      ['top_p', /(?:^|[\s|`*,-])top[_-]?p\s*(?:=|:)\s*(0(?:\.\d+)?|1(?:\.0+)?)\b/im],
+      ['top_k', /(?:^|[\s|`*,-])top[_-]?k\s*(?:=|:)\s*(\d{1,3})\b/im],
+      ['min_p', /(?:^|[\s|`*,-])min[_-]?p\s*(?:=|:)\s*(0(?:\.\d+)?|1(?:\.0+)?)\b/im],
+      ['presence_penalty', /(?:^|[\s|`*,-])presence[_-]?penalty\s*(?:=|:)\s*(-?[0-2](?:\.\d+)?)\b/im],
+      ['frequency_penalty', /(?:^|[\s|`*,-])frequency[_-]?penalty\s*(?:=|:)\s*(-?[0-2](?:\.\d+)?)\b/im],
+      ['repetition_penalty', /(?:^|[\s|`*,-])(?:repetition|repeat)[_-]?penalty\s*(?:=|:)\s*([01](?:\.\d+)?|2(?:\.0+)?)\b/im],
+    ];
+    for (const [key, re] of patterns) {
+      const m = text.match(re);
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n)) raw[key] = n;
+      }
+    }
+  }
+  return sanitizeDefaultParameters(raw);
+}
+
 function clampLabel(text, max = 120) {
   const s = String(text || '').trim();
   return s.length <= max ? s : `${s.slice(0, max - 1)}…`;
@@ -298,6 +341,7 @@ function normalizeLocalInput(body = {}) {
   }
   const rawMaxOut = Number(body.maxOutputTokens);
   const maxOutputTokens = Number.isFinite(rawMaxOut) && rawMaxOut >= 512 && rawMaxOut <= 65536 ? Math.round(rawMaxOut) : 8192;
+  const recommendedParameters = sanitizeDefaultParameters(body.recommendedParameters || body.defaultParameters);
   const slug = model.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'model';
   const id = `local:${slug}`;
   return {
@@ -308,6 +352,7 @@ function normalizeLocalInput(body = {}) {
     tier,
     stack,
     maxOutputTokens,
+    ...(recommendedParameters ? { recommendedParameters } : {}),
     apiKey,
     createdAt: new Date().toISOString()
   };
@@ -322,6 +367,7 @@ function publicEntry(entry) {
     tier: entry.tier,
     stack: entry.stack || inferStackFromUrl(entry.baseUrl),
     maxOutputTokens: entry.maxOutputTokens || 8192,
+    ...(entry.recommendedParameters ? { recommendedParameters: entry.recommendedParameters } : {}),
     hasApiKey: Boolean(entry.apiKey),
     networkClass: isLoopbackUrl(entry.baseUrl) ? 'loopback' : isPrivateLanUrl(entry.baseUrl) ? 'lan' : 'remote',
     createdAt: entry.createdAt || null
@@ -586,6 +632,7 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
     timeoutMs: 180000,
     maxOutputTokens: entry.maxOutputTokens || 8192,
     maxOutputTokensCeiling: Math.max(32768, entry.maxOutputTokens || 8192),
+    ...(entry.recommendedParameters ? { defaultParameters: entry.recommendedParameters } : {}),
   });
 
   const save = () => {
@@ -861,6 +908,39 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
               revision: normalized.revision,
             })
           : normalized;
+        // Fetch recommended sampling parameters from generation_config.json (or README.md fallback) when present
+        let recommendedParameters = null;
+        const revForResolve = encodeURIComponent(normalized.revision || 'main');
+        const hasGenCfg = siblings.some(s => String(s?.rfilename || '').toLowerCase() === 'generation_config.json');
+        const hasReadme = siblings.some(s => String(s?.rfilename || '').toLowerCase() === 'readme.md');
+        const fetchHubFile = async (relName, asJson) => {
+          const fc = new AbortController();
+          const ft = setTimeout(() => fc.abort(), 3000);
+          try {
+            const r = await fetchImpl(`https://huggingface.co/${normalized.repo}/resolve/${revForResolve}/${relName}`, {
+              method: 'GET',
+              headers: { accept: asJson ? 'application/json' : 'text/plain', 'user-agent': 'G0DM0D3/0.3.6' },
+              redirect: 'follow',
+              signal: fc.signal,
+            });
+            if (!r || !r.ok) return null;
+            if (asJson) return await readCappedJson(r, MAX_HF_CONFIG_BYTES);
+            if (typeof r.text === 'function') return (await r.text()).slice(0, MAX_HF_CONFIG_BYTES);
+            return null;
+          } catch {
+            return null;
+          } finally {
+            clearTimeout(ft);
+          }
+        };
+        if (hasGenCfg) {
+          const genCfg = await fetchHubFile('generation_config.json', true);
+          recommendedParameters = extractRecommendedParameters({ generationConfig: genCfg });
+        }
+        if (!recommendedParameters && hasReadme) {
+          const readmeText = await fetchHubFile('README.md', false);
+          recommendedParameters = extractRecommendedParameters({ readme: readmeText || '' });
+        }
         return {
           ...effectiveRef,
           offline: false,
@@ -872,6 +952,7 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
           ggufFiles: ggufFiles.slice(0, 24),
           recommendedQuant: recommended,
           sameQuantConflict,
+          ...(recommendedParameters ? { recommendedParameters } : {}),
         };
       } catch {
         return {
@@ -887,7 +968,7 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
       }
     },
 
-    async pullOllamaModel({ model, baseUrl = 'http://127.0.0.1:11434', privacy = null, timeoutMs = DEFAULT_PULL_TIMEOUT_MS, filePath = null, revision = null } = {}) {
+    async pullOllamaModel({ model, baseUrl = 'http://127.0.0.1:11434', privacy = null, timeoutMs = DEFAULT_PULL_TIMEOUT_MS, filePath = null, revision = null, recommendedParameters = null } = {}) {
       if (privacy?.localOnly) {
         throw fault('Cannot download models from the internet while Local-Only Airgap Mode is enabled.', 403, 'PRIVACY_LOCAL_ONLY');
       }
@@ -944,6 +1025,7 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
         label: clampLabel(`${pullName.replace(/^hf\.co\//i, '')} · Ollama`, 120),
         stack: 'ollama',
         tier: 'local',
+        ...(recommendedParameters ? { recommendedParameters } : {}),
       });
       return {
         pulled: pullName,

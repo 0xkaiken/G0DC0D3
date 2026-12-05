@@ -84,7 +84,7 @@ export function resolveModelBrand(input) {
   const rawModel = String(obj?.model || '').trim();
   const rawLabel = String(obj?.label || obj?.name || '').trim();
   const strippedId = rawId.replace(/^(?:openrouter|venice-catalog|venice|ollama|local|cli|openai|anthropic|gemini|xai|meta|nous):/i, '');
-  const strippedLabel = rawLabel.replace(/\s*[·|-]\s*(?:openrouter|venice(?:\s+catalog)?|ollama|local|api|cli)\s*$/i, '');
+  const strippedLabel = rawLabel.replace(/\s*[·|-]\s*(?:openrouter|venice(?:\s+catalog)?|ollama|lm\s*studio|llama\.?cpp|vllm|mlx(?:\s*\([^)]*\))?|hf\s*tgi|tgi|sglang|jan|hf\s+local\s+gpu|local\s+gpu|local|api|cli)\s*$/i, '');
   const modelText = `${rawModel} ${strippedId} ${strippedLabel}`.trim();
 
   // Explicit vendor namespace (e.g. `meta-llama/...`, `deepseek/...`) wins before broad model regexes like `\bo3\b`.
@@ -97,6 +97,8 @@ export function resolveModelBrand(input) {
     }
   }
 
+  // Prioritize explicit LYSIOS / Obliteratus models over base-architecture tokens (e.g. llama, qwen)
+  if (/obliterat|lysios|elder[-_.]?plinius|plinius/i.test(modelText)) return 'lysios';
   if (modelText) {
     for (const entry of MASTER_REGISTRY.modelMatchers) {
       if (entry.regex.test(modelText)) return entry.brand;

@@ -13,6 +13,10 @@
     "fast_general"
   ],
   "brands": {
+    "lysios": {
+      "label": "LYSIOS",
+      "match": "obliterat|lysios|elder[-_.]?plinius|plinius"
+    },
     "anthropic": {
       "label": "Anthropic",
       "match": "(?:^|[/\\s:_-])(?:anthropic|claude)(?:$|[/\\s:._-])"

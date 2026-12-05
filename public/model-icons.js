@@ -6,6 +6,7 @@
   'use strict';
 
   const BRAND_LABELS = Object.freeze({
+    lysios: 'LYSIOS',
     anthropic: 'Anthropic',
     openai: 'OpenAI',
     google: 'Google',
@@ -32,6 +33,7 @@
   // Fallback client-side matchers aligned with data/model-benchmarks.json ("brands").
   // Used only when an entry does not already carry backend-resolved meta.brand.
   const FAMILY_MATCHERS = [
+    ['lysios', /obliterat|lysios|elder[-_.]?plinius|plinius/i],
     ['anthropic', /(?:^|[\/\s:_-])(?:anthropic|claude)(?:$|[\/\s:._-])/i],
     ['google', /(?:^|[\/\s:_-])(?:google|gemini|gemma|antigravity)(?:$|[\/\s:._-])/i],
     ['xai', /(?:^|[\/\s:_-])(?:x-?ai|grok)(?:$|[\/\s:._-])/i],
@@ -95,6 +97,11 @@
 
   // Monochrome 24x24 official brand marks; mode is 'fill' or 'stroke'.
   const ICONS = Object.freeze({
+    // LYSIOS / Obliteratus: official LYSIOS pointed mark v2.0
+    lysios: {
+      mode: 'fill',
+      body: '<path d="M12 3.42L16.14 10.59L19.89 5.6L16.85 12L19.89 18.4L16.14 13.41L12 20.58L7.86 13.41L4.11 18.4L7.15 12L4.11 5.6L7.86 10.59ZM12 6.69L15.25 12L12 17.31L8.75 12Z" fill-rule="evenodd"></path>'
+    },
     // Anthropic / Claude: official 12-spoke starburst mark
     anthropic: {
       mode: 'fill',
@@ -249,8 +256,9 @@
     const rawModel = String(obj?.model || '').trim();
     const rawLabel = String(obj?.label || obj?.name || '').trim();
     const strippedId = rawId.replace(/^(?:openrouter|venice-catalog|venice|ollama|local|cli|openai|anthropic|gemini|xai|meta|nous):/i, '');
-    const strippedLabel = rawLabel.replace(/\s*[·|-]\s*(?:openrouter|venice(?:\s+catalog)?|ollama|local|api|cli)\s*$/i, '');
+    const strippedLabel = rawLabel.replace(/\s*[·|-]\s*(?:openrouter|venice(?:\s+catalog)?|ollama|lm\s*studio|llama\.?cpp|vllm|mlx(?:\s*\([^)]*\))?|hf\s*tgi|tgi|sglang|jan|hf\s+local\s+gpu|local\s+gpu|local|api|cli)\s*$/i, '');
     const modelText = `${rawModel} ${strippedId} ${strippedLabel}`.trim();
+    if (/obliterat|lysios|elder[-_.]?plinius|plinius/i.test(modelText)) return 'lysios';
 
     // Explicit vendor namespace (e.g. `meta-llama/...`) takes priority over broad model tokens.
     if (rawModel.includes('/')) {
@@ -299,14 +307,78 @@
     return BRAND_LABELS[id] || 'Model';
   }
 
+  function extractHfOrgSlug(input) {
+    if (!input) return '';
+    const obj = typeof input === 'string' ? { model: input } : input;
+    if (typeof obj.hfOrg === 'string' && obj.hfOrg.trim()) return obj.hfOrg.trim().toLowerCase();
+    const raw = String(obj.model || '').trim()
+      .replace(/^https?:\/\/(?:www\.)?(?:huggingface\.co|hf\.co)\//i, '')
+      .replace(/^hf\.co\//i, '');
+    const slash = raw.indexOf('/');
+    if (slash > 0) {
+      const org = raw.slice(0, slash).trim().toLowerCase();
+      if (/^[a-z0-9][a-z0-9._-]{0,60}$/.test(org)) return org;
+    }
+    return '';
+  }
+
+  // Deterministic on-brand G0DM0D3 geometric sigil generator for HuggingFace orgs without a built-in icon.
+  // 100% offline, CSP-safe, monochrome currentColor, matching the LYSIOS pointed-geometry visual language.
+  const SIGIL_FRAMES = Object.freeze([
+    'M12 2L21 12L12 22L3 12Z', // sharp diamond
+    'M12 2L20.5 7V17L12 22L3.5 17V7Z', // hexagonal crest
+    'M7 2.5H17L21.5 7V17L17 21.5H7L2.5 17V7Z', // chamfered octagon
+    'M12 2L15.2 8.8L22 12L15.2 15.2L12 22L8.8 15.2L2 12L8.8 8.8Z', // 4-point astroid
+  ]);
+  const SIGIL_CORES = Object.freeze([
+    'M12 7.2L16.8 12L12 16.8L7.2 12Z', // inner diamond cutout
+    'M8.5 8.5H15.5V15.5H8.5Z', // inner square
+    'M12 7L16.5 15H7.5Z', // inner delta
+    'M12 7.5A4.5 4.5 0 1 0 12.01 7.5Z', // inner orb
+  ]);
+  const SIGIL_ACCENTS = Object.freeze([
+    '<circle cx="12" cy="12" r="1.7"/>',
+    '<path d="M12 9.4L14.6 12L12 14.6L9.4 12Z"/>',
+    '<path d="M10.2 10.2H13.8V13.8H10.2Z"/>',
+    '<path d="M12 9.2L14.5 13.8H9.5Z"/>',
+  ]);
+
+  function hashOrgSlug(slug) {
+    let h = 2166136261;
+    for (let i = 0; i < slug.length; i++) {
+      h ^= slug.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function buildOrgSigilSpec(orgSlug) {
+    const h = hashOrgSlug(orgSlug);
+    const frame = SIGIL_FRAMES[h % SIGIL_FRAMES.length];
+    const core = SIGIL_CORES[(h >>> 3) % SIGIL_CORES.length];
+    const accent = SIGIL_ACCENTS[(h >>> 6) % SIGIL_ACCENTS.length];
+    return {
+      mode: 'fill',
+      body: `<path d="${frame} ${core}" fill-rule="evenodd"></path>${accent}`,
+    };
+  }
+
   function svg(brandOrInput, opts = {}) {
     const id = resolveBrand(brandOrInput);
-    const spec = ICONS[id] || ICONS.generic;
     const size = Number(opts.size) || 14;
     const extraClass = opts.className ? ` ${String(opts.className).replace(/[^a-zA-Z0-9 _-]/g, '')}` : '';
+    let spec = ICONS[id] || ICONS.generic;
+    let brandClass = id;
+    if (id === 'generic') {
+      const hfOrg = extractHfOrgSlug(brandOrInput);
+      if (hfOrg) {
+        spec = buildOrgSigilSpec(hfOrg);
+        brandClass = 'hf-sigil';
+      }
+    }
     const modeClass = spec.mode === 'fill' ? 'is-fill' : 'is-stroke';
     const fillRuleAttr = spec.mode === 'fill' ? ' fill-rule="evenodd"' : '';
-    return `<svg class="model-brand-icon brand-${id} ${modeClass}${extraClass}" viewBox="0 0 24 24" width="${size}" height="${size}"${fillRuleAttr} aria-hidden="true">${spec.body}</svg>`;
+    return `<svg class="model-brand-icon brand-${brandClass} ${modeClass}${extraClass}" viewBox="0 0 24 24" width="${size}" height="${size}"${fillRuleAttr} aria-hidden="true">${spec.body}</svg>`;
   }
 
   global.G0DModelIcons = Object.freeze({

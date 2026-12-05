@@ -501,6 +501,24 @@
   color: var(--muted);
   margin-right: 2px;
 }
+.thinking-hover-hint {
+  opacity: 0;
+  max-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: .72rem;
+  margin-left: 2px;
+  transition: opacity 140ms ease, max-width 160ms ease;
+}
+.thinking-summary:hover .thinking-hover-hint,
+.thinking-summary:focus-visible .thinking-hover-hint {
+  opacity: .85;
+  max-width: 120px;
+}
+details[open] > .thinking-summary .thinking-hover-hint {
+  display: none;
+}
 .local-hf-recipe-row {
   display: grid;
   grid-template-columns: 128px 1fr auto;

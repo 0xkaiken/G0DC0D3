@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createCliConnections } from '../src/provider-connections.mjs';
 import { AntigravityCliProvider, antigravitySubscriptionEnvironment, catalogMessages } from '../src/providers.mjs';
-import { createLocalProviderManager, normalizeHuggingFaceRef } from '../src/local-providers.mjs';
+import { createLocalProviderManager, normalizeHuggingFaceRef, extractRecommendedParameters } from '../src/local-providers.mjs';
+import { createThinkTagSplitter, splitInlineThinkTags, sanitizeDefaultParameters } from '../src/providers-http.mjs';
+import { resolveModelBrand } from '../src/model-catalog.mjs';
 import { createApp } from '../src/server.mjs';
 import { Runtime } from '../src/runtime.mjs';
 import { createScriptedProviders } from '../bench/scripted.mjs';
@@ -454,6 +456,85 @@ test('Local model audit regressions: exact HF file/revision preservation, HTML f
     assert.match(uiSrc, /#local-model-url'\)\?\.addEventListener\('input',\s*\(\)\s*=>\s*\{\s*invalidateLocalScanState\(\)/);
     assert.match(uiSrc, /#local-hf-repo'\)\?\.addEventListener\('input',\s*\(\)\s*=>\s*\{\s*invalidateHfInspectState\(\)/);
     assert.match(uiSrc, /function pullHuggingFaceIntoOllama[\s\S]*?compat\.ollamaAllowed/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Local model inline <think> streaming splitter, HF recommended parameter autoload, and hover-only reasoning hint', async () => {
+  // 1. Streaming <think>...</think> split across arbitrary SSE chunk boundaries
+  let streamedThink = '';
+  let streamedText = '';
+  const splitter = createThinkTagSplitter({
+    onThinking: t => { streamedThink += t; },
+    onText: t => { streamedText += t; },
+  });
+  for (const chunk of ['<thi', 'nk>step 1: check ', 'edge cases</thi', 'nk>\n\nFinal answer!']) {
+    splitter.push(chunk);
+  }
+  splitter.flush();
+  assert.equal(streamedThink, 'step 1: check edge cases');
+  assert.equal(streamedText, 'Final answer!');
+
+  // Pre-opened chat template (no opening <think>, closes with </think>)
+  const preOpened = splitInlineThinkTags('internal chain of thought\n</think>\nVisible reply');
+  assert.equal(preOpened.thinking, 'internal chain of thought');
+  assert.equal(preOpened.text, 'Visible reply');
+
+  // 2. Extract recommended parameters from generation_config.json and README.md fallback
+  const fromGenCfg = extractRecommendedParameters({
+    generationConfig: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 1.5, bogus: 'ignore' },
+  });
+  assert.deepEqual(fromGenCfg, { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 1.5 });
+
+  const fromReadme = extractRecommendedParameters({
+    readme: 'Recommended sampling settings:\n- temperature = 0.7\n- top_p = 0.8\n- top_k = 20\n- min_p = 0.0\n',
+  });
+  assert.deepEqual(fromReadme, { temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0 });
+  assert.deepEqual(sanitizeDefaultParameters({ temperature: 9, top_k: 20.4 }), { temperature: 2, top_k: 20 });
+
+  // 3. inspectHuggingFaceRepo fetches generation_config.json and persists recommendedParameters onto HttpProvider.defaultParameters
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-hf-params-'));
+  try {
+    const fakeFetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://huggingface.co/api/models/Qwen/Qwen3-32B-GGUF')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            siblings: [
+              { rfilename: 'Qwen3-32B-Q4_K_M.gguf', size: 19 * 1024 ** 3 },
+              { rfilename: 'generation_config.json', size: 240 },
+            ],
+          }),
+        };
+      }
+      if (u === 'https://huggingface.co/Qwen/Qwen3-32B-GGUF/resolve/main/generation_config.json') {
+        return { ok: true, status: 200, json: async () => ({ temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 }) };
+      }
+      throw new Error('ECONNREFUSED');
+    };
+    const providers = new Map();
+    const mgr = await createLocalProviderManager({ dataDir: dir, providers, fetchImpl: fakeFetch });
+    const inspected = await mgr.inspectHuggingFaceRepo('https://huggingface.co/Qwen/Qwen3-32B-GGUF');
+    assert.deepEqual(inspected.recommendedParameters, { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 });
+
+    const reg = await mgr.register({
+      baseUrl: 'http://127.0.0.1:8080/v1',
+      model: 'Qwen3-32B-Q4_K_M',
+      recommendedParameters: inspected.recommendedParameters,
+    });
+    assert.deepEqual(reg.entry.recommendedParameters, { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 });
+    assert.deepEqual(providers.get(reg.id)?.defaultParameters, { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 });
+
+    // 4. Hover-only reasoning hint in chat + LYSIOS brand mark for Obliteratus / llama.cpp strip
+    const docksSrc = await fs.readFile(path.join(process.cwd(), 'public', 'workspace-docks.js'), 'utf8');
+    const metaFn = docksSrc.match(/function formatLiveThinkingMeta\([^)]*\)\s*\{[^}]*\}/)?.[0] || '';
+    assert.match(docksSrc, /thinking-hover-hint/);
+    assert.doesNotMatch(metaFn, /click to view/);
+    assert.equal(resolveModelBrand({ id: 'local:obliteratus-llama-3-8b', model: 'elder-plinius/OBLITERATUS-Llama-3-8B', label: 'OBLITERATUS-Llama-3-8B · llama.cpp' }), 'lysios');
+    assert.equal(resolveModelBrand({ id: 'local:qwen3-coder-30b', model: 'Qwen3-Coder-30B-Q4_K_M', label: 'Qwen3-Coder-30B-Q4_K_M · llama.cpp' }), 'qwen');
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
