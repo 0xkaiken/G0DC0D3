@@ -629,7 +629,7 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
     ...(entry.apiKey ? { credential: entry.apiKey } : { apiKeyEnv: undefined }),
     tier: entry.tier || 'local',
     allowPrivateHttp: true,
-    timeoutMs: 180000,
+    timeoutMs: 900000,
     maxOutputTokens: entry.maxOutputTokens || 8192,
     maxOutputTokensCeiling: Math.max(32768, entry.maxOutputTokens || 8192),
     ...(entry.recommendedParameters ? { defaultParameters: entry.recommendedParameters } : {}),

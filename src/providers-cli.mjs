@@ -2063,7 +2063,7 @@ export function environmentProviders() {
   const ollamaUrl=(process.env.G0D_OLLAMA_URL||'http://127.0.0.1:11434/v1').trim();
   for(const model of (process.env.G0D_OLLAMA_MODELS||'').split(',').map(s=>s.trim()).filter(Boolean)) {
     const id=`ollama:${model.replace(/[/:]/g,'-')}`;
-    try { result.set(id,new HttpProvider({id,label:`${model} · Ollama (Local)`,protocol:'openai-chat',baseUrl:ollamaUrl,model,apiKeyEnv:undefined,tier:'local',allowPrivateHttp:true,timeoutMs:180000,maxOutputTokens:8192,maxOutputTokensCeiling:32768})); }
+    try { result.set(id,new HttpProvider({id,label:`${model} · Ollama (Local)`,protocol:'openai-chat',baseUrl:ollamaUrl,model,apiKeyEnv:undefined,tier:'local',allowPrivateHttp:true,timeoutMs:900000,maxOutputTokens:8192,maxOutputTokensCeiling:32768})); }
     catch(error) { if(error.code==='provider_configuration') throw error; }
   }
   if(process.env.G0D_ENABLE_CODEX==='1')result.set('codex-cli',new CodexProvider({binary:process.env.G0D_CODEX_BINARY||'codex',model:process.env.G0D_CODEX_MODEL}));
