@@ -1695,7 +1695,7 @@ export class HttpProvider {
       delete body.max_tokens;
     }
     const taskEffort = String(context.task?.effort || 'medium').toLowerCase();
-    const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|gemini[-_.]?(?:2\.5|3|4)|glm[-_.]?5|qwen[-_.]?[34]|kimi[-_.]?k2|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
+    const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|claude[-_.]?(?:3[.-]7|4)|gemini[-_.]?(?:2\.5|3|4)|glm[-_.]?5|qwen[-_.]?[34]|kimi[-_.]?k2|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
     const supportsXhigh = /(?:gpt-5\.[234]|gpt-6)/i.test(String(this.model || ''));
     if (this.protocol === 'openai-responses' && context.task?.id && !privacy?.ephemeralSession && !privacy?.strictZdr) {
       body.prompt_cache_key = `g0d:${String(context.task.id).slice(0, 48)}`;
@@ -1708,6 +1708,15 @@ export class HttpProvider {
       const apiEffort = profile.reasoningCap === 'low' ? 'low' : profile.reasoningCap === 'medium' ? 'medium' : baseApiEffort;
       if (this.protocol === 'openai-responses' && !body.reasoning) {
         body.reasoning = { effort: apiEffort, summary: 'auto' };
+      } else if (this.protocol === 'anthropic' && !body.thinking && (taskEffort === 'high' || taskEffort === 'max') && !prefillMeta?.rawPrefill && maxOutputTokens >= 4096) {
+        const budget = taskEffort === 'max'
+          ? Math.min(24576, Math.floor(maxOutputTokens * 0.6))
+          : Math.min(8192, Math.floor(maxOutputTokens * 0.4));
+        if (budget >= 1024) {
+          body.thinking = { type: 'enabled', budget_tokens: budget };
+          delete body.temperature;
+          delete body.top_p;
+        }
       } else if (this.protocol === 'openai-chat') {
         const isDirectGemini34 = /generativelanguage\.googleapis\.com/i.test(this.baseUrl) && /gemini[-_.]?(?:3|4)/i.test(String(this.model || ''));
         if (isDirectGemini34) {
@@ -1718,6 +1727,11 @@ export class HttpProvider {
           body.enable_thinking = false;
           body.reasoning_budget = 0;
           if (!body.reasoning_effort) body.reasoning_effort = 'none';
+        } else if (this.tier === 'local' && taskEffort === 'medium') {
+          body.reasoning_budget = 2048;
+        } else if (this.tier === 'local' && taskEffort === 'high') {
+          body.reasoning_budget = 8192;
+          if (!body.reasoning_effort) body.reasoning_effort = 'high';
         } else if (apiEffort !== 'medium' && !body.reasoning_effort) {
           body.reasoning_effort = apiEffort === 'xhigh' ? 'high' : apiEffort;
         }
@@ -1741,13 +1755,14 @@ export class HttpProvider {
     });
     onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false, taskId: context?.task?.id || null, requestSnapshot });
     const baseTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
-    const effectiveTimeoutMs = (this.tier === 'local' && taskEffort === 'fast') ? Math.min(baseTimeoutMs, 180_000) : baseTimeoutMs;
+    const effectiveTimeoutMs = (this.tier === 'local' && taskEffort === 'fast') ? Math.min(baseTimeoutMs, 300_000) : baseTimeoutMs;
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
     // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body/chat_template_kwargs/enable_thinking/reasoning_budget was rejected.
-    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.reasoning_effort === 'none')) {
+    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.thinking || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_effort === 'none')) {
       await response.body?.cancel?.().catch(() => {});
       const softBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
+      delete softBody.thinking;
       delete softBody.chat_template_kwargs;
       delete softBody.enable_thinking;
       delete softBody.reasoning_budget;
@@ -1765,11 +1780,12 @@ export class HttpProvider {
     }
     // Stage-2 defensive HTTP 400 fallback: strip all injected reasoning/cache/stream/prefill/sampling params
     // and fall back from native multi-turn replay to portable JSON handoff if an upstream proxy rejected it.
-    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.cache_prompt !== undefined || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
+    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.thinking || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.cache_prompt !== undefined || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
       let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.reasoning_effort;
       delete retryBody.reasoning;
+      delete retryBody.thinking;
       delete retryBody.extra_body;
       delete retryBody.chat_template_kwargs;
       delete retryBody.enable_thinking;
