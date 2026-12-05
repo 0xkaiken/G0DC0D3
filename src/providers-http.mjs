@@ -1735,12 +1735,11 @@ export class HttpProvider {
           body.extra_body = { ...(body.extra_body || {}), google: { ...(body.extra_body?.google || {}), thinking_config: { include_thoughts: true, thinking_level: gLevel } } };
         } else if (this.tier === 'local' && taskEffort === 'fast') {
           body.chat_template_kwargs = { ...(body.chat_template_kwargs || {}), enable_thinking: false };
-          body.enable_thinking = false;
           body.reasoning_budget = 0;
-          // Positive integer required for mlx_vlm/SGLang: 0 is treated as falsy/unbounded,
-          // whereas 128 hard-caps CoT via the server's logits processor (~500 chars max).
+          // Positive integer required for mlx_vlm/SGLang AND omit top-level enable_thinking: false:
+          // in mlx_vlm, ThinkingBudgetCriteria initializes `in_thinking = enable_thinking and prompt_preopens_thinking`,
+          // so sending enable_thinking:false disables the token counter on templates that pre-open <think>.
           body.thinking_budget = 128;
-          if (!body.reasoning_effort) body.reasoning_effort = 'none';
         } else if (this.tier === 'local' && taskEffort === 'medium') {
           body.reasoning_budget = 2048;
           body.thinking_budget = 2048;
@@ -2022,6 +2021,38 @@ export class HttpProvider {
           const m=raw.slice(0,500).match(/"(?:path|command|query|url)"\s*:\s*"([^"\\]{1,120})/);
           return m?m[1]:'';
         };
+        const extractDraftPreview=(raw)=>{
+          if(typeof raw!=='string'||!raw)return '';
+          const m=raw.match(/"(?:content|new_text|patch|code|html|command)"\s*:\s*"/);
+          if(!m)return raw.slice(-24000);
+          let out='';
+          let i=m.index+m[0].length;
+          const n=raw.length;
+          while(i<n){
+            const ch=raw[i];
+            if(ch==='"')break;
+            if(ch==='\\'){
+              if(i+1>=n)break;
+              const nx=raw[i+1];
+              if(nx==='n'){out+='\n';i+=2;}
+              else if(nx==='r'){out+='\r';i+=2;}
+              else if(nx==='t'){out+='\t';i+=2;}
+              else if(nx==='"'||nx==='\\'||nx==='/'){out+=nx;i+=2;}
+              else if(nx==='u'&&i+5<n){
+                const hex=raw.slice(i+2,i+6);
+                const code=parseInt(hex,16);
+                out+=Number.isNaN(code)?raw.slice(i,i+6):String.fromCharCode(code);
+                i+=6;
+              } else {
+                if(nx==='u')break;
+                out+=nx;i+=2;
+              }
+            } else {
+              out+=ch;i++;
+            }
+          }
+          return out.length>24000?out.slice(-24000):out;
+        };
         const emitThinkDelta = (chunk) => {
           if (!chunk) return;
           thinking = appendThinking(thinking, chunk);
@@ -2085,7 +2116,7 @@ export class HttpProvider {
             if(a.name && (lastDraftEmitAt===0 || nowDraft-lastDraftEmitAt>=280)){
               lastDraftEmitAt=nowDraft;
               const canonName=aliases.reverse.get(a.name)||a.name;
-              try { onDelta({type:'tool.drafting',name:canonName,chars:a.arguments.length,target:extractDraftTarget(a.arguments)}); } catch {}
+              try { onDelta({type:'tool.drafting',name:canonName,chars:a.arguments.length,target:extractDraftTarget(a.arguments),preview:extractDraftPreview(a.arguments)}); } catch {}
             }
           }
         };

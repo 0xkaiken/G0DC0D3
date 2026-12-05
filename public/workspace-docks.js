@@ -193,6 +193,8 @@ function closeArtifactDock({ recordDismiss = true } = {}) {
   artifactDockState.onMessage = null;
   artifactDockState.onKey = null;
   artifactDockState.open = false;
+  artifactDockState.liveDraft = false;
+  artifactDockState.draftPinned = true;
   artifactDockState.manualOverrideForKey = null;
   artifactDockState.fullscreen = false;
   artifactDockState.inspectMode = false;
@@ -290,6 +292,7 @@ async function openLivePreview({ taskId, entry, html, files, title, artifactKey,
     const fileEntries = files || (html ? { [title || session.entry || 'preview.html']: html } : null);
     const fileCount = fileEntries ? Object.keys(fileEntries).length : 0;
     artifactDockState.open = true;
+    artifactDockState.liveDraft = false;
     artifactDockState.key = artifactKey || `${taskId || 'snippet'}:${session.entry}`;
     artifactDockState.manualOverrideForKey = auto ? null : (lastDetectedArtifact?.artifactKey || '__manual__');
     artifactDockState.taskId = requestedTaskId;
@@ -1634,6 +1637,118 @@ let streamThinkingEndedAt = 0;
 let streamThinkingAutoCollapsed = false;
 let streamDraftTool = null;
 
+function formatDraftSizeMeta(draft, statusText = 'Writing') {
+  const chars = Number(draft?.chars || 0);
+  const preview = typeof draft?.preview === 'string' ? draft.preview : '';
+  const lines = preview ? preview.split('\n').length : 0;
+  const size = chars >= 1000 ? `${(chars / 1000).toFixed(1)}k chars` : (chars > 0 ? `${chars} chars` : '');
+  const lineStr = lines > 1 ? `${lines} lines` : '';
+  return [statusText, size, lineStr].filter(Boolean).join(' · ');
+}
+
+function openLiveDraftDock(draft) {
+  const d = draft || streamDraftTool;
+  if (!d?.name) return;
+  initArtifactSplitter();
+  window.closeChatCode?.();
+  if (window.G0DBrowserLive?.isOpen?.()) window.G0DBrowserLive.close();
+  if (window.G0DConclave?.isOpen?.()) window.G0DConclave.close();
+  if (window.G0DVisualizer?.isOpen?.()) window.G0DVisualizer.close();
+  if (typeof setInspector === 'function') setInspector(false);
+  if (window.innerWidth <= 1220 && !document.body.classList.contains('sidebar-collapsed')) setSidebar(false);
+  if (artifactDockState.onMessage) window.removeEventListener('message', artifactDockState.onMessage);
+  if (artifactDockState.onKey) window.removeEventListener('keydown', artifactDockState.onKey);
+  artifactDockState.onMessage = null;
+  artifactDockState.onKey = null;
+
+  const dock = $('#artifact-dock');
+  const splitter = $('#artifact-splitter');
+  if (!dock) return;
+  const label = d.target || d.name;
+  artifactDockState.open = true;
+  artifactDockState.liveDraft = true;
+  artifactDockState.draftPinned = true;
+  artifactDockState.key = `live-draft:${label}`;
+  artifactDockState.taskId = selectedId || null;
+  artifactDockState.session = null;
+  artifactDockState.title = label;
+  artifactDockState.fullscreen = false;
+  artifactDockState.inspectMode = false;
+  dock.classList.remove('hidden', 'is-fullscreen');
+  splitter?.classList.remove('hidden');
+  document.body.classList.add('artifact-open');
+
+  dock.innerHTML = `
+    <header class="artifact-toolbar">
+      <div class="artifact-title-group" title="${escapeHTML(label)}">
+        <span class="live-browser-dot" aria-hidden="true"></span>
+        <code class="artifact-draft-title">${escapeHTML(label)}</code>
+        <span class="meta-chip neutral artifact-draft-meta">${escapeHTML(formatDraftSizeMeta(d))}</span>
+      </div>
+      <div class="artifact-toolbar-actions">
+        <button type="button" class="button button-quiet artifact-draft-follow hidden" data-draft-follow="1" title="Scroll back to live tail">↓ Live</button>
+        <button type="button" class="button button-quiet" data-draft-copy="1" title="Copy current draft">Copy</button>
+        <button type="button" class="button button-quiet" data-draft-close="1" aria-label="Close live file view" title="Close">✕</button>
+      </div>
+    </header>
+    <div class="artifact-code-view is-live-draft">
+      <pre class="artifact-draft-pre" tabindex="0" role="region" aria-label="Live streaming file draft"><code class="artifact-draft-code"></code></pre>
+    </div>`;
+
+  const pre = dock.querySelector('.artifact-draft-pre');
+  const code = dock.querySelector('.artifact-draft-code');
+  const followBtn = dock.querySelector('[data-draft-follow]');
+  if (code) code.textContent = d.preview || 'Waiting for file content…';
+  if (pre) {
+    pre.scrollTop = pre.scrollHeight;
+    pre.addEventListener('scroll', () => {
+      const dist = pre.scrollHeight - pre.scrollTop - pre.clientHeight;
+      artifactDockState.draftPinned = dist < 32;
+      if (followBtn) followBtn.classList.toggle('hidden', artifactDockState.draftPinned);
+    }, { passive: true });
+  }
+  followBtn?.addEventListener('click', () => {
+    artifactDockState.draftPinned = true;
+    if (pre) pre.scrollTop = pre.scrollHeight;
+    followBtn.classList.add('hidden');
+  });
+  dock.querySelector('[data-draft-copy]')?.addEventListener('click', async ev => {
+    const text = dock.querySelector('.artifact-draft-code')?.textContent || '';
+    try { await navigator.clipboard.writeText(text); ev.currentTarget.textContent = 'Copied'; setTimeout(() => { if (ev.currentTarget) ev.currentTarget.textContent = 'Copy'; }, 1200); } catch {}
+  });
+  dock.querySelector('[data-draft-close]')?.addEventListener('click', () => closeArtifactDock({ recordDismiss: false }));
+  const onKey = ev => { if (ev.key === 'Escape' && artifactDockState.open && artifactDockState.liveDraft) closeArtifactDock({ recordDismiss: false }); };
+  artifactDockState.onKey = onKey;
+  window.addEventListener('keydown', onKey);
+}
+window.openLiveDraftDock = openLiveDraftDock;
+
+function updateLiveDraftDock(draft, statusText = 'Writing') {
+  if (!artifactDockState.open || !artifactDockState.liveDraft) return;
+  const dock = $('#artifact-dock');
+  if (!dock) return;
+  const d = draft || streamDraftTool;
+  const titleEl = dock.querySelector('.artifact-draft-title');
+  const metaEl = dock.querySelector('.artifact-draft-meta');
+  const pre = dock.querySelector('.artifact-draft-pre');
+  const code = dock.querySelector('.artifact-draft-code');
+  if (d?.target && titleEl && titleEl.textContent !== d.target) titleEl.textContent = d.target;
+  if (metaEl && d) metaEl.textContent = formatDraftSizeMeta(d, statusText);
+  if (code && d && typeof d.preview === 'string' && d.preview.length) {
+    if (code.textContent !== d.preview) {
+      code.textContent = d.preview;
+      if (pre && artifactDockState.draftPinned) pre.scrollTop = pre.scrollHeight;
+    }
+  }
+}
+
+document.addEventListener('click', event => {
+  const trigger = event.target?.closest?.('[data-watch-draft="1"]');
+  if (!trigger) return;
+  if (event.target.closest('.live-rail-head-right, button')) return;
+  if (streamDraftTool?.name) openLiveDraftDock(streamDraftTool);
+});
+
 function formatDraftToolPhase(draft) {
   if (!draft?.name) return '';
   const verbMap = {
@@ -2069,16 +2184,31 @@ function manageStream(task) {
           } else if (delta.type === 'tool.drafting' && delta.name) {
             if (streamThinkingStartedAt && !streamThinkingEndedAt) streamThinkingEndedAt = Date.now();
             streamThinkingActive = false;
-            streamDraftTool = { name: delta.name, chars: Number(delta.chars || 0), target: String(delta.target || '') };
+            streamDraftTool = { name: delta.name, chars: Number(delta.chars || 0), target: String(delta.target || ''), preview: String(delta.preview || '') };
             scheduleStreamFlush();
             const liveHead = $('#live-rail-core > .live-work-head');
-            if (liveHead && liveHead.dataset.phase !== 'tool') liveHead.dataset.phase = 'tool';
+            if (liveHead) {
+              if (liveHead.dataset.phase !== 'tool') liveHead.dataset.phase = 'tool';
+              liveHead.dataset.watchDraft = '1';
+              liveHead.title = 'Click to watch file being written in side view';
+            }
             const phaseEl = $('.activity-phase-text') || $('.activity-label');
             const label = formatDraftToolPhase(streamDraftTool);
             if (phaseEl && label && phaseEl.textContent !== label) phaseEl.textContent = label;
+            const actLabel = liveHead?.querySelector('.activity-label');
+            if (actLabel && !actLabel.querySelector('.draft-watch-hint')) {
+              const hint = document.createElement('span');
+              hint.className = 'draft-watch-hint';
+              hint.textContent = '· click to watch';
+              actLabel.appendChild(hint);
+            }
+            updateLiveDraftDock(streamDraftTool, 'Writing');
             const streamFoot = $('#stream-slot .stream-live-foot');
             if (streamFoot) streamFoot.classList.add('hidden');
           } else if (delta.type === 'tool.start') {
+            if (artifactDockState.open && artifactDockState.liveDraft && streamDraftTool) {
+              updateLiveDraftDock(streamDraftTool, 'Saving…');
+            }
             streamToolName = delta.name || '';
             streamDraftTool = null;
             streamText = '';
@@ -2088,7 +2218,12 @@ function manageStream(task) {
             updateLiveStreamSlot();
             syncEnginePresence(selectedData?.task || task);
             const liveHead = $('#live-rail-core > .live-work-head');
-            if (liveHead) liveHead.dataset.phase = 'tool';
+            if (liveHead) {
+              liveHead.dataset.phase = 'tool';
+              delete liveHead.dataset.watchDraft;
+              liveHead.removeAttribute('title');
+              liveHead.querySelector('.draft-watch-hint')?.remove();
+            }
             const phaseEl = $('.activity-phase-text') || $('.activity-label');
             if (phaseEl) phaseEl.textContent = toolPhaseLabel(delta.name, delta.args).replace(/…$/, '');
           } else if (delta.type === 'command.chunk' && delta.text) {

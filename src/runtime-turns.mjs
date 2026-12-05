@@ -403,7 +403,7 @@ export class RuntimeTurnsMixin {
         } else if (delta.type === 'text' && typeof delta.text === 'string' && delta.text) {
           this._emitStream(id, { type: 'text', text: delta.text, providerId: task.providerId, call: task.calls });
         } else if (delta.type === 'tool.drafting' && typeof delta.name === 'string') {
-          this._emitStream(id, { type: 'tool.drafting', name: delta.name, chars: Number(delta.chars || 0), target: String(delta.target || '').slice(0, 140), providerId: task.providerId, call: task.calls });
+          this._emitStream(id, { type: 'tool.drafting', name: delta.name, chars: Number(delta.chars || 0), target: String(delta.target || '').slice(0, 140), preview: typeof delta.preview === 'string' ? delta.preview.slice(-24000) : '', providerId: task.providerId, call: task.calls });
         } else {
           this._emitStream(id, { ...delta, providerId: task.providerId, call: task.calls });
         }
