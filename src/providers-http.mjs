@@ -178,6 +178,15 @@ function providerCapabilities(nativeTools, instructionRole, { nativeToolReplay =
     toolNames: canonicalTools.map(tool => tool.name), instructionRole, promptVersion: PROMPT_VERSION };
 }
 
+const formatStreamError = (err, fallback = 'Provider stream error') => {
+  if (typeof err === 'string' && err.trim()) return err.trim();
+  if (err && typeof err === 'object') {
+    const primary = err.message || err.detail || err.error?.message || (typeof err.error === 'string' ? err.error : '') || err.type || err.code;
+    if (primary) return String(primary).trim();
+    try { const s = JSON.stringify(err); if (s && s !== '{}') return s; } catch {}
+  }
+  return fallback;
+};
 const MAX_THINKING_CHARS = 65536;
 const appendThinking = (cur, chunk) => cur.length >= MAX_THINKING_CHARS ? cur : (cur + chunk).slice(0, MAX_THINKING_CHARS);
 const formatThinking = value => typeof value === 'string' && value.trim() ? { thinking: value.slice(0, MAX_THINKING_CHARS) } : {};
@@ -1344,15 +1353,16 @@ export class HttpProvider {
         if (splitPost.thinking) { sThinking = splitPost.thinking.slice(0, MAX_STREAM_THINKING); sText = splitPost.text; }
       }
       if (sError) {
-        const errMsg = scrubKey(String(sError.message || 'Streaming error from provider.')).slice(0, 1000);
-        const rawCode = String(sError.code || 'PROVIDER_FAILURE');
+        const errMsg = scrubKey(formatStreamError(sError, 'Streaming error from provider.')).slice(0, 1000);
+        const rawCode = String((sError && typeof sError === 'object' ? (sError.code || sError.type) : null) || 'PROVIDER_FAILURE');
         const isSafetyBlock = isSafetyBlockError(errMsg, rawCode);
         return {
           type: 'error',
           code: isSafetyBlock ? 'CONTENT_RESTRICTION' : rawCode,
           ...(isSafetyBlock ? { kind: 'refusal', retryable: true } : {}),
           httpStatus: res.status,
-          message: errMsg
+          message: errMsg,
+          ...(sThinking ? { thinking: sThinking } : {}),
         };
       }
       const assembledCalls = [...toolAccum.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
@@ -1946,11 +1956,11 @@ export class HttpProvider {
           if (splitPost.thinking) { thinking = appendThinking(thinking, splitPost.thinking); text = splitPost.text; }
         }
         if(streamError) {
-          let errMsg=String(streamError.message||streamError.code||'Provider stream error');
+          let errMsg=formatStreamError(streamError,'Provider stream error');
           if(key)errMsg=errMsg.split(key).join('[redacted credential]');
-          const rawCode=String(streamError.code||'provider_response_failed');
+          const rawCode=String((streamError&&typeof streamError==='object'?(streamError.code||streamError.type):null)||'provider_response_failed');
           const safety=isSafetyBlockError(errMsg,rawCode);
-          return {type:'error',code:safety?'CONTENT_RESTRICTION':rawCode,...(safety?{kind:'refusal'}:{}),message:errMsg.slice(0,1000),retryable:true,usage:usage||null,model:modelId};
+          return {type:'error',code:safety?'CONTENT_RESTRICTION':rawCode,...(safety?{kind:'refusal'}:{}),message:errMsg.slice(0,1000),retryable:true,usage:usage||null,model:modelId,...formatThinking(thinking)};
         }
         if(!finishReason&&!refusal) {
           return {type:'error',code:'provider_incomplete',message:'Streaming response ended before a finish reason arrived; no tool calls were executed.',retryable:true,usage:usage||null,model:modelId,...formatThinking(thinking)};
