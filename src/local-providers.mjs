@@ -620,20 +620,25 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
   const entries = new Map();
   let saveQueue = Promise.resolve();
 
-  const buildProvider = (entry) => new HttpProvider({
-    id: entry.id,
-    label: entry.label,
-    protocol: 'openai-chat',
-    baseUrl: entry.baseUrl,
-    model: entry.model,
-    ...(entry.apiKey ? { credential: entry.apiKey } : { apiKeyEnv: undefined }),
-    tier: entry.tier || 'local',
-    allowPrivateHttp: true,
-    timeoutMs: 900000,
-    maxOutputTokens: entry.maxOutputTokens || 8192,
-    maxOutputTokensCeiling: Math.max(32768, entry.maxOutputTokens || 8192),
-    ...(entry.recommendedParameters ? { defaultParameters: entry.recommendedParameters } : {}),
-  });
+  const isLocalReasoningModel = (m) => /(?:qwen[-_.]?[34]|deepseek[-_.]?r1|qwq|thinking|reasoning|glm[-_.]?5|kimi[-_.]?k2|obliterat)/i.test(String(m || ''));
+  const buildProvider = (entry) => {
+    const baseMaxOut = entry.maxOutputTokens || 8192;
+    const effectiveMaxOut = isLocalReasoningModel(entry.model) ? Math.max(16384, baseMaxOut) : baseMaxOut;
+    return new HttpProvider({
+      id: entry.id,
+      label: entry.label,
+      protocol: 'openai-chat',
+      baseUrl: entry.baseUrl,
+      model: entry.model,
+      ...(entry.apiKey ? { credential: entry.apiKey } : { apiKeyEnv: undefined }),
+      tier: entry.tier || 'local',
+      allowPrivateHttp: true,
+      timeoutMs: 900000,
+      maxOutputTokens: effectiveMaxOut,
+      maxOutputTokensCeiling: Math.max(32768, effectiveMaxOut),
+      ...(entry.recommendedParameters ? { defaultParameters: entry.recommendedParameters } : {}),
+    });
+  };
 
   const save = () => {
     if (!filename) return Promise.resolve();

@@ -1602,7 +1602,7 @@ export class HttpProvider {
       delete body.max_tokens;
     }
     const taskEffort = String(context.task?.effort || 'medium').toLowerCase();
-    const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|gemini[-_.]?(?:2\.5|3|4)|glm[-_.]?5|qwen[-_.]?3|kimi[-_.]?k2|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
+    const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|gemini[-_.]?(?:2\.5|3|4)|glm[-_.]?5|qwen[-_.]?[34]|kimi[-_.]?k2|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
     const supportsXhigh = /(?:gpt-5\.[234]|gpt-6)/i.test(String(this.model || ''));
     if (this.protocol === 'openai-responses' && context.task?.id && !privacy?.ephemeralSession && !privacy?.strictZdr) {
       body.prompt_cache_key = `g0d:${String(context.task.id).slice(0, 48)}`;
