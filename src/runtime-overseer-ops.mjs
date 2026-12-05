@@ -968,10 +968,13 @@ export class RuntimeOverseerOpsMixin {
   _maybeTriggerAutoAdvisor(taskId) {
     if (this.closed || this._advisorRunning) return;
     if (this.getPrivacy().settings.ephemeralSession === true) return;
+    const overseerCfg = this.getOverseer?.()?.settings;
+    if (!overseerCfg?.enabled) return;
     const { settings } = this.getAdvisor();
     if (settings.mode === 'off') return;
     const task = this.store.getTask(taskId);
     if (!task || task.fixtureId || task.crewMember || task.importedFrom) return;
+    if (task.dreamCycle || task.scheduleId || task.autopilotGoalId || /^You are running \*?\*?Dream Mode/i.test(String(task.objective || '').trim())) return;
     this._advisorTasksSinceRun += 1;
     if (settings.mode === 'interject') {
       const events = this.store.getRecentEvents(taskId, 60);

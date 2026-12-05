@@ -183,21 +183,32 @@ export function collectAdvisorSignals({ store, runtime = null, focusTaskId = nul
       }
     }
 
-    // Mine user follow-up corrections (e.g. "always use ...", "never add ...")
-    for (const f of (task.followups || [])) {
-      const msg = String(f?.message || '').trim();
-      if (msg.length >= 12 && msg.length <= 420 && CORRECTION_SIGNAL_RE.test(msg)) {
-        corrections.push({ taskId: task.id, taskTitle: String(task.title || '').slice(0, 70), text: msg.slice(0, 240) });
-      }
-    }
+    const rawObjective = String(task.objective || '').trim();
+    const isInternalAutomatedTask = Boolean(
+      task.dreamCycle
+      || task.scheduleId
+      || task.autopilotGoalId
+      || /^You are running \*?\*?Dream Mode/i.test(rawObjective)
+      || /^\[?(?:Dream Mode|Cron|Autopilot|NorthStar)\b/i.test(String(task.title || '').trim())
+    );
 
-    // Track repeated prompt intents (first 5 normalized words) for /skill suggestions
-    const objNorm = String(task.objective || '').toLowerCase().replace(/[^a-z0-9\s]+/g, ' ').trim();
-    const words = objNorm.split(/\s+/).filter(Boolean);
-    if (words.length >= 5) {
-      const prefix = words.slice(0, 5).join(' ');
-      if (!objectivePrefixBuckets.has(prefix)) objectivePrefixBuckets.set(prefix, []);
-      objectivePrefixBuckets.get(prefix).push({ taskId: task.id, title: String(task.title || '').slice(0, 80), objective: String(task.objective || '').slice(0, 220) });
+    // Mine user follow-up corrections (e.g. "always use ...", "never add ...")
+    if (!isInternalAutomatedTask) {
+      for (const f of (task.followups || [])) {
+        const msg = String(f?.message || '').trim();
+        if (msg.length >= 12 && msg.length <= 420 && CORRECTION_SIGNAL_RE.test(msg)) {
+          corrections.push({ taskId: task.id, taskTitle: String(task.title || '').slice(0, 70), text: msg.slice(0, 240) });
+        }
+      }
+
+      // Track repeated user prompt intents (first 5 normalized words) for /skill suggestions
+      const objNorm = rawObjective.toLowerCase().replace(/[^a-z0-9\s]+/g, ' ').trim();
+      const words = objNorm.split(/\s+/).filter(Boolean);
+      if (words.length >= 5) {
+        const prefix = words.slice(0, 5).join(' ');
+        if (!objectivePrefixBuckets.has(prefix)) objectivePrefixBuckets.set(prefix, []);
+        objectivePrefixBuckets.get(prefix).push({ taskId: task.id, title: String(task.title || '').slice(0, 80), objective: rawObjective.slice(0, 220) });
+      }
     }
 
     if (retries >= 2 || refusals >= 1 || toolErrors >= 3) {
