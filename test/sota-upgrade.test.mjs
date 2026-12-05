@@ -664,12 +664,13 @@ test('Pass 3 Commit 1: Anthropic, OpenAI Responses & OpenAI Chat SSE streaming +
     assert.deepEqual(anthRes.calls, [{ id: 'toolu_1', name: 'repo.read', args: { path: 'app.mjs' } }]);
     assert.equal(anthRes.usage.input_tokens, 42);
     assert.equal(anthRes.usage.output_tokens, 19);
-    assert.deepEqual(anthDeltas, [
+    assert.deepEqual(anthDeltas.filter(d => d.type !== 'tool.drafting'), [
       { type: 'thinking', text: 'Check file ' },
       { type: 'thinking', text: 'first.' },
       { type: 'text', text: 'Reading ' },
       { type: 'text', text: 'app.mjs' }
     ]);
+    assert.ok(anthDeltas.some(d => d.type === 'tool.drafting' && d.name === 'repo.read'));
 
     // 2. Anthropic JSON fallback when server ignores stream:true
     globalThis.fetch = async () => new Response(JSON.stringify({
@@ -706,11 +707,12 @@ test('Pass 3 Commit 1: Anthropic, OpenAI Responses & OpenAI Chat SSE streaming +
     assert.equal(oaiRes.thinking, 'Step 1: inspect.');
     assert.deepEqual(oaiRes.calls, [{ id: 'call_42', name: 'repo.read', args: { path: 'src/index.mjs' } }]);
     assert.equal(oaiRes.usage.output_tokens, 21);
-    assert.deepEqual(respDeltas, [
+    assert.deepEqual(respDeltas.filter(d => d.type !== 'tool.drafting'), [
       { type: 'thinking', text: 'Step 1: ' },
       { type: 'thinking', text: 'inspect.' },
       { type: 'text', text: 'Opening file.' }
     ]);
+    assert.ok(respDeltas.some(d => d.type === 'tool.drafting' && d.name === 'repo.read'));
 
     // 4. OpenAI Responses JSON fallback
     globalThis.fetch = async () => new Response(JSON.stringify({

@@ -337,17 +337,9 @@ body.godmode-surge .app-header::after {
   82% { opacity: .92; }
   100% { opacity: 0; transform: translateX(100%); }
 }
-/* 4. Enhanced Streaming Caret + Live Token Velocity Footer */
+/* 4. Live Token Velocity Footer (blinking caret hidden for calmer streaming) */
 .stream-cursor {
-  display: inline-block;
-  height: 1.1em;
-  margin-left: 2px;
-  background: var(--signal, var(--violet));
-  vertical-align: text-bottom;
-  animation: cursorPulse .8s ease-in-out infinite;
-  width: 2.5px;
-  border-radius: 2px;
-  box-shadow: 0 0 8px color-mix(in srgb, var(--violet) 72%, transparent);
+  display: none;
 }
 .stream-live-foot {
   display: inline-flex;

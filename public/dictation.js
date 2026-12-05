@@ -323,10 +323,21 @@
       session.bar = null;
     }
     if (active !== session) return;
+    const formToSubmit = (!session.discarded && session.submitOnFinish && isSessionScopeValid(session))
+      ? session.submitOnFinish
+      : null;
+    session.submitOnFinish = null;
     session.button.setAttribute('aria-pressed', 'false');
     session.button.classList?.remove('is-recording');
     session.button.title = 'Dictate message (⌘⇧M)';
     active = null;
+    if (typeof renderComposer === 'function') renderComposer();
+    if (formToSubmit && session.input?.value?.trim()) {
+      setTimeout(() => {
+        if (typeof formToSubmit.requestSubmit === 'function') formToSubmit.requestSubmit();
+        else formToSubmit.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      }, 0);
+    }
   }
 
   function stop({ discard = false, immediate = false, preserveDomValue = false } = {}) {
@@ -342,6 +353,8 @@
     if (session.stopTimer) { typeof clearTimeout === 'function' && clearTimeout(session.stopTimer); session.stopTimer = null; }
 
     if (discard && isSessionScopeValid(session)) {
+      session.discarded = true;
+      session.submitOnFinish = null;
       session.writing = true;
       session.input.value = session.originalValue;
       try {
@@ -358,9 +371,10 @@
       if (native) {
         native.postMessage({ id: session.id, action: discard || immediate || preserveDomValue ? 'cancel' : 'stop' });
         if (!discard && !immediate && !preserveDomValue) {
-          updateBar(session, 'Finishing…');
+          updateBar(session, session.submitOnFinish ? 'Sending…' : 'Finishing…');
           if (typeof setTimeout === 'function') {
-            session.stopTimer = setTimeout(() => cleanupSession(session), 1000);
+            const waitMs = session.useWhisper ? 6000 : 1200;
+            session.stopTimer = setTimeout(() => cleanupSession(session), waitMs);
           } else {
             cleanupSession(session);
           }
@@ -578,8 +592,9 @@
       active = session;
       button.setAttribute('aria-pressed', 'true');
       button.classList?.add('is-recording');
-      button.title = 'Stop dictation (keeps text · Esc)';
+      button.title = 'Click again to stop dictation (keeps text · Esc)';
       session.bar = mountBar(session);
+      if (typeof renderComposer === 'function') renderComposer();
       updateBar(session, 'Listening · pause anytime');
       if (typeof setInterval === 'function') {
         session.clockTimer = setInterval(() => {
@@ -740,8 +755,24 @@
     }
   }, true);
 
-  document.addEventListener('submit', () => {
-    if (active) stop({ discard: false, immediate: true });
+  document.addEventListener('submit', (event) => {
+    if (!active) return;
+    const form = event.target;
+    const belongsToForm = Boolean(form && active.input?.closest?.('form') === form);
+    if (belongsToForm && native && !active.stopping) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      active.submitOnFinish = form;
+      stop({ discard: false, immediate: false });
+      return;
+    }
+    if (belongsToForm && native && active.stopping) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      active.submitOnFinish = form;
+      return;
+    }
+    stop({ discard: false, immediate: true });
   }, true);
 
   document.getElementById('tree-dialog')?.addEventListener('close', () => {

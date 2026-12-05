@@ -56,12 +56,73 @@ const READ_ONLY_SHELL_ALLOW_RULES = Object.freeze([
   Object.freeze({ tool: 'process.run', pattern: 'npm -v', action: 'allow', reason: 'Auto-allow npm version check' }),
 ]);
 
+export const TOOL_RISK_CLASS = Object.freeze({
+  // Read-only / inspection / local UI
+  'repo.list': 'read_only',
+  'repo.read': 'read_only',
+  'repo.search': 'read_only',
+  'repo.glob': 'read_only',
+  'repo.symbols': 'read_only',
+  'git.diff': 'read_only',
+  'git.log': 'read_only',
+  'check.run': 'read_only',
+  'task.history': 'read_only',
+  'task.todo': 'read_only',
+  'task.focus': 'read_only',
+  'ui.open': 'read_only',
+  'ui.ask': 'read_only',
+  'memory.search': 'read_only',
+  'mcp.list': 'read_only',
+  'process.logs': 'read_only',
+  'process.stop': 'read_only',
+  'browser.open': 'read_only',
+  'browser.snapshot': 'read_only',
+  'browser.screenshot': 'read_only',
+  'browser.close': 'read_only',
+  'autopilot.stop': 'read_only',
+  'task.schedule.cancel': 'read_only',
+  'agent.wait': 'read_only',
+  // Workspace / state mutations
+  'repo.write': 'workspace_mutation',
+  'repo.patch': 'workspace_mutation',
+  'repo.move': 'workspace_mutation',
+  'repo.delete': 'workspace_mutation',
+  'git.commit': 'workspace_mutation',
+  'artifact.render': 'workspace_mutation',
+  'memory.save': 'workspace_mutation',
+  'memory.delete': 'workspace_mutation',
+  'agent.adopt': 'workspace_mutation',
+  // External / execution / orchestration side effects
+  'process.run': 'external_side_effect',
+  'process.start': 'external_side_effect',
+  'mcp.call': 'external_side_effect',
+  'web.fetch': 'external_side_effect',
+  'web.search': 'external_side_effect',
+  'browser.act': 'external_side_effect',
+  'browser.eval': 'external_side_effect',
+  'autopilot.configure': 'external_side_effect',
+  'task.schedule': 'external_side_effect',
+  'agent.spawn': 'external_side_effect',
+  'agent.message': 'external_side_effect',
+  'workflow.run': 'external_side_effect',
+});
+
+export function toolRiskClass(toolName) {
+  return typeof toolName === 'string' && Object.hasOwn(TOOL_RISK_CLASS, toolName)
+    ? TOOL_RISK_CLASS[toolName]
+    : 'unknown';
+}
+
 export const DEFAULT_SAFE_PRESET = Object.freeze([
   Object.freeze({ tool: 'process.run', action: 'ask', reason: 'Confirm shell commands before execution' }),
   Object.freeze({ tool: 'process.start', action: 'ask', reason: 'Confirm background dev servers before starting' }),
   Object.freeze({ tool: 'mcp.call', action: 'ask', reason: 'Confirm MCP server tool calls' }),
   ...READ_ONLY_SHELL_ALLOW_RULES,
   Object.freeze({ tool: 'repo.delete', action: 'ask', reason: 'Confirm file deletions' }),
+  Object.freeze({ tool: 'git.commit', action: 'ask', reason: 'Confirm git commits' }),
+  Object.freeze({ tool: 'memory.delete', action: 'ask', reason: 'Confirm persistent memory deletions' }),
+  Object.freeze({ tool: 'artifact.render', action: 'ask', reason: 'Confirm artifact rendering to workspace files' }),
+  Object.freeze({ tool: 'artifact.render', pattern: '@artifacts/*', action: 'allow', reason: 'Allow isolated @artifacts/ rendering' }),
   Object.freeze({ tool: 'autopilot.configure', action: 'ask', reason: 'Confirm autonomous Conversation Autopilot activation' }),
   ...HARD_DENY_SHELL_RULES,
 ]);
@@ -88,6 +149,10 @@ export const STRICT_DEFAULT_PRESET = Object.freeze([
   Object.freeze({ tool: 'artifact.render', action: 'ask', reason: 'Confirm artifact rendering to workspace files' }),
   Object.freeze({ tool: 'artifact.render', pattern: '@artifacts/*', action: 'allow', reason: 'Allow isolated @artifacts/ rendering' }),
   Object.freeze({ tool: 'git.commit', action: 'ask', reason: 'Confirm git commits' }),
+  Object.freeze({ tool: 'memory.save', action: 'ask', reason: 'Confirm persistent memory writes' }),
+  Object.freeze({ tool: 'memory.delete', action: 'ask', reason: 'Confirm persistent memory deletions' }),
+  Object.freeze({ tool: 'browser.act', action: 'ask', reason: 'Confirm interactive browser actions' }),
+  Object.freeze({ tool: 'browser.eval', action: 'ask', reason: 'Confirm browser script evaluation' }),
   Object.freeze({ tool: 'process.run', action: 'ask', reason: 'Confirm shell commands' }),
   Object.freeze({ tool: 'process.start', action: 'ask', reason: 'Confirm background dev servers' }),
   Object.freeze({ tool: 'mcp.call', action: 'ask', reason: 'Confirm MCP server tool calls' }),
@@ -103,6 +168,9 @@ export const DONT_ASK_PRESET = Object.freeze([
   Object.freeze({ tool: 'artifact.render', action: 'deny', reason: 'Headless mode: deny workspace artifact writes automatically' }),
   Object.freeze({ tool: 'artifact.render', pattern: '@artifacts/*', action: 'allow', reason: 'Allow isolated @artifacts/ rendering' }),
   Object.freeze({ tool: 'git.commit', action: 'deny', reason: 'Headless mode: deny git commits automatically' }),
+  Object.freeze({ tool: 'memory.delete', action: 'deny', reason: 'Headless mode: deny persistent memory deletions automatically' }),
+  Object.freeze({ tool: 'browser.act', action: 'deny', reason: 'Headless mode: deny interactive browser actions automatically' }),
+  Object.freeze({ tool: 'browser.eval', action: 'deny', reason: 'Headless mode: deny browser script evaluation automatically' }),
   Object.freeze({ tool: 'autopilot.configure', action: 'deny', reason: 'Headless mode: deny autonomous Conversation Autopilot activation' }),
 ]);
 
@@ -422,18 +490,23 @@ function matchSemanticHardDeny(command, depth = 0) {
   return null;
 }
 
-/** Last-match-wins evaluation of permission rules. Defaults to { action: 'allow', rule: null }. */
+/** Last-match-wins evaluation of permission rules. Unknown tools fail closed (deny). */
 export function evaluatePermission(rules, toolName, args = {}) {
   const target = toolTarget(toolName, args);
+  const riskClass = toolRiskClass(toolName);
   const hasHardShellDeny = toolName === 'process.run' || toolName === 'process.start';
   if (!Array.isArray(rules) || !rules.length) {
     if (hasHardShellDeny) {
       const semanticReason = matchSemanticHardDeny(target);
       if (semanticReason) {
-        return { action: 'deny', rule: { tool: 'process.run', action: 'deny', reason: semanticReason }, target, reason: semanticReason };
+        return { action: 'deny', rule: { tool: 'process.run', action: 'deny', reason: semanticReason }, target, reason: semanticReason, riskClass };
       }
     }
-    return { action: 'allow', rule: null, target, reason: null };
+    if (riskClass === 'unknown') {
+      const unknownReason = `Unknown tool "${String(toolName || '')}" is denied by default.`;
+      return { action: 'deny', rule: { tool: String(toolName || ''), action: 'deny', reason: unknownReason }, target, reason: unknownReason, riskClass };
+    }
+    return { action: 'allow', rule: null, target, reason: null, riskClass };
   }
   // Always enforce semantic hard-deny shell invariants (rm -rf /, force-push, curl|sh) whenever process.run rules are evaluated,
   // even if a custom ruleset omits explicit deny rules for process.run.
@@ -464,15 +537,22 @@ export function evaluatePermission(rules, toolName, args = {}) {
   if (hasHardShellDeny && matched?.action !== 'deny') {
     const semanticReason = matchSemanticHardDeny(target);
     if (semanticReason) {
-      return { action: 'deny', rule: { tool: 'process.run', action: 'deny', reason: semanticReason }, target, reason: semanticReason };
+      return { action: 'deny', rule: { tool: 'process.run', action: 'deny', reason: semanticReason }, target, reason: semanticReason, riskClass };
     }
   }
-  if (!matched) return { action: 'allow', rule: null, target, reason: null };
+  if (!matched) {
+    if (riskClass === 'unknown') {
+      const unknownReason = `Unknown tool "${String(toolName || '')}" is denied by default.`;
+      return { action: 'deny', rule: { tool: String(toolName || ''), action: 'deny', reason: unknownReason }, target, reason: unknownReason, riskClass };
+    }
+    return { action: 'allow', rule: null, target, reason: null, riskClass };
+  }
   return {
     action: matched.action,
     rule: matched,
     target,
-    reason: matched.reason || null
+    reason: matched.reason || null,
+    riskClass,
   };
 }
 

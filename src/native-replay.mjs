@@ -4,11 +4,21 @@ function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
+const MAX_TOOL_RESULT_CHARS = 32768;
+const TOOL_RESULT_HEAD_CHARS = 24000;
+const TOOL_RESULT_TAIL_CHARS = 6000;
+
+function boundToolResultText(text) {
+  if (typeof text !== 'string' || text.length <= MAX_TOOL_RESULT_CHARS) return text;
+  const omitted = text.length - TOOL_RESULT_HEAD_CHARS - TOOL_RESULT_TAIL_CHARS;
+  return `${text.slice(0, TOOL_RESULT_HEAD_CHARS)}\n… [truncated ${omitted.toLocaleString()} chars of tool output — narrow query or read specific line range if needed] …\n${text.slice(-TOOL_RESULT_TAIL_CHARS)}`;
+}
+
 function serializeToolResult(event) {
   const result = event?.data?.result;
-  if (typeof result === 'string') return result;
+  if (typeof result === 'string') return boundToolResultText(result);
   if (result !== undefined && result !== null) {
-    try { return JSON.stringify(result); } catch { return '{"ok":true}'; }
+    try { return boundToolResultText(JSON.stringify(result)); } catch { return '{"ok":true}'; }
   }
   const ok = event?.data?.ok !== false && event?.data?.status !== 'failed';
   if (event?.data?.maskedSummary) {

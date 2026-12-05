@@ -382,8 +382,48 @@ document.addEventListener('click', (event) => {
   }
   const openFileBtn = event.target.closest('[data-open-workspace-file]');
   if (openFileBtn && selectedId) {
-    const filePath = openFileBtn.dataset.openWorkspaceFile;
+    let rawPath = String(openFileBtn.dataset.openWorkspaceFile || '').replace(/^\.\//, '');
+    try { if (/%[0-9A-Fa-f]{2}/.test(rawPath)) rawPath = decodeURIComponent(rawPath); } catch {}
     const lineNum = Number(openFileBtn.dataset.openWorkspaceLine || 0);
+    const wsSet = new Set(Array.isArray(selectedData?.files) ? selectedData.files.map(f => f.path) : []);
+    for (const ev of (selectedData?.events || [])) {
+      if (ev?.type === 'tool.completed' && ev.data) {
+        const r = ev.data.result || {};
+        const a = ev.data.args || {};
+        for (const p of [r.path, r.pdfPath, r.previewPath, r.artifactPath, r.entry, a.path, a.outputPath]) {
+          if (typeof p === 'string' && p.trim()) wsSet.add(p.trim().replace(/^\.\//, ''));
+        }
+      }
+    }
+    const wsFiles = [...wsSet];
+    const resolveClickPath = (p) => {
+      if (!p) return '';
+      if (wsSet.has(p)) return p;
+      const noAt = p.replace(/^@/, '');
+      if (wsSet.has(noAt)) return noAt;
+      if (wsSet.has(`@${noAt}`)) return `@${noAt}`;
+      if (wsSet.has(`@artifacts/${noAt}`)) return `@artifacts/${noAt}`;
+      if (wsSet.has(`artifacts/${noAt}`)) return `artifacts/${noAt}`;
+      // Handle absolute paths (e.g. file:///.../artifacts/deck.html) by matching workspace suffix
+      const norm = p.replace(/^\/+/, '');
+      for (const candidate of wsFiles) {
+        const cNoAt = candidate.replace(/^@/, '');
+        if (norm.endsWith(`/${cNoAt}`) || norm === cNoAt) return candidate;
+      }
+      const base = noAt.split('/').pop();
+      if (base && base.includes('.')) {
+        const tailMatches = wsFiles.filter(f => f === base || f.endsWith(`/${base}`));
+        if (tailMatches.length === 1) return tailMatches[0];
+      }
+      return p;
+    };
+    const filePath = resolveClickPath(rawPath);
+    const isPreviewable = /\.(?:html?|svg|pdf|png|jpe?g|webp|gif|md|markdown)$/i.test(filePath);
+    if (isPreviewable && !(Number.isInteger(lineNum) && lineNum > 0) && typeof openLivePreview === 'function') {
+      const label = filePath.split('/').pop() || filePath;
+      openLivePreview({ taskId: selectedId, entry: filePath, title: label });
+      return;
+    }
     fileSelections.set(selectedId, filePath);
     if (Number.isInteger(lineNum) && lineNum > 0) {
       const page = Math.floor((lineNum - 1) / 300);

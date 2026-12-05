@@ -7,7 +7,7 @@ import { revalidateTaskSandboxRoots, resolveTaskTargetRoot } from './workspace-g
 
 const fault = (code, message) => Object.assign(new Error(message), { code });
 const sbQuote = value => JSON.stringify(value);
-export const RUNNER_LIMITS = Object.freeze({ maxTimeoutMs: 120000, defaultTimeoutMs: 30000, maxOutputBytes: 65536, maxCommandChars: 16000 });
+export const RUNNER_LIMITS = Object.freeze({ maxTimeoutMs: 120000, maxCheckTimeoutMs: 300000, defaultTimeoutMs: 30000, maxOutputBytes: 65536, maxCommandChars: 16000 });
 export const shellQuote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 
 export function isSandboxSupportedPlatform(platform = process.platform) {
@@ -391,8 +391,12 @@ export function validateChecks(checks = []) {
   if (!Array.isArray(checks) || checks.length > 8) throw fault('INVALID_CHECKS', 'Configure at most eight checks.');
   const names = new Set();
   return checks.map(check => {
-    if (!check || typeof check !== 'object' || Array.isArray(check) || Object.keys(check).some(key => !['name', 'command'].includes(key)) || typeof check.name !== 'string' || !check.name.trim() || check.name.length > 100 || typeof check.command !== 'string' || !check.command.trim() || check.command.length > RUNNER_LIMITS.maxCommandChars || check.command.includes('\0') || names.has(check.name)) throw fault('INVALID_CHECKS', 'Each check needs a unique name (1–100 characters) and a nonempty command (up to 16000 characters).');
-    names.add(check.name); return { name: check.name, command: check.command };
+    if (!check || typeof check !== 'object' || Array.isArray(check) || Object.keys(check).some(key => !['name', 'command', 'timeoutMs'].includes(key)) || typeof check.name !== 'string' || !check.name.trim() || check.name.length > 100 || typeof check.command !== 'string' || !check.command.trim() || check.command.length > RUNNER_LIMITS.maxCommandChars || check.command.includes('\0') || names.has(check.name)) throw fault('INVALID_CHECKS', 'Each check needs a unique name (1–100 characters) and a nonempty command (up to 16000 characters).');
+    if (check.timeoutMs !== undefined && (!Number.isInteger(check.timeoutMs) || check.timeoutMs < 100 || check.timeoutMs > RUNNER_LIMITS.maxCheckTimeoutMs)) {
+      throw fault('INVALID_CHECKS', `Check timeoutMs must be an integer between 100 and ${RUNNER_LIMITS.maxCheckTimeoutMs} ms.`);
+    }
+    names.add(check.name);
+    return { name: check.name, command: check.command, ...(check.timeoutMs !== undefined ? { timeoutMs: check.timeoutMs } : {}) };
   });
 }
 
@@ -930,7 +934,8 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       }
       if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
       const runArgs = bwrapCommandArgs({ ...common, command });
-      const result = await spawnBounded(bwrap, runArgs, { cwd: directory, env, timeoutMs: Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs), signal, onOutput, sampleDescendants: false });
+      const effectiveRunTimeout = maxTimeoutOverrideMs ? Math.min(timeoutMs ?? grant.timeoutMs, effectiveMaxTimeoutMs) : Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs);
+      const result = await spawnBounded(bwrap, runArgs, { cwd: directory, env, timeoutMs: effectiveRunTimeout, signal, onOutput, sampleDescendants: false });
       return { ...result, executionBoundary: executionBoundaryForPlatform('linux', { readOnly: workspaceReadOnly }), network: effectiveNetwork, lifecycleBoundary: 'linux-pid-namespace-die-with-parent' };
       } finally {
         for (const ph of heldPlaceholders) {
@@ -963,7 +968,8 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       verifiedSandboxProbes.add(macProbeKey);
     }
     if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
-    const result = await spawnBounded('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], { cwd: directory, env, timeoutMs: Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs), signal, onOutput });
+    const effectiveRunTimeout = maxTimeoutOverrideMs ? Math.min(timeoutMs ?? grant.timeoutMs, effectiveMaxTimeoutMs) : Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs);
+    const result = await spawnBounded('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], { cwd: directory, env, timeoutMs: effectiveRunTimeout, signal, onOutput });
     return { ...result, executionBoundary: executionBoundaryForPlatform('darwin', { readOnly: workspaceReadOnly }), network: effectiveNetwork, lifecycleBoundary: 'experimental-foreground-best-effort-descendant-cleanup' };
   } finally {
     // Restore permissions on chmod 0000 sentinels before recursive cleanup.

@@ -507,9 +507,16 @@
   overflow: hidden;
   white-space: nowrap;
   color: var(--muted);
-  font-size: .72rem;
-  margin-left: 2px;
+  font-size: .74rem;
+  line-height: 1;
+  margin-left: 0;
+  transform: translateY(0.5px);
   transition: opacity 140ms ease, max-width 160ms ease;
+}
+.thinking-block > .thinking-summary > .thinking-meta {
+  font-size: .74rem;
+  line-height: 1;
+  transform: translateY(0.5px);
 }
 .thinking-summary:hover .thinking-hover-hint,
 .thinking-summary:focus-visible .thinking-hover-hint {
@@ -2100,7 +2107,8 @@ body[data-app-mode="godmode"] #composer-permissions {
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-icon,
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-label,
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-dots,
-#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta {
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta,
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-hover-hint {
   display: inline-flex;
   align-items: center;
   height: 100%;
@@ -2108,9 +2116,11 @@ body[data-app-mode="godmode"] #composer-permissions {
   margin-left: 0;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-dots {
-  transform: translateY(-1px);
+  transform: translateY(2.5px);
 }
-#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta {
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta,
+#live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-hover-hint {
+  font-size: .74rem;
   transform: translateY(0.5px);
   font-variant-numeric: tabular-nums;
   flex: 0 0 auto;
@@ -2120,14 +2130,15 @@ body[data-app-mode="godmode"] #composer-permissions {
   flex: 0 1 auto;
   min-width: 0;
   max-width: min(360px, 42vw);
+  height: 36px;
+  line-height: 36px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-secondary);
-  font-size: .76rem;
+  font-size: .74rem;
   font-weight: 450;
   opacity: .84;
-  line-height: 1;
   transform: translateY(0.5px);
 }
 .thinking-live-headline::before {
@@ -2220,7 +2231,7 @@ details[open] > .thinking-summary .thinking-live-headline {
   display: none;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary .thinking-meta {
-  margin-left: 2px;
+  margin-left: 0;
 }
 
 /* 2. Quiet "While working" composer bar */
@@ -2251,6 +2262,66 @@ details[open] > .thinking-summary .thinking-live-headline {
   color: var(--text);
 }
 
+/* Permission preset risk-tier badges */
+.settings-modal .permission-presets {
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+}
+.perm-preset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  width: 100%;
+}
+.perm-preset-head strong {
+  min-width: 0;
+  line-height: 1.25;
+}
+.settings-modal .permission-preset-card .perm-risk-badge,
+.permission-preset-card .perm-risk-badge {
+  flex: 0 0 auto;
+  margin-top: 0;
+  font-size: .66rem;
+  font-weight: 600;
+  letter-spacing: .02em;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.settings-modal .permission-preset-card .perm-risk-badge.risk-high,
+.permission-preset-card .perm-risk-badge.risk-high {
+  color: var(--red, #f87171);
+  border-color: color-mix(in srgb, var(--red, #f87171) 42%, var(--line));
+  background: color-mix(in srgb, var(--red, #f87171) 12%, transparent);
+}
+.settings-modal .permission-preset-card .perm-risk-badge.risk-elevated,
+.permission-preset-card .perm-risk-badge.risk-elevated {
+  color: var(--amber, #f59e0b);
+  border-color: color-mix(in srgb, var(--amber, #f59e0b) 42%, var(--line));
+  background: color-mix(in srgb, var(--amber, #f59e0b) 12%, transparent);
+}
+.settings-modal .permission-preset-card .perm-risk-badge.risk-moderate,
+.permission-preset-card .perm-risk-badge.risk-moderate {
+  color: var(--text-secondary);
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--text-secondary) 8%, transparent);
+}
+.settings-modal .permission-preset-card .perm-risk-badge.risk-balanced,
+.permission-preset-card .perm-risk-badge.risk-balanced {
+  color: var(--signal, #4ade80);
+  border-color: color-mix(in srgb, var(--signal, #4ade80) 36%, var(--line));
+  background: color-mix(in srgb, var(--signal, #4ade80) 10%, transparent);
+}
+.settings-modal .permission-preset-card .perm-risk-badge.risk-strict,
+.permission-preset-card .perm-risk-badge.risk-strict {
+  color: var(--signal, #4ade80);
+  border-color: color-mix(in srgb, var(--signal, #4ade80) 52%, var(--line));
+  background: color-mix(in srgb, var(--signal, #4ade80) 16%, transparent);
+}
+
 /* 3. Work-group tool summary rail: whisper-quiet when collapsed */
 .work-group-rail:not([open]) {
   border-color: transparent;
@@ -2260,4 +2331,56 @@ details[open] > .thinking-summary .thinking-live-headline {
 .work-group-rail[open] {
   border-color: var(--line-subtle);
   background: color-mix(in srgb, var(--panel-soft) 58%, transparent);
+}
+
+/* Live file-drafting clickable rail + streaming side view */
+.live-work-head[data-watch-draft="1"] {
+  cursor: pointer;
+}
+.live-work-head[data-watch-draft="1"] .activity-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.draft-watch-hint {
+  opacity: 0;
+  max-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: .74rem;
+  font-weight: 450;
+  line-height: 1;
+  transform: translateY(0.5px);
+  transition: opacity 140ms ease, max-width 160ms ease;
+}
+.live-work-head[data-watch-draft="1"]:hover .draft-watch-hint,
+.live-work-head[data-watch-draft="1"]:focus-within .draft-watch-hint {
+  opacity: .85;
+  max-width: 120px;
+}
+.artifact-code-view.is-live-draft {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.artifact-draft-pre {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 14px 16px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: .78rem;
+  line-height: 1.55;
+  color: var(--text);
+  background: transparent;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.artifact-draft-meta {
+  font-variant-numeric: tabular-nums;
 }

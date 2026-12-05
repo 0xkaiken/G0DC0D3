@@ -3,7 +3,7 @@ import { snapshotWorkspace } from './broker.mjs';
 import { getFixture } from '../fixtures/index.mjs';
 import { promises as fs } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
-import { executionBoundaryForPlatform, runCommand, runReadOnlyWorker, validateChecks } from './runner.mjs';
+import { executionBoundaryForPlatform, RUNNER_LIMITS, runCommand, runReadOnlyWorker, validateChecks } from './runner.mjs';
 export { snapshotWorkspace } from './broker.mjs';
 
 const worker = fileURLToPath(new URL('./probe-worker.mjs', import.meta.url));
@@ -28,7 +28,7 @@ export async function evaluateTask(task, { signal, timeoutMs = 10000, privacy = 
         if (signal?.aborted) throw Object.assign(new Error('Evaluation cancelled.'), { code: 'EVALUATION_CANCELLED' });
         // Each check receives the owner command grant. The controller bounds
         // the aggregate sequence separately, including sandbox setup/drain.
-        const result = await runCommand(task, { command: check.command }, { signal, privacy });
+        const result = await runCommand(task, { command: check.command, ...(check.timeoutMs !== undefined ? { timeoutMs: check.timeoutMs } : {}) }, { signal, privacy, maxTimeoutOverrideMs: RUNNER_LIMITS.maxCheckTimeoutMs });
         const checkStatus = result.cancelled || result.timedOut || result.detachedObserved || result.drainUncertain ? 'unknown' : result.exitCode === 0 ? 'pass' : 'fail';
         checks.push({ name: check.name, status: checkStatus, detail: checkStatus === 'pass' ? 'Owner-configured command exited successfully; coverage is limited to this command.' : `Command exit ${result.exitCode}; timeout=${result.timedOut}; cancelled=${result.cancelled}; output truncated=${result.truncated}; detached=${result.detachedObserved}.`, command: check.command, ...result });
         if (result.cancelled || result.detachedObserved || result.drainUncertain) break;

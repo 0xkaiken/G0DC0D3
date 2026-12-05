@@ -67,6 +67,17 @@ export function decisionSchema(tools = canonicalTools) {
   };
 }
 
+function parseToolArgsJson(raw) {
+  if (typeof raw !== 'string') return raw ?? {};
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  try { return JSON.parse(trimmed); } catch {}
+  // Salvage harmless local-model quirks: surrounding code fences or trailing commas before } / ].
+  const unfenced = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  const noTrailingComma = unfenced.replace(/,\s*([}\]])/g, '$1');
+  return JSON.parse(noTrailingComma);
+}
+
 function normalizeCalls(calls, aliases, tools = canonicalTools) {
   assertToolCallBatch(calls);
   const seen = new Set();
@@ -75,7 +86,7 @@ function normalizeCalls(calls, aliases, tools = canonicalTools) {
     const name=aliases.reverse.get(call.name)||call.name;
     if (!tools.some(t=>t.name===name)) throw Object.assign(new Error(`Unknown or unadvertised tool ${call.name}`),{code:'tool_protocol'});
     let args;
-    try { args=typeof call.arguments==='string'?(call.arguments.trim()?JSON.parse(call.arguments):{}):(call.arguments??call.args??{}); }
+    try { args=typeof call.arguments==='string'?parseToolArgsJson(call.arguments):(call.arguments??call.args??{}); }
     catch { throw Object.assign(new Error('Tool arguments must be valid JSON'), { code: 'tool_protocol' }); }
     if (!args || typeof args!=='object' || Array.isArray(args)) throw Object.assign(new Error('Tool arguments must be an object'),{code:'tool_protocol'});
     const id=call.id||randomUUID();
@@ -207,13 +218,16 @@ const clampMaxTokensToContextWindow = (body, contextWindow, protocol) => {
   const remaining = Math.max(512, ctxWin - estPromptTokens - 256);
   if (curMax > remaining) body[field] = remaining;
 };
-const LOCAL_PLAIN_CHAT_TOOLS = new Set([
+const LOCAL_PLAIN_CHAT_CORE_TOOLS = new Set([
   'repo.read', 'repo.write', 'repo.list',
   'ui.open', 'artifact.render',
   'web.search', 'web.fetch',
-  'browser.open', 'browser.act', 'browser.snapshot', 'browser.screenshot', 'browser.close',
   'process.run',
 ]);
+const LOCAL_PLAIN_CHAT_BROWSER_TOOLS = new Set([
+  'browser.open', 'browser.act', 'browser.snapshot', 'browser.screenshot', 'browser.close',
+]);
+const LOCAL_BROWSER_GROUP_RE = /\b(?:https?:\/\/|localhost|127\.0\.0\.1|browser|website|webpage|web\s*app|browse|click|login|sign\s*in|navigate|scrape|dom)\b/i;
 const CORE_PROJECT_TOOLS = new Set([
   'repo.list', 'repo.glob', 'repo.search', 'repo.symbols', 'repo.read', 'repo.patch', 'repo.write', 'repo.delete', 'repo.move',
   'git.diff', 'git.log', 'process.run', 'check.run', 'task.todo', 'ui.open', 'artifact.render', 'memory.search', 'memory.save',
@@ -231,14 +245,16 @@ export function selectProgressiveTools(rawTools, context, { tier = 'standard' } 
     && task.workspaceKind === 'conversation'
     && !task.sourcePath
     && (!Array.isArray(context.files) || context.files.length === 0);
-  if (isPlainLocalChat) return rawTools.filter(t => LOCAL_PLAIN_CHAT_TOOLS.has(t.name));
-
   const intentText = [task.objective || '', ...(Array.isArray(task.followups) ? task.followups.map(f => f?.message || '') : [])].join('\n');
   const usedTools = new Set(
     (Array.isArray(context.history) ? context.history : [])
       .map(e => e?.data?.name || e?.data?.tool)
       .filter(Boolean),
   );
+  if (isPlainLocalChat) {
+    const needLocalBrowser = LOCAL_BROWSER_GROUP_RE.test(intentText) || [...usedTools].some(n => String(n).startsWith('browser.'));
+    return rawTools.filter(t => LOCAL_PLAIN_CHAT_CORE_TOOLS.has(t.name) || (needLocalBrowser && LOCAL_PLAIN_CHAT_BROWSER_TOOLS.has(t.name)));
+  }
   const needBrowser = BROWSER_GROUP_RE.test(intentText) || [...usedTools].some(n => String(n).startsWith('browser.'));
   const needDaemon = DAEMON_GROUP_RE.test(intentText) || usedTools.has('process.start');
   const needOrch = ORCHESTRATION_GROUP_RE.test(intentText) || [...usedTools].some(n => /^(?:agent\.|workflow\.|autopilot\.|task\.schedule|ui\.ask)/.test(String(n)));
@@ -441,7 +457,8 @@ function outputProfile(requestProfile, initial, maximum) {
     || ![Object.prototype, null].includes(Object.getPrototypeOf(requestProfile))
     || Reflect.ownKeys(requestProfile).some(key => key !== 'maxOutputTokens' && key !== 'reasoningCap')) throw invalid();
   const maxOutputTokens = Object.hasOwn(requestProfile, 'maxOutputTokens') ? requestProfile.maxOutputTokens : initial;
-  if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < initial || maxOutputTokens > maximum) throw invalid();
+  const minAllowed = Math.min(512, initial);
+  if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < minAllowed || maxOutputTokens > maximum) throw invalid();
   const reasoningCap = Object.hasOwn(requestProfile, 'reasoningCap') ? requestProfile.reasoningCap : undefined;
   if (reasoningCap !== undefined && !['medium', 'low'].includes(reasoningCap)) throw invalid();
   return Object.freeze({ maxOutputTokens, ...(reasoningCap ? { reasoningCap } : {}) });
@@ -1689,16 +1706,28 @@ export class HttpProvider {
       delete body.max_tokens;
     }
     const taskEffort = String(context.task?.effort || 'medium').toLowerCase();
-    const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|gemini[-_.]?(?:2\.5|3|4)|glm[-_.]?5|qwen[-_.]?[34]|kimi[-_.]?k2|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
+    const isReasoningModel = Boolean(this.modelMetadata?.supportsReasoning) || /(?:o1|o3|o4|gpt-5|gpt-6|claude[-_.]?(?:3[.-]7|4)|gemini[-_.]?(?:2\.5|3|4)|glm[-_.]?5|qwen[-_.]?[34]|kimi[-_.]?k2|deepseek-r1|qwq|thinking|reasoning)/i.test(String(this.model || ''));
     const supportsXhigh = /(?:gpt-5\.[234]|gpt-6)/i.test(String(this.model || ''));
     if (this.protocol === 'openai-responses' && context.task?.id && !privacy?.ephemeralSession && !privacy?.strictZdr) {
       body.prompt_cache_key = `g0d:${String(context.task.id).slice(0, 48)}`;
+    }
+    if (this.tier === 'local' && this.protocol === 'openai-chat' && !privacy?.ephemeralSession && !privacy?.strictZdr) {
+      body.cache_prompt = true;
     }
     if (isReasoningModel) {
       const baseApiEffort = taskEffort === 'fast' ? 'low' : taskEffort === 'max' ? (supportsXhigh ? 'xhigh' : 'high') : taskEffort === 'high' ? 'high' : 'medium';
       const apiEffort = profile.reasoningCap === 'low' ? 'low' : profile.reasoningCap === 'medium' ? 'medium' : baseApiEffort;
       if (this.protocol === 'openai-responses' && !body.reasoning) {
         body.reasoning = { effort: apiEffort, summary: 'auto' };
+      } else if (this.protocol === 'anthropic' && !body.thinking && (taskEffort === 'high' || taskEffort === 'max') && !prefillMeta?.rawPrefill && maxOutputTokens >= 4096) {
+        const budget = taskEffort === 'max'
+          ? Math.min(24576, Math.floor(maxOutputTokens * 0.6))
+          : Math.min(8192, Math.floor(maxOutputTokens * 0.4));
+        if (budget >= 1024) {
+          body.thinking = { type: 'enabled', budget_tokens: budget };
+          delete body.temperature;
+          delete body.top_p;
+        }
       } else if (this.protocol === 'openai-chat') {
         const isDirectGemini34 = /generativelanguage\.googleapis\.com/i.test(this.baseUrl) && /gemini[-_.]?(?:3|4)/i.test(String(this.model || ''));
         if (isDirectGemini34) {
@@ -1706,8 +1735,18 @@ export class HttpProvider {
           body.extra_body = { ...(body.extra_body || {}), google: { ...(body.extra_body?.google || {}), thinking_config: { include_thoughts: true, thinking_level: gLevel } } };
         } else if (this.tier === 'local' && taskEffort === 'fast') {
           body.chat_template_kwargs = { ...(body.chat_template_kwargs || {}), enable_thinking: false };
-          body.enable_thinking = false;
-          if (!body.reasoning_effort) body.reasoning_effort = 'none';
+          body.reasoning_budget = 0;
+          // Positive integer required for mlx_vlm/SGLang AND omit top-level enable_thinking: false:
+          // in mlx_vlm, ThinkingBudgetCriteria initializes `in_thinking = enable_thinking and prompt_preopens_thinking`,
+          // so sending enable_thinking:false disables the token counter on templates that pre-open <think>.
+          body.thinking_budget = 128;
+        } else if (this.tier === 'local' && taskEffort === 'medium') {
+          body.reasoning_budget = 2048;
+          body.thinking_budget = 2048;
+        } else if (this.tier === 'local' && taskEffort === 'high') {
+          body.reasoning_budget = 8192;
+          body.thinking_budget = 8192;
+          if (!body.reasoning_effort) body.reasoning_effort = 'high';
         } else if (apiEffort !== 'medium' && !body.reasoning_effort) {
           body.reasoning_effort = apiEffort === 'xhigh' ? 'high' : apiEffort;
         }
@@ -1730,15 +1769,20 @@ export class HttpProvider {
       extraSecrets: turnSecrets,
     });
     onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false, taskId: context?.task?.id || null, requestSnapshot });
-    const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
+    const baseTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
+    const effectiveTimeoutMs = (this.tier === 'local' && taskEffort === 'fast') ? Math.min(baseTimeoutMs, 300_000) : baseTimeoutMs;
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
-    // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body/chat_template_kwargs/enable_thinking/none was rejected.
-    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_effort === 'none')) {
+    // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body/chat_template_kwargs/enable_thinking/reasoning_budget was rejected.
+    if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.thinking || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_effort === 'none')) {
       await response.body?.cancel?.().catch(() => {});
       const softBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
+      delete softBody.thinking;
       delete softBody.chat_template_kwargs;
       delete softBody.enable_thinking;
+      delete softBody.reasoning_budget;
+      delete softBody.thinking_budget;
+      delete softBody.cache_prompt;
       if (softBody.reasoning_effort === 'none') softBody.reasoning_effort = 'low';
       if (softBody.reasoning) {
         softBody.reasoning = { effort: softBody.reasoning.effort === 'xhigh' ? 'high' : softBody.reasoning.effort };
@@ -1752,14 +1796,18 @@ export class HttpProvider {
     }
     // Stage-2 defensive HTTP 400 fallback: strip all injected reasoning/cache/stream/prefill/sampling params
     // and fall back from native multi-turn replay to portable JSON handoff if an upstream proxy rejected it.
-    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
+    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.thinking || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.thinking_budget !== undefined || body.cache_prompt !== undefined || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
       let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.reasoning_effort;
       delete retryBody.reasoning;
+      delete retryBody.thinking;
       delete retryBody.extra_body;
       delete retryBody.chat_template_kwargs;
       delete retryBody.enable_thinking;
+      delete retryBody.reasoning_budget;
+      delete retryBody.thinking_budget;
+      delete retryBody.cache_prompt;
       delete retryBody.prompt_cache_key;
       delete retryBody.stream_options;
       if (buildPortablePayload) {
@@ -1782,6 +1830,53 @@ export class HttpProvider {
       let text='',thinking='',refusal=false,incomplete=false,outputLimited=false,usage=null,modelId=this.model,lineBuf='',bytes=0,currentEvent='',streamError=null;
       let calls=[];
       const decoder=new TextDecoder();
+      let lastDraftEmitAt=0;
+      const extractDraftTarget=(raw)=>{
+        if(typeof raw!=='string'||raw.length<6)return '';
+        const m=raw.slice(0,500).match(/"(?:path|command|query|url)"\s*:\s*"([^"\\]{1,120})/);
+        return m?m[1]:'';
+      };
+      const extractDraftPreview=(raw)=>{
+        if(typeof raw!=='string'||!raw)return '';
+        const m=raw.match(/"(?:content|new_text|patch|code|html|command)"\s*:\s*"/);
+        if(!m)return raw.slice(-24000);
+        let out='';
+        let i=m.index+m[0].length;
+        const n=raw.length;
+        while(i<n){
+          const ch=raw[i];
+          if(ch==='"')break;
+          if(ch==='\\'){
+            if(i+1>=n)break;
+            const nx=raw[i+1];
+            if(nx==='n'){out+='\n';i+=2;}
+            else if(nx==='r'){out+='\r';i+=2;}
+            else if(nx==='t'){out+='\t';i+=2;}
+            else if(nx==='"'||nx==='\\'||nx==='/'){out+=nx;i+=2;}
+            else if(nx==='u'&&i+5<n){
+              const hex=raw.slice(i+2,i+6);
+              const code=parseInt(hex,16);
+              out+=Number.isNaN(code)?raw.slice(i,i+6):String.fromCharCode(code);
+              i+=6;
+            } else {
+              if(nx==='u')break;
+              out+=nx;i+=2;
+            }
+          } else {
+            out+=ch;i++;
+          }
+        }
+        return out.length>24000?out.slice(-24000):out;
+      };
+      const emitDraftProgress=(rawName,rawArgs)=>{
+        if(!rawName||typeof onDelta!=='function')return;
+        const now=Date.now();
+        if(lastDraftEmitAt!==0&&now-lastDraftEmitAt<280)return;
+        lastDraftEmitAt=now;
+        const canonName=aliases.reverse.get(rawName)||rawName;
+        const str=typeof rawArgs==='string'?rawArgs:'';
+        try { onDelta({type:'tool.drafting',name:canonName,chars:str.length,target:extractDraftTarget(str),preview:extractDraftPreview(str)}); } catch {}
+      };
       if(this.protocol==='anthropic') {
         let stopReason=null,messageStopped=false;
         const blocks=new Map();
@@ -1811,7 +1906,9 @@ export class HttpProvider {
             else if(d.type==='thinking_delta'&&typeof d.thinking==='string'&&d.thinking){thinking=appendThinking(thinking,d.thinking);try{onDelta({type:'thinking',text:d.thinking});}catch{}}
             else if(d.type==='input_json_delta'&&typeof d.partial_json==='string') {
               if(!blocks.has(idx))blocks.set(idx,{type:'tool_use',id:'',name:'',inputJson:'',inputObj:null});
-              blocks.get(idx).inputJson+=d.partial_json;
+              const blk=blocks.get(idx);
+              blk.inputJson+=d.partial_json;
+              emitDraftProgress(blk.name,blk.inputJson);
             }
           } else if(type==='message_stop') {
             messageStopped=true;
@@ -1886,6 +1983,7 @@ export class HttpProvider {
           } else if(type==='response.function_call_arguments.delta') {
             const entry=getFnCall(parsed.item_id,parsed.output_index);
             if(typeof parsed.delta==='string')entry.arguments+=parsed.delta;
+            emitDraftProgress(entry.name,entry.arguments);
           } else if(type==='response.function_call_arguments.done') {
             const entry=getFnCall(parsed.item_id,parsed.output_index);
             if(typeof parsed.arguments==='string')entry.arguments=parsed.arguments;
@@ -2027,6 +2125,7 @@ export class HttpProvider {
             }
             if(tc.function?.name)a.name+=tc.function.name;
             if(tc.function?.arguments!=null)a.arguments+=typeof tc.function.arguments==='string'?tc.function.arguments:JSON.stringify(tc.function.arguments);
+            emitDraftProgress(a.name,a.arguments);
           }
         };
         for await(const chunk of iterateWithIdleTimeout(response.body)) {
@@ -2070,7 +2169,16 @@ export class HttpProvider {
         return {type:'message',text:partialStreamText,finish:'length',...meta};
       }
       if(incomplete)return {type:'error',code:outputLimited?'output_limit':'provider_incomplete',message:outputLimited&&thinking&&!calls.length?'Provider spent its output token limit on internal reasoning before returning visible text.':'Provider output was incomplete; no tool calls from this response were executed.',retryable:true,...(outputLimited&&thinking&&!calls.length?{exhaustedReasoning:true}:{}),...meta};
-      if(!calls.length&&!text.trim())throw Object.assign(new Error('Provider returned no text or complete tool calls'),{code:'tool_protocol'});
+      if(!calls.length&&!text.trim()) {
+        if (thinking && tools.length && this.tier === 'local') {
+          const salvagedFromThink = extractTextToolCalls(thinking, aliases, tools);
+          if (salvagedFromThink.length) return { type: 'tool', calls: salvagedFromThink, ...meta };
+        }
+        if (thinking && thinking.trim()) {
+          return { type: 'error', code: 'output_limit', exhaustedReasoning: true, retryable: true, message: 'Provider stopped after internal reasoning without returning visible text or tool calls.', ...meta };
+        }
+        throw Object.assign(new Error('Provider returned no text or complete tool calls'),{code:'tool_protocol'});
+      }
       if (!calls.length && tools.length && this.tier === 'local') {
         const extractedCalls = extractTextToolCalls(text, aliases, tools);
         if (extractedCalls.length) return { type: 'tool', calls: extractedCalls, ...meta };

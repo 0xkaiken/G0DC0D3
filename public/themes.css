@@ -235,8 +235,6 @@ html[data-theme-animated="true"] .welcome:not(:has(.welcome-dash-grid:not(.hidde
 }
 :root[data-theme-skin="nocturne"] .inline-file-link {
   color: #d6b6c4;
-  border-color: rgba(138, 43, 66, 0.46);
-  background: rgba(74, 22, 38, 0.34);
 }
 :root[data-theme-skin="nocturne"] .composer-send:not(:disabled):not(.is-stop-mode) {
   background: linear-gradient(135deg, #6e1c32 0%, #3b1e4d 100%);

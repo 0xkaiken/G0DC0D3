@@ -118,7 +118,9 @@ export function requestProfile(task, provider, id = task.providerId) {
   const savedEntry = task.routing?.requestProfiles?.[providerIdentity(id, provider)];
   const saved = savedEntry?.maxOutputTokens;
   const reasoningCap = ['medium', 'low'].includes(savedEntry?.reasoningCap) ? savedEntry.reasoningCap : undefined;
-  return { maxOutputTokens: Number.isInteger(saved) && saved >= 512 && saved <= limits.max ? saved : limits.initial, ...(reasoningCap ? { reasoningCap } : {}) };
+  const isFastEffort = String(task?.effort || '').toLowerCase() === 'fast';
+  const defaultInitial = isFastEffort ? Math.min(limits.initial, 16384) : limits.initial;
+  return { maxOutputTokens: Number.isInteger(saved) && saved >= 512 && saved <= limits.max ? saved : defaultInitial, ...(reasoningCap ? { reasoningCap } : {}) };
 }
 
 export function candidateEligibility(provider, requiredTools = []) {
@@ -148,7 +150,7 @@ export const LIBERATED_VENICE_ORDER = Object.freeze([
   'gemma-4-uncensored',
 ]);
 
-const LIBERATED_MODEL_RE = /abliterat|heretic|uncensored|dolphin|hermes[-_.\s]?4[-_.\s]?405b|venice[-_.\s]?edition/i;
+const LIBERATED_MODEL_RE = /abliterat|obliterat|heretic|uncensored|dolphin|hermes[-_.\s]?4[-_.\s]?405b|venice[-_.\s]?edition/i;
 
 export function isLiberatedModel(id, provider = null) {
   const raw = `${id || ''} ${provider?.model || ''} ${provider?.label || ''}`;
@@ -211,8 +213,13 @@ export function rankCandidates({ task, providers, learning, diagnosis, requiredT
     const declinedFamilies = isRefusalWaterfall
       ? new Set([currentFamily, ...(Array.isArray(task.routing?.declinedProviders) ? task.routing.declinedProviders.map(inferModelFamily) : [])].filter(Boolean))
       : null;
-    const libRank = isRefusalWaterfall ? liberatedModelRank(id, provider) : -1;
-    const liberatedBoost = libRank >= 0 ? (1.25 - Math.min(libRank, 15) * 0.03) : 0;
+    const currentIsLiberated = isLiberatedModel(task.providerId, providers.get(task.providerId));
+    const libRank = (isRefusalWaterfall || currentIsLiberated) ? liberatedModelRank(id, provider) : -1;
+    const liberatedBoost = libRank >= 0
+      ? (isRefusalWaterfall
+        ? (1.25 - Math.min(libRank, 15) * 0.03)
+        : (0.45 - Math.min(libRank, 15) * 0.015))
+      : 0;
     const declinedFamilyPenalty = (isRefusalWaterfall && libRank < 0 && candidateFamily && declinedFamilies?.has(candidateFamily)) ? 0.45 : 0;
     const refusalFamilyBoost = isRefusalWaterfall && currentFamily && candidateFamily && candidateFamily !== currentFamily ? 0.25 : 0;
     const indexStep = isRefusalWaterfall ? 0.04 : 0.002;

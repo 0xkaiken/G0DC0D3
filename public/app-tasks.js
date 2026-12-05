@@ -1674,7 +1674,7 @@ async function startConversation(raw, message = raw.trim()) {
           effort: draftEffort,
           planMode: draftPlanMode,
           policy: RecoveryUI.policy(null),
-          execution: { enabled: Boolean(state.executionAvailable), network: false, timeoutMs: 30000 },
+          execution: { enabled: Boolean(state.executionAvailable && preferences.executionEnabled === true), network: false, timeoutMs: 30000 },
           checks: [],
           ...(composerAttachments.length ? { attachments: composerAttachments.slice(0, 4) } : {}),
         }),

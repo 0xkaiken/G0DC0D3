@@ -306,11 +306,10 @@ body[data-app-mode="godmode"] .welcome-mode-sub { display: none !important; }
 .thinking-block.thinking-live { border-color: var(--control-line, var(--line)); }
 .thinking-block.thinking-live.is-streaming { position: relative; border-color: color-mix(in srgb, var(--signal) 42%, var(--line)); }
 .thinking-block.thinking-live.is-streaming > .thinking-summary {
-  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--signal) 9%, transparent) 50%, transparent 100%);
-  background-size: 220% 100%;
-  animation: thinkingShimmer 2.1s ease-in-out infinite;
+  background: transparent;
+  animation: none;
 }
-.thinking-block.thinking-live.is-streaming .thinking-icon { animation: thinkingPulse 1.4s ease-in-out infinite; }
+.thinking-block.thinking-live.is-streaming .thinking-icon { animation: none; opacity: .82; }
 @keyframes thinkingShimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
 @keyframes thinkingPulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
 @media (prefers-reduced-motion: reduce) {
@@ -780,7 +779,7 @@ fieldset.setting-row{padding:18px 0;border-bottom:1px solid var(--line)}
 .segmented label:has(input:disabled){opacity:.55;cursor:default}
 .setting-switch{border:1px solid #786991;border-radius:20px;padding:5px 12px;min-width:65px;min-height:36px;background:#36323e;color:var(--text-secondary);font-size:.8125rem}
 .setting-switch[aria-checked=true]{background:#c6b3ff;color:#24202c;border-color:#c6b3ff}
-.settings-modal input.toggle{appearance:none!important;-webkit-appearance:none!important;flex:0 0 42px;width:42px!important;height:25px!important;min-width:42px;padding:2px!important;margin:0!important;background:#514d58;border:1px solid #706b78;border-radius:20px;cursor:pointer;box-shadow:none}
+.settings-modal input.toggle,input.toggle{appearance:none!important;-webkit-appearance:none!important;flex:0 0 42px;width:42px!important;height:25px!important;min-width:42px;padding:2px!important;margin:0!important;background:#514d58;border:1px solid #706b78;border-radius:20px;cursor:pointer;box-shadow:none}
 .toggle::before{content:'';display:block;width:19px;height:19px;border-radius:50%;background:#ece8f1;transition:transform .12s}
 .settings-modal input.toggle:checked,.toggle:checked{background:#bba5f5;border-color:#bba5f5}
 .settings-modal input.toggle:checked::before,.toggle:checked::before{transform:translateX(16px);background:#25212b}
@@ -1743,12 +1742,11 @@ button:focus-visible, a:focus-visible { outline-offset: 2px; }
   animation: none;
 }
 .thinking-block.thinking-live.is-streaming > .thinking-summary > .thinking-label {
-  background: linear-gradient(90deg, var(--muted) 0%, var(--text) 45%, var(--muted) 100%);
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: thinkingShimmer 2.2s ease-in-out infinite;
+  background: none;
+  -webkit-background-clip: initial;
+  background-clip: initial;
+  color: var(--text);
+  animation: none;
 }
 .thinking-block .thinking-icon {
   font-size: .78rem;

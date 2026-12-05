@@ -298,7 +298,7 @@ export function bindVerification(result, before, after) {
 export function evaluationTimeoutMs(task) {
   if (!task.checks?.length) return 10000;
   const checks = validateChecks(task.checks), execution = validateExecution(task.execution);
-  return 2000 + checks.length * (execution.timeoutMs + 5000);
+  return 2000 + checks.reduce((sum, chk) => sum + ((chk.timeoutMs ?? execution.timeoutMs) + 5000), 0);
 }
 
 /** Bound controller waiting even when an evaluator fails to honor cancellation. */

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { scopedPath, readBoundedFile } from './broker.mjs';
 import { resolveTaskTargetRoot } from './workspace-grants.mjs';
@@ -83,6 +84,7 @@ function buildConsoleBridge(token) {
     + `document.addEventListener('click',function(e){if(!inspOn)return;e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();var t=curEl||e.target;setInspect(false);if(!t||isOv(t))return;var r=t.getBoundingClientRect();var cs=window.getComputedStyle(t);var openTag=(t.outerHTML||'').replace(/\\s+/g,' ').slice(0,180);var gt=openTag.indexOf('>');if(gt>0&&gt<160)openTag=openTag.slice(0,gt+1);try{window.parent.postMessage({type:'g0d-preview-picked',token:T,element:{selector:selFor(t),tag:t.tagName.toLowerCase(),id:t.id||'',classes:(typeof t.className==='string'?t.className.trim():'').slice(0,120),text:(t.innerText||t.getAttribute('aria-label')||t.getAttribute('placeholder')||'').replace(/\\s+/g,' ').trim().slice(0,100),rect:{x:Math.round(r.left),y:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height)},styles:{color:cs.color,background:cs.backgroundColor,fontSize:cs.fontSize,display:cs.display,padding:cs.padding},openTag:openTag}},'*');}catch(_){}},true);`
     + `document.addEventListener('keydown',function(e){if(inspOn&&e.key==='Escape'){e.preventDefault();setInspect(false);try{window.parent.postMessage({type:'g0d-preview-inspect-cancel',token:T},'*');}catch(_){}}},true);`
     + `window.addEventListener('message',function(e){var d=e&&e.data;if(!d||d.token!==T)return;if(d.type==='g0d-preview-inspect-mode')setInspect(d.enabled);});`
+    + `var fitT=0;function autoFit(){try{var de=document.documentElement,b=document.body;if(!de||!b)return;de.style.zoom='';var vw=window.innerWidth||de.clientWidth;if(!vw||vw<120)return;var sw=Math.max(de.scrollWidth,b.scrollWidth||0);var nodes=b.querySelectorAll('main,section,article,div,table,svg,pre');for(var i=0;i<nodes.length&&i<60;i++){var c=nodes[i];if(c&&c.id!=='__g0d_inspect_box'&&c.id!=='__g0d_inspect_lbl'){var cs=window.getComputedStyle(c);if(cs.display==='none'||cs.visibility==='hidden')continue;var r=c.getBoundingClientRect();var cw=Math.max(c.scrollWidth||0,Math.ceil(r.width||0),Math.ceil(r.right||0));if(cw>sw)sw=cw;}}if(sw>vw+8){de.style.zoom=String(Math.max(0.4,Math.min(1,(vw-2)/sw)));}}catch(_){}}function schedFit(){clearTimeout(fitT);fitT=setTimeout(autoFit,60);}if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',schedFit);}else{schedFit();}window.addEventListener('load',schedFit);window.addEventListener('resize',schedFit);`
     + `})();</script>`;
 }
 
@@ -127,12 +129,34 @@ export function createPreviewRegistry(runtime) {
           || '';
       }
       if (!chosen) throw Object.assign(new Error('No HTML or SVG file found in this workspace to preview.'), { status: 400, code: 'NO_PREVIEW_ENTRY' });
-      const targetScope = await resolveTaskTargetRoot(task, chosen, { writing: false, dataDir: runtime.store?.dataDir });
-      const cleanRel = targetScope.relPath.replace(/^(?:\.\/|\/)+/, '');
+      let targetScope = await resolveTaskTargetRoot(task, chosen, { writing: false, dataDir: runtime.store?.dataDir });
+      let cleanRel = targetScope.relPath.replace(/^(?:\.\/|\/)+/, '');
       if (!cleanRel || !PREVIEW_ENTRY_RE.test(cleanRel) || cleanRel.split('/').some(seg => seg.startsWith('.'))) {
         throw Object.assign(new Error('Workspace preview entry must be a non-hidden HTML, SVG, Markdown, PDF, or image file.'), { status: 400, code: 'INVALID_PREVIEW_ENTRY' });
       }
-      await scopedPath(targetScope.root, cleanRel);
+      let resolvedPath = null;
+      let fileExists = false;
+      try {
+        resolvedPath = await scopedPath(targetScope.root, cleanRel);
+        fileExists = (await fs.stat(resolvedPath)).isFile();
+      } catch { fileExists = false; }
+      if (!fileExists && !targetScope.isArtifacts && !targetScope.isExtra) {
+        const artCandidate = `@artifacts/${cleanRel.replace(/^artifacts\//, '')}`;
+        try {
+          const artScope = await resolveTaskTargetRoot(task, artCandidate, { writing: false, dataDir: runtime.store?.dataDir });
+          const artClean = artScope.relPath.replace(/^(?:\.\/|\/)+/, '');
+          const artResolved = await scopedPath(artScope.root, artClean);
+          if ((await fs.stat(artResolved)).isFile()) {
+            targetScope = artScope;
+            cleanRel = artClean;
+            resolvedPath = artResolved;
+            fileExists = true;
+          }
+        } catch {}
+      }
+      if (!fileExists) {
+        throw Object.assign(new Error(`Preview file not found: ${chosen}`), { status: 404, code: 'PREVIEW_NOT_FOUND' });
+      }
       const extraAlias = targetScope.isExtra ? targetScope.grant.alias : null;
       const isArtifacts = Boolean(targetScope.isArtifacts);
       const mediaKind = classifyPreviewMediaKind(cleanRel);
