@@ -24,6 +24,11 @@ export function parameterLimits(provider) {
       if (Number.isFinite(constraint.max) && constraint.max <= effectiveMax && constraint.max >= field.min) { field.max = constraint.max; field.maxSource = 'model'; }
       if (Number.isFinite(constraint.default) && constraint.default >= field.min && constraint.default <= field.max) { field.default = constraint.default; field.defaultSource = 'model'; }
     }
+    const providerDefault = provider?.defaultParameters?.[key];
+    if (field.default === undefined && Number.isFinite(Number(providerDefault)) && Number(providerDefault) >= field.min && Number(providerDefault) <= field.max) {
+      field.default = Number(providerDefault);
+      field.defaultSource = 'model';
+    }
     // Live Venice checks (2026-11-24): GLM rejects seed 0 with HTTP 400,
     // while the identical request with seed 1 succeeds. The catalog omits
     // this bound; prefer any future published constraint over this fallback.
