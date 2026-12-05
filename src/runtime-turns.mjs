@@ -999,6 +999,13 @@ export class RuntimeTurnsMixin {
             deniedInTurn = true;
             break;
           }
+          if (effectiveAction === 'ask'
+            && call.name === 'artifact.render'
+            && permTask.workspaceKind === 'conversation'
+            && !permTask.sourcePath
+            && perm.rule?.reason === 'Confirm artifact rendering to workspace files') {
+            effectiveAction = 'allow';
+          }
           if (effectiveAction === 'ask') {
             const approvedOnce = permTask.approvedOnceCall
               && permTask.approvedOnceCall.tool === call.name

@@ -314,28 +314,28 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
         </div>
         <div class="permission-presets" role="group" aria-label="Permission presets">
           <button type="button" class="permission-preset-card" data-permission-preset="permissive" aria-pressed="false">
-            <strong>Autonomous (Auto-Run)</strong>
+            <div class="perm-preset-head"><strong>Autonomous (Auto-Run)</strong><span class="perm-risk-badge risk-high">High risk</span></div>
             <span>Runs edits and workspace commands automatically without confirmation prompts (hard blocks still apply).</span>
           </button>
           <button type="button" class="permission-preset-card" data-permission-preset="auto" aria-pressed="false">
-            <strong>AI Screened (Overseer)</strong>
+            <div class="perm-preset-head"><strong>AI Screened (Overseer)</strong><span class="perm-risk-badge risk-elevated">Elevated</span></div>
             <span>Overseer screens shell commands, deletes &amp; fetches; pauses only when an action looks high-impact.</span>
           </button>
           <button type="button" class="permission-preset-card" data-permission-preset="acceptEdits" aria-pressed="false">
-            <strong>Auto-Edit · Ask Commands</strong>
+            <div class="perm-preset-head"><strong>Auto-Edit · Ask Commands</strong><span class="perm-risk-badge risk-moderate">Moderate</span></div>
             <span>Auto-approves file edits; pauses to ask before shell commands, deletes &amp; commits.</span>
           </button>
           <button type="button" class="permission-preset-card" data-permission-preset="safe" aria-pressed="false">
-            <strong>Ask Shell &amp; Deletes</strong>
-            <span>Auto-allows reads; pauses to confirm shell commands, file deletions &amp; destructive ops.</span>
+            <div class="perm-preset-head"><strong>Ask Shell &amp; Deletes</strong><span class="perm-risk-badge risk-balanced">Balanced</span></div>
+            <span>Auto-allows reads; pauses to confirm shell commands, file deletions, commits &amp; destructive ops.</span>
           </button>
           <button type="button" class="permission-preset-card" data-permission-preset="default" aria-pressed="false">
-            <strong>Ask Every Action</strong>
-            <span>Pauses to confirm every file edit, delete, shell command, and git commit.</span>
+            <div class="perm-preset-head"><strong>Ask Every Action</strong><span class="perm-risk-badge risk-strict">Strict</span></div>
+            <span>Pauses to confirm every file edit, delete, shell command, browser action, memory write, and git commit.</span>
           </button>
           <button type="button" class="permission-preset-card" data-permission-preset="dontAsk" aria-pressed="false">
-            <strong>Headless CI (No Prompts)</strong>
-            <span>Never prompts; silently denies shell commands, deletes &amp; commits for unattended runs.</span>
+            <div class="perm-preset-head"><strong>Headless CI (No Prompts)</strong><span class="perm-risk-badge risk-strict">Locked</span></div>
+            <span>Never prompts; silently denies shell commands, deletes, browser actions &amp; commits for unattended runs.</span>
           </button>
         </div>
         <p class="field-help settings-tip-bar">Shortcut: press <kbd>Shift+Tab</kbd> in the composer anytime to cycle permission modes. Custom rules below are evaluated top-to-bottom (last match wins).</p>

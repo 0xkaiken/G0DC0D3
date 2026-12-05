@@ -67,6 +67,17 @@ export function decisionSchema(tools = canonicalTools) {
   };
 }
 
+function parseToolArgsJson(raw) {
+  if (typeof raw !== 'string') return raw ?? {};
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  try { return JSON.parse(trimmed); } catch {}
+  // Salvage harmless local-model quirks: surrounding code fences or trailing commas before } / ].
+  const unfenced = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  const noTrailingComma = unfenced.replace(/,\s*([}\]])/g, '$1');
+  return JSON.parse(noTrailingComma);
+}
+
 function normalizeCalls(calls, aliases, tools = canonicalTools) {
   assertToolCallBatch(calls);
   const seen = new Set();
@@ -75,7 +86,7 @@ function normalizeCalls(calls, aliases, tools = canonicalTools) {
     const name=aliases.reverse.get(call.name)||call.name;
     if (!tools.some(t=>t.name===name)) throw Object.assign(new Error(`Unknown or unadvertised tool ${call.name}`),{code:'tool_protocol'});
     let args;
-    try { args=typeof call.arguments==='string'?(call.arguments.trim()?JSON.parse(call.arguments):{}):(call.arguments??call.args??{}); }
+    try { args=typeof call.arguments==='string'?parseToolArgsJson(call.arguments):(call.arguments??call.args??{}); }
     catch { throw Object.assign(new Error('Tool arguments must be valid JSON'), { code: 'tool_protocol' }); }
     if (!args || typeof args!=='object' || Array.isArray(args)) throw Object.assign(new Error('Tool arguments must be an object'),{code:'tool_protocol'});
     const id=call.id||randomUUID();
@@ -2112,7 +2123,16 @@ export class HttpProvider {
         return {type:'message',text:partialStreamText,finish:'length',...meta};
       }
       if(incomplete)return {type:'error',code:outputLimited?'output_limit':'provider_incomplete',message:outputLimited&&thinking&&!calls.length?'Provider spent its output token limit on internal reasoning before returning visible text.':'Provider output was incomplete; no tool calls from this response were executed.',retryable:true,...(outputLimited&&thinking&&!calls.length?{exhaustedReasoning:true}:{}),...meta};
-      if(!calls.length&&!text.trim())throw Object.assign(new Error('Provider returned no text or complete tool calls'),{code:'tool_protocol'});
+      if(!calls.length&&!text.trim()) {
+        if (thinking && tools.length && this.tier === 'local') {
+          const salvagedFromThink = extractTextToolCalls(thinking, aliases, tools);
+          if (salvagedFromThink.length) return { type: 'tool', calls: salvagedFromThink, ...meta };
+        }
+        if (thinking && thinking.trim()) {
+          return { type: 'error', code: 'output_limit', exhaustedReasoning: true, retryable: true, message: 'Provider stopped after internal reasoning without returning visible text or tool calls.', ...meta };
+        }
+        throw Object.assign(new Error('Provider returned no text or complete tool calls'),{code:'tool_protocol'});
+      }
       if (!calls.length && tools.length && this.tier === 'local') {
         const extractedCalls = extractTextToolCalls(text, aliases, tools);
         if (extractedCalls.length) return { type: 'tool', calls: extractedCalls, ...meta };

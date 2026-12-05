@@ -2108,7 +2108,10 @@ body[data-app-mode="godmode"] #composer-permissions {
   margin-left: 0;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-dots {
-  transform: translateY(-1px);
+  transform: translateY(3px);
+}
+.stream-cursor {
+  display: none !important;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta {
   transform: translateY(0.5px);
@@ -2249,6 +2252,51 @@ details[open] > .thinking-summary .thinking-live-headline {
 .conversation-controls:has(#composer-delivery-label:not([hidden])) .button-quiet:hover {
   background: var(--panel-raised);
   color: var(--text);
+}
+
+/* Permission preset risk-tier badges */
+.perm-preset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+.perm-risk-badge {
+  flex: 0 0 auto;
+  font-size: .66rem;
+  font-weight: 600;
+  letter-spacing: .02em;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.perm-risk-badge.risk-high {
+  color: var(--red, #f87171);
+  border-color: color-mix(in srgb, var(--red, #f87171) 42%, var(--line));
+  background: color-mix(in srgb, var(--red, #f87171) 12%, transparent);
+}
+.perm-risk-badge.risk-elevated {
+  color: var(--amber, #f59e0b);
+  border-color: color-mix(in srgb, var(--amber, #f59e0b) 42%, var(--line));
+  background: color-mix(in srgb, var(--amber, #f59e0b) 12%, transparent);
+}
+.perm-risk-badge.risk-moderate {
+  color: var(--text-secondary);
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--text-secondary) 8%, transparent);
+}
+.perm-risk-badge.risk-balanced {
+  color: var(--signal, #4ade80);
+  border-color: color-mix(in srgb, var(--signal, #4ade80) 36%, var(--line));
+  background: color-mix(in srgb, var(--signal, #4ade80) 10%, transparent);
+}
+.perm-risk-badge.risk-strict {
+  color: var(--signal, #4ade80);
+  border-color: color-mix(in srgb, var(--signal, #4ade80) 52%, var(--line));
+  background: color-mix(in srgb, var(--signal, #4ade80) 16%, transparent);
 }
 
 /* 3. Work-group tool summary rail: whisper-quiet when collapsed */

@@ -1684,7 +1684,7 @@ function buildStreamPreviewHtml(openDetails = null, { includeThinking = false } 
   const thinkingPart = includeThinking ? buildLiveReasoningHtml(openDetails) : '';
   const textPart = streamText ? renderStreamTextMarkup(streamText) : '';
   if (!thinkingPart && !textPart) return '';
-  const paceLabel = streamText ? formatStreamVelocity() : '';
+  const paceLabel = (streamText && !streamDraftTool) ? formatStreamVelocity() : '';
   const footPart = paceLabel
     ? `<div class="stream-live-foot"><span class="stream-live-dot" aria-hidden="true"></span><span class="stream-live-rate">${escapeHTML(paceLabel)}</span></div>`
     : '';
