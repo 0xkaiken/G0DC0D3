@@ -874,7 +874,8 @@ function renderComposer() {
     ? (pendingProject?.name ? `Work in ${pendingProject.name}…` : 'Ask anything…')
     : queueing ? 'Add instructions…'
     : task?.codeWorkspace ? 'Follow up, or type /build to propose an edit…' : 'Follow up…';
-  const hasPayload = Boolean(input.value.trim() || composerAttachments.length || composerFileAttachments.length);
+  const dictating = Boolean(window.G0DDictation?.isActive?.());
+  const hasPayload = Boolean(input.value.trim() || composerAttachments.length || composerFileAttachments.length || dictating);
   const canStop = Boolean(task && ACTIVE.has(task.status) && !task.draining && !isCrewBusy(task) && !hasPayload && !busy && online);
   const sendBtn = $('#composer-send');
   if (sendBtn) {
