@@ -1079,11 +1079,16 @@ function renderRecoveryControl(task, loading = false) {
   setText('#composer-ultra-label', view.label === 'G0DM0D3' || view.label === 'GodMode' ? 'GODMODƎ' : view.label);
   $('#composer-ultra-label').classList.toggle('wordmark', view.label === 'G0DM0D3' || view.label === 'GodMode');
   setText('#composer-ultra-state', view.state);
-  setText('#composer-recovery-status', routerMode === 'auto_route' && !racing
+  const kv = task?.routing?.lastKvTelemetry;
+  const fmtTok = (n) => n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}K` : String(n);
+  const kvSuffix = (kv && kv.contextWindow > 0 && (kv.isLocal || kv.utilizationPct >= 55))
+    ? (kv.usedTokens > 0 ? ` · ${fmtTok(kv.usedTokens)} / ${fmtTok(kv.contextWindow)} KV (${kv.utilizationPct}%)` : ` · ${fmtTok(kv.contextWindow)} KV`)
+    : '';
+  setText('#composer-recovery-status', (routerMode === 'auto_route' && !racing
     ? (task?.blocker?.message || (view.enabled ? 'G0DM0D3 + Ultra-Plinian Auto-Router · routes to best model per task with adaptive recovery' : 'Ultra-Plinian Auto-Router · routes to best model per task'))
     : ultraOn
       ? (task?.blocker?.message || (view.enabled ? 'G0DM0D3 + Ultra-Plinian · parallel writers with adaptive recovery fallback' : 'Ultra-Plinian · two writers and a judge'))
-      : view.detail);
+      : view.detail) + kvSuffix);
   const recoveryStrip = document.querySelector('.recovery-strip');
   if (recoveryStrip) {
     // Keep the composer footer clean; retry/call caps and blockers surface in the chat history when they occur.

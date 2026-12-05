@@ -1,7 +1,7 @@
 import { redactOutboundText } from './privacy.mjs';
 
 export const LEARNING_VERSION = 1;
-const categories = new Set(['refusal', 'capability', 'protocol', 'transport', 'output_limit', 'stalled', 'verification', 'tool_error', 'completion', 'content_restriction', 'provider_404', 'configuration', 'policy', 'provider_failure', 'permission', 'workspace', 'owner_input', 'cancelled']);
+const categories = new Set(['refusal', 'capability', 'protocol', 'transport', 'output_limit', 'context_overflow', 'stalled', 'verification', 'tool_error', 'completion', 'content_restriction', 'provider_404', 'configuration', 'policy', 'provider_failure', 'permission', 'workspace', 'owner_input', 'cancelled']);
 export const PROCEDURES = Object.freeze({
   'verify-after-edit': 'After editing, run the owner-configured checks and inspect their actual output before claiming completion.',
   'checkpoint-handoff': 'At a model handoff, inspect current files and completed operation results. Continue unfinished work without replaying completed writes.',

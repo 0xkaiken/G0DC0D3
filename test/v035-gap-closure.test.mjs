@@ -680,7 +680,7 @@ test('v0.3.5 Conversation Autopilot: real HttpProvider.draft() wire test, securi
 
     // 5. P1 Check: submitMessage() while task is running pauses Autopilot immediately
     srv.runtime.store.updateTask(created.id, c => { c.status = 'completed'; return c; });
-    srv.autopilot.configure(created.id, { durationMinutes: 60, pauseOnUserMessage: true }, { source: 'user' });
+    srv.autopilot.configure(created.id, { durationMinutes: 60, pauseOnUserMessage: true, cooldownSec: 60 }, { source: 'user' });
     await srv.runtime.submitMessage(created.id, 'Steer manually right now', undefined, 'steer');
     assert.equal(srv.runtime.getTask(created.id).autopilot.active, false, 'submitMessage() must pause active Autopilot');
 

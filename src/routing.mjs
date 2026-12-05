@@ -40,6 +40,7 @@ export function diagnoseIncident(incident = {}) {
   if (/HTTP_4\d\d/.test(code)) return { category: 'provider_404', route: true };
   if (/CAPABILITY|UNSUPPORTED_MODEL|UNSUPPORTED_TOOL/.test(code)) return { category: 'capability', route: true };
   if (code === 'OUTPUT_LIMIT' || code === 'VENICE_OUTPUT_LIMIT') return { category: 'output_limit', route: true };
+  if (code === 'CONTEXT_OVERFLOW' || /EXCEED_CONTEXT_SIZE|CONTEXT_LENGTH_EXCEEDED/.test(code)) return { category: 'context_overflow', route: true };
   if (/INVALID_RESPONSE|INVALID_TOOL|TOOL_PROTOCOL|TOOL_BATCH_LIMIT|RESULT_SCHEMA|OPERATION_ID_COLLISION/.test(code)) return { category: 'protocol', route: true };
   if (/TIMEOUT|ETIMEDOUT|ECONN|ENET|EAI_|FETCH|UND_ERR_|PREMATURE_CLOSE|EPIPE|STREAM_IDLE_TIMEOUT|ACP_ERROR|ACP_CLOSED|ACP_BUSY|PROVIDER_UNAVAILABLE|RATE_LIMIT|QUOTA_EXHAUSTED|HTTP_5\d\d|HTTP_429|PROVIDER_ERROR|OVERLOADED_ERROR|API_ERROR|PROVIDER_INCOMPLETE|PROVIDER_RESPONSE_FAILED|VENICE_SERVICE_OUTAGE|VENICE_RETRY_AFTER/.test(code)) return { category: 'transport', route: true };
   if (/NO_PROGRESS|DOOM_LOOP/.test(code)) return { category: 'stalled', route: true };
@@ -117,7 +118,7 @@ export function requestProfile(task, provider, id = task.providerId) {
   const savedEntry = task.routing?.requestProfiles?.[providerIdentity(id, provider)];
   const saved = savedEntry?.maxOutputTokens;
   const reasoningCap = ['medium', 'low'].includes(savedEntry?.reasoningCap) ? savedEntry.reasoningCap : undefined;
-  return { maxOutputTokens: Number.isInteger(saved) && saved >= limits.initial && saved <= limits.max ? saved : limits.initial, ...(reasoningCap ? { reasoningCap } : {}) };
+  return { maxOutputTokens: Number.isInteger(saved) && saved >= 512 && saved <= limits.max ? saved : limits.initial, ...(reasoningCap ? { reasoningCap } : {}) };
 }
 
 export function candidateEligibility(provider, requiredTools = []) {

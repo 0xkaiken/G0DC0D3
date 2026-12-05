@@ -512,6 +512,36 @@ export class RuntimeRecoveryMixin {
     // reset the task-wide diagnosis history. Route outcomes are tracked separately.
     const fingerprint = sha256(stableJson([diagnosis.category, task.lastSnapshotHash || task.initialSnapshot.snapshotHash, task.contractVersion || 1]));
     const routeFingerprint = sha256(stableJson([fingerprint, task.providerId, task.strategy, profile || null]));
+    // Auto-heal context / KV cache overflow once per contract by running emergency compaction + clamping maxOutputTokens on the SAME model (works in both adaptive & ask modes).
+    const ctxHealKey = `${task.contractVersion || 1}:${task.providerId}:ctx-overflow`;
+    if (diagnosis.category === 'context_overflow' && !task.routing?.outputAdjustments?.[ctxHealKey]) {
+      const curProvider = this.providers.get(task.providerId);
+      const curOut = profile?.maxOutputTokens || curProvider?.capabilities?.outputTokens?.initial || 8192;
+      const nextOut = Math.max(2048, Math.min(8192, Math.floor(curOut / 2)));
+      try {
+        if (typeof this.compactTask === 'function') {
+          await this.compactTask(id, { reason: 'context_overflow_auto_heal' });
+        }
+      } catch {}
+      return this.store.updateTask(id, current => {
+        if (current.epoch !== epoch || current.status === 'cancelled') return current;
+        current.routing ||= {};
+        current.routing.requestProfiles ||= {};
+        current.routing.requestProfiles[providerKey] = { ...(profile || {}), maxOutputTokens: nextOut };
+        current.routing.outputAdjustments ||= {};
+        current.routing.outputAdjustments[ctxHealKey] = true;
+        current.lastIncident = incident;
+        current.recoveries += 1;
+        current.status = 'recovering';
+        return current;
+      }, 'routing.profile_changed', {
+        providerId: task.providerId,
+        diagnosis: 'context_overflow',
+        before: profile,
+        requestProfile: { ...(profile || {}), maxOutputTokens: nextOut },
+        reason: `Context/KV limit reached; compacted history and clamped max_tokens to ${nextOut} for same-model retry.`,
+      });
+    }
     if (task.policy.mode === 'ask') {
       // Even in ask mode, automatically bump output token ceiling once on the SAME local model when headroom remains (never switches models).
       const currentProvider = this.providers.get(task.providerId);

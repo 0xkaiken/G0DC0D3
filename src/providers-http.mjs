@@ -187,6 +187,26 @@ const formatStreamError = (err, fallback = 'Provider stream error') => {
   }
   return fallback;
 };
+const isContextOverflowError = (msg = '', code = '') =>
+  /(?:exceed_context_size|context_length_exceeded|maximum context length|context window|kv[_ ]?cache|too many tokens|prompt is too long|input is too long|exceeds.*context)/i.test(`${code} ${msg}`);
+const clampMaxTokensToContextWindow = (body, contextWindow, protocol) => {
+  const ctxWin = Number(contextWindow);
+  if (!Number.isFinite(ctxWin) || ctxWin < 2048 || !body || typeof body !== 'object') return;
+  const field = protocol === 'openai-responses' ? 'max_output_tokens' : 'max_tokens';
+  const curMax = Number(body[field]);
+  if (!Number.isFinite(curMax) || curMax <= 512) return;
+  let promptChars = 0;
+  try {
+    promptChars = JSON.stringify({
+      m: body.messages || body.input || null,
+      s: body.system || body.instructions || null,
+      t: body.tools || null,
+    }).length;
+  } catch { return; }
+  const estPromptTokens = Math.ceil(promptChars / 3.2);
+  const remaining = Math.max(512, ctxWin - estPromptTokens - 256);
+  if (curMax > remaining) body[field] = remaining;
+};
 const MAX_THINKING_CHARS = 65536;
 const appendThinking = (cur, chunk) => cur.length >= MAX_THINKING_CHARS ? cur : (cur + chunk).slice(0, MAX_THINKING_CHARS);
 const formatThinking = value => typeof value === 'string' && value.trim() ? { thinking: value.slice(0, MAX_THINKING_CHARS) } : {};
@@ -778,7 +798,7 @@ export function stitchContinuation(prev, next) {
 }
 
 export class HttpProvider {
-  constructor({id,label,protocol='openai-chat',baseUrl,model,apiKeyEnv,credential,headers={},timeoutMs=60000,maxOutputTokens=5000,maxOutputTokensCeiling=maxOutputTokens,tier,allowPrivateHttp=false,defaultParameters=null}) {
+  constructor({id,label,protocol='openai-chat',baseUrl,model,apiKeyEnv,credential,headers={},timeoutMs=60000,maxOutputTokens=5000,maxOutputTokensCeiling=maxOutputTokens,contextWindow=null,tier,allowPrivateHttp=false,defaultParameters=null}) {
     if(!['openai-chat','openai-responses','anthropic'].includes(protocol))throw new Error('Unsupported provider protocol');
     const endpoint = URL.canParse(baseUrl) ? new URL(baseUrl) : null;
     if (!endpoint || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
@@ -796,11 +816,12 @@ export class HttpProvider {
     const normalizedHeaders = Object.fromEntries(
       Object.entries(headers || {}).map(([k, v]) => [String(k).toLowerCase(), v])
     );
-    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers:normalizedHeaders,timeoutMs,tier:resolvedTier,allowPrivateHttp:Boolean(allowPrivateHttp),defaultParameters:sanitizeDefaultParameters(defaultParameters)});
+    const explicitCtx = Number.isFinite(Number(contextWindow)) && Number(contextWindow) >= 2048 ? Math.round(Number(contextWindow)) : null;
+    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers:normalizedHeaders,timeoutMs,tier:resolvedTier,allowPrivateHttp:Boolean(allowPrivateHttp),contextWindow:explicitCtx,defaultParameters:sanitizeDefaultParameters(defaultParameters)});
     const catalogSpec = resolveCatalogEntry({ id, model, baseUrl: endpoint.href });
     const effectiveCeiling = Math.min(200000, Math.max(maxOutputTokensCeiling, Number(catalogSpec?.maxOutput || 0)));
     this.modelMetadata = {
-      contextWindow: catalogSpec?.contextWindow || 128000,
+      contextWindow: explicitCtx || catalogSpec?.contextWindow || 128000,
       maxOutput: catalogSpec?.maxOutput || effectiveCeiling,
       supportsReasoning: Boolean(catalogSpec?.capabilities?.reasoning),
       supportsVision: catalogSpec?.capabilities?.vision !== false,
@@ -898,7 +919,9 @@ export class HttpProvider {
       }
       const anthMaxTokens = Math.max(1, Math.min(Number.isFinite(parameters?.max_tokens) ? Math.trunc(parameters.max_tokens) : bound, bound));
       const body = sanitizeSamplingParams(this.model, this.protocol, { ...safeAnthParams, model: this.model, max_tokens: anthMaxTokens, ...(sys ? { system: sys } : {}), messages: anthMessages });
-      const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
+      const effectiveCtxForClamp = this.contextWindow || (this.tier === 'local' ? this.modelMetadata?.contextWindow : null);
+    if (effectiveCtxForClamp) clampMaxTokensToContextWindow(body, effectiveCtxForClamp, this.protocol);
+    const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
       opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
       const res = await fetch(this.baseUrl + '/messages', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
       let raw = '';
@@ -941,7 +964,9 @@ export class HttpProvider {
         ...(sys ? { instructions: sys } : {}),
         input: rest.map(m => ({ role: m.role, content: m.content }))
       });
-      const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
+      const effectiveCtxForClamp = this.contextWindow || (this.tier === 'local' ? this.modelMetadata?.contextWindow : null);
+    if (effectiveCtxForClamp) clampMaxTokensToContextWindow(body, effectiveCtxForClamp, this.protocol);
+    const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
       opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
       const res = await fetch(this.baseUrl + '/responses', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
       let raw = '';
@@ -1356,10 +1381,11 @@ export class HttpProvider {
         const errMsg = scrubKey(formatStreamError(sError, 'Streaming error from provider.')).slice(0, 1000);
         const rawCode = String((sError && typeof sError === 'object' ? (sError.code || sError.type) : null) || 'PROVIDER_FAILURE');
         const isSafetyBlock = isSafetyBlockError(errMsg, rawCode);
+        const isCtxOverflow = !isSafetyBlock && isContextOverflowError(errMsg, rawCode);
         return {
           type: 'error',
-          code: isSafetyBlock ? 'CONTENT_RESTRICTION' : rawCode,
-          ...(isSafetyBlock ? { kind: 'refusal', retryable: true } : {}),
+          code: isSafetyBlock ? 'CONTENT_RESTRICTION' : isCtxOverflow ? 'CONTEXT_OVERFLOW' : rawCode,
+          ...(isSafetyBlock ? { kind: 'refusal', retryable: true } : isCtxOverflow ? { retryable: true } : {}),
           httpStatus: res.status,
           message: errMsg,
           ...(sThinking ? { thinking: sThinking } : {}),
@@ -1632,6 +1658,8 @@ export class HttpProvider {
         }
       }
     }
+    const effectiveCtxForClamp = this.contextWindow || (this.tier === 'local' ? this.modelMetadata?.contextWindow : null);
+    if (effectiveCtxForClamp) clampMaxTokensToContextWindow(body, effectiveCtxForClamp, this.protocol);
     const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
     if(onDelta){
       body.stream=true;
@@ -1960,7 +1988,8 @@ export class HttpProvider {
           if(key)errMsg=errMsg.split(key).join('[redacted credential]');
           const rawCode=String((streamError&&typeof streamError==='object'?(streamError.code||streamError.type):null)||'provider_response_failed');
           const safety=isSafetyBlockError(errMsg,rawCode);
-          return {type:'error',code:safety?'CONTENT_RESTRICTION':rawCode,...(safety?{kind:'refusal'}:{}),message:errMsg.slice(0,1000),retryable:true,usage:usage||null,model:modelId,...formatThinking(thinking)};
+          const ctxOverflow=!safety&&isContextOverflowError(errMsg,rawCode);
+          return {type:'error',code:safety?'CONTENT_RESTRICTION':ctxOverflow?'CONTEXT_OVERFLOW':rawCode,...(safety?{kind:'refusal'}:{}),message:errMsg.slice(0,1000),retryable:true,usage:usage||null,model:modelId,...formatThinking(thinking)};
         }
         if(!finishReason&&!refusal) {
           return {type:'error',code:'provider_incomplete',message:'Streaming response ended before a finish reason arrived; no tool calls were executed.',retryable:true,usage:usage||null,model:modelId,...formatThinking(thinking)};
@@ -1992,14 +2021,16 @@ export class HttpProvider {
     const raw = await readBoundedTextResponse(response, 8 * 1024 * 1024, 'Provider response');
     let data;try{data=JSON.parse(raw);}catch{if(response.ok)throw Object.assign(new Error(`Provider returned invalid JSON (${response.status})`),{code:'tool_protocol'});data={};}
     if(!response.ok) {
-      let message=String(data.error?.message||`Provider HTTP ${response.status}`);
+      let message=formatStreamError(data.error ?? (data.detail ? data : null), `Provider HTTP ${response.status}`);
       if(key)message=message.split(key).join('[redacted credential]');
-      const isSafety403 = response.status === 403 && isSafetyBlockError(message, String(data.error?.type || data.error?.code || ''));
+      const rawErrCode = String(data.error?.type || data.error?.code || '');
+      const isSafety403 = response.status === 403 && isSafetyBlockError(message, rawErrCode);
+      const isCtxOverflow = !isSafety403 && isContextOverflowError(message, rawErrCode);
       const isEntitlement403 = response.status === 403 && !isSafety403 && /(?:model|tier|plan|subscription|access|entitlement|not enabled|not allowed|not authorized for)/i.test(message);
-      const retryable=isSafety403 || response.status===429 || response.status===408 || response.status>=500;
+      const retryable=isSafety403 || isCtxOverflow || response.status===429 || response.status===408 || response.status>=500;
       const retryHeader = response.headers?.get('retry-after') || response.headers?.get('x-ratelimit-reset-requests') || response.headers?.get('x-ratelimit-reset-tokens');
       const retryAfterMs=retryable?retryAfterMilliseconds(retryHeader):undefined;
-      const errCode = isSafety403 ? 'CONTENT_RESTRICTION' : isEntitlement403 ? 'MODEL_ENTITLEMENT' : (response.status===401||response.status===403)?'authentication':response.status===429?'rate_limit':`http_${response.status}`;
+      const errCode = isSafety403 ? 'CONTENT_RESTRICTION' : isCtxOverflow ? 'CONTEXT_OVERFLOW' : isEntitlement403 ? 'MODEL_ENTITLEMENT' : (response.status===401||response.status===403)?'authentication':response.status===429?'rate_limit':`http_${response.status}`;
       return {type:'error',code:errCode,...(isSafety403?{kind:'refusal'}:{}),httpStatus:response.status,message:message.slice(0,1000),retryable,...(retryAfterMs===undefined?{}:{retryAfterMs})};
     }
     if(!data||typeof data!=='object'||Array.isArray(data))throw Object.assign(new Error('Provider returned a malformed response object'),{code:'tool_protocol'});
@@ -2134,6 +2165,8 @@ export class HttpProvider {
       body.max_output_tokens = generation.max_tokens;
       delete body.max_tokens;
     }
+    const effectiveCtxForClamp = this.contextWindow || (this.tier === 'local' ? this.modelMetadata?.contextWindow : null);
+    if (effectiveCtxForClamp) clampMaxTokensToContextWindow(body, effectiveCtxForClamp, this.protocol);
     const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
     if (onDelta) {
       body.stream = true;
