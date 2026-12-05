@@ -7,7 +7,8 @@ import { isLoopbackUrl, isPrivateLanUrl } from './privacy.mjs';
 const MAX_LOCAL_MODELS = 64;
 const MAX_SAVED_FILE_BYTES = 1024 * 1024;
 const MAX_PROBE_RESPONSE_BYTES = 2 * 1024 * 1024;
-const DEFAULT_DISCOVER_TIMEOUT_MS = 1500;
+const DEFAULT_DISCOVER_TIMEOUT_MS = 3500;
+const DEFAULT_HF_INSPECT_TIMEOUT_MS = 7000;
 const DEFAULT_PULL_TIMEOUT_MS = 15 * 60 * 1000;
 
 export const LOCAL_STACK_PRESETS = Object.freeze([
@@ -97,12 +98,35 @@ const PRESET_BY_ID = new Map(LOCAL_STACK_PRESETS.map(p => [p.id, p]));
 
 const fault = (message, status = 400, code = 'LOCAL_PROVIDER_ERROR') => Object.assign(new Error(message), { status, code });
 
+function normalizeEndpointUrlInput(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return s;
+  // Allow spoonfeeding bare loopback or private LAN host:port (e.g. "localhost:1234", "127.0.0.1:8080/v1", "[::1]:11434")
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s) && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s.replace(/^localhost:/i, ''))) {
+    if (/^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)(?::\d{1,5})?(?:\/.*)?$/i.test(s)) {
+      s = `http://${s}`;
+    }
+  } else if (/^localhost:\d{1,5}(?:\/.*)?$/i.test(s)) {
+    s = `http://${s}`;
+  }
+  return s;
+}
+
+function stripKnownApiSuffix(href) {
+  return String(href || '')
+    .replace(/\/+$/, '')
+    .replace(/\/v1\/(?:chat\/completions|completions|models|embeddings|responses)$/i, '/v1')
+    .replace(/\/api\/(?:tags|chat|generate|show|ps|pull|version)$/i, '')
+    .replace(/\/(?:models|props|health|healthz|slots)$/i, '');
+}
+
 function parseStrictEndpointUrl(raw, { requireLoopback = false, requireHttpsForRemote = true, label = 'baseUrl' } = {}) {
   if (typeof raw !== 'string' || !raw.trim() || raw.length > 512 || /[\x00-\x1f\x7f]/.test(raw)) {
     throw fault(`Provide a valid http:// or https:// ${label}.`);
   }
+  const normalized = normalizeEndpointUrlInput(raw);
   let parsed;
-  try { parsed = new URL(raw.trim()); } catch { throw fault(`Provide a valid http:// or https:// ${label}.`); }
+  try { parsed = new URL(normalized); } catch { throw fault(`Provide a valid http:// or https:// ${label}.`); }
   if (!['http:', 'https:'].includes(parsed.protocol)) {
     throw fault(`${label} must use http:// or https://.`);
   }
@@ -140,23 +164,41 @@ export function inferStackFromUrl(baseUrl) {
   return 'custom';
 }
 
+const GGUF_QUANT_RE = /(?:^|[-_.])((?:I?Q[1-8]_[0-9A-Z_]{1,6}|BF16|F16|F32|FP16|FP8|MXFP4|TQ[12]_[0-9]))(?=(?:[-_.]|\.gguf$|$))/i;
+
+export function extractQuantFromFilename(fileName) {
+  const base = String(fileName || '').split('/').pop() || '';
+  const m = base.match(GGUF_QUANT_RE);
+  return m ? m[1].toUpperCase() : null;
+}
+
 export function normalizeHuggingFaceRef(raw) {
   const s = String(raw || '').trim();
-  if (!s || s.length > 220 || /[\x00-\x1f\x7f\s]/.test(s)) {
-    throw fault('Enter a valid HuggingFace repo (e.g. unsloth/Qwen3-Coder-30B-A3B-GGUF or hf.co/org/repo:Q4_K_M).');
+  if (!s || s.length > 320 || /[\x00-\x1f\x7f\s]/.test(s)) {
+    throw fault('Enter a valid HuggingFace repo or link (e.g. https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-GGUF or hf.co/org/repo:Q4_K_M).');
   }
   let cleaned = s
     .replace(/^https?:\/\/(?:www\.)?(?:huggingface\.co|hf\.co)\//i, '')
     .replace(/^hf\.co\//i, '')
+    .replace(/^models\//i, '')
     .replace(/[?#].*$/, '')
     .replace(/^\/+|\/+$/g, '');
-  // Strip /tree/... or /blob/... suffixes if a browser URL was pasted
-  cleaned = cleaned.replace(/\/(?:tree|blob|resolve)\/.*$/i, '');
+  // If a direct .gguf file URL was pasted (/blob/main/foo-Q4_K_M.gguf or /resolve/main/...), preserve its quant!
+  let pastedFileName = null;
+  let inferredQuant = null;
+  const fileMatch = cleaned.match(/\/(?:blob|resolve)\/[^/]+\/(.+\.gguf)$/i);
+  if (fileMatch) {
+    pastedFileName = fileMatch[1].split('/').pop() || null;
+    inferredQuant = extractQuantFromFilename(pastedFileName);
+  }
+  // Strip /tree/... or /blob/... or /resolve/... suffixes if a browser URL was pasted
+  cleaned = cleaned.replace(/\/(?:tree|blob|resolve|discussions|commits|community)(?:\/.*)?$/i, '');
   const parts = cleaned.split(':');
   if (parts.length > 2) {
     throw fault('HuggingFace model must be in "org/repo" or "hf.co/org/repo[:quant]" format.');
   }
-  const [repoPart, quantPart] = parts;
+  const [repoPart, explicitQuant] = parts;
+  const quantPart = explicitQuant !== undefined ? explicitQuant : (inferredQuant || undefined);
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(repoPart || '')) {
     throw fault('HuggingFace model must be in "org/repo" or "hf.co/org/repo[:quant]" format.');
   }
@@ -170,6 +212,8 @@ export function normalizeHuggingFaceRef(raw) {
   return {
     repo: repoPart,
     quant: quantPart || null,
+    fileName: pastedFileName,
+    url: `https://huggingface.co/${repoPart}`,
     ollamaTag,
     recipes: {
       ollama: `ollama pull ${ollamaTag}`,
@@ -188,7 +232,8 @@ function clampLabel(text, max = 120) {
 
 function normalizeLocalInput(body = {}) {
   const rawBaseUrl = body.baseUrl === undefined || body.baseUrl === '' ? 'http://127.0.0.1:11434/v1' : body.baseUrl;
-  const { href: baseUrlStr } = parseStrictEndpointUrl(rawBaseUrl, { requireHttpsForRemote: true, label: 'baseUrl' });
+  const { href: parsedHref } = parseStrictEndpointUrl(rawBaseUrl, { requireHttpsForRemote: true, label: 'baseUrl' });
+  const baseUrlStr = stripKnownApiSuffix(parsedHref) || parsedHref;
   const model = typeof body.model === 'string' ? body.model.trim() : '';
   if (!model || model.length > 200 || /[\x00-\x1f\x7f]/.test(model)) {
     throw fault('Provide a valid non-empty model name.');
@@ -277,61 +322,182 @@ async function readCappedJson(response, maxBytes = MAX_PROBE_RESPONSE_BYTES) {
   }
 }
 
-async function probeEndpoint({ id, name, baseUrl, probeUrl, probeKind = 'openai', apiKey = null, timeoutMs = DEFAULT_DISCOVER_TIMEOUT_MS, fetchImpl = fetch }) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const headers = { accept: 'application/json' };
-    if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-    const response = await fetchImpl(probeUrl, { method: 'GET', headers, redirect: 'error', signal: controller.signal });
-    if (!response.ok) return { id, name, baseUrl, reachable: false, status: response.status, models: [] };
-    const json = await readCappedJson(response, MAX_PROBE_RESPONSE_BYTES);
-    if (!json || typeof json !== 'object') return { id, name, baseUrl, reachable: true, models: [] };
-
-    const models = [];
-    if (probeKind === 'ollama' && Array.isArray(json.models)) {
-      for (const m of json.models) {
-        const modelName = String(m?.name || m?.model || '').trim();
-        if (!modelName) continue;
-        models.push({
-          stack: id,
-          stackName: name,
-          baseUrl,
-          model: modelName,
-          sizeBytes: Number.isFinite(Number(m.size)) ? Number(m.size) : null,
-          family: m.details?.family || null,
-          parameterSize: m.details?.parameter_size || null,
-          quantization: m.details?.quantization_level || null,
-        });
-      }
-    } else if (Array.isArray(json.data)) {
-      for (const m of json.data) {
-        const modelName = String(m?.id || '').trim();
-        if (!modelName) continue;
-        models.push({
-          stack: id,
-          stackName: name,
-          baseUrl,
-          model: modelName,
-          sizeBytes: null,
-          family: m.owned_by || null,
-          parameterSize: null,
-          quantization: null,
-        });
-      }
-    } else if (Array.isArray(json.models)) {
-      for (const m of json.models) {
-        const modelName = String(typeof m === 'string' ? m : (m?.id || m?.name || '')).trim();
-        if (!modelName) continue;
-        models.push({ stack: id, stackName: name, baseUrl, model: modelName, sizeBytes: null, family: null, parameterSize: null, quantization: null });
+async function fetchSameOriginOnce(url, init, fetchImpl) {
+  let response = await fetchImpl(url, { ...init, redirect: 'manual' });
+  if (response && response.status >= 300 && response.status < 400) {
+    const loc = response.headers?.get?.('location');
+    if (loc) {
+      const origin = new URL(url).origin;
+      const nextUrl = new URL(loc, url);
+      if (nextUrl.origin === origin) {
+        response = await fetchImpl(nextUrl.href, { ...init, redirect: 'error' });
       }
     }
-    return { id, name, baseUrl, reachable: true, models };
-  } catch {
-    return { id, name, baseUrl, reachable: false, models: [] };
-  } finally {
-    clearTimeout(timer);
   }
+  return response;
+}
+
+function parseModelsFromJson(json, { id, name, baseUrl, probeKind }) {
+  const models = [];
+  if (!json || typeof json !== 'object') return models;
+  if (Array.isArray(json)) {
+    for (const m of json) {
+      const modelName = String(typeof m === 'string' ? m : (m?.id || m?.name || m?.model || '')).trim();
+      if (!modelName) continue;
+      models.push({ stack: id, stackName: name, baseUrl, model: modelName, sizeBytes: null, family: m?.owned_by || null, parameterSize: null, quantization: null });
+    }
+    return models;
+  }
+  if (probeKind === 'ollama' && Array.isArray(json.models)) {
+    for (const m of json.models) {
+      const modelName = String(m?.name || m?.model || '').trim();
+      if (!modelName) continue;
+      models.push({
+        stack: id,
+        stackName: name,
+        baseUrl,
+        model: modelName,
+        sizeBytes: Number.isFinite(Number(m.size)) ? Number(m.size) : null,
+        family: m.details?.family || null,
+        parameterSize: m.details?.parameter_size || null,
+        quantization: m.details?.quantization_level || null,
+      });
+    }
+  } else if (Array.isArray(json.data)) {
+    for (const m of json.data) {
+      const modelName = String(m?.id || m?.name || m?.model || '').trim();
+      if (!modelName) continue;
+      models.push({
+        stack: id,
+        stackName: name,
+        baseUrl,
+        model: modelName,
+        sizeBytes: Number.isFinite(Number(m.size)) ? Number(m.size) : null,
+        family: m.owned_by || null,
+        parameterSize: null,
+        quantization: null,
+      });
+    }
+  } else if (Array.isArray(json.models)) {
+    for (const m of json.models) {
+      const modelName = String(typeof m === 'string' ? m : (m?.id || m?.name || m?.model || '')).trim();
+      if (!modelName) continue;
+      models.push({
+        stack: id,
+        stackName: name,
+        baseUrl,
+        model: modelName,
+        sizeBytes: Number.isFinite(Number(m?.size)) ? Number(m.size) : null,
+        family: m?.details?.family || m?.owned_by || null,
+        parameterSize: m?.details?.parameter_size || null,
+        quantization: m?.details?.quantization_level || null,
+      });
+    }
+  } else if (typeof json.model_alias === 'string' && json.model_alias.trim()) {
+    // llama.cpp /props fallback
+    models.push({ stack: id, stackName: name, baseUrl, model: json.model_alias.trim(), sizeBytes: null, family: 'llamacpp', parameterSize: null, quantization: null });
+  } else if (typeof json.default_generation_settings?.model === 'string' && json.default_generation_settings.model.trim()) {
+    const rawPath = json.default_generation_settings.model.trim();
+    const alias = rawPath.split(/[\\/]/).pop() || rawPath;
+    models.push({ stack: id, stackName: name, baseUrl, model: alias, sizeBytes: null, family: 'llamacpp', parameterSize: null, quantization: null });
+  }
+  return models;
+}
+
+function buildProbeCandidates({ baseUrl, probeUrl, probeKind, tryAlternatives = false }) {
+  const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
+  const origin = cleanBase.replace(/\/v1$/i, '');
+  const list = [];
+  const push = (url, kind, resolvedBaseUrl) => {
+    if (!url || list.some(c => c.url === url)) return;
+    list.push({ url, kind, resolvedBaseUrl });
+  };
+  if (probeUrl) push(probeUrl, probeKind, cleanBase);
+  if (tryAlternatives) {
+    if (probeKind === 'ollama') {
+      push(`${origin}/api/tags`, 'ollama', `${origin}/v1`);
+      push(`${origin}/v1/models`, 'openai', `${origin}/v1`);
+    } else {
+      push(`${cleanBase.endsWith('/v1') ? cleanBase : `${cleanBase}/v1`}/models`, 'openai', cleanBase.endsWith('/v1') ? cleanBase : `${cleanBase}/v1`);
+      push(`${origin}/api/tags`, 'ollama', `${origin}/v1`);
+      push(`${origin}/models`, 'openai', origin);
+      push(`${origin}/props`, 'llamacpp', `${origin}/v1`);
+    }
+  }
+  return list;
+}
+
+function loopbackAlternateHostUrl(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    if (u.hostname === '127.0.0.1') {
+      u.hostname = '[::1]';
+      return u.href.replace(/\/$/, '');
+    }
+    if (u.hostname === '[::1]' || u.hostname === '::1') {
+      u.hostname = '127.0.0.1';
+      return u.href.replace(/\/$/, '');
+    }
+    if (u.hostname === 'localhost') {
+      u.hostname = '127.0.0.1';
+      return u.href.replace(/\/$/, '');
+    }
+  } catch {}
+  return null;
+}
+
+async function probeEndpoint({ id, name, baseUrl, probeUrl, probeKind = 'openai', apiKey = null, timeoutMs = DEFAULT_DISCOVER_TIMEOUT_MS, fetchImpl = fetch, tryAlternatives = false, isCustom = false }) {
+  const attemptHost = async (hostBaseUrl, hostProbeUrl) => {
+    const candidates = buildProbeCandidates({ baseUrl: hostBaseUrl, probeUrl: hostProbeUrl, probeKind, tryAlternatives });
+    let lastReachable = null;
+    let sawAuthError = null;
+    let sawAnyHttp = false;
+    for (const cand of candidates) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const headers = { accept: 'application/json' };
+        if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+        const response = await fetchSameOriginOnce(cand.url, { method: 'GET', headers, signal: controller.signal }, fetchImpl);
+        if (!response) continue;
+        sawAnyHttp = true;
+        if (response.status === 401 || response.status === 403) {
+          sawAuthError = { id, name, baseUrl: cand.resolvedBaseUrl, reachable: true, authRequired: true, status: response.status, models: [], error: 'Authentication required (add a Bearer API key).' };
+          continue;
+        }
+        if (!response.ok) continue;
+        const json = await readCappedJson(response, MAX_PROBE_RESPONSE_BYTES);
+        const models = parseModelsFromJson(json, { id, name, baseUrl: cand.resolvedBaseUrl, probeKind: cand.kind });
+        if (models.length > 0) {
+          return { id, name, baseUrl: cand.resolvedBaseUrl, reachable: true, authRequired: false, status: response.status, models, isCustom };
+        }
+        if (!lastReachable) {
+          lastReachable = { id, name, baseUrl: cand.resolvedBaseUrl, reachable: true, authRequired: false, status: response.status, models: [], hint: 'Server is online, but no model is loaded yet.', isCustom };
+        }
+      } catch {
+        // Network error / ECONNREFUSED / timeout — if first candidate refused, bail out of this host immediately
+        if (!sawAnyHttp && cand === candidates[0]) return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    if (lastReachable) return lastReachable;
+    if (sawAuthError) return { ...sawAuthError, isCustom };
+    return sawAnyHttp ? { id, name, baseUrl: hostBaseUrl, reachable: false, authRequired: false, models: [], isCustom } : null;
+  };
+
+  const primary = await attemptHost(baseUrl, probeUrl);
+  if (primary) return primary;
+
+  // IPv4 <-> IPv6 loopback fallback (e.g. macOS server bound only to ::1 or 127.0.0.1)
+  const altBase = loopbackAlternateHostUrl(baseUrl);
+  const altProbe = probeUrl ? loopbackAlternateHostUrl(probeUrl) : null;
+  if (altBase && altBase !== baseUrl) {
+    const fallback = await attemptHost(altBase, altProbe);
+    if (fallback) return fallback;
+  }
+
+  return { id, name, baseUrl, reachable: false, authRequired: false, models: [], isCustom };
 }
 
 async function readSavedFileSafe(filename) {
@@ -459,34 +625,48 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
       return { removed: key };
     },
 
-    async discover({ customBaseUrl = '', customApiKey = '', timeoutMs = DEFAULT_DISCOVER_TIMEOUT_MS, privacy = null } = {}) {
+    async discover({ customBaseUrl = '', customApiKey = '', timeoutMs = DEFAULT_DISCOVER_TIMEOUT_MS, privacy = null, onlyCustom = false } = {}) {
       const cleanKey = typeof customApiKey === 'string' && !/[\x00-\x1f\x7f]/.test(customApiKey) ? customApiKey.trim().slice(0, 512) : '';
-      const targets = LOCAL_STACK_PRESETS.map(p => ({
+      const targets = onlyCustom ? [] : LOCAL_STACK_PRESETS.map(p => ({
         id: p.id,
         name: p.name,
         baseUrl: p.baseUrl,
         probeUrl: p.probeUrl,
         probeKind: p.probeKind,
         apiKey: null,
+        tryAlternatives: true,
+        isCustom: false,
       }));
       const rawCustom = String(customBaseUrl || '').trim();
       if (rawCustom) {
-        const { parsed, href: cleanCustom, loopback, lan } = parseStrictEndpointUrl(rawCustom, { requireHttpsForRemote: true, label: 'custom scan URL' });
+        const { parsed, href: parsedCustom, loopback, lan } = parseStrictEndpointUrl(rawCustom, { requireHttpsForRemote: true, label: 'custom scan URL' });
         if (privacy?.localOnly && !loopback && !lan) {
           throw fault('Local-Only Airgap Mode only allows scanning loopback or private LAN servers.', 403, 'PRIVACY_LOCAL_ONLY');
         }
-        const matchedPreset = targets.find(t => t.baseUrl.replace(/\/$/, '') === cleanCustom || t.baseUrl.replace(/\/v1\/?$/, '') === cleanCustom);
+        const cleanCustom = stripKnownApiSuffix(parsedCustom) || parsedCustom;
+        const cleanNoV1 = cleanCustom.replace(/\/v1\/?$/i, '');
+        const matchedPreset = targets.find(t => {
+          const tClean = t.baseUrl.replace(/\/$/, '');
+          const tNoV1 = tClean.replace(/\/v1\/?$/i, '');
+          return tClean === cleanCustom || tNoV1 === cleanNoV1;
+        });
         if (matchedPreset) {
           if (cleanKey) matchedPreset.apiKey = cleanKey;
+          matchedPreset.isCustom = true;
         } else {
-          const probeUrl = cleanCustom.endsWith('/v1') ? `${cleanCustom}/models` : `${cleanCustom}/v1/models`;
-          targets.push({
-            id: inferStackFromUrl(cleanCustom),
-            name: `Custom (${parsed.host})`,
-            baseUrl: cleanCustom.endsWith('/v1') ? cleanCustom : `${cleanCustom}/v1`,
+          const stackId = inferStackFromUrl(cleanCustom);
+          const isOllama = stackId === 'ollama';
+          const baseUrl = cleanCustom.endsWith('/v1') ? cleanCustom : `${cleanNoV1}/v1`;
+          const probeUrl = isOllama ? `${cleanNoV1}/api/tags` : `${baseUrl}/models`;
+          targets.unshift({
+            id: stackId,
+            name: stackId !== 'custom' && PRESET_BY_ID.has(stackId) ? `${PRESET_BY_ID.get(stackId).name} (${parsed.host})` : `Custom (${parsed.host})`,
+            baseUrl,
             probeUrl,
-            probeKind: 'openai',
+            probeKind: isOllama ? 'ollama' : 'openai',
             apiKey: cleanKey || null,
+            tryAlternatives: true,
+            isCustom: true,
           });
         }
       }
@@ -509,13 +689,116 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
         }
       }
       return {
-        stacks: results.map(({ id, name, baseUrl, reachable, models }) => ({ id, name, baseUrl, reachable, modelCount: models.length })),
+        stacks: results.map(({ id, name, baseUrl, reachable, authRequired, status, error, hint, isCustom, models }) => ({
+          id,
+          name,
+          baseUrl,
+          reachable: Boolean(reachable),
+          authRequired: Boolean(authRequired),
+          ...(status ? { status } : {}),
+          ...(error ? { error } : {}),
+          ...(hint ? { hint } : {}),
+          ...(isCustom ? { isCustom: true } : {}),
+          modelCount: models.length,
+        })),
         models: discovered,
       };
     },
 
     huggingfaceRecipes(rawRef) {
       return normalizeHuggingFaceRef(rawRef);
+    },
+
+    async inspectHuggingFaceRepo(rawRef, { privacy = null, timeoutMs = DEFAULT_HF_INSPECT_TIMEOUT_MS } = {}) {
+      const normalized = normalizeHuggingFaceRef(rawRef);
+      if (privacy?.localOnly) {
+        return {
+          ...normalized,
+          offline: true,
+          format: /gguf/i.test(normalized.repo) ? 'gguf' : /mlx/i.test(normalized.repo) ? 'mlx' : 'unknown',
+          ggufFiles: [],
+          recommendedQuant: normalized.quant || 'Q4_K_M',
+        };
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const apiUrl = `https://huggingface.co/api/models/${normalized.repo}?blobs=true`;
+        const response = await fetchImpl(apiUrl, {
+          method: 'GET',
+          headers: { accept: 'application/json', 'user-agent': 'G0DM0D3/0.3.6' },
+          redirect: 'follow',
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          return {
+            ...normalized,
+            offline: false,
+            hubStatus: response.status,
+            hubError: response.status === 404 ? 'Repository not found on HuggingFace Hub (or private).' : response.status === 401 || response.status === 403 ? 'Repository is gated or private on HuggingFace Hub.' : `HuggingFace Hub returned HTTP ${response.status}.`,
+            format: /gguf/i.test(normalized.repo) ? 'gguf' : /mlx/i.test(normalized.repo) ? 'mlx' : 'unknown',
+            ggufFiles: [],
+            recommendedQuant: normalized.quant || 'Q4_K_M',
+          };
+        }
+        const meta = await readCappedJson(response, MAX_PROBE_RESPONSE_BYTES);
+        const siblings = Array.isArray(meta?.siblings) ? meta.siblings : [];
+        const ggufFiles = [];
+        const seenQuants = new Set();
+        let hasSafetensors = false;
+        let hasMlx = /mlx/i.test(normalized.repo) || (Array.isArray(meta?.tags) && meta.tags.some(t => /^mlx$/i.test(String(t))));
+        for (const s of siblings) {
+          const rfilename = String(s?.rfilename || '');
+          const lower = rfilename.toLowerCase();
+          if (lower.endsWith('.safetensors')) hasSafetensors = true;
+          if (!lower.endsWith('.gguf')) continue;
+          if (lower.includes('mmproj')) continue;
+          // Skip shard 2+ of multi-part GGUFs
+          if (/-0000[2-9]-of-\d+\.gguf$/i.test(lower) || /-000[1-9]\d-of-\d+\.gguf$/i.test(lower)) continue;
+          const quant = extractQuantFromFilename(rfilename);
+          const sizeBytes = Number(s?.size || s?.lfs?.size || 0) || null;
+          const sizeGb = sizeBytes ? Math.round((sizeBytes / (1024 ** 3)) * 10) / 10 : null;
+          if (quant && seenQuants.has(quant)) continue;
+          if (quant) seenQuants.add(quant);
+          ggufFiles.push({
+            fileName: rfilename,
+            quant: quant || rfilename.replace(/\.gguf$/i, ''),
+            sizeBytes,
+            sizeGb,
+          });
+        }
+        ggufFiles.sort((a, b) => (a.sizeBytes || 0) - (b.sizeBytes || 0));
+        const preferredOrder = ['Q4_K_M', 'Q4_K_S', 'IQ4_XS', 'Q5_K_M', 'Q6_K', 'Q8_0', 'Q4_0'];
+        const recommended = normalized.quant
+          || preferredOrder.find(q => ggufFiles.some(f => f.quant.toUpperCase() === q))
+          || ggufFiles[0]?.quant
+          || null;
+        const format = ggufFiles.length > 0 ? 'gguf' : hasMlx ? 'mlx' : hasSafetensors ? 'safetensors' : 'unknown';
+        const effectiveRef = recommended && !normalized.quant && format === 'gguf'
+          ? normalizeHuggingFaceRef(`${normalized.repo}:${recommended}`)
+          : normalized;
+        return {
+          ...effectiveRef,
+          offline: false,
+          format,
+          gated: Boolean(meta?.gated),
+          likes: Number(meta?.likes || 0),
+          downloads: Number(meta?.downloads || 0),
+          pipelineTag: meta?.pipeline_tag || null,
+          ggufFiles: ggufFiles.slice(0, 16),
+          recommendedQuant: recommended,
+        };
+      } catch {
+        return {
+          ...normalized,
+          offline: true,
+          format: /gguf/i.test(normalized.repo) ? 'gguf' : /mlx/i.test(normalized.repo) ? 'mlx' : 'unknown',
+          ggufFiles: [],
+          recommendedQuant: normalized.quant || 'Q4_K_M',
+        };
+      } finally {
+        clearTimeout(timer);
+      }
     },
 
     async pullOllamaModel({ model, baseUrl = 'http://127.0.0.1:11434', privacy = null, timeoutMs = DEFAULT_PULL_TIMEOUT_MS } = {}) {

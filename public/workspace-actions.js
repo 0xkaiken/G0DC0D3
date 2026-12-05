@@ -1112,19 +1112,41 @@ $('#welcome-example')?.addEventListener('click', openFinishedChange);
 $('#welcome-key-form').addEventListener('submit', event => { event.preventDefault(); submitApiKey($('#welcome-key-input'), '#welcome-key-feedback'); });
 let selectedLocalStack = 'ollama';
 let lastDiscoveredLocalModels = [];
+let lastDiscoveredLocalStacks = [];
 let lastScanCustomUrl = '';
 let localImportBusy = false;
+let localAutoScanned = false;
+let lastHfInspect = null;
 
 function clampLocalLabel(text, max = 120) {
   const s = String(text || '').trim();
   return s.length <= max ? s : `${s.slice(0, max - 1)}…`;
 }
 
+function looksLikeHuggingFaceInput(value) {
+  const s = String(value || '').trim();
+  return /^https?:\/\/(?:www\.)?(?:huggingface\.co|hf\.co)\//i.test(s) || /^hf\.co\//i.test(s);
+}
+
+function redirectToHuggingFacePanel(rawRef) {
+  const ref = String(rawRef || '').trim();
+  if (!ref) return false;
+  const drawer = $('#local-hf-drawer');
+  if (drawer) drawer.open = true;
+  const hfInput = $('#local-hf-repo');
+  if (hfInput) hfInput.value = ref;
+  setText('#local-model-feedback', 'Recognized HuggingFace link — inspecting repo below.');
+  $('#local-model-feedback')?.classList.remove('error');
+  void inspectHuggingFaceLink(ref);
+  return true;
+}
+
 function renderLocalScanResults() {
   const box = $('#local-scan-results');
   if (!box) return;
   const models = lastDiscoveredLocalModels;
-  if (!models.length) {
+  const reachableStacks = lastDiscoveredLocalStacks.filter(s => s.reachable);
+  if (!models.length && !reachableStacks.length) {
     box.classList.add('hidden');
     box.innerHTML = '';
     return;
@@ -1132,20 +1154,30 @@ function renderLocalScanResults() {
   const savedIds = new Set((state.localProviders?.registered || []).map(r => r.id));
   for (const m of models) m.alreadyRegistered = savedIds.has(m.candidateId);
   const unadded = models.filter(m => !m.alreadyRegistered);
+  const stackStatusHtml = reachableStacks.length
+    ? `<div class="local-stack-status-bar">${reachableStacks.map(s => {
+        const cls = s.authRequired ? 'is-warn' : s.modelCount > 0 ? 'is-ok' : 'is-idle';
+        const note = s.authRequired ? 'auth needed' : s.modelCount > 0 ? `${s.modelCount} ready` : 'no model loaded';
+        return `<span class="local-stack-pill ${cls}" title="${escapeHTML(s.baseUrl)}"><strong>${escapeHTML(s.name)}</strong> · ${escapeHTML(note)}</span>`;
+      }).join('')}</div>`
+    : '';
   box.classList.remove('hidden');
-  box.innerHTML = `<div class="local-scan-head"><strong>Discovered local models (${models.length})</strong>${unadded.length > 1 ? `<button type="button" class="button button-secondary local-import-all" id="local-import-all-btn" ${localImportBusy ? 'disabled' : ''}>Import all (${unadded.length})</button>` : ''}</div>`
-    + models.map((m, idx) => {
-      const detail = [m.stackName, m.parameterSize, m.quantization].filter(Boolean).join(' · ');
-      return `<div class="local-scan-row">
-        <div class="local-saved-meta">
-          <strong>${modelBrandSvg({ id: `ollama:${m.model}`, model: m.model, label: m.model }, 13)}<span>${escapeHTML(m.model)}</span></strong>
-          <small>${escapeHTML(detail || m.baseUrl)}</small>
-        </div>
-        ${m.alreadyRegistered
-          ? '<span class="meta-chip">Saved</span>'
-          : `<button type="button" class="button button-secondary local-add-discovered" data-add-discovered-idx="${idx}" ${localImportBusy ? 'disabled' : ''}>+ Add</button>`}
-      </div>`;
-    }).join('');
+  box.innerHTML = stackStatusHtml
+    + (models.length
+      ? `<div class="local-scan-head"><strong>Discovered local models (${models.length})</strong>${unadded.length > 1 ? `<button type="button" class="button button-secondary local-import-all" id="local-import-all-btn" ${localImportBusy ? 'disabled' : ''}>Import all (${unadded.length})</button>` : ''}</div>`
+        + models.map((m, idx) => {
+          const detail = [m.stackName, m.parameterSize, m.quantization].filter(Boolean).join(' · ');
+          return `<div class="local-scan-row">
+            <div class="local-saved-meta">
+              <strong>${modelBrandSvg({ id: `ollama:${m.model}`, model: m.model, label: m.model }, 13)}<span>${escapeHTML(m.model)}</span></strong>
+              <small>${escapeHTML(detail || m.baseUrl)} · <code>${escapeHTML(m.baseUrl)}</code></small>
+            </div>
+            ${m.alreadyRegistered
+              ? '<span class="meta-chip">Saved</span>'
+              : `<button type="button" class="button button-secondary local-add-discovered" data-add-discovered-idx="${idx}" ${localImportBusy ? 'disabled' : ''}>+ Add</button>`}
+          </div>`;
+        }).join('')
+      : `<div class="local-scan-empty">Server responded, but no model is currently loaded. Load a model in your local server (or pick a HuggingFace GGUF below) and click Scan again.</div>`);
 }
 
 function renderLocalModelsList() {
@@ -1154,29 +1186,97 @@ function renderLocalModelsList() {
   const saved = Array.isArray(state.localProviders?.registered) ? state.localProviders.registered : [];
   if (!saved.length) {
     listEl.innerHTML = '';
-    return;
+  } else {
+    listEl.innerHTML = `<div class="local-saved-head"><span>Saved local models (${saved.length})</span><small>Auto-restored on app launch</small></div>` + saved.map(item => {
+      const netLabel = item.networkClass === 'loopback' ? 'LOCAL ONLY' : item.networkClass === 'lan' ? 'LOCAL LAN' : 'CUSTOM';
+      return `<div class="local-saved-row">
+        <div class="local-saved-meta">
+          <strong>${modelBrandSvg({ id: item.id, model: item.model, label: item.label || item.model }, 13)}<span>${escapeHTML(item.label || item.model)}</span></strong>
+          <small><code>${escapeHTML(item.model)}</code> · ${escapeHTML(item.baseUrl)} · <span class="meta-chip">${escapeHTML(netLabel)}</span>${item.hasApiKey ? ' · <span class="meta-chip">Bearer key</span>' : ''}</small>
+        </div>
+        <button type="button" class="button button-quiet local-remove-btn" data-remove-local-model="${escapeHTML(item.id)}">Remove</button>
+      </div>`;
+    }).join('');
   }
-  listEl.innerHTML = `<div class="local-saved-head"><span>Saved local models (${saved.length})</span><small>Auto-restored on app launch</small></div>` + saved.map(item => {
-    const netLabel = item.networkClass === 'loopback' ? 'LOCAL ONLY' : item.networkClass === 'lan' ? 'LOCAL LAN' : 'CUSTOM';
-    return `<div class="local-saved-row">
-      <div class="local-saved-meta">
-        <strong>${modelBrandSvg({ id: item.id, model: item.model, label: item.label || item.model }, 13)}<span>${escapeHTML(item.label || item.model)}</span></strong>
-        <small><code>${escapeHTML(item.model)}</code> · ${escapeHTML(item.baseUrl)} · <span class="meta-chip">${escapeHTML(netLabel)}</span>${item.hasApiKey ? ' · <span class="meta-chip">Bearer key</span>' : ''}</small>
-      </div>
-      <button type="button" class="button button-quiet local-remove-btn" data-remove-local-model="${escapeHTML(item.id)}">Remove</button>
-    </div>`;
-  }).join('');
+  if (!localAutoScanned && $('#settings-dialog')?.open) {
+    localAutoScanned = true;
+    void scanLocalServers({ quiet: true });
+  }
 }
 
 async function submitLocalModel(override = null) {
   const feedbackEl = '#local-model-feedback';
-  const baseUrl = override ? override.baseUrl : (($('#local-model-url')?.value || '').trim() || 'http://127.0.0.1:11434/v1');
-  const model = override ? override.model : ($('#local-model-name')?.value || '').trim();
+  const rawUrlInput = override ? override.baseUrl : ($('#local-model-url')?.value || '').trim();
+  const rawModelInput = override ? override.model : ($('#local-model-name')?.value || '').trim();
+  // Smart redirect if user pasted a HuggingFace link into either field
+  if (!override && looksLikeHuggingFaceInput(rawUrlInput)) {
+    return redirectToHuggingFacePanel(rawUrlInput);
+  }
+  if (!override && looksLikeHuggingFaceInput(rawModelInput)) {
+    return redirectToHuggingFacePanel(rawModelInput);
+  }
+  const baseUrl = rawUrlInput || 'http://127.0.0.1:11434/v1';
+  let model = rawModelInput;
   const label = override ? (override.label ? clampLocalLabel(override.label, 120) : '') : ($('#local-model-label')?.value || '').trim();
   const apiKey = override ? (override.apiKey || '') : ($('#local-model-apikey')?.value || '').trim();
   const stack = override?.stack || selectedLocalStack;
   const submitBtn = $('#local-model-submit');
-  if (!model) { setText(feedbackEl, 'Enter a local model name (e.g. qwen2.5-coder:32b or hf.co/org/repo).'); $('#local-model-feedback')?.classList.add('error'); return false; }
+
+  // If user spoonfed a server URL without typing a model name, auto-detect from that exact server!
+  if (!override && !model) {
+    $('#local-model-feedback')?.classList.remove('error');
+    setText(feedbackEl, `Probing ${baseUrl} to auto-detect loaded models…`);
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await api('/api/providers/local/discover', {
+        method: 'POST',
+        body: JSON.stringify({ baseUrl, apiKey, onlyCustom: true })
+      });
+      if (res.localProviders) state.localProviders = res.localProviders;
+      const foundModels = Array.isArray(res.models) ? res.models : [];
+      const foundStacks = Array.isArray(res.stacks) ? res.stacks : [];
+      lastDiscoveredLocalStacks = foundStacks;
+      lastDiscoveredLocalModels = foundModels;
+      if (foundStacks[0]?.baseUrl && $('#local-model-url')) {
+        $('#local-model-url').value = foundStacks[0].baseUrl;
+        lastScanCustomUrl = foundStacks[0].baseUrl;
+      }
+      renderLocalScanResults();
+      if (foundModels.length === 1) {
+        const only = foundModels[0];
+        if (submitBtn) submitBtn.disabled = false;
+        return await submitLocalModel({
+          baseUrl: only.baseUrl,
+          model: only.model,
+          stack: only.stack,
+          label: label || clampLocalLabel(`${only.model} · ${only.stackName}`, 120),
+          apiKey,
+        });
+      }
+      if (foundModels.length > 1) {
+        if ($('#local-model-name')) $('#local-model-name').value = foundModels[0].model;
+        setText(feedbackEl, `Detected ${foundModels.length} models on ${foundStacks[0]?.baseUrl || baseUrl} — click "+ Add" or "Import all" above.`);
+        return true;
+      }
+      const st = foundStacks[0];
+      $('#local-model-feedback')?.classList.add('error');
+      if (st?.authRequired) {
+        setText(feedbackEl, `Server at ${st.baseUrl} requires authentication — enter your Bearer API key and retry.`);
+      } else if (st?.reachable) {
+        setText(feedbackEl, `Connected to ${st.baseUrl}, but no model is loaded yet. Load a model in your server first, or type its ID.`);
+      } else {
+        setText(feedbackEl, `Could not reach ${baseUrl}. Check that the server is running and the port is right (e.g. 11434 Ollama, 1234 LM Studio, 8080 llama.cpp).`);
+      }
+      return false;
+    } catch (error) {
+      $('#local-model-feedback')?.classList.add('error');
+      setText(feedbackEl, error.message);
+      return false;
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  }
+
   $('#local-model-feedback')?.classList.remove('error');
   setText(feedbackEl, `Registering ${model}…`);
   if (submitBtn) submitBtn.disabled = true;
@@ -1224,35 +1324,65 @@ async function removeLocalModel(id) {
   }
 }
 
-async function scanLocalServers() {
+async function scanLocalServers({ quiet = false, onlyCustom = false } = {}) {
   if (localImportBusy) return;
   const btn = $('#local-scan-btn');
+  const probeBtn = $('#local-probe-url-btn');
   const feedbackEl = '#local-model-feedback';
-  if (btn) { btn.disabled = true; btn.textContent = 'Scanning…'; }
-  $('#local-model-feedback')?.classList.remove('error');
-  setText(feedbackEl, 'Probing local Ollama, LM Studio, llama.cpp, vLLM, MLX, TGI, SGLang, and Jan…');
+  const rawUrl = ($('#local-model-url')?.value || '').trim();
+  if (!quiet && looksLikeHuggingFaceInput(rawUrl)) {
+    redirectToHuggingFacePanel(rawUrl);
+    return;
+  }
+  if (btn && !quiet) { btn.disabled = true; btn.textContent = 'Scanning…'; }
+  if (probeBtn && onlyCustom) { probeBtn.disabled = true; probeBtn.textContent = 'Probing…'; }
+  if (!quiet) {
+    $('#local-model-feedback')?.classList.remove('error');
+    setText(feedbackEl, onlyCustom
+      ? `Probing ${rawUrl || 'local server'}…`
+      : 'Probing local Ollama, LM Studio, llama.cpp, vLLM, MLX, TGI, SGLang, and Jan…');
+  }
   try {
-    const customBaseUrl = ($('#local-model-url')?.value || '').trim().replace(/\/$/, '');
-    const customApiKey = ($('#local-model-apikey')?.value || '').trim();
-    lastScanCustomUrl = customBaseUrl ? (customBaseUrl.endsWith('/v1') ? customBaseUrl : `${customBaseUrl}/v1`) : '';
+    const customBaseUrl = quiet ? '' : rawUrl.replace(/\/$/, '');
+    const customApiKey = quiet ? '' : ($('#local-model-apikey')?.value || '').trim();
     const res = await api('/api/providers/local/discover', {
       method: 'POST',
-      body: JSON.stringify({ baseUrl: customBaseUrl, apiKey: customApiKey })
+      body: JSON.stringify({ baseUrl: customBaseUrl, apiKey: customApiKey, onlyCustom })
     });
     if (res.localProviders) state.localProviders = res.localProviders;
-    const reachable = (res.stacks || []).filter(s => s.reachable);
+    const stacks = Array.isArray(res.stacks) ? res.stacks : [];
+    const reachable = stacks.filter(s => s.reachable);
     const models = Array.isArray(res.models) ? res.models : [];
+    lastDiscoveredLocalStacks = stacks;
     lastDiscoveredLocalModels = models;
-    setText(feedbackEl, reachable.length
-      ? `Found ${models.length} model${models.length === 1 ? '' : 's'} across ${reachable.map(s => s.name).join(', ')}.`
-      : 'No local inference servers responded on default ports. Start Ollama, LM Studio, llama-server, vLLM, or MLX and retry.');
+    const customStack = stacks.find(s => s.isCustom);
+    lastScanCustomUrl = customStack?.baseUrl || (customBaseUrl ? (customBaseUrl.endsWith('/v1') ? customBaseUrl : `${customBaseUrl}/v1`) : '');
+    if (onlyCustom && customStack?.baseUrl && $('#local-model-url')) {
+      $('#local-model-url').value = customStack.baseUrl;
+    }
+    if (!quiet || reachable.length > 0) {
+      if (models.length) {
+        setText(feedbackEl, `Found ${models.length} model${models.length === 1 ? '' : 's'} across ${reachable.map(s => s.name).join(', ')}.`);
+      } else if (reachable.some(s => s.authRequired)) {
+        setText(feedbackEl, `${reachable.find(s => s.authRequired).name} responded (auth required) — enter its Bearer API key and retry.`);
+      } else if (reachable.length) {
+        setText(feedbackEl, `${reachable.map(s => s.name).join(', ')} is running, but no model is loaded yet.`);
+      } else if (!quiet) {
+        setText(feedbackEl, onlyCustom
+          ? `No server responded at ${rawUrl}. Check the port or click "Scan local servers".`
+          : 'No local inference servers responded on default ports. Start Ollama, LM Studio, llama-server, vLLM, or MLX, or paste a HuggingFace link below.');
+      }
+    }
     renderLocalScanResults();
     renderLocalModelsList();
   } catch (error) {
-    $('#local-model-feedback')?.classList.add('error');
-    setText(feedbackEl, error.message);
+    if (!quiet) {
+      $('#local-model-feedback')?.classList.add('error');
+      setText(feedbackEl, error.message);
+    }
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Scan local servers'; }
+    if (btn && !quiet) { btn.disabled = false; btn.textContent = 'Scan local servers'; }
+    if (probeBtn && onlyCustom) { probeBtn.disabled = false; probeBtn.textContent = 'Probe URL'; }
   }
 }
 
@@ -1263,29 +1393,96 @@ function scopedApiKeyForDiscovered(item) {
   return itemUrl === lastScanCustomUrl ? key : '';
 }
 
-async function loadHuggingFaceRecipes() {
-  const ref = ($('#local-hf-repo')?.value || '').trim();
-  const fb = '#local-hf-feedback';
+function renderHuggingFaceInspect(res) {
+  const quantsBox = $('#local-hf-quants');
   const box = $('#local-hf-recipes');
-  if (!ref) { setText(fb, 'Paste a HuggingFace repo (e.g. unsloth/Qwen3-Coder-30B-A3B-GGUF:Q4_K_M).'); $(fb)?.classList.add('error'); return; }
-  $(fb)?.classList.remove('error');
-  try {
-    const res = await api('/api/providers/local/hf-recipes', { method: 'POST', body: JSON.stringify({ ref }) });
-    setText(fb, `Launch commands ready for ${res.repo}${res.quant ? `:${res.quant}` : ''}.`);
-    if (box) {
-      box.classList.remove('hidden');
-      const items = [
-        ['Ollama', res.recipes.ollama],
-        ['llama.cpp', res.recipes.llamacpp],
-        ['vLLM', res.recipes.vllm],
-        ['MLX (Apple Silicon)', res.recipes.mlx],
-        ['HuggingFace TGI', res.recipes.tgi],
-      ];
-      box.innerHTML = items.map(([name, cmd]) => `<div class="local-hf-recipe-row"><span>${escapeHTML(name)}</span><code>${escapeHTML(cmd)}</code><button type="button" class="button button-quiet" data-copy-hf-cmd="${escapeHTML(cmd)}">Copy</button></div>`).join('');
+  if (quantsBox) {
+    const files = Array.isArray(res?.ggufFiles) ? res.ggufFiles : [];
+    if (files.length) {
+      quantsBox.classList.remove('hidden');
+      const activeQuant = String(res.quant || res.recommendedQuant || '').toUpperCase();
+      quantsBox.innerHTML = `<span class="local-hf-quants-label">GGUF quants:</span>`
+        + files.map(f => {
+          const isSel = String(f.quant || '').toUpperCase() === activeQuant;
+          const sz = f.sizeGb ? ` · ${f.sizeGb} GB` : '';
+          return `<button type="button" class="local-preset-chip${isSel ? ' is-active' : ''}" data-hf-quant="${escapeHTML(f.quant)}" title="${escapeHTML(f.fileName)}">${escapeHTML(f.quant)}${escapeHTML(sz)}</button>`;
+        }).join('');
+    } else {
+      quantsBox.classList.add('hidden');
+      quantsBox.innerHTML = '';
     }
+  }
+  if (box && res?.recipes) {
+    box.classList.remove('hidden');
+    const items = [
+      ['llama.cpp', res.recipes.llamacpp],
+      ['Ollama', res.recipes.ollama],
+      ['vLLM', res.recipes.vllm],
+      ['MLX (Apple Silicon)', res.recipes.mlx],
+      ['HuggingFace TGI', res.recipes.tgi],
+    ];
+    box.innerHTML = items.map(([name, cmd]) => `<div class="local-hf-recipe-row"><span>${escapeHTML(name)}</span><code>${escapeHTML(cmd)}</code><button type="button" class="button button-quiet" data-copy-hf-cmd="${escapeHTML(cmd)}">Copy</button></div>`).join('');
+  }
+}
+
+async function inspectHuggingFaceLink(overrideRef = null) {
+  const ref = (overrideRef !== null ? String(overrideRef) : ($('#local-hf-repo')?.value || '')).trim();
+  const fb = '#local-hf-feedback';
+  const btn = $('#local-hf-recipes-btn');
+  if (!ref) { setText(fb, 'Paste a HuggingFace link or repo (e.g. https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-GGUF).'); $(fb)?.classList.add('error'); return; }
+  $(fb)?.classList.remove('error');
+  setText(fb, `Inspecting ${ref} on HuggingFace Hub…`);
+  if (btn) { btn.disabled = true; btn.textContent = 'Inspecting…'; }
+  try {
+    const res = await api('/api/providers/local/hf-inspect', { method: 'POST', body: JSON.stringify({ ref }) });
+    lastHfInspect = res;
+    if (res.repo && res.quant && $('#local-hf-repo')) {
+      $('#local-hf-repo').value = `${res.repo}:${res.quant}`;
+    }
+    const quantCount = Array.isArray(res.ggufFiles) ? res.ggufFiles.length : 0;
+    if (res.hubError) {
+      setText(fb, `${res.hubError} Launch commands still ready below.`);
+    } else if (quantCount > 0) {
+      setText(fb, `${res.repo} · ${quantCount} GGUF quant${quantCount === 1 ? '' : 's'} found (selected ${res.quant || res.recommendedQuant}). Click "Run on GPU" or "Pull into Ollama".`);
+    } else if (res.format === 'mlx') {
+      setText(fb, `${res.repo} (MLX Apple Silicon format) — copy the MLX command below or connect your MLX server above.`);
+    } else if (res.format === 'safetensors') {
+      setText(fb, `${res.repo} (Safetensors format) — use vLLM, TGI, or SGLang below, or search for a GGUF quant repo.`);
+    } else {
+      setText(fb, `Launch commands ready for ${res.repo}${res.quant ? `:${res.quant}` : ''}.`);
+    }
+    renderHuggingFaceInspect(res);
   } catch (error) {
     $(fb)?.classList.add('error');
     setText(fb, error.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Inspect'; }
+  }
+}
+
+async function runHuggingFaceOnLocalGpu() {
+  const ref = ($('#local-hf-repo')?.value || '').trim();
+  const fb = '#local-hf-feedback';
+  const btn = $('#local-hf-run-btn');
+  if (!ref) { setText(fb, 'Paste a HuggingFace GGUF link or repo first.'); $(fb)?.classList.add('error'); return; }
+  $(fb)?.classList.remove('error');
+  setText(fb, `Launching ${ref} on local GPU via llama-server (downloading GGUF if not cached)…`);
+  if (btn) { btn.disabled = true; btn.textContent = 'Loading GPU…'; }
+  try {
+    const res = await api('/api/providers/local/hf-run', { method: 'POST', body: JSON.stringify({ ref }) });
+    if (res.localProviders) state.localProviders = res.localProviders;
+    if (res.id && !preferredProvider) { preferredProvider = res.id; try { localStorage.setItem('g0dc0d3.preferredProvider', preferredProvider); } catch {} }
+    setText(fb, `Running ${res.engine?.activeModel?.name || ref} locally on GPU and registered in G0DM0D3!`);
+    await refresh();
+    renderComposer();
+    renderLocalModelsList();
+    if ($('#settings-dialog').open) { await Promise.all([loadServices(), loadModelGroups(selectedModelSort)]); renderModelSettings(); }
+    toast(`Running ${res.engine?.activeModel?.name || ref} locally on GPU.`);
+  } catch (error) {
+    $(fb)?.classList.add('error');
+    setText(fb, error.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Run on GPU'; }
   }
 }
 
@@ -1316,8 +1513,40 @@ async function pullHuggingFaceIntoOllama() {
 
 $('#local-model-form')?.addEventListener('submit', event => { event.preventDefault(); submitLocalModel(); });
 $('#local-scan-btn')?.addEventListener('click', () => { void scanLocalServers(); });
-$('#local-hf-recipes-btn')?.addEventListener('click', () => { void loadHuggingFaceRecipes(); });
+$('#local-probe-url-btn')?.addEventListener('click', () => { void scanLocalServers({ onlyCustom: true }); });
+$('#local-hf-recipes-btn')?.addEventListener('click', () => { void inspectHuggingFaceLink(); });
+$('#local-hf-run-btn')?.addEventListener('click', () => { void runHuggingFaceOnLocalGpu(); });
 $('#local-hf-pull-btn')?.addEventListener('click', () => { void pullHuggingFaceIntoOllama(); });
+$('#local-hf-repo')?.addEventListener('paste', () => {
+  setTimeout(() => {
+    const v = ($('#local-hf-repo')?.value || '').trim();
+    if (v) void inspectHuggingFaceLink(v);
+  }, 20);
+});
+$('#local-model-url')?.addEventListener('paste', () => {
+  setTimeout(() => {
+    const v = ($('#local-model-url')?.value || '').trim();
+    if (looksLikeHuggingFaceInput(v)) {
+      $('#local-model-url').value = 'http://127.0.0.1:11434/v1';
+      redirectToHuggingFacePanel(v);
+    }
+  }, 20);
+});
+$('#local-hf-quants')?.addEventListener('click', event => {
+  const chip = event.target.closest('[data-hf-quant]');
+  if (!chip || !lastHfInspect?.repo) return;
+  const quant = chip.dataset.hfQuant || '';
+  const nextRef = quant ? `${lastHfInspect.repo}:${quant}` : lastHfInspect.repo;
+  if ($('#local-hf-repo')) $('#local-hf-repo').value = nextRef;
+  $$('#local-hf-quants .local-preset-chip').forEach(b => b.classList.toggle('is-active', b === chip));
+  void api('/api/providers/local/hf-recipes', { method: 'POST', body: JSON.stringify({ ref: nextRef }) })
+    .then(rec => {
+      lastHfInspect = { ...lastHfInspect, ...rec, quant };
+      renderHuggingFaceInspect(lastHfInspect);
+      setText('#local-hf-feedback', `Selected ${nextRef}. Click "Run on GPU" or "Pull into Ollama".`);
+    })
+    .catch(() => {});
+});
 $('#local-stack-presets')?.addEventListener('click', event => {
   const chip = event.target.closest('[data-local-preset]');
   if (!chip) return;
@@ -1327,7 +1556,7 @@ $('#local-stack-presets')?.addEventListener('click', event => {
   const nameInput = $('#local-model-name');
   if (urlInput && chip.dataset.url) urlInput.value = chip.dataset.url;
   if (nameInput && chip.dataset.placeholder) nameInput.placeholder = chip.dataset.placeholder;
-  nameInput?.focus();
+  void scanLocalServers({ onlyCustom: true });
 });
 $('#local-models-list')?.addEventListener('click', event => {
   const rm = event.target.closest('[data-remove-local-model]');

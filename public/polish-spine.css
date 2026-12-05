@@ -459,6 +459,48 @@
   gap: 6px;
   margin-top: 8px;
 }
+.local-stack-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.local-stack-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: .72rem;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-secondary);
+}
+.local-stack-pill.is-ok {
+  border-color: color-mix(in srgb, var(--lime, #4ade80) 45%, var(--line));
+  color: var(--text);
+}
+.local-stack-pill.is-warn {
+  border-color: color-mix(in srgb, var(--amber, #f59e0b) 50%, var(--line));
+  color: var(--amber, #f59e0b);
+}
+.local-scan-empty {
+  font-size: .78rem;
+  color: var(--muted);
+  padding: 4px 2px;
+}
+.local-hf-quants {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.local-hf-quants-label {
+  font-size: .73rem;
+  color: var(--muted);
+  margin-right: 2px;
+}
 .local-hf-recipe-row {
   display: grid;
   grid-template-columns: 128px 1fr auto;

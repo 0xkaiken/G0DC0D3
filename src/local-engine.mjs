@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { normalizeHuggingFaceRef } from './local-providers.mjs';
 
 const execFileAsync = promisify(execFile);
 const MIN_GGUF_BYTES = 50 * 1024 * 1024; // 50 MB (skips tiny test/vocab files)
@@ -410,10 +411,152 @@ export function createLocalEngineManager({
     return startPromise;
   }
 
+  async function startHuggingFace({ ref, ctxSize = 16384 } = {}) {
+    if (isLocalOnly()) {
+      throw Object.assign(
+        new Error('Downloading HuggingFace models requires network access and is paused in Local-Only Airgap Mode.'),
+        { status: 403, code: 'PRIVACY_LOCAL_ONLY' }
+      );
+    }
+    const parsed = normalizeHuggingFaceRef(ref);
+    const hfSpec = parsed.quant ? `${parsed.repo}:${parsed.quant}` : parsed.repo;
+    const hfKey = `hf:${hfSpec}`;
+    if (startPromise) {
+      if (startingModelPath && hfKey !== startingModelPath) {
+        throw Object.assign(new Error('Another local GPU model is currently loading. Please wait a moment.'), { status: 409, code: 'ENGINE_STARTING' });
+      }
+      return startPromise;
+    }
+    startingModelPath = hfKey;
+    startPromise = (async () => {
+      let binPath = detectLlamaServerBinary({ dataDir, env });
+      if (!binPath) {
+        await installEngine();
+        binPath = detectLlamaServerBinary({ dataDir, env });
+      }
+      if (!binPath) {
+        throw Object.assign(new Error('llama-server GPU engine is not installed. Install via `brew install llama.cpp`.'), { status: 400, code: 'ENGINE_NOT_INSTALLED' });
+      }
+
+      if (state === 'running' && activeModel?.hfSpec === hfSpec && child && child.exitCode === null) {
+        return await getStatus();
+      }
+
+      await stop();
+      state = 'starting';
+      lastError = null;
+
+      const port = await allocateLoopbackPort();
+      const alias = parsed.quant ? `${parsed.repo.split('/').pop()}:${parsed.quant}`.slice(0, 96) : (parsed.repo.split('/').pop() || parsed.repo).slice(0, 96);
+      const safeCtx = Math.max(2048, Math.min(65536, Number(ctxSize) || 16384));
+      const args = [
+        '-hf', hfSpec,
+        '--host', '127.0.0.1',
+        '--port', String(port),
+        '--ctx-size', String(safeCtx),
+        '--ngl', '99',
+        '--jinja',
+        '--alias', alias,
+      ];
+
+      let stderrTail = '';
+      let spawnError = null;
+      const proc = spawn(binPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      child = proc;
+      activePort = port;
+      proc.once('error', (err) => {
+        spawnError = err;
+        if (child === proc) {
+          child = null;
+          activePort = null;
+          activeModel = null;
+          state = 'error';
+          lastError = err?.message || 'Failed to launch llama-server for HuggingFace model.';
+        }
+      });
+      proc.stderr?.on('data', (chunk) => {
+        stderrTail = (stderrTail + chunk.toString('utf8')).slice(-1600);
+      });
+      proc.once('exit', (code) => {
+        if (child === proc) {
+          const deadProviderId = activeModel?.providerId || '';
+          child = null;
+          activePort = null;
+          activeModel = null;
+          if (deadProviderId && localProviders?.remove) {
+            void localProviders.remove(deadProviderId).catch(() => {});
+          }
+          if (state === 'running' || state === 'starting') {
+            state = code === 0 || code === null ? 'stopped' : 'error';
+            if (code && code !== 0) lastError = stderrTail.trim().split(/\r?\n/).slice(-2).join(' ') || `Local GPU engine exited (code ${code}).`;
+          }
+        }
+      });
+
+      // Poll /health until HF GGUF download + GPU load completes (up to 10 min)
+      let healthy = false;
+      for (let i = 0; i < 600; i++) {
+        if (spawnError || child !== proc || proc.exitCode !== null) break;
+        try {
+          const r = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(800) });
+          if (r.ok) {
+            const j = await r.json().catch(() => ({}));
+            if (j?.status === 'ok' || r.status === 200) { healthy = true; break; }
+          }
+        } catch {}
+        await new Promise(r => setTimeout(r, 1000));
+      }
+
+      if (child !== proc) {
+        return await getStatus();
+      }
+      if (!healthy) {
+        await stop();
+        lastError = spawnError?.message || stderrTail.trim().split(/\r?\n/).slice(-2).join(' ') || 'llama-server failed to download or load this HuggingFace GGUF model.';
+        state = 'error';
+        throw Object.assign(new Error(lastError), { status: 502, code: 'ENGINE_START_FAILED' });
+      }
+
+      const baseUrl = `http://127.0.0.1:${port}/v1`;
+      let providerId = '';
+      if (localProviders?.register) {
+        const reg = await localProviders.register({
+          baseUrl,
+          model: alias,
+          label: `${alias} · HF Local GPU`.slice(0, 120),
+          stack: 'llamacpp',
+          tier: 'local',
+        });
+        providerId = reg?.registered?.[0] || reg?.provider?.id || '';
+      }
+
+      if (child !== proc) {
+        if (providerId && localProviders?.remove) await localProviders.remove(providerId).catch(() => {});
+        return await getStatus();
+      }
+
+      activeModel = {
+        name: alias,
+        hfSpec,
+        filePath: null,
+        sizeGb: null,
+        baseUrl,
+        providerId,
+      };
+      state = 'running';
+      return await getStatus();
+    })().finally(() => {
+      startPromise = null;
+      startingModelPath = null;
+    });
+    return startPromise;
+  }
+
   return {
     getStatus,
     installEngine,
     start,
+    startHuggingFace,
     stop,
     close: stop,
   };
