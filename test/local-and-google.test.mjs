@@ -362,6 +362,103 @@ test('Local discovery handles spoonfed bare/endpoint URLs, IPv6 loopback fallbac
   }
 });
 
+test('Local model audit regressions: exact HF file/revision preservation, HTML fallback preserves 401, and GPU startup exit fails cleanly', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-local-audit-'));
+  try {
+    // Finding 2 (P1): exact filePath and non-default revision preserved; two same-quant files NOT collapsed
+    const mainFile = normalizeHuggingFaceRef('https://huggingface.co/org/model-GGUF/blob/main/model-Q4_K_M.gguf');
+    const revFile = normalizeHuggingFaceRef('https://huggingface.co/org/model-GGUF/blob/release-v2/subfolder/model-imatrix-Q4_K_M.gguf');
+    assert.equal(mainFile.revision, null);
+    assert.equal(mainFile.filePath, 'model-Q4_K_M.gguf');
+    assert.equal(revFile.revision, 'release-v2');
+    assert.equal(revFile.filePath, 'subfolder/model-imatrix-Q4_K_M.gguf');
+    assert.match(revFile.recipes.llamacpp, /--hf-file subfolder\/model-imatrix-Q4_K_M\.gguf/);
+
+    const hubUrls = [];
+    const auditFetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://huggingface.co/api/models/')) {
+        hubUrls.push(u);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            siblings: [
+              { rfilename: 'model-Q4_K_M.gguf', size: 10 * 1024 ** 3 },
+              { rfilename: 'subfolder/model-imatrix-Q4_K_M.gguf', size: 10.5 * 1024 ** 3 },
+            ],
+          }),
+        };
+      }
+      // Finding 5 (P2): /v1/models returns 401 while fallback paths return 200 HTML
+      if (u === 'http://127.0.0.1:19950/v1/models') {
+        return { ok: false, status: 401, json: async () => ({ error: 'unauthorized' }) };
+      }
+      if (u.startsWith('http://127.0.0.1:19950/')) {
+        return { ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); } };
+      }
+      throw new Error('ECONNREFUSED');
+    };
+
+    const providers = new Map();
+    const mgr = await createLocalProviderManager({ dataDir: dir, providers, fetchImpl: auditFetch });
+
+    // Inspecting non-default revision queries /revision/release-v2 and preserves BOTH same-quant files
+    const inspectedRev = await mgr.inspectHuggingFaceRepo('https://huggingface.co/org/model-GGUF/blob/release-v2/subfolder/model-imatrix-Q4_K_M.gguf');
+    assert.ok(hubUrls.some(u => u.includes('/revision/release-v2?blobs=true')));
+    assert.equal(inspectedRev.ggufFiles.length, 2);
+    assert.equal(inspectedRev.sameQuantConflict, true);
+    assert.equal(inspectedRev.filePath, 'subfolder/model-imatrix-Q4_K_M.gguf');
+    assert.equal(inspectedRev.revision, 'release-v2');
+
+    // Ollama pull rejects non-default revision AND exact-file URLs instead of silently downloading default quant
+    await assert.rejects(
+      () => mgr.pullOllamaModel({ model: 'https://huggingface.co/org/model-GGUF/blob/release-v2/subfolder/model-imatrix-Q4_K_M.gguf' }),
+      /default branch \(main\)/i
+    );
+    await assert.rejects(
+      () => mgr.pullOllamaModel({ model: 'https://huggingface.co/org/model-GGUF/blob/main/subfolder/model-imatrix-Q4_K_M.gguf' }),
+      /exact file/i
+    );
+
+    // Finding 5 (P2): 200 HTML fallback does NOT erase 401 authRequired
+    const authDisc = await mgr.discover({ customBaseUrl: 'http://127.0.0.1:19950', onlyCustom: true });
+    assert.equal(authDisc.stacks[0].reachable, true);
+    assert.equal(authDisc.stacks[0].authRequired, true);
+    assert.equal(authDisc.models.length, 0);
+
+    // Finding 3 (P1): fake llama-server exiting code 7 before /health rejects with 502 instead of returning ok:true
+    const fakeLlama = path.join(dir, 'fake-llama-server');
+    await fs.writeFile(fakeLlama, '#!/bin/sh\necho "fatal: failed to load gguf" >&2\nexit 7\n', { mode: 0o755 });
+    const { createLocalEngineManager } = await import('../src/local-engine.mjs');
+    const engine = createLocalEngineManager({
+      dataDir: dir,
+      localProviders: mgr,
+      env: { ...process.env, G0D_LLAMA_SERVER: fakeLlama },
+    });
+    await assert.rejects(
+      () => engine.startHuggingFace({ ref: 'org/model-GGUF:Q4_K_M' }),
+      (err) => err && err.status === 502 && err.code === 'ENGINE_START_FAILED' && /failed to load gguf|code 7/i.test(err.message)
+    );
+    // Non-default revision also rejected cleanly before spawning
+    await assert.rejects(
+      () => engine.startHuggingFace({ ref: 'https://huggingface.co/org/model-GGUF/blob/release-v2/model-Q4_K_M.gguf' }),
+      (err) => err && err.status === 400 && err.code === 'UNSUPPORTED_HF_REVISION'
+    );
+
+    // Findings 1, 4, 6 (UI static guards): credential bound to lastScanCredential, input invalidation, and Ollama format guard
+    const uiSrc = await fs.readFile(path.join(process.cwd(), 'public', 'workspace-actions.js'), 'utf8');
+    const scopedFn = uiSrc.match(/function scopedApiKeyForDiscovered\([^)]*\)\s*\{[^}]*\}/)?.[0] || '';
+    assert.match(scopedFn, /lastScanCredential\.apiKey/);
+    assert.doesNotMatch(scopedFn, /#local-model-apikey/);
+    assert.match(uiSrc, /#local-model-url'\)\?\.addEventListener\('input',\s*\(\)\s*=>\s*\{\s*invalidateLocalScanState\(\)/);
+    assert.match(uiSrc, /#local-hf-repo'\)\?\.addEventListener\('input',\s*\(\)\s*=>\s*\{\s*invalidateHfInspectState\(\)/);
+    assert.match(uiSrc, /function pullHuggingFaceIntoOllama[\s\S]*?compat\.ollamaAllowed/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('AntigravityCliProvider reuses --conversation for KV cache, resets on recovery, and falls back on expired session', async () => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-agy-sess-'));
   try {

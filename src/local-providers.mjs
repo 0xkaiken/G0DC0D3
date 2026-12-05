@@ -177,7 +177,7 @@ export function extractQuantFromFilename(fileName) {
   return m ? m[1].toUpperCase() : null;
 }
 
-export function normalizeHuggingFaceRef(raw) {
+export function normalizeHuggingFaceRef(raw, opts = {}) {
   const s = String(raw || '').trim();
   if (!s || s.length > 320 || /[\x00-\x1f\x7f\s]/.test(s)) {
     throw fault('Enter a valid HuggingFace repo or link (e.g. https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-GGUF or hf.co/org/repo:Q4_K_M).');
@@ -188,13 +188,20 @@ export function normalizeHuggingFaceRef(raw) {
     .replace(/^models\//i, '')
     .replace(/[?#].*$/, '')
     .replace(/^\/+|\/+$/g, '');
-  // If a direct .gguf file URL was pasted (/blob/main/foo-Q4_K_M.gguf or /resolve/main/...), preserve its quant!
-  let pastedFileName = null;
+  // Extract exact revision and relative file path when a direct /blob/<rev>/<path> or /resolve/<rev>/<path> or /tree/<rev> URL was pasted
+  let pastedFilePath = null;
+  let pastedRevision = null;
   let inferredQuant = null;
-  const fileMatch = cleaned.match(/\/(?:blob|resolve)\/[^/]+\/(.+\.gguf)$/i);
+  const fileMatch = cleaned.match(/^([^/]+\/[^/]+)\/(?:blob|resolve)\/([^/]+)\/(.+\.gguf)$/i);
   if (fileMatch) {
-    pastedFileName = fileMatch[1].split('/').pop() || null;
-    inferredQuant = extractQuantFromFilename(pastedFileName);
+    pastedRevision = fileMatch[2] || null;
+    pastedFilePath = fileMatch[3].replace(/^\/+|\/+$/g, '') || null;
+    inferredQuant = extractQuantFromFilename(pastedFilePath);
+  } else {
+    const treeMatch = cleaned.match(/^([^/]+\/[^/]+)\/tree\/([^/]+)(?:\/.*)?$/i);
+    if (treeMatch && treeMatch[2]) {
+      pastedRevision = treeMatch[2];
+    }
   }
   // Strip /tree/... or /blob/... or /resolve/... suffixes if a browser URL was pasted
   cleaned = cleaned.replace(/\/(?:tree|blob|resolve|discussions|commits|community)(?:\/.*)?$/i, '');
@@ -203,6 +210,21 @@ export function normalizeHuggingFaceRef(raw) {
     throw fault('HuggingFace model must be in "org/repo" or "hf.co/org/repo[:quant]" format.');
   }
   const [repoPart, explicitQuant] = parts;
+  const optFilePath = typeof opts.filePath === 'string' && opts.filePath.trim() ? opts.filePath.trim().replace(/^\/+|\/+$/g, '') : null;
+  const optRevision = typeof opts.revision === 'string' && opts.revision.trim() ? opts.revision.trim() : null;
+  const filePath = optFilePath || pastedFilePath || null;
+  if (filePath) {
+    if (filePath.length > 260 || /[\x00-\x1f\x7f\s]/.test(filePath) || filePath.includes('..') || filePath.startsWith('-') || !/\.gguf$/i.test(filePath)) {
+      throw fault('Invalid HuggingFace GGUF file path.');
+    }
+  }
+  const rawRev = optRevision || pastedRevision || null;
+  const revision = rawRev && rawRev !== 'main' ? rawRev : null;
+  if (revision && (revision.length > 120 || /[\x00-\x1f\x7f\s]/.test(revision) || revision.includes('..') || !/^[a-zA-Z0-9._-]+$/.test(revision))) {
+    throw fault('Invalid HuggingFace revision identifier.');
+  }
+  const fileName = filePath ? filePath.split('/').pop() || null : null;
+  if (!inferredQuant && filePath) inferredQuant = extractQuantFromFilename(filePath);
   const quantPart = explicitQuant !== undefined ? explicitQuant : (inferredQuant || undefined);
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(repoPart || '')) {
     throw fault('HuggingFace model must be in "org/repo" or "hf.co/org/repo[:quant]" format.');
@@ -214,18 +236,23 @@ export function normalizeHuggingFaceRef(raw) {
   if (ollamaTag.length > 200) {
     throw fault('HuggingFace model identifier exceeds maximum length (200 characters).');
   }
+  const llamaCmd = filePath
+    ? `llama-server -hf ${repoPart} --hf-file ${filePath} --port 8080 --jinja`
+    : `llama-server -hf ${quantPart ? `${repoPart}:${quantPart}` : repoPart} --port 8080 --jinja`;
   return {
     repo: repoPart,
+    revision,
     quant: quantPart || null,
-    fileName: pastedFileName,
-    url: `https://huggingface.co/${repoPart}`,
+    filePath,
+    fileName,
+    url: revision ? `https://huggingface.co/${repoPart}/tree/${revision}` : `https://huggingface.co/${repoPart}`,
     ollamaTag,
     recipes: {
       ollama: `ollama pull ${ollamaTag}`,
-      llamacpp: `llama-server -hf ${quantPart ? `${repoPart}:${quantPart}` : repoPart} --port 8080 --jinja`,
-      vllm: `vllm serve ${repoPart} --port 8000 --enable-auto-tool-choice`,
+      llamacpp: llamaCmd,
+      vllm: `vllm serve ${repoPart}${revision ? ` --revision ${revision}` : ''} --port 8000 --enable-auto-tool-choice`,
       mlx: `mlx_lm.server --model ${repoPart} --port 8081`,
-      tgi: `text-generation-launcher --model-id ${repoPart} --port 8082`
+      tgi: `text-generation-launcher --model-id ${repoPart}${revision ? ` --revision ${revision}` : ''} --port 8082`
     }
   };
 }
@@ -457,6 +484,17 @@ function loopbackAlternateHostUrls(urlStr) {
   return alts;
 }
 
+function isRecognizedModelListJson(json, probeKind) {
+  if (!json || typeof json !== 'object') return false;
+  if (Array.isArray(json)) return true;
+  if (Array.isArray(json.data)) return true;
+  if (Array.isArray(json.models)) return true;
+  if (probeKind === 'llamacpp' && (typeof json.model_alias === 'string' || (json.default_generation_settings && typeof json.default_generation_settings === 'object'))) {
+    return true;
+  }
+  return false;
+}
+
 async function probeEndpoint({ id, name, baseUrl, probeUrl, probeKind = 'openai', apiKey = null, timeoutMs = DEFAULT_DISCOVER_TIMEOUT_MS, fetchImpl = fetch, tryAlternatives = false, isCustom = false }) {
   const attemptHost = async (hostBaseUrl, hostProbeUrl) => {
     const candidates = buildProbeCandidates({ baseUrl: hostBaseUrl, probeUrl: hostProbeUrl, probeKind, tryAlternatives });
@@ -478,6 +516,10 @@ async function probeEndpoint({ id, name, baseUrl, probeUrl, probeKind = 'openai'
         }
         if (!response.ok) continue;
         const json = await readCappedJson(response, MAX_PROBE_RESPONSE_BYTES);
+        if (!isRecognizedModelListJson(json, cand.kind)) {
+          // Ignore HTML pages or unrelated JSON so fallback paths cannot mask a 401/403 auth error
+          continue;
+        }
         const models = parseModelsFromJson(json, { id, name, baseUrl: cand.resolvedBaseUrl, probeKind: cand.kind });
         if (models.length > 0) {
           return { id, name, baseUrl: cand.resolvedBaseUrl, reachable: true, authRequired: false, status: response.status, models, isCustom };
@@ -716,25 +758,27 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
       };
     },
 
-    huggingfaceRecipes(rawRef) {
-      return normalizeHuggingFaceRef(rawRef);
+    huggingfaceRecipes(rawRef, opts = {}) {
+      return normalizeHuggingFaceRef(rawRef, opts);
     },
 
-    async inspectHuggingFaceRepo(rawRef, { privacy = null, timeoutMs = DEFAULT_HF_INSPECT_TIMEOUT_MS } = {}) {
-      const normalized = normalizeHuggingFaceRef(rawRef);
+    async inspectHuggingFaceRepo(rawRef, { privacy = null, timeoutMs = DEFAULT_HF_INSPECT_TIMEOUT_MS, filePath = null, revision = null } = {}) {
+      const normalized = normalizeHuggingFaceRef(rawRef, { filePath, revision });
       if (privacy?.localOnly) {
         return {
           ...normalized,
           offline: true,
-          format: /gguf/i.test(normalized.repo) ? 'gguf' : /mlx/i.test(normalized.repo) ? 'mlx' : 'unknown',
+          format: /gguf/i.test(normalized.repo) || normalized.filePath ? 'gguf' : /mlx/i.test(normalized.repo) ? 'mlx' : 'unknown',
           ggufFiles: [],
           recommendedQuant: normalized.quant || 'Q4_K_M',
+          sameQuantConflict: false,
         };
       }
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const apiUrl = `https://huggingface.co/api/models/${normalized.repo}?blobs=true`;
+        const revSeg = normalized.revision ? `/revision/${encodeURIComponent(normalized.revision)}` : '';
+        const apiUrl = `https://huggingface.co/api/models/${normalized.repo}${revSeg}?blobs=true`;
         const response = await fetchImpl(apiUrl, {
           method: 'GET',
           headers: { accept: 'application/json', 'user-agent': 'G0DM0D3/0.3.6' },
@@ -746,50 +790,76 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
             ...normalized,
             offline: false,
             hubStatus: response.status,
-            hubError: response.status === 404 ? 'Repository not found on HuggingFace Hub (or private).' : response.status === 401 || response.status === 403 ? 'Repository is gated or private on HuggingFace Hub.' : `HuggingFace Hub returned HTTP ${response.status}.`,
-            format: /gguf/i.test(normalized.repo) ? 'gguf' : /mlx/i.test(normalized.repo) ? 'mlx' : 'unknown',
+            hubError: response.status === 404 ? 'Repository or revision not found on HuggingFace Hub (or private).' : response.status === 401 || response.status === 403 ? 'Repository is gated or private on HuggingFace Hub.' : `HuggingFace Hub returned HTTP ${response.status}.`,
+            format: /gguf/i.test(normalized.repo) || normalized.filePath ? 'gguf' : /mlx/i.test(normalized.repo) ? 'mlx' : 'unknown',
             ggufFiles: [],
             recommendedQuant: normalized.quant || 'Q4_K_M',
+            sameQuantConflict: false,
           };
         }
         const meta = await readCappedJson(response, MAX_PROBE_RESPONSE_BYTES);
         const siblings = Array.isArray(meta?.siblings) ? meta.siblings : [];
         const ggufFiles = [];
-        const seenQuants = new Set();
+        const seenPaths = new Set();
+        const quantCounts = new Map();
         let hasSafetensors = false;
         let hasMlx = /mlx/i.test(normalized.repo) || (Array.isArray(meta?.tags) && meta.tags.some(t => /^mlx$/i.test(String(t))));
         for (const s of siblings) {
-          const rfilename = String(s?.rfilename || '');
+          const rfilename = String(s?.rfilename || '').replace(/^\/+/, '');
           const lower = rfilename.toLowerCase();
           if (lower.endsWith('.safetensors')) hasSafetensors = true;
           if (!lower.endsWith('.gguf')) continue;
           if (lower.includes('mmproj')) continue;
           // Skip shard 2+ of multi-part GGUFs
           if (/-0000[2-9]-of-\d+\.gguf$/i.test(lower) || /-000[1-9]\d-of-\d+\.gguf$/i.test(lower)) continue;
+          if (seenPaths.has(rfilename)) continue;
+          seenPaths.add(rfilename);
           const quant = extractQuantFromFilename(rfilename);
           const sizeBytes = Number(s?.size || s?.lfs?.size || 0) || null;
           const sizeGb = sizeBytes ? Math.round((sizeBytes / (1024 ** 3)) * 10) / 10 : null;
-          const fallbackLabel = rfilename.split('/').pop().replace(/\.gguf$/i, '');
+          const baseName = rfilename.split('/').pop() || rfilename;
+          const fallbackLabel = baseName.replace(/\.gguf$/i, '');
           const safeQuant = quant || (/^[a-zA-Z0-9._-]{1,48}$/.test(fallbackLabel) ? fallbackLabel : null);
-          if (safeQuant && seenQuants.has(safeQuant)) continue;
-          if (safeQuant) seenQuants.add(safeQuant);
+          if (safeQuant) {
+            const qKey = safeQuant.toUpperCase();
+            quantCounts.set(qKey, (quantCounts.get(qKey) || 0) + 1);
+          }
           ggufFiles.push({
-            fileName: rfilename,
+            filePath: rfilename,
+            fileName: baseName,
             quant: safeQuant,
             label: safeQuant || fallbackLabel.slice(0, 40),
             sizeBytes,
             sizeGb,
           });
         }
+        // Disambiguate chip labels whenever multiple GGUF files share the same quant tag
+        for (const f of ggufFiles) {
+          const qKey = f.quant ? f.quant.toUpperCase() : '';
+          if (qKey && (quantCounts.get(qKey) || 0) > 1) {
+            f.label = f.filePath.replace(/\.gguf$/i, '').slice(-44);
+          }
+        }
         ggufFiles.sort((a, b) => (a.sizeBytes || 0) - (b.sizeBytes || 0));
         const preferredOrder = ['Q4_K_M', 'UD-Q4_K_XL', 'Q4_K_S', 'IQ4_XS', 'Q5_K_M', 'Q6_K', 'Q8_0', 'Q4_0'];
-        const recommended = normalized.quant
-          || preferredOrder.find(q => ggufFiles.some(f => f.quant && f.quant.toUpperCase() === q))
-          || ggufFiles.find(f => f.quant)?.quant
+        const matchedFile = normalized.filePath
+          ? ggufFiles.find(f => f.filePath === normalized.filePath) || null
+          : null;
+        const recommendedFile = matchedFile
+          || (normalized.quant ? ggufFiles.find(f => f.quant && f.quant.toUpperCase() === normalized.quant.toUpperCase()) : null)
+          || preferredOrder.map(q => ggufFiles.find(f => f.quant && f.quant.toUpperCase() === q)).find(Boolean)
+          || ggufFiles[0]
           || null;
+        const recommended = normalized.quant || recommendedFile?.quant || null;
+        const selectedFilePath = normalized.filePath || recommendedFile?.filePath || null;
+        const selectedQuantKey = recommended ? recommended.toUpperCase() : '';
+        const sameQuantConflict = Boolean(selectedQuantKey && (quantCounts.get(selectedQuantKey) || 0) > 1);
         const format = ggufFiles.length > 0 ? 'gguf' : hasMlx ? 'mlx' : hasSafetensors ? 'safetensors' : 'unknown';
-        const effectiveRef = recommended && !normalized.quant && format === 'gguf'
-          ? normalizeHuggingFaceRef(`${normalized.repo}:${recommended}`)
+        const effectiveRef = format === 'gguf'
+          ? normalizeHuggingFaceRef(recommended ? `${normalized.repo}:${recommended}` : normalized.repo, {
+              filePath: selectedFilePath,
+              revision: normalized.revision,
+            })
           : normalized;
         return {
           ...effectiveRef,
@@ -799,28 +869,30 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
           likes: Number(meta?.likes || 0),
           downloads: Number(meta?.downloads || 0),
           pipelineTag: meta?.pipeline_tag || null,
-          ggufFiles: ggufFiles.slice(0, 16),
+          ggufFiles: ggufFiles.slice(0, 24),
           recommendedQuant: recommended,
+          sameQuantConflict,
         };
       } catch {
         return {
           ...normalized,
           offline: true,
-          format: /gguf/i.test(normalized.repo) ? 'gguf' : /mlx/i.test(normalized.repo) ? 'mlx' : 'unknown',
+          format: /gguf/i.test(normalized.repo) || normalized.filePath ? 'gguf' : /mlx/i.test(normalized.repo) ? 'mlx' : 'unknown',
           ggufFiles: [],
           recommendedQuant: normalized.quant || 'Q4_K_M',
+          sameQuantConflict: false,
         };
       } finally {
         clearTimeout(timer);
       }
     },
 
-    async pullOllamaModel({ model, baseUrl = 'http://127.0.0.1:11434', privacy = null, timeoutMs = DEFAULT_PULL_TIMEOUT_MS } = {}) {
+    async pullOllamaModel({ model, baseUrl = 'http://127.0.0.1:11434', privacy = null, timeoutMs = DEFAULT_PULL_TIMEOUT_MS, filePath = null, revision = null } = {}) {
       if (privacy?.localOnly) {
         throw fault('Cannot download models from the internet while Local-Only Airgap Mode is enabled.', 403, 'PRIVACY_LOCAL_ONLY');
       }
       const raw = String(model || '').trim();
-      if (!raw || raw.length > 220 || /[\x00-\x1f\x7f\s]/.test(raw)) {
+      if (!raw || raw.length > 320 || /[\x00-\x1f\x7f\s]/.test(raw)) {
         throw fault('Provide a valid Ollama model or HuggingFace GGUF repo (e.g. hf.co/org/repo:Q4_K_M).');
       }
       let pullName = raw;
@@ -828,7 +900,14 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
       // Treat two-segment org/repo (without a registry host dot in segment 1) as a HuggingFace GGUF repo shorthand
       const looksLikeHfShort = !isExplicitHf && /^[a-zA-Z0-9][a-zA-Z0-9_-]*\/[a-zA-Z0-9][a-zA-Z0-9._:-]*$/.test(raw) && raw.split('/').length === 2;
       if (isExplicitHf || looksLikeHfShort) {
-        pullName = normalizeHuggingFaceRef(raw).ollamaTag;
+        const parsedHf = normalizeHuggingFaceRef(raw, { filePath, revision });
+        if (parsedHf.revision && parsedHf.revision !== 'main') {
+          throw fault(`Ollama hf.co pulls only support the default branch (main); revision "${parsedHf.revision}" cannot be pulled via Ollama.`, 400, 'UNSUPPORTED_HF_REVISION');
+        }
+        if (parsedHf.filePath) {
+          throw fault(`Ollama hf.co pulls select by quantization tag only and cannot guarantee exact file "${parsedHf.filePath}". Use Run on GPU (llama-server --hf-file) for exact file selection, or pass "${parsedHf.repo}${parsedHf.quant ? `:${parsedHf.quant}` : ''}".`, 400, 'UNSUPPORTED_HF_EXACT_FILE');
+        }
+        pullName = parsedHf.ollamaTag;
       } else if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$/.test(raw)) {
         throw fault('Invalid Ollama model name.');
       }

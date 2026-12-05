@@ -1114,12 +1114,22 @@ let selectedLocalStack = 'ollama';
 let lastDiscoveredLocalModels = [];
 let lastDiscoveredLocalStacks = [];
 let lastScanCustomUrl = '';
+let lastScanCredential = null; // { baseUrl, apiKey, seq }
 let localImportBusy = false;
 let localAutoScanned = false;
 let localScanSeq = 0;
 let hfInspectSeq = 0;
 let lastHfInspect = null;
 $('#settings-dialog')?.addEventListener('close', () => { localAutoScanned = false; });
+
+function invalidateLocalScanState() {
+  localScanSeq += 1;
+  lastDiscoveredLocalModels = [];
+  lastDiscoveredLocalStacks = [];
+  lastScanCustomUrl = '';
+  lastScanCredential = null;
+  renderLocalScanResults();
+}
 
 function clampLocalLabel(text, max = 120) {
   const s = String(text || '').trim();
@@ -1227,6 +1237,7 @@ async function submitLocalModel(override = null) {
 
   // If user spoonfed a server URL without typing a model name, auto-detect from that exact server!
   if (!override && !model) {
+    const seq = ++localScanSeq;
     $('#local-model-feedback')?.classList.remove('error');
     setText(feedbackEl, `Probing ${baseUrl} to auto-detect loaded models…`);
     if (submitBtn) submitBtn.disabled = true;
@@ -1235,6 +1246,7 @@ async function submitLocalModel(override = null) {
         method: 'POST',
         body: JSON.stringify({ baseUrl, apiKey, onlyCustom: true })
       });
+      if (seq !== localScanSeq) return false;
       if (res.localProviders) state.localProviders = res.localProviders;
       const foundModels = Array.isArray(res.models) ? res.models : [];
       const foundStacks = Array.isArray(res.stacks) ? res.stacks : [];
@@ -1244,6 +1256,7 @@ async function submitLocalModel(override = null) {
         $('#local-model-url').value = foundStacks[0].baseUrl;
         lastScanCustomUrl = foundStacks[0].baseUrl;
       }
+      lastScanCredential = apiKey && lastScanCustomUrl ? { baseUrl: lastScanCustomUrl.replace(/\/$/, ''), apiKey, seq } : null;
       renderLocalScanResults();
       if (foundModels.length === 1) {
         const only = foundModels[0];
@@ -1369,6 +1382,7 @@ async function scanLocalServers({ quiet = false, onlyCustom = false } = {}) {
     lastDiscoveredLocalModels = models;
     const customStack = stacks.find(s => s.isCustom);
     lastScanCustomUrl = customStack?.baseUrl || (customBaseUrl ? (customBaseUrl.endsWith('/v1') ? customBaseUrl : `${customBaseUrl}/v1`) : '');
+    lastScanCredential = customApiKey && lastScanCustomUrl ? { baseUrl: lastScanCustomUrl.replace(/\/$/, ''), apiKey: customApiKey, seq } : null;
     if (effectiveOnlyCustom && customStack?.baseUrl && $('#local-model-url')) {
       $('#local-model-url').value = customStack.baseUrl;
     }
@@ -1402,10 +1416,61 @@ async function scanLocalServers({ quiet = false, onlyCustom = false } = {}) {
 }
 
 function scopedApiKeyForDiscovered(item) {
-  const key = ($('#local-model-apikey')?.value || '').trim();
-  if (!key || !lastScanCustomUrl) return '';
+  if (!lastScanCredential || !lastScanCredential.apiKey || !lastScanCredential.baseUrl) return '';
   const itemUrl = String(item?.baseUrl || '').trim().replace(/\/$/, '');
-  return itemUrl === lastScanCustomUrl ? key : '';
+  return itemUrl === lastScanCredential.baseUrl ? lastScanCredential.apiKey : '';
+}
+
+function getHfActionCompatibility(ref, inspect) {
+  const cleanRef = String(ref || '').trim();
+  const hasInspect = Boolean(inspect && !inspect.offline && inspect.repo && cleanRef.includes(inspect.repo));
+  if (!hasInspect) {
+    return { gpuAllowed: true, ollamaAllowed: true, gpuReason: '', ollamaReason: '' };
+  }
+  if (inspect.format === 'mlx' || inspect.format === 'safetensors') {
+    const msg = `${inspect.repo} is ${inspect.format.toUpperCase()} (no .gguf files). Copy the ${inspect.format === 'mlx' ? 'MLX' : 'vLLM / TGI'} command below, or paste a GGUF repo.`;
+    return { gpuAllowed: false, ollamaAllowed: false, gpuReason: msg, ollamaReason: msg };
+  }
+  if (inspect.revision && inspect.revision !== 'main') {
+    const msg = `Revision "${inspect.revision}" is non-default and not supported for automatic GPU launch or Ollama hf.co pulls.`;
+    return { gpuAllowed: false, ollamaAllowed: false, gpuReason: msg, ollamaReason: msg };
+  }
+  if (inspect.filePath && inspect.sameQuantConflict) {
+    return {
+      gpuAllowed: true,
+      ollamaAllowed: false,
+      gpuReason: '',
+      ollamaReason: `Multiple GGUF files share quant "${inspect.quant || ''}" — Ollama cannot guarantee exact file "${inspect.filePath}". Use "Run on GPU" (uses --hf-file) instead.`,
+    };
+  }
+  return { gpuAllowed: true, ollamaAllowed: true, gpuReason: '', ollamaReason: '' };
+}
+
+function updateHfActionButtons() {
+  const ref = ($('#local-hf-repo')?.value || '').trim();
+  const compat = getHfActionCompatibility(ref, lastHfInspect);
+  const runBtn = $('#local-hf-run-btn');
+  const pullBtn = $('#local-hf-pull-btn');
+  if (runBtn && runBtn.textContent === 'Run on GPU') {
+    runBtn.disabled = !compat.gpuAllowed;
+    runBtn.title = compat.gpuReason || '';
+  }
+  if (pullBtn && pullBtn.textContent === 'Pull into Ollama') {
+    pullBtn.disabled = !compat.ollamaAllowed;
+    pullBtn.title = compat.ollamaReason || '';
+  }
+}
+
+function invalidateHfInspectState() {
+  hfInspectSeq += 1;
+  lastHfInspect = null;
+  const quantsBox = $('#local-hf-quants');
+  if (quantsBox) { quantsBox.classList.add('hidden'); quantsBox.innerHTML = ''; }
+  const recipesBox = $('#local-hf-recipes');
+  if (recipesBox) { recipesBox.classList.add('hidden'); recipesBox.innerHTML = ''; }
+  const btn = $('#local-hf-recipes-btn');
+  if (btn) { btn.disabled = false; btn.textContent = 'Inspect'; }
+  updateHfActionButtons();
 }
 
 function renderHuggingFaceInspect(res) {
@@ -1415,13 +1480,17 @@ function renderHuggingFaceInspect(res) {
     const files = Array.isArray(res?.ggufFiles) ? res.ggufFiles : [];
     if (files.length) {
       quantsBox.classList.remove('hidden');
+      const activePath = String(res.filePath || '');
       const activeQuant = String(res.quant || res.recommendedQuant || '').toUpperCase();
-      quantsBox.innerHTML = `<span class="local-hf-quants-label">GGUF quants:</span>`
+      quantsBox.innerHTML = `<span class="local-hf-quants-label">GGUF files:</span>`
         + files.map(f => {
           const quantVal = f.quant || '';
-          const isSel = quantVal && quantVal.toUpperCase() === activeQuant;
+          const filePathVal = f.filePath || f.fileName || '';
+          const isSel = activePath
+            ? filePathVal === activePath
+            : (quantVal && quantVal.toUpperCase() === activeQuant);
           const sz = f.sizeGb ? ` · ${f.sizeGb} GB` : '';
-          return `<button type="button" class="local-preset-chip${isSel ? ' is-active' : ''}" data-hf-quant="${escapeHTML(quantVal)}" title="${escapeHTML(f.fileName)}">${escapeHTML(f.label || quantVal || f.fileName)}${escapeHTML(sz)}</button>`;
+          return `<button type="button" class="local-preset-chip${isSel ? ' is-active' : ''}" data-hf-quant="${escapeHTML(quantVal)}" data-hf-file-path="${escapeHTML(filePathVal)}" title="${escapeHTML(filePathVal)}">${escapeHTML(f.label || quantVal || f.fileName)}${escapeHTML(sz)}</button>`;
         }).join('');
     } else {
       quantsBox.classList.add('hidden');
@@ -1439,6 +1508,7 @@ function renderHuggingFaceInspect(res) {
     ];
     box.innerHTML = items.map(([name, cmd]) => `<div class="local-hf-recipe-row"><span>${escapeHTML(name)}</span><code>${escapeHTML(cmd)}</code><button type="button" class="button button-quiet" data-copy-hf-cmd="${escapeHTML(cmd)}">Copy</button></div>`).join('');
   }
+  updateHfActionButtons();
 }
 
 async function inspectHuggingFaceLink(overrideRef = null) {
@@ -1447,21 +1517,25 @@ async function inspectHuggingFaceLink(overrideRef = null) {
   const btn = $('#local-hf-recipes-btn');
   if (!ref) { setText(fb, 'Paste a HuggingFace link or repo (e.g. https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-GGUF).'); $(fb)?.classList.add('error'); return; }
   const seq = ++hfInspectSeq;
+  const sourceInput = ref;
   $(fb)?.classList.remove('error');
   setText(fb, `Inspecting ${ref} on HuggingFace Hub…`);
   if (btn) { btn.disabled = true; btn.textContent = 'Inspecting…'; }
   try {
     const res = await api('/api/providers/local/hf-inspect', { method: 'POST', body: JSON.stringify({ ref }) });
-    if (seq !== hfInspectSeq) return;
+    const liveInput = ($('#local-hf-repo')?.value || '').trim();
+    if (seq !== hfInspectSeq || (liveInput && liveInput !== sourceInput)) return;
     lastHfInspect = res;
-    if (res.repo && res.quant && $('#local-hf-repo')) {
+    if (res.repo && res.quant && !res.filePath && !res.revision && $('#local-hf-repo') && liveInput === sourceInput) {
       $('#local-hf-repo').value = `${res.repo}:${res.quant}`;
     }
     const quantCount = Array.isArray(res.ggufFiles) ? res.ggufFiles.length : 0;
     if (res.hubError) {
       setText(fb, `${res.hubError} Launch commands still ready below.`);
     } else if (quantCount > 0) {
-      setText(fb, `${res.repo} · ${quantCount} GGUF quant${quantCount === 1 ? '' : 's'} found (selected ${res.quant || res.recommendedQuant}). Click "Run on GPU" or "Pull into Ollama".`);
+      const selNote = res.filePath ? res.filePath : (res.quant || res.recommendedQuant);
+      const revNote = res.revision ? ` @ ${res.revision}` : '';
+      setText(fb, `${res.repo}${revNote} · ${quantCount} GGUF file${quantCount === 1 ? '' : 's'} found (selected ${selNote}).`);
     } else if (res.format === 'mlx') {
       setText(fb, `${res.repo} (MLX Apple Silicon format) — copy the MLX command below or connect your MLX server above.`);
     } else if (res.format === 'safetensors') {
@@ -1484,29 +1558,42 @@ async function runHuggingFaceOnLocalGpu() {
   const fb = '#local-hf-feedback';
   const btn = $('#local-hf-run-btn');
   if (!ref) { setText(fb, 'Paste a HuggingFace GGUF link or repo first.'); $(fb)?.classList.add('error'); return; }
-  if (lastHfInspect && !lastHfInspect.offline && (lastHfInspect.format === 'mlx' || lastHfInspect.format === 'safetensors') && ref.includes(lastHfInspect.repo)) {
+  const compat = getHfActionCompatibility(ref, lastHfInspect);
+  if (!compat.gpuAllowed) {
     $(fb)?.classList.add('error');
-    setText(fb, `${lastHfInspect.repo} is ${lastHfInspect.format.toUpperCase()} (no .gguf files). Copy the ${lastHfInspect.format === 'mlx' ? 'MLX' : 'vLLM / TGI'} command below, or paste a GGUF quant repo.`);
+    setText(fb, compat.gpuReason);
     return;
   }
+  const matchingInspect = lastHfInspect && lastHfInspect.repo && ref.includes(lastHfInspect.repo) ? lastHfInspect : null;
   $(fb)?.classList.remove('error');
-  setText(fb, `Launching ${ref} on local GPU via llama-server (downloading GGUF if not cached)…`);
+  setText(fb, `Launching ${matchingInspect?.filePath || ref} on local GPU via llama-server (downloading GGUF if not cached)…`);
   if (btn) { btn.disabled = true; btn.textContent = 'Loading GPU…'; }
   try {
-    const res = await api('/api/providers/local/hf-run', { method: 'POST', body: JSON.stringify({ ref }) });
+    const res = await api('/api/providers/local/hf-run', {
+      method: 'POST',
+      body: JSON.stringify({
+        ref,
+        ...(matchingInspect?.filePath ? { filePath: matchingInspect.filePath } : {}),
+        ...(matchingInspect?.revision ? { revision: matchingInspect.revision } : {}),
+      }),
+    });
+    if (!res?.ok || !res?.engine?.running || !res?.id) {
+      throw new Error(res?.engine?.error || 'Local GPU engine failed to start or register the model.');
+    }
     if (res.localProviders) state.localProviders = res.localProviders;
     if (res.id && !preferredProvider) { preferredProvider = res.id; try { localStorage.setItem('g0dc0d3.preferredProvider', preferredProvider); } catch {} }
-    setText(fb, `Running ${res.engine?.activeModel?.name || ref} locally on GPU and registered in G0DM0D3!`);
+    setText(fb, `Running ${res.engine.activeModel?.name || ref} locally on GPU and registered in G0DM0D3!`);
     await refresh();
     renderComposer();
     renderLocalModelsList();
     if ($('#settings-dialog').open) { await Promise.all([loadServices(), loadModelGroups(selectedModelSort)]); renderModelSettings(); }
-    toast(`Running ${res.engine?.activeModel?.name || ref} locally on GPU.`);
+    toast(`Running ${res.engine.activeModel?.name || ref} locally on GPU.`);
   } catch (error) {
     $(fb)?.classList.add('error');
     setText(fb, error.message);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Run on GPU'; }
+    updateHfActionButtons();
   }
 }
 
@@ -1515,11 +1602,25 @@ async function pullHuggingFaceIntoOllama() {
   const fb = '#local-hf-feedback';
   const btn = $('#local-hf-pull-btn');
   if (!ref) { setText(fb, 'Paste a HuggingFace GGUF repo (e.g. unsloth/Qwen3-Coder-30B-A3B-GGUF:Q4_K_M).'); $(fb)?.classList.add('error'); return; }
+  const compat = getHfActionCompatibility(ref, lastHfInspect);
+  if (!compat.ollamaAllowed) {
+    $(fb)?.classList.add('error');
+    setText(fb, compat.ollamaReason);
+    return;
+  }
+  const matchingInspect = lastHfInspect && lastHfInspect.repo && ref.includes(lastHfInspect.repo) ? lastHfInspect : null;
   $(fb)?.classList.remove('error');
   setText(fb, `Pulling ${ref} into local Ollama (this may take a few minutes for large GGUFs)…`);
   if (btn) { btn.disabled = true; btn.textContent = 'Pulling…'; }
   try {
-    const res = await api('/api/providers/local/ollama-pull', { method: 'POST', body: JSON.stringify({ model: ref }) });
+    const res = await api('/api/providers/local/ollama-pull', {
+      method: 'POST',
+      body: JSON.stringify({
+        model: ref,
+        ...(matchingInspect?.filePath && matchingInspect?.sameQuantConflict ? { filePath: matchingInspect.filePath } : {}),
+        ...(matchingInspect?.revision ? { revision: matchingInspect.revision } : {}),
+      }),
+    });
     if (res.localProviders) state.localProviders = res.localProviders;
     setText(fb, `Pulled & registered ${res.pulled} in Ollama!`);
     await refresh();
@@ -1532,12 +1633,16 @@ async function pullHuggingFaceIntoOllama() {
     setText(fb, error.message);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Pull into Ollama'; }
+    updateHfActionButtons();
   }
 }
 
 $('#local-model-form')?.addEventListener('submit', event => { event.preventDefault(); submitLocalModel(); });
 $('#local-scan-btn')?.addEventListener('click', () => { void scanLocalServers(); });
 $('#local-probe-url-btn')?.addEventListener('click', () => { void scanLocalServers({ onlyCustom: true }); });
+$('#local-model-url')?.addEventListener('input', () => { invalidateLocalScanState(); });
+$('#local-model-apikey')?.addEventListener('input', () => { invalidateLocalScanState(); });
+$('#local-hf-repo')?.addEventListener('input', () => { invalidateHfInspectState(); });
 $('#local-hf-recipes-btn')?.addEventListener('click', () => { void inspectHuggingFaceLink(); });
 $('#local-hf-run-btn')?.addEventListener('click', () => { void runHuggingFaceOnLocalGpu(); });
 $('#local-hf-pull-btn')?.addEventListener('click', () => { void pullHuggingFaceIntoOllama(); });
@@ -1552,6 +1657,7 @@ $('#local-model-url')?.addEventListener('paste', () => {
     const v = ($('#local-model-url')?.value || '').trim();
     if (looksLikeHuggingFaceInput(v)) {
       $('#local-model-url').value = 'http://127.0.0.1:11434/v1';
+      invalidateLocalScanState();
       redirectToHuggingFacePanel(v);
     }
   }, 20);
@@ -1560,16 +1666,22 @@ $('#local-hf-quants')?.addEventListener('click', event => {
   const chip = event.target.closest('[data-hf-quant]');
   if (!chip || !lastHfInspect?.repo) return;
   const quant = chip.dataset.hfQuant || '';
+  const filePath = chip.dataset.hfFilePath || null;
+  const revision = lastHfInspect.revision || null;
   const nextRef = quant ? `${lastHfInspect.repo}:${quant}` : lastHfInspect.repo;
   if ($('#local-hf-repo')) $('#local-hf-repo').value = nextRef;
   $$('#local-hf-quants .local-preset-chip').forEach(b => b.classList.toggle('is-active', b === chip));
   const seq = ++hfInspectSeq;
-  void api('/api/providers/local/hf-recipes', { method: 'POST', body: JSON.stringify({ ref: nextRef }) })
+  void api('/api/providers/local/hf-recipes', {
+    method: 'POST',
+    body: JSON.stringify({ ref: nextRef, ...(filePath ? { filePath } : {}), ...(revision ? { revision } : {}) }),
+  })
     .then(rec => {
       if (seq !== hfInspectSeq) return;
-      lastHfInspect = { ...lastHfInspect, ...rec, quant };
+      const quantMatches = (lastHfInspect.ggufFiles || []).filter(f => f.quant && quant && f.quant.toUpperCase() === quant.toUpperCase()).length;
+      lastHfInspect = { ...lastHfInspect, ...rec, quant, filePath, revision, sameQuantConflict: quantMatches > 1 };
       renderHuggingFaceInspect(lastHfInspect);
-      setText('#local-hf-feedback', `Selected ${nextRef}. Click "Run on GPU" or "Pull into Ollama".`);
+      setText('#local-hf-feedback', `Selected ${filePath || nextRef}.`);
     })
     .catch(() => {});
 });

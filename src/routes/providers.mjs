@@ -264,6 +264,8 @@ export async function handleProviderRoutes({
     const result = await localProviders.pullOllamaModel({
       model: body.model || '',
       baseUrl: body.baseUrl || 'http://127.0.0.1:11434',
+      filePath: body.filePath || null,
+      revision: body.revision || null,
       privacy: runtime.getPrivacy().settings,
     });
     send(res, 200, { ...result, localProviders: localProviders.list(), providers: [...providers.values()].map(({ id: pid, label: plabel, kind, available = true, accounting, tier: ptier = 'standard' }) => ({ id: pid, label: plabel, kind, available, accounting, tier: ptier })) });
@@ -271,12 +273,17 @@ export async function handleProviderRoutes({
   }
   if (req.method === 'POST' && url.pathname === '/api/providers/local/hf-recipes') {
     const body = await readBody(req);
-    send(res, 200, localProviders.huggingfaceRecipes(body.ref || body.model || ''));
+    send(res, 200, localProviders.huggingfaceRecipes(body.ref || body.model || '', {
+      filePath: body.filePath || null,
+      revision: body.revision || null,
+    }));
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/providers/local/hf-inspect') {
     const body = await readBody(req);
     const result = await localProviders.inspectHuggingFaceRepo(body.ref || body.model || '', {
+      filePath: body.filePath || null,
+      revision: body.revision || null,
       privacy: runtime.getPrivacy().settings,
     });
     const engineStatus = localEngine ? await localEngine.getStatus().catch(() => null) : null;
@@ -296,11 +303,19 @@ export async function handleProviderRoutes({
     req.setTimeout?.(0);
     res.setTimeout?.(0);
     const body = await readBody(req);
-    const engine = await localEngine.startHuggingFace({ ref: body.ref || body.model || '', ctxSize: body.ctxSize });
+    const engine = await localEngine.startHuggingFace({
+      ref: body.ref || body.model || '',
+      filePath: body.filePath || null,
+      revision: body.revision || null,
+      ctxSize: body.ctxSize,
+    });
+    if (!engine?.running || !engine?.activeModel?.providerId) {
+      throw Object.assign(new Error(engine?.error || 'Local GPU engine did not reach a running state.'), { status: 502, code: 'ENGINE_START_FAILED' });
+    }
     send(res, 200, {
       ok: true,
       engine,
-      id: engine.activeModel?.providerId || '',
+      id: engine.activeModel.providerId,
       localProviders: localProviders.list(),
       providers: [...providers.values()].map(({ id: pid, label: plabel, kind, available = true, accounting, tier: ptier = 'standard' }) => ({ id: pid, label: plabel, kind, available, accounting, tier: ptier })),
     });
