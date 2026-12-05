@@ -6,6 +6,36 @@ import path from 'node:path';
 import { Runtime } from '../src/runtime.mjs';
 import { CONCLAVE_WORKFLOWS } from '../src/conclave-workflows.mjs';
 import { normalizeConclaveRunInput } from '../src/conclave-engine.mjs';
+import { runSpecialistSubagent } from '../src/subagents.mjs';
+
+test('specialist fallback re-filters generation settings for the actual destination model', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-preset-fallback-'));
+  const workspace = path.join(dir, 'workspace');
+  await fs.mkdir(workspace);
+  const seen = [];
+  const providers = new Map(['openai-chat', 'anthropic'].map(protocol => {
+    const provider = { id: `local:${protocol}`, protocol, kind: 'http', available: true,
+      baseUrl: 'http://127.0.0.1:11434/v1', async turn(ctx) {
+        seen.push({ protocol, effort: ctx.task.effort, generation: { ...ctx.task.generation } });
+        return protocol === 'openai-chat'
+          ? { type: 'error', code: 'temporary_provider_error', message: 'Fixture unavailable' }
+          : { type: 'message', finish: 'done', text: 'Fallback report. Checks NOT RUN.' };
+      }, close() {} };
+    return [provider.id, provider];
+  }));
+  const runtime = new Runtime({ dataDir: path.join(dir, 'state'), providers, startScheduler: false });
+  try {
+    const task = await runtime.createTask({ objective: 'Review fixture', workspace, providers: ['local:openai-chat'], effort: 'fast',
+      generation: { temperature: 0, seed: 7 }, policy: { mode: 'adaptive', maxCalls: 5, maxAttempts: 2, learning: false } });
+    const result = await runSpecialistSubagent({ runtime, parentTask: task, role: 'reviewer', prompt: 'Return a short review.', builtinOnly: true });
+    assert.equal(result.ok, true);
+    assert.equal(result.providerId, 'local:anthropic');
+    assert.deepEqual(seen, [
+      { protocol: 'openai-chat', effort: 'fast', generation: { temperature: 0, seed: 7 } },
+      { protocol: 'anthropic', effort: 'fast', generation: { temperature: 0 } },
+    ]);
+  } finally { await runtime.close(); await fs.rm(dir, { recursive: true, force: true }); }
+});
 
 test('preset assignments cannot introduce extra roles, stages or capabilities', () => {
   for (const workflow of CONCLAVE_WORKFLOWS) {

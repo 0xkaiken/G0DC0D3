@@ -1063,7 +1063,6 @@ export async function driveSubagentSession(session, {
         workspaceKind: 'project',
         objective: subPrompt,
         effort: parentTask.effort,
-        generation: sanitizeParametersForProviders([currentProvider()], parentTask.generation || {}).generation,
         planMode: session.mode !== 'worktree',
         calls: session.totalCalls,
         ...(session.toolBatchRecovery ? { recoverySummary: session.toolBatchRecovery } : {}),
@@ -1106,6 +1105,7 @@ export async function driveSubagentSession(session, {
       turnErr = null;
       lastRefused = false;
       try {
+        context.task.generation = sanitizeParametersForProviders([prov], parentTask.generation || {}).generation;
         res = await prov.turn(context, { signal: activeSignal, onDelta, ...outbound });
         if (res?.type === 'tool') assertToolCallBatch(res.calls);
       } catch (err) {

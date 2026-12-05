@@ -116,7 +116,15 @@ No model download/reload, cloud calls, file writes by agents or shell execution.
 Conclave human gates are set to sovereign to finish the matrix; human checkpoints
 are exercised separately in deterministic integration tests. Passing this smoke
 does not establish comparative model quality or superiority over a single agent.
-The live matrix uses Fast effort, temperature 0 and the normal read-only tool set.
+The live matrix uses Fast effort, temperature 0, the normal read-only tool set,
+a 2,048-token initial specialist output allowance, a 120-second request timeout
+and a 240-second deadline per case. Finalization requests up to 6,144 tokens,
+subject to the provider's effective ceiling. The provider catalog can raise the
+constructor's requested ceiling; that value is not a guaranteed hard cap here.
+These deliberately bounded smoke settings differ from normal local-provider
+defaults. A failure identifies a problem under this configuration, not a failure
+of every model or budget. Fast effort is inherited by specialist turns; the
+existing finalization `draft()` API receives sampling settings but not effort.
 Set `CONCLAVE_CASE=pair-review:invoice` (or another preset/task pair) to repeat one case.
 
 Set `CONCLAVE_SCREENSHOT_DIR` to save desktop and mobile previews from the smoke.
