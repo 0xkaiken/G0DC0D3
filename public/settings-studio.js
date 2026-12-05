@@ -855,7 +855,8 @@ $('#qol-import-file')?.addEventListener('change', async event => {
       if (typeof diffViewMode !== 'undefined') diffViewMode = raw.diffViewMode;
     }
     if (raw.defaults && typeof raw.defaults === 'object' && !Array.isArray(raw.defaults)) {
-      const validPersona = ['plinian', 'focused'].includes(raw.defaults.persona) ? raw.defaults.persona : null;
+      const rawPersona = raw.defaults.persona === 'sovereign' ? 'plinian' : raw.defaults.persona === 'surgical' ? 'focused' : raw.defaults.persona;
+      const validPersona = ['plinian', 'focused'].includes(rawPersona) ? rawPersona : null;
       const validPolicy = raw.defaults.policy && typeof raw.defaults.policy === 'object' && !Array.isArray(raw.defaults.policy) ? raw.defaults.policy : null;
       const merged = { ...RecoveryUI.preferences(), ...(validPersona ? { persona: validPersona } : {}), ...(validPolicy ? { policy: RecoveryUI.updatedPolicy(validPolicy) } : {}) };
       localStorage.setItem('g0dc0d3.defaults', JSON.stringify(merged));

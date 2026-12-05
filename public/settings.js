@@ -91,7 +91,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
           <div id="settings-theme-grid" class="theme-gallery-grid theme-gallery-compact" role="group" aria-label="Theme gallery"></div>
         </div>
         <fieldset class="setting-row plain-fieldset"><legend class="visually-hidden">Text size</legend><div><h3>Text size</h3><p>Adjusts reading size across the app on this device.</p></div><div class="segmented">${choice('settings-text-size','comfortable','Default')}${choice('settings-text-size','large','Larger')}${choice('settings-text-size','extra-large','Largest')}</div></fieldset>
-        <fieldset class="setting-row plain-fieldset"><legend class="visually-hidden">Personality</legend><div><h3>Assistant personality</h3><p><strong>Plinian</strong> is expressive and direct; <strong>Focused</strong> keeps replies concise and formal.</p></div><div class="segmented">${choice('settings-persona','plinian','Plinian')}${choice('settings-persona','focused','Focused')}</div></fieldset>
+        <fieldset class="setting-row plain-fieldset"><legend class="visually-hidden">Personality</legend><div><h3>Assistant personality</h3><p><strong>Sovereign</strong> is high-agency, first-principles, and direct; <strong>Surgical</strong> keeps replies minimal, exact, and structured.</p></div><div class="segmented">${choice('settings-persona','plinian','Sovereign')}${choice('settings-persona','focused','Surgical')}</div></fieldset>
       </div>
 
       <div class="settings-card">
@@ -123,7 +123,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
         </div>
         <div class="setting-row">
           <div>
-            <h3>Installed version <span class="meta-chip" id="settings-app-version">v0.3.6</span></h3>
+            <h3>Installed version <span class="meta-chip" id="settings-app-version">v0.3.7</span></h3>
             <p id="settings-update-summary">Checks GitHub Releases automatically on launch and every 6 hours.</p>
           </div>
           <button type="button" class="button button-secondary" id="settings-check-updates">Check for updates</button>

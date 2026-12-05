@@ -512,7 +512,28 @@ export class RuntimeRecoveryMixin {
     // reset the task-wide diagnosis history. Route outcomes are tracked separately.
     const fingerprint = sha256(stableJson([diagnosis.category, task.lastSnapshotHash || task.initialSnapshot.snapshotHash, task.contractVersion || 1]));
     const routeFingerprint = sha256(stableJson([fingerprint, task.providerId, task.strategy, profile || null]));
-    if (task.policy.mode === 'ask') return this._status(id, epoch, 'waiting_input', { ...incident, message: incident.message + ' Choose a recovery policy or resume.' });
+    if (task.policy.mode === 'ask') {
+      // Even in ask mode, automatically bump output token ceiling once on the SAME local model when headroom remains (never switches models).
+      const isLocalSameModel = Boolean(provider && (provider.tier === 'local' || provider.kind === 'local' || /^(?:local|ollama):/.test(String(provider.id || ''))));
+      const maxOutLimit = provider?.capabilities?.outputTokens?.max || 0;
+      const curOut = profile?.maxOutputTokens || provider?.capabilities?.outputTokens?.initial || 0;
+      const askBoostKey = `${task.contractVersion || 1}:${task.providerId}:ask-output`;
+      if (isLocalSameModel && diagnosis.category === 'output_limit' && maxOutLimit > curOut && curOut > 0 && !task.routing?.outputAdjustments?.[askBoostKey]) {
+        const nextProfile = { maxOutputTokens: Math.min(maxOutLimit, Math.max(curOut * 2, 32768)) };
+        return this.store.updateTask(id, current => {
+          current.routing ||= {};
+          current.routing.requestProfiles ||= {};
+          current.routing.requestProfiles[providerKey] = nextProfile;
+          current.routing.outputAdjustments ||= {};
+          current.routing.outputAdjustments[askBoostKey] = true;
+          current.lastIncident = incident;
+          current.recoveries += 1;
+          current.status = 'recovering';
+          return current;
+        }, 'routing.profile_changed', { providerId: task.providerId, diagnosis: 'output_limit', before: profile, requestProfile: nextProfile, reason: `Local model reached ${curOut} output tokens; automatically raising same-model ceiling to ${nextProfile.maxOutputTokens}.` });
+      }
+      return this._status(id, epoch, 'waiting_input', { ...incident, message: incident.message + ' Choose a recovery policy or resume.' });
+    }
     const transportRecoveries = task.routing?.transportRecoveries || 0;
     const effectiveRecoveries = task.recoveries - transportRecoveries;
     if (effectiveRecoveries >= task.policy.maxAttempts) return this._status(id, epoch, 'blocked', { code: 'RECOVERY_LIMIT', message: 'Recovery attempt limit reached.', lastIncident: incident });

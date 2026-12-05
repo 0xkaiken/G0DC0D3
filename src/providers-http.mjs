@@ -178,7 +178,7 @@ function providerCapabilities(nativeTools, instructionRole, { nativeToolReplay =
     toolNames: canonicalTools.map(tool => tool.name), instructionRole, promptVersion: PROMPT_VERSION };
 }
 
-const MAX_THINKING_CHARS = 24000;
+const MAX_THINKING_CHARS = 65536;
 const appendThinking = (cur, chunk) => cur.length >= MAX_THINKING_CHARS ? cur : (cur + chunk).slice(0, MAX_THINKING_CHARS);
 const formatThinking = value => typeof value === 'string' && value.trim() ? { thinking: value.slice(0, MAX_THINKING_CHARS) } : {};
 
@@ -1256,7 +1256,7 @@ export class HttpProvider {
       let sText = '', sThinking = '', sRefusal = '', sFinish = null, sError = null, sBytes = 0, lineBuf = '', lastToolIdx = 0;
       const toolAccum = new Map();
       const decoder = new TextDecoder();
-      const MAX_STREAM_THINKING = 24000;
+      const MAX_STREAM_THINKING = 65536;
       const scrubKey = s => (key && typeof s === 'string' ? s.split(key).join('[redacted credential]') : s);
       const emitThink = (chunk) => {
         const cleanR = scrubKey(chunk);

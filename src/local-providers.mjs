@@ -622,8 +622,8 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
 
   const isLocalReasoningModel = (m) => /(?:qwen[-_.]?[34]|deepseek[-_.]?r1|qwq|thinking|reasoning|glm[-_.]?5|kimi[-_.]?k2|obliterat)/i.test(String(m || ''));
   const buildProvider = (entry) => {
-    const baseMaxOut = entry.maxOutputTokens || 8192;
-    const effectiveMaxOut = isLocalReasoningModel(entry.model) ? Math.max(16384, baseMaxOut) : baseMaxOut;
+    const baseMaxOut = Math.max(16384, entry.maxOutputTokens || 16384);
+    const effectiveMaxOut = isLocalReasoningModel(entry.model) ? Math.max(24576, baseMaxOut) : baseMaxOut;
     return new HttpProvider({
       id: entry.id,
       label: entry.label,
@@ -635,7 +635,7 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
       allowPrivateHttp: true,
       timeoutMs: 900000,
       maxOutputTokens: effectiveMaxOut,
-      maxOutputTokensCeiling: Math.max(32768, effectiveMaxOut),
+      maxOutputTokensCeiling: Math.max(65536, effectiveMaxOut),
       ...(entry.recommendedParameters ? { defaultParameters: entry.recommendedParameters } : {}),
     });
   };
@@ -833,7 +833,7 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
         const apiUrl = `https://huggingface.co/api/models/${normalized.repo}${revSeg}?blobs=true`;
         const response = await fetchImpl(apiUrl, {
           method: 'GET',
-          headers: { accept: 'application/json', 'user-agent': 'G0DM0D3/0.3.6' },
+          headers: { accept: 'application/json', 'user-agent': 'G0DM0D3/0.3.7' },
           redirect: 'follow',
           signal: controller.signal,
         });
@@ -924,7 +924,7 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
           try {
             const r = await fetchImpl(`https://huggingface.co/${normalized.repo}/resolve/${revForResolve}/${relName}`, {
               method: 'GET',
-              headers: { accept: asJson ? 'application/json' : 'text/plain', 'user-agent': 'G0DM0D3/0.3.6' },
+              headers: { accept: asJson ? 'application/json' : 'text/plain', 'user-agent': 'G0DM0D3/0.3.7' },
               redirect: 'follow',
               signal: fc.signal,
             });
