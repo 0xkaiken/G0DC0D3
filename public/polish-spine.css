@@ -891,13 +891,12 @@ details[open] > .thinking-summary .thinking-hover-hint {
   border-color: var(--signal-line, var(--control-line));
 }
 .live-rail-thought {
-  margin-top: 8px;
-  padding: 5px 10px;
-  border-left: 2px solid var(--signal-line, var(--line));
+  margin-top: 6px;
+  padding: 2px 0;
+  border-left: 0;
   font-size: .8rem;
   line-height: 1.5;
   color: var(--muted);
-  font-style: italic;
   overflow: hidden;
   text-overflow: ellipsis;
   display: -webkit-box;
@@ -2141,13 +2140,13 @@ details[open] > .thinking-summary .thinking-live-headline {
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-body {
   border-top: 0;
-  border-left: 2px solid var(--line);
-  border-radius: 0 8px 8px 0;
-  margin: 4px 0 6px 6px;
-  padding: 10px 14px 12px 15px;
-  background: color-mix(in srgb, var(--panel-soft) 58%, transparent);
-  font: .835rem/1.64 var(--font);
-  color: var(--text-secondary);
+  border-left: 1px solid var(--line-subtle, var(--line));
+  border-radius: 0;
+  margin: 2px 0 8px 6px;
+  padding: 4px 2px 6px 14px;
+  background: transparent;
+  font: .825rem/1.64 var(--font);
+  color: var(--muted);
 }
 
 /* ==========================================================================
