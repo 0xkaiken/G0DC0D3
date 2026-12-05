@@ -945,28 +945,30 @@ body[data-app-mode="godcode"] #composer-ultra-state {
   display: none;
 }
 .header-airgap-pill {
-  gap: 5px;
-  padding: 4px 9px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--panel-soft);
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
   color: var(--text-secondary);
-  font-size: .72rem;
-  font-weight: 600;
+  justify-content: center;
+}
+.header-airgap-pill > span {
+  display: none;
 }
 .header-airgap-pill:hover {
   color: var(--text);
-  border-color: var(--control-line);
+  background: var(--panel-soft);
 }
 .header-airgap-pill.is-net-full {
-  border-color: rgba(52, 211, 153, .45);
-  background: rgba(52, 211, 153, .13);
   color: var(--green, #34d399);
 }
 .header-airgap-pill.is-airgap {
-  border-color: rgba(248, 113, 113, .45);
-  background: rgba(248, 113, 113, .14);
   color: var(--red);
+  background: rgba(248, 113, 113, .12);
 }
 .network-popover {
   position: fixed;
