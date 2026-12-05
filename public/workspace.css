@@ -780,7 +780,7 @@ fieldset.setting-row{padding:18px 0;border-bottom:1px solid var(--line)}
 .segmented label:has(input:disabled){opacity:.55;cursor:default}
 .setting-switch{border:1px solid #786991;border-radius:20px;padding:5px 12px;min-width:65px;min-height:36px;background:#36323e;color:var(--text-secondary);font-size:.8125rem}
 .setting-switch[aria-checked=true]{background:#c6b3ff;color:#24202c;border-color:#c6b3ff}
-.settings-modal input.toggle{appearance:none!important;-webkit-appearance:none!important;flex:0 0 42px;width:42px!important;height:25px!important;min-width:42px;padding:2px!important;margin:0!important;background:#514d58;border:1px solid #706b78;border-radius:20px;cursor:pointer;box-shadow:none}
+.settings-modal input.toggle,input.toggle{appearance:none!important;-webkit-appearance:none!important;flex:0 0 42px;width:42px!important;height:25px!important;min-width:42px;padding:2px!important;margin:0!important;background:#514d58;border:1px solid #706b78;border-radius:20px;cursor:pointer;box-shadow:none}
 .toggle::before{content:'';display:block;width:19px;height:19px;border-radius:50%;background:#ece8f1;transition:transform .12s}
 .settings-modal input.toggle:checked,.toggle:checked{background:#bba5f5;border-color:#bba5f5}
 .settings-modal input.toggle:checked::before,.toggle:checked::before{transform:translateX(16px);background:#25212b}
