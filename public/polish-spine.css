@@ -2087,10 +2087,12 @@ body[data-app-mode="godmode"] #composer-permissions {
   display: flex;
   align-items: center;
   width: 100%;
-  column-gap: 7px;
-  padding: 6px 10px 6px 2px;
+  height: 36px;
   min-height: 36px;
+  column-gap: 7px;
+  padding: 0 10px 0 2px;
   line-height: 1;
+  box-sizing: border-box;
   cursor: pointer;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-icon,
@@ -2099,11 +2101,12 @@ body[data-app-mode="godmode"] #composer-permissions {
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta {
   display: inline-flex;
   align-items: center;
+  height: 100%;
   line-height: 1;
   margin-left: 0;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-dots {
-  transform: translateY(0.5px);
+  transform: none;
 }
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-body {
   border-top: 0;
