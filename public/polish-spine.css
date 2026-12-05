@@ -2110,9 +2110,6 @@ body[data-app-mode="godmode"] #composer-permissions {
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-dots {
   transform: translateY(3px);
 }
-.stream-cursor {
-  display: none !important;
-}
 #live-rail-reasoning > .thinking-block.thinking-embedded > .thinking-summary > .thinking-meta {
   transform: translateY(0.5px);
   font-variant-numeric: tabular-nums;

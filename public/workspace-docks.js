@@ -1684,7 +1684,7 @@ function buildStreamPreviewHtml(openDetails = null, { includeThinking = false } 
   const thinkingPart = includeThinking ? buildLiveReasoningHtml(openDetails) : '';
   const textPart = streamText ? renderStreamTextMarkup(streamText) : '';
   if (!thinkingPart && !textPart) return '';
-  const paceLabel = (streamText && !streamDraftTool) ? formatStreamVelocity() : '';
+  const paceLabel = streamText && !streamDraftTool ? formatStreamVelocity() : '';
   const footPart = paceLabel
     ? `<div class="stream-live-foot"><span class="stream-live-dot" aria-hidden="true"></span><span class="stream-live-rate">${escapeHTML(paceLabel)}</span></div>`
     : '';
@@ -2076,6 +2076,8 @@ function manageStream(task) {
             const phaseEl = $('.activity-phase-text') || $('.activity-label');
             const label = formatDraftToolPhase(streamDraftTool);
             if (phaseEl && label && phaseEl.textContent !== label) phaseEl.textContent = label;
+            const streamFoot = $('#stream-slot .stream-live-foot');
+            if (streamFoot) streamFoot.classList.add('hidden');
           } else if (delta.type === 'tool.start') {
             streamToolName = delta.name || '';
             streamDraftTool = null;
