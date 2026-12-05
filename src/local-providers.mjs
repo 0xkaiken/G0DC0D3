@@ -101,9 +101,14 @@ const fault = (message, status = 400, code = 'LOCAL_PROVIDER_ERROR') => Object.a
 function normalizeEndpointUrlInput(raw) {
   let s = String(raw || '').trim();
   if (!s) return s;
+  // Rewrite bind-all 0.0.0.0 (commonly copy-pasted from vLLM/llama-server logs) to loopback 127.0.0.1
+  s = s.replace(/^(https?:\/\/)0\.0\.0\.0(?=(?::\d{1,5})?(?:\/|$))/i, '$1127.0.0.1');
+  if (/^0\.0\.0\.0(?=(?::\d{1,5})?(?:\/|$))/i.test(s)) {
+    s = s.replace(/^0\.0\.0\.0/i, '127.0.0.1');
+  }
   // Allow spoonfeeding bare loopback or private LAN host:port (e.g. "localhost:1234", "127.0.0.1:8080/v1", "[::1]:11434")
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s) && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s.replace(/^localhost:/i, ''))) {
-    if (/^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)(?::\d{1,5})?(?:\/.*)?$/i.test(s)) {
+    if (/^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)(?::\d{1,5})?(?:\/.*)?$/i.test(s)) {
       s = `http://${s}`;
     }
   } else if (/^localhost:\d{1,5}(?:\/.*)?$/i.test(s)) {
@@ -164,7 +169,7 @@ export function inferStackFromUrl(baseUrl) {
   return 'custom';
 }
 
-const GGUF_QUANT_RE = /(?:^|[-_.])((?:I?Q[1-8]_[0-9A-Z_]{1,6}|BF16|F16|F32|FP16|FP8|MXFP4|TQ[12]_[0-9]))(?=(?:[-_.]|\.gguf$|$))/i;
+const GGUF_QUANT_RE = /(?:^|[-_.])((?:UD-)?(?:I?Q[1-8]_[0-9A-Z_]{1,6}|BF16|F16|F32|FP16|FP8|MXFP4|TQ[12]_[0-9]))(?=(?:[-_.]|\.gguf$|$))/i;
 
 export function extractQuantFromFilename(fileName) {
   const base = String(fileName || '').split('/').pop() || '';
@@ -232,13 +237,17 @@ function clampLabel(text, max = 120) {
 
 function normalizeLocalInput(body = {}) {
   const rawBaseUrl = body.baseUrl === undefined || body.baseUrl === '' ? 'http://127.0.0.1:11434/v1' : body.baseUrl;
-  const { href: parsedHref } = parseStrictEndpointUrl(rawBaseUrl, { requireHttpsForRemote: true, label: 'baseUrl' });
-  const baseUrlStr = stripKnownApiSuffix(parsedHref) || parsedHref;
+  const { parsed: parsedUrl, href: parsedHref } = parseStrictEndpointUrl(rawBaseUrl, { requireHttpsForRemote: true, label: 'baseUrl' });
+  let baseUrlStr = stripKnownApiSuffix(parsedHref) || parsedHref;
   const model = typeof body.model === 'string' ? body.model.trim() : '';
   if (!model || model.length > 200 || /[\x00-\x1f\x7f]/.test(model)) {
     throw fault('Provide a valid non-empty model name.');
   }
   const stack = (typeof body.stack === 'string' && PRESET_BY_ID.has(body.stack)) ? body.stack : inferStackFromUrl(baseUrlStr);
+  // Known OpenAI-compatible local stacks serve /v1/chat/completions; if user supplied root origin (e.g. localhost:11434), append /v1.
+  if (PRESET_BY_ID.has(stack) && (!parsedUrl.pathname || parsedUrl.pathname === '/' || /^\/api\/(?:tags|chat|generate|show|ps|pull|version)\/?$/i.test(parsedUrl.pathname)) && !/\/v1$/i.test(baseUrlStr)) {
+    baseUrlStr = `${baseUrlStr.replace(/\/+$/, '')}/v1`;
+  }
   const stackName = PRESET_BY_ID.get(stack)?.name || 'Local';
   let label = body.label;
   if (label !== undefined && label !== null && label !== '') {
@@ -427,23 +436,25 @@ function buildProbeCandidates({ baseUrl, probeUrl, probeKind, tryAlternatives = 
   return list;
 }
 
-function loopbackAlternateHostUrl(urlStr) {
+function loopbackAlternateHostUrls(urlStr) {
+  const alts = [];
   try {
     const u = new URL(urlStr);
-    if (u.hostname === '127.0.0.1') {
-      u.hostname = '[::1]';
-      return u.href.replace(/\/$/, '');
-    }
-    if (u.hostname === '[::1]' || u.hostname === '::1') {
-      u.hostname = '127.0.0.1';
-      return u.href.replace(/\/$/, '');
-    }
-    if (u.hostname === 'localhost') {
-      u.hostname = '127.0.0.1';
-      return u.href.replace(/\/$/, '');
+    const candidates = u.hostname === '127.0.0.1'
+      ? ['[::1]']
+      : (u.hostname === '[::1]' || u.hostname === '::1')
+        ? ['127.0.0.1']
+        : u.hostname === 'localhost'
+          ? ['127.0.0.1', '[::1]']
+          : [];
+    for (const host of candidates) {
+      const copy = new URL(urlStr);
+      copy.hostname = host;
+      const href = copy.href.replace(/\/$/, '');
+      if (href !== urlStr.replace(/\/$/, '')) alts.push(href);
     }
   } catch {}
-  return null;
+  return alts;
 }
 
 async function probeEndpoint({ id, name, baseUrl, probeUrl, probeKind = 'openai', apiKey = null, timeoutMs = DEFAULT_DISCOVER_TIMEOUT_MS, fetchImpl = fetch, tryAlternatives = false, isCustom = false }) {
@@ -490,10 +501,10 @@ async function probeEndpoint({ id, name, baseUrl, probeUrl, probeKind = 'openai'
   if (primary) return primary;
 
   // IPv4 <-> IPv6 loopback fallback (e.g. macOS server bound only to ::1 or 127.0.0.1)
-  const altBase = loopbackAlternateHostUrl(baseUrl);
-  const altProbe = probeUrl ? loopbackAlternateHostUrl(probeUrl) : null;
-  if (altBase && altBase !== baseUrl) {
-    const fallback = await attemptHost(altBase, altProbe);
+  const altBases = loopbackAlternateHostUrls(baseUrl);
+  const altProbes = probeUrl ? loopbackAlternateHostUrls(probeUrl) : [];
+  for (let i = 0; i < altBases.length; i++) {
+    const fallback = await attemptHost(altBases[i], altProbes[i] || null);
     if (fallback) return fallback;
   }
 
@@ -758,20 +769,23 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
           const quant = extractQuantFromFilename(rfilename);
           const sizeBytes = Number(s?.size || s?.lfs?.size || 0) || null;
           const sizeGb = sizeBytes ? Math.round((sizeBytes / (1024 ** 3)) * 10) / 10 : null;
-          if (quant && seenQuants.has(quant)) continue;
-          if (quant) seenQuants.add(quant);
+          const fallbackLabel = rfilename.split('/').pop().replace(/\.gguf$/i, '');
+          const safeQuant = quant || (/^[a-zA-Z0-9._-]{1,48}$/.test(fallbackLabel) ? fallbackLabel : null);
+          if (safeQuant && seenQuants.has(safeQuant)) continue;
+          if (safeQuant) seenQuants.add(safeQuant);
           ggufFiles.push({
             fileName: rfilename,
-            quant: quant || rfilename.replace(/\.gguf$/i, ''),
+            quant: safeQuant,
+            label: safeQuant || fallbackLabel.slice(0, 40),
             sizeBytes,
             sizeGb,
           });
         }
         ggufFiles.sort((a, b) => (a.sizeBytes || 0) - (b.sizeBytes || 0));
-        const preferredOrder = ['Q4_K_M', 'Q4_K_S', 'IQ4_XS', 'Q5_K_M', 'Q6_K', 'Q8_0', 'Q4_0'];
+        const preferredOrder = ['Q4_K_M', 'UD-Q4_K_XL', 'Q4_K_S', 'IQ4_XS', 'Q5_K_M', 'Q6_K', 'Q8_0', 'Q4_0'];
         const recommended = normalized.quant
-          || preferredOrder.find(q => ggufFiles.some(f => f.quant.toUpperCase() === q))
-          || ggufFiles[0]?.quant
+          || preferredOrder.find(q => ggufFiles.some(f => f.quant && f.quant.toUpperCase() === q))
+          || ggufFiles.find(f => f.quant)?.quant
           || null;
         const format = ggufFiles.length > 0 ? 'gguf' : hasMlx ? 'mlx' : hasSafetensors ? 'safetensors' : 'unknown';
         const effectiveRef = recommended && !normalized.quant && format === 'gguf'

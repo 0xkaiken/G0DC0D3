@@ -258,6 +258,8 @@ export async function handleProviderRoutes({
     return true;
   }
   if (req.method === 'POST' && url.pathname === '/api/providers/local/ollama-pull') {
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
     const body = await readBody(req);
     const result = await localProviders.pullOllamaModel({
       model: body.model || '',
@@ -291,6 +293,8 @@ export async function handleProviderRoutes({
   }
   if (req.method === 'POST' && url.pathname === '/api/providers/local/hf-run') {
     if (!localEngine?.startHuggingFace) throw Object.assign(new Error('Local GPU engine is unavailable.'), { status: 503, code: 'ENGINE_UNAVAILABLE' });
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
     const body = await readBody(req);
     const engine = await localEngine.startHuggingFace({ ref: body.ref || body.model || '', ctxSize: body.ctxSize });
     send(res, 200, {

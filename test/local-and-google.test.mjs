@@ -298,11 +298,27 @@ test('Local discovery handles spoonfed bare/endpoint URLs, IPv6 loopback fallbac
     const providers = new Map();
     const mgr = await createLocalProviderManager({ dataDir: dir, providers, fetchImpl: fakeFetch });
 
-    // Spoonfed bare host:port without http:// finds IPv6-only LM Studio
+    // Spoonfed bare host:port without http:// finds IPv6-only LM Studio (also via localhost and 0.0.0.0)
     const bare = await mgr.discover({ customBaseUrl: '127.0.0.1:1234', onlyCustom: true });
     assert.equal(bare.models.length, 1);
     assert.equal(bare.models[0].model, 'qwen3-coder-30b');
     assert.equal(bare.models[0].baseUrl, 'http://[::1]:1234/v1');
+
+    const viaLocalhost = await mgr.discover({ customBaseUrl: 'localhost:1234', onlyCustom: true });
+    assert.equal(viaLocalhost.models.length, 1);
+    assert.equal(viaLocalhost.models[0].baseUrl, 'http://[::1]:1234/v1');
+
+    const viaBindAll = await mgr.discover({ customBaseUrl: 'http://0.0.0.0:1234', onlyCustom: true });
+    assert.equal(viaBindAll.models.length, 1);
+    assert.equal(viaBindAll.models[0].baseUrl, 'http://[::1]:1234/v1');
+
+    // Registering a root origin on a known OpenAI-/v1 stack auto-appends /v1 so /chat/completions works
+    const regNoV1 = await mgr.register({ baseUrl: 'http://127.0.0.1:11434', model: 'qwen3:8b' });
+    assert.equal(regNoV1.entry.baseUrl, 'http://127.0.0.1:11434/v1');
+
+    // Unsloth Dynamic quant tag preserved from direct file URL
+    const udHf = normalizeHuggingFaceRef('https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-GGUF/resolve/main/Qwen3-Coder-30B-A3B-UD-Q4_K_XL.gguf');
+    assert.equal(udHf.quant, 'UD-Q4_K_XL');
 
     // Spoonfed full chat completions URL strips suffix and falls back to llama.cpp /props
     const propsRes = await mgr.discover({ customBaseUrl: 'http://127.0.0.1:8080/v1/chat/completions', onlyCustom: true });

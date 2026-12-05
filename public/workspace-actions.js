@@ -1116,7 +1116,10 @@ let lastDiscoveredLocalStacks = [];
 let lastScanCustomUrl = '';
 let localImportBusy = false;
 let localAutoScanned = false;
+let localScanSeq = 0;
+let hfInspectSeq = 0;
 let lastHfInspect = null;
+$('#settings-dialog')?.addEventListener('close', () => { localAutoScanned = false; });
 
 function clampLocalLabel(text, max = 120) {
   const s = String(text || '').trim();
@@ -1245,13 +1248,19 @@ async function submitLocalModel(override = null) {
       if (foundModels.length === 1) {
         const only = foundModels[0];
         if (submitBtn) submitBtn.disabled = false;
-        return await submitLocalModel({
+        const ok = await submitLocalModel({
           baseUrl: only.baseUrl,
           model: only.model,
           stack: only.stack,
           label: label || clampLocalLabel(`${only.model} · ${only.stackName}`, 120),
           apiKey,
         });
+        if (ok) {
+          if ($('#local-model-name')) $('#local-model-name').value = '';
+          if ($('#local-model-label')) $('#local-model-label').value = '';
+          if ($('#local-model-apikey')) $('#local-model-apikey').value = '';
+        }
+        return ok;
       }
       if (foundModels.length > 1) {
         if ($('#local-model-name')) $('#local-model-name').value = foundModels[0].model;
@@ -1326,20 +1335,22 @@ async function removeLocalModel(id) {
 
 async function scanLocalServers({ quiet = false, onlyCustom = false } = {}) {
   if (localImportBusy) return;
+  const seq = ++localScanSeq;
   const btn = $('#local-scan-btn');
   const probeBtn = $('#local-probe-url-btn');
   const feedbackEl = '#local-model-feedback';
   const rawUrl = ($('#local-model-url')?.value || '').trim();
+  const effectiveOnlyCustom = Boolean(onlyCustom && rawUrl);
   if (!quiet && looksLikeHuggingFaceInput(rawUrl)) {
     redirectToHuggingFacePanel(rawUrl);
     return;
   }
   if (btn && !quiet) { btn.disabled = true; btn.textContent = 'Scanning…'; }
-  if (probeBtn && onlyCustom) { probeBtn.disabled = true; probeBtn.textContent = 'Probing…'; }
+  if (probeBtn && effectiveOnlyCustom) { probeBtn.disabled = true; probeBtn.textContent = 'Probing…'; }
   if (!quiet) {
     $('#local-model-feedback')?.classList.remove('error');
-    setText(feedbackEl, onlyCustom
-      ? `Probing ${rawUrl || 'local server'}…`
+    setText(feedbackEl, effectiveOnlyCustom
+      ? `Probing ${rawUrl}…`
       : 'Probing local Ollama, LM Studio, llama.cpp, vLLM, MLX, TGI, SGLang, and Jan…');
   }
   try {
@@ -1347,8 +1358,9 @@ async function scanLocalServers({ quiet = false, onlyCustom = false } = {}) {
     const customApiKey = quiet ? '' : ($('#local-model-apikey')?.value || '').trim();
     const res = await api('/api/providers/local/discover', {
       method: 'POST',
-      body: JSON.stringify({ baseUrl: customBaseUrl, apiKey: customApiKey, onlyCustom })
+      body: JSON.stringify({ baseUrl: customBaseUrl, apiKey: customApiKey, onlyCustom: effectiveOnlyCustom })
     });
+    if (seq !== localScanSeq) return;
     if (res.localProviders) state.localProviders = res.localProviders;
     const stacks = Array.isArray(res.stacks) ? res.stacks : [];
     const reachable = stacks.filter(s => s.reachable);
@@ -1357,7 +1369,7 @@ async function scanLocalServers({ quiet = false, onlyCustom = false } = {}) {
     lastDiscoveredLocalModels = models;
     const customStack = stacks.find(s => s.isCustom);
     lastScanCustomUrl = customStack?.baseUrl || (customBaseUrl ? (customBaseUrl.endsWith('/v1') ? customBaseUrl : `${customBaseUrl}/v1`) : '');
-    if (onlyCustom && customStack?.baseUrl && $('#local-model-url')) {
+    if (effectiveOnlyCustom && customStack?.baseUrl && $('#local-model-url')) {
       $('#local-model-url').value = customStack.baseUrl;
     }
     if (!quiet || reachable.length > 0) {
@@ -1368,7 +1380,7 @@ async function scanLocalServers({ quiet = false, onlyCustom = false } = {}) {
       } else if (reachable.length) {
         setText(feedbackEl, `${reachable.map(s => s.name).join(', ')} is running, but no model is loaded yet.`);
       } else if (!quiet) {
-        setText(feedbackEl, onlyCustom
+        setText(feedbackEl, effectiveOnlyCustom
           ? `No server responded at ${rawUrl}. Check the port or click "Scan local servers".`
           : 'No local inference servers responded on default ports. Start Ollama, LM Studio, llama-server, vLLM, or MLX, or paste a HuggingFace link below.');
       }
@@ -1376,13 +1388,16 @@ async function scanLocalServers({ quiet = false, onlyCustom = false } = {}) {
     renderLocalScanResults();
     renderLocalModelsList();
   } catch (error) {
+    if (seq !== localScanSeq) return;
     if (!quiet) {
       $('#local-model-feedback')?.classList.add('error');
       setText(feedbackEl, error.message);
     }
   } finally {
-    if (btn && !quiet) { btn.disabled = false; btn.textContent = 'Scan local servers'; }
-    if (probeBtn && onlyCustom) { probeBtn.disabled = false; probeBtn.textContent = 'Probe URL'; }
+    if (seq === localScanSeq) {
+      if (btn && !quiet) { btn.disabled = false; btn.textContent = 'Scan local servers'; }
+      if (probeBtn && effectiveOnlyCustom) { probeBtn.disabled = false; probeBtn.textContent = 'Probe URL'; }
+    }
   }
 }
 
@@ -1403,9 +1418,10 @@ function renderHuggingFaceInspect(res) {
       const activeQuant = String(res.quant || res.recommendedQuant || '').toUpperCase();
       quantsBox.innerHTML = `<span class="local-hf-quants-label">GGUF quants:</span>`
         + files.map(f => {
-          const isSel = String(f.quant || '').toUpperCase() === activeQuant;
+          const quantVal = f.quant || '';
+          const isSel = quantVal && quantVal.toUpperCase() === activeQuant;
           const sz = f.sizeGb ? ` · ${f.sizeGb} GB` : '';
-          return `<button type="button" class="local-preset-chip${isSel ? ' is-active' : ''}" data-hf-quant="${escapeHTML(f.quant)}" title="${escapeHTML(f.fileName)}">${escapeHTML(f.quant)}${escapeHTML(sz)}</button>`;
+          return `<button type="button" class="local-preset-chip${isSel ? ' is-active' : ''}" data-hf-quant="${escapeHTML(quantVal)}" title="${escapeHTML(f.fileName)}">${escapeHTML(f.label || quantVal || f.fileName)}${escapeHTML(sz)}</button>`;
         }).join('');
     } else {
       quantsBox.classList.add('hidden');
@@ -1430,11 +1446,13 @@ async function inspectHuggingFaceLink(overrideRef = null) {
   const fb = '#local-hf-feedback';
   const btn = $('#local-hf-recipes-btn');
   if (!ref) { setText(fb, 'Paste a HuggingFace link or repo (e.g. https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-GGUF).'); $(fb)?.classList.add('error'); return; }
+  const seq = ++hfInspectSeq;
   $(fb)?.classList.remove('error');
   setText(fb, `Inspecting ${ref} on HuggingFace Hub…`);
   if (btn) { btn.disabled = true; btn.textContent = 'Inspecting…'; }
   try {
     const res = await api('/api/providers/local/hf-inspect', { method: 'POST', body: JSON.stringify({ ref }) });
+    if (seq !== hfInspectSeq) return;
     lastHfInspect = res;
     if (res.repo && res.quant && $('#local-hf-repo')) {
       $('#local-hf-repo').value = `${res.repo}:${res.quant}`;
@@ -1453,10 +1471,11 @@ async function inspectHuggingFaceLink(overrideRef = null) {
     }
     renderHuggingFaceInspect(res);
   } catch (error) {
+    if (seq !== hfInspectSeq) return;
     $(fb)?.classList.add('error');
     setText(fb, error.message);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Inspect'; }
+    if (seq === hfInspectSeq && btn) { btn.disabled = false; btn.textContent = 'Inspect'; }
   }
 }
 
@@ -1465,6 +1484,11 @@ async function runHuggingFaceOnLocalGpu() {
   const fb = '#local-hf-feedback';
   const btn = $('#local-hf-run-btn');
   if (!ref) { setText(fb, 'Paste a HuggingFace GGUF link or repo first.'); $(fb)?.classList.add('error'); return; }
+  if (lastHfInspect && !lastHfInspect.offline && (lastHfInspect.format === 'mlx' || lastHfInspect.format === 'safetensors') && ref.includes(lastHfInspect.repo)) {
+    $(fb)?.classList.add('error');
+    setText(fb, `${lastHfInspect.repo} is ${lastHfInspect.format.toUpperCase()} (no .gguf files). Copy the ${lastHfInspect.format === 'mlx' ? 'MLX' : 'vLLM / TGI'} command below, or paste a GGUF quant repo.`);
+    return;
+  }
   $(fb)?.classList.remove('error');
   setText(fb, `Launching ${ref} on local GPU via llama-server (downloading GGUF if not cached)…`);
   if (btn) { btn.disabled = true; btn.textContent = 'Loading GPU…'; }
@@ -1539,8 +1563,10 @@ $('#local-hf-quants')?.addEventListener('click', event => {
   const nextRef = quant ? `${lastHfInspect.repo}:${quant}` : lastHfInspect.repo;
   if ($('#local-hf-repo')) $('#local-hf-repo').value = nextRef;
   $$('#local-hf-quants .local-preset-chip').forEach(b => b.classList.toggle('is-active', b === chip));
+  const seq = ++hfInspectSeq;
   void api('/api/providers/local/hf-recipes', { method: 'POST', body: JSON.stringify({ ref: nextRef }) })
     .then(rec => {
+      if (seq !== hfInspectSeq) return;
       lastHfInspect = { ...lastHfInspect, ...rec, quant };
       renderHuggingFaceInspect(lastHfInspect);
       setText('#local-hf-feedback', `Selected ${nextRef}. Click "Run on GPU" or "Pull into Ollama".`);
