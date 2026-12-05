@@ -1166,7 +1166,7 @@ function closeAllRightDocks({ except = null } = {}) {
   }
 }
 window.closeAllRightDocks = closeAllRightDocks;
-window.launchNativeConclave = async function launchNativeConclave({ mission, agents, personas = [], autoCast = false, mode = 'parallel', formationName = null } = {}) {
+window.launchNativeConclave = async function launchNativeConclave({ mission, agents, personas = [], autoCast = false, mode = 'parallel', formationName = null, workflowId = null, workflowAssignments = {} } = {}) {
   const cleanMission = String(mission || '').trim();
   if (!cleanMission) return false;
   if ($('#connection') && !$('#connection').classList.contains('online')) {
@@ -1194,6 +1194,7 @@ window.launchNativeConclave = async function launchNativeConclave({ mission, age
         ...(autoCast ? { autoCast: true } : {}),
         mode,
         ...(formationName ? { formationName } : {}),
+        ...(workflowId ? { workflowId, workflowAssignments } : {}),
       }),
     });
     if (res?.task?.id) {

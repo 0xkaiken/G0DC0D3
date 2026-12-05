@@ -223,6 +223,7 @@
               </div>
             </div>
             <textarea id="conclave-mission-input" class="clp-mission-input" rows="3" maxlength="4000" placeholder="What should your team tackle? (e.g. Audit our auth flow and write a refactor plan…)" aria-label="Conclave mission goal"></textarea>
+            <div id="conclave-workflow-picker"></div>
             <div class="clp-cast-room hidden" id="conclave-cast-room" aria-live="polite"></div>
             <div class="clp-templates" id="conclave-templates" aria-label="Long-form task starters">
               ${LONG_FORM_TEMPLATES.map(t => `<button type="button" class="clp-tpl-chip" data-conclave-template="${esc(t.id)}" aria-pressed="false" title="${esc(t.prompt)}">${esc(t.label)}</button>`).join('')}
@@ -232,7 +233,7 @@
               <div class="clp-team-pills" id="conclave-team-pills" role="group" aria-label="Select specialists"></div>
               <div class="conclave-synergy-bar" id="conclave-synergy-bar" aria-live="polite"></div>
             </div>
-            <div class="clp-row">
+            <div class="clp-row clp-custom-modes">
               <div class="clp-section-label"><span>Workflow</span></div>
               <div class="clp-mode-tabs" role="group" aria-label="Conclave workflow mode">
                 ${CONCLAVE_MODES.map(m => `<button type="button" class="clp-mode-btn ${m.id === launchMode ? 'active' : ''}" data-conclave-mode="${esc(m.id)}" aria-pressed="${m.id === launchMode ? 'true' : 'false'}">${esc(m.label)}</button>`).join('')}
@@ -734,7 +735,7 @@
         const mInp = document.getElementById('conclave-mission-input');
         if (mInp) mInp.value = mission;
         applyAutoRecommendation(mission);
-        void launchConclaveFromPad({ autoSend: true });
+        void launchConclaveFromPad({ autoSend: true, useWorkflow: false });
         chamberSocraticDrafts.delete(chamberDraftScope());
         if (inp) inp.value = '';
         return;
@@ -919,6 +920,7 @@
       if (activeLens === 'timeline') drawTimeline();
     });
 
+    window.G0DConclaveWorkflows?.mount(document.getElementById('conclave-workflow-picker'));
     renderLaunchpadControls();
     return dock;
   }
@@ -1467,7 +1469,7 @@
     castBusy = false;
   }
 
-  async function launchConclaveFromPad({ autoSend = true } = {}) {
+  async function launchConclaveFromPad({ autoSend = true, useWorkflow = true } = {}) {
     if (launchInFlight) return;
     const input = document.getElementById('conclave-mission-input');
     const mission = (input?.value ?? launchMission ?? '').trim();
@@ -1481,6 +1483,19 @@
     const socBtn = document.querySelector('#chamber-socratic-form button[type="submit"]');
     try {
       stopDemo();
+      const workflow = useWorkflow ? window.G0DConclaveWorkflows?.getInput() : null;
+      if (workflow) {
+        if (!autoSend || typeof window.launchNativeConclave !== 'function') throw new Error('Launch the workflow here to preserve its fixed stages.');
+        if (btn) { btn.disabled = true; btn.textContent = 'Convening…'; }
+        const launched = await window.launchNativeConclave({ mission, ...workflow });
+        if (!launched) return;
+        if (isExpanded) toggleExpand();
+        forceShowLaunchpad = false;
+        if (input) input.value = '';
+        launchMission = '';
+        renderAll();
+        return;
+      }
       const slugs = [...launchTeam];
       const chosenMode = launchMode;
       playTactileCue('conclave');
@@ -1587,6 +1602,8 @@
           window.toast(`Loaded ${activeCount}-specialist brief into chat — review and press Enter.`);
         }
       }
+    } catch (err) {
+      if (typeof window.toast === 'function') window.toast(err.message || 'Could not launch Conclave.');
     } finally {
       launchInFlight = false;
       if (btn) { btn.disabled = false; btn.textContent = 'Launch Conclave'; }
@@ -2686,6 +2703,7 @@
       castPersonas = [];
       castProviders = [];
       castSource = '';
+      window.G0DConclaveWorkflows?.reset();
       renderCastRoom();
       data = null;
       renderAll();

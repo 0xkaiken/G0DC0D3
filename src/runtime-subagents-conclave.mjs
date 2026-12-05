@@ -143,6 +143,16 @@ export class RuntimeSubagentsConclaveMixin {
     }
     if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot run a Conclave.');
     const normalized = normalizeConclaveRunInput(input);
+    if (normalized.workflowId) {
+      const explicitIds = [...normalized.personas.map(p => p.providerId), normalized.synthesisProviderId].filter(Boolean);
+      const allowed = this._privacyFilteredProviders();
+      for (const pid of explicitIds) {
+        const provider = allowed.get(pid);
+        if (!provider || provider.available === false || provider.closed || provider.kind === 'scripted') {
+          throw Object.assign(new Error(`Workflow model unavailable or blocked by privacy settings: ${pid}`), { code: 'PROVIDER_UNAVAILABLE', status: 400 });
+        }
+      }
+    }
     const controller = new AbortController();
     const entry = { controller, promise: null };
     this.runs.set(taskId, entry);
@@ -155,6 +165,8 @@ export class RuntimeSubagentsConclaveMixin {
       autoCast: normalized.autoCast,
       mode: normalized.mode,
       formationName: normalized.formationName,
+      workflowId: normalized.workflowId,
+      synthesisProviderId: normalized.synthesisProviderId,
       recordUserMessage,
       signal: controller.signal,
     }).catch(err => {
