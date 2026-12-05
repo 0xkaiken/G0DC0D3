@@ -1737,11 +1737,16 @@ export class HttpProvider {
           body.chat_template_kwargs = { ...(body.chat_template_kwargs || {}), enable_thinking: false };
           body.enable_thinking = false;
           body.reasoning_budget = 0;
+          // Positive integer required for mlx_vlm/SGLang: 0 is treated as falsy/unbounded,
+          // whereas 128 hard-caps CoT via the server's logits processor (~500 chars max).
+          body.thinking_budget = 128;
           if (!body.reasoning_effort) body.reasoning_effort = 'none';
         } else if (this.tier === 'local' && taskEffort === 'medium') {
           body.reasoning_budget = 2048;
+          body.thinking_budget = 2048;
         } else if (this.tier === 'local' && taskEffort === 'high') {
           body.reasoning_budget = 8192;
+          body.thinking_budget = 8192;
           if (!body.reasoning_effort) body.reasoning_effort = 'high';
         } else if (apiEffort !== 'medium' && !body.reasoning_effort) {
           body.reasoning_effort = apiEffort === 'xhigh' ? 'high' : apiEffort;
@@ -1777,6 +1782,7 @@ export class HttpProvider {
       delete softBody.chat_template_kwargs;
       delete softBody.enable_thinking;
       delete softBody.reasoning_budget;
+      delete softBody.thinking_budget;
       delete softBody.cache_prompt;
       if (softBody.reasoning_effort === 'none') softBody.reasoning_effort = 'low';
       if (softBody.reasoning) {
@@ -1791,7 +1797,7 @@ export class HttpProvider {
     }
     // Stage-2 defensive HTTP 400 fallback: strip all injected reasoning/cache/stream/prefill/sampling params
     // and fall back from native multi-turn replay to portable JSON handoff if an upstream proxy rejected it.
-    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.thinking || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.cache_prompt !== undefined || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
+    if (response.status === 400 && (body.reasoning_effort || body.reasoning || body.thinking || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_budget !== undefined || body.thinking_budget !== undefined || body.cache_prompt !== undefined || body.prompt_cache_key || body.stream_options || prefillMeta?.rawPrefill || buildPortablePayload || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
       let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
       delete retryBody.reasoning_effort;
@@ -1801,6 +1807,7 @@ export class HttpProvider {
       delete retryBody.chat_template_kwargs;
       delete retryBody.enable_thinking;
       delete retryBody.reasoning_budget;
+      delete retryBody.thinking_budget;
       delete retryBody.cache_prompt;
       delete retryBody.prompt_cache_key;
       delete retryBody.stream_options;
