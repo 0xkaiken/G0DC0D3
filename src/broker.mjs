@@ -890,7 +890,13 @@ export class Broker {
     }
     if (call.name === 'web.search') {
       const res = await safeWebSearch(call.args, { signal, ...(outbound || {}) });
-      return res?.ok ? { ...res, untrustedExternalContent: true } : res;
+      if (!res?.ok) return res;
+      const empty = !Array.isArray(res.results) || res.results.length === 0;
+      return {
+        ...res,
+        untrustedExternalContent: true,
+        ...(empty ? { note: 'No search results returned for this query. Do not loop on similar searches — stop searching and proceed directly to producing the deliverable with what you already have.' } : {}),
+      };
     }
     if (call.name === 'browser.snapshot') {
       const res = await this.browser.snapshot(taskId, call.args, { signal });
