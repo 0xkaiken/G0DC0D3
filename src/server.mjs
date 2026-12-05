@@ -716,7 +716,15 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           body.providerIds = rankInitialProviders(body.providerIds, providers, learning);
         }
         if(body.ultraplinian) body.ultraplinian = true;
-        const task=body.sourcePath?await createImportedTask(runtime,dataDir,body):await createFixtureTask(runtime,dataDir,body);
+        let task;
+        if (body.sourcePath) {
+          task = await createImportedTask(runtime, dataDir, body);
+        } else if (body.workspaceKind === 'conversation' && Array.isArray(body.providerIds) && body.providerIds.length) {
+          const { workspaceKind: _wk, start: _st, autoRun: _ar, ...convBody } = body;
+          task = await createConversationTask(runtime, dataDir, convBody);
+        } else {
+          task = await createFixtureTask(runtime, dataDir, body);
+        }
         if(workflowName)runtime.store.updateTask(task.id,current=>{current.workflow=workflowName;return current;},'workflow.applied',{workflow:workflowName});
         if(body.autoRun !== false) run(task.id);
         return send(res,201,{task:publicTask(task,runtime)});
@@ -1492,7 +1500,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           : 400);
       if(!res.headersSent)send(res,status,{
         error:redact(String(error?.message||'Request failed')),
-        code:error.code||'REQUEST_ERROR',
+        code: error.code || (error instanceof URIError ? 'INVALID_PATH_ENCODING' : 'REQUEST_ERROR'),
         ...(boundaryCategory ? { boundaryCategory } : {}),
         ...(error.effectivePath ? { effectivePath: error.effectivePath } : {}),
         ...(error.hasGit !== undefined ? { hasGit: Boolean(error.hasGit) } : {}),
