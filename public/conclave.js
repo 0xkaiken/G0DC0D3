@@ -158,6 +158,7 @@
     if (!dock || dock.dataset.conclaveInit) return dock;
     dock.dataset.conclaveInit = '1';
     dock.innerHTML = `
+      <div id="conclave-resize-handle" class="conclave-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize Conclave panel" title="Drag to resize · Double-click to reset" tabindex="0"></div>
       <header class="conclave-header">
         <div class="conclave-title-wrap">
           <span class="conclave-sigil" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="4.5" r="2.2"/><circle cx="4.8" cy="14.5" r="2.2"/><circle cx="15.2" cy="14.5" r="2.2"/><path d="M8.8 6.4 6 12.6M11.2 6.4 14 12.6M7 14.5h6"/></svg></span>
@@ -284,6 +285,88 @@
         </form>
       </section>
     `;
+
+    // Wire left-edge drag-to-resize handle for Conclave dock
+    (() => {
+      const handle = dock.querySelector('#conclave-resize-handle');
+      if (!handle) return;
+      const STORAGE_KEY = 'g0dc0d3.conclaveWidth';
+      let redrawRaf = 0;
+      const scheduleRedraw = () => {
+        if (redrawRaf) return;
+        redrawRaf = requestAnimationFrame(() => {
+          redrawRaf = 0;
+          if (activeLens === 'stage') drawStage();
+          if (activeLens === 'timeline') drawTimeline();
+        });
+      };
+      const applyWidth = (px, persist = true) => {
+        const shell = document.querySelector('.app-shell');
+        const rect = shell ? shell.getBoundingClientRect() : { width: window.innerWidth };
+        const sidebarEl = document.getElementById('sidebar');
+        const sidebarW = (document.body.classList.contains('sidebar-collapsed') || rect.width <= 900)
+          ? 0
+          : (sidebarEl ? Math.round(sidebarEl.getBoundingClientRect().width) : 184);
+        const maxW = Math.max(360, Math.round(rect.width - sidebarW - 280));
+        const clamped = Math.max(340, Math.min(maxW, Math.round(px)));
+        document.documentElement.style.setProperty('--conclave-width', `${clamped}px`);
+        if (persist) {
+          try { localStorage.setItem(STORAGE_KEY, String(clamped)); } catch {}
+        }
+        scheduleRedraw();
+        return clamped;
+      };
+      const resetWidth = () => {
+        document.documentElement.style.removeProperty('--conclave-width');
+        try { localStorage.removeItem(STORAGE_KEY); } catch {}
+        scheduleRedraw();
+      };
+      try {
+        const saved = parseFloat(localStorage.getItem(STORAGE_KEY) || '');
+        if (Number.isFinite(saved) && saved >= 340) {
+          document.documentElement.style.setProperty('--conclave-width', `${Math.round(saved)}px`);
+        }
+      } catch {}
+      let dragging = false;
+      let pointerId = null;
+      const updateFromClientX = (clientX) => {
+        const shell = document.querySelector('.app-shell');
+        const rect = shell ? shell.getBoundingClientRect() : { left: 0, width: window.innerWidth };
+        applyWidth(rect.left + rect.width - clientX, true);
+      };
+      handle.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || isExpanded) return;
+        e.preventDefault();
+        dragging = true;
+        pointerId = e.pointerId;
+        document.body.classList.add('is-resizing-conclave');
+        try { handle.setPointerCapture(pointerId); } catch {}
+      });
+      handle.addEventListener('pointermove', (e) => {
+        if (!dragging || e.pointerId !== pointerId) return;
+        updateFromClientX(e.clientX);
+      });
+      const finishDrag = (e) => {
+        if (!dragging || (e && e.pointerId !== pointerId)) return;
+        dragging = false;
+        document.body.classList.remove('is-resizing-conclave');
+        try { handle.releasePointerCapture(pointerId); } catch {}
+        pointerId = null;
+      };
+      handle.addEventListener('pointerup', finishDrag);
+      handle.addEventListener('pointercancel', finishDrag);
+      handle.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        resetWidth();
+      });
+      handle.addEventListener('keydown', (e) => {
+        if (isExpanded) return;
+        const cur = Math.round(dock.getBoundingClientRect().width);
+        if (e.key === 'ArrowLeft') { e.preventDefault(); applyWidth(cur + 32, true); }
+        else if (e.key === 'ArrowRight') { e.preventDefault(); applyWidth(cur - 32, true); }
+        else if (e.key === 'Home') { e.preventDefault(); resetWidth(); }
+      });
+    })();
 
     dock.addEventListener('change', (e) => {
       const modelSel = e.target.closest('[data-cast-model]');

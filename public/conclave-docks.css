@@ -1671,10 +1671,10 @@ body[data-app-mode="godcode"] .composer-options #composer-race {
   50% { opacity: .68; transform: scale(1.06); }
 }
 body.conclave-open .app-shell {
-  grid-template-columns: var(--sidebar-split-width, 184px) minmax(280px, 1fr) clamp(380px, 44vw, 640px);
+  grid-template-columns: var(--sidebar-split-width, 184px) minmax(280px, 1fr) clamp(340px, var(--conclave-width, 44vw), 78vw);
 }
 body.conclave-open.sidebar-collapsed .app-shell {
-  grid-template-columns: minmax(340px, 1fr) clamp(440px, 48vw, 680px);
+  grid-template-columns: minmax(280px, 1fr) clamp(340px, var(--conclave-width, 48vw), 80vw);
 }
 body.conclave-open.sidebar-collapsed :is(.app-header, .workspace) { grid-column: 1; }
 body.conclave-open .inspector { display: none; }
@@ -1682,17 +1682,20 @@ body.conclave-open .app-header {
   grid-column: 2;
   padding-inline: 10px;
   gap: 6px;
-  overflow: hidden;
 }
 body.conclave-open .header-context { display: none; }
 body.conclave-open .connection > span:last-child { display: none; }
 body.conclave-open .details-button > span { display: none; }
+body.is-resizing-conclave {
+  cursor: col-resize;
+  user-select: none;
+}
 .conclave-dock {
   position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
-  min-width: 360px;
+  min-width: 340px;
   height: 100dvh;
   grid-column: 3;
   grid-row: 1 / -1;
@@ -1700,6 +1703,39 @@ body.conclave-open .details-button > span { display: none; }
   border-left: 1px solid var(--line);
   overflow: hidden;
   z-index: 25;
+}
+.conclave-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 40;
+  touch-action: none;
+  background: transparent;
+  transition: background 140ms ease;
+}
+.conclave-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: transparent;
+  transition: background 140ms ease;
+}
+.conclave-resize-handle:hover::after,
+.conclave-resize-handle:focus-visible::after,
+body.is-resizing-conclave .conclave-resize-handle::after {
+  background: var(--violet);
+}
+.conclave-resize-handle:focus-visible {
+  outline: none;
+}
+.conclave-dock.is-expanded .conclave-resize-handle {
+  display: none;
 }
 body.conclave-open.sidebar-collapsed .conclave-dock {
   grid-column: 2;
