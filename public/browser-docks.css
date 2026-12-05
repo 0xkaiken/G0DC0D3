@@ -2164,7 +2164,7 @@ body.browser-open.sidebar-collapsed .browser-dock { grid-column: 2; }
 .conclave-dock .plt-row { min-height: 34px; }
 .conclave-dock .plt-row:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
 .conclave-dock .conclave-header-controls { min-width: 0; display: inline-flex; align-items: center; gap: 6px; }
-.conclave-dock .conclave-lenses { overflow-x: auto; }
+.conclave-dock .conclave-lenses { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 :root[data-theme="light"] .conclave-dock .tone-amber,
 :root[data-theme="light"] .conclave-dock .tone-gold,
 :root[data-theme="light"] .conclave-dock .tone-amber .plt-phase,
