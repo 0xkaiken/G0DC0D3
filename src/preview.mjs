@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { scopedPath, readBoundedFile } from './broker.mjs';
 import { resolveTaskTargetRoot } from './workspace-grants.mjs';
@@ -128,12 +129,34 @@ export function createPreviewRegistry(runtime) {
           || '';
       }
       if (!chosen) throw Object.assign(new Error('No HTML or SVG file found in this workspace to preview.'), { status: 400, code: 'NO_PREVIEW_ENTRY' });
-      const targetScope = await resolveTaskTargetRoot(task, chosen, { writing: false, dataDir: runtime.store?.dataDir });
-      const cleanRel = targetScope.relPath.replace(/^(?:\.\/|\/)+/, '');
+      let targetScope = await resolveTaskTargetRoot(task, chosen, { writing: false, dataDir: runtime.store?.dataDir });
+      let cleanRel = targetScope.relPath.replace(/^(?:\.\/|\/)+/, '');
       if (!cleanRel || !PREVIEW_ENTRY_RE.test(cleanRel) || cleanRel.split('/').some(seg => seg.startsWith('.'))) {
         throw Object.assign(new Error('Workspace preview entry must be a non-hidden HTML, SVG, Markdown, PDF, or image file.'), { status: 400, code: 'INVALID_PREVIEW_ENTRY' });
       }
-      await scopedPath(targetScope.root, cleanRel);
+      let resolvedPath = null;
+      let fileExists = false;
+      try {
+        resolvedPath = await scopedPath(targetScope.root, cleanRel);
+        fileExists = (await fs.stat(resolvedPath)).isFile();
+      } catch { fileExists = false; }
+      if (!fileExists && !targetScope.isArtifacts && !targetScope.isExtra) {
+        const artCandidate = `@artifacts/${cleanRel.replace(/^artifacts\//, '')}`;
+        try {
+          const artScope = await resolveTaskTargetRoot(task, artCandidate, { writing: false, dataDir: runtime.store?.dataDir });
+          const artClean = artScope.relPath.replace(/^(?:\.\/|\/)+/, '');
+          const artResolved = await scopedPath(artScope.root, artClean);
+          if ((await fs.stat(artResolved)).isFile()) {
+            targetScope = artScope;
+            cleanRel = artClean;
+            resolvedPath = artResolved;
+            fileExists = true;
+          }
+        } catch {}
+      }
+      if (!fileExists) {
+        throw Object.assign(new Error(`Preview file not found: ${chosen}`), { status: 404, code: 'PREVIEW_NOT_FOUND' });
+      }
       const extraAlias = targetScope.isExtra ? targetScope.grant.alias : null;
       const isArtifacts = Boolean(targetScope.isArtifacts);
       const mediaKind = classifyPreviewMediaKind(cleanRel);

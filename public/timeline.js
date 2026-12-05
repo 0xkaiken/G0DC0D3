@@ -933,6 +933,15 @@ function renderTimeline(events, total, task) {
   };
   const renderedMessages = messages.filter(m => typeof m === 'string' && m.trim().length > 0);
   const knownFiles = new Set((selectedData?.files || []).map(f => f.path));
+  for (const ev of (selectedData?.events || [])) {
+    if (ev?.type === 'tool.completed' && ev.data) {
+      const r = ev.data.result || {};
+      const a = ev.data.args || {};
+      for (const p of [r.path, r.pdfPath, r.previewPath, r.artifactPath, r.entry, a.path, a.outputPath]) {
+        if (typeof p === 'string' && p.trim()) knownFiles.add(p.trim().replace(/^\.\//, ''));
+      }
+    }
+  }
   const filesSig = knownFiles.size ? `${knownFiles.size}` : '0';
   const isPlanReview = Boolean(task.planMode === true && task.blocker?.code === 'PLAN_READY' && !ACTIVE.has(task.status) && !TERMINAL.has(task.status) && !task.draining);
   let lastAssistantIdx = -1;

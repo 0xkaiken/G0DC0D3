@@ -382,10 +382,20 @@ document.addEventListener('click', (event) => {
   }
   const openFileBtn = event.target.closest('[data-open-workspace-file]');
   if (openFileBtn && selectedId) {
-    const rawPath = String(openFileBtn.dataset.openWorkspaceFile || '').replace(/^\.\//, '');
+    let rawPath = String(openFileBtn.dataset.openWorkspaceFile || '').replace(/^\.\//, '');
+    try { if (/%[0-9A-Fa-f]{2}/.test(rawPath)) rawPath = decodeURIComponent(rawPath); } catch {}
     const lineNum = Number(openFileBtn.dataset.openWorkspaceLine || 0);
-    const wsFiles = Array.isArray(selectedData?.files) ? selectedData.files.map(f => f.path) : [];
-    const wsSet = new Set(wsFiles);
+    const wsSet = new Set(Array.isArray(selectedData?.files) ? selectedData.files.map(f => f.path) : []);
+    for (const ev of (selectedData?.events || [])) {
+      if (ev?.type === 'tool.completed' && ev.data) {
+        const r = ev.data.result || {};
+        const a = ev.data.args || {};
+        for (const p of [r.path, r.pdfPath, r.previewPath, r.artifactPath, r.entry, a.path, a.outputPath]) {
+          if (typeof p === 'string' && p.trim()) wsSet.add(p.trim().replace(/^\.\//, ''));
+        }
+      }
+    }
+    const wsFiles = [...wsSet];
     const resolveClickPath = (p) => {
       if (!p) return '';
       if (wsSet.has(p)) return p;
