@@ -1644,16 +1644,35 @@
 }
 .inline-file-link {
   display: inline;
-  font-family: var(--mono);
-  font-size: .86em;
-  padding: 1px 6px;
-  border-radius: 5px;
-  border: 1px solid var(--line);
-  background: var(--surface-solid);
+  font: inherit;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
   color: var(--violet);
+  text-align: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, currentColor 52%, transparent);
   cursor: pointer;
+  transition: color .14s ease, text-decoration-color .14s ease;
 }
-.inline-file-link:hover { border-color: var(--violet); text-decoration: underline; }
+.inline-file-link:hover {
+  text-decoration-color: currentColor;
+  filter: brightness(1.12);
+}
+.inline-file-link:focus-visible {
+  outline: 2px solid var(--violet);
+  outline-offset: 2px;
+}
+.inline-file-link code {
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
 .message-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .message-attachment-btn {
   display: inline-flex;
