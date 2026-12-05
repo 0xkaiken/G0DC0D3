@@ -446,7 +446,8 @@ function outputProfile(requestProfile, initial, maximum) {
     || ![Object.prototype, null].includes(Object.getPrototypeOf(requestProfile))
     || Reflect.ownKeys(requestProfile).some(key => key !== 'maxOutputTokens' && key !== 'reasoningCap')) throw invalid();
   const maxOutputTokens = Object.hasOwn(requestProfile, 'maxOutputTokens') ? requestProfile.maxOutputTokens : initial;
-  if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < initial || maxOutputTokens > maximum) throw invalid();
+  const minAllowed = Math.min(512, initial);
+  if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < minAllowed || maxOutputTokens > maximum) throw invalid();
   const reasoningCap = Object.hasOwn(requestProfile, 'reasoningCap') ? requestProfile.reasoningCap : undefined;
   if (reasoningCap !== undefined && !['medium', 'low'].includes(reasoningCap)) throw invalid();
   return Object.freeze({ maxOutputTokens, ...(reasoningCap ? { reasoningCap } : {}) });
