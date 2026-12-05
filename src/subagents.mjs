@@ -15,6 +15,7 @@ import { createGitPatch } from './patch-export.mjs';
 import { detectRefusal } from './routing.mjs';
 import { assertToolCallBatch, MAX_TOOL_BATCH_REPAIRS, toolBatchRepairGuidance } from './tool-batch.mjs';
 import { verifyDirectoryIdentity } from './workspace-grants.mjs';
+import { sanitizeParametersForProviders } from './conversation-controls.mjs';
 
 const SUBAGENT_READ_TOOLS = new Set(['repo.list', 'repo.read', 'repo.search', 'repo.glob', 'repo.symbols', 'git.diff', 'git.log', 'memory.search']);
 const SUBAGENT_WORKTREE_WRITE_TOOLS = new Set(['repo.write', 'repo.patch', 'repo.delete', 'repo.move']);
@@ -668,13 +669,16 @@ export async function createSubagentSession({
   mode = 'read_only',
   workerId = null,
   strictRoute = false,
+  builtinOnly = false,
   attachments = [],
 }) {
   const started = Date.now();
   const startedAt = new Date(started).toISOString();
   const agents = await discoverSubagents(parentTask, runtime);
   const roleKey = String(role || 'explore').trim().toLowerCase();
-  const spec = agents.get(roleKey) || BUILTIN_SUBAGENTS.explore;
+  const spec = builtinOnly
+    ? BUILTIN_SUBAGENTS[roleKey] || { name: roleKey, instructions: `You are a read-only specialist. Follow the assigned role and return concise evidence-backed findings.${SUBAGENT_PACING_DISCIPLINE}` }
+    : agents.get(roleKey) || BUILTIN_SUBAGENTS.explore;
   const outbound = runtime.outboundOptions();
   const privacy = outbound.privacy || DEFAULT_PRIVACY_SETTINGS;
   const wId = workerId || `${spec.name}-${started.toString(36)}`;
@@ -1058,6 +1062,8 @@ export async function driveSubagentSession(session, {
         sourcePath: parentTask.sourcePath,
         workspaceKind: 'project',
         objective: subPrompt,
+        effort: parentTask.effort,
+        generation: sanitizeParametersForProviders([currentProvider()], parentTask.generation || {}).generation,
         planMode: session.mode !== 'worktree',
         calls: session.totalCalls,
         ...(session.toolBatchRecovery ? { recoverySummary: session.toolBatchRecovery } : {}),
@@ -1377,9 +1383,10 @@ export async function runSpecialistSubagent({
   onProgress = null,
   retainSession = false,
   strictRoute = false,
+  builtinOnly = false,
   attachments = [],
 }) {
-  const session = await createSubagentSession({ runtime, parentTask, role, prompt, modelHint, mode, workerId, strictRoute, attachments });
+  const session = await createSubagentSession({ runtime, parentTask, role, prompt, modelHint, mode, workerId, strictRoute, builtinOnly, attachments });
   try {
     const result = await driveSubagentSession(session, { runtime, parentTask, maxTurns, signal, onProgress });
     return retainSession ? { result, session } : result;

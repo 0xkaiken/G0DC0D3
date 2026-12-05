@@ -1,5 +1,5 @@
 import { createConversationTask } from '../workspaces.mjs';
-import { DRAFT_REVIEW, resolveConclaveWorkflow } from '../conclave-workflows.mjs';
+import { CONCLAVE_WORKFLOWS, resolveConclaveWorkflow } from '../conclave-workflows.mjs';
 
 const VALID_CONCLAVE_MODES = new Set(['parallel', 'critique', 'debate', 'race']);
 const MAX_CONCLAVE_MISSION_CHARS = 16000;
@@ -17,7 +17,7 @@ export async function handleConclaveRoutes({ req, res, url, readBody, send, runt
     const providers = [...runtime._privacyFilteredProviders().values()]
       .filter(p => p.available !== false && !p.closed && p.kind !== 'scripted')
       .map(p => ({ id: p.id, label: p.label || p.model || p.id }));
-    send(res, 200, { workflows: [DRAFT_REVIEW], providers });
+    send(res, 200, { workflows: CONCLAVE_WORKFLOWS, providers });
     return true;
   }
   if (req.method === 'GET' && url.pathname === '/api/conclave/roster') {

@@ -37,7 +37,15 @@ try {
     document.querySelector('#conclave-expand').click();
     return true;
   })()`);
-  await waitFor(`document.querySelectorAll('[data-workflow-model]').length === 4`);
+  await waitFor(`document.querySelectorAll('[data-workflow-model]').length === 2`);
+  assert.equal(await ev(`G0DConclaveWorkflows.getInput().workflowId`), 'pair-review');
+  // The catalog drives every shape; switching preserves each shape's own choices.
+  for (const [id, count] of [['pair-review', 2], ['independent-audit', 4], ['draft-review', 4]]) {
+    await ev(`(() => { document.querySelector('[data-workflow-preset="${id}"]').click(); return true; })()`);
+    assert.equal(await ev(`document.querySelectorAll('[data-workflow-model]').length`), count);
+    assert.equal(await ev(`document.querySelectorAll('.cwf-badge').length`), 4);
+    assert.match(await ev(`document.querySelector('.cwf-capabilities').textContent`), /No test execution/);
+  }
   assert.equal(await ev(`document.querySelector('.conclave-standby-bar').classList.contains('clp-guided')`), true);
   await ev(`(() => {
     const set = (slot, model) => { const s = document.querySelector('[data-workflow-model="' + slot + '"]'); s.value = model; s.dispatchEvent(new Event('change', { bubbles: true })); };
@@ -49,6 +57,10 @@ try {
   })()`);
   assert.equal(await ev(`document.querySelector('[data-workflow-slot="drafter"]').closest('[data-workflow-position]').dataset.workflowPosition`), '0');
   assert.deepEqual(await ev(`G0DConclaveWorkflows.getInput()`), await ev(`workflowBefore`), 'Layout must not change role assignments or the execution payload');
+  await ev(`(() => { document.querySelector('[data-workflow-preset="independent-audit"]').click(); return true; })()`);
+  assert.deepEqual(await ev(`G0DConclaveWorkflows.getInput().workflowAssignments`), {}, 'Assignments must not bleed into another preset');
+  await ev(`(() => { document.querySelector('[data-workflow-preset="draft-review"]').click(); return true; })()`);
+  assert.deepEqual(await ev(`G0DConclaveWorkflows.getInput()`), await ev(`workflowBefore`));
   // Real pointer input, including capture and drop, moves the draft card back to its initial cell.
   const points = await ev(`(() => {
     const a = document.querySelector('[data-workflow-move="drafter"]').getBoundingClientRect();
@@ -75,19 +87,48 @@ try {
   await ev(`new Promise(resolve => requestAnimationFrame(() => resolve(true)))`);
   assert.equal(await ev(`(() => { const e = document.querySelector('#conclave-workflow-picker'); return e.scrollWidth <= e.clientWidth + 1; })()`), true, 'Workflow must fit a narrow viewport');
   assert.equal(await ev(`getComputedStyle(document.querySelector('.cwf-handle')).display`), 'none');
+  for (const id of ['pair-review', 'independent-audit', 'draft-review']) {
+    await ev(`(() => { document.querySelector('[data-workflow-preset="${id}"]').click(); return true; })()`);
+    assert.equal(await ev(`(() => { const e = document.querySelector('#conclave-workflow-picker'); return e.scrollWidth <= e.clientWidth + 1; })()`), true, `${id} must fit at 390px`);
+    assert.equal(await ev(`(() => { const cards = [...document.querySelectorAll('[data-workflow-slot]')]; return cards.every(c => c.getBoundingClientRect().height > 0); })()`), true);
+  }
   if (process.env.CONCLAVE_SCREENSHOT_DIR) {
     await session.captureScreenshot();
     await fs.writeFile(path.join(process.env.CONCLAVE_SCREENSHOT_DIR, 'conclave-workflow-mobile.png'), pool.getLatestScreenshot(sid).buffer);
   }
   await session.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1100, deviceScaleFactor: 1, mobile: false });
   await pool.act(sid, { action: 'click', selector: '#conclave-launch-btn', waitMs: 100 });
-  await waitFor(`G0DApp.getState().tasks.some(t => t.title?.includes('Draft & review'))`);
-  const taskId = app.runtime.store.listTaskSummaries().find(t => t.title.includes('Draft & review')).id;
+  await waitFor(`G0DApp.getState().tasks.some(t => t.title?.includes('Draft & Review'))`);
+  const taskId = app.runtime.store.listTaskSummaries().find(t => t.title.includes('Draft & Review')).id;
   await app.runtime.runs.get(taskId)?.promise;
   assert.equal(app.runtime.getTask(taskId).conclaveState.workflowId, 'draft-review');
   assert.equal(app.runtime.getTask(taskId).status, 'completed');
+  for (const [id, name] of [['pair-review', 'Pair Review'], ['independent-audit', 'Independent Audit']]) {
+    await waitFor(`(() => { const t = G0DApp.getSelectedData()?.task; return t?.status === 'completed' && !t.draining && !t.crewBusy; })()`);
+    await ev(`(() => { G0DConclave.open({ lens: 'stage', launchpad: true }); return true; })()`);
+    await waitFor(`document.querySelector('#conclave-new-mission-btn')?.classList.contains('hidden') === false`);
+    await pool.act(sid, { action: 'click', selector: '#conclave-new-mission-btn', waitMs: 50 });
+    await waitFor(`getComputedStyle(document.querySelector('.conclave-standby-bar')).display !== 'none'`);
+    await waitFor(`document.querySelector('[data-workflow-preset="${id}"]') !== null`);
+    await waitFor(`document.querySelector('#conclave-launch-btn')?.disabled === false`);
+    await ev(`(() => {
+      document.querySelector('[data-workflow-preset="${id}"]').click();
+      document.querySelector('#conclave-mission-input').value = 'SMOKE_${id}: Review a local setup proposal and identify missing checks.';
+      document.querySelector('#conclave-launch-btn').click(); return true;
+    })()`);
+    // Launch may attach to the selected chat. Identify the actual durable run.
+    let launched;
+    for (let attempt = 0; attempt < 80; attempt++) {
+      launched = app.runtime.store.listTaskSummaries().map(t => app.runtime.getTask(t.id)).find(t => t.conclaveState?.workflowId === id);
+      if (launched) break;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.ok(launched, `${name} launches from the UI: ${JSON.stringify(await ev(`({ input: G0DConclaveWorkflows.getInput(), errors: workflowErrors, toasts: [...document.querySelectorAll('[role="status"], .toast')].map(e => e.textContent), selected: G0DApp.getState().selectedId, tasks: G0DApp.getState().tasks.map(t => ({id:t.id, status:t.status, title:t.title})) })`))}`);
+    await app.runtime.runs.get(launched.id)?.promise;
+    assert.equal(app.runtime.getTask(launched.id).status, 'completed');
+  }
   assert.deepEqual(await ev(`workflowErrors`), []);
-  console.log('PASS: guided launch, all role models, keyboard + pointer arrangement, fixed payload, custom mode, 390px layout, backend completion, zero CSP/rejection errors.');
+  console.log('PASS: all three presets launch, isolated assignments, capability badges, keyboard + pointer arrangement, fixed payload, custom mode, 390px layouts, backend completion, zero CSP/rejection errors.');
 } finally {
   await pool.closeAll();
   await app.close();

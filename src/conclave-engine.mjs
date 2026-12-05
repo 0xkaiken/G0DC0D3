@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { discoverSubagents, runSpecialistSubagent } from './subagents.mjs';
-import { checkProviderPrivacyAllowed, DEFAULT_PRIVACY_SETTINGS } from './privacy.mjs';
+import { checkProviderPrivacyAllowed, classifyProviderZdr, DEFAULT_PRIVACY_SETTINGS } from './privacy.mjs';
 import { detectRefusal } from './routing.mjs';
 import { loadBenchmarkMatrix, matchBenchmarkEntry } from './ultra-router.mjs';
 import { providerDomainStats } from './learning.mjs';
-import { resolveConclaveWorkflow } from './conclave-workflows.mjs';
+import { getConclaveWorkflow, resolveConclaveWorkflow } from './conclave-workflows.mjs';
+import { sanitizeParametersForProviders } from './conversation-controls.mjs';
 
 export const CONCLAVE_MODES = Object.freeze(['parallel', 'critique', 'debate']);
 
@@ -658,6 +659,7 @@ export function collectHumanDirectives(runtime, taskId, { runId = null, consumeS
 }
 
 async function synthesizeVerdict({ runtime, task, mission, mode, formationName, blackboard, workflowId, synthesisProviderId, humanDirectives = '', signal, onDelta }) {
+  const workflow = getConclaveWorkflow(workflowId);
   const privacy = runtime.getPrivacy?.()?.settings || DEFAULT_PRIVACY_SETTINGS;
   const candidates = selectSynthesisProviders(runtime, synthesisProviderId
     ? { ...task, providerId: synthesisProviderId, providers: [synthesisProviderId], policy: { ...task.policy, autoSwitch: false } }
@@ -672,7 +674,7 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
   )).join('\n\n---\n\n');
 
   const shape = detectDeliverableShape(mission);
-  const synthDirective = mode === 'debate'
+  const synthDirective = workflow ? workflow.finalDirective : mode === 'debate'
     ? `Synthesize a decisive Council Verdict. Steelman the strongest Round 1 arguments and the sharpest Round 2 rebuttals, surface exact points of consensus vs. unresolved tradeoffs, and deliver a crisp, evidence-backed recommendation. ${shape.directive}`
     : mode === 'critique'
       ? `Produce the final resolved deliverable by integrating every valid Round 2 peer critique into the Round 1 draft. ${shape.directive} Close with a tight "Critiques Addressed" ledger.`
@@ -692,7 +694,7 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
 
   const userPrompt = [
     `Mission:\n${mission}`,
-    workflowId ? 'This workflow is read-only. Preserve unresolved review findings and explicitly list checks as NOT RUN. A completed brief is not a passing test result or an applied patch.' : '',
+    workflow ? `${workflow.boundary} ${workflow.finalDirective} A completed brief is not a passing test result or an applied patch.` : '',
     humanDirectives ? humanDirectives : '',
     `Shared Conclave Blackboard (${blackboard.length} specialist contributions):\n\n${transcript}`,
   ].filter(Boolean).join('\n\n');
@@ -714,11 +716,12 @@ async function synthesizeVerdict({ runtime, task, mission, mode, formationName, 
     attempts += 1;
     try {
       let res;
+      const generation = sanitizeParametersForProviders([provider], task.generation || {}).generation;
       if (typeof provider.draft === 'function') {
-        res = await provider.draft(messages, signal, 6144, {}, { ...outbound, onDelta });
+        res = await provider.draft(messages, signal, 6144, generation, { ...outbound, onDelta });
       } else {
         res = await provider.turn({
-          task: { ...task, objective: `${systemPrompt}\n\n${userPrompt}`, followups: [], planMode: false },
+          task: { ...task, generation, objective: `${systemPrompt}\n\n${userPrompt}`, followups: [], planMode: false },
           files: [],
           history: [],
           tools: [],
@@ -950,6 +953,9 @@ export async function runConclaveSession({
     recordUserMessage = false;
   }
   const conclaveRunId = existingState?.runId || `conclave_${randomUUID().slice(0, 10)}`;
+  const workflow = getConclaveWorkflow(workflowId);
+  if (workflowId && !workflow) throw Object.assign(new Error('Unknown Conclave workflow.'), { code: 'INVALID_CONCLAVE_WORKFLOW' });
+  if (workflow) mode = workflow.mode;
 
   const discovered = await discoverSubagents(task, runtime);
   const roster = await runtime.getConclaveRoster().catch(() => ({ agents: [] }));
@@ -1015,8 +1021,14 @@ export async function runConclaveSession({
         };
       });
 
-  const totalRounds = mode === 'parallel' ? 2 : 3;
-  const modeLabel = MODE_LABELS[mode] || 'Parallel Squad';
+  const totalRounds = workflow ? workflow.rounds.length + 1 : mode === 'parallel' ? 2 : 3;
+  const modeLabel = workflow?.name || MODE_LABELS[mode] || 'Parallel Squad';
+  // A local model may share one GPU with the other roles. Keep inference serial;
+  // independent prompts remain independent even when dispatched sequentially.
+  const routeIds = [...specs.map(s => s.modelHint), task.providerId, ...(task.providers || [])].filter(Boolean);
+  const routeProviders = routeIds.length ? routeIds.map(id => runtime.providers.get(id) || runtime.catalog?.get?.(id)) : [...runtime.providers.values()];
+  const hasLocalRoute = routeProviders.some(p => classifyProviderZdr(p).localOnly);
+  const workflowConcurrency = workflow ? (hasLocalRoute ? workflow.policy.localMaxConcurrent : workflow.policy.maxConcurrent) : specs.length;
   const blackboard = existingState?.blackboard ? existingState.blackboard.map(e => ({ ...e })) : [];
   const ackedGates = new Set(Array.isArray(existingState?.ackedGates) ? existingState.ackedGates : []);
   if (existingState?.pendingGate?.phase) {
@@ -1066,6 +1078,7 @@ export async function runConclaveSession({
         formationName,
         workflowId,
         synthesisProviderId,
+        ...(workflow ? { workflowPolicy: { ...workflow.policy, maxConcurrent: workflowConcurrency }, capabilities: workflow.capabilities } : {}),
         mission: mission.slice(0, 12000),
         autonomy: initialAutonomy,
         specialists: specSnapshots,
@@ -1175,7 +1188,8 @@ export async function runConclaveSession({
       return blackboard.filter(e => Number(e.round || 1) === round);
     }
 
-    const settled = await Promise.allSettled(pendingJobs.map(async (job, idx) => {
+    const executeJob = async (job, idx) => {
+      if (signal?.aborted) throw Object.assign(new Error('Conclave cancelled.'), { code: 'cancelled' });
       const workerId = `${conclaveRunId}-r${round}-${job.spec.slug}-${idx + 1}`;
       const wStart = new Date().toISOString();
       const initialState = {
@@ -1225,6 +1239,8 @@ export async function runConclaveSession({
           prompt: job.prompt,
           modelHint: job.spec.modelHint,
           strictRoute: Boolean(workflowId && job.spec.modelHint) || (Array.isArray(task.providers) && task.providers.length > 0),
+          builtinOnly: Boolean(workflow),
+          maxTurns: workflow?.policy.maxTurnsPerRole ?? null,
           workerId,
           signal,
           onProgress: (prog) => {
@@ -1301,6 +1317,16 @@ export async function runConclaveSession({
       } finally {
         done = true;
         activeMap.delete(workerId);
+      }
+    };
+    const settled = [];
+    let nextJob = 0;
+    let stopped = false;
+    await Promise.all(Array.from({ length: Math.min(workflowConcurrency, pendingJobs.length) }, async () => {
+      while (!stopped && nextJob < pendingJobs.length) {
+        const idx = nextJob++;
+        try { settled[idx] = { status: 'fulfilled', value: await executeJob(pendingJobs[idx], idx) }; }
+        catch (reason) { settled[idx] = { status: 'rejected', reason }; stopped = true; }
       }
     }));
     const firstRejected = settled.find(r => r.status === 'rejected');
@@ -1387,7 +1413,7 @@ export async function runConclaveSession({
         : mode === 'critique'
           ? 'Lead Draft & Independent Analysis'
           : 'Parallel Specialist Execution';
-      r1Entries = await runRound(1, workflowId ? 'Draft' : r1Label, (workflowId ? specs.slice(0, 1) : specs).map((spec, idx) => ({
+      r1Entries = await runRound(1, workflow?.rounds[0].label || r1Label, (workflow ? specs.filter(s => workflow.rounds[0].roles.includes(s.slug)) : specs).map((spec, idx) => ({
         spec,
         kind: mode === 'critique' ? (idx === 0 ? 'draft' : 'analysis') : mode === 'debate' ? 'position' : 'finding',
         prompt: buildRound1Prompt(mission, mode, spec, idx, specs.length, r1Directives),
@@ -1399,13 +1425,13 @@ export async function runConclaveSession({
 
     // Round 2: Real Peer Critique or Peer Cross-Examination (reads Round 1 Blackboard + any live Human Directives!)
     if (mode !== 'parallel' && startPhase !== 'synthesis') {
-      if (workflowId && !r1Entries.some(e => e.role === 'drafter' && e.ok && e.content.trim())) {
+      if (workflow && !workflow.rounds[0].roles.every(role => r1Entries.some(e => e.role === role && e.ok && e.content.trim()))) {
         throw Object.assign(new Error('The draft failed. Reviewers were not started; retry the workflow after resolving the draft failure.'), { code: 'CONCLAVE_DEPENDENCY_FAILED' });
       }
       const r2Directives = collectHumanDirectives(runtime, taskId, { runId: conclaveRunId, consumeSteers: true }).block;
       if (mode === 'critique') {
-        const critics = specs.length > 1 ? specs.slice(1) : specs;
-        await runRound(2, workflowId ? 'Review & Test Planning' : 'Peer Critique Pass', critics.map(spec => ({
+        const critics = workflow ? specs.filter(s => workflow.rounds[1].roles.includes(s.slug)) : specs.length > 1 ? specs.slice(1) : specs;
+        await runRound(2, workflow?.rounds[1].label || 'Peer Critique Pass', critics.map(spec => ({
           spec,
           kind: 'critique',
           prompt: buildRound2Prompt(mission, 'critique', spec, r1Entries, r2Directives),
@@ -1423,6 +1449,14 @@ export async function runConclaveSession({
     }
 
     // Final Round: Synthesized Verdict / Resolved Deliverable
+    if (workflow && !blackboard.some(e => e.ok && e.content.trim())) {
+      throw Object.assign(new Error('All workflow specialists failed. No evidence is available for a final report.'), { code: 'CONCLAVE_DEPENDENCY_FAILED' });
+    }
+    // Pair Review reuses the writer that produced the draft, including Auto routing.
+    if (workflow?.policy.maxRevisions) {
+      synthesisProviderId = blackboard.find(e => e.role === workflow.finalRole && e.ok)?.providerId || synthesisProviderId;
+      persistConclaveState({ synthesisProviderId });
+    }
     // Reserve the synthesis call against the task's call budget BEFORE dispatch so a 1-call budget cannot finish with 2 calls.
     runtime.store.updateTask(taskId, current => {
       const maxCalls = Number(current.policy?.maxCalls || 0);
@@ -1444,7 +1478,7 @@ export async function runConclaveSession({
 
     const synthRound = totalRounds;
     liveMeta.round = synthRound;
-    liveMeta.phase = `Round ${synthRound}/${totalRounds} · Synthesizing Verdict`;
+    liveMeta.phase = `Round ${synthRound}/${totalRounds} · ${workflow?.finalLabel || 'Synthesizing Verdict'}`;
     runtime._emitStream(taskId, { type: 'conclave.update', conclaveRunId, round: synthRound, totalRounds, phase: liveMeta.phase, mode });
     runtime._emitStream(taskId, { type: 'turn_start' });
 

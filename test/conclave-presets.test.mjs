@@ -1,0 +1,167 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Runtime } from '../src/runtime.mjs';
+import { CONCLAVE_WORKFLOWS } from '../src/conclave-workflows.mjs';
+import { normalizeConclaveRunInput } from '../src/conclave-engine.mjs';
+
+test('preset assignments cannot introduce extra roles, stages or capabilities', () => {
+  for (const workflow of CONCLAVE_WORKFLOWS) {
+    const normalized = normalizeConclaveRunInput({ mission: 'Audit evidence', workflowId: workflow.id,
+      mode: 'debate', rounds: [], capabilities: { edit: true }, personas: [{ slug: 'intruder' }],
+      workflowAssignments: Object.fromEntries(workflow.slots.map(s => [s.id, `local:${s.id}`])) });
+    assert.equal(normalized.mode, workflow.mode);
+    assert.deepEqual(normalized.agents, workflow.rounds.flatMap(r => r.roles));
+    assert.equal(normalized.synthesisProviderId, `local:${workflow.finalRole}`);
+    assert.equal(normalized.capabilities, undefined);
+    assert.throws(() => normalizeConclaveRunInput({ mission: 'x', workflowId: workflow.id, workflowAssignments: { intruder: 'x' } }), /Invalid/);
+  }
+});
+
+for (const workflow of CONCLAVE_WORKFLOWS) {
+  test(`${workflow.name}: evidence, independence, bounded turns, resume and failures`, async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-preset-'));
+    const workspace = path.join(dir, 'workspace');
+    await fs.mkdir(workspace);
+    await fs.writeFile(path.join(workspace, 'evidence.json'), '{"sum":26,"claimed":24}');
+    const calls = [];
+    let fail = null, active = 0, peak = 0, rt;
+    const roleIds = workflow.rounds.flatMap(r => r.roles);
+    const providers = new Map(workflow.slots.map(slot => {
+      const p = { id: `local:${slot.id}`, kind: 'http', protocol: 'openai-chat', label: slot.id, tier: 'local', available: true,
+        baseUrl: 'http://127.0.0.1:11434/v1', capabilities: { tools: true, nativeTools: true, portableContext: true },
+        async turn(ctx) {
+          const prompt = ctx.task.objective;
+          calls.push({ role: slot.id, prompt, kind: 'turn', generation: ctx.task.generation });
+          assert.ok(!ctx.tools.some(tool => /^(process\.|web\.|repo\.(write|patch|delete|move))/.test(tool.name)));
+          assert.equal(ctx.task.execution.enabled, false);
+          assert.equal(ctx.task.effort, 'fast');
+          assert.equal(ctx.task.generation.temperature, 0);
+          // Independent audits see neither sibling output nor sibling tool history,
+          // even when the local concurrency limit serializes their inference.
+          if (workflow.id === 'independent-audit') {
+            for (const other of roleIds.filter(id => id !== slot.id)) {
+              assert.ok(!JSON.stringify(ctx).includes(`EVIDENCE_${other}`));
+            }
+          }
+          if (slot.id === fail || fail === '*') throw new Error('Fixture provider offline');
+          active++; peak = Math.max(peak, active);
+          await new Promise(resolve => setTimeout(resolve, 8)); active--;
+          if (!ctx.history.some(e => e.type === 'tool.completed')) return { type: 'tool', calls: [{ id: `read-${slot.id}`, name: 'repo.read', args: { path: 'evidence.json' } }] };
+          const observation = ctx.history.find(e => e.type === 'tool.completed');
+          assert.equal(observation.data.result.ok, true);
+          assert.match(JSON.stringify(observation.data.result), /26/);
+          return { type: 'message', finish: 'done', text: `EVIDENCE_${slot.id}: expected 26, claimed 24. Checks NOT RUN.` };
+        },
+        async draft(messages, _signal, _maxTokens, parameters) {
+          assert.equal(parameters.temperature, 0);
+          const prompt = messages.map(m => m.content).join('\n');
+          calls.push({ role: slot.id, prompt, kind: 'final', generation: parameters });
+          assert.equal(slot.id, workflow.finalRole);
+          for (const id of roleIds.filter(id => id !== fail)) assert.match(prompt, new RegExp(`EVIDENCE_${id}`));
+          if (fail) assert.match(prompt, /FAILED \/ incomplete evidence/);
+          assert.match(prompt, /NOT RUN/);
+          if (workflow.id === 'independent-audit') assert.match(prompt, /majority vote is not proof/);
+          return { type: 'message', finish: 'done', text: 'Expected 26, claimed 24. Checks NOT RUN.' };
+        }, close() {} };
+      return [p.id, p];
+    }));
+    rt = new Runtime({ dataDir: path.join(dir, 'state'), providers, startScheduler: false });
+    const input = { mission: 'Read evidence.json. Review the arithmetic discrepancy and supply a correction proposal; checks NOT RUN.', workflowId: workflow.id,
+      workflowAssignments: Object.fromEntries(workflow.slots.map(s => [s.id, `local:${s.id}`])) };
+    const seed = async (maxCalls = 30) => {
+      const task = await rt.createTask({ objective: 'Seed', workspace, workspaceKind: 'conversation', providers: [...providers.keys()], effort: 'fast', generation: { temperature: 0 },
+        policy: { mode: 'ask', maxCalls, maxAttempts: 0, learning: false }, execution: { enabled: false },
+        permissionRules: [{ tool: '*', action: 'deny' }, { tool: 'repo.read', action: 'allow' }] });
+      rt.store.updateTask(task.id, current => { current.status = 'waiting_input'; return current; });
+      return task.id;
+    };
+    const run = async id => { await rt.startConclaveRun(id, input).promise; return rt.getTask(id); };
+    try {
+      await t.test('real Broker reads, fixed order, isolated prompts, one local generation', async () => {
+        // A custom roster cannot replace a guided role or dispatch an external harness.
+        rt.store.setLocalState('conclave_roster', [{ slug: 'reviewer', instructions: 'ROSTER_OVERRIDE', engineType: 'custom_cli', harnessCommand: 'must-not-run' }]);
+        const task = await run(await seed());
+        assert.equal(task.status, 'completed', JSON.stringify({ blocker: task.blocker, evidence: task.conclaveState.blackboard }));
+        assert.equal(task.conclaveState.phase, 'Completed');
+        assert.equal(task.calls, roleIds.length * 2 + 1);
+        assert.equal(peak, 1);
+        assert.deepEqual(calls.filter(c => c.kind === 'turn').map(c => c.role), roleIds.flatMap(id => [id, id]));
+        assert.equal(calls.filter(c => c.kind === 'final').length, 1);
+        assert.ok(calls.every(c => !c.prompt.includes('ROSTER_OVERRIDE')));
+        if (workflow.mode === 'critique') assert.match(calls.find(c => c.role === 'reviewer').prompt, /EVIDENCE_drafter/);
+        assert.equal(await fs.readFile(path.join(workspace, 'evidence.json'), 'utf8'), '{"sum":26,"claimed":24}');
+      });
+      await t.test('human checkpoint resumes without replaying completed roles', async () => {
+        calls.length = 0;
+        const id = await seed();
+        rt.store.updateTask(id, current => { current.conclaveState = { autonomy: 'tight' }; return current; });
+        const paused = await run(id);
+        assert.equal(paused.conclaveState.status, 'waiting_human');
+        assert.deepEqual(calls.map(c => c.role), workflow.rounds[0].roles.flatMap(role => [role, role]));
+        await rt.resumeConclaveRun(id).promise;
+        assert.equal(rt.getTask(id).status, 'completed');
+        assert.deepEqual(calls.filter(c => c.kind === 'turn').map(c => c.role), roleIds.flatMap(role => [role, role]));
+      });
+      if (workflow.id === 'independent-audit') await t.test('cloud audit fan-out is bounded at two and remains independent', async () => {
+        calls.length = 0; peak = 0;
+        for (const provider of providers.values()) { provider.baseUrl = 'https://example.com/v1'; provider.tier = 'frontier'; }
+        const task = await run(await seed());
+        assert.equal(task.conclaveState.phase, 'Completed');
+        assert.equal(peak, 2);
+        assert.equal(task.conclaveState.workflowPolicy.maxConcurrent, 2);
+        for (const provider of providers.values()) { provider.baseUrl = 'http://127.0.0.1:11434/v1'; provider.tier = 'local'; }
+      });
+      if (workflow.id === 'pair-review') await t.test('Auto revision returns to the model that actually wrote the draft', async () => {
+        calls.length = 0;
+        const id = await seed();
+        await rt.startConclaveRun(id, { ...input, workflowAssignments: { reviewer: 'local:reviewer' } }).promise;
+        assert.equal(rt.getTask(id).conclaveState.phase, 'Completed');
+        assert.equal(calls.at(-1).role, calls[0].role);
+        assert.equal(rt.getTask(id).conclaveState.synthesisProviderId, 'local:drafter');
+      });
+      if (workflow.id === 'pair-review') await t.test('mixed-model roles receive only sampling parameters their protocol supports', async () => {
+        calls.length = 0;
+        const id = await seed();
+        rt.store.updateTask(id, current => { current.generation.seed = 7; return current; });
+        providers.get('local:reviewer').protocol = 'anthropic';
+        const task = await run(id);
+        assert.equal(task.conclaveState.phase, 'Completed');
+        assert.equal(calls.find(c => c.role === 'reviewer').generation.seed, undefined);
+        assert.equal(calls.find(c => c.role === 'drafter').generation.seed, 7);
+        assert.equal(calls.at(-1).generation.seed, 7);
+        providers.get('local:reviewer').protocol = 'openai-chat';
+      });
+      await t.test('budget pause resumes at finalization without repeating evidence gathering', async () => {
+        calls.length = 0;
+        const id = await seed(roleIds.length * 2);
+        const paused = await run(id);
+        assert.equal(paused.conclaveState.status, 'paused_budget');
+        assert.equal(calls.filter(c => c.kind === 'final').length, 0);
+        rt.store.updateTask(id, current => { current.policy.maxCalls += 5; return current; });
+        await rt.resumeConclaveRun(id).promise;
+        assert.equal(rt.getTask(id).status, 'completed');
+        assert.equal(calls.filter(c => c.kind === 'turn').length, roleIds.length * 2);
+        assert.equal(calls.filter(c => c.kind === 'final').length, 1);
+      });
+      await t.test('a failed review stays incomplete; no silent model substitution', async () => {
+        calls.length = 0; fail = roleIds.at(-1);
+        const task = await run(await seed());
+        assert.equal(task.conclaveState.phase, 'Partial');
+        assert.equal(task.conclaveState.blackboard.find(e => e.role === fail).ok, false);
+        assert.equal(calls.filter(c => c.kind === 'final').length, 1);
+        fail = null;
+      });
+      await t.test('no evidence means failure, not a fabricated final report', async () => {
+        calls.length = 0; fail = '*';
+        const task = await run(await seed());
+        assert.equal(task.status, 'failed');
+        assert.equal(task.blocker.code, 'CONCLAVE_DEPENDENCY_FAILED');
+        assert.equal(calls.filter(c => c.kind === 'final').length, 0);
+        fail = null;
+      });
+    } finally { await rt.close(); await fs.rm(dir, { recursive: true, force: true }); }
+  });
+}

@@ -11,6 +11,15 @@
 .cwf-tabs { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; margin: 4px 0 16px; }
 .cwf-tabs button { flex: 1; border: 0; padding: 9px; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
 .cwf-tabs button[aria-pressed="true"] { background: var(--panel-raised); color: var(--text); box-shadow: 0 0 0 1px var(--border); }
+.cwf-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
+.cwf-presets button { padding: 10px; text-align: left; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
+.cwf-presets button[aria-pressed="true"] { border-color: var(--violet); background: var(--panel-raised); }
+.cwf-presets strong, .cwf-presets span { display: block; font-size: 12px; }
+.cwf-presets span { color: var(--muted); font-size: 10px; margin-top: 5px; }
+.cwf-capabilities { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.cwf-badge { font-size: 10px; color: var(--muted); border: 1px solid var(--border); border-radius: 5px; padding: 3px 6px; }
+.cwf-badge.cwf-enabled { color: var(--text); background: var(--panel-raised); }
+.cwf-presets button:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
 .cwf-heading, .cwf-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .cwf-heading h4 { font-size: 16px; margin: 0 0 4px; }
 .cwf-heading p, .cwf-layout-hint, .cwf-boundary, .cwf-status { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 4px 0; }
@@ -35,10 +44,10 @@
   .cwf-graph { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
   .cwf-cell { padding: 0; }
   .cwf-cell.cwf-empty, .cwf-edges, .cwf-handle, .cwf-layout-hint, [data-workflow-reset] { display: none; }
-  .cwf-cell:has([data-workflow-slot="drafter"]) { order: 1; }
-  .cwf-cell:has([data-workflow-slot="reviewer"]) { order: 2; }
-  .cwf-cell:has([data-workflow-slot="test-planner"]) { order: 3; }
-  .cwf-cell:has([data-workflow-slot="finalizer"]) { order: 4; }
+  .cwf-slot-0 { order: 1; }
+  .cwf-slot-1 { order: 2; }
+  .cwf-slot-2 { order: 3; }
+  .cwf-slot-3 { order: 4; }
   .cwf-card p { min-height: 0; }
   .cwf-card { max-width: none; }
 }

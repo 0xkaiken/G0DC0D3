@@ -73,7 +73,8 @@ test('guided workflow API, staged execution, pinned routing and durable resume',
   try {
     await t.test('catalog exposes actual eligible models and rejects invalid requests before task creation', async () => {
       const meta = await request('/api/conclave/workflows');
-      assert.equal(meta.json.workflows[0].slots.length, 4);
+      assert.deepEqual(meta.json.workflows.map(w => w.id), ['pair-review', 'independent-audit', 'draft-review']);
+      assert.equal(meta.json.workflows.find(w => w.id === 'draft-review').slots.length, 4);
       assert.equal(meta.json.providers.length, 4);
       const before = app.runtime.store.listTaskSummaries().length;
       assert.equal((await request('/api/conclave/run', { ...payload, workflowId: 'unknown' })).status, 400);
