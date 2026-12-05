@@ -507,9 +507,16 @@
   overflow: hidden;
   white-space: nowrap;
   color: var(--muted);
-  font-size: .72rem;
-  margin-left: 2px;
+  font-size: .74rem;
+  line-height: 1;
+  margin-left: 0;
+  transform: translateY(0.5px);
   transition: opacity 140ms ease, max-width 160ms ease;
+}
+.thinking-block > .thinking-summary > .thinking-meta {
+  font-size: .74rem;
+  line-height: 1;
+  transform: translateY(0.5px);
 }
 .thinking-summary:hover .thinking-hover-hint,
 .thinking-summary:focus-visible .thinking-hover-hint {
@@ -2256,15 +2263,25 @@ details[open] > .thinking-summary .thinking-live-headline {
 }
 
 /* Permission preset risk-tier badges */
+.settings-modal .permission-presets {
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+}
 .perm-preset-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   width: 100%;
 }
-.perm-risk-badge {
+.perm-preset-head strong {
+  min-width: 0;
+  line-height: 1.25;
+}
+.settings-modal .permission-preset-card .perm-risk-badge,
+.permission-preset-card .perm-risk-badge {
   flex: 0 0 auto;
+  margin-top: 0;
   font-size: .66rem;
   font-weight: 600;
   letter-spacing: .02em;
@@ -2274,27 +2291,32 @@ details[open] > .thinking-summary .thinking-live-headline {
   border: 1px solid var(--line);
   white-space: nowrap;
 }
-.perm-risk-badge.risk-high {
+.settings-modal .permission-preset-card .perm-risk-badge.risk-high,
+.permission-preset-card .perm-risk-badge.risk-high {
   color: var(--red, #f87171);
   border-color: color-mix(in srgb, var(--red, #f87171) 42%, var(--line));
   background: color-mix(in srgb, var(--red, #f87171) 12%, transparent);
 }
-.perm-risk-badge.risk-elevated {
+.settings-modal .permission-preset-card .perm-risk-badge.risk-elevated,
+.permission-preset-card .perm-risk-badge.risk-elevated {
   color: var(--amber, #f59e0b);
   border-color: color-mix(in srgb, var(--amber, #f59e0b) 42%, var(--line));
   background: color-mix(in srgb, var(--amber, #f59e0b) 12%, transparent);
 }
-.perm-risk-badge.risk-moderate {
+.settings-modal .permission-preset-card .perm-risk-badge.risk-moderate,
+.permission-preset-card .perm-risk-badge.risk-moderate {
   color: var(--text-secondary);
   border-color: var(--line);
   background: color-mix(in srgb, var(--text-secondary) 8%, transparent);
 }
-.perm-risk-badge.risk-balanced {
+.settings-modal .permission-preset-card .perm-risk-badge.risk-balanced,
+.permission-preset-card .perm-risk-badge.risk-balanced {
   color: var(--signal, #4ade80);
   border-color: color-mix(in srgb, var(--signal, #4ade80) 36%, var(--line));
   background: color-mix(in srgb, var(--signal, #4ade80) 10%, transparent);
 }
-.perm-risk-badge.risk-strict {
+.settings-modal .permission-preset-card .perm-risk-badge.risk-strict,
+.permission-preset-card .perm-risk-badge.risk-strict {
   color: var(--signal, #4ade80);
   border-color: color-mix(in srgb, var(--signal, #4ade80) 52%, var(--line));
   background: color-mix(in srgb, var(--signal, #4ade80) 16%, transparent);
