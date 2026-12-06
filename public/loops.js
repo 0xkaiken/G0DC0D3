@@ -40,6 +40,9 @@
   let selectedPresetId = 'improve_app';
   let localOnly = false;
   let selectedLocalProviderId = '';
+  let selectedCloudProviderId = '';
+  let dreamGodmode = true;
+  let dreamUltraPlinian = false;
   let pace = 'quiet';
   let maxCycles = 12;
   let maxHoursDraft = '6';
@@ -546,6 +549,33 @@
     `;
   }
 
+  function orderedCloudProviders() {
+    const raw = Array.isArray(window.state?.providers) ? window.state.providers : [];
+    const live = raw.filter(p => p && p.kind !== 'scripted' && p.available !== false);
+    let pref = '';
+    try { pref = localStorage.getItem('g0dc0d3.preferredProvider') || ''; } catch {}
+    if (!pref || !live.some(p => p.id === pref)) return live;
+    return [live.find(p => p.id === pref), ...live.filter(p => p.id !== pref)];
+  }
+
+  function renderCloudModelRow() {
+    if (localOnly) return '';
+    const live = orderedCloudProviders();
+    const defaultTop = live[0];
+    const autoLabel = defaultTop
+      ? `Default (${defaultTop.label || defaultTop.id})`
+      : 'Default model';
+    return `
+      <label class="loops-field">
+        <span>Dream Model</span>
+        <select id="loops-cloud-provider-select">
+          <option value="" ${!selectedCloudProviderId ? 'selected' : ''}>${esc(autoLabel)}</option>
+          ${live.map(p => `<option value="${esc(p.id)}" ${p.id === selectedCloudProviderId ? 'selected' : ''}>${esc(p.label || p.id)}</option>`).join('')}
+        </select>
+      </label>
+    `;
+  }
+
   function renderDreamsTab() {
     const presets = overview?.presets || [];
     const dreams = overview?.dreams || [];
@@ -580,6 +610,7 @@
         </label>
 
         ${renderLocalHardwareCard()}
+        ${renderCloudModelRow()}
 
         ${dreamLaunchError ? `
           <div class="loops-error-banner" role="alert">
@@ -612,6 +643,14 @@
             <input type="number" id="loops-dream-hours" min="0.25" max="24" step="0.5" value="${esc(maxHoursDraft)}" aria-label="Max Dream hours">
           </label>
           ${!localOnly ? `<label class="loops-inline-num"><span class="loops-control-label">Max USD</span><input type="number" id="loops-dream-budget" min="0.1" max="50" step="0.5" value="${esc(maxBudgetDraft)}" aria-label="Max Dream budget in USD"></label>` : ''}
+          <label class="loops-toggle-pill ${dreamGodmode ? 'is-on' : ''}" title="Adaptive recovery &amp; automatic model failover if a cycle hits rate limits, errors, or refusals">
+            <input type="checkbox" id="loops-dream-godmode" ${dreamGodmode ? 'checked' : ''}>
+            <span class="wordmark">GODMODƎ</span>
+          </label>
+          ${!localOnly ? `<label class="loops-toggle-pill ${dreamUltraPlinian ? 'is-on' : ''}" title="Ultra-Plinian per-cycle domain routing (stacks with GODMODƎ recovery)">
+            <input type="checkbox" id="loops-dream-ultraplinian" ${dreamUltraPlinian ? 'checked' : ''}>
+            <span>Ultra-Plinian</span>
+          </label>` : ''}
           <button type="button" class="button button-primary loops-start-btn" id="loops-start-dream-btn" ${creatingDream ? 'disabled' : ''}>
             ${creatingDream ? 'Starting…' : '☾ Start Dreaming'}
           </button>
@@ -636,6 +675,8 @@
                       <span class="loops-pill is-status-${esc(d.status)}">${esc(d.status)}</span>
                       <span class="loops-pill">${d.localOnly ? '$0 Local' : 'Hybrid'}</span>
                       <span class="loops-pill">${d.pace === 'full_send' ? 'Full Send' : 'Quiet'}</span>
+                      ${d.godmode === false ? '<span class="loops-pill">Single Model</span>' : ''}
+                      ${d.ultraplinian ? '<span class="loops-pill is-accent">Ultra-Plinian</span>' : ''}
                       ${d.unreadReport ? '<span class="loops-pill is-gold">☾ Morning Report</span>' : ''}
                     </div>
                     <p class="loops-item-meta">Cycle ${esc(d.currentCycle)} / ${esc(d.maxCycles)} · Effort: ${esc(d.effort)}${d.pauseReason ? ` · ${esc(d.pauseReason)}` : ''}</p>
@@ -948,6 +989,15 @@
     } else if (event.target.id === 'loops-local-provider-select') {
       selectedLocalProviderId = event.target.value;
       dreamLaunchError = '';
+    } else if (event.target.id === 'loops-cloud-provider-select') {
+      selectedCloudProviderId = event.target.value;
+      dreamLaunchError = '';
+    } else if (event.target.id === 'loops-dream-godmode') {
+      dreamGodmode = Boolean(event.target.checked);
+      render();
+    } else if (event.target.id === 'loops-dream-ultraplinian') {
+      dreamUltraPlinian = Boolean(event.target.checked);
+      render();
     }
   });
 
@@ -1243,13 +1293,16 @@
         }
         const maxHours = Math.max(0.25, Math.min(24, Number(document.getElementById('loops-dream-hours')?.value || maxHoursDraft) || 6));
         const maxBudgetUsd = localOnly ? 0 : Math.max(0.1, Math.min(50, Number(document.getElementById('loops-dream-budget')?.value || maxBudgetDraft) || 1.0));
+        const effectiveCloudProviderId = selectedCloudProviderId || orderedCloudProviders()[0]?.id || '';
         await req('/api/dreams', {
           method: 'POST',
           body: JSON.stringify({
             presetId: selectedPresetId,
             goal,
             localOnly,
-            providerId: localOnly ? selectedLocalProviderId : '',
+            providerId: localOnly ? selectedLocalProviderId : effectiveCloudProviderId,
+            godmode: dreamGodmode,
+            ultraplinian: !localOnly && dreamUltraPlinian,
             pace,
             maxCycles,
             maxHours,

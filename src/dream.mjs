@@ -18,6 +18,7 @@ function isTrueLocalDreamProvider(p) {
 import { previewWorkspace } from './workspaces.mjs';
 import { resolveCatalogEntry } from './model-catalog.mjs';
 import { gitInit, gitCommit } from './git.mjs';
+import { routeUltraPlinian } from './ultra-router.mjs';
 
 function normalizeUsageTokens(usage) {
   if (!usage || typeof usage !== 'object') return { input: 0, output: 0 };
@@ -700,6 +701,8 @@ export class DreamManager {
 
     const title = String(input.title || goal.split(/[.!?\n]/)[0] || preset.label).trim().slice(0, 80);
     const localOnly = Boolean(input.localOnly);
+    const godmode = input.godmode === undefined ? true : Boolean(input.godmode);
+    const ultraplinian = !localOnly && Boolean(input.ultraplinian);
     const pace = VALID_PACES.has(input.pace) ? input.pace : 'quiet';
     const effort = VALID_EFFORTS.has(input.effort) ? input.effort : (preset.recommendedEffort || 'medium');
     const maxCycles = Math.max(1, Math.min(60, Number(input.maxCycles) || 12));
@@ -745,6 +748,8 @@ export class DreamManager {
       presetId,
       goal,
       localOnly,
+      godmode,
+      ultraplinian,
       providerId,
       pace,
       effort,
@@ -953,20 +958,44 @@ export class DreamManager {
             break;
           }
           const provMap = this.providers || this.runtime?.providers;
-          const availableProviders = provMap
-            ? [...provMap.entries()].filter(([, p]) => p && p.available !== false && !p.closed).map(([pid]) => pid)
+          const availableEntries = provMap
+            ? [...provMap.entries()].filter(([, p]) => p && p.available !== false && !p.closed && !String(p.id || '').startsWith('scripted'))
             : [];
+          const availableProviders = availableEntries.map(([pid]) => pid);
+          const godmodeOn = dream.godmode !== false;
+          let preferredOrder = dream.providerId
+            ? [dream.providerId, ...availableProviders.filter(p => p !== dream.providerId)]
+            : [...availableProviders];
+          if (!dream.localOnly && dream.ultraplinian && availableEntries.length > 0) {
+            try {
+              const decision = routeUltraPlinian({
+                objective: prompt,
+                candidates: availableEntries.map(([, p]) => p),
+                learning: this.runtime?.getLearning?.(),
+                settings: this.runtime?.getRouterSettings?.(),
+                privacy: this.runtime?.getPrivacy?.()?.settings,
+              });
+              const routedId = decision?.selectedId || '';
+              if (routedId && availableProviders.includes(routedId)) {
+                preferredOrder = [routedId, ...preferredOrder.filter(p => p !== routedId)];
+              }
+            } catch {}
+          }
           const taskProviders = dream.localOnly
             ? [dream.providerId]
-            : dream.providerId
-              ? [dream.providerId, ...availableProviders.filter(p => p !== dream.providerId && !String(p).startsWith('scripted'))]
-              : availableProviders.filter(p => !String(p).startsWith('scripted'));
+            : godmodeOn
+              ? preferredOrder
+              : preferredOrder.slice(0, 1);
           const taskOpts = {
             title: `☾ ${dream.title} · Cycle ${cycleIndex}`,
             objective: prompt,
             workspace,
             workspaceKind: 'conversation',
             effort: dream.effort || 'medium',
+            policy: godmodeOn
+              ? { mode: 'adaptive', autoContinue: true }
+              : { mode: 'ask', maxAttempts: 0, autoContinue: false },
+            ...(!dream.localOnly && dream.ultraplinian ? { ultraplinian: true } : {}),
             ...(taskProviders.length ? { providers: taskProviders } : {}),
           };
           if (dream.lastTaskId) {
