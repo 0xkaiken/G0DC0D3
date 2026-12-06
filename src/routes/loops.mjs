@@ -77,7 +77,7 @@ function collectDiscoveredModels(discovered, registeredProviders) {
     const key = `${stackId}:${m.toLowerCase()}`;
     if (seen.has(key) || registeredKeys.has(m.toLowerCase())) return;
     seen.add(key);
-    out.push({ stackId, stackName, baseUrl, model: m });
+    out.push({ stackId, stackName, baseUrl, model: m, ...(rawModel?.loaded === true ? { loaded: true } : {}) });
   };
   // localProviders.discover() puts models in top-level discovered.models
   for (const item of (Array.isArray(discovered?.models) ? discovered.models : [])) {
@@ -90,6 +90,7 @@ function collectDiscoveredModels(discovered, registeredProviders) {
       pushModel(stack.id, stack.name, stack.baseUrl, rawModel);
     }
   }
+  out.sort((a, b) => Number(Boolean(b.loaded)) - Number(Boolean(a.loaded)));
   return out;
 }
 

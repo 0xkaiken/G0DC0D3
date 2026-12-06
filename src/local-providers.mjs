@@ -464,7 +464,9 @@ function parseModelsFromJson(json, { id, name, baseUrl, probeKind }) {
       if (!modelName) continue;
       models.push({ stack: id, stackName: name, baseUrl, model: modelName, sizeBytes: null, family: m?.owned_by || null, parameterSize: null, quantization: null });
     }
-    return models;
+    // Prioritize actively loaded models (e.g. mlx_vlm/LM Studio `loaded: true`) over cold HF cache entries
+  models.sort((a, b) => Number(Boolean(b.loaded)) - Number(Boolean(a.loaded)));
+  return models;
   }
   if (probeKind === 'ollama' && Array.isArray(json.models)) {
     for (const m of json.models) {
@@ -496,6 +498,7 @@ function parseModelsFromJson(json, { id, name, baseUrl, probeKind }) {
         family: m.owned_by || null,
         parameterSize: null,
         quantization: null,
+        ...(m?.loaded === true ? { loaded: true } : {}),
         ...(ctxWin ? { contextWindow: ctxWin } : {}),
       });
     }
@@ -514,6 +517,7 @@ function parseModelsFromJson(json, { id, name, baseUrl, probeKind }) {
         family: m?.details?.family || m?.owned_by || null,
         parameterSize: m?.details?.parameter_size || null,
         quantization: m?.details?.quantization_level || null,
+        ...(m?.loaded === true ? { loaded: true } : {}),
         ...(ctxWin ? { contextWindow: ctxWin } : {}),
       });
     }
@@ -527,6 +531,8 @@ function parseModelsFromJson(json, { id, name, baseUrl, probeKind }) {
     const ctxWin = extractContextWindow(json);
     models.push({ stack: id, stackName: name, baseUrl, model: alias, sizeBytes: null, family: 'llamacpp', parameterSize: null, quantization: null, ...(ctxWin ? { contextWindow: ctxWin } : {}) });
   }
+  // Prioritize actively loaded models (e.g. mlx_vlm/LM Studio `loaded: true`) over cold HF cache entries
+  models.sort((a, b) => Number(Boolean(b.loaded)) - Number(Boolean(a.loaded)));
   return models;
 }
 

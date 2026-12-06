@@ -288,8 +288,8 @@
       <div class="loops-direct-gpu">
         <div class="loops-setup-head">
           <div>
-            <strong>⚡ Direct Local GPU · Zero Config</strong>
-            <p class="loops-hw-sub">Found ${ggufModels.length} local GGUF model${ggufModels.length === 1 ? '' : 's'}. One model at a time · ${esc(directEngineLimitGb ?? 'bounded')} GB file limit · no LM Studio or Ollama needed.</p>
+            <strong>⚡ Direct Local GPU · GGUF Only</strong>
+            <p class="loops-hw-sub">Found ${ggufModels.length} local GGUF model${ggufModels.length === 1 ? '' : 's'} (safetensors/MLX servers appear under Active Local Model below). One model at a time · ${esc(directEngineLimitGb ?? 'bounded')} GB limit.</p>
           </div>
           ${engine?.running ? '<button type="button" class="button button-quiet loops-mini-btn" data-loops-action="stop-local-engine">Unload GPU</button>' : ''}
           <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="toggle-local-engine">Disable direct loading</button>
@@ -340,12 +340,42 @@
       </div>
     ` : '';
 
+    const renderDiscoveredPicker = (models, buttonVariant = 'button-secondary') => {
+      if (!models.length) return '';
+      const quickModels = models.slice(0, 6);
+      const extraSelect = models.length > 6 ? `
+        <div class="loops-custom-url-row">
+          <select id="loops-discovered-select" class="loops-custom-url-input" aria-label="All discovered local models">
+            ${models.map((m, idx) => `<option value="${idx}">${esc(m.model)}${m.loaded ? ' · Loaded' : ''} (${esc(m.stackName)})</option>`).join('')}
+          </select>
+          <button type="button" class="button ${buttonVariant} loops-mini-btn" data-loops-action="connect-discovered-select" ${connectingModel ? 'disabled' : ''}>${connectingModel ? 'Connecting…' : 'Connect'}</button>
+        </div>
+      ` : '';
+      return `
+        <div class="loops-step-actions">
+          ${quickModels.map(m => `
+            <button type="button" class="button ${buttonVariant} loops-mini-btn" data-loops-connect-model="${esc(m.model)}" data-loops-connect-url="${esc(m.baseUrl)}" data-loops-connect-stack="${esc(m.stackId)}" data-loops-connect-name="${esc(m.stackName)}" ${connectingModel ? 'disabled' : ''}>
+              ${connectingModel === m.model ? 'Connecting…' : `+ ${esc(m.model)}${m.loaded ? ' · Loaded' : ''} (${esc(m.stackName)})`}
+            </button>
+          `).join('')}
+        </div>
+        ${extraSelect}
+      `;
+    };
+
+    const customEndpointScannerHtml = `
+      <div class="loops-custom-url-row">
+        <input type="text" id="loops-custom-local-url" class="loops-custom-url-input" placeholder="Scan any local or LAN URL (e.g. 127.0.0.1:8080, :8081 MLX, :8000 vLLM, :1234)" value="${esc(customLocalUrlDraft)}" aria-label="Custom local or OpenAI-compatible server URL">
+        <button type="button" class="button button-secondary loops-mini-btn" data-loops-action="scan-custom-url">Scan URL</button>
+      </div>
+    `;
+
     const guidedSetupHtml = !hasReadyModel ? `
       <div class="loops-setup-guide ${setupHighlight ? 'is-highlighted' : ''}" id="loops-local-setup">
         <div class="loops-setup-head">
           <div>
             <strong>Set up $0 Local-Only Dreaming</strong>
-            <p class="loops-hw-sub">Complete these quick steps once — we auto-detect LM Studio &amp; Ollama every few seconds.</p>
+            <p class="loops-hw-sub">Auto-detects Ollama, LM Studio, MLX, llama.cpp, vLLM, SGLang, Jan, or any OpenAI-compatible endpoint.</p>
           </div>
           <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="switch-hybrid">Use Hybrid Cloud instead</button>
         </div>
@@ -354,15 +384,11 @@
             <span class="loops-step-num" aria-hidden="true">${hasRunningStack ? '✓' : '1'}</span>
             <div class="loops-step-body">
               <div class="loops-step-title">
-                <strong>${hasRunningStack ? `Local server detected (${stacks.map(s => esc(s.name)).join(', ')})` : 'Start a local server (LM Studio or Ollama)'}</strong>
+                <strong>${hasRunningStack ? `Local server detected (${stacks.map(s => esc(s.name)).join(', ')})` : 'Start any local server or scan a custom URL'}</strong>
               </div>
               ${!hasRunningStack ? `
                 <p class="loops-step-desc">
-                  ${installedStacks.lmStudioInstalled
-                    ? 'In <strong>LM Studio</strong>, open the <strong>Developer</strong> tab (<code>⌘2</code>), load a model, and toggle <strong>Start Server</strong> (port <code>1234</code>). Or start Ollama.'
-                    : installedStacks.ollamaInstalled
-                      ? 'Ollama is installed on this machine but isn’t running yet. Start it in one click.'
-                      : 'Install Ollama (free, open-source) or enable Local Server in LM Studio, then we’ll detect it automatically.'}
+                  Run <strong>MLX</strong> (<code>mlx_lm.server</code> / <code>mlx_vlm</code>), <strong>llama.cpp</strong>, <strong>vLLM</strong>, <strong>SGLang</strong>, <strong>Ollama</strong>, or <strong>LM Studio</strong> — or paste any OpenAI-compatible URL below.
                 </p>
                 <div class="loops-step-actions">
                   ${installedStacks.lmStudioInstalled
@@ -370,13 +396,11 @@
                     : ''}
                   ${installedStacks.ollamaInstalled
                     ? `<button type="button" class="button ${installedStacks.lmStudioInstalled ? 'button-secondary' : 'button-primary'} loops-mini-btn" data-loops-start-stack="ollama" ${startingStack ? 'disabled' : ''}>${startingStack === 'ollama' ? 'Starting Ollama…' : '▶ Start Ollama'}</button>`
-                    : `<a class="button ${installedStacks.lmStudioInstalled ? 'button-secondary' : 'button-primary'} loops-mini-btn" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Download Ollama</a><button type="button" class="button button-secondary loops-mini-btn" data-loops-copy="brew install ollama && ollama serve">Copy brew install</button>`}
+                    : ''}
                   <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="refresh-hw">Rescan now</button>
+                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="open-local-settings">Manage in Settings…</button>
                 </div>
-                <div class="loops-custom-url-row">
-                  <input type="url" id="loops-custom-local-url" class="loops-custom-url-input" placeholder="Custom port/URL? e.g. http://127.0.0.1:1234/v1" value="${esc(customLocalUrlDraft)}" aria-label="Custom local server URL">
-                  <button type="button" class="button button-secondary loops-mini-btn" data-loops-action="scan-custom-url">Scan URL</button>
-                </div>
+                ${customEndpointScannerHtml}
               ` : ''}
             </div>
           </li>
@@ -384,17 +408,11 @@
             <span class="loops-step-num" aria-hidden="true">2</span>
             <div class="loops-step-body">
               <div class="loops-step-title">
-                <strong>${discoveredModels.length > 0 ? 'Connect a loaded local model' : 'Load or download a local model'}</strong>
+                <strong>${discoveredModels.length > 0 ? 'Connect a discovered local model' : 'Load or point to a local model'}</strong>
               </div>
               ${discoveredModels.length > 0 ? `
-                <p class="loops-step-desc">Found ${discoveredModels.length} model${discoveredModels.length === 1 ? '' : 's'} ready on your local server — click one to connect immediately:</p>
-                <div class="loops-step-actions">
-                  ${discoveredModels.slice(0, 6).map(m => `
-                    <button type="button" class="button button-primary loops-mini-btn" data-loops-connect-model="${esc(m.model)}" data-loops-connect-url="${esc(m.baseUrl)}" data-loops-connect-stack="${esc(m.stackId)}" data-loops-connect-name="${esc(m.stackName)}" ${connectingModel ? 'disabled' : ''}>
-                      ${connectingModel === m.model ? 'Connecting…' : `Connect ${esc(m.model)} (${esc(m.stackName)})`}
-                    </button>
-                  `).join('')}
-                </div>
+                <p class="loops-step-desc">Found ${discoveredModels.length} model${discoveredModels.length === 1 ? '' : 's'} ready on your local server${stacks.length > 1 ? 's' : ''} — connect in one click:</p>
+                ${renderDiscoveredPicker(discoveredModels, 'button-primary')}
               ` : lmStudioRunning && !ollamaRunning ? `
                 <p class="loops-step-desc">LM Studio’s server is running on port <code>1234</code>, but no model is loaded yet. Select a model at the top of LM Studio — we’ll detect it automatically.</p>
                 <div class="loops-step-actions">
@@ -410,7 +428,7 @@
                   <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="open-local-settings">Custom Local Server…</button>
                 </div>
               ` : `
-                <p class="loops-step-desc">Once your local server is running, loaded models appear here for 1-click connect — or configure any endpoint in Settings.</p>
+                <p class="loops-step-desc">Once any local or OpenAI-compatible server is running, its models appear here for 1-click connect — or configure any endpoint in Settings.</p>
                 <div class="loops-step-actions">
                   <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="open-local-settings">Open Local Models in Settings</button>
                 </div>
@@ -454,6 +472,18 @@
               ${readyProviders.map(p => `<option value="${esc(p.id)}" ${p.id === selectedLocalProviderId ? 'selected' : ''}>${esc(p.label)} (${esc(p.model)})</option>`).join('')}
             </select>
           </label>
+          ${discoveredModels.length > 0 ? `
+            <div class="loops-direct-gpu">
+              <div class="loops-setup-head">
+                <div>
+                  <strong>Discovered on Running Local Server${stacks.length > 1 ? 's' : ''}</strong>
+                  <p class="loops-hw-sub">Found ${discoveredModels.length} additional model${discoveredModels.length === 1 ? '' : 's'} across ${stacks.map(s => esc(s.name)).join(', ') || 'local endpoints'} — connect in one click:</p>
+                </div>
+              </div>
+              ${renderDiscoveredPicker(discoveredModels, 'button-secondary')}
+            </div>
+          ` : ''}
+          ${customEndpointScannerHtml}
         ` : guidedSetupHtml}
 
         <div class="loops-rec-grid">
@@ -1017,13 +1047,8 @@
       return;
     }
 
-    const connectBtn = event.target.closest('[data-loops-connect-model]');
-    if (connectBtn) {
-      if (connectingModel) return;
-      const model = connectBtn.dataset.loopsConnectModel;
-      const baseUrl = connectBtn.dataset.loopsConnectUrl;
-      const stackId = connectBtn.dataset.loopsConnectStack;
-      const stackName = connectBtn.dataset.loopsConnectName;
+    const connectDiscoveredModel = async ({ model, baseUrl, stackId, stackName }) => {
+      if (connectingModel || !model) return;
       connectingModel = model;
       dreamLaunchError = '';
       render();
@@ -1036,7 +1061,7 @@
         if (newId) selectedLocalProviderId = newId;
         setupHighlight = false;
         window.toast?.(`Connected ${model} — ready for $0 Local-Only Dreaming!`);
-        await loadHardware(true);
+        await loadHardware(true, customLocalUrlDraft);
       } catch (err) {
         dreamLaunchError = err.message || `Could not connect ${model}.`;
         window.toast?.(dreamLaunchError);
@@ -1044,6 +1069,25 @@
         connectingModel = '';
         render();
       }
+    };
+
+    const normalizeCustomScanUrl = (raw) => {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      if (/^:\d{2,5}(\/.*)?$/.test(s)) return `http://127.0.0.1${s}`;
+      if (/^\d{2,5}$/.test(s)) return `http://127.0.0.1:${s}/v1`;
+      if (!/^https?:\/\//i.test(s)) return `http://${s}`;
+      return s;
+    };
+
+    const connectBtn = event.target.closest('[data-loops-connect-model]');
+    if (connectBtn) {
+      await connectDiscoveredModel({
+        model: connectBtn.dataset.loopsConnectModel,
+        baseUrl: connectBtn.dataset.loopsConnectUrl,
+        stackId: connectBtn.dataset.loopsConnectStack,
+        stackName: connectBtn.dataset.loopsConnectName,
+      });
       return;
     }
 
@@ -1114,12 +1158,28 @@
         window.openSettings?.('models');
         return;
       }
+      if (act === 'connect-discovered-select') {
+        const sel = document.getElementById('loops-discovered-select');
+        const idx = Number(sel?.value);
+        const picked = Number.isInteger(idx) ? (hardwareInfo?.discoveredModels || [])[idx] : null;
+        if (picked) {
+          await connectDiscoveredModel(picked);
+        }
+        return;
+      }
       if (act === 'scan-custom-url') {
         const input = document.getElementById('loops-custom-local-url');
-        customLocalUrlDraft = String(input?.value || customLocalUrlDraft || '').trim();
+        customLocalUrlDraft = normalizeCustomScanUrl(input?.value || customLocalUrlDraft);
         await loadHardware(true, customLocalUrlDraft);
         const found = hardwareInfo?.discoveredModels?.length || 0;
-        window.toast?.(found > 0 ? `Found ${found} model${found === 1 ? '' : 's'} — click Connect below!` : 'No reachable server at that URL yet. Make sure Local Server is started.');
+        const ready = hardwareInfo?.readyLocalProviders?.length || 0;
+        window.toast?.(
+          found > 0
+            ? `Found ${found} model${found === 1 ? '' : 's'} — click Connect below!`
+            : ready > 0
+              ? 'Server scanned — your model is already in Active Local Model above.'
+              : 'No reachable server at that URL yet. Make sure the local server is running.'
+        );
         return;
       }
     }
@@ -1330,7 +1390,7 @@
         }
       });
     } else if (action === 'refresh-hw') {
-      await loadHardware(true);
+      await loadHardware(true, customLocalUrlDraft);
     } else if (action === 'toggle-local-engine') {
       await runLocked('toggle-local-engine', async () => {
         try {
