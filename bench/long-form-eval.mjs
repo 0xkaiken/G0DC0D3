@@ -8,6 +8,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Runtime } from '../src/runtime.mjs';
+import { evaluateTask } from '../src/evaluator.mjs';
 import { buildContext } from '../src/context-builder.mjs';
 import { catalogMessages } from '../src/providers-http.mjs';
 import { buildNativeReplay } from '../src/native-replay.mjs';
@@ -105,10 +106,11 @@ export async function runLongFormEval() {
         },
       };
 
-      const runtime = new Runtime({ dataDir: path.join(dir, 'data'), providers: new Map([[primary.id, primary], [fallback.id, fallback]]) });
+      const runtime = new Runtime({ dataDir: path.join(dir, 'data'), providers: new Map([[primary.id, primary], [fallback.id, fallback]]), evaluator: evaluateTask });
       try {
         const task = await runtime.createTask({
           objective: 'Deliver README.md and run executable tests in verify.test.mjs',
+          checks: [{ name: 'deliverable tests', command: 'node --test verify.test.mjs' }],
           constraints: ['Must produce README.md', 'Must run executable tests'],
           workspace: wsDir,
           sourcePath: wsDir,

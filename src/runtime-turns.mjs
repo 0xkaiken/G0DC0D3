@@ -1244,6 +1244,7 @@ export class RuntimeTurnsMixin {
           'BROWSER_URL_DENIED', 'BROWSER_UNAVAILABLE',
           'INVALID_RENDER_SOURCE', 'RENDER_EMPTY',
           'WEB_FETCH_ERROR', 'WEB_SEARCH_ERROR',
+          'SEARCH_FAILED', 'SEARCH_RATE_LIMITED', 'SEARCH_CHALLENGE', 'SEARCH_UNRECOGNIZED_RESPONSE', 'SEARCH_RESPONSE_TRUNCATED',
           'PATCH_NOT_FOUND', 'PATCH_AMBIGUOUS', 'PATCH_TARGET_INVALID', 'PATCH_OVERLAP',
           'PREIMAGE_MISMATCH', 'ENOENT', 'INVALID_TOOL',
           'PROCESS_NOT_FOUND', 'DAEMON_LIMIT', 'ISOLATION_UNAVAILABLE',
@@ -1259,7 +1260,7 @@ export class RuntimeTurnsMixin {
           if (!this._current(id, epoch, controller.signal)) break;
           const liveNow = this.getTask(id);
           const prevCompletedCount = Number(liveNow.completionLedger?.completedRequirements?.length || 0);
-          const nextLedger = computeCompletionLedger(liveNow, this.getRecentEvents(id, 120), this.getOperations(id));
+          const nextLedger = computeCompletionLedger(liveNow, this.getRecentEvents(id, 120), this.getOperations(id), { snapshot: after });
           const requirementProgress = nextLedger.completedRequirements.length > prevCompletedCount;
           const progressEval = evaluateTurnProgress(liveNow.progressState, {
             calls: response.calls,
