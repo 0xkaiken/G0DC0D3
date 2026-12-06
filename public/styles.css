@@ -1729,8 +1729,15 @@ body.is-loops-view .composer-dock {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  max-height: min(40vh, 360px);
+  overflow-y: auto;
+  padding: 4px;
 }
 .question-item {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1740,6 +1747,18 @@ body.is-loops-view .composer-dock {
   font-size: 13px;
   font-weight: 500;
   color: var(--text);
+}
+.question-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.question-option:focus-within {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+.question-item:disabled {
+  opacity: 0.6;
 }
 .question-options {
   display: flex;
@@ -1756,6 +1775,8 @@ body.is-loops-view .composer-dock {
   background: var(--panel-raised);
   font-size: 12px;
   cursor: pointer;
+  overflow-wrap: anywhere;
+  min-height: 34px;
   user-select: none;
 }
 .question-option:has(input:checked) {
@@ -1763,6 +1784,17 @@ body.is-loops-view .composer-dock {
   background: var(--signal-surface);
   color: var(--signal);
 }
+.question-option input[type="radio"],
+.question-option input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  flex: 0 0 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--signal);
+}
+.question-option span { min-width: 0; }
 .question-other-input {
   width: 100%;
   box-sizing: border-box;
