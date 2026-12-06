@@ -623,10 +623,12 @@ function askModelAboutOverwatch({ reportIdx = null, findingIdx = null, alertIdx 
   renderOverseerEdge();
 }
 function formatOverwatchReportSummaryLine(r) {
-  const badgeLabel = r?.status === 'all_clear' ? '✓ All Clear' : r?.status === 'advisory' ? '◈ Advisory' : r?.status === 'warning' ? '⚠ Warning' : '✕ Critical';
+  const status = String(r?.status || 'all_clear');
+  const badgeLabel = status === 'all_clear' ? 'All Clear' : status === 'advisory' ? 'Advisory' : status === 'warning' ? 'Warning' : 'Critical';
+  const badgeClass = `overwatch-verdict-badge ow-status-${status === 'all_clear' || status === 'advisory' || status === 'warning' || status === 'critical' ? status : 'advisory'}`;
   const findingsCount = Array.isArray(r?.findings) ? r.findings.length : 0;
   const ranWhen = r?.ranAt ? new Date(r.ranAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
-  return { badgeLabel, findingsCount, ranWhen };
+  return { badgeLabel, badgeClass, findingsCount, ranWhen };
 }
 function renderOverwatchFindingsList(findings, reportIdx, { limit = 12 } = {}) {
   if (!Array.isArray(findings) || !findings.length) return '';
@@ -1015,15 +1017,15 @@ function renderOverseerEdge() {
       const owLabel = owMode === 'active' ? 'Active' : owMode === 'scheduled' ? 'Scheduled' : 'Off';
       const owTone = owAlerts > 0 || owLast?.status === 'critical' ? 'svc-blocked' : owMode !== 'off' ? 'svc-connected' : 'svc-muted';
       const owBodyHtml = owLast ? (() => {
-        const { badgeLabel, findingsCount, ranWhen } = formatOverwatchReportSummaryLine(owLast);
+        const { badgeLabel, badgeClass, findingsCount, ranWhen } = formatOverwatchReportSummaryLine(owLast);
         const c = owLast.counts || {};
-        const stats = `${c.tasksAudited || 0} tasks · ${c.eventsAudited || 0} events · ${c.memoriesAudited || 0} mem · ${c.filesScanned || 0} files`;
+        const stats = `${c.tasksAudited || 0} tasks · ${c.memoriesAudited || 0} mem · ${c.filesScanned || 0} files · ${c.configsAudited || 0} configs · ${c.hygieneChecked || 0} hygiene · ${c.persistenceChecked || 0} hooks`;
         const findings = Array.isArray(owLast.findings) ? owLast.findings : [];
         const actions = Array.isArray(owLast.recommendedActions) ? owLast.recommendedActions : [];
         return `<details class="ow-pop-report" ${owUnread && findingsCount > 0 ? 'open' : ''}>
           <summary data-overwatch-mark-seen>
             <span class="ow-pop-report-left">
-              <span class="overwatch-verdict-badge">${escapeHTML(badgeLabel)}</span>
+              <span class="${badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(badgeLabel)}</span>
               ${owUnread ? '<span class="ow-new-pill">New</span>' : ''}
               <span class="ow-pop-headline" title="${escapeHTML(owLast.headline || 'Security sweep completed')}">${escapeHTML(owLast.headline || 'Security sweep completed')}</span>
             </span>
@@ -1046,7 +1048,7 @@ function renderOverseerEdge() {
               const rFindings = Array.isArray(r.findings) ? r.findings : [];
               return `<details class="ow-history-item">
                 <summary>
-                  <span class="ow-pop-report-left"><span class="overwatch-verdict-badge">${escapeHTML(info.badgeLabel)}</span><span class="ow-pop-headline" title="${escapeHTML(r.headline || 'Sweep completed')}">${escapeHTML(r.headline || 'Sweep completed')}</span></span>
+                  <span class="ow-pop-report-left"><span class="${info.badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(info.badgeLabel)}</span><span class="ow-pop-headline" title="${escapeHTML(r.headline || 'Sweep completed')}">${escapeHTML(r.headline || 'Sweep completed')}</span></span>
                   <span class="ow-pop-time">${escapeHTML(info.ranWhen)}${info.findingsCount > 0 ? ` · ${info.findingsCount}` : ''}</span>
                 </summary>
                 <div class="ow-pop-report-body">
@@ -1151,13 +1153,15 @@ function renderOverwatchPanelHtml() {
   let reportHtml = '';
   if (last) {
     const tone = last.status === 'all_clear' ? 'is-clear' : last.status === 'advisory' ? 'is-advisory' : last.status === 'warning' ? 'is-warning' : 'is-critical';
-    const badgeLabel = last.status === 'all_clear' ? '✓ All Clear' : last.status === 'advisory' ? '◈ Advisory' : last.status === 'warning' ? '⚠ Warning' : '✕ Critical';
+    const lastInfo = formatOverwatchReportSummaryLine(last);
     const c = last.counts || {};
     const stats = [
       `${c.tasksAudited || 0} tasks`,
       `${c.eventsAudited || 0} events`,
       `${c.memoriesAudited || 0} memories`,
       `${c.filesScanned || 0} files`,
+      `${c.configsAudited || 0} MCP/skills`,
+      `${c.hygieneChecked || 0} hygiene`,
       `${c.persistenceChecked || 0} hooks/agents`,
     ].join(' · ');
     const findings = Array.isArray(last.findings) ? last.findings : [];
@@ -1166,10 +1170,10 @@ function renderOverwatchPanelHtml() {
     const actionsHtml = actions.length
       ? `<ul class="overwatch-actions-list">${actions.map(a => `<li>${escapeHTML(a)}</li>`).join('')}</ul>`
       : '';
-    const ranWhen = last.ranAt ? new Date(last.ranAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+    const ranWhen = lastInfo.ranWhen;
     reportHtml = `<div class="overwatch-verdict ${tone}" role="status">
       <div class="overwatch-verdict-head">
-        <span class="overwatch-verdict-badge">${escapeHTML(badgeLabel)}</span>
+        <span class="${lastInfo.badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(lastInfo.badgeLabel)}</span>
         <strong>${escapeHTML(last.headline || 'Security sweep completed')}</strong>
         <span class="overwatch-verdict-time">${escapeHTML(ranWhen)}${last.overseerReview?.providerId ? ` · Triaged by ${escapeHTML(last.overseerReview.providerId)}` : ''}</span>
         ${findings.length > 0 ? '<button type="button" class="button button-secondary svc-action-btn" data-overwatch-ask-report="0">Ask model</button>' : ''}
@@ -1190,7 +1194,7 @@ function renderOverwatchPanelHtml() {
             const rFindings = Array.isArray(r.findings) ? r.findings : [];
             return `<details class="ow-history-item">
               <summary>
-                <span class="ow-pop-report-left"><span class="overwatch-verdict-badge">${escapeHTML(info.badgeLabel)}</span><span class="ow-pop-headline">${escapeHTML(r.headline || 'Sweep completed')}</span></span>
+                <span class="ow-pop-report-left"><span class="${info.badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(info.badgeLabel)}</span><span class="ow-pop-headline" title="${escapeHTML(r.headline || 'Sweep completed')}">${escapeHTML(r.headline || 'Sweep completed')}</span></span>
                 <span class="ow-pop-time">${escapeHTML(info.ranWhen)}${info.findingsCount > 0 ? ` · ${info.findingsCount} flagged` : ''}</span>
               </summary>
               <div class="ow-pop-report-body">

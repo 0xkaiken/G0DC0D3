@@ -734,20 +734,59 @@ input[type="checkbox"] { appearance: auto; width: 18px; height: 18px; min-height
   gap: 8px;
 }
 .overwatch-verdict-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 2px 8px;
   border-radius: 999px;
-  font-family: var(--mono);
-  font-size: 0.7rem;
-  font-weight: 700;
-  background: rgba(255, 255, 255, 0.08);
+  font-family: var(--sans, inherit);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1.35;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--panel-raised) 65%, transparent);
   color: var(--text);
 }
-.overwatch-verdict.is-clear .overwatch-verdict-badge { color: #4ade80; }
-.overwatch-verdict.is-warning .overwatch-verdict-badge { color: #f5c46b; }
-.overwatch-verdict.is-critical .overwatch-verdict-badge { color: #f87171; }
-:root[data-theme="light"] .overwatch-verdict.is-clear .overwatch-verdict-badge { color: #1f6835; background: rgba(31, 104, 53, 0.1); }
-:root[data-theme="light"] .overwatch-verdict.is-warning .overwatch-verdict-badge { color: #8c5f11; background: rgba(140, 95, 17, 0.1); }
-:root[data-theme="light"] .overwatch-verdict.is-critical .overwatch-verdict-badge { color: #9e2238; background: rgba(158, 34, 56, 0.1); }
+.ow-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.overwatch-verdict.is-clear .overwatch-verdict-badge,
+.overwatch-verdict-badge.ow-status-all_clear {
+  color: var(--signal, #4ade80);
+  border-color: color-mix(in srgb, var(--signal, #4ade80) 32%, transparent);
+  background: color-mix(in srgb, var(--signal, #4ade80) 10%, transparent);
+}
+.overwatch-verdict.is-advisory .overwatch-verdict-badge,
+.overwatch-verdict-badge.ow-status-advisory {
+  color: var(--violet, #a78bfa);
+  border-color: color-mix(in srgb, var(--violet, #a78bfa) 34%, transparent);
+  background: color-mix(in srgb, var(--violet, #a78bfa) 10%, transparent);
+}
+.overwatch-verdict.is-warning .overwatch-verdict-badge,
+.overwatch-verdict-badge.ow-status-warning {
+  color: var(--amber, #f5c46b);
+  border-color: color-mix(in srgb, var(--amber, #f5c46b) 36%, transparent);
+  background: color-mix(in srgb, var(--amber, #f5c46b) 11%, transparent);
+}
+.overwatch-verdict.is-critical .overwatch-verdict-badge,
+.overwatch-verdict-badge.ow-status-critical {
+  color: var(--red, #f87171);
+  border-color: color-mix(in srgb, var(--red, #f87171) 40%, transparent);
+  background: color-mix(in srgb, var(--red, #f87171) 12%, transparent);
+}
+:root[data-theme="light"] .overwatch-verdict.is-clear .overwatch-verdict-badge,
+:root[data-theme="light"] .overwatch-verdict-badge.ow-status-all_clear { color: #166534; border-color: rgba(22, 101, 52, 0.25); background: rgba(22, 101, 52, 0.08); }
+:root[data-theme="light"] .overwatch-verdict.is-warning .overwatch-verdict-badge,
+:root[data-theme="light"] .overwatch-verdict-badge.ow-status-warning { color: #92400e; border-color: rgba(146, 64, 14, 0.26); background: rgba(146, 64, 14, 0.08); }
+:root[data-theme="light"] .overwatch-verdict.is-critical .overwatch-verdict-badge,
+:root[data-theme="light"] .overwatch-verdict-badge.ow-status-critical { color: #9f1239; border-color: rgba(159, 18, 57, 0.28); background: rgba(159, 18, 57, 0.08); }
 .overwatch-verdict-time {
   margin-left: auto;
   font-family: var(--mono);
