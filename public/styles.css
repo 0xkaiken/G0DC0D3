@@ -1256,10 +1256,37 @@ body.is-loops-view .composer-dock {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 13px 15px;
   border-radius: 12px;
   border: 1px solid var(--line-subtle);
   background: color-mix(in srgb, var(--panel-soft) 68%, transparent);
+}
+.ow-pop-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ow-pop-card-head .overseer-pop-status {
+  white-space: nowrap;
+  min-width: 0;
+}
+.ow-pop-meta {
+  color: var(--muted);
+  font-weight: 400;
+}
+.ow-pop-advisor-card {
+  gap: 6px;
+}
+.ow-pop-card .overwatch-verdict-badge,
+.ow-history-item .overwatch-verdict-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.2;
+}
+.ow-pop-report {
+  border-top: 1px solid var(--line-subtle);
+  padding-top: 10px;
 }
 .ow-pop-card.is-warning,
 .ow-pop-card.is-critical {

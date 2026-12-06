@@ -1013,73 +1013,73 @@ function renderOverseerEdge() {
       const owUnread = isOverwatchReportUnread(owLast);
       const owLabel = owMode === 'active' ? 'Active' : owMode === 'scheduled' ? 'Scheduled' : 'Off';
       const owTone = owAlerts > 0 || owLast?.status === 'critical' ? 'svc-blocked' : owMode !== 'off' ? 'svc-connected' : 'svc-muted';
-      const latestCardHtml = owLast ? (() => {
+      const owBodyHtml = owLast ? (() => {
         const { badgeLabel, findingsCount, ranWhen } = formatOverwatchReportSummaryLine(owLast);
-        const tone = owLast.status === 'all_clear' ? 'is-clear' : owLast.status === 'advisory' ? 'is-advisory' : owLast.status === 'warning' ? 'is-warning' : 'is-critical';
         const c = owLast.counts || {};
         const stats = `${c.tasksAudited || 0} tasks · ${c.eventsAudited || 0} events · ${c.memoriesAudited || 0} mem · ${c.filesScanned || 0} files`;
         const findings = Array.isArray(owLast.findings) ? owLast.findings : [];
         const actions = Array.isArray(owLast.recommendedActions) ? owLast.recommendedActions : [];
-        return `<div class="ow-pop-card ${tone}">
-          <details class="ow-pop-report" ${owUnread && findingsCount > 0 ? 'open' : ''}>
-            <summary data-overwatch-mark-seen>
-              <span class="ow-pop-report-left">
-                <span class="overwatch-verdict-badge">${escapeHTML(badgeLabel)}</span>
-                ${owUnread ? '<span class="ow-new-pill">New</span>' : ''}
-                <span class="ow-pop-headline">${escapeHTML(owLast.headline || 'Security sweep completed')}</span>
-              </span>
-              <span class="ow-pop-time">${escapeHTML(ranWhen)}${findingsCount > 0 ? ` · ${findingsCount} flagged` : ''}</span>
-            </summary>
-            <div class="ow-pop-report-body">
-              ${owLast.summary ? `<p class="overwatch-verdict-summary">${escapeHTML(owLast.summary)}</p>` : ''}
-              <p class="overwatch-verdict-stats">${escapeHTML(stats)} · ${escapeHTML(String(owLast.durationMs || 0))}ms</p>
-              ${actions.length ? `<ul class="overwatch-actions-list">${actions.map(a => `<li>${escapeHTML(a)}</li>`).join('')}</ul>` : ''}
-              ${renderOverwatchFindingsList(findings, 0, { limit: 8 })}
-              ${findingsCount > 0 ? `<div class="ow-pop-report-actions"><button type="button" class="button button-secondary svc-action-btn" data-overwatch-ask-report="0">Ask model about report</button></div>` : ''}
-            </div>
-          </details>
-          ${owHistory.length > 1 ? `<details class="ow-pop-history">
-            <summary>Past Overwatch runs (${owHistory.length - 1})</summary>
-            <div class="ow-history-list">
-              ${owHistory.slice(1, 8).map((r, offset) => {
-                const idx = offset + 1;
-                const info = formatOverwatchReportSummaryLine(r);
-                const rFindings = Array.isArray(r.findings) ? r.findings : [];
-                return `<details class="ow-history-item">
-                  <summary>
-                    <span class="ow-pop-report-left"><span class="overwatch-verdict-badge">${escapeHTML(info.badgeLabel)}</span><span class="ow-pop-headline">${escapeHTML(r.headline || 'Sweep completed')}</span></span>
-                    <span class="ow-pop-time">${escapeHTML(info.ranWhen)}${info.findingsCount > 0 ? ` · ${info.findingsCount}` : ''}</span>
-                  </summary>
-                  <div class="ow-pop-report-body">
-                    ${r.summary ? `<p class="overwatch-verdict-summary">${escapeHTML(r.summary)}</p>` : ''}
-                    ${renderOverwatchFindingsList(rFindings, idx, { limit: 6 })}
-                    ${info.findingsCount > 0 ? `<div class="ow-pop-report-actions"><button type="button" class="button button-quiet svc-action-btn" data-overwatch-ask-report="${idx}">Ask model about run</button></div>` : ''}
-                  </div>
-                </details>`;
-              }).join('')}
-            </div>
-          </details>` : ''}
-        </div>`;
+        return `<details class="ow-pop-report" ${owUnread && findingsCount > 0 ? 'open' : ''}>
+          <summary data-overwatch-mark-seen>
+            <span class="ow-pop-report-left">
+              <span class="overwatch-verdict-badge">${escapeHTML(badgeLabel)}</span>
+              ${owUnread ? '<span class="ow-new-pill">New</span>' : ''}
+              <span class="ow-pop-headline" title="${escapeHTML(owLast.headline || 'Security sweep completed')}">${escapeHTML(owLast.headline || 'Security sweep completed')}</span>
+            </span>
+            <span class="ow-pop-time">${escapeHTML(ranWhen)}${findingsCount > 0 ? ` · ${findingsCount} flagged` : ''}</span>
+          </summary>
+          <div class="ow-pop-report-body">
+            ${owLast.summary ? `<p class="overwatch-verdict-summary">${escapeHTML(owLast.summary)}</p>` : ''}
+            <p class="overwatch-verdict-stats">${escapeHTML(stats)} · ${escapeHTML(String(owLast.durationMs || 0))}ms</p>
+            ${actions.length ? `<ul class="overwatch-actions-list">${actions.map(a => `<li>${escapeHTML(a)}</li>`).join('')}</ul>` : ''}
+            ${renderOverwatchFindingsList(findings, 0, { limit: 8 })}
+            ${findingsCount > 0 ? `<div class="ow-pop-report-actions"><button type="button" class="button button-secondary svc-action-btn" data-overwatch-ask-report="0">Ask model about report</button></div>` : ''}
+          </div>
+        </details>
+        ${owHistory.length > 1 ? `<details class="ow-pop-history">
+          <summary>Past Overwatch runs (${owHistory.length - 1})</summary>
+          <div class="ow-history-list">
+            ${owHistory.slice(1, 8).map((r, offset) => {
+              const idx = offset + 1;
+              const info = formatOverwatchReportSummaryLine(r);
+              const rFindings = Array.isArray(r.findings) ? r.findings : [];
+              return `<details class="ow-history-item">
+                <summary>
+                  <span class="ow-pop-report-left"><span class="overwatch-verdict-badge">${escapeHTML(info.badgeLabel)}</span><span class="ow-pop-headline" title="${escapeHTML(r.headline || 'Sweep completed')}">${escapeHTML(r.headline || 'Sweep completed')}</span></span>
+                  <span class="ow-pop-time">${escapeHTML(info.ranWhen)}${info.findingsCount > 0 ? ` · ${info.findingsCount}` : ''}</span>
+                </summary>
+                <div class="ow-pop-report-body">
+                  ${r.summary ? `<p class="overwatch-verdict-summary">${escapeHTML(r.summary)}</p>` : ''}
+                  ${renderOverwatchFindingsList(rFindings, idx, { limit: 6 })}
+                  ${info.findingsCount > 0 ? `<div class="ow-pop-report-actions"><button type="button" class="button button-quiet svc-action-btn" data-overwatch-ask-report="${idx}">Ask model about run</button></div>` : ''}
+                </div>
+              </details>`;
+            }).join('')}
+          </div>
+        </details>` : ''}`;
       })() : '';
-      return `<div class="overseer-pop-overwatch">
-        <div class="overseer-pop-status"><span class="svc-dot ${owTone}" aria-hidden="true"></span><span><strong>Overwatch</strong> · ${escapeHTML(owLabel)}${owAlerts > 0 ? ` (${owAlerts} alert${owAlerts === 1 ? '' : 's'})` : owLast?.status === 'all_clear' ? ' · Clean' : ''}</span></div>
-        <button type="button" class="button button-secondary svc-action-btn" data-overwatch-sweep-now ${overwatchBusy ? 'disabled' : ''}>${overwatchBusy ? 'Sweeping…' : 'Sweep now'}</button>
+      const owCardTone = owLast?.status === 'critical' ? 'is-critical' : owLast?.status === 'warning' ? 'is-warning' : owLast?.status === 'advisory' ? 'is-advisory' : 'is-clear';
+      return `<div class="ow-pop-card ${owCardTone}">
+        <div class="ow-pop-card-head">
+          <div class="overseer-pop-status"><span class="svc-dot ${owTone}" aria-hidden="true"></span><strong>Overwatch</strong><span class="ow-pop-meta">· ${escapeHTML(owLabel)}${owAlerts > 0 ? ` · ${owAlerts} alert${owAlerts === 1 ? '' : 's'}` : ''}</span></div>
+          <button type="button" class="button button-secondary svc-action-btn" data-overwatch-sweep-now ${overwatchBusy ? 'disabled' : ''}>${overwatchBusy ? 'Sweeping…' : 'Sweep now'}</button>
+        </div>
+        ${owBodyHtml}
       </div>
-      ${latestCardHtml}
       ${(() => {
         const adv = advisorData || state.advisor;
         const advMode = adv?.settings?.mode || 'off';
         const advOpen = Number(adv?.openCount || 0);
         const advLabel = advMode === 'interject' ? 'Proactive' : advMode === 'digest' ? 'Digest' : 'Off';
-        return `<div class="overseer-pop-overwatch overseer-pop-advisor">
-          <div class="overseer-pop-status-stack">
-            <div class="overseer-pop-status"><span class="svc-dot ${advOpen > 0 || advMode !== 'off' ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span><span><strong>Workflow Advisor</strong> · ${escapeHTML(advLabel)}${advOpen > 0 ? ` (${advOpen} ready)` : ''}</span></div>
-            <span class="overseer-pop-subcopy">Scans recent chats for prompt, <code>/skill</code> &amp; memory upgrades</span>
+        return `<div class="ow-pop-card ow-pop-advisor-card">
+          <div class="ow-pop-card-head">
+            <div class="overseer-pop-status"><span class="svc-dot ${advOpen > 0 || advMode !== 'off' ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span><strong>Workflow Advisor</strong><span class="ow-pop-meta">· ${escapeHTML(advLabel)}${advOpen > 0 ? ` · ${advOpen} ready` : ''}</span></div>
+            <div class="overseer-pop-row-actions">
+              ${advOpen > 0 ? `<button type="button" class="button button-quiet svc-action-btn" data-advisor-open-panel ${advisorBusy ? 'disabled' : ''}>Review (${advOpen})</button>` : ''}
+              <button type="button" class="button button-secondary svc-action-btn" data-advisor-analyze-now title="Scan recent tasks for prompt, /skill & memory upgrades" ${advisorBusy ? 'disabled' : ''}>${advisorBusy ? 'Scanning…' : 'Scan'}</button>
+            </div>
           </div>
-          <div class="overseer-pop-row-actions">
-            ${advOpen > 0 ? `<button type="button" class="button button-quiet svc-action-btn" data-advisor-open-panel ${advisorBusy ? 'disabled' : ''}>Review (${advOpen})</button>` : ''}
-            <button type="button" class="button button-secondary svc-action-btn" data-advisor-analyze-now title="Scan recent tasks for prompt, /skill & memory upgrades" ${advisorBusy ? 'disabled' : ''}>${advisorBusy ? 'Scanning…' : 'Scan'}</button>
-          </div>
+          <span class="overseer-pop-subcopy">Scans recent chats for prompt, <code>/skill</code> &amp; memory upgrades.</span>
         </div>`;
       })()}`;
     })()}

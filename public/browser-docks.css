@@ -1914,9 +1914,13 @@ body.browser-open.sidebar-collapsed .browser-dock { grid-column: 2; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding-top: 8px;
+  gap: 12px;
+  padding-top: 10px;
   border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.overseer-pop-foot .field-help {
+  margin: 0;
+  white-space: nowrap;
 }
 .overseer-pop-foot-actions {
   display: flex;
