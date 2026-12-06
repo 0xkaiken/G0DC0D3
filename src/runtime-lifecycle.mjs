@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { sha256, stableJson } from './broker.mjs';
 import { routeUltraPlinian } from './ultra-router.mjs';
 import { replyOutcome } from './outcomes.mjs';
+import { normalizeQuestionAnswers } from './questions.mjs';
 import { gitCheckpoints, gitCommit, gitDiffSummary, gitRewind, hasGit } from './git.mjs';
 import { PERMISSION_PRESETS } from './permissions.mjs';
 import { COMPACTION_KEEP_TAIL_EVENTS, computeCompactionWatermark, distillSemanticSummary, extractDeterministicHighlights, mergeAnchoredSemantic } from './compaction.mjs';
@@ -1211,23 +1212,10 @@ export class RuntimeLifecycleMixin {
     if (!pending) {
       throw fault('NO_PENDING_QUESTION', 'This task has no pending clarifying question.');
     }
-    if (questionId && pending.id !== questionId) {
+    if (pending.id !== questionId) {
       throw fault('QUESTION_MISMATCH', 'This clarifying question is no longer active. Refresh and try again.');
     }
-    const rawAnswers = Array.isArray(answers) ? answers : [];
-    const normalizedAnswers = (pending.questions || []).map((q, idx) => {
-      const match = rawAnswers.find(a => a && ((q.id && a.id === q.id) || a.question === q.question)) || rawAnswers[idx] || {};
-      const selected = (Array.isArray(match.selected) ? match.selected : (typeof match.selected === 'string' && match.selected ? [match.selected] : []))
-        .map(s => String(s || '').trim().slice(0, 200))
-        .filter(Boolean);
-      const other = typeof match.other === 'string' ? match.other.trim().slice(0, 1000) : '';
-      return {
-        id: q.id || `q${idx + 1}`,
-        question: q.question,
-        selected: other ? [...selected, other] : selected,
-        ...(other ? { other } : {}),
-      };
-    });
+    const normalizedAnswers = normalizeQuestionAnswers(pending.questions, answers, skipped);
     const result = {
       ok: true,
       questionId: pending.id,
@@ -1238,29 +1226,31 @@ export class RuntimeLifecycleMixin {
     const opId = pending.operationId || `${id}:${pending.callId}`;
     const existingOp = this.getOperations(id).find(op => op.id === opId);
     const nowIso = new Date().toISOString();
-    this.store.putOperation({
-      id: opId,
-      taskId: id,
-      callId: pending.callId,
-      name: 'ui.ask',
-      args: existingOp?.args || { questions: pending.questions },
-      argsHash: existingOp?.argsHash || sha256(stableJson({ questions: pending.questions })),
-      epoch: existingOp?.epoch ?? task.epoch,
-      status: 'succeeded',
-      result,
-      createdAt: existingOp?.createdAt || pending.createdAt || nowIso,
-      updatedAt: nowIso,
-    }, 'tool.completed', { operationId: opId, callId: pending.callId, name: 'ui.ask', status: 'succeeded', result });
+    const updated = this.store.transaction(() => {
+      this.store.putOperation({
+        id: opId,
+        taskId: id,
+        callId: pending.callId,
+        name: 'ui.ask',
+        args: existingOp?.args || { questions: pending.questions },
+        argsHash: existingOp?.argsHash || sha256(stableJson({ questions: pending.questions })),
+        epoch: existingOp?.epoch ?? task.epoch,
+        status: 'succeeded',
+        result,
+        createdAt: existingOp?.createdAt || pending.createdAt || nowIso,
+        updatedAt: nowIso,
+      }, 'tool.completed', { operationId: opId, callId: pending.callId, name: 'ui.ask', status: 'succeeded', result });
 
-    const updated = this.store.updateTask(id, current => {
-      current.pendingQuestion = null;
-      if (current.blocker?.code === 'QUESTION_PENDING') current.blocker = null;
-      if (resume && current.status === 'waiting_input') {
-        current.status = 'queued';
-        current.epoch += 1;
-      }
-      return current;
-    }, 'question.answered', { questionId: pending.id, skipped: Boolean(skipped), answers: normalizedAnswers });
+      return this.store.updateTask(id, current => {
+        current.pendingQuestion = null;
+        if (current.blocker?.code === 'QUESTION_PENDING') current.blocker = null;
+        if (resume && current.status === 'waiting_input') {
+          current.status = 'queued';
+          current.epoch += 1;
+        }
+        return current;
+      }, 'question.answered', { questionId: pending.id, skipped: Boolean(skipped), answers: normalizedAnswers });
+    });
     this._emitStream(id, { type: 'question.answered', questionId: pending.id, skipped: Boolean(skipped), answers: normalizedAnswers });
     return { task: updated, answers: normalizedAnswers, resumed: Boolean(resume && updated.status === 'queued') };
   }

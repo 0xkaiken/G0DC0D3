@@ -206,7 +206,7 @@ test('End-to-end: task.schedule wait timer wakes idle task, ui.ask pauses & resu
       method: 'POST', headers: hdr,
       body: JSON.stringify({
         questionId: waiting.task.pendingQuestion.id,
-        answers: [{ id: 'db', question: 'Which database should we use?', selected: ['PostgreSQL'], other: 'with pgvector' }],
+        answers: [{ id: 'db', selected: [], other: 'PostgreSQL with pgvector' }],
       }),
     }).then(r => r.json());
     assert.equal(ansRes.resumed, true);
@@ -216,7 +216,8 @@ test('End-to-end: task.schedule wait timer wakes idle task, ui.ask pauses & resu
       return d.task.status === 'completed' && seenQuestionAnswers ? d : null;
     }, 6000);
     assert.equal(seenQuestionAnswers.answered, true);
-    assert.deepEqual(seenQuestionAnswers.answers[0].selected, ['PostgreSQL', 'with pgvector']);
+    assert.deepEqual(seenQuestionAnswers.answers[0].selected, []);
+    assert.equal(seenQuestionAnswers.answers[0].other, 'PostgreSQL with pgvector');
 
     // 3. workflow.run parallel fan-out
     const r3 = await fetch(`${baseUrl}/api/conversations`, {

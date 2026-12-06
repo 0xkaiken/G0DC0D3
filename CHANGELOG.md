@@ -2,6 +2,11 @@
 
 All notable changes to **G0DC0D3 (`GODMODƎ` / `GODCODƎ`)** are documented in this file.
 
+## Unreleased
+
+- **Clickable chat choices:** clearer `ui.ask` guidance, explicit selections, accessible question groups, and mutually exclusive single-choice/custom answers. Multi-select questions support both offered choices and custom text. Incomplete submissions remain disabled; Skip records no answer.
+- **Durable question answers:** validate active question IDs and offered choices before accepting a response; save the tool result and clear the pending question atomically. Custom text stays separate from selected options.
+
 ## [0.3.6] — 2026-11-30
 
 ### Added
