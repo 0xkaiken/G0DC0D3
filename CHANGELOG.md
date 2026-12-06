@@ -5,9 +5,13 @@ All notable changes to **G0DC0D3 (`GODMODƎ` / `GODCODƎ`)** are documented in t
 ## Unreleased
 
 ### Fixed
+
 - Completion progress now uses observed workspace paths and current snapshot/contract-bound verification. Deleted or renamed deliverables, stale checks, and arbitrary successful shell commands no longer retain test or delivery credit. Observation caches expire when operations, task epochs, or requirements change and stay outside model context budgeting.
 - Web search distinguishes provider challenges, throttling, oversized responses, and unrecognized pages from recognized empty results. Empty searches no longer instruct agents to abandon needed research.
 - Build identity resolves Git worktree administrative directories and shared loose/packed refs.
+
+- **Clickable chat choices:** clearer `ui.ask` guidance, explicit selections, accessible question groups, and mutually exclusive single-choice/custom answers. Multi-select questions support both offered choices and custom text. Incomplete submissions remain disabled; Skip records no answer.
+- **Durable question answers:** validate active question IDs and offered choices before accepting a response; save the tool result and clear the pending question atomically. Custom text stays separate from selected options.
 
 See [the reliability implementation plan](docs/RELIABILITY-PASS.md) for the implemented boundaries and remaining architecture work.
 

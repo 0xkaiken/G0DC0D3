@@ -352,7 +352,7 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, networkEnab
   }
   if (set.has('ui.ask')) {
     lines.push(
-      '- Clarifying Questions (ui.ask): present 1–4 structured multiple-choice questions (with automatic custom "Other" input) when user design choices are genuinely needed; the task pauses cleanly and resumes with their answers.'
+      '- ui.ask: render clickable choices for decisions needing input; plain lists are not buttons. Omit Other (custom input is automatic). No default selection. Skip is not consent. Otherwise proceed autonomously.'
     );
   }
   if (set.has('workflow.run')) {

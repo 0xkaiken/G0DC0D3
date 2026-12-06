@@ -1419,6 +1419,7 @@ async function resolveApprovalAction(task, decision) {
 const todoStripUiState = { userToggled: new Map(), programmatic: false };
 
 let questionBusy = false;
+let questionDisabled = false;
 let renderedQuestionId = null;
 let timerCountdownInterval = null;
 
@@ -1488,6 +1489,7 @@ function renderTimersBanner(task) {
 }
 
 function renderQuestionBanner(task, disabled = false) {
+  questionDisabled = Boolean(disabled);
   const banner = $('#question-banner');
   const body = $('#question-banner-body');
   const titleEl = $('#question-banner-title');
@@ -1504,22 +1506,32 @@ function renderQuestionBanner(task, disabled = false) {
     return;
   }
   setVisible('#question-banner', true);
-  if (titleEl) titleEl.textContent = pq.title || 'Clarifying question';
-  if (submitBtn) submitBtn.disabled = Boolean(disabled || questionBusy);
-  if (skipBtn) skipBtn.disabled = Boolean(disabled || questionBusy);
-  if (renderedQuestionId === pq.id) return;
-  renderedQuestionId = pq.id;
+  if (titleEl) titleEl.textContent = pq.title || 'Your choice';
+  const updateControls = () => {
+    const items = [...body.querySelectorAll('.question-item')];
+    const complete = items.length === pq.questions.length && items.every(item =>
+      item.querySelector('input:checked') || item.querySelector('.question-other-input')?.value.trim());
+    if (submitBtn) submitBtn.disabled = Boolean(questionDisabled || questionBusy || !complete);
+    if (skipBtn) skipBtn.disabled = Boolean(questionDisabled || questionBusy);
+    items.forEach(item => { item.disabled = Boolean(questionDisabled || questionBusy); });
+    banner.setAttribute('aria-busy', String(questionBusy));
+  };
+  updateControls();
+  const questionKey = `${task.id}:${pq.id}`;
+  if (renderedQuestionId === questionKey) return;
+  renderedQuestionId = questionKey;
   body.innerHTML = pq.questions.map((q, qi) => {
     const inputType = q.multiSelect ? 'checkbox' : 'radio';
     const name = `ui-ask-${escapeHTML(pq.id)}-${qi}`;
-    const opts = (q.options || []).map((opt, oi) =>
-      `<label class="question-option"><input type="${inputType}" name="${name}" value="${escapeHTML(opt)}"${!q.multiSelect && oi === 0 ? ' checked' : ''}><span>${escapeHTML(opt)}</span></label>`
+    const opts = (q.options || []).map(opt =>
+      `<label class="question-option"><input type="${inputType}" name="${name}" value="${escapeHTML(opt)}"><span>${escapeHTML(opt)}</span></label>`
     ).join('');
-    return `<div class="question-item" data-question-id="${escapeHTML(q.id || `q${qi + 1}`)}" data-question-text="${escapeHTML(q.question || '')}">`
-      + `<p class="question-prompt">${escapeHTML(q.question || '')}</p>`
+    return `<fieldset class="question-item" data-question-id="${escapeHTML(q.id || `q${qi + 1}`)}" data-question-text="${escapeHTML(q.question || '')}">`
+      + `<legend class="question-prompt">${escapeHTML(q.question || '')}</legend>`
+      + `<p class="question-hint">${q.multiSelect ? 'Choose one or more, or add your own.' : 'Choose one, or enter your own answer.'}</p>`
       + `<div class="question-options">${opts}</div>`
-      + `<input type="text" class="question-other-input" placeholder="Other (optional)..." aria-label="Other answer">`
-      + `</div>`;
+      + `<input type="text" class="question-other-input" maxlength="1000" placeholder="Your own answer…" aria-label="Custom answer for ${escapeHTML(q.question || 'this question')}">`
+      + `</fieldset>`;
   }).join('');
 
   body.querySelectorAll('.question-item').forEach(item => {
@@ -1528,12 +1540,20 @@ function renderQuestionBanner(task, disabled = false) {
     if (otherInput && radios.length) {
       otherInput.addEventListener('input', () => {
         if (otherInput.value.trim()) radios.forEach(r => { r.checked = false; });
+        updateControls();
       });
     }
+    radios.forEach(radio => radio.addEventListener('change', () => {
+      if (radio.checked && otherInput) otherInput.value = '';
+      updateControls();
+    }));
+    item.addEventListener('input', updateControls);
+    item.addEventListener('change', updateControls);
   });
+  updateControls();
 
   const submitAnswers = async (skipped = false) => {
-    if (questionBusy || !task?.id) return;
+    if (questionBusy || !task?.id || (skipped ? skipBtn?.disabled : submitBtn?.disabled)) return;
     questionBusy = true;
     renderQuestionBanner(task, true);
     try {
