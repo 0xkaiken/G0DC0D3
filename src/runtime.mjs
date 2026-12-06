@@ -38,7 +38,7 @@ import {
 import { discoverHooks, runLifecycleHooks } from './hooks.mjs';
 import { AUTO_COMPACT_MIN_CALL_GAP, AUTO_COMPACT_MIN_NEW_SUBSTANTIVE, AUTO_COMPACT_UTILIZATION_THRESHOLD, COMPACTION_KEEP_TAIL_EVENTS, COMPACTION_SUBSTANTIVE_EVENTS, resolveContextByteLimit } from './compaction.mjs';
 import { hasEnabledMcpServersSync } from './mcp-registry.mjs';
-import { defaultPolicy, effectiveTurnTimeoutMs, normalizePolicy, normalizeExecution, normalizeChecks, normalizePersona, EFFORT_LEVELS, normalizeEffort, extractFileWrites, formatTranscript, extractFileMentions, buildContext } from './context-builder.mjs';
+import { defaultPolicy, effectiveTurnTimeoutMs, normalizePolicy, normalizeExecution, normalizeChecks, normalizePersona, EFFORT_LEVELS, normalizeEffort, normalizeContextMode, extractFileWrites, formatTranscript, extractFileMentions, buildContext } from './context-builder.mjs';
 import { OutboundAuditLog, checkProviderPrivacyAllowed, environmentSecrets } from './privacy.mjs';
 import { active, terminal, turnFinished, reconcileTodosForStatus, catalogWaitKey, fault, taskSnapshot, validateAttachments, messageCharLimit, checkMessageLimit, withFollowups } from './runtime-helpers.mjs';
 import { attachRuntimeMixin } from './runtime-helpers.mjs';
@@ -282,6 +282,7 @@ export class Runtime {
       initialSnapshot: initial, failures: {}, contractVersion: 1,
       execution: normalizeExecution(input.execution), executionSource: input.execution ? 'session' : 'default', checks: normalizeChecks(input.checks), checksContractVersion: 1, persona: normalizePersona(input.persona),
       effort: normalizeEffort(input.effort),
+      contextMode: normalizeContextMode(input.contextMode),
       ...(answerRace ? {answerRace} : {}),
       generation: sanitizedGen.generation,
       planMode: Boolean(input.planMode),
@@ -308,9 +309,54 @@ export class Runtime {
   async snapshotTask(id) { return taskSnapshot(this.getTask(id).workspace); }
   _memoriesForTask(task, { trackAccess = false } = {}) {
     if (!task || task.fixtureId || task.crewMember) return [];
+    if (task.contextMode === 'clean') return [];
     if (this.getPrivacy().settings?.ephemeralSession === true) return [];
     try { return this.memory.relevantForTask(task, { limit: 6, maxChars: 1800, trackAccess }); }
     catch { return []; }
+  }
+  _unifiedContextForTask(task) {
+    if (!task || task.fixtureId || task.crewMember) return null;
+    if (task.contextMode === 'clean') return null;
+    if (this.getPrivacy().settings?.ephemeralSession === true) return null;
+    try {
+      const summaries = this.store.listTaskSummaries ? this.store.listTaskSummaries() : [];
+      const activeProjects = [];
+      const seenProjects = new Set();
+      const recentConversations = [];
+      const nowMs = Date.now();
+      const formatAge = (iso) => {
+        const ms = Date.parse(String(iso || ''));
+        if (!Number.isFinite(ms)) return '';
+        const diffMin = Math.max(0, Math.round((nowMs - ms) / 60000));
+        if (diffMin < 60) return diffMin <= 1 ? 'just now' : `${diffMin}m ago`;
+        const diffHr = Math.round(diffMin / 60);
+        if (diffHr < 24) return `${diffHr}h ago`;
+        const diffDay = Math.round(diffHr / 24);
+        return diffDay === 1 ? 'yesterday' : `${diffDay}d ago`;
+      };
+      for (const s of summaries) {
+        if (!s || s.id === task.id || s.crewMember || s.fixtureId || s.contextMode === 'clean') continue;
+        if (s.sourcePath && activeProjects.length < 4) {
+          const base = String(s.sourcePath).split(/[\\/]+/).filter(Boolean).pop() || '';
+          const key = base.toLowerCase();
+          if (base && !seenProjects.has(key)) {
+            seenProjects.add(key);
+            activeProjects.push(base);
+          }
+        }
+        if (recentConversations.length < 5 && typeof s.title === 'string' && s.title.trim()) {
+          recentConversations.push({
+            title: s.title.trim().slice(0, 80),
+            age: formatAge(s.updatedAt || s.createdAt),
+          });
+        }
+        if (activeProjects.length >= 4 && recentConversations.length >= 5) break;
+      }
+      if (!activeProjects.length && !recentConversations.length) return null;
+      return { activeProjects, recentConversations };
+    } catch {
+      return null;
+    }
   }
   autoLearnFromTask(id) {
     if (this.closed) return { learned: 0, titles: [] };
@@ -318,6 +364,7 @@ export class Runtime {
     if (privacy.ephemeralSession === true) return { learned: 0, titles: [], skipped: 'ephemeral' };
     const task = this.getTask(id);
     if (!task || task.fixtureId || task.crewMember || task.status !== 'completed') return { learned: 0, titles: [] };
+    if (task.contextMode === 'clean') return { learned: 0, titles: [], skipped: 'clean_slate' };
     const events = this.getEvents(id);
     const items = extractEpisodicMemories(task, events, { extraSecrets: this.outboundSecrets?.() });
     if (!items.length) return { learned: 0, titles: [] };
@@ -409,8 +456,9 @@ export class Runtime {
       totalHistoryCount: task.eventSeq,
       files: snapshot.files,
       snapshotHash: snapshot.snapshotHash,
-      learning: this.getLearning(),
+      learning: task.contextMode === 'clean' ? null : this.getLearning(),
       memories: this._memoriesForTask(task, { trackAccess: trackMemoryAccess }),
+      unifiedContext: this._unifiedContextForTask(task),
       transparency: task.fixtureId ? null : this.getTransparencyConfig(),
       hasEnabledMcpServers: hasEnabledMcpServersSync(this.store?.dataDir),
     });
@@ -478,6 +526,7 @@ export class Runtime {
   }
   _recordHyperTunerSignal(taskId, signal) {
     if (this.getPrivacy().settings.ephemeralSession) return;
+    try { if (this.getTask(taskId)?.contextMode === 'clean') return; } catch {}
     const last = this._lastHyperTuner.get(taskId);
     if (!last?.profileId) return;
     const state = this._getHyperTunerRaw();

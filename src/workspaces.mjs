@@ -15,8 +15,8 @@ import {
 
 /** Start a conversation without importing or granting access to a project. */
 export async function createConversationTask(runtime, dataDir, input = {}) {
-  if (Object.keys(input).some(key => !['objective', 'title', 'providerIds', 'persona', 'effort', 'policy', 'answerRace', 'ultraplinian', 'generation', 'planMode', 'permissionRules', 'attachments'].includes(key)))
-    throw Object.assign(new Error('Conversations accept objective, title, providerIds, persona, effort, policy, generation, planMode, permissionRules, attachments, ultraplinian and an optional answer race.'), { code: 'INVALID_CONVERSATION' });
+  if (Object.keys(input).some(key => !['objective', 'title', 'providerIds', 'persona', 'effort', 'contextMode', 'policy', 'answerRace', 'ultraplinian', 'generation', 'planMode', 'permissionRules', 'attachments'].includes(key)))
+    throw Object.assign(new Error('Conversations accept objective, title, providerIds, persona, effort, contextMode, policy, generation, planMode, permissionRules, attachments, ultraplinian and an optional answer race.'), { code: 'INVALID_CONVERSATION' });
   const objectiveLimit = typeof input.objective === 'string' && input.objective.includes('<attached_file ') ? 500000 : 250000;
   if (typeof input.objective !== 'string' || !input.objective.trim() || input.objective.length > objectiveLimit)
     throw Object.assign(new Error(`A message of 1–${objectiveLimit} characters is required.`), { code: 'INVALID_CONVERSATION' });
@@ -33,7 +33,7 @@ export async function createConversationTask(runtime, dataDir, input = {}) {
   try {
     return await runtime.createTask({
       title: input.title, objective: input.objective, workspace, workspaceKind: 'conversation',
-      providers: providerIds, persona: input.persona, ...(input.effort !== undefined ? { effort: input.effort } : {}), answerRace: input.answerRace, generation: input.generation, policy: { requestTimeoutMs: 600000, ...input.policy },
+      providers: providerIds, persona: input.persona, ...(input.effort !== undefined ? { effort: input.effort } : {}), ...(input.contextMode !== undefined ? { contextMode: input.contextMode } : {}), answerRace: input.answerRace, generation: input.generation, policy: { requestTimeoutMs: 600000, ...input.policy },
       execution: { enabled: false, network: false }, checks: [], acceptance: { mode: 'owner' }, planMode: Boolean(input.planMode),
       ...(input.permissionRules !== undefined ? { permissionRules: input.permissionRules } : {}),
       ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
@@ -330,6 +330,7 @@ export async function createLiveWorkspaceTask(runtime, _dataDir, input = {}) {
     checks: input.checks,
     persona: input.persona,
     ...(input.effort !== undefined ? { effort: input.effort } : {}),
+    ...(input.contextMode !== undefined ? { contextMode: input.contextMode } : {}),
     planMode: Boolean(input.planMode),
     ...(input.permissionRules !== undefined ? { permissionRules: input.permissionRules } : {}),
     ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
@@ -385,7 +386,7 @@ export async function createImportedTask(runtime,dataDir,input) {
     const extraDirectories = await resolveInitialExtraDirectories(runtime, workspace, input.extraDirectories);
     const gitInfo = await detectGitUndoInfo(capture.sourcePath, 'copy');
     const manifest={...capture,files:capture.files.map(({content,...file})=>file)};
-    const task=await runtime.createTask({title:input.title||path.basename(capture.sourcePath),objective:input.objective,workspace,workspaceMode:'copy',workspaceGitInfo:gitInfo,extraDirectories,providers:providerIds,policy:input.policy,execution:input.execution,checks:input.checks,persona:input.persona,...(input.effort !== undefined ? { effort: input.effort } : {}),planMode:Boolean(input.planMode),
+    const task=await runtime.createTask({title:input.title||path.basename(capture.sourcePath),objective:input.objective,workspace,workspaceMode:'copy',workspaceGitInfo:gitInfo,extraDirectories,providers:providerIds,policy:input.policy,execution:input.execution,checks:input.checks,persona:input.persona,...(input.effort !== undefined ? { effort: input.effort } : {}),...(input.contextMode !== undefined ? { contextMode: input.contextMode } : {}),planMode:Boolean(input.planMode),
       ...(input.permissionRules !== undefined ? { permissionRules: input.permissionRules } : {}),
       ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
       ...(input.ultraplinian ? { ultraplinian: true } : {}),

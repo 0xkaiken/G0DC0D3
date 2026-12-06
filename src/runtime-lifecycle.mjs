@@ -169,6 +169,7 @@ export class RuntimeLifecycleMixin {
         checks: structuredClone(source.checks || []),
         persona: source.persona,
         effort: source.effort || 'medium',
+        contextMode: source.contextMode || 'unified',
         generation: structuredClone(source.generation || {}),
         answerRace: structuredClone(source.answerRace || null),
         planMode: Boolean(source.planMode),
@@ -485,6 +486,20 @@ export class RuntimeLifecycleMixin {
       if (current.blocker?.code === 'PLAN_READY' && !enabled) current.blocker = null;
       return current;
     }, 'task.plan_mode', { planMode: enabled, source: 'owner' });
+  }
+  setContextMode(id, mode) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const normalized = String(mode || '').trim().toLowerCase();
+    if (normalized !== 'unified' && normalized !== 'clean') {
+      throw fault('INVALID_TASK', 'contextMode must be "unified" or "clean".');
+    }
+    const task = this._assertOwnerSettingsIdle(id);
+    if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot change context mode.');
+    return this.store.updateTask(id, current => {
+      current.contextMode = normalized;
+      current.epoch += 1;
+      return current;
+    }, 'task.context_mode', { contextMode: normalized, source: 'owner' });
   }
   async listCheckpoints(id, { limit = 25 } = {}) {
     const task = this.getTask(id);

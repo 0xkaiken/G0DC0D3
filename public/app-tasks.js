@@ -1672,6 +1672,7 @@ async function startConversation(raw, message = raw.trim()) {
           providerIds,
           persona: preferences.persona || 'plinian',
           effort: draftEffort,
+          contextMode: draftContextMode,
           planMode: draftPlanMode,
           policy: RecoveryUI.policy(null),
           execution: { enabled: Boolean(state.executionAvailable && preferences.executionEnabled === true), network: false, timeoutMs: 30000 },
@@ -1694,7 +1695,7 @@ async function startConversation(raw, message = raw.trim()) {
       await refresh();
       return;
     }
-    const { task } = await api('/api/conversations', { method: 'POST', body: JSON.stringify({ objective: message, providerIds, generation: generationDefaults(), answerRace:preferences.answerRace || null, ultraplinian: Boolean(preferences.answerRace), persona: preferences.persona || 'plinian', effort: draftEffort, policy: RecoveryUI.policy(null), planMode: Boolean(attached) ? draftPlanMode : false, ...(composerAttachments.length ? { attachments: composerAttachments.slice(0, 4) } : {}) }) });
+    const { task } = await api('/api/conversations', { method: 'POST', body: JSON.stringify({ objective: message, providerIds, generation: generationDefaults(), answerRace:preferences.answerRace || null, ultraplinian: Boolean(preferences.answerRace), persona: preferences.persona || 'plinian', effort: draftEffort, contextMode: draftContextMode, policy: RecoveryUI.policy(null), planMode: Boolean(attached) ? draftPlanMode : false, ...(composerAttachments.length ? { attachments: composerAttachments.slice(0, 4) } : {}) }) });
     createdId = task.id;
     if (attached && attached.mode === 'worktree') {
       try {

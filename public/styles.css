@@ -1223,6 +1223,34 @@ body.is-loops-view .composer-dock {
 }
 .loops-start-btn {
   margin-left: auto;
+  position: relative;
+  border: 1px solid color-mix(in srgb, var(--signal) 55%, var(--violet) 45%);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--signal) 88%, var(--violet) 12%), color-mix(in srgb, var(--signal) 68%, var(--violet) 32%));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--signal) 22%, transparent);
+  transition: transform .2s cubic-bezier(.22, 1, .36, 1), box-shadow .24s ease, filter .2s ease, border-color .2s ease;
+}
+.loops-start-btn:hover:not(:disabled),
+.loops-start-btn:focus-visible:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.1);
+  border-color: color-mix(in srgb, var(--signal) 70%, white 30%);
+  box-shadow:
+    0 8px 24px -6px color-mix(in srgb, var(--signal) 58%, transparent),
+    0 0 18px -4px color-mix(in srgb, var(--violet) 48%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--signal) 50%, white 20%);
+}
+.loops-start-btn:active:not(:disabled) {
+  transform: translateY(0);
+  filter: brightness(1.02);
+}
+@media (prefers-reduced-motion: reduce) {
+  .loops-start-btn { transition: box-shadow .15s ease, filter .15s ease; }
+  .loops-start-btn:hover:not(:disabled) { transform: none; }
+}
+.composer-option.context-mode-switch.is-clean-slate {
+  color: var(--amber, var(--signal));
+  border-color: color-mix(in srgb, var(--amber, var(--signal)) 42%, var(--line));
+  background: color-mix(in srgb, var(--amber, var(--signal)) 12%, transparent);
 }
 .loops-mini-btn {
   font-size: 12px;
