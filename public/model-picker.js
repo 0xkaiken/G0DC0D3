@@ -271,8 +271,8 @@ try { const saved = JSON.parse(localStorage.getItem('g0dc0d3.recentModels') || '
 function modelSelectionLock(task) {
   if (!task) return '';
   if (isCrewBusy(task)) return 'Finish or dismiss the crew to change models.';
-  if (task.draining) return 'Workspace work is still settling; try again in a moment.';
-  if (TERMINAL.has(task.status) && !(task.workspaceKind === 'conversation' && ['answered', 'imported'].includes(task.completionKind))) return 'Send a follow-up to continue this task before changing models.';
+  if (task.draining && !ACTIVE.has(task.status)) return 'Workspace work is still settling; try again in a moment.';
+  if (task.status === 'cancelled') return 'Cancelled tasks cannot change models.';
   return '';
 }
 
@@ -630,11 +630,16 @@ function renderModelPicker() {
   setText('#model-picker-scope', `${task ? 'This chat' : 'New chats'} · ${prioMode === 'godmode' ? '✦ GODMODƎ' : '◈ Regular'}`);
   setText('#model-picker-count', pickerLoading ? 'Loading…' : `${totalMatches} ${totalMatches === 1 ? 'model' : 'models'}`);
   const race = task ? task.answerRace : RecoveryUI.preferences().answerRace;
+  const completedCoding = Boolean(task && task.status === 'completed' && !(task.workspaceKind === 'conversation' && ['answered', 'imported'].includes(task.completionKind)));
   const activeNote = isTaskActive
     ? (pendingNext
         ? `Queued for your next message: ${providerById(pendingNext)?.label || pendingNext}. Current turn finishes on ${providerById(task.providerId)?.label || task.providerId}.`
         : 'Response in progress — pick a model for your next message.')
-    : null;
+    : completedCoding
+      ? (pendingNext
+          ? `Queued for your next follow-up: ${providerById(pendingNext)?.label || pendingNext}.`
+          : 'Pick a model to queue for your next follow-up.')
+      : null;
   const noteText = lock || activeNote || (race ? 'Ultra-Plinian is on · fallback model when race is off.' : '');
   const noteEl = $('#model-picker-note');
   if (noteEl) {
@@ -824,11 +829,11 @@ async function selectModel(id, {scope = pickerScope, backup} = {}) {
     let queuedNext = false;
     let keptActive = false;
     if (task) {
-      const wasActive = ACTIVE.has(task.status);
+      const wasQueuedState = ACTIVE.has(task.status) || (task.status === 'completed' && !(task.workspaceKind === 'conversation' && ['answered', 'imported'].includes(task.completionKind)));
       const response = await api(`/api/tasks/${encodeURIComponent(scope)}/providers`, {method:'PATCH', body:JSON.stringify({providerIds})});
       if (selectedId === scope && selectedData) { routeDirty = false; renderSelected({...selectedData,task:response.task},true); }
-      queuedNext = wasActive && Boolean(response.task?.pendingProviders?.length);
-      keptActive = wasActive && !queuedNext;
+      queuedNext = Boolean(response.task?.pendingProviders?.length);
+      keptActive = wasQueuedState && !queuedNext;
     } else {
       preferredProvider = id;
       preferredVeniceBackup = catalogId(id) ? {primary:id,id:providerIds[1] || null} : null;

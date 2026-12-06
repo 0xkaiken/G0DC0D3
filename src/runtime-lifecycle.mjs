@@ -1002,10 +1002,11 @@ export class RuntimeLifecycleMixin {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     this.crew.assertIdle(id);
     const task = this.getTask(id);
-    if (this.broker.locks.has(id)) throw fault('RUN_DRAINING', 'Workspace work is still settling; retry provider selection shortly.');
     const isActive = active.has(task.status) || this.runs.has(id);
+    if (!isActive && this.broker.locks.has(id)) throw fault('RUN_DRAINING', 'Workspace work is still settling; retry provider selection shortly.');
     const answered = task.workspaceKind === 'conversation' && task.status === 'completed' && ['answered', 'imported'].includes(task.completionKind);
-    if (!isActive && !answered && !['queued', 'paused', 'blocked', 'waiting_input', 'paused_budget', 'failed'].includes(task.status)) throw fault('TASK_TERMINAL', 'Providers can only change on an unfinished, idle task or an answered conversation.');
+    const completedCoding = task.status === 'completed' && !answered;
+    if (!isActive && !answered && !completedCoding && !['queued', 'paused', 'blocked', 'waiting_input', 'paused_budget', 'failed'].includes(task.status)) throw fault('TASK_TERMINAL', 'Providers can only change on an unfinished, idle task or a completed conversation.');
     this.validateCatalogRoute(providerIds, task.workspaceKind);
     if (!Array.isArray(providerIds) || providerIds.length < 1 || providerIds.length > 10 || providerIds.some(providerId => typeof providerId !== 'string' || !this.selectedProvider(providerId, task.workspaceKind))) throw fault('INVALID_PROVIDER', 'Select 1–10 configured provider IDs.');
     if (task.workspaceKind === 'conversation' && providerIds.some(providerId => { const provider = this.selectedProvider(providerId, task.workspaceKind); return !provider.kind || provider.kind === 'scripted' || provider.available === false; })) throw fault('LIVE_PROVIDER_REQUIRED', 'Conversations require configured live models.');
@@ -1013,7 +1014,7 @@ export class RuntimeLifecycleMixin {
     const selectedProviders = selected.map(pid => this.selectedProvider(pid, task.workspaceKind)).filter(Boolean);
     const sanitizedGen = sanitizeParametersForProviders(selectedProviders, task.generation || {});
     const genChanged = sanitizedGen.deactivated.length > 0 || sanitizedGen.adjusted.length > 0;
-    if (isActive) {
+    if (isActive || completedCoding) {
       const sameAsCurrent = selected[0] === task.providerId
         && Array.isArray(task.providers)
         && selected.length === task.providers.length
