@@ -560,6 +560,9 @@
   function renderCloudModelRow() {
     if (localOnly) return '';
     const live = orderedCloudProviders();
+    if (selectedCloudProviderId && !live.some(p => p.id === selectedCloudProviderId)) {
+      selectedCloudProviderId = '';
+    }
     const defaultTop = live[0];
     const autoLabel = defaultTop
       ? `Default (${defaultTop.label || defaultTop.id})`
@@ -892,12 +895,14 @@
     const schedCount = overview?.schedules?.length || 0;
     const nsCount = overview?.northstar?.length || 0;
 
-    // Preserve active textarea draft, scrollTop, and focused control across re-renders
+    // Preserve active textarea draft, scrollTop, open disclosures, and focused control across re-renders
     const existingGoal = document.getElementById('loops-dream-goal');
     if (existingGoal) goalDraft = existingGoal.value;
     const prevViewScroll = view.scrollTop || 0;
     const prevBodyScroll = view.querySelector('.loops-body')?.scrollTop || 0;
     const prevReportScroll = view.querySelector('.loops-report-pre')?.scrollTop || 0;
+    const prevMoreModelsOpen = Boolean(view.querySelector('.loops-more-models')?.open);
+    const prevRecsOpen = Boolean(view.querySelector('.loops-rec-disclosure')?.open);
     let restoreFocusSelector = '';
     const activeEl = document.activeElement;
     if (activeEl && view.contains(activeEl)) {
@@ -948,6 +953,14 @@
     if (newBody && prevBodyScroll > 0) newBody.scrollTop = prevBodyScroll;
     const newReport = view.querySelector('.loops-report-pre');
     if (newReport && prevReportScroll > 0) newReport.scrollTop = prevReportScroll;
+    if (prevMoreModelsOpen) {
+      const moreEl = view.querySelector('.loops-more-models');
+      if (moreEl) moreEl.open = true;
+    }
+    if (prevRecsOpen) {
+      const recEl = view.querySelector('.loops-rec-disclosure');
+      if (recEl) recEl.open = true;
+    }
     if (restoreFocusSelector) {
       view.querySelector(restoreFocusSelector)?.focus({ preventScroll: true });
     }

@@ -598,18 +598,19 @@ function askModelAboutOverwatch({ reportIdx = null, findingIdx = null, alertIdx 
   const history = Array.isArray(ow?.history) ? ow.history : (ow?.lastReport ? [ow.lastReport] : []);
   const alerts = Array.isArray(ow?.activeAlerts) ? ow.activeAlerts : [];
   let prompt = '';
-  if (alertIdx !== null && alerts[alertIdx]) {
+  if (Number.isInteger(alertIdx) && alerts[alertIdx]) {
     prompt = buildOverwatchAskPrompt({ alert: alerts[alertIdx] });
-  } else if (reportIdx !== null && history[reportIdx]) {
+  } else if (Number.isInteger(reportIdx) && history[reportIdx]) {
     const report = history[reportIdx];
     markOverwatchReportSeen(report);
-    const finding = findingIdx !== null && Array.isArray(report.findings) ? report.findings[findingIdx] : null;
+    const finding = Number.isInteger(findingIdx) && Array.isArray(report.findings) ? report.findings[findingIdx] : null;
     prompt = buildOverwatchAskPrompt({ report, finding });
   }
   if (!prompt) return;
   toggleOverseerPopover(false);
   const settingsDlg = $('#settings-dialog');
   if (settingsDlg?.open) settingsDlg.close();
+  window.G0DSplitView?.close?.();
   if (typeof newConversation === 'function') newConversation();
   const input = $('#composer-input');
   if (input) {
