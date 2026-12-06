@@ -2090,12 +2090,95 @@ body.is-loops-view .composer-dock {
   flex-wrap: wrap;
   margin-top: 2px;
 }
+.loops-step-actions .loops-mini-btn {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .loops-custom-url-row {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: 6px;
-  max-width: 440px;
+  width: 100%;
+}
+.loops-more-models {
+  border: 1px solid var(--line-subtle);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel-soft) 55%, transparent);
+  overflow: hidden;
+}
+.loops-more-models > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.loops-more-models > summary::-webkit-details-marker {
+  display: none;
+}
+.loops-more-models > summary > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.loops-more-models > summary > span:first-child::before {
+  content: '▸';
+  color: var(--muted);
+  transition: transform .15s ease;
+}
+.loops-more-models[open] > summary > span:first-child::before {
+  transform: rotate(90deg);
+}
+.loops-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--line-subtle);
+}
+.loops-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+.loops-drawer-section:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.loops-drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.loops-drawer-head strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.loops-rec-disclosure > summary {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 2px 0;
+  user-select: none;
+}
+.loops-rec-disclosure[open] > summary {
+  margin-bottom: 10px;
+  color: var(--text);
 }
 .loops-custom-url-input {
   flex: 1 1 auto;

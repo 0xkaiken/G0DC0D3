@@ -257,6 +257,26 @@
     }
   }
 
+  function formatLocalModelDisplay(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    const hfMatch = s.match(/models--([^/]+)--([^/]+)(?:\/snapshots\/[^/]+)?$/);
+    if (hfMatch) return `${hfMatch[1]}/${hfMatch[2]}`;
+    if (s.startsWith('/') || /^[A-Za-z]:\\/.test(s)) {
+      const parts = s.split(/[\\/]+/).filter(Boolean);
+      return parts[parts.length - 1] || s;
+    }
+    return s;
+  }
+
+  function formatReadyProviderLabel(p) {
+    const label = String(p?.label || '').trim();
+    const model = formatLocalModelDisplay(p?.model || p?.id || '');
+    if (!label) return model || p?.id || 'Local model';
+    if (!model || label.toLowerCase().includes(model.toLowerCase())) return label;
+    return `${label} (${model})`;
+  }
+
   function renderLocalHardwareCard() {
     if (!localOnly) return '';
     if (hardwareLoading && !hardwareInfo) {
@@ -284,15 +304,58 @@
     const engine = hardwareInfo?.localEngine || null;
     const ggufModels = engine?.ggufModels || [];
     const directEngineLimitGb = engine?.limits?.maxModelSizeGb;
-    const directGpuHtml = ggufModels.length > 0 || engine?.running ? `
-      <div class="loops-direct-gpu">
-        <div class="loops-setup-head">
+
+    const renderDiscoveredPicker = (models, buttonVariant = 'button-secondary') => {
+      if (!models.length) return '';
+      const loadedModels = models.filter(m => m.loaded).slice(0, 3);
+      const quickButtons = loadedModels.length > 0 ? `
+        <div class="loops-step-actions">
+          ${loadedModels.map(m => `
+            <button type="button" class="button ${buttonVariant} loops-mini-btn" data-loops-connect-model="${esc(m.model)}" data-loops-connect-url="${esc(m.baseUrl)}" data-loops-connect-stack="${esc(m.stackId)}" data-loops-connect-name="${esc(m.stackName)}" title="${esc(m.model)}" ${connectingModel ? 'disabled' : ''}>
+              ${connectingModel === m.model ? 'Connecting…' : `Connect ${esc(formatLocalModelDisplay(m.model))} · Loaded`}
+            </button>
+          `).join('')}
+        </div>
+      ` : '';
+      const selectRow = `
+        <div class="loops-custom-url-row">
+          <select id="loops-discovered-select" class="loops-custom-url-input" aria-label="Discovered local server models">
+            ${models.map((m, idx) => `<option value="${idx}">${esc(formatLocalModelDisplay(m.model))}${m.loaded ? ' · Loaded' : ''} (${esc(m.stackName)})</option>`).join('')}
+          </select>
+          <button type="button" class="button ${buttonVariant} loops-mini-btn" data-loops-action="connect-discovered-select" ${connectingModel ? 'disabled' : ''}>${connectingModel ? 'Connecting…' : 'Connect'}</button>
+        </div>
+      `;
+      return `${quickButtons}${selectRow}`;
+    };
+
+    const customEndpointScannerHtml = `
+      <div class="loops-custom-url-row">
+        <input type="text" id="loops-custom-local-url" class="loops-custom-url-input" placeholder="Scan any local or LAN URL (e.g. 127.0.0.1:8080, :8081 MLX, :8000 vLLM)" value="${esc(customLocalUrlDraft)}" aria-label="Custom local or OpenAI-compatible server URL">
+        <button type="button" class="button button-secondary loops-mini-btn" data-loops-action="scan-custom-url">Scan URL</button>
+      </div>
+    `;
+
+    const directGpuSectionHtml = engine?.enabled === false ? `
+      <div class="loops-drawer-section">
+        <div class="loops-drawer-head">
           <div>
-            <strong>⚡ Direct Local GPU · GGUF Only</strong>
-            <p class="loops-hw-sub">Found ${ggufModels.length} local GGUF model${ggufModels.length === 1 ? '' : 's'} (safetensors/MLX servers appear under Active Local Model below). One model at a time · ${esc(directEngineLimitGb ?? 'bounded')} GB limit.</p>
+            <strong>Direct Local GPU (GGUF)</strong>
+            <p class="loops-hw-sub">Disabled — built-in GGUF scanning and loading are off.</p>
           </div>
-          ${engine?.running ? '<button type="button" class="button button-quiet loops-mini-btn" data-loops-action="stop-local-engine">Unload GPU</button>' : ''}
-          <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="toggle-local-engine">Disable direct loading</button>
+          <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="toggle-local-engine">Enable</button>
+        </div>
+      </div>
+    ` : (ggufModels.length > 0 || engine?.running) ? `
+      <div class="loops-drawer-section">
+        <div class="loops-drawer-head">
+          <div>
+            <strong>Direct Local GPU (GGUF)</strong>
+            <p class="loops-hw-sub">${ggufModels.length} GGUF file${ggufModels.length === 1 ? '' : 's'} found · ${esc(directEngineLimitGb ?? 'bounded')} GB limit</p>
+          </div>
+          <div class="loops-step-actions">
+            ${engine?.running ? '<button type="button" class="button button-quiet loops-mini-btn" data-loops-action="stop-local-engine">Unload GPU</button>' : ''}
+            <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="toggle-local-engine">Disable</button>
+          </div>
         </div>
         <div class="loops-gguf-list">
           ${ggufModels.slice(0, 6).map(m => {
@@ -305,12 +368,12 @@
                   <span class="loops-hw-sub">${m.sizeGb == null ? 'Size unavailable' : `${esc(m.sizeGb)} GB`} · ${m.source === 'lmstudio' ? 'LM Studio folder' : 'G0DM0D3 folder'}</span>
                 </div>
                 ${isLoaded
-                  ? '<span class="loops-pill is-ok">✓ Loaded on GPU</span>'
+                  ? '<span class="loops-pill is-ok">✓ Loaded</span>'
                   : m.unavailableReason
-                    ? `<span class="loops-pill" title="${esc(m.unavailableReason)}">Incomplete or invalid GGUF shards</span>`
+                    ? `<span class="loops-pill" title="${esc(m.unavailableReason)}">Incomplete shards</span>`
                     : m.withinResourceBudget === false
-                      ? `<span class="loops-pill">Exceeds ${esc(directEngineLimitGb ?? 'local')} GB file limit</span>`
-                      : `<button type="button" class="button button-primary loops-mini-btn" data-loops-load-gguf="${esc(m.filePath)}" ${loadingGgufPath ? 'disabled' : ''}>${isLoading ? 'Loading on GPU…' : '▶ Load on GPU'}</button>`}
+                      ? `<span class="loops-pill">Exceeds ${esc(directEngineLimitGb ?? 'local')} GB limit</span>`
+                      : `<button type="button" class="button button-secondary loops-mini-btn" data-loops-load-gguf="${esc(m.filePath)}" ${loadingGgufPath ? 'disabled' : ''}>${isLoading ? 'Loading…' : 'Load on GPU'}</button>`}
               </div>
             `;
           }).join('')}
@@ -318,55 +381,29 @@
       </div>
     ` : '';
 
-    const directEnginePolicyHtml = engine?.enabled === false ? `
-      <div class="loops-direct-gpu">
-        <div class="loops-setup-head">
-          <div>
-            <strong>Direct local model loading is off</strong>
-            <p class="loops-hw-sub">GGUF discovery, engine install, and model loading are disabled. Your separately configured local model providers are unaffected.</p>
+    const recsGridHtml = `
+      <div class="loops-rec-grid">
+        ${recs.map((m) => `
+          <div class="loops-rec-item ${m.topPick ? 'is-top-pick' : ''}">
+            <div class="loops-rec-top">
+              <strong class="loops-rec-name">${window.G0DModelIcons ? window.G0DModelIcons.svg(m.ollamaTag || m.id || m.label, { size: 14 }) : ''}<span>${esc(m.label)}</span></strong>
+              <span class="loops-rec-size">${esc(m.sizeGb)} GB</span>
+            </div>
+            <div class="loops-rec-badges">
+              ${m.topPick ? '<span class="loops-pill is-gold">★ Top Pick</span>' : ''}
+              ${m.ready ? `<span class="loops-pill is-ok">Ready${m.installedStack ? ` · ${esc(m.installedStack)}` : ''}</span>` : ''}
+            </div>
+            <p class="loops-rec-why">${esc(m.why)}</p>
+            <div class="loops-rec-foot">
+              ${m.ready && m.providerId
+                ? `<button type="button" class="button button-quiet loops-mini-btn" data-loops-select-provider="${esc(m.providerId)}">${selectedLocalProviderId === m.providerId ? '✓ Selected' : 'Use Model'}</button>`
+                : m.canApprovePull
+                  ? `<button type="button" class="button button-primary loops-mini-btn" data-loops-approve-pull="${esc(m.ollamaTag)}" ${pullingModel ? 'disabled' : ''}>${pullingModel === m.ollamaTag ? 'Pulling via Ollama…' : `Approve &amp; Load (${esc(m.sizeGb)} GB)`}</button>`
+                  : `<div class="loops-rec-cmd-row"><code class="loops-rec-cmd">${esc(m.launchHint)}</code><button type="button" class="button button-quiet loops-mini-btn" data-loops-copy="ollama pull ${esc(m.ollamaTag)}">Copy</button></div>`
+              }
+            </div>
           </div>
-          <button type="button" class="button button-secondary loops-mini-btn" data-loops-action="toggle-local-engine">Allow direct loading</button>
-        </div>
-      </div>
-    ` : !directGpuHtml ? `
-      <div class="loops-direct-gpu">
-        <div class="loops-setup-head">
-          <div>
-            <strong>Direct local model loading</strong>
-            <p class="loops-hw-sub">Add a GGUF model to an approved local model folder to use the built-in loader.</p>
-          </div>
-          <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="toggle-local-engine">Disable direct loading</button>
-        </div>
-      </div>
-    ` : '';
-
-    const renderDiscoveredPicker = (models, buttonVariant = 'button-secondary') => {
-      if (!models.length) return '';
-      const quickModels = models.slice(0, 6);
-      const extraSelect = models.length > 6 ? `
-        <div class="loops-custom-url-row">
-          <select id="loops-discovered-select" class="loops-custom-url-input" aria-label="All discovered local models">
-            ${models.map((m, idx) => `<option value="${idx}">${esc(m.model)}${m.loaded ? ' · Loaded' : ''} (${esc(m.stackName)})</option>`).join('')}
-          </select>
-          <button type="button" class="button ${buttonVariant} loops-mini-btn" data-loops-action="connect-discovered-select" ${connectingModel ? 'disabled' : ''}>${connectingModel ? 'Connecting…' : 'Connect'}</button>
-        </div>
-      ` : '';
-      return `
-        <div class="loops-step-actions">
-          ${quickModels.map(m => `
-            <button type="button" class="button ${buttonVariant} loops-mini-btn" data-loops-connect-model="${esc(m.model)}" data-loops-connect-url="${esc(m.baseUrl)}" data-loops-connect-stack="${esc(m.stackId)}" data-loops-connect-name="${esc(m.stackName)}" ${connectingModel ? 'disabled' : ''}>
-              ${connectingModel === m.model ? 'Connecting…' : `+ ${esc(m.model)}${m.loaded ? ' · Loaded' : ''} (${esc(m.stackName)})`}
-            </button>
-          `).join('')}
-        </div>
-        ${extraSelect}
-      `;
-    };
-
-    const customEndpointScannerHtml = `
-      <div class="loops-custom-url-row">
-        <input type="text" id="loops-custom-local-url" class="loops-custom-url-input" placeholder="Scan any local or LAN URL (e.g. 127.0.0.1:8080, :8081 MLX, :8000 vLLM, :1234)" value="${esc(customLocalUrlDraft)}" aria-label="Custom local or OpenAI-compatible server URL">
-        <button type="button" class="button button-secondary loops-mini-btn" data-loops-action="scan-custom-url">Scan URL</button>
+        `).join('')}
       </div>
     `;
 
@@ -374,21 +411,21 @@
       <div class="loops-setup-guide ${setupHighlight ? 'is-highlighted' : ''}" id="loops-local-setup">
         <div class="loops-setup-head">
           <div>
-            <strong>Set up $0 Local-Only Dreaming</strong>
-            <p class="loops-hw-sub">Auto-detects Ollama, LM Studio, MLX, llama.cpp, vLLM, SGLang, Jan, or any OpenAI-compatible endpoint.</p>
+            <strong>Connect a local model</strong>
+            <p class="loops-hw-sub">Auto-detects Ollama, LM Studio, MLX, llama.cpp, vLLM, SGLang, Jan, or any OpenAI-compatible URL.</p>
           </div>
-          <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="switch-hybrid">Use Hybrid Cloud instead</button>
+          <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="switch-hybrid">Use Hybrid Cloud</button>
         </div>
         <ol class="loops-setup-steps">
           <li class="loops-setup-step ${hasRunningStack ? 'is-done' : 'is-active'}">
             <span class="loops-step-num" aria-hidden="true">${hasRunningStack ? '✓' : '1'}</span>
             <div class="loops-step-body">
               <div class="loops-step-title">
-                <strong>${hasRunningStack ? `Local server detected (${stacks.map(s => esc(s.name)).join(', ')})` : 'Start any local server or scan a custom URL'}</strong>
+                <strong>${hasRunningStack ? `Local server detected (${stacks.map(s => esc(s.name)).join(', ')})` : 'Start any local server or scan a URL'}</strong>
               </div>
               ${!hasRunningStack ? `
                 <p class="loops-step-desc">
-                  Run <strong>MLX</strong> (<code>mlx_lm.server</code> / <code>mlx_vlm</code>), <strong>llama.cpp</strong>, <strong>vLLM</strong>, <strong>SGLang</strong>, <strong>Ollama</strong>, or <strong>LM Studio</strong> — or paste any OpenAI-compatible URL below.
+                  Run <strong>MLX</strong>, <strong>llama.cpp</strong>, <strong>vLLM</strong>, <strong>Ollama</strong>, or <strong>LM Studio</strong> — or scan a custom URL below.
                 </p>
                 <div class="loops-step-actions">
                   ${installedStacks.lmStudioInstalled
@@ -397,8 +434,8 @@
                   ${installedStacks.ollamaInstalled
                     ? `<button type="button" class="button ${installedStacks.lmStudioInstalled ? 'button-secondary' : 'button-primary'} loops-mini-btn" data-loops-start-stack="ollama" ${startingStack ? 'disabled' : ''}>${startingStack === 'ollama' ? 'Starting Ollama…' : '▶ Start Ollama'}</button>`
                     : ''}
-                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="refresh-hw">Rescan now</button>
-                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="open-local-settings">Manage in Settings…</button>
+                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="refresh-hw">Rescan</button>
+                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="open-local-settings">Settings…</button>
                 </div>
                 ${customEndpointScannerHtml}
               ` : ''}
@@ -408,42 +445,41 @@
             <span class="loops-step-num" aria-hidden="true">2</span>
             <div class="loops-step-body">
               <div class="loops-step-title">
-                <strong>${discoveredModels.length > 0 ? 'Connect a discovered local model' : 'Load or point to a local model'}</strong>
+                <strong>${discoveredModels.length > 0 ? 'Pick a discovered model' : 'Load or point to a model'}</strong>
               </div>
               ${discoveredModels.length > 0 ? `
-                <p class="loops-step-desc">Found ${discoveredModels.length} model${discoveredModels.length === 1 ? '' : 's'} ready on your local server${stacks.length > 1 ? 's' : ''} — connect in one click:</p>
+                <p class="loops-step-desc">Found ${discoveredModels.length} model${discoveredModels.length === 1 ? '' : 's'} on your local server${stacks.length > 1 ? 's' : ''}:</p>
                 ${renderDiscoveredPicker(discoveredModels, 'button-primary')}
               ` : lmStudioRunning && !ollamaRunning ? `
-                <p class="loops-step-desc">LM Studio’s server is running on port <code>1234</code>, but no model is loaded yet. Select a model at the top of LM Studio — we’ll detect it automatically.</p>
+                <p class="loops-step-desc">LM Studio’s server is running on port <code>1234</code>, but no model is loaded yet.</p>
                 <div class="loops-step-actions">
                   <button type="button" class="button button-secondary loops-mini-btn" data-loops-action="refresh-hw">Check Loaded Models</button>
-                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="open-local-settings">Custom Local Server…</button>
+                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="open-local-settings">Settings…</button>
                 </div>
               ` : hasRunningStack && topPick?.canApprovePull ? `
-                <p class="loops-step-desc">Pull our recommended Top Pick for your hardware directly via Ollama:</p>
+                <p class="loops-step-desc">Pull a recommended model via Ollama:</p>
                 <div class="loops-step-actions">
                   <button type="button" class="button button-primary loops-mini-btn" data-loops-approve-pull="${esc(topPick.ollamaTag)}" ${pullingModel ? 'disabled' : ''}>
                     ${pullingModel === topPick.ollamaTag ? `Pulling ${esc(topPick.label)}…` : `Approve &amp; Load ${esc(topPick.label)} (${esc(topPick.sizeGb)} GB)`}
                   </button>
-                  <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="open-local-settings">Custom Local Server…</button>
                 </div>
               ` : `
-                <p class="loops-step-desc">Once any local or OpenAI-compatible server is running, its models appear here for 1-click connect — or configure any endpoint in Settings.</p>
+                <p class="loops-step-desc">Once any local server is running, its models appear here — or configure an endpoint in Settings.</p>
                 <div class="loops-step-actions">
                   <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="open-local-settings">Open Local Models in Settings</button>
                 </div>
               `}
             </div>
           </li>
-          <li class="loops-setup-step is-pending">
-            <span class="loops-step-num" aria-hidden="true">3</span>
-            <div class="loops-step-body">
-              <div class="loops-step-title"><strong>Click ☾ Start Dreaming</strong></div>
-            </div>
-          </li>
         </ol>
       </div>
     ` : '';
+
+    const moreHintParts = [];
+    if (discoveredModels.length > 0) moreHintParts.push(`${discoveredModels.length} on server`);
+    if (ggufModels.length > 0) moreHintParts.push(`${ggufModels.length} GGUF`);
+    moreHintParts.push('Custom URL');
+    const moreSummaryHint = moreHintParts.join(' · ');
 
     return `
       <div class="loops-hw-card">
@@ -451,64 +487,61 @@
           <div>
             <strong>${esc(hw?.gpuName || 'Local Hardware')}</strong>
             <p class="loops-hw-sub">
-              ${hw ? `${esc(hw.totalRamGb)} GB RAM · ~${esc(hw.usableMemoryGb)} GB model budget · ${esc(hw.tierLabel)}${hw.freeDiskGb != null ? ` · ${esc(hw.freeDiskGb)} GB disk free` : ''}` : 'Local loopback compute only — zero cloud API spend.'}
+              ${hw ? `${esc(hw.totalRamGb)} GB RAM · ~${esc(hw.usableMemoryGb)} GB budget${hw.freeDiskGb != null ? ` · ${esc(hw.freeDiskGb)} GB free` : ''}${hw.supportsCaffeinate ? ' · Anti-Sleep' : ''}` : 'Local compute only — $0 cloud spend.'}
             </p>
           </div>
           <div class="loops-hw-badges">
-            <span class="loops-pill is-accent">$0 Local Only</span>
-            ${hasReadyModel ? '<span class="loops-pill is-ok">✓ Local Ready</span>' : ''}
-            ${hw?.supportsCaffeinate ? '<span class="loops-pill">Anti-Sleep</span>' : ''}
+            ${hasReadyModel ? '<span class="loops-pill is-ok">✓ Local Ready</span>' : '<span class="loops-pill is-accent">$0 Local Only</span>'}
             <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="refresh-hw">Rescan</button>
           </div>
         </div>
 
-        ${directEnginePolicyHtml}
-        ${directGpuHtml}
-
-        ${readyProviders.length > 0 ? `
+        ${hasReadyModel ? `
           <label class="loops-field">
             <span>Active Local Model</span>
             <select id="loops-local-provider-select">
-              ${readyProviders.map(p => `<option value="${esc(p.id)}" ${p.id === selectedLocalProviderId ? 'selected' : ''}>${esc(p.label)} (${esc(p.model)})</option>`).join('')}
+              ${readyProviders.map(p => `<option value="${esc(p.id)}" ${p.id === selectedLocalProviderId ? 'selected' : ''}>${esc(formatReadyProviderLabel(p))}</option>`).join('')}
             </select>
           </label>
-          ${discoveredModels.length > 0 ? `
-            <div class="loops-direct-gpu">
-              <div class="loops-setup-head">
-                <div>
-                  <strong>Discovered on Running Local Server${stacks.length > 1 ? 's' : ''}</strong>
-                  <p class="loops-hw-sub">Found ${discoveredModels.length} additional model${discoveredModels.length === 1 ? '' : 's'} across ${stacks.map(s => esc(s.name)).join(', ') || 'local endpoints'} — connect in one click:</p>
-                </div>
-              </div>
-              ${renderDiscoveredPicker(discoveredModels, 'button-secondary')}
-            </div>
-          ` : ''}
-          ${customEndpointScannerHtml}
-        ` : guidedSetupHtml}
 
-        <div class="loops-rec-grid">
-          ${recs.map((m) => `
-            <div class="loops-rec-item ${m.topPick ? 'is-top-pick' : ''}">
-              <div class="loops-rec-top">
-                <strong class="loops-rec-name">${window.G0DModelIcons ? window.G0DModelIcons.svg(m.ollamaTag || m.id || m.label, { size: 14 }) : ''}<span>${esc(m.label)}</span></strong>
-                <span class="loops-rec-size">${esc(m.sizeGb)} GB</span>
+          <details class="loops-more-models">
+            <summary>
+              <span>Add or switch local model</span>
+              <span class="loops-hw-sub">${esc(moreSummaryHint)}</span>
+            </summary>
+            <div class="loops-more-body">
+              ${discoveredModels.length > 0 ? `
+                <div class="loops-drawer-section">
+                  <div class="loops-drawer-head">
+                    <div>
+                      <strong>Running Local Server${stacks.length > 1 ? 's' : ''}</strong>
+                      <p class="loops-hw-sub">${discoveredModels.length} additional model${discoveredModels.length === 1 ? '' : 's'} available on ${stacks.map(s => esc(s.name)).join(', ') || 'local endpoints'}</p>
+                    </div>
+                  </div>
+                  ${renderDiscoveredPicker(discoveredModels, 'button-secondary')}
+                </div>
+              ` : ''}
+              ${directGpuSectionHtml}
+              <div class="loops-drawer-section">
+                <div class="loops-drawer-head">
+                  <div>
+                    <strong>Scan Custom Endpoint</strong>
+                    <p class="loops-hw-sub">Point to any local or LAN OpenAI-compatible server (MLX, llama.cpp, vLLM, SGLang, Ollama, LM Studio).</p>
+                  </div>
+                </div>
+                ${customEndpointScannerHtml}
               </div>
-              <div class="loops-rec-badges">
-                ${m.topPick ? '<span class="loops-pill is-gold">★ Top Pick</span>' : ''}
-                ${m.ready ? `<span class="loops-pill is-ok">Ready${m.installedStack ? ` · ${esc(m.installedStack)}` : ''}</span>` : ''}
-              </div>
-              <p class="loops-rec-why">${esc(m.why)}</p>
-              <div class="loops-rec-foot">
-                ${m.ready && m.providerId
-                  ? `<button type="button" class="button button-quiet loops-mini-btn" data-loops-select-provider="${esc(m.providerId)}">${selectedLocalProviderId === m.providerId ? '✓ Selected' : 'Use Model'}</button>`
-                  : m.canApprovePull
-                    ? `<button type="button" class="button button-primary loops-mini-btn" data-loops-approve-pull="${esc(m.ollamaTag)}" ${pullingModel ? 'disabled' : ''}>${pullingModel === m.ollamaTag ? 'Pulling via Ollama…' : `Approve &amp; Load (${esc(m.sizeGb)} GB)`}</button>`
-                    : `<div class="loops-rec-cmd-row"><code class="loops-rec-cmd">${esc(m.launchHint)}</code><button type="button" class="button button-quiet loops-mini-btn" data-loops-copy="ollama pull ${esc(m.ollamaTag)}">Copy</button></div>`
-                }
-              </div>
+              <details class="loops-rec-disclosure">
+                <summary>Suggested models for your hardware</summary>
+                ${recsGridHtml}
+              </details>
             </div>
-          `).join('')}
-        </div>
+          </details>
+        ` : `
+          ${directGpuSectionHtml}
+          ${guidedSetupHtml}
+          ${recsGridHtml}
+        `}
       </div>
     `;
   }
