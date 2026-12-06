@@ -291,7 +291,7 @@
             <strong>Managed llama-server</strong>
             <p class="loops-hw-sub">${esc(engine.error || 'Repair reinstalls the Homebrew formula and records a new executable fingerprint. A running model must be unloaded first.')}</p>
           </div>
-          ${engine.canAutoInstallEngine ? `<button type="button" class="button button-secondary loops-mini-btn" data-loops-action="repair-local-engine" ${engine.running || engine.state === 'installing' || busyActions.has('repair-local-engine') ? 'disabled' : ''}>Repair Engine (Homebrew)</button>` : ''}
+          ${engine.canAutoInstallEngine ? `<button type="button" class="button button-secondary loops-mini-btn" data-loops-action="repair-local-engine" ${engine.running || engine.state === 'installing' || loadingGgufPath || busyActions.has('repair-local-engine') ? 'disabled' : ''}>Repair Engine (Homebrew)</button>` : ''}
         </div>
       </div>
     ` : '';
@@ -1091,6 +1091,7 @@
       const act = actionBtn.dataset.loopsAction;
       if (act === 'repair-local-engine') {
         await runLocked('repair-local-engine', async () => {
+          render();
           try {
             await req('/api/local-engine/install', { method: 'POST', body: '{}' });
             dreamLaunchError = '';
@@ -1099,8 +1100,10 @@
           } catch (err) {
             dreamLaunchError = err.message || 'Could not repair managed llama-server.';
             window.toast?.(dreamLaunchError);
+            await loadHardware(true);
           }
         });
+        render();
         return;
       }
       if (act === 'stop-local-engine') {

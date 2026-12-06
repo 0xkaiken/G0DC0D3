@@ -169,7 +169,7 @@ test('local-engine: a newly installed executable is fingerprinted and checked be
     await fs.writeFile(binaryPath, installed);
     selected = path.join(dir, 'alternate-server');
     await fs.writeFile(selected, installed, { mode: 0o755 });
-    await assert.rejects(() => restarted.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    assert.equal(await fs.realpath((await restarted.getStatus()).binaryPath), await fs.realpath(binaryPath));
     await fs.unlink(path.join(dir, 'local-engine-install-receipt.json'));
     const afterDeletion = createLocalEngineManager({ dataDir: dir, homeDir: dir, detectEngineBinary: () => binaryPath,
       spawnImpl: () => assert.fail('Missing receipt must not allow a managed executable to spawn') });
@@ -206,6 +206,10 @@ test('local-engine: stopping cancels installation and startup even after re-enab
       signal = options.signal;
       await fs.mkdir(path.dirname(binaryPath), { recursive: true });
       await fs.writeFile(binaryPath, 'formula-installed', { mode: 0o755 });
+      // A valid prior receipt must not override the outstanding install marker.
+      await fs.writeFile(path.join(dir, 'local-engine-install-receipt.json'), JSON.stringify({
+        path: await fs.realpath(binaryPath), sha256: createHash('sha256').update('formula-installed').digest('hex'),
+      }));
       available = true;
       markInstalling();
       await hold;
@@ -274,7 +278,7 @@ test('local-engine: a failed receipt write never authorizes an installed executa
   }
 });
 
-test('local-engine: launches only on loopback and unloads a running model when disabled', async () => {
+test('local-engine: migrates a legacy symlink receipt, launches both paths on loopback, and unloads when disabled', async () => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-unload-'));
   const modelPath = path.join(dir, 'models', 'model.gguf');
   const binaryPath = path.join(dir, 'llama-server');
@@ -282,15 +286,19 @@ test('local-engine: launches only on loopback and unloads a running model when d
   let boot;
   let realModelPath;
   let realBinaryPath;
+  const shadowPath = path.join(dir, 'shadow-server');
+  const legacyAlias = path.join(dir, 'formula-alias');
   let kills = 0;
   const registrations = new Set();
   const mgr = createLocalEngineManager({
-    dataDir: dir, homeDir: dir, getEnabled: () => enabled, detectEngineBinary: () => path.relative(process.cwd(), binaryPath),
+    dataDir: dir, homeDir: dir, getEnabled: () => enabled, detectEngineBinary: () => path.relative(process.cwd(), shadowPath),
     spawnImpl(binary, args) {
       assert.equal(binary, realBinaryPath);
       const port = Number(args[args.indexOf('--port') + 1]);
       assert.ok(port > 0);
-      assert.deepEqual(args, ['--model', realModelPath, '--host', '127.0.0.1', '--port', String(port), '--ctx-size', '2048', '--gpu-layers', '99', '--jinja', '--alias', 'model']);
+      const source = args[0] === '--model' ? ['--model', realModelPath] : ['-hf', 'example/test-GGUF'];
+      const alias = args[0] === '--model' ? 'model' : 'test-GGUF';
+      assert.deepEqual(args, [...source, '--host', '127.0.0.1', '--port', String(port), '--ctx-size', '2048', '--gpu-layers', '99', '--jinja', '--alias', alias]);
       boot = createServer((_req, res) => res.end('{"status":"ok"}'));
       boot.listen(port, '127.0.0.1');
       const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, killed: false });
@@ -322,13 +330,20 @@ test('local-engine: launches only on loopback and unloads a running model when d
     realModelPath = await fs.realpath(modelPath);
     await fs.writeFile(binaryPath, 'executable fixture', { mode: 0o755 });
     realBinaryPath = await fs.realpath(binaryPath);
+    await fs.writeFile(shadowPath, 'earlier discovered executable', { mode: 0o755 });
+    await fs.symlink(binaryPath, legacyAlias);
+    await fs.writeFile(path.join(dir, 'local-engine-install-receipt.json'), JSON.stringify({
+      path: legacyAlias, sha256: createHash('sha256').update('executable fixture').digest('hex'),
+    }));
     assert.equal((await mgr.start({ modelPath, ctxSize: 2048 })).running, true);
+    assert.equal((await fs.stat(path.join(dir, 'local-engine-managed'))).isFile(), true);
+    assert.equal((await mgr.startHuggingFace({ ref: 'example/test-GGUF', ctxSize: 2048 })).running, true);
     assert.equal(registrations.size, 1);
     enabled = false;
     const stopped = await mgr.stop();
     assert.equal(stopped.enabled, false);
     assert.equal(stopped.running, false);
-    assert.equal(kills, 1);
+    assert.equal(kills, 2);
     assert.equal(boot.listening, false);
     assert.equal(registrations.size, 0);
     await assert.rejects(() => mgr.start({ modelPath }), err => err.code === 'LOCAL_INFERENCE_DISABLED');

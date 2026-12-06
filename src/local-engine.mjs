@@ -391,7 +391,8 @@ export function createLocalEngineManager({
       receipt = await readInstallReceipt();
       if (managedInstall && (!receipt || await isPending())) receiptError = 'Managed llama-server needs an explicit repair before starting.';
     } catch (err) { receiptError = err.message; }
-    if (!binPath && receipt && isExecutableFile(receipt.path)) binPath = receipt.path;
+    // Display the same choice that managed startup uses, not a shadowing PATH entry.
+    if (receipt) binPath = isExecutableFile(receipt.path) ? receipt.path : null;
     const canonical = binPath ? await fs.realpath(path.resolve(binPath)).catch(() => null) : null;
     if (getEnabled() === false) return disabledStatus();
     return {
@@ -458,7 +459,7 @@ export function createLocalEngineManager({
         if (!isExecutableFile(installedBin)) throw new Error('Homebrew did not install an executable llama-server in its formula directory.');
         await fingerprintInstalledBinary(installedBin);
         controller.signal.throwIfAborted();
-        if (pendingPath) await fs.unlink(pendingPath);
+        if (pendingPath) await fs.unlink(pendingPath).catch(err => { if (err.code !== 'ENOENT') throw err; });
         pending = false;
         state = 'stopped';
         return await getStatus();
@@ -674,23 +675,23 @@ export function createLocalEngineManager({
   async function resolveLaunchBinary() {
     if (installPromise) throw Object.assign(new Error('Wait for llama-server installation to finish before loading a model.'), { status: 409, code: 'ENGINE_INSTALLING' });
     if (await isPending()) throw binaryVerificationError('Managed llama-server installation did not finish. Run Repair Engine before starting.');
-    let selection = detectEngineBinary({ dataDir, env });
     let receipt = await readInstallReceipt();
-    // A successful managed install may use a Homebrew formula not on PATH.
-    selection ||= receipt?.path;
+    if (!receipt && await isManaged()) throw binaryVerificationError('The managed llama-server receipt is missing. Run Repair Engine, or use a separately configured provider.');
+    // A managed installation is selected by its receipt, not by discovery order.
+    // PATH and G0D_LLAMA_SERVER only select externally configured executables.
+    let selection = receipt?.path || detectEngineBinary({ dataDir, env });
     if (!selection) {
       await installEngine({ fromStart: true });
       receipt = await readInstallReceipt();
-      selection = detectEngineBinary({ dataDir, env }) || receipt?.path;
+      selection = receipt?.path || detectEngineBinary({ dataDir, env });
     }
     if (!selection) throw Object.assign(new Error('llama-server GPU engine is not installed.'), { status: 400, code: 'ENGINE_NOT_INSTALLED' });
     const selected = path.resolve(selection);
     const canonical = await fs.realpath(selected).catch(err => { throw binaryVerificationError('The selected llama-server executable is unavailable.', err); });
     if (!receipt && await isManaged()) throw binaryVerificationError('The managed llama-server receipt is missing. Run Repair Engine before starting.');
     if (receipt) {
-      if (canonical !== receipt.path && selected !== receipt.path) {
-        throw binaryVerificationError('Selected llama-server does not match the managed installation. Restore its configured path or run Repair Engine.');
-      }
+      // Legacy receipts may name symlinks. Verify the referent and pass that same
+      // canonical path to spawn; a new receipt already names the referent.
       const hash = await digestBinary(canonical).catch(err => { throw binaryVerificationError('The managed llama-server executable could not be verified.', err); });
       if (hash !== receipt.sha256) throw binaryVerificationError('Managed llama-server changed. Run Repair Engine before starting.');
     }
