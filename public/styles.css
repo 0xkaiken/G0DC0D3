@@ -1255,11 +1255,11 @@ body.is-loops-view .composer-dock {
 .ow-pop-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
   border: 1px solid var(--line-subtle);
-  background: color-mix(in srgb, var(--panel-soft) 72%, transparent);
+  background: color-mix(in srgb, var(--panel-soft) 68%, transparent);
 }
 .ow-pop-card.is-warning,
 .ow-pop-card.is-critical {
@@ -1270,22 +1270,43 @@ body.is-loops-view .composer-dock {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+  padding: 4px 6px;
+  margin: -4px -6px;
+  border-radius: 8px;
   cursor: pointer;
   list-style: none;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text);
+  transition: background .15s ease;
+}
+.ow-pop-report > summary:hover,
+.ow-history-item > summary:hover {
+  background: color-mix(in srgb, var(--panel-raised) 55%, transparent);
 }
 .ow-pop-report > summary::-webkit-details-marker,
-.ow-history-item > summary::-webkit-details-marker {
+.ow-history-item > summary::-webkit-details-marker,
+.ow-pop-history > summary::-webkit-details-marker,
+.ow-settings-history > summary::-webkit-details-marker {
   display: none;
 }
 .ow-pop-report-left {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
   flex: 1 1 auto;
+}
+.ow-pop-report-left::before {
+  content: '▸';
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+  transition: transform .15s ease;
+}
+.ow-pop-report[open] > summary .ow-pop-report-left::before,
+.ow-history-item[open] > summary .ow-pop-report-left::before {
+  transform: rotate(90deg);
 }
 .ow-pop-headline {
   overflow: hidden;
@@ -1300,11 +1321,11 @@ body.is-loops-view .composer-dock {
   flex-shrink: 0;
 }
 .ow-new-pill {
-  padding: 1px 6px;
+  padding: 1px 7px;
   border-radius: 999px;
   font-size: 10px;
   font-weight: 600;
-  letter-spacing: .03em;
+  letter-spacing: .04em;
   text-transform: uppercase;
   color: var(--signal);
   background: color-mix(in srgb, var(--signal) 15%, transparent);
@@ -1314,50 +1335,83 @@ body.is-loops-view .composer-dock {
 .ow-pop-report-body {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
-  padding-top: 8px;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
   border-top: 1px solid var(--line-subtle);
+}
+.ow-pop-report-body .overwatch-finding-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+}
+.ow-pop-report-body .overwatch-finding-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .ow-pop-report-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+  padding-top: 2px;
 }
 .ow-finding-ask-btn {
   margin-left: auto;
   flex-shrink: 0;
-  font-size: 11px;
-  padding: 3px 8px;
+  font-size: 11.5px;
+  padding: 4px 10px;
   white-space: nowrap;
+  align-self: center;
 }
 .ow-pop-history,
 .ow-settings-history {
   border-top: 1px solid var(--line-subtle);
-  padding-top: 8px;
+  padding-top: 10px;
 }
 .ow-settings-history {
-  margin-top: 10px;
+  margin-top: 12px;
 }
 .ow-pop-history > summary,
 .ow-settings-history > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   font-weight: 500;
   color: var(--muted);
   cursor: pointer;
+  list-style: none;
   user-select: none;
+  transition: color .15s ease;
+}
+.ow-pop-history > summary:hover,
+.ow-settings-history > summary:hover {
+  color: var(--text);
+}
+.ow-pop-history > summary::before,
+.ow-settings-history > summary::before {
+  content: '▸';
+  font-size: 11px;
+  transition: transform .15s ease;
+}
+.ow-pop-history[open] > summary::before,
+.ow-settings-history[open] > summary::before {
+  transform: rotate(90deg);
 }
 .ow-history-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-top: 8px;
+  gap: 8px;
+  margin-top: 10px;
 }
 .ow-history-item {
-  padding: 8px 10px;
-  border-radius: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
   border: 1px solid var(--line-subtle);
-  background: color-mix(in srgb, var(--panel) 65%, transparent);
+  background: color-mix(in srgb, var(--panel) 62%, transparent);
 }
 .loops-mini-btn {
   font-size: 12px;

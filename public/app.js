@@ -1022,11 +1022,11 @@ function renderRecoveryControl(task, loading = false) {
     ? 'off'
     : (racing ? 'manual_arena' : (routerMode === 'auto_route' || routerMode === 'auto_arena' ? routerMode : 'off'));
   const raceLabel = activeUltraForm === 'auto_route'
-    ? '✦ Auto-Route'
+    ? 'Auto-Route'
     : activeUltraForm === 'auto_arena'
-      ? `⚡ Conclave ${arenaN}×`
+      ? `Conclave ${arenaN}×`
       : activeUltraForm === 'manual_arena'
-        ? `◈ Custom ${arenaN}×`
+        ? `Custom ${arenaN}×`
         : 'Ultra-Plinian';
   const raceLabelEl = $('#composer-race-label');
   if (raceLabelEl) raceLabelEl.textContent = raceLabel;
@@ -1050,12 +1050,12 @@ function renderRecoveryControl(task, loading = false) {
       let leftHtml = '';
       let rightHtml = '';
       if (activeUltraForm === 'auto_route') {
-        leftHtml = '<span class="ultra-strip-sigil" aria-hidden="true">✦</span><span class="ultra-strip-title">ULTRA-PLINIAN</span><span class="ultra-strip-sep" aria-hidden="true">·</span><span class="ultra-strip-mode">Auto-Route</span>';
+        leftHtml = '<span class="ultra-strip-title">ULTRA-PLINIAN</span><span class="ultra-strip-sep" aria-hidden="true">·</span><span class="ultra-strip-mode">Auto-Route</span>';
         rightHtml = `${metaBadge}<span class="ultra-strip-detail">Live Elo routing</span>`;
       } else if (activeUltraForm === 'auto_arena') {
         const pips = Array.from({ length: arenaN }, () => '<span class="ultra-pip" aria-hidden="true"></span>').join('');
-        leftHtml = `<span class="ultra-strip-sigil" aria-hidden="true">⚡</span><span class="ultra-strip-title">ULTRA-PLINIAN</span><span class="ultra-strip-sep" aria-hidden="true">·</span><span class="ultra-strip-mode">${arenaN}× Conclave Race</span>`;
-        rightHtml = `${metaBadge}<span class="ultra-strip-pips" aria-hidden="true">${pips}<span class="ultra-strip-arrow">→</span><span class="ultra-strip-judge">◈ Judge</span></span>`;
+        leftHtml = `<span class="ultra-strip-title">ULTRA-PLINIAN</span><span class="ultra-strip-sep" aria-hidden="true">·</span><span class="ultra-strip-mode">${arenaN}× Conclave Race</span>`;
+        rightHtml = `${metaBadge}<span class="ultra-strip-pips" aria-hidden="true">${pips}<span class="ultra-strip-arrow">→</span><span class="ultra-strip-judge">Judge</span></span>`;
       } else {
         const writerIds = Array.isArray(racing?.models) ? racing.models : [];
         const icons = writerIds.slice(0, 4).map(id => {

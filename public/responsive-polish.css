@@ -668,8 +668,8 @@ body[data-workspace-tab="files"] .todo-strip-wrap {
   overflow-y: auto;
 }
 .overseer-popover {
-  width: min(360px, calc(100vw - 24px));
-  max-height: min(82vh, 640px);
+  width: min(520px, calc(100vw - 28px));
+  max-height: min(84vh, 740px);
   overflow-y: auto;
 }
 .overseer-pop-seg button {
