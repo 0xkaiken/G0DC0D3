@@ -1386,12 +1386,9 @@ function formatScheduleTime(iso) {
 function populateScheduleProviderSelect(selectedValue = undefined) {
   const sel = $('#sched-provider');
   if (!sel) return;
-  const rawLive = (state.providers || []).filter(p => p.kind !== 'scripted' && p.available !== false);
-  let pref = '';
-  try { pref = localStorage.getItem('g0dc0d3.preferredProvider') || ''; } catch {}
-  const live = pref && rawLive.some(p => p.id === pref)
-    ? [rawLive.find(p => p.id === pref), ...rawLive.filter(p => p.id !== pref)]
-    : rawLive;
+  const live = typeof window.getOrderedChatModels === 'function'
+    ? window.getOrderedChatModels({ includeCatalog: false })
+    : (state.providers || []).filter(p => p.kind !== 'scripted' && p.available !== false);
   const current = selectedValue !== undefined ? selectedValue : (sel.value || '');
   const opts = [`<option value="">Auto (Default${live[0] ? `: ${escapeHTML(live[0].label || live[0].id)}` : ''})</option>`];
   for (const p of live) {

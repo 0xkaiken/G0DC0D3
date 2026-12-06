@@ -527,6 +527,29 @@ const PICKER_BUCKET_LABELS = {
   other: 'Other',
 };
 
+function getOrderedChatModels({ includeCatalog = false } = {}) {
+  const base = typeof selectableModels === 'function' ? selectableModels(null) : liveProviders();
+  const models = includeCatalog ? [...base] : base.filter(m => m && !m.catalogAdd);
+  const selected = typeof newConversationProviders === 'function' ? newConversationProviders()[0] : '';
+  const prioMode = window.G0DModelPriority?.activeMode?.(null) || 'godmode';
+  const rank = p => {
+    const customRank = window.G0DModelPriority?.rankOf?.(prioMode, p.id) || 0;
+    if (customRank < 0) return customRank;
+    if (p.id === selected) return -3;
+    if (Array.isArray(recentModels) && recentModels.includes(p.id)) return recentModels.indexOf(p.id) - 2;
+    if (p.catalogAdd) return 20;
+    return 10;
+  };
+  const metaOf = p => p?.meta || (typeof modelMetaById === 'function' ? modelMetaById(p?.id) : null);
+  const iqOf = p => {
+    const m = metaOf(p);
+    return Number(m?.effectiveIntelligence ?? m?.intelligence ?? 0);
+  };
+  models.sort((a, b) => rank(a) - rank(b) || (iqOf(b) - iqOf(a)) || (a.label || a.id).localeCompare(b.label || b.id));
+  return models;
+}
+window.getOrderedChatModels = getOrderedChatModels;
+
 function renderModelPicker() {
   if (!$('#model-picker').open) return;
   const task = pickerTask();

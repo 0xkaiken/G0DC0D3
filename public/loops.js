@@ -550,12 +550,11 @@
   }
 
   function orderedCloudProviders() {
-    const raw = Array.isArray(window.state?.providers) ? window.state.providers : [];
-    const live = raw.filter(p => p && p.kind !== 'scripted' && p.available !== false);
-    let pref = '';
-    try { pref = localStorage.getItem('g0dc0d3.preferredProvider') || ''; } catch {}
-    if (!pref || !live.some(p => p.id === pref)) return live;
-    return [live.find(p => p.id === pref), ...live.filter(p => p.id !== pref)];
+    if (typeof window.getOrderedChatModels === 'function') {
+      return window.getOrderedChatModels({ includeCatalog: false });
+    }
+    const raw = typeof liveProviders === 'function' ? liveProviders() : (typeof state !== 'undefined' && Array.isArray(state?.providers) ? state.providers : []);
+    return raw.filter(p => p && p.kind !== 'scripted' && p.available !== false);
   }
 
   function renderCloudModelRow() {
@@ -567,7 +566,7 @@
       : 'Default model';
     return `
       <label class="loops-field">
-        <span>Dream Model</span>
+        <span>Dreamer Model</span>
         <select id="loops-cloud-provider-select">
           <option value="" ${!selectedCloudProviderId ? 'selected' : ''}>${esc(autoLabel)}</option>
           ${live.map(p => `<option value="${esc(p.id)}" ${p.id === selectedCloudProviderId ? 'selected' : ''}>${esc(p.label || p.id)}</option>`).join('')}
