@@ -523,7 +523,9 @@ test('OpenRouter key upgrade (3 legacy models -> 12+ defaults) and API Enable/Di
   };
   const app = await createApp({ dataDir: dir, auth: false, keychain: fakeKeychain });
   const root = await app.listen(0);
+  let app2;
   t.after(async () => {
+    await app2?.close?.();
     await app.close();
     await fs.rm(dir, { recursive: true, force: true });
   });
@@ -580,9 +582,8 @@ test('OpenRouter key upgrade (3 legacy models -> 12+ defaults) and API Enable/Di
   assert.equal(disAnth.status, 200);
   await app.close();
 
-  const app2 = await createApp({ dataDir: dir, auth: false, keychain: fakeKeychain });
+  app2 = await createApp({ dataDir: dir, auth: false, keychain: fakeKeychain });
   const root2 = await app2.listen(0);
-  t.after(() => app2.close());
   const state2 = await (await fetch(root2 + '/api/state')).json();
   const anth2 = state2.connectedApiProviders.find(p => p.provider === 'anthropic');
   const or2 = state2.connectedApiProviders.find(p => p.provider === 'openrouter');

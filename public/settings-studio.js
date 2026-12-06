@@ -482,7 +482,7 @@ $('#settings-dialog').addEventListener('change', event => {
         input.checked = false;
         window.G0DAlerts.update({ notificationsEnabled: false });
         renderAlertsSettings();
-        settingsFeedback(currentPerm === 'denied' ? 'Notifications are blocked in macOS / browser settings.' : 'Desktop notifications are unavailable in this environment.', true);
+        settingsFeedback(currentPerm === 'denied' ? 'Notifications are blocked in OS / browser settings.' : 'Desktop notifications are unavailable in this environment.', true);
         return;
       }
     }
@@ -1513,7 +1513,7 @@ function renderSchedulesList() {
           <button type="button" class="button button-secondary" data-sched-run="${escapeHTML(job.id)}" ${job.running ? 'disabled' : ''}>Run now</button>
           <button type="button" class="button button-quiet" data-sched-toggle="${escapeHTML(job.id)}">${job.enabled ? 'Pause' : 'Resume'}</button>
           <button type="button" class="button button-quiet" data-sched-edit="${escapeHTML(job.id)}">Edit</button>
-          <button type="button" class="button button-quiet" data-sched-detail="${escapeHTML(job.id)}">${detail ? 'Hide' : 'History &amp; launchd'}</button>
+          <button type="button" class="button button-quiet" data-sched-detail="${escapeHTML(job.id)}">${detail ? 'Hide' : 'History &amp; OS export'}</button>
           <button type="button" class="button button-quiet burn-bag-btn" data-sched-delete="${escapeHTML(job.id)}">Delete</button>
         </div>
       </div>
@@ -1527,8 +1527,15 @@ function renderSchedulesList() {
         ${job.lastTaskId ? `<button type="button" class="button button-quiet sched-open-task" data-sched-open-task="${escapeHTML(job.lastTaskId)}">Open thread →</button>` : ''}
       </div>
       ${job.lastError ? `<p class="sched-job-error">${escapeHTML(job.lastError)}</p>` : ''}
-      ${detail ? `<div class="sched-detail-drawer">
-        <div class="sched-detail-head"><strong>Recent runs (${(detail.runs || []).length})</strong><button type="button" class="button button-quiet" data-sched-copy-plist="${escapeHTML(job.id)}">Copy macOS launchd plist</button></div>
+      ${detail ? (() => {
+        const isWinHost = state?.hostPlatform === 'win32' && Boolean(detail.windowsTaskXml);
+        const exportLabel = isWinHost ? 'Windows Task Scheduler XML' : 'macOS launchd plist';
+        const exportSummary = isWinHost
+          ? 'Windows Task Scheduler XML (import via schtasks /Create /XML)'
+          : 'macOS LaunchAgent plist (run even when app is closed)';
+        const exportPayload = isWinHost ? (detail.windowsTaskXml || '') : (detail.launchdPlist || '');
+        return `<div class="sched-detail-drawer">
+        <div class="sched-detail-head"><strong>Recent runs (${(detail.runs || []).length})</strong><button type="button" class="button button-quiet" data-sched-copy-plist="${escapeHTML(job.id)}">Copy ${escapeHTML(exportLabel)}</button></div>
         ${(detail.runs || []).length
           ? `<div class="sched-runs-list">${detail.runs.slice(0, 8).map(r => `<div class="sched-run-row">
               <span class="meta-chip sched-status-${escapeHTML(r.status)}">${escapeHTML(r.status)}</span>
@@ -1538,8 +1545,9 @@ function renderSchedulesList() {
               ${r.taskId ? `<button type="button" class="button button-quiet sched-open-task" data-sched-open-task="${escapeHTML(r.taskId)}">Open →</button>` : ''}
             </div>`).join('')}</div>`
           : '<p class="field-help">No runs recorded yet.</p>'}
-        <details class="sched-plist-details"><summary>macOS LaunchAgent plist (run even when app is closed)</summary><pre class="sched-plist-code">${escapeHTML(detail.launchdPlist || '')}</pre></details>
-      </div>` : ''}
+        <details class="sched-plist-details"><summary>${escapeHTML(exportSummary)}</summary><pre class="sched-plist-code">${escapeHTML(exportPayload)}</pre></details>
+      </div>`;
+      })() : ''}
     </article>`;
   }).join('');
 }
@@ -1725,10 +1733,12 @@ $('#sched-list')?.addEventListener('click', async event => {
   const copyPlistBtn = event.target.closest('[data-sched-copy-plist]');
   if (copyPlistBtn) {
     const detail = schedulesDetailOpen.get(copyPlistBtn.dataset.schedCopyPlist);
-    if (!detail?.launchdPlist) return;
+    const isWinHost = state?.hostPlatform === 'win32' && Boolean(detail?.windowsTaskXml);
+    const payload = isWinHost ? detail?.windowsTaskXml : detail?.launchdPlist;
+    if (!payload) return;
     try {
-      await navigator.clipboard.writeText(detail.launchdPlist);
-      toast('Copied macOS launchd plist to clipboard.');
+      await navigator.clipboard.writeText(payload);
+      toast(isWinHost ? 'Copied Windows Task Scheduler XML to clipboard.' : 'Copied macOS launchd plist to clipboard.');
     } catch { settingsFeedback('Clipboard unavailable in this context.', true); }
     return;
   }

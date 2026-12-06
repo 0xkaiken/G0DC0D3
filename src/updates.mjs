@@ -820,7 +820,7 @@ export function createUpdateManager({
       let actualSha256;
       try {
         actualSha256 = await hashFileSha256(receipt.path, copy).catch(() => null);
-        await copy.chmod(0o400);
+        if (platform !== 'win32') await copy.chmod(0o400);
       } finally {
         await copy.close();
       }

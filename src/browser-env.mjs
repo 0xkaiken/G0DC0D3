@@ -6,21 +6,43 @@ import path from 'node:path';
 import net from 'node:net';
 import { DEFAULT_PRIVACY_SETTINGS, checkTargetScope } from './privacy.mjs';
 import { isPrivateIp } from './web-fetch.mjs';
+import { killProcessTree, killProcessTreeSync } from './win-native.mjs';
 
 const fault = (code, message) => Object.assign(new Error(message), { code });
 
-const CHROMIUM_CANDIDATES = [
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-  '/Applications/Arc.app/Contents/MacOS/Arc',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser',
-  '/snap/bin/chromium',
-  '/usr/local/bin/chromium',
-];
+function buildWindowsChromiumCandidates(env = process.env) {
+  const pf = env.ProgramFiles || 'C:\\Program Files';
+  const pf86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const local = env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  return [
+    path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(local, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+    path.join(pf86, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+    path.join(local, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+    path.join(pf, 'Chromium', 'Application', 'chrome.exe'),
+    path.join(local, 'Chromium', 'Application', 'chrome.exe'),
+    path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(local, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+  ];
+}
+
+const CHROMIUM_CANDIDATES = process.platform === 'win32'
+  ? buildWindowsChromiumCandidates()
+  : [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Arc.app/Contents/MacOS/Arc',
+      '/usr/bin/google-chrome',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      '/snap/bin/chromium',
+      '/usr/local/bin/chromium',
+    ];
 
 const IDLE_TTL_MS = 3 * 60 * 1000;
 const MAX_CONSOLE_LOG = 40;
@@ -36,10 +58,7 @@ function registerBrowserExitReaper() {
   exitReaperRegistered = true;
   process.once('exit', () => {
     for (const pid of ACTIVE_BROWSER_PIDS) {
-      try {
-        if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL');
-        else process.kill(pid, 'SIGKILL');
-      } catch {}
+      killProcessTreeSync(pid);
     }
     ACTIVE_BROWSER_PIDS.clear();
   });
@@ -118,7 +137,7 @@ export function buildChromiumLaunchArgs({
     '--disable-domain-reliability',
     '--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider',
     '--metrics-recording-only',
-    ...(platform === 'linux' && headless ? ['--disable-gpu', '--disable-dev-shm-usage'] : []),
+    ...(platform === 'linux' && headless ? ['--disable-gpu', '--disable-dev-shm-usage'] : platform === 'win32' && headless ? ['--disable-gpu'] : []),
     `--window-size=${w},${h}`,
     '--remote-debugging-port=0',
     '--remote-debugging-address=127.0.0.1',
@@ -131,12 +150,17 @@ export async function findHeadlessShellBinary() {
   const home = os.homedir();
   const roots = process.platform === 'darwin'
     ? [path.join(home, 'Library', 'Caches', 'ms-playwright'), path.join(home, '.cache', 'ms-playwright')]
-    : [path.join(home, '.cache', 'ms-playwright')];
+    : process.platform === 'win32'
+      ? [path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'ms-playwright'), path.join(home, '.cache', 'ms-playwright')]
+      : [path.join(home, '.cache', 'ms-playwright')];
   const subdirs = process.platform === 'darwin'
     ? (process.arch === 'arm64'
       ? ['chrome-headless-shell-mac-arm64/chrome-headless-shell', 'chrome-headless-shell-mac-x64/chrome-headless-shell']
       : ['chrome-headless-shell-mac-x64/chrome-headless-shell', 'chrome-headless-shell-mac-arm64/chrome-headless-shell'])
-    : ['chrome-headless-shell-linux64/chrome-headless-shell', 'chrome-linux/headless_shell'];
+    : process.platform === 'win32'
+      ? ['chrome-headless-shell-win64/chrome-headless-shell.exe', 'chrome-win/headless_shell.exe']
+      : ['chrome-headless-shell-linux64/chrome-headless-shell', 'chrome-linux/headless_shell'];
+  const accessMode = process.platform === 'win32' ? fsConstants.R_OK : fsConstants.X_OK;
   for (const root of roots) {
     let entries;
     try { entries = await fs.readdir(root); } catch { continue; }
@@ -147,7 +171,7 @@ export async function findHeadlessShellBinary() {
       for (const rel of subdirs) {
         const candidate = path.join(root, dir, rel);
         try {
-          await fs.access(candidate, fsConstants.X_OK);
+          await fs.access(candidate, accessMode);
           return candidate;
         } catch {}
       }
@@ -157,9 +181,10 @@ export async function findHeadlessShellBinary() {
 }
 
 export async function findChromiumBinary(envPath = process.env.G0D_BROWSER_PATH, { preferHeadlessShell = false } = {}) {
+  const accessMode = process.platform === 'win32' ? fsConstants.R_OK : fsConstants.X_OK;
   if (envPath) {
     try {
-      await fs.access(envPath, fsConstants.X_OK);
+      await fs.access(envPath, accessMode);
       return envPath;
     } catch {}
   }
@@ -170,7 +195,7 @@ export async function findChromiumBinary(envPath = process.env.G0D_BROWSER_PATH,
   for (const candidate of CHROMIUM_CANDIDATES) {
     if (!candidate) continue;
     try {
-      await fs.access(candidate, fsConstants.X_OK);
+      await fs.access(candidate, accessMode);
       return candidate;
     } catch {}
   }
@@ -561,7 +586,8 @@ class CdpSession {
   async start() {
     if (this.closed) throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
     if (!this.profileDir) {
-      this.profileDir = await fs.mkdtemp(path.join(os.tmpdir(), `g0dc0d3-browser-${this.taskId.slice(0, 8)}-`));
+      const safeTag = String(this.taskId || 'task').slice(0, 8).replace(/[^a-zA-Z0-9._-]/g, '-');
+      this.profileDir = await fs.mkdtemp(path.join(os.tmpdir(), `g0dc0d3-browser-${safeTag}-`));
     }
     if (this.closed) {
       const dir = this.profileDir;
@@ -577,7 +603,7 @@ class CdpSession {
       profileDir: this.profileDir,
     });
     registerBrowserExitReaper();
-    const proc = spawn(this.binaryPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
+    const proc = spawn(this.binaryPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
     this.proc = proc;
     if (proc.pid) {
       ACTIVE_BROWSER_PIDS.add(proc.pid);
@@ -1366,8 +1392,13 @@ class CdpSession {
       if (proc && proc.exitCode === null && proc.signalCode === null && !proc.killed) {
         const sendSig = sig => {
           try {
-            if (process.platform !== 'win32' && Number.isInteger(proc.pid)) process.kill(-proc.pid, sig);
-            else proc.kill(sig);
+            if (process.platform === 'win32' && Number.isInteger(proc.pid)) {
+              killProcessTree(proc.pid, 'SIGKILL');
+            } else if (process.platform !== 'win32' && Number.isInteger(proc.pid)) {
+              process.kill(-proc.pid, sig);
+            } else {
+              proc.kill(sig);
+            }
           } catch {}
         };
         sendSig('SIGTERM');
@@ -1429,7 +1460,9 @@ export class BrowserPool {
   }
 
   _isLive(session) {
-    return Boolean(session && !session.closed && !session.disconnected && session.ws?.readyState === WebSocket.OPEN);
+    if (!session || session.closed || session.disconnected || session.ws?.readyState !== WebSocket.OPEN) return false;
+    if (session.proc && (session.proc.exitCode !== null || session.proc.signalCode !== null || session.proc.killed)) return false;
+    return true;
   }
 
   _shouldRunHeadless(taskId) {

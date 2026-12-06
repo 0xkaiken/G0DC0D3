@@ -14,6 +14,7 @@
   "include": [
     "types/**/*.d.ts",
     "src/version.mjs",
+    "src/win-native.mjs",
     "src/mcp-registry.mjs",
     "src/workflows.mjs",
     "bin/g0d.mjs"

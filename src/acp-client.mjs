@@ -8,6 +8,7 @@ import { APP_VERSION } from './version.mjs';
 import { evaluatePermission, HARD_DENY_SHELL_RULES, STRICT_DEFAULT_PRESET } from './permissions.mjs';
 import { checkTargetScope, CLI_NO_TELEMETRY_ENV, DEFAULT_PRIVACY_SETTINGS, environmentSecrets, redactDiagnostics, redactOutboundText } from './privacy.mjs';
 import { runCommand } from './runner.mjs';
+import { findWindowsExecutableSync, isPathWithin, killProcessTree, resolveSpawnTarget } from './win-native.mjs';
 
 const ACP_PROTOCOL_VERSION = 1;
 const MAX_STDERR_BYTES = 8192;
@@ -77,13 +78,21 @@ export const ACP_HARNESS_SPECS = Object.freeze([
 ]);
 
 function minimalSafeEnv(source = process.env) {
-  const allow = new Set(['HOME', 'USER', 'LOGNAME', 'PATH', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'TZ', 'TERM', 'COLORTERM', 'NO_COLOR', 'CI', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS']);
+  const allow = new Set([
+    'HOME', 'USER', 'LOGNAME', 'PATH', 'Path', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'TZ', 'TERM', 'COLORTERM', 'NO_COLOR', 'CI',
+    'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+    'SYSTEMROOT', 'SystemRoot', 'WINDIR', 'COMSPEC', 'ComSpec', 'SystemDrive', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
+    'HOMEDRIVE', 'HOMEPATH', 'PATHEXT', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData',
+  ]);
   const out = Object.fromEntries(Object.entries(source || {}).filter(([k]) => allow.has(k) || /^LC_[A-Z_]+$/.test(k)));
   return { ...out, ...CLI_NO_TELEMETRY_ENV };
 }
 
 async function resolveExecutable(binary, env = process.env) {
   if (!binary || typeof binary !== 'string') return null;
+  if (process.platform === 'win32') {
+    return findWindowsExecutableSync(binary, { env });
+  }
   if (binary.includes('/') || binary.includes('\\')) {
     try {
       await fs.access(binary, fsConstants.X_OK ?? 1);
@@ -242,9 +251,11 @@ function extractAcpUrl(toolCall = {}) {
 
 function resolveWorkspaceRelative(workspace, rawPath) {
   if (!workspace || !rawPath || typeof rawPath !== 'string') return null;
-  if (rawPath.includes('\0') || rawPath.includes('\\')) return null;
+  if (rawPath.includes('\0')) return null;
+  if (process.platform !== 'win32' && rawPath.includes('\\')) return null;
   const resolvedWs = path.resolve(workspace);
   const abs = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(resolvedWs, rawPath);
+  if (!isPathWithin(abs, resolvedWs)) return null;
   const rel = path.relative(resolvedWs, abs);
   if (!rel || rel === '.') return '.';
   if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
@@ -276,7 +287,13 @@ function selectPermissionOption(options = [], allow = false) {
 }
 
 function shellQuote(arg) {
-  return `'${String(arg).replaceAll("'", "'\\''")}'`;
+  const s = String(arg);
+  if (process.platform === 'win32') {
+    if (!s.length) return '""';
+    if (!/[\s"&|<>^()]/.test(s)) return s;
+    return `"${s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+  }
+  return `'${s.replaceAll("'", "'\\''")}'`;
 }
 
 function trimUtf8Tail(buf, maxBytes) {
@@ -321,6 +338,7 @@ function sanitizeRpcClientError(err) {
   if (err?.code === 'READ_LIMIT') return { code: -32002, message: 'File exceeds 1 MiB UTF-8 text limit.' };
   const safe = redactDiagnostics(String(err?.message || 'Workspace RPC error.'))
     .replace(/\/(?:Users|home|private|var|tmp)\/[^\s'"]+/g, '<path>')
+    .replace(/[A-Za-z]:\\(?:Users|Windows|ProgramData|Temp)[^\s'"]+/gi, '<path>')
     .slice(0, 300);
   return { code: numericCode, message: safe };
 }
@@ -864,7 +882,8 @@ export class AcpClient {
         process.kill(-proc.pid, sig);
         return true;
       }
-      return proc.kill(sig);
+      killProcessTree(proc.pid, sig);
+      return true;
     } catch {
       try { return proc.kill(sig); } catch { return false; }
     }
@@ -881,11 +900,14 @@ export class AcpClient {
       this.stderrBuf = '';
       this.stdoutLineBuf = '';
       this.exitError = null;
-      const proc = spawn(this.binary, this.args, {
+      const spawnTarget = resolveSpawnTarget(this.binary, this.args, { env: this.env });
+      const proc = spawn(spawnTarget.command, spawnTarget.args, {
         cwd: this.cwd,
         env: this.env,
         stdio: ['pipe', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
+        windowsHide: true,
+        ...(spawnTarget.options || {}),
       });
       this.proc = proc;
       this.started = true;

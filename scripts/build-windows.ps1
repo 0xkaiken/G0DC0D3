@@ -1,0 +1,99 @@
+<#
+.SYNOPSIS
+  Builds native Windows artifacts for G0DM0D3 into dist/G0DM0D3/:
+   1. g0d-win-sandbox.exe (Win32 AppContainer + JobObject + DPAPI + Keep-Awake helper)
+   2. G0DM0D3.exe (Native WebView2 host when .NET 8 SDK is installed; zero-SDK Win32
+      native launcher compiled via stock csc.exe otherwise)
+   3. g0d.cmd & g0d.ps1 CLI shims
+#>
+$ErrorActionPreference = 'Stop'
+
+$Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$Pkg = Get-Content (Join-Path $Root 'package.json') -Raw | ConvertFrom-Json
+$Version = if ($env:G0D_VERSION) { $env:G0D_VERSION } else { $Pkg.version }
+$OutDir = Join-Path $Root 'dist\G0DM0D3'
+$NativeBinDir = Join-Path $Root 'native\windows\bin'
+
+New-Item -ItemType Directory -Force -Path $OutDir, $NativeBinDir | Out-Null
+
+function Resolve-CscExe {
+  $candidates = @(
+    (Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
+    (Join-Path $env:SystemRoot 'Microsoft.NET\Framework\v4.0.30319\csc.exe')
+  )
+  foreach ($c in $candidates) {
+    if ($c -and (Test-Path $c)) { return $c }
+  }
+  $cmd = Get-Command csc.exe -ErrorAction SilentlyContinue
+  if ($cmd) { return $cmd.Source }
+  return $null
+}
+
+$Csc = Resolve-CscExe
+if (-not $Csc) {
+  throw 'Could not locate Windows csc.exe (.NET Framework 4.x compiler).'
+}
+
+# 1. Compile native Windows AppContainer + DPAPI + Keep-Awake helper
+$SandboxSrc = Join-Path $Root 'native\windows\g0d-win-sandbox.cs'
+$SandboxBin = Join-Path $NativeBinDir 'g0d-win-sandbox.exe'
+$SandboxOut = Join-Path $OutDir 'g0d-win-sandbox.exe'
+Write-Host "Compiling native Windows AppContainer helper (g0d-win-sandbox.exe)..."
+& $Csc /nologo /optimize+ /target:exe /platform:x64 `
+  /r:System.Security.dll /r:System.Web.Extensions.dll `
+  "/out:$SandboxBin" $SandboxSrc
+if ($LASTEXITCODE -ne 0) { throw "Failed to compile g0d-win-sandbox.cs (exit $LASTEXITCODE)." }
+Copy-Item -Force $SandboxBin $SandboxOut
+
+# 2. Build native G0DM0D3.exe desktop launcher
+$HasDotnetSdk = $false
+$Dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
+if ($Dotnet) {
+  $sdks = & dotnet --list-sdks 2>$null
+  if ($LASTEXITCODE -eq 0 -and ($sdks | Where-Object { $_ -match '^8\.' })) {
+    $HasDotnetSdk = $true
+  }
+}
+
+if ($HasDotnetSdk) {
+  Write-Host "Building native Windows WebView2 + JobObject host (dotnet 8 SDK)..."
+  & dotnet publish (Join-Path $Root 'native\windows\G0DM0D3.csproj') `
+    -c Release -r win-x64 --self-contained true `
+    -p:Version=$Version `
+    -o $OutDir
+  if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+} else {
+  Write-Host ".NET 8 SDK not found; compiling zero-SDK native Windows launcher (G0DM0D3.exe via stock csc.exe)..."
+  $LauncherSrc = Join-Path $Root 'native\windows\G0DM0D3StandaloneLauncher.cs'
+  $LauncherOut = Join-Path $OutDir 'G0DM0D3.exe'
+  & $Csc /nologo /optimize+ /target:winexe /platform:x64 `
+    /r:System.Security.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+    "/out:$LauncherOut" $LauncherSrc
+  if ($LASTEXITCODE -ne 0) { throw "Failed to compile G0DM0D3StandaloneLauncher.cs (exit $LASTEXITCODE)." }
+}
+
+# 3. Emit Windows CLI shims (g0d.cmd + g0d.ps1)
+$NodeExe = (Get-Command node.exe -ErrorAction SilentlyContinue)
+$NodeBin = if ($NodeExe) { $NodeExe.Source } else { 'node.exe' }
+
+@"
+@echo off
+setlocal
+if exist "%~dp0runtime\node.exe" (
+  "%~dp0runtime\node.exe" "%~dp0runtime\bin\g0d.mjs" %*
+) else (
+  "$NodeBin" "$Root\bin\g0d.mjs" %*
+)
+"@ | Set-Content -Encoding ASCII (Join-Path $OutDir 'g0d.cmd')
+
+@"
+`$RuntimeNode = Join-Path `$PSScriptRoot 'runtime\node.exe'
+if (Test-Path `$RuntimeNode) {
+  & `$RuntimeNode (Join-Path `$PSScriptRoot 'runtime\bin\g0d.mjs') @args
+} else {
+  & "$NodeBin" "$Root\bin\g0d.mjs" @args
+}
+exit `$LASTEXITCODE
+"@ | Set-Content -Encoding UTF8 (Join-Path $OutDir 'g0d.ps1')
+
+Write-Host "Built native Windows desktop bundle in $OutDir"

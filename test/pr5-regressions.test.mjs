@@ -79,7 +79,8 @@ test('worktree preview matches redacted ZDR request; local-only blocks build and
   const { dir, app, api, originalFetch } = await harness(t);
   const repo = path.join(dir, 'repo');
   await mkdir(repo);
-  const git = (...args) => execFileSync('/usr/bin/git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: repo, stdio: 'pipe' });
+  const { resolveGitBinary, nullDevicePath } = await import('../src/win-native.mjs');
+  const git = (...args) => execFileSync(resolveGitBinary(), ['-c', `core.hooksPath=${nullDevicePath()}`, ...args], { cwd: repo, stdio: 'pipe' });
   git('init');
   await writeFile(path.join(repo, 'label.txt'), 'Old label\n');
   git('add', '.'); git('-c', 'user.name=Regression', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'fixture');

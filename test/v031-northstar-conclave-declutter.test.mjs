@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { createApp } from '../src/server.mjs';
 import { applyDomainOutcome, buildConclaveLeaderboard, eloRankTier, emptyLearning } from '../src/learning.mjs';
@@ -22,7 +23,7 @@ async function withTempDir(fn) {
 }
 
 test('v0.3.1 Phase 1 Declutter: 7-tab Settings consolidation, aliases, unified catalog & zero inline style=', async () => {
-  const repoRoot = path.resolve(new URL('..', import.meta.url).pathname);
+  const repoRoot = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
   const [settingsJs, indexHtml, conclaveJs, northstarJs, appJs] = await Promise.all([
     readSettingsBundleJs(),
     fs.readFile(path.join(repoRoot, 'public', 'index.html'), 'utf8'),
@@ -781,7 +782,7 @@ test('v0.3.1 Debug Pass 8 regressions: rm ${HOME}/./ hard-deny, git filter =, ep
       });
       assert.equal(hunkRes.status, 200);
       const stAfter = await fs.stat(scriptPath);
-      assert.equal(stAfter.mode & 0o111, 0o111, 'Hunk write must preserve execute bits');
+      if (process.platform !== 'win32') assert.equal(stAfter.mode & 0o111, 0o111, 'Hunk write must preserve execute bits');
 
       // Broker memory.search must be blocked when ephemeralSession is true
       app.runtime.broker.memory.saveMemory({ scope: 'global', kind: 'fact', title: 'Secret mem', content: 'SECRET_CROSS_SESSION_MEM' });

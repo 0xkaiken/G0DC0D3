@@ -1,0 +1,878 @@
+// @ts-check
+/**
+ * Native Windows OS primitives for G0DM0D3 / G0DC0D3:
+ * - Win32 AppContainer + JobObject + Protected DACL + WFP network sandbox helper lifecycle & manifest builder
+ * - Windows DPAPI user-bound credential vault (zero prompts, owner-only ACL)
+ * - Canonical case-aware path comparisons (strict against symlinks/reparse points)
+ * - Safe Windows executable discovery & spawn target resolution (.exe, .cmd npm shims, shebang scripts)
+ * - Process-tree termination (`taskkill /T /F`) & native sleep prevention (`SetThreadExecutionState`)
+ */
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { accessSync, constants as fsConstants, existsSync, promises as fs, readFileSync, statSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(THIS_DIR, '..');
+const SANDBOX_CS_PATH = path.join(REPO_ROOT, 'native', 'windows', 'g0d-win-sandbox.cs');
+
+const fault = (code, message) => Object.assign(new Error(message), { code });
+
+export function isWindows(platform = process.platform) {
+  return platform === 'win32';
+}
+
+/**
+ * Strip trailing path separators without breaking filesystem roots ("/" or "C:\\").
+ * @param {string} rawPath
+ * @param {string} [platform]
+ */
+export function stripTrailingSep(rawPath, platform = process.platform) {
+  const pathFlavor = platform === 'win32' ? path.win32 : path.posix;
+  const resolved = pathFlavor.resolve(rawPath);
+  const root = pathFlavor.parse(resolved).root;
+  if (resolved === root) return resolved;
+  const re = platform === 'win32' ? /[\\/]+$/ : /\/+$/;
+  return resolved.replace(re, '') || root;
+}
+
+/**
+ * Compare two canonical paths safely (case-insensitive on NTFS/Windows, exact on POSIX).
+ * @param {string} a
+ * @param {string} b
+ * @param {string} [platform]
+ */
+export function pathsEqual(a, b, platform = process.platform) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  if (platform === 'win32') {
+    return stripTrailingSep(a, 'win32').toLowerCase() === stripTrailingSep(b, 'win32').toLowerCase();
+  }
+  return stripTrailingSep(a, platform) === stripTrailingSep(b, platform);
+}
+
+/**
+ * Check whether `target` equals `root` or lies strictly underneath `root`.
+ * @param {string} target
+ * @param {string} root
+ * @param {string} [platform]
+ */
+export function isPathWithin(target, root, platform = process.platform) {
+  if (typeof target !== 'string' || typeof root !== 'string' || !target || !root) return false;
+  const normTarget = stripTrailingSep(target, platform);
+  const normRoot = stripTrailingSep(root, platform);
+  if (platform === 'win32') {
+    const tLow = normTarget.toLowerCase();
+    const rLow = normRoot.toLowerCase();
+    if (tLow === rLow) return true;
+    const prefix = rLow.endsWith('\\') ? rLow : rLow + '\\';
+    return tLow.startsWith(prefix);
+  }
+  if (normTarget === normRoot) return true;
+  const prefix = normRoot.endsWith('/') ? normRoot : normRoot + '/';
+  return normTarget.startsWith(prefix);
+}
+
+/**
+ * Windows system & credential directories that must never be attached as workspaces.
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function windowsProtectedSubtrees(env = process.env) {
+  const systemDrive = String(env.SystemDrive || 'C:').replace(/[\\/]+$/, '');
+  const systemRoot = String(env.SystemRoot || env.WINDIR || `${systemDrive}\\Windows`);
+  const programFiles = String(env.ProgramFiles || `${systemDrive}\\Program Files`);
+  const programFilesX86 = String(env['ProgramFiles(x86)'] || `${systemDrive}\\Program Files (x86)`);
+  const programData = String(env.ProgramData || `${systemDrive}\\ProgramData`);
+  const localAppData = String(env.LOCALAPPDATA || '');
+  const appData = String(env.APPDATA || '');
+  return [
+    systemRoot,
+    programFiles,
+    programFilesX86,
+    programData,
+    `${systemDrive}\\System Volume Information`,
+    `${systemDrive}\\$Recycle.Bin`,
+    `${systemDrive}\\Recovery`,
+    `${systemDrive}\\PerfLogs`,
+    ...(localAppData ? [
+      path.win32.join(localAppData, 'Microsoft', 'Credentials'),
+      path.win32.join(localAppData, 'Microsoft', 'Vault'),
+    ] : []),
+    ...(appData ? [
+      path.win32.join(appData, 'Microsoft', 'Credentials'),
+      path.win32.join(appData, 'Microsoft', 'Protect'),
+      path.win32.join(appData, 'Microsoft', 'Crypto'),
+      path.win32.join(appData, 'Microsoft', 'Vault'),
+    ] : []),
+  ].filter(Boolean);
+}
+
+/**
+ * Resolve the canonical Windows system binary directory (`C:\Windows\System32`).
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function windowsSystem32Dir(env = process.env) {
+  const sysRoot = String(env.SystemRoot || env.WINDIR || 'C:\\Windows');
+  return path.join(sysRoot, 'System32');
+}
+
+/**
+ * Common Windows developer/CLI search directories (npm global, cargo, scoop, user bins, Git, VS Code).
+ * @param {Record<string, string | undefined>} [env]
+ * @param {string} [home]
+ */
+export function windowsCliSearchDirs(env = process.env, home = os.homedir()) {
+  const localAppData = env.LOCALAPPDATA || (home ? path.join(home, 'AppData', 'Local') : '');
+  const appData = env.APPDATA || (home ? path.join(home, 'AppData', 'Roaming') : '');
+  const programFiles = env.ProgramFiles || 'C:\\Program Files';
+  const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const dirs = [];
+  if (home) {
+    dirs.push(
+      path.join(home, '.local', 'bin'),
+      path.join(home, 'bin'),
+      path.join(home, '.cargo', 'bin'),
+      path.join(home, '.bun', 'bin'),
+      path.join(home, '.volta', 'bin'),
+      path.join(home, 'go', 'bin'),
+      path.join(home, 'scoop', 'shims'),
+      path.join(home, '.claude', 'local'),
+      path.join(home, '.grok', 'bin'),
+    );
+  }
+  if (appData) {
+    dirs.push(path.join(appData, 'npm'));
+  }
+  if (localAppData) {
+    dirs.push(
+      path.join(localAppData, 'agy', 'bin'),
+      path.join(localAppData, 'Programs', 'Microsoft VS Code', 'bin', 'copilot-shim'),
+      path.join(localAppData, 'Programs', 'Microsoft VS Code', 'bin'),
+      path.join(localAppData, 'Programs', 'Ollama'),
+      path.join(localAppData, 'Microsoft', 'WinGet', 'Links'),
+      path.join(localAppData, 'pnpm'),
+      path.join(localAppData, 'fnm_multishells'),
+    );
+  }
+  dirs.push(
+    path.join(programFiles, 'Git', 'cmd'),
+    path.join(programFiles, 'Git', 'mingw64', 'bin'),
+    path.join(programFilesX86, 'Git', 'cmd'),
+    path.join(programFiles, 'GitHub CLI'),
+    path.join(programFiles, 'nodejs'),
+  );
+  return [...new Set(dirs.filter(Boolean))];
+}
+
+/**
+ * Candidate Windows file extensions for executable discovery in priority order.
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function windowsPathExts(env = process.env) {
+  const raw = String(env.PATHEXT || '.EXE;.CMD;.BAT;.COM');
+  const parsed = raw.split(';').map(e => e.trim().toLowerCase()).filter(e => e.startsWith('.'));
+  const preferred = ['.exe', '.cmd', '.bat', '.com'];
+  return [...new Set([...preferred, ...parsed])];
+}
+
+function isRegularFileSync(filePath) {
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Synchronously resolve an executable name or path on Windows, checking PATHEXT (.exe/.cmd/.bat).
+ * @param {string} nameOrPath
+ * @param {{ env?: Record<string, string | undefined>, home?: string, extraDirs?: string[] }} [opts]
+ * @returns {string | null}
+ */
+export function findWindowsExecutableSync(nameOrPath, { env = process.env, home = os.homedir(), extraDirs = [] } = {}) {
+  if (!nameOrPath || typeof nameOrPath !== 'string') return null;
+  const trimmed = nameOrPath.trim();
+  if (!trimmed) return null;
+  const exts = windowsPathExts(env);
+  const hasExt = /\.[a-z0-9]{1,8}$/i.test(path.basename(trimmed));
+
+  const tryBase = (candidate) => {
+    if (hasExt) {
+      return isRegularFileSync(candidate) ? candidate : null;
+    }
+    for (const ext of exts) {
+      const withExt = candidate + ext;
+      if (isRegularFileSync(withExt)) return withExt;
+    }
+    if (isRegularFileSync(candidate)) return candidate;
+    return null;
+  };
+
+  if (trimmed.includes('/') || trimmed.includes('\\')) {
+    return tryBase(trimmed);
+  }
+
+  const pathDirs = String(env.PATH || env.Path || '').split(path.delimiter).map(s => s.trim()).filter(Boolean);
+  const dirs = [...new Set([...extraDirs, ...pathDirs, ...windowsCliSearchDirs(env, home)])];
+  for (const dir of dirs) {
+    const hit = tryBase(path.join(dir, trimmed));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
+ * Find Git Bash `sh.exe` on Windows when needed to run POSIX `#!/bin/sh` scripts (e.g. test fakes).
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function findGitBashSync(env = process.env) {
+  const programFiles = env.ProgramFiles || 'C:\\Program Files';
+  const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const candidates = [
+    path.join(programFiles, 'Git', 'usr', 'bin', 'sh.exe'),
+    path.join(programFiles, 'Git', 'bin', 'sh.exe'),
+    path.join(programFilesX86, 'Git', 'usr', 'bin', 'sh.exe'),
+    path.join(programFilesX86, 'Git', 'bin', 'sh.exe'),
+  ];
+  for (const c of candidates) {
+    if (isRegularFileSync(c)) return c;
+  }
+  return findWindowsExecutableSync('sh', { env });
+}
+
+/**
+ * Inspect an npm-generated `.cmd` shim and extract its underlying Node.js JS entry file when possible.
+ * Avoids `cmd.exe` shell execution (and CVE-2024-27980 EINVAL) for npm global CLIs like `codex.cmd` / `gemini.cmd`.
+ * @param {string} cmdPath
+ * @returns {string | null}
+ */
+export function extractNpmCmdJsTarget(cmdPath) {
+  try {
+    const st = statSync(cmdPath);
+    if (!st.isFile() || st.size <= 0 || st.size > 8192) return null;
+    const text = readFileSync(cmdPath, 'utf8');
+    const dir = path.dirname(cmdPath);
+    // Standard npm/pnpm/yarn cmd-shim patterns: "%dp0%\node_modules\...\cli.js" or "%~dp0\..."
+    const re = /"(?:%dp0%|%~dp0)[\\/]([^"\r\n]+\.(?:m?js|cjs))"/ig;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const candidate = path.resolve(dir, m[1].replace(/\//g, '\\'));
+      if (isRegularFileSync(candidate)) return candidate;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function quoteCmdExeArg(arg) {
+  const s = String(arg ?? '');
+  if (s.includes('\0') || s.includes('\r') || s.includes('\n')) {
+    throw fault('INVALID_TOOL', 'Windows command argument contains control characters.');
+  }
+  // Escape double quotes and wrap in quotes; cmd.exe /d /s /c executes the whole string.
+  return '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
+}
+
+/**
+ * Resolve `(binary, args)` into a Windows-safe `spawn()` invocation:
+ * - `.exe`/`.com` -> spawn directly
+ * - `.cmd`/`.bat` -> unwrap npm JS shims directly to `node.exe`, otherwise `cmd.exe /d /s /c`
+ * - Extensionless files -> prefer sibling `.exe`/`.cmd`, else inspect `#!` shebang (`node` or Git `sh.exe`)
+ * @param {string} binary
+ * @param {string[]} [args]
+ * @param {{ env?: Record<string, string | undefined>, platform?: string }} [opts]
+ * @returns {{ command: string, args: string[], options?: { windowsVerbatimArguments?: boolean } }}
+ */
+export function resolveSpawnTarget(binary, args = [], { env = process.env, platform = process.platform } = {}) {
+  if (platform !== 'win32' || typeof binary !== 'string' || !binary) {
+    return { command: binary, args };
+  }
+  const resolved = (binary.includes('/') || binary.includes('\\'))
+    ? binary
+    : (findWindowsExecutableSync(binary, { env }) || binary);
+  const lower = resolved.toLowerCase();
+
+  if (lower.endsWith('.exe') || lower.endsWith('.com')) {
+    return { command: resolved, args };
+  }
+
+  if (lower.endsWith('.cmd') || lower.endsWith('.bat')) {
+    const jsTarget = extractNpmCmdJsTarget(resolved);
+    if (jsTarget) {
+      return { command: process.execPath, args: [jsTarget, ...args] };
+    }
+    const comspec = env.ComSpec || env.COMSPEC || path.join(windowsSystem32Dir(env), 'cmd.exe');
+    const cmdLine = '"' + [quoteCmdExeArg(resolved), ...args.map(quoteCmdExeArg)].join(' ') + '"';
+    return { command: comspec, args: ['/d', '/s', '/c', cmdLine], options: { windowsVerbatimArguments: true } };
+  }
+
+  // Extensionless or script path: check sibling .exe / .cmd first (e.g. npm writes both `codex` and `codex.cmd`)
+  if (!/\.[a-z0-9]{1,8}$/i.test(path.basename(resolved))) {
+    if (isRegularFileSync(resolved + '.exe')) {
+      return { command: resolved + '.exe', args };
+    }
+    if (isRegularFileSync(resolved + '.cmd')) {
+      return resolveSpawnTarget(resolved + '.cmd', args, { env, platform });
+    }
+  }
+
+  // Inspect shebang for #!/usr/bin/env node or #!/bin/sh scripts
+  if (isRegularFileSync(resolved)) {
+    try {
+      const fd = readFileSync(resolved).subarray(0, 256).toString('utf8');
+      const firstLine = fd.split(/\r?\n/)[0] || '';
+      if (firstLine.startsWith('#!')) {
+        if (/\bnode(?:\.exe)?\b/i.test(firstLine)) {
+          return { command: process.execPath, args: [resolved, ...args] };
+        }
+        if (/\b(?:sh|bash)\b/i.test(firstLine)) {
+          const shExe = findGitBashSync(env);
+          if (shExe) return { command: shExe, args: [resolved, ...args] };
+        }
+      }
+    } catch {}
+  }
+
+  return { command: resolved, args };
+}
+
+/**
+ * Terminate a process and its entire descendant tree reliably across Windows and POSIX.
+ * @param {number | null | undefined} pid
+ * @param {string | number} [signal]
+ */
+export function killProcessTree(pid, signal = 'SIGKILL') {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform !== 'win32') {
+    try { process.kill(-pid, signal); return; } catch {}
+    try { process.kill(pid, signal); } catch {}
+    return;
+  }
+  const taskkill = path.join(windowsSystem32Dir(), 'taskkill.exe');
+  try {
+    const args = signal === 'SIGTERM'
+      ? ['/PID', String(pid), '/T']
+      : ['/PID', String(pid), '/T', '/F'];
+    const killer = spawn(taskkill, args, { stdio: 'ignore', windowsHide: true });
+    killer.unref?.();
+    killer.on('error', () => {
+      try { process.kill(pid, 'SIGKILL'); } catch {}
+    });
+  } catch {
+    try { process.kill(pid, 'SIGKILL'); } catch {}
+  }
+}
+
+/**
+ * Synchronous best-effort process-tree kill for `process.on('exit')` handlers.
+ * @param {number | null | undefined} pid
+ */
+export function killProcessTreeSync(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform !== 'win32') {
+    try { process.kill(-pid, 'SIGKILL'); return; } catch {}
+    try { process.kill(pid, 'SIGKILL'); } catch {}
+    return;
+  }
+  const taskkill = path.join(windowsSystem32Dir(), 'taskkill.exe');
+  try {
+    execFileSync(taskkill, ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 1500, windowsHide: true });
+  } catch {
+    try { process.kill(pid, 'SIGKILL'); } catch {}
+  }
+}
+
+/**
+ * Resolve canonical Git binary path on any platform.
+ * @param {Record<string, string | undefined>} [env]
+ * @param {string} [platform]
+ */
+let cachedGitBinary = null;
+export function resolveGitBinary(env = process.env, platform = process.platform) {
+  const override = typeof env?.G0D_GIT_BINARY === 'string' && env.G0D_GIT_BINARY.trim() && path.isAbsolute(env.G0D_GIT_BINARY.trim())
+    ? env.G0D_GIT_BINARY.trim()
+    : null;
+  if (override) return override;
+  if (platform !== 'win32') return '/usr/bin/git';
+  if (cachedGitBinary && isRegularFileSync(cachedGitBinary)) return cachedGitBinary;
+  const programFiles = env.ProgramFiles || 'C:\\Program Files';
+  const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const fixed = [
+    path.join(programFiles, 'Git', 'cmd', 'git.exe'),
+    path.join(programFiles, 'Git', 'mingw64', 'bin', 'git.exe'),
+    path.join(programFiles, 'Git', 'bin', 'git.exe'),
+    path.join(programFilesX86, 'Git', 'cmd', 'git.exe'),
+  ];
+  for (const c of fixed) {
+    if (isRegularFileSync(c)) {
+      cachedGitBinary = c;
+      return c;
+    }
+  }
+  const found = findWindowsExecutableSync('git.exe', { env });
+  if (found) {
+    cachedGitBinary = found;
+    return found;
+  }
+  return 'git.exe';
+}
+
+export function nullDevicePath(platform = process.platform) {
+  return platform === 'win32' ? 'NUL' : '/dev/null';
+}
+
+export function falseCommandPath(platform = process.platform) {
+  return platform === 'win32' ? 'false' : '/usr/bin/false';
+}
+
+// --- Windows Sandbox Helper Compilation & Caching ---
+function findStockCscCompiler(env = process.env) {
+  const sysRoot = String(env.SystemRoot || env.WINDIR || 'C:\\Windows');
+  const candidates = [
+    path.join(sysRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    path.join(sysRoot, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe'),
+  ];
+  for (const c of candidates) {
+    if (isRegularFileSync(c)) return c;
+  }
+  return null;
+}
+
+let helperBuildPromise = null;
+let cachedHelperPath = null;
+
+/**
+ * Locate or auto-compile `g0d-win-sandbox.exe` using stock Windows `csc.exe` (zero external SDKs).
+ * Cached by SHA-256 of `native/windows/g0d-win-sandbox.cs`.
+ * @param {{ env?: Record<string, string | undefined> }} [opts]
+ * @returns {Promise<string>}
+ */
+export async function ensureWinSandboxHelper({ env = process.env } = {}) {
+  if (process.platform !== 'win32') {
+    throw fault('ISOLATION_UNAVAILABLE', 'Windows AppContainer helper is only available on Windows.');
+  }
+  const override = typeof env.G0D_WIN_SANDBOX_BINARY === 'string' && env.G0D_WIN_SANDBOX_BINARY.trim()
+    ? env.G0D_WIN_SANDBOX_BINARY.trim()
+    : null;
+  if (override && path.isAbsolute(override) && isRegularFileSync(override)) {
+    return override;
+  }
+  if (cachedHelperPath && isRegularFileSync(cachedHelperPath)) {
+    return cachedHelperPath;
+  }
+  if (helperBuildPromise) return helperBuildPromise;
+
+  helperBuildPromise = (async () => {
+    // 1. Prefer packaged sibling binary next to runtime if no .cs source exists (self-contained Windows release zip)
+    const packagedCandidates = [
+      path.join(REPO_ROOT, '..', 'g0d-win-sandbox.exe'),
+      path.join(REPO_ROOT, 'bin', 'g0d-win-sandbox.exe'),
+      path.join(REPO_ROOT, 'native', 'windows', 'bin', 'g0d-win-sandbox.exe'),
+    ];
+    let sourceHash = null;
+    if (isRegularFileSync(SANDBOX_CS_PATH)) {
+      const srcBytes = await fs.readFile(SANDBOX_CS_PATH);
+      sourceHash = createHash('sha256').update(srcBytes).digest('hex').slice(0, 12);
+    } else {
+      for (const cand of packagedCandidates) {
+        if (isRegularFileSync(cand)) {
+          cachedHelperPath = cand;
+          return cand;
+        }
+      }
+      throw fault('ISOLATION_UNAVAILABLE', 'Windows AppContainer sandbox binary (g0d-win-sandbox.exe) was not found.');
+    }
+
+    const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    const cacheDir = path.join(localAppData, 'G0DM0D3', 'bin');
+    const targetExe = path.join(cacheDir, `g0d-win-sandbox-${sourceHash}.exe`);
+    if (isRegularFileSync(targetExe)) {
+      cachedHelperPath = targetExe;
+      return targetExe;
+    }
+
+    // Also check prebuilt native/windows/bin/g0d-win-sandbox.exe if matching stamp exists
+    const csc = findStockCscCompiler(env);
+    if (!csc) {
+      for (const cand of packagedCandidates) {
+        if (isRegularFileSync(cand)) {
+          cachedHelperPath = cand;
+          return cand;
+        }
+      }
+      throw fault('ISOLATION_UNAVAILABLE', 'Could not find Windows .NET csc.exe or a prebuilt g0d-win-sandbox.exe.');
+    }
+
+    await fs.mkdir(cacheDir, { recursive: true });
+    const tmpExe = path.join(cacheDir, `g0d-win-sandbox-${sourceHash}-${randomUUID().slice(0, 8)}.tmp.exe`);
+    try {
+      await new Promise((resolve, reject) => {
+        execFile(csc, [
+          '/nologo',
+          '/optimize+',
+          '/reference:System.Security.dll',
+          '/reference:System.Web.Extensions.dll',
+          `/out:${tmpExe}`,
+          SANDBOX_CS_PATH,
+        ], { timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+          if (err) reject(fault('ISOLATION_UNAVAILABLE', `Failed to compile Windows AppContainer sandbox helper: ${(stderr || stdout || err.message).slice(0, 400)}`));
+          else resolve(undefined);
+        });
+      });
+      try {
+        await fs.rename(tmpExe, targetExe);
+      } catch (renameErr) {
+        if (!isRegularFileSync(targetExe)) throw renameErr;
+      }
+      cachedHelperPath = targetExe;
+      return targetExe;
+    } finally {
+      await fs.rm(tmpExe, { force: true }).catch(() => {});
+    }
+  })().finally(() => {
+    helperBuildPromise = null;
+  });
+
+  return helperBuildPromise;
+}
+
+// --- Stage Node.exe into user-owned directory when MSI stripped ALL APPLICATION PACKAGES ---
+const aclProbeCache = new Map();
+const nodeStagePromises = new Map();
+
+/**
+ * Ensures `nodeFile` is readable/executable inside a Win32 AppContainer without admin privileges.
+ * Standard Node.js MSI installs strip `S-1-15-2-1` from `C:\Program Files\nodejs\node.exe`;
+ * staging a verified copy once under `%LOCALAPPDATA%\G0DM0D3\sandbox-runtime\` makes AppContainer
+ * work cleanly for standard (non-admin) Windows users.
+ * @param {string} nodeFile
+ * @param {string} helperExe
+ * @param {{ env?: Record<string, string | undefined> }} [opts]
+ * @returns {Promise<{ nodeFile: string, stageDir: string | null }>}
+ */
+export async function ensureSandboxNodeExecutable(nodeFile, helperExe, { env = process.env } = {}) {
+  const canonical = await fs.realpath(nodeFile);
+  if (aclProbeCache.has(canonical)) {
+    const cached = aclProbeCache.get(canonical);
+    if (cached && isRegularFileSync(cached.nodeFile)) return cached;
+  }
+  if (nodeStagePromises.has(canonical)) {
+    return nodeStagePromises.get(canonical);
+  }
+  const task = (async () => {
+    const status = await new Promise(resolve => {
+      execFile(helperExe, ['--check-acl', canonical], { timeout: 5000, windowsHide: true }, (err, stdout) => {
+        resolve(err ? 'NEEDS_STAGE' : String(stdout || '').trim());
+      });
+    });
+    if (status === 'OK') {
+      const res = { nodeFile: canonical, stageDir: null };
+      aclProbeCache.set(canonical, res);
+      return res;
+    }
+    const st = await fs.stat(canonical);
+    const sig = createHash('sha256').update(`${canonical}|${st.size}|${Math.floor(st.mtimeMs)}`).digest('hex').slice(0, 12);
+    const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    const stageDir = path.join(localAppData, 'G0DM0D3', 'sandbox-runtime', `node-${sig}`);
+    const stagedNode = path.join(stageDir, 'node.exe');
+    await fs.mkdir(stageDir, { recursive: true });
+    let needsCopy = true;
+    try {
+      const dstStat = await fs.stat(stagedNode);
+      if (dstStat.isFile() && dstStat.size === st.size) needsCopy = false;
+    } catch {}
+    if (needsCopy) {
+      const tmpNode = path.join(stageDir, `node-${randomUUID().slice(0, 8)}.tmp.exe`);
+      try {
+        await fs.copyFile(canonical, tmpNode);
+        try {
+          await fs.rename(tmpNode, stagedNode);
+        } catch {
+          if (!isRegularFileSync(stagedNode)) throw new Error('Could not stage node.exe for Windows AppContainer.');
+        }
+      } finally {
+        await fs.rm(tmpNode, { force: true }).catch(() => {});
+      }
+    }
+    const res = { nodeFile: stagedNode, stageDir };
+    aclProbeCache.set(canonical, res);
+    return res;
+  })().finally(() => {
+    nodeStagePromises.delete(canonical);
+  });
+  nodeStagePromises.set(canonical, task);
+  return task;
+}
+
+/**
+ * Pure builder for a Windows AppContainer + JobObject sandbox manifest.
+ * Mirrors `bwrapCommandArgs` / `sandboxProfile` so tests can verify invariants on any OS.
+ * @param {object} opts
+ */
+/** @param {any} opts */
+export function buildWindowsSandboxManifest({
+  exe,
+  args = [],
+  rawCommandLine = null,
+  cwd,
+  workspace = null,
+  workspaceReadOnly = false,
+  homeDir = null,
+  tmpDir = null,
+  scratch = null,
+  nodeStageDir = null,
+  toolchainRoots = [],
+  extraReadOnlyRoots = [],
+  extraReadWriteRoots = [],
+  roFiles = [],
+  denyDirs = [],
+  denyFiles = [],
+  readOnlyOverrideDirs = [],
+  placeholderDirs = [],
+  env = {},
+  network = false,
+  allowLoopback = false,
+  allowChildProcesses = true,
+  memoryLimitMb = 0,
+  timeoutMs = 0,
+  stdinMode = 'ignore',
+}) {
+  if (typeof exe !== 'string' || !exe.trim()) {
+    throw fault('ISOLATION_UNAVAILABLE', 'A canonical executable is required for Windows AppContainer sandbox.');
+  }
+  const rwDirs = [];
+  const roDirs = [];
+  const seenRw = new Set();
+  const seenRo = new Set();
+  const addRw = (p) => {
+    if (!p || typeof p !== 'string') return;
+    const key = p.toLowerCase();
+    if (seenRw.has(key)) return;
+    seenRw.add(key);
+    rwDirs.push(p);
+  };
+  const addRo = (p) => {
+    if (!p || typeof p !== 'string') return;
+    const key = p.toLowerCase();
+    if (seenRo.has(key) || seenRw.has(key)) return;
+    seenRo.add(key);
+    roDirs.push(p);
+  };
+
+  if (workspace) {
+    if (workspaceReadOnly) addRo(workspace);
+    else addRw(workspace);
+  }
+  for (const d of extraReadWriteRoots) addRw(d);
+  if (homeDir) addRw(homeDir);
+  if (tmpDir) addRw(tmpDir);
+  if (!homeDir && !tmpDir && scratch) addRw(scratch);
+
+  if (nodeStageDir) addRo(nodeStageDir);
+  for (const d of toolchainRoots) addRo(d);
+  for (const d of extraReadOnlyRoots) addRo(d);
+
+  return {
+    exe,
+    args: Array.isArray(args) ? args.map(String) : [],
+    ...(rawCommandLine ? { rawCommandLine } : {}),
+    cwd: cwd || workspace || path.dirname(exe),
+    rwDirs,
+    roDirs,
+    roFiles: [...new Set((roFiles || []).filter(Boolean))],
+    denyDirs: [...new Set((denyDirs || []).filter(Boolean))],
+    denyFiles: [...new Set((denyFiles || []).filter(Boolean))],
+    readOnlyOverrideDirs: [...new Set((readOnlyOverrideDirs || []).filter(Boolean))],
+    placeholderDirs: [...new Set((placeholderDirs || []).filter(Boolean))],
+    env,
+    network: Boolean(network),
+    allowLoopback: Boolean(allowLoopback),
+    allowChildProcesses: allowChildProcesses !== false,
+    memoryLimitMb: Number.isInteger(memoryLimitMb) && memoryLimitMb > 0 ? memoryLimitMb : 0,
+    timeoutMs: Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0,
+    stdinMode,
+  };
+}
+
+/**
+ * Pure builder for a Windows AppContainer read-only fixture worker manifest.
+ * Zero writable grants, zero network, zero child processes (`ActiveProcessLimit = 1`),
+ * and per-file RO grants ONLY on the exact worker files (never sibling files in the same dir).
+ */
+export function buildWindowsWorkerManifest({ nodeFile, nodeStageDir = null, files = [], entry, env = {} }) {
+  const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const sysDrive = process.env.SystemDrive || 'C:';
+  const neutralDir = path.dirname(nodeFile);
+  return buildWindowsSandboxManifest({
+    exe: nodeFile,
+    args: [
+      '--preserve-symlinks-main',
+      '--preserve-symlinks',
+      '--experimental-vm-modules',
+      '--disable-proto=throw',
+      '--max-old-space-size=128',
+      entry,
+    ],
+    cwd: neutralDir,
+    nodeStageDir,
+    roFiles: [nodeFile, ...files],
+    env: {
+      NODE_NO_WARNINGS: '1',
+      SystemRoot: sysRoot,
+      WINDIR: sysRoot,
+      SystemDrive: sysDrive,
+      PATH: path.join(sysRoot, 'System32'),
+      USERPROFILE: neutralDir,
+      LOCALAPPDATA: neutralDir,
+      TEMP: neutralDir,
+      TMP: neutralDir,
+      ...env,
+    },
+    network: false,
+    allowLoopback: false,
+    allowChildProcesses: false,
+    stdinMode: 'pipe',
+  });
+}
+
+/**
+ * Native Windows DPAPI credential vault adapter (mirrors macOS `nativeKeychain` and Linux `linuxSecretToolKeychain`).
+ * Encrypts API keys at rest with `ProtectedData.Protect(..., DataProtectionScope.CurrentUser)` under `<dataDir>/.vault/`.
+ * @param {string} dataDir
+ * @param {{ helperPath?: string }} [opts]
+ */
+export function windowsDpapiKeychain(dataDir, { helperPath } = {}) {
+  if (process.platform !== 'win32') return undefined;
+  const resolvedDataDir = path.resolve(dataDir);
+  const scope = createHash('sha256').update(resolvedDataDir).digest('hex');
+
+  const assertProviderName = (provider) => {
+    if (typeof provider !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(provider)) {
+      throw new Error('Invalid keyring provider identifier.');
+    }
+  };
+
+  async function request(operation, provider, value = '') {
+    assertProviderName(provider);
+    const helper = helperPath || await ensureWinSandboxHelper();
+    return new Promise((resolve, reject) => {
+      const child = execFile(helper, ['--keychain', operation, `${scope}.${provider}`], {
+        env: {
+          G0D_DATA_DIR: resolvedDataDir,
+          SystemRoot: process.env.SystemRoot || 'C:\\Windows',
+          WINDIR: process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows',
+          USERPROFILE: process.env.USERPROFILE || os.homedir(),
+          LOCALAPPDATA: process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+          APPDATA: process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
+        },
+        timeout: 30000,
+        maxBuffer: 65536,
+        encoding: 'utf8',
+        windowsHide: true,
+      }, (error, output) => {
+        if (error) reject(new Error(`Windows DPAPI credential vault could not ${operation} this provider key.`));
+        else resolve(output);
+      });
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(value);
+    });
+  }
+
+  return {
+    async read(provider) {
+      const data = await request('read', provider);
+      return data ? JSON.parse(data) : null;
+    },
+    async write(provider, record) {
+      await request('write', provider, JSON.stringify(record));
+    },
+    async delete(provider) {
+      await request('delete', provider, '');
+    },
+  };
+}
+
+/**
+ * Spawn native Windows sleep-prevention helper (`SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`).
+ * Mirrors macOS `caffeinate -i -w <pid>`.
+ * @param {number} [parentPid]
+ */
+export async function spawnWindowsKeepAwake(parentPid = process.pid) {
+  if (process.platform !== 'win32') return null;
+  try {
+    const helper = await ensureWinSandboxHelper();
+    const proc = spawn(helper, ['--keep-awake', String(parentPid)], {
+      stdio: ['pipe', 'ignore', 'ignore'],
+      detached: false,
+      windowsHide: true,
+    });
+    proc.unref?.();
+    return proc;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Check synchronously if an executable file exists and is accessible.
+ * @param {string} filePath
+ */
+export function isExecutableSync(filePath) {
+  if (!filePath || typeof filePath !== 'string') return false;
+  try {
+    if (!statSync(filePath).isFile()) return false;
+    accessSync(filePath, process.platform === 'win32' ? fsConstants.R_OK : fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Render a Windows Task Scheduler XML definition for scheduled cron jobs (mirrors `renderLaunchdPlist` on macOS).
+ * @param {any} job
+ * @param {{ nodePath?: string, cliPath?: string, dataDir?: string }} [opts]
+ */
+export function renderWindowsTaskXml(job, { nodePath = process.execPath, cliPath = 'src\\cli.mjs', dataDir = '' } = {}) {
+  const esc = (s) => String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  const quoteArg = (a) => `"${String(a).replace(/"/g, '\\"')}"`;
+  const argsList = [cliPath, 'cron', 'run', job.id, '--respect-enabled'];
+  if (dataDir) argsList.push('--data', dataDir);
+  if (job.kind === 'once') argsList.push('--due-only');
+  const argsStr = argsList.map(quoteArg).join(' ');
+  const startBoundary = job.kind === 'once' && job.runAt && !Number.isNaN(Date.parse(job.runAt))
+    ? new Date(job.runAt).toISOString().replace(/\.\d{3}Z$/, '')
+    : new Date().toISOString().replace(/\.\d{3}Z$/, '');
+  const triggerXml = job.kind === 'once'
+    ? `    <TimeTrigger>\n      <StartBoundary>${esc(startBoundary)}</StartBoundary>\n      <Enabled>true</Enabled>\n    </TimeTrigger>`
+    : `    <TimeTrigger>\n      <Repetition>\n        <Interval>PT1M</Interval>\n        <StopAtDurationEnd>false</StopAtDurationEnd>\n      </Repetition>\n      <StartBoundary>${esc(startBoundary)}</StartBoundary>\n      <Enabled>true</Enabled>\n    </TimeTrigger>`;
+  return `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>${esc(`G0DM0D3 scheduled job: ${job.name || job.id}`)}</Description>
+  </RegistrationInfo>
+  <Triggers>
+${triggerXml}
+  </Triggers>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT1H</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>${esc(nodePath)}</Command>
+      <Arguments>${esc(argsStr)}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+`;
+}

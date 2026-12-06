@@ -8,29 +8,35 @@ import { neutralizeRepoGitConfigFlags } from './git.mjs';
 import { patchRequestBody } from './providers.mjs';
 import { prepareOutboundRequest } from './privacy.mjs';
 import { runCommand } from './runner.mjs';
+import { falseCommandPath, nullDevicePath, pathsEqual, resolveGitBinary } from './win-native.mjs';
+
+const GIT_BIN = resolveGitBinary();
+const NULL_DEV = nullDevicePath();
+const FALSE_CMD = falseCommandPath();
 
 async function git(cwd, args, input) {
   const extraFlags = cwd ? await neutralizeRepoGitConfigFlags(cwd) : [];
   return new Promise((resolve, reject) => {
     const child = execFile(
-      '/usr/bin/git',
+      GIT_BIN,
       [
-        '-c', 'core.hooksPath=/dev/null',
+        '-c', `core.hooksPath=${NULL_DEV}`,
         '-c', 'core.fsmonitor=false',
         '-c', 'core.pager=cat',
         '-c', 'diff.external=',
-        '-c', 'core.attributesfile=/dev/null',
-        '-c', 'core.sshCommand=/usr/bin/false',
+        '-c', `core.attributesfile=${NULL_DEV}`,
+        '-c', `core.sshCommand=${FALSE_CMD}`,
         ...extraFlags,
         '--literal-pathspecs',
         ...args,
       ],
       {
         cwd,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: NULL_DEV },
         encoding: 'utf8',
         timeout: 60000,
         maxBuffer: 16 * 1024 * 1024,
+        windowsHide: true,
       },
       (error, stdout, stderr) =>
         error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout),
@@ -73,7 +79,7 @@ async function readSelected({ root, createdFiles = [] }, name) {
   const tracked = await git(root, ['ls-files', '--cached', '-z', '--', name]);
   if (tracked !== name + '\0' && !createdFiles.includes(name)) throw new Error('Choose one tracked file.');
   const target = path.join(root, name);
-  if ((await fs.realpath(target)) !== target)
+  if (!pathsEqual(await fs.realpath(target), target))
     throw new Error('Linked files are unavailable for preview.');
   const stat = await fs.lstat(target);
   if (!stat.isFile()) throw new Error('Choose a regular tracked file.');

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { hasGit } from './git.mjs';
 import { PERMISSION_PRESETS } from './permissions.mjs';
+import { isPathWithin, pathsEqual, stripTrailingSep, windowsProtectedSubtrees } from './win-native.mjs';
 
 export const WORKSPACE_MODES = Object.freeze(['copy', 'live_ro', 'live_rw']);
 export const DIR_ACCESS_LEVELS = Object.freeze(['ro', 'rw']);
@@ -25,17 +26,19 @@ function boundaryError(code, message, boundaryCategory = 'workspace_scope', extr
 
 export function rootsOverlap(a, b) {
   if (!a || !b) return false;
-  const normA = path.resolve(a).replace(/\/+$/, '') || '/';
-  const normB = path.resolve(b).replace(/\/+$/, '') || '/';
-  if (normA === normB) return true;
-  return normA.startsWith(normB + path.sep) || normB.startsWith(normA + path.sep);
+  return isPathWithin(a, b) || isPathWithin(b, a);
 }
 
 export function isProtectedDirectoryPath(canonicalPath) {
-  const normalized = path.resolve(canonicalPath).replace(/\/+$/, '') || '/';
-  if (normalized === path.parse(normalized).root) return true;
+  const normalized = stripTrailingSep(canonicalPath);
+  if (pathsEqual(normalized, path.parse(normalized).root)) return true;
   if (FORBIDDEN_EXACT_DIRS.has(normalized)) return true;
   if (FORBIDDEN_SYSTEM_SUBTREES.some(sys => normalized === sys || normalized.startsWith(`${sys}/`))) return true;
+  if (process.platform === 'win32') {
+    for (const sys of windowsProtectedSubtrees()) {
+      if (isPathWithin(normalized, sys, 'win32')) return true;
+    }
+  }
   const parts = normalized.split(path.sep).filter(Boolean).map(p => p.toLowerCase());
   if (parts.some(seg => PROTECTED_DIR_SEGMENTS.has(seg))) return true;
   return false;
@@ -67,10 +70,10 @@ export async function validateCandidateDirectory(rawPath) {
     throw boundaryError('INVALID_DIRECTORY', 'Selected path must be a directory.');
   }
   const real = await fs.realpath(trimmed);
-  if (real !== path.resolve(trimmed)) {
+  if (!pathsEqual(real, path.resolve(trimmed))) {
     throw boundaryError('SYMLINK_DENIED', 'Selected directory traverses a symbolic link; choose its canonical path.');
   }
-  if (real === path.parse(real).root) {
+  if (pathsEqual(real, path.parse(real).root)) {
     throw boundaryError('INVALID_DIRECTORY', 'Filesystem root cannot be selected as a workspace directory.');
   }
   if (isProtectedDirectoryPath(real)) {
@@ -111,7 +114,7 @@ export async function verifyDirectoryIdentity(expectedPath, expectedIdentity, { 
     throw boundaryError(code, `${label} (${expectedPath}) is no longer a directory. Select it again.`);
   }
   const real = await fs.realpath(expectedPath);
-  if (real !== path.resolve(expectedPath)) {
+  if (!pathsEqual(real, path.resolve(expectedPath))) {
     throw boundaryError(code, `${label} (${expectedPath}) was redirected through a symlink. Select it again.`);
   }
   if (isProtectedDirectoryPath(real)) {
@@ -309,7 +312,7 @@ export async function resolveTaskArtifactsDir(task, dataDir = null, { create = f
   const realBase = await fs.realpath(baseDir);
   if (!task?.artifactsDir && dataDir) {
     const realDataDir = await fs.realpath(dataDir).catch(() => path.resolve(dataDir));
-    if (!realBase.startsWith(realDataDir + path.sep)) return null;
+    if (!isPathWithin(realBase, realDataDir) || pathsEqual(realBase, realDataDir)) return null;
   }
   return realBase;
 }
@@ -318,7 +321,9 @@ export function expandHomePath(rawPath) {
   if (typeof rawPath !== 'string') return '';
   const trimmed = rawPath.trim();
   if (trimmed === '~') return os.homedir();
-  if (trimmed.startsWith('~/')) return path.join(os.homedir(), trimmed.slice(2));
+  if (trimmed.startsWith('~/') || (process.platform === 'win32' && trimmed.startsWith('~\\'))) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
   return trimmed;
 }
 
@@ -330,7 +335,7 @@ export function expandHomePath(rawPath) {
 export async function probeExternalFolderGrant(task, rawPath, { writing = false } = {}) {
   if (typeof rawPath !== 'string' || !rawPath.trim()) return { needsApproval: false };
   const trimmed = rawPath.trim();
-  if (trimmed.startsWith('@extra/') || trimmed.startsWith('@artifacts') || (!trimmed.startsWith('~/') && !path.isAbsolute(trimmed))) {
+  if (trimmed.startsWith('@extra/') || trimmed.startsWith('@artifacts') || (!trimmed.startsWith('~/') && !(process.platform === 'win32' && trimmed.startsWith('~\\')) && !path.isAbsolute(trimmed))) {
     return { needsApproval: false };
   }
   // If this is a glob pattern like "~/Desktop/**/*.md", strip from the first glob wildcard segment.
@@ -338,17 +343,17 @@ export async function probeExternalFolderGrant(task, rawPath, { writing = false 
   const globIdx = rawExpanded.search(/[*?[{]/);
   const globPrefix = globIdx >= 0 ? rawExpanded.slice(0, globIdx) : '';
   const baseForResolve = globIdx >= 0
-    ? (globPrefix.endsWith('/') ? (globPrefix.replace(/\/+$/, '') || '/') : path.dirname(globPrefix || rawExpanded))
+    ? ((globPrefix.endsWith('/') || globPrefix.endsWith('\\')) ? stripTrailingSep(globPrefix) : path.dirname(globPrefix || rawExpanded))
     : rawExpanded;
   const expanded = path.resolve(baseForResolve);
   const wsRoot = await fs.realpath(task.workspace).catch(() => path.resolve(task.workspace));
-  if (expanded === wsRoot || expanded.startsWith(wsRoot + path.sep)) {
+  if (isPathWithin(expanded, wsRoot)) {
     return { needsApproval: false };
   }
   const grants = Array.isArray(task?.extraDirectories) ? task.extraDirectories : [];
   for (const grant of grants) {
     if (!grant?.path) continue;
-    if (expanded === grant.path || expanded.startsWith(grant.path + path.sep)) {
+    if (isPathWithin(expanded, grant.path)) {
       if (!writing || grant.access === 'rw') return { needsApproval: false };
       // Already granted read-only, now requesting write access -> ask owner to upgrade to rw
       return {
@@ -457,12 +462,12 @@ export async function resolveTaskTargetRoot(task, rawPath, { writing = false, da
   }
 
   // Transparent absolute or ~/ path matching against granted extra directories or primary workspace
-  if (typeof rawPath === 'string' && (rawPath.trim().startsWith('~/') || path.isAbsolute(rawPath.trim()))) {
+  if (typeof rawPath === 'string' && (rawPath.trim().startsWith('~/') || (process.platform === 'win32' && rawPath.trim().startsWith('~\\')) || path.isAbsolute(rawPath.trim()))) {
     const expanded = path.resolve(expandHomePath(rawPath));
     const grants = Array.isArray(task?.extraDirectories) ? task.extraDirectories : [];
     for (const grant of grants) {
       if (!grant?.path) continue;
-      if (expanded === grant.path || expanded.startsWith(grant.path + path.sep)) {
+      if (isPathWithin(expanded, grant.path)) {
         await verifyDirectoryIdentity(grant.path, grant.identity, {
           code: 'EXTRA_DIR_UNAVAILABLE',
           label: `Extra directory "${grant.alias}"`,
@@ -484,7 +489,7 @@ export async function resolveTaskTargetRoot(task, rawPath, { writing = false, da
       }
     }
     const wsRoot = await fs.realpath(task.workspace).catch(() => path.resolve(task.workspace));
-    if (expanded === wsRoot || expanded.startsWith(wsRoot + path.sep)) {
+    if (isPathWithin(expanded, wsRoot)) {
       const mode = task?.workspaceMode || 'copy';
       if (mode === 'live_ro' || mode === 'live_rw') {
         await verifyDirectoryIdentity(task.workspace, task.workspaceIdentity, {

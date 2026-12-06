@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+export { renderWindowsTaskXml } from './win-native.mjs';
 
 export const READ_ONLY_SCHEDULE_RULES = Object.freeze([
   Object.freeze({ tool: 'repo.write', action: 'deny', reason: 'Read-only scheduled job: file writes denied' }),

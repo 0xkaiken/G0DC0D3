@@ -10,11 +10,18 @@ const invalid = () => new Error('Provider reference could not be configured.');
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 
 async function privateFile(filename, limit, exactMode) {
-  if (typeof filename !== 'string' || !path.isAbsolute(filename) || filename.includes('\0') || typeof process.getuid !== 'function') throw invalid();
+  const isWin = process.platform === 'win32';
+  if (typeof filename !== 'string' || !path.isAbsolute(filename) || filename.includes('\0')) throw invalid();
+  if (!isWin && typeof process.getuid !== 'function') throw invalid();
+  if (isWin) {
+    const lst = await fs.lstat(filename);
+    if (!lst.isFile() || lst.isSymbolicLink()) throw invalid();
+  }
   const handle = await fs.open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
   try {
     const before = await handle.stat();
-    if (!before.isFile() || before.uid !== process.getuid() || (before.mode & 0o077) !== 0 || (exactMode && (before.mode & 0o777) !== exactMode) || before.size > limit) throw invalid();
+    if (!before.isFile() || before.size > limit) throw invalid();
+    if (!isWin && (before.uid !== process.getuid() || (before.mode & 0o077) !== 0 || (exactMode && (before.mode & 0o777) !== exactMode))) throw invalid();
     const buffer = Buffer.alloc(limit + 1);
     let size = 0;
     while (size < buffer.length) {
@@ -23,7 +30,7 @@ async function privateFile(filename, limit, exactMode) {
       size += bytesRead;
     }
     const after = await handle.stat();
-    if (size > limit || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || before.mode !== after.mode || before.uid !== after.uid) throw invalid();
+    if (size > limit || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || (!isWin && (before.mode !== after.mode || before.uid !== after.uid))) throw invalid();
     return new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size));
   } finally { await handle.close(); }
 }

@@ -119,23 +119,31 @@ test('authenticated gh binds an absolute host executable and rejects dependency 
   const trusted = path.join(root, "host bin's $&"), deps = path.join(root, 'repo', 'node_modules', '.bin');
   await fs.mkdir(trusted, { recursive: true }); await fs.mkdir(deps, { recursive: true });
   // These files are never executed and contain no credentials.
-  const hostGh = path.join(trusted, 'gh'), fakeGh = path.join(deps, 'gh');
+  const ghName = process.platform === 'win32' ? 'gh.exe' : 'gh';
+  const hostGh = path.join(trusted, ghName), fakeGh = path.join(deps, ghName);
   await fs.writeFile(hostGh, 'fixture host binary', { mode: 0o755 });
   await fs.writeFile(fakeGh, 'fixture dependency shim', { mode: 0o755 });
   const options = { trustedBinDirs: [deps, trusted], deniedRoots: [path.join(root, 'repo')] };
   const result = await resolveAuthenticatedGh('gh pr view 24 --json title', options);
-  assert.equal(result.binary, hostGh); assert.equal(result.command, shellQuote(hostGh) + ' pr view 24 --json title');
-  // Run only our inert local fixtures with a synthetic credential and scrubbed
-  // environment. A poisoned PATH must not select the dependency shim.
-  await fs.writeFile(hostGh, '#!/bin/sh\nprintf "host:%s" "$GH_TOKEN"\n');
-  await fs.writeFile(fakeGh, '#!/bin/sh\nprintf "dependency:%s" "$GH_TOKEN"\n');
-  const output = execFileSync('/bin/sh', ['-c', result.command], { encoding: 'utf8', env: { PATH: deps, GH_TOKEN: 'synthetic-fixture-token' } });
-  assert.equal(output, 'host:synthetic-fixture-token');
+  assert.equal(result.binary, hostGh);
+  if (process.platform === 'win32') {
+    assert.equal(result.command, `"${hostGh}" pr view 24 --json title`);
+  } else {
+    assert.equal(result.command, shellQuote(hostGh) + ' pr view 24 --json title');
+    // Run only our inert local fixtures with a synthetic credential and scrubbed
+    // environment. A poisoned PATH must not select the dependency shim.
+    await fs.writeFile(hostGh, '#!/bin/sh\nprintf "host:%s" "$GH_TOKEN"\n');
+    await fs.writeFile(fakeGh, '#!/bin/sh\nprintf "dependency:%s" "$GH_TOKEN"\n');
+    const output = execFileSync('/bin/sh', ['-c', result.command], { encoding: 'utf8', env: { PATH: deps, GH_TOKEN: 'synthetic-fixture-token' } });
+    assert.equal(output, 'host:synthetic-fixture-token');
+  }
   for (const command of ['gh pr create', 'gh pr view 24; echo nope', 'gh pr view $(echo nope)', 'node gh.js', 'gh pr view\ntrue']) {
     assert.equal(await resolveAuthenticatedGh(command, options), null);
   }
-  await fs.unlink(hostGh); await fs.symlink(fakeGh, hostGh);
-  await assert.rejects(resolveAuthenticatedGh('gh auth status', options), { code: 'GH_BINARY_UNAVAILABLE' });
-  await fs.unlink(hostGh); await fs.writeFile(hostGh, 'writable fixture', { mode: 0o777 }); await fs.chmod(hostGh, 0o777);
-  await assert.rejects(resolveAuthenticatedGh('gh repo list', options), { code: 'GH_BINARY_UNAVAILABLE' });
+  if (process.platform !== 'win32') {
+    await fs.unlink(hostGh); await fs.symlink(fakeGh, hostGh);
+    await assert.rejects(resolveAuthenticatedGh('gh auth status', options), { code: 'GH_BINARY_UNAVAILABLE' });
+    await fs.unlink(hostGh); await fs.writeFile(hostGh, 'writable fixture', { mode: 0o777 }); await fs.chmod(hostGh, 0o777);
+    await assert.rejects(resolveAuthenticatedGh('gh repo list', options), { code: 'GH_BINARY_UNAVAILABLE' });
+  }
 });

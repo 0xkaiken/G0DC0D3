@@ -8,7 +8,10 @@ import { promisify } from 'node:util';
 import { hasGit, gitInit, gitCommit, SAFE_GIT_FLAGS, neutralizeRepoGitConfigFlags } from './git.mjs';
 import { HARD_DENY_SHELL_RULES } from './permissions.mjs';
 import { runCommand } from './runner.mjs';
+import { isPathWithin, killProcessTree, nullDevicePath, pathsEqual, resolveGitBinary, spawnWindowsKeepAwake, windowsProtectedSubtrees } from './win-native.mjs';
 
+const GIT_BIN = resolveGitBinary();
+const NULL_DEV = nullDevicePath();
 const execFileAsync = promisify(execFile);
 
 export const NORTHSTAR_TEMPLATES = Object.freeze([
@@ -218,14 +221,15 @@ export function normalizeNorthStarInput(input = {}) {
     '/etc', '/System', '/Library', '/usr', '/bin', '/sbin',
     '/var/db', '/var/root', '/private/etc', '/private/var/db', '/private/var/root',
     '/proc', '/sys', '/dev', '/boot',
+    ...(process.platform === 'win32' ? windowsProtectedSubtrees() : []),
     path.join(realHome, '.ssh'), path.join(realHome, '.aws'),
     path.join(realHome, '.gnupg'), path.join(realHome, '.kube'),
   ];
   const isForbiddenPath = (p) =>
-    p === path.parse(p).root ||
-    p === homeDir ||
-    p === realHome ||
-    forbiddenRoots.some(root => p === root || p.startsWith(root + path.sep));
+    pathsEqual(p, path.parse(p).root) ||
+    pathsEqual(p, homeDir) ||
+    pathsEqual(p, realHome) ||
+    forbiddenRoots.some(root => isPathWithin(p, root));
   if (isForbiddenPath(resolvedRepo) || isForbiddenPath(realRepo)) {
     throw nsError('Repository path cannot be the filesystem root, home root, or a protected system/credential directory.');
   }
@@ -354,8 +358,10 @@ export async function runShellCommand(command, cwd, { timeoutMs = 120_000, signa
     const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command];
     // Strict allowlist environment (never leaks SSH_AUTH_SOCK, GOOGLE_APPLICATION_CREDENTIALS, AWS_*, DATABASE_URL, API keys)
     const ALLOWED_HOST_ENV = new Set([
-      'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE',
+      'PATH', 'Path', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE',
       'TMPDIR', 'TEMP', 'TMP', 'TERM', 'COLORTERM', 'TZ',
+      'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'ComSpec', 'COMSPEC', 'SystemDrive',
+      'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PATHEXT',
       'CUDA_VISIBLE_DEVICES', 'HIP_VISIBLE_DEVICES', 'PYTORCH_ENABLE_MPS_FALLBACK',
       'VIRTUAL_ENV', 'CONDA_PREFIX', 'GOPATH', 'CARGO_HOME', 'RUSTUP_HOME', 'NODE_ENV',
     ]);
@@ -367,6 +373,7 @@ export async function runShellCommand(command, cwd, { timeoutMs = 120_000, signa
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
+      windowsHide: true,
       env: { ...safeEnv, CI: '1', DO_NOT_TRACK: '1', OTEL_SDK_DISABLED: '1', DISABLE_TELEMETRY: '1' },
     });
     let stdout = '';
@@ -381,8 +388,9 @@ export async function runShellCommand(command, cwd, { timeoutMs = 120_000, signa
     };
     const killGroup = sig => {
       try {
-        if (process.platform !== 'win32' && Number.isInteger(child.pid)) {
-          process.kill(-child.pid, sig);
+        if (Number.isInteger(child.pid)) {
+          if (process.platform !== 'win32') process.kill(-child.pid, sig);
+          else killProcessTree(child.pid, sig);
           return;
         }
       } catch {}
@@ -425,13 +433,14 @@ export async function runShellCommand(command, cwd, { timeoutMs = 120_000, signa
 
 async function gitExec(args, cwd, { configRepoRoot = cwd, trim = true } = {}) {
   const extraFlags = configRepoRoot ? await neutralizeRepoGitConfigFlags(configRepoRoot) : [];
-  const { stdout } = await execFileAsync('git', [...SAFE_GIT_FLAGS, ...extraFlags, ...args], {
+  const { stdout } = await execFileAsync(GIT_BIN, [...SAFE_GIT_FLAGS, ...extraFlags, ...args], {
     cwd,
     maxBuffer: 8 * 1024 * 1024,
+    windowsHide: true,
     env: {
       ...process.env,
       GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_GLOBAL: NULL_DEV,
       GIT_TERMINAL_PROMPT: '0',
       GIT_AUTHOR_NAME: 'G0DC0D3 North Star',
       GIT_AUTHOR_EMAIL: 'northstar@g0dc0d3.local',
@@ -578,7 +587,25 @@ export class NorthStarManager {
   }
 
   _startKeepAwake(runId, enabled) {
-    if (!enabled || process.platform !== 'darwin' || this.caffeinateProcs.has(runId)) return;
+    if (!enabled || (process.platform !== 'darwin' && process.platform !== 'win32') || this.caffeinateProcs.has(runId)) return;
+    if (process.platform === 'win32') {
+      const placeholder = { pending: true };
+      this.caffeinateProcs.set(runId, placeholder);
+      void spawnWindowsKeepAwake(process.pid).then(proc => {
+        if (!proc || this.caffeinateProcs.get(runId) !== placeholder) {
+          try { proc?.stdin?.end?.(); } catch {}
+          try { proc?.kill?.('SIGTERM'); } catch {}
+          if (this.caffeinateProcs.get(runId) === placeholder) this.caffeinateProcs.delete(runId);
+          return;
+        }
+        proc.on?.('error', () => { if (this.caffeinateProcs.get(runId) === proc) this.caffeinateProcs.delete(runId); });
+        proc.on?.('exit', () => { if (this.caffeinateProcs.get(runId) === proc) this.caffeinateProcs.delete(runId); });
+        this.caffeinateProcs.set(runId, proc);
+      }).catch(() => {
+        if (this.caffeinateProcs.get(runId) === placeholder) this.caffeinateProcs.delete(runId);
+      });
+      return;
+    }
     try {
       const proc = spawn('/usr/bin/caffeinate', ['-i', '-w', String(process.pid)], { stdio: 'ignore', detached: false });
       proc.on('error', () => { this.caffeinateProcs.delete(runId); });
@@ -591,7 +618,8 @@ export class NorthStarManager {
     const proc = this.caffeinateProcs.get(runId);
     if (!proc) return;
     this.caffeinateProcs.delete(runId);
-    try { proc.kill('SIGTERM'); } catch {}
+    try { proc.stdin?.end?.(); } catch {}
+    try { proc.kill?.('SIGTERM'); } catch {}
   }
 
   summary() {
@@ -813,12 +841,12 @@ export class NorthStarManager {
       const applyEnv = {
         ...process.env,
         GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_GLOBAL: NULL_DEV,
         GIT_TERMINAL_PROMPT: '0',
         ...(!repoIsGit ? { GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(run.repoPath)) } : {}),
       };
-      await execFileAsync('git', [...SAFE_GIT_FLAGS, ...extraFlags, 'apply', '--check', patchPath], { cwd: run.repoPath, env: applyEnv });
-      await execFileAsync('git', [...SAFE_GIT_FLAGS, ...extraFlags, 'apply', patchPath], { cwd: run.repoPath, env: applyEnv });
+      await execFileAsync(GIT_BIN, [...SAFE_GIT_FLAGS, ...extraFlags, 'apply', '--check', patchPath], { cwd: run.repoPath, env: applyEnv, windowsHide: true });
+      await execFileAsync(GIT_BIN, [...SAFE_GIT_FLAGS, ...extraFlags, 'apply', patchPath], { cwd: run.repoPath, env: applyEnv, windowsHide: true });
       return { ok: true, applied: true, championSha: run.championSha, bestScore: run.bestScore, patchPath };
     } catch (err) {
       throw nsError(`Could not cleanly apply champion patch to ${run.repoPath}: ${err.stderr || err.message}`, 'APPLY_CONFLICT', 409);

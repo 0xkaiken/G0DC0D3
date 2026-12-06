@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { mkdtemp, mkdir, writeFile, readFile, rm, cp, realpath } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -18,7 +19,7 @@ import { rankCandidates } from '../src/routing.mjs';
 import { createVeniceCatalog, veniceEndpoint } from '../src/venice-catalog.mjs';
 import { HttpProvider } from '../src/providers-http.mjs';
 
-const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname);
+const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 test('1. agent.adopt protects newer owner edits and deletes, returning conflicts without mutating conflicted files', async t => {
   const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'godmode-b2-adopt-')));
@@ -75,7 +76,16 @@ test('2. Windows packaging includes bench and data, and staged packaged layout s
   // Stage a clean packaged runtime layout with ONLY the bundled directories and verify server boots + router data works
   const stageDir = await mkdtemp(path.join(tmpdir(), 'godmode-b2-winpkg-'));
   const dataDir = path.join(stageDir, 'app-data');
-  t.after(() => rm(stageDir, { recursive: true, force: true }));
+  let child;
+  t.after(async () => {
+    if (child && child.exitCode === null) {
+      const exited = new Promise(r => child.once('exit', r));
+      try { child.kill('SIGTERM'); } catch {}
+      await Promise.race([exited, new Promise(r => setTimeout(r, 1500))]);
+      if (child.exitCode === null) { try { child.kill('SIGKILL'); } catch {} }
+    }
+    await rm(stageDir, { recursive: true, force: true });
+  });
 
   for (const dirName of ['src', 'public', 'bin', 'fixtures', 'bench', 'data']) {
     await cp(path.join(REPO_ROOT, dirName), path.join(stageDir, dirName), { recursive: true });
@@ -91,7 +101,7 @@ test('2. Windows packaging includes bench and data, and staged packaged layout s
     srv.on('error', reject);
   });
 
-  const child = spawn(process.execPath, [path.join(stageDir, 'src/server.mjs')], {
+  child = spawn(process.execPath, [path.join(stageDir, 'src/server.mjs')], {
     cwd: stageDir,
     env: {
       ...process.env,
@@ -101,7 +111,6 @@ test('2. Windows packaging includes bench and data, and staged packaged layout s
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  t.after(() => { try { child.kill('SIGTERM'); } catch {} });
 
   const accessUrl = await new Promise((resolve, reject) => {
     let out = '', err = '';
@@ -125,7 +134,7 @@ test('2. Windows packaging includes bench and data, and staged packaged layout s
   assert.ok([200, 401].includes(stateRes.status), 'packaged server /api/state endpoint must respond cleanly');
 
   // Verify router data (data/model-benchmarks.json) loaded inside the staged layout
-  const routerCheck = await import(`file://${path.join(stageDir, 'src/ultra-router.mjs')}`);
+  const routerCheck = await import(pathToFileURL(path.join(stageDir, 'src/ultra-router.mjs')).href);
   assert.ok(typeof routerCheck.classifyPromptDomain === 'function');
   const classified = routerCheck.classifyPromptDomain('Write a Rust compiler pass');
   assert.ok(classified.primaryDomain, 'router must load data/model-benchmarks.json cleanly in staged layout');

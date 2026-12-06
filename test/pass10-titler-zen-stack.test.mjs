@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { createApp } from '../src/server.mjs';
 import { importNormalizedChat } from '../src/chat-import.mjs';
@@ -100,7 +101,7 @@ test('Witty Auto-Titler: cleanInstantTitle, sanitizeGeneratedTitle, LLM generati
 });
 
 test('GodMode Liberated Stack: RecoveryUI orders optimal liberated Venice stack & builds 6-hop waterfall', async () => {
-  const repoRoot = path.resolve(new URL('..', import.meta.url).pathname);
+  const repoRoot = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
   const recoverySrc = await fs.readFile(path.join(repoRoot, 'public', 'recovery.js'), 'utf8');
   const sandbox = { window: {}, localStorage: { getItem: () => null, setItem: () => {} } };
   vm.runInNewContext(`${recoverySrc}\nwindow.RecoveryUI = RecoveryUI;`, sandbox);

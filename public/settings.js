@@ -166,7 +166,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
               <button type="button" class="alerts-pack-btn" role="radio" aria-checked="false" data-alert-pack="synth"><strong>Warm Synth</strong><small>Warm chord</small></button>
               <button type="button" class="alerts-pack-btn" role="radio" aria-checked="false" data-alert-pack="minimal"><strong>Studio Tap</strong><small>Subtle pulse</small></button>
               <button type="button" class="alerts-pack-btn" role="radio" aria-checked="false" data-alert-pack="retro"><strong>Retro 8-bit</strong><small>Chiptune blip</small></button>
-              <button type="button" class="alerts-pack-btn" role="radio" aria-checked="false" data-alert-pack="system"><strong>macOS System</strong><small>Native NSSound</small></button>
+              <button type="button" class="alerts-pack-btn" role="radio" aria-checked="false" data-alert-pack="system"><strong>System Sound</strong><small>Native OS chime</small></button>
             </div>
           </div>
           <div class="setting-row">
@@ -202,7 +202,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
               <input type="checkbox" role="switch" class="toggle" id="alerts-only-unfocused" data-alert-bool="onlyWhenUnfocused">
             </div>
             <div class="setting-row" id="alerts-dock-row">
-              <label for="alerts-dock-bounce">Bounce macOS Dock icon when backgrounded<small>Gently bounce the G0DM0D3 Dock icon in the desktop app when a background run completes or needs approval.</small></label>
+              <label for="alerts-dock-bounce">Alert Dock / Taskbar icon when backgrounded<small>Bounce the macOS Dock icon or flash the Windows taskbar icon in the desktop app when a background run completes or needs approval.</small></label>
               <input type="checkbox" role="switch" class="toggle" id="alerts-dock-bounce" data-alert-bool="dockBounce">
             </div>
             <div class="setting-row"><label for="alerts-ev-completed">Task or reply finished<small>When an active build, edit, or long chat answer finishes.</small></label><div class="setting-row-controls"><button type="button" class="button button-quiet alerts-event-play" data-alert-preview="completed">Play</button><input type="checkbox" role="switch" class="toggle" id="alerts-ev-completed" data-alert-event="completed"></div></div>
@@ -587,7 +587,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
         <div class="settings-card-head">
           <div>
             <h4>Configured schedules</h4>
-            <p class="field-help">Jobs run automatically while G0DM0D3 is open. Click <strong>History &amp; launchd</strong> on any job to inspect past runs or export a macOS LaunchAgent plist for background runs.</p>
+            <p class="field-help">Jobs run automatically while G0DM0D3 is open. Click <strong>History &amp; OS export</strong> on any job to inspect past runs or export a macOS LaunchAgent plist / Windows Task Scheduler XML for background runs.</p>
           </div>
           <button type="button" class="button button-quiet" id="sched-refresh-btn">Refresh</button>
         </div>
@@ -951,7 +951,7 @@ $('#model-controls').hidden = false;
   acpCard.innerHTML = `<div class="settings-card-head acp-card-head">
     <div>
       <h4>ACP Multi-Harness Coordination <span class="acp-proto-badge">ACP v1</span></h4>
-      <p>Persistent JSON-RPC stdio transport for live token/reasoning streaming, zero per-turn startup tax, and G0DC0D3-mediated Seatbelt &amp; workspace permissions across subscription CLIs.</p>
+      <p>Persistent JSON-RPC stdio transport for live token/reasoning streaming, zero per-turn startup tax, and G0DC0D3-mediated OS sandbox &amp; workspace permissions across subscription CLIs.</p>
     </div>
     <button type="button" class="button button-secondary acp-refresh-btn" id="acp-refresh-btn">Refresh ACP</button>
   </div>
@@ -2157,10 +2157,14 @@ function renderAlertsSettings() {
     pill.className = `alerts-perm-pill is-${perm === 'granted' ? 'granted' : perm === 'denied' ? 'denied' : 'default'}`;
   }
   if (detail) {
+    const osNotifName = state?.hostPlatform === 'win32' ? 'Windows notification' : 'macOS Notification Center';
+    const osNotifPath = state?.hostPlatform === 'win32'
+      ? 'Blocked in Windows Settings → System → Notifications → G0DM0D3.'
+      : 'Blocked in macOS Settings → Notifications → G0DM0D3.';
     detail.textContent = perm === 'granted'
-      ? (isNative ? 'macOS Notification Center permission is granted for G0DM0D3.' : 'Browser notification permission is granted for this origin.')
+      ? (isNative ? `${osNotifName} permission is granted for G0DM0D3.` : 'Browser notification permission is granted for this origin.')
       : perm === 'denied'
-        ? (isNative ? 'Blocked in macOS Settings → Notifications → G0DM0D3.' : 'Blocked in your browser site settings for localhost.')
+        ? (isNative ? osNotifPath : 'Blocked in your browser site settings for localhost.')
         : perm === 'unsupported'
           ? 'This environment does not expose OS notifications (audio chimes still work).'
           : 'Click Allow (or toggle Desktop Notifications on) to grant local banner permission.';

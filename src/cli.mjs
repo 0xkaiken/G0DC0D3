@@ -9,7 +9,7 @@ import { evaluateTask } from './evaluator.mjs';
 import { environmentProviders } from './providers.mjs';
 import { environmentSecrets } from './privacy.mjs';
 import { loadProviderReferences } from './provider-references.mjs';
-import { createProviderSettings, linuxSecretToolKeychain } from './provider-settings.mjs';
+import { createProviderSettings, linuxSecretToolKeychain, windowsDpapiKeychain } from './provider-settings.mjs';
 import { createLocalProviderManager } from './local-providers.mjs';
 import { createVeniceCatalog } from './venice-catalog.mjs';
 import { createScriptedProviders } from '../bench/scripted.mjs';
@@ -400,7 +400,11 @@ else if (command === 'bench') {
   const providers = new Map([...createScriptedProviders(), ...environmentProviders()]);
   const referenceSecrets = new Set();
   await loadProviderReferences({ dataDir, providers, secrets: referenceSecrets }).catch(() => {});
-  const cliKeychain = process.platform === 'linux' ? linuxSecretToolKeychain(dataDir) : undefined;
+  const cliKeychain = process.platform === 'linux'
+    ? linuxSecretToolKeychain(dataDir)
+    : process.platform === 'win32'
+      ? windowsDpapiKeychain(dataDir)
+      : undefined;
   const providerSettings = await createProviderSettings(providers, cliKeychain, { dataDir }).catch(() => null);
   const localProviders = await createLocalProviderManager({ dataDir, providers }).catch(() => null);
   const allSecrets = () => [

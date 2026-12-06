@@ -8,7 +8,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/version-v0.3.9-7c3aed?style=flat-square" alt="v0.3.9">
-  <img src="https://img.shields.io/badge/platform-macOS_12%2B_%7C_Linux_(bwrap)_%7C_Windows-111111?style=flat-square" alt="macOS 12+, Linux, and Windows">
+  <img src="https://img.shields.io/badge/platform-macOS_12%2B_%7C_Linux_(bwrap)_%7C_Windows_10%2F11_(AppContainer)-111111?style=flat-square" alt="macOS 12+, Linux, and Windows 10/11">
   <img src="https://img.shields.io/badge/runtime-Node_22.13%2B-339933?style=flat-square" alt="Node.js 22.13+">
   <img src="https://img.shields.io/badge/npm_deps-0-d97706?style=flat-square" alt="Zero npm dependencies">
   <img src="https://img.shields.io/badge/telemetry-ZERO-dc2626?style=flat-square" alt="Zero Telemetry">
@@ -19,7 +19,7 @@
   <img src="docs/screenshots/godmode-dark.png" alt="GODMODƎ Blank Home Screen (v0.3.9)" width="88%">
 </p>
 
-Local-first AI workbench, **Conclave 2.0** multi-agent stage, **ACP v1** persistent multi-harness coordination, **Loops Hub** (DreamLab, North Star, Autopilot & Crons), **8-Phase Overwatch** security sweeps, **HyperTuner** Empirical-Bayes hyperparameter layer, **Live Browser 2.0** CDP mirror with Human Takeover, wire-level **System Lab**, and autonomous **Git worktree** coding studio — built on **Node.js 22.13+ SQLite** and a native **macOS AppKit/`WKWebView`** shell, with **zero npm dependencies** and **zero telemetry**. Download prebuilt installers at **[godcode.gg](https://godcode.gg)**.
+Local-first AI workbench, **Conclave 2.0** multi-agent stage, **ACP v1** persistent multi-harness coordination, **Loops Hub** (DreamLab, North Star, Autopilot & Crons), **8-Phase Overwatch** security sweeps, **HyperTuner** Empirical-Bayes hyperparameter layer, **Live Browser 2.0** CDP mirror with Human Takeover, wire-level **System Lab**, and autonomous **Git worktree** coding studio — built on **Node.js 22.13+ SQLite** and native **macOS AppKit/`WKWebView`** and **Windows WebView2** shells, with **zero npm dependencies** and **zero telemetry**. Download prebuilt installers at **[godcode.gg](https://godcode.gg)**.
 
 ---
 
@@ -43,6 +43,14 @@ cd G0DC0D3
 npm start
 ```
 
+**Windows 10/11** *(native Win32 AppContainer + JobObject sandbox, DPAPI secret vault, native desktop launcher & `g0d` CLI)*:
+```powershell
+git clone https://github.com/elder-plinius/G0DC0D3.git
+cd G0DC0D3
+npm run desktop:build:win
+.\dist\G0DM0D3\G0DM0D3.exe   # or `npm start` for browser mode
+```
+
 CLI: `node src/cli.mjs --help` · Tests: `npm test` · Deep Smoke: `npm run smoke:deep`
 
 ---
@@ -62,7 +70,7 @@ CLI: `node src/cli.mjs --help` · Tests: `npm test` · Deep Smoke: `npm run smok
   - **ACP v1 & CLI subscriptions**: Persistent JSON-RPC 2.0 **Agent Client Protocol (ACP)** sessions with OS-sandboxed `terminal/*` & workspace-scoped `fs/*` across **Google Antigravity (`agy`)**, **Codex**, **Claude Code**, **Gemini CLI**, and **GitHub Copilot**.
   - **Direct cloud APIs**: **OpenAI**, **Anthropic**, **xAI (Grok)**, **Google Gemini**, **Meta AI**, **OpenRouter**, **Venice**, and **Nous** — with live catalogs and **Ultra-Plinian** routing & 2–4 model blind-judged arenas.
   - **Local & HuggingFace stacks**: 1-click auto-discovery across **Ollama**, **LM Studio**, **llama.cpp**, **vLLM**, **MLX**, **TGI**, **SGLang**, and **Jan**, plus **HuggingFace Hub / GGUF** quick-pull and copyable serve recipes.
-- **Zero-Dep Defense-in-Depth, 11 Themes & Hardened Airgap**: **0 npm dependencies**, **0 telemetry** (optional GitHub Releases update checks can be toggled off in Settings and are disabled under Local-Only Airgap), macOS Seatbelt / Linux `bwrap` sandboxing, device-bound AES-256-GCM secret vault, 1-click **Hardened** & **Airgap Lockdown** presets, outbound secret redaction, strict zero-inline-`style=` CSP, **11 WCAG-verified themes**, and pre-request CDP SSRF gating. See [SECURITY.md](SECURITY.md).
+- **Zero-Dep Defense-in-Depth, 11 Themes & Hardened Airgap**: **0 npm dependencies**, **0 telemetry** (optional GitHub Releases update checks can be toggled off in Settings and are disabled under Local-Only Airgap), macOS Seatbelt / Linux `bwrap` / Windows AppContainer and JobObject sandboxing, device-bound secret storage (including DPAPI on Windows), 1-click **Hardened** & **Airgap Lockdown** presets, outbound secret redaction, strict zero-inline-`style=` CSP, **11 WCAG-verified themes**, and pre-request CDP SSRF gating. See [SECURITY.md](SECURITY.md).
 
 <details>
 <summary>More screenshots</summary>

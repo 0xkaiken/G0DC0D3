@@ -96,12 +96,18 @@ test('Deterministic PreToolUse hook blocks tool calls on exit code 2 inside Seat
   const workspace = await realpath(await mkdtemp(path.join(tmpdir(), 'g0d-wave1-hooks-')));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   await mkdir(path.join(workspace, '.g0dc0d3'), { recursive: true });
+  const preCmd = process.platform === 'win32'
+    ? 'echo Blocked by security hook: %G0D_HOOK_TARGET% 1>&2 & exit /b 2'
+    : 'echo "Blocked by security hook: $G0D_HOOK_TARGET" >&2; exit 2';
+  const postCmd = process.platform === 'win32'
+    ? 'echo Post hook ok for %G0D_HOOK_TARGET%'
+    : 'echo "Post hook ok for $G0D_HOOK_TARGET"';
   await writeFile(path.join(workspace, '.g0dc0d3', 'hooks.json'), JSON.stringify({
     PreToolUse: [
-      { matcher: 'process.run', hooks: [{ type: 'command', command: 'echo "Blocked by security hook: $G0D_HOOK_TARGET" >&2; exit 2' }] }
+      { matcher: 'process.run', hooks: [{ type: 'command', command: preCmd }] }
     ],
     PostToolUse: [
-      { tool: 'repo.write', command: 'echo "Post hook ok for $G0D_HOOK_TARGET"' }
+      { tool: 'repo.write', command: postCmd }
     ]
   }));
   const hookTask = { workspace, execution: { enabled: true }, allowProjectHooks: true };
@@ -123,7 +129,8 @@ test('Multimodal image attachments format natively across Anthropic, OpenAI Resp
   const dataDir = await mkdtemp(path.join(tmpdir(), 'g0d-wave1-vision-'));
   const workspace = path.join(dataDir, 'ws');
   await mkdir(workspace, { recursive: true });
-  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  let runtime;
+  t.after(async () => { runtime?.close(); await rm(dataDir, { recursive: true, force: true }); });
 
   const samplePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
   const bodies = [];
@@ -159,8 +166,7 @@ test('Multimodal image attachments format natively across Anthropic, OpenAI Resp
   assert.equal(bodies[2].messages.at(-1).content[0].image_url.url, samplePng);
 
   // Runtime rejects invalid attachment MIME types cleanly
-  const runtime = new Runtime({ dataDir, providers: new Map([['c', chat]]) });
-  t.after(() => runtime.close());
+  runtime = new Runtime({ dataDir, providers: new Map([['c', chat]]) });
   await assert.rejects(
     () => runtime.createTask({ objective: 'Hi', workspace, providers: ['c'], attachments: [{ name: 'bad', mediaType: 'image/svg+xml', dataUrl: 'data:image/svg+xml;base64,AA==' }] }),
     { code: 'INVALID_ATTACHMENT' }

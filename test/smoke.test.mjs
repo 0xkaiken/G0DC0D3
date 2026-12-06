@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createApp } from '../src/server.mjs';
+import { nullDevicePath, resolveGitBinary } from '../src/win-native.mjs';
 
 async function temporaryDirectory(t) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'godcode-smoke-'));
@@ -160,10 +161,12 @@ test('project edit, selected-file Apply, restart and Undo through the HTTP app',
 
 function git(directory, ...args) {
   return execFileSync(
-    '/usr/bin/git',
+    resolveGitBinary(),
     [
       '-c',
-      'core.hooksPath=/dev/null',
+      'core.autocrlf=false',
+      '-c',
+      `core.hooksPath=${nullDevicePath()}`,
       '-c',
       'user.name=smoke',
       '-c',
@@ -287,8 +290,8 @@ test('two models propose independent patches on the complete Git revision, then 
 test('open GodMode in GodCode, review a server edit and check the edited worktree', async (t) => {
   const directory = await temporaryDirectory(t);
   const source = path.join(directory, 'checkout');
-  const packageRoot = fileURLToPath(new URL('../', import.meta.url));
-  git(directory, 'clone', '--no-hardlinks', `file://${packageRoot}`, source);
+  const packageUrl = new URL('../', import.meta.url).href;
+  git(directory, 'clone', '--no-hardlinks', packageUrl, source);
   const marker = '// Reviewed worktree smoke edit.';
   const provider = {
     id: 'review',
@@ -332,7 +335,7 @@ test('open GodMode in GodCode, review a server edit and check the edited worktre
     assert.ok((await readFile(path.join(tree.root, 'src/server.mjs'), 'utf8')).startsWith(marker));
     assert.equal(git(tree.root, 'diff', '--name-only'), 'src/server.mjs');
     execFileSync(process.execPath, ['--check', 'src/server.mjs'], { cwd: tree.root });
-    if (process.platform === 'darwin' || process.platform === 'linux') {
+    if (process.platform === 'darwin' || process.platform === 'linux' || process.platform === 'win32') {
       const checked = await client.json(route + '/check', { command: 'node --check src/server.mjs' });
       assert.equal(checked.exitCode, 0, checked.stderr);
     }
@@ -473,7 +476,7 @@ test('review a finished candidate while another runs, then create and check two 
     await client.json(route + '/apply', pick);
     assert.deepEqual((await client.json(route)).files.sort(), newFiles);
     assert.equal((await client.json(route + '/file?path=src/label.mjs')).text.trim(), files[newFiles[0]]);
-    if (process.platform === 'darwin' || process.platform === 'linux') {
+    if (process.platform === 'darwin' || process.platform === 'linux' || process.platform === 'win32') {
       const result = await client.json(route + '/check', { command: 'node --test test/label.test.mjs' });
       assert.equal(result.exitCode, 0, result.stderr);
     }

@@ -130,7 +130,11 @@ test('Batch 7 #3 & #10: Incomplete/legacy checkpoints are rejected outright; com
     const restored = await restoreCheckpointSnapshot(ws, snap);
     assert.equal(restored.restored, true);
     const st = await fs.stat(scriptPath);
-    assert.equal(st.mode & 0o777, 0o700, 'deleted executable must restore with 0700 mode');
+    if (process.platform !== 'win32') {
+      assert.equal(st.mode & 0o777, 0o700, 'deleted executable must restore with 0700 mode');
+    } else {
+      assert.equal(await fs.readFile(scriptPath, 'utf8'), '#!/bin/sh\necho ok\n');
+    }
   } finally {
     await fs.rm(ws, { recursive: true, force: true });
   }

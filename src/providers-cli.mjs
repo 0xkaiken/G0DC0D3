@@ -33,6 +33,7 @@ import {
   createAcpSandboxHandlers
 } from './acp-client.mjs';
 import { normalizeCalls, providerCapabilities, formatThinking, cliEnvironments, canonicalTools, toolAliases, decisionSchema, inferProviderTier, HttpProvider } from './providers-http.mjs';
+import { killProcessTree, resolveSpawnTarget } from './win-native.mjs';
 
 export function normalizeCliSettings(kind, raw = {}) {
   const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -158,7 +159,8 @@ export class CodexProvider {
       // must never spawn a late child or fall back to process.env inheritance.
       if(this.closed||cliEnvironments.get(this)!==environment){reject(Object.assign(new Error('Codex provider is closed'),{code:'PROVIDER_CLOSED',retryable:false}));return;}
       if(signal?.aborted){reject(Object.assign(new Error('Codex bridge cancelled'),{code:'cancelled'}));return;}
-      const child=spawn(this.binary,args,{stdio:['pipe','pipe','pipe'],env:environment,detached:process.platform!=='win32'});
+      const spawnTarget = resolveSpawnTarget(this.binary, args, { env: environment });
+      const child=spawn(spawnTarget.command,spawnTarget.args,{stdio:['pipe','pipe','pipe'],env:environment,detached:process.platform!=='win32',windowsHide:true,...(spawnTarget.options||{})});
       const outChunks=[],errChunks=[];
       let outBytes=0,errBytes=0,settled=false,killTimer,terminating=false,closed=false,resolveExit,streamBuf='';
       const streamDecoder = new StringDecoder('utf8');
@@ -168,8 +170,8 @@ export class CodexProvider {
         // A reaped leader may still have descendants holding its inherited pipes.
         // Keep terminating the owned process group until the close event, not just exit.
         if(terminating||closed||!Number.isInteger(child.pid))return;terminating=true;
-        try{if(process.platform!=='win32')process.kill(-child.pid,'SIGTERM');else child.kill('SIGTERM');}catch{}
-        killTimer=setTimeout(()=>{try{if(process.platform!=='win32')process.kill(-child.pid,'SIGKILL');else child.kill('SIGKILL');}catch{}},500);
+        try{if(process.platform!=='win32')process.kill(-child.pid,'SIGTERM');else killProcessTree(child.pid,'SIGTERM');}catch{}
+        killTimer=setTimeout(()=>{try{if(process.platform!=='win32')process.kill(-child.pid,'SIGKILL');else killProcessTree(child.pid,'SIGKILL');}catch{}},500);
       };
       const record={child,exited,terminate:kill};this.children.add(record);
       const done=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);error?reject(error):resolve(value);};
@@ -495,15 +497,16 @@ function runSubprocessPlanner(owner, { args, cwd, signal, turnTimeoutMs, timeout
   return new Promise((resolve, reject) => {
     if (owner?.closed || !cliEnvironments.has(owner)) { reject(Object.assign(new Error(`${label} provider is closed.`), { code: 'PROVIDER_CLOSED', retryable: false })); return; }
     if (signal?.aborted) { reject(Object.assign(new Error(`${label} bridge cancelled`), { code: 'cancelled' })); return; }
-    const child = spawn(owner.binary, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env, detached: process.platform !== 'win32' });
+    const spawnTarget = resolveSpawnTarget(owner.binary, args, { env });
+    const child = spawn(spawnTarget.command, spawnTarget.args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env, detached: process.platform !== 'win32', windowsHide: true, ...(spawnTarget.options || {}) });
     const outChunks = [];
     let outBytes = 0, settled = false, closed = false, terminating = false, killTimer, resolveExit;
     const exited = new Promise(done => { resolveExit = done; });
     const kill = () => {
       if (terminating || closed || !Number.isInteger(child.pid)) return;
       terminating = true;
-      try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGTERM'); else child.kill('SIGTERM'); } catch {}
-      killTimer = setTimeout(() => { try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); } catch {} }, 500);
+      try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGTERM'); else killProcessTree(child.pid, 'SIGTERM'); } catch {}
+      killTimer = setTimeout(() => { try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL'); else killProcessTree(child.pid, 'SIGKILL'); } catch {} }, 500);
     };
     const record = { child, exited, terminate: kill };
     owner.children.add(record);
@@ -1963,14 +1966,16 @@ function runClaudePlanner(owner,{args,cwd,signal,turnTimeoutMs,input}) {
     const baseEnv = cliEnvironments.get(owner);
     if(owner?.closed || !baseEnv){reject(Object.assign(new Error('Claude Code provider is closed.'),{code:'PROVIDER_CLOSED',retryable:false}));return;}
     if(signal?.aborted){reject(Object.assign(new Error('Claude Code bridge cancelled'),{code:'cancelled'}));return;}
-    const child=spawn(owner.binary,args,{cwd,stdio:['pipe','pipe','pipe'],env:claudeSubscriptionEnvironment(baseEnv),detached:process.platform!=='win32'});
+    const claudeEnv = claudeSubscriptionEnvironment(baseEnv);
+    const spawnTarget = resolveSpawnTarget(owner.binary, args, { env: claudeEnv });
+    const child=spawn(spawnTarget.command,spawnTarget.args,{cwd,stdio:['pipe','pipe','pipe'],env:claudeEnv,detached:process.platform!=='win32',windowsHide:true,...(spawnTarget.options||{})});
     const outChunks = [];
     let outBytes = 0, errSnippet = '', settled = false, closed = false, terminating = false, killTimer, resolveExit;
     const exited=new Promise(done=>{resolveExit=done;});
     const kill=()=>{
       if(terminating||closed||!Number.isInteger(child.pid))return;terminating=true;
-      try{if(process.platform!=='win32')process.kill(-child.pid,'SIGTERM');else child.kill('SIGTERM');}catch{}
-      killTimer=setTimeout(()=>{try{if(process.platform!=='win32')process.kill(-child.pid,'SIGKILL');else child.kill('SIGKILL');}catch{}},500);
+      try{if(process.platform!=='win32')process.kill(-child.pid,'SIGTERM');else killProcessTree(child.pid,'SIGTERM');}catch{}
+      killTimer=setTimeout(()=>{try{if(process.platform!=='win32')process.kill(-child.pid,'SIGKILL');else killProcessTree(child.pid,'SIGKILL');}catch{}},500);
     };
     const record={child,exited,terminate:kill};owner.children.add(record);
     const done=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);error?reject(error):resolve(value);};

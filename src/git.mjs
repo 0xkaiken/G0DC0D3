@@ -1,18 +1,21 @@
 import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { falseCommandPath, nullDevicePath, pathsEqual, resolveGitBinary } from './win-native.mjs';
 
-const GIT = '/usr/bin/git';
+const GIT = resolveGitBinary();
+const NULL_DEV = nullDevicePath();
+const FALSE_CMD = falseCommandPath();
 const MAX_OUTPUT = 32768;
 const MAX_BUFFER = 4 * 1024 * 1024;
 export const SAFE_GIT_FLAGS = [
-  '-c', 'core.hooksPath=/dev/null',
+  '-c', `core.hooksPath=${NULL_DEV}`,
   '-c', 'core.fsmonitor=false',
   '-c', 'commit.gpgsign=false',
   '-c', 'core.pager=cat',
   '-c', 'diff.external=',
-  '-c', 'core.attributesfile=/dev/null',
-  '-c', 'core.sshCommand=/usr/bin/false',
+  '-c', `core.attributesfile=${NULL_DEV}`,
+  '-c', `core.sshCommand=${FALSE_CMD}`,
 ];
 
 function sanitizedGitEnv(extra = {}) {
@@ -41,7 +44,7 @@ export async function neutralizeRepoGitConfigFlags(repoRoot) {
       env: sanitizedGitEnv({
         GIT_CEILING_DIRECTORIES: ceiling,
         GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_GLOBAL: NULL_DEV,
         GIT_TERMINAL_PROMPT: '0',
       }),
     }, (error, stdout, stderr) => {
@@ -93,7 +96,7 @@ async function run(args, { cwd, timeout = 5000 } = {}) {
       env: sanitizedGitEnv({
         ...(ceiling ? { GIT_CEILING_DIRECTORIES: ceiling } : {}),
         GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_GLOBAL: NULL_DEV,
         GIT_TERMINAL_PROMPT: '0',
         GIT_AUTHOR_NAME: 'g0dc0d3',
         GIT_AUTHOR_EMAIL: 'g0dc0d3@local',
@@ -176,7 +179,7 @@ export async function hasGit(workspace) {
     const gitDir = path.join(wsReal, '.git');
     const st = await fs.lstat(gitDir);
     if (st.isSymbolicLink() || !st.isDirectory()) return false;
-    return (await fs.realpath(gitDir)) === gitDir;
+    return pathsEqual(await fs.realpath(gitDir), gitDir);
   } catch { return false; }
 }
 

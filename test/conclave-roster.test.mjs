@@ -121,6 +121,12 @@ test('Conclave Roster API CRUD, live stats preview, custom agent.spawn hydration
 
     await pool.act('roster-ui', { action: 'click', selector: '#conclave-toggle-btn', waitMs: 300 }, { privacy: { localOnly: false } });
     await pool.act('roster-ui', { action: 'click', selector: '[data-conclave-lens="roster"]', waitMs: 450 }, { privacy: { localOnly: false } });
+    const rosterDeadline = Date.now() + 6000;
+    while (Date.now() < rosterDeadline) {
+      const readyCards = Number((await pool.evaluate('roster-ui', { expression: 'document.querySelectorAll(".roster-card").length' })).result || 0);
+      if (readyCards >= 4) break;
+      await new Promise(r => setTimeout(r, 150));
+    }
 
     const rosterCheck = JSON.parse((await pool.evaluate('roster-ui', {
       expression: `(() => ({

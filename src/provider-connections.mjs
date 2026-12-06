@@ -18,6 +18,7 @@ import {
   cliEnvironment,
   normalizeCliSettings
 } from './providers.mjs';
+import { findWindowsExecutableSync, killProcessTree, resolveSpawnTarget, windowsCliSearchDirs, windowsPathExts } from './win-native.mjs';
 
 const DEFINITIONS = Object.freeze({
   'claude-code': {
@@ -141,6 +142,16 @@ function pathBinaries(binName, env, home) {
     path.join(home, '.local/share/pnpm'),
     path.join(home, '.nix-profile/bin')
   );
+  if (process.platform === 'win32') {
+    dirs.push(...windowsCliSearchDirs(env, home));
+    const exts = windowsPathExts(env);
+    const out = [];
+    for (const d of dirs) {
+      for (const ext of exts) out.push(path.join(d, binName + ext));
+      out.push(path.join(d, binName));
+    }
+    return out;
+  }
   return dirs.map(d => path.join(d, binName));
 }
 
@@ -189,8 +200,16 @@ function candidates(id, env, home) {
 }
 function codexEnvironment(env) { return cliEnvironment(env); }
 async function discover(id, env, home) {
+  const mode = process.platform === 'win32' ? constants.R_OK : constants.X_OK;
   for (const binary of candidates(id, env, home)) {
-    try { if (!(await fs.stat(binary)).isFile()) continue; await fs.access(binary, constants.X_OK); return binary; } catch {}
+    try { if (!(await fs.stat(binary)).isFile()) continue; await fs.access(binary, mode); return binary; } catch {}
+  }
+  if (process.platform === 'win32') {
+    const override = env[DEFINITIONS[id].env];
+    if (override && path.isAbsolute(override)) return null;
+    const map = { 'codex-cli': 'codex', 'claude-code': 'claude', 'antigravity-cli': 'agy', 'gemini-cli': 'gemini', 'grok-cli': 'grok', 'copilot-cli': 'copilot' };
+    const found = findWindowsExecutableSync(map[id] || id, { env, home });
+    if (found) return found;
   }
   return null;
 }
@@ -322,25 +341,49 @@ export async function readLocalGrokModelsCache(env, home) {
 }
 function probe(binary, args, env, timeoutMs) {
   return new Promise(resolve => {
-    const child = spawn(binary, args, { cwd: tmpdir(), env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    let target;
+    try {
+      target = resolveSpawnTarget(binary, args, { env });
+    } catch {
+      resolve({ code: -1, stdout: '', stderr: '', output: '', timedOut: false });
+      return;
+    }
+    let child;
+    try {
+      child = spawn(target.command, target.args, {
+        cwd: tmpdir(),
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+        windowsHide: true,
+        ...(target.options || {}),
+      });
+    } catch {
+      resolve({ code: -1, stdout: '', stderr: '', output: '', timedOut: false });
+      return;
+    }
     const outChunks = [], errChunks = [];
-    let bytes = 0, timedOut = false, failed = false, closed = false, terminating = false, killTimer;
-    const kill = () => {
-      if (closed || terminating || !Number.isInteger(child.pid)) return;
-      terminating = true;
-      try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGTERM'); else child.kill('SIGTERM'); } catch {}
-      killTimer = setTimeout(() => { try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); } catch {} }, 100);
-    };
-    const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
-    const collect = bucket => chunk => { bytes += chunk.byteLength; if (bytes > 65536) { failed = true; kill(); return; } bucket.push(chunk); };
-    child.stdout.on('data', collect(outChunks)); child.stderr.on('data', collect(errChunks));
-    child.on('error', () => { failed = true; });
-    child.on('close', code => {
-      closed = true; clearTimeout(timer); clearTimeout(killTimer);
+    let bytes = 0, timedOut = false, failed = false, settled = false, terminating = false, killTimer;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(killTimer);
       const stdout = failed || timedOut ? '' : Buffer.concat(outChunks).toString('utf8');
       const stderr = failed || timedOut ? '' : Buffer.concat(errChunks).toString('utf8');
       resolve({ code: failed || timedOut ? -1 : code, stdout, stderr, output: stdout + stderr, timedOut });
-    });
+    };
+    const kill = () => {
+      if (settled || terminating || !Number.isInteger(child.pid)) return;
+      terminating = true;
+      try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGTERM'); else killProcessTree(child.pid, 'SIGTERM'); } catch {}
+      killTimer = setTimeout(() => { try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL'); else killProcessTree(child.pid, 'SIGKILL'); } catch {} }, 100);
+    };
+    const timer = setTimeout(() => { timedOut = true; kill(); if (!Number.isInteger(child.pid)) finish(-1); }, timeoutMs);
+    const collect = bucket => chunk => { bytes += chunk.byteLength; if (bytes > 65536) { failed = true; kill(); return; } bucket.push(chunk); };
+    child.stdout.on('data', collect(outChunks)); child.stderr.on('data', collect(errChunks));
+    child.on('error', () => { failed = true; finish(-1); });
+    child.on('close', code => finish(code));
   });
 }
 

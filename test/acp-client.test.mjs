@@ -112,7 +112,10 @@ rl.on('line', async line => {
     }
 
     if (text.includes('TEST_CLIENT_TERMINAL')) {
-      const created = await callClient('terminal/create', { command: 'printf', args: ['ACP_SANDBOX_OK'] });
+      const termCmd = process.platform === 'win32'
+        ? { command: 'echo', args: ['ACP_SANDBOX_OK'] }
+        : { command: 'printf', args: ['ACP_SANDBOX_OK'] };
+      const created = await callClient('terminal/create', termCmd);
       const exitStatus = await callClient('terminal/wait_for_exit', { terminalId: created.terminalId });
       const out = await callClient('terminal/output', { terminalId: created.terminalId });
       await callClient('terminal/release', { terminalId: created.terminalId });

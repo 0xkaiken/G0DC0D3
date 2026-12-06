@@ -1,7 +1,13 @@
 using System.Diagnostics;
+using System.Drawing;
+using System.Media;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -9,118 +15,987 @@ using Microsoft.Web.WebView2.WinForms;
 namespace G0DM0D3;
 
 /// <summary>
-/// Native Windows desktop wrapper for G0DM0D3:
-/// - Launches the bundled Node.js 22 runtime on an ephemeral 127.0.0.1 loopback port.
-/// - Attaches the runtime child process to a Win32 JobObject with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-///   so closing or terminating the window never leaves orphaned Node processes behind.
-/// - Hosts the UI inside WebView2 locked strictly to the local loopback origin.
+/// Native Windows desktop host for G0DM0D3 (.NET 8 + WebView2 + Win32 JobObject + DPAPI Vault):
+/// - Supports `--provider-keychain &lt;read|write|delete&gt; &lt;account&gt;` via Win32 DPAPI (CryptProtectData).
+/// - Launches bundled or system Node.js 22.13+ on an ephemeral 127.0.0.1 loopback port bound to a
+///   Win32 JobObject with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+/// - Hosts the UI in WebView2 locked strictly to the local loopback origin, exposing native Windows
+///   bridges for DWM dark/light titlebar, folder picker, Quick Look preview, NotifyIcon alerts,
+///   taskbar FlashWindowEx, folder drag-and-drop, focus tracking, zoom, and updater quit.
 /// </summary>
 internal static class Program
 {
+    private static readonly Regex ValidAccountRe = new(@"^[0-9a-f]{64}\.[a-z0-9_-]{1,64}$", RegexOptions.Compiled);
+
     [STAThread]
-    private static void Main()
+    private static int Main(string[] args)
     {
+        if (args.Length >= 3 && args[0] == "--provider-keychain")
+        {
+            return RunDpapiKeychain(args[1], args[2]);
+        }
+        if (args.Length >= 1 && (args[0] == "--version" || args[0] == "-v"))
+        {
+            Console.WriteLine("G0DM0D3-windows-webview2 0.3.7");
+            return 0;
+        }
+        if (args.Length >= 1 && args[0] == "--check")
+        {
+            return 0;
+        }
+
         ApplicationConfiguration.Initialize();
         Application.Run(new MainForm());
+        return 0;
+    }
+
+    internal static string ResolveDataDir()
+    {
+        var envDir = Environment.GetEnvironmentVariable("G0D_DATA_DIR");
+        if (!string.IsNullOrWhiteSpace(envDir))
+        {
+            return Path.GetFullPath(envDir);
+        }
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "G0DM0D3");
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+        catch { return false; }
+    }
+
+    private static void HardenOwnerOnlyDirectory(string dirPath)
+    {
+        try
+        {
+            var me = WindowsIdentity.GetCurrent().User;
+            if (me is null) return;
+            var sys = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var di = new DirectoryInfo(dirPath);
+            var ds = di.GetAccessControl();
+            ds.SetAccessRuleProtection(true, false);
+            foreach (FileSystemAccessRule r in ds.GetAccessRules(true, false, typeof(SecurityIdentifier)))
+            {
+                ds.RemoveAccessRuleSpecific(r);
+            }
+            ds.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            ds.AddAccessRule(new FileSystemAccessRule(sys, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            di.SetAccessControl(ds);
+        }
+        catch { }
+    }
+
+    private static void HardenOwnerOnlyFile(string filePath)
+    {
+        try
+        {
+            var me = WindowsIdentity.GetCurrent().User;
+            if (me is null) return;
+            var sys = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var fi = new FileInfo(filePath);
+            var fs = fi.GetAccessControl();
+            fs.SetAccessRuleProtection(true, false);
+            foreach (FileSystemAccessRule r in fs.GetAccessRules(true, false, typeof(SecurityIdentifier)))
+            {
+                fs.RemoveAccessRuleSpecific(r);
+            }
+            fs.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.FullControl, AccessControlType.Allow));
+            fs.AddAccessRule(new FileSystemAccessRule(sys, FileSystemRights.FullControl, AccessControlType.Allow));
+            fi.SetAccessControl(fs);
+        }
+        catch { }
+    }
+
+    private static int RunDpapiKeychain(string operation, string account)
+    {
+        try
+        {
+            if (!ValidAccountRe.IsMatch(account)) return 2;
+            var vaultDir = Path.Combine(ResolveDataDir(), ".vault");
+            if (Directory.Exists(vaultDir) && IsReparsePoint(vaultDir)) return 1;
+            Directory.CreateDirectory(vaultDir);
+            HardenOwnerOnlyDirectory(vaultDir);
+
+            var recordPath = Path.Combine(vaultDir, account + ".dpapi");
+            if (File.Exists(recordPath) && IsReparsePoint(recordPath)) return 1;
+            var entropy = Encoding.UTF8.GetBytes("local.g0dc0d3.dpapi.v1:" + account);
+
+            if (operation == "read")
+            {
+                if (!File.Exists(recordPath)) return 0;
+                var encrypted = File.ReadAllBytes(recordPath);
+                if (encrypted.Length == 0 || encrypted.Length > 65536) return 1;
+                var plain = DpapiUnprotect(encrypted, entropy);
+                if (plain is null || plain.Length > 16384) return 1;
+                using var stdout = Console.OpenStandardOutput();
+                stdout.Write(plain, 0, plain.Length);
+                stdout.Flush();
+                return 0;
+            }
+            if (operation == "write")
+            {
+                using var ms = new MemoryStream();
+                using (var stdin = Console.OpenStandardInput())
+                {
+                    var buf = new byte[4096];
+                    int n;
+                    while ((n = stdin.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        ms.Write(buf, 0, n);
+                        if (ms.Length > 16384) return 2;
+                    }
+                }
+                var plain = ms.ToArray();
+                if (plain.Length == 0 || plain.Length > 16384) return 2;
+                var encrypted = DpapiProtect(plain, entropy);
+                if (encrypted is null) return 1;
+                var tmpPath = Path.Combine(vaultDir, ".tmp-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        fs.Write(encrypted, 0, encrypted.Length);
+                        fs.Flush(true);
+                    }
+                    HardenOwnerOnlyFile(tmpPath);
+                    if (File.Exists(recordPath))
+                    {
+                        if (IsReparsePoint(recordPath)) return 1;
+                        File.Replace(tmpPath, recordPath, null, true);
+                    }
+                    else
+                    {
+                        File.Move(tmpPath, recordPath);
+                    }
+                    return 0;
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                }
+            }
+            if (operation == "delete")
+            {
+                if (File.Exists(recordPath))
+                {
+                    if (IsReparsePoint(recordPath)) return 1;
+                    File.Delete(recordPath);
+                }
+                return 0;
+            }
+            return 2;
+        }
+        catch
+        {
+            return 1;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DATA_BLOB
+    {
+        public int cbData;
+        public IntPtr pbData;
+    }
+
+    [DllImport("crypt32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CryptProtectData(
+        ref DATA_BLOB pDataIn, string? szDataDescr, ref DATA_BLOB pOptionalEntropy,
+        IntPtr pvReserved, IntPtr pPromptStruct, uint dwFlags, out DATA_BLOB pDataOut);
+
+    [DllImport("crypt32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CryptUnprotectData(
+        ref DATA_BLOB pDataIn, IntPtr ppszDataDescr, ref DATA_BLOB pOptionalEntropy,
+        IntPtr pvReserved, IntPtr pPromptStruct, uint dwFlags, out DATA_BLOB pDataOut);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+
+    private static byte[]? DpapiProtect(byte[] plain, byte[] entropy)
+    {
+        var inBlob = new DATA_BLOB();
+        var entBlob = new DATA_BLOB();
+        var outBlob = new DATA_BLOB();
+        try
+        {
+            inBlob.cbData = plain.Length;
+            inBlob.pbData = Marshal.AllocHGlobal(plain.Length);
+            Marshal.Copy(plain, 0, inBlob.pbData, plain.Length);
+
+            entBlob.cbData = entropy.Length;
+            entBlob.pbData = Marshal.AllocHGlobal(entropy.Length);
+            Marshal.Copy(entropy, 0, entBlob.pbData, entropy.Length);
+
+            if (!CryptProtectData(ref inBlob, null, ref entBlob, IntPtr.Zero, IntPtr.Zero, 0x01 /* CRYPTPROTECT_UI_FORBIDDEN */, out outBlob))
+                return null;
+            var result = new byte[outBlob.cbData];
+            Marshal.Copy(outBlob.pbData, result, 0, outBlob.cbData);
+            return result;
+        }
+        finally
+        {
+            if (inBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(inBlob.pbData);
+            if (entBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(entBlob.pbData);
+            if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
+        }
+    }
+
+    private static byte[]? DpapiUnprotect(byte[] cipher, byte[] entropy)
+    {
+        var inBlob = new DATA_BLOB();
+        var entBlob = new DATA_BLOB();
+        var outBlob = new DATA_BLOB();
+        try
+        {
+            inBlob.cbData = cipher.Length;
+            inBlob.pbData = Marshal.AllocHGlobal(cipher.Length);
+            Marshal.Copy(cipher, 0, inBlob.pbData, cipher.Length);
+
+            entBlob.cbData = entropy.Length;
+            entBlob.pbData = Marshal.AllocHGlobal(entropy.Length);
+            Marshal.Copy(entropy, 0, entBlob.pbData, entropy.Length);
+
+            if (!CryptUnprotectData(ref inBlob, IntPtr.Zero, ref entBlob, IntPtr.Zero, IntPtr.Zero, 0x01 /* CRYPTPROTECT_UI_FORBIDDEN */, out outBlob))
+                return null;
+            var result = new byte[outBlob.cbData];
+            Marshal.Copy(outBlob.pbData, result, 0, outBlob.cbData);
+            return result;
+        }
+        finally
+        {
+            if (inBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(inBlob.pbData);
+            if (entBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(entBlob.pbData);
+            if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
+        }
     }
 }
 
 internal sealed class MainForm : Form
 {
-    private readonly WebView2 _webView = new() { Dock = DockStyle.Fill };
-    private readonly int _port = FindFreeLoopbackPort();
+    private readonly WebView2 _webView = new() { Dock = DockStyle.Fill, Visible = false };
+    private readonly Panel _loadingPanel = new() { Dock = DockStyle.Fill };
+    private readonly Label _loadingTitle = new();
+    private readonly Label _loadingDetail = new();
+    private readonly Button _retryButton = new();
+    private readonly NotifyIcon _notifyIcon = new();
+    private readonly int _port;
+    private readonly string _dataDir;
+    private string _origin = "";
     private IntPtr _jobHandle;
     private Process? _runtime;
+    private bool _webViewReady;
+    private bool _smokeFinished;
+    private string? _lastNotifTaskId;
+    private string? _lastNotifPane;
+    private bool _isFullScreen;
+    private FormBorderStyle _prevBorderStyle = FormBorderStyle.Sizable;
+    private FormWindowState _prevWindowState = FormWindowState.Normal;
+
+    private static readonly Regex ValidEventRe = new(@"^[a-z0-9-]+$", RegexOptions.Compiled);
 
     public MainForm()
     {
-        Text = "G0DM0D3";
-        Width = 1280;
-        Height = 840;
-        MinimumSize = new Size(860, 680);
-        BackColor = Color.FromArgb(18, 19, 18);
-        Controls.Add(_webView);
+        _dataDir = Program.ResolveDataDir();
+        Directory.CreateDirectory(_dataDir);
 
+        var envPort = Environment.GetEnvironmentVariable("G0D_PORT");
+        _port = int.TryParse(envPort, out var parsed) && parsed >= 1 && parsed <= 65535
+            ? parsed
+            : FindFreeLoopbackPort();
+        _origin = $"http://127.0.0.1:{_port}";
+
+        Text = "G0DM0D3";
+        Width = 1360;
+        Height = 880;
+        MinimumSize = new Size(760, 600);
+        BackColor = Color.FromArgb(21, 21, 25);
+        KeyPreview = true;
+        AllowDrop = true;
+
+        RestoreWindowBounds();
+        BuildLoadingView();
+        Controls.Add(_webView);
+        Controls.Add(_loadingPanel);
+        _loadingPanel.BringToFront();
+
+        InitNotifyIcon();
         _jobHandle = CreateKillOnCloseJob();
+
+        HandleCreated += (_, _) => ApplyImmersiveDarkMode(true);
+        Activated += (_, _) => EmitEvent("godcode-app-focus", new { focused = true });
+        Deactivate += (_, _) => EmitEvent("godcode-app-focus", new { focused = false });
+        DragEnter += OnFormDragEnter;
+        DragLeave += (_, _) => EmitEvent("godcode-folder-drag", new { active = false });
+        DragDrop += OnFormDragDrop;
+        KeyDown += OnFormKeyDown;
         Load += async (_, _) => await BootAsync();
-        FormClosing += (_, _) => ShutdownRuntime();
+        FormClosing += (_, _) =>
+        {
+            SaveWindowBounds();
+            _notifyIcon.Visible = false;
+            _notifyIcon.Dispose();
+            ShutdownRuntime();
+        };
+    }
+
+    private void BuildLoadingView()
+    {
+        _loadingPanel.BackColor = Color.FromArgb(21, 21, 25);
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 5,
+            BackColor = Color.Transparent,
+        };
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 42));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 58));
+
+        var wordmark = new Label
+        {
+            Text = "GODMOD\u018E",
+            ForeColor = Color.FromArgb(240, 240, 244),
+            Font = new Font("Segoe UI", 26f, FontStyle.Bold),
+            AutoSize = true,
+            Anchor = AnchorStyles.None,
+            Padding = new Padding(0, 0, 0, 12),
+        };
+        _loadingTitle.Text = "Starting local Node.js runtime";
+        _loadingTitle.ForeColor = Color.FromArgb(228, 228, 232);
+        _loadingTitle.Font = new Font("Segoe UI", 11.5f, FontStyle.Regular);
+        _loadingTitle.AutoSize = true;
+        _loadingTitle.Anchor = AnchorStyles.None;
+        _loadingTitle.Padding = new Padding(0, 0, 0, 6);
+
+        _loadingDetail.Text = "Your tasks stay in the portable Node runtime. This window is a native Windows WebView2 client.";
+        _loadingDetail.ForeColor = Color.FromArgb(156, 158, 168);
+        _loadingDetail.Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+        _loadingDetail.AutoSize = true;
+        _loadingDetail.MaximumSize = new Size(560, 0);
+        _loadingDetail.TextAlign = ContentAlignment.MiddleCenter;
+        _loadingDetail.Anchor = AnchorStyles.None;
+
+        _retryButton.Text = "Retry connection";
+        _retryButton.AutoSize = true;
+        _retryButton.Anchor = AnchorStyles.None;
+        _retryButton.Visible = false;
+        _retryButton.FlatStyle = FlatStyle.Flat;
+        _retryButton.ForeColor = Color.White;
+        _retryButton.BackColor = Color.FromArgb(46, 46, 56);
+        _retryButton.Margin = new Padding(0, 16, 0, 0);
+        _retryButton.Click += async (_, _) => await BootAsync();
+
+        layout.Controls.Add(wordmark, 0, 1);
+        layout.Controls.Add(_loadingTitle, 0, 2);
+        layout.Controls.Add(_loadingDetail, 0, 3);
+        layout.Controls.Add(_retryButton, 0, 4);
+        _loadingPanel.Controls.Add(layout);
+    }
+
+    private void InitNotifyIcon()
+    {
+        try
+        {
+            _notifyIcon.Icon = Icon ?? SystemIcons.Application;
+            _notifyIcon.Text = "G0DM0D3";
+            _notifyIcon.Visible = true;
+            _notifyIcon.BalloonTipClicked += (_, _) =>
+            {
+                BringToFrontAndFocus();
+                if (!string.IsNullOrEmpty(_lastNotifTaskId))
+                {
+                    EmitEvent("godcode-focus-task", new { taskId = _lastNotifTaskId });
+                }
+                else if (!string.IsNullOrEmpty(_lastNotifPane))
+                {
+                    EmitEvent("godcode-focus-task", new { openPane = _lastNotifPane });
+                }
+            };
+            _notifyIcon.DoubleClick += (_, _) => BringToFrontAndFocus();
+        }
+        catch { }
+    }
+
+    private void BringToFrontAndFocus()
+    {
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Show();
+        Activate();
+        BringToFront();
+    }
+
+    private static string ResolveRuntimeDir()
+    {
+        var explicitDir = Environment.GetEnvironmentVariable("G0D_PROJECT_DIR");
+        if (!string.IsNullOrWhiteSpace(explicitDir) && File.Exists(Path.Combine(explicitDir, "src", "server.mjs")))
+        {
+            return Path.GetFullPath(explicitDir);
+        }
+        var baseDir = AppContext.BaseDirectory;
+        var bundled = Path.Combine(baseDir, "runtime");
+        if (File.Exists(Path.Combine(bundled, "src", "server.mjs"))) return bundled;
+
+        var dir = new DirectoryInfo(baseDir);
+        for (var i = 0; i < 4 && dir is not null; i++)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "src", "server.mjs"))) return dir.FullName;
+            dir = dir.Parent;
+        }
+        return bundled;
+    }
+
+    private static string ResolveNodeExecutable(string runtimeDir)
+    {
+        var envNode = Environment.GetEnvironmentVariable("G0D_NODE_BINARY");
+        if (!string.IsNullOrWhiteSpace(envNode) && File.Exists(envNode)) return envNode;
+        var bundled = Path.Combine(runtimeDir, "node.exe");
+        if (File.Exists(bundled)) return bundled;
+        var pfNode = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe");
+        if (File.Exists(pfNode)) return pfNode;
+        return "node.exe";
     }
 
     private async Task BootAsync()
     {
-        var baseDir = AppContext.BaseDirectory;
-        var runtimeDir = Path.Combine(baseDir, "runtime");
-        var nodeExe = File.Exists(Path.Combine(runtimeDir, "node.exe"))
-            ? Path.Combine(runtimeDir, "node.exe")
-            : "node.exe";
-        var entry = Path.Combine(runtimeDir, "src", "server.mjs");
-        var dataDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "G0DM0D3"
-        );
-        Directory.CreateDirectory(dataDir);
-
-        var psi = new ProcessStartInfo
+        try
         {
-            FileName = nodeExe,
-            Arguments = $"\"{entry}\" --exit-on-stdin-eof",
-            WorkingDirectory = runtimeDir,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        psi.Environment["G0D_HOST"] = "127.0.0.1";
-        psi.Environment["G0D_PORT"] = _port.ToString();
-        psi.Environment["G0D_DATA_DIR"] = dataDir;
-        psi.Environment["DO_NOT_TRACK"] = "1";
-        psi.Environment["OTEL_SDK_DISABLED"] = "true";
-        psi.Environment["DISABLE_TELEMETRY"] = "1";
+            _retryButton.Visible = false;
+            _loadingTitle.Text = "Starting local Node.js runtime";
+            _loadingDetail.Text = $"Connecting to {_origin}…";
 
-        _runtime = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start G0DM0D3 runtime.");
-        if (_jobHandle != IntPtr.Zero)
-        {
-            if (!AssignProcessToJobObject(_jobHandle, _runtime.Handle))
+            var runtimeDir = ResolveRuntimeDir();
+            var entry = Path.Combine(runtimeDir, "src", "server.mjs");
+            if (!File.Exists(entry))
             {
-                var err = Marshal.GetLastWin32Error();
-                Console.Error.WriteLine($"[G0DM0D3] Warning: AssignProcessToJobObject failed (Win32 error {err}); falling back to explicit process tree shutdown.");
+                throw new FileNotFoundException("Could not find G0DM0D3 runtime entry src\\server.mjs.", entry);
+            }
+            var nodeExe = ResolveNodeExecutable(runtimeDir);
+            var selfExe = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName ?? "";
+
+            var argsBuilder = new StringBuilder();
+            argsBuilder.Append('"').Append(entry).Append("\" --exit-on-stdin-eof");
+            if (!string.IsNullOrWhiteSpace(selfExe) && File.Exists(selfExe))
+            {
+                argsBuilder.Append(" --native-keychain \"").Append(selfExe).Append('"');
+            }
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = nodeExe,
+                Arguments = argsBuilder.ToString(),
+                WorkingDirectory = runtimeDir,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (var unsafeKey in new[] { "NODE_OPTIONS", "NODE_PATH", "ELECTRON_RUN_AS_NODE" })
+            {
+                psi.Environment.Remove(unsafeKey);
+            }
+            psi.Environment["G0D_HOST"] = "127.0.0.1";
+            psi.Environment["G0D_PORT"] = _port.ToString();
+            psi.Environment["G0D_DATA_DIR"] = _dataDir;
+            psi.Environment["G0D_NATIVE_PID"] = Environment.ProcessId.ToString();
+            if (!string.IsNullOrWhiteSpace(selfExe)) psi.Environment["G0D_APP_BUNDLE"] = Path.GetDirectoryName(selfExe) ?? AppContext.BaseDirectory;
+            psi.Environment["DO_NOT_TRACK"] = "1";
+            psi.Environment["OTEL_SDK_DISABLED"] = "true";
+            psi.Environment["DISABLE_TELEMETRY"] = "1";
+
+            ShutdownRuntime();
+            _jobHandle = CreateKillOnCloseJob();
+            _runtime = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start G0DM0D3 runtime.");
+            if (_jobHandle != IntPtr.Zero && !AssignProcessToJobObject(_jobHandle, _runtime.Handle))
+            {
                 CloseHandle(_jobHandle);
                 _jobHandle = IntPtr.Zero;
             }
-        }
 
-        // Drain stderr in the background so the runtime process never blocks on a full pipe buffer.
-        _ = Task.Run(async () =>
-        {
-            try
+            _ = Task.Run(async () =>
             {
-                while (await _runtime.StandardError.ReadLineAsync() is not null) { }
-            }
-            catch { }
-        });
+                try
+                {
+                    while (await _runtime.StandardError.ReadLineAsync() is not null) { }
+                }
+                catch { }
+            });
 
-        var origin = $"http://127.0.0.1:{_port}";
-        // Consume the server-issued #session=<64-hex> access URL published on stdout.
-        var accessUrl = await ReadAccessUrlAsync(_runtime, origin, TimeSpan.FromSeconds(15));
-        await WaitForHealthAsync($"{origin}/api/health");
+            var accessUrl = await ReadAccessUrlAsync(_runtime, _origin, TimeSpan.FromSeconds(20));
+            await WaitForHealthAsync($"{_origin}/api/health");
 
-        var env = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(dataDir, "webview2"));
-        await _webView.EnsureCoreWebView2Async(env);
-        _webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
-        _webView.CoreWebView2.NavigationStarting += (_, e) =>
+            var env = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(_dataDir, "webview2"));
+            await _webView.EnsureCoreWebView2Async(env);
+            ConfigureWebView(_webView.CoreWebView2);
+
+            _webView.CoreWebView2.Navigate(accessUrl);
+        }
+        catch (Exception ex)
+        {
+            _loadingTitle.Text = "The runtime could not start";
+            _loadingDetail.Text = ex.Message;
+            _retryButton.Visible = true;
+            FinishSmokeIfRequested(false, ex.Message);
+        }
+    }
+
+    private void ConfigureWebView(CoreWebView2 core)
+    {
+        var devTools = Environment.GetEnvironmentVariable("G0D_DEVTOOLS") == "1";
+        core.Settings.AreDevToolsEnabled = devTools;
+        core.Settings.AreDefaultContextMenusEnabled = true;
+        core.Settings.IsStatusBarEnabled = false;
+        _webView.DefaultBackgroundColor = BackColor;
+        _webView.ZoomFactor = LoadSavedZoom();
+
+        // Inject webkit.messageHandlers compatibility shim so the shared frontend native bridge
+        // works seamlessly inside Windows WebView2 without duplicating client logic.
+        const string bridgeScript = """
+            (() => {
+              if (!window.chrome || !window.chrome.webview) return;
+              if (location.origin !== '__ORIGIN__') return;
+              const post = (channel) => ({
+                postMessage(payload) {
+                  window.chrome.webview.postMessage({ channel, payload });
+                }
+              });
+              window.webkit = window.webkit || {};
+              window.webkit.messageHandlers = Object.assign(window.webkit.messageHandlers || {}, {
+                setAppearance: post('setAppearance'),
+                chooseRepository: post('chooseRepository'),
+                quickLook: post('quickLook'),
+                alerts: post('alerts'),
+                appUpdater: post('appUpdater'),
+              });
+            })();
+            """;
+        _ = core.AddScriptToExecuteOnDocumentCreatedAsync(bridgeScript.Replace("__ORIGIN__", _origin));
+
+        core.NavigationStarting += (_, e) =>
         {
             if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) &&
-                !uri.GetLeftPart(UriPartial.Authority).Equals(origin, StringComparison.OrdinalIgnoreCase))
+                !uri.GetLeftPart(UriPartial.Authority).Equals(_origin, StringComparison.OrdinalIgnoreCase))
             {
                 e.Cancel = true;
                 if (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
                 {
-                    Process.Start(new ProcessStartInfo(e.Uri) { UseShellExecute = true });
+                    try { Process.Start(new ProcessStartInfo(e.Uri) { UseShellExecute = true }); } catch { }
                 }
             }
         };
-        _webView.CoreWebView2.Navigate(accessUrl);
+
+        core.NewWindowRequested += (_, e) =>
+        {
+            e.Handled = true;
+            if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) &&
+                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            {
+                try { Process.Start(new ProcessStartInfo(e.Uri) { UseShellExecute = true }); } catch { }
+            }
+        };
+
+        core.NavigationCompleted += (_, e) =>
+        {
+            if (e.IsSuccess)
+            {
+                _webViewReady = true;
+                _webView.Visible = true;
+                _loadingPanel.Visible = false;
+                FinishSmokeIfRequested(true, null);
+            }
+            else
+            {
+                FinishSmokeIfRequested(false, $"WebView2 navigation failed: {e.WebErrorStatus}");
+            }
+        };
+
+        core.WebMessageReceived += (_, e) =>
+        {
+            if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var srcUri) ||
+                !srcUri.GetLeftPart(UriPartial.Authority).Equals(_origin, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            HandleWebMessage(e.WebMessageAsJson);
+        };
+    }
+
+    private void HandleWebMessage(string rawJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
+            if (!doc.RootElement.TryGetProperty("channel", out var chEl)) return;
+            var channel = chEl.GetString() ?? "";
+            var hasPayload = doc.RootElement.TryGetProperty("payload", out var payload);
+
+            switch (channel)
+            {
+                case "setAppearance":
+                    if (hasPayload && payload.ValueKind == JsonValueKind.Object)
+                    {
+                        var baseTheme = payload.TryGetProperty("base", out var b) ? b.GetString() : "dark";
+                        var bgHex = payload.TryGetProperty("bg", out var bg) ? bg.GetString() : null;
+                        ApplyWindowAppearance(baseTheme ?? "dark", bgHex);
+                    }
+                    break;
+
+                case "chooseRepository":
+                    BeginInvoke(() =>
+                    {
+                        using var dlg = new FolderBrowserDialog
+                        {
+                            Description = "Choose repository or workspace folder",
+                            UseDescriptionForTitle = true,
+                            ShowNewFolderButton = true,
+                        };
+                        if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
+                        {
+                            EmitEvent("godcode-repository", dlg.SelectedPath);
+                        }
+                    });
+                    break;
+
+                case "quickLook":
+                    if (hasPayload && payload.ValueKind == JsonValueKind.Object)
+                    {
+                        var root = payload.TryGetProperty("root", out var r) ? r.GetString() : null;
+                        var file = payload.TryGetProperty("file", out var f) ? f.GetString() : null;
+                        if (!string.IsNullOrEmpty(root) && !string.IsNullOrEmpty(file))
+                        {
+                            OpenValidatedWorktreeFile(root, file);
+                        }
+                    }
+                    break;
+
+                case "alerts":
+                    if (hasPayload && payload.ValueKind == JsonValueKind.Object)
+                    {
+                        HandleAlertPayload(payload);
+                    }
+                    break;
+
+                case "appUpdater":
+                    if (hasPayload && payload.ValueKind == JsonValueKind.Object &&
+                        payload.TryGetProperty("action", out var act) && act.GetString() == "quitForUpdate")
+                    {
+                        BeginInvoke(() =>
+                        {
+                            ShutdownRuntime();
+                            Application.Exit();
+                        });
+                    }
+                    break;
+            }
+        }
+        catch { }
+    }
+
+    private void HandleAlertPayload(JsonElement payload)
+    {
+        var action = payload.TryGetProperty("action", out var a) ? a.GetString() ?? "" : "";
+        switch (action)
+        {
+            case "permissionStatus":
+                EmitEvent("godcode-alerts-permission", new { status = "granted", source = "status" });
+                break;
+
+            case "requestPermission":
+                EmitEvent("godcode-alerts-permission", new { status = "granted", source = "request" });
+                break;
+
+            case "sound":
+            {
+                var requested = payload.TryGetProperty("sound", out var s) ? s.GetString() ?? "Glass" : "Glass";
+                switch (requested)
+                {
+                    case "Basso": SystemSounds.Hand.Play(); break;
+                    case "Ping": SystemSounds.Exclamation.Play(); break;
+                    case "Hero": SystemSounds.Asterisk.Play(); break;
+                    default: SystemSounds.Beep.Play(); break;
+                }
+                break;
+            }
+
+            case "bounce":
+            {
+                var critical = payload.TryGetProperty("critical", out var c) && c.ValueKind == JsonValueKind.True;
+                if (!ContainsFocus)
+                {
+                    FlashTaskbar(critical);
+                }
+                break;
+            }
+
+            case "notify":
+            {
+                var title = payload.TryGetProperty("title", out var t) ? t.GetString() ?? "G0DM0D3" : "G0DM0D3";
+                var body = payload.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "";
+                _lastNotifTaskId = payload.TryGetProperty("taskId", out var tid) ? tid.GetString() : null;
+                _lastNotifPane = payload.TryGetProperty("openPane", out var p) ? p.GetString() : null;
+                var alwaysShow = payload.TryGetProperty("alwaysShow", out var aw) && aw.ValueKind == JsonValueKind.True;
+                if (alwaysShow || !ContainsFocus)
+                {
+                    try
+                    {
+                        _notifyIcon.BalloonTipTitle = title.Length > 63 ? title[..63] : title;
+                        _notifyIcon.BalloonTipText = body.Length > 255 ? body[..255] : body;
+                        _notifyIcon.ShowBalloonTip(5000);
+                    }
+                    catch { }
+                }
+                break;
+            }
+        }
+    }
+
+    private void OpenValidatedWorktreeFile(string root, string relFile)
+    {
+        try
+        {
+            var worktreesParent = Path.GetFullPath(Path.Combine(_dataDir, "git-worktrees"))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var folder = Path.GetFullPath(root)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var folderParent = Path.GetDirectoryName(folder) ?? "";
+            var folderLeaf = Path.GetFileName(folder);
+            if (!Guid.TryParse(folderLeaf, out _) ||
+                !folderParent.Equals(worktreesParent, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            var candidate = Path.GetFullPath(Path.Combine(folder, relFile));
+            if (!candidate.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            if (!File.Exists(candidate) || (File.GetAttributes(candidate) & FileAttributes.ReparsePoint) != 0)
+            {
+                return;
+            }
+            Process.Start(new ProcessStartInfo(candidate) { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private void ApplyWindowAppearance(string baseTheme, string? bgHex)
+    {
+        var isLight = string.Equals(baseTheme, "light", StringComparison.OrdinalIgnoreCase);
+        ApplyImmersiveDarkMode(!isLight);
+        var color = ParseHexColor(bgHex) ?? (isLight ? Color.FromArgb(248, 247, 244) : Color.FromArgb(25, 25, 29));
+        BackColor = color;
+        _loadingPanel.BackColor = color;
+        try { _webView.DefaultBackgroundColor = color; } catch { }
+    }
+
+    private static Color? ParseHexColor(string? hex)
+    {
+        if (string.IsNullOrWhiteSpace(hex)) return null;
+        var trimmed = hex.Trim().TrimStart('#');
+        if (trimmed.Length != 6) return null;
+        if (!uint.TryParse(trimmed, System.Globalization.NumberStyles.HexNumber, null, out var val)) return null;
+        return Color.FromArgb((int)((val >> 16) & 0xFF), (int)((val >> 8) & 0xFF), (int)(val & 0xFF));
+    }
+
+    private void ApplyImmersiveDarkMode(bool dark)
+    {
+        if (!IsHandleCreated) return;
+        int val = dark ? 1 : 0;
+        // Windows 10 20H1+ / Windows 11 uses attribute 20; earlier 1809/1909 builds use 19.
+        if (DwmSetWindowAttribute(Handle, 20, ref val, sizeof(int)) != 0)
+        {
+            DwmSetWindowAttribute(Handle, 19, ref val, sizeof(int));
+        }
+    }
+
+    private void EmitEvent(string eventName, object detail)
+    {
+        if (!_webViewReady || _webView.CoreWebView2 is null || !ValidEventRe.IsMatch(eventName)) return;
+        try
+        {
+            var json = JsonSerializer.Serialize(detail)
+                .Replace("\u2028", "\\u2028")
+                .Replace("\u2029", "\\u2029");
+            _ = _webView.CoreWebView2.ExecuteScriptAsync(
+                $"window.dispatchEvent(new CustomEvent('{eventName}',{{detail:{json}}}))");
+        }
+        catch { }
+    }
+
+    private void OnFormDragEnter(object? sender, DragEventArgs e)
+    {
+        if (ExtractDroppedDirectory(e.Data) is not null)
+        {
+            e.Effect = DragDropEffects.Copy;
+            EmitEvent("godcode-folder-drag", new { active = true });
+        }
+    }
+
+    private void OnFormDragDrop(object? sender, DragEventArgs e)
+    {
+        EmitEvent("godcode-folder-drag", new { active = false });
+        var dir = ExtractDroppedDirectory(e.Data);
+        if (dir is not null)
+        {
+            EmitEvent("godcode-folder-drop", new { path = dir });
+        }
+    }
+
+    private static string? ExtractDroppedDirectory(IDataObject? data)
+    {
+        if (data is null || !data.GetDataPresent(DataFormats.FileDrop)) return null;
+        if (data.GetData(DataFormats.FileDrop) is not string[] items) return null;
+        foreach (var item in items)
+        {
+            if (Directory.Exists(item)) return item;
+        }
+        return null;
+    }
+
+    private void OnFormKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.F11)
+        {
+            e.Handled = true;
+            ToggleFullScreen();
+            return;
+        }
+        if (e.Control && !e.Alt)
+        {
+            if (e.KeyCode == Keys.D0 || e.KeyCode == Keys.NumPad0)
+            {
+                e.Handled = true;
+                SetZoom(1.0);
+            }
+            else if (e.KeyCode == Keys.Oemplus || e.KeyCode == Keys.Add)
+            {
+                e.Handled = true;
+                SetZoom(Math.Min(2.0, Math.Round(_webView.ZoomFactor + 0.1, 2)));
+            }
+            else if (e.KeyCode == Keys.OemMinus || e.KeyCode == Keys.Subtract)
+            {
+                e.Handled = true;
+                SetZoom(Math.Max(0.6, Math.Round(_webView.ZoomFactor - 0.1, 2)));
+            }
+            else if (e.KeyCode == Keys.R)
+            {
+                e.Handled = true;
+                try { _webView.CoreWebView2?.Reload(); } catch { }
+            }
+        }
+    }
+
+    private void ToggleFullScreen()
+    {
+        if (!_isFullScreen)
+        {
+            _prevBorderStyle = FormBorderStyle;
+            _prevWindowState = WindowState;
+            FormBorderStyle = FormBorderStyle.None;
+            WindowState = FormWindowState.Maximized;
+            _isFullScreen = true;
+        }
+        else
+        {
+            FormBorderStyle = _prevBorderStyle;
+            WindowState = _prevWindowState;
+            _isFullScreen = false;
+        }
+    }
+
+    private void SetZoom(double factor)
+    {
+        try
+        {
+            _webView.ZoomFactor = factor;
+            SavePrefs(zoom: factor);
+        }
+        catch { }
+    }
+
+    private string WindowPrefsPath => Path.Combine(_dataDir, "windows-ui-prefs.json");
+
+    private double LoadSavedZoom()
+    {
+        try
+        {
+            if (!File.Exists(WindowPrefsPath)) return 1.0;
+            using var doc = JsonDocument.Parse(File.ReadAllText(WindowPrefsPath));
+            if (doc.RootElement.TryGetProperty("zoom", out var z) && z.TryGetDouble(out var v) && v >= 0.6 && v <= 2.0)
+                return v;
+        }
+        catch { }
+        return 1.0;
+    }
+
+    private void RestoreWindowBounds()
+    {
+        try
+        {
+            if (!File.Exists(WindowPrefsPath)) return;
+            using var doc = JsonDocument.Parse(File.ReadAllText(WindowPrefsPath));
+            var root = doc.RootElement;
+            if (root.TryGetProperty("width", out var w) && root.TryGetProperty("height", out var h))
+            {
+                var width = Math.Max(MinimumSize.Width, Math.Min(3840, w.GetInt32()));
+                var height = Math.Max(MinimumSize.Height, Math.Min(2160, h.GetInt32()));
+                Width = width;
+                Height = height;
+            }
+        }
+        catch { }
+    }
+
+    private void SaveWindowBounds()
+    {
+        if (WindowState == FormWindowState.Normal)
+        {
+            SavePrefs(width: Width, height: Height);
+        }
+    }
+
+    private void SavePrefs(double? zoom = null, int? width = null, int? height = null)
+    {
+        try
+        {
+            var curZoom = zoom ?? LoadSavedZoom();
+            var curW = width ?? Width;
+            var curH = height ?? Height;
+            File.WriteAllText(WindowPrefsPath, JsonSerializer.Serialize(new { zoom = curZoom, width = curW, height = curH }));
+        }
+        catch { }
+    }
+
+    private void FinishSmokeIfRequested(bool connected, string? error)
+    {
+        var reportPath = Environment.GetEnvironmentVariable("G0D_NATIVE_SMOKE_REPORT");
+        if (string.IsNullOrWhiteSpace(reportPath) || _smokeFinished) return;
+        _smokeFinished = true;
+        try
+        {
+            File.WriteAllText(reportPath, JsonSerializer.Serialize(new
+            {
+                connected,
+                platform = "win32",
+                origin = _origin,
+                error,
+            }));
+        }
+        catch { }
+        BeginInvoke(() =>
+        {
+            ShutdownRuntime();
+            Application.Exit();
+        });
     }
 
     private static async Task<string> ReadAccessUrlAsync(Process runtime, string expectedOrigin, TimeSpan timeout)
@@ -162,7 +1037,7 @@ internal sealed class MainForm : Form
     private static async Task WaitForHealthAsync(string url)
     {
         using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(1) };
-        var deadline = DateTime.UtcNow.AddSeconds(15);
+        var deadline = DateTime.UtcNow.AddSeconds(20);
         while (DateTime.UtcNow < deadline)
         {
             try
@@ -187,7 +1062,12 @@ internal sealed class MainForm : Form
             }
         }
         catch { }
-        if (_jobHandle != IntPtr.Zero) CloseHandle(_jobHandle);
+        _runtime = null;
+        if (_jobHandle != IntPtr.Zero)
+        {
+            CloseHandle(_jobHandle);
+            _jobHandle = IntPtr.Zero;
+        }
     }
 
     private static int FindFreeLoopbackPort()
@@ -199,14 +1079,24 @@ internal sealed class MainForm : Form
         return port;
     }
 
+    private void FlashTaskbar(bool critical)
+    {
+        if (!IsHandleCreated) return;
+        var info = new FLASHWINFO
+        {
+            cbSize = (uint)Marshal.SizeOf<FLASHWINFO>(),
+            hwnd = Handle,
+            dwFlags = 0x00000003u | 0x0000000Cu, // FLASHW_ALL | FLASHW_TIMERNOFG
+            uCount = critical ? 6u : 3u,
+            dwTimeout = 0,
+        };
+        FlashWindowEx(ref info);
+    }
+
     private static IntPtr CreateKillOnCloseJob()
     {
         var job = CreateJobObject(IntPtr.Zero, null);
-        if (job == IntPtr.Zero)
-        {
-            Console.Error.WriteLine($"[G0DM0D3] Warning: CreateJobObject failed (Win32 error {Marshal.GetLastWin32Error()}).");
-            return IntPtr.Zero;
-        }
+        if (job == IntPtr.Zero) return IntPtr.Zero;
         var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION
         {
             BasicLimitInformation = new JOBOBJECT_BASIC_LIMIT_INFORMATION
@@ -221,7 +1111,6 @@ internal sealed class MainForm : Form
             Marshal.StructureToPtr(info, ptr, false);
             if (!SetInformationJobObject(job, 9, ptr, (uint)len))
             {
-                Console.Error.WriteLine($"[G0DM0D3] Warning: SetInformationJobObject failed (Win32 error {Marshal.GetLastWin32Error()}).");
                 CloseHandle(job);
                 return IntPtr.Zero;
             }
@@ -232,6 +1121,13 @@ internal sealed class MainForm : Form
         }
         return job;
     }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FlashWindowEx(ref FLASHWINFO pwfi);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string? lpName);
@@ -244,6 +1140,16 @@ internal sealed class MainForm : Form
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FLASHWINFO
+    {
+        public uint cbSize;
+        public IntPtr hwnd;
+        public uint dwFlags;
+        public uint uCount;
+        public uint dwTimeout;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct JOBOBJECT_BASIC_LIMIT_INFORMATION

@@ -4,6 +4,8 @@ import { accessSync, constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { HttpProvider } from './providers.mjs';
 import { checkProviderPrivacyAllowed, DEFAULT_PRIVACY_SETTINGS } from './privacy.mjs';
+import { windowsDpapiKeychain } from './win-native.mjs';
+export { windowsDpapiKeychain };
 
 const profiles = {
   venice: { label: 'Venice', protocol: 'openai-chat', endpoint: 'https://api.venice.ai/api/v1', apiKeyEnv: 'VENICE_API_KEY', defaults: ['venice-uncensored-1-2'] },
@@ -74,12 +76,22 @@ const DIRECT_CATALOG_TTL_MS = 15 * 60 * 1000;
 const DIRECT_CATALOG_PROVIDERS = new Set(['openai', 'anthropic', 'xai', 'gemini', 'meta']);
 
 export function nativeKeychain(executable, dataDir) {
-  if (process.platform !== 'darwin' || !path.isAbsolute(executable)) throw new Error('Invalid native Keychain helper.');
+  if ((process.platform !== 'darwin' && process.platform !== 'win32') || !path.isAbsolute(executable)) throw new Error('Invalid native Keychain helper.');
   const scope = createHash('sha256').update(path.resolve(dataDir)).digest('hex');
   function request(operation, provider, value) {
     return new Promise((resolve, reject) => {
+      const childEnv = process.platform === 'win32'
+        ? {
+            G0D_DATA_DIR: path.resolve(dataDir),
+            SystemRoot: process.env.SystemRoot || 'C:\\Windows',
+            WINDIR: process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows',
+            USERPROFILE: process.env.USERPROFILE || '',
+            LOCALAPPDATA: process.env.LOCALAPPDATA || '',
+            APPDATA: process.env.APPDATA || '',
+          }
+        : { G0D_DATA_DIR: path.resolve(dataDir) };
       const child = execFile(executable, ['--provider-keychain', operation, scope + '.' + provider], {
-        env: { G0D_DATA_DIR: path.resolve(dataDir) }, timeout: 120000, maxBuffer: 65536, encoding: 'utf8',
+        env: childEnv, timeout: 120000, maxBuffer: 65536, encoding: 'utf8', windowsHide: true,
       }, (error, output) => {
         if (error) reject(new Error('Device credential vault could not ' + operation + ' this provider key.'));
         else resolve(output);

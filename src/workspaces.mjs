@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { readBoundedFile } from './broker.mjs';
 import { getFixture } from '../fixtures/index.mjs';
 import { gitInit } from './git.mjs';
+import { isPathWithin, pathsEqual } from './win-native.mjs';
 import {
   WORKSPACE_MODES,
   isProtectedDirectoryPath,
@@ -195,7 +196,7 @@ export async function previewWorkspace(sourcePath,{includeContent=false}={}) {
   const files=[],omitted=[],checkCandidates=[];let totalBytes=0,entries=0;
   async function verifyPath(full,expected) {
     const resolved=await fs.realpath(full);
-    if(resolved!==full || !(resolved===root||resolved.startsWith(root+path.sep)))throw new Error('Project path changed or traverses a symlink during import');
+    if(!pathsEqual(resolved,full) || !isPathWithin(resolved,root))throw new Error('Project path changed or traverses a symlink during import');
     const current=await fs.lstat(full);
     if(expected&&(current.ino!==expected.ino||current.dev!==expected.dev))throw new Error('Project entry changed during import');
     return current;

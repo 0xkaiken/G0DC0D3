@@ -1,8 +1,18 @@
 // @ts-check
 import path from 'node:path';
+import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { existsSync, promises as fs, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, promises as fs, lstatSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  buildWindowsSandboxManifest,
+  ensureSandboxNodeExecutable,
+  ensureWinSandboxHelper,
+  findWindowsExecutableSync,
+  killProcessTree,
+  killProcessTreeSync,
+  resolveSpawnTarget,
+} from './win-native.mjs';
 
 /**
  * @typedef {Object} McpCatalogEntry
@@ -145,16 +155,23 @@ export const MCP_CATALOG = Object.freeze([
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export const ALLOWED_COMMANDS = new Set(['npx', 'uvx', 'node', 'python', 'python3', 'deno', 'bun', 'docker']);
 const NETWORK_LAUNCHERS = new Set(['npx', 'uvx']);
-const SAFE_HOST_ENV_KEYS = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'NO_COLOR', 'TERM'];
+const SAFE_HOST_ENV_KEYS = ['PATH', 'Path', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'ComSpec', 'COMSPEC', 'PATHEXT', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'NO_COLOR', 'TERM'];
 const BLOCKED_MCP_ENV_KEYS = new Set(['PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'NODE_OPTIONS', 'PYTHONSTARTUP', 'PYTHONPATH', 'IFS']);
 const MAX_MCP_STDOUT_BUF = 256 * 1024;
+
+function normalizeBaseCommand(command) {
+  const base = path.basename(String(command || '').trim());
+  return process.platform === 'win32'
+    ? base.toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '')
+    : base;
+}
 
 function isAllowedMcpCommand(command) {
   const cmd = String(command || '').trim();
   if (!cmd || /[\r\n\0]/.test(cmd)) return false;
   if (cmd === process.execPath) return true;
   if (cmd.includes('/') || cmd.includes('\\')) return false;
-  return ALLOWED_COMMANDS.has(cmd);
+  return ALLOWED_COMMANDS.has(normalizeBaseCommand(cmd));
 }
 
 /** @param {Record<string, string>} [extraEnv] */
@@ -178,7 +195,7 @@ function buildMcpEnv(extraEnv = {}) {
 export function isMcpServerLocalOnlySafe(server) {
   const cmd = String(server?.command || '').trim();
   if (!isAllowedMcpCommand(cmd)) return false;
-  const baseCmd = path.basename(cmd);
+  const baseCmd = normalizeBaseCommand(cmd);
   if (baseCmd !== 'node' && baseCmd !== 'python' && baseCmd !== 'python3') return false;
   const catalogMatch = MCP_CATALOG.find(c => c.id === server?.name);
   if (catalogMatch) return catalogMatch.localOnlySafe === true;
@@ -193,10 +210,7 @@ function trackMcpChild(child) {
     mcpExitReaperRegistered = true;
     process.once('exit', () => {
       for (const pid of ACTIVE_MCP_PIDS) {
-        try {
-          if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL');
-          else process.kill(pid, 'SIGKILL');
-        } catch {}
+        killProcessTreeSync(pid);
       }
       ACTIVE_MCP_PIDS.clear();
     });
@@ -208,11 +222,16 @@ function trackMcpChild(child) {
 /** @param {any} child */
 function killChildGroup(child) {
   const pid = child?.pid;
-  if (Number.isInteger(pid) && process.platform !== 'win32') {
-    try { process.kill(-pid, 'SIGTERM'); } catch {}
-    const t = setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch {} }, 400);
-    /** @type {any} */ (t).unref?.();
-    child?.once?.('exit', () => clearTimeout(t));
+  if (Number.isInteger(pid)) {
+    if (process.platform !== 'win32') {
+      try { process.kill(-pid, 'SIGTERM'); } catch {}
+      const t = setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch {} }, 400);
+      /** @type {any} */ (t).unref?.();
+      child?.once?.('exit', () => clearTimeout(t));
+      return;
+    }
+    killProcessTree(pid, 'SIGKILL');
+    try { child?.kill('SIGKILL'); } catch {}
     return;
   }
   try { child?.kill('SIGTERM'); } catch {}
@@ -226,12 +245,83 @@ function killChildGroup(child) {
  * @param {string} command
  * @param {string[]} args
  * @param {boolean} localOnly
- * @param {{ platform?: string, bwrapPath?: string, writablePaths?: string[], readablePaths?: string[] }} [opts]
- * @returns {{ ok: true, command: string, args: string[] } | { ok: false, code: string, message: string }}
+ * @param {{ platform?: string, bwrapPath?: string, winSandboxPath?: string, stagedNodePath?: string, stagedNodeDir?: string | null, env?: Record<string, string>, writablePaths?: string[], readablePaths?: string[] }} [opts]
+ * @returns {{ ok: true, command: string, args: string[], cleanupDir?: string, options?: Record<string, any> } | { ok: false, code: string, message: string }}
  */
 export function resolveMcpSpawnCommand(command, args, localOnly, opts = {}) {
-  if (!localOnly) return { ok: true, command, args };
   const platform = opts.platform || process.platform;
+  if (!localOnly) {
+    if (platform === 'win32' && process.platform === 'win32') {
+      const target = resolveSpawnTarget(command, args, { env: opts.env || process.env });
+      return { ok: true, command: target.command, args: target.args, ...(target.options ? { options: target.options } : {}) };
+    }
+    return { ok: true, command, args };
+  }
+  if (platform === 'win32') {
+    const helper = opts.winSandboxPath || null;
+    if (!helper) {
+      return { ok: false, code: 'ISOLATION_UNAVAILABLE', message: 'Airgap MCP execution requires Windows AppContainer sandbox helper (g0d-win-sandbox.exe).' };
+    }
+    const rawExe = opts.stagedNodePath && (normalizeBaseCommand(command) === 'node' || command === process.execPath)
+      ? opts.stagedNodePath
+      : (path.isAbsolute(command) ? command : (findWindowsExecutableSync(command) || command));
+    const finalArgs = normalizeBaseCommand(rawExe) === 'node'
+      ? ['--preserve-symlinks-main', '--preserve-symlinks', ...args]
+      : [...args];
+    const roDirs = [];
+    const roFiles = [];
+    const rwDirs = [];
+    const addPath = (rawPath, mode) => {
+      if (typeof rawPath !== 'string' || !rawPath || !path.isAbsolute(rawPath) || !existsSync(rawPath)) return;
+      try {
+        const real = realpathSync(rawPath);
+        const st = statSync(real);
+        if (mode === 'rw') {
+          if (st.isDirectory()) rwDirs.push(real);
+          else rwDirs.push(path.dirname(real));
+        } else {
+          if (st.isDirectory()) roDirs.push(real);
+          else roFiles.push(real);
+        }
+      } catch {}
+    };
+    for (const cand of [rawExe, ...args]) addPath(cand, 'ro');
+    if (Array.isArray(opts.readablePaths)) for (const p of opts.readablePaths) addPath(p, 'ro');
+    if (Array.isArray(opts.writablePaths)) for (const p of opts.writablePaths) addPath(p, 'rw');
+    const scratchDir = path.join(os.tmpdir(), `g0d-mcp-ac-${randomUUID().slice(0, 8)}`);
+    mkdirSync(scratchDir, { recursive: true });
+    const manifestPath = path.join(scratchDir, 'mcp-manifest.json');
+    const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+    const sysDrive = process.env.SystemDrive || 'C:';
+    const neutralDir = rwDirs[0] || roDirs[0] || path.dirname(rawExe);
+    const baseEnv = opts.env || buildMcpEnv();
+    const manifest = buildWindowsSandboxManifest({
+      exe: rawExe,
+      args: finalArgs,
+      cwd: neutralDir,
+      nodeStageDir: opts.stagedNodeDir || null,
+      extraReadOnlyRoots: roDirs,
+      extraReadWriteRoots: rwDirs,
+      roFiles,
+      env: {
+        SystemRoot: sysRoot,
+        WINDIR: sysRoot,
+        SystemDrive: sysDrive,
+        PATH: path.join(sysRoot, 'System32'),
+        USERPROFILE: neutralDir,
+        LOCALAPPDATA: neutralDir,
+        TEMP: neutralDir,
+        TMP: neutralDir,
+        ...baseEnv,
+        NODE_OPTIONS: '--preserve-symlinks-main --preserve-symlinks',
+      },
+      network: false,
+      allowLoopback: false,
+      stdinMode: 'pipe',
+    });
+    writeFileSync(manifestPath, JSON.stringify(manifest), 'utf8');
+    return { ok: true, command: helper, args: ['--run-sandbox', manifestPath], cleanupDir: scratchDir };
+  }
   if (platform === 'darwin') {
     if (!existsSync('/usr/bin/sandbox-exec')) {
       return { ok: false, code: 'ISOLATION_UNAVAILABLE', message: 'Airgap MCP execution requires macOS sandbox-exec (not found).' };
@@ -513,14 +603,30 @@ export async function deleteMcpServer(dataDir, rawName) {
  * @returns {Promise<{ ok: boolean, serverInfo: any, toolCount: number, tools: string[], toolSchemas: Array<{ name: string, description: string, inputSchema: any }>, error?: string }>}
  */
 export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null } = {}) {
-  const baseCmd = path.basename(String(server?.command || ''));
+  const baseCmd = normalizeBaseCommand(server?.command || '');
   if (!baseCmd || !ALLOWED_COMMANDS.has(baseCmd)) {
     return { ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: `Unsupported probe command "${baseCmd || server?.command}".` };
   }
   if (privacy?.localOnly && !isMcpServerLocalOnlySafe(server)) {
     return { ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: `Blocked by Local-Only Airgap: MCP server "${server?.name || baseCmd}" is not verified local-only safe.` };
   }
-  const launch = resolveMcpSpawnCommand(server.command, Array.isArray(server.args) ? server.args : [], Boolean(privacy?.localOnly));
+  const mcpEnv = buildMcpEnv(server.env);
+  /** @type {Record<string, any>} */
+  const winOpts = { env: mcpEnv };
+  if (process.platform === 'win32' && privacy?.localOnly) {
+    try {
+      const helper = await ensureWinSandboxHelper();
+      winOpts.winSandboxPath = helper;
+      if (baseCmd === 'node' || server.command === process.execPath) {
+        const staged = await ensureSandboxNodeExecutable(process.execPath, helper);
+        winOpts.stagedNodePath = staged.nodeFile;
+        winOpts.stagedNodeDir = staged.stageDir;
+      }
+    } catch (err) {
+      return { ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: err?.message || 'Windows AppContainer unavailable.' };
+    }
+  }
+  const launch = resolveMcpSpawnCommand(server.command, Array.isArray(server.args) ? server.args : [], Boolean(privacy?.localOnly), winOpts);
   if (launch.ok === false) {
     return { ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: launch.message };
   }
@@ -534,13 +640,21 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
     /** @type {Array<{ name: string, description: string, inputSchema: any }>} */
     let toolSchemas = [];
     let child;
+    const cleanup = () => {
+      if (launch.cleanupDir) {
+        try { rmSync(launch.cleanupDir, { recursive: true, force: true }); } catch {}
+      }
+    };
     try {
       child = spawn(launch.command, launch.args, {
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: buildMcpEnv(server.env),
+        env: (process.platform === 'win32' && privacy?.localOnly) ? process.env : mcpEnv,
         detached: process.platform !== 'win32',
+        windowsHide: true,
+        ...(launch.options || {}),
       });
     } catch (err) {
+      cleanup();
       resolve({ ok: false, serverInfo: null, toolCount: 0, tools: [], toolSchemas: [], error: err?.message || 'MCP spawn failed.' });
       return;
     }
@@ -551,7 +665,29 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (process.platform === 'win32' && child && child.exitCode === null) {
+        try { child.stdin?.end(); } catch {}
+        let done = false;
+        const doneResolve = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(tKill);
+          clearTimeout(tGiveUp);
+          cleanup();
+          resolve(result);
+        };
+        child.once('exit', doneResolve);
+        const tKill = setTimeout(() => { if (!done) killChildGroup(child); }, 150);
+        const tGiveUp = setTimeout(doneResolve, 800);
+        /** @type {any} */ (tKill).unref?.();
+        /** @type {any} */ (tGiveUp).unref?.();
+        return;
+      }
       killChildGroup(child);
+      if (launch.cleanupDir) {
+        const tClean = setTimeout(cleanup, 400);
+        /** @type {any} */ (tClean).unref?.();
+      }
       resolve(result);
     };
     const timer = setTimeout(() => {
@@ -636,7 +772,7 @@ export async function probeMcpServer(server, timeoutMs = 4000, { privacy = null 
  * @returns {Promise<{ ok: boolean, content?: string, isError?: boolean, error?: { code: string, message: string } }>}
  */
 export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeoutMs = 15000, signal = null, privacy = null, writablePaths = [] } = {}) {
-  const baseCmd = path.basename(String(server?.command || ''));
+  const baseCmd = normalizeBaseCommand(server?.command || '');
   if (!baseCmd || !ALLOWED_COMMANDS.has(baseCmd)) {
     return { ok: false, error: { code: 'MCP_INVALID_COMMAND', message: `Unsupported MCP command "${baseCmd || server?.command}".` } };
   }
@@ -649,7 +785,23 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
   if (signal?.aborted) {
     return { ok: false, error: { code: 'MCP_CANCELLED', message: 'MCP tool call cancelled before dispatch.' } };
   }
-  const launch = resolveMcpSpawnCommand(server.command, Array.isArray(server.args) ? server.args : [], Boolean(privacy?.localOnly), { writablePaths });
+  const mcpEnv = buildMcpEnv(server.env);
+  /** @type {Record<string, any>} */
+  const winOpts = { writablePaths, env: mcpEnv };
+  if (process.platform === 'win32' && privacy?.localOnly) {
+    try {
+      const helper = await ensureWinSandboxHelper();
+      winOpts.winSandboxPath = helper;
+      if (baseCmd === 'node' || server.command === process.execPath) {
+        const staged = await ensureSandboxNodeExecutable(process.execPath, helper);
+        winOpts.stagedNodePath = staged.nodeFile;
+        winOpts.stagedNodeDir = staged.stageDir;
+      }
+    } catch (err) {
+      return { ok: false, error: { code: 'ISOLATION_UNAVAILABLE', message: err?.message || 'Windows AppContainer unavailable.' } };
+    }
+  }
+  const launch = resolveMcpSpawnCommand(server.command, Array.isArray(server.args) ? server.args : [], Boolean(privacy?.localOnly), winOpts);
   if (launch.ok === false) {
     return { ok: false, error: { code: launch.code, message: launch.message } };
   }
@@ -657,13 +809,21 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
     let settled = false;
     let buffer = '';
     let child;
+    const cleanup = () => {
+      if (launch.cleanupDir) {
+        try { rmSync(launch.cleanupDir, { recursive: true, force: true }); } catch {}
+      }
+    };
     try {
       child = spawn(launch.command, launch.args, {
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: buildMcpEnv(server.env),
+        env: (process.platform === 'win32' && privacy?.localOnly) ? process.env : mcpEnv,
         detached: process.platform !== 'win32',
+        windowsHide: true,
+        ...(launch.options || {}),
       });
     } catch (err) {
+      cleanup();
       resolve({ ok: false, error: { code: 'MCP_SPAWN_ERROR', message: err?.message || 'MCP spawn failed.' } });
       return;
     }
@@ -677,7 +837,29 @@ export async function callMcpServerTool(server, toolName, toolArgs = {}, { timeo
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
+      if (process.platform === 'win32' && child && child.exitCode === null) {
+        try { child.stdin?.end(); } catch {}
+        let done = false;
+        const doneResolve = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(tKill);
+          clearTimeout(tGiveUp);
+          cleanup();
+          resolve(result);
+        };
+        child.once('exit', doneResolve);
+        const tKill = setTimeout(() => { if (!done) killChildGroup(child); }, 150);
+        const tGiveUp = setTimeout(doneResolve, 800);
+        /** @type {any} */ (tKill).unref?.();
+        /** @type {any} */ (tGiveUp).unref?.();
+        return;
+      }
       killChildGroup(child);
+      if (launch.cleanupDir) {
+        const tClean = setTimeout(cleanup, 400);
+        /** @type {any} */ (tClean).unref?.();
+      }
       resolve(result);
     };
     signal?.addEventListener('abort', onAbort, { once: true });

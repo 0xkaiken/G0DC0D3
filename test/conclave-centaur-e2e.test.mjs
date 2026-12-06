@@ -284,6 +284,15 @@ test('Conclave 4.0 Auto-Cast: multi-domain blending, balanced JSON, LLM cast, di
 
     // 4. Headless Chromium UI verification of Chamber Standby controls + Casting Room
     await pool.open(sid, { url: `${root}/`, viewport: { width: 1280, height: 800 }, waitMs: 900 }, { privacy: { localOnly: false } });
+    // Wait for initial session hydration to settle so a delayed bootstrap refresh cannot call syncTask(created.task) mid-cast
+    const hydrateDeadline = Date.now() + 8000;
+    while (Date.now() < hydrateDeadline) {
+      const hydrated = JSON.parse((await pool.evaluate(sid, {
+        expression: 'Boolean(window.G0DConclave && document.querySelector("#task-list [data-select-task]"))',
+      })).result);
+      if (hydrated) break;
+      await new Promise(r => setTimeout(r, 150));
+    }
     // Standby needs an actual new-chat navigation. Clearing only the sidepanel
     // lets background refresh select the existing fixture task during the check.
     await pool.evaluate(sid, { expression: `document.querySelectorAll('dialog[open]').forEach(d => d.close()); document.getElementById('new-thread')?.click(); window.G0DConclave?.syncTask?.(null); document.getElementById('conclave-toggle-btn')?.click(); true;` });
@@ -323,7 +332,14 @@ test('Conclave 4.0 Auto-Cast: multi-domain blending, balanced JSON, LLM cast, di
         return true;
       })()`,
     });
-    await new Promise(r => setTimeout(r, 450));
+    const castWaitDeadline = Date.now() + 8000;
+    while (Date.now() < castWaitDeadline) {
+      const readyCount = Number((await pool.evaluate(sid, {
+        expression: 'document.querySelectorAll("#conclave-cast-room .clp-cast-card").length',
+      })).result || 0);
+      if (readyCount >= 2) break;
+      await new Promise(r => setTimeout(r, 150));
+    }
     const uiRes = JSON.parse((await pool.evaluate(sid, {
       expression: `(() => {
         const cards = document.querySelectorAll('#conclave-cast-room .clp-cast-card').length;

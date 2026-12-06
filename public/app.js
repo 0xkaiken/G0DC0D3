@@ -2185,7 +2185,12 @@ function renderHomeDashCardData(id) {
   }
   if (id === 'overwatch') {
     const airgap = Boolean(state.privacy?.settings?.localOnly);
-    return { id, title: 'Overwatch', icon: '⛨', value: airgap ? 'Airgap ON' : 'Seatbelt Active', sub: airgap ? 'Local-only egress blocked' : 'OS sandbox & sweep ready' };
+    const sandboxLabel = state.hostPlatform === 'win32'
+      ? 'AppContainer Active'
+      : state.hostPlatform === 'linux'
+        ? 'bwrap Active'
+        : 'Seatbelt Active';
+    return { id, title: 'Overwatch', icon: '⛨', value: airgap ? 'Airgap ON' : sandboxLabel, sub: airgap ? 'Local-only egress blocked' : 'OS sandbox & sweep ready' };
   }
   if (id === 'conclave') {
     const top = window.G0DConclave?.getTopLeader?.() || null;

@@ -256,7 +256,7 @@
     get('tree-workspace').hidden = false;
     get('tree-list').value = id;
     get('tree-filter').value = '';
-    get('tree-root').textContent = project.repository.split('/').pop() + ' · ' + project.branch;
+    get('tree-root').textContent = project.repository.split(/[\\/]/).pop() + ' · ' + project.branch;
     get('tree-root').title = project.root;
     get('tree-file-title').textContent = 'File preview';
     get('tree-preview').textContent =
@@ -295,7 +295,7 @@
     catalogWarning = catalog.catalogWarning || '';
     get('tree-model-filter').value = '';
     get('tree-list').replaceChildren(
-      ...projects.map((p) => new Option(p.repository.split('/').pop() + ' · ' + p.branch, p.id)),
+      ...projects.map((p) => new Option(p.repository.split(/[\\/]/).pop() + ' · ' + p.branch, p.id)),
     );
     get('tree-list').hidden = !projects.length;
     get('tree-remove').hidden = !projects.length;

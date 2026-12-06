@@ -30,7 +30,7 @@ export function createSession(enabled = true) {
       const directory = path.join(os.tmpdir(), `g0dc0d3-sessions-${process.getuid?.() ?? 'user'}`);
       await fs.mkdir(directory, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
       const stat = await fs.lstat(directory);
-      if (!stat.isDirectory() || stat.isSymbolicLink() || (process.getuid && stat.uid !== process.getuid()) || (stat.mode & 0o077)) throw new Error('Unsafe local session directory');
+      if (!stat.isDirectory() || stat.isSymbolicLink() || (process.getuid && stat.uid !== process.getuid()) || (process.platform !== 'win32' && (stat.mode & 0o077))) throw new Error('Unsafe local session directory');
       tokenPath = path.join(directory, `${port}.json`);
       const temporary = `${tokenPath}.${randomBytes(12).toString('hex')}`;
       try {

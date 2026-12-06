@@ -4,19 +4,32 @@ import path from 'node:path';
 import os from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import { revalidateTaskSandboxRoots, resolveTaskTargetRoot } from './workspace-grants.mjs';
+import {
+  buildWindowsSandboxManifest,
+  buildWindowsWorkerManifest,
+  ensureSandboxNodeExecutable,
+  ensureWinSandboxHelper,
+  isPathWithin,
+  killProcessTree,
+  pathsEqual,
+  windowsCliSearchDirs,
+  windowsSystem32Dir,
+} from './win-native.mjs';
 
 const fault = (code, message) => Object.assign(new Error(message), { code });
 const sbQuote = value => JSON.stringify(value);
 export const RUNNER_LIMITS = Object.freeze({ maxTimeoutMs: 120000, maxCheckTimeoutMs: 300000, defaultTimeoutMs: 30000, maxOutputBytes: 65536, maxCommandChars: 16000 });
 export const shellQuote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
+const winCmdQuote = value => '"' + String(value).replace(/"/g, '""') + '"';
 
 export function isSandboxSupportedPlatform(platform = process.platform) {
-  return platform === 'darwin' || platform === 'linux';
+  return platform === 'darwin' || platform === 'linux' || platform === 'win32';
 }
 
 export function executionBoundaryForPlatform(platform = process.platform, { readOnly = false } = {}) {
   if (platform === 'darwin') return readOnly ? 'macos-seatbelt-read-only' : 'macos-seatbelt';
   if (platform === 'linux') return readOnly ? 'linux-bwrap-read-only' : 'linux-bwrap';
+  if (platform === 'win32') return readOnly ? 'windows-appcontainer-read-only' : 'windows-appcontainer';
   return undefined;
 }
 
@@ -36,6 +49,15 @@ const USER_TOOLCHAIN_DIRS = USER_HOME ? [
 ] : [];
 const MACOS_TOOLCHAIN_READ_CANDIDATES = ['/opt/homebrew', '/usr/local/bin', '/usr/local/lib', '/Library/Developer/CommandLineTools', ...USER_TOOLCHAIN_DIRS];
 const LINUX_TOOLCHAIN_READ_CANDIDATES = ['/usr/local/bin', '/usr/local/lib', '/snap/bin', ...USER_TOOLCHAIN_DIRS];
+const WINDOWS_TOOLCHAIN_READ_CANDIDATES = USER_HOME ? [
+  path.join(USER_HOME, '.cargo', 'bin'),
+  path.join(USER_HOME, 'go', 'bin'),
+  path.join(USER_HOME, '.local', 'bin'),
+  path.join(USER_HOME, '.bun', 'bin'),
+  path.join(USER_HOME, '.volta', 'bin'),
+  path.join(USER_HOME, 'scoop', 'shims'),
+  path.join(USER_HOME, 'AppData', 'Local', 'Python', 'bin'),
+] : [];
 const LINUX_SYSTEM_READ_CANDIDATES = [
   '/usr', '/bin', '/sbin', '/lib', '/lib64', '/lib32',
   '/etc/alternatives', '/etc/ld.so.cache', '/etc/ld.so.conf', '/etc/ld.so.conf.d',
@@ -48,7 +70,11 @@ const LINUX_WORKER_READ_CANDIDATES = [
 ];
 
 export async function existingToolchainRoots(platform = process.platform) {
-  const candidates = platform === 'linux' ? LINUX_TOOLCHAIN_READ_CANDIDATES : MACOS_TOOLCHAIN_READ_CANDIDATES;
+  const candidates = platform === 'linux'
+    ? LINUX_TOOLCHAIN_READ_CANDIDATES
+    : platform === 'win32'
+      ? WINDOWS_TOOLCHAIN_READ_CANDIDATES
+      : MACOS_TOOLCHAIN_READ_CANDIDATES;
   const roots = [];
   for (const candidate of candidates) {
     try {
@@ -297,8 +323,14 @@ function isReadOnlyGhCommand(command) {
   return /^gh\s+(?:(?:repo|pr|issue|release|run|workflow)\s+(?:list|view|diff|checks|status)\b|status\b|auth\s+status\b)/.test(trimmed);
 }
 
-const TRUSTED_GH_BINS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', ...(USER_HOME ? [path.join(USER_HOME, '.local', 'bin')] : [])];
-const withinRoot = (file, root) => file === root || file.startsWith(root + path.sep);
+const TRUSTED_GH_BINS = process.platform === 'win32'
+  ? [
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'GitHub CLI'),
+      path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'GitHub CLI'),
+      ...(USER_HOME ? [path.join(USER_HOME, 'AppData', 'Local', 'Programs', 'GitHub CLI'), path.join(USER_HOME, 'scoop', 'shims')] : []),
+    ]
+  : ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', ...(USER_HOME ? [path.join(USER_HOME, '.local', 'bin')] : [])];
+const withinRoot = (file, root) => isPathWithin(file, root);
 
 /** Authentication belongs to the selected host executable, never to the first
  * `gh` found in a task/dependency PATH. The caller supplies only host tool roots;
@@ -307,16 +339,21 @@ const withinRoot = (file, root) => file === root || file.startsWith(root + path.
 export async function resolveAuthenticatedGh(command, { trustedBinDirs = TRUSTED_GH_BINS, deniedRoots = [] } = {}) {
   if (!isReadOnlyGhCommand(command)) return null;
   const excluded = await Promise.all(deniedRoots.filter(Boolean).map(root => fs.realpath(root).catch(() => path.resolve(root))));
+  const ghNames = process.platform === 'win32' ? ['gh.exe', 'gh'] : ['gh'];
   for (const directory of trustedBinDirs) {
     if (!path.isAbsolute(directory)) continue;
-    try {
-      const binary = await fs.realpath(path.join(directory, 'gh'));
-      if (excluded.some(root => withinRoot(binary, root)) || binary.split(path.sep).includes('node_modules')) continue;
-      const stat = await fs.stat(binary);
-      if (!stat.isFile() || (stat.mode & 0o022)) continue;
-      await fs.access(binary, fsConstants.X_OK);
-      return { binary, command: command.replace(/^\s*gh(?=\s)/, () => shellQuote(binary)) };
-    } catch {}
+    for (const ghName of ghNames) {
+      try {
+        const binary = await fs.realpath(path.join(directory, ghName));
+        if (excluded.some(root => withinRoot(binary, root)) || binary.split(path.sep).some(seg => seg.toLowerCase() === 'node_modules')) continue;
+        const stat = await fs.stat(binary);
+        if (!stat.isFile()) continue;
+        if (process.platform !== 'win32' && (stat.mode & 0o022)) continue;
+        await fs.access(binary, process.platform === 'win32' ? fsConstants.R_OK : fsConstants.X_OK);
+        const quoted = process.platform === 'win32' ? winCmdQuote(binary) : shellQuote(binary);
+        return { binary, command: command.replace(/^\s*gh(?=\s)/, () => quoted) };
+      } catch {}
+    }
   }
   throw fault('GH_BINARY_UNAVAILABLE', 'Authenticated GitHub commands require an executable host gh installation outside the task and its dependencies.');
 }
@@ -337,8 +374,8 @@ export function sandboxProfile({ workspace, workspaceReadOnly = false, scratch, 
     const g0dCaseRegex = `^${esc}/\\.[gG]0[dD][cC]0[dD]3(/|$)`;
     const claudeCaseRegex = `^${esc}/\\.[cC][lL][aA][uU][dD][eE](/|$)`;
     const opencodeCaseRegex = `^${esc}/\\.[oO][pP][eE][nN][cC][oO][dD][eE](/|$)`;
-    denyReadWriteClauses.push(`(subpath ${sbQuote(path.join(dir, '.git'))}) (subpath ${sbQuote(path.join(dir, '.g0dc0d3'))}) (regex #${sbQuote(gitCaseRegex)}) (regex #${sbQuote(g0dCaseRegex)})`);
-    denyWriteClauses.push(`(subpath ${sbQuote(path.join(dir, '.claude'))}) (subpath ${sbQuote(path.join(dir, '.opencode'))}) (regex #${sbQuote(claudeCaseRegex)}) (regex #${sbQuote(opencodeCaseRegex)})`);
+    denyReadWriteClauses.push(`(subpath ${sbQuote(path.posix.join(dir, '.git'))}) (subpath ${sbQuote(path.posix.join(dir, '.g0dc0d3'))}) (regex #${sbQuote(gitCaseRegex)}) (regex #${sbQuote(g0dCaseRegex)})`);
+    denyWriteClauses.push(`(subpath ${sbQuote(path.posix.join(dir, '.claude'))}) (subpath ${sbQuote(path.posix.join(dir, '.opencode'))}) (regex #${sbQuote(claudeCaseRegex)}) (regex #${sbQuote(opencodeCaseRegex)})`);
   }
   const keychainMach = allowKeychain ? ' (global-name "com.apple.SecurityServer")' : '';
   const machServices = network
@@ -360,6 +397,23 @@ export async function nodeRuntimePaths(executable = process.execPath) {
   const nodeFile = await fs.realpath(executable);
   if (!(await fs.stat(nodeFile)).isFile()) throw fault('ISOLATION_UNAVAILABLE', 'Node executable must be a regular file.');
   let npmRoot = null; const runtimeFiles = [];
+  if (process.platform === 'win32') {
+    try {
+      const candidate = path.join(path.dirname(nodeFile), 'node_modules', 'npm');
+      const realCand = await fs.realpath(candidate);
+      if (pathsEqual(realCand, candidate)) {
+        const manifest = JSON.parse(await fs.readFile(path.join(realCand, 'package.json'), 'utf8'));
+        if (manifest.name === 'npm') {
+          npmRoot = realCand;
+          for (const shim of ['npm.cmd', 'npx.cmd']) {
+            const entry = path.join(path.dirname(nodeFile), shim);
+            try { if ((await fs.stat(entry)).isFile()) runtimeFiles.push(entry); } catch {}
+          }
+        }
+      }
+    } catch {}
+    return { nodeFile, npmRoot, runtimeFiles };
+  }
   try {
     const npmFile = await fs.realpath(path.join(path.dirname(nodeFile), 'npm'));
     const candidate = path.dirname(path.dirname(npmFile));
@@ -402,7 +456,7 @@ export function validateChecks(checks = []) {
 
 export async function resolveDirectory(workspace, relative = '.') {
   const root = await fs.realpath(workspace);
-  if (root !== path.resolve(workspace)) throw fault('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
+  if (!pathsEqual(root, path.resolve(workspace))) throw fault('WORKSPACE_CHANGED', 'Canonical task workspace was replaced or redirected.');
   if (typeof relative !== 'string' || path.isAbsolute(relative) || relative.includes('\\') || relative.includes('\0') || relative.split('/').some(part => part === '..' || ['.git', '.g0dc0d3'].includes(part.toLowerCase()))) throw fault('PATH_DENIED', 'Use a repository-relative working directory.');
   const candidate = path.resolve(root, relative);
   let canonical;
@@ -414,7 +468,7 @@ export async function resolveDirectory(workspace, relative = '.') {
     }
     throw err;
   }
-  if (canonical !== candidate || !(canonical === root || canonical.startsWith(root + path.sep)) || !(await fs.stat(canonical)).isDirectory()) throw fault('PATH_DENIED', 'Working directory is outside the copied project or traverses a link.');
+  if (!pathsEqual(canonical, candidate) || !isPathWithin(canonical, root) || !(await fs.stat(canonical)).isDirectory()) throw fault('PATH_DENIED', 'Working directory is outside the copied project or traverses a link.');
   return { root, cwd: canonical };
 }
 
@@ -498,8 +552,8 @@ function boundedStreamBuffer(maxBytes) {
 let cachedPsBinary;
 // All processes inherit the OS sandbox. A separate process group is killed even
 // after the shell exits, so ordinary background children cannot outlive a call.
-async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, input, maxOutputBytes = RUNNER_LIMITS.maxOutputBytes, onOutput, sampleDescendants = true } = {}) {
-  if (cachedPsBinary === undefined) cachedPsBinary = await resolvePsBinary();
+async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, input, maxOutputBytes = RUNNER_LIMITS.maxOutputBytes, onOutput, sampleDescendants = true, cancelOnStdinEof = false } = {}) {
+  if (cachedPsBinary === undefined) cachedPsBinary = process.platform === 'win32' ? null : await resolvePsBinary();
   const psBin = sampleDescendants ? cachedPsBinary : null;
   return new Promise((resolve, reject) => {
     const started = Date.now();
@@ -508,7 +562,20 @@ async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, inp
     const stderrBuf = boundedStreamBuffer(Math.max(16384, Math.floor(maxOutputBytes / 2)));
     const streamDecoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
     const observed = new Map(); // pid -> lstart string (prevents killing unrelated processes on PID reuse)
-    const kill = () => { for (const pid of observed.keys()) { try { process.kill(pid, 'SIGKILL'); } catch {} } if (child?.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} try { child.kill('SIGKILL'); } catch {} } };
+    const kill = ({ gracefulFirst = false } = {}) => {
+      if (process.platform === 'win32') {
+        if (gracefulFirst && cancelOnStdinEof && child?.stdin && !child.stdin.destroyed) {
+          try { child.stdin.end(); return; } catch {}
+        }
+        if (child?.pid) {
+          killProcessTree(child.pid, 'SIGKILL');
+          try { child.kill('SIGKILL'); } catch {}
+        }
+        return;
+      }
+      for (const pid of observed.keys()) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+      if (child?.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} try { child.kill('SIGKILL'); } catch {} }
+    };
     const finish = (cause, code = null, sig = null) => {
       if (settled) return; settled = true; clearTimeout(timer); clearTimeout(grace); clearInterval(monitor); signal?.removeEventListener('abort', abort); kill();
       if (typeof onOutput === 'function') {
@@ -519,9 +586,17 @@ async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, inp
       }
       if (cause) reject(cause); else resolve({ ok: true, exitCode: code, signal: sig, stdout: stdoutBuf.toString(), stderr: stderrBuf.toString(), timedOut, cancelled, truncated: stdoutBuf.truncated || stderrBuf.truncated, detachedObserved, drainUncertain, durationMs: Date.now() - started });
     };
-    const stop = () => { kill(); grace ||= setTimeout(() => { drainUncertain = true; finish(null, null, 'SIGKILL'); }, 1000); };
+    const stop = () => {
+      kill({ gracefulFirst: true });
+      grace ||= setTimeout(() => {
+        kill({ gracefulFirst: false });
+        drainUncertain = true;
+        finish(null, null, 'SIGKILL');
+      }, process.platform === 'win32' && cancelOnStdinEof ? 1800 : 1000);
+    };
     const abort = () => { cancelled = true; stop(); };
-    try { child = spawn(executable, args, { cwd, env, detached: true, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] }); }
+    const stdinSpec = (input !== undefined || cancelOnStdinEof) ? 'pipe' : 'ignore';
+    try { child = spawn(executable, args, { cwd, env, detached: process.platform !== 'win32', windowsHide: true, stdio: [stdinSpec, 'pipe', 'pipe'] }); }
     catch (cause) { finish(cause); return; }
     // Best-effort lineage sampling catches observed setsid descendants on macOS
     // (on Linux, bwrap --unshare-pid --die-with-parent enforces PID tree teardown in the kernel).
@@ -585,6 +660,8 @@ async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, inp
     if (input !== undefined) {
       child.stdin.on('error', cause => { if (cause.code !== 'EPIPE') finish(cause); });
       child.stdin.end(input);
+    } else if (cancelOnStdinEof && child.stdin) {
+      child.stdin.on('error', () => {});
     }
     // exit fires before close; kill children holding inherited pipe handles.
     child.on('exit', () => { kill(); grace ||= setTimeout(() => { drainUncertain = true; finish(null, child.exitCode, child.signalCode); }, 1000); });
@@ -597,15 +674,42 @@ async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, inp
 // Trusted worker code is loaded by exact filename. Candidate files are supplied
 // through stdin. The worker needs neither a writable directory nor a child process.
 export async function runReadOnlyWorker(entry, modules, input, { signal, timeoutMs }) {
-  if (!isSandboxSupportedPlatform()) throw fault('ISOLATION_UNAVAILABLE', 'Fixture evaluation requires macOS Seatbelt or Linux bubblewrap (bwrap).');
+  if (!isSandboxSupportedPlatform()) throw fault('ISOLATION_UNAVAILABLE', 'Fixture evaluation requires macOS Seatbelt, Linux bubblewrap (bwrap), or Windows AppContainer.');
   if (signal?.aborted) throw fault('EVALUATION_CANCELLED', 'Evaluation cancelled.');
   const node = await fs.realpath(process.execPath);
   const files = await Promise.all([entry, ...modules].map(async filename => {
     const canonical = await fs.realpath(filename);
-    if (canonical !== filename || !(await fs.stat(canonical)).isFile())
+    if (!pathsEqual(canonical, filename) || !(await fs.stat(canonical)).isFile())
       throw fault('ISOLATION_UNAVAILABLE', 'Fixture worker modules must be regular files at their canonical paths.');
     return canonical;
   }));
+  if (process.platform === 'win32') {
+    const helper = await ensureWinSandboxHelper();
+    const staged = await ensureSandboxNodeExecutable(node, helper);
+    const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0dc0d3-worker-')));
+    try {
+      const manifest = buildWindowsWorkerManifest({
+        nodeFile: staged.nodeFile,
+        nodeStageDir: staged.stageDir,
+        files,
+        entry: files[0],
+      });
+      manifest.timeoutMs = Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 10000;
+      const manifestPath = path.join(scratch, 'worker-manifest.json');
+      await fs.writeFile(manifestPath, JSON.stringify(manifest), 'utf8');
+      return await spawnBounded(helper, ['--run-sandbox', manifestPath], {
+        cwd: scratch,
+        env: process.env,
+        input,
+        signal,
+        timeoutMs: (manifest.timeoutMs || 10000) + 2500,
+        maxOutputBytes: 512000,
+        sampleDescendants: false,
+      });
+    } finally {
+      await fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
+    }
+  }
   if (process.platform === 'linux') {
     const bwrap = await findBwrapBinary();
     if (!bwrap) throw fault('ISOLATION_UNAVAILABLE', 'Linux fixture evaluation requires bubblewrap (bwrap). Install it with: sudo apt install bubblewrap');
@@ -728,7 +832,7 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     : RUNNER_LIMITS.maxTimeoutMs;
   const grant = validateExecution(task.execution, { maxTimeoutMs: effectiveMaxTimeoutMs });
   if (!grant.enabled) throw fault('EXECUTION_DENIED', 'The owner has not enabled command execution for this task.');
-  if (!isSandboxSupportedPlatform()) throw fault('ISOLATION_UNAVAILABLE', 'Command execution requires macOS Seatbelt or Linux bubblewrap (bwrap); disabled on this platform.');
+  if (!isSandboxSupportedPlatform()) throw fault('ISOLATION_UNAVAILABLE', 'Command execution requires macOS Seatbelt, Linux bubblewrap (bwrap), or Windows AppContainer; disabled on this platform.');
   if (typeof command !== 'string' || !command.trim() || command.includes('\0') || command.length > RUNNER_LIMITS.maxCommandChars) throw fault('INVALID_TOOL', 'Command must be nonempty and at most 16000 characters.');
   if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > effectiveMaxTimeoutMs)) throw fault('INVALID_TOOL', 'Command timeout is outside the runner limits.');
   if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
@@ -803,6 +907,212 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
           env[k] = v.slice(0, 2048);
         }
       }
+    }
+
+    if (process.platform === 'win32') {
+      const helper = await ensureWinSandboxHelper();
+      const staged = await ensureSandboxNodeExecutable(node, helper);
+      const appData = path.join(home, 'AppData', 'Roaming');
+      const localAppData = path.join(home, 'AppData', 'Local');
+      await fs.mkdir(appData, { recursive: true });
+      await fs.mkdir(localAppData, { recursive: true });
+
+      const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+      const sys32 = windowsSystem32Dir();
+      const comspec = process.env.ComSpec || path.join(sys32, 'cmd.exe');
+      const gitCmdDir = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'cmd');
+      const gitMingwBin = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'mingw64', 'bin');
+      const ghCliDir = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'GitHub CLI');
+      const winBinCandidates = [
+        path.dirname(staged.nodeFile),
+        ...(!allowGhAuth && sourceDeps?.binDir ? [sourceDeps.binDir] : []),
+        ...toolchainRoots,
+        ...windowsCliSearchDirs().filter(d => toolchainRoots.some(r => isPathWithin(d, r))),
+        gitCmdDir,
+        gitMingwBin,
+        ghCliDir,
+        sys32,
+        sysRoot,
+        path.join(sys32, 'Wbem'),
+        path.join(sys32, 'WindowsPowerShell', 'v1.0'),
+      ];
+      if (allowGhAuth && USER_HOME) {
+        const winGhCfg = path.join(USER_HOME, 'AppData', 'Roaming', 'GitHub CLI');
+        try {
+          const realWinGh = await fs.realpath(winGhCfg);
+          extraReadOnlyRoots.push(realWinGh);
+          devNetworkEnv.GH_CONFIG_DIR = realWinGh;
+        } catch {}
+      }
+      const winEnv = {
+        PATH: [...new Set(winBinCandidates.filter(Boolean))].join(';'),
+        SystemRoot: sysRoot,
+        WINDIR: sysRoot,
+        SystemDrive: process.env.SystemDrive || 'C:',
+        ComSpec: comspec,
+        PATHEXT: process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC',
+        ...(!allowGhAuth && sourceDeps ? { NODE_PATH: sourceDeps.dir } : {}),
+        ...devNetworkEnv,
+        HOME: home,
+        USERPROFILE: home,
+        APPDATA: appData,
+        LOCALAPPDATA: localAppData,
+        TMPDIR: temporary,
+        TMP: temporary,
+        TEMP: temporary,
+        NODE_OPTIONS: '--preserve-symlinks-main --preserve-symlinks --test-isolation=none',
+        PYTHONUTF8: '1',
+        PYTHONIOENCODING: 'utf-8',
+        LANG: 'en_US.UTF-8',
+        NO_COLOR: '1',
+        TERM: 'dumb',
+        CI: '1',
+        npm_config_cache: path.join(home, 'npm-cache'),
+        npm_config_userconfig: path.join(home, 'npmrc'),
+        npm_config_globalconfig: path.join(home, 'global-npmrc'),
+        npm_config_prefix: path.join(home, 'npm-prefix'),
+        npm_config_update_notifier: 'false',
+        DO_NOT_TRACK: '1',
+        G0DC0D3_EXECUTION: 'sandboxed',
+      };
+      if (extraEnv && typeof extraEnv === 'object' && !Array.isArray(extraEnv)) {
+        for (const [k, v] of Object.entries(extraEnv)) {
+          if (/^G0D_HOOK_[A-Z0-9_]+$/.test(k) && typeof v === 'string' && !v.includes('\0')) {
+            winEnv[k] = v.slice(0, 2048);
+          }
+        }
+      }
+
+      const denyDirs = [];
+      const denyFiles = [];
+      const readOnlyOverrideDirs = [];
+      const placeholderDirs = [];
+      const inspectProtectedRoot = async (dirRoot, isWritableRoot) => {
+        for (const name of ['.git', '.g0dc0d3']) {
+          const candidate = path.join(dirRoot, name);
+          try {
+            const st = await fs.lstat(candidate);
+            if (st.isSymbolicLink()) {
+              if (pathsEqual(dirRoot, root)) {
+                throw fault('SYMLINK_DENIED', `Protected workspace entry ${name} cannot be a symbolic link.`);
+              }
+              denyFiles.push(candidate);
+            } else if (st.isDirectory()) {
+              denyDirs.push(candidate);
+            } else {
+              denyFiles.push(candidate);
+            }
+          } catch (err) {
+            if (err?.code === 'SYMLINK_DENIED') throw err;
+            if (err?.code === 'ENOENT' && isWritableRoot) placeholderDirs.push(candidate);
+          }
+        }
+        for (const name of ['.claude', '.opencode']) {
+          const candidate = path.join(dirRoot, name);
+          try {
+            const st = await fs.lstat(candidate);
+            if (st.isSymbolicLink()) denyFiles.push(candidate);
+            else readOnlyOverrideDirs.push(candidate);
+          } catch (err) {
+            if (err?.code === 'ENOENT' && isWritableRoot) placeholderDirs.push(candidate);
+          }
+        }
+      };
+
+      await inspectProtectedRoot(root, !workspaceReadOnly);
+      for (const extraDir of extraReadOnlyDirs) await inspectProtectedRoot(extraDir, false);
+      for (const extraDir of extraReadWriteDirs) await inspectProtectedRoot(extraDir, true);
+
+      const effectiveRunTimeout = maxTimeoutOverrideMs
+        ? Math.min(timeoutMs ?? grant.timeoutMs, effectiveMaxTimeoutMs)
+        : Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs);
+
+      const winProbeKey = `win32:${effectiveNetwork ? 1 : 0}:${staged.nodeFile}:${root}:${sourceDeps?.dir || ''}:${extraRootsSig}`;
+      if (!verifiedSandboxProbes.has(winProbeKey)) {
+        const probeManifest = buildWindowsSandboxManifest({
+          exe: staged.nodeFile,
+          args: ['--preserve-symlinks-main', '-e', 'process.exit(0)'],
+          cwd: directory,
+          workspace: root,
+          workspaceReadOnly,
+          homeDir: home,
+          tmpDir: temporary,
+          nodeStageDir: staged.stageDir,
+          toolchainRoots,
+          extraReadOnlyRoots,
+          extraReadWriteRoots,
+          denyDirs,
+          denyFiles,
+          readOnlyOverrideDirs,
+          placeholderDirs,
+          env: winEnv,
+          network: effectiveNetwork,
+          timeoutMs: 5000,
+          stdinMode: 'cancel-on-eof',
+        });
+        const probeManifestPath = path.join(scratch, 'probe-manifest.json');
+        await fs.writeFile(probeManifestPath, JSON.stringify(probeManifest), 'utf8');
+        const probe = await spawnBounded(helper, ['--run-sandbox', probeManifestPath], {
+          cwd: directory,
+          env: process.env,
+          timeoutMs: 7000,
+          signal,
+          sampleDescendants: false,
+          cancelOnStdinEof: true,
+        });
+        if (probe.exitCode !== 0 || probe.timedOut || probe.cancelled) {
+          throw fault(
+            probe.cancelled ? 'EXECUTION_CANCELLED' : 'ISOLATION_UNAVAILABLE',
+            `Could not enter Windows AppContainer sandbox (exit ${probe.exitCode}, timeout ${probe.timedOut}): ${probe.stderr.slice(0, 300)}`
+          );
+        }
+        if (verifiedSandboxProbes.size >= 64) verifiedSandboxProbes.clear();
+        verifiedSandboxProbes.add(winProbeKey);
+      }
+
+      if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
+      const runManifest = buildWindowsSandboxManifest({
+        exe: comspec,
+        rawCommandLine: `"${comspec}" /d /s /c "${command}"`,
+        cwd: directory,
+        workspace: root,
+        workspaceReadOnly,
+        homeDir: home,
+        tmpDir: temporary,
+        nodeStageDir: staged.stageDir,
+        toolchainRoots,
+        extraReadOnlyRoots,
+        extraReadWriteRoots,
+        denyDirs,
+        denyFiles,
+        readOnlyOverrideDirs,
+        placeholderDirs,
+        env: winEnv,
+        network: effectiveNetwork,
+        timeoutMs: effectiveRunTimeout,
+        stdinMode: 'cancel-on-eof',
+      });
+      const runManifestPath = path.join(scratch, 'run-manifest.json');
+      await fs.writeFile(runManifestPath, JSON.stringify(runManifest), 'utf8');
+      const result = await spawnBounded(helper, ['--run-sandbox', runManifestPath], {
+        cwd: directory,
+        env: process.env,
+        timeoutMs: effectiveRunTimeout + 2000,
+        signal,
+        onOutput,
+        sampleDescendants: false,
+        cancelOnStdinEof: true,
+      });
+      const timedOut = Boolean(result.timedOut || result.exitCode === 124);
+      return {
+        ...result,
+        timedOut,
+        exitCode: timedOut ? null : result.exitCode,
+        signal: timedOut ? 'SIGKILL' : result.signal,
+        executionBoundary: executionBoundaryForPlatform('win32', { readOnly: workspaceReadOnly }),
+        network: effectiveNetwork,
+        lifecycleBoundary: 'windows-job-object-kill-on-close',
+      };
     }
 
     if (process.platform === 'linux') {

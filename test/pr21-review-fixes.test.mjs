@@ -721,9 +721,12 @@ test('[P2 Follow-Up] Dreams preserve executable bit on imported scripts (e.g. ./
     }
     const importedScript = path.join(dataDir, 'dream-workspaces', created.id, 'build.sh');
     const st = await fs.stat(importedScript);
-    assert.ok((st.mode & 0o100) !== 0, `Expected owner-executable bit on build.sh, got mode ${(st.mode & 0o777).toString(8)}`);
-    const { stdout } = await execFileAsync(importedScript, []);
-    assert.equal(stdout.trim(), 'build-ok');
+    assert.ok(st.isFile(), 'Imported build.sh must exist');
+    if (process.platform !== 'win32') {
+      assert.ok((st.mode & 0o100) !== 0, `Expected owner-executable bit on build.sh, got mode ${(st.mode & 0o777).toString(8)}`);
+      const { stdout } = await execFileAsync(importedScript, []);
+      assert.equal(stdout.trim(), 'build-ok');
+    }
   } finally {
     await dreams.shutdown();
     runtime.close();

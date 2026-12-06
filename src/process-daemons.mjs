@@ -22,6 +22,17 @@ import {
   validateExecution,
 } from './runner.mjs';
 import { revalidateTaskSandboxRoots } from './workspace-grants.mjs';
+import {
+  buildWindowsSandboxManifest,
+  ensureSandboxNodeExecutable,
+  ensureWinSandboxHelper,
+  isPathWithin,
+  killProcessTree,
+  killProcessTreeSync,
+  pathsEqual,
+  windowsCliSearchDirs,
+  windowsSystem32Dir,
+} from './win-native.mjs';
 
 const MAX_DAEMONS_PER_TASK = 4;
 const MAX_LOG_CHARS = 32768;
@@ -65,10 +76,7 @@ function registerDaemonExitReaper() {
   daemonExitReaperRegistered = true;
   process.once('exit', () => {
     for (const pid of ACTIVE_DAEMON_PIDS) {
-      try {
-        if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL');
-        else process.kill(pid, 'SIGKILL');
-      } catch {}
+      killProcessTreeSync(pid);
     }
     ACTIVE_DAEMON_PIDS.clear();
   });
@@ -89,8 +97,8 @@ export class ProcessDaemonPool {
   async start(task, { command, cwd = '.', waitMs = 1500 } = {}, { signal = null, privacy = null } = {}) {
     const grant = validateExecution(task.execution);
     if (!grant.enabled) throw fault('EXECUTION_DENIED', 'The owner has not enabled command execution for this task.');
-    if (!isSandboxSupportedPlatform() || process.platform !== 'darwin') {
-      throw fault('ISOLATION_UNAVAILABLE', 'Sandboxed background daemons require macOS Seatbelt on this build.');
+    if (!isSandboxSupportedPlatform() || (process.platform !== 'darwin' && process.platform !== 'win32')) {
+      throw fault('ISOLATION_UNAVAILABLE', 'Sandboxed background daemons require macOS Seatbelt or Windows AppContainer on this build.');
     }
     if (typeof command !== 'string' || !command.trim() || command.includes('\0') || command.length > RUNNER_LIMITS.maxCommandChars) {
       throw fault('INVALID_TOOL', 'Command must be nonempty and at most 16000 characters.');
@@ -113,6 +121,8 @@ export class ProcessDaemonPool {
     const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0dc0d3-daemon-')));
     let profileFile;
     let env;
+    let winSpawnHelper = null;
+    let winManifestPath = null;
     try {
       const home = path.join(scratch, 'home');
       const temporary = path.join(scratch, 'tmp');
@@ -125,46 +135,153 @@ export class ProcessDaemonPool {
         resolveReadOnlySourceNodeModules(task, root),
       ]);
       const extraReadOnlyRoots = [...(sourceDeps ? [sourceDeps.dir] : []), ...extraReadOnlyDirs];
-      const profile = sandboxProfile({
-        workspace: root,
-        workspaceReadOnly,
-        scratch,
-        homeDir: home,
-        tmpDir: temporary,
-        ...runtime,
-        toolchainRoots,
-        extraReadOnlyRoots,
-        extraReadWriteRoots: extraReadWriteDirs,
-        protectedRootDirs: [...extraReadOnlyDirs, ...extraReadWriteDirs],
-        network: effectiveNetwork,
-        allowLoopback: true,
-      });
-      if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Background process cancelled before spawn.');
-      profileFile = path.join(scratch, 'daemon.sb');
-      await fs.writeFile(profileFile, profile, { mode: 0o600 });
 
-      const userHome = os.homedir();
-      const binCandidates = [
-        '/opt/homebrew/bin',
-        '/usr/local/bin',
-        ...(userHome ? [path.join(userHome, '.bun', 'bin'), path.join(userHome, '.cargo', 'bin'), path.join(userHome, '.local', 'bin'), path.join(userHome, '.volta', 'bin')] : []),
-      ];
-      const extraBins = binCandidates.filter(b => toolchainRoots.some(r => b === r || b.startsWith(r + '/')));
-      const pathEntries = [path.dirname(runtime.nodeFile), ...(sourceDeps?.binDir ? [sourceDeps.binDir] : []), ...extraBins, '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
-      env = {
-        PATH: pathEntries.join(':'),
-        ...(sourceDeps ? { NODE_PATH: sourceDeps.dir } : {}),
-        HOME: home,
-        TMPDIR: temporary,
-        TMP: temporary,
-        TEMP: temporary,
-        LANG: 'en_US.UTF-8',
-        LC_ALL: 'en_US.UTF-8',
-        NO_COLOR: '1',
-        TERM: 'dumb',
-        CI: '1',
-        G0DC0D3_EXECUTION: 'sandboxed-daemon',
-      };
+      if (process.platform === 'win32') {
+        const helper = await ensureWinSandboxHelper();
+        const staged = await ensureSandboxNodeExecutable(runtime.nodeFile, helper);
+        const appData = path.join(home, 'AppData', 'Roaming');
+        const localAppData = path.join(home, 'AppData', 'Local');
+        await fs.mkdir(appData, { recursive: true });
+        await fs.mkdir(localAppData, { recursive: true });
+        const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+        const sys32 = windowsSystem32Dir();
+        const comspec = process.env.ComSpec || path.join(sys32, 'cmd.exe');
+        const winBinCandidates = [
+          path.dirname(staged.nodeFile),
+          ...(sourceDeps?.binDir ? [sourceDeps.binDir] : []),
+          ...toolchainRoots,
+          ...windowsCliSearchDirs().filter(d => toolchainRoots.some(r => isPathWithin(d, r))),
+          path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'cmd'),
+          sys32,
+          sysRoot,
+          path.join(sys32, 'Wbem'),
+          path.join(sys32, 'WindowsPowerShell', 'v1.0'),
+        ];
+        const winEnv = {
+          PATH: [...new Set(winBinCandidates.filter(Boolean))].join(';'),
+          SystemRoot: sysRoot,
+          WINDIR: sysRoot,
+          SystemDrive: process.env.SystemDrive || 'C:',
+          ComSpec: comspec,
+          PATHEXT: process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC',
+          ...(sourceDeps ? { NODE_PATH: sourceDeps.dir } : {}),
+          HOME: home,
+          USERPROFILE: home,
+          APPDATA: appData,
+          LOCALAPPDATA: localAppData,
+          TMPDIR: temporary,
+          TMP: temporary,
+          TEMP: temporary,
+          NODE_OPTIONS: '--preserve-symlinks-main --preserve-symlinks --test-isolation=none',
+          PYTHONUTF8: '1',
+          PYTHONIOENCODING: 'utf-8',
+          LANG: 'en_US.UTF-8',
+          NO_COLOR: '1',
+          TERM: 'dumb',
+          CI: '1',
+          DO_NOT_TRACK: '1',
+          G0DC0D3_EXECUTION: 'sandboxed-daemon',
+        };
+        const denyDirs = [];
+        const denyFiles = [];
+        const readOnlyOverrideDirs = [];
+        const placeholderDirs = [];
+        const inspectProtected = async (dirRoot, isWritableRoot) => {
+          for (const name of ['.git', '.g0dc0d3']) {
+            const candidate = path.join(dirRoot, name);
+            try {
+              const st = await fs.lstat(candidate);
+              if (st.isSymbolicLink()) {
+                if (pathsEqual(dirRoot, root)) throw fault('SYMLINK_DENIED', `Protected workspace entry ${name} cannot be a symbolic link.`);
+                denyFiles.push(candidate);
+              } else if (st.isDirectory()) denyDirs.push(candidate);
+              else denyFiles.push(candidate);
+            } catch (err) {
+              if (err?.code === 'SYMLINK_DENIED') throw err;
+              if (err?.code === 'ENOENT' && isWritableRoot) placeholderDirs.push(candidate);
+            }
+          }
+          for (const name of ['.claude', '.opencode']) {
+            const candidate = path.join(dirRoot, name);
+            try {
+              const st = await fs.lstat(candidate);
+              if (st.isSymbolicLink()) denyFiles.push(candidate);
+              else readOnlyOverrideDirs.push(candidate);
+            } catch (err) {
+              if (err?.code === 'ENOENT' && isWritableRoot) placeholderDirs.push(candidate);
+            }
+          }
+        };
+        await inspectProtected(root, !workspaceReadOnly);
+        for (const extraDir of extraReadOnlyDirs) await inspectProtected(extraDir, false);
+        for (const extraDir of extraReadWriteDirs) await inspectProtected(extraDir, true);
+        if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Background process cancelled before spawn.');
+        const manifest = buildWindowsSandboxManifest({
+          exe: comspec,
+          rawCommandLine: `"${comspec}" /d /s /c "${command}"`,
+          cwd: directory,
+          workspace: root,
+          workspaceReadOnly,
+          homeDir: home,
+          tmpDir: temporary,
+          nodeStageDir: staged.stageDir,
+          toolchainRoots,
+          extraReadOnlyRoots,
+          extraReadWriteRoots: extraReadWriteDirs,
+          denyDirs,
+          denyFiles,
+          readOnlyOverrideDirs,
+          placeholderDirs,
+          env: winEnv,
+          network: effectiveNetwork,
+          allowLoopback: true,
+          stdinMode: 'cancel-on-eof',
+        });
+        winManifestPath = path.join(scratch, 'daemon-manifest.json');
+        await fs.writeFile(winManifestPath, JSON.stringify(manifest), 'utf8');
+        winSpawnHelper = helper;
+      } else {
+        const profile = sandboxProfile({
+          workspace: root,
+          workspaceReadOnly,
+          scratch,
+          homeDir: home,
+          tmpDir: temporary,
+          ...runtime,
+          toolchainRoots,
+          extraReadOnlyRoots,
+          extraReadWriteRoots: extraReadWriteDirs,
+          protectedRootDirs: [...extraReadOnlyDirs, ...extraReadWriteDirs],
+          network: effectiveNetwork,
+          allowLoopback: true,
+        });
+        if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Background process cancelled before spawn.');
+        profileFile = path.join(scratch, 'daemon.sb');
+        await fs.writeFile(profileFile, profile, { mode: 0o600 });
+
+        const userHome = os.homedir();
+        const binCandidates = [
+          '/opt/homebrew/bin',
+          '/usr/local/bin',
+          ...(userHome ? [path.join(userHome, '.bun', 'bin'), path.join(userHome, '.cargo', 'bin'), path.join(userHome, '.local', 'bin'), path.join(userHome, '.volta', 'bin')] : []),
+        ];
+        const extraBins = binCandidates.filter(b => toolchainRoots.some(r => b === r || b.startsWith(r + '/')));
+        const pathEntries = [path.dirname(runtime.nodeFile), ...(sourceDeps?.binDir ? [sourceDeps.binDir] : []), ...extraBins, '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+        env = {
+          PATH: pathEntries.join(':'),
+          ...(sourceDeps ? { NODE_PATH: sourceDeps.dir } : {}),
+          HOME: home,
+          TMPDIR: temporary,
+          TMP: temporary,
+          TEMP: temporary,
+          LANG: 'en_US.UTF-8',
+          LC_ALL: 'en_US.UTF-8',
+          NO_COLOR: '1',
+          TERM: 'dumb',
+          CI: '1',
+          G0DC0D3_EXECUTION: 'sandboxed-daemon',
+        };
+      }
     } catch (setupErr) {
       await fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
       throw setupErr;
@@ -172,12 +289,23 @@ export class ProcessDaemonPool {
 
     registerDaemonExitReaper();
     const processId = `proc_${randomUUID().slice(0, 8)}`;
-    const child = spawn('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], {
-      cwd: directory,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true,
-    });
+    const child = process.platform === 'win32'
+      ? spawn(winSpawnHelper, ['--run-sandbox', winManifestPath], {
+          cwd: directory,
+          env: process.env,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          detached: false,
+          windowsHide: true,
+        })
+      : spawn('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], {
+          cwd: directory,
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          detached: true,
+        });
+    if (process.platform === 'win32' && child.stdin) {
+      child.stdin.on('error', () => {});
+    }
     if (child.pid) {
       ACTIVE_DAEMON_PIDS.add(child.pid);
       child.once('exit', () => { ACTIVE_DAEMON_PIDS.delete(child.pid); });
@@ -222,7 +350,9 @@ export class ProcessDaemonPool {
       record.signal = sig || null;
       if (record.ttlTimer) { clearTimeout(record.ttlTimer); record.ttlTimer = null; }
       if (Number.isInteger(record.pid)) {
-        try { process.kill(-record.pid, 'SIGKILL'); } catch {}
+        if (process.platform !== 'win32') {
+          try { process.kill(-record.pid, 'SIGKILL'); } catch {}
+        }
       }
     });
     child.on('close', () => {
@@ -323,8 +453,25 @@ export class ProcessDaemonPool {
     if (!record) throw fault('PROCESS_NOT_FOUND', `No background process with id "${processId}" exists for this task.`);
     if (record.ttlTimer) { clearTimeout(record.ttlTimer); record.ttlTimer = null; }
     if (Number.isInteger(record.pid) && record.running) {
-      let groupAlive = true;
-      if (groupAlive) {
+      if (process.platform === 'win32') {
+        try { record.child.stdin?.end(); } catch {}
+        await new Promise(resolve => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(t);
+            record.child.off('exit', finish);
+            resolve(undefined);
+          };
+          const t = setTimeout(() => {
+            killProcessTree(record.pid, 'SIGKILL');
+            try { record.child.kill('SIGKILL'); } catch {}
+            finish();
+          }, 1500);
+          record.child.once('exit', finish);
+        });
+      } else {
         try { process.kill(-record.pid, 'SIGTERM'); } catch {}
         await new Promise(resolve => {
           let settled = false;

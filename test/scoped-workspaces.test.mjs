@@ -108,7 +108,8 @@ test('#26 live_ro session rejects writes in both file tools and OS-sandboxed sub
 
     // Subprocess read succeeds, subprocess write is blocked by OS sandbox
     if (isSandboxSupportedPlatform()) {
-      const subRead = await runCommand(task, { command: 'cat readme.md' });
+      const catCmd = process.platform === 'win32' ? 'type' : 'cat';
+      const subRead = await runCommand(task, { command: `${catCmd} readme.md` });
       assert.equal(subRead.exitCode, 0);
       assert.match(subRead.stdout, /hello live ro/);
       assert.match(subRead.executionBoundary, /read-only$/);
@@ -336,7 +337,8 @@ test('#27 saved directories never auto-grant; extra ro/rw grants, overlap reject
 
     // Subprocess enforcement: read docs OK, write docs FAIL, write lib OK, read neighbor FAIL
     if (isSandboxSupportedPlatform()) {
-      const subReadDocs = await runCommand(activeTask, { command: `cat ${JSON.stringify(path.join(docsDir, 'guide.md'))}` });
+      const catCmd = process.platform === 'win32' ? 'type' : 'cat';
+      const subReadDocs = await runCommand(activeTask, { command: `${catCmd} ${JSON.stringify(path.join(docsDir, 'guide.md'))}` });
       assert.equal(subReadDocs.exitCode, 0);
       assert.match(subReadDocs.stdout, /Docs Guide/);
 
@@ -348,7 +350,7 @@ test('#27 saved directories never auto-grant; extra ro/rw grants, overlap reject
       assert.equal(subWriteLib.exitCode, 0);
       assert.equal((await fs.readFile(path.join(libDir, 'created.txt'), 'utf8')).trim(), 'ok');
 
-      const subNeighbor = await runCommand(activeTask, { command: `cat ${JSON.stringify(path.join(neighborDir, 'nope.txt'))}` });
+      const subNeighbor = await runCommand(activeTask, { command: `${catCmd} ${JSON.stringify(path.join(neighborDir, 'nope.txt'))}` });
       assert.notEqual(subNeighbor.exitCode, 0);
     }
 

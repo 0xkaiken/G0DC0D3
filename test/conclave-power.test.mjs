@@ -259,7 +259,8 @@ test('Conclave Power #5: Headless Chromium E2E — Replay 4x scrub, Formations U
     const scrubMid = Number((await pool.evaluate(sid, { expression: `document.getElementById('conclave-replay-scrub')?.value` })).result);
     assert.ok(scrubMid >= 0 && scrubMid <= 100);
 
-    // Check Cards lens shows ★ MVP badge
+    // Check Cards lens shows ★ MVP badge (re-pin completed demo tick 4 so heavy test load never lets demoTimer advance past completion)
+    await pool.evaluate(sid, { expression: `window.G0DConclave.open({ demo: true, demoTick: 4 }); true;` });
     await pool.act(sid, { action: 'click', selector: '[data-conclave-lens="cards"]', waitMs: 250 }, { privacy: { localOnly: false } });
     const hasMvpBadge = JSON.parse((await pool.evaluate(sid, { expression: `Boolean(document.querySelector('.conclave-mvp-badge'))` })).result);
     assert.equal(hasMvpBadge, true);
