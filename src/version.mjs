@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let resolved = '0.3.7';
 let resolvedCommit = '';
@@ -13,31 +15,41 @@ try {
   }
 } catch {}
 
-function readGitHeadCommit() {
-  const envCommit = String(process.env.G0DC0D3_COMMIT || process.env.GIT_COMMIT || '').trim();
-  if (/^[0-9a-f]{7,40}$/i.test(envCommit)) return envCommit.slice(0, 12).toLowerCase();
-  if (resolvedCommit) return resolvedCommit;
+// Git worktrees use a .git file plus shared refs in commondir, not .git/HEAD.
+export function readRepositoryCommit(root) {
   try {
-    const headRaw = readFileSync(new URL('../.git/HEAD', import.meta.url), 'utf8').trim();
-    if (/^[0-9a-f]{7,40}$/i.test(headRaw)) return headRaw.slice(0, 12).toLowerCase();
-    const refMatch = /^ref:\s*(.+)$/.exec(headRaw);
-    if (refMatch) {
-      const refName = refMatch[1].trim();
+    let gitDir = resolve(root, '.git');
+    if (statSync(gitDir).isFile()) {
+      const match = /^gitdir: (.+)$/m.exec(readFileSync(gitDir, 'utf8').trim());
+      if (!match) return 'unknown';
+      gitDir = resolve(root, match[1]);
+    }
+    let commonDir = gitDir;
+    try { commonDir = resolve(gitDir, readFileSync(resolve(gitDir, 'commondir'), 'utf8').trim()); } catch {}
+    const head = readFileSync(resolve(gitDir, 'HEAD'), 'utf8').trim();
+    if (/^[0-9a-f]{40,64}$/i.test(head)) return head.slice(0, 12).toLowerCase();
+    const ref = /^ref: (refs\/[^\r\n\0]+)$/.exec(head)?.[1];
+    if (!ref || ref.split('/').some(part => part === '..' || part === '.')) return 'unknown';
+    for (const directory of new Set([gitDir, commonDir])) {
       try {
-        const sha = readFileSync(new URL(`../.git/${refName}`, import.meta.url), 'utf8').trim();
-        if (/^[0-9a-f]{7,40}$/i.test(sha)) return sha.slice(0, 12).toLowerCase();
+        const sha = readFileSync(resolve(directory, ref), 'utf8').trim();
+        if (/^[0-9a-f]{40,64}$/i.test(sha)) return sha.slice(0, 12).toLowerCase();
       } catch {}
       try {
-        const packed = readFileSync(new URL('../.git/packed-refs', import.meta.url), 'utf8');
-        for (const line of packed.split(/\r?\n/)) {
-          if (!line || line.startsWith('#') || line.startsWith('^')) continue;
-          const [sha, ref] = line.trim().split(/\s+/);
-          if (ref === refName && /^[0-9a-f]{7,40}$/i.test(sha)) return sha.slice(0, 12).toLowerCase();
+        for (const line of readFileSync(resolve(directory, 'packed-refs'), 'utf8').split(/\r?\n/)) {
+          const [sha, name] = line.trim().split(/\s+/);
+          if (name === ref && /^[0-9a-f]{40,64}$/i.test(sha)) return sha.slice(0, 12).toLowerCase();
         }
       } catch {}
     }
   } catch {}
   return 'unknown';
+}
+
+function readGitHeadCommit() {
+  const envCommit = String(process.env.G0DC0D3_COMMIT || process.env.GIT_COMMIT || '').trim();
+  if (/^[0-9a-f]{7,40}$/i.test(envCommit)) return envCommit.slice(0, 12).toLowerCase();
+  return resolvedCommit || readRepositoryCommit(fileURLToPath(new URL('..', import.meta.url)));
 }
 
 export const APP_VERSION = resolved;

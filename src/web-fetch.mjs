@@ -478,10 +478,26 @@ export async function safeWebSearch({ query, limit = 6 } = {}, { privacy = DEFAU
     signal: combinedSignal,
     headers: { 'user-agent': `G0DC0D3/${APP_VERSION} (research-harness)`, 'accept': 'text/html' }
   });
-  if (!res.ok) { try { await res.body?.cancel?.(); } catch {} throw fault('SEARCH_FAILED', `Web search returned HTTP ${res.status}.`); }
-  const { buffer: htmlBuf } = await readBoundedResponseBuffer(res, MAX_RESPONSE_BYTES);
+  if (!res.ok) {
+    try { await res.body?.cancel?.(); } catch {}
+    throw fault(res.status === 429 ? 'SEARCH_RATE_LIMITED' : 'SEARCH_FAILED', `Web search returned HTTP ${res.status}; no search results were established.`);
+  }
+  const { buffer: htmlBuf, exceeded } = await readBoundedResponseBuffer(res, MAX_RESPONSE_BYTES);
+  if (exceeded) throw fault('SEARCH_RESPONSE_TRUNCATED', 'Search response exceeded the response limit; results could not be established.');
   const html = htmlBuf.toString('utf8');
+  // Detect challenge structure, not words inside ordinary result titles/snippets.
+  const challengeMarkup = /<(?:form|div|input)\b[^>]*(?:id|class|action)\s*=\s*["'][^"']*(?:challenge-form|anomaly-modal|anomaly\.js|cf-challenge)[^"']*["']/i.test(html);
+  if (challengeMarkup) throw fault('SEARCH_CHALLENGE', 'Search provider returned a verification challenge. No search results were established.');
   const results = parseDuckDuckGoHtml(html, maxResults);
+  if (!results.length) {
+    const title = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] || '';
+    if (/robot check|captcha|verify (?:you are|you're) human|just a moment/i.test(title)) {
+      throw fault('SEARCH_CHALLENGE', 'Search provider returned a verification challenge. No search results were established.');
+    }
+    const recognizedEmpty = [...html.matchAll(/<(?:div|section)\b[^>]*\bclass\s*=\s*(["'])(.*?)\1/gi)]
+      .some(match => match[2].split(/\s+/).some(name => ['no-results', 'result--no-result'].includes(name)));
+    if (!recognizedEmpty) throw fault('SEARCH_UNRECOGNIZED_RESPONSE', 'Search returned an unrecognized page; this does not establish that no matches exist.');
+  }
   return { ok: true, query: q, results };
 }
 

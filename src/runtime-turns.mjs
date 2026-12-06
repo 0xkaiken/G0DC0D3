@@ -24,6 +24,7 @@ import { checkProviderPrivacyAllowed } from './privacy.mjs';
 import { active, reconcileTodosForStatus, catalogWaitKey, fault, taskSnapshot } from './runtime-helpers.mjs';
 import { assertToolCallBatch } from './tool-batch.mjs';
 import { validateTool } from './tool-schema.mjs';
+import { normalizeQuestions } from './questions.mjs';
 import { evaluateTurnProgress, decideTurnAction, hashToolObservation } from './recovery-controller.mjs';
 import { computeCompletionLedger } from './completion-ledger.mjs';
 
@@ -1109,8 +1110,10 @@ export class RuntimeTurnsMixin {
             startedToolStream = true;
             let result;
             if (call.name === 'ui.ask') {
+              let questions;
               try {
                 validateTool('ui.ask', call.args || {});
+                questions = normalizeQuestions(call.args.questions);
               } catch (valErr) {
                 result = { ok: false, error: { code: valErr?.code || 'INVALID_TOOL', message: valErr?.message || 'Invalid ui.ask arguments.' } };
               }
@@ -1118,17 +1121,11 @@ export class RuntimeTurnsMixin {
                 const qId = `q_${randomUUID().slice(0, 8)}`;
                 const opId = `${id}:${call.id}`;
                 const nowIso = new Date().toISOString();
-                const questions = (call.args.questions || []).map((q, qi) => ({
-                  id: String(q.id || `q${qi + 1}`).slice(0, 60),
-                  question: String(q.question || '').trim().slice(0, 400),
-                  options: (Array.isArray(q.options) ? q.options : []).map(o => String(o).trim().slice(0, 160)).filter(Boolean),
-                  multiSelect: Boolean(q.multiSelect),
-                }));
                 const pendingQuestion = {
                   id: qId,
                   callId: call.id,
                   operationId: opId,
-                  title: typeof call.args.title === 'string' && call.args.title.trim() ? call.args.title.trim().slice(0, 120) : 'Clarifying Question',
+                  title: typeof call.args.title === 'string' && call.args.title.trim() ? call.args.title.trim().slice(0, 120) : 'Your choice',
                   questions,
                   createdAt: nowIso,
                 };
@@ -1244,6 +1241,7 @@ export class RuntimeTurnsMixin {
           'BROWSER_URL_DENIED', 'BROWSER_UNAVAILABLE',
           'INVALID_RENDER_SOURCE', 'RENDER_EMPTY',
           'WEB_FETCH_ERROR', 'WEB_SEARCH_ERROR',
+          'SEARCH_FAILED', 'SEARCH_RATE_LIMITED', 'SEARCH_CHALLENGE', 'SEARCH_UNRECOGNIZED_RESPONSE', 'SEARCH_RESPONSE_TRUNCATED',
           'PATCH_NOT_FOUND', 'PATCH_AMBIGUOUS', 'PATCH_TARGET_INVALID', 'PATCH_OVERLAP',
           'PREIMAGE_MISMATCH', 'ENOENT', 'INVALID_TOOL',
           'PROCESS_NOT_FOUND', 'DAEMON_LIMIT', 'ISOLATION_UNAVAILABLE',
@@ -1259,7 +1257,7 @@ export class RuntimeTurnsMixin {
           if (!this._current(id, epoch, controller.signal)) break;
           const liveNow = this.getTask(id);
           const prevCompletedCount = Number(liveNow.completionLedger?.completedRequirements?.length || 0);
-          const nextLedger = computeCompletionLedger(liveNow, this.getRecentEvents(id, 120), this.getOperations(id));
+          const nextLedger = computeCompletionLedger(liveNow, this.getRecentEvents(id, 120), this.getOperations(id), { snapshot: after });
           const requirementProgress = nextLedger.completedRequirements.length > prevCompletedCount;
           const progressEval = evaluateTurnProgress(liveNow.progressState, {
             calls: response.calls,

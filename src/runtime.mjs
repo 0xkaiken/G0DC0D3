@@ -21,6 +21,7 @@ import { runSpecialistSubagent } from './subagents.mjs';
 import { SourceChanges } from './source-changes.mjs';
 import { CrewController } from './crew.mjs';
 import { replyOutcome } from './outcomes.mjs';
+import { computeCompletionLedger } from './completion-ledger.mjs';
 import { gitAutoCommit, hasGit } from './git.mjs';
 import { MemoryStore } from './memory.mjs';
 import { distillTaskToSkill, extractEpisodicMemories } from './brain.mjs';
@@ -935,6 +936,7 @@ export class Runtime {
     this.store.updateTask(id, task => { task.verification = null; return task; });
     const before = await taskSnapshot(this.getTask(id).workspace);
     if (!this._current(id, epoch, signal) || this.getTask(id).pendingMessages?.length) return { status: 'unknown', snapshotHash: before.snapshotHash, checks: [] };
+    const verificationContractVersion = this.getTask(id).contractVersion || 1;
     let result;
     try {
       const task = this.getTask(id);
@@ -949,9 +951,14 @@ export class Runtime {
     const after = await taskSnapshot(this.getTask(id).workspace);
     result = bindVerification(result, before, after);
     const currentTask = this.getTask(id);
+    result = { ...result, contractVersion: verificationContractVersion };
     if (result.status === 'unknown' && !result.code && (!currentTask.fixtureId || currentTask.followups?.length) && currentTask.acceptance?.mode === 'owner') result = { ...result, code: 'UNREGISTERED_ACCEPTANCE' };
     if (this._current(id, epoch, signal)) {
-      this.store.updateTask(id, task => { task.verification = result; return task; }, 'evaluation.completed', result);
+      this.store.updateTask(id, task => {
+        task.verification = result;
+        task.completionLedger = computeCompletionLedger(task, [], this.getOperations(id), { snapshot: after });
+        return task;
+      }, 'evaluation.completed', result);
       if (result.status === 'pass') this._recordHyperTunerSignal(id, 'verification_pass');
       else if (result.status === 'fail') this._recordHyperTunerSignal(id, 'verification_fail');
     }

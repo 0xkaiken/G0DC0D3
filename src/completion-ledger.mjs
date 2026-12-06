@@ -1,4 +1,5 @@
 /* Request-anchored completion ledger and canonical journal-derived task status view. */
+import { createHash } from 'node:crypto';
 
 const DELIVERABLE_FILE_RE = /\b([A-Za-z0-9._/-]+\.(?:md|mjs|js|ts|tsx|jsx|py|rs|go|json|yaml|yml|toml|html|css|sh|sql))\b/g;
 const RESEARCH_INTENT_RE = /\b(?:research|investigate|audit|analy[sz]e|explain|summari[sz]e|compare|inspect|trace|explore|review|find out|what is|how does|why does)\b/i;
@@ -66,104 +67,98 @@ export function buildInitialCompletionLedger(task) {
   };
 }
 
-/** Recompute the compact completion ledger from the task contract + durable journal + operations. */
-export function computeCompletionLedger(task, events = [], operations = []) {
+// A cached observation is reusable only while its operation history and task contract agree.
+// Keep content out of this projection; the existing workspace snapshot owns file bytes.
+function operationRevision(operations) {
+  return createHash('sha256').update(JSON.stringify(operations.map(op => [
+    op.id, op.name, op.status, op.epoch, op.finishedAt, op.postHash,
+    op.args?.path, op.args?.from, op.args?.to,
+    op.result?.path, op.result?.sha256, op.result?.status, op.result?.ok,
+  ]))).digest('hex');
+}
+
+function isTestCommand(command) {
+  // This recognizes only a registered check's command, never arbitrary process output.
+  return /^(?:npm (?:test|run test)|pnpm (?:test|run test)|yarn (?:test|run test)|node --test|pytest|python(?:3)? -m pytest|cargo test|go test|(?:npx )?(?:vitest|jest|mocha))(?:\s|$)/.test(String(command || '').trim());
+}
+
+/** Recompute progress from observed files and the current snapshot-bound verification. */
+export function computeCompletionLedger(task, events = [], operations = [], { snapshot = null } = {}) {
   const base = buildInitialCompletionLedger(task);
-  const completedSet = new Set();
-  const completedRequirements = [];
-  const evidence = [];
-
-  const markComplete = (id, label, evKind, ref, detail, at) => {
-    if (!completedSet.has(id)) {
-      completedSet.add(id);
-      completedRequirements.push({ id, label, at: at || null });
-    }
-    if (evidence.length < 12) {
-      evidence.push({ kind: evKind, ref, detail: String(detail || '').slice(0, 160), at: at || null });
-    }
+  const contractVersion = task?.contractVersion || 1;
+  const revision = operationRevision(operations);
+  const cached = task?.completionLedger?.observation;
+  const hasUnresolved = operations.some(op => !['succeeded', 'failed'].includes(op.status));
+  const observation = snapshot ? {
+    contractVersion, epoch: task?.epoch || 0, observedAt: new Date().toISOString(), operationRevision: revision, snapshotHash: snapshot.snapshotHash,
+    files: snapshot.files.map(file => ({ path: normalizePath(file.path), sha256: file.sha256 })),
+  } : cached?.contractVersion === contractVersion && cached.epoch === (task?.epoch || 0) && cached.operationRevision === revision ? cached : null;
+  const files = new Map((observation?.files || []).map(file => [file.path, file]));
+  const completedRequirements = [], evidence = [], completedSet = new Set();
+  const markComplete = (req, kind, ref, detail, extra = {}) => {
+    completedSet.add(req.id);
+    completedRequirements.push({ id: req.id, label: req.label, ...extra });
+    if (evidence.length < 12) evidence.push({ kind, ref, detail, snapshotHash: observation?.snapshotHash, contractVersion, ...extra });
   };
-
   const writtenPaths = new Set();
-  let passedTestRun = false;
-  let passedCheckEval = false;
   let observationCount = 0;
-
-  for (const op of operations || []) {
-    if (op?.status !== 'succeeded') continue;
-    const name = op.name || '';
-    const at = op.completedAt || op.updatedAt || op.createdAt || null;
-    if (['repo.write', 'repo.patch', 'repo.move'].includes(name)) {
-      const p = normalizePath(op.result?.path || op.result?.to || op.args?.path || op.args?.to);
-      if (p) {
-        writtenPaths.add(p);
-        for (const req of base.requiredDeliverables) {
-          if (req.kind === 'file' && (p.toLowerCase() === req.target.toLowerCase() || p.toLowerCase().endsWith(`/${req.target.toLowerCase()}`))) {
-            markComplete(req.id, req.label, 'file', p, `${name} succeeded`, at);
-          }
-        }
-      }
-    } else if (name === 'process.run' && op.result?.exitCode === 0) {
-      const cmd = String(op.args?.command || '');
-      if (/\b(?:test|pytest|vitest|jest|mocha|cargo\s+test|go\s+test|node\s+--test)\b/i.test(cmd)) {
-        passedTestRun = true;
-        const testReq = base.requiredDeliverables.find(d => d.kind === 'test');
-        if (testReq) {
-          markComplete(testReq.id, testReq.label, 'check', cmd.slice(0, 80), 'exitCode=0', at);
-        }
-      }
-    } else if (name === 'check.run' && op.result?.status === 'pass') {
-      passedCheckEval = true;
-      for (const req of base.requiredDeliverables) {
-        if (req.kind === 'check') {
-          markComplete(req.id, req.label, 'check', req.target || 'check.run', 'passed', at);
-        }
-      }
-    } else if (name !== 'task.todo') {
-      observationCount += 1;
+  for (const op of operations) {
+    if (op.status !== 'succeeded' || op.result?.ok === false) continue;
+    if (['repo.delete', 'repo.move'].includes(op.name)) writtenPaths.delete(normalizePath(op.args?.from || op.args?.path));
+    if (['repo.write', 'repo.patch', 'repo.move'].includes(op.name)) {
+      const target = op.name === 'repo.move' ? op.args?.to : op.args?.path;
+      if (target) writtenPaths.add(normalizePath(target));
+    } else if (!['task.todo', 'check.run', 'repo.delete'].includes(op.name)) observationCount++;
+  }
+  // Shell-created artifacts also count, but only when observed against the initial snapshot.
+  const initial = new Map((task?.initialSnapshot?.files || []).map(file => [normalizePath(file.path), file.sha256]));
+  if (task?.initialSnapshot && !hasUnresolved) {
+    for (const [name, file] of files) if (!initial.has(name) || (file.sha256 && initial.get(name) !== file.sha256)) writtenPaths.add(name);
+  }
+  for (const name of writtenPaths) if (!files.has(name) || hasUnresolved) writtenPaths.delete(name);
+  for (const req of base.requiredDeliverables) {
+    if (req.kind === 'file' && writtenPaths.has(normalizePath(req.target))) {
+      markComplete(req, 'file', req.target, 'Present in the observed workspace; content correctness is not established by presence.', { sha256: files.get(normalizePath(req.target)).sha256 });
     }
   }
 
-  // Also honor independent evaluation.completed pass events
-  for (const ev of events || []) {
-    if (ev?.type === 'evaluation.completed' && ev.data?.status === 'pass') {
-      passedCheckEval = true;
-      for (const req of base.requiredDeliverables) {
-        if (req.kind === 'check') {
-          markComplete(req.id, req.label, 'check', req.target || 'evaluation', 'independent check passed', ev.time);
-        }
+  // Do not resurrect old pass events or infer tests from words in a shell command.
+  // The runtime clears verification on mutation and replaces it after every evaluation.
+  const verification = task?.verification;
+  const registeredChecks = task?.checks || [];
+  const passedChecks = registeredChecks.filter(check => verification?.checks?.some(result =>
+    result.name === check.name && result.command === check.command && result.status === 'pass' && result.exitCode === 0));
+  const currentVerification = !hasUnresolved && observation?.snapshotHash
+    && verification?.snapshotHash === observation.snapshotHash
+    && verification.contractVersion === contractVersion
+    && verification.status === 'pass' && verification.checks?.length > 0
+    && !verification.detachedObserved && !verification.outcomeUncertain && !verification.drainUncertain
+    && verification.checks.every(check => check.status === 'pass' && !check.timedOut && !check.cancelled
+      && !check.detachedObserved && !check.outcomeUncertain && !check.drainUncertain)
+    && (!registeredChecks.length || (task.checksContractVersion === contractVersion && passedChecks.length === registeredChecks.length));
+  let passedTestRun = false;
+  if (currentVerification && task.checksContractVersion === contractVersion) {
+    for (const req of base.requiredDeliverables) {
+      if (req.kind === 'check' && passedChecks.some(check => req.target === check.name)) {
+        markComplete(req, 'check', req.target, 'Current registered check passed; coverage is limited to its assertions.');
       }
     }
+    passedTestRun = passedChecks.some(check => isTestCommand(check.command));
+    const testReq = base.requiredDeliverables.find(req => req.kind === 'test');
+    if (testReq && passedTestRun) markComplete(testReq, 'check', 'registered-tests', 'Registered test command passed against this snapshot.');
   }
-
-  // Research tasks establish progress through gathered observations without needing file writes
   if (base.taskKind === 'research' && observationCount > 0) {
-    markComplete('research-evidence', 'Gather supporting research evidence', 'observation', `${observationCount} observations`, 'Research observations recorded', task?.progressState?.lastProgressAt || task?.updatedAt || null);
+    markComplete({ id: 'research-evidence', label: 'Gather supporting research evidence' }, 'observation', `${observationCount} observations`, 'Observations recorded; relevance and synthesis are not independently verified.');
   }
-
-  // If no explicit file deliverables were parsed on a deliverable task, still record written files as evidence
-  if (writtenPaths.size > 0 && evidence.length < 12) {
-    for (const p of writtenPaths) {
-      if (evidence.some(e => e.kind === 'file' && e.ref === p)) continue;
-      evidence.push({ kind: 'file', ref: p, detail: 'Modified workspace file', at: task?.updatedAt || null });
-      if (evidence.length >= 12) break;
-    }
+  for (const name of writtenPaths) {
+    if (evidence.length >= 12) break;
+    if (!evidence.some(item => item.kind === 'file' && item.ref === name)) evidence.push({ kind: 'file', ref: name, detail: 'Observed workspace artifact', snapshotHash: observation.snapshotHash, sha256: files.get(name).sha256 });
   }
-
-  const nextUnresolved = base.requiredDeliverables.find(req => !completedSet.has(req.id));
-  const nextUnresolvedStep = nextUnresolved
-    ? nextUnresolved.label
-    : (base.taskKind === 'research' && observationCount === 0 ? 'Gather evidence and answer the request' : null);
-
   return {
-    taskKind: base.taskKind,
-    requiredDeliverables: base.requiredDeliverables,
-    completedRequirements,
-    evidence,
-    nextUnresolvedStep,
-    writtenFileCount: writtenPaths.size,
-    passedTestRun,
-    passedCheckEval,
-    observationCount,
+    ...base, completedRequirements, evidence, observation,
+    nextUnresolvedStep: base.requiredDeliverables.find(req => !completedSet.has(req.id))?.label
+      || (base.taskKind === 'research' && observationCount === 0 ? 'Gather evidence and answer the request' : null),
+    writtenFileCount: writtenPaths.size, passedTestRun, passedCheckEval: Boolean(currentVerification), observationCount,
   };
 }
 
@@ -263,7 +258,7 @@ export function deriveTaskStatusView(task, { events = [], operations = [], liveR
         ? { code: 'OUTCOME_UNKNOWN', message: `${unresolvedOps.length} unresolved operation(s) require reconciliation.` }
         : null);
 
-  const completionLedger = task?.completionLedger || computeCompletionLedger(task, recentEvents, operations);
+  const completionLedger = computeCompletionLedger(task, recentEvents, operations);
 
   return {
     phase: status,

@@ -469,6 +469,9 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     }
   }
   const projected = { ...task };
+  // This UI/recovery projection is not sent by taskContextData(). Its cached file
+  // observations must not consume model context or force unnecessary compaction.
+  delete projected.completionLedger;
   let foldedFollowupCount = 0;
   if (compactedBeforeSeq > 0 && Array.isArray(projected.followups) && projected.followups.length) {
     const originalCount = projected.followups.length;
