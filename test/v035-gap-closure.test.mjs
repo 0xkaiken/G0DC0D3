@@ -1531,7 +1531,7 @@ test('v0.3.6 Wave 6 Behavioral Regressions: draft() sampling clamping, nativeRep
         extraSecrets: ['mykey_super_secret_vault_token_9911'],
         fetchImpl: async (u) => {
           capturedSearchUrl = String(u);
-          return new Response('<html><body></body></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+          return new Response('<html><body><div class="no-results">No results found</div></body></html>', { status: 200, headers: { 'content-type': 'text/html' } });
         },
       }
     );

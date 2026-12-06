@@ -895,7 +895,7 @@ export class Broker {
       return {
         ...res,
         untrustedExternalContent: true,
-        ...(empty ? { note: 'No search results returned for this query. Do not loop on similar searches — stop searching and proceed directly to producing the deliverable with what you already have.' } : {}),
+        ...(empty ? { note: 'The search provider explicitly reported no matches for this query. This is not evidence that the requested information does not exist. Use a materially different query or another available source when more evidence is needed.' } : {}),
       };
     }
     if (call.name === 'browser.snapshot') {
@@ -1567,6 +1567,7 @@ export class Broker {
         else result = await evaluateBounded(this.evaluator, this.store.requireTask(taskId), { signal });
         const after = await snapshotWorkspace(task.workspace, { expectedRoot: task.workspace });
         result = bindVerification(result, before, after);
+        result = { ...result, contractVersion: task.contractVersion || 1 };
         if (result.code === 'EXECUTION_OUTCOME_UNKNOWN') throw error(result.code, 'Check command lifecycle needs owner review.');
         if (operation.customCommands) operation.status = 'effect_recorded';
         if (this.store.requireTask(taskId).epoch === epoch) this.store.updateTask(taskId, current => { current.verification = result; return current; }, 'evaluation.completed', result);
