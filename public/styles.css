@@ -1252,6 +1252,113 @@ body.is-loops-view .composer-dock {
   border-color: color-mix(in srgb, var(--amber, var(--signal)) 42%, var(--line));
   background: color-mix(in srgb, var(--amber, var(--signal)) 12%, transparent);
 }
+.ow-pop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--panel-soft) 72%, transparent);
+}
+.ow-pop-card.is-warning,
+.ow-pop-card.is-critical {
+  border-color: color-mix(in srgb, var(--amber, var(--signal)) 45%, var(--line-subtle));
+}
+.ow-pop-report > summary,
+.ow-history-item > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  color: var(--text);
+}
+.ow-pop-report > summary::-webkit-details-marker,
+.ow-history-item > summary::-webkit-details-marker {
+  display: none;
+}
+.ow-pop-report-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ow-pop-headline {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.ow-pop-time {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ow-new-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+  color: var(--signal);
+  background: color-mix(in srgb, var(--signal) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--signal) 38%, transparent);
+  flex-shrink: 0;
+}
+.ow-pop-report-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-subtle);
+}
+.ow-pop-report-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ow-finding-ask-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 3px 8px;
+  white-space: nowrap;
+}
+.ow-pop-history,
+.ow-settings-history {
+  border-top: 1px solid var(--line-subtle);
+  padding-top: 8px;
+}
+.ow-settings-history {
+  margin-top: 10px;
+}
+.ow-pop-history > summary,
+.ow-settings-history > summary {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+.ow-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ow-history-item {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--panel) 65%, transparent);
+}
 .loops-mini-btn {
   font-size: 12px;
   padding: 5px 10px;
