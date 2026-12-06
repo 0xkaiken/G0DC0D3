@@ -93,10 +93,15 @@ test('old passes cannot revive failed, cleared, stale or incomplete verification
 test('matching check names do not credit different commands or changed contracts', () => {
   const task = verifiedTask();
   task.verification.checks[0].command = 'echo test';
-  assert.ok(!ids(computeCompletionLedger(task, [], [], { snapshot })).includes('check:unit tests'));
+  const mismatched = computeCompletionLedger(task, [], [], { snapshot });
+  assert.ok(!ids(mismatched).includes('check:unit tests'));
+  assert.equal(mismatched.passedCheckEval, false);
   task.verification.checks[0].command = check.command;
   task.checksContractVersion = 0;
   assert.equal(computeCompletionLedger(task, [], [], { snapshot }).passedTestRun, false);
+  task.checksContractVersion = 1;
+  task.checks = [check, { name: 'missing', command: 'node --test missing.mjs' }];
+  assert.equal(computeCompletionLedger(task, [], [], { snapshot }).passedCheckEval, false);
 });
 
 const htmlResponse = html => new Response(html, { headers: { 'content-type': 'text/html' } });
@@ -115,7 +120,7 @@ test('search challenges, unexpected pages and throttling remain distinct errors'
     await assert.rejects(search(html), { code: 'SEARCH_CHALLENGE' });
   }
   // Text alone may be a quoted query or result snippet; it is not proof of an empty search.
-  for (const html of ['', '<html><body>maintenance</body></html>', '<h1>No results found for your query</h1>']) {
+  for (const html of ['', '<html><body>maintenance</body></html>', '<h1>No results found for your query</h1>', '<div class="not-no-results">Unrecognized</div>']) {
     await assert.rejects(search(html), { code: 'SEARCH_UNRECOGNIZED_RESPONSE' });
   }
   await assert.rejects(safeWebSearch({ query: 'test' }, { fetchImpl: async () => new Response('', { status: 429 }) }), { code: 'SEARCH_RATE_LIMITED' });
@@ -181,6 +186,9 @@ test('build identity resolves normal, detached, shared loose and packed worktree
   assert.equal(readRepositoryCommit(worktree), 'b'.repeat(12));
   await writeFile(path.join(admin, 'HEAD'), 'c'.repeat(40));
   assert.equal(readRepositoryCommit(worktree), 'c'.repeat(12));
+  await writeFile(path.join(admin, 'HEAD'), 'ref: refs/heads/révision\n');
+  await writeFile(path.join(repo, '.git/refs/heads/révision'), 'd'.repeat(40));
+  assert.equal(readRepositoryCommit(worktree), 'd'.repeat(12));
   assert.equal(readRepositoryCommit(path.join(dir, 'missing')), 'unknown');
 });
 

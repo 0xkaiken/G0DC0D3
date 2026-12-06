@@ -125,17 +125,19 @@ export function computeCompletionLedger(task, events = [], operations = [], { sn
   // Do not resurrect old pass events or infer tests from words in a shell command.
   // The runtime clears verification on mutation and replaces it after every evaluation.
   const verification = task?.verification;
+  const registeredChecks = task?.checks || [];
+  const passedChecks = registeredChecks.filter(check => verification?.checks?.some(result =>
+    result.name === check.name && result.command === check.command && result.status === 'pass' && result.exitCode === 0));
   const currentVerification = !hasUnresolved && observation?.snapshotHash
     && verification?.snapshotHash === observation.snapshotHash
     && verification.contractVersion === contractVersion
     && verification.status === 'pass' && verification.checks?.length > 0
     && !verification.detachedObserved && !verification.outcomeUncertain && !verification.drainUncertain
     && verification.checks.every(check => check.status === 'pass' && !check.timedOut && !check.cancelled
-      && !check.detachedObserved && !check.outcomeUncertain && !check.drainUncertain);
+      && !check.detachedObserved && !check.outcomeUncertain && !check.drainUncertain)
+    && (!registeredChecks.length || (task.checksContractVersion === contractVersion && passedChecks.length === registeredChecks.length));
   let passedTestRun = false;
   if (currentVerification && task.checksContractVersion === contractVersion) {
-    const passedChecks = (task.checks || []).filter(check => verification.checks.some(result =>
-      result.name === check.name && result.command === check.command && result.exitCode === 0));
     for (const req of base.requiredDeliverables) {
       if (req.kind === 'check' && passedChecks.some(check => req.target === check.name)) {
         markComplete(req, 'check', req.target, 'Current registered check passed; coverage is limited to its assertions.');

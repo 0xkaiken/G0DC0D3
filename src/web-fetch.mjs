@@ -494,7 +494,8 @@ export async function safeWebSearch({ query, limit = 6 } = {}, { privacy = DEFAU
     if (/robot check|captcha|verify (?:you are|you're) human|just a moment/i.test(title)) {
       throw fault('SEARCH_CHALLENGE', 'Search provider returned a verification challenge. No search results were established.');
     }
-    const recognizedEmpty = /<[^>]+\bclass\s*=\s*["'][^"']*\b(?:no-results|result--no-result)\b[^"']*["']/i.test(html);
+    const recognizedEmpty = [...html.matchAll(/<(?:div|section)\b[^>]*\bclass\s*=\s*(["'])(.*?)\1/gi)]
+      .some(match => match[2].split(/\s+/).some(name => ['no-results', 'result--no-result'].includes(name)));
     if (!recognizedEmpty) throw fault('SEARCH_UNRECOGNIZED_RESPONSE', 'Search returned an unrecognized page; this does not establish that no matches exist.');
   }
   return { ok: true, query: q, results };

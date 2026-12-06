@@ -28,8 +28,8 @@ export function readRepositoryCommit(root) {
     try { commonDir = resolve(gitDir, readFileSync(resolve(gitDir, 'commondir'), 'utf8').trim()); } catch {}
     const head = readFileSync(resolve(gitDir, 'HEAD'), 'utf8').trim();
     if (/^[0-9a-f]{40,64}$/i.test(head)) return head.slice(0, 12).toLowerCase();
-    const ref = /^ref: (refs\/[A-Za-z0-9_./-]+)$/.exec(head)?.[1];
-    if (!ref || ref.split('/').includes('..')) return 'unknown';
+    const ref = /^ref: (refs\/[^\r\n\0]+)$/.exec(head)?.[1];
+    if (!ref || ref.split('/').some(part => part === '..' || part === '.')) return 'unknown';
     for (const directory of new Set([gitDir, commonDir])) {
       try {
         const sha = readFileSync(resolve(directory, ref), 'utf8').trim();

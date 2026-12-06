@@ -936,6 +936,7 @@ export class Runtime {
     this.store.updateTask(id, task => { task.verification = null; return task; });
     const before = await taskSnapshot(this.getTask(id).workspace);
     if (!this._current(id, epoch, signal) || this.getTask(id).pendingMessages?.length) return { status: 'unknown', snapshotHash: before.snapshotHash, checks: [] };
+    const verificationContractVersion = this.getTask(id).contractVersion || 1;
     let result;
     try {
       const task = this.getTask(id);
@@ -950,7 +951,7 @@ export class Runtime {
     const after = await taskSnapshot(this.getTask(id).workspace);
     result = bindVerification(result, before, after);
     const currentTask = this.getTask(id);
-    result = { ...result, contractVersion: currentTask.contractVersion || 1 };
+    result = { ...result, contractVersion: verificationContractVersion };
     if (result.status === 'unknown' && !result.code && (!currentTask.fixtureId || currentTask.followups?.length) && currentTask.acceptance?.mode === 'owner') result = { ...result, code: 'UNREGISTERED_ACCEPTANCE' };
     if (this._current(id, epoch, signal)) {
       this.store.updateTask(id, task => {
