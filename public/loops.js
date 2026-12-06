@@ -284,6 +284,17 @@
     const engine = hardwareInfo?.localEngine || null;
     const ggufModels = engine?.ggufModels || [];
     const directEngineLimitGb = engine?.limits?.maxModelSizeGb;
+    const engineRepairHtml = engine?.managed && engine.enabled !== false ? `
+      <div class="loops-direct-gpu">
+        <div class="loops-setup-head">
+          <div>
+            <strong>Managed llama-server</strong>
+            <p class="loops-hw-sub">${esc(engine.error || 'Repair reinstalls the Homebrew formula and records a new executable fingerprint. A running model must be unloaded first.')}</p>
+          </div>
+          ${engine.canAutoInstallEngine ? `<button type="button" class="button button-secondary loops-mini-btn" data-loops-action="repair-local-engine" ${engine.running || engine.state === 'installing' || busyActions.has('repair-local-engine') ? 'disabled' : ''}>Repair Engine (Homebrew)</button>` : ''}
+        </div>
+      </div>
+    ` : '';
     const directGpuHtml = ggufModels.length > 0 || engine?.running ? `
       <div class="loops-direct-gpu">
         <div class="loops-setup-head">
@@ -445,6 +456,7 @@
         </div>
 
         ${directEnginePolicyHtml}
+        ${engineRepairHtml}
         ${directGpuHtml}
 
         ${readyProviders.length > 0 ? `
@@ -1077,6 +1089,20 @@
     const actionBtn = event.target.closest('[data-loops-action]');
     if (actionBtn) {
       const act = actionBtn.dataset.loopsAction;
+      if (act === 'repair-local-engine') {
+        await runLocked('repair-local-engine', async () => {
+          try {
+            await req('/api/local-engine/install', { method: 'POST', body: '{}' });
+            dreamLaunchError = '';
+            window.toast?.('Managed llama-server verified.');
+            await loadHardware(true);
+          } catch (err) {
+            dreamLaunchError = err.message || 'Could not repair managed llama-server.';
+            window.toast?.(dreamLaunchError);
+          }
+        });
+        return;
+      }
       if (act === 'stop-local-engine') {
         await runLocked('stop-local-engine', async () => {
           try {
