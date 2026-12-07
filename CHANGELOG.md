@@ -5,9 +5,13 @@ All notable changes to **G0DC0D3 (`GODMODƎ` / `GODCODƎ`)** are documented in t
 ## [0.3.9] — 2026-12-07
 
 ### Added
+- **4-Tier Context Density & SOTA Deep Recall**: Replaced the binary Memory toggle with a 4-tier Context Density popover (`Clean`, `Minimal`, `Memory`, `Deep`) featuring tier-aware prompt/native-replay/catalog budgets (up to 24 memories / 10k chars + 10 projects + 15 session digests in Deep Recall), MMR-style lexical diversity deduplication, pinned-first ordering, episodic backfill gating, and ≤25% small-window byte-budget shedding.
 - **HyperTuner 3-Decimal (`0.001`) Continuous Precision**: Posterior-weighted continuous local interpolation across adjacent arms on exploit + bounded continuous micro-perturbation on explore/retry, plus `.001` slider precision in Model Controls.
-- **Minimalist Vertical Thermometer Temperature Slider**: Sleek vertical mercury thermometer right inside the Model Picker (`#model-picker`) with tabular 3-decimal readout, live model-range clamping (`0–1` Anthropic / `0–2` OpenAI/Venice/Local / `Lock` for reasoning-locked models), drag/scroll/keyboard (`Shift` for `0.001`), and 1-click `Auto` reset.
+- **Monochrome Precision Temperature Fader & Params Shortcut**: Dieter Rams–style `3px` monochrome vertical temperature fader inside `#model-picker` with tabular 3-decimal readout, live model-range clamping (`0–1` Anthropic / `0–2` OpenAI/Venice/Local / `Lock` for reasoning-locked models), drag/scroll/keyboard (`Shift` for `0.001`), 1-click `Auto` reset, and a `Params` footer shortcut with live override count.
 - **README & Site Refresh**: Updated `README.md` for `v0.3.9` with a fresh dark Obsidian blank home screen screenshot (`docs/screenshots/godmode-dark.png` and `site/public/assets/godmode-dark.png`).
+
+### Fixed
+- After a first Homebrew install exits with an error, a separately pinned llama-server can run if both the expected executable path and the `llama.cpp` Cellar rack were confirmed absent before and after the attempt and are still absent at startup. An unlinked keg or uncertain install state blocks this recovery. If cancellation races with writing a confirmed-absence record, the pending marker is preserved and any retained record still requires both paths to be absent at startup.
 
 ## [0.3.8] — 2026-12-07
 
