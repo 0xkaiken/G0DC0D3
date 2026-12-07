@@ -314,10 +314,10 @@ export class Runtime {
     if (mode === 'clean') return [];
     if (this.getPrivacy().settings?.ephemeralSession === true) return [];
     const limits = mode === 'minimal'
-      ? { limit: 3, maxChars: 900 }
+      ? { limit: 3, maxChars: 900, includeEpisodes: false }
       : mode === 'full'
-        ? { limit: 14, maxChars: 4800 }
-        : { limit: 6, maxChars: 1800 };
+        ? { limit: 24, maxChars: 10000, includeEpisodes: true }
+        : { limit: 8, maxChars: 2400, includeEpisodes: false };
     try { return this.memory.relevantForTask(task, { ...limits, trackAccess }); }
     catch { return []; }
   }
@@ -326,8 +326,9 @@ export class Runtime {
     const mode = normalizeContextMode(task.contextMode);
     if (mode === 'clean' || mode === 'minimal') return null;
     if (this.getPrivacy().settings?.ephemeralSession === true) return null;
-    const maxProjects = mode === 'full' ? 8 : 4;
-    const maxConversations = mode === 'full' ? 12 : 5;
+    const isDeep = mode === 'full';
+    const maxProjects = isDeep ? 10 : 5;
+    const maxConversations = isDeep ? 15 : 6;
     try {
       const summaries = this.store.listTaskSummaries ? this.store.listTaskSummaries() : [];
       const activeProjects = [];
@@ -355,9 +356,14 @@ export class Runtime {
           }
         }
         if (recentConversations.length < maxConversations && typeof s.title === 'string' && s.title.trim()) {
+          const rawDigest = isDeep ? String(s.workingSummary || s.objective || '').replace(/\s+/g, ' ').trim() : '';
+          const summary = rawDigest && rawDigest.toLowerCase() !== s.title.trim().toLowerCase()
+            ? rawDigest.slice(0, 160)
+            : '';
           recentConversations.push({
             title: s.title.trim().slice(0, 80),
             age: formatAge(s.updatedAt || s.createdAt),
+            ...(summary ? { summary } : {}),
           });
         }
         if (activeProjects.length >= maxProjects && recentConversations.length >= maxConversations) break;

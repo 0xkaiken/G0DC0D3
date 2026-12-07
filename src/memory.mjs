@@ -760,33 +760,55 @@ export class MemoryStore {
     } catch {}
   }
 
-  relevantForTask(task, { limit = 6, maxChars = 1800, trackAccess = true } = {}) {
+  relevantForTask(task, { limit = 6, maxChars = 1800, trackAccess = true, includeEpisodes = false } = {}) {
     if (!task || task.fixtureId || task.crewMember) return [];
     const projectScope = (task.sourcePath || task.workspace) ? `project:${task.sourcePath || task.workspace}` : null;
     const queryParts = [
       task.title || '',
       task.objective || '',
-      ...(Array.isArray(task.followups) ? task.followups.slice(-2).map(f => f?.message || '') : [])
+      ...(Array.isArray(task.followups) ? task.followups.slice(-3).map(f => f?.message || '') : [])
     ].filter(Boolean);
-    const query = queryParts.join(' ').slice(0, 600);
+    const query = queryParts.join(' ').slice(0, 900);
 
     const policy = this.getControlPolicy();
     const mutedSet = new Set(policy.mutedIds || []);
     const pinnedSet = new Set(policy.pinnedIds || []);
 
     const picked = [];
+    const pickedTokenSets = [];
     const seen = new Set();
-    const pushAll = (items, fallbackReason = null) => {
+    const tokenizeForDedup = (item) => new Set(
+      `${item?.title || ''} ${item?.content || ''}`
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter(w => w.length >= 3)
+    );
+    const isNearDuplicate = (tokens) => {
+      if (tokens.size < 4) return false;
+      for (const prev of pickedTokenSets) {
+        if (prev.size < 4) continue;
+        let overlap = 0;
+        for (const t of tokens) if (prev.has(t)) overlap += 1;
+        const union = tokens.size + prev.size - overlap;
+        if (union > 0 && (overlap / union) >= 0.72) return true;
+      }
+      return false;
+    };
+    const pushAll = (items, fallbackReason = null, { skipDedup = false } = {}) => {
       for (const item of items) {
         if (picked.length >= limit) break;
         if (mutedSet.has(item.id)) continue;
         if (seen.has(item.id)) continue;
+        const tokens = tokenizeForDedup(item);
+        if (!skipDedup && isNearDuplicate(tokens)) continue;
         seen.add(item.id);
+        pickedTokenSets.push(tokens);
         picked.push(fallbackReason && !item.matchReason ? { ...item, matchReason: fallbackReason } : item);
       }
     };
 
-    // Always prioritize user-pinned memories for this scope first
+    // Always prioritize user-pinned memories for this scope first (never dedup-dropped)
     if (pinnedSet.size > 0) {
       const allActive = this.listMemories({ limit: 200 }).memories;
       const pinned = allActive.filter(m =>
@@ -794,7 +816,7 @@ export class MemoryStore {
         && !mutedSet.has(m.id)
         && (m.scope === 'global' || (projectScope && m.scope === projectScope))
       );
-      pushAll(pinned, 'pinned by user');
+      pushAll(pinned, 'pinned by user', { skipDedup: true });
     }
 
     if (query.trim()) {
@@ -802,40 +824,45 @@ export class MemoryStore {
         query,
         scope: projectScope || 'global',
         includeGlobal: true,
-        limit
+        limit: Math.min(48, limit * 2)
       });
       pushAll(matched.memories);
     }
 
-    // Backfill remaining slots ONLY with durable high-signal preferences/conventions (or project facts)
-    // instead of injecting unrelated historical episodes from other tasks.
+    // Backfill remaining slots with durable high-signal preferences/conventions (or project facts),
+    // and in Deep Recall mode (includeEpisodes) also pull high-signal recent episodes & facts.
     if (picked.length < limit) {
       const recent = this.searchMemories({
         query: '',
         scope: projectScope || 'global',
         includeGlobal: true,
-        limit: limit * 2
+        limit: Math.min(60, limit * 3)
       }).memories;
       const durable = recent.filter(m =>
         ['preference', 'convention'].includes(m.kind)
-        || (projectScope && m.scope === projectScope && m.kind !== 'episode')
-        || (m.importance >= 0.78 && m.kind !== 'episode')
+        || (projectScope && m.scope === projectScope && (includeEpisodes || m.kind !== 'episode'))
+        || (m.importance >= (includeEpisodes ? 0.55 : 0.78) && (includeEpisodes || m.kind !== 'episode'))
       );
       pushAll(durable, 'durable preference/convention');
-      // If a brand-new user only has a couple of manual facts, still preserve them for compatibility
-      if (picked.length < limit && recent.length <= limit) {
+      if (includeEpisodes && picked.length < limit) {
+        pushAll(recent, 'deep recall memory');
+      } else if (picked.length < limit && recent.length <= limit) {
         pushAll(recent.filter(m => m.kind !== 'episode'), 'recent fact');
       }
     }
 
-    // Re-sort so project-scoped memories stay ahead of global memories.
-    if (projectScope) {
-      picked.sort((a, b) => {
+    // Re-sort so pinned stay first, then project-scoped memories ahead of global memories.
+    picked.sort((a, b) => {
+      const aPin = pinnedSet.has(a.id) ? 0 : 1;
+      const bPin = pinnedSet.has(b.id) ? 0 : 1;
+      if (aPin !== bPin) return aPin - bPin;
+      if (projectScope) {
         const ap = a.scope === projectScope ? 0 : 1;
         const bp = b.scope === projectScope ? 0 : 1;
-        return ap - bp;
-      });
-    }
+        if (ap !== bp) return ap - bp;
+      }
+      return 0;
+    });
 
     const bounded = [];
     let usedChars = 0;

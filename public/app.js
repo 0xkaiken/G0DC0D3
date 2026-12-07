@@ -1135,8 +1135,8 @@ function renderPlanModeControl(task, loading = false) {
 const CONTEXT_MODE_META = Object.freeze({
   clean: { label: 'Clean', title: 'Clean Slate', icon: '○', desc: 'Zero memory, zero cross-chat history, no auto-learning — pure clean-room evals' },
   minimal: { label: 'Minimal', title: 'Minimal Memory', icon: '◔', desc: 'Core memories only (top 3 · 900 chars); no cross-chat summaries' },
-  unified: { label: 'Memory', title: 'Unified Context', icon: '◑', desc: 'Saved memories (top 6) + active projects & recent chats (default)' },
-  full: { label: 'Deep', title: 'Deep Recall', icon: '●', desc: 'Deep memory recall (top 14 memories · 4,800 chars) + 8 projects & 12 recent chats' },
+  unified: { label: 'Memory', title: 'Unified Context', icon: '◑', desc: 'Saved memories (top 8 · 2.4k chars) + 5 active projects & 6 recent chats (default)' },
+  full: { label: 'Deep', title: 'Deep Recall', icon: '●', desc: 'Top 24 deduplicated memories + episodes (10k chars) + 10 projects & 15 session digests' },
 });
 
 function activeContextMode(task) {

@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { buildContext, normalizeContextMode, defaultPolicy } from '../src/context-builder.mjs';
+import { Store } from '../src/store.mjs';
+import { MemoryStore } from '../src/memory.mjs';
 import {
   compileInstructions,
   taskContextData,
   formatCompactTurnContext,
+  formatPersistentMemoryBlock,
   formatUnifiedContextBlock,
   inspectPrompt,
 } from '../src/prompts.mjs';
@@ -156,4 +160,136 @@ test('Frontend home chat composer exposes Memory / Clean Slate toggle and Start 
   assert.match(eventsJs, /toggleContextPopover/);
   assert.match(stylesCss, /\.loops-start-btn:hover:not\(:disabled\)/);
   assert.match(stylesCss, /\.context-mode-switch\.is-clean-slate/);
+});
+
+test('Deep Recall (full) unlocks expanded memory + session digest budgets across all prompt paths', () => {
+  const manyMemories = Array.from({ length: 16 }, (_, i) => ({
+    id: `m-${i}`,
+    scope: i % 2 === 0 ? 'project' : 'global',
+    kind: i === 0 ? 'preference' : (i % 3 === 0 ? 'episode' : 'fact'),
+    title: `Deep Memory Item ${i + 1}`,
+    content: `Detailed architectural decision #${i + 1} with concrete invariant details for subsystem alpha-${i + 1}.`,
+    pinned: i === 0,
+  }));
+  const manyConversations = Array.from({ length: 12 }, (_, i) => ({
+    title: `Session Thread ${i + 1}`,
+    age: `${i + 1}h ago`,
+    summary: `Resolved milestone ${i + 1} in runtime pipeline and verified tests.`,
+  }));
+  const richUnified = {
+    activeProjects: Array.from({ length: 8 }, (_, i) => `project-${i + 1}`),
+    recentConversations: manyConversations,
+  };
+
+  const fullBlock = formatPersistentMemoryBlock(manyMemories, { contextMode: 'full' });
+  const unifiedBlock = formatPersistentMemoryBlock(manyMemories, { contextMode: 'unified' });
+  const minimalBlock = formatPersistentMemoryBlock(manyMemories, { contextMode: 'minimal' });
+
+  assert.match(fullBlock, /Deep Memory Item 16/, 'Deep Recall includes memories beyond legacy 6-item cap');
+  assert.ok(fullBlock.length > 1800, 'Deep Recall memory block exceeds legacy 1800-char cap');
+  assert.doesNotMatch(unifiedBlock, /Deep Memory Item 16/, 'Unified mode stays capped at 8 items');
+  assert.doesNotMatch(minimalBlock, /Deep Memory Item 5/, 'Minimal mode stays capped at 3 items');
+
+  const fullUnifiedBlock = formatUnifiedContextBlock(richUnified, { contextMode: 'full' });
+  assert.match(fullUnifiedBlock, /Session Thread 12/, 'Deep Recall includes >5 recent conversations');
+  assert.match(fullUnifiedBlock, /Resolved milestone 12 in runtime pipeline/, 'Deep Recall includes 1-line session digests');
+  assert.match(fullUnifiedBlock, /project-8/, 'Deep Recall includes >4 active projects');
+
+  const ctx = buildContext({
+    task: baseTask({ contextMode: 'full' }),
+    history: [],
+    files: [],
+    snapshotHash: 'abc123',
+    learning: sampleLearning,
+    memories: manyMemories,
+    unifiedContext: richUnified,
+  });
+
+  const instructions = compileInstructions(ctx);
+  assert.match(instructions, /Deep Memory Item 16/, 'compileInstructions passes contextMode: full');
+  assert.match(instructions, /Session Thread 12/, 'compileInstructions passes contextMode: full to unified context');
+  assert.match(instructions, /Resolved milestone 12 in runtime pipeline/);
+
+  const nativeData = taskContextData({ ...ctx, nativePrefixStable: true });
+  assert.match(nativeData.persistentMemories, /Deep Memory Item 16/);
+  assert.match(nativeData.unifiedContext, /Session Thread 12/);
+
+  const compact = formatCompactTurnContext(ctx);
+  assert.match(compact, /Deep Memory Item 16/);
+  assert.match(compact, /Session Thread 12/);
+});
+
+test('MemoryStore.relevantForTask applies MMR lexical dedup, pinned-first ordering, and episode gating', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'g0dc0d3-mem-sota-'));
+  const dbStore = new Store(dir);
+  try {
+    const store = new MemoryStore(dbStore);
+    store.saveMemory({
+      scope: 'global',
+      kind: 'fact',
+      title: 'Token cache strategy',
+      content: 'Always keep static system prompt prefix immutable for prompt caching across turns.',
+      salience: 0.9,
+    });
+    // Near-duplicate with a different title so it persists separately, then MMR dedups it on recall
+    store.saveMemory({
+      scope: 'global',
+      kind: 'fact',
+      title: 'Prompt cache strategy',
+      content: 'Always keep static system prompt prefix immutable for prompt caching across turns in production.',
+      salience: 0.85,
+    });
+    // Distinct pinned memory (must always appear first)
+    const pinnedSaved = store.saveMemory({
+      scope: 'global',
+      kind: 'preference',
+      title: 'Pinned voice rule',
+      content: 'Keep responses ultra concise with clickable file links.',
+      importance: 0.5,
+    });
+    store.updateMemory(pinnedSaved.memory.id, { pinned: true });
+    // Unrelated episodic memory (excluded from backfill in unified/minimal, included in Deep Recall)
+    store.saveMemory({
+      scope: 'global',
+      kind: 'episode',
+      title: 'Yesterday CSS dark mode refactor',
+      content: 'Migrated monochrome button tokens across the desktop sidebar layout.',
+      importance: 0.85,
+    });
+
+    const unifiedHits = store.relevantForTask(
+      { objective: 'Check prompt caching prefix stability' },
+      { limit: 8, includeEpisodes: false },
+    );
+    assert.equal(unifiedHits[0].title, 'Pinned voice rule', 'pinned memories stay first (lost-in-the-middle mitigation)');
+    assert.equal(
+      unifiedHits.filter(m => m.title.includes('cache strategy')).length,
+      1,
+      'MMR lexical dedup suppresses near-duplicate unpinned memories',
+    );
+    assert.equal(
+      unifiedHits.some(m => m.kind === 'episode'),
+      false,
+      'episodes stay excluded when includeEpisodes is false',
+    );
+
+    const deepHits = store.relevantForTask(
+      { objective: 'Check prompt caching prefix stability' },
+      { limit: 24, maxChars: 10000, includeEpisodes: true },
+    );
+    assert.equal(deepHits[0].title, 'Pinned voice rule');
+    assert.equal(
+      deepHits.some(m => m.kind === 'episode'),
+      true,
+      'Deep Recall includes episodic memories when includeEpisodes is true',
+    );
+    assert.equal(
+      deepHits.filter(m => m.title.includes('cache strategy')).length,
+      1,
+      'MMR lexical dedup still suppresses near-duplicates in Deep Recall',
+    );
+  } finally {
+    try { dbStore.close?.(); } catch {}
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
