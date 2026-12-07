@@ -43,8 +43,8 @@
       bar: '127.0.0.1 · GODMODƎ — Obsidian Workspace',
       brand: 'GODMODƎ',
       title: 'Dark Workspace',
-      desc: 'Multi-model chat, Ultra-Plinian auto-routing, sticky failover waterfalls, voice dictation, and 10 themes with 7 reactive animated backdrops.',
-      pills: ['Ultra-Plinian', '10 Themes', 'Sticky Failover']
+      desc: 'Multi-model chat, per-chat Memory / Clean Slate toggle, Ultra-Plinian auto-routing, sticky failover waterfalls, local MLX-Whisper dictation, and 11 visual themes.',
+      pills: ['Clean Slate Mode', '11 Themes', 'Sticky Failover']
     },
     light: {
       src: './assets/godcode-light.png',
@@ -61,8 +61,8 @@
       bar: '127.0.0.1 · Settings — Local GPUs & HuggingFace GGUF',
       brand: '',
       title: 'Local GPUs & HuggingFace Hub',
-      desc: 'Auto-scan Ollama, LM Studio, vLLM, MLX, and llama.cpp on loopback or LAN — or paste any HuggingFace GGUF repo to pull and run with zero cloud egress.',
-      pills: ['0 Cloud Egress', 'GGUF Quick-Pull', 'Auto-Scan']
+      desc: 'Auto-scan Ollama, LM Studio, MLX, vLLM, SGLang, Jan, and llama.cpp on loopback or LAN — or load local GGUFs directly on GPU with zero cloud egress.',
+      pills: ['0 Cloud Egress', 'Direct Local GPU', 'MLX + GGUF']
     },
     lab: {
       src: './assets/godmode-system-lab.png',
