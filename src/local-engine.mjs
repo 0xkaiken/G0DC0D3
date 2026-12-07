@@ -202,6 +202,7 @@ export function createLocalEngineManager({
   let verifiedBinary = null;
   let managed = false;
   let pending = false;
+  let pendingBinaryPath = null;
 
   async function markerExists(file) {
     if (!file) return false;
@@ -214,6 +215,33 @@ export function createLocalEngineManager({
     await fs.mkdir(dataDir, { recursive: true, mode: 0o700 });
     try { await fs.writeFile(file, '', { flag: 'wx', mode: 0o600 }); }
     catch (err) { if (err.code !== 'EEXIST') throw err; }
+  }
+
+  async function recordPendingBinary(binaryPath) {
+    if (Buffer.byteLength(binaryPath, 'utf8') > 4096) throw new Error('Homebrew formula path is too long.');
+    if (pendingPath) {
+      const temp = `${pendingPath}.${randomUUID()}.tmp`;
+      try {
+        await fs.writeFile(temp, binaryPath, { mode: 0o600, flag: 'wx' });
+        await fs.rename(temp, pendingPath);
+      } finally { await fs.rm(temp, { force: true }).catch(() => {}); }
+    }
+    pendingBinaryPath = binaryPath;
+  }
+
+  async function pendingBinaryIdentity() {
+    if (!pendingPath) return pendingBinaryPath;
+    let fd;
+    try {
+      fd = await fs.open(pendingPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0) | (fsConstants.O_NONBLOCK || 0));
+      const stat = await fd.stat();
+      if (!stat.isFile() || !stat.size || stat.size > 4096) return null;
+      const buf = Buffer.alloc(stat.size);
+      if ((await fd.read(buf, 0, buf.length, 0)).bytesRead !== buf.length) return null;
+      const candidate = buf.toString('utf8');
+      return path.isAbsolute(candidate) && !/[\r\n\0]/.test(candidate) ? candidate : null;
+    } catch { return null; }
+    finally { await fd?.close(); }
   }
 
   async function isManaged() {
@@ -404,6 +432,17 @@ export function createLocalEngineManager({
     });
     const managedInstall = Boolean(receipt) || await isManaged();
     const external = await explicitExternalBinary(receipt, managedInstall);
+    if (external && !receipt && await isPending()) {
+      const formula = await pendingBinaryIdentity();
+      const partial = formula && await fs.realpath(formula).catch(() => null);
+      const [selected, installing] = partial
+        ? await Promise.all([fs.stat(external.canonical, { bigint: true }), fs.stat(partial, { bigint: true })]).catch(() => [])
+        : [];
+      if (!selected?.ino || !installing?.ino || external.canonical === partial ||
+          (selected.dev === installing.dev && selected.ino === installing.ino)) {
+        throw binaryVerificationError('Cannot confirm the override is separate from the unfinished managed installation. Run Repair Engine or connect another local provider.');
+      }
+    }
     return { receipt, external, managedInstall };
   }
 
@@ -504,12 +543,6 @@ export function createLocalEngineManager({
         if (!brewPath) throw Object.assign(new Error('Homebrew was not found. On macOS, install llama.cpp with Homebrew, or configure a separately installed llama-server or local provider such as Ollama.'), { status: 400, code: 'HOMEBREW_NOT_FOUND' });
         state = 'installing';
         lastError = null;
-        // Persist the intent before a package manager can place or replace an executable.
-        managed = true;
-        pending = true;
-        await writeMarker(managedPath);
-        await writeMarker(pendingPath);
-        controller.signal.throwIfAborted();
         const options = { timeout: 5 * 60 * 1000, maxBuffer: 16 * 1024 * 1024,
           env: { ...env, HOMEBREW_NO_AUTO_UPDATE: '1' }, signal: controller.signal };
         const formulaBinary = async () => {
@@ -518,7 +551,16 @@ export function createLocalEngineManager({
           if (!path.isAbsolute(prefix) || /[\r\n]/.test(prefix)) throw new Error('Homebrew did not return an absolute llama.cpp formula path.');
           return path.join(prefix, 'bin', 'llama-server');
         };
-        const reinstall = wasManaged && isExecutableFile(await formulaBinary());
+        const beforeInstall = await formulaBinary();
+        controller.signal.throwIfAborted();
+        await writeMarker(managedPath);
+        managed = true;
+        // Persist the expected formula path before brew can place any executable.
+        // Old empty markers remain conservative: they cannot establish identity.
+        await recordPendingBinary(beforeInstall);
+        pending = true;
+        controller.signal.throwIfAborted();
+        const reinstall = wasManaged && isExecutableFile(beforeInstall);
         await execFileImpl(brewPath, [reinstall ? 'reinstall' : 'install', 'llama.cpp'], options);
         controller.signal.throwIfAborted();
         const installedBin = await formulaBinary();
@@ -527,6 +569,7 @@ export function createLocalEngineManager({
         controller.signal.throwIfAborted();
         if (pendingPath) await fs.unlink(pendingPath).catch(err => { if (err.code !== 'ENOENT') throw err; });
         pending = false;
+        pendingBinaryPath = null;
         state = 'stopped';
         return await getStatus();
       } catch (err) {
@@ -761,12 +804,14 @@ export function createLocalEngineManager({
     const canonical = await fs.realpath(selected).catch(err => { throw binaryVerificationError('The selected llama-server executable is unavailable.', err); });
     if (!receipt && await isManaged()) throw binaryVerificationError('The managed llama-server receipt is missing. Run Repair Engine before starting.');
     if (receipt) {
-      // Legacy receipts may name symlinks; verify the referent passed to spawn.
-      await verifyPin(canonical, receipt.sha256, managedMismatch);
+      // Persist legacy ownership before digest validation so a failed check does
+      // not turn into an unpinned discovery path if the receipt is later lost.
       await writeMarker(managedPath).catch(err => {
         throw binaryVerificationError('Could not record the managed llama-server installation. Restore write access to the local engine data directory before starting.', err);
       });
       managed = true;
+      // Keep the marker write out of the interval between hashing and spawn.
+      await verifyPin(canonical, receipt.sha256, managedMismatch);
     }
     return canonical;
   }

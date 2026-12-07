@@ -249,7 +249,7 @@ test('local-engine: stopping cancels installation and startup even after re-enab
 test('local-engine: failed first install keeps managed trust but a pinned external engine works in Local-Only', async t => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-external-recovery-'));
   const modelPath = path.join(dir, 'models', 'model.gguf');
-  const partial = path.join(dir, 'partial-llama-server');
+  const partial = path.join(dir, 'bin', 'llama-server');
   const external = path.join(dir, 'external-llama-server');
   const detected = () => partial;
   let onBrew, resumeBrew, installed = false;
@@ -258,7 +258,9 @@ test('local-engine: failed first install keeps managed trust but a pinned extern
   const first = createLocalEngineManager({dataDir: dir, homeDir: dir, env: {},
     detectEngineBinary: () => installed ? partial : null, detectHomebrew: () => '/test/brew',
     async execFileImpl(_program, args) {
+      if (args[0] === '--prefix') return { stdout: dir };
       assert.deepEqual(args, ['install', 'llama.cpp']);
+      await fs.mkdir(path.dirname(partial), { recursive: true });
       await fs.writeFile(partial, 'partial install', { mode: 0o755 });
       installed = true;
       onBrew();
@@ -285,6 +287,25 @@ test('local-engine: failed first install keeps managed trust but a pinned extern
         assert.equal(bin, realExternal);
         throw spawnReached;
       } };
+    const partialDigest = createHash('sha256').update('partial install').digest('hex');
+    const symlink = path.join(dir, 'partial-symlink');
+    const hardlink = path.join(dir, 'partial-hardlink');
+    await fs.symlink(partial, symlink);
+    await fs.link(partial, hardlink);
+    for (const alias of [partial, symlink, hardlink]) {
+      const rejected = createLocalEngineManager({ ...base, getPrivacy: () => ({}),
+        env: { G0D_LLAMA_SERVER: alias, G0D_LLAMA_SERVER_SHA256: partialDigest } });
+      assert.equal((await rejected.getStatus()).binaryInstalled, false);
+      await assert.rejects(() => rejected.start({ modelPath }), { code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+      await assert.rejects(() => rejected.startHuggingFace({ ref: 'example/test-GGUF' }), { code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+    }
+    const pendingPath = path.join(dir, 'local-engine-install-pending');
+    const recordedPending = await fs.readFile(pendingPath, 'utf8');
+    assert.equal(recordedPending, partial);
+    await fs.writeFile(pendingPath, '');
+    const unknown = createLocalEngineManager({ ...base, env: { G0D_LLAMA_SERVER: external, G0D_LLAMA_SERVER_SHA256: digest } });
+    await assert.rejects(() => unknown.start({ modelPath }), { code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+    await fs.writeFile(pendingPath, recordedPending);
     const noOverride = createLocalEngineManager({ ...base, env: {} });
     const recovery = await noOverride.getStatus();
     assert.equal(recovery.canAutoInstallEngine, false);
@@ -420,6 +441,14 @@ test('local-engine: failed managed marker backfill returns an actionable verific
     assert.equal((await mgr.getStatus()).binaryInstalled, true);
     await assert.rejects(() => mgr.start({ modelPath }), err => err.status === 409 &&
       err.code === 'ENGINE_BINARY_VERIFICATION_FAILED' && /Restore write access/.test(err.message) && !err.message.includes(dir));
+    t.mock.restoreAll();
+    await fs.writeFile(binaryPath, 'changed managed executable');
+    await assert.rejects(() => mgr.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED' && /Managed llama-server changed/.test(err.message));
+    await fs.access(path.join(dir, 'local-engine-managed'));
+    await fs.unlink(path.join(dir, 'local-engine-install-receipt.json'));
+    const restarted = createLocalEngineManager({ dataDir: dir, homeDir: dir, env: {}, detectEngineBinary: () => binaryPath,
+      spawnImpl: () => assert.fail('A lost legacy receipt must not resume unpinned discovery') });
+    await assert.rejects(() => restarted.start({ modelPath }), { code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
   } finally {
     await mgr.stop();
     await fs.rm(dir, { recursive: true, force: true });
