@@ -2,7 +2,20 @@
 
 All notable changes to **G0DC0D3 (`GODMODƎ` / `GODCODƎ`)** are documented in this file.
 
-## Unreleased
+## [0.3.8] — 2026-12-07
+
+### Added
+- **Unified Context & Per-Chat Clean Slate Toggle**: Per-chat `Memory` / `Clean slate` switch in the composer; Unified Context injects active projects and recent chats, while Clean Slate strictly strips memories, cross-chat context, auto-learning, and `memory.*` tools for clean red-teaming & benchmarking.
+- **Expanded Overwatch Security Sweeps & Forensics**: Added 3 read-only audit phases (MCP/skills config integrity, SSH/credential permissions & unignored `.env` detection, shell profile & cron persistence audit), expandable past-run reports inside the widened Overseer popover, unread badges, and 1-click **Ask model** triage.
+- **DreamLab Local & Cloud Upgrades**: Stack-agnostic local hardware discovery (prioritizing loaded models across Ollama, LM Studio, MLX, llama.cpp, vLLM, and custom endpoints), Dreamer Model selector matching chat model priority order, and stackable `GODMODƎ` + `Ultra-Plinian` toggles.
+- **Anytime Model Queuing**: Switch models mid-turn without waiting for active tool calls or replies to drain; queued model applies cleanly on the next message.
+
+### Fixed
+- **AI Screened (Overseer) Permissions**: Fixed 60–120s silent hangs on CLI/reasoning Overseers via interactive timeouts (`12s` HTTP / `18s` CLI), `1024`-token reasoning budgets, `<think>` stripping, live screening status, and subagent `auto` risk judging.
+- **New Chat Navigation & Split View**: Fixed `renderEmpty()` early-return bug, `startConversation()`/`refresh()` race, Split View follow-up HTTP 400 (`mode` vs `delivery`), Split View live SSE streaming, and automatic Split View dismissal on New Chat / task switch.
+- **Core Reliability & Pre-Launch Hardening**: Fixed dual Steering+Queued timeline rendering, local Whisper final-pass error reporting, `AcpHarnessProvider.draft()` subprocess cleanup, local/high-effort SSE idle timeouts, OpenAI-Chat multi-tool `index: 0` argument corruption, Visualizer `open()` race, Linux case-only `repo.move` crash reconciliation, `buildCommit` stamping in packaged releases, and extracted `public/visualizer.js`.
+
+## [0.3.7] — 2026-12-06
 
 ### Fixed
 

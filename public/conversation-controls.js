@@ -159,7 +159,7 @@ function renderConversationQueue(task, openDetails = new Set()) {
       : task.draining ? 'Previous work is still settling.'
         : typeof isCrewBusy === 'function' && isCrewBusy(task) ? 'Wait for the crew to finish before sending queued messages.' : '';
   const sendButton = (item, label, className = '') => `<button type="button" class="button button-secondary queue-send-now ${className}" data-send-queued="${escapeHTML(item.id)}" data-queue-task="${escapeHTML(task.id)}" title="${escapeHTML(blocked || 'Redirect the current reply at the next safe step. Keep the other messages queued.')}" ${blocked ? 'disabled' : ''}>${label}</button>`;
-  return [['pendingMessages','Steering','Applied together at the next safe step.'],['deferredMessages','Queued','Each message starts a separate turn. Send now redirects the current reply and keeps the rest queued.']].map(([field,title,help]) => {
+  const sections = [['pendingMessages','Steering','Applied together at the next safe step.'],['deferredMessages','Queued','Each message starts a separate turn. Send now redirects the current reply and keeps the rest queued.']].map(([field,title,help]) => {
     const queue = task[field] || [];
     if (!queue.length) return '';
     const canSend = field === 'deferredMessages' || !running;
@@ -176,7 +176,9 @@ function renderConversationQueue(task, openDetails = new Set()) {
       return `${escapeHTML(shortProse)}${pills}`;
     };
     return `<details class="queued-instructions" data-disclosure="${escapeHTML(disclosure)}" ${openDetails.has(disclosure) ? 'open' : ''}><summary class="queue-summary"><strong>${title} · ${queue.length}</strong><span class="queue-preview">${escapeHTML(preview)}</span>${!cancelled && canSend ? sendButton(queue[0], 'Send next now', 'queue-send-next') : ''}</summary><div class="queue-list"><p>${escapeHTML(blocked || help)}</p>${queue.map((item,i) => `<article class="queued-instruction" data-queue-id="${escapeHTML(item.id)}"><header><strong>${title === 'Queued' ? 'Turn' : 'Instruction'} ${i+1}</strong>${cancelled ? '' : `<div class="queue-actions">${canSend ? sendButton(item, 'Send now') : ''}<button type="button" class="button button-quiet" data-edit-queued="${escapeHTML(item.id)}">Edit</button><button type="button" class="button button-quiet" data-move-queued="${escapeHTML(item.id)}" data-direction="-1" aria-label="Move message ${i+1} up" ${i === 0 ? 'disabled' : ''}>↑</button><button type="button" class="button button-quiet" data-move-queued="${escapeHTML(item.id)}" data-direction="1" aria-label="Move message ${i+1} down" ${i === queue.length-1 ? 'disabled' : ''}>↓</button><button type="button" class="button button-quiet" data-remove-message="${escapeHTML(item.id)}">Remove</button></div>`}</header><div class="queued-text" tabindex="0">${renderQueuedBody(item.message)}${item.attachments?.length ? `<span class="queue-attachments">${item.attachments.length} attachment${item.attachments.length === 1 ? '' : 's'}</span>` : ''}</div></article>`).join('')}</div></details>`;
-  }).join('');
+  }).filter(Boolean);
+  if (!sections.length) return '';
+  return sections.length === 1 ? sections[0] : `<div class="queued-instructions-stack">${sections.join('')}</div>`;
 }
 
 async function sendQueuedMessageNow(button) {

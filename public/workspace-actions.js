@@ -633,7 +633,7 @@ document.addEventListener('keydown', event => {
   }
 });
 $('#composer-connect').addEventListener('click', async () => {
-  await openSettings('models');
+  await openSettings('models', { subtab: 'connections' });
   $('#api-key-setup')?.scrollIntoView({ block: 'start' });
   $('#api-key-input')?.focus({ preventScroll: true });
 });

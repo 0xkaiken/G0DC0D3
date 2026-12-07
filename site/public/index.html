@@ -556,7 +556,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing       # Linux</code></pre>
         <div class="faq-list">
           <details class="faq-item" open>
             <summary>Does G0DM0D3 send telemetry or route traffic through a Lysios server?</summary>
-            <p>Never. There is no analytics SDK, no crash uploader, and no proxy server. The app binds strictly to <code>127.0.0.1</code> and talks only to the model endpoints you explicitly configure — or zero network endpoints at all when <strong>Local-Only Airgap</strong> is enabled.</p>
+            <p>Never. There is no analytics SDK, no crash uploader, and no proxy server. The app binds strictly to <code>127.0.0.1</code> and talks only to the model endpoints you explicitly configure (plus optional GitHub Releases update checks that you can toggle off in Settings) — or zero network endpoints at all when <strong>Local-Only Airgap</strong> is enabled.</p>
           </details>
           <details class="faq-item">
             <summary>Why zero npm runtime dependencies?</summary>

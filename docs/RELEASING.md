@@ -2,9 +2,9 @@
 
 `.github/workflows/release.yml` builds signed, verifiable artifacts for all three platforms and publishes GitHub Sigstore SLSA Build Provenance attestations + `SHA256SUMS.txt`.
 
-## 1. Apple Developer ID Signing & Notarization Secrets (Optional but Recommended)
+## 1. Apple Developer ID Signing & Notarization Secrets (Required for Public Release Tags)
 
-Without these secrets, `release.yml` automatically produces an ad-hoc signed `.dmg`. To eliminate macOS Gatekeeper warnings for end users, configure these **7 repository secrets** in GitHub (**Settings → Secrets and variables → Actions**):
+`release.yml` is fail-closed for macOS release builds and aborts if signing/notarization secrets are missing (local dev builds via `npm run desktop:build` still use ad-hoc signing). Configure these **7 repository secrets** in GitHub (**Settings → Secrets and variables → Actions**):
 
 | Secret | Description |
 | :--- | :--- |

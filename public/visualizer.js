@@ -295,10 +295,12 @@ window.G0DVisualizer = (function initG0DVisualizer() {
     }
 
     // Check if a visualizer already exists for this task; if so mount via capability-tokenized URL
+    const openGenSeq = genSeq;
     try {
       const tel = await api(`/api/tasks/${encodeURIComponent(tid)}/visualizer-telemetry`);
       if (!isOpen || activeTaskId !== tid) return;
       renderTelemetryStrip(tel);
+      if (openGenSeq !== genSeq || generating) return;
       if (tel?.visualizerUrl) {
         mountIframe(tid, tel.visualizerUrl);
         setStatus('Live', false, false);
@@ -306,7 +308,7 @@ window.G0DVisualizer = (function initG0DVisualizer() {
       }
     } catch {}
 
-    if (!isOpen || activeTaskId !== tid) return;
+    if (!isOpen || activeTaskId !== tid || openGenSeq !== genSeq || generating) return;
     if (autoGenerate) {
       await generate(tid, '');
     } else {

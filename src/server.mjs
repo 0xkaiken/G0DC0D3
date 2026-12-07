@@ -952,7 +952,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       const crewMatch=url.pathname.match(/^\/api\/tasks\/([^/]+)\/crew(?:\/(pause|cancel|resume|inspect|candidate|apply))?$/);
       if(crewMatch) {
-        const [,id,action]=crewMatch,task=runtime.getTask(id);
+        const [,rawId,action]=crewMatch,id=decodeURIComponent(rawId),task=runtime.getTask(id);
         if(task.crewMember)throw Object.assign(new Error('Control crew workers through their parent conversation.'),{code:'CREW_MEMBER'});
         if(req.method==='GET'&&!action)return send(res,200,runtime.crew.summary(id));
         if(req.method==='GET'&&action==='candidate')return send(res,200,await runtime.crew.candidate(id));
