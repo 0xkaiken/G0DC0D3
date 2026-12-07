@@ -218,7 +218,8 @@ export function createLocalEngineManager({
   }
 
   const missingAfterFailureHeader = 'missing-formula-and-rack-after-first-install-failure\n';
-  const validMarkerPath = value => path.isAbsolute(value) && !/[\r\n\0]/.test(value) && Buffer.byteLength(value, 'utf8') <= 4096;
+  const validMarkerPath = value => path.isAbsolute(value) && !value.endsWith(path.sep) &&
+    !/[\r\n\0]/.test(value) && Buffer.byteLength(value, 'utf8') <= 4096;
 
   async function recordPendingBinary(binaryPath, { cellarRack = null, signal } = {}) {
     if (!validMarkerPath(binaryPath)) throw new Error('Homebrew formula path cannot be recorded.');
@@ -233,9 +234,10 @@ export function createLocalEngineManager({
         published = true;
       } finally {
         await fs.rm(temp, { force: true }).catch(() => {});
-        // Cancellation may have arrived while the atomic rename was in flight.
+        // If rollback fails, retain the tagged marker and its absence checks.
+        // Removing it would let a restart skip unfinished-install verification.
         if (published && signal?.aborted) {
-          await recordPendingBinary(binaryPath).catch(() => fs.unlink(pendingPath));
+          await recordPendingBinary(binaryPath).catch(() => {});
         }
       }
     }
@@ -614,7 +616,7 @@ export function createLocalEngineManager({
         } catch (err) {
           // Only a normal nonzero process exit qualifies, not an exec error,
           // timeout, cancellation, or stdout/stderr overflow.
-          if (originallyAbsent && Number.isInteger(err?.code) && err.code > 0 && !err.killed && err.signal == null &&
+          if (originallyAbsent && Number.isInteger(err?.code) && err.code > 0 && err.code !== 130 && !err.killed && err.signal == null &&
               !controller.signal.aborted && await managedPathsAbsent(beforeInstall, cellarRack) && !controller.signal.aborted) {
             await recordPendingBinary(beforeInstall, { cellarRack, signal: controller.signal }).catch(() => {});
           }
