@@ -1975,51 +1975,6 @@
   resize: vertical;
 }
 .ultra-json-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-.router-receipt {
-  margin: 4px 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--panel);
-  font-size: .78rem;
-}
-.router-receipt summary {
-  padding: 7px 12px;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  color: var(--muted);
-  list-style: none;
-}
-.router-receipt summary::-webkit-details-marker { display: none; }
-.router-receipt-badge {
-  font-size: .68rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: .04em;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--panel-raised);
-  color: var(--signal);
-  border: 1px solid var(--border);
-}
-.router-receipt-summary { color: var(--text); font-weight: 500; }
-.router-receipt-body {
-  padding: 8px 12px 10px;
-  border-top: 1px solid var(--border);
-  display: grid;
-  gap: 6px;
-}
-.router-receipt-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  font-family: var(--mono);
-  font-size: .72rem;
-  color: var(--muted);
-}
-.router-receipt-row strong { color: var(--text); font-family: var(--font); }
 /* ── Split-Screen Live Artifact & Game Canvas Dock (Claude Artifacts / Codex style) ── */
 body.artifact-open .app-shell {
   grid-template-columns: var(--sidebar-split-width, 184px) minmax(320px, 1fr) 8px clamp(340px, var(--artifact-width, 50%), calc(100vw - var(--sidebar-split-width, 184px) - 320px - 8px));

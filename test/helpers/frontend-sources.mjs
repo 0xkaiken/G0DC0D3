@@ -13,6 +13,7 @@ export const APP_JS_MODULES = Object.freeze([
   'workspace-events.js',
   'workspace-actions.js',
   'model-picker.js',
+  'visualizer.js',
   'autopilot-ui.js',
 ]);
 

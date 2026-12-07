@@ -221,15 +221,6 @@ export async function handleLoopsRoutes({
     return true;
   }
 
-  if (req.method === 'POST' && url.pathname === '/api/local-engine/install') {
-    if (!localEngine) throw Object.assign(new Error('Local GPU engine is unavailable.'), { status: 503, code: 'ENGINE_UNAVAILABLE' });
-    await readBody(req);
-    req.setTimeout?.(0);
-    res.setTimeout?.(0);
-    send(res, 200, { ok: true, engine: await localEngine.installEngine() });
-    return true;
-  }
-
   if (req.method === 'POST' && url.pathname === '/api/local-engine/start') {
     if (!localEngine) throw Object.assign(new Error('Local GPU engine is unavailable.'), { status: 503, code: 'ENGINE_UNAVAILABLE' });
     const body = await readBody(req);
@@ -456,15 +447,6 @@ export async function handleLoopsRoutes({
   if (req.method === 'POST' && url.pathname === '/api/twin/suggest') {
     const body = await readBody(req);
     send(res, 200, await twin.suggestNextPrompts(body.taskId || ''));
-    return true;
-  }
-  if (req.method === 'POST' && url.pathname === '/api/twin/step') {
-    if (runtime.getPrivacy?.()?.settings?.ephemeralSession === true) {
-      send(res, 403, { error: 'Ephemeral / Burn Bag mode is active — Overseer Twin autopilot is paused.', code: 'EPHEMERAL_SESSION' });
-      return true;
-    }
-    const body = await readBody(req);
-    send(res, 200, await twin.runAutopilotStep(body.taskId || '', { customPrompt: body.prompt || '' }));
     return true;
   }
 

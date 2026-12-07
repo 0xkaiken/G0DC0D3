@@ -408,7 +408,7 @@
       commitLive(session.textState);
       writeTranscript(session);
     }
-    if (error && (!session.stopping || session.mode === 'native-whisper') && typeof toast === 'function') {
+    if (error && (!session.stopping || session.useWhisper || session.mode === 'native-whisper') && typeof toast === 'function') {
       toast(error);
     }
     if (isFinal) {
@@ -606,6 +606,7 @@
         if (native) {
           const useWhisper = Boolean(whisperInfo?.available);
           session.useWhisper = useWhisper;
+          session.mode = useWhisper ? 'native-whisper' : 'native-speech';
           if (useWhisper) {
             session.whisperSeq = 0;
             session.whisperPartialInFlight = false;

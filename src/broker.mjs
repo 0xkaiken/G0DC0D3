@@ -1635,7 +1635,9 @@ export class Broker {
           const dirEntries = await fs.readdir(path.dirname(src.target));
           const hasSrcName = dirEntries.includes(path.basename(src.target));
           const hasDstName = dirEntries.includes(path.basename(dst.target));
-          const data = dst.stat ? await readBoundedFile(dst.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: dst.stat }).catch(() => null) : null;
+          const data = dst.stat
+            ? await readBoundedFile(dst.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: dst.stat }).catch(() => null)
+            : (src.stat ? await readBoundedFile(src.target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: src.stat }).catch(() => null) : null);
           if (!hasSrcName && hasDstName && data && sha256(data) === operation.postHash) {
             operation.status = 'succeeded';
             operation.result = { ok: true, from: operation.args.from, to: operation.args.to, sha256: operation.postHash, bytes: operation.bytes ?? data.length, reconciled: true };

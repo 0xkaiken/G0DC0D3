@@ -28,6 +28,15 @@ foreach ($file in @('package.json', 'LICENSE', 'README.md')) {
     Copy-Item -Force $srcFile (Join-Path $RuntimeDir $file)
   }
 }
+$BuildCommit = try { (& git rev-parse --short=7 HEAD 2>$null).Trim() } catch { 'unknown' }
+if (-not $BuildCommit) { $BuildCommit = 'unknown' }
+$PkgPath = Join-Path $RuntimeDir 'package.json'
+if (Test-Path $PkgPath) {
+  $PkgObj = Get-Content -Raw $PkgPath | ConvertFrom-Json
+  if ($Version) { $PkgObj.version = $Version }
+  $PkgObj | Add-Member -NotePropertyName 'buildCommit' -NotePropertyValue $BuildCommit -Force
+  ($PkgObj | ConvertTo-Json -Depth 10) + "`n" | Set-Content -Encoding UTF8 $PkgPath
+}
 
 # 2. Bundle portable node.exe from the build runner
 $NodeExe = (Get-Command node.exe -ErrorAction Stop).Source

@@ -793,6 +793,10 @@ function detectAgentBrowserView(data) {
 }
 
 function openAgentBrowserDock(view) {
+  if (window.G0DBrowserLive?.open) {
+    window.G0DBrowserLive.open(view?.taskId || selectedId || undefined);
+    return;
+  }
   const dock = $('#artifact-dock');
   const splitter = $('#artifact-splitter');
   if (!dock || !view) return;
@@ -2267,6 +2271,12 @@ function manageStream(task) {
             if (delta.ok && ['repo.write', 'repo.patch', 'repo.delete', 'repo.move', 'git.commit', 'task.todo', 'task.focus', 'task.schedule', 'task.schedule.cancel', 'workflow.run'].includes(delta.name)) {
               setTimeout(refresh, 350);
             }
+          } else if (delta.type === 'permission.screening') {
+            const phaseEl = $('.activity-phase-text') || $('.activity-label');
+            if (phaseEl) phaseEl.textContent = `Overseer screening ${delta.tool || 'action'}…`;
+          } else if (delta.type === 'permission.auto_approved') {
+            const phaseEl = $('.activity-phase-text') || $('.activity-label');
+            if (phaseEl) phaseEl.textContent = `Running ${delta.tool || 'action'}…`;
           } else if (delta.type === 'permission.requested' || delta.type === 'todos.updated' || delta.type === 'task.todo' || delta.type === 'question.requested' || delta.type === 'question.answered' || delta.type === 'timer.fired' || delta.type === 'workflow.completed') {
             if ((delta.type === 'task.todo' || delta.type === 'todos.updated') && Array.isArray(delta.items) && selectedData?.task?.id === task.id) {
               selectedData.task.todos = delta.items;
@@ -2354,6 +2364,7 @@ window.syncActiveTaskStream = () => manageStream(selectedData?.task || null);
 
 function renderEmpty() {
   if (window.G0DLoops?.isOpen?.()) return;
+  const wasWelcomeVisible = !$('#welcome')?.classList.contains('hidden');
   document.body.classList.add('is-home-view');
   setVisible('#initial-loading', false);
   setVisible('#welcome', true);
@@ -2364,7 +2375,7 @@ function renderEmpty() {
   setVisible('#welcome-setup', !hasProviders);
   setVisible('#composer-suggestions', false);
   const emptySig = JSON.stringify([hasProviders, pendingProject?.path || '', pendingProject?.name || '']);
-  if ($('#welcome')?.dataset.emptySig === emptySig && !$('#welcome').classList.contains('hidden')) {
+  if (wasWelcomeVisible && $('#welcome')?.dataset.emptySig === emptySig) {
     syncEnginePresence(null);
     return;
   }
@@ -2386,6 +2397,7 @@ function renderEmpty() {
 async function selectTask(id) {
   rememberTaskScroll();
   window.G0DLoops?.close?.({ silent: true });
+  window.G0DSplit?.close?.();
   if (id !== selectedId) {
     window.closeChatCode?.({ remember: true });
     lastDetectedArtifact = null;
@@ -2538,7 +2550,7 @@ async function refresh() {
       renderConnection(true);
       setVisible('#global-error', false);
     }
-    if (!selectedId && state.tasks.length && !welcomeRequested) {
+    if (!selectedId && state.tasks.length && !welcomeRequested && !messageBusyTasks.has('welcome')) {
       await selectTask(state.tasks[0].id);
     } else if (selectedId) {
       const id = selectedId;

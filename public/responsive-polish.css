@@ -672,14 +672,8 @@ body[data-workspace-tab="files"] .todo-strip-wrap {
   max-height: min(84vh, 740px);
   overflow-y: auto;
 }
-.overseer-pop-seg button {
-  white-space: nowrap;
-  font-size: .72rem;
-  padding: 5px 7px;
-}
-/* Eliminate 3+1 orphan 4th cards in Conclave Workflow Mode & Settings Router */
-.conclave-mode-grid,
-.router-mode-grid {
+/* Eliminate 3+1 orphan 4th cards in Conclave Workflow Mode */
+.conclave-mode-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 /* Memory filter & Consolidate bar + expandable North Star experiment rows */
@@ -1986,8 +1980,7 @@ body[data-workspace-tab="files"] .todo-strip-wrap {
   padding: 10px 14px;
 }
 /* 7) Prevent Conclave status bar right-edge clipping in narrow dock */
-.conclave-status-bar,
-.conclave-dock-stats {
+.conclave-status-bar {
   flex-wrap: wrap;
   gap: 6px;
 }

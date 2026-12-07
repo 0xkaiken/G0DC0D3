@@ -1326,6 +1326,10 @@ function closeAllPopovers(exceptId = null) {
     $('#welcome-dash-customize-btn')?.setAttribute('aria-expanded', 'false');
     if (typeof syncDashCustomizeState === 'function') syncDashCustomizeState();
   }
+  if (exceptId !== 'network-popover') {
+    $('#network-popover')?.classList.add('hidden');
+    $('#header-airgap-pill')?.setAttribute('aria-expanded', 'false');
+  }
   if (exceptId !== 'composer-options') {
     setComposerOptionsOpen(false);
   }
@@ -1453,6 +1457,7 @@ function chooseTab(name, { rememberScroll = true } = {}) {
 function newConversation({ keepPendingProject = false } = {}) {
   rememberTaskScroll();
   window.G0DLoops?.close?.({ silent: true });
+  window.G0DSplit?.close?.();
   window.closeChatCode?.();
   if (document.body.classList.contains('inspector-open')) setInspector(false);
   lastDetectedArtifact = null;
@@ -1646,6 +1651,7 @@ async function startConversation(raw, message = raw.trim()) {
     return;
   }
   const version = selectionVersion;
+  welcomeRequested = true;
   messageBusyTasks.add('welcome');
   composerErrors.delete('welcome');
   saveComposerDraft('welcome', '');

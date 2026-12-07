@@ -5,7 +5,7 @@ import path from 'node:path';
 import { checkProviderPrivacyAllowed, DEFAULT_PRIVACY_SETTINGS } from './privacy.mjs';
 import { evaluatePermission, HARD_DENY_SHELL_RULES } from './permissions.mjs';
 import { runLifecycleHooks } from './hooks.mjs';
-import { scoreOverseerSuitability } from './overseer.mjs';
+import { judgePermissionRisk, scoreOverseerSuitability } from './overseer.mjs';
 import { buildStarterRoster, runExternalHarnessSubagent } from './conclave-roster.mjs';
 import { TOOLS, validateTool } from './tool-schema.mjs';
 import { MAX_TEXT_FILE_BYTES, scopedPath, snapshotWorkspace, sha256, readBoundedFile, applyPatchText } from './broker.mjs';
@@ -1251,8 +1251,31 @@ export async function driveSubagentSession(session, {
             : (freshParent?.permissionRules || []);
           const isIsolatedWorktreeWrite = session.mode === 'worktree' && SUBAGENT_WORKTREE_WRITE_TOOLS.has(tc.name);
           const perm = evaluatePermission(effectiveRules, tc.name, tc.args || {});
-          if (perm.action === 'deny' || (perm.action !== 'allow' && !isIsolatedWorktreeWrite)) {
-            return { tc, toolRes: { ok: false, error: { code: 'PERMISSION_DENIED', message: `Denied by permission policy (${perm.action}${perm.reason ? `: ${perm.reason}` : ''}).` } } };
+          let subEffectiveAction = perm.action;
+          let subEffectiveReason = perm.reason || perm.rule?.reason || '';
+          if (subEffectiveAction === 'auto' && !isIsolatedWorktreeWrite) {
+            const overseer = typeof runtime?._resolveOverseer === 'function' ? runtime._resolveOverseer() : null;
+            if (!overseer) {
+              subEffectiveAction = 'ask';
+              subEffectiveReason = 'AI Screened mode requires Overseer to be enabled in Settings → Autonomy & Tuning';
+            } else {
+              const verdict = await judgePermissionRisk({
+                provider: overseer.provider,
+                backupProviders: overseer.backupProviders,
+                toolName: tc.name,
+                args: tc.args || {},
+                target: perm.target,
+                objective: freshParent?.objective || session.prompt || '',
+                customInstructions: overseer.settings.customInstructions,
+                ...(typeof runtime?.outboundOptions === 'function' ? runtime.outboundOptions() : {}),
+                signal: activeSignal
+              });
+              subEffectiveAction = verdict.decision;
+              subEffectiveReason = verdict.reason || subEffectiveReason;
+            }
+          }
+          if (subEffectiveAction === 'deny' || (subEffectiveAction !== 'allow' && !isIsolatedWorktreeWrite)) {
+            return { tc, toolRes: { ok: false, error: { code: 'PERMISSION_DENIED', message: `Denied by permission policy (${subEffectiveAction}${subEffectiveReason ? `: ${subEffectiveReason}` : ''}).` } } };
           }
           const preHook = await runLifecycleHooks('PreToolUse', freshParent || parentTask, tc.name, tc.args || {}, { signal: activeSignal });
           if (preHook.blocked) {
