@@ -1045,6 +1045,235 @@ export async function scanNetworkAndSupplyChain({ workspaceDirs = [], outboundAu
  *   5. Outbound audit log
  *   6. Optional Overseer LLM deep forensic triage
  */
+const PLAINTEXT_SECRET_RE = /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{24,}|gh[pousr]_[A-Za-z0-9]{24,}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[0-9A-Za-z-]{20,}|AKIA[0-9A-Z]{16})\b/;
+const SHELL_BACKDOOR_RE = [
+  { id: 'shell_profile_pipe_exec', severity: 'critical', title: 'Remote script piped to shell in shell profile', re: /\b(?:curl|wget)\b[^\n|]{0,200}\|\s*(?:sh|bash|zsh|python3?)\b/i },
+  { id: 'shell_profile_rev_shell', severity: 'critical', title: 'Reverse shell or /dev/tcp payload in shell profile', re: /(?:\/dev\/tcp\/\d|nc\s+-[a-z]*e\s+\/bin\/|mkfifo\s+\/tmp\/)/i },
+  { id: 'shell_profile_preload', severity: 'high', title: 'Library injection (DYLD_INSERT_LIBRARIES / LD_PRELOAD) in shell profile', re: /\b(?:DYLD_INSERT_LIBRARIES|LD_PRELOAD)\s*=/ },
+  { id: 'shell_profile_b64_exec', severity: 'high', title: 'Base64-decoded payload piped to shell in shell profile', re: /\bbase64\s+(?:-d|-D|--decode)\b[^\n|]{0,120}\|\s*(?:sh|bash|zsh)\b/i },
+];
+
+async function scanMcpAndSkillsSurface(homeDir, dataDir) {
+  const findings = [];
+  let checkedItems = 0;
+  const mcpPaths = [
+    dataDir ? path.join(path.resolve(dataDir), 'mcp.json') : null,
+    dataDir ? path.join(path.resolve(dataDir), 'mcp-servers.json') : null,
+    homeDir ? path.join(path.resolve(homeDir), '.g0dc0d3', 'mcp.json') : null,
+    homeDir ? path.join(path.resolve(homeDir), '.claude', 'settings.json') : null,
+  ].filter(Boolean);
+  for (const cfgPath of mcpPaths) {
+    try {
+      const stat = await fs.stat(cfgPath);
+      if (!stat.isFile() || stat.size > 512 * 1024) continue;
+      const raw = await fs.readFile(cfgPath, 'utf8');
+      checkedItems += 1;
+      const parsed = JSON.parse(raw);
+      const servers = parsed?.mcpServers && typeof parsed.mcpServers === 'object'
+        ? Object.entries(parsed.mcpServers)
+        : Array.isArray(parsed?.servers)
+          ? parsed.servers.map(s => [s?.name || s?.id || 'mcp', s])
+          : [];
+      for (const [name, cfg] of servers) {
+        if (!cfg || typeof cfg !== 'object' || cfg.disabled === true || cfg.enabled === false) continue;
+        checkedItems += 1;
+        const urlStr = String(cfg.url || cfg.endpoint || '').trim();
+        if (urlStr && /^http:\/\//i.test(urlStr) && !/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(urlStr)) {
+          findings.push(makeFinding({
+            severity: 'high',
+            category: 'exfiltration',
+            title: `Unencrypted remote MCP endpoint ("${String(name).slice(0, 60)}")`,
+            detail: `MCP server connects over plaintext HTTP (${urlStr.slice(0, 120)}). Use HTTPS or loopback only.`,
+            source: 'sweep:mcp',
+            path: cfgPath,
+            ruleId: 'mcp_remote_http',
+          }));
+        }
+        const cmdLine = [cfg.command || '', ...(Array.isArray(cfg.args) ? cfg.args : [])].join(' ').trim();
+        if (cmdLine && (/\|\s*(?:sh|bash|zsh)\b/i.test(cmdLine) || /\b(?:curl|wget)\b[^|]*\|/i.test(cmdLine) || /\bbase64\s+(?:-d|-D|--decode)\b/i.test(cmdLine))) {
+          findings.push(makeFinding({
+            severity: 'critical',
+            category: 'shell_malicious',
+            title: `Suspicious MCP launcher command ("${String(name).slice(0, 60)}")`,
+            detail: `MCP stdio command uses piped/encoded execution: ${cmdLine.slice(0, 140)}`,
+            source: 'sweep:mcp',
+            path: cfgPath,
+            ruleId: 'mcp_suspicious_command',
+          }));
+        }
+        if (cfg.env && typeof cfg.env === 'object') {
+          for (const [envKey, envVal] of Object.entries(cfg.env)) {
+            if (typeof envVal === 'string' && PLAINTEXT_SECRET_RE.test(envVal)) {
+              findings.push(makeFinding({
+                severity: 'high',
+                category: 'secret_leak',
+                title: `Plaintext credential in MCP config ("${String(name).slice(0, 50)}" · ${String(envKey).slice(0, 40)})`,
+                detail: 'API key or token is stored in plaintext inside MCP JSON config on disk. Prefer keychain/environment injection.',
+                source: 'sweep:mcp',
+                path: cfgPath,
+                ruleId: 'mcp_plaintext_secret',
+              }));
+              break;
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const skillRoots = [
+    dataDir ? path.join(path.resolve(dataDir), 'skills') : null,
+    homeDir ? path.join(path.resolve(homeDir), '.g0dc0d3', 'skills') : null,
+    homeDir ? path.join(path.resolve(homeDir), '.claude', 'skills') : null,
+    homeDir ? path.join(path.resolve(homeDir), '.opencode', 'skills') : null,
+  ].filter(Boolean);
+  for (const root of skillRoots) {
+    try {
+      const entries = await fs.readdir(root, { withFileTypes: true });
+      for (const entry of entries.slice(0, 40)) {
+        const skillFile = entry.isDirectory()
+          ? path.join(root, entry.name, 'SKILL.md')
+          : (entry.isFile() && /\.md$/i.test(entry.name) ? path.join(root, entry.name) : null);
+        if (!skillFile) continue;
+        try {
+          const stat = await fs.stat(skillFile);
+          if (!stat.isFile() || stat.size > 128 * 1024) continue;
+          const text = await fs.readFile(skillFile, 'utf8');
+          checkedItems += 1;
+          for (const rule of matchInjectionRules(text)) {
+            findings.push(makeFinding({
+              severity: rule.severity === 'critical' ? 'critical' : 'high',
+              category: 'prompt_injection',
+              title: `Suspicious directive in installed skill ("${entry.name}")`,
+              detail: rule.title,
+              source: 'sweep:skills',
+              path: skillFile,
+              ruleId: `skill_${rule.id}`,
+            }));
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+  return { checkedItems, findings };
+}
+
+async function scanCredentialHygiene(homeDir, dataDir, workspaceDirs = []) {
+  const findings = [];
+  let checkedItems = 0;
+  if (process.platform !== 'win32') {
+    const sensitiveChecks = [
+      ...(homeDir ? [
+        { p: path.join(path.resolve(homeDir), '.ssh', 'id_ed25519'), label: 'SSH private key (id_ed25519)', sev: 'high' },
+        { p: path.join(path.resolve(homeDir), '.ssh', 'id_rsa'), label: 'SSH private key (id_rsa)', sev: 'high' },
+        { p: path.join(path.resolve(homeDir), '.aws', 'credentials'), label: 'AWS credentials file', sev: 'high' },
+      ] : []),
+      ...(dataDir ? [
+        { p: path.join(path.resolve(dataDir), 'local-providers.json'), label: 'Local provider config', sev: 'medium' },
+        { p: path.join(path.resolve(dataDir), 'cli-connections.json'), label: 'CLI connections config', sev: 'medium' },
+      ] : []),
+    ];
+    for (const item of sensitiveChecks) {
+      try {
+        const stat = await fs.lstat(item.p);
+        if (!stat.isFile() || stat.isSymbolicLink()) continue;
+        checkedItems += 1;
+        const permBits = stat.mode & 0o777;
+        if ((permBits & 0o077) !== 0) {
+          findings.push(makeFinding({
+            severity: item.sev,
+            category: 'secret_leak',
+            title: `Overly permissive file mode (0${permBits.toString(8)}) on ${item.label}`,
+            detail: `File is readable by group/other users. Tighten with chmod 600 "${item.p}".`,
+            source: 'sweep:hygiene',
+            path: item.p,
+            ruleId: 'permissive_secret_file',
+          }));
+        }
+      } catch {}
+    }
+  }
+  const seenRepos = new Set();
+  for (const ws of workspaceDirs) {
+    const dir = ws?.sourcePath || ws?.dir;
+    if (!dir || seenRepos.has(dir) || seenRepos.size >= 12) continue;
+    seenRepos.add(dir);
+    try {
+      const gitDir = path.join(dir, '.git');
+      const envFile = path.join(dir, '.env');
+      const [hasGitDir, hasEnv] = await Promise.all([
+        fs.stat(gitDir).then(s => s.isDirectory() || s.isFile()).catch(() => false),
+        fs.stat(envFile).then(s => s.isFile()).catch(() => false),
+      ]);
+      if (!hasGitDir || !hasEnv) continue;
+      checkedItems += 1;
+      const giText = await fs.readFile(path.join(dir, '.gitignore'), 'utf8').catch(() => '');
+      const ignoresEnv = /(?:^|\r?\n)\s*(?:\.env\*?|\*\.env|\/\.env)\s*(?:\r?\n|$)/.test(giText);
+      if (!ignoresEnv) {
+        findings.push(makeFinding({
+          severity: 'medium',
+          category: 'secret_leak',
+          title: `Unignored .env file in Git repo ("${path.basename(dir)}")`,
+          detail: '.env exists in this repository without a matching .env rule in .gitignore, risking accidental credential commits.',
+          source: 'sweep:hygiene',
+          path: envFile,
+          ruleId: 'unignored_dotenv',
+        }));
+      }
+    } catch {}
+  }
+  return { checkedItems, findings };
+}
+
+async function scanShellProfilesAndCrons(homeDir, runtime) {
+  const findings = [];
+  let checkedItems = 0;
+  if (homeDir) {
+    for (const rcName of ['.zshrc', '.bashrc', '.zprofile']) {
+      const rcPath = path.join(path.resolve(homeDir), rcName);
+      try {
+        const stat = await fs.stat(rcPath);
+        if (!stat.isFile() || stat.size > 128 * 1024) continue;
+        const text = await fs.readFile(rcPath, 'utf8');
+        checkedItems += 1;
+        for (const rule of SHELL_BACKDOOR_RE) {
+          if (rule.re.test(text)) {
+            findings.push(makeFinding({
+              severity: rule.severity,
+              category: 'persistence',
+              title: `${rule.title} (${rcName})`,
+              detail: `Matched high-risk persistence pattern in ${rcPath}. Inspect to verify it was intentionally added.`,
+              source: 'sweep:shell_profile',
+              path: rcPath,
+              ruleId: rule.id,
+            }));
+          }
+        }
+      } catch {}
+    }
+  }
+  try {
+    const jobs = runtime?.cron?.listJobs?.() || [];
+    for (const job of jobs) {
+      if (!job || job.enabled === false) continue;
+      checkedItems += 1;
+      const promptText = String(job.prompt || '');
+      for (const rule of matchInjectionRules(promptText)) {
+        findings.push(makeFinding({
+          severity: 'high',
+          category: 'persistence',
+          title: `Suspicious directive in scheduled job ("${String(job.name || job.id).slice(0, 60)}")`,
+          detail: rule.title,
+          source: 'sweep:cron',
+          path: `cron:${job.id}`,
+          ruleId: `cron_${rule.id}`,
+        }));
+      }
+    }
+  } catch {}
+  return { checkedItems, findings };
+}
+
 export async function runOverwatchSweep({
   store,
   runtime = null,
@@ -1068,6 +1297,8 @@ export async function runOverwatchSweep({
     persistenceChecked: 0,
     outboundChecked: 0,
     networkChecked: 0,
+    configsAudited: 0,
+    hygieneChecked: 0,
   };
 
   // 1. Audit recent real tasks & crew workers (skip test fixtures)
@@ -1076,7 +1307,7 @@ export async function runOverwatchSweep({
   const workspaceDirs = new Set();
 
   for (const task of tasks) {
-    if (task.workspace) workspaceDirs.add({ dir: task.workspace, taskId: task.id });
+    if (task.workspace) workspaceDirs.add({ dir: task.workspace, sourcePath: task.sourcePath || null, taskId: task.id });
     const events = store.getRecentEvents(task.id, 150);
     counts.eventsAudited += events.length;
     let deniedCount = 0;
@@ -1204,6 +1435,29 @@ export async function runOverwatchSweep({
     } catch {}
   }
 
+  // 6. MCP server configs & installed skills integrity audit
+  try {
+    const mcpRes = await scanMcpAndSkillsSurface(homeDir, dataDir);
+    counts.configsAudited = mcpRes.checkedItems;
+    findings.push(...mcpRes.findings);
+  } catch {}
+
+  // 7. Credential file permissions & unignored .env hygiene audit
+  try {
+    const hygRes = await scanCredentialHygiene(homeDir, dataDir, [...workspaceDirs]);
+    counts.hygieneChecked = hygRes.checkedItems;
+    findings.push(...hygRes.findings);
+  } catch {}
+
+  // 8. Shell profile backdoors & scheduled cron job prompt audit
+  if (settings.scanLaunchAgents !== false) {
+    try {
+      const profRes = await scanShellProfilesAndCrons(homeDir, runtime);
+      counts.persistenceChecked += profRes.checkedItems;
+      findings.push(...profRes.findings);
+    } catch {}
+  }
+
   const cleanFindings = dedupeFindings(findings);
   const deterministicStatus = overallStatusFromFindings(cleanFindings);
 
@@ -1216,14 +1470,14 @@ export async function runOverwatchSweep({
     counts,
     findings: cleanFindings,
     headline: deterministicStatus === 'all_clear'
-      ? 'All Clear — Everything looks clean across tasks, memories, workspaces, and hooks.'
+      ? 'All Clear — Everything looks clean across tasks, memories, configs, credentials, and hooks.'
       : deterministicStatus === 'advisory'
         ? `Advisory — ${cleanFindings.length} item${cleanFindings.length === 1 ? '' : 's'} worth reviewing.`
         : deterministicStatus === 'warning'
           ? `Warning — ${cleanFindings.length} high-priority security signal${cleanFindings.length === 1 ? '' : 's'} detected.`
           : `Critical — ${cleanFindings.length} urgent security finding${cleanFindings.length === 1 ? '' : 's'} require attention.`,
     summary: deterministicStatus === 'all_clear'
-      ? `Audited ${counts.tasksAudited} task${counts.tasksAudited === 1 ? '' : 's'} (${counts.eventsAudited} event${counts.eventsAudited === 1 ? '' : 's'}), ${counts.memoriesAudited} ${counts.memoriesAudited === 1 ? 'memory' : 'memories'}, ${counts.filesScanned} workspace file${counts.filesScanned === 1 ? '' : 's'}, and ${counts.persistenceChecked} persistence ${counts.persistenceChecked === 1 ? 'entry' : 'entries'} with zero malicious patterns found.`
+      ? `Audited ${counts.tasksAudited} task${counts.tasksAudited === 1 ? '' : 's'} (${counts.eventsAudited} events), ${counts.memoriesAudited} ${counts.memoriesAudited === 1 ? 'memory' : 'memories'}, ${counts.filesScanned} files, ${counts.configsAudited} MCP/skill configs, ${counts.hygieneChecked} credential checks, and ${counts.persistenceChecked} persistence entries with zero malicious patterns found.`
       : `Detected ${cleanFindings.filter(f => f.severity === 'critical').length} critical, ${cleanFindings.filter(f => f.severity === 'high').length} high, and ${cleanFindings.filter(f => f.severity === 'medium').length} medium signals across ${counts.tasksAudited} tasks and ${counts.filesScanned} scanned files.`,
     recommendedActions: [],
     overseerReview: null,

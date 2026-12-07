@@ -101,6 +101,8 @@ const composerDraftTimes = new Map();
 let draftStorageAvailable = true;
 let draftPlanMode = false;
 let planModeBusy = false;
+let draftContextMode = 'unified';
+let contextModeBusy = false;
 const EFFORT_META = Object.freeze({
   fast: { label: 'Fast', icon: '○', desc: 'Instant replies · OAI reasoning low · Gemini thinking low' },
   medium: { label: 'Medium', icon: '◔', desc: 'Balanced speed & planning · OAI medium · Gemini medium (default)' },
@@ -955,6 +957,7 @@ function renderComposer() {
   renderAutopilotBanner(task);
   renderPlanModeControl(task, loading || !online);
   renderEffortControl(task, loading || !online);
+  renderContextModeControl(task, loading || !online);
   const optToggle = $('#composer-options-toggle');
   if (optToggle) {
     const ultraOn = $('#composer-ultra')?.getAttribute('aria-checked') === 'true';
@@ -1019,11 +1022,11 @@ function renderRecoveryControl(task, loading = false) {
     ? 'off'
     : (racing ? 'manual_arena' : (routerMode === 'auto_route' || routerMode === 'auto_arena' ? routerMode : 'off'));
   const raceLabel = activeUltraForm === 'auto_route'
-    ? '✦ Auto-Route'
+    ? 'Auto-Route'
     : activeUltraForm === 'auto_arena'
-      ? `⚡ Conclave ${arenaN}×`
+      ? `Conclave ${arenaN}×`
       : activeUltraForm === 'manual_arena'
-        ? `◈ Custom ${arenaN}×`
+        ? `Custom ${arenaN}×`
         : 'Ultra-Plinian';
   const raceLabelEl = $('#composer-race-label');
   if (raceLabelEl) raceLabelEl.textContent = raceLabel;
@@ -1047,12 +1050,12 @@ function renderRecoveryControl(task, loading = false) {
       let leftHtml = '';
       let rightHtml = '';
       if (activeUltraForm === 'auto_route') {
-        leftHtml = '<span class="ultra-strip-sigil" aria-hidden="true">✦</span><span class="ultra-strip-title">ULTRA-PLINIAN</span><span class="ultra-strip-sep" aria-hidden="true">·</span><span class="ultra-strip-mode">Auto-Route</span>';
+        leftHtml = '<span class="ultra-strip-title">ULTRA-PLINIAN</span><span class="ultra-strip-sep" aria-hidden="true">·</span><span class="ultra-strip-mode">Auto-Route</span>';
         rightHtml = `${metaBadge}<span class="ultra-strip-detail">Live Elo routing</span>`;
       } else if (activeUltraForm === 'auto_arena') {
         const pips = Array.from({ length: arenaN }, () => '<span class="ultra-pip" aria-hidden="true"></span>').join('');
-        leftHtml = `<span class="ultra-strip-sigil" aria-hidden="true">⚡</span><span class="ultra-strip-title">ULTRA-PLINIAN</span><span class="ultra-strip-sep" aria-hidden="true">·</span><span class="ultra-strip-mode">${arenaN}× Conclave Race</span>`;
-        rightHtml = `${metaBadge}<span class="ultra-strip-pips" aria-hidden="true">${pips}<span class="ultra-strip-arrow">→</span><span class="ultra-strip-judge">◈ Judge</span></span>`;
+        leftHtml = `<span class="ultra-strip-title">ULTRA-PLINIAN</span><span class="ultra-strip-sep" aria-hidden="true">·</span><span class="ultra-strip-mode">${arenaN}× Conclave Race</span>`;
+        rightHtml = `${metaBadge}<span class="ultra-strip-pips" aria-hidden="true">${pips}<span class="ultra-strip-arrow">→</span><span class="ultra-strip-judge">Judge</span></span>`;
       } else {
         const writerIds = Array.isArray(racing?.models) ? racing.models : [];
         const icons = writerIds.slice(0, 4).map(id => {
@@ -1127,6 +1130,65 @@ function renderPlanModeControl(task, loading = false) {
       : enabled
         ? 'Plan Mode active (read-only research & planning). Click or type /build to allow edits.'
         : 'Build Mode active. Click or type /plan for read-only planning.';
+}
+
+function renderContextModeControl(task, loading = false) {
+  const button = $('#composer-context-mode');
+  if (!button) return;
+  const globalEphemeral = Boolean(state.privacy?.settings?.ephemeralSession);
+  const mode = globalEphemeral ? 'clean' : (task ? (task.contextMode || 'unified') : draftContextMode);
+  const unified = mode !== 'clean';
+  const active = task && (ACTIVE.has(task.status) || task.draining);
+  const cancelled = Boolean(task && task.status === 'cancelled');
+  button.setAttribute('aria-checked', String(unified));
+  button.classList.toggle('is-clean-slate', !unified);
+  button.classList.toggle('enabled', unified);
+  button.disabled = loading || contextModeBusy || globalEphemeral || Boolean(active) || isCrewBusy(task) || cancelled;
+  button.title = globalEphemeral
+    ? 'Global Ephemeral Session is enabled in Settings → Privacy (zero memory across all chats).'
+    : active
+      ? 'Wait for the current turn to finish before changing context mode.'
+      : unified
+        ? 'Unified Context ON — includes saved memory, preferences, active projects & recent chat history. Click for Clean Slate (zero context).'
+        : 'Clean Slate ON — zero memory, zero past history, no auto-learning. Ideal for clean model testing & red-teaming. Click to enable Unified Context.';
+  setText('#composer-context-label', globalEphemeral ? 'Clean (Global)' : (unified ? 'Memory' : 'Clean slate'));
+}
+
+async function toggleContextMode(task = null) {
+  if (contextModeBusy) return;
+  if (state.privacy?.settings?.ephemeralSession) {
+    toast('Global Ephemeral Session is on in Settings → Privacy.');
+    return;
+  }
+  const currentMode = task ? (task.contextMode || 'unified') : draftContextMode;
+  const nextMode = currentMode === 'clean' ? 'unified' : 'clean';
+  if (!task) {
+    draftContextMode = nextMode;
+    renderContextModeControl(null, false);
+    toast(nextMode === 'clean'
+      ? 'Clean Slate ON — zero memory, zero past history, no auto-learning.'
+      : 'Unified Context ON — includes memory, active projects & recent chats.');
+    return;
+  }
+  contextModeBusy = true;
+  renderContextModeControl(task, false);
+  try {
+    const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/context-mode`, {
+      method: 'POST',
+      body: JSON.stringify({ mode: nextMode }),
+    });
+    if (selectedData && res.task && selectedData.task?.id === task.id) {
+      renderSelected({ ...selectedData, task: res.task }, true);
+    }
+    toast(nextMode === 'clean'
+      ? 'Switched to Clean Slate — zero memory or cross-chat context on next turn.'
+      : 'Switched to Unified Context — memory and workspace context enabled.');
+  } catch (err) {
+    toast(err?.message || 'Could not change context mode.');
+  } finally {
+    contextModeBusy = false;
+    renderContextModeControl(selectedData?.task || null, false);
+  }
 }
 
 function activeEffort(task) {

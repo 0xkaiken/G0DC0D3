@@ -834,8 +834,9 @@ export class Broker {
       return this.store.searchEvents(taskId, call.args);
     }
     if (call.name === 'memory.search') {
-      if (outbound?.privacy?.ephemeralSession) {
-        return { ok: false, error: { code: 'EPHEMERAL_SESSION', message: 'Ephemeral / Burn Bag mode is active — cross-session memory search is paused.' } };
+      if (outbound?.privacy?.ephemeralSession || task?.contextMode === 'clean') {
+        const isClean = task?.contextMode === 'clean' && !outbound?.privacy?.ephemeralSession;
+        return { ok: false, error: { code: isClean ? 'CLEAN_SLATE' : 'EPHEMERAL_SESSION', message: isClean ? 'Clean Slate mode is active — cross-session memory search is disabled for this conversation.' : 'Ephemeral / Burn Bag mode is active — cross-session memory search is paused.' } };
       }
       const requestedScope = call.args.scope || 'all';
       const projectScope = `project:${task.sourcePath || task.workspace}`;
@@ -1463,8 +1464,9 @@ export class Broker {
         }
       } else if (call.name === 'memory.save') {
         this.assertCurrent(taskId, epoch, signal);
-        if (outbound?.privacy?.ephemeralSession) {
-          result = { ok: false, error: { code: 'EPHEMERAL_SESSION', message: 'Ephemeral / Burn Bag mode is active — cross-session memory writes are paused.' } };
+        if (outbound?.privacy?.ephemeralSession || task?.contextMode === 'clean') {
+          const isClean = task?.contextMode === 'clean' && !outbound?.privacy?.ephemeralSession;
+          result = { ok: false, error: { code: isClean ? 'CLEAN_SLATE' : 'EPHEMERAL_SESSION', message: isClean ? 'Clean Slate mode is active — cross-session memory writes are disabled for this conversation.' : 'Ephemeral / Burn Bag mode is active — cross-session memory writes are paused.' } };
         } else {
           const resolvedScope = call.args.scope === 'project' ? `project:${task.sourcePath || task.workspace}` : 'global';
           result = this.memory.saveMemory({
@@ -1479,8 +1481,9 @@ export class Broker {
         }
       } else if (call.name === 'memory.delete') {
         this.assertCurrent(taskId, epoch, signal);
-        if (outbound?.privacy?.ephemeralSession) {
-          result = { ok: false, error: { code: 'EPHEMERAL_SESSION', message: 'Ephemeral / Burn Bag mode is active — cross-session memory deletions are paused.' } };
+        if (outbound?.privacy?.ephemeralSession || task?.contextMode === 'clean') {
+          const isClean = task?.contextMode === 'clean' && !outbound?.privacy?.ephemeralSession;
+          result = { ok: false, error: { code: isClean ? 'CLEAN_SLATE' : 'EPHEMERAL_SESSION', message: isClean ? 'Clean Slate mode is active — cross-session memory deletions are disabled for this conversation.' : 'Ephemeral / Burn Bag mode is active — cross-session memory deletions are paused.' } };
         } else {
           result = this.memory.deleteMemory(call.args.id);
         }

@@ -1386,9 +1386,11 @@ function formatScheduleTime(iso) {
 function populateScheduleProviderSelect(selectedValue = undefined) {
   const sel = $('#sched-provider');
   if (!sel) return;
-  const live = (state.providers || []).filter(p => p.kind !== 'scripted' && p.available !== false);
+  const live = typeof window.getOrderedChatModels === 'function'
+    ? window.getOrderedChatModels({ includeCatalog: false })
+    : (state.providers || []).filter(p => p.kind !== 'scripted' && p.available !== false);
   const current = selectedValue !== undefined ? selectedValue : (sel.value || '');
-  const opts = ['<option value="">Auto (Ultra-Plinian)</option>'];
+  const opts = [`<option value="">Auto (Default${live[0] ? `: ${escapeHTML(live[0].label || live[0].id)}` : ''})</option>`];
   for (const p of live) {
     opts.push(`<option value="${escapeHTML(p.id)}" ${p.id === current ? 'selected' : ''}>${escapeHTML(p.label || p.id)}</option>`);
   }

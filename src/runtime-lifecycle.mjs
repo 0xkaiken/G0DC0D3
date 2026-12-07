@@ -169,6 +169,7 @@ export class RuntimeLifecycleMixin {
         checks: structuredClone(source.checks || []),
         persona: source.persona,
         effort: source.effort || 'medium',
+        contextMode: source.contextMode || 'unified',
         generation: structuredClone(source.generation || {}),
         answerRace: structuredClone(source.answerRace || null),
         planMode: Boolean(source.planMode),
@@ -485,6 +486,20 @@ export class RuntimeLifecycleMixin {
       if (current.blocker?.code === 'PLAN_READY' && !enabled) current.blocker = null;
       return current;
     }, 'task.plan_mode', { planMode: enabled, source: 'owner' });
+  }
+  setContextMode(id, mode) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    const normalized = String(mode || '').trim().toLowerCase();
+    if (normalized !== 'unified' && normalized !== 'clean') {
+      throw fault('INVALID_TASK', 'contextMode must be "unified" or "clean".');
+    }
+    const task = this._assertOwnerSettingsIdle(id);
+    if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot change context mode.');
+    return this.store.updateTask(id, current => {
+      current.contextMode = normalized;
+      current.epoch += 1;
+      return current;
+    }, 'task.context_mode', { contextMode: normalized, source: 'owner' });
   }
   async listCheckpoints(id, { limit = 25 } = {}) {
     const task = this.getTask(id);
@@ -987,10 +1002,11 @@ export class RuntimeLifecycleMixin {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     this.crew.assertIdle(id);
     const task = this.getTask(id);
-    if (this.broker.locks.has(id)) throw fault('RUN_DRAINING', 'Workspace work is still settling; retry provider selection shortly.');
     const isActive = active.has(task.status) || this.runs.has(id);
+    if (!isActive && this.broker.locks.has(id)) throw fault('RUN_DRAINING', 'Workspace work is still settling; retry provider selection shortly.');
     const answered = task.workspaceKind === 'conversation' && task.status === 'completed' && ['answered', 'imported'].includes(task.completionKind);
-    if (!isActive && !answered && !['queued', 'paused', 'blocked', 'waiting_input', 'paused_budget', 'failed'].includes(task.status)) throw fault('TASK_TERMINAL', 'Providers can only change on an unfinished, idle task or an answered conversation.');
+    const completedCoding = task.status === 'completed' && !answered;
+    if (!isActive && !answered && !completedCoding && !['queued', 'paused', 'blocked', 'waiting_input', 'paused_budget', 'failed'].includes(task.status)) throw fault('TASK_TERMINAL', 'Providers can only change on an unfinished, idle task or a completed conversation.');
     this.validateCatalogRoute(providerIds, task.workspaceKind);
     if (!Array.isArray(providerIds) || providerIds.length < 1 || providerIds.length > 10 || providerIds.some(providerId => typeof providerId !== 'string' || !this.selectedProvider(providerId, task.workspaceKind))) throw fault('INVALID_PROVIDER', 'Select 1–10 configured provider IDs.');
     if (task.workspaceKind === 'conversation' && providerIds.some(providerId => { const provider = this.selectedProvider(providerId, task.workspaceKind); return !provider.kind || provider.kind === 'scripted' || provider.available === false; })) throw fault('LIVE_PROVIDER_REQUIRED', 'Conversations require configured live models.');
@@ -998,7 +1014,7 @@ export class RuntimeLifecycleMixin {
     const selectedProviders = selected.map(pid => this.selectedProvider(pid, task.workspaceKind)).filter(Boolean);
     const sanitizedGen = sanitizeParametersForProviders(selectedProviders, task.generation || {});
     const genChanged = sanitizedGen.deactivated.length > 0 || sanitizedGen.adjusted.length > 0;
-    if (isActive) {
+    if (isActive || completedCoding) {
       const sameAsCurrent = selected[0] === task.providerId
         && Array.isArray(task.providers)
         && selected.length === task.providers.length

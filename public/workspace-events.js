@@ -1343,6 +1343,7 @@ $('#project-new-task').addEventListener('click',()=>{ $('#project-dialog').close
 $('#project-dialog').addEventListener('close',()=>$('#composer-project').focus());
 $('#composer-permissions').addEventListener('click',()=>openSettings('tools'));
 $('#composer-plan-mode')?.addEventListener('click',()=>togglePlanMode(selectedData?.task || null));
+$('#composer-context-mode')?.addEventListener('click',()=>toggleContextMode(selectedData?.task || null));
 $('#plan-approve-build')?.addEventListener('click',()=>approvePlanAndBuild(selectedData?.task || null));
 $('#plan-keep-refining')?.addEventListener('click',()=>{
   const task = selectedData?.task;

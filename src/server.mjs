@@ -175,13 +175,13 @@ function publicTask(task,runtime) {
     draining,
   });
   const boundary = runtime ? runtime.getTaskBoundary(task.id) : null;
-  return {...rest,workspaceMode:rest.workspaceMode||'copy',extraDirectories:Array.isArray(rest.extraDirectories)?rest.extraDirectories:[],boundary,pendingApproval:rest.pendingApproval||null,pendingQuestion:rest.pendingQuestion||null,timers:Array.isArray(rest.timers)?rest.timers:[],permissionRules:rest.permissionRules??null,todos:Array.isArray(rest.todos)?rest.todos:[],outcome:outcomeFor(task,runtime),statusView,completionLedger:statusView.completionLedger,crewBusy:Boolean(runtime?.crew.busy(task.id)),sourceBusy:Boolean(runtime?.sourceChanges.busy(task.id)),draining};
+  return {...rest,contextMode:rest.contextMode||'unified',workspaceMode:rest.workspaceMode||'copy',extraDirectories:Array.isArray(rest.extraDirectories)?rest.extraDirectories:[],boundary,pendingApproval:rest.pendingApproval||null,pendingQuestion:rest.pendingQuestion||null,timers:Array.isArray(rest.timers)?rest.timers:[],permissionRules:rest.permissionRules??null,todos:Array.isArray(rest.todos)?rest.todos:[],outcome:outcomeFor(task,runtime),statusView,completionLedger:statusView.completionLedger,crewBusy:Boolean(runtime?.crew.busy(task.id)),sourceBusy:Boolean(runtime?.sourceChanges.busy(task.id)),draining};
 }
 function taskSummary(task,runtime) {
-  const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,lastMessageAt,completionKind,fixtureId,sourcePath,workspaceKind,workspaceMode,extraDirectories,planMode,parentTaskId,version,eventSeq,importedFrom,codeWorkspace}=task;
+  const {id,title,objective,status,providerId,providers,pendingProviders,calls,recoveries,createdAt,updatedAt,lastMessageAt,completionKind,fixtureId,sourcePath,workspaceKind,workspaceMode,extraDirectories,planMode,contextMode,parentTaskId,version,eventSeq,importedFrom,codeWorkspace}=task;
   const cw = codeWorkspace ? { id: codeWorkspace.id || null, repository: codeWorkspace.repository || null, branch: codeWorkspace.branch || null } : null;
   const draining = !['running','recovering','verifying'].includes(status) && Boolean(runtime?.runs.has(id) || runtime?.broker.locks.has(id));
-  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,lastMessageAt:lastMessageAt||updatedAt||createdAt,completionKind,fixtureId,sourcePath,workspaceKind,workspaceMode:workspaceMode||'copy',extraDirectoryCount:Array.isArray(extraDirectories)?extraDirectories.length:0,codeWorkspace:cw,draining,planMode:Boolean(planMode),parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,importedFrom:importedFrom||null,autopilot:summarizeAutopilot(task.autopilot),outcome:outcomeFor(task,runtime)};
+  return {id,title,objective,status,providerId,providers,pendingProviders:Array.isArray(pendingProviders)&&pendingProviders.length?pendingProviders:null,calls,recoveries,createdAt,updatedAt,lastMessageAt:lastMessageAt||updatedAt||createdAt,completionKind,fixtureId,sourcePath,workspaceKind,workspaceMode:workspaceMode||'copy',extraDirectoryCount:Array.isArray(extraDirectories)?extraDirectories.length:0,codeWorkspace:cw,draining,planMode:Boolean(planMode),contextMode:contextMode||'unified',parentTaskId:parentTaskId||null,version:Number(version)||0,eventSeq:Number(eventSeq)||0,pendingApproval:Boolean(task.pendingApproval),pendingApprovalTool:task.pendingApproval?.tool||null,pendingApprovalId:task.pendingApproval?.id||null,todoCount:Array.isArray(task.todos)?task.todos.length:0,importedFrom:importedFrom||null,autopilot:summarizeAutopilot(task.autopilot),outcome:outcomeFor(task,runtime)};
 }
 const DISPLAY_TEXT_KEYS = new Set(['text', 'message', 'thinking']);
 function displayValue(value, depth = 0, key = '') {
@@ -1041,7 +1041,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           return send(res, 200, runtime.broker.browser.getStatus(taskId));
         }
       }
-      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|outbound-request|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|compact|checkpoints|permissions|approval|question|timers|timers-cancel|reconcile|todos-clear|fork|transcript|commit|title|retitle|file|autopilot|boundary|workspace-grants))?$/);
+      const match=url.pathname.match(/^\/api\/tasks\/([^/]+)(?:\/(run|pause|resume|cancel|accept|report-refusal|overseer-consult|save-skill|visualize|visualizer|visualizer-telemetry|policy|providers|answer-race|race-crown|message|export|patch|execution|checks|persona|effort|prompt|outbound-request|apply-preview|apply-source|inspect-apply|undo-apply|source-backup|hunk|generation|rewind|plan-mode|context-mode|compact|checkpoints|permissions|approval|question|timers|timers-cancel|reconcile|todos-clear|fork|transcript|commit|title|retitle|file|autopilot|boundary|workspace-grants))?$/);
       if(match) {
         const id=decodeURIComponent(match[1]);
         const action=match[2];
@@ -1115,6 +1115,11 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const body=await readBody(req);
           if(typeof body.enabled!=='boolean')throw Object.assign(new Error('Provide enabled (boolean).'),{status:400});
           return send(res,200,{task:publicTask(runtime.setPlanMode(id,body.enabled),runtime)});
+        }
+        if(req.method==='POST'&&action==='context-mode'){
+          const body=await readBody(req);
+          if(body.mode!=='unified'&&body.mode!=='clean')throw Object.assign(new Error('Provide mode ("unified" or "clean").'),{status:400});
+          return send(res,200,{task:publicTask(runtime.setContextMode(id,body.mode),runtime)});
         }
         if(req.method==='POST'&&action==='compact'){
           await readBody(req);

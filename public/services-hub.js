@@ -536,6 +536,112 @@ let overwatchBusy = false;
 let advisorData = null;
 let advisorBusy = false;
 
+const OVERWATCH_SEEN_KEY = 'g0dc0d3.overwatchLastSeenAt';
+function getOverwatchLastSeenAt() {
+  try { return localStorage.getItem(OVERWATCH_SEEN_KEY) || ''; } catch { return ''; }
+}
+function isOverwatchReportUnread(report) {
+  if (!report?.ranAt) return false;
+  const seen = getOverwatchLastSeenAt();
+  if (!seen) return true;
+  return Date.parse(report.ranAt) > Date.parse(seen);
+}
+function markOverwatchReportSeen(report) {
+  if (!report?.ranAt) return;
+  try { localStorage.setItem(OVERWATCH_SEEN_KEY, String(report.ranAt)); } catch {}
+}
+function buildOverwatchAskPrompt({ report = null, finding = null, alert = null } = {}) {
+  if (alert) {
+    return [
+      'Overwatch Active Monitor flagged a live security alert — please explain what this means, assess whether it is a real threat or a benign false positive, and tell me what action (if any) I should take:',
+      '',
+      `- Severity: ${String(alert.severity || 'high').toUpperCase()}`,
+      `- Title: ${alert.title || 'Security alert'}`,
+      alert.detail ? `- Detail: ${alert.detail}` : '',
+      alert.path ? `- Path: ${alert.path}` : '',
+    ].filter(Boolean).join('\n');
+  }
+  if (finding) {
+    const ranWhen = report?.ranAt ? new Date(report.ranAt).toLocaleString() : 'recent sweep';
+    return [
+      `Overwatch Security Sweep (${ranWhen}) flagged this finding — please explain what it means, whether it looks like a real security risk or a benign false positive, and exact next steps:`,
+      '',
+      `- Severity: ${String(finding.severity || 'medium').toUpperCase()}`,
+      `- Title: ${finding.title || 'Flagged finding'}`,
+      finding.detail ? `- Detail: ${finding.detail}` : '',
+      finding.path ? `- Path: ${finding.path}` : '',
+      report?.headline ? `- Sweep verdict: ${report.headline}` : '',
+    ].filter(Boolean).join('\n');
+  }
+  if (report) {
+    const ranWhen = report.ranAt ? new Date(report.ranAt).toLocaleString() : 'recent sweep';
+    const findings = Array.isArray(report.findings) ? report.findings : [];
+    const lines = [
+      `Please review this Overwatch Security Sweep report (${ranWhen}) and give me a concise triage of what matters, what is benign, and any recommended fixes:`,
+      '',
+      `- Status: ${String(report.status || 'completed').toUpperCase()}`,
+      `- Headline: ${report.headline || 'Security sweep completed'}`,
+      report.summary ? `- Summary: ${report.summary}` : '',
+    ];
+    if (findings.length) {
+      lines.push('', `Findings (${findings.length}):`);
+      for (const f of findings.slice(0, 12)) {
+        lines.push(`- [${String(f.severity || 'info').toUpperCase()}] ${f.title || ''}${f.detail ? ` — ${f.detail}` : ''}${f.path ? ` (${f.path})` : ''}`);
+      }
+    }
+    return lines.filter(l => l !== undefined).join('\n');
+  }
+  return '';
+}
+function askModelAboutOverwatch({ reportIdx = null, findingIdx = null, alertIdx = null } = {}) {
+  const ow = overwatchData || state.overwatch;
+  const history = Array.isArray(ow?.history) ? ow.history : (ow?.lastReport ? [ow.lastReport] : []);
+  const alerts = Array.isArray(ow?.activeAlerts) ? ow.activeAlerts : [];
+  let prompt = '';
+  if (Number.isInteger(alertIdx) && alerts[alertIdx]) {
+    prompt = buildOverwatchAskPrompt({ alert: alerts[alertIdx] });
+  } else if (Number.isInteger(reportIdx) && history[reportIdx]) {
+    const report = history[reportIdx];
+    markOverwatchReportSeen(report);
+    const finding = Number.isInteger(findingIdx) && Array.isArray(report.findings) ? report.findings[findingIdx] : null;
+    prompt = buildOverwatchAskPrompt({ report, finding });
+  }
+  if (!prompt) return;
+  toggleOverseerPopover(false);
+  const settingsDlg = $('#settings-dialog');
+  if (settingsDlg?.open) settingsDlg.close();
+  window.G0DSplitView?.close?.();
+  if (typeof newConversation === 'function') newConversation();
+  const input = $('#composer-input');
+  if (input) {
+    input.value = prompt;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+    const form = $('#composer-form');
+    if (form?.requestSubmit) form.requestSubmit();
+  }
+  renderOverseerEdge();
+}
+function formatOverwatchReportSummaryLine(r) {
+  const status = String(r?.status || 'all_clear');
+  const badgeLabel = status === 'all_clear' ? 'All Clear' : status === 'advisory' ? 'Advisory' : status === 'warning' ? 'Warning' : 'Critical';
+  const badgeClass = `overwatch-verdict-badge ow-status-${status === 'all_clear' || status === 'advisory' || status === 'warning' || status === 'critical' ? status : 'advisory'}`;
+  const findingsCount = Array.isArray(r?.findings) ? r.findings.length : 0;
+  const ranWhen = r?.ranAt ? new Date(r.ranAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  return { badgeLabel, badgeClass, findingsCount, ranWhen };
+}
+function renderOverwatchFindingsList(findings, reportIdx, { limit = 12 } = {}) {
+  if (!Array.isArray(findings) || !findings.length) return '';
+  return `<div class="overwatch-findings">${findings.slice(0, limit).map((f, fi) => `<div class="overwatch-finding-row sev-${escapeHTML(f.severity || 'medium')}">
+    <span class="overwatch-sev">${escapeHTML((f.severity || 'info').toUpperCase())}</span>
+    <div class="overwatch-finding-copy">
+      <strong>${escapeHTML(f.title)}</strong>
+      <span>${escapeHTML(f.detail || '')}${f.path ? ` · <code>${escapeHTML(f.path)}</code>` : ''}</span>
+    </div>
+    <button type="button" class="button button-quiet ow-finding-ask-btn" data-overwatch-ask-finding="${reportIdx}:${fi}" title="Ask a model to explain and triage this finding">Ask model</button>
+  </div>`).join('')}</div>`;
+}
+
 async function loadOverseer() {
   try {
     const [os, ow, adv] = await Promise.all([
@@ -824,10 +930,22 @@ function renderOverseerEdge() {
     const s = data?.settings || {};
     const active = Boolean(data?.ready);
     const blocked = Boolean(s.enabled && s.providerId && !data?.selectedProvider?.allowedByPolicy);
-    badge.textContent = blocked ? 'Blocked' : active ? 'Active' : 'Off';
-    badge.className = `overseer-edge-badge utility-status-pip${active ? ' is-active' : blocked ? ' is-blocked' : ' hidden'}`;
-    btn.classList.toggle('is-overseer-on', active);
-    btn.title = blocked ? 'Overseer · Blocked by Privacy Gate' : active ? `Overseer · Active (${data?.selectedProvider?.label || 'ready'})` : 'Overseer · Off (click to configure)';
+    const ow = overwatchData || state.overwatch;
+    const owAlerts = Number(ow?.alertCount || 0);
+    const owUnread = isOverwatchReportUnread(ow?.lastReport);
+    const hasOwNotice = owAlerts > 0 || owUnread;
+    badge.textContent = owAlerts > 0
+      ? `${owAlerts} alert${owAlerts === 1 ? '' : 's'}`
+      : owUnread
+        ? 'Report'
+        : blocked ? 'Blocked' : active ? 'Active' : 'Off';
+    badge.className = `overseer-edge-badge utility-status-pip${owAlerts > 0 ? ' is-blocked' : owUnread ? ' is-active' : active ? ' is-active' : blocked ? ' is-blocked' : ' hidden'}`;
+    btn.classList.toggle('is-overseer-on', active || hasOwNotice);
+    btn.title = owAlerts > 0
+      ? `Overseer · ${owAlerts} Overwatch alert${owAlerts === 1 ? '' : 's'} (click to review)`
+      : owUnread
+        ? 'Overseer · New Overwatch sweep report ready (click to view)'
+        : blocked ? 'Overseer · Blocked by Privacy Gate' : active ? `Overseer · Active (${data?.selectedProvider?.label || 'ready'})` : 'Overseer · Off (click to configure)';
   }
   const pop = $('#overseer-popover');
   const body = $('#overseer-popover-body');
@@ -893,27 +1011,78 @@ function renderOverseerEdge() {
       const ow = overwatchData || state.overwatch;
       const owMode = ow?.settings?.mode || 'off';
       const owAlerts = Number(ow?.alertCount || 0);
-      const owLast = ow?.lastReport;
+      const owHistory = Array.isArray(ow?.history) ? ow.history : (ow?.lastReport ? [ow.lastReport] : []);
+      const owLast = owHistory[0] || null;
+      const owUnread = isOverwatchReportUnread(owLast);
       const owLabel = owMode === 'active' ? 'Active' : owMode === 'scheduled' ? 'Scheduled' : 'Off';
       const owTone = owAlerts > 0 || owLast?.status === 'critical' ? 'svc-blocked' : owMode !== 'off' ? 'svc-connected' : 'svc-muted';
-      return `<div class="overseer-pop-overwatch">
-        <div class="overseer-pop-status"><span class="svc-dot ${owTone}" aria-hidden="true"></span><span><strong>Overwatch</strong> · ${escapeHTML(owLabel)}${owAlerts > 0 ? ` (${owAlerts} alert${owAlerts === 1 ? '' : 's'})` : owLast?.status === 'all_clear' ? ' · Clean' : ''}</span></div>
-        <button type="button" class="button button-secondary svc-action-btn" data-overwatch-sweep-now ${overwatchBusy ? 'disabled' : ''}>${overwatchBusy ? 'Sweeping…' : 'Sweep now'}</button>
+      const owBodyHtml = owLast ? (() => {
+        const { badgeLabel, badgeClass, findingsCount, ranWhen } = formatOverwatchReportSummaryLine(owLast);
+        const c = owLast.counts || {};
+        const stats = `${c.tasksAudited || 0} tasks · ${c.memoriesAudited || 0} mem · ${c.filesScanned || 0} files · ${c.configsAudited || 0} configs · ${c.hygieneChecked || 0} hygiene · ${c.persistenceChecked || 0} hooks`;
+        const findings = Array.isArray(owLast.findings) ? owLast.findings : [];
+        const actions = Array.isArray(owLast.recommendedActions) ? owLast.recommendedActions : [];
+        return `<details class="ow-pop-report" ${owUnread && findingsCount > 0 ? 'open' : ''}>
+          <summary data-overwatch-mark-seen>
+            <span class="ow-pop-report-left">
+              <span class="${badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(badgeLabel)}</span>
+              ${owUnread ? '<span class="ow-new-pill">New</span>' : ''}
+              <span class="ow-pop-headline" title="${escapeHTML(owLast.headline || 'Security sweep completed')}">${escapeHTML(owLast.headline || 'Security sweep completed')}</span>
+            </span>
+            <span class="ow-pop-time">${escapeHTML(ranWhen)}${findingsCount > 0 ? ` · ${findingsCount} flagged` : ''}</span>
+          </summary>
+          <div class="ow-pop-report-body">
+            ${owLast.summary ? `<p class="overwatch-verdict-summary">${escapeHTML(owLast.summary)}</p>` : ''}
+            <p class="overwatch-verdict-stats">${escapeHTML(stats)} · ${escapeHTML(String(owLast.durationMs || 0))}ms</p>
+            ${actions.length ? `<ul class="overwatch-actions-list">${actions.map(a => `<li>${escapeHTML(a)}</li>`).join('')}</ul>` : ''}
+            ${renderOverwatchFindingsList(findings, 0, { limit: 8 })}
+            ${findingsCount > 0 ? `<div class="ow-pop-report-actions"><button type="button" class="button button-secondary svc-action-btn" data-overwatch-ask-report="0">Ask model about report</button></div>` : ''}
+          </div>
+        </details>
+        ${owHistory.length > 1 ? `<details class="ow-pop-history">
+          <summary>Past Overwatch runs (${owHistory.length - 1})</summary>
+          <div class="ow-history-list">
+            ${owHistory.slice(1, 8).map((r, offset) => {
+              const idx = offset + 1;
+              const info = formatOverwatchReportSummaryLine(r);
+              const rFindings = Array.isArray(r.findings) ? r.findings : [];
+              return `<details class="ow-history-item">
+                <summary>
+                  <span class="ow-pop-report-left"><span class="${info.badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(info.badgeLabel)}</span><span class="ow-pop-headline" title="${escapeHTML(r.headline || 'Sweep completed')}">${escapeHTML(r.headline || 'Sweep completed')}</span></span>
+                  <span class="ow-pop-time">${escapeHTML(info.ranWhen)}${info.findingsCount > 0 ? ` · ${info.findingsCount}` : ''}</span>
+                </summary>
+                <div class="ow-pop-report-body">
+                  ${r.summary ? `<p class="overwatch-verdict-summary">${escapeHTML(r.summary)}</p>` : ''}
+                  ${renderOverwatchFindingsList(rFindings, idx, { limit: 6 })}
+                  ${info.findingsCount > 0 ? `<div class="ow-pop-report-actions"><button type="button" class="button button-quiet svc-action-btn" data-overwatch-ask-report="${idx}">Ask model about run</button></div>` : ''}
+                </div>
+              </details>`;
+            }).join('')}
+          </div>
+        </details>` : ''}`;
+      })() : '';
+      const owCardTone = owLast?.status === 'critical' ? 'is-critical' : owLast?.status === 'warning' ? 'is-warning' : owLast?.status === 'advisory' ? 'is-advisory' : 'is-clear';
+      return `<div class="ow-pop-card ${owCardTone}">
+        <div class="ow-pop-card-head">
+          <div class="overseer-pop-status"><span class="svc-dot ${owTone}" aria-hidden="true"></span><strong>Overwatch</strong><span class="ow-pop-meta">· ${escapeHTML(owLabel)}${owAlerts > 0 ? ` · ${owAlerts} alert${owAlerts === 1 ? '' : 's'}` : ''}</span></div>
+          <button type="button" class="button button-secondary svc-action-btn" data-overwatch-sweep-now ${overwatchBusy ? 'disabled' : ''}>${overwatchBusy ? 'Sweeping…' : 'Sweep now'}</button>
+        </div>
+        ${owBodyHtml}
       </div>
       ${(() => {
         const adv = advisorData || state.advisor;
         const advMode = adv?.settings?.mode || 'off';
         const advOpen = Number(adv?.openCount || 0);
         const advLabel = advMode === 'interject' ? 'Proactive' : advMode === 'digest' ? 'Digest' : 'Off';
-        return `<div class="overseer-pop-overwatch overseer-pop-advisor">
-          <div class="overseer-pop-status-stack">
-            <div class="overseer-pop-status"><span class="svc-dot ${advOpen > 0 || advMode !== 'off' ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span><span><strong>Workflow Advisor</strong> · ${escapeHTML(advLabel)}${advOpen > 0 ? ` (${advOpen} ready)` : ''}</span></div>
-            <span class="overseer-pop-subcopy">Scans recent chats for prompt, <code>/skill</code> &amp; memory upgrades</span>
+        return `<div class="ow-pop-card ow-pop-advisor-card">
+          <div class="ow-pop-card-head">
+            <div class="overseer-pop-status"><span class="svc-dot ${advOpen > 0 || advMode !== 'off' ? 'svc-connected' : 'svc-muted'}" aria-hidden="true"></span><strong>Workflow Advisor</strong><span class="ow-pop-meta">· ${escapeHTML(advLabel)}${advOpen > 0 ? ` · ${advOpen} ready` : ''}</span></div>
+            <div class="overseer-pop-row-actions">
+              ${advOpen > 0 ? `<button type="button" class="button button-quiet svc-action-btn" data-advisor-open-panel ${advisorBusy ? 'disabled' : ''}>Review (${advOpen})</button>` : ''}
+              <button type="button" class="button button-secondary svc-action-btn" data-advisor-analyze-now title="Scan recent tasks for prompt, /skill & memory upgrades" ${advisorBusy ? 'disabled' : ''}>${advisorBusy ? 'Scanning…' : 'Scan'}</button>
+            </div>
           </div>
-          <div class="overseer-pop-row-actions">
-            ${advOpen > 0 ? `<button type="button" class="button button-quiet svc-action-btn" data-advisor-open-panel ${advisorBusy ? 'disabled' : ''}>Review (${advOpen})</button>` : ''}
-            <button type="button" class="button button-secondary svc-action-btn" data-advisor-analyze-now title="Scan recent tasks for prompt, /skill & memory upgrades" ${advisorBusy ? 'disabled' : ''}>${advisorBusy ? 'Scanning…' : 'Scan'}</button>
-          </div>
+          <span class="overseer-pop-subcopy">Scans recent chats for prompt, <code>/skill</code> &amp; memory upgrades.</span>
         </div>`;
       })()}`;
     })()}
@@ -984,41 +1153,60 @@ function renderOverwatchPanelHtml() {
   let reportHtml = '';
   if (last) {
     const tone = last.status === 'all_clear' ? 'is-clear' : last.status === 'advisory' ? 'is-advisory' : last.status === 'warning' ? 'is-warning' : 'is-critical';
-    const badgeLabel = last.status === 'all_clear' ? '✓ All Clear' : last.status === 'advisory' ? '◈ Advisory' : last.status === 'warning' ? '⚠ Warning' : '✕ Critical';
+    const lastInfo = formatOverwatchReportSummaryLine(last);
     const c = last.counts || {};
     const stats = [
       `${c.tasksAudited || 0} tasks`,
       `${c.eventsAudited || 0} events`,
       `${c.memoriesAudited || 0} memories`,
       `${c.filesScanned || 0} files`,
+      `${c.configsAudited || 0} MCP/skills`,
+      `${c.hygieneChecked || 0} hygiene`,
       `${c.persistenceChecked || 0} hooks/agents`,
     ].join(' · ');
     const findings = Array.isArray(last.findings) ? last.findings : [];
     const actions = Array.isArray(last.recommendedActions) ? last.recommendedActions : [];
-    const findingsHtml = findings.length
-      ? `<div class="overwatch-findings">${findings.slice(0, 12).map(f => `<div class="overwatch-finding-row sev-${escapeHTML(f.severity || 'medium')}">
-          <span class="overwatch-sev">${escapeHTML((f.severity || 'info').toUpperCase())}</span>
-          <div class="overwatch-finding-copy">
-            <strong>${escapeHTML(f.title)}</strong>
-            <span>${escapeHTML(f.detail || '')}${f.path ? ` · <code>${escapeHTML(f.path)}</code>` : ''}</span>
-          </div>
-        </div>`).join('')}</div>`
-      : '';
+    const findingsHtml = renderOverwatchFindingsList(findings, 0, { limit: 12 });
     const actionsHtml = actions.length
       ? `<ul class="overwatch-actions-list">${actions.map(a => `<li>${escapeHTML(a)}</li>`).join('')}</ul>`
       : '';
-    const ranWhen = last.ranAt ? new Date(last.ranAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+    const ranWhen = lastInfo.ranWhen;
     reportHtml = `<div class="overwatch-verdict ${tone}" role="status">
       <div class="overwatch-verdict-head">
-        <span class="overwatch-verdict-badge">${escapeHTML(badgeLabel)}</span>
+        <span class="${lastInfo.badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(lastInfo.badgeLabel)}</span>
         <strong>${escapeHTML(last.headline || 'Security sweep completed')}</strong>
         <span class="overwatch-verdict-time">${escapeHTML(ranWhen)}${last.overseerReview?.providerId ? ` · Triaged by ${escapeHTML(last.overseerReview.providerId)}` : ''}</span>
+        ${findings.length > 0 ? '<button type="button" class="button button-secondary svc-action-btn" data-overwatch-ask-report="0">Ask model</button>' : ''}
       </div>
       <p class="overwatch-verdict-summary">${escapeHTML(last.summary || '')}</p>
       <p class="overwatch-verdict-stats">${escapeHTML(stats)} · ${escapeHTML(String(last.durationMs || 0))}ms</p>
       ${actionsHtml}${findingsHtml}
     </div>`;
   }
+  const owHistory = Array.isArray(ow?.history) ? ow.history : [];
+  const pastRunsHtml = owHistory.length > 1
+    ? `<details class="ow-settings-history">
+        <summary>Past Overwatch runs (${owHistory.length - 1})</summary>
+        <div class="ow-history-list">
+          ${owHistory.slice(1, 10).map((r, offset) => {
+            const idx = offset + 1;
+            const info = formatOverwatchReportSummaryLine(r);
+            const rFindings = Array.isArray(r.findings) ? r.findings : [];
+            return `<details class="ow-history-item">
+              <summary>
+                <span class="ow-pop-report-left"><span class="${info.badgeClass}"><span class="ow-status-dot" aria-hidden="true"></span>${escapeHTML(info.badgeLabel)}</span><span class="ow-pop-headline" title="${escapeHTML(r.headline || 'Sweep completed')}">${escapeHTML(r.headline || 'Sweep completed')}</span></span>
+                <span class="ow-pop-time">${escapeHTML(info.ranWhen)}${info.findingsCount > 0 ? ` · ${info.findingsCount} flagged` : ''}</span>
+              </summary>
+              <div class="ow-pop-report-body">
+                ${r.summary ? `<p class="overwatch-verdict-summary">${escapeHTML(r.summary)}</p>` : ''}
+                ${renderOverwatchFindingsList(rFindings, idx, { limit: 10 })}
+                ${info.findingsCount > 0 ? `<div class="ow-pop-report-actions"><button type="button" class="button button-quiet svc-action-btn" data-overwatch-ask-report="${idx}">Ask model about run</button></div>` : ''}
+              </div>
+            </details>`;
+          }).join('')}
+        </div>
+      </details>`
+    : '';
 
   const liveAlertsHtml = activeAlerts.length
     ? `<div class="overwatch-live-alerts">
@@ -1026,9 +1214,10 @@ function renderOverwatchPanelHtml() {
           <span class="service-group-label">Live Active Monitor Alerts (${activeAlerts.length})</span>
           <button type="button" class="button button-quiet svc-action-btn" data-overwatch-clear-alerts ${overwatchBusy ? 'disabled' : ''}>Dismiss alerts</button>
         </div>
-        <div class="overwatch-findings">${activeAlerts.slice(0, 6).map(a => `<div class="overwatch-finding-row sev-${escapeHTML(a.severity || 'high')}">
+        <div class="overwatch-findings">${activeAlerts.slice(0, 6).map((a, ai) => `<div class="overwatch-finding-row sev-${escapeHTML(a.severity || 'high')}">
           <span class="overwatch-sev">${escapeHTML((a.severity || 'high').toUpperCase())}</span>
           <div class="overwatch-finding-copy"><strong>${escapeHTML(a.title)}</strong><span>${escapeHTML(a.detail || '')}</span></div>
+          <button type="button" class="button button-quiet ow-finding-ask-btn" data-overwatch-ask-alert="${ai}" title="Ask a model to explain and triage this alert">Ask model</button>
         </div>`).join('')}</div>
       </div>`
     : '';
@@ -1083,6 +1272,7 @@ function renderOverwatchPanelHtml() {
     </div>
     ${liveAlertsHtml}
     ${reportHtml}
+    ${pastRunsHtml}
   </div>`;
 }
 

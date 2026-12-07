@@ -918,6 +918,16 @@ $('#overseer-section')?.addEventListener('click', event => {
   if (owModeBtn) { updateOverwatchSettings({ mode: owModeBtn.dataset.overwatchMode }); return; }
   if (event.target.closest('[data-overwatch-sweep-now]')) { runOverwatchSweepAction(); return; }
   if (event.target.closest('[data-overwatch-clear-alerts]')) { clearOverwatchAlertsAction(false); return; }
+  const askRep = event.target.closest('[data-overwatch-ask-report]');
+  if (askRep) { askModelAboutOverwatch({ reportIdx: Number(askRep.dataset.overwatchAskReport) }); return; }
+  const askFind = event.target.closest('[data-overwatch-ask-finding]');
+  if (askFind) {
+    const [rIdx, fIdx] = String(askFind.dataset.overwatchAskFinding || '').split(':').map(Number);
+    askModelAboutOverwatch({ reportIdx: rIdx, findingIdx: fIdx });
+    return;
+  }
+  const askAlert = event.target.closest('[data-overwatch-ask-alert]');
+  if (askAlert) { askModelAboutOverwatch({ alertIdx: Number(askAlert.dataset.overwatchAskAlert) }); return; }
   const advModeBtn = event.target.closest('[data-advisor-mode]');
   if (advModeBtn) { updateAdvisorSettings({ mode: advModeBtn.dataset.advisorMode }); return; }
   if (event.target.closest('[data-advisor-analyze-now]')) { runAdvisorAnalyzeAction(); return; }
@@ -2302,6 +2312,30 @@ $('#overseer-popover')?.addEventListener('click', async event => {
     await runOverwatchSweepAction();
     return;
   }
+  if (event.target.closest('[data-overwatch-mark-seen]')) {
+    const ow = overwatchData || state.overwatch;
+    if (ow?.lastReport) {
+      markOverwatchReportSeen(ow.lastReport);
+      event.target.closest('[data-overwatch-mark-seen]')?.querySelector('.ow-new-pill')?.remove();
+      const b = $('#overseer-edge-badge');
+      if (b && b.textContent === 'Report') {
+        const active = Boolean((overseerData || state.overseer)?.ready);
+        b.textContent = active ? 'Active' : 'Off';
+        if (!active) b.classList.add('hidden');
+      }
+    }
+    return;
+  }
+  const popAskRep = event.target.closest('[data-overwatch-ask-report]');
+  if (popAskRep) { askModelAboutOverwatch({ reportIdx: Number(popAskRep.dataset.overwatchAskReport) }); return; }
+  const popAskFind = event.target.closest('[data-overwatch-ask-finding]');
+  if (popAskFind) {
+    const [rIdx, fIdx] = String(popAskFind.dataset.overwatchAskFinding || '').split(':').map(Number);
+    askModelAboutOverwatch({ reportIdx: rIdx, findingIdx: fIdx });
+    return;
+  }
+  const popAskAlert = event.target.closest('[data-overwatch-ask-alert]');
+  if (popAskAlert) { askModelAboutOverwatch({ alertIdx: Number(popAskAlert.dataset.overwatchAskAlert) }); return; }
   if (event.target.closest('[data-advisor-open-panel]')) {
     toggleOverseerPopover(false);
     openSettings('advisor');

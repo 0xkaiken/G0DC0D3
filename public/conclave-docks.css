@@ -1595,6 +1595,22 @@ body[data-app-mode="godcode"] .composer-options #composer-race {
   padding: 3px 9px;
   font-size: .75rem;
 }
+.shortcuts-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.shortcuts-group-title {
+  margin: 12px 2px 2px;
+  font-size: .72rem;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.shortcuts-group-title:first-child {
+  margin-top: 4px;
+}
 .shortcuts-table {
   display: grid;
   gap: 0;
