@@ -232,10 +232,20 @@ test('Conclave UX Launchpad: 6 generalized starter agents, 10 diverse long-form 
         const c = document.getElementById('composer-input');
         c.value = '/conclave Redesign our dashboard UI component system with dark/light tokens';
         c.dispatchEvent(new Event('input', { bubbles: true }));
-        document.getElementById('composer-form')?.requestSubmit();
         return true;
       })()`
     });
+    // Backend completion can precede the UI clearing its busy state. Wait for
+    // the actual send control, as a user would, instead of submitting a disabled form.
+    let composerReady = false;
+    for (let i = 0; i < 60 && !composerReady; i++) {
+      composerReady = (await pool.evaluate(sid, {
+        expression: `!document.getElementById('composer-send')?.disabled && document.getElementById('composer-input')?.value.startsWith('/conclave ')`,
+      })).result === 'true';
+      if (!composerReady) await new Promise(r => setTimeout(r, 150));
+    }
+    assert.ok(composerReady, 'Composer must unlock with the slash command draft preserved');
+    await pool.act(sid, { action: 'click', selector: '#composer-send', waitMs: 100 }, { privacy: { localOnly: false } });
     let runsAfterSlash = allConclaveDone();
     for (let i = 0; i < 60 && runsAfterSlash.length < 2; i++) {
       await new Promise(r => setTimeout(r, 150));
