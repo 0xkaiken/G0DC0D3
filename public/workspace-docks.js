@@ -2393,7 +2393,7 @@ function renderEmpty() {
 async function selectTask(id) {
   rememberTaskScroll();
   window.G0DLoops?.close?.({ silent: true });
-  window.G0DSplitView?.close?.();
+  window.G0DSplit?.close?.();
   if (id !== selectedId) {
     window.closeChatCode?.({ remember: true });
     lastDetectedArtifact = null;

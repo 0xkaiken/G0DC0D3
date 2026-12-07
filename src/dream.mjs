@@ -981,11 +981,20 @@ export class DreamManager {
               }
             } catch {}
           }
+          const isCatId = pid => String(pid || '').startsWith('venice-catalog:');
+          if (isCatId(dream.providerId) || preferredOrder.some(isCatId)) {
+            await this.runtime?.catalog?.list?.().catch(() => {});
+          }
+          const primaryId = preferredOrder[0] || '';
+          const compatibleOrder = isCatId(primaryId)
+            ? preferredOrder.filter(isCatId).slice(0, 6)
+            : preferredOrder.filter(pid => !isCatId(pid)).slice(0, 8);
+          const effectiveOrder = compatibleOrder.length ? compatibleOrder : preferredOrder.slice(0, 1);
           const taskProviders = dream.localOnly
             ? [dream.providerId]
             : godmodeOn
-              ? preferredOrder
-              : preferredOrder.slice(0, 1);
+              ? effectiveOrder
+              : effectiveOrder.slice(0, 1);
           const taskOpts = {
             title: `☾ ${dream.title} · Cycle ${cycleIndex}`,
             objective: prompt,

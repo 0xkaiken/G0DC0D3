@@ -85,34 +85,41 @@
     lane.es = es;
     lane.esTaskId = tid;
 
-    const handleDelta = (ev, isThink) => {
-      if (!isOpen || lane.taskId !== tid) return;
-      try {
-        const d = JSON.parse(ev.data || '{}');
+    const handlePayload = (d) => {
+      if (!isOpen || lane.es !== es || lane.taskId !== tid || !d || typeof d !== 'object') return;
+      const type = String(d.type || '');
+      if (type === 'token' || type === 'text' || type === 'model.delta' || type === 'delta') {
         const chunk = d.delta || d.text || d.chunk || '';
-        if (!chunk) return;
-        if (isThink) lane.streamThinking += chunk;
-        else lane.streamText += chunk;
-        updateLaneStreamNode(lane);
-      } catch {}
+        if (chunk) { lane.streamText += chunk; updateLaneStreamNode(lane); }
+        return;
+      }
+      if (type === 'thinking' || type === 'reasoning' || type === 'model.reasoning') {
+        const chunk = d.delta || d.text || d.chunk || '';
+        if (chunk) { lane.streamThinking += chunk; updateLaneStreamNode(lane); }
+        return;
+      }
+      if (type === 'done' || type === 'end' || type === 'error' || (type === 'task.status' && d.status && !ACTIVE_SET.has(d.status))) {
+        lane.streamText = '';
+        lane.streamThinking = '';
+        lane.sending = false;
+        closeLaneStream(lane);
+        void refreshLane(lane, true);
+        return;
+      }
+      if (type === 'task' || type === 'task.status' || type === 'tool.completed' || type === 'permission.requested') {
+        void refreshLane(lane, false);
+      }
     };
 
-    es.addEventListener('token', (ev) => handleDelta(ev, false));
-    es.addEventListener('text', (ev) => handleDelta(ev, false));
-    es.addEventListener('thinking', (ev) => handleDelta(ev, true));
-    es.addEventListener('reasoning', (ev) => handleDelta(ev, true));
-    es.addEventListener('done', () => {
-      if (!isOpen || lane.es !== es || lane.taskId !== tid) return;
-      lane.streamText = '';
-      lane.streamThinking = '';
-      lane.sending = false;
-      closeLaneStream(lane);
-      void refreshLane(lane, true);
-    });
-    es.addEventListener('task', () => {
-      if (!isOpen || lane.es !== es || lane.taskId !== tid) return;
-      void refreshLane(lane, false);
-    });
+    es.onmessage = (ev) => {
+      try { handlePayload(JSON.parse(ev.data || '{}')); } catch {}
+    };
+    es.addEventListener('token', (ev) => { try { handlePayload({ type: 'token', ...JSON.parse(ev.data || '{}') }); } catch {} });
+    es.addEventListener('text', (ev) => { try { handlePayload({ type: 'text', ...JSON.parse(ev.data || '{}') }); } catch {} });
+    es.addEventListener('thinking', (ev) => { try { handlePayload({ type: 'thinking', ...JSON.parse(ev.data || '{}') }); } catch {} });
+    es.addEventListener('reasoning', (ev) => { try { handlePayload({ type: 'reasoning', ...JSON.parse(ev.data || '{}') }); } catch {} });
+    es.addEventListener('done', () => handlePayload({ type: 'done' }));
+    es.addEventListener('task', () => handlePayload({ type: 'task' }));
     es.onerror = () => {
       if (es.readyState === EventSource.CLOSED && lane.es === es) {
         lane.es = null;
@@ -397,13 +404,13 @@
           attachLaneStream(lane);
           void refreshLane(lane, true);
         }
-        if (typeof window.refreshState === 'function') void window.refreshState();
+        if (typeof refresh === 'function') void refresh();
       } else {
         const resp = await fetch(`/api/tasks/${encodeURIComponent(reqTaskId)}/message`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-g0d-request': '1' },
           credentials: 'same-origin',
-          body: JSON.stringify({ message: text, delivery: 'steer' }),
+          body: JSON.stringify({ message: text, mode: 'steer' }),
         });
         const json = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(json.error || `HTTP ${resp.status}`);
@@ -735,4 +742,5 @@
     setTarget,
     laneCount: () => lanes.length,
   };
+  window.G0DSplitView = window.G0DSplit;
 })();

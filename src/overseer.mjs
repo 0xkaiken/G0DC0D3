@@ -695,7 +695,7 @@ export async function auditCompletion({
     recentToolTrace: Array.isArray(recentToolTrace) ? recentToolTrace.slice(-8) : [],
     candidateReply: String(replyText || '').slice(0, 2200)
   });
-  const res = await callOverseerChain({ provider, backupProviders, system, user, privacy, onOutbound, extraSecrets, signal, maxTokens: 500 });
+  const res = await callOverseerChain({ provider, backupProviders, system, user, privacy, onOutbound, extraSecrets, signal, maxTokens: 1200 });
   if (!res.ok || !res.json) {
     return { ok: false, verdict: 'approve', completenessScore: 100, gaps: [], guidance: null, reason: res.error || 'Overseer audit unavailable; allowing completion.' };
   }
@@ -771,7 +771,7 @@ export async function coachTrajectory({
     failingChecks: Array.isArray(failingChecks) ? failingChecks.slice(0, 8) : [],
     eligibleCandidates: eligible.slice(0, 6).map(c => ({ id: c.id, label: c.label || c.id }))
   });
-  const res = await callOverseerChain({ provider, backupProviders, system, user, privacy, onOutbound, extraSecrets, signal, maxTokens: 700 });
+  const res = await callOverseerChain({ provider, backupProviders, system, user, privacy, onOutbound, extraSecrets, signal, maxTokens: 1200 });
   if (!res.ok || !res.json) {
     return { ok: false, blocked: Boolean(res.blocked), refused: Boolean(res.refused), status: 'unknown', error: res.error || 'Overseer coaching failed.' };
   }

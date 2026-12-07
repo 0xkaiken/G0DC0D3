@@ -1326,6 +1326,10 @@ function closeAllPopovers(exceptId = null) {
     $('#welcome-dash-customize-btn')?.setAttribute('aria-expanded', 'false');
     if (typeof syncDashCustomizeState === 'function') syncDashCustomizeState();
   }
+  if (exceptId !== 'network-popover') {
+    $('#network-popover')?.classList.add('hidden');
+    $('#header-airgap-pill')?.setAttribute('aria-expanded', 'false');
+  }
   if (exceptId !== 'composer-options') {
     setComposerOptionsOpen(false);
   }
@@ -1453,7 +1457,7 @@ function chooseTab(name, { rememberScroll = true } = {}) {
 function newConversation({ keepPendingProject = false } = {}) {
   rememberTaskScroll();
   window.G0DLoops?.close?.({ silent: true });
-  window.G0DSplitView?.close?.();
+  window.G0DSplit?.close?.();
   window.closeChatCode?.();
   if (document.body.classList.contains('inspector-open')) setInspector(false);
   lastDetectedArtifact = null;
@@ -1692,7 +1696,7 @@ async function startConversation(raw, message = raw.trim()) {
       if (composerDrafts.get('welcome') === raw) saveComposerDraft('welcome', '');
       if (composerScope === 'welcome' && $('#composer-input').value === raw) { $('#composer-input').value = ''; resizeComposer(); }
       state.tasks.unshift(task);
-      if (!selectedId || version === selectionVersion) await selectTask(task.id);
+      if (!selectedId && version === selectionVersion) await selectTask(task.id);
       toast(`Started in ${attached.name} (isolated copy).`);
       await refresh();
       return;
@@ -1715,7 +1719,7 @@ async function startConversation(raw, message = raw.trim()) {
     if (composerDrafts.get('welcome') === raw) saveComposerDraft('welcome', '');
     if (composerScope === 'welcome' && $('#composer-input').value === raw) { $('#composer-input').value = ''; resizeComposer(); }
     state.tasks.unshift(task);
-    if (!selectedId || version === selectionVersion) await selectTask(task.id);
+    if (!selectedId && version === selectionVersion) await selectTask(task.id);
     const runRes = await api(`/api/tasks/${encodeURIComponent(task.id)}/run`, { method: 'POST', body: '{}' });
     if (runRes?.task && selectedId === task.id && selectedData?.task?.id === task.id) {
       selectedData = { ...selectedData, task: runRes.task };
