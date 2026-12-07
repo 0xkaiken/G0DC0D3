@@ -307,6 +307,18 @@
     const engine = hardwareInfo?.localEngine || null;
     const ggufModels = engine?.ggufModels || [];
     const directEngineLimitGb = engine?.limits?.maxModelSizeGb;
+    const engineRepairHtml = engine?.managed && engine.enabled !== false ? `
+      <div class="loops-direct-gpu">
+        <div class="loops-setup-head">
+          <div>
+            <strong>${engine.externalOverride ? 'Externally configured llama-server' : 'Managed llama-server'}</strong>
+            <p class="loops-hw-sub">${esc(engine.error || (engine.externalOverride ? 'The configured executable takes precedence. The managed installation is unchanged.' : 'Repair reinstalls the Homebrew formula and records a new executable fingerprint. A running model must be unloaded first.'))}</p>
+          </div>
+          <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="open-models-settings">Connect another local provider</button>
+          ${engine.canAutoInstallEngine ? `<button type="button" class="button button-secondary loops-mini-btn" data-loops-action="repair-local-engine" ${engine.running || engine.state === 'installing' || engine.state === 'starting' || loadingGgufPath || busyActions.has('repair-local-engine') ? 'disabled' : ''}>Repair Engine (Homebrew)</button>` : ''}
+        </div>
+      </div>
+    ` : '';
 
     const renderDiscoveredPicker = (models, buttonVariant = 'button-secondary') => {
       if (!models.length) return '';
@@ -499,6 +511,7 @@
           </div>
         </div>
 
+        ${engineRepairHtml}
         ${hasReadyModel ? `
           <label class="loops-field">
             <span>Active Local Model</span>
@@ -1216,6 +1229,23 @@
     const actionBtn = event.target.closest('[data-loops-action]');
     if (actionBtn) {
       const act = actionBtn.dataset.loopsAction;
+      if (act === 'repair-local-engine') {
+        await runLocked('repair-local-engine', async () => {
+          render();
+          try {
+            await req('/api/local-engine/install', { method: 'POST', body: '{}' });
+            dreamLaunchError = '';
+            window.toast?.('Managed llama-server verified.');
+            await loadHardware(true);
+          } catch (err) {
+            dreamLaunchError = err.message || 'Could not repair managed llama-server.';
+            window.toast?.(dreamLaunchError);
+            await loadHardware(true);
+          }
+        });
+        render();
+        return;
+      }
       if (act === 'stop-local-engine') {
         await runLocked('stop-local-engine', async () => {
           try {

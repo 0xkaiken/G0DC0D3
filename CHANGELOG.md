@@ -6,6 +6,7 @@ All notable changes to **G0DC0D3 (`GODMODƎ` / `GODCODƎ`)** are documented in t
 
 ### Fixed
 
+- Managed llama-server no longer starts after an interrupted or unverified install. Use **Repair Engine (Homebrew)** to refresh its executable receipt, or connect a separate local provider without changing the receipt. To select a separate executable with managed state present, set `G0D_LLAMA_SERVER` and its trusted `G0D_LLAMA_SERVER_SHA256`; status and launch check the override, including when the managed receipt is unreadable. External launch failures remain visible. Missing Homebrew no longer leaves the engine in an error state.
 - Completion progress now uses observed workspace paths and current snapshot/contract-bound verification. Deleted or renamed deliverables, stale checks, and arbitrary successful shell commands no longer retain test or delivery credit. Observation caches expire when operations, task epochs, or requirements change and stay outside model context budgeting.
 - Web search distinguishes provider challenges, throttling, oversized responses, and unrecognized pages from recognized empty results. Empty searches no longer instruct agents to abandon needed research.
 - Build identity resolves Git worktree administrative directories and shared loose/packed refs.

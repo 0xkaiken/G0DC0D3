@@ -128,10 +128,19 @@ test('local-engine: discovery budgets complete shard sets and isolates incomplet
 
 test('local-engine: a newly installed executable is fingerprinted and checked before loading', async () => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-fingerprint-'));
-  const binaryPath = path.join(dir, 'llama-server');
+  const binaryPath = path.join(dir, 'bin', 'llama-server');
   const modelPath = path.join(dir, 'models', 'small.gguf');
   const installed = Buffer.from('installed-direct-inference-binary');
   let binaryAvailable = false;
+  const upgraded = Buffer.from('replacement-trusted-formula');
+  const brewCalls = [];
+  const brew = async (_brew, args) => {
+    if (args[0] === '--prefix') return { stdout: `${dir}\n` };
+    brewCalls.push(args[0]);
+    await fs.mkdir(path.dirname(binaryPath), { recursive: true });
+    await fs.writeFile(binaryPath, args[0] === 'reinstall' ? upgraded : installed, { mode: 0o755 });
+    binaryAvailable = true;
+  };
   const mgr = createLocalEngineManager({
     dataDir: dir,
     homeDir: dir,
@@ -139,11 +148,7 @@ test('local-engine: a newly installed executable is fingerprinted and checked be
     env: { G0D_LLAMA_SERVER: binaryPath },
     detectEngineBinary: () => binaryAvailable ? binaryPath : null,
     detectHomebrew: () => '/test/brew',
-    execFileImpl: async (_brew, args) => {
-      assert.deepEqual(args, ['install', 'llama.cpp']);
-      await fs.writeFile(binaryPath, installed, { mode: 0o755 });
-      binaryAvailable = true;
-    },
+    execFileImpl: brew,
   });
   try {
     const status = await mgr.installEngine();
@@ -156,6 +161,7 @@ test('local-engine: a newly installed executable is fingerprinted and checked be
     let selected = binaryPath;
     const restarted = createLocalEngineManager({
       dataDir: dir, homeDir: dir, detectEngineBinary: () => selected,
+      detectHomebrew: () => '/test/brew', execFileImpl: brew,
       spawnImpl: () => assert.fail('Unverified executable must not spawn'),
     });
     assert.equal((await restarted.getStatus()).binarySha256, status.binarySha256);
@@ -163,7 +169,15 @@ test('local-engine: a newly installed executable is fingerprinted and checked be
     await fs.writeFile(binaryPath, installed);
     selected = path.join(dir, 'alternate-server');
     await fs.writeFile(selected, installed, { mode: 0o755 });
-    await assert.rejects(() => restarted.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    assert.equal(await fs.realpath((await restarted.getStatus()).binaryPath), await fs.realpath(binaryPath));
+    await fs.unlink(path.join(dir, 'local-engine-install-receipt.json'));
+    const afterDeletion = createLocalEngineManager({ dataDir: dir, homeDir: dir, detectEngineBinary: () => binaryPath,
+      spawnImpl: () => assert.fail('Missing receipt must not allow a managed executable to spawn') });
+    assert.equal((await afterDeletion.getStatus()).managed, true);
+    await assert.rejects(() => afterDeletion.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    selected = binaryPath;
+    assert.equal((await restarted.installEngine()).binarySha256, createHash('sha256').update(upgraded).digest('hex'));
+    assert.deepEqual(brewCalls, ['install', 'reinstall']);
   } finally {
     await mgr.stop();
     await fs.rm(dir, { recursive: true, force: true });
@@ -180,18 +194,25 @@ test('local-engine: stopping cancels installation and startup even after re-enab
   let markInstalling;
   const installing = new Promise(resolve => { markInstalling = resolve; });
   const hold = new Promise(resolve => { release = resolve; });
-  const binaryPath = path.join(dir, 'llama-server');
+  const binaryPath = path.join(dir, 'bin', 'llama-server');
   const modelPath = path.join(dir, 'models', 'model.gguf');
   const mgr = createLocalEngineManager({
     dataDir: dir, homeDir: dir,
     getEnabled: () => enabled,
     detectHomebrew: () => '/test/brew',
     detectEngineBinary: () => available ? binaryPath : null,
-    execFileImpl: async (_binary, _args, options) => {
+    execFileImpl: async (_binary, args, options) => {
+      if (args[0] === '--prefix') return { stdout: `${dir}\n` };
       signal = options.signal;
+      await fs.mkdir(path.dirname(binaryPath), { recursive: true });
+      await fs.writeFile(binaryPath, 'formula-installed', { mode: 0o755 });
+      // A valid prior receipt must not override the outstanding install marker.
+      await fs.writeFile(path.join(dir, 'local-engine-install-receipt.json'), JSON.stringify({
+        path: await fs.realpath(binaryPath), sha256: createHash('sha256').update('formula-installed').digest('hex'),
+      }));
+      available = true;
       markInstalling();
       await hold;
-      available = true;
     },
     spawnImpl: () => { spawned += 1; throw new Error('Unexpected process launch'); },
   });
@@ -201,6 +222,8 @@ test('local-engine: stopping cancels installation and startup even after re-enab
     const starting = mgr.start({ modelPath });
     const rejected = assert.rejects(starting, err => err.code === 'ENGINE_INSTALL_CANCELLED');
     await installing;
+    // Brew has already exposed the binary, but has not completed the trust transition.
+    await assert.rejects(() => mgr.startHuggingFace({ ref: 'example/test-GGUF' }), err => err.code === 'ENGINE_STARTING');
     enabled = false;
     const stopping = mgr.stop();
     assert.equal(signal.aborted, true);
@@ -208,6 +231,10 @@ test('local-engine: stopping cancels installation and startup even after re-enab
     release();
     await rejected;
     assert.equal((await stopping).running, false);
+    await assert.rejects(() => mgr.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    const restarted = createLocalEngineManager({dataDir: dir, homeDir: dir, detectEngineBinary: () => binaryPath,
+      spawnImpl: () => assert.fail('Interrupted install must not spawn after restart')});
+    await assert.rejects(() => restarted.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
     assert.equal(spawned, 0);
   } finally {
     release();
@@ -216,22 +243,183 @@ test('local-engine: stopping cancels installation and startup even after re-enab
   }
 });
 
-test('local-engine: launches only on loopback and unloads a running model when disabled', async () => {
+test('local-engine: failed first install keeps managed trust but a pinned external engine works in Local-Only', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-external-recovery-'));
+  const modelPath = path.join(dir, 'models', 'model.gguf');
+  const partial = path.join(dir, 'partial-llama-server');
+  const external = path.join(dir, 'external-llama-server');
+  const detected = () => partial;
+  let onBrew, resumeBrew, installed = false;
+  const brewStarted = new Promise(resolve => { onBrew = resolve; });
+  const hold = new Promise(resolve => { resumeBrew = resolve; });
+  const first = createLocalEngineManager({dataDir: dir, homeDir: dir, env: {},
+    detectEngineBinary: () => installed ? partial : null, detectHomebrew: () => '/test/brew',
+    async execFileImpl(_program, args) {
+      assert.deepEqual(args, ['install', 'llama.cpp']);
+      await fs.writeFile(partial, 'partial install', { mode: 0o755 });
+      installed = true;
+      onBrew();
+      await hold;
+      throw new Error('Fixture package manager failure');
+    },
+    spawnImpl: () => assert.fail('Installing binary must not spawn'),
+  });
+  try {
+    await fs.mkdir(path.dirname(modelPath), { recursive: true });
+    await fs.writeFile(modelPath, 'model fixture');
+    const failed = assert.rejects(first.installEngine(), err => err.code === 'ENGINE_INSTALL_FAILED');
+    await brewStarted;
+    await assert.rejects(() => first.start({ modelPath }), err => err.code === 'ENGINE_INSTALLING');
+    resumeBrew();
+    await failed;
+
+    const digest = createHash('sha256').update('separate executable').digest('hex');
+    await fs.writeFile(external, 'separate executable', { mode: 0o755 });
+    const spawnReached = new Error('Fixture reached the verified external spawn');
+    const realExternal = await fs.realpath(external);
+    const base = { dataDir: dir, homeDir: dir, detectEngineBinary: detected, detectHomebrew: () => null,
+      getPrivacy: () => ({ localOnly: true }), spawnImpl(bin) {
+        assert.equal(bin, realExternal);
+        throw spawnReached;
+      } };
+    const noOverride = createLocalEngineManager({ ...base, env: {} });
+    const recovery = await noOverride.getStatus();
+    assert.equal(recovery.canAutoInstallEngine, false);
+    assert.match(recovery.error, /connect another local provider/);
+    await assert.rejects(() => noOverride.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    const unpinned = createLocalEngineManager({ ...base, env: { G0D_LLAMA_SERVER: external } });
+    assert.match((await unpinned.getStatus()).error, /G0D_LLAMA_SERVER_SHA256/);
+    await assert.rejects(() => unpinned.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    const pinned = createLocalEngineManager({ ...base, env: { G0D_LLAMA_SERVER: external, G0D_LLAMA_SERVER_SHA256: digest } });
+    assert.equal((await pinned.getStatus()).binaryPath, realExternal);
+    assert.equal((await pinned.getStatus()).externalOverride, true);
+    await assert.rejects(() => pinned.start({ modelPath }), err => err === spawnReached);
+    await fs.access(path.join(dir, 'local-engine-install-pending'));
+
+    // An explicit, independently pinned override also takes precedence over a valid receipt.
+    await fs.unlink(path.join(dir, 'local-engine-install-pending'));
+    await fs.writeFile(path.join(dir, 'local-engine-install-receipt.json'), JSON.stringify({
+      path: await fs.realpath(partial), sha256: createHash('sha256').update('partial install').digest('hex'),
+    }));
+    assert.equal((await pinned.getStatus()).binaryPath, realExternal);
+    await assert.rejects(() => pinned.start({ modelPath }), err => err === spawnReached);
+    const receiptPath = path.join(dir, 'local-engine-install-receipt.json');
+    await fs.writeFile(receiptPath, '{not json');
+    await assert.rejects(() => noOverride.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    assert.equal((await pinned.getStatus()).binaryPath, realExternal);
+    await assert.rejects(() => pinned.start({ modelPath }), err => err === spawnReached);
+    assert.equal(await fs.readFile(receiptPath, 'utf8'), '{not json');
+
+    await fs.writeFile(external, 'changed external binary');
+    const invalid = await pinned.getStatus();
+    assert.equal(invalid.binaryInstalled, false);
+    assert.equal(invalid.binaryPath, null);
+    assert.equal(invalid.binarySha256, null);
+    assert.match(invalid.error, /does not match G0D_LLAMA_SERVER_SHA256/);
+    await assert.rejects(() => pinned.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+  } finally {
+    resumeBrew();
+    await first.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('local-engine: status preserves a configured external engine launch error', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-external-engine-error-'));
+  const modelPath = path.join(dir, 'models', 'model.gguf');
+  const binaryPath = path.join(dir, 'external-llama-server');
+  const error = 'Fixture external executable failed to start';
+  const mgr = createLocalEngineManager({
+    dataDir: dir, homeDir: dir, env: { G0D_LLAMA_SERVER: binaryPath },
+    spawnImpl() {
+      const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+      queueMicrotask(() => child.emit('error', new Error(error)));
+      return child;
+    },
+  });
+  try {
+    await fs.mkdir(path.dirname(modelPath), { recursive: true });
+    await fs.writeFile(modelPath, 'model fixture');
+    await fs.writeFile(binaryPath, 'external executable fixture', { mode: 0o755 });
+    assert.equal((await mgr.getStatus()).externalOverride, true);
+    await assert.rejects(() => mgr.start({ modelPath }), err => err.code === 'ENGINE_START_FAILED' && err.message === error);
+    const status = await mgr.getStatus();
+    assert.equal(status.externalOverride, true);
+    assert.equal(status.state, 'error');
+    assert.equal(status.error, error);
+  } finally {
+    await mgr.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('local-engine: missing Homebrew leaves engine stopped without an install error', async () => {
+  const mgr = createLocalEngineManager({ homeDir: '', env: {}, detectHomebrew: () => null, detectEngineBinary: () => null });
+  await assert.rejects(() => mgr.installEngine(), err => err.code === 'HOMEBREW_NOT_FOUND' && /Ollama/.test(err.message));
+  const status = await mgr.getStatus();
+  assert.equal(status.state, 'stopped');
+  assert.equal(status.error, null);
+  assert.equal(status.managed, false);
+});
+
+test('local-engine: a failed receipt write never authorizes an installed executable', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-receipt-write-'));
+  const receiptPath = path.join(dir, 'local-engine-install-receipt.json');
+  const binaryPath = path.join(dir, 'bin', 'llama-server');
+  const modelPath = path.join(dir, 'models', 'model.gguf');
+  let binaryAvailable = false;
+  const options = {
+    dataDir: dir, homeDir: dir,
+    detectEngineBinary: () => binaryAvailable ? binaryPath : null,
+    detectHomebrew: () => '/test/brew',
+    async execFileImpl(_program, args) {
+      if (args[0] === '--prefix') return { stdout: dir };
+      await fs.mkdir(path.dirname(binaryPath), { recursive: true });
+      await fs.writeFile(binaryPath, 'installed fixture', { mode: 0o755 });
+      binaryAvailable = true;
+      await fs.mkdir(receiptPath); // Prevent atomic replacement by the new receipt.
+    },
+    spawnImpl: () => assert.fail('The binary must not spawn when its receipt could not be persisted'),
+  };
+  const mgr = createLocalEngineManager(options);
+  try {
+    await fs.mkdir(path.dirname(modelPath), { recursive: true });
+    await fs.writeFile(modelPath, 'model fixture');
+    await assert.rejects(() => mgr.installEngine(), err => err.code === 'ENGINE_INSTALL_FAILED');
+    assert.equal(binaryAvailable, true);
+    await fs.rmdir(receiptPath);
+    const restarted = createLocalEngineManager(options);
+    await assert.rejects(() => restarted.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    await assert.rejects(() => restarted.startHuggingFace({ ref: 'example/test-GGUF' }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+  } finally {
+    await mgr.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('local-engine: migrates a legacy symlink receipt, launches both paths on loopback, and unloads when disabled', async () => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-unload-'));
   const modelPath = path.join(dir, 'models', 'model.gguf');
   const binaryPath = path.join(dir, 'llama-server');
   let enabled = true;
   let boot;
   let realModelPath;
+  let realBinaryPath;
+  const shadowPath = path.join(dir, 'shadow-server');
+  const legacyAlias = path.join(dir, 'formula-alias');
+  const overrideAlias = path.join(dir, 'configured-alias');
   let kills = 0;
   const registrations = new Set();
   const mgr = createLocalEngineManager({
-    dataDir: dir, homeDir: dir, getEnabled: () => enabled, detectEngineBinary: () => binaryPath,
+    dataDir: dir, homeDir: dir, getEnabled: () => enabled, detectEngineBinary: () => path.relative(process.cwd(), shadowPath),
+    env: { G0D_LLAMA_SERVER: overrideAlias },
     spawnImpl(binary, args) {
-      assert.equal(binary, binaryPath);
+      assert.equal(binary, realBinaryPath);
       const port = Number(args[args.indexOf('--port') + 1]);
       assert.ok(port > 0);
-      assert.deepEqual(args, ['--model', realModelPath, '--host', '127.0.0.1', '--port', String(port), '--ctx-size', '2048', '--gpu-layers', '99', '--jinja', '--alias', 'model']);
+      const source = args[0] === '--model' ? ['--model', realModelPath] : ['-hf', 'example/test-GGUF'];
+      const alias = args[0] === '--model' ? 'model' : 'test-GGUF';
+      assert.deepEqual(args, [...source, '--host', '127.0.0.1', '--port', String(port), '--ctx-size', '2048', '--gpu-layers', '99', '--jinja', '--alias', alias]);
       boot = createServer((_req, res) => res.end('{"status":"ok"}'));
       boot.listen(port, '127.0.0.1');
       const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, killed: false });
@@ -261,13 +449,31 @@ test('local-engine: launches only on loopback and unloads a running model when d
     await fs.writeFile(modelPath, 'model fixture');
     // Temp roots can be aliases, e.g. /var → /private/var on macOS.
     realModelPath = await fs.realpath(modelPath);
+    await fs.writeFile(binaryPath, 'executable fixture', { mode: 0o755 });
+    realBinaryPath = await fs.realpath(binaryPath);
+    await fs.writeFile(shadowPath, 'earlier discovered executable', { mode: 0o755 });
+    await fs.symlink(binaryPath, legacyAlias);
+    await fs.link(binaryPath, overrideAlias);
+    await fs.writeFile(path.join(dir, 'local-engine-install-receipt.json'), JSON.stringify({
+      path: legacyAlias, sha256: createHash('sha256').update('executable fixture').digest('hex'),
+    }));
+    const status = await mgr.getStatus();
+    assert.equal(status.externalOverride, false);
+    assert.equal(status.binaryPath, legacyAlias);
+    await assert.rejects(() => fs.access(path.join(dir, 'local-engine-managed')), { code: 'ENOENT' });
+    const pendingPath = path.join(dir, 'local-engine-install-pending');
+    await fs.writeFile(pendingPath, '');
+    await assert.rejects(() => mgr.start({ modelPath, ctxSize: 2048 }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    await fs.unlink(pendingPath);
     assert.equal((await mgr.start({ modelPath, ctxSize: 2048 })).running, true);
+    assert.equal((await fs.stat(path.join(dir, 'local-engine-managed'))).isFile(), true);
+    assert.equal((await mgr.startHuggingFace({ ref: 'example/test-GGUF', ctxSize: 2048 })).running, true);
     assert.equal(registrations.size, 1);
     enabled = false;
     const stopped = await mgr.stop();
     assert.equal(stopped.enabled, false);
     assert.equal(stopped.running, false);
-    assert.equal(kills, 1);
+    assert.equal(kills, 2);
     assert.equal(boot.listening, false);
     assert.equal(registrations.size, 0);
     await assert.rejects(() => mgr.start({ modelPath }), err => err.code === 'LOCAL_INFERENCE_DISABLED');

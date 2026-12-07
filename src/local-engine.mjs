@@ -197,7 +197,32 @@ export function createLocalEngineManager({
     : Math.floor(os.totalmem() * 0.55);
   const discoveryCache = { models: null, scannedAt: 0, inFlight: null };
   const receiptPath = dataDir ? path.join(dataDir, 'local-engine-install-receipt.json') : null;
+  const managedPath = dataDir ? path.join(dataDir, 'local-engine-managed') : null;
+  const pendingPath = dataDir ? path.join(dataDir, 'local-engine-install-pending') : null;
   let verifiedBinary = null;
+  let managed = false;
+  let pending = false;
+
+  async function markerExists(file) {
+    if (!file) return false;
+    try { await fs.lstat(file); return true; }
+    catch (err) { if (err.code === 'ENOENT') return false; throw err; }
+  }
+
+  async function writeMarker(file) {
+    if (!file) return;
+    await fs.mkdir(dataDir, { recursive: true, mode: 0o700 });
+    try { await fs.writeFile(file, '', { flag: 'wx', mode: 0o600 }); }
+    catch (err) { if (err.code !== 'EEXIST') throw err; }
+  }
+
+  async function isManaged() {
+    return managed || await markerExists(managedPath) || await markerExists(receiptPath) || await markerExists(pendingPath);
+  }
+
+  async function isPending() {
+    return pending || await markerExists(pendingPath);
+  }
 
   function binaryVerificationError(message, cause) {
     return Object.assign(new Error(message, { cause }), { status: 409, code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
@@ -220,7 +245,7 @@ export function createLocalEngineManager({
       }
       return receipt;
     } catch (err) {
-      if (err.code === 'ENOENT' && !fd) return verifiedBinary;
+      if (err.code === 'ENOENT' && !fd) return null;
       throw binaryVerificationError('Could not verify the managed llama-server installation receipt.', err);
     } finally {
       await fd?.close();
@@ -244,7 +269,9 @@ export function createLocalEngineManager({
       binaryInstalled: false,
       binaryPath: null,
       binarySha256: null,
+      externalOverride: false,
       canAutoInstallEngine: false,
+      managed: false,
       running: false,
       port: null,
       activeModel: null,
@@ -281,17 +308,32 @@ export function createLocalEngineManager({
     return lookup;
   }
 
+  async function digestBinary(binaryPath) {
+    const fd = await fs.open(binaryPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0) | (fsConstants.O_NONBLOCK || 0));
+    try {
+      const stat = await fd.stat();
+      if (!stat.isFile() || !stat.size || stat.size > MAX_EXECUTABLE_BYTES) {
+        throw binaryVerificationError('Installed llama-server executable has an unexpected size or type.');
+      }
+      const hash = createHash('sha256');
+      const buf = Buffer.alloc(256 * 1024);
+      for (let pos = 0; pos < stat.size;) {
+        const { bytesRead } = await fd.read(buf, 0, Math.min(buf.length, stat.size - pos), pos);
+        if (!bytesRead) throw binaryVerificationError('Installed llama-server executable changed during verification.');
+        hash.update(buf.subarray(0, bytesRead));
+        pos += bytesRead;
+      }
+      const after = await fd.stat();
+      if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs) {
+        throw binaryVerificationError('Installed llama-server executable changed during verification.');
+      }
+      return hash.digest('hex');
+    } finally { await fd.close(); }
+  }
+
   async function fingerprintInstalledBinary(binaryPath) {
-    const stat = await fs.stat(binaryPath);
-    if (!stat.isFile() || stat.size > MAX_EXECUTABLE_BYTES) {
-      throw Object.assign(new Error('Installed llama-server executable has an unexpected size or type.'), { status: 502, code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
-    }
-    const bytes = await fs.readFile(binaryPath);
-    if (bytes.byteLength !== stat.size) {
-      throw Object.assign(new Error('Installed llama-server executable changed during verification.'), { status: 502, code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
-    }
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
-    const receipt = { path: path.resolve(binaryPath), sha256 };
+    const canonical = await fs.realpath(path.resolve(binaryPath));
+    const receipt = { path: canonical, sha256: await digestBinary(canonical) };
     if (receiptPath) {
       const temp = `${receiptPath}.${randomUUID()}.tmp`;
       try {
@@ -334,71 +376,132 @@ export function createLocalEngineManager({
     return Boolean(p?.localOnly || p?.settings?.localOnly);
   }
 
+  async function explicitExternalBinary(receipt, managedInstall) {
+    const override = String(env?.G0D_LLAMA_SERVER || '');
+    if (!override) return null;
+    const canonical = override.trim() ? await fs.realpath(path.resolve(override)).catch(() => null) : null;
+    if (!isExecutableFile(canonical)) throw binaryVerificationError('G0D_LLAMA_SERVER does not name an executable. Correct or remove the override.');
+    if (receipt) {
+      const managedCanonical = await fs.realpath(receipt.path).catch(() => null);
+      if (canonical === managedCanonical) return null;
+      if (managedCanonical) {
+        const [selected, installed] = await Promise.all([fs.stat(canonical), fs.stat(managedCanonical)]).catch(() => []);
+        if (selected?.ino && selected.ino === installed?.ino && selected.dev === installed.dev) return null;
+      }
+    }
+    const sha256 = String(env?.G0D_LLAMA_SERVER_SHA256 || '').trim().toLowerCase();
+    if ((managedInstall || sha256) && !/^[a-f0-9]{64}$/.test(sha256)) {
+      throw binaryVerificationError('To use a separate G0D_LLAMA_SERVER while managed state exists, set G0D_LLAMA_SERVER_SHA256 to its trusted SHA-256, remove the override to use the managed engine, or connect another local provider.');
+    }
+    return { canonical, sha256 };
+  }
+
+  async function readEngineSelection(managedInstall) {
+    let receipt = null;
+    let receiptError = null;
+    try { receipt = await readInstallReceipt(); } catch (err) { receiptError = err; }
+    // A separately pinned executable does not rely on the managed receipt. Still
+    // require a pin when the receipt cannot be read, never trust discovery then.
+    const external = await explicitExternalBinary(receipt, managedInstall || Boolean(receiptError));
+    if (receiptError && !external) throw receiptError;
+    return { receipt, external };
+  }
+
+  async function verifyExternalBinary(external) {
+    if (!external.sha256) return;
+    const hash = await digestBinary(external.canonical).catch(err => { throw binaryVerificationError('The separately configured llama-server could not be verified.', err); });
+    if (hash !== external.sha256) throw binaryVerificationError('G0D_LLAMA_SERVER does not match G0D_LLAMA_SERVER_SHA256.');
+  }
+
   async function getStatus({ refresh = false } = {}) {
     if (getEnabled() === false) return disabledStatus();
-    const binPath = detectEngineBinary({ dataDir, env });
+    let binPath = detectEngineBinary({ dataDir, env });
     const brewPath = detectHomebrew();
     const ggufModels = await discoverModels({ refresh });
     let receipt = null;
     let receiptError = null;
-    try { receipt = await readInstallReceipt(); } catch (err) { receiptError = err.message; }
+    let managedInstall = false;
+    let external = null;
+    try {
+      managedInstall = await isManaged();
+      ({ receipt, external } = await readEngineSelection(managedInstall));
+      if (external) {
+        await verifyExternalBinary(external);
+        binPath = external.canonical;
+      }
+      else if (managedInstall && (!receipt || await isPending() || !isExecutableFile(receipt.path))) {
+        binPath = null;
+        receiptError = 'Managed llama-server needs repair. If Homebrew is unavailable or Local-Only is on, connect another local provider, or configure a separate G0D_LLAMA_SERVER with its trusted SHA-256.';
+      } else if (receipt) binPath = receipt.path;
+    } catch (err) { binPath = null; receiptError = err.message; }
     if (getEnabled() === false) return disabledStatus();
     return {
       enabled: true,
       state,
       binaryInstalled: Boolean(binPath),
       binaryPath: binPath,
-      binarySha256: binPath && path.resolve(binPath) === receipt?.path ? receipt.sha256 : null,
+      binarySha256: binPath ? (external ? external.sha256 || null : receipt?.sha256 || null) : null,
+      externalOverride: Boolean(external),
       canAutoInstallEngine: Boolean(brewPath) && !isLocalOnly(),
+      managed: managedInstall,
       running: state === 'running' && Boolean(child && !child.killed),
       port: activePort,
       activeModel: activeModel ? { ...activeModel } : null,
       ggufModels,
       limits: resourceLimits(),
-      error: lastError || receiptError,
+      error: receiptError || lastError,
     };
   }
 
-  async function installEngine() {
+  async function installEngine({ fromStart = false } = {}) {
     assertEnabled();
     if (stopPromise) throw Object.assign(new Error('The local engine is stopping.'), { status: 409, code: 'ENGINE_STOPPING' });
+    if (installPromise) return installPromise;
+    if (!fromStart && (startPromise || child)) {
+      throw Object.assign(new Error('Stop the local model before installing or repairing the engine.'), { status: 409, code: 'ENGINE_BUSY' });
+    }
     if (isLocalOnly()) {
       throw Object.assign(
         new Error('Installing the local GPU engine requires network access and is paused in Local-Only privacy mode.'),
         { status: 403, code: 'PRIVACY_LOCAL_ONLY' }
       );
     }
-    const existing = detectEngineBinary({ dataDir, env });
-    if (existing) return await getStatus();
-    if (installPromise) return installPromise;
-
-    const brewPath = detectHomebrew();
-    if (!brewPath) {
-      throw Object.assign(
-        new Error('Homebrew was not found. Install llama.cpp via `brew install llama.cpp` or install Ollama from ollama.com.'),
-        { status: 400, code: 'HOMEBREW_NOT_FOUND' }
-      );
-    }
     const controller = new AbortController();
     installAbort = controller;
     installPromise = Promise.resolve().then(async () => {
-      state = 'installing';
-      lastError = null;
       try {
         controller.signal.throwIfAborted();
-        await execFileImpl(brewPath, ['install', 'llama.cpp'], {
-          timeout: 5 * 60 * 1000,
-          maxBuffer: 16 * 1024 * 1024,
-          env: { ...env, HOMEBREW_NO_AUTO_UPDATE: '1' },
-          signal: controller.signal,
-        });
+        const wasManaged = await isManaged();
+        const existing = detectEngineBinary({ dataDir, env });
+        if (existing && !wasManaged) return await getStatus();
+        if (fromStart && wasManaged) throw binaryVerificationError('Managed llama-server is unavailable. Explicitly repair the installation before starting.');
+        const brewPath = detectHomebrew();
+        if (!brewPath) throw Object.assign(new Error('Homebrew was not found. On macOS, install llama.cpp with Homebrew, or configure a separately installed llama-server or local provider such as Ollama.'), { status: 400, code: 'HOMEBREW_NOT_FOUND' });
+        state = 'installing';
+        lastError = null;
+        // Persist the intent before a package manager can place or replace an executable.
+        managed = true;
+        pending = true;
+        await writeMarker(managedPath);
+        await writeMarker(pendingPath);
         controller.signal.throwIfAborted();
-        const installedBin = detectEngineBinary({ dataDir, env });
-        if (!installedBin) {
-          throw new Error('llama.cpp installed, but llama-server binary was not found on PATH.');
-        }
+        const options = { timeout: 5 * 60 * 1000, maxBuffer: 16 * 1024 * 1024,
+          env: { ...env, HOMEBREW_NO_AUTO_UPDATE: '1' }, signal: controller.signal };
+        const formulaBinary = async () => {
+          const { stdout } = await execFileImpl(brewPath, ['--prefix', 'llama.cpp'], options);
+          const prefix = String(stdout || '').trim();
+          if (!path.isAbsolute(prefix) || /[\r\n]/.test(prefix)) throw new Error('Homebrew did not return an absolute llama.cpp formula path.');
+          return path.join(prefix, 'bin', 'llama-server');
+        };
+        const reinstall = wasManaged && isExecutableFile(await formulaBinary());
+        await execFileImpl(brewPath, [reinstall ? 'reinstall' : 'install', 'llama.cpp'], options);
+        controller.signal.throwIfAborted();
+        const installedBin = await formulaBinary();
+        if (!isExecutableFile(installedBin)) throw new Error('Homebrew did not install an executable llama-server in its formula directory.');
         await fingerprintInstalledBinary(installedBin);
         controller.signal.throwIfAborted();
+        if (pendingPath) await fs.unlink(pendingPath).catch(err => { if (err.code !== 'ENOENT') throw err; });
+        pending = false;
         state = 'stopped';
         return await getStatus();
       } catch (err) {
@@ -406,8 +509,10 @@ export function createLocalEngineManager({
           state = 'stopped';
           throw Object.assign(new Error('Local engine installation cancelled.'), { status: 409, code: 'ENGINE_INSTALL_CANCELLED' });
         }
+        if (err?.code === 'HOMEBREW_NOT_FOUND') throw err;
         lastError = err?.message || 'Failed to install llama.cpp GPU engine.';
         state = 'error';
+        if (err?.code === 'ENGINE_BINARY_VERIFICATION_FAILED') throw err;
         throw Object.assign(new Error(lastError, { cause: err }), { status: 502, code: 'ENGINE_INSTALL_FAILED' });
       } finally {
         installAbort = null;
@@ -487,15 +592,7 @@ export function createLocalEngineManager({
       }
 
       assertCurrent(attempt);
-      let binPath = detectEngineBinary({ dataDir, env });
-      if (!binPath) {
-        await installEngine();
-        binPath = detectEngineBinary({ dataDir, env });
-      }
-      if (!binPath) {
-        throw Object.assign(new Error('llama-server GPU engine is not installed.'), { status: 400, code: 'ENGINE_NOT_INSTALLED' });
-      }
-      await verifyInstalledBinary(binPath);
+      const binPath = await resolveLaunchBinary();
       assertCurrent(attempt);
 
       // If same model is already running, return immediately
@@ -617,21 +714,36 @@ export function createLocalEngineManager({
     return startPromise;
   }
 
-  async function verifyInstalledBinary(binPath) {
-    const receipt = await readInstallReceipt();
-    if (receipt) {
-      if (path.resolve(binPath) !== receipt.path) {
-        throw binaryVerificationError('The selected llama-server path does not match the managed installation receipt.');
-      }
-      const before = await fs.stat(binPath).catch(() => null);
-      if (!before?.isFile() || before.size > MAX_EXECUTABLE_BYTES) {
-        throw Object.assign(new Error('Installed llama-server executable is unavailable for verification.'), { status: 502, code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
-      }
-      const currentHash = createHash('sha256').update(await fs.readFile(binPath)).digest('hex');
-      if (currentHash !== receipt.sha256) {
-        throw Object.assign(new Error('llama-server executable changed after installation. Reinstall or verify it before loading a model.'), { status: 409, code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
-      }
+  async function resolveLaunchBinary() {
+    if (installPromise) throw Object.assign(new Error('Wait for llama-server installation to finish before loading a model.'), { status: 409, code: 'ENGINE_INSTALLING' });
+    let { receipt, external } = await readEngineSelection(await isManaged());
+    if (external) {
+      await verifyExternalBinary(external);
+      return external.canonical;
     }
+    if (await isPending()) throw binaryVerificationError('Managed llama-server installation did not finish. Run Repair Engine or connect another local provider.');
+    if (!receipt && await isManaged()) throw binaryVerificationError('The managed llama-server receipt is missing. Run Repair Engine, or use a separately configured provider.');
+    // A managed installation is selected by its receipt, not by PATH discovery.
+    let selection = receipt?.path || detectEngineBinary({ dataDir, env });
+    if (!selection) {
+      await installEngine({ fromStart: true });
+      receipt = await readInstallReceipt();
+      selection = receipt?.path || detectEngineBinary({ dataDir, env });
+    }
+    if (!selection) throw Object.assign(new Error('llama-server GPU engine is not installed.'), { status: 400, code: 'ENGINE_NOT_INSTALLED' });
+    const selected = path.resolve(selection);
+    const canonical = await fs.realpath(selected).catch(err => { throw binaryVerificationError('The selected llama-server executable is unavailable.', err); });
+    if (!receipt && await isManaged()) throw binaryVerificationError('The managed llama-server receipt is missing. Run Repair Engine before starting.');
+    if (receipt) {
+      // Backfill the legacy marker only on a managed start, not on status or external recovery.
+      await writeMarker(managedPath);
+      managed = true;
+      // Legacy receipts may name symlinks. Verify the referent and pass that same
+      // canonical path to spawn; a new receipt already names the referent.
+      const hash = await digestBinary(canonical).catch(err => { throw binaryVerificationError('The managed llama-server executable could not be verified.', err); });
+      if (hash !== receipt.sha256) throw binaryVerificationError('Managed llama-server changed. Run Repair Engine before starting.');
+    }
+    return canonical;
   }
 
   function assertHuggingFaceNetwork() {
@@ -664,16 +776,7 @@ export function createLocalEngineManager({
     const attempt = generation;
     startingModelPath = hfKey;
     startPromise = (async () => {
-      let binPath = detectEngineBinary({ dataDir, env });
-      if (!binPath) {
-        await installEngine();
-        binPath = detectEngineBinary({ dataDir, env });
-      }
-      if (!binPath) {
-        throw Object.assign(new Error('llama-server GPU engine is not installed. Install via `brew install llama.cpp`.'), { status: 400, code: 'ENGINE_NOT_INSTALLED' });
-      }
-
-      await verifyInstalledBinary(binPath);
+      const binPath = await resolveLaunchBinary();
       assertCurrent(attempt);
       assertHuggingFaceNetwork();
       if (state === 'running' && activeModel?.hfSpec === hfSpec && child && child.exitCode === null) {
