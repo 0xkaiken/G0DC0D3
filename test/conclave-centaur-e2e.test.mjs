@@ -284,7 +284,9 @@ test('Conclave 4.0 Auto-Cast: multi-domain blending, balanced JSON, LLM cast, di
 
     // 4. Headless Chromium UI verification of Chamber Standby controls + Casting Room
     await pool.open(sid, { url: `${root}/`, viewport: { width: 1280, height: 800 }, waitMs: 900 }, { privacy: { localOnly: false } });
-    await pool.evaluate(sid, { expression: `document.querySelectorAll('dialog[open]').forEach(d => d.close()); window.G0DConclave?.syncTask?.(null); document.getElementById('conclave-toggle-btn')?.click(); true;` });
+    // Standby needs an actual new-chat navigation. Clearing only the sidepanel
+    // lets background refresh select the existing fixture task during the check.
+    await pool.evaluate(sid, { expression: `document.querySelectorAll('dialog[open]').forEach(d => d.close()); document.getElementById('new-thread')?.click(); window.G0DConclave?.syncTask?.(null); document.getElementById('conclave-toggle-btn')?.click(); true;` });
     await new Promise(r => setTimeout(r, 350));
 
     // Verify Chamber Standby controls: Tight / Sovereign / Challenge switches AND preserves typed prompt draft
