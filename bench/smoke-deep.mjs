@@ -923,6 +923,8 @@ try {
       await new Promise((r) => setTimeout(r, 250));
       const loopsOpen = await ev(`!document.getElementById('loops-view')?.classList.contains('hidden')`);
       assert.equal(loopsOpen, true, 'Clicking Loops must open #loops-view');
+      assert.equal(await ev(`document.querySelector('[data-loops-tab="autopilot"]')?.getAttribute('aria-selected') === 'true'`), true, 'Loops should open on quick Autopilot');
+      await ev(`(() => { window.G0DLoops.open('dreams'); return true; })()`);
       await ev(`(() => { const cb = document.getElementById('loops-local-only'); if (cb && !cb.checked) cb.click(); return true; })()`);
       let hwReady = null;
       for (let i = 0; i < 25; i++) {
@@ -937,7 +939,7 @@ try {
       }
       assert.ok(hwReady && hwReady.hasTopPick, 'Local-Only Dream must render ★ Top Pick hardware card');
       assert.equal(hwReady.cmdOverflow, 0, 'Local model command boxes must wrap with 0 horizontal overflow');
-      for (const tab of ['schedules', 'northstar', 'twin', 'dreams']) {
+      for (const tab of ['schedules', 'northstar', 'autopilot', 'dreams']) {
         const tabCheck = await ev(`(() => {
           document.querySelector('[data-loops-tab="${tab}"]')?.click();
           const v = document.getElementById('loops-view');
@@ -1491,7 +1493,7 @@ try {
       await new Promise((r) => setTimeout(r, 400));
 
       const cardCheck = await ev(`(async () => {
-        const loopsCard = document.querySelector('#loops-view .loops-autopilot-list .loops-item');
+        const loopsCard = document.querySelector('#loops-view [data-loop-run^="autopilot:"]');
         const cardStyle = loopsCard ? getComputedStyle(loopsCard) : null;
         const styled = Boolean(cardStyle && parseFloat(cardStyle.paddingTop) > 0 && parseFloat(cardStyle.borderRadius) > 0);
         const noLegacyTwinMode = !document.querySelector('#loops-view [data-twin-mode]');

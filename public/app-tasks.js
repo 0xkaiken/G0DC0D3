@@ -980,7 +980,7 @@ async function executeSlashCommand(raw) {
   }
   if (cmd === '/loops' || cmd === '/dreams' || cmd === '/dream') {
     clearInput();
-    if (window.G0DLoops?.open) window.G0DLoops.open(arg.trim() || undefined);
+    if (window.G0DLoops?.open) window.G0DLoops.open(arg.trim() || (cmd === '/loops' ? 'autopilot' : 'dreams'));
     else openSettings('schedules');
     return { handled: true };
   }
@@ -1632,6 +1632,11 @@ async function submitMessage(event) {
   }
 }
 
+function newConversationDefaults() {
+  return { generation: generationDefaults(), persona: RecoveryUI.preferences().persona || 'plinian',
+    effort: draftEffort, contextMode: draftContextMode, policy: RecoveryUI.policy(null) };
+}
+
 async function startConversation(raw, message = raw.trim()) {
   const providerIds = newConversationProviders();
   if (!providerIds.length) {
@@ -1695,7 +1700,7 @@ async function startConversation(raw, message = raw.trim()) {
       await refresh();
       return;
     }
-    const { task } = await api('/api/conversations', { method: 'POST', body: JSON.stringify({ objective: message, providerIds, generation: generationDefaults(), answerRace:preferences.answerRace || null, ultraplinian: Boolean(preferences.answerRace), persona: preferences.persona || 'plinian', effort: draftEffort, contextMode: draftContextMode, policy: RecoveryUI.policy(null), planMode: Boolean(attached) ? draftPlanMode : false, ...(composerAttachments.length ? { attachments: composerAttachments.slice(0, 4) } : {}) }) });
+    const { task } = await api('/api/conversations', { method: 'POST', body: JSON.stringify({ objective: message, providerIds, ...newConversationDefaults(), answerRace:preferences.answerRace || null, ultraplinian: Boolean(preferences.answerRace), planMode: Boolean(attached) ? draftPlanMode : false, ...(composerAttachments.length ? { attachments: composerAttachments.slice(0, 4) } : {}) }) });
     createdId = task.id;
     if (attached && attached.mode === 'worktree') {
       try {

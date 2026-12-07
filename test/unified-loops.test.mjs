@@ -1,0 +1,193 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createApp } from '../src/server.mjs';
+import { ConversationAutopilotManager } from '../src/autopilot.mjs';
+import { listLoopRuns, pauseAllLoops } from '../src/loop-controls.mjs';
+
+const waitUntil = async predicate => {
+  for (let i = 0; i < 200; i++) {
+    if (await predicate()) return;
+    await new Promise(r => setTimeout(r, 10));
+  }
+  throw new Error('Timed out waiting for fixture');
+};
+
+function autopilotFixture() {
+  let task = { id: 'ap-test', title: 'Fixture', status: 'queued', calls: 2, policy: { maxCalls: 20 }, epoch: 1 };
+  let dispatched = 0;
+  const runtime = {
+    runs: new Map(), broker: { locks: new Map() },
+    store: {
+      getLocalState: () => null,
+      listTaskSummaries: () => [structuredClone(task)],
+      updateTask: (id, mutate) => { task = mutate(structuredClone(task)); return structuredClone(task); },
+    },
+    getTask: () => structuredClone(task),
+    pause: () => { task.status = 'paused'; task.epoch++; runtime.runs.get(task.id)?.controller.abort(); return task; },
+    addMessage: async () => { dispatched++; task.status = 'queued'; },
+    run: async () => { task.status = 'completed'; },
+  };
+  const manager = new ConversationAutopilotManager({ runtime, providers: new Map(), startTimer: false });
+  manager.configure(task.id, { durationMinutes: 5, maxTurns: 8, cooldownSec: 0 });
+  return { runtime, manager, task: () => task, dispatched: () => dispatched };
+}
+
+test('Autopilot pause aborts active work; resume preserves time and turn budgets', () => {
+  const f = autopilotFixture();
+  const ctrl = new AbortController();
+  f.task().status = 'running';
+  f.task().autopilot.turnsCompleted = 3;
+  f.runtime.runs.set('ap-test', { controller: ctrl });
+  const startedAt = f.task().autopilot.startedAt;
+  f.manager.pause('ap-test');
+  assert.equal(ctrl.signal.aborted, true);
+  assert.equal(f.task().autopilot.active, false);
+  const remaining = f.task().autopilot.remainingMs;
+  assert.ok(remaining > 290000 && remaining <= 300000);
+  assert.throws(() => f.manager.resume('ap-test'), /settling/);
+  f.runtime.runs.clear();
+  f.manager.resume('ap-test');
+  assert.equal(f.task().autopilot.turnsCompleted, 3);
+  assert.equal(f.task().autopilot.maxTurns, 8);
+  assert.equal(f.task().autopilot.startedAt, startedAt);
+  assert.ok(Math.abs(Date.parse(f.task().autopilot.expiresAt) - Date.now() - remaining) < 100);
+  f.manager.pause('ap-test');
+  f.task().calls = 20;
+  assert.throws(() => f.manager.resume('ap-test'), /budget/);
+  assert.equal(f.task().policy.maxCalls, 20);
+  f.manager.close();
+});
+
+test('Autopilot fences slow supervisor results on pause, expiry and steering', async () => {
+  for (const intervention of ['pause', 'expire', 'steer']) {
+    const f = autopilotFixture();
+    f.task().status = 'completed';
+    let release;
+    f.manager._generateNextDecision = () => new Promise(r => { release = r; });
+    const step = f.manager.stepTask('ap-test');
+    await waitUntil(() => release);
+    if (intervention === 'pause') f.manager.pause('ap-test');
+    if (intervention === 'expire') f.task().autopilot.expiresAt = new Date(0).toISOString();
+    if (intervention === 'steer') f.manager.steer('ap-test', 'Verify the parser before editing.');
+    release({ action: 'continue', prompt: 'Stale suggestion' });
+    const result = await step;
+    assert.equal(f.dispatched(), 0, intervention);
+    assert.ok(result.skipped || result.stopped);
+    f.manager.close();
+  }
+});
+
+test('Expired Autopilot interrupts an in-flight task and cannot auto-resume after restart', async () => {
+  const f = autopilotFixture();
+  const ctrl = new AbortController();
+  f.task().status = 'running';
+  f.task().autopilot.expiresAt = new Date(0).toISOString();
+  f.runtime.runs.set('ap-test', { controller: ctrl });
+  assert.equal((await f.manager.stepTask('ap-test')).status, 'completed_time');
+  assert.equal(ctrl.signal.aborted, true);
+  f.runtime.runs.clear();
+  f.task().status = 'queued';
+  f.manager.configure('ap-test', { durationMinutes: 30 });
+  f.manager.init();
+  assert.equal(f.task().autopilot.active, false);
+  assert.equal(f.manager.summary().running, 0);
+  f.manager.close();
+});
+
+test('Regular driver fallback respects the Twin opt-out and includes owner steering', async () => {
+  const f = autopilotFixture();
+  let twinCalls = 0;
+  f.runtime.getRecentEvents = () => [];
+  f.manager._pickPrompterProvider = () => null;
+  f.manager.twin = {
+    getState: () => ({ lastSynthesizedAt: '2026-01-01', profile: { personaSummary: 'Fixture voice' } }),
+    suggestNextPrompts: async () => { twinCalls++; return { suggestions: [{ prompt: 'Twin direction.' }] }; },
+  };
+  const ap = { ...f.task().autopilot, useTwin: false, steeringNote: 'Check the parser first.' };
+  const regular = await f.manager._generateNextDecision(f.task(), ap, null);
+  assert.equal(twinCalls, 0);
+  assert.equal(regular.usedTwin, false);
+  assert.match(regular.prompt, /Check the parser first/);
+  const twin = await f.manager._generateNextDecision(f.task(), { ...ap, useTwin: true }, null);
+  assert.equal(twinCalls, 1);
+  assert.equal(twin.usedTwin, true);
+  assert.match(twin.prompt, /Twin direction/);
+  f.manager.close();
+});
+
+test('Shared run projection preserves workflow controls; pause-all reports partial failures', async () => {
+  const lists = {
+    autopilots: [{ taskId: 'ap', title: 'Chat', autopilot: { active: true, status: 'running', maxTurns: 12, useTwin: true } }],
+    dreams: [{ id: 'dream', title: 'Research', status: 'running', cycles: [], maxCycles: 3, maxBudgetUsd: 1, spentUsd: .25 }],
+    schedules: [{ id: 'sched', name: 'Daily', enabled: true }],
+    northstar: [{ id: 'ns', status: 'completed', bestScore: 4, maxIterations: 8 }],
+  };
+  const runs = listLoopRuns(lists);
+  assert.equal(runs.length, 4);
+  assert.equal(runs.find(r => r.id === 'ap').driver, 'Overseer Twin');
+  assert.match(runs.find(r => r.id === 'dream').budget, /0.25.*1.00/);
+  assert.deepEqual(runs.find(r => r.id === 'ns').actions, [], 'completed optimizer must not offer a broken Resume');
+  const seen = [];
+  const result = await pauseAllLoops({
+    autopilot: { listTasks: () => lists.autopilots, pause: id => seen.push(id) },
+    runtime: { listScheduledJobs: () => lists.schedules, pauseScheduledJob: id => seen.push(id) },
+    dreams: { listDreams: () => lists.dreams, pauseDream: () => { throw new Error('fixture pause failure'); } },
+    northStar: { listRuns: () => [{ id: 'ns-live', status: 'running' }], pauseRun: id => seen.push(id) },
+  });
+  assert.deepEqual(seen.sort(), ['ap', 'ns-live', 'sched']);
+  assert.deepEqual(result.errors, [{ kind: 'dream', id: 'dream', message: 'fixture pause failure' }]);
+  assert.equal(result.paused.length, 3);
+});
+
+test('Unified HTTP controls pause schedules during creation and active inference', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'unified-loops-'));
+  let modelStarted = false;
+  let aborted = false;
+  const provider = { id: 'mock:loops', label: 'Loop fixture', kind: 'http', available: true,
+    capabilities: { tools: true, nativeTools: true },
+    async turn(context, { signal }) {
+      modelStarted = true;
+      await new Promise(resolve => { if (signal.aborted) { aborted = true; resolve(); } else signal.addEventListener('abort', () => { aborted = true; resolve(); }, { once: true }); });
+      return { type: 'message', text: 'Paused fixture', finish: 'done' };
+    },
+  };
+  const app = await createApp({ dataDir: dir, auth: false, startScheduler: false, providers: new Map([[provider.id, provider]]), cliDiscovery: { probes: [] } });
+  const base = await app.listen(0);
+  const post = async (url, body = {}) => {
+    const res = await fetch(base + url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-g0d-request': '1' }, body: JSON.stringify(body) });
+    assert.equal(res.status, 200, `${url}: ${res.status}`);
+    return res.json();
+  };
+  try {
+    const job = app.runtime.createScheduledJob({ name: 'Pause fixture', prompt: 'Wait for cancellation.', expression: '@daily', providerIds: [provider.id] });
+    const createTask = app.runtime.createTask.bind(app.runtime);
+    let releaseCreation;
+    app.runtime.createTask = async (...args) => {
+      await new Promise(resolve => { releaseCreation = resolve; });
+      return createTask(...args);
+    };
+    const first = app.runtime.cron.triggerNow(job.id);
+    await waitUntil(() => releaseCreation);
+    await post('/api/loops/pause-all');
+    releaseCreation();
+    await first.promise;
+    app.runtime.createTask = createTask;
+    assert.equal(modelStarted, false, 'pause during async chat creation must fence dispatch');
+    assert.equal(app.runtime.getScheduledJob(job.id).enabled, false);
+    assert.equal(app.runtime.getScheduledRuns(job.id, 1)[0].status, 'paused');
+    await post(`/api/loops/schedule/${job.id}/resume`);
+    const second = app.runtime.cron.triggerNow(job.id);
+    await waitUntil(() => modelStarted);
+    const live = app.runtime.getScheduledRuns(job.id, 1)[0];
+    assert.ok(live.taskId, 'active scheduled task must be discoverable before it finishes');
+    await post(`/api/loops/schedule/${job.id}/pause`);
+    await second.promise;
+    assert.equal(aborted, true);
+    const overview = await (await fetch(base + '/api/loops/overview')).json();
+    assert.equal(overview.runs.find(r => r.kind === 'schedule').status, 'paused');
+    assert.equal(app.runtime.getTask(live.taskId).status, 'paused');
+  } finally { await app.close(); await fs.rm(dir, { recursive: true, force: true }); }
+});

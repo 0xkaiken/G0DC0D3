@@ -1063,6 +1063,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           }
           if(req.method==='DELETE') {
             const body=await readOptionalBody(req);
+            autopilot.pause(id, body?.reason || 'Stopped by user');
             const task=autopilot.stop(id,{status:'stopped_user',reason:body?.reason||'Stopped by user'});
             return send(res,200,{task:publicTask(task,runtime),autopilot:task.autopilot});
           }

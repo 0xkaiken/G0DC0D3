@@ -1406,6 +1406,8 @@ window.G0DApp = Object.freeze({
   getSelectedId: () => selectedId,
   getSelectedData: () => selectedData,
   getPendingProject: () => pendingProject,
+  getNewChatDefaults: newConversationDefaults,
+  getNewChatProviders: newConversationProviders,
   updateSelectedTask: (task) => {
     if (selectedData && task && selectedData.task?.id === task.id) {
       selectedData = { ...selectedData, task };

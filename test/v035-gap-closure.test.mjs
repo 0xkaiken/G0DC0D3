@@ -1384,7 +1384,7 @@ test('v0.3.6 Wave 6 Behavioral Regressions: draft() sampling clamping, nativeRep
     assert.equal(apSetGet1.status, 200);
     const apSet1 = (await apSetGet1.json()).settings;
     assert.equal(apSet1.defaultUseTwin, false);
-    assert.equal(apSet1.defaultDurationMinutes, 120);
+    assert.equal(apSet1.defaultDurationMinutes, 30);
 
     const apSetPatch = await fetch(`${baseUrl}/api/autopilot/settings`, {
       method: 'PATCH',

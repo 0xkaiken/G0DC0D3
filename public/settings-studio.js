@@ -147,6 +147,11 @@ async function selectSettingsPane(pane, options = {}) {
     if (!scrollTarget) scrollTarget = alias.scrollTo;
   }
   if (!SETTINGS_TABS.some(t => t.id === pane)) pane = 'general';
+  if (pane === 'schedules' && window.G0DLoops) {
+    $('#settings-dialog')?.close();
+    window.G0DLoops.open('schedules');
+    return;
+  }
   const searchInput = $('#settings-global-search');
   if (searchInput && searchInput.value) { searchInput.value = ''; renderSettingsSearchResults(''); }
   settingsPane = pane;
@@ -1561,6 +1566,7 @@ async function loadSchedulesSettings() {
   renderSchedulesList();
   void refreshSchedulePreview();
 }
+window.G0DSchedules = { refresh: loadSchedulesSettings };
 
 $('#sched-mode')?.addEventListener('change', syncScheduleFormVisibility);
 $('#sched-kind')?.addEventListener('change', () => { syncScheduleFormVisibility(); void refreshSchedulePreview(); });

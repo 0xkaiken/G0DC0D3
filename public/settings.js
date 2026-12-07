@@ -25,7 +25,7 @@ const SETTINGS_GROUPS = [
   {
     label: 'Operations & Safety',
     tabs: [
-      { id: 'schedules', label: 'Schedules & Runs', hint: 'Recurring crons & North Star autonomous runs', badgeId: 'settings-badge-schedules' },
+      { id: 'schedules', label: 'Loops ↗', hint: 'Autopilot, schedules, Dreams & North Star', badgeId: 'settings-badge-schedules' },
       { id: 'tools', label: 'Permissions & Privacy', hint: 'Permission gate, shell, hooks, ZDR & airgap', badgeId: 'settings-badge-tools' },
       { id: 'developer', label: 'Developer', hint: 'System prompts, tool schemas, prefills & diagnostics', badgeId: 'settings-badge-developer' },
     ],
@@ -494,6 +494,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
         <p>Launch multi-hour <strong>North Star AutoResearch</strong> hill-climbs or recurring <strong>GODMODƎ</strong> / <strong>GODCODƎ</strong> scheduled crons in your local timezone.</p>
       </header>
       <div id="northstar-runs-anchor"></div>
+      <div id="loops-schedule-editor">
       <div class="settings-card">
         <div class="settings-card-head">
           <div>
@@ -591,6 +592,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
           <button type="button" class="button button-quiet" id="sched-refresh-btn">Refresh</button>
         </div>
         <div id="sched-list" class="sched-list"><p class="field-help">Loading schedules…</p></div>
+      </div>
       </div>
     </section>
 
@@ -993,8 +995,11 @@ $('#model-controls').hidden = false;
   <div class="setting-row">
     <label for="settings-autopilot-default-duration">Default Autopilot duration<small>Pre-selected time window when opening the Autopilot configurator.</small></label>
     <select id="settings-autopilot-default-duration" aria-label="Default Autopilot duration">
+      <option value="5">5 minutes</option>
+      <option value="15">15 minutes</option>
+      <option value="30" selected>30 minutes</option>
       <option value="60">1 hour</option>
-      <option value="120" selected>2 hours</option>
+      <option value="120">2 hours</option>
       <option value="180">3 hours</option>
       <option value="360">6 hours</option>
       <option value="720">12 hours</option>
@@ -1018,7 +1023,7 @@ $('#model-controls').hidden = false;
     }
   });
   $('#settings-autopilot-default-duration')?.addEventListener('change', async (event) => {
-    const prev = String(state?.autopilotSettings?.defaultDurationMinutes || 120);
+    const prev = String(state?.autopilotSettings?.defaultDurationMinutes || 30);
     const mins = Math.max(1, Math.min(1440, Math.round(Number(event.target.value) || 120)));
     try {
       const res = await api('/api/autopilot/settings', { method: 'PATCH', body: JSON.stringify({ defaultDurationMinutes: mins }) });
@@ -1064,7 +1069,7 @@ $('#model-controls').hidden = false;
 let hyperTunerState = null;
 let hyperTunerReqSeq = 0;
 function renderAutopilotSettingsCard(settingsData = state?.autopilotSettings) {
-  const s = settingsData || { defaultUseTwin: false, defaultDurationMinutes: 120, explicitDefaultUseTwin: false };
+  const s = settingsData || { defaultUseTwin: false, defaultDurationMinutes: 30, explicitDefaultUseTwin: false };
   const twin = state?.twinState;
   const samples = Number(twin?.profile?.sampleCount || 0);
   const ready = typeof window.G0DAutopilot?.hasReadyTwinProfile === 'function'
@@ -1074,7 +1079,7 @@ function renderAutopilotSettingsCard(settingsData = state?.autopilotSettings) {
   if (twinChk) twinChk.checked = s.explicitDefaultUseTwin ? Boolean(s.defaultUseTwin) : ready;
   const durSel = $('#settings-autopilot-default-duration');
   if (durSel) {
-    const targetVal = String(Number(s.defaultDurationMinutes) || 120);
+    const targetVal = String(Number(s.defaultDurationMinutes) || 30);
     if ([...durSel.options].some(o => o.value === targetVal)) durSel.value = targetVal;
   }
   const statusEl = $('#settings-autopilot-twin-status');
@@ -1308,6 +1313,7 @@ const settingsCheckDrafts = new Map();
 let settingsSubTimer = null;
 const SETTINGS_SUB_DEFAULT = 'Changes save automatically on this device.';
 const settingsFeedback = (text, error = false, { neutral = false } = {}) => {
+  if (error && !document.getElementById('settings-dialog')?.open && window.G0DLoops?.isOpen?.()) window.toast?.(text);
   setText('#settings-feedback', text);
   $('#settings-feedback')?.classList.toggle('error', error);
   const sub = $('#settings-dialog .settings-header-sub');

@@ -42,7 +42,10 @@ export async function handleScheduleRoutes({ req, res, url, readBody, readOption
       return true;
     }
     if (req.method === 'PATCH') {
-      send(res, 200, { job: runtime.updateScheduledJob(schedId, await readBody(req)), summary: runtime.getSchedulesSummary() });
+      const body = await readBody(req);
+      const updated = runtime.updateScheduledJob(schedId, body);
+      const job = body.enabled === false ? runtime.pauseScheduledJob(schedId) : updated;
+      send(res, 200, { job, summary: runtime.getSchedulesSummary() });
       return true;
     }
     if (req.method === 'DELETE') {
