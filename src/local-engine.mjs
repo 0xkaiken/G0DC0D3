@@ -426,7 +426,7 @@ export function createLocalEngineManager({
       activeModel: activeModel ? { ...activeModel } : null,
       ggufModels,
       limits: resourceLimits(),
-      error: receiptError || (external ? null : lastError),
+      error: receiptError || lastError,
     };
   }
 

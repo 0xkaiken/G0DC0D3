@@ -312,6 +312,35 @@ test('local-engine: failed first install keeps managed trust but a pinned extern
   }
 });
 
+test('local-engine: status preserves a configured external engine launch error', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-external-engine-error-'));
+  const modelPath = path.join(dir, 'models', 'model.gguf');
+  const binaryPath = path.join(dir, 'external-llama-server');
+  const error = 'Fixture external executable failed to start';
+  const mgr = createLocalEngineManager({
+    dataDir: dir, homeDir: dir, env: { G0D_LLAMA_SERVER: binaryPath },
+    spawnImpl() {
+      const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+      queueMicrotask(() => child.emit('error', new Error(error)));
+      return child;
+    },
+  });
+  try {
+    await fs.mkdir(path.dirname(modelPath), { recursive: true });
+    await fs.writeFile(modelPath, 'model fixture');
+    await fs.writeFile(binaryPath, 'external executable fixture', { mode: 0o755 });
+    assert.equal((await mgr.getStatus()).externalOverride, true);
+    await assert.rejects(() => mgr.start({ modelPath }), err => err.code === 'ENGINE_START_FAILED' && err.message === error);
+    const status = await mgr.getStatus();
+    assert.equal(status.externalOverride, true);
+    assert.equal(status.state, 'error');
+    assert.equal(status.error, error);
+  } finally {
+    await mgr.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('local-engine: missing Homebrew leaves engine stopped without an install error', async () => {
   const mgr = createLocalEngineManager({ homeDir: '', env: {}, detectHomebrew: () => null, detectEngineBinary: () => null });
   await assert.rejects(() => mgr.installEngine(), err => err.code === 'HOMEBREW_NOT_FOUND' && /Ollama/.test(err.message));
