@@ -303,6 +303,80 @@ export function clampProfileToProvider(profile, provider, manualGeneration = {},
   };
 }
 
+const CONTINUOUS_TUNABLE_KEYS = Object.freeze(['temperature', 'top_p', 'min_p', 'frequency_penalty', 'presence_penalty']);
+const EXPLORE_JITTER = Object.freeze({
+  temperature: 0.025,
+  top_p: 0.012,
+  min_p: 0.012,
+  frequency_penalty: 0.02,
+  presence_penalty: 0.02,
+});
+
+function round3(v) {
+  return Math.round(Number(v) * 1000) / 1000;
+}
+
+/**
+ * Refines a discrete macro-arm into continuous 3-decimal-place (0.001) parameters:
+ * - On exploit with empirical data: posterior-weighted local interpolation across adjacent arms.
+ * - On explore/retry: bounded continuous micro-perturbation so Thompson Sampling probes sub-grid optima.
+ */
+export function refineContinuousProfileParams(profile, chosen, posteriors, { selectionMode = 'exploit', rng = Math.random } = {}) {
+  const baseParams = { ...(profile?.params || {}) };
+  if (selectionMode === 'pinned') {
+    const out = {};
+    for (const [k, v] of Object.entries(baseParams)) out[k] = round3(v);
+    return out;
+  }
+  const chosenIdx = PROFILE_ORDER.indexOf(chosen?.profileId);
+  const hasEmpirical = (chosen?.observations || 0) >= 1 || (chosen?.familyObservations || 0) >= 3;
+  const out = {};
+
+  if (selectionMode === 'exploit' && hasEmpirical && chosenIdx >= 0 && Array.isArray(posteriors)) {
+    const neighbors = posteriors.filter(p => {
+      const i = PROFILE_ORDER.indexOf(p.profileId);
+      return i >= 0 && Math.abs(i - chosenIdx) === 1;
+    });
+    const weightedArms = [{ profile, weight: 1.0 }];
+    let neighborWeightSum = 0;
+    const rawNeighbors = neighbors.map(n => {
+      const nProf = PROFILE_BY_ID.get(n.profileId);
+      const w = nProf ? Math.exp((n.mean - chosen.mean) * 6) * (0.25 + 0.75 * (n.confidence || 0)) * 0.35 : 0;
+      neighborWeightSum += w;
+      return { profile: nProf, weight: w };
+    });
+    const scale = neighborWeightSum > 0.4 ? 0.4 / neighborWeightSum : 1;
+    for (const item of rawNeighbors) {
+      if (item.profile && item.weight > 0) weightedArms.push({ profile: item.profile, weight: item.weight * scale });
+    }
+    for (const [k, baseVal] of Object.entries(baseParams)) {
+      if (!CONTINUOUS_TUNABLE_KEYS.includes(k)) { out[k] = round3(baseVal); continue; }
+      let num = 0, den = 0;
+      for (const arm of weightedArms) {
+        const v = arm.profile?.params?.[k];
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          num += v * arm.weight;
+          den += arm.weight;
+        }
+      }
+      out[k] = den > 0 ? round3(num / den) : round3(baseVal);
+    }
+    return out;
+  }
+
+  const isExploring = ['thompson_explore', 'global_explore', 'conservative_explore', 'retry_explore'].includes(selectionMode);
+  for (const [k, baseVal] of Object.entries(baseParams)) {
+    let val = Number(baseVal);
+    if (isExploring && Object.hasOwn(EXPLORE_JITTER, k)) {
+      const span = EXPLORE_JITTER[k];
+      const delta = (rng() * 2 - 1) * span;
+      val += delta;
+    }
+    out[k] = round3(val);
+  }
+  return out;
+}
+
 /**
  * Selects the optimal sampling profile & clamped generation params for an upcoming turn.
  */
@@ -394,7 +468,9 @@ export function selectHyperTunerParams(stateInput, {
   }
 
   const profile = PROFILE_BY_ID.get(chosen.profileId) || HYPERTUNER_PROFILES[1];
-  const clamped = clampProfileToProvider(profile, provider, manualGeneration, effortKey, selectionMode === 'pinned');
+  const refinedParams = refineContinuousProfileParams(profile, chosen, posteriors, { selectionMode, rng });
+  const refinedProfile = { ...profile, params: refinedParams };
+  const clamped = clampProfileToProvider(refinedProfile, provider, manualGeneration, effortKey, selectionMode === 'pinned');
 
   // If the target model supports none of the profile params (e.g. locked reasoning model or CLI/ACP bridge),
   // report active: false cleanly BEFORE cold-start observation so locked models never pollute posteriors.

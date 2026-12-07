@@ -407,6 +407,128 @@ body.code-open .inspector { display: none; }
 .model-picker-heading strong { font-size: .875rem; }
 .model-picker-heading > span { color: var(--muted); font-size: .75rem; }
 .model-picker-heading .icon-button { margin-left: auto; width: 26px; height: 26px; }
+.model-picker-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.model-picker-main { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.model-picker-thermo {
+  width: 58px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 6px 10px;
+  gap: 6px;
+  border-left: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--bg) 42%, var(--panel));
+  user-select: none;
+}
+.model-picker-thermo.is-locked { opacity: .42; pointer-events: none; }
+.thermo-title {
+  font: 600 9px/1 var(--mono);
+  letter-spacing: .12em;
+  color: var(--muted);
+}
+.thermo-value {
+  font: 600 10.5px/1.2 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  min-height: 14px;
+  letter-spacing: -.01em;
+}
+.thermo-value.is-auto { color: var(--muted); font-weight: 500; }
+.thermo-track {
+  position: relative;
+  width: 10px;
+  flex: 1;
+  min-height: 112px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  cursor: ns-resize;
+  touch-action: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: visible;
+  outline: none;
+}
+.thermo-track:focus-visible {
+  border-color: var(--signal);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--signal) 22%, transparent);
+}
+.thermo-ticks {
+  position: absolute;
+  inset: 8px -6px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+}
+.thermo-ticks span {
+  display: block;
+  width: 4px;
+  height: 1px;
+  background: color-mix(in srgb, var(--muted) 42%, transparent);
+  margin-left: auto;
+}
+.thermo-fill {
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  bottom: 1px;
+  height: calc(var(--thermo-pct, 35) * 1%);
+  max-height: calc(100% - 2px);
+  border-radius: 999px;
+  background: linear-gradient(to top, var(--violet) 0%, var(--signal) 48%, var(--amber) 78%, var(--red) 100%);
+  opacity: .9;
+  transition: height .06s ease-out;
+  pointer-events: none;
+}
+.model-picker-thermo.is-auto-mode .thermo-fill { opacity: .45; }
+.thermo-thumb {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--thermo-pct, 35) * 1%);
+  transform: translate(-50%, 50%);
+  width: 16px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--text);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .45);
+  transition: bottom .06s ease-out, transform .1s ease;
+  pointer-events: none;
+}
+.thermo-track:hover .thermo-thumb,
+.thermo-track:focus-visible .thermo-thumb {
+  transform: translate(-50%, 50%) scaleX(1.15);
+}
+.thermo-bulb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  margin-top: -11px;
+  z-index: 1;
+  border: 1px solid var(--line);
+  background: radial-gradient(circle at 35% 35%, color-mix(in srgb, var(--thermo-color, var(--violet)) 72%, var(--text)), var(--thermo-color, var(--violet)));
+  box-shadow: 0 0 9px color-mix(in srgb, var(--thermo-color, var(--violet)) 32%, transparent);
+  pointer-events: none;
+}
+.thermo-auto-btn {
+  margin-top: 2px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-subtle);
+  background: transparent;
+  color: var(--muted);
+  font: 600 9.5px/1.4 var(--mono);
+  cursor: pointer;
+  transition: border-color .14s ease, color .14s ease, background .14s ease;
+}
+.thermo-auto-btn:hover { border-color: var(--control-line); color: var(--text); }
+.thermo-auto-btn.is-auto {
+  border-color: color-mix(in srgb, var(--signal) 45%, var(--line));
+  color: var(--signal);
+  background: color-mix(in srgb, var(--signal) 10%, transparent);
+}
 .model-picker-search { display: flex; align-items: center; gap: .6rem; margin: .25rem .75rem 0; padding: .55rem .65rem; border: 1px solid var(--control-line); border-radius: 8px; background: var(--bg); flex-shrink: 0; transition: border-color .14s ease, box-shadow .14s ease; }
 .model-picker-search:focus-within { border-color: var(--control-line); outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--signal) 18%, transparent); }
 .model-picker-search svg { width: 16px; height: 16px; fill: none; stroke: var(--muted); stroke-width: 1.6; flex-shrink: 0; }

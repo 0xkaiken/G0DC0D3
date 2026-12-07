@@ -736,6 +736,7 @@ async function openModelPicker(scope = selectedId, anchor = document.activeEleme
   if (pickerDlg && !pickerDlg.open) pickerDlg.showModal();
   $('#composer-model').setAttribute('aria-expanded', 'true');
   renderModelPicker();
+  syncPickerThermo();
   $('#model-picker-search').focus();
   const activeApis = new Set((state.connectedApiProviders || []).filter(c => c.enabled !== false).map(c => c.provider));
   await Promise.all([
@@ -1007,6 +1008,180 @@ $('#model-picker').addEventListener('click', event => {
 $('#model-picker-manage').addEventListener('click', () => {$('#model-picker').close(); openSettings('models');});
 $('#settings-pick-model').addEventListener('click', event => openModelPicker(settingsTaskId,event.currentTarget));
 window.addEventListener('resize',positionModelPicker);
+
+/* ── Minimalist Vertical Thermometer Temperature Control inside Model Picker ── */
+const pickerTempLimitCache = new Map();
+let pickerTempState = { min: 0, max: 2, defaultVal: 0.7, supported: true, value: null, dragging: false };
+let pickerTempSaveTimer = null;
+
+function thermoColorForRatio(ratio) {
+  if (ratio < 0.28) return 'var(--violet)';
+  if (ratio < 0.62) return 'var(--signal)';
+  if (ratio < 0.84) return 'var(--amber)';
+  return 'var(--red)';
+}
+
+function renderPickerThermoUI() {
+  const aside = $('#model-picker-thermo');
+  const valEl = $('#model-picker-temp-val');
+  const track = $('#model-picker-temp-track');
+  const autoBtn = $('#model-picker-temp-auto');
+  if (!aside || !valEl || !track || !autoBtn) return;
+  const { min, max, defaultVal, supported, value } = pickerTempState;
+  const isAuto = value === null || value === undefined || !Number.isFinite(value);
+  const shownVal = isAuto ? Math.min(max, Math.max(min, Number.isFinite(defaultVal) ? defaultVal : 0.7)) : Math.min(max, Math.max(min, value));
+  const span = Math.max(0.001, max - min);
+  const ratio = Math.max(0, Math.min(1, (shownVal - min) / span));
+  const pct = (ratio * 100).toFixed(2);
+  aside.classList.toggle('is-locked', !supported);
+  aside.classList.toggle('is-auto-mode', isAuto);
+  aside.style.setProperty('--thermo-pct', pct);
+  aside.style.setProperty('--thermo-color', thermoColorForRatio(ratio));
+  valEl.textContent = !supported ? 'Lock' : (isAuto ? 'Auto' : shownVal.toFixed(3));
+  valEl.classList.toggle('is-auto', isAuto || !supported);
+  autoBtn.classList.toggle('is-auto', isAuto && supported);
+  autoBtn.disabled = !supported || isAuto;
+  track.setAttribute('aria-valuemin', String(min));
+  track.setAttribute('aria-valuemax', String(max));
+  track.setAttribute('aria-valuenow', shownVal.toFixed(3));
+  track.setAttribute('aria-valuetext', !supported ? 'Locked by model' : (isAuto ? `Auto (${shownVal.toFixed(3)})` : shownVal.toFixed(3)));
+}
+
+async function syncPickerThermo() {
+  const task = pickerTask();
+  const activeProvId = task ? (task.pendingProviders?.[0] || task.providerId || '') : (newConversationProviders()[0] || '');
+  const curGen = task ? (task.generation || {}) : (typeof generationDefaults === 'function' ? generationDefaults() : {});
+  const rawTemp = curGen?.temperature;
+  pickerTempState.value = (rawTemp !== undefined && rawTemp !== null && rawTemp !== '' && Number.isFinite(Number(rawTemp))) ? Number(rawTemp) : null;
+  if (activeProvId && pickerTempLimitCache.has(activeProvId)) {
+    const cached = pickerTempLimitCache.get(activeProvId);
+    pickerTempState = { ...pickerTempState, ...cached };
+    renderPickerThermoUI();
+    return;
+  }
+  pickerTempState = { ...pickerTempState, min: 0, max: 2, defaultVal: 0.7, supported: true };
+  renderPickerThermoUI();
+  if (!activeProvId) return;
+  try {
+    const res = await api('/api/providers/parameters?ids=' + encodeURIComponent(activeProvId));
+    const tSpec = res?.fields?.temperature;
+    const limits = {
+      min: Number.isFinite(tSpec?.min) ? tSpec.min : 0,
+      max: Number.isFinite(tSpec?.max) ? tSpec.max : 2,
+      defaultVal: Number.isFinite(tSpec?.default) ? tSpec.default : 0.7,
+      supported: tSpec?.supported !== false,
+    };
+    pickerTempLimitCache.set(activeProvId, limits);
+    if ($('#model-picker')?.open) {
+      pickerTempState = { ...pickerTempState, ...limits };
+      renderPickerThermoUI();
+    }
+  } catch {}
+}
+
+async function commitPickerTemperature(nextTemp) {
+  const task = pickerTask();
+  const baseGen = task ? { ...(task.generation || {}) } : { ...(typeof generationDefaults === 'function' ? generationDefaults() : {}) };
+  if (nextTemp === null) delete baseGen.temperature;
+  else baseGen.temperature = Math.round(nextTemp * 1000) / 1000;
+  try {
+    if (task) {
+      const updated = await api(`/api/tasks/${encodeURIComponent(task.id)}/generation`, { method: 'PATCH', body: JSON.stringify(baseGen) });
+      if (selectedData && selectedData.task?.id === task.id && updated?.task) {
+        selectedData = { ...selectedData, task: updated.task };
+      }
+    } else {
+      localStorage.setItem('g0dc0d3.generation.v1', JSON.stringify(baseGen));
+    }
+    if (typeof renderComposer === 'function') renderComposer();
+  } catch (err) {
+    setText('#model-picker-error', err?.message || 'Could not update temperature.');
+  }
+}
+
+function schedulePickerTempCommit(val) {
+  if (pickerTempSaveTimer) clearTimeout(pickerTempSaveTimer);
+  pickerTempSaveTimer = setTimeout(() => { pickerTempSaveTimer = null; void commitPickerTemperature(val); }, 120);
+}
+
+(function bindPickerThermo() {
+  const track = $('#model-picker-temp-track');
+  const autoBtn = $('#model-picker-temp-auto');
+  if (!track) return;
+  const setFromClientY = (clientY, fine = false) => {
+    if (!pickerTempState.supported) return;
+    const rect = track.getBoundingClientRect();
+    if (!rect.height) return;
+    const ratio = Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
+    const raw = pickerTempState.min + ratio * (pickerTempState.max - pickerTempState.min);
+    const step = fine ? 0.001 : 0.01;
+    const snapped = Math.round(raw / step) * step;
+    pickerTempState.value = Math.max(pickerTempState.min, Math.min(pickerTempState.max, Math.round(snapped * 1000) / 1000));
+    renderPickerThermoUI();
+  };
+  track.addEventListener('pointerdown', (e) => {
+    if (!pickerTempState.supported) return;
+    e.preventDefault();
+    pickerTempState.dragging = true;
+    track.setPointerCapture?.(e.pointerId);
+    setFromClientY(e.clientY, e.shiftKey);
+  });
+  track.addEventListener('pointermove', (e) => {
+    if (!pickerTempState.dragging) return;
+    setFromClientY(e.clientY, e.shiftKey);
+  });
+  const finishDrag = (e) => {
+    if (!pickerTempState.dragging) return;
+    pickerTempState.dragging = false;
+    track.releasePointerCapture?.(e.pointerId);
+    void commitPickerTemperature(pickerTempState.value);
+  };
+  track.addEventListener('pointerup', finishDrag);
+  track.addEventListener('pointercancel', finishDrag);
+  track.addEventListener('dblclick', () => {
+    if (!pickerTempState.supported) return;
+    pickerTempState.value = null;
+    renderPickerThermoUI();
+    void commitPickerTemperature(null);
+  });
+  track.addEventListener('wheel', (e) => {
+    if (!pickerTempState.supported) return;
+    e.preventDefault();
+    const step = e.shiftKey ? 0.001 : 0.01;
+    const cur = pickerTempState.value ?? pickerTempState.defaultVal ?? 0.7;
+    const next = cur + (e.deltaY < 0 ? step : -step);
+    pickerTempState.value = Math.max(pickerTempState.min, Math.min(pickerTempState.max, Math.round(next * 1000) / 1000));
+    renderPickerThermoUI();
+    schedulePickerTempCommit(pickerTempState.value);
+  }, { passive: false });
+  track.addEventListener('keydown', (e) => {
+    if (!pickerTempState.supported) return;
+    const step = e.shiftKey ? 0.001 : 0.01;
+    const cur = pickerTempState.value ?? pickerTempState.defaultVal ?? 0.7;
+    let next = null;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') next = cur + step;
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') next = cur - step;
+    else if (e.key === 'Home') next = pickerTempState.min;
+    else if (e.key === 'End') next = pickerTempState.max;
+    else if (e.key === 'Backspace' || e.key === 'Delete') {
+      e.preventDefault();
+      pickerTempState.value = null;
+      renderPickerThermoUI();
+      void commitPickerTemperature(null);
+      return;
+    } else return;
+    e.preventDefault();
+    pickerTempState.value = Math.max(pickerTempState.min, Math.min(pickerTempState.max, Math.round(next * 1000) / 1000));
+    renderPickerThermoUI();
+    schedulePickerTempCommit(pickerTempState.value);
+  });
+  autoBtn?.addEventListener('click', () => {
+    if (!pickerTempState.supported) return;
+    pickerTempState.value = null;
+    renderPickerThermoUI();
+    void commitPickerTemperature(null);
+  });
+})();
 
 window.addEventListener('godmode:theme-change', (event) => {
   if (window.G0DVisualizer?.isOpen?.()) window.G0DVisualizer.scheduleTelemetryPush?.();

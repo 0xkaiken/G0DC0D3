@@ -554,11 +554,26 @@
   </div>
   <dialog id="model-picker" class="model-picker" aria-label="Choose model">
     <div class="model-picker-heading"><strong>Models</strong><span id="model-picker-scope"></span><button type="button" class="icon-button" data-close="model-picker" aria-label="Close model picker">×</button></div>
-    <div class="model-picker-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><input id="model-picker-search" type="search" role="combobox" aria-label="Search models" aria-controls="model-picker-results" aria-expanded="true" aria-autocomplete="list" placeholder="Search models…" autocomplete="off" spellcheck="false"></div>
-    <div id="model-picker-filters" class="model-picker-filters hidden" role="group" aria-label="Filter models by API provider"></div>
-    <p id="model-picker-note" class="model-picker-note"></p>
-    <div id="model-picker-results" role="listbox" aria-label="Available models"></div>
-    <p id="model-picker-error" class="model-picker-error" role="alert"></p>
+    <div class="model-picker-body">
+      <div class="model-picker-main">
+        <div class="model-picker-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><input id="model-picker-search" type="search" role="combobox" aria-label="Search models" aria-controls="model-picker-results" aria-expanded="true" aria-autocomplete="list" placeholder="Search models…" autocomplete="off" spellcheck="false"></div>
+        <div id="model-picker-filters" class="model-picker-filters hidden" role="group" aria-label="Filter models by API provider"></div>
+        <p id="model-picker-note" class="model-picker-note"></p>
+        <div id="model-picker-results" role="listbox" aria-label="Available models"></div>
+        <p id="model-picker-error" class="model-picker-error" role="alert"></p>
+      </div>
+      <aside id="model-picker-thermo" class="model-picker-thermo" aria-label="Temperature control">
+        <span class="thermo-title">TEMP</span>
+        <span id="model-picker-temp-val" class="thermo-value is-auto">Auto</span>
+        <div id="model-picker-temp-track" class="thermo-track" role="slider" tabindex="0" aria-label="Temperature" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="2" aria-valuenow="0.7" aria-valuetext="Auto" title="Drag or scroll to adjust temperature (Shift for 0.001 steps; double-click for Auto)">
+          <div class="thermo-ticks" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+          <div class="thermo-fill" id="model-picker-temp-fill"></div>
+          <div class="thermo-thumb" id="model-picker-temp-thumb"></div>
+        </div>
+        <div class="thermo-bulb" id="model-picker-temp-bulb" aria-hidden="true"></div>
+        <button type="button" id="model-picker-temp-auto" class="thermo-auto-btn is-auto" title="Reset temperature to model default / HyperTuner">Auto</button>
+      </aside>
+    </div>
     <div class="model-picker-footer"><button type="button" id="model-picker-manage">Manage models</button><span id="model-picker-count" role="status"></span><kbd>esc</kbd></div>
   </dialog>
   <dialog id="project-dialog" class="modal project-modal" aria-labelledby="project-dialog-title"><div class="modal-header"><h2 id="project-dialog-title">Project</h2><button type="button" class="icon-button" data-close="project-dialog" aria-label="Close project">×</button></div><div id="project-location"></div><div class="modal-footer"><button type="button" class="button button-secondary" id="project-new-task">New task in a project</button></div></dialog>

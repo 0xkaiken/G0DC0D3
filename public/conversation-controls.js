@@ -49,7 +49,7 @@ window.ModelParameterControls = function(container) {
           const ratio=Math.log(limit.max/Math.max(1,limit.min));
           slider.value=ratio ? Math.max(0,Math.min(1000,1000*Math.log(Math.max(limit.min,value)/limit.min)/ratio)) : 0;
         } else {
-          slider.min=limit.min;slider.max=limit.max;slider.step=control.integer?1:.01;slider.value=Math.max(limit.min,Math.min(limit.max,value));
+          slider.min=limit.min;slider.max=limit.max;slider.step=control.integer?1:.001;slider.value=Math.max(limit.min,Math.min(limit.max,value));
         }
         slider.setAttribute('aria-valuetext',hasValue?number.value:defaultDisplay);
       }
