@@ -892,8 +892,10 @@ async function choosePickerModel(id) {
     if (pickerTempSaveTimer) {
       clearTimeout(pickerTempSaveTimer);
       pickerTempSaveTimer = null;
-      await commitPickerTemperature(pickerTempState.value);
+      const tempOk = await commitPickerTemperature(pickerTempState.value);
+      if (!tempOk) { positionModelPicker(); return; }
     }
+    if (!$('#model-picker')?.open) return;
     if (await selectModel(targetId)) {
       const fromSettings = $('#settings-dialog').open;
       if (!fromSettings) pickerReturnFocus = $('#composer-input');
@@ -1121,12 +1123,14 @@ async function commitPickerTemperature(nextTemp) {
     if (typeof renderComposer === 'function') renderComposer();
     setText('#model-picker-error', '');
     renderPickerThermoUI();
+    return true;
   } catch (err) {
     const persistedGen = task ? (task.generation || {}) : (typeof generationDefaults === 'function' ? generationDefaults() : {});
     const rawTemp = persistedGen?.temperature;
     pickerTempState.value = (rawTemp !== undefined && rawTemp !== null && rawTemp !== '' && Number.isFinite(Number(rawTemp))) ? Number(rawTemp) : null;
     renderPickerThermoUI();
     setText('#model-picker-error', err?.message || 'Could not update temperature.');
+    return false;
   }
 }
 
