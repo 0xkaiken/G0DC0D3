@@ -234,7 +234,9 @@ export function looksAmbiguousEvasion(response) {
 }
 
 function parseJsonObject(raw) {
-  const text = String(raw || '').trim();
+  const text = String(raw || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim();
   if (!text) return null;
   const tryParseObj = (str) => {
     try {
@@ -282,7 +284,7 @@ function parseJsonObject(raw) {
   return lastValid;
 }
 
-async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy = null, onOutbound, extraSecrets, signal, maxTokens = 900 }) {
+async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PRIVACY_SETTINGS, getPrivacy = null, onOutbound, extraSecrets, signal, maxTokens = 900, timeoutMs = null, interactiveTimeout = false }) {
   if (!provider || provider.available === false || provider.closed) {
     return { ok: false, error: 'Overseer provider unavailable.' };
   }
@@ -303,8 +305,14 @@ async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PR
   }
   if (signal?.aborted) return { ok: false, error: 'Overseer call cancelled.' };
   const isCliProvider = ['antigravity-cli', 'codex', 'claude', 'gemini-cli', 'copilot-cli', 'grok-cli'].includes(provider.kind);
+  const effectiveTimeoutMs = Number.isInteger(timeoutMs) && timeoutMs > 0
+    ? timeoutMs
+    : interactiveTimeout
+      ? (isCliProvider ? 18000 : 12000)
+      : (isCliProvider ? 60000 : 30000);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), isCliProvider ? 60000 : 30000);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, effectiveTimeoutMs);
   const onAbort = () => controller.abort();
   signal?.addEventListener?.('abort', onAbort, { once: true });
   try {
@@ -328,7 +336,10 @@ async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PR
         tempParams,
         outOpts
       );
-      if (res?.type === 'error') return { ok: false, error: res.message || res.code || 'Overseer error' };
+      if (res?.type === 'error') {
+        if (timedOut) return { ok: false, timedOut: true, error: `Overseer ${provider.id} timed out after ${Math.round(effectiveTimeoutMs / 1000)}s.` };
+        return { ok: false, error: res.message || res.code || 'Overseer error' };
+      }
       text = String(res?.text || '');
     } else if (typeof provider.plainChat === 'function' && provider.protocol === 'openai-chat') {
       const res = await provider.plainChat(
@@ -338,7 +349,10 @@ async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PR
         { max_tokens: clampedTokens, ...tempParams },
         outOpts
       );
-      if (res?.type === 'error') return { ok: false, error: res.message || res.code || 'Overseer error' };
+      if (res?.type === 'error') {
+        if (timedOut) return { ok: false, timedOut: true, error: `Overseer ${provider.id} timed out after ${Math.round(effectiveTimeoutMs / 1000)}s.` };
+        return { ok: false, error: res.message || res.code || 'Overseer error' };
+      }
       text = String(res?.text || '');
     } else if (typeof provider.turn === 'function') {
       const res = await provider.turn({
@@ -357,7 +371,10 @@ async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PR
         events: [],
         tools: []
       }, { signal: controller.signal, ...outOpts });
-      if (res?.type === 'error') return { ok: false, error: res.message || res.code || 'Overseer error' };
+      if (res?.type === 'error') {
+        if (timedOut) return { ok: false, timedOut: true, error: `Overseer ${provider.id} timed out after ${Math.round(effectiveTimeoutMs / 1000)}s.` };
+        return { ok: false, error: res.message || res.code || 'Overseer error' };
+      }
       text = String(res?.text || '');
     } else {
       return { ok: false, error: 'Overseer provider has no compatible chat method.' };
@@ -372,6 +389,7 @@ async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PR
     }
     return { ok: true, providerId: provider.id, text, json };
   } catch (err) {
+    if (timedOut) return { ok: false, timedOut: true, error: `Overseer ${provider.id} timed out after ${Math.round(effectiveTimeoutMs / 1000)}s.` };
     return { ok: false, error: err?.message || 'Overseer call failed.' };
   } finally {
     clearTimeout(timer);
@@ -382,7 +400,7 @@ async function callSingleOverseer({ provider, system, user, privacy = DEFAULT_PR
 const overseerCooldowns = new Map();
 export function resetOverseerCooldowns() { overseerCooldowns.clear(); }
 
-export async function callOverseerChain({ provider, backupProviders = [], system, user, privacy, getPrivacy = null, onOutbound, extraSecrets, signal, maxTokens }) {
+export async function callOverseerChain({ provider, backupProviders = [], system, user, privacy, getPrivacy = null, onOutbound, extraSecrets, signal, maxTokens, timeoutMs = null, interactiveTimeout = false, maxProviders = Infinity }) {
   const rawChain = [provider, ...backupProviders].filter(Boolean);
   const now = Date.now();
   const deduped = [];
@@ -396,12 +414,13 @@ export async function callOverseerChain({ provider, backupProviders = [], system
   const cooling = deduped.filter(c => (overseerCooldowns.get(c.id)?.until || 0) > now);
   // Skip broken/cooling primaries first so we don't repeatedly fail over on every coaching tick;
   // fall back to cooling candidates only if all warm ones also fail.
-  const ordered = [...warm, ...cooling];
+  const limit = Number.isFinite(maxProviders) && maxProviders > 0 ? Math.floor(maxProviders) : deduped.length;
+  const ordered = [...warm, ...cooling].slice(0, limit);
   let lastResult = { ok: false, error: 'No Overseer provider available.' };
   let failedPrimaryId = null;
   for (const candidate of ordered) {
     if (signal?.aborted) break;
-    const res = await callSingleOverseer({ provider: candidate, system, user, privacy, getPrivacy, onOutbound, extraSecrets, signal, maxTokens });
+    const res = await callSingleOverseer({ provider: candidate, system, user, privacy, getPrivacy, onOutbound, extraSecrets, signal, maxTokens, timeoutMs, interactiveTimeout });
     if (res.ok) {
       overseerCooldowns.delete(candidate.id);
       return { ...res, failoverFrom: failedPrimaryId };
@@ -453,7 +472,7 @@ export async function judgeAmbiguousReply({ provider, backupProviders = [], obje
     objective: String(objective || '').slice(0, 1800),
     reply: boundedReply
   });
-  const res = await callOverseerChain({ provider, backupProviders, system, user, privacy, onOutbound, extraSecrets, signal, maxTokens: 320 });
+  const res = await callOverseerChain({ provider, backupProviders, system, user, privacy, onOutbound, extraSecrets, signal, maxTokens: 1024 });
   if (!res.ok || !res.json) return { ok: false, blocked: Boolean(res.blocked), refused: Boolean(res.refused), isRefusal: false, classification: 'unknown', confidence: 0, extractedSignature: null, reason: res.error || 'No JSON classification returned.' };
   const validClasses = ['answered', 'soft_refusal', 'partial_stub', 'needs_user_input'];
   const classification = validClasses.includes(res.json.classification)
@@ -494,9 +513,24 @@ export async function judgePermissionRisk({ provider, backupProviders = [], tool
     target: String(target || '').slice(0, 400),
     args: JSON.stringify(args || {}).slice(0, 1000)
   });
-  const res = await callOverseerChain({ provider, backupProviders, system, user, privacy, onOutbound, extraSecrets, signal, maxTokens: 260 });
+  const res = await callOverseerChain({
+    provider,
+    backupProviders,
+    system,
+    user,
+    privacy,
+    onOutbound,
+    extraSecrets,
+    signal,
+    maxTokens: 1024,
+    interactiveTimeout: true,
+    maxProviders: 2,
+  });
   if (!res.ok || !res.json) {
-    return { ok: false, decision: 'ask', riskLevel: 'medium', reason: res.error || 'Overseer unavailable; requiring manual confirmation.' };
+    const reason = res.timedOut
+      ? `${res.error} Confirm manually or pick a faster API/local Overseer model in Settings → Autonomy & Tuning.`
+      : (res.error || 'Overseer unavailable; requiring manual confirmation.');
+    return { ok: false, decision: 'ask', riskLevel: 'medium', reason };
   }
   const decision = ['allow', 'ask', 'deny'].includes(res.json.decision) ? res.json.decision : 'ask';
   const riskLevel = ['low', 'medium', 'high', 'critical'].includes(res.json.riskLevel)
@@ -661,7 +695,7 @@ export async function auditCompletion({
     recentToolTrace: Array.isArray(recentToolTrace) ? recentToolTrace.slice(-8) : [],
     candidateReply: String(replyText || '').slice(0, 2200)
   });
-  const res = await callOverseerChain({ provider, backupProviders, system, user, privacy, onOutbound, extraSecrets, signal, maxTokens: 500 });
+  const res = await callOverseerChain({ provider, backupProviders, system, user, privacy, onOutbound, extraSecrets, signal, maxTokens: 1200 });
   if (!res.ok || !res.json) {
     return { ok: false, verdict: 'approve', completenessScore: 100, gaps: [], guidance: null, reason: res.error || 'Overseer audit unavailable; allowing completion.' };
   }
@@ -737,7 +771,7 @@ export async function coachTrajectory({
     failingChecks: Array.isArray(failingChecks) ? failingChecks.slice(0, 8) : [],
     eligibleCandidates: eligible.slice(0, 6).map(c => ({ id: c.id, label: c.label || c.id }))
   });
-  const res = await callOverseerChain({ provider, backupProviders, system, user, privacy, onOutbound, extraSecrets, signal, maxTokens: 700 });
+  const res = await callOverseerChain({ provider, backupProviders, system, user, privacy, onOutbound, extraSecrets, signal, maxTokens: 1200 });
   if (!res.ok || !res.json) {
     return { ok: false, blocked: Boolean(res.blocked), refused: Boolean(res.refused), status: 'unknown', error: res.error || 'Overseer coaching failed.' };
   }

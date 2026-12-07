@@ -123,7 +123,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
         </div>
         <div class="setting-row">
           <div>
-            <h3>Installed version <span class="meta-chip" id="settings-app-version">v0.3.7</span></h3>
+            <h3>Installed version <span class="meta-chip" id="settings-app-version">v0.3.8</span></h3>
             <p id="settings-update-summary">Checks GitHub Releases automatically on launch and every 6 hours.</p>
           </div>
           <button type="button" class="button button-secondary" id="settings-check-updates">Check for updates</button>
@@ -1441,9 +1441,22 @@ function renderPermissionsSection() {
   const preset = detectPermissionPreset(activeRules);
   if (typeof renderBoundarySummary === 'function') renderBoundarySummary();
 
-  setText('#permission-gate-scope-note', task
+  const ovState = overseerData || state.overseer || null;
+  const ovReady = Boolean(ovState?.ready);
+  const ovProviderId = ovState?.settings?.providerId || '';
+  const ovProvider = ovProviderId && typeof providerById === 'function' ? providerById(ovProviderId) : null;
+  const ovIsCli = Boolean(ovProvider && ['antigravity-cli', 'codex', 'claude', 'gemini-cli', 'copilot-cli', 'grok-cli'].includes(ovProvider.kind));
+  const baseScopeNote = task
     ? (hasTaskOverride ? 'Custom rules override global defaults for this chat.' : 'Inheriting global defaults. Select a preset or add a rule to override for this chat.')
-    : 'Default permission rules applied to all new conversations.');
+    : 'Default permission rules applied to all new conversations.';
+  const autoOverseerHint = preset === 'auto'
+    ? (!ovReady
+      ? ' AI Screened requires Overseer to be enabled (Autonomy & Tuning or sidebar Overseer); otherwise screened actions pause for manual confirmation.'
+      : ovIsCli
+        ? ' Note: your Overseer is a CLI model (10–18s per screened action) — a fast API or local model makes AI Screened feel instant.'
+        : '')
+    : '';
+  setText('#permission-gate-scope-note', `${baseScopeNote}${autoOverseerHint}`);
   setText('#permission-gate-badge', PERMISSION_PRESET_LABELS[preset] || `Custom (${activeRules.length})`);
 
   $$('[data-permission-preset]').forEach(btn => {
@@ -1536,8 +1549,14 @@ async function applyPermissionPreset(preset, explicitTask = undefined) {
       state.permissions = updated;
     }
     const label = PERMISSION_PRESET_LABELS[preset] || preset;
-    settingsFeedback(`Permission gate set to ${label}.`);
-    toast(`Permission gate: ${label}`);
+    const ovState = overseerData || state.overseer || null;
+    if (preset === 'auto' && !ovState?.ready) {
+      settingsFeedback('Permission gate set to AI Screened — enable an Overseer model in Autonomy & Tuning for automatic risk judging.');
+      toast('AI Screened active (enable Overseer in Autonomy & Tuning to auto-approve)');
+    } else {
+      settingsFeedback(`Permission gate set to ${label}.`);
+      toast(`Permission gate: ${label}`);
+    }
   } catch (error) {
     settingsFeedback(error.message, true);
     toast(error.message);

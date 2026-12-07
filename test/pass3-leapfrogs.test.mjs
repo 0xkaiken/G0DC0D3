@@ -41,6 +41,26 @@ test('Auto permission preset & Overseer AI risk judge auto-approve safe calls an
   assert.equal(v2.ok, true);
   assert.equal(v2.decision, 'ask');
 
+  // Reasoning models emitting <think>...</think> (including braces inside think block) + draft maxTokens >= 1024
+  let observedMaxTokens = null;
+  const reasoningJudge = {
+    id: 'overseer-reasoning', label: 'overseer-reasoning', model: 'gemini-4-neon-high', kind: 'http', tier: 'frontier',
+    baseUrl: 'https://api.venice.ai/api/v1', available: true, accounting: 'stub',
+    capabilities: { tools: false, nativeTools: false, portableContext: true },
+    async draft(_msgs, _sig, maxTokens) {
+      observedMaxTokens = maxTokens;
+      return {
+        type: 'message',
+        text: '<think>Evaluating {"draft": true} inside reasoning...</think>\n{"decision":"allow","riskLevel":"low","reason":"Safe workspace pytest run."}',
+        finish: 'done'
+      };
+    }
+  };
+  const v3 = await judgePermissionRisk({ provider: reasoningJudge, toolName: 'process.run', args: { command: 'pytest' }, target: 'pytest' });
+  assert.equal(v3.ok, true);
+  assert.equal(v3.decision, 'allow');
+  assert.ok(observedMaxTokens >= 1024, `Expected maxTokens >= 1024 for reasoning Overseer, got ${observedMaxTokens}`);
+
   // End-to-end Runtime auto mode: fails closed to 'ask' if Overseer isn't enabled, auto-approves when enabled
   const dataDir = await realpath(await mkdtemp(path.join(tmpdir(), 'g0d-pass3-auto-')));
   const workspace = path.join(dataDir, 'ws');

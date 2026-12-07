@@ -610,7 +610,7 @@ function askModelAboutOverwatch({ reportIdx = null, findingIdx = null, alertIdx 
   toggleOverseerPopover(false);
   const settingsDlg = $('#settings-dialog');
   if (settingsDlg?.open) settingsDlg.close();
-  window.G0DSplitView?.close?.();
+  window.G0DSplit?.close?.();
   if (typeof newConversation === 'function') newConversation();
   const input = $('#composer-input');
   if (input) {
@@ -1100,8 +1100,18 @@ function renderOverseerEdge() {
     return;
   }
   delete body.dataset.pendingHtml;
+  const openReport = body.querySelector('.ow-pop-report')?.hasAttribute('open') || false;
+  const openHistory = body.querySelector('.ow-pop-history')?.hasAttribute('open') || false;
+  const openRuns = new Set([...body.querySelectorAll('.ow-history-item[open]')].map(el => el.dataset.overwatchRun || '').filter(Boolean));
   body.dataset.lastHtml = nextHtml;
   body.innerHTML = nextHtml;
+  if (openReport) body.querySelector('.ow-pop-report')?.setAttribute('open', '');
+  if (openHistory) body.querySelector('.ow-pop-history')?.setAttribute('open', '');
+  if (openRuns.size) {
+    body.querySelectorAll('.ow-history-item').forEach(el => {
+      if (openRuns.has(el.dataset.overwatchRun || '')) el.setAttribute('open', '');
+    });
+  }
 }
 
 function toggleOverseerPopover(force) {

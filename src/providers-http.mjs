@@ -561,6 +561,18 @@ function sanitizeSamplingParams(model, protocol, body) {
  * so half-open/stalled proxy connections fail fast with retryable STREAM_IDLE_TIMEOUT
  * instead of hanging for 10-15 minutes.
  */
+function streamIdleTimeoutsForProvider(provider, turnTimeoutMs = null) {
+  const isLocal = Boolean(provider?.tier === 'local' || provider?.local === true || provider?.kind === 'local');
+  const configured = Math.max(Number(turnTimeoutMs) || 0, Number(provider?.timeoutMs) || 0);
+  if (isLocal) {
+    const cap = configured > 0 ? Math.min(configured, 600000) : 300000;
+    return { firstChunkMs: Math.max(180000, cap), idleMs: Math.max(120000, Math.min(cap, 300000)) };
+  }
+  const firstChunkMs = configured >= 180000 ? Math.min(configured, 180000) : 90000;
+  const idleMs = configured >= 120000 ? Math.min(configured, 120000) : 60000;
+  return { firstChunkMs, idleMs };
+}
+
 async function* iterateWithIdleTimeout(body, { idleMs = 60000, firstChunkMs = 90000 } = {}) {
   const isWebStream = typeof body?.getReader === 'function';
   const reader = isWebStream ? body.getReader() : null;
@@ -1388,6 +1400,7 @@ export class HttpProvider {
     if (currentBody.stream && res.body && !contentType.includes('application/json')) {
       let sText = '', sThinking = '', sRefusal = '', sFinish = null, sError = null, sBytes = 0, lineBuf = '', lastToolIdx = 0;
       const toolAccum = new Map();
+      const rawToolIdxToSlot = new Map();
       const decoder = new TextDecoder();
       const MAX_STREAM_THINKING = 65536;
       const scrubKey = s => (key && typeof s === 'string' ? s.split(key).join('[redacted credential]') : s);
@@ -1433,8 +1446,9 @@ export class HttpProvider {
               if (existing) idx = existing[0];
               else if (Number.isInteger(tc.index) && (!toolAccum.has(tc.index) || !toolAccum.get(tc.index).id)) idx = tc.index;
               else idx = Math.max(-1, ...toolAccum.keys()) + 1;
+              if (Number.isInteger(tc.index)) rawToolIdxToSlot.set(tc.index, idx);
             } else if (Number.isInteger(tc.index)) {
-              idx = tc.index;
+              idx = rawToolIdxToSlot.has(tc.index) ? rawToolIdxToSlot.get(tc.index) : tc.index;
             } else {
               idx = lastToolIdx;
             }
@@ -1458,7 +1472,7 @@ export class HttpProvider {
           }
         }
       };
-      for await (const chunk of iterateWithIdleTimeout(res.body)) {
+      for await (const chunk of iterateWithIdleTimeout(res.body, streamIdleTimeoutsForProvider(this, opts?.turnTimeoutMs))) {
         sBytes += chunk.byteLength;
         if (sBytes > 32 * 1024 * 1024) {
           res.body?.cancel?.().catch(() => {});
@@ -1972,7 +1986,7 @@ export class HttpProvider {
           if(line.startsWith('event:')){currentEvent=line.slice(6).trim();return;}
           if(line.startsWith('data:')){handleData(currentEvent,line.slice(5).trim());}
         };
-        for await(const chunk of iterateWithIdleTimeout(response.body)) {
+        for await(const chunk of iterateWithIdleTimeout(response.body, streamIdleTimeoutsForProvider(this, turnTimeoutMs))) {
           bytes+=chunk.byteLength;
           if(bytes>32*1024*1024){await response.body?.cancel?.().catch(()=>{});throw Object.assign(new Error('Provider streaming response exceeded 32 MiB'),{code:'tool_protocol'});}
           lineBuf+=decoder.decode(chunk,{stream:true});
@@ -2090,7 +2104,7 @@ export class HttpProvider {
           if(line.startsWith('event:')){currentEvent=line.slice(6).trim();return;}
           if(line.startsWith('data:')){handleData(currentEvent,line.slice(5).trim());}
         };
-        for await(const chunk of iterateWithIdleTimeout(response.body)) {
+        for await(const chunk of iterateWithIdleTimeout(response.body, streamIdleTimeoutsForProvider(this, turnTimeoutMs))) {
           bytes+=chunk.byteLength;
           if(bytes>32*1024*1024){await response.body?.cancel?.().catch(()=>{});throw Object.assign(new Error('Provider streaming response exceeded 32 MiB'),{code:'tool_protocol'});}
           lineBuf+=decoder.decode(chunk,{stream:true});
@@ -2119,6 +2133,7 @@ export class HttpProvider {
       } else {
         let finishReason=null,lastTcIdx=0;
         const toolCallAccum=new Map();
+        const rawToolIdxToSlot=new Map();
         const emitThinkDelta = (chunk) => {
           if (!chunk) return;
           thinking = appendThinking(thinking, chunk);
@@ -2160,8 +2175,9 @@ export class HttpProvider {
               if(existing)tcIdx=existing[0];
               else if(Number.isInteger(tc.index)&&(!toolCallAccum.has(tc.index)||!toolCallAccum.get(tc.index).id))tcIdx=tc.index;
               else tcIdx=Math.max(-1,...toolCallAccum.keys())+1;
+              if(Number.isInteger(tc.index))rawToolIdxToSlot.set(tc.index,tcIdx);
             } else if(Number.isInteger(tc.index)) {
-              tcIdx=tc.index;
+              tcIdx=rawToolIdxToSlot.has(tc.index)?rawToolIdxToSlot.get(tc.index):tc.index;
             } else {
               tcIdx=lastTcIdx;
             }
@@ -2181,7 +2197,7 @@ export class HttpProvider {
             emitDraftProgress(a.name,a.arguments);
           }
         };
-        for await(const chunk of iterateWithIdleTimeout(response.body)) {
+        for await(const chunk of iterateWithIdleTimeout(response.body, streamIdleTimeoutsForProvider(this, turnTimeoutMs))) {
           bytes+=chunk.byteLength;
           if(bytes>32*1024*1024){await response.body?.cancel?.().catch(()=>{});throw Object.assign(new Error('Provider streaming response exceeded 32 MiB'),{code:'tool_protocol'});}
           lineBuf+=decoder.decode(chunk,{stream:true});
@@ -2496,7 +2512,7 @@ export class HttpProvider {
           if (typeof ch?.delta?.refusal === 'string' && ch.delta.refusal) { refusal = true; text += ch.delta.refusal; }
         }
       };
-      for await (const chunk of iterateWithIdleTimeout(response.body)) {
+      for await (const chunk of iterateWithIdleTimeout(response.body, streamIdleTimeoutsForProvider(this, turnTimeoutMs))) {
         bytes += chunk.byteLength;
         if (bytes > 32 * 1024 * 1024) {
           await response.body?.cancel?.().catch(() => {});

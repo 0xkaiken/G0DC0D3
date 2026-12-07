@@ -73,7 +73,7 @@ window.SetupUI = (() => {
     }
     if (openModels) {
       try {
-        await openSettings('models');
+        await openSettings('models', { subtab: 'connections' });
         $('#api-key-setup')?.scrollIntoView({ block: 'start' });
         $('#api-key-input')?.focus({ preventScroll: true });
       } catch (error) {
@@ -155,19 +155,19 @@ window.TourUI = (() => {
       label: 'GODMODƎ', title: 'Keep moving when a model gets stuck.',
       body: 'GODMODƎ enables recovery: supported coding routes can try another approach or switch to a configured fallback after a decline, error, or stalled task.',
       visual: '<div class="tour-flow"><span>Preferred model</span><i aria-hidden="true">→</i><span>Retry an approach</span><i aria-hidden="true">→</i><span class="tour-accent">Try a fallback</span></div>',
-      tip: 'Use the GODMODƎ switch beside your message. Settings → General controls retries and call limits. Direct Venice chats currently use outage backup; recovery does not guarantee an answer.'
+      tip: 'Use the GODMODƎ switch beside your message. Settings → Autonomy & Tuning controls retries and call limits. Direct Venice chats currently use outage backup; recovery does not guarantee an answer.'
     },
     {
-      label: 'ULTRA-PLINIAN', title: 'Two perspectives. One selected answer.',
-      body: 'Two Venice models draft answers in parallel. A judge scores both for fidelity, completeness, and clarity, then selects the winner. The chat shows the scorecard.',
+      label: 'ULTRA-PLINIAN', title: 'Multiple perspectives. One selected answer.',
+      body: '2–4 models across your connected providers draft answers in parallel. A judge scores every draft for fidelity, completeness, and clarity, then selects the winner.',
       visual: '<div class="tour-race"><div class="tour-writers"><span>Writer A</span><span>Writer B</span></div><i aria-hidden="true">→</i><span>Judge</span><i aria-hidden="true">→</i><span class="tour-accent">Selected answer</span></div>',
-      tip: 'Open ULTRA-PLINIAN beside the message box to enable it and choose two writers and a judge. A full comparison uses three model calls. This is chat answer racing; parallel code builds live in GODCODƎ.'
+      tip: 'Open ULTRA-PLINIAN beside the message box to enable Auto-Route or Conclave Racing. This is chat answer racing; parallel code builds live in GODCODƎ.'
     },
     {
       label: 'Your controls', title: 'Make the workspace yours.',
       body: 'Click the model name to switch models. Open Model controls for sliders and exact values; supported ranges follow the selected model. Plan explores before Build makes changes.',
       visual: '<div class="tour-controls"><span><strong>Model controls</strong><small>Temperature · top-p · more</small></span><span><strong>Plan / Build</strong><small>Explore, then make changes</small></span><span><strong>!Commands</strong><small>Your reusable prompt flows</small></span></div>',
-      tip: 'Manage prompt commands in Settings → Prompts. Command and network permissions stay separate in Settings → Tools. Revisit this tour any time in Settings → General.'
+      tip: 'Manage prompt commands in Settings → Instructions & Skills. Command and network permissions stay separate in Settings → Permissions & Privacy. Revisit this tour any time in Settings → General.'
     }
   ];
   document.body.insertAdjacentHTML('beforeend', `<dialog id="tour-dialog" class="modal setup-modal tour-modal" aria-labelledby="tour-title" aria-describedby="tour-description">

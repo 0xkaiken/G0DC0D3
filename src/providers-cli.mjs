@@ -1425,9 +1425,18 @@ export class AcpHarnessProvider {
     const promptText = (Array.isArray(cleaned.value) ? cleaned.value : [{ role: 'user', content: String(cleaned.value || '') }])
       .map(m => `${String(m?.role || 'user').toUpperCase()}:\n${String(m?.content || '')}`)
       .join('\n\n');
+    const draftKey = `draft:${randomUUID().slice(0, 8)}`;
     const { client, effectiveCwd } = await this._createClient({ workspace: null, planMode: true, privacy: activePrivacy, extraSecrets });
+    if (this.closed || signal?.aborted) {
+      await client.close().catch(() => {});
+      return { type: 'error', code: this.closed ? 'PROVIDER_CLOSED' : 'cancelled', message: this.closed ? 'ACP harness provider is closed.' : 'ACP draft cancelled.', retryable: false };
+    }
+    this.acpPool.set(draftKey, { client, sessionId: null, harnessId: this.harnessId, model: this.model || null, mode: 'plan' });
     try {
       const sess = await client.createSession({ cwd: effectiveCwd, model: this.model, mode: 'plan', effort: this.cliSettings?.reasoningEffort, signal });
+      if (this.closed || signal?.aborted) {
+        return { type: 'error', code: this.closed ? 'PROVIDER_CLOSED' : 'cancelled', message: this.closed ? 'ACP harness provider is closed.' : 'ACP draft cancelled.', retryable: false };
+      }
       const postSetupGate = checkProviderPrivacyAllowed(this, currentPrivacy());
       if (!postSetupGate.allowed) {
         onOutbound?.({ providerId: this.id, host: `acp:${this.harnessId}`, protocol: 'acp-v1', zdrClass: postSetupGate.posture.zdrClass, zdrFlags: [], secretsRedacted: 0, blocked: true, reason: postSetupGate.message });
@@ -1463,7 +1472,7 @@ export class AcpHarnessProvider {
     } catch (err) {
       return { type: 'error', code: err?.code || 'acp_error', message: err?.message || 'ACP draft failed.', retryable: Boolean(err?.retryable), ...(err?.retryAfterMs ? { retryAfterMs: err.retryAfterMs } : {}) };
     } finally {
-      await client.close().catch(() => {});
+      await this.acpPool.drop(draftKey).catch(() => {});
     }
   }
 

@@ -2200,15 +2200,6 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   color: var(--text-secondary);
   line-height: 1.45;
 }
-.conclave-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.conclave-presets .button {
-  font-size: .76rem;
-  padding: 6px 11px;
-}
 .conclave-legend {
   position: absolute;
   left: 12px;
@@ -2309,14 +2300,12 @@ body.conclave-open.sidebar-collapsed .conclave-dock {
   color: var(--text);
   font-weight: 600;
 }
-.clp-links .button,
-.conclave-presets .button {
+.clp-links .button {
   border-color: var(--line-subtle);
   background: transparent;
   color: var(--text-secondary);
 }
-.clp-links .button:hover,
-.conclave-presets .button:hover {
+.clp-links .button:hover {
   border-color: var(--line);
   background: var(--panel-raised);
   color: var(--text);

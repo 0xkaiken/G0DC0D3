@@ -49,7 +49,8 @@ cp LICENSE THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
 # Stage self-contained runtime (zero external npm dependencies)
 rt="$app/Contents/Resources/runtime"
 cp package.json LICENSE THIRD_PARTY_LICENSES.md "$rt/"
-node -e "const fs=require('node:fs'),p=process.argv[1],v=process.argv[2],j=JSON.parse(fs.readFileSync(p,'utf8'));j.version=v;fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n');" "$rt/package.json" "$version"
+build_commit="$(git rev-parse --short=7 HEAD 2>/dev/null || echo 'unknown')"
+node -e "const fs=require('node:fs'),p=process.argv[1],v=process.argv[2],c=process.argv[3],j=JSON.parse(fs.readFileSync(p,'utf8'));j.version=v;j.buildCommit=c;fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n');" "$rt/package.json" "$version" "$build_commit"
 cp -R src public data fixtures bin "$rt/"
 chmod 755 "$rt/bin/g0d.mjs"
 cat > "$rt/bin/g0d" <<'G0DCLI'

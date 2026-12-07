@@ -1201,7 +1201,7 @@ $('#header-airgap-pill')?.addEventListener('click', (event) => {
   const btn = $('#header-airgap-pill');
   if (!pop || !btn) { openSettings('tools'); return; }
   const opening = pop.classList.contains('hidden');
-  if (typeof closePopovers === 'function') closePopovers();
+  if (typeof closeAllPopovers === 'function') closeAllPopovers('network-popover');
   if (opening) {
     if (typeof syncSecurityPostureChrome === 'function') syncSecurityPostureChrome();
     const r = btn.getBoundingClientRect();

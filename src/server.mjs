@@ -72,6 +72,7 @@ const STATIC_FILES = Object.freeze({
   '/workspace-events.js': ['workspace-events.js', 'text/javascript'],
   '/workspace-actions.js': ['workspace-actions.js', 'text/javascript'],
   '/model-picker.js': ['model-picker.js', 'text/javascript'],
+  '/visualizer.js': ['visualizer.js', 'text/javascript'],
   '/settings.js': ['settings.js', 'text/javascript'],
   '/settings-studio.js': ['settings-studio.js', 'text/javascript'],
   '/styles.css': ['styles.css', 'text/css'],
@@ -558,7 +559,6 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if (await handlePrivacyOpsRoutes(routeCtx)) return;
       if (await handleProviderRoutes(routeCtx)) return;
       if (await handleImportRoutes(routeCtx)) return;
-      if(req.method==='GET' && url.pathname==='/api/workflows')return send(res,200,{workflows:listWorkflows()});
       if(req.method==='POST' && url.pathname==='/api/preview/session') {
         const body=await readBody(req, 1200 * 1024);
         return send(res,201,await previews.createSession(body));
@@ -952,7 +952,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       }
       const crewMatch=url.pathname.match(/^\/api\/tasks\/([^/]+)\/crew(?:\/(pause|cancel|resume|inspect|candidate|apply))?$/);
       if(crewMatch) {
-        const [,id,action]=crewMatch,task=runtime.getTask(id);
+        const [,rawId,action]=crewMatch,id=decodeURIComponent(rawId),task=runtime.getTask(id);
         if(task.crewMember)throw Object.assign(new Error('Control crew workers through their parent conversation.'),{code:'CREW_MEMBER'});
         if(req.method==='GET'&&!action)return send(res,200,runtime.crew.summary(id));
         if(req.method==='GET'&&action==='candidate')return send(res,200,await runtime.crew.candidate(id));

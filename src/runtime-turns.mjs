@@ -960,8 +960,15 @@ export class RuntimeTurnsMixin {
               const overseer = this._resolveOverseer();
               if (!overseer) {
                 effectiveAction = 'ask';
-                effectiveReason = 'Auto mode: enable an Overseer model in Settings → Models for AI risk judging, or confirm manually.';
+                effectiveReason = 'AI Screened mode: enable an Overseer model in Settings → Autonomy & Tuning (or the sidebar Overseer button) for AI risk judging, or confirm manually.';
               } else {
+                this._emitStream(id, {
+                  type: 'permission.screening',
+                  callId: call.id,
+                  tool: call.name,
+                  target: perm.target,
+                  overseerProviderId: overseer.provider.id,
+                });
                 const verdict = await judgePermissionRisk({
                   provider: overseer.provider,
                   backupProviders: overseer.backupProviders,
@@ -977,10 +984,12 @@ export class RuntimeTurnsMixin {
                 effectiveAction = verdict.decision;
                 effectiveReason = verdict.reason || effectiveReason;
                 if (verdict.decision === 'allow') {
-                  this.store.appendEvent(id, 'permission.auto_approved', {
+                  const approvedPayload = {
                     callId: call.id, tool: call.name, target: perm.target,
                     overseerProviderId: verdict.providerId, reason: effectiveReason
-                  });
+                  };
+                  this.store.appendEvent(id, 'permission.auto_approved', approvedPayload);
+                  this._emitStream(id, { type: 'permission.auto_approved', ...approvedPayload });
                 }
               }
             }
