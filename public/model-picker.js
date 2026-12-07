@@ -725,6 +725,7 @@ function renderModelPicker() {
 }
 
 async function openModelPicker(scope = selectedId, anchor = document.activeElement) {
+  if (typeof closeAllPopovers === 'function') closeAllPopovers();
   pickerScope = scope;
   pickerReturnFocus = anchor;
   pickerModels = [];
@@ -888,6 +889,11 @@ async function choosePickerModel(id) {
         routeBusy = false;
       }
     }
+    if (pickerTempSaveTimer) {
+      clearTimeout(pickerTempSaveTimer);
+      pickerTempSaveTimer = null;
+      await commitPickerTemperature(pickerTempState.value);
+    }
     if (await selectModel(targetId)) {
       const fromSettings = $('#settings-dialog').open;
       if (!fromSettings) pickerReturnFocus = $('#composer-input');
@@ -1023,6 +1029,7 @@ window.addEventListener('resize',positionModelPicker);
 const pickerTempLimitCache = new Map();
 let pickerTempState = { min: 0, max: 2, defaultVal: 0.7, supported: true, value: null, dragging: false };
 let pickerTempSaveTimer = null;
+let pickerTempSyncSeq = 0;
 
 function renderPickerThermoUI() {
   const aside = $('#model-picker-thermo');
@@ -1063,6 +1070,7 @@ function renderPickerThermoUI() {
 }
 
 async function syncPickerThermo() {
+  const seq = ++pickerTempSyncSeq;
   const task = pickerTask();
   const activeProvId = task ? (task.pendingProviders?.[0] || task.providerId || '') : (newConversationProviders()[0] || '');
   const curGen = task ? (task.generation || {}) : (typeof generationDefaults === 'function' ? generationDefaults() : {});
@@ -1087,7 +1095,9 @@ async function syncPickerThermo() {
       supported: tSpec?.supported !== false,
     };
     pickerTempLimitCache.set(activeProvId, limits);
-    if ($('#model-picker')?.open) {
+    const curTask = pickerTask();
+    const curProvId = curTask ? (curTask.pendingProviders?.[0] || curTask.providerId || '') : (newConversationProviders()[0] || '');
+    if (seq === pickerTempSyncSeq && curProvId === activeProvId && $('#model-picker')?.open) {
       pickerTempState = { ...pickerTempState, ...limits };
       renderPickerThermoUI();
     }
@@ -1156,12 +1166,14 @@ function schedulePickerTempCommit(val) {
     if (!pickerTempState.dragging) return;
     pickerTempState.dragging = false;
     track.releasePointerCapture?.(e.pointerId);
+    if (pickerTempSaveTimer) { clearTimeout(pickerTempSaveTimer); pickerTempSaveTimer = null; }
     void commitPickerTemperature(pickerTempState.value);
   };
   track.addEventListener('pointerup', finishDrag);
   track.addEventListener('pointercancel', finishDrag);
   track.addEventListener('dblclick', () => {
     if (!isEditable()) return;
+    if (pickerTempSaveTimer) { clearTimeout(pickerTempSaveTimer); pickerTempSaveTimer = null; }
     pickerTempState.value = null;
     renderPickerThermoUI();
     void commitPickerTemperature(null);
@@ -1187,6 +1199,7 @@ function schedulePickerTempCommit(val) {
     else if (e.key === 'End') next = pickerTempState.max;
     else if (e.key === 'Backspace' || e.key === 'Delete') {
       e.preventDefault();
+      if (pickerTempSaveTimer) { clearTimeout(pickerTempSaveTimer); pickerTempSaveTimer = null; }
       pickerTempState.value = null;
       renderPickerThermoUI();
       void commitPickerTemperature(null);

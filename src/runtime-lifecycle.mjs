@@ -495,11 +495,15 @@ export class RuntimeLifecycleMixin {
     }
     const task = this._assertOwnerSettingsIdle(id);
     if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot change context mode.');
-    return this.store.updateTask(id, current => {
+    const updated = this.store.updateTask(id, current => {
       current.contextMode = normalized;
       current.epoch += 1;
       return current;
     }, 'task.context_mode', { contextMode: normalized, source: 'owner' });
+    for (const p of new Set(this.providers.values())) {
+      try { p?.dropTaskSession?.(id)?.catch?.(() => {}); } catch {}
+    }
+    return updated;
   }
   async listCheckpoints(id, { limit = 25 } = {}) {
     const task = this.getTask(id);

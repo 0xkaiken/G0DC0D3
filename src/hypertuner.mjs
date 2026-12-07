@@ -281,6 +281,10 @@ export function clampProfileToProvider(profile, provider, manualGeneration = {},
       continue;
     }
     let val = Number(rawVal);
+    if (rawVal === null || rawVal === '' || typeof rawVal === 'boolean' || !Number.isFinite(val)) {
+      skipped.push(`${key}:invalid`);
+      continue;
+    }
     if (isLocalThinking && key === 'temperature') val = Math.min(val, 0.7);
     if (isLocalThinking && key === 'presence_penalty') val = Math.max(val, 1.0);
     const clamped = Math.min(spec.max, Math.max(spec.min, val));
@@ -325,7 +329,9 @@ export function refineContinuousProfileParams(profile, chosen, posteriors, { sel
   const baseParams = { ...(profile?.params || {}) };
   if (selectionMode === 'pinned') {
     const out = {};
-    for (const [k, v] of Object.entries(baseParams)) out[k] = round3(v);
+    for (const [k, v] of Object.entries(baseParams)) {
+      if (typeof v === 'number' && Number.isFinite(v)) out[k] = round3(v);
+    }
     return out;
   }
   const chosenIdx = PROFILE_ORDER.indexOf(chosen?.profileId);
@@ -339,17 +345,22 @@ export function refineContinuousProfileParams(profile, chosen, posteriors, { sel
     });
     const weightedArms = [{ profile, weight: 1.0 }];
     let neighborWeightSum = 0;
+    const chosenMean = Number.isFinite(chosen?.mean) ? chosen.mean : 0.5;
     const rawNeighbors = neighbors.map(n => {
       const nProf = PROFILE_BY_ID.get(n.profileId);
-      const w = nProf ? Math.exp((n.mean - chosen.mean) * 6) * (0.25 + 0.75 * (n.confidence || 0)) * 0.35 : 0;
+      if (!nProf || !Number.isFinite(n?.mean)) return { profile: nProf, weight: 0 };
+      const expArg = Math.max(-20, Math.min(20, (n.mean - chosenMean) * 6));
+      const conf = Math.max(0, Math.min(1, Number.isFinite(n?.confidence) ? n.confidence : 0));
+      const w = Math.exp(expArg) * (0.25 + 0.75 * conf) * 0.35;
       neighborWeightSum += w;
       return { profile: nProf, weight: w };
     });
     const scale = neighborWeightSum > 0.4 ? 0.4 / neighborWeightSum : 1;
     for (const item of rawNeighbors) {
-      if (item.profile && item.weight > 0) weightedArms.push({ profile: item.profile, weight: item.weight * scale });
+      if (item.profile && Number.isFinite(item.weight) && item.weight > 0) weightedArms.push({ profile: item.profile, weight: item.weight * scale });
     }
     for (const [k, baseVal] of Object.entries(baseParams)) {
+      if (typeof baseVal !== 'number' || !Number.isFinite(baseVal)) continue;
       if (!CONTINUOUS_TUNABLE_KEYS.includes(k)) { out[k] = round3(baseVal); continue; }
       let num = 0, den = 0;
       for (const arm of weightedArms) {
@@ -366,10 +377,13 @@ export function refineContinuousProfileParams(profile, chosen, posteriors, { sel
 
   const isExploring = ['thompson_explore', 'global_explore', 'conservative_explore', 'retry_explore'].includes(selectionMode);
   for (const [k, baseVal] of Object.entries(baseParams)) {
-    let val = Number(baseVal);
+    if (typeof baseVal !== 'number' || !Number.isFinite(baseVal)) continue;
+    let val = baseVal;
     if (isExploring && Object.hasOwn(EXPLORE_JITTER, k)) {
       const span = EXPLORE_JITTER[k];
-      const delta = (rng() * 2 - 1) * span;
+      const r = typeof rng === 'function' ? Number(rng()) : 0.5;
+      const safeR = Number.isFinite(r) ? Math.max(0, Math.min(1, r)) : 0.5;
+      const delta = (safeR * 2 - 1) * span;
       val += delta;
     }
     out[k] = round3(val);

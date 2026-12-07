@@ -142,10 +142,11 @@ export async function runAnswerRace(runtime, task, epoch, signal) {
   const budget = () => runtime._status(id, epoch, 'paused_budget', { code: 'CALL_BUDGET', message: `Ultra-Plinian needs ${models.length} drafting calls and one grading call. Increase the chat’s call limit to continue.` });
   if (task.calls + neededCalls > task.policy.maxCalls) return budget();
   const godmodeOn = task.policy?.mode !== 'ask' && (task.policy?.maxAttempts || 0) > 0;
-  const learnedPatterns = task.policy?.learning !== false ? (runtime.getLearning?.().refusalPatterns || []) : [];
+  const isCleanSlate = task.contextMode === 'clean';
+  const learnedPatterns = (!isCleanSlate && task.policy?.learning !== false) ? (runtime.getLearning?.().refusalPatterns || []) : [];
   const raceDomain = task.routing?.domain || classifyPromptDomain(task.followups?.at(-1)?.message || task.objective, { attachments: task.attachments }).primaryDomain;
   const recordDomain = payload => {
-    if (task.policy?.learning === false) return;
+    if (isCleanSlate || task.policy?.learning === false) return;
     if (runtime.getPrivacy?.()?.settings?.ephemeralSession === true) return;
     try { runtime.store.recordDomainOutcome?.({ domain: raceDomain, ...payload }); } catch {}
   };
@@ -153,7 +154,13 @@ export async function runAnswerRace(runtime, task, epoch, signal) {
   const rawHistory = runtime.getRecentEvents(id, 200);
   const compactedBeforeSeq = Number(task.workingSummary?.compactedBeforeSeq || 0);
   const filteredHistory = compactedBeforeSeq > 0 ? rawHistory.filter(e => Number(e?.seq || 0) > compactedBeforeSeq) : rawHistory;
-  const history = catalogMessages({task,history:filteredHistory,memories:runtime._memoriesForTask?.(task) || [],transparency});
+  const history = catalogMessages({
+    task,
+    history: filteredHistory,
+    memories: runtime._memoriesForTask?.(task) || [],
+    unifiedContext: runtime._unifiedContextForTask?.(task) || null,
+    transparency,
+  });
   const wantsPreview = promptWantsLivePreview(task);
   const customPreviewConfigured = Boolean(transparency?.prompts && Object.hasOwn(transparency.prompts, 'livePreviewHint'));
   const editorial = wantsPreview && !customPreviewConfigured && !(history[0]?.content || '').includes('Live Preview Canvas')
