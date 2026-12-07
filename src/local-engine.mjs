@@ -202,7 +202,7 @@ export function createLocalEngineManager({
   let verifiedBinary = null;
   let managed = false;
   let pending = false;
-  let pendingBinaryPath = null;
+  let pendingBinary = null;
 
   async function markerExists(file) {
     if (!file) return false;
@@ -217,31 +217,43 @@ export function createLocalEngineManager({
     catch (err) { if (err.code !== 'EEXIST') throw err; }
   }
 
-  async function recordPendingBinary(binaryPath) {
+  const missingAfterFailureHeader = 'missing-after-first-install-failure\n';
+
+  async function recordPendingBinary(binaryPath, { missingAfterFailure = false } = {}) {
     if (Buffer.byteLength(binaryPath, 'utf8') > 4096) throw new Error('Homebrew formula path is too long.');
+    const record = missingAfterFailure ? `${missingAfterFailureHeader}${binaryPath}` : binaryPath;
     if (pendingPath) {
       const temp = `${pendingPath}.${randomUUID()}.tmp`;
       try {
-        await fs.writeFile(temp, binaryPath, { mode: 0o600, flag: 'wx' });
+        await fs.writeFile(temp, record, { mode: 0o600, flag: 'wx' });
         await fs.rename(temp, pendingPath);
       } finally { await fs.rm(temp, { force: true }).catch(() => {}); }
     }
-    pendingBinaryPath = binaryPath;
+    pendingBinary = { binaryPath, missingAfterFailure };
   }
 
   async function pendingBinaryIdentity() {
-    if (!pendingPath) return pendingBinaryPath;
+    if (!pendingPath) return pendingBinary;
     let fd;
     try {
       fd = await fs.open(pendingPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0) | (fsConstants.O_NONBLOCK || 0));
       const stat = await fd.stat();
-      if (!stat.isFile() || !stat.size || stat.size > 4096) return null;
+      if (!stat.isFile() || !stat.size || stat.size > 4096 + missingAfterFailureHeader.length) return null;
       const buf = Buffer.alloc(stat.size);
       if ((await fd.read(buf, 0, buf.length, 0)).bytesRead !== buf.length) return null;
-      const candidate = buf.toString('utf8');
-      return path.isAbsolute(candidate) && !/[\r\n\0]/.test(candidate) ? candidate : null;
+      const record = buf.toString('utf8');
+      const missingAfterFailure = record.startsWith(missingAfterFailureHeader);
+      const binaryPath = missingAfterFailure ? record.slice(missingAfterFailureHeader.length) : record;
+      return path.isAbsolute(binaryPath) && !/[\r\n\0]/.test(binaryPath) && Buffer.byteLength(binaryPath, 'utf8') <= 4096
+        ? { binaryPath, missingAfterFailure } : null;
     } catch { return null; }
     finally { await fd?.close(); }
+  }
+
+  async function formulaBinaryAbsent(binaryPath) {
+    // lstat keeps a dangling symlink (and any other entry) from counting as absent.
+    try { await fs.lstat(binaryPath); return false; }
+    catch (err) { return err.code === 'ENOENT'; }
   }
 
   async function isManaged() {
@@ -434,12 +446,14 @@ export function createLocalEngineManager({
     const external = await explicitExternalBinary(receipt, managedInstall);
     if (external && !receipt && await isPending()) {
       const formula = await pendingBinaryIdentity();
-      const partial = formula && await fs.realpath(formula).catch(() => null);
+      const partial = formula && await fs.realpath(formula.binaryPath).catch(() => null);
       const [selected, installing] = partial
         ? await Promise.all([fs.stat(external.canonical, { bigint: true }), fs.stat(partial, { bigint: true })]).catch(() => [])
         : [];
-      if (!selected?.ino || !installing?.ino || external.canonical === partial ||
-          (selected.dev === installing.dev && selected.ino === installing.ino)) {
+      const differentFile = selected?.ino && installing?.ino && external.canonical !== partial &&
+        (selected.dev !== installing.dev || selected.ino !== installing.ino);
+      const stillMissing = formula?.missingAfterFailure && !partial && await formulaBinaryAbsent(formula.binaryPath);
+      if (!differentFile && !stillMissing) {
         throw binaryVerificationError('Cannot confirm the override is separate from the unfinished managed installation. Run Repair Engine or connect another local provider.');
       }
     }
@@ -561,7 +575,18 @@ export function createLocalEngineManager({
         pending = true;
         controller.signal.throwIfAborted();
         const reinstall = wasManaged && isExecutableFile(beforeInstall);
-        await execFileImpl(brewPath, [reinstall ? 'reinstall' : 'install', 'llama.cpp'], options);
+        const originallyAbsent = !wasManaged && await formulaBinaryAbsent(beforeInstall);
+        try {
+          await execFileImpl(brewPath, [reinstall ? 'reinstall' : 'install', 'llama.cpp'], options);
+        } catch (err) {
+          // Re-enable distinct pinned recovery only for a finished first failure
+          // with no executable on either side of the package-manager call.
+          if (originallyAbsent && !controller.signal.aborted && err?.signal == null &&
+              await formulaBinaryAbsent(beforeInstall)) {
+            await recordPendingBinary(beforeInstall, { missingAfterFailure: true }).catch(() => {});
+          }
+          throw err;
+        }
         controller.signal.throwIfAborted();
         const installedBin = await formulaBinary();
         if (!isExecutableFile(installedBin)) throw new Error('Homebrew did not install an executable llama-server in its formula directory.');
@@ -569,7 +594,7 @@ export function createLocalEngineManager({
         controller.signal.throwIfAborted();
         if (pendingPath) await fs.unlink(pendingPath).catch(err => { if (err.code !== 'ENOENT') throw err; });
         pending = false;
-        pendingBinaryPath = null;
+        pendingBinary = null;
         state = 'stopped';
         return await getStatus();
       } catch (err) {

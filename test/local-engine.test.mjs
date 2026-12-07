@@ -370,6 +370,53 @@ test('local-engine: failed first install keeps managed trust but a pinned extern
   }
 });
 
+test('local-engine: a first Homebrew failure before the executable exists permits a distinct pinned override', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-missing-formula-'));
+  const modelPath = path.join(dir, 'models', 'test.gguf');
+  const formula = path.join(dir, 'bin', 'llama-server');
+  const external = path.join(dir, 'external');
+  const alias = path.join(dir, 'formula-hardlink');
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  const spawnReached = new Error('Fixture reached the separate pinned executable');
+  const install = createLocalEngineManager({ dataDir: dir, homeDir: dir, env: {},
+    detectEngineBinary: () => null, detectHomebrew: () => '/test/brew',
+    async execFileImpl(_brew, args) {
+      if (args[0] === '--prefix') return { stdout: dir };
+      assert.deepEqual(args, ['install', 'llama.cpp']);
+      throw new Error('Fixture brew failed before writing any executable');
+    },
+  });
+  const base = {dataDir: dir, homeDir: dir, detectHomebrew: () => null, detectEngineBinary: () => null};
+  try {
+    await fs.mkdir(path.dirname(modelPath), { recursive: true });
+    await fs.writeFile(modelPath, 'model fixture');
+    await assert.rejects(() => install.start({ modelPath }), { code: 'ENGINE_INSTALL_FAILED' });
+    await assert.rejects(() => fs.lstat(formula), { code: 'ENOENT' });
+    await fs.writeFile(external, 'external engine', { mode: 0o755 });
+    const realExternal = await fs.realpath(external);
+    const restarted = createLocalEngineManager({ ...base, getPrivacy: () => ({ localOnly: true }),
+      env: { G0D_LLAMA_SERVER: external, G0D_LLAMA_SERVER_SHA256: digest('external engine') },
+      spawnImpl(binary) { assert.equal(binary, realExternal); throw spawnReached; },
+    });
+    assert.equal((await restarted.getStatus()).binaryPath, realExternal);
+    await assert.rejects(() => restarted.start({ modelPath }), err => err === spawnReached);
+    // The missing outcome does not waive comparison once the formula file appears.
+    await fs.mkdir(path.dirname(formula), { recursive: true });
+    await fs.writeFile(formula, 'partial engine', { mode: 0o755 });
+    await fs.link(formula, alias);
+    const partial = createLocalEngineManager({ ...base,
+      env: { G0D_LLAMA_SERVER: alias, G0D_LLAMA_SERVER_SHA256: digest('partial engine') },
+      spawnImpl: () => assert.fail('An alias of the managed executable must not start'),
+    });
+    assert.equal((await partial.getStatus()).binaryInstalled, false);
+    await assert.rejects(() => partial.start({ modelPath }), { code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+    await assert.rejects(() => partial.startHuggingFace({ ref: 'example/test-GGUF' }), { code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+  } finally {
+    await install.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('local-engine: status preserves a configured external engine launch error', async () => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-external-engine-error-'));
   const modelPath = path.join(dir, 'models', 'model.gguf');

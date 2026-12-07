@@ -2,6 +2,12 @@
 
 All notable changes to **G0DC0D3 (`GODMODƎ` / `GODCODƎ`)** are documented in this file.
 
+## Unreleased
+
+### Fixed
+
+- A failed first Homebrew install no longer blocks a separately pinned llama-server when no managed executable was found before or after the failure. If a managed executable is present, its path and aliases still cannot be used as an external override.
+
 ## [0.3.8] — 2026-12-07
 
 ### Added
