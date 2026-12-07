@@ -2267,6 +2267,12 @@ function manageStream(task) {
             if (delta.ok && ['repo.write', 'repo.patch', 'repo.delete', 'repo.move', 'git.commit', 'task.todo', 'task.focus', 'task.schedule', 'task.schedule.cancel', 'workflow.run'].includes(delta.name)) {
               setTimeout(refresh, 350);
             }
+          } else if (delta.type === 'permission.screening') {
+            const phaseEl = $('.activity-phase-text') || $('.activity-label');
+            if (phaseEl) phaseEl.textContent = `Overseer screening ${delta.tool || 'action'}…`;
+          } else if (delta.type === 'permission.auto_approved') {
+            const phaseEl = $('.activity-phase-text') || $('.activity-label');
+            if (phaseEl) phaseEl.textContent = `Running ${delta.tool || 'action'}…`;
           } else if (delta.type === 'permission.requested' || delta.type === 'todos.updated' || delta.type === 'task.todo' || delta.type === 'question.requested' || delta.type === 'question.answered' || delta.type === 'timer.fired' || delta.type === 'workflow.completed') {
             if ((delta.type === 'task.todo' || delta.type === 'todos.updated') && Array.isArray(delta.items) && selectedData?.task?.id === task.id) {
               selectedData.task.todos = delta.items;
