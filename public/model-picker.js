@@ -1005,7 +1005,13 @@ $('#model-picker').addEventListener('click', event => {
   const rect = event.currentTarget.getBoundingClientRect();
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) event.currentTarget.close();
 });
-$('#model-picker-params')?.addEventListener('click', () => {
+$('#model-picker-params')?.addEventListener('click', async () => {
+  if (pickerTempSaveTimer) {
+    clearTimeout(pickerTempSaveTimer);
+    pickerTempSaveTimer = null;
+    await commitPickerTemperature(pickerTempState.value);
+  }
+  pickerReturnFocus = null;
   $('#model-picker')?.close();
   $('#composer-parameters')?.click();
 });
@@ -1040,6 +1046,7 @@ function renderPickerThermoUI() {
   valEl.classList.toggle('is-auto', isAuto || !editable);
   autoBtn.classList.toggle('is-auto', isAuto && editable);
   autoBtn.disabled = !editable || isAuto;
+  track.tabIndex = editable ? 0 : -1;
   track.setAttribute('aria-valuemin', String(min));
   track.setAttribute('aria-valuemax', String(max));
   track.setAttribute('aria-valuenow', shownVal.toFixed(3));
@@ -1102,7 +1109,13 @@ async function commitPickerTemperature(nextTemp) {
       localStorage.setItem('g0dc0d3.generation.v1', JSON.stringify(baseGen));
     }
     if (typeof renderComposer === 'function') renderComposer();
+    setText('#model-picker-error', '');
+    renderPickerThermoUI();
   } catch (err) {
+    const persistedGen = task ? (task.generation || {}) : (typeof generationDefaults === 'function' ? generationDefaults() : {});
+    const rawTemp = persistedGen?.temperature;
+    pickerTempState.value = (rawTemp !== undefined && rawTemp !== null && rawTemp !== '' && Number.isFinite(Number(rawTemp))) ? Number(rawTemp) : null;
+    renderPickerThermoUI();
     setText('#model-picker-error', err?.message || 'Could not update temperature.');
   }
 }
@@ -1116,8 +1129,9 @@ function schedulePickerTempCommit(val) {
   const track = $('#model-picker-temp-track');
   const autoBtn = $('#model-picker-temp-auto');
   if (!track) return;
+  const isEditable = () => Boolean(pickerTempState.supported && pickerTask()?.status !== 'cancelled');
   const setFromClientY = (clientY, fine = false) => {
-    if (!pickerTempState.supported) return;
+    if (!isEditable()) return;
     const rect = track.getBoundingClientRect();
     if (!rect.height) return;
     const ratio = Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
@@ -1128,7 +1142,7 @@ function schedulePickerTempCommit(val) {
     renderPickerThermoUI();
   };
   track.addEventListener('pointerdown', (e) => {
-    if (!pickerTempState.supported) return;
+    if (!isEditable()) return;
     e.preventDefault();
     pickerTempState.dragging = true;
     track.setPointerCapture?.(e.pointerId);
@@ -1147,13 +1161,13 @@ function schedulePickerTempCommit(val) {
   track.addEventListener('pointerup', finishDrag);
   track.addEventListener('pointercancel', finishDrag);
   track.addEventListener('dblclick', () => {
-    if (!pickerTempState.supported) return;
+    if (!isEditable()) return;
     pickerTempState.value = null;
     renderPickerThermoUI();
     void commitPickerTemperature(null);
   });
   track.addEventListener('wheel', (e) => {
-    if (!pickerTempState.supported) return;
+    if (!isEditable()) return;
     e.preventDefault();
     const step = e.shiftKey ? 0.001 : 0.01;
     const cur = pickerTempState.value ?? pickerTempState.defaultVal ?? 0.7;
@@ -1163,7 +1177,7 @@ function schedulePickerTempCommit(val) {
     schedulePickerTempCommit(pickerTempState.value);
   }, { passive: false });
   track.addEventListener('keydown', (e) => {
-    if (!pickerTempState.supported) return;
+    if (!isEditable()) return;
     const step = e.shiftKey ? 0.001 : 0.01;
     const cur = pickerTempState.value ?? pickerTempState.defaultVal ?? 0.7;
     let next = null;

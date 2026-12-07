@@ -599,10 +599,12 @@ document.addEventListener('click', event => {
   if (pop && !pop.classList.contains('hidden') && !pop.contains(event.target) && !event.target.closest('#composer-race')) closeUltraPopover();
   const epop = $('#effort-popover');
   if (epop && !epop.classList.contains('hidden') && !epop.contains(event.target) && !event.target.closest('#composer-effort')) closeEffortPopover();
+  const cpop = $('#context-popover');
+  if (cpop && !cpop.classList.contains('hidden') && !cpop.contains(event.target) && !event.target.closest('#composer-context-mode')) closeContextPopover();
   const ppop = $('#project-popover');
   if (ppop && !ppop.classList.contains('hidden') && !ppop.contains(event.target) && !event.target.closest('#composer-project')) closeProjectPopover();
 });
-window.addEventListener('resize', () => { positionUltraPopover(); positionEffortPopover(); positionProjectPopover(); });
+window.addEventListener('resize', () => { positionUltraPopover(); positionEffortPopover(); positionContextPopover(); positionProjectPopover(); });
 document.addEventListener('keydown', event => {
   if (event.isComposing) return;
   if (event.key === 'Escape' && $('#project-popover') && !$('#project-popover').classList.contains('hidden')) {
@@ -612,6 +614,15 @@ document.addEventListener('keydown', event => {
     event.stopImmediatePropagation();
     closeProjectPopover();
     $('#composer-project')?.focus();
+    return;
+  }
+  if (event.key === 'Escape' && $('#context-popover') && !$('#context-popover').classList.contains('hidden')) {
+    lastDialogCloseAt = Date.now();
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    closeContextPopover();
+    $('#composer-context-mode')?.focus();
     return;
   }
   if (event.key === 'Escape' && $('#effort-popover') && !$('#effort-popover').classList.contains('hidden')) {

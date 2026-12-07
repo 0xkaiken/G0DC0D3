@@ -120,13 +120,24 @@ function buildVolatileStateTail(context, emittedUserTexts = new Set()) {
         ...(guidance ? { projectGuidance: guidance } : {}),
       };
     })(),
-    ...(Array.isArray(context?.memories) && context.memories.length ? {
-      memories: context.memories.slice(0, 8).map(m => ({
-        title: String(m?.title || '').slice(0, 120),
-        scope: m?.scope || 'global',
-        content: String(m?.content || '').slice(0, 400),
-      }))
-    } : {}),
+    ...(() => {
+      const ctxMode = String(task?.contextMode || 'unified').toLowerCase();
+      if (ctxMode === 'clean') return {};
+      const memLimit = ctxMode === 'full' ? 24 : ctxMode === 'minimal' ? 3 : 8;
+      const memChars = ctxMode === 'full' ? 600 : ctxMode === 'minimal' ? 300 : 400;
+      const out = {};
+      if (Array.isArray(context?.memories) && context.memories.length) {
+        out.memories = context.memories.slice(0, memLimit).map(m => ({
+          title: String(m?.title || '').slice(0, 120),
+          scope: m?.scope || 'global',
+          content: String(m?.content || '').slice(0, memChars),
+        }));
+      }
+      if (ctxMode !== 'minimal' && context?.unifiedContext && typeof context.unifiedContext === 'object') {
+        out.unifiedContext = context.unifiedContext;
+      }
+      return out;
+    })(),
     contextManifest: context.manifest || null,
     strategy,
     strategyGuidance: Object.hasOwn(RECOVERY_STRATEGIES, strategy)

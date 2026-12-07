@@ -155,6 +155,7 @@ export function promptWantsLivePreview(task) {
 export function formatPersistentMemoryBlock(memories = [], { contextMode = 'unified' } = {}) {
   if (!Array.isArray(memories) || !memories.length) return '';
   const mode = String(contextMode || 'unified').toLowerCase();
+  if (mode === 'clean') return '';
   const maxItems = mode === 'full' ? 24 : mode === 'minimal' ? 3 : 8;
   const cap = mode === 'full' ? 10000 : mode === 'minimal' ? 900 : 2400;
   const lines = [];
@@ -179,7 +180,9 @@ export function formatPersistentMemoryBlock(memories = [], { contextMode = 'unif
 
 export function formatUnifiedContextBlock(unifiedContext = null, { contextMode = 'unified' } = {}) {
   if (!unifiedContext || typeof unifiedContext !== 'object') return '';
-  const isDeep = String(contextMode || 'unified').toLowerCase() === 'full';
+  const mode = String(contextMode || 'unified').toLowerCase();
+  if (mode === 'clean' || mode === 'minimal') return '';
+  const isDeep = mode === 'full';
   const projects = Array.isArray(unifiedContext.activeProjects)
     ? unifiedContext.activeProjects.map(p => String(p || '').trim()).filter(Boolean).slice(0, isDeep ? 10 : 5)
     : [];

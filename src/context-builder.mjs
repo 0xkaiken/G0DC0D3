@@ -634,7 +634,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     manifest,
     learning: isCleanSlate ? null : learningContext(learning, task.policy.learning !== false),
     memories: !task.fixtureId && !isCleanSlate && Array.isArray(memories) ? memories : [],
-    unifiedContext: !task.fixtureId && !isCleanSlate && unifiedContext ? unifiedContext : null
+    unifiedContext: !task.fixtureId && !isCleanSlate && normalizeContextMode(task.contextMode) !== 'minimal' && unifiedContext ? unifiedContext : null
   };
   if (!task.fixtureId && Array.isArray(files) && files.length) {
     const detectedStack = detectWorkspaceStack(files);

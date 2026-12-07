@@ -356,7 +356,10 @@ export class Runtime {
           }
         }
         if (recentConversations.length < maxConversations && typeof s.title === 'string' && s.title.trim()) {
-          const rawDigest = isDeep ? String(s.workingSummary || s.objective || '').replace(/\s+/g, ' ').trim() : '';
+          const wsText = typeof s.workingSummary === 'string'
+            ? s.workingSummary
+            : (s.workingSummary?.semantic?.goalAndState || s.workingSummary?.summary || '');
+          const rawDigest = isDeep ? String(wsText || s.objective || '').replace(/\s+/g, ' ').trim() : '';
           const summary = rawDigest && rawDigest.toLowerCase() !== s.title.trim().toLowerCase()
             ? rawDigest.slice(0, 160)
             : '';
