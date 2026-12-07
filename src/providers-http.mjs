@@ -1472,7 +1472,7 @@ export class HttpProvider {
           }
         }
       };
-      for await (const chunk of iterateWithIdleTimeout(res.body, streamIdleTimeoutsForProvider(provider))) {
+      for await (const chunk of iterateWithIdleTimeout(res.body, streamIdleTimeoutsForProvider(this, opts?.turnTimeoutMs))) {
         sBytes += chunk.byteLength;
         if (sBytes > 32 * 1024 * 1024) {
           res.body?.cancel?.().catch(() => {});
