@@ -6,7 +6,7 @@ All notable changes to **G0DC0D3 (`GODMODƎ` / `GODCODƎ`)** are documented in t
 
 ### Fixed
 
-- A failed first Homebrew install no longer blocks a separately pinned llama-server when no managed executable was found before or after the failure. If a managed executable is present, its path and aliases still cannot be used as an external override.
+- After a first Homebrew install exits with an error, a separately pinned llama-server can run if both the expected executable path and the `llama.cpp` Cellar rack were confirmed absent before and after the attempt and are still absent at startup. An unlinked keg, uncertain install state, or cancelled attempt does not qualify for this recovery path.
 
 ## [0.3.8] — 2026-12-07
 
