@@ -311,9 +311,10 @@
       <div class="loops-direct-gpu">
         <div class="loops-setup-head">
           <div>
-            <strong>Managed llama-server</strong>
-            <p class="loops-hw-sub">${esc(engine.error || 'Repair reinstalls the Homebrew formula and records a new executable fingerprint. A running model must be unloaded first.')}</p>
+            <strong>${engine.externalOverride ? 'Externally configured llama-server' : 'Managed llama-server'}</strong>
+            <p class="loops-hw-sub">${esc(engine.error || (engine.externalOverride ? 'The configured executable takes precedence. The managed installation is unchanged.' : 'Repair reinstalls the Homebrew formula and records a new executable fingerprint. A running model must be unloaded first.'))}</p>
           </div>
+          <button type="button" class="button button-quiet loops-mini-btn" data-loops-action="open-models-settings">Connect another local provider</button>
           ${engine.canAutoInstallEngine ? `<button type="button" class="button button-secondary loops-mini-btn" data-loops-action="repair-local-engine" ${engine.running || engine.state === 'installing' || engine.state === 'starting' || loadingGgufPath || busyActions.has('repair-local-engine') ? 'disabled' : ''}>Repair Engine (Homebrew)</button>` : ''}
         </div>
       </div>
