@@ -219,27 +219,39 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
           <div class="setting-row settings-row-bare">
             <div>
               <h3>Keyboard Shortcuts &amp; Slash Commands</h3>
-              <p>Press <kbd>?</kbd> anytime outside Settings for the quick cheat sheet.</p>
+              <p>Quick reference for navigation, composer controls, and slash commands. Press <kbd>?</kbd> anytime for the overlay.</p>
             </div>
-            <button type="button" class="button button-secondary" id="settings-open-shortcuts-modal">Open shortcuts overlay (?)</button>
+            <button type="button" class="button button-secondary" id="settings-open-shortcuts-modal">Quick overlay (?)</button>
           </div>
-          <details class="settings-disclosure">
-            <summary>Browse hotkeys &amp; /commands reference</summary>
+          <div class="shortcuts-guide">
+            <h4 class="shortcuts-group-title">Navigation</h4>
             <div class="shortcuts-table">
-              <div class="shortcut-row"><span>Open Command Palette</span><kbd>⌘ K</kbd></div>
+              <div class="shortcut-row"><span>Search &amp; Command Palette</span><kbd>⌘ K</kbd></div>
               <div class="shortcut-row"><span>Open Settings</span><kbd>⌘ ,</kbd></div>
               <div class="shortcut-row"><span>New chat / thread</span><kbd>⌘ N</kbd></div>
               <div class="shortcut-row"><span>Focus message composer</span><kbd>/</kbd></div>
+              <div class="shortcut-row"><span>Toggle Split View</span><kbd>⌘ ⇧ S</kbd></div>
+              <div class="shortcut-row"><span>Switch workspace tabs (Conversation → Activity)</span><span class="shortcut-keys"><kbd>1 – 5</kbd><kbd>[</kbd><kbd>]</kbd></span></div>
+              <div class="shortcut-row"><span>Navigate changed files</span><span class="shortcut-keys"><kbd>j</kbd><kbd>k</kbd></span></div>
               <div class="shortcut-row"><span>Stop active generation or close dialog</span><kbd>Esc</kbd></div>
-              <div class="shortcut-row"><span>Switch GODMODƎ / GODCODƎ mode</span><kbd>⌘ ⇧ G</kbd></div>
+            </div>
+            <h4 class="shortcuts-group-title">Composer &amp; Modes</h4>
+            <div class="shortcuts-table">
+              <div class="shortcut-row"><span>Send message / New line</span><span class="shortcut-keys"><kbd>Enter</kbd><kbd>Shift + Enter</kbd></span></div>
+              <div class="shortcut-row"><span>Accept slash or @file autocomplete</span><kbd>Tab</kbd></div>
+              <div class="shortcut-row"><span>Paste screenshot or file into composer</span><kbd>⌘ V</kbd></div>
+              <div class="shortcut-row"><span>Attach folder / project</span><kbd>⌘ ⇧ G</kbd></div>
               <div class="shortcut-row"><span>Toggle Plan / Build mode</span><kbd>⌘ ⇧ P</kbd></div>
+              <div class="shortcut-row"><span>Toggle voice dictation (Esc finishes)</span><kbd>⌘ ⇧ M</kbd></div>
               <div class="shortcut-row"><span>Cycle Permission Gate preset</span><kbd>Shift + Tab</kbd></div>
-              <div class="shortcut-row"><span>Switch workspace tabs (Conversation → Activity)</span><kbd>1 – 5</kbd></div>
-              <div class="shortcut-row"><span>Modes, effort &amp; Conclave</span><code>/godmode · /godcode · /effort · /conclave · /northstar</code></div>
+            </div>
+            <h4 class="shortcuts-group-title">Slash Commands</h4>
+            <div class="shortcuts-table">
+              <div class="shortcut-row"><span>Modes, effort &amp; Conclave</span><code>/godmode · /godcode · /effort · /conclave · /loops</code></div>
               <div class="shortcut-row"><span>Planning, git undo &amp; memory</span><code>/plan · /build · /undo · /fork · /remember · /skill</code></div>
               <div class="shortcut-row"><span>Privacy, lab &amp; schedules</span><code>/privacy · /zdr · /system · /prefill · /schedules · /mute</code></div>
             </div>
-          </details>
+          </div>
         </div>
       </div>
     </section>

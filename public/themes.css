@@ -833,6 +833,16 @@ html[data-theme-animated="true"] .welcome:not(:has(.welcome-dash-grid:not(.hidde
   background: var(--surface-solid, var(--panel));
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
 }
+.theme-popover.overseer-popover {
+  width: min(500px, calc(100vw - 28px));
+  max-height: min(84dvh, 740px);
+  padding: 0;
+  border-radius: 14px;
+}
+.theme-popover.overseer-popover > .theme-popover-head {
+  padding: 14px 18px 12px;
+  margin: 0;
+}
 .theme-popover.hidden {
   display: none;
 }

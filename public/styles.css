@@ -734,20 +734,59 @@ input[type="checkbox"] { appearance: auto; width: 18px; height: 18px; min-height
   gap: 8px;
 }
 .overwatch-verdict-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 2px 8px;
   border-radius: 999px;
-  font-family: var(--mono);
-  font-size: 0.7rem;
-  font-weight: 700;
-  background: rgba(255, 255, 255, 0.08);
+  font-family: var(--font);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1.35;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--panel-raised) 65%, transparent);
   color: var(--text);
 }
-.overwatch-verdict.is-clear .overwatch-verdict-badge { color: #4ade80; }
-.overwatch-verdict.is-warning .overwatch-verdict-badge { color: #f5c46b; }
-.overwatch-verdict.is-critical .overwatch-verdict-badge { color: #f87171; }
-:root[data-theme="light"] .overwatch-verdict.is-clear .overwatch-verdict-badge { color: #1f6835; background: rgba(31, 104, 53, 0.1); }
-:root[data-theme="light"] .overwatch-verdict.is-warning .overwatch-verdict-badge { color: #8c5f11; background: rgba(140, 95, 17, 0.1); }
-:root[data-theme="light"] .overwatch-verdict.is-critical .overwatch-verdict-badge { color: #9e2238; background: rgba(158, 34, 56, 0.1); }
+.ow-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.overwatch-verdict.is-clear .overwatch-verdict-badge,
+.overwatch-verdict-badge.ow-status-all_clear {
+  color: var(--signal, #4ade80);
+  border-color: color-mix(in srgb, var(--signal, #4ade80) 32%, transparent);
+  background: color-mix(in srgb, var(--signal, #4ade80) 10%, transparent);
+}
+.overwatch-verdict.is-advisory .overwatch-verdict-badge,
+.overwatch-verdict-badge.ow-status-advisory {
+  color: var(--violet, #a78bfa);
+  border-color: color-mix(in srgb, var(--violet, #a78bfa) 34%, transparent);
+  background: color-mix(in srgb, var(--violet, #a78bfa) 10%, transparent);
+}
+.overwatch-verdict.is-warning .overwatch-verdict-badge,
+.overwatch-verdict-badge.ow-status-warning {
+  color: var(--amber, #f5c46b);
+  border-color: color-mix(in srgb, var(--amber, #f5c46b) 36%, transparent);
+  background: color-mix(in srgb, var(--amber, #f5c46b) 11%, transparent);
+}
+.overwatch-verdict.is-critical .overwatch-verdict-badge,
+.overwatch-verdict-badge.ow-status-critical {
+  color: var(--red, #f87171);
+  border-color: color-mix(in srgb, var(--red, #f87171) 40%, transparent);
+  background: color-mix(in srgb, var(--red, #f87171) 12%, transparent);
+}
+:root[data-theme="light"] .overwatch-verdict.is-clear .overwatch-verdict-badge,
+:root[data-theme="light"] .overwatch-verdict-badge.ow-status-all_clear { color: #166534; border-color: rgba(22, 101, 52, 0.25); background: rgba(22, 101, 52, 0.08); }
+:root[data-theme="light"] .overwatch-verdict.is-warning .overwatch-verdict-badge,
+:root[data-theme="light"] .overwatch-verdict-badge.ow-status-warning { color: #92400e; border-color: rgba(146, 64, 14, 0.26); background: rgba(146, 64, 14, 0.08); }
+:root[data-theme="light"] .overwatch-verdict.is-critical .overwatch-verdict-badge,
+:root[data-theme="light"] .overwatch-verdict-badge.ow-status-critical { color: #9f1239; border-color: rgba(159, 18, 57, 0.28); background: rgba(159, 18, 57, 0.08); }
 .overwatch-verdict-time {
   margin-left: auto;
   font-family: var(--mono);
@@ -1223,6 +1262,222 @@ body.is-loops-view .composer-dock {
 }
 .loops-start-btn {
   margin-left: auto;
+  position: relative;
+  border: 1px solid color-mix(in srgb, var(--signal) 55%, var(--violet) 45%);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--signal) 88%, var(--violet) 12%), color-mix(in srgb, var(--signal) 68%, var(--violet) 32%));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--signal) 22%, transparent);
+  transition: transform .2s cubic-bezier(.22, 1, .36, 1), box-shadow .24s ease, filter .2s ease, border-color .2s ease;
+}
+.loops-start-btn:hover:not(:disabled),
+.loops-start-btn:focus-visible:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.1);
+  border-color: color-mix(in srgb, var(--signal) 70%, white 30%);
+  box-shadow:
+    0 8px 24px -6px color-mix(in srgb, var(--signal) 58%, transparent),
+    0 0 18px -4px color-mix(in srgb, var(--violet) 48%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--signal) 50%, white 20%);
+}
+.loops-start-btn:active:not(:disabled) {
+  transform: translateY(0);
+  filter: brightness(1.02);
+}
+@media (prefers-reduced-motion: reduce) {
+  .loops-start-btn { transition: box-shadow .15s ease, filter .15s ease; }
+  .loops-start-btn:hover:not(:disabled) { transform: none; }
+}
+.composer-option.context-mode-switch.is-clean-slate {
+  color: var(--amber, var(--signal));
+  border-color: color-mix(in srgb, var(--amber, var(--signal)) 42%, var(--line));
+  background: color-mix(in srgb, var(--amber, var(--signal)) 12%, transparent);
+}
+.ow-pop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--panel-soft) 68%, transparent);
+}
+.ow-pop-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ow-pop-card-head .overseer-pop-status {
+  white-space: nowrap;
+  min-width: 0;
+}
+.ow-pop-meta {
+  color: var(--muted);
+  font-weight: 400;
+}
+.ow-pop-advisor-card {
+  gap: 6px;
+}
+.ow-pop-card .overwatch-verdict-badge,
+.ow-history-item .overwatch-verdict-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.2;
+}
+.ow-pop-report {
+  border-top: 1px solid var(--line-subtle);
+  padding-top: 10px;
+}
+.ow-pop-card.is-warning,
+.ow-pop-card.is-critical {
+  border-color: color-mix(in srgb, var(--amber, var(--signal)) 45%, var(--line-subtle));
+}
+.ow-pop-report > summary,
+.ow-history-item > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 6px;
+  margin: -4px -6px;
+  border-radius: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12.5px;
+  color: var(--text);
+  transition: background .15s ease;
+}
+.ow-pop-report > summary:hover,
+.ow-history-item > summary:hover {
+  background: color-mix(in srgb, var(--panel-raised) 55%, transparent);
+}
+.ow-pop-report > summary::-webkit-details-marker,
+.ow-history-item > summary::-webkit-details-marker,
+.ow-pop-history > summary::-webkit-details-marker,
+.ow-settings-history > summary::-webkit-details-marker {
+  display: none;
+}
+.ow-pop-report-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ow-pop-report-left::before {
+  content: '▸';
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+  transition: transform .15s ease;
+}
+.ow-pop-report[open] > summary .ow-pop-report-left::before,
+.ow-history-item[open] > summary .ow-pop-report-left::before {
+  transform: rotate(90deg);
+}
+.ow-pop-headline {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.ow-pop-time {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ow-new-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--signal);
+  background: color-mix(in srgb, var(--signal) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--signal) 38%, transparent);
+  flex-shrink: 0;
+}
+.ow-pop-report-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-subtle);
+}
+.ow-pop-report-body .overwatch-finding-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+}
+.ow-pop-report-body .overwatch-finding-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ow-pop-report-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+.ow-finding-ask-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  padding: 4px 10px;
+  white-space: nowrap;
+  align-self: center;
+}
+.ow-pop-history,
+.ow-settings-history {
+  border-top: 1px solid var(--line-subtle);
+  padding-top: 10px;
+}
+.ow-settings-history {
+  margin-top: 12px;
+}
+.ow-pop-history > summary,
+.ow-settings-history > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: color .15s ease;
+}
+.ow-pop-history > summary:hover,
+.ow-settings-history > summary:hover {
+  color: var(--text);
+}
+.ow-pop-history > summary::before,
+.ow-settings-history > summary::before {
+  content: '▸';
+  font-size: 11px;
+  transition: transform .15s ease;
+}
+.ow-pop-history[open] > summary::before,
+.ow-settings-history[open] > summary::before {
+  transform: rotate(90deg);
+}
+.ow-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.ow-history-item {
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--panel) 62%, transparent);
 }
 .loops-mini-btn {
   font-size: 12px;
@@ -2090,12 +2345,95 @@ body.is-loops-view .composer-dock {
   flex-wrap: wrap;
   margin-top: 2px;
 }
+.loops-step-actions .loops-mini-btn {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .loops-custom-url-row {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: 6px;
-  max-width: 440px;
+  width: 100%;
+}
+.loops-more-models {
+  border: 1px solid var(--line-subtle);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel-soft) 55%, transparent);
+  overflow: hidden;
+}
+.loops-more-models > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.loops-more-models > summary::-webkit-details-marker {
+  display: none;
+}
+.loops-more-models > summary > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.loops-more-models > summary > span:first-child::before {
+  content: '▸';
+  color: var(--muted);
+  transition: transform .15s ease;
+}
+.loops-more-models[open] > summary > span:first-child::before {
+  transform: rotate(90deg);
+}
+.loops-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--line-subtle);
+}
+.loops-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+.loops-drawer-section:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.loops-drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.loops-drawer-head strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.loops-rec-disclosure > summary {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 2px 0;
+  user-select: none;
+}
+.loops-rec-disclosure[open] > summary {
+  margin-bottom: 10px;
+  color: var(--text);
 }
 .loops-custom-url-input {
   flex: 1 1 auto;

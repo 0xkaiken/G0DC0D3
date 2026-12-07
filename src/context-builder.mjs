@@ -91,6 +91,13 @@ export function normalizeEffort(effort = 'medium') {
   return val;
 }
 
+export const CONTEXT_MODES = Object.freeze(['unified', 'clean']);
+
+export function normalizeContextMode(mode = 'unified') {
+  const value = String(mode || 'unified').trim().toLowerCase();
+  return CONTEXT_MODES.includes(value) ? value : 'unified';
+}
+
 export function extractFileWrites(text) {
   if (!text || typeof text !== 'string') return [];
   const fileMap = new Map();
@@ -450,7 +457,7 @@ export function retainFollowupsForContext(task, history = []) {
 }
 
 /** Byte-bounded observable context with dynamic model-window scaling and watermark folding. */
-export function buildContext({ task, history, files, snapshotHash, learning, memories = [], transparency = null, provider = null, byteLimit = resolveContextByteLimit(provider, task), totalHistoryCount = history.length, hasEnabledMcpServers = true }) {
+export function buildContext({ task, history, files, snapshotHash, learning, memories = [], unifiedContext = null, transparency = null, provider = null, byteLimit = resolveContextByteLimit(provider, task), totalHistoryCount = history.length, hasEnabledMcpServers = true }) {
   history = activeHistory(task, history);
   const compactedBeforeSeq = Number.isInteger(task?.workingSummary?.compactedBeforeSeq) && task.workingSummary.compactedBeforeSeq > 0
     ? task.workingSummary.compactedBeforeSeq
@@ -581,8 +588,10 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     };
   }
   const effort = normalizeEffort(task.effort);
+  const isCleanSlate = normalizeContextMode(task?.contextMode) === 'clean';
   const rawAdvertisedTools = taskTools(task)
     .filter(t => hasEnabledMcpServers || (t.name !== 'mcp.list' && t.name !== 'mcp.call'))
+    .filter(t => !isCleanSlate || !t.name.startsWith('memory.'))
     .filter(t => !(effort === 'fast' && task.workspaceKind === 'conversation' && !task.sourcePath && (t.name === 'task.todo' || t.name === 'agent.spawn' || t.name === 'agent.message' || t.name === 'agent.wait' || t.name === 'agent.adopt')))
     .map(({ name, description, parameters }) => ({ name, description, parameters }));
   const effectiveTransparency = !task.fixtureId ? transparency : null;
@@ -621,8 +630,9 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     remainingCalls: task.policy.maxCalls - task.calls,
     snapshotHash,
     manifest,
-    learning: learningContext(learning, task.policy.learning !== false),
-    memories: !task.fixtureId && Array.isArray(memories) ? memories : []
+    learning: isCleanSlate ? null : learningContext(learning, task.policy.learning !== false),
+    memories: !task.fixtureId && !isCleanSlate && Array.isArray(memories) ? memories : [],
+    unifiedContext: !task.fixtureId && !isCleanSlate && unifiedContext ? unifiedContext : null
   };
   if (!task.fixtureId && Array.isArray(files) && files.length) {
     const detectedStack = detectWorkspaceStack(files);

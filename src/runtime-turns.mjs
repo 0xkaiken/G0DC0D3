@@ -1684,7 +1684,7 @@ export class RuntimeTurnsMixin {
               reason: verdict.reason
             });
             if (verdict.isRefusal) {
-              if (task.policy?.learning !== false && !this.getPrivacy().settings.ephemeralSession) {
+              if (task.policy?.learning !== false && task.contextMode !== 'clean' && !this.getPrivacy().settings.ephemeralSession) {
                 const sig = verdict.extractedSignature || extractDeclineSignature(response.text);
                 if (sig) this.store.recordRefusalPattern({ signature: sig, source: 'overseer_judge', providerId: task.providerId });
               }
