@@ -243,9 +243,6 @@ export function createLocalEngineManager({
           typeof receipt.sha256 !== 'string' || !new RegExp(receiptSchema.properties.sha256.pattern).test(receipt.sha256)) {
         throw new Error('Invalid receipt format');
       }
-      // Backfill the independent managed marker for installations made by older builds.
-      await writeMarker(managedPath);
-      managed = true;
       return receipt;
     } catch (err) {
       if (err.code === 'ENOENT' && !fd) return null;
@@ -380,16 +377,40 @@ export function createLocalEngineManager({
   }
 
   async function explicitExternalBinary(receipt, managedInstall) {
-    const override = String(env?.G0D_LLAMA_SERVER || '').trim();
+    const override = String(env?.G0D_LLAMA_SERVER || '');
     if (!override) return null;
-    const canonical = await fs.realpath(path.resolve(override)).catch(() => null);
+    const canonical = override.trim() ? await fs.realpath(path.resolve(override)).catch(() => null) : null;
     if (!isExecutableFile(canonical)) throw binaryVerificationError('G0D_LLAMA_SERVER does not name an executable. Correct or remove the override.');
-    if (receipt && canonical === await fs.realpath(receipt.path).catch(() => null)) return null;
+    if (receipt) {
+      const managedCanonical = await fs.realpath(receipt.path).catch(() => null);
+      if (canonical === managedCanonical) return null;
+      if (managedCanonical) {
+        const [selected, installed] = await Promise.all([fs.stat(canonical), fs.stat(managedCanonical)]).catch(() => []);
+        if (selected?.ino && selected.ino === installed?.ino && selected.dev === installed.dev) return null;
+      }
+    }
     const sha256 = String(env?.G0D_LLAMA_SERVER_SHA256 || '').trim().toLowerCase();
     if ((managedInstall || sha256) && !/^[a-f0-9]{64}$/.test(sha256)) {
       throw binaryVerificationError('To use a separate G0D_LLAMA_SERVER while managed state exists, set G0D_LLAMA_SERVER_SHA256 to its trusted SHA-256, remove the override to use the managed engine, or connect another local provider.');
     }
     return { canonical, sha256 };
+  }
+
+  async function readEngineSelection(managedInstall) {
+    let receipt = null;
+    let receiptError = null;
+    try { receipt = await readInstallReceipt(); } catch (err) { receiptError = err; }
+    // A separately pinned executable does not rely on the managed receipt. Still
+    // require a pin when the receipt cannot be read, never trust discovery then.
+    const external = await explicitExternalBinary(receipt, managedInstall || Boolean(receiptError));
+    if (receiptError && !external) throw receiptError;
+    return { receipt, external };
+  }
+
+  async function verifyExternalBinary(external) {
+    if (!external.sha256) return;
+    const hash = await digestBinary(external.canonical).catch(err => { throw binaryVerificationError('The separately configured llama-server could not be verified.', err); });
+    if (hash !== external.sha256) throw binaryVerificationError('G0D_LLAMA_SERVER does not match G0D_LLAMA_SERVER_SHA256.');
   }
 
   async function getStatus({ refresh = false } = {}) {
@@ -403,9 +424,11 @@ export function createLocalEngineManager({
     let external = null;
     try {
       managedInstall = await isManaged();
-      receipt = await readInstallReceipt();
-      external = await explicitExternalBinary(receipt, managedInstall);
-      if (external) binPath = external.canonical;
+      ({ receipt, external } = await readEngineSelection(managedInstall));
+      if (external) {
+        await verifyExternalBinary(external);
+        binPath = external.canonical;
+      }
       else if (managedInstall && (!receipt || await isPending() || !isExecutableFile(receipt.path))) {
         binPath = null;
         receiptError = 'Managed llama-server needs repair. If Homebrew is unavailable or Local-Only is on, connect another local provider, or configure a separate G0D_LLAMA_SERVER with its trusted SHA-256.';
@@ -693,13 +716,9 @@ export function createLocalEngineManager({
 
   async function resolveLaunchBinary() {
     if (installPromise) throw Object.assign(new Error('Wait for llama-server installation to finish before loading a model.'), { status: 409, code: 'ENGINE_INSTALLING' });
-    let receipt = await readInstallReceipt();
-    const external = await explicitExternalBinary(receipt, await isManaged());
+    let { receipt, external } = await readEngineSelection(await isManaged());
     if (external) {
-      if (external.sha256) {
-        const hash = await digestBinary(external.canonical).catch(err => { throw binaryVerificationError('The separately configured llama-server could not be verified.', err); });
-        if (hash !== external.sha256) throw binaryVerificationError('G0D_LLAMA_SERVER does not match G0D_LLAMA_SERVER_SHA256.');
-      }
+      await verifyExternalBinary(external);
       return external.canonical;
     }
     if (await isPending()) throw binaryVerificationError('Managed llama-server installation did not finish. Run Repair Engine or connect another local provider.');
@@ -716,6 +735,9 @@ export function createLocalEngineManager({
     const canonical = await fs.realpath(selected).catch(err => { throw binaryVerificationError('The selected llama-server executable is unavailable.', err); });
     if (!receipt && await isManaged()) throw binaryVerificationError('The managed llama-server receipt is missing. Run Repair Engine before starting.');
     if (receipt) {
+      // Backfill the legacy marker only on a managed start, not on status or external recovery.
+      await writeMarker(managedPath);
+      managed = true;
       // Legacy receipts may name symlinks. Verify the referent and pass that same
       // canonical path to spawn; a new receipt already names the referent.
       const hash = await digestBinary(canonical).catch(err => { throw binaryVerificationError('The managed llama-server executable could not be verified.', err); });

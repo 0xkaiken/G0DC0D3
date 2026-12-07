@@ -303,7 +303,19 @@ test('local-engine: failed first install keeps managed trust but a pinned extern
     }));
     assert.equal((await pinned.getStatus()).binaryPath, realExternal);
     await assert.rejects(() => pinned.start({ modelPath }), err => err === spawnReached);
+    const receiptPath = path.join(dir, 'local-engine-install-receipt.json');
+    await fs.writeFile(receiptPath, '{not json');
+    await assert.rejects(() => noOverride.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    assert.equal((await pinned.getStatus()).binaryPath, realExternal);
+    await assert.rejects(() => pinned.start({ modelPath }), err => err === spawnReached);
+    assert.equal(await fs.readFile(receiptPath, 'utf8'), '{not json');
+
     await fs.writeFile(external, 'changed external binary');
+    const invalid = await pinned.getStatus();
+    assert.equal(invalid.binaryInstalled, false);
+    assert.equal(invalid.binaryPath, null);
+    assert.equal(invalid.binarySha256, null);
+    assert.match(invalid.error, /does not match G0D_LLAMA_SERVER_SHA256/);
     await assert.rejects(() => pinned.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
   } finally {
     resumeBrew();
@@ -395,10 +407,12 @@ test('local-engine: migrates a legacy symlink receipt, launches both paths on lo
   let realBinaryPath;
   const shadowPath = path.join(dir, 'shadow-server');
   const legacyAlias = path.join(dir, 'formula-alias');
+  const overrideAlias = path.join(dir, 'configured-alias');
   let kills = 0;
   const registrations = new Set();
   const mgr = createLocalEngineManager({
     dataDir: dir, homeDir: dir, getEnabled: () => enabled, detectEngineBinary: () => path.relative(process.cwd(), shadowPath),
+    env: { G0D_LLAMA_SERVER: overrideAlias },
     spawnImpl(binary, args) {
       assert.equal(binary, realBinaryPath);
       const port = Number(args[args.indexOf('--port') + 1]);
@@ -439,9 +453,18 @@ test('local-engine: migrates a legacy symlink receipt, launches both paths on lo
     realBinaryPath = await fs.realpath(binaryPath);
     await fs.writeFile(shadowPath, 'earlier discovered executable', { mode: 0o755 });
     await fs.symlink(binaryPath, legacyAlias);
+    await fs.link(binaryPath, overrideAlias);
     await fs.writeFile(path.join(dir, 'local-engine-install-receipt.json'), JSON.stringify({
       path: legacyAlias, sha256: createHash('sha256').update('executable fixture').digest('hex'),
     }));
+    const status = await mgr.getStatus();
+    assert.equal(status.externalOverride, false);
+    assert.equal(status.binaryPath, legacyAlias);
+    await assert.rejects(() => fs.access(path.join(dir, 'local-engine-managed')), { code: 'ENOENT' });
+    const pendingPath = path.join(dir, 'local-engine-install-pending');
+    await fs.writeFile(pendingPath, '');
+    await assert.rejects(() => mgr.start({ modelPath, ctxSize: 2048 }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    await fs.unlink(pendingPath);
     assert.equal((await mgr.start({ modelPath, ctxSize: 2048 })).running, true);
     assert.equal((await fs.stat(path.join(dir, 'local-engine-managed'))).isFile(), true);
     assert.equal((await mgr.startHuggingFace({ ref: 'example/test-GGUF', ctxSize: 2048 })).running, true);
