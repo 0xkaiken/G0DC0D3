@@ -661,7 +661,7 @@ export function inspectPrompt(context) {
       : context.task?.contextMode === 'minimal'
         ? 'minimal (core memory only)'
         : context.task?.contextMode === 'full'
-          ? 'full access (deep memory & history)'
+          ? 'deep recall (extended memory & history)'
           : 'unified context',
     privateReasoningTransferred: false,
   };
