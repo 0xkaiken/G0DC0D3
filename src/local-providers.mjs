@@ -917,7 +917,7 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
         const apiUrl = `https://huggingface.co/api/models/${normalized.repo}${revSeg}?blobs=true`;
         const response = await fetchImpl(apiUrl, {
           method: 'GET',
-          headers: { accept: 'application/json', 'user-agent': 'G0DM0D3/0.3.7' },
+          headers: { accept: 'application/json', 'user-agent': 'G0DM0D3/0.3.8' },
           redirect: 'follow',
           signal: controller.signal,
         });
@@ -1008,7 +1008,7 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
           try {
             const r = await fetchImpl(`https://huggingface.co/${normalized.repo}/resolve/${revForResolve}/${relName}`, {
               method: 'GET',
-              headers: { accept: asJson ? 'application/json' : 'text/plain', 'user-agent': 'G0DM0D3/0.3.7' },
+              headers: { accept: asJson ? 'application/json' : 'text/plain', 'user-agent': 'G0DM0D3/0.3.8' },
               redirect: 'follow',
               signal: fc.signal,
             });
