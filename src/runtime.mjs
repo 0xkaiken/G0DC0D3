@@ -310,15 +310,24 @@ export class Runtime {
   async snapshotTask(id) { return taskSnapshot(this.getTask(id).workspace); }
   _memoriesForTask(task, { trackAccess = false } = {}) {
     if (!task || task.fixtureId || task.crewMember) return [];
-    if (task.contextMode === 'clean') return [];
+    const mode = normalizeContextMode(task.contextMode);
+    if (mode === 'clean') return [];
     if (this.getPrivacy().settings?.ephemeralSession === true) return [];
-    try { return this.memory.relevantForTask(task, { limit: 6, maxChars: 1800, trackAccess }); }
+    const limits = mode === 'minimal'
+      ? { limit: 3, maxChars: 900 }
+      : mode === 'full'
+        ? { limit: 14, maxChars: 4800 }
+        : { limit: 6, maxChars: 1800 };
+    try { return this.memory.relevantForTask(task, { ...limits, trackAccess }); }
     catch { return []; }
   }
   _unifiedContextForTask(task) {
     if (!task || task.fixtureId || task.crewMember) return null;
-    if (task.contextMode === 'clean') return null;
+    const mode = normalizeContextMode(task.contextMode);
+    if (mode === 'clean' || mode === 'minimal') return null;
     if (this.getPrivacy().settings?.ephemeralSession === true) return null;
+    const maxProjects = mode === 'full' ? 8 : 4;
+    const maxConversations = mode === 'full' ? 12 : 5;
     try {
       const summaries = this.store.listTaskSummaries ? this.store.listTaskSummaries() : [];
       const activeProjects = [];
@@ -337,7 +346,7 @@ export class Runtime {
       };
       for (const s of summaries) {
         if (!s || s.id === task.id || s.crewMember || s.fixtureId || s.contextMode === 'clean') continue;
-        if (s.sourcePath && activeProjects.length < 4) {
+        if (s.sourcePath && activeProjects.length < maxProjects) {
           const base = String(s.sourcePath).split(/[\\/]+/).filter(Boolean).pop() || '';
           const key = base.toLowerCase();
           if (base && !seenProjects.has(key)) {
@@ -345,13 +354,13 @@ export class Runtime {
             activeProjects.push(base);
           }
         }
-        if (recentConversations.length < 5 && typeof s.title === 'string' && s.title.trim()) {
+        if (recentConversations.length < maxConversations && typeof s.title === 'string' && s.title.trim()) {
           recentConversations.push({
             title: s.title.trim().slice(0, 80),
             age: formatAge(s.updatedAt || s.createdAt),
           });
         }
-        if (activeProjects.length >= 4 && recentConversations.length >= 5) break;
+        if (activeProjects.length >= maxProjects && recentConversations.length >= maxConversations) break;
       }
       if (!activeProjects.length && !recentConversations.length) return null;
       return { activeProjects, recentConversations };

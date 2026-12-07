@@ -48,10 +48,13 @@ const sampleLearning = {
   notes: [{ id: 'l1', text: 'Prefer minimal patches.', evidenceCount: 3 }],
 };
 
-test('normalizeContextMode accepts unified/clean and defaults safely', () => {
-  assert.equal(normalizeContextMode('unified'), 'unified');
+test('normalizeContextMode accepts clean/minimal/unified/full and defaults safely', () => {
   assert.equal(normalizeContextMode('clean'), 'clean');
   assert.equal(normalizeContextMode('CLEAN'), 'clean');
+  assert.equal(normalizeContextMode('minimal'), 'minimal');
+  assert.equal(normalizeContextMode('unified'), 'unified');
+  assert.equal(normalizeContextMode('balanced'), 'unified');
+  assert.equal(normalizeContextMode('full'), 'full');
   assert.equal(normalizeContextMode('invalid'), 'unified');
   assert.equal(normalizeContextMode(undefined), 'unified');
 });
@@ -146,10 +149,11 @@ test('Frontend home chat composer exposes Memory / Clean Slate toggle and Start 
   const stylesCss = fs.readFileSync(path.join(root, 'public/styles.css'), 'utf8');
 
   assert.match(html, /id="composer-context-mode"/);
+  assert.match(html, /id="context-popover"/);
   assert.match(appJs, /function renderContextModeControl\(/);
-  assert.match(appJs, /async function toggleContextMode\(/);
+  assert.match(appJs, /async function setContextMode\(/);
   assert.match(tasksJs, /contextMode: draftContextMode/);
-  assert.match(eventsJs, /#composer-context-mode.*toggleContextMode/);
+  assert.match(eventsJs, /toggleContextPopover/);
   assert.match(stylesCss, /\.loops-start-btn:hover:not\(:disabled\)/);
   assert.match(stylesCss, /\.context-mode-switch\.is-clean-slate/);
 });

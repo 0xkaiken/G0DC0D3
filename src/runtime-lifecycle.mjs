@@ -490,8 +490,8 @@ export class RuntimeLifecycleMixin {
   setContextMode(id, mode) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const normalized = String(mode || '').trim().toLowerCase();
-    if (normalized !== 'unified' && normalized !== 'clean') {
-      throw fault('INVALID_TASK', 'contextMode must be "unified" or "clean".');
+    if (!['clean', 'minimal', 'unified', 'full'].includes(normalized)) {
+      throw fault('INVALID_TASK', 'contextMode must be "clean", "minimal", "unified", or "full".');
     }
     const task = this._assertOwnerSettingsIdle(id);
     if (task.status === 'cancelled') throw fault('TASK_TERMINAL', 'Cancelled tasks cannot change context mode.');

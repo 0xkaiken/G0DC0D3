@@ -1343,7 +1343,10 @@ $('#project-new-task').addEventListener('click',()=>{ $('#project-dialog').close
 $('#project-dialog').addEventListener('close',()=>$('#composer-project').focus());
 $('#composer-permissions').addEventListener('click',()=>openSettings('tools'));
 $('#composer-plan-mode')?.addEventListener('click',()=>togglePlanMode(selectedData?.task || null));
-$('#composer-context-mode')?.addEventListener('click',()=>toggleContextMode(selectedData?.task || null));
+$('#composer-context-mode')?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  toggleContextPopover();
+});
 $('#plan-approve-build')?.addEventListener('click',()=>approvePlanAndBuild(selectedData?.task || null));
 $('#plan-keep-refining')?.addEventListener('click',()=>{
   const task = selectedData?.task;
@@ -1363,7 +1366,7 @@ $('#composer-options-toggle')?.addEventListener('click', (event) => {
 document.addEventListener('click', (event) => {
   const shell = $('#composer-shell');
   if (!shell?.classList.contains('composer-options-open')) return;
-  if (event.target.closest('#composer-shell, #effort-popover, #ultra-popover, #project-popover, #model-picker, dialog[open]')) return;
+  if (event.target.closest('#composer-shell, #effort-popover, #context-popover, #ultra-popover, #project-popover, #model-picker, dialog[open]')) return;
   setComposerOptionsOpen(false);
 });
 function closeUltraPopover() {
@@ -1649,5 +1652,76 @@ $('#effort-popover')?.addEventListener('click', async event => {
   const level = btn.dataset.effortChoice;
   closeEffortPopover();
   await setEffortLevel(selectedData?.task || null, level);
+});
+
+function closeContextPopover() {
+  const pop = $('#context-popover');
+  if (!pop || pop.classList.contains('hidden')) return;
+  pop.classList.add('hidden');
+  $('#composer-context-mode')?.setAttribute('aria-expanded', 'false');
+  lastDialogCloseAt = Date.now();
+}
+
+function positionContextPopover() {
+  const pop = $('#context-popover');
+  const btn = $('#composer-context-mode');
+  if (!pop || !btn || pop.classList.contains('hidden')) return;
+  const rect = resolveAnchorRect(btn);
+  const popW = Math.min(320, window.innerWidth - 24);
+  const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
+  const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.bottom = `${Math.round(bottom)}px`;
+}
+
+function renderContextPopover() {
+  const pop = $('#context-popover');
+  if (!pop || pop.classList.contains('hidden')) return;
+  const task = selectedData?.task || null;
+  const current = activeContextMode(task);
+  const entries = Object.entries(CONTEXT_MODE_META);
+  pop.innerHTML = `
+    <div class="ultra-popover-head">
+      <div><strong>Context density</strong><small>${escapeHTML(CONTEXT_MODE_META[current]?.title || 'Unified Context')}</small></div>
+      <button type="button" class="icon-button" data-close-context-popover aria-label="Close context density menu">×</button>
+    </div>
+    <div class="effort-pop-list" role="radiogroup" aria-label="Context density">
+      ${entries.map(([id, meta]) => `<button type="button" class="ultra-pop-card effort-pop-card${current === id ? ' active' : ''}" role="radio" aria-checked="${current === id}" data-context-choice="${id}" ${contextModeBusy ? 'disabled' : ''}><strong><span aria-hidden="true">${meta.icon}</span><span>${meta.title}</span></strong><span>${meta.desc}</span></button>`).join('')}
+    </div>
+    <div class="ultra-popover-foot">
+      <button type="button" class="button button-quiet" data-context-open-memory>Manage memories…</button>
+      <button type="button" class="button button-quiet" data-context-open-privacy>Privacy</button>
+    </div>`;
+  positionContextPopover();
+}
+
+function toggleContextPopover(force) {
+  const pop = $('#context-popover');
+  if (!pop) return;
+  const open = typeof force === 'boolean' ? force : pop.classList.contains('hidden');
+  if (!open) { closeContextPopover(); return; }
+  closeAllPopovers('context-popover');
+  pop.classList.remove('hidden');
+  $('#composer-context-mode')?.setAttribute('aria-expanded', 'true');
+  renderContextPopover();
+}
+
+$('#context-popover')?.addEventListener('click', async event => {
+  if (event.target.closest('[data-close-context-popover]')) { closeContextPopover(); return; }
+  if (event.target.closest('[data-context-open-memory]')) {
+    closeContextPopover();
+    if (typeof openSettings === 'function') openSettings('memory');
+    return;
+  }
+  if (event.target.closest('[data-context-open-privacy]')) {
+    closeContextPopover();
+    if (typeof openSettings === 'function') openSettings('privacy');
+    return;
+  }
+  const btn = event.target.closest('[data-context-choice]');
+  if (!btn) return;
+  const mode = btn.dataset.contextChoice;
+  closeContextPopover();
+  await setContextMode(selectedData?.task || null, mode);
 });
 

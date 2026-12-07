@@ -1132,63 +1132,79 @@ function renderPlanModeControl(task, loading = false) {
         : 'Build Mode active. Click or type /plan for read-only planning.';
 }
 
+const CONTEXT_MODE_META = Object.freeze({
+  clean: { label: 'Clean', title: 'Clean Slate', icon: '○', desc: 'Zero memory, zero cross-chat history, no auto-learning — pure clean-room evals' },
+  minimal: { label: 'Minimal', title: 'Minimal Memory', icon: '◔', desc: 'Core memories only (top 3 · 900 chars); no cross-chat summaries' },
+  unified: { label: 'Memory', title: 'Unified Context', icon: '◑', desc: 'Saved memories (top 6) + active projects & recent chats (default)' },
+  full: { label: 'Full', title: 'Full Access', icon: '●', desc: 'Deep recall (top 14 memories · 4,800 chars) + 8 projects & 12 recent chats' },
+});
+
+function activeContextMode(task) {
+  if (state.privacy?.settings?.ephemeralSession) return 'clean';
+  const raw = String(task ? (task.contextMode || 'unified') : draftContextMode).toLowerCase();
+  return Object.hasOwn(CONTEXT_MODE_META, raw) ? raw : 'unified';
+}
+
 function renderContextModeControl(task, loading = false) {
   const button = $('#composer-context-mode');
   if (!button) return;
   const globalEphemeral = Boolean(state.privacy?.settings?.ephemeralSession);
-  const mode = globalEphemeral ? 'clean' : (task ? (task.contextMode || 'unified') : draftContextMode);
-  const unified = mode !== 'clean';
+  const mode = activeContextMode(task);
+  const meta = CONTEXT_MODE_META[mode] || CONTEXT_MODE_META.unified;
   const active = task && (ACTIVE.has(task.status) || task.draining);
   const cancelled = Boolean(task && task.status === 'cancelled');
-  button.setAttribute('aria-checked', String(unified));
-  button.classList.toggle('is-clean-slate', !unified);
-  button.classList.toggle('enabled', unified);
+  button.dataset.contextMode = mode;
+  button.classList.toggle('is-clean-slate', mode === 'clean');
+  button.classList.toggle('enabled', mode !== 'clean');
   button.disabled = loading || contextModeBusy || globalEphemeral || Boolean(active) || isCrewBusy(task) || cancelled;
   button.title = globalEphemeral
     ? 'Global Ephemeral Session is enabled in Settings → Privacy (zero memory across all chats).'
     : active
-      ? 'Wait for the current turn to finish before changing context mode.'
-      : unified
-        ? 'Unified Context ON — includes saved memory, preferences, active projects & recent chat history. Click for Clean Slate (zero context).'
-        : 'Clean Slate ON — zero memory, zero past history, no auto-learning. Ideal for clean model testing & red-teaming. Click to enable Unified Context.';
-  setText('#composer-context-label', globalEphemeral ? 'Clean (Global)' : (unified ? 'Memory' : 'Clean slate'));
+      ? 'Wait for the current turn to finish before changing context density.'
+      : `Context density: ${meta.title} — ${meta.desc}`;
+  setText('#composer-context-label', globalEphemeral ? 'Clean' : meta.label);
 }
 
-async function toggleContextMode(task = null) {
-  if (contextModeBusy) return;
+async function setContextMode(task = null, nextMode = 'unified') {
+  if (contextModeBusy) return false;
   if (state.privacy?.settings?.ephemeralSession) {
     toast('Global Ephemeral Session is on in Settings → Privacy.');
-    return;
+    return false;
   }
-  const currentMode = task ? (task.contextMode || 'unified') : draftContextMode;
-  const nextMode = currentMode === 'clean' ? 'unified' : 'clean';
+  const normalized = Object.hasOwn(CONTEXT_MODE_META, String(nextMode || '').toLowerCase())
+    ? String(nextMode).toLowerCase()
+    : 'unified';
+  const meta = CONTEXT_MODE_META[normalized];
   if (!task) {
-    draftContextMode = nextMode;
+    draftContextMode = normalized;
     renderContextModeControl(null, false);
-    toast(nextMode === 'clean'
-      ? 'Clean Slate ON — zero memory, zero past history, no auto-learning.'
-      : 'Unified Context ON — includes memory, active projects & recent chats.');
-    return;
+    toast(`Context density: ${meta.title} — ${meta.desc}`);
+    return true;
   }
   contextModeBusy = true;
   renderContextModeControl(task, false);
   try {
     const res = await api(`/api/tasks/${encodeURIComponent(task.id)}/context-mode`, {
       method: 'POST',
-      body: JSON.stringify({ mode: nextMode }),
+      body: JSON.stringify({ mode: normalized }),
     });
     if (selectedData && res.task && selectedData.task?.id === task.id) {
       renderSelected({ ...selectedData, task: res.task }, true);
     }
-    toast(nextMode === 'clean'
-      ? 'Switched to Clean Slate — zero memory or cross-chat context on next turn.'
-      : 'Switched to Unified Context — memory and workspace context enabled.');
+    toast(`Context density set to ${meta.title}.`);
+    return true;
   } catch (err) {
-    toast(err?.message || 'Could not change context mode.');
+    toast(err?.message || 'Could not change context density.');
+    return false;
   } finally {
     contextModeBusy = false;
     renderContextModeControl(selectedData?.task || null, false);
   }
+}
+
+async function toggleContextMode(task = null) {
+  const cur = activeContextMode(task);
+  return setContextMode(task, cur === 'clean' ? 'unified' : 'clean');
 }
 
 function activeEffort(task) {

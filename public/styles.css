@@ -1276,7 +1276,7 @@ body.is-loops-view .composer-dock {
   .loops-start-btn:hover:not(:disabled) { transform: none; }
 }
 .composer-option.context-mode-switch {
-  min-width: 106px;
+  min-width: 96px;
   justify-content: center;
   white-space: nowrap;
 }

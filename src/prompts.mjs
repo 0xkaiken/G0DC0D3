@@ -656,7 +656,13 @@ export function inspectPrompt(context) {
     memories: Array.isArray(context.memories) ? context.memories : [],
     unifiedContext: context.unifiedContext || null,
     overseerGuidance: context.task?.overseerGuidance || null,
-    contextMode: context.task?.contextMode === 'clean' ? 'clean slate (zero memory)' : 'unified context',
+    contextMode: context.task?.contextMode === 'clean'
+      ? 'clean slate (zero memory)'
+      : context.task?.contextMode === 'minimal'
+        ? 'minimal (core memory only)'
+        : context.task?.contextMode === 'full'
+          ? 'full access (deep memory & history)'
+          : 'unified context',
     privateReasoningTransferred: false,
   };
 }

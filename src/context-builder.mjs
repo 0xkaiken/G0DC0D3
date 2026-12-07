@@ -91,10 +91,11 @@ export function normalizeEffort(effort = 'medium') {
   return val;
 }
 
-export const CONTEXT_MODES = Object.freeze(['unified', 'clean']);
+export const CONTEXT_MODES = Object.freeze(['clean', 'minimal', 'unified', 'full']);
 
 export function normalizeContextMode(mode = 'unified') {
   const value = String(mode || 'unified').trim().toLowerCase();
+  if (value === 'balanced') return 'unified';
   return CONTEXT_MODES.includes(value) ? value : 'unified';
 }
 

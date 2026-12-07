@@ -1118,7 +1118,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         }
         if(req.method==='POST'&&action==='context-mode'){
           const body=await readBody(req);
-          if(body.mode!=='unified'&&body.mode!=='clean')throw Object.assign(new Error('Provide mode ("unified" or "clean").'),{status:400});
+          if(!['clean','minimal','unified','full'].includes(body.mode))throw Object.assign(new Error('Provide mode ("clean", "minimal", "unified", or "full").'),{status:400});
           return send(res,200,{task:publicTask(runtime.setContextMode(id,body.mode),runtime)});
         }
         if(req.method==='POST'&&action==='compact'){
