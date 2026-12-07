@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { promises as fs } from 'node:fs';
+import { promises as fs, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -164,7 +164,10 @@ test('local-engine: a newly installed executable is fingerprinted and checked be
       detectHomebrew: () => '/test/brew', execFileImpl: brew,
       spawnImpl: () => assert.fail('Unverified executable must not spawn'),
     });
-    assert.equal((await restarted.getStatus()).binarySha256, status.binarySha256);
+    const tampered = await restarted.getStatus();
+    assert.equal(tampered.binaryInstalled, false);
+    assert.equal(tampered.binarySha256, null);
+    assert.match(tampered.error, /Managed llama-server changed/);
     await assert.rejects(() => restarted.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
     await fs.writeFile(binaryPath, installed);
     selected = path.join(dir, 'alternate-server');
@@ -243,7 +246,7 @@ test('local-engine: stopping cancels installation and startup even after re-enab
   }
 });
 
-test('local-engine: failed first install keeps managed trust but a pinned external engine works in Local-Only', async () => {
+test('local-engine: failed first install keeps managed trust but a pinned external engine works in Local-Only', async t => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-external-recovery-'));
   const modelPath = path.join(dir, 'models', 'model.gguf');
   const partial = path.join(dir, 'partial-llama-server');
@@ -291,9 +294,17 @@ test('local-engine: failed first install keeps managed trust but a pinned extern
     assert.match((await unpinned.getStatus()).error, /G0D_LLAMA_SERVER_SHA256/);
     await assert.rejects(() => unpinned.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
     const pinned = createLocalEngineManager({ ...base, env: { G0D_LLAMA_SERVER: external, G0D_LLAMA_SERVER_SHA256: digest } });
+    const originalOpen = fs.open;
+    let binaryReads = 0;
+    t.mock.method(fs, 'open', (...args) => {
+      if (args[0] === realExternal) binaryReads++;
+      return originalOpen(...args);
+    });
     assert.equal((await pinned.getStatus()).binaryPath, realExternal);
     assert.equal((await pinned.getStatus()).externalOverride, true);
+    assert.equal(binaryReads, 1, 'polls reuse the unchanged verified file identity');
     await assert.rejects(() => pinned.start({ modelPath }), err => err === spawnReached);
+    assert.equal(binaryReads, 2, 'launch always re-verifies independently of a status hit');
     await fs.access(path.join(dir, 'local-engine-install-pending'));
 
     // An explicit, independently pinned override also takes precedence over a valid receipt.
@@ -304,11 +315,25 @@ test('local-engine: failed first install keeps managed trust but a pinned extern
     assert.equal((await pinned.getStatus()).binaryPath, realExternal);
     await assert.rejects(() => pinned.start({ modelPath }), err => err === spawnReached);
     const receiptPath = path.join(dir, 'local-engine-install-receipt.json');
+    const validReceipt = await fs.readFile(receiptPath);
     await fs.writeFile(receiptPath, '{not json');
-    await assert.rejects(() => noOverride.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
-    assert.equal((await pinned.getStatus()).binaryPath, realExternal);
-    await assert.rejects(() => pinned.start({ modelPath }), err => err === spawnReached);
+    await fs.writeFile(path.join(dir, 'local-engine-install-pending'), '');
+    const alias = path.join(dir, 'managed-alias');
+    await fs.link(partial, alias);
+    const pinnedAlias = createLocalEngineManager({ ...base, env: { G0D_LLAMA_SERVER: alias,
+      G0D_LLAMA_SERVER_SHA256: createHash('sha256').update('partial install').digest('hex') } });
+    for (const engine of [noOverride, pinned, pinnedAlias]) {
+      const unavailable = await engine.getStatus();
+      assert.equal(unavailable.binaryInstalled, false);
+      assert.match(unavailable.error, /receipt could not be verified/);
+      await assert.rejects(() => engine.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
+    }
+    await assert.rejects(() => createLocalEngineManager({ ...base, getPrivacy: () => ({}),
+      env: { G0D_LLAMA_SERVER: alias, G0D_LLAMA_SERVER_SHA256: createHash('sha256').update('partial install').digest('hex') },
+    }).startHuggingFace({ ref: 'example/test-GGUF' }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED');
     assert.equal(await fs.readFile(receiptPath, 'utf8'), '{not json');
+    await fs.writeFile(receiptPath, validReceipt);
+    await fs.unlink(path.join(dir, 'local-engine-install-pending'));
 
     await fs.writeFile(external, 'changed external binary');
     const invalid = await pinned.getStatus();
@@ -347,6 +372,54 @@ test('local-engine: status preserves a configured external engine launch error',
     assert.equal(status.externalOverride, true);
     assert.equal(status.state, 'error');
     assert.equal(status.error, error);
+  } finally {
+    await mgr.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('local-engine: late managed state does not authorize an unpinned override', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-late-receipt-'));
+  const modelPath = path.join(dir, 'models', 'model.gguf');
+  const binaryPath = path.join(dir, 'external-llama-server');
+  const receiptPath = path.join(dir, 'local-engine-install-receipt.json');
+  const mgr = createLocalEngineManager({ dataDir: dir, homeDir: dir,
+    env: { get G0D_LLAMA_SERVER() { writeFileSync(receiptPath, '{}'); return binaryPath; } },
+    spawnImpl: () => assert.fail('A late managed receipt must not allow an unpinned spawn'),
+  });
+  try {
+    await fs.mkdir(path.dirname(modelPath), { recursive: true });
+    await fs.writeFile(modelPath, 'model fixture');
+    await fs.writeFile(binaryPath, 'executable fixture', { mode: 0o755 });
+    await assert.rejects(() => mgr.start({ modelPath }), err => err.code === 'ENGINE_BINARY_VERIFICATION_FAILED' && /appeared during selection/.test(err.message));
+  } finally {
+    await mgr.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('local-engine: failed managed marker backfill returns an actionable verification error', async t => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-marker-error-'));
+  const modelPath = path.join(dir, 'models', 'model.gguf');
+  const binaryPath = path.join(dir, 'managed-llama-server');
+  const mgr = createLocalEngineManager({ dataDir: dir, homeDir: dir, env: {},
+    spawnImpl: () => assert.fail('A failed managed marker write must not allow spawn'),
+  });
+  try {
+    await fs.mkdir(path.dirname(modelPath), { recursive: true });
+    await fs.writeFile(modelPath, 'model fixture');
+    await fs.writeFile(binaryPath, 'executable fixture', { mode: 0o755 });
+    await fs.writeFile(path.join(dir, 'local-engine-install-receipt.json'), JSON.stringify({
+      path: await fs.realpath(binaryPath), sha256: createHash('sha256').update('executable fixture').digest('hex'),
+    }));
+    const originalWrite = fs.writeFile;
+    t.mock.method(fs, 'writeFile', (...args) => {
+      if (args[0] === path.join(dir, 'local-engine-managed')) throw Object.assign(new Error(`EACCES ${dir}`), { code: 'EACCES' });
+      return originalWrite(...args);
+    });
+    assert.equal((await mgr.getStatus()).binaryInstalled, true);
+    await assert.rejects(() => mgr.start({ modelPath }), err => err.status === 409 &&
+      err.code === 'ENGINE_BINARY_VERIFICATION_FAILED' && /Restore write access/.test(err.message) && !err.message.includes(dir));
   } finally {
     await mgr.stop();
     await fs.rm(dir, { recursive: true, force: true });
