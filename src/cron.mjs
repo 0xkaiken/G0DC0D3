@@ -646,7 +646,7 @@ export class CronScheduler {
     const current = this.store.getScheduledJob(id);
     if (!current) throw Object.assign(new Error('Scheduled job not found.'), { code: 'SCHEDULE_NOT_FOUND', status: 404 });
     const updated = normalizeScheduledJobInput(patch, current, this.now());
-    if (!updated.enabled) {
+    if (patch.enabled === false) {
       this._queued.delete(id);
       this._queuedOnce?.delete(id);
     }
