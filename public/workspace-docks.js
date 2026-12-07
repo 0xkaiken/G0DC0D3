@@ -793,6 +793,10 @@ function detectAgentBrowserView(data) {
 }
 
 function openAgentBrowserDock(view) {
+  if (window.G0DBrowserLive?.open) {
+    window.G0DBrowserLive.open(view?.taskId || selectedId || undefined);
+    return;
+  }
   const dock = $('#artifact-dock');
   const splitter = $('#artifact-splitter');
   if (!dock || !view) return;

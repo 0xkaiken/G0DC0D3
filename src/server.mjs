@@ -72,6 +72,7 @@ const STATIC_FILES = Object.freeze({
   '/workspace-events.js': ['workspace-events.js', 'text/javascript'],
   '/workspace-actions.js': ['workspace-actions.js', 'text/javascript'],
   '/model-picker.js': ['model-picker.js', 'text/javascript'],
+  '/visualizer.js': ['visualizer.js', 'text/javascript'],
   '/settings.js': ['settings.js', 'text/javascript'],
   '/settings-studio.js': ['settings-studio.js', 'text/javascript'],
   '/styles.css': ['styles.css', 'text/css'],
@@ -558,7 +559,6 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
       if (await handlePrivacyOpsRoutes(routeCtx)) return;
       if (await handleProviderRoutes(routeCtx)) return;
       if (await handleImportRoutes(routeCtx)) return;
-      if(req.method==='GET' && url.pathname==='/api/workflows')return send(res,200,{workflows:listWorkflows()});
       if(req.method==='POST' && url.pathname==='/api/preview/session') {
         const body=await readBody(req, 1200 * 1024);
         return send(res,201,await previews.createSession(body));

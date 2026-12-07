@@ -860,17 +860,6 @@ input[type="checkbox"] { appearance: auto; width: 18px; height: 18px; min-height
   justify-content: space-between;
   gap: 8px;
 }
-.overseer-pop-overwatch {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--border);
-  background: var(--surface-subtle, rgba(255, 255, 255, 0.03));
-  font-size: 0.8rem;
-}
 @media (max-width: 680px) {
   .overwatch-controls-row { grid-template-columns: 1fr; }
 }
