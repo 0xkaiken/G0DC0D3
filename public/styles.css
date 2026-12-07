@@ -1276,9 +1276,9 @@ body.is-loops-view .composer-dock {
   .loops-start-btn:hover:not(:disabled) { transform: none; }
 }
 .composer-option.context-mode-switch.is-clean-slate {
-  color: var(--amber, var(--signal));
-  border-color: color-mix(in srgb, var(--amber, var(--signal)) 42%, var(--line));
-  background: color-mix(in srgb, var(--amber, var(--signal)) 12%, transparent);
+  color: var(--text);
+  border-color: var(--control-line);
+  background: var(--panel-raised);
 }
 .ow-pop-card {
   display: flex;

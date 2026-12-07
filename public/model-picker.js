@@ -1005,21 +1005,18 @@ $('#model-picker').addEventListener('click', event => {
   const rect = event.currentTarget.getBoundingClientRect();
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) event.currentTarget.close();
 });
+$('#model-picker-params')?.addEventListener('click', () => {
+  $('#model-picker')?.close();
+  $('#composer-parameters')?.click();
+});
 $('#model-picker-manage').addEventListener('click', () => {$('#model-picker').close(); openSettings('models');});
 $('#settings-pick-model').addEventListener('click', event => openModelPicker(settingsTaskId,event.currentTarget));
 window.addEventListener('resize',positionModelPicker);
 
-/* ── Minimalist Vertical Thermometer Temperature Control inside Model Picker ── */
+/* ── Minimalist Monochrome Vertical Temperature Fader inside Model Picker ── */
 const pickerTempLimitCache = new Map();
 let pickerTempState = { min: 0, max: 2, defaultVal: 0.7, supported: true, value: null, dragging: false };
 let pickerTempSaveTimer = null;
-
-function thermoColorForRatio(ratio) {
-  if (ratio < 0.28) return 'var(--violet)';
-  if (ratio < 0.62) return 'var(--signal)';
-  if (ratio < 0.84) return 'var(--amber)';
-  return 'var(--red)';
-}
 
 function renderPickerThermoUI() {
   const aside = $('#model-picker-thermo');
@@ -1028,7 +1025,8 @@ function renderPickerThermoUI() {
   const autoBtn = $('#model-picker-temp-auto');
   if (!aside || !valEl || !track || !autoBtn) return;
   const { min, max, defaultVal, supported, value } = pickerTempState;
-  const taskCancelled = Boolean(pickerTask()?.status === 'cancelled');
+  const task = pickerTask();
+  const taskCancelled = Boolean(task?.status === 'cancelled');
   const editable = Boolean(supported && !taskCancelled);
   const isAuto = value === null || value === undefined || !Number.isFinite(value);
   const shownVal = isAuto ? Math.min(max, Math.max(min, Number.isFinite(defaultVal) ? defaultVal : 0.7)) : Math.min(max, Math.max(min, value));
@@ -1038,7 +1036,6 @@ function renderPickerThermoUI() {
   aside.classList.toggle('is-locked', !editable);
   aside.classList.toggle('is-auto-mode', isAuto);
   aside.style.setProperty('--thermo-pct', pct);
-  aside.style.setProperty('--thermo-color', thermoColorForRatio(ratio));
   valEl.textContent = !supported ? 'Lock' : (isAuto ? 'Auto' : shownVal.toFixed(3));
   valEl.classList.toggle('is-auto', isAuto || !editable);
   autoBtn.classList.toggle('is-auto', isAuto && editable);
@@ -1047,6 +1044,15 @@ function renderPickerThermoUI() {
   track.setAttribute('aria-valuemax', String(max));
   track.setAttribute('aria-valuenow', shownVal.toFixed(3));
   track.setAttribute('aria-valuetext', !supported ? 'Locked by model' : (isAuto ? `Auto (${shownVal.toFixed(3)})` : shownVal.toFixed(3)));
+  const paramsBtn = $('#model-picker-params');
+  const paramsLbl = $('#model-picker-params-label');
+  if (paramsBtn && paramsLbl) {
+    const curGen = task ? (task.generation || {}) : (typeof generationDefaults === 'function' ? generationDefaults() : {});
+    const overrideCount = Object.keys(curGen || {}).length;
+    paramsLbl.textContent = overrideCount > 0 ? `Params · ${overrideCount}` : 'Params';
+    paramsBtn.classList.toggle('has-overrides', overrideCount > 0);
+    paramsBtn.disabled = taskCancelled;
+  }
 }
 
 async function syncPickerThermo() {
