@@ -187,6 +187,8 @@ test('HyperTuner: Empirical Bayes priors, provider capability clamping, manual-o
     rng: () => 0.99,
   });
   assert.equal(afterLearn.receipt.profileId, 'surgical');
+  assert.ok(afterLearn.generation.temperature >= 0.1 && afterLearn.generation.temperature <= 0.25, 'expected bounded 3-decimal continuous temperature');
+  assert.equal(afterLearn.generation.temperature, Math.round(afterLearn.generation.temperature * 1000) / 1000);
 
   const summary = summarizeHyperTunerState(state);
   assert.ok(summary.totalObservations >= 16);

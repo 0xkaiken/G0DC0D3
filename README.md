@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.3.8-7c3aed?style=flat-square" alt="v0.3.8">
+  <img src="https://img.shields.io/badge/version-v0.3.9-7c3aed?style=flat-square" alt="v0.3.9">
   <img src="https://img.shields.io/badge/platform-macOS_12%2B_%7C_Linux_(bwrap)_%7C_Windows-111111?style=flat-square" alt="macOS 12+, Linux, and Windows">
   <img src="https://img.shields.io/badge/runtime-Node_22.13%2B-339933?style=flat-square" alt="Node.js 22.13+">
   <img src="https://img.shields.io/badge/npm_deps-0-d97706?style=flat-square" alt="Zero npm dependencies">
@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/godmode-dark.png" alt="GODMODƎ Blank Home Screen (v0.3.8)" width="88%">
+  <img src="docs/screenshots/godmode-dark.png" alt="GODMODƎ Blank Home Screen (v0.3.9)" width="88%">
 </p>
 
 Local-first AI workbench, **Conclave 2.0** multi-agent stage, **ACP v1** persistent multi-harness coordination, **Loops Hub** (DreamLab, North Star, Autopilot & Crons), **8-Phase Overwatch** security sweeps, **HyperTuner** Empirical-Bayes hyperparameter layer, **Live Browser 2.0** CDP mirror with Human Takeover, wire-level **System Lab**, and autonomous **Git worktree** coding studio — built on **Node.js 22.13+ SQLite** and a native **macOS AppKit/`WKWebView`** shell, with **zero npm dependencies** and **zero telemetry**. Download prebuilt installers at **[godcode.gg](https://godcode.gg)**.

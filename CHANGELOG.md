@@ -2,6 +2,13 @@
 
 All notable changes to **G0DC0D3 (`GODMODƎ` / `GODCODƎ`)** are documented in this file.
 
+## [0.3.9] — 2026-12-07
+
+### Added
+- **HyperTuner 3-Decimal (`0.001`) Continuous Precision**: Posterior-weighted continuous local interpolation across adjacent arms on exploit + bounded continuous micro-perturbation on explore/retry, plus `.001` slider precision in Model Controls.
+- **Minimalist Vertical Thermometer Temperature Slider**: Sleek vertical mercury thermometer right inside the Model Picker (`#model-picker`) with tabular 3-decimal readout, live model-range clamping (`0–1` Anthropic / `0–2` OpenAI/Venice/Local / `Lock` for reasoning-locked models), drag/scroll/keyboard (`Shift` for `0.001`), and 1-click `Auto` reset.
+- **README & Site Refresh**: Updated `README.md` for `v0.3.9` with a fresh dark Obsidian blank home screen screenshot (`docs/screenshots/godmode-dark.png` and `site/public/assets/godmode-dark.png`).
+
 ## [0.3.8] — 2026-12-07
 
 ### Added

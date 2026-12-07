@@ -1028,19 +1028,21 @@ function renderPickerThermoUI() {
   const autoBtn = $('#model-picker-temp-auto');
   if (!aside || !valEl || !track || !autoBtn) return;
   const { min, max, defaultVal, supported, value } = pickerTempState;
+  const taskCancelled = Boolean(pickerTask()?.status === 'cancelled');
+  const editable = Boolean(supported && !taskCancelled);
   const isAuto = value === null || value === undefined || !Number.isFinite(value);
   const shownVal = isAuto ? Math.min(max, Math.max(min, Number.isFinite(defaultVal) ? defaultVal : 0.7)) : Math.min(max, Math.max(min, value));
   const span = Math.max(0.001, max - min);
   const ratio = Math.max(0, Math.min(1, (shownVal - min) / span));
   const pct = (ratio * 100).toFixed(2);
-  aside.classList.toggle('is-locked', !supported);
+  aside.classList.toggle('is-locked', !editable);
   aside.classList.toggle('is-auto-mode', isAuto);
   aside.style.setProperty('--thermo-pct', pct);
   aside.style.setProperty('--thermo-color', thermoColorForRatio(ratio));
   valEl.textContent = !supported ? 'Lock' : (isAuto ? 'Auto' : shownVal.toFixed(3));
-  valEl.classList.toggle('is-auto', isAuto || !supported);
-  autoBtn.classList.toggle('is-auto', isAuto && supported);
-  autoBtn.disabled = !supported || isAuto;
+  valEl.classList.toggle('is-auto', isAuto || !editable);
+  autoBtn.classList.toggle('is-auto', isAuto && editable);
+  autoBtn.disabled = !editable || isAuto;
   track.setAttribute('aria-valuemin', String(min));
   track.setAttribute('aria-valuemax', String(max));
   track.setAttribute('aria-valuenow', shownVal.toFixed(3));
@@ -1176,10 +1178,18 @@ function schedulePickerTempCommit(val) {
     schedulePickerTempCommit(pickerTempState.value);
   });
   autoBtn?.addEventListener('click', () => {
-    if (!pickerTempState.supported) return;
+    if (!pickerTempState.supported || pickerTask()?.status === 'cancelled') return;
+    if (pickerTempSaveTimer) { clearTimeout(pickerTempSaveTimer); pickerTempSaveTimer = null; }
     pickerTempState.value = null;
     renderPickerThermoUI();
     void commitPickerTemperature(null);
+  });
+  $('#model-picker')?.addEventListener('close', () => {
+    if (pickerTempSaveTimer) {
+      clearTimeout(pickerTempSaveTimer);
+      pickerTempSaveTimer = null;
+      void commitPickerTemperature(pickerTempState.value);
+    }
   });
 })();
 

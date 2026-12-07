@@ -1005,7 +1005,7 @@ async function fetchJson(url, { timeoutMs = 8000, headers = {}, assertAllowed = 
   assertAllowed();
   const res = await fetch(url, {
     method: 'GET',
-    headers: { 'User-Agent': 'G0DC0D3-Widget/0.3.8', Accept: 'application/json', ...headers },
+    headers: { 'User-Agent': 'G0DC0D3-Widget/0.3.9', Accept: 'application/json', ...headers },
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     redirect: 'error',
   });
