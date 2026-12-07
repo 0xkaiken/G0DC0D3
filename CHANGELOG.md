@@ -2,6 +2,12 @@
 
 All notable changes to **G0DC0D3 (`GODMODƎ` / `GODCODƎ`)** are documented in this file.
 
+## Unreleased
+
+### Fixed
+
+- After a first Homebrew install exits with an error, a separately pinned llama-server can run if both the expected executable path and the `llama.cpp` Cellar rack were confirmed absent before and after the attempt and are still absent at startup. An unlinked keg or uncertain install state blocks this recovery. If cancellation races with writing a confirmed-absence record, the pending marker is preserved and any retained record still requires both paths to be absent at startup.
+
 ## [0.3.8] — 2026-12-07
 
 ### Added

@@ -202,7 +202,7 @@ export function createLocalEngineManager({
   let verifiedBinary = null;
   let managed = false;
   let pending = false;
-  let pendingBinaryPath = null;
+  let pendingBinary = null;
 
   async function markerExists(file) {
     if (!file) return false;
@@ -217,31 +217,68 @@ export function createLocalEngineManager({
     catch (err) { if (err.code !== 'EEXIST') throw err; }
   }
 
-  async function recordPendingBinary(binaryPath) {
-    if (Buffer.byteLength(binaryPath, 'utf8') > 4096) throw new Error('Homebrew formula path is too long.');
+  const missingAfterFailureHeader = 'missing-formula-and-rack-after-first-install-failure\n';
+  const validMarkerPath = value => path.isAbsolute(value) && !value.endsWith(path.sep) &&
+    !/[\r\n\0]/.test(value) && Buffer.byteLength(value, 'utf8') <= 4096;
+
+  async function recordPendingBinary(binaryPath, { cellarRack = null, signal } = {}) {
+    if (!validMarkerPath(binaryPath)) throw new Error('Homebrew formula path cannot be recorded.');
+    const record = cellarRack ? `${missingAfterFailureHeader}${binaryPath}\n${cellarRack}` : binaryPath;
     if (pendingPath) {
       const temp = `${pendingPath}.${randomUUID()}.tmp`;
+      let published = false;
       try {
-        await fs.writeFile(temp, binaryPath, { mode: 0o600, flag: 'wx' });
+        await fs.writeFile(temp, record, { mode: 0o600, flag: 'wx' });
+        signal?.throwIfAborted();
         await fs.rename(temp, pendingPath);
-      } finally { await fs.rm(temp, { force: true }).catch(() => {}); }
+        published = true;
+      } finally {
+        await fs.rm(temp, { force: true }).catch(() => {});
+        // If rollback fails, retain the tagged marker and its absence checks.
+        // Removing it would let a restart skip unfinished-install verification.
+        if (published && signal?.aborted) {
+          await recordPendingBinary(binaryPath).catch(() => {});
+        }
+      }
     }
-    pendingBinaryPath = binaryPath;
+    signal?.throwIfAborted();
+    pendingBinary = { binaryPath, cellarRack };
   }
 
   async function pendingBinaryIdentity() {
-    if (!pendingPath) return pendingBinaryPath;
+    if (!pendingPath) return pendingBinary;
     let fd;
     try {
       fd = await fs.open(pendingPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0) | (fsConstants.O_NONBLOCK || 0));
       const stat = await fd.stat();
-      if (!stat.isFile() || !stat.size || stat.size > 4096) return null;
+      if (!stat.isFile() || !stat.size || stat.size > 8193 + missingAfterFailureHeader.length) return null;
       const buf = Buffer.alloc(stat.size);
       if ((await fd.read(buf, 0, buf.length, 0)).bytesRead !== buf.length) return null;
-      const candidate = buf.toString('utf8');
-      return path.isAbsolute(candidate) && !/[\r\n\0]/.test(candidate) ? candidate : null;
+      const record = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
+      if (!record.startsWith(missingAfterFailureHeader)) {
+        return validMarkerPath(record) ? { binaryPath: record, cellarRack: null } : null;
+      }
+      const parts = record.slice(missingAfterFailureHeader.length).split('\n');
+      if (parts.length !== 2 || !parts.every(validMarkerPath) || path.basename(parts[1]) !== 'llama.cpp') return null;
+      return { binaryPath: parts[0], cellarRack: parts[1] };
     } catch { return null; }
     finally { await fd?.close(); }
+  }
+
+  async function homebrewPathAbsent(candidate) {
+    // Distinguish an absent entry from ENOENT caused by a dangling ancestor.
+    for (let entry = candidate; ; entry = path.dirname(entry)) {
+      try { await fs.lstat(entry); }
+      catch (err) {
+        if (err.code !== 'ENOENT' || entry === path.dirname(entry)) return false;
+        continue;
+      }
+      return entry !== candidate && (await fs.stat(entry).catch(() => null))?.isDirectory() === true;
+    }
+  }
+
+  async function managedPathsAbsent(binaryPath, cellarRack) {
+    return Boolean(cellarRack) && await homebrewPathAbsent(binaryPath) && await homebrewPathAbsent(cellarRack);
   }
 
   async function isManaged() {
@@ -434,12 +471,16 @@ export function createLocalEngineManager({
     const external = await explicitExternalBinary(receipt, managedInstall);
     if (external && !receipt && await isPending()) {
       const formula = await pendingBinaryIdentity();
-      const partial = formula && await fs.realpath(formula).catch(() => null);
+      const partial = formula && await fs.realpath(formula.binaryPath).catch(() => null);
       const [selected, installing] = partial
         ? await Promise.all([fs.stat(external.canonical, { bigint: true }), fs.stat(partial, { bigint: true })]).catch(() => [])
         : [];
-      if (!selected?.ino || !installing?.ino || external.canonical === partial ||
-          (selected.dev === installing.dev && selected.ino === installing.ino)) {
+      const differentFile = selected?.ino && installing?.ino && external.canonical !== partial &&
+        (selected.dev !== installing.dev || selected.ino !== installing.ino);
+      const permitted = formula?.cellarRack
+        ? !partial && !installAbort?.signal.aborted && await managedPathsAbsent(formula.binaryPath, formula.cellarRack)
+        : differentFile;
+      if (!permitted) {
         throw binaryVerificationError('Cannot confirm the override is separate from the unfinished managed installation. Run Repair Engine or connect another local provider.');
       }
     }
@@ -552,6 +593,13 @@ export function createLocalEngineManager({
           return path.join(prefix, 'bin', 'llama-server');
         };
         const beforeInstall = await formulaBinary();
+        // Homebrew can write the rack before linking the prefix. If the rack
+        // cannot be established, proceed with install but never grant recovery.
+        const cellarRack = wasManaged ? null : await execFileImpl(brewPath, ['--cellar', 'llama.cpp'], options)
+          .then(({ stdout }) => {
+            const rack = String(stdout || '').trim();
+            return validMarkerPath(rack) && path.basename(rack) === 'llama.cpp' ? rack : null;
+          }).catch(() => null);
         controller.signal.throwIfAborted();
         await writeMarker(managedPath);
         managed = true;
@@ -561,7 +609,19 @@ export function createLocalEngineManager({
         pending = true;
         controller.signal.throwIfAborted();
         const reinstall = wasManaged && isExecutableFile(beforeInstall);
-        await execFileImpl(brewPath, [reinstall ? 'reinstall' : 'install', 'llama.cpp'], options);
+        const originallyAbsent = await managedPathsAbsent(beforeInstall, cellarRack);
+        controller.signal.throwIfAborted();
+        try {
+          await execFileImpl(brewPath, [reinstall ? 'reinstall' : 'install', 'llama.cpp'], options);
+        } catch (err) {
+          // Only a normal nonzero process exit qualifies, not an exec error,
+          // timeout, cancellation, or stdout/stderr overflow.
+          if (originallyAbsent && Number.isInteger(err?.code) && err.code > 0 && err.code !== 130 && !err.killed && err.signal == null &&
+              !controller.signal.aborted && await managedPathsAbsent(beforeInstall, cellarRack) && !controller.signal.aborted) {
+            await recordPendingBinary(beforeInstall, { cellarRack, signal: controller.signal }).catch(() => {});
+          }
+          throw err;
+        }
         controller.signal.throwIfAborted();
         const installedBin = await formulaBinary();
         if (!isExecutableFile(installedBin)) throw new Error('Homebrew did not install an executable llama-server in its formula directory.');
@@ -569,7 +629,7 @@ export function createLocalEngineManager({
         controller.signal.throwIfAborted();
         if (pendingPath) await fs.unlink(pendingPath).catch(err => { if (err.code !== 'ENOENT') throw err; });
         pending = false;
-        pendingBinaryPath = null;
+        pendingBinary = null;
         state = 'stopped';
         return await getStatus();
       } catch (err) {

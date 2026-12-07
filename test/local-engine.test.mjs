@@ -136,6 +136,7 @@ test('local-engine: a newly installed executable is fingerprinted and checked be
   const brewCalls = [];
   const brew = async (_brew, args) => {
     if (args[0] === '--prefix') return { stdout: `${dir}\n` };
+    if (args[0] === '--cellar') return { stdout: path.join(dir, 'Cellar', 'llama.cpp') };
     brewCalls.push(args[0]);
     await fs.mkdir(path.dirname(binaryPath), { recursive: true });
     await fs.writeFile(binaryPath, args[0] === 'reinstall' ? upgraded : installed, { mode: 0o755 });
@@ -206,6 +207,7 @@ test('local-engine: stopping cancels installation and startup even after re-enab
     detectEngineBinary: () => available ? binaryPath : null,
     execFileImpl: async (_binary, args, options) => {
       if (args[0] === '--prefix') return { stdout: `${dir}\n` };
+      if (args[0] === '--cellar') return { stdout: path.join(dir, 'Cellar', 'llama.cpp') };
       signal = options.signal;
       await fs.mkdir(path.dirname(binaryPath), { recursive: true });
       await fs.writeFile(binaryPath, 'formula-installed', { mode: 0o755 });
@@ -366,6 +368,190 @@ test('local-engine: failed first install keeps managed trust but a pinned extern
   } finally {
     resumeBrew();
     await first.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('local-engine: a first Homebrew failure before the executable exists permits a distinct pinned override', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-missing-formula-'));
+  const modelPath = path.join(dir, 'models', 'test.gguf');
+  const formula = path.join(dir, 'bin', 'llama-server');
+  const external = path.join(dir, 'external');
+  const alias = path.join(dir, 'formula-hardlink');
+  const rack = path.join(dir, 'Cellar', 'llama.cpp');
+  const keg = path.join(rack, '1.0', 'bin', 'llama-server');
+  const pendingMarker = path.join(dir, 'local-engine-install-pending');
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  const spawnReached = new Error('Fixture reached the separate pinned executable');
+  const install = createLocalEngineManager({ dataDir: dir, homeDir: dir, env: {},
+    detectEngineBinary: () => null, detectHomebrew: () => '/test/brew',
+    async execFileImpl(_brew, args) {
+      if (args[0] === '--prefix') return { stdout: dir };
+      if (args[0] === '--cellar') return { stdout: rack };
+      assert.deepEqual(args, ['install', 'llama.cpp']);
+      throw Object.assign(new Error('Fixture brew failed before writing any executable'), { code: 1 });
+    },
+  });
+  const base = {dataDir: dir, homeDir: dir, detectHomebrew: () => null, detectEngineBinary: () => null};
+  try {
+    await fs.mkdir(path.dirname(modelPath), { recursive: true });
+    await fs.writeFile(modelPath, 'model fixture');
+    await assert.rejects(() => install.start({ modelPath }), { code: 'ENGINE_INSTALL_FAILED' });
+    await assert.rejects(() => fs.lstat(formula), { code: 'ENOENT' });
+    await fs.writeFile(external, 'external engine', { mode: 0o755 });
+    const realExternal = await fs.realpath(external);
+    const restarted = createLocalEngineManager({ ...base, getPrivacy: () => ({ localOnly: true }),
+      env: { G0D_LLAMA_SERVER: external, G0D_LLAMA_SERVER_SHA256: digest('external engine') },
+      spawnImpl(binary) { assert.equal(binary, realExternal); throw spawnReached; },
+    });
+    assert.equal((await restarted.getStatus()).binaryPath, realExternal);
+    await assert.rejects(() => restarted.start({ modelPath }), err => err === spawnReached);
+    const online = createLocalEngineManager({ ...base, env: { G0D_LLAMA_SERVER: external,
+      G0D_LLAMA_SERVER_SHA256: digest('external engine') },
+    spawnImpl(binary) { assert.equal(binary, realExternal); throw spawnReached; } });
+    await assert.rejects(() => online.startHuggingFace({ ref: 'example/test-GGUF' }), err => err === spawnReached);
+    const recorded = await fs.readFile(pendingMarker, 'utf8');
+    for (const invalid of [recorded.replace('missing-', 'unknown-'),
+      recorded.slice(0, recorded.lastIndexOf('\n')), `${recorded}${path.sep}`,
+      Buffer.from(recorded.replace('Cellar', 'Cell\xffar'), 'latin1')]) {
+      await fs.writeFile(pendingMarker, invalid);
+      assert.equal((await restarted.getStatus()).binaryInstalled, false);
+    }
+    await fs.writeFile(pendingMarker, recorded);
+    await fs.symlink(path.join(dir, 'missing-parent'), path.dirname(formula));
+    assert.equal((await restarted.getStatus()).binaryInstalled, false);
+    await fs.unlink(path.dirname(formula));
+    await fs.mkdir(path.dirname(keg), { recursive: true });
+    await fs.writeFile(keg, 'unlinked managed engine', { mode: 0o755 });
+    const kegSymlink = path.join(dir, 'keg-symlink');
+    const kegHardlink = path.join(dir, 'keg-hardlink');
+    await fs.symlink(keg, kegSymlink);
+    await fs.link(keg, kegHardlink);
+    await assert.rejects(() => fs.lstat(formula), { code: 'ENOENT' });
+    for (const binaryPath of [keg, kegSymlink, kegHardlink]) {
+      const unavailable = createLocalEngineManager({ ...base, env: { G0D_LLAMA_SERVER: binaryPath,
+        G0D_LLAMA_SERVER_SHA256: digest('unlinked managed engine') },
+      spawnImpl: () => assert.fail('An unlinked managed keg cannot be an external override') });
+      assert.equal((await unavailable.getStatus()).binaryInstalled, false);
+      await assert.rejects(() => unavailable.start({ modelPath }), { code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+      await assert.rejects(() => unavailable.startHuggingFace({ ref: 'example/test-GGUF' }), { code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+    }
+    // The missing outcome does not apply once the formula entry appears.
+    await fs.mkdir(path.dirname(formula), { recursive: true });
+    await fs.writeFile(formula, 'partial engine', { mode: 0o755 });
+    await fs.link(formula, alias);
+    const partial = createLocalEngineManager({ ...base,
+      env: { G0D_LLAMA_SERVER: alias, G0D_LLAMA_SERVER_SHA256: digest('partial engine') },
+      spawnImpl: () => assert.fail('An alias of the managed executable must not start'),
+    });
+    assert.equal((await partial.getStatus()).binaryInstalled, false);
+    await assert.rejects(() => partial.start({ modelPath }), { code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+    await assert.rejects(() => partial.startHuggingFace({ ref: 'example/test-GGUF' }), { code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+  } finally {
+    await install.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('local-engine: uncertain first Homebrew failures never record missing managed state', async t => {
+  for (const [scenario, failure] of Object.entries({
+    'timeout': { code: 1, killed: true, signal: null },
+    'buffer overflow': { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' },
+    'interrupt exit': { code: 130 },
+    'spawn failure': { code: 'ENOENT' },
+    'abort at absence check': { code: 1 },
+    'unlinked keg at failure': { code: 1 },
+  })) await t.test(scenario, async st => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-first-failure-'));
+    const formula = path.join(dir, 'opt', 'llama.cpp', 'bin', 'llama-server');
+    const rack = path.join(dir, 'Cellar', 'llama.cpp');
+    let stopPromise;
+    const mgr = createLocalEngineManager({ dataDir: dir, homeDir: dir, env: {},
+      detectEngineBinary: () => null, detectHomebrew: () => '/test/brew',
+      async execFileImpl(_brew, args) {
+        if (args[0] === '--prefix') return { stdout: path.dirname(path.dirname(formula)) };
+        if (args[0] === '--cellar') return { stdout: rack };
+        if (scenario === 'unlinked keg at failure') {
+          const bin = path.join(rack, '1.0', 'bin');
+          await fs.mkdir(bin, { recursive: true });
+          await fs.writeFile(path.join(bin, 'llama-server'), 'fixture', { mode: 0o755 });
+        }
+        if (scenario === 'abort at absence check') {
+          const originalLstat = fs.lstat;
+          st.mock.method(fs, 'lstat', (target, ...rest) => {
+            if (target === formula && !stopPromise) stopPromise = mgr.stop();
+            return originalLstat(target, ...rest);
+          });
+        }
+        throw Object.assign(new Error(scenario), failure);
+      },
+    });
+    try {
+      await assert.rejects(() => mgr.installEngine(), { code: scenario === 'abort at absence check'
+        ? 'ENGINE_INSTALL_CANCELLED' : 'ENGINE_INSTALL_FAILED' });
+      await stopPromise;
+      assert.equal(await fs.readFile(path.join(dir, 'local-engine-install-pending'), 'utf8'), formula);
+    } finally {
+      await mgr.stop();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+test('local-engine: a failed cancellation rollback preserves pending verification across restart', async t => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'g0d-engine-rollback-'));
+  const prefix = path.join(dir, 'opt', 'llama.cpp');
+  const formula = path.join(prefix, 'bin', 'llama-server');
+  const pendingMarker = path.join(dir, 'local-engine-install-pending');
+  const modelPath = path.join(dir, 'models', 'model.gguf');
+  const alias = path.join(dir, 'alias');
+  const base = { dataDir: dir, homeDir: dir, env: {}, detectEngineBinary: () => null };
+  const mgr = createLocalEngineManager({ ...base, detectHomebrew: () => '/test/brew',
+    async execFileImpl(_brew, args) {
+      if (args[0] === '--prefix') return { stdout: prefix };
+      if (args[0] === '--cellar') return { stdout: path.join(dir, 'Cellar', 'llama.cpp') };
+      throw Object.assign(new Error('Fixture Homebrew exit'), { code: 1 });
+    },
+  });
+  let renames = 0;
+  let stopPromise;
+  let rollbackFailures = 0;
+  try {
+    const rename = fs.rename;
+    const writeFile = fs.writeFile;
+    t.mock.method(fs, 'rename', async (from, to) => {
+      if (to === pendingMarker && ++renames === 2) stopPromise = mgr.stop();
+      return rename(from, to);
+    });
+    t.mock.method(fs, 'writeFile', async (target, ...args) => {
+      if (stopPromise && target.startsWith(`${pendingMarker}.`)) {
+        rollbackFailures++;
+        throw Object.assign(new Error('Fixture rollback ENOSPC'), { code: 'ENOSPC' });
+      }
+      return writeFile(target, ...args);
+    });
+    await assert.rejects(() => mgr.installEngine(), { code: 'ENGINE_INSTALL_CANCELLED' });
+    await stopPromise;
+    assert.equal(rollbackFailures, 1);
+    assert.match(await fs.readFile(pendingMarker, 'utf8'), /^missing-formula-and-rack-/);
+
+    await fs.mkdir(path.dirname(formula), { recursive: true });
+    await fs.mkdir(path.dirname(modelPath), { recursive: true });
+    await fs.writeFile(formula, 'fixture formula', { mode: 0o755 });
+    await fs.writeFile(modelPath, 'fixture model');
+    await fs.link(formula, alias);
+    const pin = createHash('sha256').update('fixture formula').digest('hex');
+    for (const binary of [formula, alias]) {
+      const restarted = createLocalEngineManager({ ...base,
+        env: { G0D_LLAMA_SERVER: binary, G0D_LLAMA_SERVER_SHA256: pin },
+        spawnImpl: () => assert.fail('Preserved pending marker must block the unfinished formula') });
+      assert.equal((await restarted.getStatus()).binaryInstalled, false);
+      await assert.rejects(() => restarted.start({ modelPath }), { code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+      await assert.rejects(() => restarted.startHuggingFace({ ref: 'example/test-GGUF' }), { code: 'ENGINE_BINARY_VERIFICATION_FAILED' });
+    }
+  } finally {
+    t.mock.restoreAll();
+    await mgr.stop();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
