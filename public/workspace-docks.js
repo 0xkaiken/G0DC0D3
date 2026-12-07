@@ -2538,7 +2538,7 @@ async function refresh() {
       renderConnection(true);
       setVisible('#global-error', false);
     }
-    if (!selectedId && state.tasks.length && !welcomeRequested && !window.G0DLoops?.isOpen?.()) {
+    if (!selectedId && state.tasks.length && !welcomeRequested) {
       await selectTask(state.tasks[0].id);
     } else if (selectedId) {
       const id = selectedId;

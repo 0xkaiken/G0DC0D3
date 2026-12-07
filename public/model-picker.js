@@ -1408,6 +1408,9 @@ window.G0DApp = Object.freeze({
   getPendingProject: () => pendingProject,
   getNewChatDefaults: newConversationDefaults,
   getNewChatProviders: newConversationProviders,
+  // Opening a workspace without a selected chat is an explicit navigation
+  // choice. A newly created background task must not select itself on refresh.
+  preserveChatSelection: () => { if (!selectedId) welcomeRequested = true; },
   updateSelectedTask: (task) => {
     if (selectedData && task && selectedData.task?.id === task.id) {
       selectedData = { ...selectedData, task };

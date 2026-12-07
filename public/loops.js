@@ -247,6 +247,7 @@
       activeTab = normalized;
     }
     if (!isOpen) launchTaskId = window.G0DApp?.getSelectedId?.() || 'new';
+    window.G0DApp?.preserveChatSelection?.();
     isOpen = true;
     document.body.classList.add('is-loops-view');
     document.body.classList.remove('is-home-view');
