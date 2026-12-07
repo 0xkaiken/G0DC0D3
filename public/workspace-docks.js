@@ -2360,6 +2360,7 @@ window.syncActiveTaskStream = () => manageStream(selectedData?.task || null);
 
 function renderEmpty() {
   if (window.G0DLoops?.isOpen?.()) return;
+  const wasWelcomeVisible = !$('#welcome')?.classList.contains('hidden');
   document.body.classList.add('is-home-view');
   setVisible('#initial-loading', false);
   setVisible('#welcome', true);
@@ -2370,7 +2371,7 @@ function renderEmpty() {
   setVisible('#welcome-setup', !hasProviders);
   setVisible('#composer-suggestions', false);
   const emptySig = JSON.stringify([hasProviders, pendingProject?.path || '', pendingProject?.name || '']);
-  if ($('#welcome')?.dataset.emptySig === emptySig && !$('#welcome').classList.contains('hidden')) {
+  if (wasWelcomeVisible && $('#welcome')?.dataset.emptySig === emptySig) {
     syncEnginePresence(null);
     return;
   }
@@ -2392,6 +2393,7 @@ function renderEmpty() {
 async function selectTask(id) {
   rememberTaskScroll();
   window.G0DLoops?.close?.({ silent: true });
+  window.G0DSplitView?.close?.();
   if (id !== selectedId) {
     window.closeChatCode?.({ remember: true });
     lastDetectedArtifact = null;
@@ -2544,7 +2546,7 @@ async function refresh() {
       renderConnection(true);
       setVisible('#global-error', false);
     }
-    if (!selectedId && state.tasks.length && !welcomeRequested) {
+    if (!selectedId && state.tasks.length && !welcomeRequested && !messageBusyTasks.has('welcome')) {
       await selectTask(state.tasks[0].id);
     } else if (selectedId) {
       const id = selectedId;
