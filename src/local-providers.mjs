@@ -384,8 +384,15 @@ function normalizeLocalInput(body = {}) {
     }
     apiKey = body.apiKey.trim() || null;
   }
-  const rawMaxOut = Number(body.maxOutputTokens);
-  const maxOutputTokens = Number.isFinite(rawMaxOut) && rawMaxOut >= 512 && rawMaxOut <= 65536 ? Math.round(rawMaxOut) : 8192;
+  const outputLimit = (value, fallback) => {
+    if (value === undefined) return fallback;
+    const numeric = Number(value);
+    if (!Number.isInteger(numeric) || numeric < 512 || numeric > 65536) throw fault('Local output limits must be integers from 512 to 65536.');
+    return numeric;
+  };
+  const maxOutputTokensCeiling = outputLimit(body.maxOutputTokensCeiling, 65536);
+  const maxOutputTokens = outputLimit(body.maxOutputTokens, Math.min(8192, maxOutputTokensCeiling));
+  if (maxOutputTokens > maxOutputTokensCeiling) throw fault('Initial output tokens cannot exceed the configured ceiling.');
   const contextWindow = sanitizeContextWindow(body.contextWindow ?? body.context_length ?? body.n_ctx ?? body.max_model_len);
   const recommendedParameters = sanitizeDefaultParameters(body.recommendedParameters || body.defaultParameters);
   const slug = model.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'model';
@@ -398,6 +405,7 @@ function normalizeLocalInput(body = {}) {
     tier,
     stack,
     maxOutputTokens,
+    maxOutputTokensCeiling,
     ...(contextWindow ? { contextWindow } : {}),
     ...(recommendedParameters ? { recommendedParameters } : {}),
     apiKey,
@@ -415,6 +423,7 @@ function publicEntry(entry) {
     tier: entry.tier,
     stack: entry.stack || inferStackFromUrl(entry.baseUrl),
     maxOutputTokens: entry.maxOutputTokens || 8192,
+    maxOutputTokensCeiling: entry.maxOutputTokensCeiling || 65536,
     ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
     ...(entry.recommendedParameters ? { recommendedParameters: entry.recommendedParameters } : {}),
     hasApiKey: Boolean(entry.apiKey),
@@ -710,10 +719,7 @@ export async function createLocalProviderManager({ dataDir, providers, keychain,
     return { ...metadata, ...(credentialStorage === 'legacy-file' && apiKey ? { apiKey } : {}), requiresApiKey: Boolean(entry.requiresApiKey || apiKey) };
   };
 
-  const isLocalReasoningModel = (m) => /(?:qwen[-_.]?[34]|deepseek[-_.]?r1|qwq|thinking|reasoning|glm[-_.]?5|kimi[-_.]?k2|obliterat)/i.test(String(m || ''));
   const buildProvider = (entry) => {
-    const baseMaxOut = Math.max(16384, entry.maxOutputTokens || 16384);
-    const effectiveMaxOut = isLocalReasoningModel(entry.model) ? Math.max(24576, baseMaxOut) : baseMaxOut;
     return new HttpProvider({
       id: entry.id,
       label: entry.label,
@@ -726,8 +732,8 @@ export async function createLocalProviderManager({ dataDir, providers, keychain,
       tier: entry.tier || 'local',
       allowPrivateHttp: true,
       timeoutMs: 900000,
-      maxOutputTokens: effectiveMaxOut,
-      maxOutputTokensCeiling: Math.max(65536, effectiveMaxOut),
+      maxOutputTokens: entry.maxOutputTokens,
+      maxOutputTokensCeiling: entry.maxOutputTokensCeiling,
       ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
       ...(entry.recommendedParameters ? { defaultParameters: entry.recommendedParameters } : {}),
     });
@@ -805,6 +811,14 @@ export async function createLocalProviderManager({ dataDir, providers, keychain,
       const entry = normalizeLocalInput(input);
       // Only carry over existing saved apiKey when updating the EXACT SAME baseUrl (prevents cross-origin token leak!)
       const existing = entries.get(entry.id);
+      if (existing?.baseUrl === entry.baseUrl) {
+        if (input.maxOutputTokens === undefined) entry.maxOutputTokens = existing.maxOutputTokens;
+        if (input.maxOutputTokensCeiling === undefined) entry.maxOutputTokensCeiling = existing.maxOutputTokensCeiling;
+        if (entry.maxOutputTokens > entry.maxOutputTokensCeiling) {
+          if (input.maxOutputTokens !== undefined) throw fault('Initial output tokens cannot exceed the configured ceiling.');
+          entry.maxOutputTokens = entry.maxOutputTokensCeiling;
+        }
+      }
       if (!entry.apiKey && input.keepExistingApiKey !== false && existing?.apiKey && existing.baseUrl === entry.baseUrl && input.apiKey === undefined) {
         entry.apiKey = existing.apiKey;
       }

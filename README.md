@@ -92,6 +92,7 @@ Dual-licensed under **[AGPL-3.0](LICENSE)** (open source) and commercial licensi
 
 Choose the actual server stack when adding a model; port-based discovery is only a hint.
 An explicitly configured output ceiling is an owner limit: catalog defaults, effort settings, continuations, and recovery cannot increase it.
+Local connections persist `maxOutputTokens` (initial output allowance, default 8,192) and `maxOutputTokensCeiling` (maximum allowance, default 65,536). Both accept integers from 512 to 65,536; the initial allowance cannot exceed the ceiling. Reconnecting the same endpoint preserves these limits unless explicitly changed. Effort and recovery may raise the initial allowance only within the ceiling and the available context.
 MLX-LM and MLX-VLM are separate choices because their request controls differ.
 A responding endpoint is not proof of working tool use. For example, MLX-LM configurations that return raw GPT-OSS Harmony channels need a compatible server-side parser. Godmode reports that configuration error instead of treating the unparsed output as a completed action.
 
