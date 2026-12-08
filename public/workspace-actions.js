@@ -1599,7 +1599,8 @@ function renderHuggingFaceInspect(res) {
       ['llama.cpp', res.recipes.llamacpp],
       ['Ollama', res.recipes.ollama],
       ['vLLM', res.recipes.vllm],
-      ['MLX (Apple Silicon)', res.recipes.mlx],
+      ['MLX-LM (Apple Silicon)', res.recipes.mlx],
+      ['MLX-VLM (Apple Silicon)', res.recipes['mlx-vlm']],
       ['HuggingFace TGI', res.recipes.tgi],
     ];
     box.innerHTML = items.map(([name, cmd]) => `<div class="local-hf-recipe-row"><span>${escapeHTML(name)}</span><code>${escapeHTML(cmd)}</code><button type="button" class="button button-quiet" data-copy-hf-cmd="${escapeHTML(cmd)}">Copy</button></div>`).join('');
@@ -1806,7 +1807,7 @@ $('#local-models-list')?.addEventListener('click', event => {
     }
     $$('#local-stack-presets .local-preset-chip').forEach(button => button.classList.toggle('is-active', button.dataset.localPreset === selectedLocalStack));
     $('#local-model-feedback')?.classList.remove('error');
-    setText('#local-model-feedback', 'Enter the API key and choose Add model to reconnect.');
+    setText('#local-model-feedback', 'Enter the API key and choose Detect & connect to reconnect.');
     $('#local-model-apikey')?.focus();
     return;
   }

@@ -754,7 +754,9 @@ function syncAdaptiveCompactUI() {
   if (shell) {
     const w = Math.round(shell.getBoundingClientRect().width);
     const wasCompact = shell.classList.contains('composer-compact');
-    const enterThreshold = appMode === 'godcode' ? 740 : 650;
+    // Leave room for Memory + GODMODE + orchestration controls as well as the
+    // model label. A fitting outer rail can still clip its last button at zoom.
+    const enterThreshold = appMode === 'godcode' ? 880 : 820;
     const exitThreshold = enterThreshold + 24;
     const manuallySquished = manualComposerHeight !== null && manualComposerHeight <= 72;
     const isCompact = manuallySquished || (w > 0 && (wasCompact ? w < exitThreshold : w < enterThreshold));

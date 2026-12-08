@@ -156,6 +156,7 @@ async function selectSettingsPane(pane, options = {}) {
   if (searchInput && searchInput.value) { searchInput.value = ''; renderSettingsSearchResults(''); }
   settingsPane = pane;
   $$('[data-settings-tab]').forEach(button => { const active = button.dataset.settingsTab === pane; button.setAttribute('aria-selected', String(active)); button.tabIndex = active ? 0 : -1; });
+  $(`[data-settings-tab="${pane}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   $$('#settings-dialog [role="tabpanel"]').forEach(panel => panel.hidden = panel.id !== `settings-pane-${pane}`);
   $('.settings-body').scrollTop = 0;
   const scopedPanes = new Set(['models', 'autonomy', 'tools']);

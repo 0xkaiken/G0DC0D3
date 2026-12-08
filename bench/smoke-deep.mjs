@@ -1281,6 +1281,28 @@ try {
       assert.equal(dlg860.open, true, 'Settings dialog must open at 860×680');
       assert.equal(dlg860.fits, true, `Settings dialog clipped at 860×680 (${dlg860.w}×${dlg860.h})`);
       assert.ok(dlg860.overflowX <= 4, `Settings dialog overflowed horizontally at 860×680 (${dlg860.overflowX}px)`);
+      // Native 200% zoom on a 1280×800 window has a 640×400 CSS viewport.
+      // A modal can fit while its navigation leaves only one line of usable content.
+      const zoomSid = 'smoke-settings-zoom';
+      await pool.open(zoomSid, { url: `${baseUrl}/`, viewport: { width: 640, height: 400 }, waitMs: 450 }, { privacy: { localOnly: false } });
+      for (const pane of ['models', 'memory', 'privacy', 'autonomy']) {
+        await pool.evaluate(zoomSid, { expression: `window.openSettings(${JSON.stringify(pane)}, { subtab: 'connections' })` });
+        const layout = JSON.parse((await pool.evaluate(zoomSid, { expression: `JSON.stringify((() => {
+          document.getAnimations().forEach(a => { try { a.finish(); } catch {} });
+          const dlg = document.getElementById('settings-dialog'), r = dlg.getBoundingClientRect();
+          const body = dlg.querySelector('.settings-body');
+          const tab = dlg.querySelector('[role="tab"][aria-selected="true"]'), nav = dlg.querySelector('.settings-tabs');
+          const tr = tab.getBoundingClientRect(), nr = nav.getBoundingClientRect();
+          return { open: dlg.open, fits: r.left >= -2 && r.top >= -2 && r.right <= innerWidth + 2 && r.bottom <= innerHeight + 2,
+            usableHeight: body.clientHeight, overflow: body.scrollWidth - body.clientWidth,
+            selectedVisible: tr.left >= nr.left - 2 && tr.right <= nr.right + 2 };
+        })())` })).result);
+        assert.equal(layout.open && layout.fits, true, `${pane} settings must fit at 200% equivalent zoom`);
+        assert.ok(layout.usableHeight >= 150, `${pane}: navigation consumed the content area (${layout.usableHeight}px left)`);
+        assert.ok(layout.overflow <= 2, `${pane}: content overflow at 200% equivalent zoom`);
+        assert.equal(layout.selectedVisible, true, `${pane}: selected category must scroll into view`);
+      }
+      await pool.closeSession(zoomSid).catch(() => {});
       return `Theme(${themePop.cardCount} cards) · ModelPicker(${modelPop.count}) · Project · GODMODƎ · 860×680 Settings(${dlg860.w}×${dlg860.h}, 0 overflow)`;
     });
 
