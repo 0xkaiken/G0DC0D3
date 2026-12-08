@@ -376,6 +376,23 @@ export class MemoryStore {
     return typeof this.store._stmt === 'function' ? this.store._stmt(sql) : this.db.prepare(sql);
   }
 
+  _transactionWithMirror(work) {
+    try {
+      return this.store.transaction(() => {
+        const result = work();
+        // If the derived file cannot be replaced, keep the original row and
+        // owner controls available for retry instead of partly committing.
+        this.syncMarkdown();
+        return result;
+      });
+    } catch (cause) {
+      // A COMMIT failure can happen after the file replacement. Restore the
+      // mirror from the rolled-back database when the filesystem permits it.
+      try { this.syncMarkdown(); } catch {}
+      throw cause;
+    }
+  }
+
   saveMemory({
     title,
     content,
@@ -423,7 +440,7 @@ export class MemoryStore {
 
     const controls = this.getControlPolicy();
     const protectedIds = new Set([...controls.pinnedIds, ...controls.mutedIds]);
-    const { memory, created, supersededIds } = this.store.transaction(() => {
+    const { memory, created, supersededIds } = this._transactionWithMirror(() => {
       const existing = this._stmt(
         `SELECT ${MEM_SELECT_COLS} FROM memories WHERE scope = ? AND lower(title) = lower(?) AND valid_until IS NULL`
       ).get(cleanScope, cleanTitle);
@@ -469,7 +486,6 @@ export class MemoryStore {
       return { memory: hydrateRow(saved), created: !existing, supersededIds: superseded };
     });
 
-    this.syncMarkdown();
     if (!created) this.store.checkpointDeletedData();
     return { ok: true, memory, created, supersededIds };
   }
@@ -485,7 +501,7 @@ export class MemoryStore {
 
   _deleteMemories(ids, { allowedScopes = null } = {}) {
     const scopes = allowedScopes === null ? null : allowedScopes.map(normalizeMemoryScope);
-    const deletedIds = this.store.transaction(() => {
+    const deletedIds = this._transactionWithMirror(() => {
       const rows = scopes === null
         ? this._stmt('DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?)) RETURNING id').all(JSON.stringify(ids))
         : this._stmt('DELETE FROM memories WHERE id IN (SELECT value FROM json_each(?)) AND scope IN (SELECT value FROM json_each(?)) RETURNING id').all(JSON.stringify(ids), JSON.stringify(scopes));
@@ -500,10 +516,7 @@ export class MemoryStore {
       }
       return deleted;
     });
-    if (deletedIds.length) {
-      this.syncMarkdown();
-      this.store.checkpointDeletedData();
-    }
+    if (deletedIds.length) this.store.checkpointDeletedData();
     return deletedIds;
   }
 
@@ -524,7 +537,7 @@ export class MemoryStore {
 
     const now = new Date().toISOString();
     const forgottenIds = [];
-    this.store.transaction(() => {
+    this._transactionWithMirror(() => {
       for (const mem of found) {
         this._stmt('UPDATE memories SET valid_until = ? WHERE id = ? AND valid_until IS NULL').run(now, mem.id);
         if (this.hasFts) {
@@ -533,7 +546,6 @@ export class MemoryStore {
         forgottenIds.push(mem.id);
       }
     });
-    this.syncMarkdown();
     return { ok: true, forgottenCount: forgottenIds.length, forgottenIds, hard: Boolean(hard) };
   }
 
@@ -550,7 +562,7 @@ export class MemoryStore {
     const controls = this.getControlPolicy();
     const protectedIds = new Set([...controls.pinnedIds, ...controls.mutedIds]);
 
-    this.store.transaction(() => {
+    this._transactionWithMirror(() => {
       let rows;
       if (scope && scope !== 'all') {
         const norm = normalizeMemoryScope(scope);
@@ -599,7 +611,6 @@ export class MemoryStore {
       }
     });
 
-    if (mergedCount > 0 || archivedCount > 0) this.syncMarkdown();
     return { ok: true, mergedCount, archivedCount };
   }
 
@@ -1002,7 +1013,7 @@ export class MemoryStore {
     }
     const now = new Date().toISOString();
     const tagsJson = JSON.stringify(nextTags);
-    this.store.transaction(() => {
+    this._transactionWithMirror(() => {
       this.updateControlPolicy({ mutedIds: [...mutedSet], pinnedIds: [...pinnedSet] });
       this._stmt(
         'UPDATE memories SET title = ?, content = ?, tags = ?, kind = ?, scope = ?, importance = ?, updated_at = ? WHERE id = ?'
@@ -1014,7 +1025,6 @@ export class MemoryStore {
         );
       }
     });
-    this.syncMarkdown();
     this.store.checkpointDeletedData();
     const updated = hydrateRow(this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE id = ?`).get(cleanId));
     return {

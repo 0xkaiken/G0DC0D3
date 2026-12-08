@@ -99,7 +99,7 @@ test('memory project scope treats symlink aliases consistently across save, sear
 test('automatic memory consolidation preserves pinned and muted owner choices', async t => {
   const { memory, store } = await fixture(t);
   const pin = memory.saveMemory({ title: 'Pinned old episode', content: 'Deployment completed on the staging machine.', kind: 'episode', importance: 0.2 }).memory;
-  memory.updateMemory(pin.id, { pinned: true });
+  memory.bulkAction([pin.id], 'pin');
   store._stmt('UPDATE memories SET updated_at = ? WHERE id = ?').run('2020-01-01T00:00:00.000Z', pin.id);
   memory.consolidateMemories();
   assert.ok(memory.listMemories().memories.some(m => m.id === pin.id), 'a pin must survive automatic stale-episode archival');

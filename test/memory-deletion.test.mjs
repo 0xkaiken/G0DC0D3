@@ -82,3 +82,41 @@ test('an FTS deletion failure rolls back the memory and control policy', t => {
   assert.equal(f.memory.listMemories({ limit: 100 }).memories.length, 30);
   assert.ok(f.memory.getControlPolicy().pinnedIds.includes(f.id));
 });
+
+test('a failed memory mirror write rolls back deletion and remains retryable', t => {
+  const f = fixture(t);
+  f.memory.updateMemory(f.id, { pinned: true });
+  const sync = f.memory.syncMarkdown;
+  f.memory.syncMarkdown = () => { throw Object.assign(new Error('Synthetic disk write failure'), { code: 'EIO' }); };
+  assert.throws(() => f.memory.deleteMemory(f.id), { code: 'EIO' });
+  assert.ok(f.memory.listMemories({ limit: 100 }).memories.some(m => m.id === f.id), 'failed deletion must remain visible for retry');
+  assert.ok(f.memory.getControlPolicy().pinnedIds.includes(f.id));
+  f.memory.syncMarkdown = sync;
+  assert.equal(f.memory.deleteMemory(f.id).deleted, true);
+  assert.deepEqual(f.retained(), []);
+});
+
+test('a failed memory mirror write rolls back edits and same-title saves', t => {
+  for (const action of ['edit', 'save']) {
+    const f = fixture(t);
+    const old = f.memory.listMemories({ limit: 100 }).memories.find(m => m.id === f.id);
+    const sync = f.memory.syncMarkdown;
+    f.memory.syncMarkdown = () => { throw Object.assign(new Error('Synthetic disk write failure'), { code: 'EIO' }); };
+    assert.throws(() => action === 'edit' ? f.memory.updateMemory(f.id, { content: 'New data', pinned: true }) : f.memory.saveMemory({ title: old.title, content: 'New data' }), { code: 'EIO' });
+    assert.equal(f.memory.listMemories({ limit: 100 }).memories.find(m => m.id === f.id).content, old.content);
+    assert.ok(!f.memory.getControlPolicy().pinnedIds.includes(f.id));
+    f.memory.syncMarkdown = sync;
+  }
+});
+
+test('a database commit failure restores the mirror from rolled-back rows', t => {
+  const f = fixture(t);
+  const transaction = f.store.transaction.bind(f.store);
+  f.store.transaction = work => transaction(() => { work(); throw Object.assign(new Error('Synthetic commit failure'), { code: 'EIO' }); });
+  assert.throws(() => f.memory.updateMemory(f.id, { content: 'Uncommitted synthetic replacement.' }), { code: 'EIO' });
+  f.store.transaction = transaction;
+  assert.ok(f.memory.listMemories({ limit: 100 }).memories.find(m => m.id === f.id).content.includes(f.marker));
+  const mirror = readFileSync(join(f.dir, 'memory.md'), 'utf8');
+  assert.ok(mirror.includes(f.marker));
+  assert.ok(!mirror.includes('Uncommitted synthetic replacement'));
+});
