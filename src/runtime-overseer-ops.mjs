@@ -19,7 +19,7 @@ import { replyOutcome } from './outcomes.mjs';
 import { validatePermissionRules, derivePatternRule, insertTaskAllowRule, DEFAULT_SAFE_PRESET, PERMISSION_PRESETS } from './permissions.mjs';
 import { normalizeEffort } from './context-builder.mjs';
 import { buildModelGroups } from './model-groups.mjs';
-import { TELEMETRY_POLICY, DEFAULT_PRIVACY_SETTINGS, SECURITY_PROFILES, checkProviderPrivacyAllowed, classifyProviderZdr, normalizePrivacySettings } from './privacy.mjs';
+import { TELEMETRY_POLICY, DEFAULT_PRIVACY_SETTINGS, SECURITY_PROFILES, checkProviderPrivacyAllowed, classifyProviderZdr, normalizePrivacySettings, privacyPolicyTightened } from './privacy.mjs';
 import { active, terminal, fault } from './runtime-helpers.mjs';
 
 export class RuntimeOverseerOpsMixin {
@@ -1129,6 +1129,7 @@ export class RuntimeOverseerOpsMixin {
     return {
       privacy: this.getPrivacy().settings,
       getPrivacy: () => this.getPrivacy().settings,
+      policySignal: this._privacyController.signal,
       extraSecrets: this.outboundSecrets(),
       onOutbound: entry => {
         if (!entry || typeof entry !== 'object') return;
@@ -1154,7 +1155,8 @@ export class RuntimeOverseerOpsMixin {
     if (taskId) return this._lastOutboundRequests?.get(taskId) || null;
     return this._lastOutboundRequest || null;
   }
-  updatePrivacy(patch = {}) {
+  async updatePrivacy(patch = {}) {
+    if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
     const current = this.getPrivacy().settings;
     const next = normalizePrivacySettings(patch, current);
     this.store.setLocalState('privacySettings', next);
@@ -1162,6 +1164,31 @@ export class RuntimeOverseerOpsMixin {
     const appliedPreset = appliedProfileKey && SECURITY_PROFILES[appliedProfileKey]?.permissionPreset;
     if (appliedPreset && PERMISSION_PRESETS[appliedPreset]) {
       this.updateGlobalPermissions([...PERMISSION_PRESETS[appliedPreset]]);
+    }
+    if (privacyPolicyTightened(current, next)) {
+      // Revoke the old policy before awaiting anything. Existing requests keep
+      // this signal through retries; new requests capture the new policy.
+      this._privacyController.abort();
+      this._privacyController = new AbortController();
+      const reason = 'Paused because privacy restrictions changed. Resume to use the new policy.';
+      this.autopilot?.pauseAll?.(reason);
+      for (const ctrl of this._bgSweepControllers) ctrl.abort();
+      for (const id of new Set([...this._sidecars.keys(), ...this._vizAborts.keys()])) this._abortTaskSidecars(id);
+      for (const parentId of this.crew.jobs.keys()) if (this.crew.record(parentId)?.status !== 'applying') this.crew.pause(parentId);
+      const runs = [...this.runs.values()].map(entry => entry.promise);
+      for (const id of this.runs.keys()) this.pause(id);
+      const subagentIds = new Set([...this._subagentSessions.keys(), ...[...this._subagentSpawns.values()].map(spawn => spawn.taskId)]);
+      const cleanup = [
+        Promise.allSettled(runs),
+        this.broker.browser.closeAllSessions(),
+        this.broker.daemons.closeAll(),
+        this.dreams?.pauseAll?.(reason),
+        ...(this.northStar?.listRuns?.() || []).filter(run => run.status === 'running').map(run => this.northStar.pauseRun(run.id, reason)),
+        ...[...subagentIds].map(id => this._cleanupTaskSubagents(id)),
+        ...[...new Set(this.providers.values())].map(provider => provider.closeAllSessions?.()),
+      ];
+      const results = await Promise.allSettled(cleanup);
+      if (results.some(result => result.status === 'rejected')) throw fault('PRIVACY_CLEANUP_INCOMPLETE', 'Privacy settings were applied, but some previous work did not stop cleanly. Stop the affected session before continuing.');
     }
     return { ...this.getPrivacy(), permissions: this.getGlobalPermissions() };
   }
@@ -1173,6 +1200,8 @@ export class RuntimeOverseerOpsMixin {
   }
   async burnSession({ includeTasks = false } = {}) {
     if (this.closed) throw fault('RUNTIME_CLOSED', 'Runtime is closed.');
+    this._privacyController.abort();
+    this._privacyController = new AbortController();
     this._burnEpoch += 1;
     this._lastOutboundRequest = null;
     this._lastOutboundRequests?.clear?.();

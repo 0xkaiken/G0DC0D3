@@ -108,6 +108,7 @@ export class Runtime {
     };
     this.runs = new Map();
     this.closed = false;
+    this._privacyController = new AbortController();
     this.sourceChanges = new SourceChanges(this);
     for (const task of this.store.listTaskSummaries()) if (active.has(task.status)) this.store.updateTask(task.id, current => { current.status = 'paused'; current.epoch += 1; current.blocker = { code: 'RESTART_RECONCILIATION', message: 'Interrupted runtime. Resume will reconcile pending operations.' }; current.todos = reconcileTodosForStatus(current.todos, 'paused'); return current; }, 'task.restarted', { previousStatus: task.status });
     fs.rm(join(dataDir, 'subagents'), { recursive: true, force: true }).catch(() => {});
@@ -979,7 +980,7 @@ export class Runtime {
     if (taskId && abortFn) {
       this._activeTurnAbort.set(taskId, abortFn);
     }
-    const { privacy, onOutbound, extraSecrets } = this.outboundOptions();
+    const { privacy, policySignal, onOutbound, extraSecrets } = this.outboundOptions();
     const getPrivacy = () => this.getPrivacy().settings;
     const getPermissionRules = () => {
       if (taskId) {
@@ -989,7 +990,7 @@ export class Runtime {
     };
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => { child.abort(); reject(fault('PROVIDER_TIMEOUT', `Provider exceeded ${timeoutMs} ms.`)); }, timeoutMs); });
     const safeOnDelta = onDelta ? (delta => { if (!child.signal.aborted) onDelta(delta); }) : undefined;
-    const turnPromise = Promise.resolve().then(() => provider.turn(context, { signal: child.signal, turnTimeoutMs: timeoutMs, privacy, getPrivacy, getPermissionRules, onOutbound, extraSecrets, ...(profile ? { requestProfile: profile } : {}), ...(safeOnDelta ? { onDelta: safeOnDelta } : {}) }));
+    const turnPromise = Promise.resolve().then(() => provider.turn(context, { signal: child.signal, policySignal, turnTimeoutMs: timeoutMs, privacy, getPrivacy, getPermissionRules, onOutbound, extraSecrets, ...(profile ? { requestProfile: profile } : {}), ...(safeOnDelta ? { onDelta: safeOnDelta } : {}) }));
     turnPromise.catch(() => {});
     try { return await Promise.race([turnPromise, stopped, timeout]); }
     finally {

@@ -174,7 +174,7 @@ test('[P1-1] MCP Airgap blocks outbound connections during both probe and tool e
     const baseUrl = await app.listen(0);
     try {
       await upsertMcpServer(app.runtime.store.dataDir, { name: 'http-airgap', command: 'node', args: [scriptPath] });
-      app.runtime.updatePrivacy({ localOnly: true });
+      await app.runtime.updatePrivacy({ localOnly: true });
       const res = await fetch(`${baseUrl}/api/mcp/servers/http-airgap/probe`, {
         method: 'POST',
         headers: { 'x-g0d-request': '1' },

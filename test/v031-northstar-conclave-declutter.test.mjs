@@ -344,7 +344,7 @@ test('v0.3.1 Debug Pass 2 regressions: Conclave refusal failover, qa-preview 400
       assert.equal(qaRes.status, 400);
 
       // 3. Ephemeral session blocks DELETE /api/skills/:name and Conclave XP persistence
-      app.runtime.updatePrivacy({ ephemeralSession: true });
+      await app.runtime.updatePrivacy({ ephemeralSession: true });
       const delSkillRes = await fetch(`${baseUrl}/api/skills/nonexistent-skill`, {
         method: 'DELETE',
         headers: { 'x-g0d-request': '1' },

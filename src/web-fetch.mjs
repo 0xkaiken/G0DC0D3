@@ -3,7 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import zlib from 'node:zlib';
-import { DEFAULT_PRIVACY_SETTINGS, checkTargetScope, environmentSecrets, redactOutboundText } from './privacy.mjs';
+import { DEFAULT_PRIVACY_SETTINGS, checkTargetScope, environmentSecrets, redactOutboundText, withPolicySignal } from './privacy.mjs';
 import { APP_VERSION } from './version.mjs';
 
 const MAX_REDIRECTS = 3;
@@ -310,7 +310,8 @@ function pinnedHttpGet(targetUrl, { headers, signal, maxBytes = MAX_RESPONSE_BYT
   });
 }
 
-export async function safeWebFetch({ url, maxChars = DEFAULT_MAX_CHARS } = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, signal, fetchImpl = fetch, lookup = dns.lookup } = {}) {
+export async function safeWebFetch({ url, maxChars = DEFAULT_MAX_CHARS } = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, signal, policySignal, fetchImpl = fetch, lookup = dns.lookup } = {}) {
+  signal = withPolicySignal(signal, policySignal);
   const boundedMax = Math.max(256, Math.min(HARD_MAX_CHARS, Number(maxChars) || DEFAULT_MAX_CHARS));
   if (privacy?.localOnly) {
     onOutbound?.({ providerId: 'web.fetch', host: String(url || '').slice(0, 120), protocol: 'http', zdrClass: 'web-fetch', zdrFlags: [], secretsRedacted: 0, blocked: true, reason: 'Blocked by Local-Only privacy mode.' });
@@ -452,7 +453,8 @@ export function parseDuckDuckGoHtml(html, limit = 6) {
   return results;
 }
 
-export async function safeWebSearch({ query, limit = 6 } = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, signal, extraSecrets = [], fetchImpl = fetch } = {}) {
+export async function safeWebSearch({ query, limit = 6 } = {}, { privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, signal, policySignal, extraSecrets = [], fetchImpl = fetch } = {}) {
+  signal = withPolicySignal(signal, policySignal);
   const q = String(query || '').trim();
   if (!q || q.length > 300) throw fault('INVALID_QUERY', 'Provide a search query between 1 and 300 characters.');
   const maxResults = Math.max(1, Math.min(10, Number(limit) || 6));

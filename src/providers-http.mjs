@@ -18,6 +18,7 @@ const isRefusalFinishReason = reason => /^(?:content_filter|safety|prohibited_co
 import {
   CLI_NO_TELEMETRY_ENV,
   DEFAULT_PRIVACY_SETTINGS,
+  withPolicySignal,
   applyZdrRequestPolicy,
   checkProviderPrivacyAllowed,
   environmentSecrets,
@@ -968,6 +969,7 @@ export class HttpProvider {
     });
   }
   async draft(messages, signal, draftLimit = 4096, parameters = {}, opts = {}) {
+    signal = withPolicySignal(signal, opts.policySignal);
     const bound = Math.min(this.maxOutputTokensCeiling || draftLimit, draftLimit);
     if (this.protocol === 'openai-chat') {
       return this.plainChat(
@@ -1203,6 +1205,7 @@ export class HttpProvider {
     return this.plainChat(effectiveChoice, injected.messages, signal, context.task.generation, { ...opts, ...(tools ? { tools, aliases } : {}), ...(reasoningEffort ? { reasoningEffort } : {}), ...(injected.rawPrefill ? { prefill: injected } : {}) });
   }
   async plainChat(choice, messages, signal, input = {}, opts = {}) {
+    signal = withPolicySignal(signal, opts.policySignal);
     if (this.closed) return { type: 'error', code: 'provider_configuration', message: 'Provider is closed.', retryable: false };
     const privacy = opts.privacy || DEFAULT_PRIVACY_SETTINGS;
     const gate = checkProviderPrivacyAllowed(choice, privacy);
@@ -1642,7 +1645,8 @@ export class HttpProvider {
     }
     return message.replace(/^\s*(?=diff --git )/, '').replace(/\r?\n```\s*$/, '').replace(/\n?$/, '\n');
   }
-  async turn(context,{signal,requestProfile,onDelta,turnTimeoutMs,privacy=DEFAULT_PRIVACY_SETTINGS,onOutbound,extraSecrets}={}) {
+  async turn(context,{signal,policySignal,requestProfile,onDelta,turnTimeoutMs,privacy=DEFAULT_PRIVACY_SETTINGS,onOutbound,extraSecrets}={}) {
+    signal = withPolicySignal(signal, policySignal);
     if(this.closed)return {type:'error',code:'provider_configuration',message:'Provider is closed.',retryable:false};
     if(signal?.aborted)throw signal.reason||Object.assign(new Error('Provider request cancelled'),{code:'cancelled'});
     const gate = checkProviderPrivacyAllowed(this, privacy);
@@ -2334,7 +2338,8 @@ export class HttpProvider {
     const finalJsonText = !calls.length && prefillMeta ? stitchPrefillIntoText(text, prefillMeta) : text;
     return calls.length?{type:'tool',calls:normalizeCalls(calls,aliases,tools),...(text?{text}:{}),...meta}:{type:'message',text:finalJsonText,finish:'done',...meta};
   }
-  async continueTurn(context, partialText, signal, { requestProfile, onDelta, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+  async continueTurn(context, partialText, signal, { policySignal, requestProfile, onDelta, turnTimeoutMs, privacy = DEFAULT_PRIVACY_SETTINGS, onOutbound, extraSecrets } = {}) {
+    signal = withPolicySignal(signal, policySignal);
     if (this.closed) return { type: 'error', code: 'provider_configuration', message: 'Provider is closed.', retryable: false };
     if (signal?.aborted) throw signal.reason || Object.assign(new Error('Provider request cancelled'), { code: 'cancelled' });
     const gate = checkProviderPrivacyAllowed(this, privacy);

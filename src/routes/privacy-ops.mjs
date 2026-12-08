@@ -102,7 +102,7 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
 
   if (req.method === 'GET' && url.pathname === '/api/privacy') { send(res, 200, runtime.getPrivacy()); return true; }
   if (req.method === 'PATCH' && url.pathname === '/api/privacy') {
-    const updated = runtime.updatePrivacy(await readBody(req));
+    const updated = await runtime.updatePrivacy(await readBody(req));
     if (updated?.settings?.ephemeralSession === true) {
       await runtime.dreams?.pauseAll?.('Paused automatically: Ephemeral / Burn Bag mode active.').catch?.(() => {});
     }

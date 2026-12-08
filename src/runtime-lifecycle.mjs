@@ -1294,6 +1294,7 @@ export class RuntimeLifecycleMixin {
   close() {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
+    this._privacyController.abort();
     this.cron?.stop();
     if (this._overwatchTimer) { clearInterval(this._overwatchTimer); this._overwatchTimer = null; }
     for (const ctrl of [...this._bgSweepControllers]) {

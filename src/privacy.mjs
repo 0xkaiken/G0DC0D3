@@ -79,6 +79,19 @@ export const DEFAULT_PRIVACY_SETTINGS = Object.freeze({
   scopeDeny: Object.freeze([]),
 });
 
+/** Keep an owner's policy revocation attached to retries and auxiliary calls. */
+export function withPolicySignal(signal, policySignal) {
+  return signal && policySignal ? AbortSignal.any([signal, policySignal]) : signal || policySignal;
+}
+
+export function privacyPolicyTightened(current, next) {
+  if (['localOnly', 'strictZdr', 'ephemeralSession', 'redactOutboundSecrets', 'zdrRouting'].some(key => next[key] === true && current[key] !== true)) return true;
+  if (next.scopeDeny.some(host => !current.scopeDeny.includes(host))) return true;
+  // Host wildcards make general subset comparison subtle. Any changed, nonempty
+  // allowlist revokes old grants; clearing it is an explicit relaxation.
+  return next.scopeAllow.length > 0 && JSON.stringify([...next.scopeAllow].sort()) !== JSON.stringify([...current.scopeAllow].sort());
+}
+
 function normalizeScopePatterns(raw, fieldName) {
   if (raw === undefined) return undefined;
   const list = typeof raw === 'string'
