@@ -31,6 +31,20 @@ async function fixture(t, contextMode = 'clean') {
   return { runtime, task, twin, autopilot, ap, seen, provider };
 }
 
+test('recall health distinguishes a failed read from an empty library and resets on Burn Bag', async t => {
+  const { runtime, task } = await fixture(t, 'unified');
+  const recall = runtime.memory.relevantForTask.bind(runtime.memory);
+  runtime.memory.relevantForTask = () => { throw new Error('synthetic private note text'); };
+  assert.deepEqual(runtime._memoriesForTask(task), []);
+  assert.deepEqual(runtime.memoryRecallStatus, { state: 'degraded', code: 'MEMORY_RECALL_UNAVAILABLE' });
+  assert.ok(!JSON.stringify(runtime.memoryRecallStatus).includes('private note'));
+  runtime.memory.relevantForTask = recall;
+  runtime._memoriesForTask(task);
+  assert.equal(runtime.memoryRecallStatus.state, 'healthy');
+  await runtime.burnSession();
+  assert.equal(runtime.memoryRecallStatus.state, 'not_checked');
+});
+
 for (const mode of ['clean', 'minimal', 'unified', 'full']) {
   test(`Autopilot respects the ${mode} memory mode when Twin is enabled`, async t => {
     const { autopilot, task, ap, seen } = await fixture(t, mode);

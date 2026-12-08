@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const exec = promisify(execFile);
-test('native credential migration preserves secrets on failure and removes legacy records after verified storage', { skip: process.platform !== 'darwin', timeout: 120000 }, async () => {
+test('native credential migration preserves secrets on failure and removes legacy records after verified storage', { skip: process.platform !== 'darwin', timeout: 240000 }, async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'g0d-keychain-test-'));
   try {
     const app = path.join(root, 'MigrationFixture.app');
@@ -20,7 +20,8 @@ test('native credential migration preserves secrets on failure and removes legac
     await fs.copyFile(process.execPath, bundledNode);
     await fs.chmod(bundledNode, 0o755);
     await fs.writeFile(path.join(resources, 'sealed.txt'), 'original');
-    await exec('xcrun', ['swiftc', '-swift-version', '5', '-module-cache-path', path.join(root, 'modules'), '-framework', 'Security', '-framework', 'IOKit', 'native/ProviderKeychain.swift', 'test/fixtures/provider-keychain-migration.swift', '-o', binary], { timeout: 90000 });
+    // Each fixture deliberately builds with a cold, disposable module cache.
+    await exec('xcrun', ['swiftc', '-swift-version', '5', '-module-cache-path', path.join(root, 'modules'), '-framework', 'Security', '-framework', 'IOKit', 'native/ProviderKeychain.swift', 'test/fixtures/provider-keychain-migration.swift', '-o', binary], { timeout: 180000 });
     await exec('codesign', ['--force', '--sign', '-', bundledNode]);
     await exec('codesign', ['--force', '--sign', '-', app]);
     const result = await exec(binary, [root, bundledNode]);

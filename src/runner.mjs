@@ -737,10 +737,10 @@ export async function runCommand(task, args = {}, options = {}) {
  * executable, sandbox arguments, private environment or network policy.
  * @param {any} task
  * @param {{command?: string, cwd?: string, timeoutMs?: number}} [args]
- * @param {{signal?: AbortSignal, onOutput?: Function, extraEnv?: Record<string, string>, maxTimeoutOverrideMs?: number, privacy?: any, readFiles?: string[], processEnv?: Record<string, string>, allowLoopback?: boolean, authenticateGh?: boolean, readOnly?: boolean}} [options]
+ * @param {{signal?: AbortSignal, input?: string, onOutput?: Function, extraEnv?: Record<string, string>, maxTimeoutOverrideMs?: number, privacy?: any, readFiles?: string[], processEnv?: Record<string, string>, allowLoopback?: boolean, authenticateGh?: boolean, readOnly?: boolean}} [options]
  * @param {(executable: string, args: string[], options: any) => Promise<any>} [run]
  */
-export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = {}, { signal, onOutput, extraEnv = null, maxTimeoutOverrideMs = null, privacy = null, readFiles = [], processEnv = null, allowLoopback = false, authenticateGh = true, readOnly = false } = {}, run = spawnBounded) {
+export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = {}, { signal, input, onOutput, extraEnv = null, maxTimeoutOverrideMs = null, privacy = null, readFiles = [], processEnv = null, allowLoopback = false, authenticateGh = true, readOnly = false } = {}, run = spawnBounded) {
   const effectiveMaxTimeoutMs = Number.isInteger(maxTimeoutOverrideMs) && maxTimeoutOverrideMs >= RUNNER_LIMITS.maxTimeoutMs && maxTimeoutOverrideMs <= 3_600_000
     ? maxTimeoutOverrideMs
     : RUNNER_LIMITS.maxTimeoutMs;
@@ -983,7 +983,7 @@ export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = 
       if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
       const runArgs = bwrapCommandArgs({ ...common, command: sandboxCommand });
       const effectiveRunTimeout = maxTimeoutOverrideMs ? Math.min(timeoutMs ?? grant.timeoutMs, effectiveMaxTimeoutMs) : Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs);
-      const result = await run(bwrap, runArgs, { cwd: directory, env, timeoutMs: effectiveRunTimeout, signal, onOutput, sampleDescendants: false });
+      const result = await run(bwrap, runArgs, { cwd: directory, env, input, timeoutMs: effectiveRunTimeout, signal, onOutput, sampleDescendants: false });
       return { ...result, executionBoundary: executionBoundaryForPlatform('linux', { readOnly: workspaceReadOnly }), network: effectiveNetwork, networkMode: networkPolicy.mode, lifecycleBoundary: 'linux-pid-namespace-die-with-parent' };
       } finally {
         for (const ph of heldPlaceholders) {
@@ -1019,7 +1019,7 @@ export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = 
     }
     if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
     const effectiveRunTimeout = maxTimeoutOverrideMs ? Math.min(timeoutMs ?? grant.timeoutMs, effectiveMaxTimeoutMs) : Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs);
-    const result = await run('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], { cwd: directory, env, timeoutMs: effectiveRunTimeout, signal, onOutput });
+    const result = await run('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], { cwd: directory, env, input, timeoutMs: effectiveRunTimeout, signal, onOutput });
     return { ...result, executionBoundary: executionBoundaryForPlatform('darwin', { readOnly: workspaceReadOnly }), network: effectiveNetwork, networkMode: networkPolicy.mode, lifecycleBoundary: 'experimental-foreground-best-effort-descendant-cleanup' };
   } finally {
     await proxy?.close();

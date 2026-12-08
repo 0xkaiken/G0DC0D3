@@ -2500,9 +2500,11 @@ function renderMcpRegistry() {
         <div class="mcp-server-info">
           <strong>${escapeHTML(s.name)}</strong>
           <code>${escapeHTML([s.command, ...(s.args || [])].join(' '))}</code>
+          <small>${escapeHTML(s.needsCredentials ? 'Credentials unavailable — reconnect this server.' : s.credentialStorage === 'session' ? 'Credentials last until app close or Burn Bag. Reconnect after restart.' : s.credentialStorage === 'legacy-file' ? 'Legacy credentials remain in the config file. Enable OS credential storage to migrate them.' : s.credentialStorage === 'keychain' ? 'Credentials stored in the OS credential store.' : 'No saved credentials.')}</small>
         </div>
         <div class="mcp-server-actions">
           <button type="button" class="button button-quiet" data-mcp-probe="${escapeHTML(s.name)}" ${mcpBusy ? 'disabled' : ''}>Test</button>
+          ${s.envKeys?.length ? `<button type="button" class="button button-quiet" data-mcp-reconnect="${escapeHTML(s.name)}" ${mcpBusy ? 'disabled' : ''}>Reconnect</button>` : ''}
           <button type="button" class="button button-quiet" data-mcp-toggle="${escapeHTML(s.name)}" data-mcp-enabled="${s.enabled !== false ? '1' : '0'}" ${mcpBusy ? 'disabled' : ''}>${s.enabled !== false ? 'Disable' : 'Enable'}</button>
           <button type="button" class="button button-quiet" data-mcp-delete="${escapeHTML(s.name)}" ${mcpBusy ? 'disabled' : ''}>Remove</button>
         </div>
@@ -2543,14 +2545,26 @@ async function hydrateG0dCliStatus() {
 $('#mcp-registry-section')?.addEventListener('click', async (event) => {
   const installId = event.target.closest('[data-mcp-install]')?.dataset.mcpInstall;
   const probeName = event.target.closest('[data-mcp-probe]')?.dataset.mcpProbe;
+  const reconnectName = event.target.closest('[data-mcp-reconnect]')?.dataset.mcpReconnect;
   const toggleBtn = event.target.closest('[data-mcp-toggle]');
   const delName = event.target.closest('[data-mcp-delete]')?.dataset.mcpDelete;
   const discoverBtn = event.target.closest('#mcp-discover-btn');
   const installCliBtn = event.target.closest('#cli-install-g0d-btn');
-  if (!installId && !probeName && !toggleBtn && !delName && !discoverBtn && !installCliBtn) return;
+  if (!installId && !probeName && !reconnectName && !toggleBtn && !delName && !discoverBtn && !installCliBtn) return;
   if (mcpBusy) return;
   const fb = $('#mcp-feedback');
   let customPayload = null;
+  if (reconnectName) {
+    const server = mcpRegistryData?.servers?.find(s => s.name === reconnectName);
+    if (!server?.envKeys?.length) return;
+    const env = {};
+    for (const key of server.envKeys) {
+      const value = window.prompt(`Reconnect ${server.name}: enter ${key}`, '');
+      if (value === null || !value.trim()) return;
+      env[key] = value.trim();
+    }
+    customPayload = { env };
+  }
   if (installId && mcpRegistryData?.catalog) {
     const entry = mcpRegistryData.catalog.find(c => c.id === installId);
     if (entry && Array.isArray(entry.envKeys) && entry.envKeys.length) {
@@ -2585,6 +2599,11 @@ $('#mcp-registry-section')?.addEventListener('click', async (event) => {
       if (mcpRegistryData && Array.isArray(res.servers)) mcpRegistryData.servers = res.servers;
       if (fb) fb.textContent = `Connected MCP server "${installId}".`;
       toast(`Connected ${installId} MCP server.`);
+    } else if (reconnectName) {
+      const res = await api(`/api/mcp/servers/${encodeURIComponent(reconnectName)}`, { method: 'PATCH', body: JSON.stringify(customPayload) });
+      if (mcpRegistryData && Array.isArray(res.servers)) mcpRegistryData.servers = res.servers;
+      if (fb) fb.textContent = `Reconnected MCP server "${reconnectName}".`;
+      toast(`Reconnected ${reconnectName} MCP server.`);
     } else if (probeName) {
       if (fb) fb.textContent = `Probing "${probeName}" via stdio JSON-RPC…`;
       const res = await api(`/api/mcp/servers/${encodeURIComponent(probeName)}/probe`, { method: 'POST', body: '{}' });

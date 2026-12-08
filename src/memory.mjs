@@ -446,6 +446,13 @@ export class MemoryStore {
         `SELECT ${MEM_SELECT_COLS} FROM memories WHERE scope = ? AND lower(title) = lower(?) AND valid_until IS NULL`
       ).get(cleanScope, cleanTitle);
 
+      // Pins and mutes are owner decisions. Automatic capture and agent saves
+      // must not silently replace their content through the same-title upsert.
+      // Owner management explicitly bypasses admission and can still edit them.
+      if (checkAdmission && existing && protectedIds.has(existing.id)) {
+        throw error('MEMORY_PROTECTED', 'This memory is pinned or muted by the owner. Edit it in Settings → Memory & Data.');
+      }
+
       const id = existing ? existing.id : randomUUID();
       const createdAt = existing ? existing.created_at : now;
       const tagsJson = JSON.stringify(cleanTags);
@@ -993,9 +1000,13 @@ export class MemoryStore {
     const nextTags = patch.tags !== undefined
       ? normalizeTags(normalizeTags(patch.tags).map(t => redactOutboundText(t, secrets).text))
       : existing.tags;
-    const poisonVerdict = detectMemoryPoisoning(nextTitle, `${nextContent}\n${nextTags.join(' ')}`);
-    if (poisonVerdict.blocked) {
-      throw Object.assign(error('MEMORY_ADMISSION_BLOCKED', poisonVerdict.reason), { status: 400 });
+    // Owner controls must remain usable for notes admitted by the owner. Only
+    // new content crosses the admission boundary; pinning/muting is not content.
+    if (nextTitle !== existing.title || nextContent !== existing.content || JSON.stringify(nextTags) !== JSON.stringify(existing.tags)) {
+      const poisonVerdict = detectMemoryPoisoning(nextTitle, `${nextContent}\n${nextTags.join(' ')}`);
+      if (poisonVerdict.blocked) {
+        throw Object.assign(error('MEMORY_ADMISSION_BLOCKED', poisonVerdict.reason), { status: 400 });
+      }
     }
     let nextImportance = patch.importance !== undefined
       ? normalizeImportance(patch.importance, nextKind)
@@ -1062,25 +1073,47 @@ export class MemoryStore {
     return { action, affected, policy: nextPolicy };
   }
 
-  getOverview({ query = '', scope = null, kind = null, status = 'all', limit = 100 } = {}) {
+  getOverview({ query = '', scope = null, kind = null, status = 'all', limit = 100, offset = 0 } = {}) {
     const policy = this.getControlPolicy();
     const mutedSet = new Set(policy.mutedIds);
     const pinnedSet = new Set(policy.pinnedIds);
-    const allActive = this.listMemories({ limit: 500 }).memories.map(m => ({
-      ...m,
-      muted: mutedSet.has(m.id),
-      pinned: pinnedSet.has(m.id),
-    }));
-
+    const cap = Number.isFinite(Number(limit)) ? Math.max(1, Math.min(100, Math.trunc(Number(limit)) || 100)) : 100;
+    const start = Number.isSafeInteger(Number(offset)) ? Math.max(0, Number(offset)) : 0;
+    const ql = String(query || '').trim().toLowerCase();
+    const memories = [];
+    const injectable = [];
     const byKind = { preference: 0, convention: 0, decision: 0, fact: 0, episode: 0 };
     const scopeCounts = new Map();
-    let mutedCount = 0;
-    let pinnedCount = 0;
-    for (const m of allActive) {
+    let total = 0, mutedCount = 0, pinnedCount = 0, matchingCount = 0;
+    // Visit the whole library, retaining only one bounded UI page and eight
+    // preview notes. Filtering after a fixed candidate cap hid older notes from
+    // their owner even though automatic recall could still retrieve them.
+    const rows = this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE valid_until IS NULL
+      ORDER BY (CASE WHEN id IN (SELECT value FROM json_each(?)) THEN 0 ELSE 1 END), updated_at DESC, id ASC`
+    ).iterate(JSON.stringify(policy.pinnedIds));
+    for (const row of rows) {
+      const m = { ...hydrateRow(row), muted: mutedSet.has(row.id), pinned: pinnedSet.has(row.id) };
+      total++;
       if (Object.hasOwn(byKind, m.kind)) byKind[m.kind]++;
       scopeCounts.set(m.scope, (scopeCounts.get(m.scope) || 0) + 1);
       if (m.muted) mutedCount++;
       if (m.pinned) pinnedCount++;
+
+      // Library-format example, not a task-specific dispatch preview.
+      if (!m.muted && (!scope || scope === 'all' || m.scope === scope || m.scope === 'global')) {
+        injectable.push(m);
+        injectable.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.importance - a.importance));
+        if (injectable.length > 8) injectable.pop();
+      }
+      if (scope && scope !== 'all' && m.scope !== scope) continue;
+      if (kind && kind !== 'all' && m.kind !== kind) continue;
+      if (status === 'pinned' && !m.pinned) continue;
+      if (status === 'muted' && !m.muted) continue;
+      if (status === 'active' && m.muted) continue;
+      if (ql && !m.title.toLowerCase().includes(ql) && !m.content.toLowerCase().includes(ql)
+        && !(m.tags || []).some(t => t.toLowerCase().includes(ql))) continue;
+      if (matchingCount >= start && memories.length < cap) memories.push(m);
+      matchingCount++;
     }
 
     const scopes = [...scopeCounts.entries()]
@@ -1091,11 +1124,6 @@ export class MemoryStore {
         count,
       }));
 
-    // Library-format example, not a task-specific dispatch preview.
-    const injectable = allActive
-      .filter(m => !m.muted && (!scope || scope === 'all' || m.scope === scope || m.scope === 'global'))
-      .sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.importance - a.importance))
-      .slice(0, 8);
     const promptLines = injectable.map(m =>
       `- [${m.kind}${m.pinned ? ' · pinned' : ''}] ${m.title}: ${m.content.slice(0, 240)}`
     );
@@ -1104,28 +1132,15 @@ export class MemoryStore {
       : '(No active memories in this preview.)';
     const estimatedTokens = Math.ceil(promptBlock.length / 4);
 
-    // Filter visible list for UI
-    let filtered = allActive;
-    if (scope && scope !== 'all') filtered = filtered.filter(m => m.scope === scope);
-    if (kind && kind !== 'all') filtered = filtered.filter(m => m.kind === kind);
-    if (status === 'pinned') filtered = filtered.filter(m => m.pinned);
-    else if (status === 'muted') filtered = filtered.filter(m => m.muted);
-    else if (status === 'active') filtered = filtered.filter(m => !m.muted);
-    if (query && query.trim()) {
-      const ql = query.trim().toLowerCase();
-      filtered = filtered.filter(m =>
-        m.title.toLowerCase().includes(ql)
-        || m.content.toLowerCase().includes(ql)
-        || (m.tags || []).some(t => t.toLowerCase().includes(ql))
-      );
-    }
-    filtered.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
-
     return {
-      memories: filtered.slice(0, limit),
+      memories,
+      matchingCount,
+      offset: start,
+      limit: cap,
+      nextOffset: start + memories.length < matchingCount ? start + memories.length : null,
       stats: {
-        total: allActive.length,
-        activeCount: allActive.length - mutedCount,
+        total,
+        activeCount: total - mutedCount,
         mutedCount,
         pinnedCount,
         byKind,
@@ -1139,7 +1154,10 @@ export class MemoryStore {
   }
 
   exportMemories({ format = 'json' } = {}) {
-    const all = this.listMemories({ limit: 1000 }).memories;
+    // An explicit owner export is complete; UI/agent result limits do not apply.
+    const all = this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories WHERE valid_until IS NULL
+      ORDER BY (CASE WHEN scope = 'global' THEN 0 ELSE 1 END), scope ASC, updated_at DESC, id ASC`
+    ).all().map(hydrateRow);
     const policy = this.getControlPolicy();
     if (format === 'md' || format === 'markdown') {
       return {

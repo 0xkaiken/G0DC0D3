@@ -320,8 +320,16 @@ export class Runtime {
       : mode === 'full'
         ? { limit: 24, maxChars: 10000, includeEpisodes: true }
         : { limit: 8, maxChars: 2400, includeEpisodes: false };
-    try { return this.memory.relevantForTask(task, { ...limits, trackAccess }); }
-    catch { return []; }
+    try {
+      const memories = this.memory.relevantForTask(task, { ...limits, trackAccess });
+      this.memoryRecallStatus = { state: 'healthy' };
+      return memories;
+    } catch {
+      // Health is content-free. Never expose a database error containing note
+      // text, or represent a failed recall as evidence of an empty library.
+      this.memoryRecallStatus = { state: 'degraded', code: 'MEMORY_RECALL_UNAVAILABLE' };
+      return [];
+    }
   }
   _unifiedContextForTask(task) {
     if (!task || task.fixtureId || task.crewMember) return null;

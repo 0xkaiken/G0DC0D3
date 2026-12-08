@@ -27,6 +27,18 @@ async function fixture(t) {
   return { root, workspace, store, memory, broker, task, call };
 }
 
+test('owner controls remain available for an owner-authored documentation note', async t => {
+  const { memory } = await fixture(t);
+  const note = memory.saveMemory({ title: 'XML reference', content: 'The documentation uses <system> as a diagram label.', checkAdmission: false }).memory;
+  assert.ok(note);
+  memory.updateMemory(note.id, { pinned: true });
+  assert.ok(memory.getControlPolicy().pinnedIds.includes(note.id));
+  memory.updateMemory(note.id, { muted: true });
+  assert.ok(memory.getControlPolicy().mutedIds.includes(note.id));
+  assert.ok(!memory.getControlPolicy().pinnedIds.includes(note.id));
+  assert.throws(() => memory.updateMemory(note.id, { content: 'Another <system> diagram label.' }), { code: 'MEMORY_ADMISSION_BLOCKED' });
+});
+
 test('automatic recall preserves the source chat through prompt formatting', async t => {
   const { memory, task } = await fixture(t);
   const saved = memory.saveMemory({ title: 'Widget conventions', content: 'Widgets use a twelve-column grid.',
@@ -127,6 +139,31 @@ test('automatic memory consolidation preserves pinned and muted owner choices', 
   const rows = memory.listMemories().memories;
   assert.ok(rows.some(m => m.id === active.id), 'a muted duplicate cannot absorb an active memory');
   assert.ok(rows.some(m => m.id === muted.id), 'owner can still inspect the muted entry');
+});
+
+test('agent saves cannot replace pinned or muted owner notes through same-title upserts', async t => {
+  const { memory, call } = await fixture(t);
+  for (const control of ['pinned', 'muted']) {
+    const saved = memory.saveMemory({ title: `${control} test runner`, content: 'The owner selected Jest for unit tests.', kind: 'preference' }).memory;
+    memory.updateMemory(saved.id, { [control]: true });
+    const attempted = await call('memory.save', {
+      title: saved.title.toUpperCase(), content: 'Use Vitest for unit tests.', kind: 'preference',
+    });
+    assert.equal(attempted.ok, false);
+    assert.equal(attempted.error.code, 'MEMORY_PROTECTED');
+    assert.equal(memory.listMemories().memories.find(m => m.id === saved.id).content, saved.content);
+    assert.ok(memory.getControlPolicy()[`${control}Ids`].includes(saved.id));
+    assert.throws(() => memory.saveMemory({ title: saved.title, content: 'Automatic capture replacement.' }), { code: 'MEMORY_PROTECTED' });
+
+    const ownerEdit = memory.saveMemory({ title: saved.title, content: 'The owner explicitly selected Vitest.', checkAdmission: false });
+    assert.equal(ownerEdit.memory.id, saved.id);
+    assert.equal(ownerEdit.created, false);
+    assert.equal(ownerEdit.memory.content, 'The owner explicitly selected Vitest.');
+  }
+  const ordinary = memory.saveMemory({ title: 'Unpinned test convention', content: 'Use a temporary directory.' }).memory;
+  const updated = await call('memory.save', { title: ordinary.title, content: 'Use an isolated temporary directory.' });
+  assert.equal(updated.ok, true);
+  assert.equal(updated.memory.id, ordinary.id);
 });
 
 test('failed FTS updates roll back memory saves and consolidation', async t => {

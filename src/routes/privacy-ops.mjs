@@ -232,12 +232,14 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
     const scope = url.searchParams.get('scope') || null;
     const kind = url.searchParams.get('kind') || null;
     const status = url.searchParams.get('status') || 'all';
-    const ov = runtime.memory.getOverview({ query: q, scope, kind, status });
+    const offset = Number(url.searchParams.get('offset') || 0);
+    const ov = runtime.memory.getOverview({ query: q, scope, kind, status, offset });
     const tasks = runtime.store?.listTaskSummaries?.() || [];
     const twinSamples = runtime.twin?.getState?.()?.profile?.sampleCount || 0;
     const dreamsCount = runtime.dreams?.summary?.()?.total || 0;
     send(res, 200, {
       ...ov,
+      recallStatus: runtime.memoryRecallStatus || { state: 'not_checked' },
       dataVault: {
         memoriesCount: ov.stats.total,
         tasksCount: tasks.length,

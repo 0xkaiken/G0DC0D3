@@ -111,7 +111,7 @@ test('worktree preview matches redacted ZDR request; local-only blocks build and
   await app.runtime.updatePrivacy({ localOnly: true });
   const blocked = await api(`/api/worktrees/${tree.id}/build`, request);
   assert.equal(blocked.status, 400);
-  assert.match(blocked.error, /local.only/i);
+  assert.match(blocked.error, /local endpoints only/i);
   assert.equal(calls, 1);
 });
 

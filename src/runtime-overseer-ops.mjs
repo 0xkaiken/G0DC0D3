@@ -1208,6 +1208,7 @@ export class RuntimeOverseerOpsMixin {
     this._privacyController.abort();
     this._privacyController = new AbortController();
     this._burnEpoch += 1;
+    this.memoryRecallStatus = { state: 'not_checked' };
     this._lastOutboundRequest = null;
     this._lastOutboundRequests?.clear?.();
     clearWidgetDataCache();
@@ -1302,6 +1303,7 @@ export class RuntimeOverseerOpsMixin {
     }
     clearWidgetDataCache();
     await attempt('local engine', () => this._onBurnSession?.({ includeTasks }));
+    await attempt('MCP session credentials', () => this.broker.mcpRegistry.clearTransient());
     return {
       burned: failures.length === 0,
       partial: failures.length > 0,

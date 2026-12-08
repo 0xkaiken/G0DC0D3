@@ -1,13 +1,15 @@
 import { regexSearch } from './regex-search.mjs';
 import { TOOLS, validateTool } from './tool-schema.mjs';
 import { runCommand, validateExecution, validateChecks } from './runner.mjs';
+import { applyFileEffect } from './file-effects.mjs';
 import { gitDiff, gitLog, gitCommit, hasGit } from './git.mjs';
 import { queryWorkspaceSymbols } from './symbols.mjs';
 import { MemoryStore } from './memory.mjs';
 import { safeWebFetch, safeWebSearch } from './web-fetch.mjs';
 import { BrowserPool } from './browser-env.mjs';
 import { ProcessDaemonPool } from './process-daemons.mjs';
-import { loadMcpServers, probeMcpServer, callMcpServerTool } from './mcp-registry.mjs';
+import { probeMcpServer, callMcpServerTool } from './mcp-registry.mjs';
+import { createMcpRegistry } from './mcp-credentials.mjs';
 import {
   resolveTaskTargetRoot,
   parseExtraDirRef,
@@ -624,7 +626,7 @@ export function applyPatchText(text, args = {}) {
 }
 
 export class Broker {
-  constructor({ store, evaluator, faultInjector, memory, browser, daemons }) {
+  constructor({ store, evaluator, faultInjector, memory, browser, daemons, mcpRegistry }) {
     this.store = store;
     this.evaluator = evaluator;
     this.faultInjector = faultInjector;
@@ -633,9 +635,11 @@ export class Broker {
     this.daemons = daemons || new ProcessDaemonPool();
     this.readImageObs = new Map();
     this.locks = new Map();
+    this.mcpRegistry = mcpRegistry || createMcpRegistry(store?.dataDir);
   }
   async close() {
     this.readImageObs.clear();
+    await this.mcpRegistry.clearTransient();
     await Promise.all([this.browser.closeAll(), this.daemons.closeAll()]);
   }
   peekReadImages(taskId) {
@@ -852,7 +856,7 @@ export class Broker {
     if (call.name === 'mcp.list') {
       const dataDir = this.store?.dataDir;
       if (!dataDir) return { ok: true, servers: [] };
-      const map = await loadMcpServers(dataDir);
+      const map = await this.mcpRegistry.load();
       const enabled = Object.values(map).filter(s => s && s.enabled !== false && (!call.args?.server || s.name === call.args.server));
       const servers = [];
       for (const srv of enabled) {
@@ -909,11 +913,7 @@ export class Broker {
       try {
         if (!isEphemeral && shot?.buffer && shot.buffer.byteLength > 0 && this.store?.dataDir) {
           const artScope = await resolveTaskTargetRoot(task, '@artifacts/browser-screenshot.png', { writing: true, dataDir: this.store.dataDir });
-          const artTarget = await scopedPath(artScope.root, artScope.relPath, { writing: true });
-          await fs.mkdir(path.dirname(artTarget), { recursive: true });
-          const tmpTarget = `${artTarget}.${randomUUID()}.tmp`;
-          await fs.writeFile(tmpTarget, shot.buffer, { flag: 'wx' });
-          await fs.rename(tmpTarget, artTarget);
+          await applyFileEffect(artScope, { op: 'write', data: shot.buffer.toString('base64') }, { signal });
           artifactPath = '@artifacts/browser-screenshot.png';
         }
       } catch {}
@@ -1097,28 +1097,16 @@ export class Broker {
         // attempted yet. Persist the intended hashes before preparing the file.
         this.store.putOperation(operation);
         this.assertCurrent(taskId, epoch, signal);
-        await fs.mkdir(path.dirname(target), { recursive: true });
-        const temporary = path.join(path.dirname(target), `.g0d-write-${randomUUID()}`);
-        try {
-          const handle = await fs.open(temporary, 'wx', previousMode);
-          try { await handle.writeFile(content); await handle.chmod(previousMode); await handle.sync(); } finally { await handle.close(); }
-          this.assertCurrent(taskId, epoch, signal);
-          const recheckScope = await resolveTaskTargetRoot(this.store.requireTask(taskId), call.args.path, { writing: true, dataDir: this.store?.dataDir });
-          const beforeWrite = await scopedPath(recheckScope.root, recheckScope.relPath, { writing: true, withStat: true });
-          const immediatelyBefore = await readBoundedFile(target, MAX_TEXT_FILE_BYTES, 'READ_LIMIT', { expectedIdentity: beforeWrite.stat }).catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
-          if ((immediatelyBefore === null ? null : sha256(immediatelyBefore)) !== preHash) throw error('PREIMAGE_MISMATCH', 'File changed during write preparation.');
-          this.assertCurrent(taskId, epoch, signal);
-          // Invalidate before the possible effect, not after the whole model
-          // response: pause or process death can interrupt a multi-write batch.
-          if (this.store.requireTask(taskId).verification) this.store.updateTask(taskId, current => { current.verification = null; return current; });
-          operation.status = 'dispatching';
-          this.store.putOperation(operation);
-          await fs.rename(temporary, target);
-          operation.effectObserved = true;
-          if (this.faultInjector) await this.faultInjector('after_effect', { taskId, operation });
-          const diagnostics = await checkSyntaxDiagnostics(call.args.path, target, content).catch(() => null);
-          result = { ok: true, path: call.args.path, sha256: operation.postHash, bytes: Buffer.byteLength(content), ...(diagnostics?.length ? { diagnostics } : {}) };
-        } finally { await fs.unlink(temporary).catch(() => {}); }
+        const recheckScope = await resolveTaskTargetRoot(this.store.requireTask(taskId), call.args.path, { writing: true, dataDir: this.store?.dataDir });
+        this.assertCurrent(taskId, epoch, signal);
+        if (this.store.requireTask(taskId).verification) this.store.updateTask(taskId, current => { current.verification = null; return current; });
+        operation.status = 'dispatching';
+        this.store.putOperation(operation);
+        await applyFileEffect(recheckScope, { op: 'write', data: Buffer.from(content).toString('base64'), mode: previousMode, expectedHash: preHash }, { signal });
+        operation.effectObserved = true;
+        if (this.faultInjector) await this.faultInjector('after_effect', { taskId, operation });
+        const diagnostics = await checkSyntaxDiagnostics(call.args.path, target, content).catch(() => null);
+        result = { ok: true, path: call.args.path, sha256: operation.postHash, bytes: Buffer.byteLength(content), ...(diagnostics?.length ? { diagnostics } : {}) };
       } else if (call.name === 'repo.delete') {
         const targetScope = await resolveTaskTargetRoot(task, call.args.path, { writing: true, dataDir: this.store?.dataDir });
         const inspected = await scopedPath(targetScope.root, targetScope.relPath, { withStat: true });
@@ -1138,7 +1126,7 @@ export class Broker {
         if (this.store.requireTask(taskId).verification) this.store.updateTask(taskId, current => { current.verification = null; return current; });
         operation.status = 'dispatching';
         this.store.putOperation(operation);
-        await fs.unlink(beforeDelete.target);
+        await applyFileEffect(recheckScope, { op: 'delete', expectedHash: preHash }, { signal });
         operation.effectObserved = true;
         if (this.faultInjector) await this.faultInjector('after_effect', { taskId, operation });
         result = { ok: true, path: call.args.path, deleted: true, sha256: preHash };
@@ -1170,7 +1158,6 @@ export class Broker {
         operation.bytes = previous.length;
         this.store.putOperation(operation);
         this.assertCurrent(taskId, epoch, signal);
-        await fs.mkdir(path.dirname(dst.target), { recursive: true });
         const latestTask = this.store.requireTask(taskId);
         const recheckFrom = await resolveTaskTargetRoot(latestTask, call.args.from, { writing: true, dataDir: this.store?.dataDir });
         const recheckTo = await resolveTaskTargetRoot(latestTask, call.args.to, { writing: true, dataDir: this.store?.dataDir });
@@ -1189,7 +1176,7 @@ export class Broker {
         if (this.store.requireTask(taskId).verification) this.store.updateTask(taskId, current => { current.verification = null; return current; });
         operation.status = 'dispatching';
         this.store.putOperation(operation);
-        await fs.rename(srcBefore.target, dstBefore.target);
+        await applyFileEffect(recheckFrom, { op: 'move', to: recheckTo.relPath, expectedHash: preHash }, { signal });
         operation.effectObserved = true;
         if (this.faultInjector) await this.faultInjector('after_effect', { taskId, operation });
         result = { ok: true, from: call.args.from, to: call.args.to, sha256: preHash, bytes: previous.length };
@@ -1216,11 +1203,12 @@ export class Broker {
       } else if (call.name === 'mcp.call') {
         this.assertCurrent(taskId, epoch, signal);
         const dataDir = this.store?.dataDir;
-        const map = dataDir ? await loadMcpServers(dataDir) : Object.create(null);
+        const map = dataDir ? await this.mcpRegistry.load() : Object.create(null);
         const srv = map[call.args.server];
         if (!srv || srv.enabled === false) {
           throw error('MCP_NOT_FOUND', `No enabled MCP server named "${call.args.server}" is configured in Settings -> Tools.`);
         }
+        if (srv.needsCredentials) throw error('MCP_CREDENTIALS_UNAVAILABLE', 'Reconnect this MCP server in Settings to restore its credentials.');
         operation.status = 'dispatching';
         this.store.putOperation(operation);
         const callRes = await callMcpServerTool(srv, call.args.tool, call.args.arguments || {}, {
@@ -1377,26 +1365,17 @@ export class Broker {
                 throw error('RENDER_EMPTY', 'Chromium returned an empty PNG screenshot.');
               }
 
-              const writeAtomicBuffer = async (targetFile, buf) => {
-                await fs.mkdir(path.dirname(targetFile), { recursive: true });
-                const tmpFile = path.join(path.dirname(targetFile), `.g0d-write-${randomUUID()}`);
-                try {
-                  await fs.writeFile(tmpFile, buf, { flag: 'wx' });
-                  await fs.rename(tmpFile, targetFile);
-                } catch (err) {
-                  await fs.unlink(tmpFile).catch(() => {});
-                  throw err;
-                }
-              };
-
               let wroteWorkspace = false;
+              operation.status = 'dispatching';
+              this.store.putOperation(operation);
+              if (freshTask.verification) this.store.updateTask(taskId, cur => { cur.verification = null; return cur; });
               let pdfPath = null;
               let pdfBytes = null;
               let pdfPages = null;
               if (wantPdf && rendered.pdfBuffer && rendered.pdfBuffer.byteLength > 0 && pdfRelRequested) {
                 const pdfTargetScope = await resolveTaskTargetRoot(freshTask, pdfRelRequested, { writing: true, dataDir: this.store?.dataDir });
-                const pdfTarget = await scopedPath(pdfTargetScope.root, pdfTargetScope.relPath, { writing: true });
-                await writeAtomicBuffer(pdfTarget, rendered.pdfBuffer);
+                await applyFileEffect(pdfTargetScope, { op: 'write', data: rendered.pdfBuffer.toString('base64') }, { signal });
+                operation.effectObserved = true;
                 const cleanPdfRel = pdfTargetScope.relPath.replace(/^(?:\.\/)+/, '');
                 pdfPath = pdfTargetScope.isArtifacts ? `@artifacts/${cleanPdfRel}` : (pdfTargetScope.isExtra ? `@extra/${pdfTargetScope.grant.alias}/${cleanPdfRel}` : cleanPdfRel);
                 if (!pdfTargetScope.isArtifacts && !pdfTargetScope.isExtra) wroteWorkspace = true;
@@ -1409,8 +1388,8 @@ export class Broker {
               let visualAttached = false;
               if (rendered.pngBuffer && rendered.pngBuffer.byteLength > 0) {
                 const pngTargetScope = await resolveTaskTargetRoot(freshTask, pngRelRequested, { writing: true, dataDir: this.store?.dataDir });
-                const pngTarget = await scopedPath(pngTargetScope.root, pngTargetScope.relPath, { writing: true });
-                await writeAtomicBuffer(pngTarget, rendered.pngBuffer);
+                await applyFileEffect(pngTargetScope, { op: 'write', data: rendered.pngBuffer.toString('base64') }, { signal });
+                operation.effectObserved = true;
                 const cleanPngRel = pngTargetScope.relPath.replace(/^(?:\.\/)+/, '');
                 previewPath = pngTargetScope.isArtifacts ? `@artifacts/${cleanPngRel}` : (pngTargetScope.isExtra ? `@extra/${pngTargetScope.grant.alias}/${cleanPngRel}` : cleanPngRel);
                 if (!pngTargetScope.isArtifacts && !pngTargetScope.isExtra) wroteWorkspace = true;
@@ -1577,7 +1556,7 @@ export class Broker {
       return result;
     } catch (cause) {
       const preDispatchFailure = ['EXECUTION_DENIED', 'ISOLATION_UNAVAILABLE', 'INVALID_EXECUTION', 'INVALID_TOOL', 'PATH_DENIED', 'ENOENT', 'ENOTDIR', 'SYMLINK_DENIED', 'GH_BINARY_UNAVAILABLE', 'WORKSPACE_CHANGED', 'WORKSPACE_READ_ONLY', 'WORKSPACE_IDENTITY_CHANGED', 'EXTRA_DIR_REVOKED', 'EXTRA_DIR_UNAVAILABLE', 'PROTECTED_DIRECTORY', 'CROSS_ROOT_MOVE_DENIED', 'EXECUTION_CANCELLED', 'MCP_NOT_FOUND', 'MCP_INVALID_COMMAND', 'LOCAL_ONLY_BLOCKED', 'MCP_SPAWN_ERROR', 'MCP_INIT_ERROR', 'MCP_WRITE_ERROR', 'MCP_TOOL_ERROR'].includes(cause.code);
-      const uncertain = operation.effectObserved || operation.status === 'dispatching' && !preDispatchFailure || (call.name === 'process.run' || operation.customCommands) && operation.status === 'effect_recorded';
+      const uncertain = operation.effectObserved || operation.status === 'dispatching' && !preDispatchFailure && !cause.noEffect || (call.name === 'process.run' || operation.customCommands) && operation.status === 'effect_recorded';
       const boundaryCategory = classifyBoundaryError(cause);
       operation.status = uncertain ? 'outcome_unknown' : 'failed';
       operation.result = { ok: false, error: { code: cause.code || 'TOOL_ERROR', message: cause.message, ...(boundaryCategory ? { boundaryCategory } : {}) } };

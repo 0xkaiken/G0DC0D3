@@ -26,7 +26,7 @@ const SETTINGS_GROUPS = [
     label: 'Operations & Safety',
     tabs: [
       { id: 'schedules', label: 'Loops ↗', hint: 'Autopilot, schedules, Dreams & North Star', badgeId: 'settings-badge-schedules' },
-      { id: 'tools', label: 'Permissions & Privacy', hint: 'Permission gate, shell, hooks, ZDR & airgap', badgeId: 'settings-badge-tools' },
+      { id: 'tools', label: 'Permissions & Privacy', hint: 'Permissions, shell, hooks, ZDR & local endpoints', badgeId: 'settings-badge-tools' },
       { id: 'developer', label: 'Developer', hint: 'System prompts, tool schemas, prefills & diagnostics', badgeId: 'settings-badge-developer' },
     ],
   },
@@ -313,7 +313,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
     <section id="settings-pane-tools" role="tabpanel" aria-labelledby="settings-tab-tools" hidden>
       <header class="settings-pane-head">
         <h3>Permissions &amp; Privacy</h3>
-        <p>Control what actions the AI can run locally and where your prompts are allowed to travel (zero telemetry, ZDR, and airgap).</p>
+        <p>Control what actions the AI can run locally and where your prompts are allowed to travel (zero telemetry, ZDR, and local endpoints).</p>
       </header>
 
       <section class="settings-card permission-gate-section" id="permission-gate-section">
@@ -441,7 +441,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
               <span>Locks Strict ZDR + secret scrubbing + Ask Shell gate + Memory recall, saves and learning paused; chats remain saved.</span>
             </button>
             <button type="button" class="security-profile-btn is-lockdown" data-security-profile="lockdown" aria-pressed="false">
-              <strong>⛨ Airgap Lockdown</strong>
+              <strong>⛨ Local Lockdown</strong>
               <span>Trusted local endpoints + Ask Every Action gate + memory paused. Local server routing remains operator-controlled.</span>
             </button>
           </div>
@@ -465,12 +465,12 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
         </section>
         <section class="settings-card privacy-controls-section">
           <div class="settings-card-head">
-            <h4>Zero Data Retention (ZDR) &amp; Airgap Controls</h4>
+            <h4>Zero Data Retention (ZDR) &amp; Local Endpoint Controls</h4>
             <p>Control where prompts are allowed to travel and whether API keys or secrets are scrubbed first.</p>
           </div>
           <div class="setting-row"><label for="privacy-zdr-routing">ZDR request routing<small>Ask providers not to log or train on prompts (OpenRouter <code>provider.zdr=true</code> + <code>data_collection="deny"</code>, OpenAI <code>store=false</code>).</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-zdr-routing" data-privacy-toggle="zdrRouting"></div>
           <div class="setting-row"><label for="privacy-strict-zdr">Strict ZDR Gate<small>Block sending or falling back to providers without verified ZDR (sets <code>allow_fallbacks=false</code> on OpenRouter).</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-strict-zdr" data-privacy-toggle="strictZdr"></div>
-          <div class="setting-row"><label for="privacy-local-only">Local-only airgap mode<small>Allow trusted loopback/LAN endpoints and pause cloud catalogs. Known cloud-backed models are blocked; externally managed servers control their own onward routing.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-local-only" data-privacy-toggle="localOnly"></div>
+          <div class="setting-row"><label for="privacy-local-only">Local endpoints only<small>Allow trusted loopback/LAN endpoints and pause cloud catalogs. Known cloud-backed models are blocked; externally managed servers control their own onward routing.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-local-only" data-privacy-toggle="localOnly"></div>
           <div class="setting-row"><label for="privacy-redact-secrets">Outbound secret redaction<small>Automatically scrub recognized API keys and tokens before cloud requests (best effort — always review sensitive files).</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-redact-secrets" data-privacy-toggle="redactOutboundSecrets"></div>
           <details class="settings-disclosure">
             <summary>Provider ZDR posture &amp; live outbound network audit</summary>
@@ -1597,6 +1597,8 @@ const memoryUiState = {
   editingId: null,
   selectedIds: new Set(),
   lastOverview: null,
+  offset: 0,
+  filterKey: null,
 };
 
 async function loadMemorySettings(queryOverride) {
@@ -1609,6 +1611,14 @@ async function loadMemorySettings(queryOverride) {
   if (memoryUiState.scope && memoryUiState.scope !== 'all') params.set('scope', memoryUiState.scope);
   if (memoryUiState.kind && memoryUiState.kind !== 'all') params.set('kind', memoryUiState.kind);
   if (memoryUiState.status && memoryUiState.status !== 'all') params.set('status', memoryUiState.status);
+  const filterKey = params.toString();
+  if (filterKey !== memoryUiState.filterKey) {
+    memoryUiState.filterKey = filterKey;
+    memoryUiState.offset = 0;
+    memoryUiState.selectedIds.clear();
+    memoryUiState.editingId = null;
+  }
+  if (memoryUiState.offset > 0) params.set('offset', String(memoryUiState.offset));
   const scopeSelect = $('#memory-scope');
   if (scopeSelect) {
     const projectOption = $('option[value="project"]', scopeSelect);
@@ -1623,6 +1633,11 @@ async function loadMemorySettings(queryOverride) {
     if (seq !== memoryLoadSeq) return;
     memoryUiState.lastOverview = res;
     const memories = Array.isArray(res.memories) ? res.memories : [];
+    if (!memories.length && memoryUiState.offset > 0) {
+      memoryUiState.offset = 0;
+      memoryUiState.selectedIds.clear();
+      return loadMemorySettings();
+    }
     const stats = res.stats || { total: 0, activeCount: 0, mutedCount: 0, pinnedCount: 0, byKind: {}, estimatedTokens: 0 };
     const policy = res.policy || { autoCapture: {}, neverRememberPatterns: [] };
     const scopes = Array.isArray(res.scopes) ? res.scopes : [];
@@ -1648,6 +1663,7 @@ async function loadMemorySettings(queryOverride) {
 
     const selectedCount = memoryUiState.selectedIds.size;
     const commandHeader = `
+      ${res.recallStatus?.state === 'degraded' ? '<p class="field-help" role="status">Memory recall is temporarily unavailable. Saved notes remain in your library; the last response may not have used them.</p>' : ''}
       <div class="mem-cc-strip">
         <div class="mem-cc-chips" role="group" aria-label="Filter by memory category">
           ${kindDefs.map(([k, label, cnt]) => `<button type="button" class="mem-chip-btn ${memoryUiState.kind === k && memoryUiState.status === 'all' ? 'is-active' : ''}" data-mem-filter-kind="${k}">${escapeHTML(label)} <span>${cnt}</span></button>`).join('')}
@@ -1776,7 +1792,15 @@ async function loadMemorySettings(queryOverride) {
       </div>
     `;
 
-    list.innerHTML = commandHeader + bulkBar + cardsHtml + vaultFooter;
+    const pageOffset = Number(res.offset) || 0;
+    const matchingCount = Number(res.matchingCount) || memories.length;
+    const pageControls = matchingCount > memories.length ? `
+      <div class="mem-cc-meta-row" role="group" aria-label="Memory library pages">
+        <span class="field-help">Showing ${pageOffset + 1}–${pageOffset + memories.length} of ${matchingCount} matching memories</span>
+        <button type="button" class="button button-quiet" data-mem-page-offset="${Math.max(0, pageOffset - (Number(res.limit) || 100))}" ${pageOffset === 0 ? 'disabled' : ''}>Previous page</button>
+        <button type="button" class="button button-quiet" data-mem-page-offset="${res.nextOffset ?? pageOffset}" ${res.nextOffset == null ? 'disabled' : ''}>Next page</button>
+      </div>` : '';
+    list.innerHTML = commandHeader + pageControls + bulkBar + cardsHtml + vaultFooter;
   } catch (error) {
     if (seq !== memoryLoadSeq) return;
     setText('#memory-list', error.message);
@@ -1832,6 +1856,14 @@ $('#memory-list')?.addEventListener('change', async event => {
 });
 
 $('#memory-list')?.addEventListener('click', async event => {
+  const pageBtn = event.target.closest('[data-mem-page-offset]');
+  if (pageBtn && !pageBtn.disabled) {
+    memoryUiState.offset = Math.max(0, Number(pageBtn.dataset.memPageOffset) || 0);
+    memoryUiState.selectedIds.clear();
+    memoryUiState.editingId = null;
+    await loadMemorySettings();
+    return;
+  }
   if (event.target.closest('[data-clear-memory-search]')) {
     const inp = $('#memory-search');
     if (inp) inp.value = '';
@@ -1934,8 +1966,9 @@ $('#memory-list')?.addEventListener('click', async event => {
     consolidateBtn.disabled = true;
     try {
       const res = await api('/api/memory/consolidate', { method: 'POST', body: '{}' });
-      const merged = Number(res.merged || res.archived || 0);
-      toast(merged ? `Consolidated ${merged} duplicate or stale memories.` : 'Memories are already clean and deduplicated.');
+      const merged = Number(res.mergedCount) || 0;
+      const archived = Number(res.archivedCount) || 0;
+      toast(merged || archived ? `Merged ${merged} duplicate memories; archived ${archived} stale memories.` : 'Memories are already clean and deduplicated.');
       await loadMemorySettings();
     } catch (err) {
       toast(err?.message || 'Could not consolidate memories.');
@@ -1973,7 +2006,7 @@ function renderPrivacySettings(data) {
     btn.classList.toggle('active', on);
     btn.setAttribute('aria-pressed', String(on));
   });
-  setText('#security-profile-badge', activeProfile === 'lockdown' ? 'Airgap Lockdown' : activeProfile === 'hardened' ? 'Hardened' : 'Standard');
+  setText('#security-profile-badge', activeProfile === 'lockdown' ? 'Local Lockdown' : activeProfile === 'hardened' ? 'Hardened' : 'Standard');
   const allow = Array.isArray(s.scopeAllow) ? s.scopeAllow : [];
   const deny = Array.isArray(s.scopeDeny) ? s.scopeDeny : [];
   const allowEl = $('#privacy-scope-allow');
@@ -2042,12 +2075,12 @@ async function updatePrivacySetting(key, value) {
     const keyLabels = {
       zdrRouting: 'ZDR request routing',
       strictZdr: 'Strict ZDR enforcement',
-      localOnly: 'Local-Only airgap',
+      localOnly: 'Local endpoints only',
       redactOutboundSecrets: 'Outbound secret scrubbing',
       ephemeralSession: 'Memory and learning paused',
     };
     const label = payload.applyProfile
-      ? `Security posture set to ${payload.applyProfile === 'lockdown' ? 'Airgap Lockdown' : payload.applyProfile === 'hardened' ? 'Hardened (Red Team / Bounty)' : 'Standard'}.`
+      ? `Security posture set to ${payload.applyProfile === 'lockdown' ? 'Local Lockdown' : payload.applyProfile === 'hardened' ? 'Hardened (Red Team / Bounty)' : 'Standard'}.`
       : typeof key === 'string'
         ? `${keyLabels[key] || key}: ${value ? 'ON' : 'OFF'}`
         : 'Security scope saved.';

@@ -28,6 +28,10 @@ import { promises as fs, lstatSync, readFileSync } from 'node:fs';
  * @property {string} [source]
  * @property {string} [description]
  * @property {string} [addedAt]
+ * @property {string[]} [envKeys]
+ * @property {string} [credentialRef]
+ * @property {string} [credentialStorage]
+ * @property {boolean} [needsCredentials]
  */
 
 /** @type {readonly McpCatalogEntry[]} */
@@ -225,6 +229,7 @@ async function killChildGroup(child) {
  * not grant access. Workspace authority comes exclusively from the task.
  */
 async function withMcpProcess(server, { task = null, writablePaths = [], privacy = null, signal = null, timeoutMs = 15000, discovery = false }, run) {
+  if (server.needsCredentials) throw Object.assign(new Error('Reconnect this MCP server in Settings to restore its credentials.'), { code: 'MCP_CREDENTIALS_UNAVAILABLE' });
   let temporaryWorkspace;
   const readOnly = discovery && Boolean(task);
   try {
@@ -279,9 +284,17 @@ function boundMcpInputSchema(rawSchema) {
 }
 
 /**
- * @param {string} name
- * @returns {string}
+ * @param {unknown} input
+ * @returns {Record<string, string>}
  */
+export function sanitizeMcpEnv(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  return Object.fromEntries(Object.entries(input)
+    .filter(([key, value]) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key) && !BLOCKED_MCP_ENV_KEYS.has(key.toUpperCase()) && !String(value ?? '').includes('\0'))
+    .map(([key, value]) => [key, String(value ?? '')]));
+}
+
+/** @param {string} name @returns {string} */
 export function sanitizeMcpName(name) {
   const clean = String(name || '').trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
   if (!clean || RESERVED_KEYS.has(clean)) {
@@ -332,7 +345,10 @@ export async function loadMcpServers(dataDir) {
         name: k,
         command: String(v.command || ''),
         args: Array.isArray(v.args) ? v.args.map(String) : [],
-        env: v.env && typeof v.env === 'object' && !Array.isArray(v.env) ? Object.fromEntries(Object.entries(v.env).map(([ek, ev]) => [String(ek), String(ev)])) : {},
+        env: sanitizeMcpEnv(v.env),
+        envKeys: Array.isArray(v.envKeys) ? v.envKeys.filter(k => typeof k === 'string') : [],
+        credentialRef: /^mcp_[a-f0-9]{32}$/.test(v.credentialRef) ? v.credentialRef : undefined,
+        credentialStorage: typeof v.credentialStorage === 'string' ? v.credentialStorage : 'none',
         enabled: v.enabled !== false,
         source: String(v.source || 'manual'),
         description: String(v.description || ''),
@@ -349,7 +365,10 @@ export async function loadMcpServers(dataDir) {
  * @param {string} dataDir
  * @param {Record<string, McpServerConfig>} servers
  */
-export async function persistMcpServers(dataDir, servers) {
+export async function persistMcpServers(dataDir, servers, { allowLegacy = false } = {}) {
+  if (Object.values(servers).some(s => Object.keys(s.env || {}).length && !(allowLegacy && s.credentialStorage === 'legacy-file'))) {
+    throw Object.assign(new Error('Use the MCP credential manager to save environment values.'), { code: 'MCP_CREDENTIAL_STORE_REQUIRED' });
+  }
   await fs.mkdir(dataDir, { recursive: true });
   const filePath = path.join(dataDir, 'mcp-servers.json');
   try {
@@ -376,7 +395,9 @@ export function redactMcpServerForApi(server) {
     name: server.name,
     command: server.command,
     args: Array.isArray(server.args) ? [...server.args] : [],
-    envKeys: server.env && typeof server.env === 'object' ? Object.keys(server.env) : [],
+    envKeys: [...new Set([...(server.envKeys || []), ...Object.keys(server.env || {})])],
+    credentialStorage: server.credentialStorage || 'none',
+    needsCredentials: Boolean(server.needsCredentials),
     enabled: server.enabled !== false,
     source: server.source || 'manual',
     description: server.description || '',
@@ -389,7 +410,7 @@ export function redactMcpServerForApi(server) {
  * @param {{ id?: string, name?: string, command?: string, args?: string[], env?: Record<string, string>, enabled?: boolean, source?: string, description?: string }} input
  * @returns {Promise<McpServerConfig>}
  */
-export async function upsertMcpServer(dataDir, input) {
+export async function upsertMcpServer(dataDir, input, registry = null) {
   const catalogEntry = input?.id ? MCP_CATALOG.find(c => c.id === input.id) : null;
   const name = sanitizeMcpName(input?.name || catalogEntry?.id || '');
   const command = String(input?.command || catalogEntry?.command || '').trim();
@@ -403,17 +424,8 @@ export async function upsertMcpServer(dataDir, input) {
   if (args.some(a => a.includes('\0'))) {
     throw Object.assign(new Error('MCP server arguments must not contain NUL bytes.'), { status: 400, code: 'INVALID_MCP_ARGS' });
   }
-  /** @type {Record<string, string>} */
-  const env = {};
-  if (input?.env && typeof input.env === 'object' && !Array.isArray(input.env)) {
-    for (const [k, v] of Object.entries(input.env)) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k) || BLOCKED_MCP_ENV_KEYS.has(k.toUpperCase())) continue;
-      const strVal = String(v ?? '');
-      if (strVal.includes('\0')) continue;
-      env[k] = strVal;
-    }
-  }
-  const servers = await loadMcpServers(dataDir);
+  const env = sanitizeMcpEnv(input?.env);
+  const servers = await (registry ? registry.load() : loadMcpServers(dataDir));
   /** @type {McpServerConfig} */
   const record = {
     name,
@@ -426,7 +438,7 @@ export async function upsertMcpServer(dataDir, input) {
     addedAt: servers[name]?.addedAt || new Date().toISOString(),
   };
   servers[name] = record;
-  await persistMcpServers(dataDir, servers);
+  await (registry ? registry.persist(servers) : persistMcpServers(dataDir, servers));
   return record;
 }
 
@@ -436,22 +448,23 @@ export async function upsertMcpServer(dataDir, input) {
  * @param {{ enabled?: boolean, args?: string[], env?: Record<string, string> }} patch
  * @returns {Promise<McpServerConfig>}
  */
-export async function updateMcpServer(dataDir, rawName, patch = {}) {
+export async function updateMcpServer(dataDir, rawName, patch = {}, registry = null) {
   const name = sanitizeMcpName(rawName);
-  const servers = await loadMcpServers(dataDir);
+  const servers = await (registry ? registry.load() : loadMcpServers(dataDir));
   const existing = servers[name];
   if (!existing) throw Object.assign(new Error(`MCP server "${name}" not found.`), { status: 404, code: 'MCP_NOT_FOUND' });
   if (typeof patch.enabled === 'boolean') existing.enabled = patch.enabled;
   if (Array.isArray(patch.args)) existing.args = patch.args.map(String).slice(0, 40);
+  if (existing.args.some(a => a.includes('\0'))) throw Object.assign(new Error('MCP arguments must not contain NUL bytes.'), { status: 400, code: 'INVALID_MCP_ARGS' });
   if (patch.env && typeof patch.env === 'object' && !Array.isArray(patch.env)) {
-    existing.env = Object.fromEntries(
-      Object.entries(patch.env)
-        .filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k))
-        .map(([k, v]) => [k, String(v ?? '')])
-    );
+    existing.env = sanitizeMcpEnv(patch.env);
+    existing.envKeys = Object.keys(existing.env);
+    existing.credentialRef = undefined;
+    existing.credentialStorage = 'none';
+    existing.needsCredentials = false;
   }
   servers[name] = existing;
-  await persistMcpServers(dataDir, servers);
+  await (registry ? registry.persist(servers) : persistMcpServers(dataDir, servers));
   return existing;
 }
 
@@ -460,12 +473,12 @@ export async function updateMcpServer(dataDir, rawName, patch = {}) {
  * @param {string} rawName
  * @returns {Promise<{ deleted: boolean, name: string }>}
  */
-export async function deleteMcpServer(dataDir, rawName) {
+export async function deleteMcpServer(dataDir, rawName, registry = null) {
   const name = sanitizeMcpName(rawName);
-  const servers = await loadMcpServers(dataDir);
+  const servers = await (registry ? registry.load() : loadMcpServers(dataDir));
   if (!servers[name]) return { deleted: false, name };
   delete servers[name];
-  await persistMcpServers(dataDir, servers);
+  await (registry ? registry.persist(servers) : persistMcpServers(dataDir, servers));
   return { deleted: true, name };
 }
 

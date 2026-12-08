@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
  * - Never reads local CLI auth files to extract or hash user identities.
  * - Honest per-provider ZDR posture classification (no privacy-washing).
  * - Automatic ZDR request shaping (OpenRouter provider.zdr + data_collection=deny, OpenAI store=false).
- * - Optional Strict ZDR Gate and Local-Only Airgap Mode enforced at runtime & provider boundaries.
+ * - Optional Strict ZDR Gate and local endpoint policy enforced at runtime & provider boundaries.
  * - Pre-flight outbound secret redaction before prompts leave the machine for cloud endpoints.
  */
 
@@ -58,7 +58,7 @@ export const SECURITY_PROFILES = Object.freeze({
   }),
   lockdown: Object.freeze({
     id: 'lockdown',
-    label: 'Airgap Lockdown (Zero Egress)',
+    label: 'Local Lockdown',
     zdrRouting: true,
     strictZdr: true,
     localOnly: true,
@@ -409,7 +409,7 @@ export function checkProviderPrivacyAllowed(provider, privacy = DEFAULT_PRIVACY_
       allowed: false,
       code: 'PRIVACY_LOCAL_ONLY',
       posture,
-      message: `Local-Only Airgap Mode is enabled. Blocked non-local provider "${provider?.label || provider?.id || 'unknown'}". Switch to a local loopback model (e.g. Ollama) or disable Local-Only Mode in Settings → Permissions & Privacy.`
+      message: `Local endpoints only is enabled. Blocked non-local provider "${provider?.label || provider?.id || 'unknown'}". Switch to a trusted local model endpoint or disable this policy in Settings → Permissions & Privacy.`
     };
   }
   if (settings.strictZdr && !posture.strictZdrEligible) {

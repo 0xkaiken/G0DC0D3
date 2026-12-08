@@ -55,6 +55,11 @@ final class FakeSecrets: ProviderSecretStore {
         precondition(store.records[localAccount] == secret)
         precondition(providerKeychain(["test", "--provider-keychain", "delete", localAccount], store: store, legacyDirectory: vault) == 0)
         precondition(providerKeychain(["test", "--provider-keychain", "write", localAccount + "x"], store: store, legacyDirectory: vault, input: { secret }) == 2)
+        let mcpAccount = String(repeating: "a", count: 64) + ".mcp_" + String(repeating: "c", count: 32)
+        precondition(providerKeychain(["test", "--provider-keychain", "write", mcpAccount], store: store, legacyDirectory: vault, input: { secret }) == 0)
+        precondition(store.records[mcpAccount] == secret)
+        precondition(providerKeychain(["test", "--provider-keychain", "delete", mcpAccount], store: store, legacyDirectory: vault) == 0)
+        precondition(providerKeychain(["test", "--provider-keychain", "write", mcpAccount + "x"], store: store, legacyDirectory: vault, input: { secret }) == 2)
 
         try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
