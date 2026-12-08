@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { DEFAULT_PRIVACY_SETTINGS, checkTargetScope } from './privacy.mjs';
-import { isPrivateIp } from './web-fetch.mjs';
+import { isPrivateIp } from './network-addresses.mjs';
+import { createExecutionProxy } from './execution-network.mjs';
 
 const fault = (code, message) => Object.assign(new Error(message), { code });
 
@@ -91,6 +92,7 @@ export function buildChromiumLaunchArgs({
   isHeadlessShell = false,
   viewport = { width: 1280, height: 800 },
   profileDir,
+  proxyPort = null,
   platform = process.platform,
 } = {}) {
   const w = Math.max(320, Math.min(2560, Number(viewport?.width) || 1280));
@@ -108,6 +110,9 @@ export function buildChromiumLaunchArgs({
     '--disable-sync',
     '--disable-notifications',
     '--disable-background-networking',
+    '--disable-quic',
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    ...(proxyPort ? [`--proxy-server=http://127.0.0.1:${proxyPort}`, '--proxy-bypass-list=<-loopback>'] : []),
     '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding',
@@ -543,12 +548,14 @@ class CdpSession {
     this.disconnected = false;
     this.closed = false;
     this.cleanupPromise = null;
-    this.activeOutboundOpts = {};
+    // Startup has no navigation grant yet; background traffic must fail closed.
+    this.activeOutboundOpts = { privacy: { ...DEFAULT_PRIVACY_SETTINGS, scopeDeny: ['*'] } };
     this.lastBlockedNavError = null;
     this.mainFrameId = null;
     this.mainTargetId = null;
     this.topLevelIsLoopback = false;
     this.explicitLoopbackNavPending = false;
+    this.networkProxy = null;
   }
 
   touch() { this.lastUsedAt = Date.now(); }
@@ -570,11 +577,29 @@ class CdpSession {
       throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
     }
     const isHeadlessShell = /headless[_-]?shell/i.test(path.basename(this.binaryPath || ''));
+    this.networkProxy = await createExecutionProxy({}, {
+      getPolicy: () => (this.getOutboundOptions?.() || this.activeOutboundOpts)?.privacy || DEFAULT_PRIVACY_SETTINGS,
+      allowLoopback: true,
+      checkDestination: (url, request) => {
+        const outbound = this.getOutboundOptions?.() || this.activeOutboundOpts;
+        assertBrowserUrlAllowed(url.href, { ...outbound, onOutbound: undefined });
+        if (!isLoopbackHost(url.hostname)) return;
+        const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+        if (port === this.debugPort || port === this.networkProxy?.port || BLOCKED_LOOPBACK_DAEMON_PORTS.has(port)) throw fault('SSRF_BLOCKED', 'Restricted local browser destination.');
+        if (!this.topLevelIsLoopback && !this.explicitLoopbackNavPending) throw fault('SSRF_BLOCKED', 'External pages cannot connect to loopback services.');
+        const origin = request?.headers?.origin;
+        if (typeof origin === 'string') {
+          try { if (!isLoopbackHost(new URL(origin).hostname)) throw new Error('external origin'); }
+          catch { throw fault('SSRF_BLOCKED', 'External frames cannot connect to loopback services.'); }
+        }
+      },
+    });
     const args = buildChromiumLaunchArgs({
       headless: this.headless,
       isHeadlessShell,
       viewport: this.viewport,
       profileDir: this.profileDir,
+      proxyPort: this.networkProxy.port,
     });
     registerBrowserExitReaper();
     const proc = spawn(this.binaryPath, args, { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
@@ -649,7 +674,7 @@ class CdpSession {
     await this.send('Runtime.enable');
     await this.send('Network.enable').catch(() => {});
     await this.send('Log.enable').catch(() => {});
-    await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+    await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }], handleAuthRequests: true });
     await this.send('Target.setDiscoverTargets', { discover: true }).catch(() => {});
     await this.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }).catch(() => {});
     await this.send('Page.addScriptToEvaluateOnNewDocument', { source: CONTAINMENT_INIT_SCRIPT }).catch(() => {});
@@ -737,7 +762,7 @@ class CdpSession {
       } else if (childSessionId) {
         void (async () => {
           try {
-            await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, 3000, childSessionId).catch(() => {});
+            await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }], handleAuthRequests: true }, 3000, childSessionId).catch(() => {});
             await this.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, 3000, childSessionId).catch(() => {});
           } finally {
             await this.send('Runtime.runIfWaitingForDebugger', {}, 3000, childSessionId).catch(() => {});
@@ -750,6 +775,13 @@ class CdpSession {
         this._pushConsole('warn', `Blocked secondary browser tab/popup: ${String(info.url || 'about:blank').slice(0, 160)}`);
         this.send('Target.closeTarget', { targetId: info.targetId }, 3000).catch(() => {});
       }
+    } else if (msg.method === 'Fetch.authRequired') {
+      const challenge = msg.params?.authChallenge;
+      const ownProxy = challenge?.source === 'Proxy' && this.networkProxy
+        && challenge.origin === `http://127.0.0.1:${this.networkProxy.port}`;
+      this.send('Fetch.continueWithAuth', { requestId: msg.params.requestId,
+        authChallengeResponse: ownProxy ? { response: 'ProvideCredentials', username: 'g0d', password: this.networkProxy.token } : { response: 'Default' },
+      }, 3000, msg.sessionId || null).catch(() => {});
     } else if (msg.method === 'Fetch.requestPaused') {
       void this._handleFetchPaused(msg.params, msg.sessionId || null);
     } else if (msg.method === 'Network.responseReceived') {
@@ -1358,6 +1390,8 @@ class CdpSession {
     }
     this.pending.clear();
     this.cleanupPromise = (async () => {
+      await this.networkProxy?.close().catch(() => {});
+      this.networkProxy = null;
       await Promise.race([stopP, new Promise(r => setTimeout(r, 800))]);
       try { this.ws?.close(); } catch {}
       this.ws = null;

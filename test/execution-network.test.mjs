@@ -120,3 +120,30 @@ test('CONNECT validates every DNS answer, including private IPv6 and mixed publi
     } finally { await proxy.close(); }
   }
 });
+
+test('pinned DNS preserves IPv6-to-IPv4 fallback for HTTP and CONNECT', { timeout: 10000 }, async t => {
+  let lookups = 0;
+  const origin = http.createServer((_req, res) => res.end('PINNED_FALLBACK'));
+  await new Promise(resolve => origin.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => origin.close(resolve)));
+  const proxy = await createExecutionProxy({ scopeAllow: ['localhost'] }, {
+    resolveHost: async () => { lookups++; return [{ address: '::1', family: 6 }, { address: '127.0.0.1', family: 4 }]; },
+  });
+  t.after(() => proxy.close());
+  const headers = { 'proxy-authorization': `Basic ${Buffer.from(`g0d:${proxy.token}`).toString('base64')}` };
+  const authority = `localhost:${origin.address().port}`;
+  const status = await new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port: proxy.port, path: `http://${authority}/`, headers }, res => {
+      res.resume(); res.on('end', () => resolve(res.statusCode));
+    }).on('error', reject);
+  });
+  assert.equal(status, 200);
+  const connected = await new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: proxy.port, method: 'CONNECT', path: authority, headers });
+    req.on('error', reject);
+    req.on('connect', (res, socket) => { socket.destroy(); resolve(res.statusCode); });
+    req.end();
+  });
+  assert.equal(connected, 200);
+  assert.equal(lookups, 2, 'each request resolves once, then tries only validated addresses');
+});
