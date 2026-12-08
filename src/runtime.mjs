@@ -85,7 +85,7 @@ export class Runtime {
       if (evaluator) return evaluator(task, { ...options, privacy: this.outboundOptions().privacy });
       return { status: 'unknown', snapshotHash: (await taskSnapshot(task.workspace)).snapshotHash, checks: [{ name: 'acceptance', status: 'unknown', detail: 'No independent evaluator configured.' }] };
     };
-    this.memory = new MemoryStore(this.store);
+    this.memory = new MemoryStore(this.store, { extraSecrets: () => this.outboundSecrets() });
     this._streamSubs = new Map();
     const browserPool = new BrowserPool({
       getSettings: () => this.getBrowserSettings(),

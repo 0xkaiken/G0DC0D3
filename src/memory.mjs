@@ -360,12 +360,13 @@ export function formatMemoryMarkdown(memories = [], { supersededCount = 0 } = {}
 }
 
 export class MemoryStore {
-  constructor(store) {
+  constructor(store, { extraSecrets = () => [] } = {}) {
     if (!store || !store.db) throw new Error('Store instance is required for MemoryStore');
     this.store = store;
     this.db = store.db;
     this.dataDir = store.dataDir;
     this.memoryFile = path.join(this.dataDir, 'memory.md');
+    this.extraSecrets = extraSecrets;
   }
 
   get hasFts() {
@@ -427,7 +428,7 @@ export class MemoryStore {
       }
     }
 
-    const secrets = environmentSecrets();
+    const secrets = [...environmentSecrets(), ...this.extraSecrets()];
     const cleanTitle = redactOutboundText(title.trim(), secrets).text;
     const cleanContent = redactOutboundText(content.trim(), secrets).text;
     const cleanScope = normalizeMemoryScope(scope);
@@ -973,7 +974,7 @@ export class MemoryStore {
     if (!existingRow) throw Object.assign(error('MEMORY_NOT_FOUND', 'Memory not found.'), { status: 404 });
     const existing = hydrateRow(existingRow);
 
-    const secrets = environmentSecrets();
+    const secrets = [...environmentSecrets(), ...this.extraSecrets()];
     const nextTitle = patch.title !== undefined
       ? redactOutboundText(String(patch.title).trim(), secrets).text
       : existing.title;
