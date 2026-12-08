@@ -1445,13 +1445,28 @@ try {
 
       // 4. Reload persistence check (dedicated session so main session telemetry stays unbroken)
       const persistSid = 'smoke-persist';
-      await pool.open(persistSid, { url: `${baseUrl}/`, viewport: { width: 1280, height: 800 }, waitMs: 500 }, { privacy: { localOnly: false } });
-      await pool.evaluate(persistSid, { expression: `window.G0DThemes.apply('nocturne', { persist: true, notify: false })` });
-      await pool.open(persistSid, { url: `${baseUrl}/`, viewport: { width: 1280, height: 800 }, waitMs: 500 }, { privacy: { localOnly: false } });
-      const afterReload = JSON.parse((await pool.evaluate(persistSid, { expression: `JSON.stringify(document.documentElement.dataset.themeSkin)` })).result);
-      await pool.evaluate(persistSid, { expression: `window.G0DThemes.apply('minimal', { persist: true, notify: false })` });
-      await pool.closeSession(persistSid).catch(() => {});
-      assert.equal(afterReload, 'nocturne', `Theme choice did not persist across reload (got "${afterReload}")`);
+      const waitForTheme = async () => {
+        // Navigation completion does not mean deferred theme startup has run.
+        // Wait for readiness, not the expected value: a wrong persisted theme
+        // must still fail the assertion rather than receive a retry to pass.
+        const deadline = Date.now() + 5000;
+        do {
+          const state = JSON.parse((await pool.evaluate(persistSid, { expression: `JSON.stringify({ ready: typeof window.G0DThemes?.apply === 'function', skin: document.documentElement.dataset.themeSkin || null })` })).result);
+          if (state.ready && state.skin) return state.skin;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        } while (Date.now() < deadline);
+        throw new Error('Theme initialization did not finish within 5 seconds after navigation');
+      };
+      try {
+        await pool.open(persistSid, { url: `${baseUrl}/`, viewport: { width: 1280, height: 800 }, waitMs: 0 }, { privacy: { localOnly: false } });
+        await waitForTheme();
+        await pool.evaluate(persistSid, { expression: `window.G0DThemes.apply('nocturne', { persist: true, notify: false })` });
+        await pool.open(persistSid, { url: `${baseUrl}/`, viewport: { width: 1280, height: 800 }, waitMs: 0 }, { privacy: { localOnly: false } });
+        const afterReload = await waitForTheme();
+        assert.equal(afterReload, 'nocturne', `Theme choice did not persist across reload (got "${afterReload}")`);
+      } finally {
+        await pool.closeSession(persistSid).catch(() => {});
+      }
 
       return `180c title clipped=0 (sb=${longRes.sbWidth}px) · Unicode exact · 5× spam clean · reload persisted nocturne`;
     });
