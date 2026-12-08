@@ -111,6 +111,7 @@ may ignore a disable hint. Unknown servers retain the legacy compatibility diale
 New Claude models use adaptive thinking and effort; older supported models retain
 manual budgets. HTTP 400 compatibility retries can remove unsupported controls;
 the outbound inspector records each attempt and its actual redacted request.
+When an MLX template explicitly rejects `high` and lists `xhigh`, `medium`, and `low`, Godmode retries once with `xhigh`, preserving the remaining request and its token ceiling. Unrelated 404 errors remain failures.
 
 Protocol references: [Ollama](https://github.com/ollama/ollama/blob/main/docs/api/openai-compatibility.mdx),
 [MLX-LM](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/server.py),

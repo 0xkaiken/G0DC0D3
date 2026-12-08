@@ -566,6 +566,25 @@ async function readShortErrorDetail(response, secretKey = '') {
   }
 }
 
+// Some MLX templates explicitly name their strongest effort "xhigh" and report
+// the mismatch as 404. Negotiate only that advertised alias, once per request.
+// Consume the bounded error directly: cloning an unread stream can stall cancel.
+async function retryMlxHighEffort(provider, response, body, key, retry) {
+  if (provider.tier !== 'local' || provider.inferenceStack !== 'mlx'
+    || body.chat_template_kwargs?.reasoning_effort !== 'high'
+    || ![400, 404, 422].includes(response.status)) return response;
+  const detail = await readShortErrorDetail(response, key);
+  if (/^Unexpected reasoning effort ['"]?high['"]?\.\s*Supported types are xhigh \(default\), medium, and low\.?$/i.test(detail)) {
+    body.chat_template_kwargs = { ...body.chat_template_kwargs, reasoning_effort: 'xhigh' };
+    return retry(body);
+  }
+  // Preserve the original failure for the ordinary error/compatibility path.
+  return new Response(JSON.stringify({ error: { message: detail || `Provider HTTP ${response.status}` } }), {
+    status: response.status, headers: { 'content-type': 'application/json',
+      ...(response.headers.get('retry-after') ? { 'retry-after': response.headers.get('retry-after') } : {}) },
+  });
+}
+
 function hasIncompatibleSamplingParams(model, protocol, body) {
   if (!body || typeof body !== 'object') return false;
   const base = String(model || '').toLowerCase().split('/').pop().split(':').pop();
@@ -989,7 +1008,7 @@ export class HttpProvider {
     Object.defineProperty(this, 'explicitOutputCeiling', { value: explicitOutputCeiling });
     Object.defineProperties(this,{maxOutputTokens:{value:maxOutputTokens,enumerable:true},maxOutputTokensCeiling:{value:effectiveCeiling,enumerable:true}});
     this.kind='http'; this.available=credential!==undefined||!apiKeyEnv||Boolean(process.env[apiKeyEnv]);
-    this.accounting='each HTTP attempt recorded; bounded compatibility retries on HTTP 400';
+    this.accounting='each HTTP attempt recorded; bounded request compatibility retries';
     this.capabilities=providerCapabilities(true, protocol==='openai-responses'?'instructions':'system', { nativeToolReplay: true });
     Object.defineProperty(this.capabilities,'outputTokens',{value:Object.freeze({initial:maxOutputTokens,max:effectiveCeiling}),enumerable:true});
   }
@@ -1343,6 +1362,10 @@ export class HttpProvider {
     let res = await fetch(catalogEndpoint, {
       method: 'POST', redirect: 'error', signal: reqSignal, headers,
       body: JSON.stringify(body),
+    });
+    res = await retryMlxHighEffort(choice, res, body, key, async adapted => {
+      recordRequest(adapted, 'Compatibility retry: local template explicitly requires xhigh reasoning effort.');
+      return fetch(catalogEndpoint, { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(adapted) });
     });
     // Surgical HTTP 400 fallback:
     // Pass 1: strip optional hints (reasoning_effort, stream_options, prefill, incompatible sampling params) while KEEPING tools intact.
@@ -1838,6 +1861,10 @@ export class HttpProvider {
     const effectiveTimeoutMs = (this.tier === 'local' && taskEffort === 'fast') ? Math.min(baseTimeoutMs, 300_000) : baseTimeoutMs;
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
     let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
+    response = await retryMlxHighEffort(this, response, body, key, async adapted => {
+      recordRequest(adapted, 'Compatibility retry: local template explicitly requires xhigh reasoning effort.');
+      return fetch(endpoint, { method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout, headers, body: JSON.stringify(adapted) });
+    });
     // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body/chat_template_kwargs/enable_thinking/reasoning_budget was rejected.
     if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.thinking || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_effort === 'none' || body.reasoning_budget_tokens !== undefined || body.thinking_token_budget !== undefined || body.output_config?.effort !== undefined)) {
       await response.body?.cancel?.().catch(() => {});
@@ -2453,6 +2480,10 @@ export class HttpProvider {
     const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const timeout = AbortSignal.timeout(effectiveTimeoutMs);
     let response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+    response = await retryMlxHighEffort(this, response, body, key, async adapted => {
+      recordRequest(adapted, 'Compatibility retry: local template explicitly requires xhigh reasoning effort.');
+      return fetch(endpoint, { method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout, headers, body: JSON.stringify(adapted) });
+    });
     if (response.status === 400 && (hasReasoningPolicy(body) || body.stream_options || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
       let retryBody = sanitizeSamplingParams(this.model, this.protocol, { ...body });
