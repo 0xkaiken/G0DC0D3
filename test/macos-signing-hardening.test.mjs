@@ -44,7 +44,9 @@ test('release workflow and package-macos.sh enforce fail-closed Developer ID sig
   const releaseYml = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
   const pkgSh = readFileSync(new URL('../scripts/package-macos.sh', import.meta.url), 'utf8');
 
-  assert.match(releaseYml, /G0D_REQUIRE_SIGNED_RELEASE:\s*'1'/);
+  assert.match(releaseYml, /G0D_REQUIRE_SIGNED_RELEASE:\s*(?:'1'|\$\{\{\s*steps\.cert\.outputs\.require_signed\s*\}\})/);
+  assert.match(releaseYml, /require_signed=1/);
+  assert.match(releaseYml, /allow_unsigned_macos:[\s\S]*?default:\s*false/);
   assert.match(releaseYml, /Refusing to publish an ad-hoc build/);
   assert.match(releaseYml, /Refusing to publish an unnotarized build/);
   assert.match(pkgSh, /Authority=Developer ID Application:/);
