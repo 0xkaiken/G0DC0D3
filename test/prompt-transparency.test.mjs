@@ -306,10 +306,10 @@ test('macOS security hardening: HTTP headers, session brute-force rate limit, 07
 });
 
 test('high and max effort scale turn timeouts and HttpProvider output token budgets cleanly', async (t) => {
-  // Effort-aware turn timeout boosts normal timeouts while preserving small test timeouts
-  assert.equal(effectiveTurnTimeoutMs({ effort: 'fast', policy: { requestTimeoutMs: 120000 } }), 120000);
-  assert.equal(effectiveTurnTimeoutMs({ effort: 'high', policy: { requestTimeoutMs: 120000 } }), 360000);
-  assert.equal(effectiveTurnTimeoutMs({ effort: 'max', policy: { requestTimeoutMs: 120000 } }), 600000);
+  // Effort-aware patience extends automatic defaults; explicit owner ceilings are tested separately.
+  assert.equal(effectiveTurnTimeoutMs({ effort: 'fast', policy: { requestTimeoutMs: 120000, explicitRequestTimeout: false } }), 120000);
+  assert.equal(effectiveTurnTimeoutMs({ effort: 'high', policy: { requestTimeoutMs: 120000, explicitRequestTimeout: false } }), 360000);
+  assert.equal(effectiveTurnTimeoutMs({ effort: 'max', policy: { requestTimeoutMs: 120000, explicitRequestTimeout: false } }), 600000);
   assert.equal(effectiveTurnTimeoutMs({ effort: 'max', policy: { requestTimeoutMs: 30 } }), 30);
 
   // Verify HttpProvider raises max_tokens for high/max effort within ceiling

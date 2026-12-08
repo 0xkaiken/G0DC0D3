@@ -19,6 +19,7 @@ export const defaultPolicy = {
   explicitMaxCalls: false,
   strategies: ['continue', 'decompose', 'reproduce-first', 'alternate-approach'],
   requestTimeoutMs: 600000,
+  explicitRequestTimeout: false,
   maxNoProgressTurns: 6,
   returnToPrimary: true,
   stickyOnRefusal: true,
@@ -30,6 +31,8 @@ export const defaultPolicy = {
 
 export function effectiveTurnTimeoutMs(task, provider = null) {
   const base = Number.isInteger(task?.policy?.requestTimeoutMs) ? task.policy.requestTimeoutMs : defaultPolicy.requestTimeoutMs;
+  // A saved owner limit is a ceiling, including legacy policies without an intent marker.
+  if (Number.isInteger(task?.policy?.requestTimeoutMs) && task.policy.explicitRequestTimeout !== false) return base;
   if (base < 30000) return base;
   const isLocal = Boolean(provider && (provider.tier === 'local' || provider.kind === 'local' || /^(?:local|ollama):/.test(String(provider.id || ''))));
   if (isLocal) return Math.min(1800000, Math.max(base, 900000));
@@ -49,6 +52,13 @@ export function normalizePolicy(patch = {}, previous = defaultPolicy) {
   } else {
     policy.explicitMaxCalls = Boolean(previous?.explicitMaxCalls);
   }
+  if (safePatch.explicitRequestTimeout !== undefined) {
+    policy.explicitRequestTimeout = safePatch.explicitRequestTimeout;
+  } else if (safePatch.requestTimeoutMs !== undefined) {
+    policy.explicitRequestTimeout = true;
+  } else {
+    policy.explicitRequestTimeout = previous?.explicitRequestTimeout ?? Number.isInteger(previous?.requestTimeoutMs);
+  }
   if (!modes.has(policy.mode)) throw fault('INVALID_POLICY', 'Unknown recovery mode.');
   for (const [key, min, max] of [['maxAttempts', 0, 100], ['maxCalls', 1, 10000], ['requestTimeoutMs', 10, 900000], ['maxNoProgressTurns', 2, 30], ['maxContinuations', 0, 12]]) {
     if (!Number.isInteger(policy[key]) || policy[key] < min || policy[key] > max) {
@@ -58,7 +68,7 @@ export function normalizePolicy(patch = {}, previous = defaultPolicy) {
   if (!Array.isArray(policy.strategies) || policy.strategies.length > 20 || policy.strategies.some(value => typeof value !== 'string' || !value || value.length > 1000)) {
     throw fault('INVALID_POLICY', 'Strategies must be a bounded array of strings.');
   }
-  for (const key of ['returnToPrimary', 'stickyOnRefusal', 'learning', 'autoContinue', 'explicitMaxCalls']) {
+  for (const key of ['returnToPrimary', 'stickyOnRefusal', 'learning', 'autoContinue', 'explicitMaxCalls', 'explicitRequestTimeout']) {
     if (typeof policy[key] !== 'boolean') throw fault('INVALID_POLICY', `${key} must be a boolean.`);
   }
   if (!['auto', 'off'].includes(policy.escalation)) throw fault('INVALID_POLICY', 'escalation must be "auto" or "off".');

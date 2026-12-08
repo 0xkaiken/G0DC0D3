@@ -130,3 +130,13 @@ index terms. A separate database reader can delay journal cleanup. This does not
 erase copies in chat transcripts, exports, backups, filesystem snapshots or SSD
 history. Soft “forget” archives a memory; hard delete removes it from the memory
 store. Full Burn Bag additionally removes saved chats when requested.
+
+### Request timeouts
+
+Untouched automatic timeouts allow extra patience for slow local models and higher
+reasoning effort. Editing **Request timeout** makes that value a hard ceiling for
+new turns, shared by their internal transport retries; effort and local-model
+selection cannot enlarge it. Existing saved limits without an intent marker are
+also treated as ceilings. The API can explicitly restore adaptive patience with
+`explicitRequestTimeout: false`. Task call limits and autopilot duration are
+separate bounds; changing this setting does not restart an already active request.
