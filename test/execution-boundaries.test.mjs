@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { runCommand, isSandboxSupportedPlatform } from '../src/runner.mjs';
+import { runCommand, sandboxProfile, isSandboxSupportedPlatform } from '../src/runner.mjs';
 import { callMcpServerTool, probeMcpServer } from '../src/mcp-registry.mjs';
 import { ProcessDaemonPool } from '../src/process-daemons.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,6 +18,16 @@ async function fixture(t) {
   await fs.writeFile(outside, 'PRIVATE_CANARY');
   return { root, workspace, outside, task: { id: 'boundary-test', workspace, execution: { enabled: true, network: true } } };
 }
+
+test('scoped egress retains an explicitly authorized gh credential grant without enabling general networking', () => {
+  const args = { workspace: '/workspace', scratch: '/scratch', nodeFile: '/usr/bin/node', proxyPort: 54321 };
+  const ordinary = sandboxProfile(args);
+  assert.doesNotMatch(ordinary, /com\.apple\.SecurityServer/);
+  const authenticated = sandboxProfile({ ...args, allowKeychain: true });
+  assert.match(authenticated, /com\.apple\.SecurityServer/);
+  assert.match(authenticated, /localhost:54321/);
+  assert.doesNotMatch(authenticated, /\(allow network\*\)/);
+});
 
 test('MCP normal and Airgap use the task filesystem boundary; runtime script grants do not expose siblings', { skip: !isSandboxSupportedPlatform() }, async t => {
   const { root, workspace, outside, task } = await fixture(t);

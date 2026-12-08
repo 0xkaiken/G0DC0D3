@@ -345,7 +345,7 @@ export function sandboxProfile({ workspace, workspaceReadOnly = false, scratch, 
   const keychainMach = allowKeychain ? ' (global-name "com.apple.SecurityServer")' : '';
   const machServices = network
     ? `(allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.system.opendirectoryd.libinfo")${keychainMach} (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent") (global-name "com.apple.ocspd") (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.networkd") (global-name "com.apple.SystemConfiguration.DNSConfiguration") (global-name "com.apple.mDNSResponder") (global-name "com.apple.dnssd.service"))\n(allow system-socket)\n(allow ipc-posix-shm-read-data (ipc-posix-name "com.apple.AppleDatabaseChanged"))`
-    : '(allow mach-lookup (global-name "com.apple.system.logger"))';
+    : `(allow mach-lookup (global-name "com.apple.system.logger")${keychainMach})`;
   const extraNetworkRead = (network || proxyPort) ? ' (literal "/etc") (literal "/etc/ssl") (literal "/private/etc") (literal "/var") (literal "/var/run") (literal "/var/run/mDNSResponder") (literal "/private/var") (literal "/private/var/run") (literal "/private/var/run/mDNSResponder") (subpath "/Library/Preferences/SystemConfiguration") (subpath "/private/etc/ssl") (subpath "/private/var/db/mds") (subpath "/Library/Security")' : '';
   const networkRules = proxyPort
     ? `(deny network*)\n(allow network-outbound (remote ip "localhost:${proxyPort}"))${allowLoopback ? '\n(allow network-bind (local ip "localhost:*"))\n(allow network-inbound (local ip "localhost:*"))' : ''}`
