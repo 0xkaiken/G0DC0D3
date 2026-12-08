@@ -1230,7 +1230,7 @@ export class RuntimeOverseerOpsMixin {
       // benchmark artifacts, native runtime logs, and both disk + in-memory Dreams & NorthStar state on full Burn Bag wipe.
       this.store.transaction(() => {
         try {
-          this.store.db.exec('DELETE FROM memories; DELETE FROM memories_fts; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;');
+          this.store.db.exec('DELETE FROM memories; DELETE FROM memories_fts; DELETE FROM memory_edges; DELETE FROM memory_embeddings; DELETE FROM chat_turns_fts; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;');
         } catch {
           try { this.store.db.exec('DELETE FROM memories; DELETE FROM scheduled_runs; DELETE FROM scheduled_jobs;'); } catch {}
         }

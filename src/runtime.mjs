@@ -316,7 +316,7 @@ export class Runtime {
     const limits = mode === 'minimal'
       ? { limit: 3, maxChars: 900, includeEpisodes: false }
       : mode === 'full'
-        ? { limit: 24, maxChars: 10000, includeEpisodes: true }
+        ? { limit: 80, maxChars: 36000, includeEpisodes: true }
         : { limit: 8, maxChars: 2400, includeEpisodes: false };
     try { return this.memory.relevantForTask(task, { ...limits, trackAccess }); }
     catch { return []; }
@@ -327,13 +327,15 @@ export class Runtime {
     if (mode === 'clean' || mode === 'minimal') return null;
     if (this.getPrivacy().settings?.ephemeralSession === true) return null;
     const isDeep = mode === 'full';
-    const maxProjects = isDeep ? 10 : 5;
-    const maxConversations = isDeep ? 15 : 6;
+    const maxProjects = isDeep ? 25 : 5;
+    const maxConversations = isDeep ? 100 : 6;
+    const maxDetailedSessions = 25;
     try {
       const summaries = this.store.listTaskSummaries ? this.store.listTaskSummaries() : [];
       const activeProjects = [];
       const seenProjects = new Set();
       const recentConversations = [];
+      const activeAutopilot = [];
       const nowMs = Date.now();
       const formatAge = (iso) => {
         const ms = Date.parse(String(iso || ''));
@@ -347,6 +349,9 @@ export class Runtime {
       };
       for (const s of summaries) {
         if (!s || s.id === task.id || s.crewMember || s.fixtureId || s.contextMode === 'clean') continue;
+        if (isDeep && s.autopilot?.status === 'running' && activeAutopilot.length < 8 && typeof s.title === 'string' && s.title.trim()) {
+          activeAutopilot.push(s.title.trim().slice(0, 70));
+        }
         if (s.sourcePath && activeProjects.length < maxProjects) {
           const base = String(s.sourcePath).split(/[\\/]+/).filter(Boolean).pop() || '';
           const key = base.toLowerCase();
@@ -356,23 +361,80 @@ export class Runtime {
           }
         }
         if (recentConversations.length < maxConversations && typeof s.title === 'string' && s.title.trim()) {
-          const wsText = typeof s.workingSummary === 'string'
-            ? s.workingSummary
-            : (s.workingSummary?.semantic?.goalAndState || s.workingSummary?.summary || '');
-          const rawDigest = isDeep ? String(wsText || s.objective || '').replace(/\s+/g, ' ').trim() : '';
-          const summary = rawDigest && rawDigest.toLowerCase() !== s.title.trim().toLowerCase()
-            ? rawDigest.slice(0, 160)
-            : '';
+          const includeDigest = isDeep && recentConversations.length < maxDetailedSessions;
+          let summary = '';
+          if (includeDigest) {
+            let wsText = '';
+            if (typeof s.workingSummary === 'string') {
+              wsText = s.workingSummary;
+            } else if (s.workingSummary?.semantic && typeof s.workingSummary.semantic === 'object') {
+              const sem = s.workingSummary.semantic;
+              const parts = [];
+              if (typeof sem.goalAndState === 'string' && sem.goalAndState.trim()) parts.push(sem.goalAndState.trim());
+              if (Array.isArray(sem.decisions) && sem.decisions.length) parts.push(`Decisions: ${sem.decisions.slice(0, 2).join('; ')}`);
+              wsText = parts.join(' · ');
+            } else if (typeof s.workingSummary?.summary === 'string') {
+              wsText = s.workingSummary.summary;
+            }
+            const openTodos = Array.isArray(s.todos) ? s.todos.filter(t => t && t.status !== 'done').length : 0;
+            const rawDigest = String(wsText || s.objective || '').replace(/\s+/g, ' ').trim();
+            const digestBase = rawDigest && rawDigest.toLowerCase() !== s.title.trim().toLowerCase()
+              ? rawDigest.slice(0, 280)
+              : '';
+            summary = digestBase
+              ? (openTodos > 0 ? `${digestBase} (${openTodos} open todo${openTodos === 1 ? '' : 's'})` : digestBase)
+              : '';
+          }
           recentConversations.push({
             title: s.title.trim().slice(0, 80),
             age: formatAge(s.updatedAt || s.createdAt),
             ...(summary ? { summary } : {}),
           });
         }
-        if (activeProjects.length >= maxProjects && recentConversations.length >= maxConversations) break;
+        if (activeProjects.length >= maxProjects && recentConversations.length >= maxConversations && (!isDeep || activeAutopilot.length >= 8)) break;
       }
-      if (!activeProjects.length && !recentConversations.length) return null;
-      return { activeProjects, recentConversations };
+
+      // Deep Recall 2.0: cross-chat BM25 transcript excerpts + active Loops/Schedules awareness
+      let relevantConversations = [];
+      let activeSchedules = [];
+      if (isDeep) {
+        const queryParts = [
+          task.title || '',
+          task.objective || '',
+          ...(Array.isArray(task.followups) ? task.followups.slice(-4).map(f => f?.message || '') : []),
+        ].filter(Boolean);
+        const query = queryParts.join(' ').slice(0, 1200);
+        if (query.trim() && typeof this.store.searchPastConversations === 'function') {
+          relevantConversations = this.store.searchPastConversations({
+            query,
+            excludeTaskId: task.id,
+            limit: 12,
+            maxExcerptChars: 480,
+          });
+        }
+        try {
+          const jobs = typeof this.store.listScheduledJobs === 'function' ? this.store.listScheduledJobs() : [];
+          activeSchedules = jobs
+            .filter(j => j && j.enabled !== false && j.name)
+            .slice(0, 12)
+            .map(j => `${String(j.name).trim().slice(0, 60)}${j.expression ? ` (${j.expression})` : ''}`);
+        } catch {}
+      }
+
+      if (!activeProjects.length && !recentConversations.length && !relevantConversations.length && !activeAutopilot.length && !activeSchedules.length) {
+        return null;
+      }
+      return {
+        activeProjects,
+        recentConversations,
+        ...(relevantConversations.length ? { relevantConversations } : {}),
+        ...(activeAutopilot.length || activeSchedules.length ? {
+          activeEcosystem: {
+            ...(activeAutopilot.length ? { autopilot: activeAutopilot } : {}),
+            ...(activeSchedules.length ? { schedules: activeSchedules } : {}),
+          },
+        } : {}),
+      };
     } catch {
       return null;
     }

@@ -590,10 +590,12 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
     };
   }
   const effort = normalizeEffort(task.effort);
-  const isCleanSlate = normalizeContextMode(task?.contextMode) === 'clean';
+  const contextMode = normalizeContextMode(task?.contextMode);
+  const isCleanSlate = contextMode === 'clean';
   const rawAdvertisedTools = taskTools(task)
     .filter(t => hasEnabledMcpServers || (t.name !== 'mcp.list' && t.name !== 'mcp.call'))
     .filter(t => !isCleanSlate || !t.name.startsWith('memory.'))
+    .filter(t => contextMode !== 'minimal' || t.name !== 'memory.recall_chats')
     .filter(t => !(effort === 'fast' && task.workspaceKind === 'conversation' && !task.sourcePath && (t.name === 'task.todo' || t.name === 'agent.spawn' || t.name === 'agent.message' || t.name === 'agent.wait' || t.name === 'agent.adopt')))
     .map(({ name, description, parameters }) => ({ name, description, parameters }));
   const effectiveTransparency = !task.fixtureId ? transparency : null;
@@ -696,6 +698,20 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   const optionalMemoryBudget = Math.max(2048, Math.floor(byteLimit * 0.25));
   const optionalMemoryBytes = () => size(context.memories) + (context.unifiedContext ? size(context.unifiedContext) : 0);
   if (optionalMemoryBytes() > optionalMemoryBudget) {
+    // Gracefully trim tail sessions/excerpts before dropping unifiedContext completely on small windows
+    if (context.unifiedContext) {
+      context.unifiedContext = {
+        ...context.unifiedContext,
+        ...(Array.isArray(context.unifiedContext.recentConversations) ? { recentConversations: [...context.unifiedContext.recentConversations] } : {}),
+        ...(Array.isArray(context.unifiedContext.relevantConversations) ? { relevantConversations: [...context.unifiedContext.relevantConversations] } : {}),
+      };
+      while (context.unifiedContext.recentConversations?.length > 10 && optionalMemoryBytes() > optionalMemoryBudget) {
+        context.unifiedContext.recentConversations.pop();
+      }
+      while (context.unifiedContext.relevantConversations?.length > 3 && optionalMemoryBytes() > optionalMemoryBudget) {
+        context.unifiedContext.relevantConversations.pop();
+      }
+    }
     while (context.memories.length > 3 && optionalMemoryBytes() > optionalMemoryBudget) {
       context.memories.pop();
     }

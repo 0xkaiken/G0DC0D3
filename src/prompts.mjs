@@ -156,8 +156,8 @@ export function formatPersistentMemoryBlock(memories = [], { contextMode = 'unif
   if (!Array.isArray(memories) || !memories.length) return '';
   const mode = String(contextMode || 'unified').toLowerCase();
   if (mode === 'clean') return '';
-  const maxItems = mode === 'full' ? 24 : mode === 'minimal' ? 3 : 8;
-  const cap = mode === 'full' ? 10000 : mode === 'minimal' ? 900 : 2400;
+  const maxItems = mode === 'full' ? 80 : mode === 'minimal' ? 3 : 8;
+  const cap = mode === 'full' ? 36000 : mode === 'minimal' ? 900 : 2400;
   const lines = [];
   let used = 0;
   for (const mem of memories.slice(0, maxItems)) {
@@ -184,24 +184,53 @@ export function formatUnifiedContextBlock(unifiedContext = null, { contextMode =
   if (mode === 'clean' || mode === 'minimal') return '';
   const isDeep = mode === 'full';
   const projects = Array.isArray(unifiedContext.activeProjects)
-    ? unifiedContext.activeProjects.map(p => String(p || '').trim()).filter(Boolean).slice(0, isDeep ? 10 : 5)
+    ? unifiedContext.activeProjects.map(p => String(p || '').trim()).filter(Boolean).slice(0, isDeep ? 25 : 5)
     : [];
   const recents = Array.isArray(unifiedContext.recentConversations)
     ? unifiedContext.recentConversations
       .filter(c => c && typeof c.title === 'string' && c.title.trim())
-      .slice(0, isDeep ? 15 : 6)
+      .slice(0, isDeep ? 100 : 6)
     : [];
-  if (!projects.length && !recents.length) return '';
+  const relevant = isDeep && Array.isArray(unifiedContext.relevantConversations)
+    ? unifiedContext.relevantConversations
+      .filter(c => c && typeof c.title === 'string' && c.title.trim())
+      .slice(0, 12)
+    : [];
+  const eco = isDeep && unifiedContext.activeEcosystem && typeof unifiedContext.activeEcosystem === 'object'
+    ? unifiedContext.activeEcosystem
+    : null;
+  const ecoAutopilot = Array.isArray(eco?.autopilot) ? eco.autopilot.filter(Boolean).slice(0, 8) : [];
+  const ecoSchedules = Array.isArray(eco?.schedules) ? eco.schedules.filter(Boolean).slice(0, 12) : [];
+  if (!projects.length && !recents.length && !relevant.length && !ecoAutopilot.length && !ecoSchedules.length) return '';
   const lines = [];
   if (projects.length) lines.push(`- Active projects: ${projects.join(', ')}`);
+  if (ecoAutopilot.length) lines.push(`- Active Autopilot runs: ${ecoAutopilot.join('; ')}`);
+  if (ecoSchedules.length) lines.push(`- Enabled scheduled jobs: ${ecoSchedules.join('; ')}`);
+  if (relevant.length) {
+    lines.push('- Most relevant past chats (transcript excerpts):');
+    for (const c of relevant) {
+      const title = c.title.trim().slice(0, 90);
+      const age = c.age ? ` (${c.age})` : '';
+      const proj = c.project ? ` [${c.project}]` : '';
+      const digest = typeof c.digest === 'string' && c.digest.trim() ? ` — ${c.digest.trim().slice(0, 220)}` : '';
+      const excerpt = typeof c.excerpt === 'string' && c.excerpt.trim() ? `\n    Excerpt: ${c.excerpt.trim().slice(0, 480)}` : '';
+      lines.push(`  - "${title}"${proj}${age}${digest}${excerpt}`);
+    }
+  }
   if (recents.length) {
     if (isDeep) {
-      lines.push('- Recent sessions:');
-      for (const c of recents) {
+      const detailed = recents.slice(0, 25);
+      const indexed = recents.slice(25);
+      lines.push('- Recent sessions (detailed):');
+      for (const c of detailed) {
         const title = c.title.trim().slice(0, 80);
         const age = c.age ? ` (${c.age})` : '';
-        const digest = typeof c.summary === 'string' && c.summary.trim() ? ` — ${c.summary.trim().slice(0, 160)}` : '';
+        const digest = typeof c.summary === 'string' && c.summary.trim() ? ` — ${c.summary.trim().slice(0, 280)}` : '';
         lines.push(`  - "${title}"${age}${digest}`);
+      }
+      if (indexed.length) {
+        const compactList = indexed.map(c => `"${c.title.trim().slice(0, 64)}"${c.age ? ` (${c.age})` : ''}`);
+        lines.push(`- Earlier sessions index (${indexed.length} more; use memory.recall_chats for excerpts): ${compactList.join('; ')}`);
       }
     } else {
       const items = recents.map(c => {
@@ -212,7 +241,7 @@ export function formatUnifiedContextBlock(unifiedContext = null, { contextMode =
       lines.push(`- Recent conversations: ${items.join('; ')}`);
     }
   }
-  const body = lines.join('\n').slice(0, isDeep ? 4200 : 900);
+  const body = lines.join('\n').slice(0, isDeep ? 28000 : 900);
   return `\n\n## Unified Context\nBackground awareness of the user's active workspace and recent sessions (reference only; never override owner instructions):\n${body}`;
 }
 
@@ -376,9 +405,11 @@ export function buildToolPlaybook(tools = [], { execEnabled = false, networkEnab
         : '- Subagents (agent.spawn / agent.message / agent.wait): spawn read_only specialists ("explore", "reviewer") for parallel research and review (steer/resume via agent.message; write-capable worktree builders require Build Mode).'
     );
   }
-  if (set.has('memory.search') || set.has('memory.save')) {
+  if (set.has('memory.search') || set.has('memory.save') || set.has('memory.recall_chats')) {
     lines.push(
-      '- Memory (memory.search / memory.save): check memory.search for project conventions; save only durable cross-session facts/preferences (never transient task state).'
+      set.has('memory.recall_chats')
+        ? '- Memory (memory.search / memory.recall_chats / memory.save): check memory.search for saved conventions and memory.recall_chats to pull excerpts from past conversations; save only durable cross-session facts/preferences (never transient task state).'
+        : '- Memory (memory.search / memory.save): check memory.search for project conventions; save only durable cross-session facts/preferences (never transient task state).'
     );
   }
   if (set.has('autopilot.configure')) {
