@@ -1075,7 +1075,7 @@ export class MemoryStore {
         count,
       }));
 
-    // Build exact prompt-block preview using active (non-muted) top memories
+    // Library-format example, not a task-specific dispatch preview.
     const injectable = allActive
       .filter(m => !m.muted && (!scope || scope === 'all' || m.scope === scope || m.scope === 'global'))
       .sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.importance - a.importance))
@@ -1085,7 +1085,7 @@ export class MemoryStore {
     );
     const promptBlock = promptLines.length
       ? `## Remembered Context (${promptLines.length} active memories)\n${promptLines.join('\n')}`
-      : '(No active memories will be injected into prompts.)';
+      : '(No active memories in this preview.)';
     const estimatedTokens = Math.ceil(promptBlock.length / 4);
 
     // Filter visible list for UI

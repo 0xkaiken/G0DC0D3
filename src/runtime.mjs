@@ -40,7 +40,7 @@ import { discoverHooks, runLifecycleHooks } from './hooks.mjs';
 import { AUTO_COMPACT_MIN_CALL_GAP, AUTO_COMPACT_MIN_NEW_SUBSTANTIVE, AUTO_COMPACT_UTILIZATION_THRESHOLD, COMPACTION_KEEP_TAIL_EVENTS, COMPACTION_SUBSTANTIVE_EVENTS, resolveContextByteLimit } from './compaction.mjs';
 import { hasEnabledMcpServersSync } from './mcp-registry.mjs';
 import { defaultPolicy, effectiveTurnTimeoutMs, normalizePolicy, normalizeExecution, normalizeChecks, normalizePersona, EFFORT_LEVELS, normalizeEffort, normalizeContextMode, extractFileWrites, formatTranscript, extractFileMentions, buildContext } from './context-builder.mjs';
-import { OutboundAuditLog, checkProviderPrivacyAllowed, environmentSecrets } from './privacy.mjs';
+import { OutboundAuditLog, checkProviderPrivacyAllowed, environmentSecrets, allowsMemoryContext, allowsTaskLearning } from './privacy.mjs';
 import { active, terminal, turnFinished, reconcileTodosForStatus, catalogWaitKey, fault, taskSnapshot, validateAttachments, messageCharLimit, checkMessageLimit, withFollowups } from './runtime-helpers.mjs';
 import { attachRuntimeMixin } from './runtime-helpers.mjs';
 import { RuntimeSubagentsConclaveMixin } from './runtime-subagents-conclave.mjs';
@@ -309,11 +309,12 @@ export class Runtime {
   }
   getOperations(id) { return this.store.getOperations(id); }
   async snapshotTask(id) { return taskSnapshot(this.getTask(id).workspace); }
+  _allowsTaskLearning(task) { return allowsTaskLearning(task, this.getPrivacy().settings); }
+  _learningForTask(task) { return this._allowsTaskLearning(task) ? this.getLearning() : null; }
   _memoriesForTask(task, { trackAccess = false } = {}) {
     if (!task || task.fixtureId || task.crewMember) return [];
     const mode = normalizeContextMode(task.contextMode);
-    if (mode === 'clean') return [];
-    if (this.getPrivacy().settings?.ephemeralSession === true) return [];
+    if (!allowsMemoryContext(task, this.getPrivacy().settings)) return [];
     const limits = mode === 'minimal'
       ? { limit: 3, maxChars: 900, includeEpisodes: false }
       : mode === 'full'
@@ -325,8 +326,7 @@ export class Runtime {
   _unifiedContextForTask(task) {
     if (!task || task.fixtureId || task.crewMember) return null;
     const mode = normalizeContextMode(task.contextMode);
-    if (mode === 'clean' || mode === 'minimal') return null;
-    if (this.getPrivacy().settings?.ephemeralSession === true) return null;
+    if (mode === 'minimal' || !allowsMemoryContext(task, this.getPrivacy().settings)) return null;
     const isDeep = mode === 'full';
     const maxProjects = isDeep ? 10 : 5;
     const maxConversations = isDeep ? 15 : 6;
@@ -385,6 +385,7 @@ export class Runtime {
     const task = this.getTask(id);
     if (!task || task.fixtureId || task.crewMember || task.status !== 'completed') return { learned: 0, titles: [] };
     if (task.contextMode === 'clean') return { learned: 0, titles: [], skipped: 'clean_slate' };
+    if (!this._allowsTaskLearning(task)) return { learned: 0, titles: [], skipped: 'learning_disabled' };
     const events = this.getEvents(id);
     const items = extractEpisodicMemories(task, events, { extraSecrets: this.outboundSecrets?.() });
     if (!items.length) return { learned: 0, titles: [] };
@@ -470,13 +471,13 @@ export class Runtime {
   }
   _buildDispatchContext(id, { task, snapshot, provider, trackMemoryAccess = false } = {}) {
     let context = buildContext({
-      task: { ...task, calls: task.calls + 1 },
+      task: { ...task, calls: task.calls + 1, ...(this.getPrivacy().settings.ephemeralSession ? { contextMode: 'clean' } : {}) },
       provider,
       history: this.getRecentEvents(id, 120),
       totalHistoryCount: task.eventSeq,
       files: snapshot.files,
       snapshotHash: snapshot.snapshotHash,
-      learning: task.contextMode === 'clean' ? null : this.getLearning(),
+      learning: this._learningForTask(task),
       memories: this._memoriesForTask(task, { trackAccess: trackMemoryAccess }),
       unifiedContext: this._unifiedContextForTask(task),
       transparency: task.fixtureId ? null : this.getTransparencyConfig(),
@@ -545,8 +546,7 @@ export class Runtime {
     return summarizeHyperTunerState(fresh);
   }
   _recordHyperTunerSignal(taskId, signal) {
-    if (this.getPrivacy().settings.ephemeralSession) return;
-    try { if (this.getTask(taskId)?.contextMode === 'clean') return; } catch {}
+    try { if (!this._allowsTaskLearning(this.getTask(taskId))) return; } catch { return; }
     const last = this._lastHyperTuner.get(taskId);
     if (!last?.profileId) return;
     const state = this._getHyperTunerRaw();
@@ -797,7 +797,7 @@ export class Runtime {
           ...(Array.isArray(msgAttachments) && msgAttachments.length ? { attachments: msgAttachments } : {}),
         };
         const deferredProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
-        const buildQueuedContext = (candidateTask) => buildContext({ task: candidateTask, provider: deferredProvider, history: this.getRecentEvents(id, 120), totalHistoryCount: current.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(candidateTask), transparency: current.fixtureId ? null : this.getTransparencyConfig() });
+        const buildQueuedContext = (candidateTask) => buildContext({ task: candidateTask, provider: deferredProvider, history: this.getRecentEvents(id, 120), totalHistoryCount: current.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this._learningForTask(candidateTask), memories: this._memoriesForTask(candidateTask), transparency: current.fixtureId ? null : this.getTransparencyConfig() });
         try {
           buildQueuedContext(proposed);
         } catch (ctxErr) {
@@ -917,7 +917,7 @@ export class Runtime {
     };
     // Preflight the complete new contract before atomically consuming the queue.
     const pendingProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
-    buildContext({ task: { ...proposed, calls: proposed.calls + 1, version: task.version + 2, eventSeq: task.eventSeq + 2 }, provider: pendingProvider, history: this.getRecentEvents(id), totalHistoryCount: task.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(proposed) });
+    buildContext({ task: { ...proposed, calls: proposed.calls + 1, version: task.version + 2, eventSeq: task.eventSeq + 2 }, provider: pendingProvider, history: this.getRecentEvents(id), totalHistoryCount: task.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this._learningForTask(proposed), memories: this._memoriesForTask(proposed) });
     return this.store.updateTask(id, () => proposed, 'user.messages.applied', { ids: additions.map(message => message.id), contractVersion: proposed.contractVersion, source: 'owner', ...(pendingRoute ? { providerId: pendingRoute[0], providers: pendingRoute } : {}) });
   }
   _status(id, epoch, status, blocker = null) {

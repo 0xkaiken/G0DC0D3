@@ -422,7 +422,7 @@ export class RuntimeLifecycleMixin {
     const provider = this.selectedProvider(task.providerId, task.workspaceKind);
     let beforePct = null;
     try {
-      beforePct = buildContext({ task, provider, history: this.getRecentEvents(id), totalHistoryCount: task.eventSeq, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(task), transparency: task.fixtureId ? null : this.getTransparencyConfig() }).manifest.utilizationPct;
+      beforePct = buildContext({ task, provider, history: this.getRecentEvents(id), totalHistoryCount: task.eventSeq, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this._learningForTask(task), memories: this._memoriesForTask(task), transparency: task.fixtureId ? null : this.getTransparencyConfig() }).manifest.utilizationPct;
     } catch {}
     const ac = new AbortController();
     let abortSet = this._vizAborts.get(id);
@@ -444,7 +444,7 @@ export class RuntimeLifecycleMixin {
     if (!updated || updated.epoch !== task.epoch || updated.eventSeq !== task.eventSeq) return this.getTask(id);
     let afterPct = null;
     try {
-      afterPct = buildContext({ task: updated, provider, history: this.getRecentEvents(id), totalHistoryCount: updated.eventSeq, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(updated), transparency: updated.fixtureId ? null : this.getTransparencyConfig() }).manifest.utilizationPct;
+      afterPct = buildContext({ task: updated, provider, history: this.getRecentEvents(id), totalHistoryCount: updated.eventSeq, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this._learningForTask(updated), memories: this._memoriesForTask(updated), transparency: updated.fixtureId ? null : this.getTransparencyConfig() }).manifest.utilizationPct;
     } catch {}
     const summary = updated.workingSummary;
     this.store.appendEvent(id, 'task.compacted', {
@@ -968,7 +968,7 @@ export class RuntimeLifecycleMixin {
     // Reject a contract that cannot fit before persisting or dispatching it (auto-compacting long histories first!).
     const followupProvider = this.selectedProvider(proposed.providerId, proposed.workspaceKind);
     if (!followupProvider) throw fault('PROVIDER_UNAVAILABLE', 'Connect at least one live model in Settings → Models to continue this conversation.');
-    const validateFollowupCtx = cand => buildContext({ task: { ...cand, calls: cand.calls + 1, status: 'running', epoch: cand.epoch + 1, version: task.version + 2, eventSeq: task.eventSeq + 2 }, provider: followupProvider, history: this.getRecentEvents(id, 120), totalHistoryCount: task.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this.getLearning(), memories: this._memoriesForTask(cand) });
+    const validateFollowupCtx = cand => buildContext({ task: { ...cand, calls: cand.calls + 1, status: 'running', epoch: cand.epoch + 1, version: task.version + 2, eventSeq: task.eventSeq + 2 }, provider: followupProvider, history: this.getRecentEvents(id, 120), totalHistoryCount: task.eventSeq + 2, files: snapshot.files, snapshotHash: snapshot.snapshotHash, learning: this._learningForTask(cand), memories: this._memoriesForTask(cand) });
     try {
       validateFollowupCtx(proposed);
     } catch (ctxErr) {
@@ -1152,7 +1152,7 @@ export class RuntimeLifecycleMixin {
         const decision = routeUltraPlinian({
           objective: job.prompt,
           candidates: liveFiltered,
-          learning: this.getLearning(),
+          learning: privacy.ephemeralSession ? null : this.getLearning(),
           settings: this.getRouterSettings(),
           privacy,
         });

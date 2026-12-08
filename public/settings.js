@@ -1659,14 +1659,15 @@ async function loadMemorySettings(queryOverride) {
             <option value="all" ${memoryUiState.scope === 'all' ? 'selected' : ''}>All scopes (${stats.total})</option>
             ${scopes.map(s => `<option value="${escapeHTML(s.scope)}" ${memoryUiState.scope === s.scope ? 'selected' : ''}>${escapeHTML(s.label)} (${s.count})</option>`).join('')}
           </select>
-          <span class="meta-chip" title="Estimated tokens injected into new chats from active memories">~${stats.estimatedTokens || 0} tok/chat</span>
+          <span class="meta-chip" title="Estimated size of this example block; actual recall depends on the chat and its memory mode">~${stats.estimatedTokens || 0} preview tokens</span>
           ${q ? '<button type="button" class="button button-quiet" data-clear-memory-search>Clear search</button>' : ''}
         </div>
         <details class="mem-cc-disclosure">
-          <summary>Preview exact prompt block &amp; capture guardrails</summary>
+          <summary>Preview memory format &amp; capture guardrails</summary>
           <div class="mem-cc-drawer">
             <div class="mem-cc-block">
-              <strong>Injected into prompts right now</strong>
+              <strong>Example memory block</strong>
+              <p class="field-help">Actual recall depends on the chat, project scope, and memory mode. Inspect the chat prompt to see its selected memories.</p>
               <pre class="mem-cc-pre">${escapeHTML(res.promptPreview || '(No active memories)')}</pre>
             </div>
             <div class="mem-cc-block">
@@ -1742,7 +1743,7 @@ async function loadMemorySettings(queryOverride) {
                 ${mem.pinned ? '<span class="meta-chip mem-chip-pin">★ Pinned</span>' : ''}
                 ${mem.muted ? '<span class="meta-chip mem-chip-mute">Muted</span>' : ''}
                 <div class="mem-card-actions">
-                  <button type="button" class="button button-quiet mem-act-btn" data-mem-toggle-pin="${escapeHTML(mem.id)}" data-mem-pinned="${mem.pinned ? '1' : '0'}" title="${mem.pinned ? 'Unpin memory' : 'Pin memory (always inject)'}">${mem.pinned ? 'Unpin' : 'Pin'}</button>
+                  <button type="button" class="button button-quiet mem-act-btn" data-mem-toggle-pin="${escapeHTML(mem.id)}" data-mem-pinned="${mem.pinned ? '1' : '0'}" title="${mem.pinned ? 'Unpin memory' : 'Prioritize this memory when recall is enabled'}">${mem.pinned ? 'Unpin' : 'Pin'}</button>
                   <button type="button" class="button button-quiet mem-act-btn" data-mem-toggle-mute="${escapeHTML(mem.id)}" data-mem-muted="${mem.muted ? '1' : '0'}" title="${mem.muted ? 'Unmute memory' : 'Mute (keep locally, never inject)'}">${mem.muted ? 'Unmute' : 'Mute'}</button>
                   <button type="button" class="button button-quiet mem-act-btn" data-mem-edit="${escapeHTML(mem.id)}">Edit</button>
                   <button type="button" class="button button-quiet memory-delete-btn" data-delete-memory="${escapeHTML(mem.id)}" aria-label="Delete memory ${escapeHTML(mem.title)}">Delete</button>
@@ -1858,7 +1859,7 @@ $('#memory-list')?.addEventListener('click', async event => {
     const pinned = pinBtn.dataset.memPinned === '1';
     try {
       await api(`/api/memory/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ pinned: !pinned }) });
-      toast(!pinned ? '★ Memory pinned (always injected).' : 'Memory unpinned.');
+      toast(!pinned ? '★ Memory pinned for priority recall.' : 'Memory unpinned.');
       await loadMemorySettings();
     } catch (err) { toast(err?.message || 'Could not update pin.'); }
     return;

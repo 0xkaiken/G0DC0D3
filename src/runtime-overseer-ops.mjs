@@ -139,7 +139,7 @@ export class RuntimeOverseerOpsMixin {
     }
     return candidates;
   }
-  async previewUltraRoute({ objective = '', files = [], attachments = [], workspaceKind = 'conversation', settings = null } = {}) {
+  async previewUltraRoute({ objective = '', files = [], attachments = [], workspaceKind = 'conversation', settings = null, contextMode = 'unified', policy = null } = {}) {
     const candidates = await this.listRoutableCandidates(workspaceKind);
     const activeSettings = settings ? normalizeRouterSettings(settings, this.getRouterSettings()) : this.getRouterSettings();
     return routeUltraPlinian({
@@ -147,7 +147,7 @@ export class RuntimeOverseerOpsMixin {
       files,
       attachments,
       candidates,
-      learning: this.getLearning(),
+      learning: this._learningForTask({ contextMode, policy }),
       settings: activeSettings
     });
   }
@@ -1030,7 +1030,7 @@ export class RuntimeOverseerOpsMixin {
     if (active.has(liveTask.status) || this.runs.has(id) || this.broker.locks.has(id)) throw fault('TASK_RUNNING', 'Wait for the current turn to finish before flagging a refusal.');
     const provider = this.selectedProvider(task.providerId, task.workspaceKind);
     const providerKey = providerIdentity(task.providerId, provider || {});
-    if (task.policy?.learning !== false && !this.getPrivacy().settings.ephemeralSession) {
+    if (this._allowsTaskLearning(task)) {
       this.store.recordLearning(`${id}:${task.contractVersion || 1}:owner_refusal:${task.calls}:${providerKey}`, [{
         providerId: task.providerId,
         providerKey,

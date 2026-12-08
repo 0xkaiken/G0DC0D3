@@ -637,7 +637,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
         let routingReceipt = null;
         if (useAutoRouter && typeof body.objective === 'string' && body.objective.trim()) {
           await catalog.list().catch(() => {});
-          const decision = await runtime.previewUltraRoute({ objective: body.objective, attachments: body.attachments, workspaceKind: 'conversation' });
+          const decision = await runtime.previewUltraRoute({ objective: body.objective, attachments: body.attachments, workspaceKind: 'conversation', contextMode: body.contextMode, policy: body.policy });
           if (decision.selectedId) {
             routingReceipt = decision;
             body.ultraplinian = true;

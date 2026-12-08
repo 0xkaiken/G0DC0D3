@@ -84,6 +84,15 @@ export function withPolicySignal(signal, policySignal) {
   return signal && policySignal ? AbortSignal.any([signal, policySignal]) : signal || policySignal;
 }
 
+/** Shared by recall, learned routing and personalization; current-chat history remains available. */
+export function allowsMemoryContext(task, privacy = {}) {
+  return Boolean(task) && String(task.contextMode || '').trim().toLowerCase() !== 'clean' && privacy?.ephemeralSession !== true;
+}
+
+export function allowsTaskLearning(task, privacy = {}) {
+  return allowsMemoryContext(task, privacy) && task.policy?.learning !== false;
+}
+
 export function privacyPolicyTightened(current, next) {
   if (['localOnly', 'strictZdr', 'ephemeralSession', 'redactOutboundSecrets', 'zdrRouting'].some(key => next[key] === true && current[key] !== true)) return true;
   if (next.scopeDeny.some(host => !current.scopeDeny.includes(host))) return true;
