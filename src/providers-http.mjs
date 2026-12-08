@@ -529,6 +529,17 @@ function outputProfile(requestProfile, initial, maximum) {
   return Object.freeze({ maxOutputTokens, ...(reasoningCap ? { reasoningCap } : {}) });
 }
 
+// Keep cancellation attached to body consumption as well as header receipt.
+// On Node 22, a long-lived fetch can lose its native abort linkage after GC.
+// The stream pipe owns the signal until EOF/cancel and releases it afterward.
+async function fetchProviderResponse(url, options) {
+  const response = await fetch(url, options);
+  if (!options?.signal || typeof response.body?.pipeThrough !== 'function') return response;
+  return new Response(response.body.pipeThrough(new TransformStream(), { signal: options.signal }), {
+    status: response.status, statusText: response.statusText, headers: response.headers,
+  });
+}
+
 const httpCredentials = new WeakMap();
 const cliEnvironments = new WeakMap();
 
@@ -1103,7 +1114,7 @@ export class HttpProvider {
     if (effectiveCtxForClamp) clampMaxTokensToContextWindow(body, effectiveCtxForClamp, this.protocol);
     const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
       opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
-      const res = await fetch(this.baseUrl + '/messages', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
+      const res = await fetchProviderResponse(this.baseUrl + '/messages', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
       let raw = '';
       try {
         raw = await readBoundedTextResponse(res, 8 * 1024 * 1024, 'Anthropic draft response');
@@ -1148,7 +1159,7 @@ export class HttpProvider {
     if (effectiveCtxForClamp) clampMaxTokensToContextWindow(body, effectiveCtxForClamp, this.protocol);
     const { zdrFlags } = applyZdrRequestPolicy(this, body, privacy);
       opts.onOutbound?.({ providerId: this.id, host: extractHost(this.baseUrl), protocol: this.protocol, zdrClass: gate.posture.zdrClass, zdrFlags, secretsRedacted, blocked: false });
-      const res = await fetch(this.baseUrl + '/responses', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
+      const res = await fetchProviderResponse(this.baseUrl + '/responses', { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(body) });
       let raw = '';
       try {
         raw = await readBoundedTextResponse(res, 8 * 1024 * 1024, 'OpenAI Responses draft response');
@@ -1359,13 +1370,13 @@ export class HttpProvider {
     recordRequest(body);
     const reqTimeout = AbortSignal.timeout(Number.isFinite(opts.turnTimeoutMs) && opts.turnTimeoutMs > 0 ? Math.max(this.timeoutMs, opts.turnTimeoutMs) : this.timeoutMs);
     const reqSignal = (signal && typeof signal === 'object' && 'aborted' in signal) ? AbortSignal.any([signal, reqTimeout]) : reqTimeout;
-    let res = await fetch(catalogEndpoint, {
+    let res = await fetchProviderResponse(catalogEndpoint, {
       method: 'POST', redirect: 'error', signal: reqSignal, headers,
       body: JSON.stringify(body),
     });
     res = await retryMlxHighEffort(choice, res, body, key, async adapted => {
       recordRequest(adapted, 'Compatibility retry: local template explicitly requires xhigh reasoning effort.');
-      return fetch(catalogEndpoint, { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(adapted) });
+      return fetchProviderResponse(catalogEndpoint, { method: 'POST', redirect: 'error', signal: reqSignal, headers, body: JSON.stringify(adapted) });
     });
     // Surgical HTTP 400 fallback:
     // Pass 1: strip optional hints (reasoning_effort, stream_options, prefill, incompatible sampling params) while KEEPING tools intact.
@@ -1385,7 +1396,7 @@ export class HttpProvider {
       delete step1.stream_options;
       currentBody = step1;
       recordRequest(currentBody, 'Compatibility retry: optional controls or tools removed after HTTP 400.');
-      res = await fetch(catalogEndpoint, {
+      res = await fetchProviderResponse(catalogEndpoint, {
         method: 'POST', redirect: 'error', signal: reqSignal, headers,
         body: JSON.stringify(currentBody),
       });
@@ -1399,7 +1410,7 @@ export class HttpProvider {
       delete step1b.stream_options;
       currentBody = step1b;
       recordRequest(currentBody, 'Compatibility retry: optional controls or tools removed after HTTP 400.');
-      res = await fetch(catalogEndpoint, {
+      res = await fetchProviderResponse(catalogEndpoint, {
         method: 'POST', redirect: 'error', signal: reqSignal, headers,
         body: JSON.stringify(currentBody),
       });
@@ -1412,7 +1423,7 @@ export class HttpProvider {
       toolsActiveForParse = null;
       currentBody = step2;
       recordRequest(currentBody, 'Compatibility retry: optional controls or tools removed after HTTP 400.');
-      res = await fetch(catalogEndpoint, {
+      res = await fetchProviderResponse(catalogEndpoint, {
         method: 'POST', redirect: 'error', signal: reqSignal, headers,
         body: JSON.stringify(currentBody),
       });
@@ -1697,7 +1708,7 @@ export class HttpProvider {
     if (key) headers.authorization = 'Bearer ' + key;
     const timeout = AbortSignal.timeout(this.timeoutMs);
     const reqSignal = (signal && typeof signal === 'object' && 'aborted' in signal) ? AbortSignal.any([signal, timeout]) : timeout;
-    const result = await fetch(this.baseUrl.replace(/\/$/, '') + '/chat/completions', {
+    const result = await fetchProviderResponse(this.baseUrl.replace(/\/$/, '') + '/chat/completions', {
       method:'POST', headers, redirect:'error', signal: reqSignal,
       body:JSON.stringify(body),
     });
@@ -1860,10 +1871,10 @@ export class HttpProvider {
     const baseTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const effectiveTimeoutMs = (this.tier === 'local' && taskEffort === 'fast') ? Math.min(baseTimeoutMs, 300_000) : baseTimeoutMs;
     const timeout=AbortSignal.timeout(effectiveTimeoutMs);
-    let response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
+    let response=await fetchProviderResponse(endpoint,{method:'POST',headers,body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'});
     response = await retryMlxHighEffort(this, response, body, key, async adapted => {
       recordRequest(adapted, 'Compatibility retry: local template explicitly requires xhigh reasoning effort.');
-      return fetch(endpoint, { method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout, headers, body: JSON.stringify(adapted) });
+      return fetchProviderResponse(endpoint, { method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout, headers, body: JSON.stringify(adapted) });
     });
     // Stage-1 graceful HTTP 400 downgrade: preserve reasoning.effort & prompt_cache_key if only summary/xhigh/extra_body/chat_template_kwargs/enable_thinking/reasoning_budget was rejected.
     if (response.status === 400 && (body.reasoning?.summary || body.reasoning?.effort === 'xhigh' || body.thinking || body.extra_body || body.chat_template_kwargs || body.enable_thinking !== undefined || body.reasoning_effort === 'none' || body.reasoning_budget_tokens !== undefined || body.thinking_token_budget !== undefined || body.output_config?.effort !== undefined)) {
@@ -1892,7 +1903,7 @@ export class HttpProvider {
         if (gLevel && !softBody.reasoning_effort) softBody.reasoning_effort = gLevel;
       }
       recordRequest(softBody, 'Compatibility retry: reduced reasoning controls after HTTP 400.');
-      response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(softBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect:'error' });
+      response = await fetchProviderResponse(endpoint, { method: 'POST', headers, body: JSON.stringify(softBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect:'error' });
     }
     // Stage-2 defensive HTTP 400 fallback: strip all injected reasoning/cache/stream/prefill/sampling params
     // and fall back from native multi-turn replay to portable JSON handoff if an upstream proxy rejected it.
@@ -1913,12 +1924,12 @@ export class HttpProvider {
         prefillMeta = null;
       }
       recordRequest(retryBody, 'Compatibility retry: optional request controls removed after HTTP 400.');
-      response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      response = await fetchProviderResponse(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
       if (response.status === 400 && hasOptionalSamplingParams(retryBody)) {
         await response.body?.cancel?.().catch(() => {});
         retryBody = stripOptionalSamplingParams(retryBody);
         recordRequest(retryBody, 'Compatibility retry: optional sampling removed after HTTP 400.');
-        response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+        response = await fetchProviderResponse(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
       }
     }
     if(body.stream&&response.ok&&response.body&&!(response.headers?.get('content-type')||'').toLowerCase().includes('application/json')) {
@@ -2479,10 +2490,10 @@ export class HttpProvider {
     recordRequest(body);
     const effectiveTimeoutMs = Number.isFinite(turnTimeoutMs) && turnTimeoutMs > 0 ? Math.max(this.timeoutMs, turnTimeoutMs) : this.timeoutMs;
     const timeout = AbortSignal.timeout(effectiveTimeoutMs);
-    let response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+    let response = await fetchProviderResponse(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
     response = await retryMlxHighEffort(this, response, body, key, async adapted => {
       recordRequest(adapted, 'Compatibility retry: local template explicitly requires xhigh reasoning effort.');
-      return fetch(endpoint, { method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout, headers, body: JSON.stringify(adapted) });
+      return fetchProviderResponse(endpoint, { method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout, headers, body: JSON.stringify(adapted) });
     });
     if (response.status === 400 && (hasReasoningPolicy(body) || body.stream_options || hasIncompatibleSamplingParams(this.model, this.protocol, body) || hasOptionalSamplingParams(body))) {
       await response.body?.cancel?.().catch(() => {});
@@ -2490,12 +2501,12 @@ export class HttpProvider {
       stripReasoningPolicy(retryBody);
       delete retryBody.stream_options;
       recordRequest(retryBody, 'Compatibility retry: optional request controls removed after HTTP 400.');
-      response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+      response = await fetchProviderResponse(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
       if (response.status === 400 && hasOptionalSamplingParams(retryBody)) {
         await response.body?.cancel?.().catch(() => {});
         retryBody = stripOptionalSamplingParams(retryBody);
         recordRequest(retryBody, 'Compatibility retry: optional sampling removed after HTTP 400.');
-        response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
+        response = await fetchProviderResponse(endpoint, { method: 'POST', headers, body: JSON.stringify(retryBody), signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error' });
       }
     }
     if (!response.ok) {
