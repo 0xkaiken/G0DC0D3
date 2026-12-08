@@ -421,7 +421,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
             <span class="zdr-badge zdr-local">ZERO TELEMETRY</span>
             <strong>No analytics, no crash beacons, no phone-home</strong>
           </div>
-          <p class="field-help">G0DM0D3 ships with zero telemetry endpoints, never fingerprints local CLI auth files, and forcibly disables vendor CLI telemetry env vars (<code>DO_NOT_TRACK</code>, <code>OTEL_SDK_DISABLED</code>, <code>DISABLE_TELEMETRY</code>).</p>
+          <p class="field-help">G0DM0D3 ships with zero telemetry endpoints, never fingerprints local CLI auth files, and requests vendor CLI telemetry opt-outs using (<code>DO_NOT_TRACK</code>, <code>OTEL_SDK_DISABLED</code>, <code>DISABLE_TELEMETRY</code>). The installed CLI and provider control their own data handling.</p>
         </div>
         <section class="settings-card security-profile-card" id="security-profile-card">
           <div class="permission-gate-header">
@@ -951,7 +951,7 @@ $('#model-controls').hidden = false;
   acpCard.innerHTML = `<div class="settings-card-head acp-card-head">
     <div>
       <h4>ACP Multi-Harness Coordination <span class="acp-proto-badge">ACP v1</span></h4>
-      <p>Persistent JSON-RPC stdio transport for live token/reasoning streaming, zero per-turn startup tax, and G0DC0D3-mediated Seatbelt &amp; workspace permissions across subscription CLIs.</p>
+      <p>Persistent CLI sessions stream tokens and reasoning. G0DM0D3 enforces workspace permissions for brokered file and terminal actions; the installed CLI itself remains a trusted application.</p>
     </div>
     <button type="button" class="button button-secondary acp-refresh-btn" id="acp-refresh-btn">Refresh ACP</button>
   </div>
