@@ -5,8 +5,13 @@ import dgram from 'node:dgram';
 import { createHash } from 'node:crypto';
 import { BrowserPool, findChromiumBinary } from '../src/browser-env.mjs';
 
-test('contained browser proxies allowed WebSockets and blocks denied HTTP, worker sockets and non-proxied UDP', { timeout: 30000 }, async t => {
-  if (!await findChromiumBinary()) { t.skip('No local Chromium binary'); return; }
+for (const preferHeadlessShell of [true, false]) test(`contained browser ${preferHeadlessShell ? 'headless-shell preference' : 'full Chrome preference'} blocks denied transports and preserves allowed sockets`, { timeout: 30000 }, async t => {
+  const binary = await findChromiumBinary(undefined, { preferHeadlessShell });
+  if (!binary) { t.skip('No local Chromium binary'); return; }
+  const previousBinary = process.env.G0D_BROWSER_PATH;
+  process.env.G0D_BROWSER_PATH = binary;
+  t.after(() => { if (previousBinary === undefined) delete process.env.G0D_BROWSER_PATH; else process.env.G0D_BROWSER_PATH = previousBinary; });
+  t.diagnostic(`Browser binary: ${binary.split('/').at(-1)}`);
   const hits = { deniedHttp: 0, deniedSocket: 0, allowedSocket: 0, udp: 0 };
   const sockets = new Set();
   const udp = dgram.createSocket('udp4');

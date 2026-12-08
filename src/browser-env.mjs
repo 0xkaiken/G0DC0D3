@@ -576,8 +576,21 @@ class CdpSession {
       if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
       throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
     }
+    // Full Chrome reads the profile preference; headless_shell reads the launch
+    // switch. Set both before navigation, including when reusing a takeover profile.
+    const defaultProfile = path.join(this.profileDir, 'Default');
+    await fs.mkdir(defaultProfile, { recursive: true, mode: 0o700 });
+    const preferencesPath = path.join(defaultProfile, 'Preferences');
+    let preferences = {};
+    try { preferences = JSON.parse(await fs.readFile(preferencesPath, 'utf8')); }
+    catch (err) { if (err.code !== 'ENOENT') throw fault('BROWSER_PROFILE_INVALID', 'Cannot safely configure the contained browser profile.'); }
+    preferences.webrtc = { ...(preferences.webrtc || {}), ip_handling_policy: 'disable_non_proxied_udp', ip_handling_url: [] };
+    const tempPreferences = preferencesPath + '.g0d-tmp';
+    await fs.writeFile(tempPreferences, JSON.stringify(preferences), { mode: 0o600 });
+    await fs.rename(tempPreferences, preferencesPath);
     const isHeadlessShell = /headless[_-]?shell/i.test(path.basename(this.binaryPath || ''));
-    this.networkProxy = await createExecutionProxy({}, {
+    if (this.closed) throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
+    const networkProxy = await createExecutionProxy({}, {
       getPolicy: () => (this.getOutboundOptions?.() || this.activeOutboundOpts)?.privacy || DEFAULT_PRIVACY_SETTINGS,
       allowLoopback: true,
       checkDestination: (url, request) => {
@@ -594,6 +607,11 @@ class CdpSession {
         }
       },
     });
+    if (this.closed) {
+      await networkProxy.close();
+      throw fault('BROWSER_CLOSED', 'Contained browser session closed.');
+    }
+    this.networkProxy = networkProxy;
     const args = buildChromiumLaunchArgs({
       headless: this.headless,
       isHeadlessShell,
