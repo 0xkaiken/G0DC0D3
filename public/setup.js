@@ -4,13 +4,13 @@ window.SetupUI = (() => {
   const chosen = new Set();
   document.body.insertAdjacentHTML('beforeend', `<dialog id="setup-dialog" class="modal setup-modal" aria-labelledby="setup-title" aria-describedby="setup-intro">
     <header class="modal-header"><div class="setup-heading"><span class="brand-mark" aria-hidden="true"></span><div><span class="eyebrow">WELCOME TO GODMODƎ</span><h2 id="setup-title">Your models. Your permissions.</h2></div></div><button type="button" class="icon-button" id="setup-close" aria-label="Close setup">×</button></header>
-    <div class="setup-body"><p id="setup-intro">Choose which local CLI logins to add as inference options. New connections are off until you select them.</p>
+    <div class="setup-body"><p id="setup-intro">Connect a local model server, use an API key, or choose an installed CLI login. New connections are off until you select them.</p>
       <section aria-labelledby="setup-connections-title"><div class="setup-section-heading"><h3 id="setup-connections-title">Available on this device</h3><button type="button" class="button button-quiet" id="setup-refresh">Check again</button></div><div id="setup-connections" aria-live="polite"><p class="field-help">Checking local CLI status…</p></div></section>
       <section id="setup-disclosure" aria-label="Inference permission"></section>
       <section class="setup-permissions" aria-labelledby="setup-permissions-title"><h3 id="setup-permissions-title">Workspace permissions stay separate</h3><p>Attaching a project, allowing commands, and allowing network access are separate controls. New chats start with commands and command network access off. Adding a model changes none of those grants.</p></section>
       <p class="setup-note">Your chats and settings stay on this device; model requests go to your chosen provider. Use of third-party APIs and CLI subscriptions is governed by each provider’s Terms of Service. Recovery can retry requests, and Ultra-Plinian sends context to its selected writers and judge. Models can make mistakes—review code and commands before running them.</p>
     </div>
-    <footer class="setup-footer"><p id="setup-feedback" class="form-feedback" role="status"></p><div class="setup-actions"><button type="button" class="button button-quiet" id="setup-api">Use an API key</button><span class="setup-actions-spacer"></span><button type="button" class="button button-secondary" id="setup-skip">Not now</button><button type="button" class="button button-primary" id="setup-continue" disabled>Continue</button></div></footer>
+    <footer class="setup-footer"><p id="setup-feedback" class="form-feedback" role="status"></p><div class="setup-actions"><button type="button" class="button button-secondary" id="setup-local">Use a local model</button><button type="button" class="button button-quiet" id="setup-api">Use an API key</button><span class="setup-actions-spacer"></span><button type="button" class="button button-secondary" id="setup-skip">Not now</button><button type="button" class="button button-primary" id="setup-continue" disabled>Continue</button></div></footer>
   </dialog>`);
   const dialog = $('#setup-dialog');
   function disclosureHTML(consent) {
@@ -20,7 +20,7 @@ window.SetupUI = (() => {
   function controls() {
     const locked = loading || submitting;
     $$('#setup-dialog button').forEach(button => {
-      if (button.id === 'setup-close' || button.id === 'setup-skip' || button.id === 'setup-api') {
+      if (button.id === 'setup-close' || button.id === 'setup-skip' || button.id === 'setup-api' || button.id === 'setup-local') {
         button.disabled = submitting;
       } else {
         button.disabled = locked;
@@ -39,7 +39,7 @@ window.SetupUI = (() => {
         : connection.authenticated ? `${connection.name} is signed in. Add it as an inference option?` : connection.detail;
       const status = connection.enabled ? 'Added' : connection.authenticated ? 'Signed in' : connection.ready ? 'Sign-in unverified' : 'Sign in required';
       return `<label class="setup-connection ${connection.enabled ? 'is-added' : ''}"><input type="checkbox" data-setup-cli="${escapeHTML(connection.id)}" ${chosen.has(connection.id) ? 'checked' : ''} ${connection.enabled || !connection.ready ? 'disabled' : ''}><span><span class="setup-connection-title"><strong>${escapeHTML(connection.name)}</strong><span class="meta-chip">${escapeHTML(status)}</span></span><span class="field-help">${escapeHTML(prompt)}</span></span></label>`;
-    }).join('') : '<p class="field-help">No supported CLI was found. You can connect with an API key or sign in to a CLI and check again.</p>';
+    }).join('') : '<p class="field-help">No supported CLI was found. You can connect a local model server, use an API key, or sign in to a CLI and check again.</p>';
     const missing = rows.filter(connection => !connection.installed && !connection.enabled);
     if (missing.length) $('#setup-connections').insertAdjacentHTML('beforeend', `<details class="setup-other"><summary>Other supported CLIs</summary>${missing.map(connection => `<p><strong>${escapeHTML(connection.name)}</strong><span class="field-help">${escapeHTML(connection.loginHint)}</span></p>`).join('')}</details>`);
     $('#setup-disclosure').innerHTML = disclosureHTML(data?.consent);
@@ -60,7 +60,7 @@ window.SetupUI = (() => {
     const result = await api('/api/setup', { method: 'POST', body: JSON.stringify({ version: data?.setup?.version || state.setup?.version || 1, status }) });
     state.setup = result.setup;
   }
-  async function defer(openModels = false) {
+  async function defer(target = null) {
     if (submitting) return;
     submitting = true; controls();
     try {
@@ -71,11 +71,11 @@ window.SetupUI = (() => {
       submitting = false; controls();
       if (dialog.open) dialog.close();
     }
-    if (openModels) {
+    if (target) {
       try {
         await openSettings('models', { subtab: 'connections' });
-        $('#api-key-setup')?.scrollIntoView({ block: 'start' });
-        $('#api-key-input')?.focus({ preventScroll: true });
+        $(target === 'local' ? '.local-model-setup' : '#api-key-setup')?.scrollIntoView({ block: 'start' });
+        $(target === 'local' ? '#local-model-url' : '#api-key-input')?.focus({ preventScroll: true });
       } catch (error) {
         if (typeof toast === 'function') toast(error.message || 'Could not open model settings.');
       }
@@ -133,7 +133,8 @@ window.SetupUI = (() => {
   dialog.addEventListener('close', () => { if (opener?.isConnected) opener.focus({preventScroll:true}); });
   $('#setup-close').addEventListener('click', () => defer());
   $('#setup-skip').addEventListener('click', () => defer());
-  $('#setup-api').addEventListener('click', () => defer(true));
+  $('#setup-api').addEventListener('click', () => defer('api'));
+  $('#setup-local').addEventListener('click', () => defer('local'));
   $('#setup-continue').addEventListener('click', complete);
   $('#setup-refresh').addEventListener('click', () => load(true));
   document.addEventListener('click', event => { if (event.target.closest('[data-open-setup]')) void open(); });

@@ -681,7 +681,7 @@ final class GodModeApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             }
             if remaining == 442 {
                 self.loadingTitle.stringValue = "Starting local workspace…"
-                self.loadingDetail.stringValue = "Local state: \(self.environment["G0D_DATA_DIR"] ?? "~/Library/Application Support/G0DC0D3")\nWarming up local runtime and encrypted vault."
+                self.loadingDetail.stringValue = "Local state: \(self.environment["G0D_DATA_DIR"] ?? "~/Library/Application Support/G0DC0D3")\nProvider credentials use macOS Keychain."
             }
             if remaining <= 0 { self.showError("The runtime is taking longer than expected", "Inspect native-runtime.log in the configured data directory, then retry. G0DM0D3 has not created a second server."); return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.waitForRuntime(epoch: epoch, remaining: remaining - 1) }

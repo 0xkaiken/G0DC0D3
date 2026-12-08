@@ -6,6 +6,7 @@ import path from 'node:path';
 import { normalizeQuestions, normalizeQuestionAnswers } from '../src/questions.mjs';
 import { createApp } from '../src/server.mjs';
 import { BrowserPool } from '../src/browser-env.mjs';
+import { waitFor } from './helpers/wait-for.mjs';
 
 const questions = [
   { id: 'db', question: 'Which database?', options: ['SQLite (Recommended)', 'PostgreSQL'], multiSelect: false },
@@ -150,6 +151,7 @@ test('Chromium: clickable single/multi choices, custom input, refresh, keyboard,
     await pool.open(sid, { url: server.root, viewport: { width: 1280, height: 900 }, waitMs: 700 }, { privacy: { localOnly: false } });
     const evaluate = async expression => JSON.parse((await pool.evaluate(sid, { expression })).result);
     const act = args => pool.act(sid, { waitMs: 50, ...args }, { privacy: { localOnly: false } });
+    await waitFor(() => evaluate(`Boolean(window.G0DApp && !refreshing && document.querySelector('#connection.online'))`), 'question fixture initial refresh');
     await evaluate(`(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); window.__choiceErrors = []; window.addEventListener('error', e => __choiceErrors.push(e.message)); window.addEventListener('unhandledrejection', e => __choiceErrors.push(String(e.reason))); window.addEventListener('securitypolicyviolation', e => __choiceErrors.push(e.violatedDirective)); return true; })()`);
     await evaluate(`selectTask(${JSON.stringify(task.id)}).then(() => true)`);
     await until(() => evaluate(`!document.querySelector('#question-banner').classList.contains('hidden')`));
@@ -203,6 +205,7 @@ test('Chromium: clickable single/multi choices, custom input, refresh, keyboard,
       return current;
     });
     await pool.open(sid, { url: server.root, viewport: { width: 390, height: 844 }, waitMs: 300 }, { privacy: { localOnly: false } });
+    await waitFor(() => evaluate(`Boolean(window.G0DApp && !refreshing && document.querySelector('#connection.online'))`), 'question fixture mobile refresh');
     await evaluate(`selectTask(${JSON.stringify(longTask.id)}).then(() => true)`);
     await evaluate(`(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); return true; })()`);
     assert.equal(await evaluate(`document.querySelectorAll('#question-banner img').length`), 0);

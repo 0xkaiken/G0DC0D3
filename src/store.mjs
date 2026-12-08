@@ -1,9 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, chmodSync, openSync, closeSync, writeFileSync, readFileSync, unlinkSync, fsyncSync, linkSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, openSync, closeSync, writeFileSync, readFileSync, unlinkSync, fsyncSync, linkSync, realpathSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isHistoryEventActive } from './conversation-controls.mjs';
+import { protectLocalDataPath } from './private-storage.mjs';
 import { emptyLearning, applyObservations, applyStrategyObservation, applyLearnedRefusalPattern, removeLearnedRefusalPattern, applyModelPreference, applyDomainOutcome } from './learning.mjs';
 
 const json = value => JSON.stringify(value);
@@ -75,7 +76,10 @@ export class Store {
   constructor(dataDir) {
     mkdirSync(resolve(dataDir), { recursive: true, mode: 0o700 });
     this.dataDir = realpathSync(resolve(dataDir));
-    try { chmodSync(this.dataDir, 0o700); } catch {}
+    protectLocalDataPath(this.dataDir, 0o700);
+    for (const file of ['state.sqlite', 'state.sqlite-wal', 'state.sqlite-shm']) {
+      protectLocalDataPath(join(this.dataDir, file), 0o600, { optional: true });
+    }
     this.lockPath = join(this.dataDir, 'owner.lock');
     this.ownerToken = randomUUID();
     this._acquireOwnership();
@@ -228,10 +232,10 @@ export class Store {
       } catch {
         this.chatRecallStatus = { state: 'degraded', code: 'CHAT_RECALL_INDEX_UNAVAILABLE' };
       }
+      for (const file of ['state.sqlite', 'state.sqlite-wal', 'state.sqlite-shm', 'owner.lock']) {
+        protectLocalDataPath(join(this.dataDir, file), 0o600, { optional: true });
+      }
     } catch (cause) { try { this.db?.close(); } catch {} this._releaseOwnership(); throw cause; }
-    for (const file of ['state.sqlite', 'state.sqlite-wal', 'state.sqlite-shm', 'owner.lock']) {
-      try { chmodSync(join(this.dataDir, file), 0o600); } catch {}
-    }
     this.closed = false;
     this._txDepth = 0;
     this._scheduleChatBackfill();

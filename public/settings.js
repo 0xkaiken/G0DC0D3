@@ -446,6 +446,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
             </button>
           </div>
           <div class="setting-row"><label for="privacy-ephemeral-session">Pause memory &amp; learning<small>Temporarily stops recall, memory saves and local learning. Saved chats become eligible again when resumed. Choose Clean Slate in a chat to keep it excluded, or delete its saved data.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-ephemeral-session" data-privacy-toggle="ephemeralSession"></div>
+          <div class="setting-row"><label for="privacy-recall-other-chats">Use other chats as context<small>Include other chat titles, summaries and transcript lookups. Turning this off pauses active work using the old policy. Saved notes, learning and content already copied into a chat have separate controls.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-recall-other-chats" data-privacy-toggle="recallOtherChats"></div>
           <div class="scope-guard-block">
             <div class="scope-guard-head">
               <h5>Rules-of-Engagement Target Scope (Optional)</h5>
@@ -1787,10 +1788,17 @@ async function loadMemorySettings(queryOverride) {
         </div>
         <div class="mem-vault-actions">
           <button type="button" class="button button-quiet" data-consolidate-memory title="Merge duplicate or stale memories cleanly">Consolidate</button>
-          <a class="button button-quiet" href="/api/memory/export?format=json" download="godmode-memories.json">Export JSON</a>
-          <a class="button button-quiet" href="/api/memory/export?format=md" download="godmode-memories.md">Export MD</a>
+          <a class="button button-quiet" href="/api/memory/export?format=json" download="godmode-memories.json">Active notes · JSON</a>
+          <a class="button button-quiet" href="/api/memory/export?format=md" download="godmode-memories.md">Active notes · MD</a>
         </div>
       </div>
+      <details class="setup-other"><summary>Storage &amp; portable export</summary>
+        <p class="field-help">Chats and notes are stored in plaintext at <code>${escapeHTML(vault.directory || 'your configured data directory')}</code>.
+        ${vault.protection === 'owner-only-posix' ? 'Restricted file modes are checked at startup; operating system ACLs also apply.' : 'Protection depends on your operating system account and directory permissions.'}
+        Use disk encryption for protection when your device is off. This is separate from OS credential storage.</p>
+        <p class="field-help">Download every saved chat’s event history (including rewound events) and active or archived notes as JSON Lines. Content may include secrets you supplied. Credential stores, settings and workspace files are excluded. Pause active work for a stable export; check the final completion record. This is a portable copy, not a full restore backup. Downloaded copies are outside Delete Saved Data.</p>
+        <a class="button button-secondary" href="/api/privacy/export" download="godmode-chats-and-notes.jsonl">Download chats &amp; notes</a>
+      </details>
     `;
 
     const pageOffset = Number(res.offset) || 0;
@@ -1999,6 +2007,7 @@ function renderPrivacySettings(data) {
   setChecked('#privacy-local-only', s.localOnly === true);
   setChecked('#privacy-redact-secrets', s.redactOutboundSecrets !== false);
   setChecked('#privacy-ephemeral-session', s.ephemeralSession === true);
+  setChecked('#privacy-recall-other-chats', s.recallOtherChats !== false);
   const routingEl = $('#privacy-zdr-routing');
   if (routingEl) routingEl.disabled = Boolean(s.strictZdr);
   const activeProfile = s.securityProfile || (s.localOnly && s.strictZdr ? 'lockdown' : s.strictZdr && s.ephemeralSession ? 'hardened' : 'standard');
@@ -2079,6 +2088,7 @@ async function updatePrivacySetting(key, value) {
       localOnly: 'Local endpoints only',
       redactOutboundSecrets: 'Outbound secret scrubbing',
       ephemeralSession: 'Memory and learning paused',
+      recallOtherChats: 'Use other chats as context',
     };
     const label = payload.applyProfile
       ? `Security posture set to ${payload.applyProfile === 'lockdown' ? 'Local Lockdown' : payload.applyProfile === 'hardened' ? 'Hardened (Red Team / Bounty)' : 'Standard'}.`

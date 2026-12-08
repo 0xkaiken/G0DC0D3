@@ -75,6 +75,7 @@ export const DEFAULT_PRIVACY_SETTINGS = Object.freeze({
   localOnly: false,
   redactOutboundSecrets: true,
   ephemeralSession: false,
+  recallOtherChats: true,
   scopeAllow: Object.freeze([]),
   scopeDeny: Object.freeze([]),
 });
@@ -93,7 +94,13 @@ export function allowsTaskLearning(task, privacy = {}) {
   return allowsMemoryContext(task, privacy) && task.policy?.learning !== false;
 }
 
+export function allowsCrossChatRecall(task, privacy = {}) {
+  return allowsMemoryContext(task, privacy) && String(task.contextMode || '').trim().toLowerCase() !== 'minimal'
+    && privacy?.recallOtherChats !== false;
+}
+
 export function privacyPolicyTightened(current, next) {
+  if (current.recallOtherChats !== false && next.recallOtherChats === false) return true;
   if (['localOnly', 'strictZdr', 'ephemeralSession', 'redactOutboundSecrets', 'zdrRouting'].some(key => next[key] === true && current[key] !== true)) return true;
   if (next.scopeDeny.some(host => !current.scopeDeny.includes(host))) return true;
   // Host wildcards make general subset comparison subtle. Any changed, nonempty
@@ -216,7 +223,7 @@ export function normalizePrivacySettings(input = {}, base = DEFAULT_PRIVACY_SETT
     throw Object.assign(new Error('Privacy settings must be an object.'), { code: 'INVALID_PRIVACY', status: 400 });
   }
   const allowed = new Set([...Object.keys(DEFAULT_PRIVACY_SETTINGS), 'applyProfile']);
-  const boolKeys = new Set(['zdrRouting', 'strictZdr', 'localOnly', 'redactOutboundSecrets', 'ephemeralSession']);
+  const boolKeys = new Set(['zdrRouting', 'strictZdr', 'localOnly', 'redactOutboundSecrets', 'ephemeralSession', 'recallOtherChats']);
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) {
       throw Object.assign(new Error(`Unknown privacy setting: ${key}`), { code: 'INVALID_PRIVACY', status: 400 });
@@ -252,6 +259,7 @@ export function normalizePrivacySettings(input = {}, base = DEFAULT_PRIVACY_SETT
     localOnly: input.localOnly ?? profileSeed.localOnly ?? base.localOnly ?? false,
     redactOutboundSecrets: input.redactOutboundSecrets ?? profileSeed.redactOutboundSecrets ?? base.redactOutboundSecrets ?? true,
     ephemeralSession: input.ephemeralSession ?? profileSeed.ephemeralSession ?? base.ephemeralSession ?? false,
+    recallOtherChats: input.recallOtherChats ?? base.recallOtherChats ?? true,
     scopeAllow,
     scopeDeny,
   };

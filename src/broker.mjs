@@ -851,6 +851,10 @@ export class Broker {
       });
     }
     if (call.name === 'memory.recall_chats') {
+      const currentPrivacy = outbound?.getPrivacy?.() || this.store.getLocalState('privacySettings', {});
+      if (currentPrivacy.recallOtherChats === false || outbound?.privacy?.recallOtherChats === false) {
+        return { ok: false, error: { code: 'CROSS_CHAT_RECALL_DISABLED', message: 'Other-chat context is disabled in Settings. Saved memory notes have separate controls.' } };
+      }
       if (outbound?.privacy?.ephemeralSession || task?.contextMode === 'clean' || task?.contextMode === 'minimal') {
         const mode = task?.contextMode;
         const code = outbound?.privacy?.ephemeralSession ? 'EPHEMERAL_SESSION' : (mode === 'clean' ? 'CLEAN_SLATE' : 'MINIMAL_CONTEXT');

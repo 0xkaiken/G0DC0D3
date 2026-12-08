@@ -40,7 +40,7 @@ import { discoverHooks, runLifecycleHooks } from './hooks.mjs';
 import { AUTO_COMPACT_MIN_CALL_GAP, AUTO_COMPACT_MIN_NEW_SUBSTANTIVE, AUTO_COMPACT_UTILIZATION_THRESHOLD, COMPACTION_KEEP_TAIL_EVENTS, COMPACTION_SUBSTANTIVE_EVENTS, resolveContextByteLimit } from './compaction.mjs';
 import { hasEnabledMcpServersSync } from './mcp-registry.mjs';
 import { defaultPolicy, effectiveTurnTimeoutMs, normalizePolicy, normalizeExecution, normalizeChecks, normalizePersona, EFFORT_LEVELS, normalizeEffort, normalizeContextMode, extractFileWrites, formatTranscript, extractFileMentions, buildContext } from './context-builder.mjs';
-import { OutboundAuditLog, checkProviderPrivacyAllowed, environmentSecrets, allowsMemoryContext, allowsTaskLearning } from './privacy.mjs';
+import { OutboundAuditLog, checkProviderPrivacyAllowed, environmentSecrets, allowsMemoryContext, allowsTaskLearning, allowsCrossChatRecall } from './privacy.mjs';
 import { active, terminal, turnFinished, reconcileTodosForStatus, catalogWaitKey, fault, taskSnapshot, validateAttachments, messageCharLimit, checkMessageLimit, withFollowups } from './runtime-helpers.mjs';
 import { attachRuntimeMixin } from './runtime-helpers.mjs';
 import { RuntimeSubagentsConclaveMixin } from './runtime-subagents-conclave.mjs';
@@ -344,7 +344,7 @@ export class Runtime {
   _unifiedContextForTask(task) {
     if (!task || task.fixtureId || task.crewMember) return null;
     const mode = normalizeContextMode(task.contextMode);
-    if (mode === 'minimal' || !allowsMemoryContext(task, this.getPrivacy().settings)) return null;
+    if (!allowsCrossChatRecall(task, this.getPrivacy().settings)) return null;
     const isDeep = mode === 'full';
     const maxProjects = isDeep ? 25 : 5;
     const maxConversations = isDeep ? 100 : 6;
@@ -550,9 +550,11 @@ export class Runtime {
     return result;
   }
   _buildDispatchContext(id, { task, snapshot, provider, trackMemoryAccess = false } = {}) {
+    const privacy = this.getPrivacy().settings;
     let context = buildContext({
+      allowChatRecall: allowsCrossChatRecall(task, privacy),
       permissionRules: this._effectivePermissionRules(task),
-      task: { ...task, calls: task.calls + 1, ...(this.getPrivacy().settings.ephemeralSession ? { contextMode: 'clean' } : {}) },
+      task: { ...task, calls: task.calls + 1, ...(privacy.ephemeralSession ? { contextMode: 'clean' } : {}) },
       provider,
       history: this.getRecentEvents(id, 120),
       totalHistoryCount: task.eventSeq,

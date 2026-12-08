@@ -31,7 +31,7 @@ async function fixture(t) {
   return { root, workspace: task.workspace, runtime, task, entered, observed, finish: () => finish?.() };
 }
 
-for (const patch of [{ localOnly: true }, { ephemeralSession: true }, { strictZdr: true }, { scopeDeny: ['example.com'] }]) {
+for (const patch of [{ localOnly: true }, { ephemeralSession: true }, { strictZdr: true }, { scopeDeny: ['example.com'] }, { recallOtherChats: false }]) {
   test(`tightening privacy revokes an active model turn: ${Object.keys(patch)[0]}`, { timeout: 5000 }, async t => {
     const { runtime, task, entered, observed } = await fixture(t);
     const running = runtime.run(task.id);

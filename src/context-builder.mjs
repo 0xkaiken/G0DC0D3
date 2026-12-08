@@ -470,7 +470,7 @@ export function retainFollowupsForContext(task, history = []) {
 }
 
 /** Byte-bounded observable context with dynamic model-window scaling and watermark folding. */
-export function buildContext({ task, history, files, snapshotHash, learning, memories = [], unifiedContext = null, transparency = null, provider = null, byteLimit = resolveContextByteLimit(provider, task), totalHistoryCount = history.length, hasEnabledMcpServers = true, permissionRules = task.permissionRules }) {
+export function buildContext({ task, history, files, snapshotHash, learning, memories = [], unifiedContext = null, transparency = null, provider = null, byteLimit = resolveContextByteLimit(provider, task), totalHistoryCount = history.length, hasEnabledMcpServers = true, permissionRules = task.permissionRules, allowChatRecall = true }) {
   history = activeHistory(task, history);
   const compactedBeforeSeq = Number.isInteger(task?.workingSummary?.compactedBeforeSeq) && task.workingSummary.compactedBeforeSeq > 0
     ? task.workingSummary.compactedBeforeSeq
@@ -604,6 +604,7 @@ export function buildContext({ task, history, files, snapshotHash, learning, mem
   const contextMode = normalizeContextMode(task?.contextMode);
   const isCleanSlate = contextMode === 'clean';
   const rawAdvertisedTools = taskTools(task)
+    .filter(tool => allowChatRecall || tool.name !== 'memory.recall_chats')
     .filter(t => !isToolUnconditionallyDenied(permissionRules, t.name))
     .filter(t => hasEnabledMcpServers || (t.name !== 'mcp.list' && t.name !== 'mcp.call'))
     .filter(t => !isCleanSlate || !t.name.startsWith('memory.'))

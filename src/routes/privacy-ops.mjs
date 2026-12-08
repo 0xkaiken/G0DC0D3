@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import { PERMISSION_PRESETS } from '../permissions.mjs';
 import { discoverHooks } from '../hooks.mjs';
+import { sendOwnerData } from '../data-export.mjs';
 import { discoverSkills, saveUserSkill, deleteUserSkill } from '../skills.mjs';
 
 async function canonicalProjectScope(rawPath) {
@@ -101,6 +102,10 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
   if (req.method === 'DELETE' && url.pathname === '/api/learning') { await readBody(req); send(res, 200, runtime.resetLearning()); return true; }
 
   if (req.method === 'GET' && url.pathname === '/api/privacy') { send(res, 200, runtime.getPrivacy()); return true; }
+  if (req.method === 'GET' && url.pathname === '/api/privacy/export') {
+    await sendOwnerData(res, runtime.store);
+    return true;
+  }
   if (req.method === 'PATCH' && url.pathname === '/api/privacy') {
     const updated = await runtime.updatePrivacy(await readBody(req));
     if (updated?.settings?.ephemeralSession === true) {
@@ -241,6 +246,8 @@ export async function handlePrivacyOpsRoutes({ req, res, url, readBody, readOpti
       ...ov,
       recallStatus: runtime.memoryRecallStatus || { state: 'not_checked' },
       dataVault: {
+        directory: runtime.store.dataDir,
+        protection: process.platform === 'win32' ? 'os-account' : 'owner-only-posix',
         memoriesCount: ov.stats.total,
         tasksCount: tasks.length,
         twinSamples,
