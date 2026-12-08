@@ -1591,7 +1591,7 @@ function positionEffortPopover() {
   const btn = $('#composer-effort');
   if (!pop || !btn || pop.classList.contains('hidden')) return;
   const rect = resolveAnchorRect(btn);
-  const popW = Math.min(320, window.innerWidth - 24);
+  const popW = pop.offsetWidth || Math.min(356, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
   const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
   pop.style.left = `${Math.round(left)}px`;
@@ -1667,7 +1667,7 @@ function positionContextPopover() {
   const btn = $('#composer-context-mode');
   if (!pop || !btn || pop.classList.contains('hidden')) return;
   const rect = resolveAnchorRect(btn);
-  const popW = Math.min(320, window.innerWidth - 24);
+  const popW = pop.offsetWidth || Math.min(356, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
   const bottom = Math.min(window.innerHeight - 180, Math.max(12, window.innerHeight - rect.top + 8));
   pop.style.left = `${Math.round(left)}px`;
