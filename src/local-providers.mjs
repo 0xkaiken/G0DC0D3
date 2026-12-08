@@ -389,6 +389,7 @@ function normalizeLocalInput(body = {}) {
     ...(contextWindow ? { contextWindow } : {}),
     ...(recommendedParameters ? { recommendedParameters } : {}),
     apiKey,
+    remoteInference: body.remoteInference === true,
     createdAt: new Date().toISOString()
   };
 }
@@ -407,6 +408,7 @@ function publicEntry(entry) {
     hasApiKey: Boolean(entry.apiKey),
     credentialStorage: entry.credentialStorage || 'none',
     reconnectRequired: Boolean(entry.requiresApiKey && !entry.apiKey),
+    remoteInference: entry.remoteInference === true || (entry.stack === 'ollama' && /(?:^|[-:])cloud$/i.test(entry.model)),
     networkClass: isLoopbackUrl(entry.baseUrl) ? 'loopback' : isPrivateLanUrl(entry.baseUrl) ? 'lan' : 'remote',
     createdAt: entry.createdAt || null
   };
@@ -706,6 +708,8 @@ export async function createLocalProviderManager({ dataDir, providers, keychain,
       protocol: 'openai-chat',
       baseUrl: entry.baseUrl,
       model: entry.model,
+      inferenceStack: entry.stack,
+      remoteInference: entry.remoteInference,
       ...(entry.apiKey ? { credential: entry.apiKey } : { apiKeyEnv: undefined }),
       tier: entry.tier || 'local',
       allowPrivateHttp: true,
@@ -792,18 +796,19 @@ export async function createLocalProviderManager({ dataDir, providers, keychain,
       if (!entry.apiKey && input.keepExistingApiKey !== false && existing?.apiKey && existing.baseUrl === entry.baseUrl && input.apiKey === undefined) {
         entry.apiKey = existing.apiKey;
       }
+      if (!entry.recommendedParameters && input.recommendedParameters === undefined && input.defaultParameters === undefined && existing?.baseUrl === entry.baseUrl && existing.recommendedParameters) entry.recommendedParameters = existing.recommendedParameters;
       if (!entry.contextWindow && existing?.contextWindow && existing.baseUrl === entry.baseUrl) {
         entry.contextWindow = existing.contextWindow;
       }
+      if (existing?.baseUrl === entry.baseUrl && existing.remoteInference) entry.remoteInference = true;
       // Best-effort auto-detect loaded n_ctx / max_model_len / num_ctx for loopback/LAN servers when not explicitly provided
-      if (!entry.contextWindow && (isLoopbackUrl(entry.baseUrl) || isPrivateLanUrl(entry.baseUrl))) {
+      if ((!entry.contextWindow || entry.stack === 'ollama') && (isLoopbackUrl(entry.baseUrl) || isPrivateLanUrl(entry.baseUrl))) {
         const cleanBase = entry.baseUrl.replace(/\/+$/, '');
         const origin = cleanBase.replace(/\/v1$/i, '');
         const hdrs = { accept: 'application/json', ...(entry.apiKey ? { authorization: `Bearer ${entry.apiKey}` } : {}) };
         const probeUrls = [
-          { url: `${cleanBase}/models`, method: 'GET' },
-          { url: `${origin}/props`, method: 'GET' },
           ...(entry.stack === 'ollama' ? [{ url: `${origin}/api/show`, method: 'POST', body: JSON.stringify({ name: entry.model }) }] : []),
+          ...(!entry.contextWindow ? [{ url: `${cleanBase}/models`, method: 'GET' }, { url: `${origin}/props`, method: 'GET' }] : []),
         ];
         for (const p of probeUrls) {
           const ac = new AbortController();
@@ -820,8 +825,10 @@ export async function createLocalProviderManager({ dataDir, providers, keychain,
             if (!j) continue;
             const list = Array.isArray(j.data) ? j.data : (Array.isArray(j.models) ? j.models : []);
             const matched = list.find(m => String(m?.id || m?.name || m?.model || '').trim() === entry.model);
+            if (j.remote_model || j.remote_host || matched?.remote_model || matched?.remote_host) entry.remoteInference = true;
             const detected = extractContextWindow(matched) || extractContextWindow(j);
-            if (detected) { entry.contextWindow = detected; break; }
+            if (detected && !entry.contextWindow) entry.contextWindow = detected;
+            if (entry.contextWindow) break;
           } catch {} finally { clearTimeout(t); }
         }
       }

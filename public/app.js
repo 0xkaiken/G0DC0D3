@@ -1158,7 +1158,7 @@ function renderContextModeControl(task, loading = false) {
   button.classList.toggle('enabled', mode !== 'clean');
   button.disabled = loading || contextModeBusy || globalEphemeral || Boolean(active) || isCrewBusy(task) || cancelled;
   button.title = globalEphemeral
-    ? 'Global Ephemeral Session is enabled in Settings → Privacy (zero memory across all chats).'
+    ? 'Global Ephemeral Session is enabled: memory recall and learning are off; chat transcripts remain saved.'
     : active
       ? 'Wait for the current turn to finish before changing context density.'
       : `Context density: ${meta.title} — ${meta.desc}`;
@@ -2185,7 +2185,7 @@ function renderHomeDashCardData(id) {
   }
   if (id === 'overwatch') {
     const airgap = Boolean(state.privacy?.settings?.localOnly);
-    return { id, title: 'Overwatch', icon: '⛨', value: airgap ? 'Airgap ON' : 'Seatbelt Active', sub: airgap ? 'Local-only egress blocked' : 'OS sandbox & sweep ready' };
+    return { id, title: 'Overwatch', icon: '⛨', value: airgap ? 'Local-only ON' : 'Tool boundaries', sub: airgap ? 'Trusted local endpoints only' : 'Task sandbox · privacy controls' };
   }
   if (id === 'conclave') {
     const top = window.G0DConclave?.getTopLeader?.() || null;

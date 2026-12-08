@@ -329,21 +329,28 @@ export function classifyProviderZdr(provider) {
     };
   }
   const host = extractHost(provider.baseUrl);
+  const ollamaEndpoint = provider.inferenceStack === 'ollama' || /:11434(?:\/|$)/.test(String(provider.baseUrl || ''));
+  const knownCloud = provider.remoteInference === true || (ollamaEndpoint && /(?:^|[-:])cloud$/i.test(String(provider.model || '')));
+  if (knownCloud) {
+    return { zdrClass: 'provider-policy', label: 'CLOUD VIA ENDPOINT',
+      detail: 'This model is backed by remote inference, even when its API endpoint is on this machine. Retention follows the remote operator.',
+      strictZdrEligible: false, localOnly: false, skipSecretRedaction: false };
+  }
   if (isLoopbackUrl(provider.baseUrl)) {
     return {
       zdrClass: 'local-only',
-      label: 'LOCAL ONLY',
-      detail: 'On-device loopback inference — prompts and code never leave this machine.',
+      label: 'LOCAL ENDPOINT',
+      detail: 'Loopback API endpoint. Its operator controls whether inference stays on-device or is forwarded; Godmode does not sandbox an externally managed server.',
       strictZdrEligible: true,
       localOnly: true,
-      skipSecretRedaction: true
+      skipSecretRedaction: false
     };
   }
   if (provider.tier === 'local' && isPrivateLanUrl(provider.baseUrl)) {
     return {
       zdrClass: 'local-lan',
       label: 'LOCAL LAN',
-      detail: `Private network / Docker bridge inference (${host}) — zero public internet egress; outbound secret redaction remains active.`,
+      detail: `Private network / Docker bridge endpoint (${host}). Its operator controls onward routing and retention; outbound secret redaction remains active.`,
       strictZdrEligible: true,
       localOnly: true,
       skipSecretRedaction: false
@@ -426,7 +433,7 @@ export function applyZdrRequestPolicy(provider, body, privacy = DEFAULT_PRIVACY_
   const host = extractHost(provider?.baseUrl);
   const zdrFlags = [];
   if (posture.localOnly) {
-    zdrFlags.push('local-only:no-egress');
+    zdrFlags.push(provider?.kind === 'scripted' ? 'local-only:no-egress' : 'local-endpoint:operator-trusted');
     return { posture, zdrFlags };
   }
   if (host === 'api.venice.ai' || host.endsWith('.venice.ai')) {

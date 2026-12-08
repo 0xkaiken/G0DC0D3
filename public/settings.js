@@ -438,14 +438,14 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
             </button>
             <button type="button" class="security-profile-btn is-hardened" data-security-profile="hardened" aria-pressed="false">
               <strong>⛨ Hardened (Red Team / Bounty)</strong>
-              <span>Locks Strict ZDR + secret scrubbing + Ask Shell gate + Ephemeral engagement (no disk memory/learning).</span>
+              <span>Locks Strict ZDR + secret scrubbing + Ask Shell gate + Memory recall, saves and learning paused; chats remain saved.</span>
             </button>
             <button type="button" class="security-profile-btn is-lockdown" data-security-profile="lockdown" aria-pressed="false">
               <strong>⛨ Airgap Lockdown</strong>
-              <span>Zero cloud egress (local models only) + Ask Every Action gate + Ephemeral engagement.</span>
+              <span>Trusted local endpoints + Ask Every Action gate + memory paused. Local server routing remains operator-controlled.</span>
             </button>
           </div>
-          <div class="setting-row"><label for="privacy-ephemeral-session">Ephemeral Session<small>Pauses cross-session memory saves and local outcome learning so sensitive work stays strictly scoped.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-ephemeral-session" data-privacy-toggle="ephemeralSession"></div>
+          <div class="setting-row"><label for="privacy-ephemeral-session">Ephemeral Session<small>Pauses memory recall, memory saves and local outcome learning. Chat transcripts remain saved until you delete them.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-ephemeral-session" data-privacy-toggle="ephemeralSession"></div>
           <div class="scope-guard-block">
             <div class="scope-guard-head">
               <h5>Rules-of-Engagement Target Scope (Optional)</h5>
@@ -470,7 +470,7 @@ document.body.insertAdjacentHTML('beforeend', `<dialog id="settings-dialog" clas
           </div>
           <div class="setting-row"><label for="privacy-zdr-routing">ZDR request routing<small>Ask providers not to log or train on prompts (OpenRouter <code>provider.zdr=true</code> + <code>data_collection="deny"</code>, OpenAI <code>store=false</code>).</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-zdr-routing" data-privacy-toggle="zdrRouting"></div>
           <div class="setting-row"><label for="privacy-strict-zdr">Strict ZDR Gate<small>Block sending or falling back to providers without verified ZDR (sets <code>allow_fallbacks=false</code> on OpenRouter).</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-strict-zdr" data-privacy-toggle="strictZdr"></div>
-          <div class="setting-row"><label for="privacy-local-only">Local-only airgap mode<small>Only allow loopback/LAN local models (Ollama, LM Studio, llama.cpp, vLLM, MLX, TGI) and pause cloud catalog refreshes.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-local-only" data-privacy-toggle="localOnly"></div>
+          <div class="setting-row"><label for="privacy-local-only">Local-only airgap mode<small>Allow trusted loopback/LAN endpoints and pause cloud catalogs. Known cloud-backed models are blocked; externally managed servers control their own onward routing.</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-local-only" data-privacy-toggle="localOnly"></div>
           <div class="setting-row"><label for="privacy-redact-secrets">Outbound secret redaction<small>Automatically scrub recognized API keys and tokens before cloud requests (best effort — always review sensitive files).</small></label><input type="checkbox" role="switch" class="toggle" id="privacy-redact-secrets" data-privacy-toggle="redactOutboundSecrets"></div>
           <details class="settings-disclosure">
             <summary>Provider ZDR posture &amp; live outbound network audit</summary>
@@ -1995,7 +1995,7 @@ function renderPrivacySettings(data) {
   if (provList) {
     const provs = (privacy.providers || []).filter(p => p.kind !== 'scripted');
     provList.innerHTML = provs.length
-      ? provs.map(p => `<div class="privacy-provider-row"><div class="privacy-provider-main"><strong>${escapeHTML(p.label || p.id)}</strong><span class="field-help">${escapeHTML(p.detail || '')}</span></div><div class="privacy-provider-badges"><span class="zdr-badge ${zdrBadgeClass(p.zdrClass)}">${escapeHTML(p.label ? (p.zdrClass === 'local-only' ? 'LOCAL ONLY' : p.zdrClass === 'local-lan' ? 'LOCAL LAN' : p.zdrClass === 'native-zdr' ? 'NATIVE ZDR' : p.zdrClass === 'zdr-enforced' ? 'ZDR ROUTED' : p.zdrClass === 'no-store' ? 'NO STORE' : 'PROVIDER TERMS') : 'UNKNOWN')}</span>${p.allowedByPolicy === false ? '<span class="zdr-badge zdr-blocked">BLOCKED</span>' : ''}</div></div>`).join('')
+      ? provs.map(p => `<div class="privacy-provider-row"><div class="privacy-provider-main"><strong>${escapeHTML(p.label || p.id)}</strong><span class="field-help">${escapeHTML(p.detail || '')}</span></div><div class="privacy-provider-badges"><span class="zdr-badge ${zdrBadgeClass(p.zdrClass)}">${escapeHTML(p.label ? (p.zdrClass === 'local-only' ? 'LOCAL ENDPOINT' : p.zdrClass === 'local-lan' ? 'LOCAL LAN' : p.zdrClass === 'native-zdr' ? 'NATIVE ZDR' : p.zdrClass === 'zdr-enforced' ? 'ZDR ROUTED' : p.zdrClass === 'no-store' ? 'NO STORE' : 'PROVIDER TERMS') : 'UNKNOWN')}</span>${p.allowedByPolicy === false ? '<span class="zdr-badge zdr-blocked">BLOCKED</span>' : ''}</div></div>`).join('')
       : '<p class="field-help">No live providers connected yet. Connect a local model, Venice, OpenRouter, or subscription in Settings → Models.</p>';
   }
 

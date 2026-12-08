@@ -923,7 +923,7 @@ export function stitchContinuation(prev, next) {
 }
 
 export class HttpProvider {
-  constructor({id,label,protocol='openai-chat',baseUrl,model,apiKeyEnv,credential,headers={},timeoutMs=60000,maxOutputTokens=5000,maxOutputTokensCeiling=maxOutputTokens,contextWindow=null,tier,allowPrivateHttp=false,defaultParameters=null}) {
+  constructor({id,label,protocol='openai-chat',baseUrl,model,apiKeyEnv,credential,headers={},timeoutMs=60000,maxOutputTokens=5000,maxOutputTokensCeiling=maxOutputTokens,contextWindow=null,tier,allowPrivateHttp=false,defaultParameters=null,inferenceStack=null,remoteInference=false}) {
     if(!['openai-chat','openai-responses','anthropic'].includes(protocol))throw new Error('Unsupported provider protocol');
     const endpoint = URL.canParse(baseUrl) ? new URL(baseUrl) : null;
     if (!endpoint || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
@@ -942,7 +942,7 @@ export class HttpProvider {
       Object.entries(headers || {}).map(([k, v]) => [String(k).toLowerCase(), v])
     );
     const explicitCtx = Number.isFinite(Number(contextWindow)) && Number(contextWindow) >= 2048 ? Math.round(Number(contextWindow)) : null;
-    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers:normalizedHeaders,timeoutMs,tier:resolvedTier,allowPrivateHttp:Boolean(allowPrivateHttp),contextWindow:explicitCtx,defaultParameters:sanitizeDefaultParameters(defaultParameters)});
+    Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers:normalizedHeaders,timeoutMs,tier:resolvedTier,inferenceStack,remoteInference:remoteInference===true,allowPrivateHttp:Boolean(allowPrivateHttp),contextWindow:explicitCtx,defaultParameters:sanitizeDefaultParameters(defaultParameters)});
     const catalogSpec = resolveCatalogEntry({ id, model, baseUrl: endpoint.href });
     const effectiveCeiling = Math.min(200000, Math.max(maxOutputTokensCeiling, Number(catalogSpec?.maxOutput || 0)));
     this.modelMetadata = {
@@ -979,6 +979,8 @@ export class HttpProvider {
       maxOutputTokens: clonedInitial,
       maxOutputTokensCeiling: clonedCeiling,
       allowPrivateHttp: this.allowPrivateHttp,
+      inferenceStack: this.inferenceStack,
+      remoteInference: model === this.model && this.remoteInference,
     });
   }
   async draft(messages, signal, draftLimit = 4096, parameters = {}, opts = {}) {
@@ -986,7 +988,7 @@ export class HttpProvider {
     const bound = Math.min(this.maxOutputTokensCeiling || draftLimit, draftLimit);
     if (this.protocol === 'openai-chat') {
       return this.plainChat(
-        { id: this.id, label: this.label, model: this.model, protocol: this.protocol, baseUrl: this.baseUrl, tier: this.tier, maxOutputTokens: bound, maxOutputTokensCeiling: this.maxOutputTokensCeiling },
+        { id: this.id, label: this.label, model: this.model, protocol: this.protocol, baseUrl: this.baseUrl, tier: this.tier, inferenceStack: this.inferenceStack, remoteInference: this.remoteInference, maxOutputTokens: bound, maxOutputTokensCeiling: this.maxOutputTokensCeiling },
         messages,
         signal,
         { ...parameters, max_tokens: Math.min(parameters?.max_tokens ?? bound, bound) },
@@ -1138,7 +1140,7 @@ export class HttpProvider {
     const choice = { id, label, model, maxOutputTokens: initialTokens, maxOutputTokensCeiling: limit,
       supportsReasoning: Boolean(supportsReasoning),
       supportsFunctionCalling: Boolean(supportsFunctionCalling),
-      protocol: this.protocol, baseUrl: this.baseUrl, available: this.available, kind: 'catalog', directChat: true, modelMetadata,
+      protocol: this.protocol, baseUrl: this.baseUrl, tier: this.tier, inferenceStack: this.inferenceStack, remoteInference: model === this.model && this.remoteInference || modelMetadata?.remoteInference === true, available: this.available, kind: 'catalog', directChat: true, modelMetadata,
       capabilities: { tools: Boolean(supportsFunctionCalling), outputTokens: Object.freeze({ initial: initialTokens, max: limit }), reasoning: Boolean(supportsReasoning) } };
     choice.draft = (messages, signal, draftLimit = 4096, parameters = {}, opts = {}) => {
       const bound = Math.min(choice.maxOutputTokensCeiling || draftLimit, draftLimit);

@@ -35,6 +35,8 @@ The contained browser uses Chromium's configured proxy and transport restriction
 
 Installed CLI/ACP model adapters are trusted host processes. Their brokered file and terminal callbacks use the task boundaries, but those boundaries do not isolate the adapter process itself or its own native tools, plugins, hooks or authentication helpers. Model-provider traffic and externally managed local inference servers are separate trust boundaries from task execution. Do not interpret the command sandbox as an app-wide sandbox.
 
+A loopback/LAN model endpoint is an operator trust decision, not proof of on-device inference. Known Ollama cloud tags and discovered remote-model metadata are blocked by Local-Only and Strict ZDR gates, including draft/catalog/continuation paths. Secret redaction stays enabled for local endpoints. An arbitrary local proxy can still forward data; Godmode cannot impose network policy on a separately managed inference server. Disable that server's cloud features or isolate it separately when on-device execution is required. Ephemeral Session disables cross-chat recall, memory saves and outcome learning; it does not delete saved chat transcripts.
+
 ## Release Trust
 
 Stable macOS releases require Developer ID signing and notarization. CI validates the **final DMG**, its stapled notarization ticket, Gatekeeper assessment, and the contained app's identity using the updater's verifier. Missing signing credentials stop the release. Unsigned opt-out is limited to an explicitly marked development prerelease with a prerelease tag, excluded from GitHub's latest stable release. Existing releases are not overwritten; corrections require a new version.

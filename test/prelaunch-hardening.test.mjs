@@ -116,7 +116,7 @@ test('LOCAL LAN provider posture keeps outbound secret redaction enabled', () =>
 
   const loopback = classifyProviderZdr({ id: 'local:loopback', kind: 'http', tier: 'local', baseUrl: 'http://127.0.0.1:11434/v1' });
   assert.equal(loopback.zdrClass, 'local-only');
-  assert.equal(loopback.skipSecretRedaction, true);
+  assert.equal(loopback.skipSecretRedaction, false);
 });
 
 test('extractTextToolCalls ignores fenced code blocks and emits unique call IDs across turns', () => {
