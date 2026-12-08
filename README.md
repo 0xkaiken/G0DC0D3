@@ -91,6 +91,7 @@ Dual-licensed under **[AGPL-3.0](LICENSE)** (open source) and commercial licensi
 ### Reasoning controls on local servers
 
 Choose the actual server stack when adding a model; port-based discovery is only a hint.
+An explicitly configured output ceiling is an owner limit: catalog defaults, effort settings, continuations, and recovery cannot increase it.
 MLX-LM and MLX-VLM are separate choices because their request controls differ.
 A responding endpoint is not proof of working tool use. For example, MLX-LM configurations that return raw GPT-OSS Harmony channels need a compatible server-side parser. Godmode reports that configuration error instead of treating the unparsed output as a completed action.
 

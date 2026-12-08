@@ -203,3 +203,26 @@ test('local catalog turns preserve server dialect, final output clamp and retry 
   assert.match(outbound.at(-1).reason, /Compatibility retry/);
   assert.equal(outbound.at(-1).requestSnapshot.body.thinking_token_budget, undefined);
 });
+
+test('explicit output ceilings survive catalog inference, effort escalation and recovery profiles', async t => {
+  const { provider, bodies } = await fixture(t, { model: 'Qwen2.5-1.5B-Instruct', tier: 'local', inferenceStack: 'mlx', maxOutputTokens: 2048, maxOutputTokensCeiling: 4096 });
+  assert.equal(provider.maxOutputTokensCeiling, 4096, 'catalog defaults cannot increase an owner-declared ceiling');
+  assert.equal(provider.capabilities.outputTokens.max, 4096);
+  assert.ok(provider.modelMetadata.maxOutput <= 4096);
+  await assert.rejects(provider.turn(context('fast'), { requestProfile: { maxOutputTokens: 32768 } }), { code: 'provider_configuration' });
+  for (const effort of ['fast', 'medium', 'high', 'max']) {
+    await provider.turn(context(effort), { requestProfile: { maxOutputTokens: 4096 } });
+    await provider.continueTurn(context(effort), 'A partial synthetic answer.', undefined, { requestProfile: { maxOutputTokens: 4096 } });
+  }
+  const choice = provider.catalogChoice({ id: 'catalog-ceiling-fixture', model: provider.model, limit: 65536, supportsReasoning: true });
+  await choice.turn(context('max'));
+  await choice.continueChat(context('max'), 'A partial synthetic answer.');
+  await choice.draft([{ role: 'user', content: 'Synthetic draft.' }], undefined, 32768);
+  for (const body of bodies) assert.ok(body.max_tokens <= 4096, `request exceeded explicit ceiling: ${body.max_tokens}`);
+});
+
+test('catalog output defaults still apply when no ceiling is declared', async t => {
+  const { provider } = await fixture(t, { model: 'Qwen2.5-1.5B-Instruct', tier: 'local', maxOutputTokens: 2048, maxOutputTokensCeiling: undefined });
+  assert.ok(provider.maxOutputTokensCeiling >= provider.maxOutputTokens);
+  assert.equal(provider.maxOutputTokensCeiling, 16384);
+});

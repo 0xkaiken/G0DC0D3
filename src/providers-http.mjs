@@ -951,7 +951,7 @@ export function stitchContinuation(prev, next) {
 }
 
 export class HttpProvider {
-  constructor({id,label,protocol='openai-chat',baseUrl,model,apiKeyEnv,credential,headers={},timeoutMs=60000,maxOutputTokens=5000,maxOutputTokensCeiling=maxOutputTokens,contextWindow=null,tier,allowPrivateHttp=false,defaultParameters=null,inferenceStack=null,remoteInference=false}) {
+  constructor({id,label,protocol='openai-chat',baseUrl,model,apiKeyEnv,credential,headers={},timeoutMs=60000,maxOutputTokens=5000,maxOutputTokensCeiling,contextWindow=null,tier,allowPrivateHttp=false,defaultParameters=null,inferenceStack=null,remoteInference=false}) {
     if(!['openai-chat','openai-responses','anthropic'].includes(protocol))throw new Error('Unsupported provider protocol');
     const endpoint = URL.canParse(baseUrl) ? new URL(baseUrl) : null;
     if (!endpoint || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
@@ -962,7 +962,9 @@ export class HttpProvider {
     if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && (loopback || privateLanAllowed)))
       throw new Error('Remote providers require HTTPS. Local HTTP providers must use a loopback address (or set G0D_ALLOW_PRIVATE_HTTP=1 / register as a Local Model for private Docker/LAN hosts).');
     if(typeof model!=='string'||!model.trim())throw new Error('Provider model is required');
-    if(!Number.isInteger(maxOutputTokens)||!Number.isInteger(maxOutputTokensCeiling)||maxOutputTokens<1||maxOutputTokensCeiling>200000||maxOutputTokens>maxOutputTokensCeiling)throw Object.assign(new Error('Provider output tokens must be integers from 1 to 200000, with initial tokens no greater than the declared ceiling.'),{code:'provider_configuration',retryable:false});
+    const explicitOutputCeiling = maxOutputTokensCeiling;
+    maxOutputTokensCeiling ??= maxOutputTokens;
+    if(explicitOutputCeiling === null || !Number.isInteger(maxOutputTokens)||!Number.isInteger(maxOutputTokensCeiling)||maxOutputTokens<1||maxOutputTokensCeiling>200000||maxOutputTokens>maxOutputTokensCeiling)throw Object.assign(new Error('Provider output tokens must be integers from 1 to 200000, with initial tokens no greater than the declared ceiling.'),{code:'provider_configuration',retryable:false});
     if(credential!==undefined&&(typeof credential!=='string'||!credential.length||credential.length>8192||/[\r\n\0]/.test(credential)))throw Object.assign(new Error('Provider credential is invalid.'),{code:'provider_configuration',retryable:false});
     const resolvedTier = inferProviderTier({ id, baseUrl, model, tier });
     if(credential!==undefined)httpCredentials.set(this,credential);
@@ -972,16 +974,19 @@ export class HttpProvider {
     const explicitCtx = Number.isFinite(Number(contextWindow)) && Number(contextWindow) >= 2048 ? Math.round(Number(contextWindow)) : null;
     Object.assign(this,{id,label:label||id,protocol,model,apiKeyEnv,headers:normalizedHeaders,timeoutMs,tier:resolvedTier,inferenceStack,remoteInference:remoteInference===true,allowPrivateHttp:Boolean(allowPrivateHttp),contextWindow:explicitCtx,defaultParameters:sanitizeDefaultParameters(defaultParameters)});
     const catalogSpec = resolveCatalogEntry({ id, model, baseUrl: endpoint.href });
-    const effectiveCeiling = Math.min(200000, Math.max(maxOutputTokensCeiling, Number(catalogSpec?.maxOutput || 0)));
+    const effectiveCeiling = explicitOutputCeiling === undefined
+      ? Math.min(200000, Math.max(maxOutputTokensCeiling, Number(catalogSpec?.maxOutput || 0)))
+      : maxOutputTokensCeiling;
     this.modelMetadata = {
       contextWindow: explicitCtx || catalogSpec?.contextWindow || 128000,
-      maxOutput: catalogSpec?.maxOutput || effectiveCeiling,
+      maxOutput: Math.min(catalogSpec?.maxOutput || effectiveCeiling, effectiveCeiling),
       supportsReasoning: Boolean(catalogSpec?.capabilities?.reasoning),
       supportsVision: catalogSpec?.capabilities?.vision !== false,
       supportsFunctionCalling: catalogSpec?.capabilities?.tools !== false,
       pricing: catalogSpec?.pricing || null,
     };
     Object.defineProperty(this, 'baseUrl', { value: endpoint.href.replace(/\/$/, ''), enumerable: true });
+    Object.defineProperty(this, 'explicitOutputCeiling', { value: explicitOutputCeiling });
     Object.defineProperties(this,{maxOutputTokens:{value:maxOutputTokens,enumerable:true},maxOutputTokensCeiling:{value:effectiveCeiling,enumerable:true}});
     this.kind='http'; this.available=credential!==undefined||!apiKeyEnv||Boolean(process.env[apiKeyEnv]);
     this.accounting='each HTTP attempt recorded; bounded compatibility retries on HTTP 400';
@@ -1163,6 +1168,7 @@ export class HttpProvider {
     );
   }
   catalogChoice({ id, label, model, limit, supportsReasoning = false, supportsFunctionCalling = false, modelMetadata }) {
+    limit = Math.min(limit, this.explicitOutputCeiling ?? limit);
     const reasoningFloor = supportsReasoning ? Math.max(this.maxOutputTokens, 16384) : this.maxOutputTokens;
     const initialTokens = Math.min(limit, reasoningFloor);
     const choice = { id, label, model, maxOutputTokens: initialTokens, maxOutputTokensCeiling: limit,
