@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { sha256, stableJson } from './broker.mjs';
+import { sha256, stableJson } from './stable-json.mjs';
 const VALID_ACTIONS = new Set(['allow', 'ask', 'deny', 'auto']);
 const ALLOWED_KEYS = new Set(['tool', 'pattern', 'action', 'reason', 'argsHash']);
 const MAX_RULES = 80;
@@ -310,6 +310,7 @@ export function validatePermissionRules(rules) {
   return normalized;
 }
 
+/** @param {string} toolName @param {Record<string, any>} [args] */
 export function toolTarget(toolName, args = {}) {
   if (!args || typeof args !== 'object') return '';
   if (toolName === 'process.run' || toolName === 'process.start') return String(args.command || '');

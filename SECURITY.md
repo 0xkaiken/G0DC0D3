@@ -6,13 +6,38 @@
 
 - **Zero Telemetry & Egress Control**: No analytics, no crash beacons, and forced suppression of third-party CLI telemetry variables (`DO_NOT_TRACK=1`, `OTEL_SDK_DISABLED=true`, `DISABLE_TELEMETRY=1`). Outbound calls respect **ZDR Request Routing**, **Strict ZDR Gate**, **Local-Only Airgap**, **Outbound Secret Redaction**, and the in-memory **Outbound Network Audit** log.
 - **OS-Enforced Workspace Sandbox**:
+  - **One executor**: Foreground commands, macOS background jobs, and MCP discovery/tool calls use `withTaskProcess()` in `src/runner.mjs`. Protocol adapters handle their own I/O, while the shared executor owns canonical filesystem grants, a private HOME/TMP, network policy, and cleanup. Task-level MCP discovery is read-only, including extra directory grants. Settings-only discovery gets an empty temporary workspace; directory arguments do not grant access.
   - **macOS**: Deny-by-default Seatbelt (`sandbox-exec`) profile scoped to the task's copied workspace with explicit opt-in network grants.
   - **Linux**: Bubblewrap (`bwrap`) namespace isolation (`--unshare-pid --unshare-ipc --unshare-uts --die-with-parent --cap-drop ALL`, plus `--unshare-net` unless explicitly granted) with read-only `0000` masking of `.git` and `.g0dc0d3`.
   - **Lifecycle Hooks**: Deterministic `PreToolUse` / `PostToolUse` hooks run inside the OS sandbox (`network: false`) on both macOS and Linux; owner home hooks (`~/.g0dc0d3/hooks.json`, owner-only perms) load automatically while repository-local `.g0dc0d3/hooks.json` requires explicit opt-in (`G0D_ALLOW_PROJECT_HOOKS=1`).
 - **Path, Repository & Prompt-Injection Safety**: Case-insensitive exclusion of `.git`, `.g0dc0d3`, and `node_modules` across broker tools, symlink/traversal checks, glob complexity caps (ReDoS mitigation), safe Git flags (`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `--no-ext-diff`, `GIT_CONFIG_NOSYSTEM=1`), `Safe` default permission gate (auto-allowing workspace edits while confirming shell commands/deletes and denying destructive patterns like `rm -rf /`, `git push --force`, and `curl|sh`), and `untrustedExternalContent` boundary tagging on external web/browser tool outputs.
 - **Loopback HTTP & Session Hardening**: Strict `Host` / `Origin` / `X-G0D-Request` checks, timing-safe 256-bit session tokens (`HttpOnly; SameSite=Strict`), `/api/session` rate limiting, strict zero-inline-`style=` CSP, sandboxed preview iframe CSP, `X-Frame-Options: DENY`, and `0o700`/`0o600` local state permissions.
 - **Contained Agent Browser & Web Fetch**: Ephemeral headless Chromium profile wiped on close, DNS-pinned HTTP(S) `web.fetch` with per-hop redirect SSRF revalidation, canonical IPv4/IPv6/NAT64/6to4 private-range blocking, cross-origin loopback/iframe isolation, and pre-request CDP `Fetch.requestPaused` interception enforcing Local-Only and URL rules before redirects execute.
-- **Credential Storage**: Device-bound AES-256-GCM local secret vault (HKDF-SHA256 key derived from `IOPlatformUUID` + per-vault random `.salt`, `0600` perms, non-synchronizable) on macOS and GNOME Keyring (`secret-tool`) on Linux. Note: on macOS this protects against raw disk/backup transfer to another machine; full per-app Keychain ACL isolation requires Developer-ID-signed builds with macOS Data Protection Keychain.
+- **Credential Storage**: macOS Keychain generic-password records with an explicit trusted-app ACL and synchronization disabled; GNOME Keyring (`secret-tool`) on Linux. The native macOS helper verifies the app's signature and sealed resources, then checks actual OS process ancestry before returning a secret to the app's backend. Packaged apps use their bundled Node/backend and ignore development runtime overrides. Legacy device-derived vault records migrate on read: write to Keychain, read back and compare, then delete the old ciphertext. A failed migration preserves the old record and reports a connection failure. There are no new legacy vault writes. A stable Developer ID identity is required for reliable access across app updates; ad-hoc development rebuilds can require reconnecting. This is the login Keychain, not a claim of Secure Enclave or Data Protection Keychain storage.
+
+## Execution Network Policy
+
+| Effective grant | Enforcement |
+| --- | --- |
+| Network disabled, or Airgap enabled | Direct network denied. macOS background dev servers retain their existing loopback-only exception. |
+| Network enabled, with any scope allow/deny entries | HTTP/HTTPS through a private authenticated proxy. The OS blocks direct outbound sockets. The proxy checks destination host and resolved IP exclusions, then connects to a pinned address. |
+| Network enabled, with no scope entries | Explicit unrestricted network grant inside the filesystem sandbox. |
+
+On macOS, scoped execution can connect only to its proxy port. On Linux, the command stays in a separate network namespace; a local bridge forwards proxy traffic through a private Unix socket. MCP requires a usable Seatbelt/bubblewrap sandbox and has no unsandboxed fallback on unsupported platforms. Integrations get a private HOME/cache; preinstall servers in an authorized workspace/toolchain to avoid repeated cold package downloads. Clients must support HTTP proxy variables. Raw SSH, database sockets, and clients that ignore proxy settings fail closed under scoped execution; choose a deliberate unrestricted network grant when those protocols are needed. Scope entries are host patterns, not URL-path or port rules.
+
+The proxy does not decrypt TLS, inspect prompts, redact secrets in shell/MCP traffic, or prevent an approved destination from acting as a relay. Explicit MCP credentials remain visible to that configured integration. Treat integration code as trusted within its granted workspace and network scope. Runtime/toolchain files remain readable as required to launch tools.
+
+## Release Trust
+
+Stable macOS releases require Developer ID signing and notarization. CI validates the **final DMG**, its stapled notarization ticket, Gatekeeper assessment, and the contained app's identity using the updater's verifier. Missing signing credentials stop the release. Unsigned opt-out is limited to an explicitly marked development prerelease with a prerelease tag, excluded from GitHub's latest stable release. Existing releases are not overwritten; corrections require a new version.
+
+The release gate also rejects a tag that points at a different commit from the build. CI and release actions are pinned to immutable commits. Build/test jobs have read-only repository tokens; only publication gets release and provenance write permissions. Checksums and provenance establish artifact identity and origin, not absence of vulnerabilities.
+
+## Verification and Limits
+
+Regression tests exercise real sandboxed filesystem access, direct-socket bypass attempts, allowed and denied proxy requests, CONNECT tunnels, MCP read-only grants and cancellation. Swift tests use a disposable ad-hoc signed app, synthetic secrets and an injected store to verify migration failure recovery, helper ancestry and sealed-resource tampering without touching the user's Keychain. Actual Developer ID continuity, Keychain authorization, notarization and Gatekeeper acceptance must also be verified on a signed release candidate.
+
+Linux PID namespaces enforce descendant teardown. macOS cleanup uses process groups and best-effort descendant cleanup; it is not a kernel-owned job container and cannot promise teardown of every deliberately detached process. Neither platform isolates mutually hostile code inside one granted workspace or protects against a compromised OS/account. Permission presets and God Mode change approval behavior; they do not disable these execution boundaries.
 
 ## Reporting a Vulnerability
 

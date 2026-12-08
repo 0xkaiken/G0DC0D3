@@ -473,7 +473,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
           const servers = await loadMcpServers(dataDir);
           const target = servers[mcpName];
           if (!target) return send(res, 404, { error: `MCP server "${mcpName}" not found.` });
-          return send(res, 200, { name: mcpName, ...(await probeMcpServer(target, 4000, { privacy: runtime.outboundOptions().privacy })) });
+          return send(res, 200, { name: mcpName, ...(await probeMcpServer(target, undefined, { privacy: runtime.outboundOptions().privacy })) });
         }
         if (!mcpAction && req.method === 'PATCH') {
           const body = await readBody(req, 4 * 1024 * 1024);

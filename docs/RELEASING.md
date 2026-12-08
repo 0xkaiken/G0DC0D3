@@ -19,12 +19,30 @@
 ## 2. Cutting a Release
 
 1. Verify `package.json`, `src/version.mjs`, `native/Info.plist`, and `native/windows/G0DM0D3.csproj` share the exact same version (e.g. `0.3.6`).
-2. Run the 3 local gates sequentially:
+2. Run the 4 local gates sequentially:
    ```bash
-   npm test && npm run smoke:deep && npm run desktop:build
+   npm test && npm run typecheck && npm run smoke:deep && npm run desktop:build
    ```
 3. Tag and push:
    ```bash
    git tag v0.3.6 && git push origin v0.3.6
    ```
    GitHub Actions will verify `package.json` parity, run the full test + deep-smoke matrix, build macOS (`arm64` + `x64`), Linux (`x64` + `arm64`), and Windows (`x64` WebView2 + JobObject), generate `SHA256SUMS.txt` + Sigstore provenance attestations, and publish the GitHub Release.
+
+## 3. Final Artifact Gate
+
+After packaging, CI runs `scripts/verify-macos-release.mjs` against each final DMG. It checks the signed container, stapled ticket, Gatekeeper acceptance, and the contained app's Developer ID/Team ID with the same signature parser used by the updater. It mounts read-only and never launches the app. A green local ad-hoc build is not a passing release gate.
+
+To check a release candidate locally:
+
+```bash
+APPLE_TEAM_ID=YOURTEAMID node scripts/verify-macos-release.mjs dist/release/G0DM0D3-VERSION-macos-arm64.dmg
+```
+
+Before the first Keychain migration release, use a disposable macOS account to test the signed old-to-new upgrade: restore a legacy provider connection, verify it survives a restart, verify the migrated ciphertext is removed, and confirm a second signed update retains Keychain access. Automated migration tests use fake storage and cannot substitute for this signed-app integration check.
+
+## 4. Development Prereleases
+
+`allow_unsigned_macos` is permitted only through manual dispatch with `prerelease=true` and a prerelease version/tag, for example `0.3.10-dev.1` / `v0.3.10-dev.1`. All version files must match. Prerelease tags must be explicitly marked as prereleases. Development assets receive a warning in the release notes and `--latest=false`; they are not stable update candidates. This option cannot bypass signing for a stable version, even if the GitHub prerelease checkbox is selected.
+
+Published releases are immutable through this workflow. Fix a bad release with a new version; do not replace its assets. If manually dispatching against an existing tag, check out its exact commit. The workflow rejects tag/build commit mismatches.

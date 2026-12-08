@@ -1109,7 +1109,7 @@ async function submitApiKey(inputOrKey, feedbackEl, provider = '') {
       if (feedbackEl === '#welcome-key-feedback' && $('#welcome-key-input')) $('#welcome-key-input').value = '';
     }
     const providerName = humanize(result.provider || provider || 'provider');
-    const storageNote = result.storage === 'keychain' ? ' Key saved in encrypted local vault.' : '';
+    const storageNote = result.storage === 'keychain' ? ' Key saved in your OS credential store.' : '';
     setText(feedbackEl, `Connected ${result.registered.length} ${providerName} model${result.registered.length === 1 ? '' : 's'}.${storageNote}`);
     if (result.registered.length && (!preferredProvider || !state.providers.some(p => p.id === preferredProvider && p.available !== false))) {
       preferredProvider = result.registered[0];

@@ -3,7 +3,9 @@ import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath } from 'node:url';
 import { revalidateTaskSandboxRoots, resolveTaskTargetRoot } from './workspace-grants.mjs';
+import { executionNetworkPolicy, createExecutionProxy } from './execution-network.mjs';
 
 const fault = (code, message) => Object.assign(new Error(message), { code });
 const sbQuote = value => JSON.stringify(value);
@@ -322,7 +324,7 @@ export async function resolveAuthenticatedGh(command, { trustedBinDirs = TRUSTED
 }
 
 /** A deny-by-default Seatbelt profile. Grants contain only canonical task/runtime paths. */
-export function sandboxProfile({ workspace, workspaceReadOnly = false, scratch, homeDir = null, tmpDir = null, nodeFile, npmRoot = null, runtimeFiles = [], toolchainRoots = [], extraReadOnlyRoots = [], extraReadWriteRoots = [], protectedRootDirs = null, network = false, allowLoopback = false, allowKeychain = false }) {
+export function sandboxProfile({ workspace, workspaceReadOnly = false, scratch, homeDir = null, tmpDir = null, nodeFile, npmRoot = null, runtimeFiles = [], toolchainRoots = [], extraReadOnlyRoots = [], extraReadWriteRoots = [], protectedRootDirs = null, network = false, allowLoopback = false, proxyPort = null, allowKeychain = false }) {
   const readRoots = ['/System/Library', '/System/Cryptexes', '/usr/bin', '/usr/lib', '/usr/libexec', '/usr/share', '/bin', '/sbin', '/Library/Apple', ...(npmRoot ? [npmRoot] : []), ...toolchainRoots, ...extraReadOnlyRoots, ...extraReadWriteRoots, workspace, scratch];
   if (typeof nodeFile !== 'string' || !path.isAbsolute(nodeFile)) throw fault('ISOLATION_UNAVAILABLE', 'A canonical Node executable is required.');
   const ancestors = new Set(); for (const root of [...readRoots, nodeFile, ...runtimeFiles]) { let part = path.dirname(root); while (part !== path.dirname(part)) { ancestors.add(part); part = path.dirname(part); } }
@@ -344,8 +346,10 @@ export function sandboxProfile({ workspace, workspaceReadOnly = false, scratch, 
   const machServices = network
     ? `(allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.system.opendirectoryd.libinfo")${keychainMach} (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent") (global-name "com.apple.ocspd") (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.networkd") (global-name "com.apple.SystemConfiguration.DNSConfiguration") (global-name "com.apple.mDNSResponder") (global-name "com.apple.dnssd.service"))\n(allow system-socket)\n(allow ipc-posix-shm-read-data (ipc-posix-name "com.apple.AppleDatabaseChanged"))`
     : '(allow mach-lookup (global-name "com.apple.system.logger"))';
-  const extraNetworkRead = network ? ' (literal "/etc") (literal "/etc/ssl") (literal "/private/etc") (literal "/var") (literal "/var/run") (literal "/var/run/mDNSResponder") (literal "/private/var") (literal "/private/var/run") (literal "/private/var/run/mDNSResponder") (subpath "/Library/Preferences/SystemConfiguration") (subpath "/private/etc/ssl") (subpath "/private/var/db/mds") (subpath "/Library/Security")' : '';
-  const networkRules = network
+  const extraNetworkRead = (network || proxyPort) ? ' (literal "/etc") (literal "/etc/ssl") (literal "/private/etc") (literal "/var") (literal "/var/run") (literal "/var/run/mDNSResponder") (literal "/private/var") (literal "/private/var/run") (literal "/private/var/run/mDNSResponder") (subpath "/Library/Preferences/SystemConfiguration") (subpath "/private/etc/ssl") (subpath "/private/var/db/mds") (subpath "/Library/Security")' : '';
+  const networkRules = proxyPort
+    ? `(deny network*)\n(allow network-outbound (remote ip "localhost:${proxyPort}"))${allowLoopback ? '\n(allow network-bind (local ip "localhost:*"))\n(allow network-inbound (local ip "localhost:*"))' : ''}`
+    : network
     ? '(allow network*)'
     : allowLoopback
       ? '(deny network*)\n(allow network-bind (local ip "localhost:*"))\n(allow network-inbound (local ip "localhost:*"))\n(allow network-outbound (remote ip "localhost:*"))'
@@ -377,6 +381,7 @@ export async function nodeRuntimePaths(executable = process.execPath) {
   return { nodeFile, npmRoot, runtimeFiles };
 }
 
+/** @param {{enabled?: boolean, network?: boolean, timeoutMs?: number}} [value] @param {{maxTimeoutMs?: number}} [options] */
 export function validateExecution(value = {}, { maxTimeoutMs = RUNNER_LIMITS.maxTimeoutMs } = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['enabled', 'network', 'timeoutMs'].includes(key))) throw fault('INVALID_EXECUTION', 'Execution settings contain unsupported fields.');
   if (value.enabled !== undefined && typeof value.enabled !== 'boolean' || value.network !== undefined && typeof value.network !== 'boolean') throw fault('INVALID_EXECUTION', 'Execution grants must be booleans.');
@@ -498,6 +503,7 @@ function boundedStreamBuffer(maxBytes) {
 let cachedPsBinary;
 // All processes inherit the OS sandbox. A separate process group is killed even
 // after the shell exits, so ordinary background children cannot outlive a call.
+/** @param {string} executable @param {string[]} args @param {{cwd?: string, env?: Record<string, string>, timeoutMs?: number, signal?: AbortSignal, input?: string, maxOutputBytes?: number, onOutput?: Function, sampleDescendants?: boolean}} [options] */
 async function spawnBounded(executable, args, { cwd, env, timeoutMs, signal, input, maxOutputBytes = RUNNER_LIMITS.maxOutputBytes, onOutput, sampleDescendants = true } = {}) {
   if (cachedPsBinary === undefined) cachedPsBinary = await resolvePsBinary();
   const psBin = sampleDescendants ? cachedPsBinary : null;
@@ -722,7 +728,19 @@ export async function resolveReadOnlySourceNodeModules(task, workspaceRoot) {
 }
 
 /** No host fallback: unsupported or denied isolation is an explicit failure. */
-export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, { signal, onOutput, extraEnv = null, maxTimeoutOverrideMs = null, privacy = null } = {}) {
+export async function runCommand(task, args = {}, options = {}) {
+  return withTaskProcess(task, args, options);
+}
+
+/** Prepare one task boundary and hold its resources until run() settles.
+ * Protocol adapters may supply a stdio lifecycle, but cannot replace the launch
+ * executable, sandbox arguments, private environment or network policy.
+ * @param {any} task
+ * @param {{command?: string, cwd?: string, timeoutMs?: number}} [args]
+ * @param {{signal?: AbortSignal, onOutput?: Function, extraEnv?: Record<string, string>, maxTimeoutOverrideMs?: number, privacy?: any, readFiles?: string[], processEnv?: Record<string, string>, allowLoopback?: boolean, authenticateGh?: boolean, readOnly?: boolean}} [options]
+ * @param {(executable: string, args: string[], options: any) => Promise<any>} [run]
+ */
+export async function withTaskProcess(task, { command, cwd = '.', timeoutMs } = {}, { signal, onOutput, extraEnv = null, maxTimeoutOverrideMs = null, privacy = null, readFiles = [], processEnv = null, allowLoopback = false, authenticateGh = true, readOnly = false } = {}, run = spawnBounded) {
   const effectiveMaxTimeoutMs = Number.isInteger(maxTimeoutOverrideMs) && maxTimeoutOverrideMs >= RUNNER_LIMITS.maxTimeoutMs && maxTimeoutOverrideMs <= 3_600_000
     ? maxTimeoutOverrideMs
     : RUNNER_LIMITS.maxTimeoutMs;
@@ -732,11 +750,18 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
   if (typeof command !== 'string' || !command.trim() || command.includes('\0') || command.length > RUNNER_LIMITS.maxCommandChars) throw fault('INVALID_TOOL', 'Command must be nonempty and at most 16000 characters.');
   if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > effectiveMaxTimeoutMs)) throw fault('INVALID_TOOL', 'Command timeout is outside the runner limits.');
   if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
-  // Enforce Local-Only Airgap centrally: never allow network egress when localOnly is active!
-  const effectiveNetwork = Boolean(grant.network) && !Boolean(privacy?.localOnly);
-  const { workspaceReadOnly, extraReadOnlyDirs, extraReadWriteDirs } = await revalidateTaskSandboxRoots(task);
+  const networkPolicy = executionNetworkPolicy(grant, privacy);
+  const effectiveNetwork = networkPolicy.mode !== 'offline';
+  const directNetwork = networkPolicy.mode === 'unrestricted';
+  const validated = await revalidateTaskSandboxRoots(task);
+  // Read-only protocol operations may narrow grants, never widen them or
+  // replace the recorded identities of directories the owner authorized.
+  const workspaceReadOnly = validated.workspaceReadOnly || readOnly;
+  const extraReadOnlyDirs = [...validated.extraReadOnlyDirs, ...(readOnly ? validated.extraReadWriteDirs : [])];
+  const extraReadWriteDirs = readOnly ? [] : validated.extraReadWriteDirs;
   const { root, cwd: directory } = await resolveTaskCommandDirectory(task, cwd);
   const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'g0dc0d3-run-')));
+  let proxy;
   try {
     const [runtime, toolchainRoots, sourceDeps] = await Promise.all([
       nodeRuntimePaths(),
@@ -744,10 +769,15 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       resolveReadOnlySourceNodeModules(task, root)
     ]);
     const extraReadOnlyRoots = [...(sourceDeps ? [sourceDeps.dir] : []), ...extraReadOnlyDirs];
+    for (const filename of readFiles) {
+      const real = await fs.realpath(filename);
+      if (!(await fs.stat(real)).isFile()) throw fault('PATH_DENIED', 'Integration runtime grants must name files, not directories.');
+      extraReadOnlyRoots.push(real);
+    }
     const extraReadWriteRoots = [...extraReadWriteDirs];
     const extraRootsSig = `${workspaceReadOnly ? 'ro' : 'rw'}:${extraReadOnlyDirs.join(',')}|${extraReadWriteDirs.join(',')}`;
     const devNetworkEnv = {};
-    const authenticatedGh = effectiveNetwork && isReadOnlyGhCommand(command)
+    const authenticatedGh = authenticateGh && effectiveNetwork && isReadOnlyGhCommand(command)
       ? await resolveAuthenticatedGh(command, { deniedRoots: [root, task.sourcePath, sourceDeps?.dir, scratch] })
       : null;
     const allowGhAuth = Boolean(authenticatedGh);
@@ -797,6 +827,24 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     const extraBins = binCandidates.filter(b => toolchainRoots.some(r => b === r || b.startsWith(r + '/')));
     const pathEntries = [path.dirname(node), ...(!allowGhAuth && sourceDeps?.binDir ? [sourceDeps.binDir] : []), ...extraBins, '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
     const env = { PATH: pathEntries.join(':'), ...(!allowGhAuth && sourceDeps ? { NODE_PATH: sourceDeps.dir } : {}), ...devNetworkEnv, HOME: home, TMPDIR: temporary, TMP: temporary, TEMP: temporary, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', NO_COLOR: '1', TERM: 'dumb', CI: '1', npm_config_cache: path.join(home, 'npm-cache'), npm_config_userconfig: path.join(home, 'npmrc'), npm_config_globalconfig: path.join(home, 'global-npmrc'), npm_config_prefix: path.join(home, 'npm-prefix'), npm_config_update_notifier: 'false', DO_NOT_TRACK: '1', G0DC0D3_EXECUTION: 'sandboxed' };
+    // Only explicitly configured integration variables. Never inherit the host
+    // environment or allow an adapter to replace private HOME/PATH/proxy settings.
+    for (const [key, value] of Object.entries(processEnv || {})) {
+      if (!Object.hasOwn(env, key) && /^[A-Z_][A-Z0-9_]*$/.test(key) && !/^(?:.*PROXY|NODE_OPTIONS|NODE_PATH|DYLD_.*|LD_.*|G0D_.*)$/.test(key) && typeof value === 'string' && !value.includes('\0')) env[key] = value;
+    }
+    /** @type {string | string[]} */
+    let sandboxCommand = command;
+    if (networkPolicy.mode === 'scoped') {
+      proxy = await createExecutionProxy(networkPolicy, { socketPath: process.platform === 'linux' ? path.join(scratch, 'network.sock') : null });
+      Object.assign(env, proxy.env);
+      if (process.platform === 'linux') {
+        const bridge = await fs.realpath(fileURLToPath(new URL('./execution-network-bridge.mjs', import.meta.url)));
+        runtime.runtimeFiles.push(bridge);
+        extraReadOnlyRoots.push(proxy.socketPath);
+        Object.assign(env, { G0D_EXECUTION_PROXY_TOKEN: proxy.token });
+        sandboxCommand = [node, bridge, proxy.socketPath, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command];
+      }
+    }
     if (extraEnv && typeof extraEnv === 'object' && !Array.isArray(extraEnv)) {
       for (const [k, v] of Object.entries(extraEnv)) {
         if (/^G0D_HOOK_[A-Z0-9_]+$/.test(k) && typeof v === 'string' && !v.includes('\0')) {
@@ -910,13 +958,13 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         inspectHostMountEntries(runtime.runtimeFiles),
       ]);
       let resolvConfRealPath = null;
-      if (effectiveNetwork) {
+      if (directNetwork) {
         try { resolvConfRealPath = await fs.realpath('/etc/resolv.conf'); } catch {}
       }
       const common = {
         workspace: root, workspaceReadOnly, cwd: directory, scratch, homeDir: home, tmpDir: temporary, deniedDir, deniedFile,
         ...runtime, runtimeFileEntries, toolchainRoots, extraReadOnlyRoots, extraReadWriteRoots, systemEntries, resolvConfRealPath, maskedDirs, maskedFiles, readOnlyPaths,
-        env, network: effectiveNetwork,
+        env, network: directNetwork,
       };
       // Real launch probe (cached per platform+network+bwrap+workspace+grants, bounded): fails closed if user namespaces / AppArmor deny bwrap entry.
       const linuxProbeKey = `linux:${effectiveNetwork ? 1 : 0}:${bwrap}:${root}:${sourceDeps?.dir || ''}:${extraRootsSig}`;
@@ -933,10 +981,10 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
         verifiedSandboxProbes.add(linuxProbeKey);
       }
       if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
-      const runArgs = bwrapCommandArgs({ ...common, command });
+      const runArgs = bwrapCommandArgs({ ...common, command: sandboxCommand });
       const effectiveRunTimeout = maxTimeoutOverrideMs ? Math.min(timeoutMs ?? grant.timeoutMs, effectiveMaxTimeoutMs) : Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs);
-      const result = await spawnBounded(bwrap, runArgs, { cwd: directory, env, timeoutMs: effectiveRunTimeout, signal, onOutput, sampleDescendants: false });
-      return { ...result, executionBoundary: executionBoundaryForPlatform('linux', { readOnly: workspaceReadOnly }), network: effectiveNetwork, lifecycleBoundary: 'linux-pid-namespace-die-with-parent' };
+      const result = await run(bwrap, runArgs, { cwd: directory, env, timeoutMs: effectiveRunTimeout, signal, onOutput, sampleDescendants: false });
+      return { ...result, executionBoundary: executionBoundaryForPlatform('linux', { readOnly: workspaceReadOnly }), network: effectiveNetwork, networkMode: networkPolicy.mode, lifecycleBoundary: 'linux-pid-namespace-die-with-parent' };
       } finally {
         for (const ph of heldPlaceholders) {
           await releaseLinuxPlaceholder(ph);
@@ -955,7 +1003,9 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
       extraReadOnlyRoots,
       extraReadWriteRoots,
       protectedRootDirs: [...extraReadOnlyDirs, ...extraReadWriteDirs],
-      network: effectiveNetwork,
+      network: directNetwork,
+      proxyPort: proxy?.port,
+      allowLoopback,
       allowKeychain: allowGhAuth,
     });
     const profileFile = path.join(scratch, 'runner.sb'); await fs.writeFile(profileFile, profile, { mode: 0o600 });
@@ -969,9 +1019,10 @@ export async function runCommand(task, { command, cwd = '.', timeoutMs } = {}, {
     }
     if (signal?.aborted) throw fault('EXECUTION_CANCELLED', 'Command cancelled before dispatch.');
     const effectiveRunTimeout = maxTimeoutOverrideMs ? Math.min(timeoutMs ?? grant.timeoutMs, effectiveMaxTimeoutMs) : Math.min(timeoutMs ?? grant.timeoutMs, grant.timeoutMs);
-    const result = await spawnBounded('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], { cwd: directory, env, timeoutMs: effectiveRunTimeout, signal, onOutput });
-    return { ...result, executionBoundary: executionBoundaryForPlatform('darwin', { readOnly: workspaceReadOnly }), network: effectiveNetwork, lifecycleBoundary: 'experimental-foreground-best-effort-descendant-cleanup' };
+    const result = await run('/usr/bin/sandbox-exec', ['-f', profileFile, '/bin/sh', '-c', 'umask 077; ulimit -f 262144; ' + command], { cwd: directory, env, timeoutMs: effectiveRunTimeout, signal, onOutput });
+    return { ...result, executionBoundary: executionBoundaryForPlatform('darwin', { readOnly: workspaceReadOnly }), network: effectiveNetwork, networkMode: networkPolicy.mode, lifecycleBoundary: 'experimental-foreground-best-effort-descendant-cleanup' };
   } finally {
+    await proxy?.close();
     // Restore permissions on chmod 0000 sentinels before recursive cleanup.
     await fs.chmod(path.join(scratch, '.denied-dir'), 0o700).catch(() => {});
     await fs.chmod(path.join(scratch, '.denied-file'), 0o600).catch(() => {});

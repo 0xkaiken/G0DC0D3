@@ -147,6 +147,7 @@ function hostMatchesScopePattern(host, pattern) {
   return true;
 }
 
+/** @param {string} rawUrl @param {{scopeAllow?: readonly string[], scopeDeny?: readonly string[]}} [privacy] */
 export function checkTargetScope(rawUrl, privacy = DEFAULT_PRIVACY_SETTINGS) {
   const scopeAllow = Array.isArray(privacy?.scopeAllow) ? privacy.scopeAllow : [];
   const scopeDeny = Array.isArray(privacy?.scopeDeny) ? privacy.scopeDeny : [];
@@ -187,6 +188,7 @@ export function checkTargetScope(rawUrl, privacy = DEFAULT_PRIVACY_SETTINGS) {
   return { allowed: true, code: null, message: null };
 }
 
+/** @param {Record<string, any>} [input] @param {any} [base] */
 export function normalizePrivacySettings(input = {}, base = DEFAULT_PRIVACY_SETTINGS) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw Object.assign(new Error('Privacy settings must be an object.'), { code: 'INVALID_PRIVACY', status: 400 });

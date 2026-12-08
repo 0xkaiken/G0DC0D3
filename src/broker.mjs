@@ -22,12 +22,13 @@ import {
 } from './artifact-render.mjs';
 export { TOOLS } from './tool-schema.mjs';
 import { execFile } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { sha256, stableJson } from './stable-json.mjs';
+export { sha256, stableJson } from './stable-json.mjs';
 import { promises as fs, constants } from 'node:fs';
 import path from 'node:path';
 
 export const MAX_TEXT_FILE_BYTES = 1024 * 1024;
-export const sha256 = value => createHash('sha256').update(value).digest('hex');
 function decodeText(bytes) {
   if (bytes.includes(0)) return null;
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
@@ -280,11 +281,6 @@ export async function readBoundedFile(target, maxBytes = MAX_TEXT_FILE_BYTES, li
     return buffer.subarray(0, read);
   } finally { await handle.close(); }
 }
-export const stableJson = value => {
-  if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']';
-  if (value && typeof value === 'object') return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + stableJson(value[key])).join(',') + '}';
-  return JSON.stringify(value);
-};
 
 export function bindVerification(result, before, after) {
   if (!result || !['pass', 'fail', 'unknown'].includes(result.status) || !Array.isArray(result.checks) || result.checks.length === 0) return { status: 'unknown', snapshotHash: after.snapshotHash, checks: [{ name: 'evaluator contract', status: 'unknown', detail: 'Invalid or empty evaluation result.' }] };
@@ -860,7 +856,7 @@ export class Broker {
       const servers = [];
       for (const srv of enabled) {
         if (call.args?.probe && !task.planMode) {
-          const res = await probeMcpServer(srv, 4000, { privacy: outbound?.privacy || null });
+          const res = await probeMcpServer(srv, undefined, { privacy: outbound?.privacy || null, task, signal });
           servers.push({
             name: srv.name,
             description: srv.description || '',
@@ -1226,16 +1222,11 @@ export class Broker {
         }
         operation.status = 'dispatching';
         this.store.putOperation(operation);
-        const mcpWritablePaths = [];
-        if (task?.workspace && task.workspaceMode !== 'live_ro') mcpWritablePaths.push(task.workspace);
-        for (const grant of Array.isArray(task?.extraDirectories) ? task.extraDirectories : []) {
-          if (grant?.path && grant.access === 'rw') mcpWritablePaths.push(grant.path);
-        }
         const callRes = await callMcpServerTool(srv, call.args.tool, call.args.arguments || {}, {
           timeoutMs: call.args.timeoutMs || 15000,
           signal,
           privacy: outbound?.privacy || null,
-          writablePaths: mcpWritablePaths,
+          task,
         });
         if (!callRes.ok) {
           throw error(callRes.error?.code || 'MCP_TOOL_ERROR', callRes.error?.message || 'MCP tool call failed.');

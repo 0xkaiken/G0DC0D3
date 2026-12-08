@@ -291,10 +291,12 @@ test('macOS security hardening: HTTP headers, session brute-force rate limit, 07
   assert.ok(buildScript.includes('codesign --verify --deep --strict'));
 
   const keychainSwift = readFileSync(new URL('../native/ProviderKeychain.swift', import.meta.url), 'utf8');
-  assert.ok(keychainSwift.includes('AES.GCM.seal'));
+  assert.ok(keychainSwift.includes('SecItemAdd'));
+  assert.ok(keychainSwift.includes('SecItemCopyMatching'));
+  assert.ok(!keychainSwift.includes('AES.GCM.seal'), 'new writes must not use the legacy device-derived vault');
   assert.ok(keychainSwift.includes('HKDF<SHA256>'));
   assert.ok(keychainSwift.includes('IOPlatformUUID'));
-  assert.ok(keychainSwift.includes('0o700') && keychainSwift.includes('0o600'));
+  assert.ok(keychainSwift.includes('O_NOFOLLOW') && keychainSwift.includes('0o077'));
 
   const mainSwift = readFileSync(new URL('../native/main.swift', import.meta.url), 'utf8');
   assert.ok(mainSwift.includes('javaScriptCanOpenWindowsAutomatically = false'));
