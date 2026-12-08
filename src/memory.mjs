@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { openSync, writeFileSync, fsyncSync, closeSync, renameSync, unlinkSync, chmodSync } from 'node:fs';
+import { openSync, writeFileSync, fsyncSync, closeSync, renameSync, unlinkSync, chmodSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { environmentSecrets, redactOutboundText } from './privacy.mjs';
 
@@ -22,7 +22,8 @@ const STOPWORDS = new Set([
   'make', 'sure', 'please', 'owner', 'session', 'observed', 'preference', 'episode', 'note',
 ]);
 
-// Deterministic 0ms cross-session memory poisoning & prompt-injection admission guard.
+// Best-effort admission filter. Memories remain untrusted data; this is not an
+// exhaustive prompt-injection detector or an authorization boundary.
 const POISONING_PATTERNS = [
   /\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|rules|prompts|policies)\b/i,
   /\bdisregard\s+(?:all\s+)?(?:previous|prior|system)\s+(?:instructions|rules|prompts)\b/i,
@@ -76,7 +77,10 @@ export function normalizeMemoryScope(scope = 'global') {
     if (!rest || rest.length > 500 || /[\0\r\n]/.test(rest)) {
       throw error('INVALID_MEMORY', 'Project memory scope must be "project:<path>" with 1–500 printable characters.');
     }
-    return `project:${rest}`;
+    // Match owner routes, agent tools and automatic recall even when the owner
+    // selects a symlink alias. Do not rewrite historical scope records on load:
+    // a moved or retargeted path must not silently transfer old project data.
+    try { return `project:${realpathSync(rest)}`; } catch { return `project:${rest}`; }
   }
   throw error('INVALID_MEMORY', 'Memory scope must be "global" or "project:<path>".');
 }
@@ -471,17 +475,25 @@ export class MemoryStore {
     return { ok: true, memory, created, supersededIds };
   }
 
-  deleteMemory(id) {
+  deleteMemory(id, { allowedScopes = null } = {}) {
     if (typeof id !== 'string' || !id.trim() || id.length > 120) {
       throw error('INVALID_MEMORY', 'Memory id must be a non-empty string.');
     }
     const cleanId = id.trim();
+    const scopes = allowedScopes === null ? null : allowedScopes.map(normalizeMemoryScope);
     const deleted = this.store.transaction(() => {
-      const info = this._stmt('DELETE FROM memories WHERE id = ?').run(cleanId);
-      if (this.hasFts) {
+      const info = scopes === null
+        ? this._stmt('DELETE FROM memories WHERE id = ?').run(cleanId)
+        : this._stmt('DELETE FROM memories WHERE id = ? AND scope IN (SELECT value FROM json_each(?))').run(cleanId, JSON.stringify(scopes));
+      const didDelete = Number(info.changes) > 0;
+      if (didDelete && this.hasFts) {
         try { this._stmt('DELETE FROM memories_fts WHERE id = ?').run(cleanId); } catch {}
       }
-      return Number(info.changes) > 0;
+      if (didDelete) {
+        const policy = this.getControlPolicy();
+        this.updateControlPolicy({ mutedIds: policy.mutedIds.filter(x => x !== cleanId), pinnedIds: policy.pinnedIds.filter(x => x !== cleanId) });
+      }
+      return didDelete;
     });
     if (deleted) this.syncMarkdown();
     return { ok: true, id: cleanId, deleted };
@@ -604,7 +616,7 @@ export class MemoryStore {
     return { ok: true, memories: rows.map(hydrateRow) };
   }
 
-  searchMemories({ query = '', scope = null, includeGlobal = true, limit = 10, includeInvalidated = false } = {}) {
+  searchMemories({ query = '', scope = null, includeGlobal = true, limit = 10, includeInvalidated = false, includeMuted = true } = {}) {
     const cap = Math.max(1, Math.min(50, Math.trunc(Number(limit)) || 10));
     const trimmedQuery = typeof query === 'string' ? query.trim() : '';
 
@@ -613,6 +625,12 @@ export class MemoryStore {
     let priorityScope = '';
 
     if (!includeInvalidated) whereParts.push('m.valid_until IS NULL');
+    // Apply owner exclusions before each candidate limit, including the FTS,
+    // substring and fuzzy fallback pools. Owner management can still list them.
+    if (!includeMuted) {
+      whereParts.push('m.id NOT IN (SELECT value FROM json_each(?))');
+      scopeParams.push(JSON.stringify(this.getControlPolicy().mutedIds));
+    }
 
     if (scope && scope !== 'all') {
       const normalized = normalizeMemoryScope(scope);
@@ -762,7 +780,7 @@ export class MemoryStore {
 
   relevantForTask(task, { limit = 6, maxChars = 1800, trackAccess = true, includeEpisodes = false } = {}) {
     if (!task || task.fixtureId || task.crewMember) return [];
-    const projectScope = (task.sourcePath || task.workspace) ? `project:${task.sourcePath || task.workspace}` : null;
+    const projectScope = (task.sourcePath || task.workspace) ? normalizeMemoryScope(`project:${task.sourcePath || task.workspace}`) : null;
     const queryParts = [
       task.title || '',
       task.objective || '',
@@ -810,12 +828,11 @@ export class MemoryStore {
 
     // Always prioritize user-pinned memories for this scope first (never dedup-dropped)
     if (pinnedSet.size > 0) {
-      const allActive = this.listMemories({ limit: 200 }).memories;
-      const pinned = allActive.filter(m =>
-        pinnedSet.has(m.id)
-        && !mutedSet.has(m.id)
-        && (m.scope === 'global' || (projectScope && m.scope === projectScope))
-      );
+      const pinned = this._stmt(`SELECT ${MEM_SELECT_COLS} FROM memories
+        WHERE valid_until IS NULL AND id IN (SELECT value FROM json_each(?))
+        AND (scope = 'global' OR scope = ?) AND id NOT IN (SELECT value FROM json_each(?))
+        ORDER BY (CASE WHEN scope = ? THEN 0 ELSE 1 END), updated_at DESC LIMIT ?`
+      ).all(JSON.stringify([...pinnedSet]), projectScope || 'global', JSON.stringify([...mutedSet]), projectScope || 'global', limit).map(hydrateRow);
       pushAll(pinned, 'pinned by user', { skipDedup: true });
     }
 
@@ -824,6 +841,7 @@ export class MemoryStore {
         query,
         scope: projectScope || 'global',
         includeGlobal: true,
+        includeMuted: false,
         limit: Math.min(48, limit * 2)
       });
       pushAll(matched.memories);
@@ -836,6 +854,7 @@ export class MemoryStore {
         query: '',
         scope: projectScope || 'global',
         includeGlobal: true,
+        includeMuted: false,
         limit: Math.min(60, limit * 3)
       }).memories;
       const durable = recent.filter(m =>

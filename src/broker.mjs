@@ -842,6 +842,7 @@ export class Broker {
         query: call.args.query || '',
         scope,
         includeGlobal,
+        includeMuted: false,
         limit: call.args.limit ?? 10
       });
     }
@@ -1476,7 +1477,9 @@ export class Broker {
           const isClean = task?.contextMode === 'clean' && !outbound?.privacy?.ephemeralSession;
           result = { ok: false, error: { code: isClean ? 'CLEAN_SLATE' : 'EPHEMERAL_SESSION', message: isClean ? 'Clean Slate mode is active — cross-session memory deletions are disabled for this conversation.' : 'Ephemeral / Burn Bag mode is active — cross-session memory deletions are paused.' } };
         } else {
-          result = this.memory.deleteMemory(call.args.id);
+          result = this.memory.deleteMemory(call.args.id, {
+            allowedScopes: ['global', `project:${task.sourcePath || task.workspace}`],
+          });
         }
       } else if (call.name === 'browser.open') {
         this.assertCurrent(taskId, epoch, signal);
