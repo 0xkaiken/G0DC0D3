@@ -154,8 +154,10 @@ test('Local & HuggingFace provider manager persists models, redacts bearer keys,
     };
 
     // 3. Register + persist + reload across fresh manager instance
+    const credentials = new Map();
+    const keychain = { read: async id => credentials.get(id), write: async (id, value) => credentials.set(id, value), delete: async id => credentials.delete(id) };
     const providersA = new Map();
-    const mgrA = await createLocalProviderManager({ dataDir: dir, providers: providersA, fetchImpl: fakeFetch });
+    const mgrA = await createLocalProviderManager({ dataDir: dir, providers: providersA, keychain, fetchImpl: fakeFetch });
     const reg = await mgrA.register({
       baseUrl: 'http://192.168.1.50:8000/v1',
       model: 'Qwen/Qwen3-Coder-30B-A3B-Instruct',
@@ -169,7 +171,7 @@ test('Local & HuggingFace provider manager persists models, redacts bearer keys,
 
     // Reload from disk in a brand-new manager
     const providersB = new Map();
-    const mgrB = await createLocalProviderManager({ dataDir: dir, providers: providersB, fetchImpl: fakeFetch });
+    const mgrB = await createLocalProviderManager({ dataDir: dir, providers: providersB, keychain, fetchImpl: fakeFetch });
     assert.equal(providersB.has(reg.id), true);
     assert.equal(mgrB.list().registered.length, 1);
     assert.equal(mgrB.list().registered[0].hasApiKey, true);

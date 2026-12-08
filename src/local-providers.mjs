@@ -1,5 +1,5 @@
 import { promises as fs, constants as fsConstants } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import { HttpProvider } from './providers.mjs';
 import { sanitizeDefaultParameters } from './providers-http.mjs';
@@ -405,6 +405,8 @@ function publicEntry(entry) {
     ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
     ...(entry.recommendedParameters ? { recommendedParameters: entry.recommendedParameters } : {}),
     hasApiKey: Boolean(entry.apiKey),
+    credentialStorage: entry.credentialStorage || 'none',
+    reconnectRequired: Boolean(entry.requiresApiKey && !entry.apiKey),
     networkClass: isLoopbackUrl(entry.baseUrl) ? 'loopback' : isPrivateLanUrl(entry.baseUrl) ? 'lan' : 'remote',
     createdAt: entry.createdAt || null
   };
@@ -665,10 +667,34 @@ async function readSavedFileSafe(filename) {
   }
 }
 
-export async function createLocalProviderManager({ dataDir, providers, fetchImpl = fetch } = {}) {
+export async function createLocalProviderManager({ dataDir, providers, keychain, fetchImpl = fetch } = {}) {
   const filename = dataDir ? path.join(dataDir, 'local-providers.json') : null;
   const entries = new Map();
   let saveQueue = Promise.resolve();
+  let mutationQueue = Promise.resolve();
+  const serialize = operation => {
+    const result = mutationQueue.then(operation, operation);
+    mutationQueue = result.catch(() => {});
+    return result;
+  };
+  const credentialRef = entry => 'local_' + createHash('sha256').update(entry.baseUrl + '\0' + entry.model).digest('hex').slice(0, 32);
+  const credentialRecord = entry => ({ key: entry.apiKey, baseUrl: entry.baseUrl, model: entry.model });
+  const verifiedRecord = (entry, record) => record?.baseUrl === entry.baseUrl && record?.model === entry.model
+    && typeof record.key === 'string' && record.key.length > 0 && record.key.length <= 512 && !/[\x00-\x1f\x7f]/.test(record.key);
+  const persistCredential = async entry => {
+    const ref = credentialRef(entry);
+    await keychain.write(ref, credentialRecord(entry));
+    const verified = await keychain.read(ref);
+    if (!verifiedRecord(entry, verified) || verified.key !== entry.apiKey) throw fault('Credential store could not verify the local API key. Reconnect after unlocking your credential store.', 503);
+    entry.credentialRef = ref;
+    entry.credentialStorage = 'keychain';
+  };
+  const savedEntry = entry => {
+    const { apiKey, credentialStorage, ...metadata } = entry;
+    // Preserve an existing legacy key until verified migration. Never write a
+    // new plaintext key: without an OS store, newly supplied keys are session-only.
+    return { ...metadata, ...(credentialStorage === 'legacy-file' && apiKey ? { apiKey } : {}), requiresApiKey: Boolean(entry.requiresApiKey || apiKey) };
+  };
 
   const isLocalReasoningModel = (m) => /(?:qwen[-_.]?[34]|deepseek[-_.]?r1|qwq|thinking|reasoning|glm[-_.]?5|kimi[-_.]?k2|obliterat)/i.test(String(m || ''));
   const buildProvider = (entry) => {
@@ -691,12 +717,12 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
     });
   };
 
-  const save = () => {
+  const save = (snapshot = entries) => {
     if (!filename) return Promise.resolve();
     const run = async () => {
       await fs.mkdir(path.dirname(filename), { recursive: true, mode: 0o700 });
       const tmp = `${filename}.${randomUUID()}.tmp`;
-      const payload = { version: 1, providers: [...entries.values()] };
+      const payload = { version: 2, providers: [...snapshot.values()].map(savedEntry) };
       try {
         await fs.writeFile(tmp, JSON.stringify(payload, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
         await fs.rename(tmp, filename);
@@ -709,18 +735,39 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
     return next;
   };
 
-  // Restore persisted local providers on startup
+  // Restore credentials only from their bound endpoint/model record. A missing
+  // session key leaves the saved connection visible but unavailable for routing.
   if (filename) {
     const raw = await readSavedFileSafe(filename);
     const saved = Array.isArray(raw?.providers) ? raw.providers : [];
+    const migratedEntries = [];
     for (const item of saved.slice(0, MAX_LOCAL_MODELS)) {
       try {
         const entry = normalizeLocalInput(item);
         if (item.createdAt) entry.createdAt = item.createdAt;
-        const provider = buildProvider(entry);
+        entry.requiresApiKey = Boolean(item.requiresApiKey || entry.apiKey || item.credentialRef);
+        entry.credentialStorage = entry.apiKey ? 'legacy-file' : entry.requiresApiKey ? 'unavailable' : 'none';
+        if (entry.apiKey && keychain) {
+          try { await persistCredential(entry); migratedEntries.push(entry); } catch { /* Keep the legacy record recoverable. */ }
+        } else if (item.credentialRef === credentialRef(entry)) {
+          entry.credentialRef = item.credentialRef;
+          if (keychain) {
+            try {
+              const record = await keychain.read(entry.credentialRef);
+              if (verifiedRecord(entry, record)) { entry.apiKey = record.key; entry.credentialStorage = 'keychain'; }
+            } catch { /* A locked/revoked store requires reconnecting, never an unauthenticated fallback. */ }
+          }
+        }
         entries.set(entry.id, entry);
-        if (!providers.has(entry.id)) providers.set(entry.id, provider);
+        if (!providers.has(entry.id) && (!entry.requiresApiKey || entry.apiKey)) providers.set(entry.id, buildProvider(entry));
       } catch {}
+    }
+    if (migratedEntries.length) {
+      try { await save(); }
+      catch {
+        // On-disk plaintext was not removed; do not claim migration completed.
+        for (const entry of migratedEntries) entry.credentialStorage = 'legacy-file';
+      }
     }
   }
 
@@ -738,7 +785,7 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
       };
     },
 
-    async register(input) {
+    register(input) { return serialize(async () => {
       const entry = normalizeLocalInput(input);
       // Only carry over existing saved apiKey when updating the EXACT SAME baseUrl (prevents cross-origin token leak!)
       const existing = entries.get(entry.id);
@@ -781,13 +828,38 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
       if (!entries.has(entry.id) && entries.size >= MAX_LOCAL_MODELS) {
         throw fault(`At most ${MAX_LOCAL_MODELS} local models can be saved.`);
       }
-      // Instantiate new provider BEFORE closing the previous one so a rejected update never destroys an active provider.
+      entry.createdAt = existing?.createdAt || entry.createdAt;
+      entry.requiresApiKey = Boolean(entry.apiKey || (existing?.requiresApiKey && existing.baseUrl === entry.baseUrl && input.apiKey === undefined && input.keepExistingApiKey !== false));
+      entry.credentialStorage = entry.apiKey ? 'session' : entry.requiresApiKey ? 'unavailable' : 'none';
+      if (!entry.apiKey && entry.requiresApiKey && existing?.credentialRef && existing.baseUrl === entry.baseUrl) entry.credentialRef = existing.credentialRef;
+      // Construct before mutating durable state or closing the previous provider.
       const provider = buildProvider(entry);
+      let previousRecord = null;
+      let writtenRef = null;
+      try {
+        if (entry.apiKey && keychain && filename) {
+          const ref = credentialRef(entry);
+          previousRecord = await keychain.read(ref);
+          writtenRef = ref;
+          await persistCredential(entry);
+        } else if (entry.apiKey && existing?.credentialStorage === 'legacy-file' && existing.apiKey === entry.apiKey && existing.baseUrl === entry.baseUrl) {
+          entry.credentialStorage = 'legacy-file';
+        }
+        const nextEntries = new Map(entries).set(entry.id, entry);
+        await save(nextEntries);
+      } catch (err) {
+        provider.close?.();
+        if (writtenRef) {
+          try { if (previousRecord) await keychain.write(writtenRef, previousRecord); else await keychain.delete?.(writtenRef); } catch {}
+        }
+        throw err;
+      }
       const prev = providers.get(entry.id);
-      providers.set(entry.id, provider);
       entries.set(entry.id, entry);
+      if (entry.requiresApiKey && !entry.apiKey) { provider.close?.(); providers.delete(entry.id); }
+      else providers.set(entry.id, provider);
       if (prev && prev !== provider) prev.close?.();
-      await save();
+      if (existing?.credentialRef && existing.credentialRef !== entry.credentialRef) await Promise.resolve(keychain?.delete?.(existing.credentialRef)).catch(() => {});
       return {
         id: entry.id,
         registered: [entry.id],
@@ -800,19 +872,28 @@ export async function createLocalProviderManager({ dataDir, providers, fetchImpl
           tier: provider.tier,
         },
       };
-    },
+    }); },
 
-    async remove(id) {
+    remove(id) { return serialize(async () => {
       const key = String(id || '').trim();
       if (!key.startsWith('local:')) throw fault('Only local: providers can be removed here.');
-      const existed = entries.delete(key) || providers.has(key);
-      const prev = providers.get(key);
-      if (prev) prev.close?.();
+      const existing = entries.get(key);
+      if (!existing && !providers.has(key)) throw fault('Local provider not found.', 404);
+      const nextEntries = new Map(entries);
+      nextEntries.delete(key);
+      // Remove the stored secret first; a refusal keeps the connection available
+      // for retry instead of silently leaving an orphaned credential.
+      if (existing?.credentialRef && keychain?.delete) await keychain.delete(existing.credentialRef);
+      try { await save(nextEntries); }
+      catch (err) {
+        if (existing?.apiKey && existing.credentialRef && keychain) await Promise.resolve(keychain.write(existing.credentialRef, credentialRecord(existing))).catch(() => {});
+        throw err;
+      }
+      entries.delete(key);
+      providers.get(key)?.close?.();
       providers.delete(key);
-      if (!existed) throw fault('Local provider not found.', 404);
-      await save();
       return { removed: key };
-    },
+    }); },
 
     async discover({ customBaseUrl = '', customApiKey = '', timeoutMs = DEFAULT_DISCOVER_TIMEOUT_MS, privacy = null, onlyCustom = false } = {}) {
       const cleanKey = typeof customApiKey === 'string' && !/[\x00-\x1f\x7f]/.test(customApiKey) ? customApiKey.trim().slice(0, 512) : '';

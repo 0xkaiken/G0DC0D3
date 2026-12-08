@@ -1293,13 +1293,13 @@ function renderLocalModelsList() {
   if (!saved.length) {
     listEl.innerHTML = '';
   } else {
-    listEl.innerHTML = `<div class="local-saved-head"><span>Saved local models (${saved.length})</span><small>Auto-restored on app launch</small></div>` + saved.map(item => {
+    listEl.innerHTML = `<div class="local-saved-head"><span>Saved local models (${saved.length})</span><small>Connections saved · key storage shown below</small></div>` + saved.map(item => {
       const netLabel = item.networkClass === 'loopback' ? 'LOCAL ONLY' : item.networkClass === 'lan' ? 'LOCAL LAN' : 'CUSTOM';
       const paramSummary = formatRecommendedParamsBadge(item.recommendedParameters);
       return `<div class="local-saved-row">
         <div class="local-saved-meta">
           <strong>${modelBrandSvg({ id: item.id, model: item.model, label: item.label || item.model }, 13)}<span>${escapeHTML(item.label || item.model)}</span></strong>
-          <small><code>${escapeHTML(item.model)}</code> · ${escapeHTML(item.baseUrl)} · <span class="meta-chip">${escapeHTML(netLabel)}</span>${item.hasApiKey ? ' · <span class="meta-chip">Bearer key</span>' : ''}${paramSummary ? ` · <span class="meta-chip" title="HuggingFace recommended defaults auto-loaded on first use">Auto: ${escapeHTML(paramSummary)}</span>` : ''}</small>
+          <small><code>${escapeHTML(item.model)}</code> · ${escapeHTML(item.baseUrl)} · <span class="meta-chip">${escapeHTML(netLabel)}</span>${item.reconnectRequired ? ' · <span class="meta-chip">Reconnect key</span>' : item.hasApiKey ? ` · <span class="meta-chip">${item.credentialStorage === 'keychain' ? 'OS credential store' : item.credentialStorage === 'legacy-file' ? 'Legacy key file · migration pending' : 'Key for this session'}</span>` : ''}${paramSummary ? ` · <span class="meta-chip" title="HuggingFace recommended defaults auto-loaded on first use">Auto: ${escapeHTML(paramSummary)}</span>` : ''}</small>
         </div>
         <button type="button" class="button button-quiet local-remove-btn" data-remove-local-model="${escapeHTML(item.id)}">Remove</button>
       </div>`;

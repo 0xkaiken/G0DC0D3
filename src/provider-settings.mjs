@@ -138,6 +138,17 @@ export function linuxSecretToolKeychain(dataDir, { binary } = {}) {
         });
       });
     },
+    async delete(provider) {
+      assertProviderName(provider);
+      return new Promise((resolve, reject) => {
+        execFile(resolvedBinary, ['clear', 'application', 'g0dm0d3', 'scope', scope, 'provider', provider], {
+          env: safeEnv, timeout: 15000, maxBuffer: 65536, encoding: 'utf8',
+        }, error => {
+          if (error && error.code !== 1) reject(new Error('Linux keyring (secret-tool) could not remove this provider key.'));
+          else resolve();
+        });
+      });
+    },
     async write(provider, record) {
       assertProviderName(provider);
       return new Promise((resolve, reject) => {

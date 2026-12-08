@@ -117,7 +117,7 @@ private func legacyBytes(_ dirFD: Int32, _ name: String, max: Int) -> Data? {
 
 func providerKeychain(_ arguments: [String], store: ProviderSecretStore = SystemProviderSecretStore(), legacyDirectory: URL? = nil, output: (Data) -> Void = { FileHandle.standardOutput.write($0) }, input: () -> Data = { FileHandle.standardInput.readData(ofLength: 16385) }) -> Int32 {
     guard arguments.count == 4,
-          arguments[3].range(of: #"^[0-9a-f]{64}\.(venice|openrouter|anthropic|openai|xai|gemini|meta|nous)$"#, options: .regularExpression) != nil
+          arguments[3].range(of: #"^[0-9a-f]{64}\.(venice|openrouter|anthropic|openai|xai|gemini|meta|nous|local_[0-9a-f]{32})$"#, options: .regularExpression) != nil
     else { return 2 }
     let account = arguments[3]
     let directory = legacyDirectory ?? legacyVaultDirectory()

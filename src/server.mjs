@@ -229,7 +229,7 @@ export async function createApp({dataDir=process.env.G0D_DATA_DIR || path.join(p
   const referenceSecrets = new Set();
   if (configuredProviders) await loadProviderReferences({dataDir,providers,secrets:referenceSecrets});
   const providerSettings = await createProviderSettings(providers, keychain, { dataDir, ...(fetchProviderCatalog ? { fetchImpl: fetchProviderCatalog } : {}) });
-  const localProviders = await createLocalProviderManager({ dataDir, providers, ...(fetchLocal ? { fetchImpl: fetchLocal } : {}) });
+  const localProviders = await createLocalProviderManager({ dataDir, providers, keychain, ...(fetchLocal ? { fetchImpl: fetchLocal } : {}) });
   const localWhisper = createLocalWhisperService();
   const allSecrets = () => [...environmentSecrets(), ...referenceSecrets, ...providerSettings.secrets, ...localProviders.secrets()];
   const redact = value => redactDiagnostics(value, allSecrets());

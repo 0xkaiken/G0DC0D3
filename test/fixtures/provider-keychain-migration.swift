@@ -50,6 +50,12 @@ final class FakeSecrets: ProviderSecretStore {
         precondition(call("read") == 0 && output == secret)
         precondition(call("delete") == 0 && store.records.isEmpty)
 
+        let localAccount = String(repeating: "a", count: 64) + ".local_" + String(repeating: "b", count: 32)
+        precondition(providerKeychain(["test", "--provider-keychain", "write", localAccount], store: store, legacyDirectory: vault, input: { secret }) == 0)
+        precondition(store.records[localAccount] == secret)
+        precondition(providerKeychain(["test", "--provider-keychain", "delete", localAccount], store: store, legacyDirectory: vault) == 0)
+        precondition(providerKeychain(["test", "--provider-keychain", "write", localAccount + "x"], store: store, legacyDirectory: vault, input: { secret }) == 2)
+
         try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
         defer { IOObjectRelease(service) }
